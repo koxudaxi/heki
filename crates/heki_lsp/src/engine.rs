@@ -44,6 +44,9 @@ pub enum EngineError {
     Rules(heki_rules::RuleConfigError),
     #[error(transparent)]
     Baseline(Box<heki_diagnostics::BaselineError>),
+    /// A kept analysis that does not hold what a restore needs.
+    #[error("the kept analysis does not fit this run")]
+    Restore,
 }
 
 impl EngineError {
@@ -65,6 +68,7 @@ impl heki_env::Explain for EngineError {
             Self::Snapshot(e) => e.explain(),
             Self::Rules(e) => e.explain(),
             Self::Baseline(e) => e.explain(),
+            Self::Restore => heki_env::Problem::new(self.to_string()),
         }
     }
 }
@@ -272,6 +276,22 @@ pub struct EditOutcome {
     /// diagnostics show call sites or container changes of this file that moved, and every
     /// checked file when the project starts or stops patching `builtins`.
     pub affected: Vec<PathBuf>,
+    /// The heuristic reports of exact rules the check withheld
+    /// (`RuleSelection::withhold_heuristic`), set where `diagnostics` come from a check.
+    pub withheld: Vec<Diagnostic>,
+    /// What the check of a file [`Workspace::refresh_all`] re-analyzed read of its own module
+    /// besides the index.
+    pub unit: Option<UnitFacts>,
+}
+
+/// What `heki check` reads of a module it checks besides the index ([`EditOutcome::unit`]).
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct UnitFacts {
+    /// The number of its functions.
+    pub functions: usize,
+    /// The modules its import statements may load
+    /// ([`heki_rules::project::imported_modules`]).
+    pub imported: Vec<[Option<String>; 2]>,
 }
 
 /// What a check of one file finds ([`Workspace::checked`]), reduced on its own thread to what
@@ -285,8 +305,8 @@ struct Checked {
     chains: bool,
     /// Whether a report of `heki_rules::EXAMPLE_RULES` was found.
     examples: bool,
-    /// The heuristic reports of exact rules that were withheld, counted as output folds them.
-    withheld: FoldedCount,
+    /// The heuristic reports of exact rules that were withheld.
+    withheld: Vec<Diagnostic>,
     /// The other files the reports point into.
     shown: FxHashSet<PathBuf>,
 }
@@ -438,7 +458,143 @@ pub struct Workspace {
     /// The files a change reported as affected that were not analyzed since: their facts may
     /// be out of date whatever their text.
     stale: FxHashSet<PathBuf>,
+    /// The files whose summary holds no record of what it read of the declarations (restored
+    /// from a run that did not record it, [`Workspace::restore`]): any change of the
+    /// declarations may change it.
+    unknown_reads: FxHashSet<PathBuf>,
+    /// Where the checks mark the allowance entries that allow an access, by judgment, in a
+    /// restored workspace whose run reports the unused ones ([`Workspace::restore`]).
+    allowance_uses: Option<heki_rules::allowance_uses::AllowanceUses>,
+    /// How many re-analyses [`Self::refresh_all`] may make before it stops
+    /// ([`Self::refresh_exceeded`]).
+    refresh_limit: Option<RefreshLimit>,
+    refresh_exceeded: bool,
     stats: EngineStats,
+}
+
+/// When [`Workspace::refresh_all`] stops: a run that can analyze the project from scratch
+/// instead (`heki check` restoring a workspace) stops a refresh that costs about as much.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct RefreshLimit {
+    /// The re-analyses of files it may make.
+    pub files: usize,
+    /// The rounds it may start.
+    pub rounds: usize,
+}
+
+/// The tables of a workspace that are read off its index and declarations
+/// ([`Workspace::load`], [`Workspace::restore`]).
+struct SideTables {
+    stale_writes: FxHashMap<PathBuf, BTreeSet<StaleWriteKey>>,
+    sentinel_tests: FxHashMap<PathBuf, BTreeSet<SentinelTestKey>>,
+    kept_removals: FxHashMap<PathBuf, BTreeSet<String>>,
+    import_report_files: Vec<PathBuf>,
+    class_members: BTreeSet<MemberName<String>>,
+}
+
+impl SideTables {
+    fn of(
+        env: &ProjectEnv,
+        selection: &RuleSelection,
+        reach: &ContractReach,
+        index: &ProjectIndex,
+        decls: &heki_effect::ProjectDecls,
+    ) -> Result<Self, EngineError> {
+        let stale_writes = if selection.is_enabled("MUT111") {
+            stale_writes_by_file(index, decls, &env.kb, |_| true)
+        } else {
+            FxHashMap::default()
+        };
+        let sentinel_tests = if selection.is_enabled("MUT118") {
+            index
+                .files
+                .keys()
+                .map(|path| (path.clone(), sentinel_tests_in(index, path)))
+                .filter(|(_, tests)| !tests.is_empty())
+                .collect()
+        } else {
+            FxHashMap::default()
+        };
+        let kept_removals = if kept_values(selection) {
+            index
+                .files
+                .keys()
+                .map(|path| (path.clone(), kept_removals_in(index, path)))
+                .filter(|(_, names)| !names.is_empty())
+                .collect()
+        } else {
+            FxHashMap::default()
+        };
+        let import_report_files =
+            import_report_files(env, selection, index, decls).map_err(EngineError::Rules)?;
+        let class_members = if reach.class_members {
+            (class_member_names(index).into_iter())
+                .map(MemberName::into_owned)
+                .collect()
+        } else {
+            BTreeSet::new()
+        };
+        Ok(Self {
+            stale_writes,
+            sentinel_tests,
+            kept_removals,
+            import_report_files,
+            class_members,
+        })
+    }
+}
+
+/// What the configured contracts of `cfg` read across functions.
+fn contract_reach(cfg: &heki_env::HekiConfig, selection: &RuleSelection) -> ContractReach {
+    ContractReach {
+        owners: !cfg.write_owners.is_empty()
+            || !cfg.read_owners.is_empty()
+            || !cfg.call_owners.is_empty()
+            || !cfg.invalidation.is_empty(),
+        calls: !cfg.call_owners.is_empty()
+            || cfg
+                .effect_boundaries
+                .iter()
+                .any(|b| b.forbid.iter().any(|t| t == "calls")),
+        ecosystem_calls: !cfg.effect_boundaries.is_empty(),
+        import_walks: heki_rules::walks_imports(cfg, selection),
+        class_members: heki_rules::reads_class_members(cfg),
+    }
+}
+
+/// One file of the index of a run that kept its analysis ([`Workspace::restore`]).
+pub struct RestoredFile {
+    /// Its summary, with its final facts.
+    pub summary: FileSummary,
+    /// Whether the summary holds what it read of the declarations.
+    pub summary_reads: bool,
+    /// Its text, the one the summary was made of; `None` for a module heki could not read or
+    /// parse.
+    pub text: Option<String>,
+    /// Whether it may patch `builtins` ([`ParsedFile::patches_builtins`]).
+    pub patches_builtins: bool,
+    /// What its check found; none for a module heki could not read or parse.
+    pub check: Option<RestoredCheck>,
+}
+
+/// What the check of a file of a restored run found, before the Ratchet baseline.
+pub struct RestoredCheck {
+    pub diags: Vec<Diagnostic>,
+    /// The heuristic reports of exact rules it withheld.
+    pub withheld: Vec<Diagnostic>,
+    /// What it read of the declarations; `None` when that was not recorded.
+    pub reads: Option<DeclKeys>,
+}
+
+/// What [`Workspace::restore`] takes besides the configuration: the analysis a run kept.
+pub struct Restored {
+    pub files: Vec<RestoredFile>,
+    /// Pass 1 of the declarations of the modules where it is not the projection of their
+    /// completed ones ([`DeclPasses::of_passes`]).
+    pub pass1: FxHashMap<String, std::sync::Arc<heki_effect::resolver::ModuleDecls>>,
+    /// The reports of the rules judged over the whole index, by rule and file
+    /// ([`ProjectShared::restored`]).
+    pub shared: Vec<FxHashMap<PathBuf, Vec<Diagnostic>>>,
 }
 
 /// Whether `selection` runs a rule reading the kept-value facts (`MUT101`, `MUT111`).
@@ -524,7 +680,8 @@ impl CheckReads {
         self.files.keys()
     }
 
-    /// The files whose latest check read a key of `change` (a key no check read has no id).
+    /// The files whose latest check read a key of `change` (a key no check read has no id),
+    /// and those whose reads were not recorded, when `change` is not empty.
     fn reading<'a>(&'a self, change: &DeclKeys) -> impl Iterator<Item = &'a PathBuf> + 'a {
         let table = self.ids.lock().unwrap_or_else(PoisonError::into_inner);
         let changed: Vec<u32> = table
@@ -532,19 +689,76 @@ impl CheckReads {
             .zip(Self::fields(change))
             .flat_map(|(ids, field)| field.iter().filter_map(|key| ids.get(key).copied()))
             .collect();
+        let any = !change.is_empty();
         self.files
             .iter()
-            .filter(move |(_, read)| changed.iter().any(|&id| read.contains(id)))
+            .filter(move |(_, read)| match read {
+                KeySet::All => any,
+                read => changed.iter().any(|&id| read.contains(id)),
+            })
             .map(|(path, _)| path)
+    }
+
+    /// What the latest check of the file at `path` read, by key; `None` when its reads were not
+    /// recorded or it has no check.
+    fn keys_of(&self, path: &Path) -> Option<DeclKeys> {
+        let read = self.files.get(path)?;
+        if *read == KeySet::All {
+            return None;
+        }
+        let table = self.ids.lock().unwrap_or_else(PoisonError::into_inner);
+        let mut by_id: FxHashMap<u32, (usize, &String)> = FxHashMap::default();
+        for (field, ids) in table.iter().enumerate() {
+            by_id.extend(ids.iter().map(|(key, &id)| (id, (field, key))));
+        }
+        let mut keys = DeclKeys::default();
+        let fields = Self::fields_mut(&mut keys);
+        for id in read.ids() {
+            let (field, key) = by_id[&id];
+            fields[field].insert(key.clone());
+        }
+        Some(keys)
+    }
+
+    /// [`Self::fields`], to fill.
+    fn fields_mut(keys: &mut DeclKeys) -> [&mut BTreeSet<String>; DECL_KEY_KINDS] {
+        let DeclKeys {
+            modules,
+            subclasses,
+            property_names,
+            returning_names,
+            binding_names,
+            alias_names,
+            class_facts,
+            protocols,
+            grown_globals,
+            package_paths,
+            pytest_names,
+        } = keys;
+        [
+            modules,
+            subclasses,
+            property_names,
+            returning_names,
+            binding_names,
+            alias_names,
+            class_facts,
+            protocols,
+            grown_globals,
+            package_paths,
+            pytest_names,
+        ]
     }
 }
 
 /// A set of key ids: a bitset when that is smaller (a check that read most keys), else the
-/// sorted ids.
+/// sorted ids; or every key, for a check whose reads were not recorded (a restored one a run
+/// without recording made): any change of the declarations may change it.
 #[derive(Debug, Clone, PartialEq, Eq)]
 enum KeySet {
     Sparse(Box<[u32]>),
     Dense(Box<[u64]>),
+    All,
 }
 
 impl KeySet {
@@ -568,6 +782,18 @@ impl KeySet {
             Self::Dense(bits) => bits
                 .get(id as usize / 64)
                 .is_some_and(|w| w & (1 << (id % 64)) != 0),
+            Self::All => true,
+        }
+    }
+
+    /// The ids of the set; none for [`Self::All`].
+    fn ids(&self) -> Vec<u32> {
+        match self {
+            Self::Sparse(ids) => ids.to_vec(),
+            Self::Dense(bits) => (bits.iter().enumerate())
+                .flat_map(|(i, w)| (0..64).filter(move |b| w & (1 << b) != 0).map(move |b| (i * 64 + b) as u32))
+                .collect(),
+            Self::All => Vec::new(),
         }
     }
 }
@@ -706,20 +932,7 @@ impl Workspace {
             })
             .chain(unread)
             .collect();
-        let reach = ContractReach {
-            owners: !env_cfg.write_owners.is_empty()
-                || !env_cfg.read_owners.is_empty()
-                || !env_cfg.call_owners.is_empty()
-                || !env_cfg.invalidation.is_empty(),
-            calls: !env_cfg.call_owners.is_empty()
-                || env_cfg
-                    .effect_boundaries
-                    .iter()
-                    .any(|b| b.forbid.iter().any(|t| t == "calls")),
-            ecosystem_calls: !env_cfg.effect_boundaries.is_empty(),
-            import_walks: heki_rules::walks_imports(env_cfg, &selection),
-            class_members: heki_rules::reads_class_members(env_cfg),
-        };
+        let reach = contract_reach(env_cfg, &selection);
         let example_owners = ExampleOwners::new(env_cfg);
         // Every file's text goes before propagation: only the index stays.
         let Project {
@@ -760,40 +973,13 @@ impl Workspace {
         // of files take.
         check_project(&[], &env.cfg, &env.kb, &index, &selection, &extras)
             .map_err(EngineError::Rules)?;
-        let stale_writes = if selection.is_enabled("MUT111") {
-            stale_writes_by_file(&index, decls.completed(), &env.kb, |_| true)
-        } else {
-            FxHashMap::default()
-        };
-        let sentinel_tests = if selection.is_enabled("MUT118") {
-            index
-                .files
-                .keys()
-                .map(|path| (path.clone(), sentinel_tests_in(&index, path)))
-                .filter(|(_, tests)| !tests.is_empty())
-                .collect()
-        } else {
-            FxHashMap::default()
-        };
-        let kept_removals = if kept_values(&selection) {
-            index
-                .files
-                .keys()
-                .map(|path| (path.clone(), kept_removals_in(&index, path)))
-                .filter(|(_, names)| !names.is_empty())
-                .collect()
-        } else {
-            FxHashMap::default()
-        };
-        let import_report_files = import_report_files(&env, &selection, &index, decls.completed())
-            .map_err(EngineError::Rules)?;
-        let class_members = if reach.class_members {
-            (class_member_names(&index).into_iter())
-                .map(MemberName::into_owned)
-                .collect()
-        } else {
-            BTreeSet::new()
-        };
+        let SideTables {
+            stale_writes,
+            sentinel_tests,
+            kept_removals,
+            import_report_files,
+            class_members,
+        } = SideTables::of(&env, &selection, &reach, &index, decls.completed())?;
         let stats = EngineStats {
             indexed_files: index.files.len(),
             ..EngineStats::default()
@@ -827,10 +1013,233 @@ impl Workspace {
                 rows_moved: false,
                 reach,
                 stale: FxHashSet::default(),
+                unknown_reads: FxHashSet::default(),
+                allowance_uses: None,
+                refresh_limit: None,
+                refresh_exceeded: false,
                 stats,
             },
             errors,
         ))
+    }
+
+    /// The workspace [`Self::load`] would make of the files `restored` holds, from what a run
+    /// over them kept (`heki check`'s cache): `env`, `selection`, `snapshot`, and `facts` are
+    /// those of that run, which compared with no Ratchet baseline, and `paths` the directories
+    /// it walked. The facts that run did not record what they read of the declarations for
+    /// depend on any change of them ([`RestoredFile::summary_reads`], [`RestoredCheck::reads`]).
+    /// With `allowance_uses` (attributed), the checks mark the allowance entries they use, by
+    /// judgment. `texts` gives the text of every file.
+    #[allow(clippy::too_many_arguments)]
+    pub fn restore(
+        env: ProjectEnv,
+        paths: &[PathBuf],
+        selection: RuleSelection,
+        snapshot: Option<SummarySnapshot>,
+        facts: Facts,
+        restored: Restored,
+        allowance_uses: Option<heki_rules::allowance_uses::AllowanceUses>,
+        texts: &RunTexts<'_>,
+    ) -> Result<Self, EngineError> {
+        let Restored {
+            files: restored_files,
+            pass1,
+            shared,
+        } = restored;
+        let exclude = exclude_set(&env.cfg).map_err(EngineError::Project)?;
+        let IndexFacts {
+            contracts,
+            typed_writes,
+            opt_in,
+        } = IndexFacts::of(facts, &env.cfg, &env.kb, &selection).map_err(EngineError::Rules)?;
+        let mut files = BTreeMap::new();
+        let mut summaries = Vec::with_capacity(restored_files.len());
+        let mut checks = Vec::new();
+        let (mut patching_builtins, mut unknown_reads) = (FxHashSet::default(), FxHashSet::default());
+        for file in restored_files {
+            let path = file.summary.path.clone();
+            let meta = FileMeta {
+                module_name: file.summary.module_name.clone(),
+                shown_places: (file.text.as_deref())
+                    .map_or_else(Vec::new, |text| shown_places(&file.summary, text)),
+                example_digest: 0,
+                text_digest: file.text.as_deref().map(text_digest),
+            };
+            files.insert(path.clone(), meta);
+            if file.patches_builtins {
+                patching_builtins.insert(path.clone());
+            }
+            if !file.summary_reads {
+                unknown_reads.insert(path.clone());
+            }
+            checks.extend(file.check.map(|check| (path, check)));
+            summaries.push(file.summary);
+        }
+        // The declarations in the order the load's are made in: the owner of a module name
+        // several files share last.
+        summaries.sort_by(|a, b| {
+            heki_effect::module_precedence(&a.path).cmp(&heki_effect::module_precedence(&b.path))
+        });
+        let decls = DeclPasses::of_passes(summaries.iter().map(|f| f.decls.clone()), &pass1);
+        let index = ProjectIndex::of_propagated(summaries, contracts, typed_writes, opt_in);
+        // What the summaries read of the rows of the contracts' sources, read again: the rows
+        // of the restored declarations are those the summaries were made with.
+        index.read_contract_rows(decls.completed());
+        let reach = contract_reach(&env.cfg, &selection);
+        let example_owners = ExampleOwners::new(&env.cfg);
+        if let Some(owners) = &example_owners {
+            let digests = example_digests(owners, &index);
+            for (path, meta) in &mut files {
+                meta.example_digest = digests.get(path.as_path()).copied().unwrap_or(0);
+            }
+        }
+        let tables = SideTables::of(&env, &selection, &reach, &index, decls.completed())?;
+        let mut ws = Self {
+            env,
+            selection,
+            snapshot,
+            baseline: None,
+            walked: paths.to_vec(),
+            exclude,
+            files,
+            index,
+            decls,
+            project_shared: ProjectShared::default(),
+            shared_before: None,
+            shown: FxHashMap::default(),
+            chain_reports: FxHashSet::default(),
+            example_owners,
+            example_reports: FxHashSet::default(),
+            withheld: FxHashMap::default(),
+            check_reads: CheckReads::default(),
+            patching_builtins,
+            class_members: tables.class_members,
+            stale_writes: tables.stale_writes,
+            sentinel_tests: tables.sentinel_tests,
+            kept_removals: tables.kept_removals,
+            import_report_files: tables.import_report_files,
+            import_targets_moved: false,
+            rows_moved: false,
+            reach,
+            stale: FxHashSet::default(),
+            unknown_reads,
+            allowance_uses,
+            refresh_limit: None,
+            refresh_exceeded: false,
+            stats: EngineStats::default(),
+        };
+        ws.stats.indexed_files = ws.index.files.len();
+        let extras = ws.check_extras(texts);
+        let (env, index) = (&ws.env, &ws.index);
+        let project_shared =
+            ProjectShared::restored(shared, &env.cfg, &env.kb, index, &ws.selection, &extras);
+        drop(extras);
+        ws.project_shared = project_shared.ok_or(EngineError::Restore)?;
+        for (path, check) in checks {
+            let RestoredCheck {
+                diags,
+                withheld,
+                reads,
+            } = check;
+            let reads = match reads {
+                Some(keys) => ws.check_reads.intern(&keys),
+                None => KeySet::All,
+            };
+            let checked = ws.checked_from(&path, diags, withheld, reads);
+            ws.take_check(&path, checked);
+        }
+        Ok(ws)
+    }
+
+    /// What a check of the file at `path` that found `diags` and withheld `withheld` (both
+    /// before the Ratchet baseline) keeps, having read `reads`.
+    fn checked_from(
+        &self,
+        path: &Path,
+        diags: Vec<Diagnostic>,
+        withheld: Vec<Diagnostic>,
+        reads: KeySet,
+    ) -> Checked {
+        let found = || diags.iter().chain(&withheld);
+        let chains = found().any(|d| CHAIN_RULES.contains(&d.rule_code.as_str()));
+        let examples = found().any(|d| EXAMPLE_RULES.contains(&d.rule_code.as_str()));
+        let shown = (diags.iter().flat_map(|d| &d.related))
+            .filter(|r| r.path != path)
+            .map(|r| r.path.clone())
+            .collect();
+        Checked {
+            diags,
+            reads,
+            chains,
+            examples,
+            withheld,
+            shown,
+        }
+    }
+
+    /// Stop [`Self::refresh_all`] past `limit` ([`Self::refresh_exceeded`]).
+    pub fn limit_refresh(&mut self, limit: RefreshLimit) {
+        self.refresh_limit = Some(limit);
+    }
+
+    /// Whether a refresh stopped at its limit ([`Self::limit_refresh`]): the workspace is out of
+    /// date.
+    pub fn refresh_exceeded(&self) -> bool {
+        self.refresh_exceeded
+    }
+
+    /// The summary of the file at `path` in the index.
+    pub fn summary(&self, path: &Path) -> Option<&FileSummary> {
+        self.index.files.get(path)
+    }
+
+    /// Whether the summary of the file at `path` holds what it read of the declarations.
+    pub fn summary_reads_known(&self, path: &Path) -> bool {
+        !self.unknown_reads.contains(path)
+    }
+
+    /// What the latest check of the file at `path` read of the declarations; `None` when that
+    /// was not recorded or it has no check.
+    pub fn check_reads(&self, path: &Path) -> Option<DeclKeys> {
+        self.check_reads.keys_of(path)
+    }
+
+    /// Pass 1 of the declarations of the module `name`, when it is not the projection of its
+    /// completed ones ([`DeclPasses::of_passes`]).
+    pub fn pass1_differing(&self, name: &str) -> Option<std::sync::Arc<heki_effect::resolver::ModuleDecls>> {
+        self.decls.pass1_of(name)
+    }
+
+    /// Whether the file at `path` may patch `builtins`.
+    pub fn patches_builtins(&self, path: &Path) -> bool {
+        self.patching_builtins.contains(path)
+    }
+
+    /// The reports of the rules judged over the whole index in the current state, by rule and
+    /// file ([`ProjectShared::reports_by_file`]); none when it is not judged.
+    pub fn shared_reports(&self) -> Option<Vec<heki_rules::FileReports<'_>>> {
+        self.project_shared.reports_by_file()
+    }
+
+    /// Where the checks marked the allowance entries ([`Self::restore`]).
+    pub fn allowance_uses(&self) -> Option<&heki_rules::allowance_uses::AllowanceUses> {
+        self.allowance_uses.as_ref()
+    }
+
+    /// Why the workspace no longer stands for the project and is loaded again: a switch of the
+    /// module layout (`src/__init__.py` or a root `__init__.py` appearing or disappearing
+    /// changes every module name under it), or an edit that moved the rows of a source a
+    /// function table of the summaries read ([`Self::rows_moved`]).
+    pub fn reload_cause(&self) -> Option<&'static str> {
+        if heki_effect::resolver::ModuleLayout::detect(&self.env.root, &self.env.cfg)
+            != self.env.layout
+        {
+            Some("the module layout changed")
+        } else if self.rows_moved {
+            Some("the rows of a contract source moved")
+        } else {
+            None
+        }
     }
 
     pub fn stats(&self) -> &EngineStats {
@@ -893,7 +1302,7 @@ impl Workspace {
     /// the check read of the declarations.
     fn check(&mut self, parsed: &ParsedFile, texts: &RunTexts<'_>) -> Vec<Diagnostic> {
         let checked = self.checked(parsed, texts);
-        self.take_check(&parsed.path, checked)
+        self.take_check(&parsed.path, checked).0
     }
 
     /// What [`Self::check`] finds against the current state, without changing it: files are
@@ -927,7 +1336,7 @@ impl Workspace {
         let examples = diags
             .iter()
             .any(|d| EXAMPLE_RULES.contains(&d.rule_code.as_str()));
-        let withheld = self.selection.withhold_heuristic(&mut diags);
+        let withheld = self.selection.take_heuristic(&mut diags);
         let shown = diags
             .iter()
             .flat_map(|d| &d.related)
@@ -949,8 +1358,8 @@ impl Workspace {
     }
 
     /// Keep what a check of the file at `path` found, and give its diagnostics as
-    /// [`Self::check`] does.
-    fn take_check(&mut self, path: &Path, checked: Checked) -> Vec<Diagnostic> {
+    /// [`Self::check`] does, and the heuristic reports it withheld.
+    fn take_check(&mut self, path: &Path, checked: Checked) -> (Vec<Diagnostic>, Vec<Diagnostic>) {
         let Checked {
             diags,
             reads,
@@ -973,11 +1382,12 @@ impl Workspace {
         if withheld.is_empty() {
             self.withheld.remove(path);
         } else {
-            self.withheld.insert(path.to_path_buf(), withheld);
+            self.withheld
+                .insert(path.to_path_buf(), FoldedCount::of(&withheld));
         }
         self.shown.insert(path.to_path_buf(), shown);
         self.check_reads.insert(path.to_path_buf(), reads);
-        diags
+        (diags, withheld)
     }
 
     /// What the checks of files against the current index are given besides it.
@@ -994,7 +1404,7 @@ impl Workspace {
                 modules: &self.env.layout,
             },
             runtime: self.env.runtime,
-            allowance_uses: None,
+            allowance_uses: self.allowance_uses.as_ref(),
             project_shared: Some(&self.project_shared),
         }
     }
@@ -1090,6 +1500,9 @@ impl Workspace {
             .filter(|f| f.decl_reads.intersects(change))
             .map(|f| f.path.clone())
             .collect();
+        if !change.is_empty() {
+            out.extend(self.unknown_reads.iter().cloned());
+        }
         out.extend(self.check_reads.reading(change).cloned());
         out.into_iter().collect()
     }
@@ -1398,6 +1811,8 @@ impl Workspace {
                 &mut self.decls,
             ),
         };
+        // The new summary records what it read of the declarations.
+        self.unknown_reads.remove(&parsed.path);
         let places = self
             .index
             .files
@@ -1655,6 +2070,7 @@ impl Workspace {
             return EditOutcome {
                 diagnostics: self.check(&parsed, texts),
                 affected: Vec::new(),
+                ..EditOutcome::default()
             };
         }
         let (outcome, update) = self.analyze(path, text, texts);
@@ -1701,6 +2117,7 @@ impl Workspace {
                     let outcome = EditOutcome {
                         diagnostics: self.file_report(&e),
                         affected: self.replace_file(path, Some(unread), true, texts),
+                        ..EditOutcome::default()
                     };
                     return (outcome, None);
                 }
@@ -1711,6 +2128,7 @@ impl Workspace {
         let outcome = EditOutcome {
             diagnostics: Vec::new(),
             affected,
+            ..EditOutcome::default()
         };
         (outcome, Some(update))
     }
@@ -1730,6 +2148,7 @@ impl Workspace {
                 let outcome = EditOutcome {
                     diagnostics: self.file_report(&e),
                     affected: self.unreadable(path, texts),
+                    ..EditOutcome::default()
                 };
                 return (outcome, None);
             }
@@ -1738,6 +2157,7 @@ impl Workspace {
         let outcome = EditOutcome {
             diagnostics: self.check(&parsed, texts),
             affected,
+            ..EditOutcome::default()
         };
         (outcome, Some(update))
     }
@@ -1838,8 +2258,18 @@ impl Workspace {
         let mut speculated: FxHashMap<PathBuf, Option<Speculated>> = FxHashMap::default();
         let mut wave = threads;
         let restart = most.min(2);
+        let mut rounds = 0;
         loop {
+            rounds += 1;
+            if self.refresh_limit.is_some_and(|l| rounds > l.rounds) {
+                self.refresh_exceeded = true;
+                return out;
+            }
             while let Some(path) = queue.pop_first() {
+                if self.refresh_limit.is_some_and(|l| out.len() >= l.files) {
+                    self.refresh_exceeded = true;
+                    return out;
+                }
                 // What a wave holds counts the files left of the waves before it.
                 if !speculated.contains_key(&path) {
                     let room = wave.saturating_sub(speculated.len() + 1);
@@ -1885,6 +2315,7 @@ impl Workspace {
                         error.kind.is_report().then(|| EditOutcome {
                             diagnostics: self.file_report(&error),
                             affected: Vec::new(),
+                            ..EditOutcome::default()
                         })
                     }
                     Source::Gone => {
@@ -1911,19 +2342,24 @@ impl Workspace {
         }
         self.judge_shared(&[], texts);
         let this = &*self;
-        let checked: Vec<(PathBuf, Checked)> = (unchecked.into_par_iter())
+        let checked: Vec<(PathBuf, Checked, UnitFacts)> = (unchecked.into_par_iter())
             .map(|(path, text)| {
                 let parsed = (this.parse(&path, &text)).expect("the round parsed this text");
                 let checked = this.checked(&parsed, texts);
-                (path, checked)
+                let unit = UnitFacts {
+                    functions: parsed.analysis.ir.functions.len(),
+                    imported: heki_rules::project::imported_modules(&parsed).collect(),
+                };
+                (path, checked, unit)
             })
             .collect();
-        for (path, checked) in checked {
-            let diagnostics = self.take_check(&path, checked);
+        for (path, checked, unit) in checked {
+            let (diagnostics, withheld) = self.take_check(&path, checked);
             let outcome = out.get_mut(&path).and_then(Option::as_mut);
-            outcome
-                .expect("a file the round re-analyzed has an outcome")
-                .diagnostics = diagnostics;
+            let outcome = outcome.expect("a file the round re-analyzed has an outcome");
+            outcome.diagnostics = diagnostics;
+            outcome.withheld = withheld;
+            outcome.unit = Some(unit);
         }
         out
     }
@@ -1987,6 +2423,7 @@ impl Workspace {
         self.example_reports.remove(path);
         self.withheld.remove(path);
         self.check_reads.remove(path);
+        self.unknown_reads.remove(path);
         let named_examples = self.files.get(path).is_some_and(|m| m.example_digest != 0);
         let module_name = match &unread {
             Some(m) => {
@@ -2075,7 +2512,7 @@ impl Workspace {
             for checked in checked {
                 match checked {
                     Ok((checked, path)) => {
-                        let d = self.take_check(&path, checked);
+                        let (d, _) = self.take_check(&path, checked);
                         out.insert(path, d);
                     }
                     Err(e) if e.kind.is_report() => {
