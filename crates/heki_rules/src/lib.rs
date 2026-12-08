@@ -1744,6 +1744,10 @@ enum ProjectRun {
     Shared(ProjectRule),
 }
 
+/// The reports of one rule judged over the whole index, by file in path order
+/// ([`ProjectShared::reports_by_file`]).
+pub type FileReports<'a> = Vec<(&'a Path, &'a [Diagnostic])>;
+
 /// The reports of the [`ProjectRun::Shared`] rules (in the table's order) by file.
 type SharedReports = Vec<Result<FxHashMap<PathBuf, Vec<Diagnostic>>, RuleConfigError>>;
 
@@ -1847,7 +1851,7 @@ impl ProjectShared {
     /// The reports of the rules judged over the whole index, by rule in the table's order and
     /// by file in path order, positioned in no file's lines. None when not judged or when a
     /// rule's configuration is invalid.
-    pub fn reports_by_file(&self) -> Option<Vec<Vec<(&Path, &[Diagnostic])>>> {
+    pub fn reports_by_file(&self) -> Option<Vec<FileReports<'_>>> {
         let judged = self.kept.get()?;
         let lists = judged.reports.iter().map(|reports| {
             let by_file = reports.as_ref().ok()?;
