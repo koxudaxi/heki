@@ -2085,11 +2085,10 @@ def make() -> object:
         "`make` reads `app.domain.orders.models` by value, inside `app.domain.orders`, which is \
          entered through `app.domain.orders` only, a forbidden import of `domain-packages`"
     );
-    let helps: Vec<Value> = diagnostics(&p).iter().map(|d| d["help"].clone()).collect();
-    assert_eq!(
-        helps,
-        [json!("import from the package, not from its modules"); 4]
-    );
+    let helps: Vec<String> = (diagnostics(&p).iter())
+        .map(|d| d["help"].as_str().unwrap().to_owned())
+        .collect();
+    assert_eq!(helps, ["import from the package, not from its modules"; 4]);
 }
 
 /// `entry-packages` beside `<private>` in one contract: an import breaking both is one report,

@@ -530,7 +530,7 @@ impl ImportContract<'_> {
 
     /// The entry package that `breach`, a break by an `entry-packages` entry, names for the
     /// module `name` that `importer` imports.
-    fn entered<'n>(&self, name: &'n str, breach: &Breach, importer: &str) -> Option<&'n str> {
+    fn entered<'n>(&self, name: &'n str, breach: &Breach, importer: &'n str) -> Option<&'n str> {
         let (_, position) = breach.entry?;
         let ImportPattern::Entry(part) = &self.forbidden.patterns[self.entries_from + position]
         else {
@@ -825,7 +825,7 @@ impl<'c> ImportContracts<'c> {
         let listed = (contract.allowed.patterns.iter().enumerate()).filter(|(_, p)| match p {
             ImportPattern::Group(g) => g.matches(module),
             ImportPattern::Name { .. } => p.names(module),
-            ImportPattern::Module(_) => false,
+            ImportPattern::Module(_) | ImportPattern::Entry(_) => false,
         });
         let indexed = (matched.iter()).filter(|m| m.contract == c && m.side == Side::Allowed);
         let mut allowing =

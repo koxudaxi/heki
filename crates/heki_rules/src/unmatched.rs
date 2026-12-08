@@ -335,7 +335,7 @@ impl Key<'_> {
 /// either way, and is not validated.
 fn judged_keys<'c>(config: &'c HekiConfig, selection: &RuleSelection) -> Vec<Key<'c>> {
     use Definition::{CallTarget, Class, Exempt, Function, Scope};
-    use Shape::{Attribute, Definition as Def, Module, ModulePair, Producer};
+    use Shape::{Attribute, Definition as Def, Module, ModulePair, Package, Producer};
     fn push<'c>(
         out: &mut Vec<Key<'c>>,
         (index, name): (usize, &str),
