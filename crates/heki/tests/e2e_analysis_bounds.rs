@@ -25,8 +25,9 @@
 //! wide class graph, a long chain of bases, or hundreds of parameters, the classes thousands of
 //! `raise` statements construct, the marks the class bodies around many nested methods pass on
 //! to them, the receivers constructors inject, handed down a long chain of helpers, and the
-//! re-exports and bases the declaration reader follows through library stubs, and the namespaces
-//! of a Python environment library types read.
+//! re-exports and bases the declaration reader follows through library stubs, the namespaces
+//! of a Python environment library types read, and the files a run restoring a kept analysis
+//! analyzes again.
 //!
 //! A shape's cost is counted, not timed: `heki check --walk-steps` writes the steps of each
 //! owner's walks (as `scripts/check_walk_shapes.py` reads them), and a shape is compared with the
@@ -15490,4 +15491,72 @@ fn entry_packages_judge_a_deep_chain_of_packages_per_import() {
     assert_eq!(reports.len(), importers);
     let message = reports[0]["message"].as_str().unwrap();
     assert!(message.contains(", inside `d.p0`, "), "{message}");
+}
+
+/// A hub module and `leaves` modules importing it, calling its blocking function.
+fn hub_and_leaves(leaves: usize) -> Project {
+    let p = Project::new("restore_bound");
+    p.write("pkg/__init__.py", "").write(
+        "pkg/hub.py",
+        "import time\n\n\ndef wait() -> None:\n    time.sleep(1)\n\n\ndef quick() -> int:\n    return 1\n",
+    );
+    for i in 0..leaves {
+        p.write(
+            &format!("pkg/leaf_{i}.py"),
+            &format!("from pkg.hub import quick, wait\n\n\nasync def run_{i}() -> int:\n    wait()\n    return quick()\n"),
+        );
+    }
+    p
+}
+
+/// `heki check` in the project with the cache in `cache`: what it prints, and the way it took
+/// (`HEKI_CACHE_TRACE`). It must print what a run with no cache prints.
+fn check_restoring(p: &Project, cache: &Path) -> ((i32, String, String), String) {
+    let args = ["check", "--output-format", "json", "."];
+    let (code, out, err) = common::output(
+        common::heki_command()
+            .args(args)
+            .current_dir(&p.dir)
+            .env_remove("HEKI_NO_CACHE")
+            .env("HEKI_CACHE_DIR", cache)
+            .env("HEKI_CACHE_TRACE", "1"),
+    );
+    let (way, err): (Vec<&str>, Vec<&str>) =
+        (err.split_inclusive('\n')).partition(|l| l.starts_with("heki cache: "));
+    let found = (code, out, err.concat());
+    let cold = common::output(common::heki_command().args(args).current_dir(&p.dir));
+    assert_eq!(found, cold);
+    (found, way.concat().trim_end().to_owned())
+}
+
+/// A run restoring the kept analysis analyzes again the files a change reaches, up to a quarter
+/// of the project (at least 32 files), and the whole project past that: an edit of a hub every
+/// module reads costs one analysis of the project, not one per reached file on top of the
+/// restore. An edit of one leaf restores the rest.
+#[test]
+fn a_restored_run_analyzes_the_whole_project_past_its_share_of_files() {
+    let leaves = 256;
+    let p = hub_and_leaves(leaves);
+    let cache = p.dir.join("cache");
+    let ((code, out, _), way) = check_restoring(&p, &cache);
+    assert_eq!(way, "heki cache: cold (no run with these settings)");
+    let reports: Vec<Value> = serde_json::from_str(&out).unwrap();
+    assert_eq!(code, 1, "{out}");
+    assert!(reports.iter().all(|d| d["rule_code"] == "EFF101"), "{out}");
+
+    p.write(
+        "pkg/leaf_7.py",
+        "from pkg.hub import quick, wait\n\n\nasync def run_7() -> int:\n    return quick()\n",
+    );
+    let (_, way) = check_restoring(&p, &cache);
+    assert!(way.starts_with("heki cache: warm ("), "{way}");
+
+    p.write(
+        "pkg/hub.py",
+        "import time\n\n\ndef wait() -> None:\n    time.sleep(1)\n\n\ndef quick() -> str:\n    return \"1\"\n",
+    );
+    let (_, way) = check_restoring(&p, &cache);
+    assert_eq!(way, "heki cache: cold (the change reaches too many files)");
+    let (_, way) = check_restoring(&p, &cache);
+    assert_eq!(way, "heki cache: hit");
 }
