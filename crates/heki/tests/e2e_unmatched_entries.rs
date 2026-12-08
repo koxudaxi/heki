@@ -1183,7 +1183,7 @@ ignored-imports = [
 
 [[tool.heki.import-boundaries]]
 name = "forbidden"
-forbidden-imports = ["pkg.store", "pkg.gone_forbidden"]
+forbidden-imports = ["pkg.store", "pkg.gone_forbidden", "requests.sessions"]
 entry-packages = ["pkg", "pkg.zz", "pkg.store", "pkg.gone_entry.*"]
 "#;
 
@@ -1191,10 +1191,11 @@ entry-packages = ["pkg", "pkg.zz", "pkg.store", "pkg.gone_entry.*"]
 /// first name is a module of the project: an effect boundary's read and call targets and
 /// allowed callees, the producers of `readonly-returns` (a function or an attribute), and the
 /// module patterns of `import-boundaries` (each side of an `ignored-imports` pair, a namespace
-/// package naming a module). `sys.platform`, `Absent.nothing`, `<stdlib>`, and `tests.*` are not
-/// judged. An `entry-packages` entry is judged whatever its first name, as a package with a
-/// module below it: a package or a namespace package with a module below it is one, a module is
-/// not. A baseline records none of them and hides none.
+/// package naming a module). `sys.platform`, `Absent.nothing`, `<stdlib>`, `tests.*`, and a
+/// forbidden third-party module the project never imports are not judged. An `entry-packages`
+/// entry is judged whatever its first name, as a package with a module below it: a package or a
+/// namespace package with a module below it is one, a module is not. A baseline records none of
+/// them and hides none.
 #[test]
 fn entries_whose_first_name_is_a_project_module_are_judged() {
     let p = braces_project(
