@@ -7843,8 +7843,8 @@ def fill(items: list[int]) -> None:
 
 ```console
 $ heki check --output-format concise
-a.py:3:29: inline-suppression [warning] `# heki: ignore[OPT121]` suppresses heki rules inline
-a.py:4:30: inline-suppression [warning] `# noqa` suppresses heki rules inline
+a.py:3:29: inline-suppression [error] `# heki: ignore[OPT121]` suppresses heki rules inline
+a.py:4:30: inline-suppression [error] `# noqa` suppresses heki rules inline
 ```
 
 - A `# heki: ignore`, with or without codes, a bare `# noqa`, and a `# noqa:` list that names a

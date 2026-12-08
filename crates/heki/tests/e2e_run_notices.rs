@@ -109,6 +109,26 @@ fn text_and_json_output_keep_the_reports_on_stdout_and_the_notices_on_stderr() {
         stderr.contains("Found 0 diagnostic(s) in 2 file(s); the errors above fail the run."),
         "{stderr}"
     );
+    // A file it cannot read adds its count, and the notices still fail the run.
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        p.write("pkg/locked.py", "x = 1\n");
+        let locked = p.dir.join("pkg/locked.py");
+        std::fs::set_permissions(&locked, std::fs::Permissions::from_mode(0o000)).unwrap();
+        // A process that reads every file anyway (root) cannot see the failure.
+        if std::fs::read(&locked).is_err() {
+            let (code, _, stderr) = p.heki(&["check", "--no-cache", "--output-format", "concise"]);
+            assert_eq!(code, 2, "{stderr}");
+            assert!(
+                stderr.contains(
+                    "Found 0 diagnostic(s) in 2 file(s); 1 file(s) could not be analyzed, \
+                     and the errors above fail the run."
+                ),
+                "{stderr}"
+            );
+        }
+    }
 }
 
 #[test]

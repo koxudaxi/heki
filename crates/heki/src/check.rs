@@ -2353,8 +2353,13 @@ fn summary(
             "No reports in or through {touched} touched file(s) ({files} file(s) analyzed)."
         ),
         (0, 0, true, _) => format!("Found 0 {what} {scope}; the errors above fail the run."),
-        (0, errors, false, _) => {
-            format!("Found 0 {what} {scope}; {errors} file(s) could not be analyzed.")
+        (0, errors, failed, _) => {
+            let notices = if failed {
+                ", and the errors above fail the run"
+            } else {
+                ""
+            };
+            format!("Found 0 {what} {scope}; {errors} file(s) could not be analyzed{notices}.")
         }
         (found, errors, _, _) => {
             let unanalyzed = match errors {
