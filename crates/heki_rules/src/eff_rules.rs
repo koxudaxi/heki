@@ -1558,7 +1558,7 @@ impl ScopeIndex {
     }
 
     /// Whether the scopes of the boundary at `place` hold `key`.
-    fn holds(&self, place: usize, key: &FuncKey) -> bool {
+    fn scope_holds(&self, place: usize, key: &FuncKey) -> bool {
         if let Some(bits) = self.held.borrow().get(key) {
             return bits[place / 64] >> (place % 64) & 1 != 0;
         }
@@ -1580,8 +1580,9 @@ impl ScopeIndex {
         tried.sort_unstable();
         tried.dedup();
         let mut bits = vec![0u64; self.contracts.len().div_ceil(64)].into_boxed_slice();
+        // Named through its type: `Boundary::in_scope` reads this index.
         for place in tried {
-            if self.contracts[place].in_scope(key) {
+            if BoundaryContract::in_scope(&self.contracts[place], key) {
                 bits[place / 64] |= 1 << (place % 64);
             }
         }
@@ -1592,7 +1593,7 @@ impl ScopeIndex {
 impl<'r> Boundary<'r> {
     /// [`BoundaryContract::in_scope`], from the check's [`ScopeIndex`].
     fn in_scope(&self, key: &FuncKey) -> bool {
-        self.scopes_held.holds(self.place, key)
+        self.scopes_held.scope_holds(self.place, key)
     }
 
     /// Whether `allowed-callees` names the project function `key`, or an `exempt-decorators`

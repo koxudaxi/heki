@@ -1784,8 +1784,11 @@ pub(crate) struct ContractClasses {
     by_last: FxHashMap<String, Vec<usize>>,
     /// The classes each pattern names (ascending indices into `list`), by its module part and
     /// its name.
-    named: Mutex<FxHashMap<(Option<String>, String), Arc<[usize]>>>,
+    named: Mutex<FxHashMap<PatternText, Arc<[usize]>>>,
 }
+
+/// The module part (when it has one) and the name of a class pattern.
+type PatternText = (Option<String>, String);
 
 impl std::ops::Deref for ContractClasses {
     type Target = [ContractClass];
