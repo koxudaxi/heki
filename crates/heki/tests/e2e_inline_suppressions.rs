@@ -334,6 +334,142 @@ fn next_line_range_and_file_level_comments_are_judged_where_they_reach() {
     );
 }
 
+/// A range in a module body reaches the definitions up to the comment that ends it: Ruff's
+/// `enable` with its codes, or pylint's `enable` of its messages. pylint's `disable-next` silences
+/// the line below it whatever it holds, and its `disable=all` skips the whole file.
+#[test]
+fn ranges_end_at_their_enable_and_pylint_reads_the_next_line_and_the_file() {
+    let closed = "# ruff: disable[E402]\nimport os\n# ruff: enable[E402]\n# pylint: disable=wrong-import-position\nimport re\n# pylint: enable=wrong-import-position\n\n\ndef build():\n    return os, re\n";
+    let open = "# ruff: disable[E402]\nimport os\n\n\ndef build():\n    return os\n";
+    let below = "# pylint: disable-next=too-many-locals\n\ndef build():\n    return 1\n";
+    let whole = "def f():\n    x = 1  # pylint: disable=all\n    return x\n";
+    let files = [
+        ("pkg/closed.py", closed),
+        ("pkg/open.py", open),
+        ("pkg/below.py", below),
+        ("pkg/whole.py", whole),
+    ];
+    let scoped = |scopes: &str| {
+        let lint = format!(
+            "[tool.heki.lint.inline-suppressions]\ndeny = [\"linters\"]\n\n[[tool.heki.lint.inline-suppressions.allow]]\ntools = [\"linters\"]\nscopes = [{scopes}]\n"
+        );
+        let p = project("inline_range_ends", &lint, &files);
+        reports(&p)
+    };
+    let shown = |reports: &[Value]| -> Vec<(String, u64, String)> {
+        (reports.iter())
+            .map(|d| {
+                (
+                    d["path"].as_str().unwrap().to_owned(),
+                    d["line"].as_u64().unwrap(),
+                    d["qualname"].as_str().unwrap().to_owned(),
+                )
+            })
+            .collect()
+    };
+    let at = |path: &str, line: u64| (format!("pkg/{path}.py"), line, "<module>".to_owned());
+    let modules = scoped(
+        "\"pkg.closed:<module>\", \"pkg.open:<module>\", \"pkg.below:build\", \"pkg.whole:f\"",
+    );
+    // The closed ranges reach no definition. The open one reaches `build`, the `disable-next`
+    // the blank line below it, and `disable=all` the whole file.
+    assert_eq!(
+        shown(&modules),
+        [at("below", 1), at("open", 1), at("whole", 2)]
+    );
+    let whole_file = modules
+        .iter()
+        .find(|d| d["path"] == "pkg/whole.py")
+        .unwrap();
+    assert_eq!(
+        whole_file["message"],
+        "`# pylint: disable=all` suppresses linter reports in the whole file"
+    );
+    assert_eq!(
+        shown(&scoped(
+            "\"pkg.closed:<module>\", \"pkg.open:<module>\", \"pkg.open:build\", \"pkg.below:<module>\", \"pkg.whole:<module>\""
+        )),
+        []
+    );
+}
+
+/// The spellings another tool reads that differ from the common ones: a blank before the colon
+/// of `# noqa`, Ruff codes written together, pylint pragmas with several actions or after
+/// another directive, and bandit tests followed by punctuation. `# heki: ignore[*]` is bare.
+#[test]
+fn every_spelling_a_tool_reads_is_judged_with_the_codes_it_reads() {
+    let source = "\
+# ruff: noqa: F401F841
+import os  # noqa : F401
+import re  # pylint: enable=unused-variable disable=unused-import
+import ast  # type: ignore  pylint: enable=unused-import
+import sys  # noqa: F401F841
+import abc  # nosec B403: imported for the test
+x = 1  # heki: ignore[*]
+";
+    let denied = "[tool.heki.lint.inline-suppressions]\n";
+    let p = project("inline_spellings", denied, &[("pkg/spell.py", source)]);
+    let module = |line: u64, target: &str| (line, target.to_owned(), "<module>".to_owned());
+    assert_eq!(
+        found(&reports(&p)),
+        [
+            module(1, "# ruff: noqa: F401, F841"),
+            module(2, "# noqa: F401"),
+            module(3, "# pylint: disable=unused-import"),
+            module(4, "# type: ignore"),
+            module(5, "# noqa: F401F841"),
+            module(6, "# nosec B403"),
+            module(7, "# heki: ignore[*]"),
+        ]
+    );
+    let tables = "\
+[[tool.heki.lint.inline-suppressions.allow]]
+tools = [\"linters\"]
+codes = [\"F401\", \"unused-import\"]
+
+[[tool.heki.lint.inline-suppressions.allow]]
+tools = [\"linters\"]
+codes = [\"f841\", \"b403\"]
+
+[[tool.heki.lint.inline-suppressions.allow]]
+tools = [\"heki\"]
+codes = [\"*\"]
+
+[[tool.heki.lint.inline-suppressions.allow]]
+tools = [\"type-ignore\"]
+codes = [\"Import-Untyped\"]
+";
+    let p = project(
+        "inline_spellings_allowed",
+        &format!("{denied}\n{tables}"),
+        &[("pkg/spell.py", source)],
+    );
+    let left = reports(&p);
+    assert_eq!(lines(&left), [4, 7]);
+    // A code in the help is written as its tool reads it, and `*` is no code a comment names.
+    assert_eq!(
+        left[0]["help"],
+        "here only `import-untyped` is allowed: `# type: ignore[import-untyped]`"
+    );
+    assert_eq!(
+        left[1]["help"],
+        "move the exception to the baseline: remove the comment and run `heki check --update-baseline`"
+    );
+    let bandit =
+        "[[tool.heki.lint.inline-suppressions.allow]]\ntools = [\"bandit\"]\ncodes = [\"b101\"]\n";
+    let p = project(
+        "inline_spellings_bandit",
+        &format!("{denied}deny = [\"bandit\"]\n\n{bandit}"),
+        &[("pkg/spell.py", source)],
+    );
+    let left = reports(&p);
+    assert_eq!(lines(&left), [6]);
+    assert_eq!(
+        left[0]["help"],
+        "here only `B101` is allowed: `# nosec B101`"
+    );
+}
+
 /// `codes`: a comment is allowed when the tables allowing its tool there allow every code it
 /// names, and a bare one only by a table without `codes`; the help names what is allowed.
 #[test]
@@ -397,7 +533,7 @@ codes = [\"async-blocking-call\"]
             (
                 6,
                 "# noqa: F401, W291",
-                "fix the code (here only `E501`, `f401` are allowed: `# noqa: E501, f401`)"
+                "fix the code (here only `E501`, `F401` are allowed: `# noqa: E501, F401`)"
             ),
             (
                 8,

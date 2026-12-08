@@ -753,7 +753,7 @@ deny = "all"
 message = "fix the code, or ask a maintainer to allow the comment"
 
 [[tool.heki.lint.inline-suppressions.allow]]
-scopes = ["app.legacy", "app.io:load_untyped"]
+scopes = ["app.legacy:*", "app.io:load_untyped"]
 tools = ["type-checkers"]
 codes = ["import-untyped"]
 ```
@@ -800,7 +800,7 @@ How a comment is judged:
 
 - A directive speaks for one tool or more. `# noqa: E501, EFF101` is a `noqa` part naming `E501`
   and a `heki` part naming `EFF101`. A bare `# noqa` is a bare part of each, and `*` in a
-  `# noqa:` list is bare for heki.
+  `# noqa:` list or in `# heki: ignore[*]` is bare for heki.
 - A part is denied when `deny` covers its tool and no allow table allows it. A directive with a
   denied part is one report, which names the denied parts only.
 - An allow table allows a part when its `tools` cover the part's tool and its `scopes` hold the
@@ -808,28 +808,30 @@ How a comment is judged:
   part is allowed when every code it names is allowed, each by any table that holds the place:
   two tables, one with `E501` and one with `F401`, together allow `# noqa: E501, F401`. A bare
   part silences every code, which no list stands for, so only a table without `codes` allows it.
-- The codes are read as the comment's own tool reads them. heki does not model a reader that
-  widens them: pyright drops every report on a `# type: ignore[...]` line whatever its codes, and
+- The codes are read as the comment's own tool reads them: codes written together are two, as
+  Ruff reads `# noqa: F401F841`, and a bandit test ends at the punctuation after it
+  (`# nosec B101: reason` names `B101`). heki does not model a reader that widens them: pyright drops every report on a `# type: ignore[...]` line whatever its codes, and
   ty reads only its own rule names there. A project that runs them and wants comments to name
   their codes allows their own forms (`# pyright: ignore[rule]`, `# ty: ignore[rule]`).
 - One comment may hold several directives (`# type: ignore[misc]  # noqa: E501`). Each is judged
   alone, and each denied one is a report at its own `#`. A mypy or pyright comment that sets
   several things holds one directive per setting that relaxes checking:
   `# mypy: allow-untyped-defs, ignore-missing-imports` is two, each with the flag's name as its
-  code.
+  code. A pylint pragma holds one directive per action that turns messages off:
+  `# pylint: enable=unused-variable disable=unused-import` is one, for `unused-import`.
 - Only comments count: the same text in a string or a docstring never does. Formatter comments
   (`# fmt: off`, `# isort: skip`) and PEP 484 type comments (`# type: int`) silence no check and
-  are not read. So are the comments that turn checking up (`# pyright: strict`, a mypy flag that
-  tightens, `# pylint: enable=`, `# ruff: enable[...]`).
+  are not read. Nor are the comments that turn checking up (`# pyright: strict`, a mypy flag that
+  tightens, `# pylint: enable=`, `# ruff: enable[...]`), except that an `enable` ends a range.
 
 The spellings read, each as its tool documents it:
 
 | Tool | Spellings | Where they reach |
 | --- | --- | --- |
-| `noqa` | `# noqa`, `#noqa`, `# NOQA:E501,W291`, any case. `# noqa because ...` is bare, as Ruff reads it | the line |
-| `ruff` | `# ruff: ignore[CODES]`. `# ruff: disable[CODES]` on its own line. `# ruff: noqa`, `# ruff: noqa: CODES`, and `# ruff: file-ignore[CODES]` on their own line | the line, the next line of code when the comment is on its own line, the lines up to `enable`, the file |
+| `noqa` | `# noqa`, `#noqa`, `# NOQA:E501,W291`, any case. `# noqa because ...` is bare, and `# noqa : E501` names its codes, as Ruff reads them | the line |
+| `ruff` | `# ruff: ignore[CODES]`. `# ruff: disable[CODES]` on its own line. `# ruff: noqa`, `# ruff: noqa: CODES`, and `# ruff: file-ignore[CODES]` on their own line | the line, the next line of code when the comment is on its own line, the lines up to the `# ruff: enable[CODES]` with the same codes at the same indentation, the file |
 | `flake8` | `# flake8: noqa`, `# flake8=noqa`, any case, on its own line | the file |
-| `pylint` | `disable=`, `disable-msg=`, `disable-next=`, `skip-file`, `disable-all`, after `pylint:` anywhere in the comment. `=all` is bare | the line, the block when the comment is on its own line, the next line, the file |
+| `pylint` | `disable=`, `disable-msg=`, `disable-next=`, `skip-file`, `disable-all`, each action of a pragma, after `pylint:` anywhere in the comment, a note after another tool's directive included. `=all` is bare, and `disable=all` skips the file | the line, the block when the comment is on its own line (up to an `enable` of its messages at the same indentation), the line below the comment, the file |
 | `bandit` | `# nosec`, `#nosec`, `# nosec B602, B607`, `# nosec: B101`, test names (`assert_used`) | the line |
 | `type-ignore` | `# type: ignore`, `#type:ignore[misc]`, also after another `#` in the comment. On its own line before any statement or docstring, the whole file | the line, the file |
 | `mypy` | `# mypy: ignore-errors`, `# mypy: disable-error-code="a, b"`, and the flags that relax checking (`allow-untyped-defs`, `allow-incomplete-defs`, `allow-untyped-calls`, `allow-untyped-decorators`, `allow-any-generics`, `allow-subclassing-any`, `implicit-optional`, `implicit-reexport`, `ignore-missing-imports`, `no-strict-optional`, `no-check-untyped-defs`, `no-warn-return-any`, `no-warn-unused-ignores`, `follow-imports=skip` or `silent`), at the start of a line exactly as `# mypy: `. A flag's name is its code | the file |
@@ -843,8 +845,8 @@ Where a comment is judged, which is its report's `qualname` and the place `scope
 | Directive | Judged at |
 | --- | --- |
 | a line directive | its line |
-| a next-line directive (`# pylint: disable-next=`, `# ruff: ignore[...]` or `# pyrefly: ignore` on its own line) | the next line of code, so one above a `def` is judged in the function |
-| a range (`# pylint: disable=` on its own line, `# ruff: disable[...]`) | its line. In a module body it reaches the functions and classes below it, so `scopes` must hold them too: `app.legacy` allows it, `app.legacy:<module>` does not |
+| a next-line directive (`# pylint: disable-next=`, `# ruff: ignore[...]` or `# pyrefly: ignore` on its own line) | the next line of code, so one above a `def` is judged in the function. For pylint, which reads the line below the comment whatever it holds, that line |
+| a range (`# pylint: disable=` on its own line, `# ruff: disable[...]`) | its line. In a module body it reaches the functions and classes below it, up to the comment that ends it, so `scopes` must hold them too: `app.legacy:*` allows it, `app.legacy:<module>` does not when a definition is in reach |
 | a file-level directive | the module (`<module>`), wherever it is written |
 
 A line is in the innermost function, lambda, comprehension, class body, or module body that holds
@@ -852,8 +854,9 @@ it. A decorator and the `def` line, a multi-line signature included, are in the 
 define, so `# noqa: PLR0913` on a `def` line is judged in that function. `scopes` entries name
 places as a contract's `allowed-*` entries do:
 
-- `app.legacy` or `app.legacy:*`: the whole module, its body included. `app.legacy.*`: its
-  submodules too.
+- `app.legacy:*`: the module `app.legacy`, its body included, and none of its submodules.
+- `app.legacy`, without a colon, is a dotted pattern that matches any dotted suffix, as in
+  contracts: it covers `app.legacy` and its submodules (`app.legacy.new`) too.
 - `app.io:load_untyped`: the function and everything nested in it.
 - `app.models:Store`: the class body and its methods. `app.models:Store.save`: that method.
 - `app.legacy:<module>`: the module body alone, outside every function and class.
@@ -889,10 +892,15 @@ since `scopes` names the function and not the module.
   entry.
 - The help says what to do: fix what the linter reports, fix the type error, or test the code, or
   ask a maintainer to allow the comment. `message` replaces it. When an allow table holds the
-  place and the tool but not the comment's codes, the help names what is allowed there:
+  place and the tool but not the comment's codes, the help names what is allowed there, each
+  code written as its tool reads it (Ruff's codes in upper case):
   ``here only `import-untyped` is allowed: `# type: ignore[import-untyped]` ``.
 - A baseline records the reports, so a project can turn the table on, record the comments it has,
   and fail only on new ones. An entry whose comment an allow table now allows matches nothing.
+  An entry is the comment's target in its scope, with a count: a comment that replaces a recorded
+  one with the same text in the same function passes, whatever it now hides. The
+  `--report-suppressed` files of a change and its base show that
+  ([Auditing inline suppressions](adoption.md#auditing-inline-suppressions)).
 - [`report-unused-suppressions`](#unused-suppressions) and
   [`require-suppression-codes`](#suppressions-that-name-no-rule) judge heki's codes only, as
   before. Whether another tool still needs its comment is that tool's own check.

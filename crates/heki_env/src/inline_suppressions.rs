@@ -310,14 +310,17 @@ pub struct AllowTable {
     /// places: a module (with its body), a class, or a function, with what is nested in it.
     /// Without it, everywhere.
     #[serde(default)]
+    #[schemars(length(min = 1))]
     pub scopes: Option<Vec<String>>,
     /// The tools and groups whose comments the table allows.
+    #[schemars(length(min = 1))]
     pub tools: Vec<SuppressionTools>,
     /// The codes the comments may name, as each tool writes them (a heki rule by its code or
     /// its name), compared without case. A comment is allowed when the tables that allow its
     /// tool there allow every code it names, and a comment that names no code only by a table
     /// without `codes`. Without it, any codes, and none.
     #[serde(default)]
+    #[schemars(length(min = 1))]
     pub codes: Option<Vec<String>>,
 }
 

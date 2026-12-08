@@ -173,7 +173,7 @@ const EXAMPLES: &[(&str, &str)] = &[
     ),
     (
         "lint.inline-suppressions.allow.scopes",
-        r#"["app.legacy", "app.io:load"]"#,
+        r#"["app.legacy:*", "app.io:load"]"#,
     ),
     (
         "lint.inline-suppressions.allow.tools",

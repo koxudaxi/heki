@@ -519,6 +519,18 @@ fn the_configuration_schema_accepts_what_heki_reads_and_rejects_what_it_refuses(
             "[lint]\ninline-suppressions = 1\n",
             "a number for a word or a table",
         ),
+        (
+            "[[lint.inline-suppressions.allow]]\ntools = []\n",
+            "an allow table that names no tool",
+        ),
+        (
+            "[[lint.inline-suppressions.allow]]\ntools = [\"ruff\"]\nscopes = []\n",
+            "an allow table that names no scope",
+        ),
+        (
+            "[[lint.inline-suppressions.allow]]\ntools = [\"ruff\"]\ncodes = []\n",
+            "an allow table that names no code",
+        ),
     ];
     for config in [
         "target-version = \"3.12\"\n",

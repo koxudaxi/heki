@@ -5864,6 +5864,7 @@
                         "items": {
                           "type": "string"
                         },
+                        "minItems": 1,
                         "type": "array"
                       },
                       "scopes": {
@@ -5871,6 +5872,7 @@
                         "items": {
                           "type": "string"
                         },
+                        "minItems": 1,
                         "type": "array"
                       },
                       "tools": {
@@ -5896,6 +5898,7 @@
                           ],
                           "type": "string"
                         },
+                        "minItems": 1,
                         "type": "array"
                       }
                     },

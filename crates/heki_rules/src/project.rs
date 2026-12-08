@@ -2714,6 +2714,37 @@ impl<'f> FunctionLines<'f> {
             .min_by_key(|r| r.len)
             .map_or("<module>", |r| r.name)
     }
+
+    /// [`Self::innermost`] of each of `lines`, in their order, found in one sweep over the
+    /// lines in order: the functions that start at or above a line wait in a heap by their
+    /// length, and those that end above it leave from its top. The work grows with the
+    /// functions and the lines, not with their product.
+    pub fn innermost_each(&self, lines: &[u32]) -> Vec<&'f str> {
+        let mut order: Vec<usize> = (0..lines.len()).collect();
+        order.sort_by_key(|&i| lines[i]);
+        let mut starts: Vec<usize> = (0..self.ranges.len()).collect();
+        starts.sort_by_key(|&r| self.ranges[r].first);
+        let mut starts = starts.into_iter().peekable();
+        // The shortest first, and of equal lengths the first, as `innermost` takes them.
+        let mut open = std::collections::BinaryHeap::new();
+        let mut out = vec!["<module>"; lines.len()];
+        for i in order {
+            let line = lines[i];
+            while let Some(r) = starts.next_if(|&r| self.ranges[r].first <= line) {
+                open.push(std::cmp::Reverse((self.ranges[r].len, r)));
+            }
+            while open
+                .peek()
+                .is_some_and(|std::cmp::Reverse((_, r))| self.ranges[*r].last < line)
+            {
+                open.pop();
+            }
+            if let Some(std::cmp::Reverse((_, r))) = open.peek() {
+                out[i] = self.ranges[*r].name;
+            }
+        }
+        out
+    }
 }
 
 #[cfg(all(test, windows))]
