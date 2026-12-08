@@ -656,6 +656,31 @@ fn an_ignored_import_is_used_where_the_contract_breaks_without_it() {
     );
 }
 
+/// An entry naming a name a `from` import takes (`allowed-imports = ["yaml:safe_load"]`, an
+/// `ignored-imports` pair with a name) is used only where the import breaks the contract without
+/// it: not where the contract forbids another module.
+#[test]
+fn a_name_entry_is_used_only_where_the_import_breaks_the_contract_without_it() {
+    let unused_entries = [
+        "error: `allowed-imports` entry `yaml:safe_load` of import-boundaries `no-db` allowed no access",
+        "error: `ignored-imports` entry `pkg.api -> yaml:dump` of import-boundaries `no-db` allowed no access",
+    ];
+    for (forbidden, expected) in [("pkg.db", &unused_entries[..]), ("yaml", &[][..])] {
+        let p = contract_project(
+            "unused_allowances_name",
+            &format!(
+                "importers = [\"pkg.api\"]\nforbidden-imports = [\"{forbidden}\"]\n\
+                 allowed-imports = [\"yaml:safe_load\"]\nignored-imports = [\"pkg.api -> yaml:dump\"]\n"
+            ),
+            &[("pkg/api.py", "from yaml import dump, safe_load\n")],
+        );
+        let (code, _, stderr) = p.heki(&["check"]);
+        assert!(!stderr.contains("IMP201"), "{forbidden}: {stderr}");
+        assert_eq!(unused(&stderr), expected, "{forbidden}: {stderr}");
+        assert_eq!(code, i32::from(!expected.is_empty()), "{forbidden}: {stderr}");
+    }
+}
+
 #[test]
 fn an_accepted_import_of_a_relative_module_is_used_only_where_it_is_written_in_full() {
     let contract = "importers = [\"pkg.api\"]\nallowed-imports = [\"<stdlib>\"]\n\

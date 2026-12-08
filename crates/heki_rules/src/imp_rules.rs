@@ -1499,17 +1499,20 @@ impl<'r, 'g> Run<'r, '_, 'g> {
                     taken: None,
                     importer: by,
                 };
-                // A name the contract names is allowed whether it is a submodule or not.
+                let submodule_breach = judge(imported, 0, true);
+                if whys.is_empty() && submodule_breach.is_none() {
+                    return Verdict::Fine;
+                }
+                // A name the contract names is allowed whether it is a submodule or not. It is
+                // asked only here, where the import breaks the contract without it, so an entry
+                // naming an import that breaks nothing is not marked as used.
                 if contracts.names_taken(c, importer, Imported::of(graph, *package).at(site)) {
                     return Verdict::Fine;
                 }
-                if let Some(Breach { why, .. }) = judge(imported, 0, true)
+                if let Some(Breach { why, .. }) = submodule_breach
                     && !whys.contains(&why)
                 {
                     whys.push(why);
-                }
-                if whys.is_empty() {
-                    return Verdict::Fine;
                 }
                 Verdict::Open(
                     OpenImport::Submodule {
