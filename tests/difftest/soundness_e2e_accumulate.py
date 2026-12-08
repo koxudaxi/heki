@@ -2,7 +2,8 @@
 """End-to-end cases for the accumulation rules `OPT101`, `OPT102`, and `OPT103` (Milestone M8).
 
 `crates/heki/tests/e2e_soundness.rs` pins every function's diagnostics and checks on CPython that
-`heki check --fix` (and `--fix --include-size-dependent`) keeps this script's output unchanged.
+`heki check --fix` (also with the size-dependent rules selected) keeps this script's output
+unchanged.
 """
 from __future__ import annotations
 

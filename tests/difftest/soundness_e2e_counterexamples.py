@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Counterexamples found in Milestone M8: shapes heki used to prove safe (Milestone M6/M7) whose
 rewrite changes behaviour on CPython. Each `cx_*` function is the original; `old_*` is the exact
-text `heki check --fix` (`--include-size-dependent` for the size-dependent rules) produced for
+text `heki check --fix` (with the size-dependent rules selected for theirs) produced for
 it. `main()` asserts that every old rewrite diverges from its original, and
 `crates/heki/tests/e2e_soundness.rs` asserts that heki now reports each original as `Blocked` or
 `Disproved` and rewrites none of them.

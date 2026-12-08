@@ -181,7 +181,7 @@ def fix_label(rule: dict) -> str:
     if rule["auto_fix_default"]:
         return "Safe fix (`--fix`)"
     if rule["size_dependent_fix"]:
-        return "Proven-safe suggestion (`--fix --include-size-dependent`)"
+        return "Safe fix (`--fix`), pays off with size"
     if rule["unsafe_fix"]:
         return "Unsafe fix (`--fix --unsafe-fixes`)"
     return "No automatic fix"
@@ -189,10 +189,8 @@ def fix_label(rule: dict) -> str:
 
 def badges(rule: dict) -> str:
     marks = []
-    if rule["auto_fix_default"]:
+    if rule["auto_fix_default"] or rule["size_dependent_fix"]:
         marks.append("🛠️")
-    elif rule["size_dependent_fix"]:
-        marks.append("🔧")
     if rule["certainty"] == "heuristic":
         marks.append("≈")
     if rule["activation"] == "opt-in":
@@ -229,9 +227,8 @@ def rules_index(rules: list[dict], policy: str) -> str:
         "",
         "## Legend",
         "",
-        "- 🛠️ The fix is applied by `heki check --fix` when heki proves it safe.",
-        "- 🔧 A proven-safe rewrite applied only with `--fix --include-size-dependent` (it can be "
-        "slower for tiny inputs).",
+        "- 🛠️ The fix is applied by `heki check --fix` when heki proves it safe. The fix of a "
+        "size-dependent rule (it can be slower for tiny inputs) applies once the rule is selected.",
         "- ≈ Heuristic rule: a report can be wrong about the code. Every output labels its "
         "reports `heuristic`.",
         "- 🔌 Opt-in rule.",

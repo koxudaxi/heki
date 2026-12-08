@@ -977,7 +977,7 @@ fn the_help_names_the_sentinel_of_the_target_version() {
 
 /// For a Python 3.15 target, `--fix --unsafe-fixes` makes the sentinel a `sentinel` of its
 /// name: the fixed module parses, `MUT118` no longer reports it, and on CPython the copy keeps
-/// the default. `--fix` alone, or with `--include-size-dependent`, and a Python 3.14 target
+/// the default. `--fix` alone, or with a size-dependent rule selected, and a Python 3.14 target
 /// leave the file as it is.
 #[test]
 fn the_unsafe_fix_binds_the_sentinel_to_sentinel() {
@@ -1006,7 +1006,7 @@ fn the_unsafe_fix_binds_the_sentinel_to_sentinel() {
     assert_eq!(diags[1]["fix"], diags[0]["fix"]);
     for args in [
         &["--target-version", "py315"][..],
-        &["--target-version", "py315", "--include-size-dependent"],
+        &["--target-version", "py315", "--extend-select", "OPT110"],
         &["--target-version", "py314", "--unsafe-fixes"],
     ] {
         let (code, _, stderr) = fix(args);

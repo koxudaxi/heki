@@ -22,7 +22,8 @@ user documentation (`docs/`) and the rule pages (`crates/heki_rules/rule-docs/`)
    - The on-demand analysis of unregistered dependencies (Layer 3) never enters the standard
      library or packages registered in Layer 2 (`opaque_packages`).
 4. Safety and profitability are decided apart.
-   - Default fixes are `safe` and `unconditional` (test `default_fix_is_safe_and_unconditional`).
+   - The fixes of the default rules are `safe` and `unconditional` (test
+     `default_fix_is_safe_and_unconditional`).
    - Framework knowledge enters as catalog data, never as a rule of its own.
 5. Incremental index.
    - `ProjectIndex`, `FileSummary`, and `EffectSummary` keep no IR (`resident_state_holds_no_ir`).

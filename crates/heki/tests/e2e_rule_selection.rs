@@ -473,7 +473,7 @@ def collect(items):
 ";
 
 #[test]
-fn the_size_dependent_rewrites_are_opt_in_and_the_option_applying_them_selects_them() {
+fn the_size_dependent_rewrites_are_opt_in_and_fix_applies_them_once_selected() {
     let p = Project::new("size_dependent_opt_in");
     p.write("app.py", TRIPS).write("acc.py", TUPLE_GROWTH);
     let lines = |args: &[&str]| -> Vec<(String, u64)> {
@@ -508,21 +508,20 @@ fn the_size_dependent_rewrites_are_opt_in_and_the_option_applying_them_selects_t
             ("OPT110".to_owned(), 14)
         ]
     );
-    // `--include-size-dependent` selects the rules whose rewrites it applies, so not `OPT103`,
-    // which has no rewrite. `ignore` still removes them.
-    let with_rewrites = [named[1].clone(), ("OPT110".to_owned(), 14)];
-    assert_eq!(lines(&["--include-size-dependent"]), with_rewrites);
-    let ignored = ["--include-size-dependent", "--ignore", "OPT110"];
-    assert_eq!(lines(&ignored), []);
-    // It applies the proven rewrite over the loop the code fixes at 50 trips too.
-    let (code, _, stderr) = p.heki(&["check", "--diff", "--include-size-dependent"]);
+    // Selecting a rule with a rewrite is what lets `--diff` and `--fix` apply it, also over the
+    // loop the code fixes at 50 trips. `ignore` still removes it.
+    let (code, _, stderr) = p.heki(&["check", "--diff", "--extend-select", "OPT110"]);
     assert_eq!(code, 1, "{stderr}");
     assert!(
         stderr.contains("Would fix 2 issue(s) in 1 file(s)."),
         "{stderr}"
     );
-    let (code, stdout, stderr) = p.heki(&["check", "--diff"]);
-    assert_eq!((code, stdout.as_str()), (0, ""), "{stderr}");
+    let ignored = ["--extend-select", "OPT110", "--ignore", "OPT110"];
+    assert_eq!(lines(&ignored), []);
+    for args in [&[][..], &ignored] {
+        let (code, stdout, stderr) = p.heki(&[&["check", "--diff"][..], args].concat());
+        assert_eq!((code, stdout.as_str()), (0, ""), "{args:?}: {stderr}");
+    }
 }
 
 #[test]

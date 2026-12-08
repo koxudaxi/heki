@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """Shapes whose IR used to hide a binding, an alias, or a path from the Soundness lane, so that
-`heki check --fix` (`--include-size-dependent` for the size-dependent rules) proved a rewrite
+`heki check --fix` (with the size-dependent rules selected for theirs) proved a rewrite
 safe that changes behaviour on CPython. Each `cx_*` function is the original; `old_*` is the
 exact text the fix produced for it. `main()` asserts that every old rewrite diverges from its
 original, and `crates/heki/tests/e2e_soundness.rs` asserts that heki now reports each original

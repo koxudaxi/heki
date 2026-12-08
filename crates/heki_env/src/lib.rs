@@ -177,6 +177,10 @@ pub struct LintConfig {
     /// whatever their tier, as `fail = true` does for the reports of a contract: their severity
     /// is `error`.
     pub fail: Vec<String>,
+    /// Rules (codes, names, or prefixes, as `select` takes them) whose fixes `--fix`, `--diff`,
+    /// and `--unsafe-fixes` do not apply. Their reports are still shown, and the language server
+    /// still offers their fixes.
+    pub unfixable: Vec<String>,
     /// Report the codes of suppression comments that suppressed no report of a rule that ran,
     /// the baseline entries that matched no report, and the decorators `exempt-decorators` lists
     /// that hid none. Defaults to `false`.

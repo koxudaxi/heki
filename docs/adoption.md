@@ -882,7 +882,7 @@ heki is pre-1.0, and any release can change what it reports, its options, and it
     | [`MUT103`](rules/summary-effect-regression.md) | heuristic | library APIs (with [effect snapshots](#effect-snapshots-mut103)) |
     | [`MUT106`](rules/iterator-double-consumption.md) | heuristic | code that passes iterators and generators around |
     | [`MUT108`](rules/readonly-type-mutation.md) | heuristic | code that relies on frozen dataclasses and `ReadOnly` fields |
-    | `OPT103`, `OPT110`, `OPT111`, `OPT120`, `OPT121`, `OPT130` | exact | loops over large inputs. `--include-size-dependent` runs all of them except `OPT103` (which has no rewrite), and `--fix` then applies the rewrites |
+    | `OPT103`, `OPT110`, `OPT111`, `OPT120`, `OPT121`, `OPT130` | exact | loops over large inputs. Once selected, `--fix` applies the rewrites of all of them except `OPT103` (which has no rewrite) |
 
 5. Use `per-file-ignores` rather than broad `ignore` lists, so new code stays covered.
 
@@ -892,8 +892,8 @@ heki 0.1 ran every rule that is not opt-in by default. Since rules have a certai
 exact ones that are not opt-in do ([Getting Started](getting-started.md#run-it) lists them).
 
 - The heuristic rules of 0.1 are opt-in, labelled `heuristic` in every output: name them in
-  `extend-select` or `--select`. `--include-size-dependent` runs the size-dependent `OPT` rules
-  but `OPT103` (`OPT103`, `OPT110`, `OPT111`, `OPT120`, `OPT121`, `OPT130`).
+  `extend-select` or `--select`, the size-dependent `OPT` rules (`OPT103`, `OPT110`, `OPT111`,
+  `OPT120`, `OPT121`, `OPT130`) too.
 - A baseline keeps its entries: their keys (file, function, rule, target) do not change, with one
   exception. `MUT109` is now `MUT208` and the old code is no alias, so an entry with rule `MUT109`
   no longer matches: its report counts as a regression. Change `rule_code = "MUT109"` to

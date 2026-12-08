@@ -4,8 +4,8 @@
 Every function holds an `OPT` candidate next to one IR construct the interpreter models (unary
 operators, subscripts, attributes, closures, `with`, `await`, `yield from`, ...); the verdict
 depends on how that construct is modelled. `crates/heki/tests/e2e_soundness.rs` pins each
-function's diagnostics (rule, fix or blocker) and checks on CPython that `heki check --fix
---include-size-dependent` keeps this script's output unchanged.
+function's diagnostics (rule, fix or blocker) and checks on CPython that `heki check --fix`
+with the size-dependent rules selected keeps this script's output unchanged.
 """
 from __future__ import annotations
 

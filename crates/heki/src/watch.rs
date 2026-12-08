@@ -182,7 +182,7 @@ impl Watcher<'_> {
         drop(env);
         let (ws, errors) = Workspace::load(
             &self.opts(),
-            &crate::check::check_selectors(self.args),
+            &crate::check::selectors(&self.args.analysis),
             self.args.analysis.baseline.as_deref(),
             Facts::Check,
             &RunTexts::new(&Source::read_text),

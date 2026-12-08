@@ -2,7 +2,8 @@
 """End-to-end cases for the hoisting rules `OPT110`, `OPT111`, and `OPT130` (Milestone M8).
 
 `crates/heki/tests/e2e_soundness.rs` pins every function's diagnostics and checks on CPython that
-`heki check --fix --include-size-dependent` keeps this script's output unchanged.
+`heki check --fix` with the size-dependent rules selected keeps this script's output
+unchanged.
 """
 from __future__ import annotations
 

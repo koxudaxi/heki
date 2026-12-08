@@ -6,7 +6,7 @@
 
 mod common;
 
-use common::{Project, repo_file, run_python};
+use common::{Project, SIZE_DEPENDENT_RULES, repo_file, run_python};
 
 const CASES: &str = "tests/difftest/opt_rewrites.py";
 
@@ -103,10 +103,49 @@ fn size_dependent_fixes_need_opt_in_and_preserve_output() {
     let original = repo_file(CASES);
     p.write("cases.py", &original);
     let before = run_python(&p.dir, "cases.py");
-    let (_, _, stderr) = p.check(&["--fix", "--include-size-dependent"]);
+    // The removed option stops the run with what replaces it, and writes nothing.
+    let (code, _, stderr) = p.check(&["--fix", "--include-size-dependent"]);
+    assert_eq!(code, 2, "{stderr}");
+    assert!(
+        stderr.contains("`--include-size-dependent` was removed in 0.25.0")
+            && stderr.contains("help: select the rule (for example `--extend-select OPT110`) and `--fix` applies its proven rewrites, unless `lint.unfixable` lists it"),
+        "{stderr}"
+    );
+    assert_eq!(p.read("cases.py"), original);
+    // `lint.unfixable` keeps the selected rules' fixes out of `--fix` and `--diff`, and their
+    // reports are still shown.
+    p.write(
+        "pyproject.toml",
+        "[project]\nname = \"t\"\n\n[tool.heki.lint]\nunfixable = [\"OPT1\"]\n",
+    );
+    let (code, stdout, _) = p.check(&["--diff", "--extend-select", SIZE_DEPENDENT_RULES]);
+    assert_eq!((code, stdout.as_str()), (0, ""));
+    let (_, stdout, stderr) = p.check(&["--fix", "--extend-select", SIZE_DEPENDENT_RULES]);
+    assert!(
+        stderr.contains("Fixed 0 issue(s) in 0 file(s)."),
+        "{stderr}"
+    );
+    assert!(
+        stdout.contains("[proven-safe suggestion: `heki check --fix` with the rule selected]"),
+        "{stdout}"
+    );
+    assert_eq!(p.read("cases.py"), original);
+    p.write("pyproject.toml", "[project]\nname = \"t\"\n");
+    let (_, _, stderr) = p.check(&["--fix", "--extend-select", SIZE_DEPENDENT_RULES]);
     assert!(
         stderr.contains("Fixed 20 issue(s) in 1 file(s)."),
         "{stderr}"
+    );
+    // A report whose rewrite is not proven keeps no fix while its rule is selected.
+    let (_, stdout, _) = p.check(&["--extend-select", SIZE_DEPENDENT_RULES]);
+    assert!(
+        stdout.contains("`q.pop(0)` moves every remaining element")
+            && stdout.contains("[not auto-fixable: Unique(q): it may be shared"),
+        "{stdout}"
+    );
+    assert!(
+        p.read("cases.py")
+            .contains("        q.append(q.pop(0) + 1)\n")
     );
     let fixed = p.read("cases.py");
     let mut rewritten = DEFAULT_FIXED.to_vec();
@@ -559,7 +598,7 @@ fn files_with_cr_or_crlf_line_breaks_get_the_fixes_of_lf_files_in_their_own_line
         p.write(file, &LINE_BREAKS.replace('\n', br));
     }
     let before = run_python(&p.dir, "cr.py");
-    let (code, _, stderr) = p.check(&["--fix", "--include-size-dependent"]);
+    let (code, _, stderr) = p.check(&["--fix", "--extend-select", SIZE_DEPENDENT_RULES]);
     assert_eq!(code, 0, "{stderr}");
     assert!(
         stderr.contains("Fixed 6 issue(s) in 3 file(s)."),

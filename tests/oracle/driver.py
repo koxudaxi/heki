@@ -3,7 +3,7 @@
 `check_project(root, heki, python)` runs `heki check` on the project, turns its exact reports into
 claims (`plan.py`), runs every entry point on its inputs under the monitor (`child.py`), and
 checks each claim (`checkers.py`). For the `OPT` reports with a rewrite it also applies
-`heki check --fix --include-size-dependent` to a copy and compares what the original and the
+`heki check --fix` with the size-dependent rules selected to a copy and compares what the original and the
 rewritten program do on the same inputs; a difference is attributed to the report whose rewrite
 alone reproduces it. For a program from the premise table with a premise stripped, a heuristic
 report of the claim has to record that premise among those it leaves open
@@ -21,6 +21,10 @@ import tempfile
 
 import checkers
 import plan as planner
+
+# The opt-in rules with a size-dependent rewrite: `--fix` applies their proven rewrites once a
+# selection names them.
+SIZE_DEPENDENT_RULES = "OPT110,OPT111,OPT120,OPT121,OPT130"
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 CHILD = os.path.join(HERE, "child.py")
@@ -283,7 +287,16 @@ def _check_rewrites(root, tools, entries, fixable, by_id, out):
         fixed_root = os.path.join(tmp, "fixed")
         shutil.copytree(root, fixed_root)
         proc = subprocess.run(
-            [tools.heki, "check", "--fix", "--include-size-dependent", "--config", "heki.toml", "app"],
+            [
+                tools.heki,
+                "check",
+                "--fix",
+                "--extend-select",
+                SIZE_DEPENDENT_RULES,
+                "--config",
+                "heki.toml",
+                "app",
+            ],
             cwd=fixed_root,
             capture_output=True,
             text=True,

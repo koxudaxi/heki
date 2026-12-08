@@ -44,15 +44,6 @@ pub(crate) fn selectors(args: &AnalysisArgs) -> Selectors {
         extend_select: args.extend_select.clone(),
         ignore: args.ignore.clone(),
         heuristic: args.modes.heuristic(),
-        size_dependent_rewrites: false,
-    }
-}
-
-/// The selection options of `heki check`: [`selectors`] and `--include-size-dependent`.
-pub(crate) fn check_selectors(args: &CheckArgs) -> Selectors {
-    Selectors {
-        size_dependent_rewrites: args.include_size_dependent,
-        ..selectors(&args.analysis)
     }
 }
 
@@ -228,7 +219,7 @@ fn analyze(
     let (mut sources, selection, snapshot) = read(
         &paths.analyzed,
         &args.analysis,
-        &check_selectors(args),
+        &selectors(&args.analysis),
         args.output_format,
         overrides,
     )?;
@@ -253,7 +244,12 @@ fn analyze(
     if let Some(pack) = cache
         .as_ref()
         .and_then(|(cache, key)| cache.read::<Findings>(key))
-        && (!(args.fix || args.diff) || !pack.result().diags.iter().any(|d| applicable(d, args)))
+        && (!(args.fix || args.diff)
+            || !pack
+                .result()
+                .diags
+                .iter()
+                .any(|d| applicable(d, args, &selection)))
     {
         let found = pack.restore(&mut sources);
         let touched = Touched::of_run(args, paths, &sources)?;
@@ -376,15 +372,25 @@ fn judges_unmatched<T, C>(project: &Project<T, C>, whole_project: bool) -> bool 
     reported && (configured.is_some() || whole_project)
 }
 
-/// Whether `--fix` / `--diff` applies this diagnostic's fix: `safe` + `unconditional` rules
-/// (`OPT101` / `OPT102`) and reports on suppression comments always; `size-dependent` ones with
-/// `--include-size-dependent`, and unsafe ones (`MUT118`) with `--unsafe-fixes`.
-fn applicable(d: &Diagnostic, args: &CheckArgs) -> bool {
+/// Whether `--fix` / `--diff` applies this diagnostic's fix, which a report carries only when
+/// the rewrite is proven safe: the fixes of `safe` rules (`OPT101` / `OPT102`, and the
+/// `size-dependent` opt-in rules, which run only when selected) and of reports on suppression
+/// comments always, and unsafe ones (`MUT118`) with `--unsafe-fixes`. `lint.unfixable` keeps
+/// the rules it names out.
+fn applicable(d: &Diagnostic, args: &CheckArgs, selection: &RuleSelection) -> bool {
     let rule = find_rule(&d.rule_code);
     d.fix.is_some()
+        && !selection.is_unfixable(&d.rule_code)
         && (fixes_unconditionally(d)
-            || rule.is_some_and(|r| r.size_dependent_fix) && args.include_size_dependent
+            || rule.is_some_and(|r| r.size_dependent_fix)
             || rule.is_some_and(|r| r.unsafe_fix) && args.unsafe_fixes)
+}
+
+/// The error of the removed `--include-size-dependent`.
+fn removed_include_size_dependent() -> Problem {
+    Problem::new("`--include-size-dependent` was removed in 0.25.0")
+        .help("select the rule (for example `--extend-select OPT110`) and `--fix` applies its proven rewrites, unless `lint.unfixable` lists it")
+        .docs(Docs::Fixes)
 }
 
 /// Fix passes before `--fix` / `--diff` stop (each pass re-proves every candidate on the text
@@ -916,8 +922,9 @@ fn fix_in_memory(
         // The next pass replaces `a`, which the keys borrow.
         drop(key_path);
         let by_path;
-        (by_path, not_touched) =
-            fixes_to_apply(&shown, a.touched.as_ref(), &|d| applicable(d, args));
+        (by_path, not_touched) = fixes_to_apply(&shown, a.touched.as_ref(), &|d| {
+            applicable(d, args, &a.selection)
+        });
         let mut pass = 0;
         for file in &a.project.files {
             let Some(groups) = by_path.get(file.path.as_path()) else {
@@ -1006,6 +1013,9 @@ fn not_touched_note(not_touched: usize) -> String {
 }
 
 pub(crate) fn run(args: &CheckArgs) -> Result<ExitCode> {
+    if args.include_size_dependent {
+        return Err(removed_include_size_dependent().into());
+    }
     if let Some(target) = args.output_format_json_schema {
         print!("{}", crate::schemas::json_schema(target));
         return Ok(ExitCode::SUCCESS);

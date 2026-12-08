@@ -241,13 +241,14 @@ struct CheckArgs {
     /// and every report shown. A file outside any project is analyzed alone.
     #[arg(default_value = ".")]
     paths: Vec<PathBuf>,
-    /// Apply `safe` + `unconditional` fixes (`OPT101`/`OPT102`).
+    /// Apply the safe fixes of the rules that run: `OPT101`/`OPT102`, and the size-dependent
+    /// rewrites of the opt-in rules a selection names (`OPT110`, `OPT111`, `OPT120`, `OPT121`,
+    /// `OPT130`). `lint.unfixable` keeps the rules it names out.
     #[arg(long)]
     fix: bool,
-    /// Also run the opt-in rules with a `size-dependent` rewrite (`OPT110`, `OPT111`, `OPT120`,
-    /// `OPT121`, `OPT130`), as if `--extend-select` named them, and with `--fix` or `--diff`
-    /// apply their proven-safe rewrites, in every function.
-    #[arg(long)]
+    /// Removed in 0.25.0: selecting a size-dependent rule is what lets `--fix` apply its
+    /// proven rewrites. Given, the run stops with that hint.
+    #[arg(long, hide = true)]
     include_size_dependent: bool,
     /// With `--fix` or `--diff`, also apply the unsafe fixes, which change what the program does
     /// in a way the rule's page states (`MUT118`).
@@ -320,7 +321,7 @@ struct CheckArgs {
         value_name = "QUESTION",
         num_args = 0..=1,
         default_missing_value = "",
-        conflicts_with_all = ["fix", "diff", "watch", "update_baseline", "include_size_dependent"]
+        conflicts_with_all = ["fix", "diff", "watch", "update_baseline"]
     )]
     generate_prompt: Option<String>,
     /// Write the reports that inline suppressions hid (`# heki: ignore[...]`, `# noqa`) to this

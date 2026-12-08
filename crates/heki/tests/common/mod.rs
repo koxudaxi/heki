@@ -22,6 +22,10 @@ use std::time::{Duration, Instant};
 /// growth from a smaller one instead.
 pub const HANG: Duration = Duration::from_secs(300);
 
+/// The opt-in rules with a size-dependent rewrite, which `--fix` and `--diff` apply once a
+/// selection names them.
+pub const SIZE_DEPENDENT_RULES: &str = "OPT110,OPT111,OPT120,OPT121,OPT130";
+
 /// The opt-in rules a run meant to take every analysis names: the heuristic rules `MUT118`,
 /// `EFF117`, `EFF118` and `OPT112`, and the `OPT` rules with a size-dependent rewrite, whose
 /// Soundness-lane walks the shapes bound too. An opt-in rule runs only when selected;

@@ -2,7 +2,8 @@
 """End-to-end cases for the queue rules `OPT120` / `OPT121` (Milestone M8).
 
 `crates/heki/tests/e2e_soundness.rs` pins every function's diagnostics and checks on CPython that
-`heki check --fix --include-size-dependent` keeps this script's output unchanged. The module
+`heki check --fix` with the size-dependent rules selected keeps this script's output
+unchanged. The module
 imports `deque` from `collections`, so the rewrites spell it `deque(...)`.
 """
 from __future__ import annotations

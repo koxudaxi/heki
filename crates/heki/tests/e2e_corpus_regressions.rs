@@ -5,7 +5,7 @@
 
 mod common;
 
-use common::{Project, repo_file, report_path, run_python};
+use common::{Project, SIZE_DEPENDENT_RULES, repo_file, report_path, run_python};
 use serde_json::Value;
 
 /// `heki check --output-format json <args>` in `p`.
@@ -578,7 +578,13 @@ fn r05_a_small_display_the_loop_only_drains_is_neither_reported_nor_rewritten() 
     );
     let p = Project::new("reg_r05_diff");
     p.write("case.py", R05_DRAINED_DISPLAY);
-    let (_, diff, stderr) = p.check(&["--select", "OPT120", "--diff", "--include-size-dependent"]);
+    let (_, diff, stderr) = p.check(&[
+        "--select",
+        "OPT120",
+        "--diff",
+        "--extend-select",
+        SIZE_DEPENDENT_RULES,
+    ]);
     assert!(stderr.contains("Would fix 1 issue(s)"), "{stderr}");
     assert!(!diff.contains("expected"), "{diff}");
 }
@@ -659,7 +665,13 @@ fn r16_an_and_of_builtin_values_runs_no_user_code_and_blockers_name_their_line()
     let p = Project::new("reg_r16_run");
     p.write("case.py", R16_AND_TEST);
     let before = run_python(&p.dir, "case.py");
-    p.check(&["--select", "OPT120", "--fix", "--include-size-dependent"]);
+    p.check(&[
+        "--select",
+        "OPT120",
+        "--fix",
+        "--extend-select",
+        SIZE_DEPENDENT_RULES,
+    ]);
     assert_eq!(
         before,
         run_python(&p.dir, "case.py"),
@@ -1259,7 +1271,7 @@ fn r15_a_module_without_imports_gets_one_after_its_docstring_and_future_imports(
         let p = Project::new(&format!("reg_r15_{i}"));
         p.write("case.py", &src);
         let before = run_python(&p.dir, "case.py");
-        let (_, _, stderr) = p.check(&["--select", "OPT120", "--fix", "--include-size-dependent"]);
+        let (_, _, stderr) = p.check(&["--select", "OPT120", "--fix", "--extend-select", SIZE_DEPENDENT_RULES]);
         assert!(stderr.contains("Fixed 1 issue(s)"), "{stderr}");
         let fixed = p.read("case.py");
         assert!(fixed.starts_with(fixed_head), "{fixed}");
@@ -1299,7 +1311,7 @@ fn the_inserted_import_keeps_the_standard_library_block_sorted() {
     {
         let p = Project::new(&format!("reg_sorted_{i}"));
         p.write("case.py", &format!("{imports}\n\n{IMPORT_BLOCKS}"));
-        let (_, _, stderr) = p.check(&["--select", "OPT120", "--fix", "--include-size-dependent"]);
+        let (_, _, stderr) = p.check(&["--select", "OPT120", "--fix", "--extend-select", SIZE_DEPENDENT_RULES]);
         assert!(stderr.contains("Fixed 1 issue(s)"), "{stderr}");
         let fixed = p.read("case.py");
         assert!(fixed.starts_with(expected), "{fixed}");
@@ -1377,7 +1389,13 @@ fn r17_a_deque_rewrite_rewrites_the_variables_annotation_or_is_blocked() {
     let p = Project::new("reg_r17_run");
     p.write("case.py", R17_ANNOTATIONS);
     let before = run_python(&p.dir, "case.py");
-    let (_, _, stderr) = p.check(&["--select", "OPT121", "--fix", "--include-size-dependent"]);
+    let (_, _, stderr) = p.check(&[
+        "--select",
+        "OPT121",
+        "--fix",
+        "--extend-select",
+        SIZE_DEPENDENT_RULES,
+    ]);
     assert!(stderr.contains("Fixed 2 issue(s)"), "{stderr}");
     let fixed = p.read("case.py");
     assert!(
@@ -1410,7 +1428,7 @@ fn diff_headers_and_every_output_format_print_paths_from_the_working_directory()
     assert_eq!(json[0]["path"], "pkg/a.py", "{json:#}");
     let concise = run(&["--output-format", "concise", "."]);
     assert!(concise.starts_with("pkg/a.py:8:16: OPT120 "), "{concise}");
-    let diff = run(&["--diff", "--include-size-dependent", "."]);
+    let diff = run(&["--diff", "--extend-select", SIZE_DEPENDENT_RULES, "."]);
     assert!(
         diff.starts_with("--- a/pkg/a.py\n+++ b/pkg/a.py\n"),
         "{diff}"
@@ -1883,7 +1901,8 @@ fn conditional_creations_and_annotation_spellings() {
         "--select",
         "OPT120,OPT121",
         "--fix",
-        "--include-size-dependent",
+        "--extend-select",
+        SIZE_DEPENDENT_RULES,
     ]);
     assert!(stderr.contains("Fixed 2 issue(s)"), "{stderr}");
     assert_eq!(
@@ -1901,7 +1920,13 @@ fn the_inserted_import_skips_comments_parenthesized_and_guarded_imports() {
     let imports = "# standard library\nimport atexit\nfrom os import path, sep\nfrom typing import (\n    Any,\n    cast,\n)\n\ntry:\n    import ujson\nexcept ImportError:\n    ujson = None\n";
     let p = Project::new("reg_import_shapes");
     p.write("case.py", &format!("{imports}\n\n{IMPORT_BLOCKS}"));
-    let (_, _, stderr) = p.check(&["--select", "OPT120", "--fix", "--include-size-dependent"]);
+    let (_, _, stderr) = p.check(&[
+        "--select",
+        "OPT120",
+        "--fix",
+        "--extend-select",
+        SIZE_DEPENDENT_RULES,
+    ]);
     assert!(stderr.contains("Fixed 1 issue(s)"), "{stderr}");
     let fixed = p.read("case.py");
     assert!(

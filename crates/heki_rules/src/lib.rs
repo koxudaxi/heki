@@ -140,7 +140,8 @@ pub struct RuleMeta {
     pub consequence: Consequence,
     /// Whether `--fix` applies the rule's fix by default.
     pub auto_fix_default: bool,
-    /// A proven-safe rewrite that `--fix` applies only with `--include-size-dependent`.
+    /// A proven-safe rewrite that pays off with size: the rule is opt-in, and `--fix` applies the
+    /// rewrite when a selection names the rule.
     pub size_dependent_fix: bool,
     /// A fix that may change what the program does: `--fix` and `--diff` apply it only with
     /// `--unsafe-fixes`, and the language server offers it as a quick fix that is not preferred.
@@ -3127,7 +3128,7 @@ mod registry_tests {
                     && r.code != "OPT103"
             });
             assert_eq!(r.size_dependent_fix, expected, "{}", r.code);
-            // An unsafe fix is never one `--fix` or `--include-size-dependent` applies.
+            // An unsafe fix is never one `--fix` applies without `--unsafe-fixes`.
             assert!(
                 !r.unsafe_fix || !r.auto_fix_default && !r.size_dependent_fix,
                 "{}",
