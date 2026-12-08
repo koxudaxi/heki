@@ -1920,29 +1920,36 @@ impl Workspace {
     /// handed, and so do the generator's `MUT201` / `MUT203` reports (it hands them only to
     /// callers that run it).
     fn handed_over_files(&self, changed: &[FuncKey]) -> Vec<PathBuf> {
+        let index = &self.index;
+        let callers = |p: &FuncKey| index.reverse_call_graph.get(p).into_iter().flatten();
+        // The files defining a caller of a changed function, each read once: a function called
+        // from thousands of functions of one module would otherwise have that module's sites
+        // read once per caller. The sites of a caller are those of the file defining it.
+        let files: FxHashSet<&Path> = (changed.iter())
+            .flat_map(callers)
+            .filter_map(|caller| index.file_of(caller))
+            .collect();
+        let changed: FxHashSet<&FuncKey> = changed.iter().collect();
         let mut out = FxHashSet::default();
-        for p in changed {
-            let sites = self
-                .index
-                .reverse_call_graph
-                .get(p)
-                .into_iter()
-                .flatten()
-                .flat_map(|caller| {
-                    self.index
-                        .file_of(caller)
-                        .and_then(|f| self.index.files.get(f))
-                        .into_iter()
-                        .flat_map(|file| &file.call_sites)
-                        .filter(move |s| &s.caller == caller)
+        for path in files {
+            let sites = (index.files.get(path).into_iter())
+                .flat_map(|file| &file.call_sites)
+                .filter(|s| index.file_of(&s.caller) == Some(path));
+            for site in sites {
+                let SiteRole::Through { via, .. } = &site.role else {
+                    continue;
+                };
+                // A site handing its value through a changed function its caller calls.
+                let handed = via.iter().any(|(k, _)| {
+                    let calls = |callers: &FxHashSet<FuncKey>| callers.contains(&site.caller);
+                    changed.contains(k) && index.reverse_call_graph.get(k).is_some_and(calls)
                 });
-            let handed = |s: &&CallSite| matches!(&s.role, SiteRole::Through { via, .. } if via.iter().any(|(k, _)| k == p));
-            for site in sites.filter(handed) {
-                out.extend(
-                    site.project_callees()
-                        .iter()
-                        .filter_map(|bc| self.index.file_of(&bc.callee).map(Path::to_path_buf)),
-                );
+                if handed {
+                    out.extend(
+                        (site.project_callees().iter())
+                            .filter_map(|bc| index.file_of(&bc.callee).map(Path::to_path_buf)),
+                    );
+                }
             }
         }
         out.into_iter().collect()
@@ -2415,25 +2422,33 @@ impl Workspace {
                 unchecked.insert(path, text);
             }
         }
+        // A file checked again that does not parse (it stays a module heki knows nothing
+        // about) has its syntax error for a report, as when a re-analysis finds it so.
         let this = &*self;
-        let checked: Vec<(PathBuf, Checked, UnitFacts)> = (unchecked.into_par_iter())
-            .map(|(path, text)| {
-                let parsed = (this.parse(&path, &text)).expect("the round parsed this text");
-                let checked = this.checked(&parsed, texts);
+        let check = |(path, text): (PathBuf, String)| {
+            let checked = this.parse(&path, &text).map(|parsed| {
                 let unit = UnitFacts {
                     functions: parsed.analysis.ir.functions.len(),
                     imported: heki_rules::project::imported_modules(&parsed).collect(),
                 };
-                (path, checked, unit)
-            })
-            .collect();
-        for (path, checked, unit) in checked {
-            let (diagnostics, withheld) = self.take_check(&path, checked);
+                (this.checked(&parsed, texts), unit)
+            });
+            (path, checked)
+        };
+        let checked: Vec<_> = unchecked.into_par_iter().map(check).collect();
+        for (path, checked) in checked {
+            let (diagnostics, withheld, unit) = match checked {
+                Ok((checked, unit)) => {
+                    let (diagnostics, withheld) = self.take_check(&path, checked);
+                    (diagnostics, withheld, Some(unit))
+                }
+                Err(e) => (self.file_report(&e), Vec::new(), None),
+            };
             let outcome = out.get_mut(&path).and_then(Option::as_mut);
             let outcome = outcome.expect("a file the round re-analyzed has an outcome");
             outcome.diagnostics = diagnostics;
             outcome.withheld = withheld;
-            outcome.unit = Some(unit);
+            outcome.unit = unit;
         }
         out
     }
@@ -2711,16 +2726,25 @@ mod tests {
         fn new(name: &str, files: &[(&str, &str)]) -> Self {
             let dir = std::env::temp_dir().join(format!("heki_lsp_{name}_{}", std::process::id()));
             let _ = std::fs::remove_dir_all(&dir);
+            let folder = Self(dir);
             for (rel, text) in files {
-                let path = dir.join(rel);
+                let path = folder.path(rel);
                 std::fs::create_dir_all(path.parent().unwrap()).unwrap();
                 std::fs::write(path, text).unwrap();
             }
-            Self(dir)
+            folder
+        }
+
+        /// The path of `rel` (`/`-separated) in the folder, spelled with the platform's
+        /// separator as the discovery of the files spells it: the engine keeps a path as it is
+        /// given, and a report names it so.
+        fn path(&self, rel: &str) -> PathBuf {
+            rel.split('/')
+                .fold(self.0.clone(), |path, part| path.join(part))
         }
 
         fn write(&self, rel: &str, text: &str) {
-            std::fs::write(self.0.join(rel), text).unwrap();
+            std::fs::write(self.path(rel), text).unwrap();
         }
 
         fn load(&self) -> Workspace {
@@ -2839,9 +2863,9 @@ mod tests {
         rel: &str,
     ) -> Option<Vec<Diagnostic>> {
         let texts = RunTexts::new(&Source::read_text);
-        let queued = changed.iter().map(|c| folder.0.join(c));
+        let queued = changed.iter().map(|c| folder.path(c));
         let outcomes = ws.refresh_all(queued, &|p| Source::read(p), &texts);
-        let outcome = outcomes.get(&folder.0.join(rel))?.as_ref()?;
+        let outcome = outcomes.get(&folder.path(rel))?.as_ref()?;
         Some(outcome.diagnostics.clone())
     }
 
@@ -2910,7 +2934,7 @@ mod tests {
     /// ones answers from the stored facts and fails the test.
     #[test]
     fn a_file_whose_reads_were_not_recorded_is_analyzed_again_on_any_declaration_change() {
-        let user = |folder: &Folder| folder.0.join("pkg/user.py");
+        let user = |folder: &Folder| folder.path("pkg/user.py");
         let fresh = |folder: &Folder| {
             let mut ws = folder.load();
             let (diags, _) = ws.diagnose_all(&RunTexts::new(&Source::read_text));
@@ -3050,7 +3074,7 @@ mod tests {
         let limit = RefreshLimit { files: 0 };
         let mut ws = restored(&folder, folder.load(), &kept);
         ws.limit_refresh(limit);
-        let queued = [folder.0.join("pkg/user.py")];
+        let queued = [folder.path("pkg/user.py")];
         let out = ws.refresh_all(queued, &|p| Source::read(p), &texts);
         assert!(out.is_empty(), "{limit:?}");
         assert!(ws.refresh_exceeded(), "{limit:?}");

@@ -246,6 +246,7 @@ fn steps() -> Vec<Step> {
         "    return str(cfg.debug)",
         "    cfg.debug = True\n    return str(cfg.debug)",
     );
+    let subclassed = format!("{CONFIG_CLASS}\n\nclass Verbose(Config):\n    pass\n");
     let config_off = CONFIG.replace("unused-allowances = \"warning\"\n", "");
     vec![
         step("nothing changed", Vec::new(), Way::Hit),
@@ -331,6 +332,18 @@ fn steps() -> Vec<Step> {
             "a module stops parsing",
             vec![write("pkg/leaf_1.py", "def broken(:\n")],
             Way::Warm(&["pkg/leaf_1.py"]),
+        ),
+        // Every file is checked again when the contracts resolve differently, the module that
+        // does not parse among them: its syntax error stays its report.
+        step(
+            "the guarded class gets a subclass while a module does not parse",
+            vec![write("pkg/config.py", subclassed)],
+            Way::Warm(&["pkg/config.py"]),
+        ),
+        step(
+            "the guarded class is as it was while a module does not parse",
+            vec![write("pkg/config.py", CONFIG_CLASS)],
+            Way::Warm(&["pkg/config.py"]),
         ),
         step(
             "a module is not text in its encoding",

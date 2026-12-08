@@ -78,10 +78,12 @@ RSS_BUDGETS_MIB = {
 }
 RSS_RUNS = 3
 
-# Edits after the heap modes, each followed by the `check` mode, which restores the analysis the
-# earlier `check` runs kept in the cache: an edit that analyzes one file again, and one reaching
-# more files than a restored run analyzes again, which analyzes the whole project. Each is
-# bounded by the budget of `check`.
+# Every run of a mode writes a cache folder of its own, as the first run of a project with the
+# cache on does: no run reads what another kept. The edits after the heap modes are each followed
+# by the `check` mode, which restores the analysis the earlier `check` runs kept in the cache of
+# the `check` mode: an edit that analyzes one file again, and one reaching more files than a
+# restored run analyzes again, which analyzes the whole project. Each is bounded by the budget of
+# `check`.
 EDITS = {
     "check-after-comment": ("pkg/layer0.py", "\n# edited\n"),
     "check-after-new-function": ("pkg/copies.py", "\n\ndef edited():\n    return 1\n"),
@@ -292,9 +294,26 @@ def execute(
     return seconds, os.waitstatus_to_exitcode(status), stderr, usage
 
 
-def run(heki: str, mode: str, root: Path, timed: bool) -> tuple[str, os.struct_rusage]:
-    """One run of `mode` (with `/usr/bin/time -l` when `timed`): its stderr and resource usage."""
+class Caches:
+    """The cache folders of the runs, outside the generated project."""
+
+    def __init__(self, folder: Path) -> None:
+        self.folder = folder
+        self.made = 0
+
+    def fresh(self) -> Path:
+        """A cache folder no run wrote before."""
+        self.made += 1
+        return self.folder / str(self.made)
+
+
+def run(
+    heki: str, mode: str, root: Path, timed: bool, cache: Path
+) -> tuple[str, os.struct_rusage]:
+    """One run of `mode` with the cache folder `cache` (with `/usr/bin/time -l` when `timed`):
+    its stderr and resource usage."""
     args, extra_env = MODES[mode]
+    extra_env = {**extra_env, "HEKI_CACHE_DIR": str(cache)}
     _, code, stderr, usage = execute(heki, args, root, extra_env, timed)
     # 0 or 1: the reports of the generated project, warnings or errors (`heki recommend` exits
     # with 0); anything else is a failure.
@@ -303,9 +322,9 @@ def run(heki: str, mode: str, root: Path, timed: bool) -> tuple[str, os.struct_r
     return stderr, usage
 
 
-def heap_peak(heki: str, mode: str, root: Path) -> tuple[int, int]:
+def heap_peak(heki: str, mode: str, root: Path, cache: Path) -> tuple[int, int]:
     """The peak and the total of the heap bytes of one run of a `count-alloc` build."""
-    stderr, _ = run(heki, mode, root, timed=False)
+    stderr, _ = run(heki, mode, root, timed=False, cache=cache)
     found = HEAP_LINE.search(stderr)
     if not found:
         sys.exit(
@@ -315,10 +334,10 @@ def heap_peak(heki: str, mode: str, root: Path) -> tuple[int, int]:
     return int(found.group(1)), int(found.group(2))
 
 
-def rss_peak_mib(heki: str, mode: str, root: Path) -> float:
+def rss_peak_mib(heki: str, mode: str, root: Path, cache: Path) -> float:
     """The peak of one run of a release build as the system sees it (module documentation)."""
     darwin = sys.platform == "darwin"
-    stderr, usage = run(heki, mode, root, timed=darwin)
+    stderr, usage = run(heki, mode, root, timed=darwin, cache=cache)
     if HEAP_LINE.search(stderr):
         sys.exit("the rss measure needs a release build without `count-alloc`")
     if darwin:
@@ -330,11 +349,13 @@ def rss_peak_mib(heki: str, mode: str, root: Path) -> float:
     return usage.ru_maxrss / 1024
 
 
-def check_heap(heki: str, root: Path) -> list[str]:
+def check_heap(heki: str, root: Path, caches: Caches) -> list[str]:
     """Print each mode's heap peak against its budget; return the modes over budget."""
     failed = []
+    kept = {}
     for mode, budget in HEAP_BUDGETS_MIB.items():
-        peak, total = heap_peak(heki, mode, root)
+        kept[mode] = caches.fresh()
+        peak, total = heap_peak(heki, mode, root, kept[mode])
         verdict = "ok" if peak <= budget * MIB else "OVER BUDGET"
         print(
             f"{mode:<16} peak heap {peak:>11} bytes ({peak / MIB:6.2f} MiB)  "
@@ -349,7 +370,7 @@ def check_heap(heki: str, root: Path) -> list[str]:
         file = root / path
         originals.setdefault(file, file.read_text())
         file.write_text(originals[file] + added)
-        peak, total = heap_peak(heki, "check", root)
+        peak, total = heap_peak(heki, "check", root, kept["check"])
         verdict = "ok" if peak <= budget * MIB else "OVER BUDGET"
         print(
             f"{name:<16} peak heap {peak:>11} bytes ({peak / MIB:6.2f} MiB)  "
@@ -363,13 +384,13 @@ def check_heap(heki: str, root: Path) -> list[str]:
     return failed
 
 
-def check_rss(heki: str, root: Path) -> list[str]:
+def check_rss(heki: str, root: Path, caches: Caches) -> list[str]:
     """Print each mode's lowest RSS peak against its budget; return the modes over budget."""
     budgets = RSS_BUDGETS_MIB["darwin" if sys.platform == "darwin" else "linux"]
     what = "footprint" if sys.platform == "darwin" else "RSS"
     failed = []
     for mode, budget in budgets.items():
-        peak = min(rss_peak_mib(heki, mode, root) for _ in range(RSS_RUNS))
+        peak = min(rss_peak_mib(heki, mode, root, caches.fresh()) for _ in range(RSS_RUNS))
         verdict = "ok" if peak <= budget else "OVER BUDGET"
         print(
             f"{mode:<6} peak {what} {peak:7.1f} MiB  budget {budget:4d} MiB  {verdict}",
@@ -393,11 +414,11 @@ def main() -> int:
     args = parser.parse_args()
     heki = str(Path(args.heki).resolve())
     with tempfile.TemporaryDirectory(prefix="heki-memory-gate-") as tmp:
-        root = Path(tmp)
+        root = Path(tmp) / "project"
         lines = generate(root)
         print(f"generated project: {lines} lines", flush=True)
         check = check_heap if args.measure == "heap" else check_rss
-        failed = check(heki, root)
+        failed = check(heki, root, Caches(Path(tmp) / "caches"))
     if failed and not args.report:
         print(
             f"peak memory over budget ({', '.join(failed)}): find what grew "
