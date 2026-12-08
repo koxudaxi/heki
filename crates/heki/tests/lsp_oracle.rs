@@ -157,7 +157,7 @@ forbid = ["read"]
 [[tool.heki.effect-boundaries]]
 name = "portable"
 scopes = ["pkg.portable", "pkg.portable_boot:<module>"]
-forbid = ["reads-environment", "writes-environment"]
+forbid = ["reads-environment", "writes-environment", "nondeterminism"]
 
 [[tool.heki.effect-boundaries]]
 name = "rack-view"
@@ -7305,11 +7305,12 @@ fn steps_boundary_reads_and_callees() -> Vec<Step> {
     ]
 }
 
-/// Step 5c: environment reads and writes below an effect boundary. No summary records them, so
-/// the report of the scope function above, and of the module body the boundary names, follows the
-/// helper's own accesses: a read of `sys.platform`, a call of `os.getenv` (whose call site the
-/// report's chain shows), the call moving down a line, an import of a module that is the
-/// project's only while its file exists, an `os.environ.update`, a call of `os.putenv`, and none.
+/// Step 5c: environment reads and writes, and clock reads, below an effect boundary. No summary
+/// records them, so the report of the scope function above, and of the module body the boundary
+/// names, follows the helper's own accesses: a read of `sys.platform`, a call of `os.getenv`
+/// (whose call site the report's chain shows), the call moving down a line, an import of a module
+/// that is the project's only while its file exists, an `os.environ.update`, a call of
+/// `os.putenv`, a call of `time.time`, and none.
 fn steps_environment() -> Vec<Step> {
     let choose = |body: &str| PORTABLE_OPS.replace("    return \"posix\"\n", body);
     vec![
@@ -7373,6 +7374,14 @@ fn steps_environment() -> Vec<Step> {
             vec![Action::Save(
                 "pkg/portable_ops.py",
                 choose("    os.putenv(\"OS\", \"posix\")\n    return \"posix\"\n"),
+            )],
+        )
+        .present(&[("pkg/portable.py", "EFF201"), ("pkg/portable_boot.py", "EFF201")]),
+        Step::new(
+            "the helper reads the clock with `time.time` instead",
+            vec![Action::Save(
+                "pkg/portable_ops.py",
+                choose("    import time\n\n    return str(time.time())\n"),
             )],
         )
         .present(&[("pkg/portable.py", "EFF201"), ("pkg/portable_boot.py", "EFF201")]),

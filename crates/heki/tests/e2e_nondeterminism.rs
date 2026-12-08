@@ -100,7 +100,8 @@ def unseeded_generator() -> float:
 
 
 def converts_the_time() -> str:
-    return time.strftime("%Y") + time.asctime() + time.ctime() + str(time.localtime()) + str(time.gmtime())
+    local = str(time.localtime()) + str(time.gmtime())
+    return time.strftime("%Y") + time.asctime() + time.ctime() + local
 
 
 def from_a_name() -> uuid.UUID:
