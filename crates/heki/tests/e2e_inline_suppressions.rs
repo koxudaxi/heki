@@ -575,6 +575,12 @@ fn configuration_errors_name_the_key_and_what_it_takes() {
             format!("unknown variant `lint`, expected one of {names}"),
         ),
         (
+            "deny = 5\n".to_owned(),
+            "pyproject.toml:7:8:",
+            "invalid type: integer `5`, expected `\"all\"` or a list of tools and groups"
+                .to_owned(),
+        ),
+        (
             "denny = \"all\"\n".to_owned(),
             "pyproject.toml:7:1:",
             "unknown key `denny` in [tool.heki.lint.inline-suppressions]".to_owned(),

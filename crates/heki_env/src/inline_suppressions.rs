@@ -49,24 +49,6 @@ impl SuppressionTool {
         Self::Coverage,
     ];
 
-    /// The name `deny` and `tools` write it with.
-    pub const fn name(self) -> &'static str {
-        match self {
-            Self::Heki => "heki",
-            Self::Noqa => "noqa",
-            Self::Ruff => "ruff",
-            Self::Flake8 => "flake8",
-            Self::Pylint => "pylint",
-            Self::Bandit => "bandit",
-            Self::TypeIgnore => "type-ignore",
-            Self::Mypy => "mypy",
-            Self::Pyright => "pyright",
-            Self::Ty => "ty",
-            Self::Pyrefly => "pyrefly",
-            Self::Coverage => "coverage",
-        }
-    }
-
     pub const fn group(self) -> ToolGroup {
         match self {
             Self::Heki => ToolGroup::Heki,
