@@ -16,8 +16,7 @@
 
 use heki_env::{
     ContextTokenSetting, CopySanitizerSetting, DataValueSetting, Docs, EcosystemOverride, Explain,
-    NondeterminismSetting,
-    Problem, PythonVersion, Setting,
+    NondeterminismSetting, Problem, PythonVersion, Setting,
 };
 use serde::de::IntoDeserializer;
 use serde::{Deserialize, Serialize};
@@ -1684,10 +1683,11 @@ impl TryFrom<&EcosystemOverride> for EcosystemPatch {
             Some(NondeterminismSetting::Flag(true)) => {
                 return Err(KbError::InvalidNondeterminism("true".to_owned()));
             }
-            Some(NondeterminismSetting::Kind(name)) => Some(Some(
-                Nondeterminism::from_name(name)
-                    .ok_or_else(|| KbError::InvalidNondeterminism(name.clone()))?,
-            )),
+            Some(NondeterminismSetting::Kind(name)) => {
+                Some(Some(Nondeterminism::from_name(name).ok_or_else(|| {
+                    KbError::InvalidNondeterminism(name.clone())
+                })?))
+            }
         };
         let patch = Self {
             symbol: value.symbol.clone(),
@@ -9696,6 +9696,7 @@ mod tests {
             context_token: Some(ContextTokenSetting::Flag(true)),
             data_value: Some(DataValueSetting::Kind("json".into())),
             data_key: Some(true),
+            nondeterminism: Some(NondeterminismSetting::Kind("clock".into())),
             attribute_type: None,
         };
         assert_eq!(
@@ -9725,6 +9726,7 @@ mod tests {
                 context_token: Some(Some(ContextToken::Scoped)),
                 data_value: Some(Some(DataKind::Json)),
                 data_key: Some(true),
+                nondeterminism: Some(Some(Nondeterminism::Clock)),
                 attribute_type: None,
             }
         );
@@ -9778,6 +9780,35 @@ mod tests {
             assert!(matches!(
                 EcosystemPatch::try_from(&data_value(setting)),
                 Err(KbError::InvalidDataValue(v)) if v == shown
+            ));
+        }
+        // `false` takes a built-in row off; `true` and another word name nothing.
+        let nondeterminism = |setting: NondeterminismSetting| EcosystemOverride {
+            symbol: "uuid.uuid4".into(),
+            nondeterminism: Some(setting),
+            ..EcosystemOverride::default()
+        };
+        assert_eq!(
+            EcosystemPatch::try_from(&nondeterminism(NondeterminismSetting::Flag(false)))
+                .unwrap()
+                .nondeterminism,
+            Some(None)
+        );
+        assert_eq!(
+            EcosystemPatch::try_from(&nondeterminism(NondeterminismSetting::Kind(
+                "random".into()
+            )))
+            .unwrap()
+            .nondeterminism,
+            Some(Some(Nondeterminism::Random))
+        );
+        for (setting, shown) in [
+            (NondeterminismSetting::Flag(true), "true"),
+            (NondeterminismSetting::Kind("time".into()), "time"),
+        ] {
+            assert!(matches!(
+                EcosystemPatch::try_from(&nondeterminism(setting)),
+                Err(KbError::InvalidNondeterminism(v)) if v == shown
             ));
         }
         for (name, kind) in [

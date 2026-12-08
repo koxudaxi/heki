@@ -8,69 +8,69 @@ mod common;
 use common::Project;
 use serde_json::Value;
 
-/// The tagged calls: the import, the call, the catalog symbol, and whether it reads the clock.
-const TAGGED: &[(&str, &str, &str, bool)] = &[
-    ("import time", "time.time()", "time.time", true),
-    ("import time", "time.time_ns()", "time.time_ns", true),
-    ("import time", "time.monotonic()", "time.monotonic", true),
-    ("import time", "time.monotonic_ns()", "time.monotonic_ns", true),
-    ("import time", "time.perf_counter()", "time.perf_counter", true),
-    ("import time", "time.perf_counter_ns()", "time.perf_counter_ns", true),
-    ("import time", "time.process_time()", "time.process_time", true),
-    ("import time", "time.process_time_ns()", "time.process_time_ns", true),
-    ("import time", "time.thread_time()", "time.thread_time", true),
-    ("import time", "time.thread_time_ns()", "time.thread_time_ns", true),
+/// The calls reading the clock, each with the catalog symbol it calls.
+const CLOCK: &[(&str, &str)] = &[
+    ("time.time()", "time.time"),
+    ("time.time_ns()", "time.time_ns"),
+    ("time.monotonic()", "time.monotonic"),
+    ("time.monotonic_ns()", "time.monotonic_ns"),
+    ("time.perf_counter()", "time.perf_counter"),
+    ("time.perf_counter_ns()", "time.perf_counter_ns"),
+    ("time.process_time()", "time.process_time"),
+    ("time.process_time_ns()", "time.process_time_ns"),
+    ("time.thread_time()", "time.thread_time"),
+    ("time.thread_time_ns()", "time.thread_time_ns"),
     (
-        "import time",
         "time.clock_gettime(time.CLOCK_REALTIME)",
         "time.clock_gettime",
-        true,
     ),
     (
-        "import time",
         "time.clock_gettime_ns(time.CLOCK_REALTIME)",
         "time.clock_gettime_ns",
-        true,
     ),
-    ("import datetime", "datetime.datetime.now()", "datetime.datetime.now", true),
-    ("import datetime", "datetime.datetime.utcnow()", "datetime.datetime.utcnow", true),
-    ("import datetime", "datetime.datetime.today()", "datetime.datetime.today", true),
-    ("import datetime", "datetime.date.today()", "datetime.date.today", true),
-    ("import uuid", "uuid.uuid1()", "uuid.uuid1", true),
-    ("import uuid", "uuid.uuid6()", "uuid.uuid6", true),
-    ("import uuid", "uuid.uuid7()", "uuid.uuid7", true),
-    ("import random", "random.random()", "random.random", false),
-    ("import random", "random.randint(1, 6)", "random.randint", false),
-    ("import random", "random.randrange(10)", "random.randrange", false),
-    ("import random", "random.choice([1, 2])", "random.choice", false),
-    ("import random", "random.choices([1, 2], k=2)", "random.choices", false),
-    ("import random", "random.shuffle([1, 2])", "random.shuffle", false),
-    ("import random", "random.sample([1, 2], 1)", "random.sample", false),
-    ("import random", "random.uniform(0, 1)", "random.uniform", false),
-    ("import random", "random.triangular()", "random.triangular", false),
-    ("import random", "random.getrandbits(8)", "random.getrandbits", false),
-    ("import random", "random.randbytes(8)", "random.randbytes", false),
-    ("import random", "random.gauss()", "random.gauss", false),
-    ("import random", "random.normalvariate()", "random.normalvariate", false),
-    ("import random", "random.lognormvariate(0, 1)", "random.lognormvariate", false),
-    ("import random", "random.expovariate()", "random.expovariate", false),
-    ("import random", "random.vonmisesvariate(0, 1)", "random.vonmisesvariate", false),
-    ("import random", "random.gammavariate(1, 1)", "random.gammavariate", false),
-    ("import random", "random.betavariate(1, 1)", "random.betavariate", false),
-    ("import random", "random.paretovariate(1)", "random.paretovariate", false),
-    ("import random", "random.weibullvariate(1, 1)", "random.weibullvariate", false),
-    ("import random", "random.binomialvariate(10)", "random.binomialvariate", false),
-    ("import random", "random.SystemRandom().random()", "random.SystemRandom", false),
-    ("import secrets", "secrets.token_bytes()", "secrets.token_bytes", false),
-    ("import secrets", "secrets.token_hex()", "secrets.token_hex", false),
-    ("import secrets", "secrets.token_urlsafe()", "secrets.token_urlsafe", false),
-    ("import secrets", "secrets.choice([1, 2])", "secrets.choice", false),
-    ("import secrets", "secrets.randbelow(10)", "secrets.randbelow", false),
-    ("import secrets", "secrets.randbits(8)", "secrets.randbits", false),
-    ("import secrets", "secrets.SystemRandom().random()", "secrets.SystemRandom", false),
-    ("import os", "os.urandom(8)", "os.urandom", false),
-    ("import os", "os.getrandom(8)", "os.getrandom", false),
-    ("import uuid", "uuid.uuid4()", "uuid.uuid4", false),
+    ("datetime.datetime.now()", "datetime.datetime.now"),
+    ("datetime.datetime.utcnow()", "datetime.datetime.utcnow"),
+    ("datetime.datetime.today()", "datetime.datetime.today"),
+    ("datetime.date.today()", "datetime.date.today"),
+    ("uuid.uuid1()", "uuid.uuid1"),
+    ("uuid.uuid6()", "uuid.uuid6"),
+    ("uuid.uuid7()", "uuid.uuid7"),
+];
+
+/// The calls drawing a random value, each with the catalog symbol it calls.
+const RANDOM: &[(&str, &str)] = &[
+    ("random.random()", "random.random"),
+    ("random.randint(1, 6)", "random.randint"),
+    ("random.randrange(10)", "random.randrange"),
+    ("random.choice([1, 2])", "random.choice"),
+    ("random.choices([1, 2], k=2)", "random.choices"),
+    ("random.shuffle([1, 2])", "random.shuffle"),
+    ("random.sample([1, 2], 1)", "random.sample"),
+    ("random.uniform(0, 1)", "random.uniform"),
+    ("random.triangular()", "random.triangular"),
+    ("random.getrandbits(8)", "random.getrandbits"),
+    ("random.randbytes(8)", "random.randbytes"),
+    ("random.gauss()", "random.gauss"),
+    ("random.normalvariate()", "random.normalvariate"),
+    ("random.lognormvariate(0, 1)", "random.lognormvariate"),
+    ("random.expovariate()", "random.expovariate"),
+    ("random.vonmisesvariate(0, 1)", "random.vonmisesvariate"),
+    ("random.gammavariate(1, 1)", "random.gammavariate"),
+    ("random.betavariate(1, 1)", "random.betavariate"),
+    ("random.paretovariate(1)", "random.paretovariate"),
+    ("random.weibullvariate(1, 1)", "random.weibullvariate"),
+    ("random.binomialvariate(10)", "random.binomialvariate"),
+    ("random.SystemRandom().random()", "random.SystemRandom"),
+    ("secrets.token_bytes()", "secrets.token_bytes"),
+    ("secrets.token_hex()", "secrets.token_hex"),
+    ("secrets.token_urlsafe()", "secrets.token_urlsafe"),
+    ("secrets.choice([1, 2])", "secrets.choice"),
+    ("secrets.randbelow(10)", "secrets.randbelow"),
+    ("secrets.randbits(8)", "secrets.randbits"),
+    ("secrets.SystemRandom().random()", "secrets.SystemRandom"),
+    ("os.urandom(8)", "os.urandom"),
+    ("os.getrandom(8)", "os.getrandom"),
+    ("uuid.uuid4()", "uuid.uuid4"),
 ];
 
 /// Calls the catalog leaves untagged: a generator the project seeds and what makes a sequence
@@ -181,12 +181,17 @@ fn says(f: &str, symbol: &str, clock: bool, via: &str) -> String {
 fn each_tagged_call_is_reported_with_the_symbol_it_calls() {
     let mut source = String::new();
     let mut expected = Vec::new();
-    for (i, (import, call, symbol, clock)) in TAGGED.iter().enumerate() {
-        source.push_str(&format!("def f{i}():\n    {import}\n\n    return {call}\n\n\n"));
+    let tagged = (CLOCK.iter().map(|row| (row, true))).chain(RANDOM.iter().map(|row| (row, false)));
+    for (i, ((call, symbol), clock)) in tagged.enumerate() {
+        // The module of the catalog symbol.
+        let module = symbol.split('.').next().unwrap();
+        source.push_str(&format!(
+            "def f{i}():\n    import {module}\n\n    return {call}\n\n\n"
+        ));
         expected.push((
             u64::try_from(6 * i + 4).unwrap(),
             "pure:nondeterminism".to_owned(),
-            says(&format!("f{i}"), symbol, *clock, ""),
+            says(&format!("f{i}"), symbol, clock, ""),
             1,
         ));
     }

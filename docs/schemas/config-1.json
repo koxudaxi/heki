@@ -2569,6 +2569,17 @@
             "description": "`EFF109`: an instance of this class is a lock its holder cannot take again.",
             "type": "boolean"
           },
+          "nondeterminism": {
+            "anyOf": [
+              {
+                "type": "boolean"
+              },
+              {
+                "type": "string"
+              }
+            ],
+            "description": "`nondeterminism`: what the call gives that changes from run to run (`\"clock\"` or `\"random\"`,\nvalidated by `heki_kb`), or `false` for nothing."
+          },
           "offloads-blocking-arg": {
             "format": "uint8",
             "maximum": 255,
@@ -2744,7 +2755,7 @@
           },
           "forbid": {
             "default": [],
-            "description": "Forbidden effects: `blocking-net`, `blocking-db`, `blocking-fs`, `blocking-subprocess`,\n`blocking-sync`, `sleep`, `blocking` (all six), `mutates-params`, `writes-targets`,\n`reads-targets`, `calls`, `reads-environment`, `writes-environment`.",
+            "description": "Forbidden effects: `blocking-net`, `blocking-db`, `blocking-fs`, `blocking-subprocess`,\n`blocking-sync`, `sleep`, `blocking` (all six), `mutates-params`, `writes-targets`,\n`reads-targets`, `calls`, `reads-environment`, `writes-environment`, `nondeterminism`.",
             "items": {
               "type": "string"
             },
@@ -2974,7 +2985,7 @@
         },
         "forbid": {
           "default": [],
-          "description": "Forbidden effects: `blocking-net`, `blocking-db`, `blocking-fs`, `blocking-subprocess`,\n`blocking-sync`, `sleep`, `blocking` (all six), `mutates-params`, `writes-targets`,\n`reads-targets`, `calls`, `reads-environment`, `writes-environment`.",
+          "description": "Forbidden effects: `blocking-net`, `blocking-db`, `blocking-fs`, `blocking-subprocess`,\n`blocking-sync`, `sleep`, `blocking` (all six), `mutates-params`, `writes-targets`,\n`reads-targets`, `calls`, `reads-environment`, `writes-environment`, `nondeterminism`.",
           "items": {
             "type": "string"
           },
