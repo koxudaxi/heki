@@ -290,9 +290,12 @@ impl Loaded {
         }
     }
 
-    /// The fields as one text. The test files give their settings, not the globs built from
-    /// them.
+    /// The digest of the fields: the places as their `Hash` writes them, since a large
+    /// configuration has megabytes of them, and the rest as text. The test files give their
+    /// settings, not the globs built from them.
     fn key(&self) -> Vec<u8> {
+        use std::fmt::Write;
+        use std::hash::Hash;
         let Self {
             src_places,
             sources,
@@ -302,20 +305,68 @@ impl Loaded {
             declared,
             test_files,
         } = self;
-        format!(
-            "{src_places:?}|{sources:?}|{requires_python:?}|{project_name:?}|{workspaces:?}|{declared:?}|{:?}",
+        let mut key = Hashing::default();
+        (src_places, sources).hash(&mut key);
+        write!(
+            key,
+            "{requires_python:?}|{project_name:?}|{workspaces:?}|{declared:?}|{:?}",
             test_files.settings()
         )
-        .into_bytes()
+        .expect("hashing a text does not fail");
+        key.digest().as_bytes().to_vec()
+    }
+}
+
+/// The digest of what is written into it, a buffer at a time: as bytes ([`std::hash::Hash`]) or
+/// as text.
+#[derive(Default)]
+struct Hashing {
+    hasher: blake3::Hasher,
+    buffer: Vec<u8>,
+}
+
+impl Hashing {
+    fn digest(mut self) -> blake3::Hash {
+        self.hasher.update(&self.buffer).finalize()
+    }
+}
+
+impl std::hash::Hasher for Hashing {
+    fn write(&mut self, bytes: &[u8]) {
+        self.buffer.extend_from_slice(bytes);
+        if self.buffer.len() >= 1 << 16 {
+            self.hasher.update(&self.buffer);
+            self.buffer.clear();
+        }
+    }
+
+    /// The first bytes of the digest of what was written so far.
+    fn finish(&self) -> u64 {
+        let mut hasher = self.hasher.clone();
+        let digest = hasher.update(&self.buffer).finalize();
+        let (first, _) = digest
+            .as_bytes()
+            .split_first_chunk()
+            .expect("a digest has 32 bytes");
+        u64::from_le_bytes(*first)
+    }
+}
+
+impl std::fmt::Write for Hashing {
+    fn write_str(&mut self, s: &str) -> std::fmt::Result {
+        std::hash::Hasher::write(self, s.as_bytes());
+        Ok(())
     }
 }
 
 /// The whole configuration as two parts of a key: its keys ([`canonical_config`]) and what the
 /// load read besides them ([`Loaded`]).
 fn config_inputs(cfg: &HekiConfig) -> [Vec<u8>; 2] {
-    let mut keys = cfg.clone();
-    let loaded = Loaded::take(&mut keys);
-    [canonical_config(&keys), loaded.key()]
+    // Serde skips what the load reads besides the keys, so the keys of `cfg` are those it holds
+    // without the fields `Loaded` takes.
+    let loaded = || Loaded::take(&mut cfg.clone()).key();
+    let (keys, loaded) = rayon::join(|| canonical_config(cfg), loaded);
+    [keys, loaded]
 }
 
 /// The Ratchet baseline a run compares with, as a key holds it: the digest of the bytes the run
@@ -335,26 +386,29 @@ fn run_inputs(
     selectors: &Selectors,
 ) -> Vec<Vec<u8>> {
     let env = &project.env;
-    // Builds of one version (a local build, a branch's) differ: their executables tell them
-    // apart.
-    let build = std::env::current_exe()
-        .and_then(std::fs::metadata)
-        .map(|m| (m.len(), m.modified().ok()));
-    [
-        format!("{FORMAT_VERSION}|{FORMATS}"),
-        format!("{}|{build:?}", env!("CARGO_PKG_VERSION")),
-        format!("{:?}|{:?}", std::env::current_dir().ok(), project.paths),
-        format!("{:?}|{:?}", env.root, env.config_file),
-        format!("{:?}|{:?}|{:?}", env.runtime, env.layout, env.python),
-        format!("{:?}|{}", env.catalogs, heki_kb::builtin_digest()),
-        format!("{selection:?}|{selectors:?}|{analysis:?}"),
-        format!("{snapshot:?}|{baseline:?}"),
-        command.key(),
-    ]
-    .into_iter()
-    .map(String::into_bytes)
-    .chain(config_inputs(&env.cfg))
-    .collect()
+    let settings = || {
+        // Builds of one version (a local build, a branch's) differ: their executables tell them
+        // apart.
+        let build = std::env::current_exe()
+            .and_then(std::fs::metadata)
+            .map(|m| (m.len(), m.modified().ok()));
+        [
+            format!("{FORMAT_VERSION}|{FORMATS}"),
+            format!("{}|{build:?}", env!("CARGO_PKG_VERSION")),
+            format!("{:?}|{:?}", std::env::current_dir().ok(), project.paths),
+            format!("{:?}|{:?}", env.root, env.config_file),
+            format!("{:?}|{:?}|{:?}", env.runtime, env.layout, env.python),
+            format!("{:?}|{}", env.catalogs, heki_kb::builtin_digest()),
+            format!("{selection:?}|{selectors:?}|{analysis:?}"),
+            format!("{snapshot:?}|{baseline:?}"),
+            command.key(),
+        ]
+    };
+    let (settings, config) = rayon::join(settings, || config_inputs(&env.cfg));
+    (settings.into_iter())
+        .map(String::into_bytes)
+        .chain(config)
+        .collect()
 }
 
 impl Key {
@@ -1932,6 +1986,21 @@ mod tests {
     /// What the load reads besides the keys of the configuration is in the key: a field serde
     /// skips that [`Loaded`] does not take fails here, as does a pytest setting that leaves the
     /// key as it was.
+    /// What is written into a digest a buffer at a time has the digest of all of it.
+    #[test]
+    fn a_digest_written_a_piece_at_a_time_is_the_digest_of_the_whole() {
+        use std::hash::Hasher;
+        let text = "entry ".repeat(20_000);
+        let mut key = Hashing::default();
+        for piece in text.split_inclusive(' ') {
+            key.write(piece.as_bytes());
+        }
+        let whole = blake3::hash(text.as_bytes());
+        let first = whole.as_bytes().first_chunk().unwrap();
+        assert_eq!(key.finish(), u64::from_le_bytes(*first));
+        assert_eq!(key.digest(), whole);
+    }
+
     #[test]
     fn every_field_the_load_fills_is_part_of_the_cache_key() {
         let folder = Folder::new("loaded");
