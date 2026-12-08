@@ -1226,6 +1226,7 @@ mod tests {
             "# pylint: disable==W0611\n",
             "# pylint: skip-file=x\n",
             "# pylint: = W0611\n",
+            "# pylint: disable= skip-file\n",
             "x = 1  # nosecurity\n",
             "x = 1  # NOSEC\n",
             "x: int = 1  # type: int\n",
