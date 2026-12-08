@@ -3986,6 +3986,7 @@ mod tests {
             synchronous_waits(),
             lazy_iterators(),
             environment_reads(),
+            nondeterministic_calls(),
             process_state_writes(),
             ordered_outputs(),
             output_writes(),
@@ -5232,6 +5233,83 @@ mod tests {
             ]),
             entry(&[Output]),
         )]
+    }
+
+    /// The calls `nondeterminism` effect boundaries forbid; they carry no other fact.
+    fn nondeterministic_calls() -> Vec<(Vec<String>, EcosystemEntry)> {
+        const RANDOM: &[&str] = &[
+            "random",
+            "randint",
+            "randrange",
+            "choice",
+            "choices",
+            "shuffle",
+            "sample",
+            "uniform",
+            "triangular",
+            "getrandbits",
+            "randbytes",
+            "gauss",
+            "normalvariate",
+            "lognormvariate",
+            "expovariate",
+            "vonmisesvariate",
+            "gammavariate",
+            "betavariate",
+            "paretovariate",
+            "weibullvariate",
+            "binomialvariate",
+            "SystemRandom",
+        ];
+        const SECRETS: &[&str] = &[
+            "token_bytes",
+            "token_hex",
+            "token_urlsafe",
+            "choice",
+            "randbelow",
+            "randbits",
+            "SystemRandom",
+        ];
+        let tagged = |kind| EcosystemEntry {
+            nondeterminism: Some(kind),
+            ..entry(&[])
+        };
+        vec![
+            (
+                [
+                    s(&[
+                        "time.time",
+                        "time.time_ns",
+                        "time.monotonic",
+                        "time.monotonic_ns",
+                        "time.perf_counter",
+                        "time.perf_counter_ns",
+                        "time.process_time",
+                        "time.process_time_ns",
+                        "time.thread_time",
+                        "time.thread_time_ns",
+                        "time.clock_gettime",
+                        "time.clock_gettime_ns",
+                        "datetime.datetime.now",
+                        "datetime.datetime.utcnow",
+                        "datetime.datetime.today",
+                        "datetime.date.today",
+                    ]),
+                    s(&["uuid.uuid1", "uuid.uuid6", "uuid.uuid7"]),
+                ]
+                .concat(),
+                tagged(Nondeterminism::Clock),
+            ),
+            (
+                [
+                    with_prefix("random", RANDOM),
+                    with_prefix("secrets", SECRETS),
+                    s(&["os.urandom", "os.getrandom", "uuid.uuid4"]),
+                ]
+                .concat(),
+                tagged(Nondeterminism::Random),
+            ),
+        ]
     }
 
     /// The calls and module attributes `reads-environment` effect boundaries forbid; they carry
@@ -7439,6 +7517,10 @@ mod tests {
         "atexit",
         "signal",
         "weakref",
+        "datetime",
+        "random",
+        "secrets",
+        "uuid",
         "requests",
         "httpx",
         "aiohttp",
