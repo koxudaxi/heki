@@ -1252,7 +1252,7 @@ fn an_environment_file_that_is_not_utf8_is_checked_by_its_bytes() {
     std::fs::write(&legacy, b"x: int  # \xff\n").unwrap();
     assert_eq!(blocking_with_environment(&p), ["app.py:5"]);
     let pack = packs(&p.dir.join(".heki_cache")).remove(0);
-    let kept = keep(&[pack.clone()]);
+    let kept = keep(std::slice::from_ref(&pack));
     assert_eq!(blocking_with_environment(&p), ["app.py:5"]);
     assert!(taken(&kept[0]), "the stored result is taken");
     std::fs::write(&legacy, b"x: str  # \xff\n").unwrap();
