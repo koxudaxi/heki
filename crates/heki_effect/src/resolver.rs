@@ -4355,6 +4355,11 @@ impl DeclKeys {
         &self.hashes
     }
 
+    /// The hash a key of `kind` named `key` is kept as, among [`Self::hashes`].
+    pub fn hash_of(kind: KeyKind, key: &str) -> u64 {
+        key_hash(kind, key)
+    }
+
     pub fn insert(&mut self, kind: KeyKind, key: &str) {
         let hash = key_hash(kind, key);
         if let Err(at) = self.hashes.binary_search(&hash) {
