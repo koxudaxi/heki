@@ -241,6 +241,8 @@ pub(crate) fn warm(run: &WarmRun<'_>, sources: &mut ProjectSources) -> Result<Fi
     let queued_set: FxHashSet<&Path> = queued.iter().map(PathBuf::as_path).collect();
 
     let mut pass1: FxHashMap<String, Arc<ModuleDecls>> = FxHashMap::default();
+    // The module names of the files that changed since, as their entries name them.
+    let mut changed_modules: FxHashSet<String> = FxHashSet::default();
     let mut before: FxHashMap<PathBuf, Before> = FxHashMap::default();
     let mut stored_checks: BTreeMap<PathBuf, (Vec<Diagnostic>, Vec<Diagnostic>)> = BTreeMap::new();
     let mut files = Vec::with_capacity(entries.len());
@@ -269,6 +271,9 @@ pub(crate) fn warm(run: &WarmRun<'_>, sources: &mut ProjectSources) -> Result<Fi
             pass1.insert(summary.module_name.clone(), Arc::new(decls.into_owned()));
         }
         let unchanged = !queued_set.contains(path.as_path());
+        if !unchanged {
+            changed_modules.insert(summary.module_name.clone());
+        }
         let check = parsed.then(|| {
             let (diags, withheld) = (stored.diags.into_owned(), stored.withheld.into_owned());
             stored_checks.insert(path.clone(), (diags.clone(), withheld.clone()));
@@ -496,11 +501,14 @@ pub(crate) fn warm(run: &WarmRun<'_>, sources: &mut ProjectSources) -> Result<Fi
     let writing = heki_ir::walk::phase("write");
     // What the next run takes: a new entry for each file the run analyzed again or whose summary
     // or pass 1 it made again, the kept entry of each other file, and the check of every file.
+    // The entries of the files sharing a module name each hold pass 1 of the module: a file
+    // analyzed again or gone leaves the others' out of date.
     let mut rewrite: FxHashSet<PathBuf> = analyzed.iter().cloned().collect();
     rewrite.extend(ws.summaries_changed(&marks));
     let modules: FxHashSet<&str> = (analyzed.iter())
         .filter_map(|path| ws.summary(path))
         .map(|s| s.module_name.as_str())
+        .chain(changed_modules.iter().map(String::as_str))
         .collect();
     let sharing: Vec<PathBuf> = (ws.index().files.values())
         .filter(|s| modules.contains(s.module_name.as_str()))

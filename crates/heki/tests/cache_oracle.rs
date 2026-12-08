@@ -556,3 +556,75 @@ allow-reads = [\"pkg.tables.LocalParser.config\"]
     let (_, way) = p.heki_incrementally(&cache, &check);
     assert_eq!(way, "hit");
 }
+
+/// The entry of each file of a module name holds pass 1 of the module. When the implementation
+/// goes, the stub left beside it holds the pass 1 the module has now, though the stub does not
+/// parse and no edit reaches it: a later run reading the module completes against it.
+#[test]
+fn a_stub_left_by_its_implementation_holds_the_pass_1_of_its_module() {
+    let p = Project::new("cache_oracle_stub_left");
+    p.write("pyproject.toml", "[project]\nname = \"t\"\n")
+        .write("pkg/__init__.py", "")
+        .write(
+            "pkg/impl.py",
+            "import time
+
+
+class Slow:
+    def wait(self) -> None:
+        time.sleep(1)
+",
+        )
+        .write(
+            "pkg/mod.py",
+            "from pkg.impl import Slow
+
+
+def make() -> Slow:
+    return Slow()
+
+
+def call(f):
+    f()
+
+
+def call_through(g):
+    call(g)
+",
+        )
+        .write("pkg/mod.pyi", "def broken(:\n")
+        .write(
+            "pkg/user.py",
+            "from pkg.mod import make
+
+box = make()
+
+
+async def go() -> None:
+    box.wait()
+",
+        )
+        .write("pkg/other.py", "def f() -> int:\n    return 1\n");
+    let cache = p.dir.join(".heki_cache");
+    let check = ["check", "--heuristic", "--fail-on", "warning"];
+    let (first, way) = p.heki_incrementally(&cache, &check);
+    assert!(way.starts_with("cold"), "{way}");
+    assert!(first.1.contains("EFF101"), "{first:?}");
+    // A declaration edit after the cold run records what the checks read.
+    p.write(
+        "pkg/other.py",
+        "def f() -> int:\n    return 1\n\n\ndef g() -> int:\n    return 2\n",
+    );
+    let (_, way) = p.heki_incrementally(&cache, &check);
+    assert!(way.starts_with("warm"), "{way}");
+    std::fs::remove_file(p.dir.join("pkg/mod.py")).unwrap();
+    let (gone, way) = p.heki_incrementally(&cache, &check);
+    assert!(way.starts_with("warm"), "{way}");
+    assert!(!gone.1.contains("EFF101"), "{gone:?}");
+    p.write(
+        "pkg/user.py",
+        "from pkg.mod import make\n\nbox = make()\n\n\nasync def go() -> None:\n    box.wait()\n# a note\n",
+    );
+    let (_, way) = p.heki_incrementally(&cache, &check);
+    assert!(way.starts_with("warm"), "{way}");
+}
