@@ -800,7 +800,7 @@ pub const CORE_RULES: &[RuleMeta] = &[
         unsafe_fix: false,
         auto_fix_default: false,
         resolved_code: None,
-        summary: "A second attempt of a call over the same input (a call in an `except` clause after the same call in the `try` body, a retry loop, a redo replacing a result only tested) that may repeat what the first attempt changed before it raised (the output, module globals, a shared receiver or argument).",
+        summary: "A second attempt of a call over the same input that may repeat what the first attempt changed (the output, module globals, a shared receiver or argument): a retry after a raise (a call in an `except` clause after the same call in the `try` body, or a retry loop) repeats what the first call changed before it raised, and a redo, whose first call returned normally and whose result only a test read, repeats everything the first call changed.",
         doc: include_str!("../rule-docs/EFF124.md"),
     },
     RuleMeta {

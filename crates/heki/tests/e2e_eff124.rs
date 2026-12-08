@@ -503,6 +503,134 @@ fn second_attempts_report_what_they_repeat() {
     assert_eq!(reports(&p), expected);
 }
 
+/// Facts heki does not have give no report: a clause before the retry's that may take the
+/// exception, an attribute stored again between the attempts, and a first result whose `len` may
+/// run a `__len__` of the project. Next to each, the shape heki knows still reports.
+const UNKNOWN: &str = r#"class Refused(Exception):
+    pass
+
+
+def parse(names: list[str], strict: bool = True) -> list[str]:
+    print(f"parsing {len(names)} names")
+    if strict and not all(name.isidentifier() for name in names):
+        raise Refused(names)
+    return names
+
+
+class Retrying:
+    retry_on: tuple[type[Exception], ...] = (ValueError,)
+
+    def load(self, names: list[str]) -> list[str]:
+        try:
+            return parse(names)
+        except self.retry_on:
+            return []
+        except Refused:
+            return parse(names, strict=False)
+
+    def load_known(self, names: list[str]) -> list[str]:
+        try:
+            return parse(names)
+        except ValueError:
+            return []
+        except Refused:
+            return parse(names, strict=False)
+
+
+def fill(names: list[str], into: list[str], strict: bool = True) -> None:
+    for name in names:
+        into.append(name)
+        if strict and not name.isidentifier():
+            raise Refused(name)
+
+
+class Holder:
+    def __init__(self) -> None:
+        self.into: list[str] = []
+        self.rows: list[str] = []
+
+    def fill_replaced(self, names: list[str]) -> None:
+        try:
+            fill(names, self.into)
+        except Refused:
+            self.into = []
+            fill(names, self.into, strict=False)
+
+    def fill_kept(self, names: list[str]) -> None:
+        try:
+            fill(names, self.into)
+        except Refused:
+            fill(names, self.into, strict=False)
+
+    def load(self, names: list[str], strict: bool = True) -> None:
+        for name in names:
+            self.rows.append(name)
+            if strict and not name.isidentifier():
+                raise Refused(name)
+
+    def load_replaced(self, names: list[str]) -> None:
+        try:
+            self.load(names)
+        except Refused:
+            self.rows = []
+            self.load(names, strict=False)
+
+    def load_kept(self, names: list[str]) -> None:
+        try:
+            self.load(names)
+        except Refused:
+            self.load(names, strict=False)
+
+
+_measured: list[object] = []
+
+
+class Rows:
+    def __init__(self, names: list[str]) -> None:
+        self.names = names
+
+    def __len__(self) -> int:
+        _measured.append(self)
+        return len(self.names)
+
+
+def parse_rows(names: list[str]) -> Rows:
+    print(f"parsing {len(names)} rows")
+    return Rows(names)
+
+
+def measured_rows(names: list[str]) -> Rows:
+    rows = parse_rows(names)
+    if len(rows) == 0:
+        rows = parse_rows(names)
+    return rows
+
+
+def measured(names: list[str]) -> list[str]:
+    models = parse(names, strict=False)
+    if len(models) == 0:
+        models = parse(names, strict=False)
+    return models
+"#;
+
+#[test]
+fn unknown_facts_give_no_report() {
+    let p = Project::new("eff124_unknown");
+    p.write("pyproject.toml", PYPROJECT);
+    p.write("pkg/__init__.py", "");
+    p.write("pkg/unknown.py", UNKNOWN);
+    // No report: `Retrying.load` (`self.retry_on` may take `Refused` first),
+    // `Holder.fill_replaced` and `Holder.load_replaced` (the clause stores the attribute again),
+    // `measured_rows` (`Rows.__len__` keeps the first result).
+    let expected = [
+        "pkg/unknown.py:104: This second call of `parse` over the same input repeats what the call at line 102, whose result it replaces, changed: the output",
+        "pkg/unknown.py:29: This second attempt of `parse` over the same input may repeat what the call at line 25 changed before it raised `Refused`: the output",
+        "pkg/unknown.py:55: This second attempt of `fill` over the same input may repeat what the call at line 53 changed before it raised `Refused`: argument 2",
+        "pkg/unknown.py:74: This second attempt of `load` over the same input may repeat what the call at line 72 changed before it raised `Refused`: `self.rows`",
+    ];
+    assert_eq!(reports(&p), expected);
+}
+
 #[test]
 fn the_rule_is_opt_in() {
     let p = Project::new("eff124_opt_in");

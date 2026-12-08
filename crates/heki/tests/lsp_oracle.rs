@@ -1526,6 +1526,10 @@ const ESCAPING_MID: &str =
 // the exception (`EFF124`).
 const RETRY_PARSE: &str = "import warnings\n\n\nclass Refused(Exception):\n    pass\n\n\ndef parse(names: list[str], strict: bool = True) -> list[str]:\n    for name in names:\n        warnings.warn(name)\n        if strict and not name.isidentifier():\n            raise Refused(name)\n    return names\n";
 const RETRY_LOAD: &str = "from pkg.retry_parse import Refused, parse\n\n\ndef load(names: list[str]) -> list[str]:\n    try:\n        return parse(names)\n    except Refused:\n        return parse(names, strict=False)\n";
+// A redo of the parser when its first list is empty, and a module declaring a subclass of `list`,
+// whose `__len__` could keep the first list (`EFF124`).
+const RETRY_MEASURED: &str = "from pkg.retry_parse import parse\n\n\ndef measured(names: list[str]) -> list[str]:\n    models = parse(names, strict=False)\n    if len(models) == 0:\n        models = parse(names, strict=False)\n    return models\n";
+const RETRY_ROWS: &str = "class Rows(list):\n    def __len__(self) -> int:\n        return 1\n";
 
 // `MUT115`: the declarations of a copied class and of the builtin containers' subclasses in
 // other modules, and a helper in another module, decide whether a change below a copy states
@@ -10936,9 +10940,12 @@ fn steps_eff121() -> Vec<Step> {
 }
 
 /// `EFF124`: whether the second attempt repeats the first one's output comes from the parser, in
-/// another module, which stops and starts warning before its raise.
+/// another module, which stops and starts warning before its raise. Whether `len` of the first
+/// list of a redo runs no `__len__` of the project comes from the subclasses of `list` that other
+/// modules declare.
 fn steps_eff124() -> Vec<Step> {
     let quiet = RETRY_PARSE.replace("        warnings.warn(name)\n", "");
+    let rows_plain = RETRY_ROWS.replace("Rows(list)", "Rows");
     vec![
         Step::new(
             "a function calls a parser of another module again after it raised",
@@ -10958,6 +10965,34 @@ fn steps_eff124() -> Vec<Step> {
             vec![save("pkg/retry_parse.py", RETRY_PARSE)],
         )
         .present(&[("pkg/retry_load.py", "EFF124")]),
+        Step::new(
+            "a function parses again when the first list is empty",
+            vec![Action::Create(
+                "pkg/retry_measured.py",
+                RETRY_MEASURED.to_owned(),
+            )],
+        )
+        .present(&[("pkg/retry_measured.py", "EFF124")]),
+        Step::new(
+            "another module declares a subclass of `list`",
+            vec![Action::Create("pkg/retry_rows.py", RETRY_ROWS.to_owned())],
+        )
+        .absent(&[("pkg/retry_measured.py", "EFF124")]),
+        Step::new(
+            "the class stops deriving from `list`",
+            vec![save("pkg/retry_rows.py", &rows_plain)],
+        )
+        .present(&[("pkg/retry_measured.py", "EFF124")]),
+        Step::new(
+            "the class derives from `list` again",
+            vec![save("pkg/retry_rows.py", RETRY_ROWS)],
+        )
+        .absent(&[("pkg/retry_measured.py", "EFF124")]),
+        Step::new(
+            "the module declaring the subclass is deleted",
+            vec![Action::Delete("pkg/retry_rows.py")],
+        )
+        .present(&[("pkg/retry_measured.py", "EFF124")]),
     ]
 }
 

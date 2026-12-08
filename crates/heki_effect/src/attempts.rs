@@ -13,7 +13,9 @@
 //! - **Redo** ([`AttemptKind::Redo`]): `r = f(x)`, then `r = f(x2)` on a way one outcome of a
 //!   test of the first result takes and the other does not, before the first call runs again.
 //!   Nothing else reads the first result: every use of it ends in a test or in the join with
-//!   the second result, and a call it is passed to is one of [`VALUE_BUILTINS`].
+//!   the second result, and a call it is passed to is one of [`VALUE_BUILTINS`]. `len` runs the
+//!   operand's `__len__`, which may keep it, so a value passed to `len` must be one the caller
+//!   knows to be a builtin container.
 //! - **Same callee**: the caller says which calls run the same functions (`callee`).
 //! - **Same input** ([`Input`]): every argument of the first call that is no constant is passed
 //!   at the same position or keyword of the second, as the same value or as a value built from
@@ -22,7 +24,9 @@
 //!
 //! Which classes a clause takes, and whether the effects of the attempts reach one target, are
 //! the rule's questions. Every walk spends the function's budget, and past it the answer is
-//! open.
+//! open. The walks asking whether an attribute may be stored between two places spend a budget
+//! of their own ([`Values::attr_stored_between`]): past it an attribute read twice holds no
+//! object both reads share, and the rest of the rule goes on.
 
 use crate::handlers::{Clause, clause_chain, dispatch_blocks};
 use heki_ast::Span;
@@ -125,6 +129,9 @@ fn call_args(kind: &InstKind) -> Option<CallArgs<'_>> {
 enum Use {
     /// In computing this value.
     Value(VarId),
+    /// As the operand of `len` computing this value: its `__len__` runs, which a class of the
+    /// project may define to keep the operand.
+    Len(VarId),
     /// As the condition of a branch to these two blocks.
     Test(BlockId, BlockId),
     /// Joined at the phi defining this value.
@@ -136,6 +143,17 @@ enum Use {
     Other,
 }
 
+/// How an instruction reads its operands ([`Values::reading`]).
+#[derive(Debug, Clone, Copy)]
+enum Reading {
+    /// Computes its value from them, and neither keeps nor shows them.
+    Computes,
+    /// As [`Self::Computes`], through `len`, which runs the operand's `__len__`.
+    Len,
+    /// May keep or show them.
+    Observes,
+}
+
 /// The uses of a first result a redo allows ([`Values::only_tested`]).
 struct Tested {
     /// The two outcomes of each test of it.
@@ -144,12 +162,24 @@ struct Tested {
     joins: Vec<VarId>,
 }
 
+/// A question of [`Values::attr_stored_between`]: an attribute and two places of the function.
+type StoredBetween<'f> = (&'f str, (BlockId, usize), (BlockId, usize));
+
 /// The values of one function: what defines each, what each is used by.
 pub struct Values<'f> {
     f: &'f IrFunction,
     defs: FxHashMap<VarId, &'f InstKind>,
     /// The block defining each value (parameters aside).
     blocks: FxHashMap<VarId, BlockId>,
+    /// The block and the index of the instruction defining each value an instruction defines.
+    places: FxHashMap<VarId, (BlockId, usize)>,
+    /// The instructions storing or deleting each attribute, of any object: per block, their
+    /// indices in order.
+    attr_stores: FxHashMap<&'f str, FxHashMap<BlockId, Vec<usize>>>,
+    /// The answers of [`Self::attr_stored_between`] known so far.
+    stored: RefCell<FxHashMap<StoredBetween<'f>, bool>>,
+    /// The steps of the walks of [`Self::attr_stored_between`].
+    stores_budget: Budget,
     joins: FxHashMap<VarId, Vec<VarId>>,
     uses: FxHashMap<VarId, Vec<Use>>,
     /// The elements a comprehension appends to the accumulator it builds.
@@ -165,6 +195,10 @@ impl<'f> Values<'f> {
             f,
             defs: FxHashMap::default(),
             blocks: FxHashMap::default(),
+            places: FxHashMap::default(),
+            attr_stores: FxHashMap::default(),
+            stored: RefCell::default(),
+            stores_budget: Budget::of_function("attempts::attr_stored_between", f),
             joins: FxHashMap::default(),
             uses: FxHashMap::default(),
             filled: FxHashMap::default(),
@@ -175,10 +209,17 @@ impl<'f> Values<'f> {
                 (flow.joins.entry(phi.dst).or_default()).extend(phi.incoming.iter().map(|i| i.1));
                 flow.blocks.insert(phi.dst, b.id);
             }
-            for inst in &b.insts {
+            for (at, inst) in b.insts.iter().enumerate() {
                 if let Some(d) = inst.kind.dst() {
                     flow.defs.insert(d, &inst.kind);
                     flow.blocks.insert(d, b.id);
+                    flow.places.insert(d, (b.id, at));
+                }
+                if let InstKind::AttrStore { attr, .. } | InstKind::AttrDelete { attr, .. } =
+                    &inst.kind
+                {
+                    let blocks = flow.attr_stores.entry(attr).or_default();
+                    blocks.entry(b.id).or_default().push(at);
                 }
             }
         }
@@ -198,16 +239,17 @@ impl<'f> Values<'f> {
                     } => Some(*recv),
                     _ => None,
                 };
-                let observes = flow.observes(&inst.kind, constants);
+                let reading = flow.reading(&inst.kind, constants);
                 for v in f.reads(&inst.kind) {
-                    let used = match (fills, dst) {
-                        (Some(acc), _) if acc == v => Use::Fill,
-                        (Some(acc), _) => {
+                    let used = match (fills, dst, reading) {
+                        (Some(acc), _, _) if acc == v => Use::Fill,
+                        (Some(acc), _, _) => {
                             flow.filled.entry(acc).or_default().push(v);
                             Use::Value(acc)
                         }
-                        (None, Some(d)) if !observes => Use::Value(d),
-                        (None, _) => Use::Other,
+                        (None, Some(d), Reading::Computes) => Use::Value(d),
+                        (None, Some(d), Reading::Len) => Use::Len(d),
+                        (None, _, _) => Use::Other,
                     };
                     flow.uses.entry(v).or_default().push(used);
                 }
@@ -228,29 +270,84 @@ impl<'f> Values<'f> {
         flow
     }
 
-    /// Whether the instruction `kind` is a call that may keep or show what it reads: any call
-    /// a source call writes, but one of [`VALUE_BUILTINS`] the module never rebinds.
-    fn observes(&self, kind: &InstKind, constants: &ModuleConstants) -> bool {
+    /// How the instruction `kind` reads its operands: any call a source call writes may keep
+    /// or show them, but one of [`VALUE_BUILTINS`] the module never rebinds, and of those `len`
+    /// runs its operand's `__len__`.
+    fn reading(&self, kind: &InstKind, constants: &ModuleConstants) -> Reading {
         match kind {
             InstKind::Call {
                 callee_var, callee, ..
-            } => !callee_var
-                .and_then(|v| self.defs.get(&v))
-                .is_some_and(|def| match def {
-                    InstKind::LoadGlobal {
+            } => {
+                let builtin = (callee_var.and_then(|v| self.defs.get(&v))).is_some_and(|def| {
+                    matches!(def, InstKind::LoadGlobal {
                         name,
                         is_lazy_import: false,
                         ..
-                    } => {
-                        name == callee
-                            && VALUE_BUILTINS.contains(&name.as_str())
-                            && constants.trusts_builtin(name)
-                    }
-                    _ => false,
-                }),
-            InstKind::MethodCall { synthesized, .. } => !synthesized,
-            _ => false,
+                    } if name == callee
+                        && VALUE_BUILTINS.contains(&name.as_str())
+                        && constants.trusts_builtin(name))
+                });
+                match (builtin, callee.as_str()) {
+                    (false, _) => Reading::Observes,
+                    (true, "len") => Reading::Len,
+                    (true, _) => Reading::Computes,
+                }
+            }
+            InstKind::MethodCall { synthesized, .. } if !synthesized => Reading::Observes,
+            _ => Reading::Computes,
         }
+    }
+
+    /// Whether an instruction may store or delete the attribute `attr`, of any object (heki
+    /// does not tell the objects apart), on a way from the place `from` to the place `to` of
+    /// the function (a block and the index of an instruction in it), normal and exception
+    /// edges alike. One walk from `from` notes whether it has passed a store of the attribute,
+    /// so each block is visited at most three times whatever the number of stores. The
+    /// walks share a budget of the function: past it the answer is open, which the callers read
+    /// as a store.
+    pub fn attr_stored_between(
+        &self,
+        attr: &str,
+        from: (BlockId, usize),
+        to: (BlockId, usize),
+    ) -> Answer<bool> {
+        let Some((&attr, stores)) = self.attr_stores.get_key_value(attr) else {
+            return Answer::Known(false);
+        };
+        if let Some(&known) = self.stored.borrow().get(&(attr, from, to)) {
+            return Answer::Known(known);
+        }
+        let f = self.f;
+        // The stores of block `b` at or after the index `entry`.
+        let from_entry = |b: BlockId, entry: usize| {
+            let at = stores.get(&b).map_or(&[][..], Vec::as_slice);
+            &at[at.partition_point(|&i| i < entry)..]
+        };
+        // A walk from just after `from`: a node is a block, the index the walk enters it at, and
+        // whether a store has run on the way.
+        let found = reach(
+            &self.stores_budget,
+            [(from.0, from.1 + 1, false)],
+            |(b, entry, passed), next| {
+                let passed = passed || !from_entry(b, entry).is_empty();
+                let block = f.block(b);
+                let successors = block.terminator.successors().into_iter();
+                next.extend(successors.chain(block.exc_target).map(|s| (s, 0, passed)));
+            },
+            |(b, entry, passed)| {
+                if b == to.0 && (passed || from_entry(b, entry).first().is_some_and(|&i| i < to.1))
+                {
+                    Visit::Stop(())
+                } else {
+                    Visit::Expand
+                }
+            },
+        )
+        .map(|w| w.is_some());
+        if let Answer::Known(known) = found {
+            self.stored.borrow_mut().insert((attr, from, to), known);
+        }
+        found
     }
 
     /// The value `v` is a copy of. Each value's answer is kept, so a chain of copies is walked
@@ -298,7 +395,8 @@ impl<'f> Values<'f> {
     }
 
     /// Whether `a` and `b` hold the same object: one value, or reads of one name, or of one
-    /// attribute of objects that are the same this way.
+    /// attribute of objects that are the same this way, with no store of that attribute
+    /// between the two reads ([`Self::attr_stored_between`]).
     fn same(&self, budget: &Budget, a: VarId, b: VarId) -> Answer<bool> {
         let def = |v: VarId| self.defs.get(&self.root_in(budget, v));
         let found = reach(
@@ -325,7 +423,17 @@ impl<'f> Values<'f> {
                     (
                         Some(InstKind::AttrLoad { attr: x, .. }),
                         Some(InstKind::AttrLoad { attr: y, .. }),
-                    ) if x == y => Visit::Expand,
+                    ) if x == y => {
+                        let place = |v| self.places.get(&self.root_in(budget, v)).copied();
+                        let stored = |p, q| self.attr_stored_between(x, p, q);
+                        // A store either way round, or one not decided, may replace the object.
+                        let kept = (place(a).zip(place(b)))
+                            .map(|(pa, pb)| stored(pa, pb).zip(stored(pb, pa)));
+                        match kept {
+                            Some(Answer::Known((false, false))) => Visit::Expand,
+                            _ => Visit::Stop(false),
+                        }
+                    }
                     _ => Visit::Stop(false),
                 }
             },
@@ -413,8 +521,14 @@ impl<'f> Values<'f> {
 
     /// The tests and joins of the value `v`, when every use of it, and of the values computed
     /// from it, ends in a test or in a phi: `None` when one is used another way or computes a
-    /// value nothing uses.
-    fn only_tested(&self, budget: &Budget, v: VarId) -> Answer<Option<Tested>> {
+    /// value nothing uses, or is passed to `len` and not one `builtin` knows to be a builtin
+    /// container.
+    fn only_tested(
+        &self,
+        budget: &Budget,
+        v: VarId,
+        builtin: &dyn Fn(VarId) -> bool,
+    ) -> Answer<Option<Tested>> {
         let mut tested = Tested {
             tests: Vec::new(),
             joins: Vec::new(),
@@ -424,21 +538,26 @@ impl<'f> Values<'f> {
             [v],
             |w, next| {
                 for u in self.uses.get(&w).into_iter().flatten() {
-                    if let Use::Value(d) = u {
+                    if let Use::Value(d) | Use::Len(d) = u {
                         next.push(*d);
                     }
                 }
             },
             |w| {
                 let uses = self.uses.get(&w).map_or(&[][..], Vec::as_slice);
-                if uses.is_empty() || uses.iter().any(|u| matches!(u, Use::Other)) {
+                let kept = |u: &Use| match u {
+                    Use::Other => true,
+                    Use::Len(_) => !builtin(w),
+                    _ => false,
+                };
+                if uses.is_empty() || uses.iter().any(kept) {
                     return Visit::Stop(());
                 }
                 for u in uses {
                     match *u {
                         Use::Test(then_bb, else_bb) => tested.tests.push((then_bb, else_bb)),
                         Use::Join(phi) => tested.joins.push(phi),
-                        Use::Value(_) | Use::Fill | Use::Other => {}
+                        Use::Value(_) | Use::Len(_) | Use::Fill | Use::Other => {}
                     }
                 }
                 Visit::Expand
@@ -555,14 +674,16 @@ fn goes_round(shape: &FnShape<'_>, budget: &Budget, li: usize, from: BlockId) ->
 
 /// The second attempts in the function of `shape`, whose values are `flow`. `callee` gives what
 /// a call at a span runs, `None` for a call the rule does not follow. Two calls run the same
-/// functions when it gives equal answers.
+/// functions when it gives equal answers. `builtin` tells the values known to be builtin
+/// containers, whose `len` runs no `__len__` of the project.
 pub fn attempts<'f, K: Eq + std::hash::Hash>(
     shape: &FnShape<'f>,
     budget: &Budget,
     flow: &Values<'f>,
     callee: impl Fn(Span) -> Option<K>,
+    builtin: &dyn Fn(VarId) -> bool,
 ) -> Answer<Vec<Attempt<'f>>> {
-    let found = find(shape, budget, flow, callee).map_or(Answer::Open, Answer::Known);
+    let found = find(shape, budget, flow, callee, builtin).map_or(Answer::Open, Answer::Known);
     settled(budget, found)
 }
 
@@ -580,6 +701,7 @@ fn find<'f, K: Eq + std::hash::Hash>(
     budget: &Budget,
     flow: &Values<'f>,
     callee: impl Fn(Span) -> Option<K>,
+    builtin: &dyn Fn(VarId) -> bool,
 ) -> Option<Vec<Attempt<'f>>> {
     let f = shape.f;
     let mut calls: Vec<Found<'f, K>> = Vec::new();
@@ -606,7 +728,7 @@ fn find<'f, K: Eq + std::hash::Hash>(
         return Some(out);
     }
     retries(shape, budget, flow, &calls, &mut out)?;
-    redos(f, budget, flow, &calls, &mut out)?;
+    redos(f, budget, flow, &calls, builtin, &mut out)?;
     out.sort_by_key(|a| (a.second.span.start, a.first.span.start));
     Some(out)
 }
@@ -711,6 +833,7 @@ fn redos<'f, K: Eq + std::hash::Hash>(
     budget: &Budget,
     flow: &Values<'f>,
     calls: &[Found<'f, K>],
+    builtin: &dyn Fn(VarId) -> bool,
     out: &mut Vec<Attempt<'f>>,
 ) -> Option<()> {
     // The calls binding their result to each name, by what they run, in order.
@@ -731,7 +854,7 @@ fn redos<'f, K: Eq + std::hash::Hash>(
                 budget.take(1).then_some(())?;
                 let tested = match &tested {
                     Some(t) => t,
-                    None => tested.insert(known(flow.only_tested(budget, args.dst))?),
+                    None => tested.insert(known(flow.only_tested(budget, args.dst, builtin))?),
                 };
                 let Some(tested) = tested else {
                     break;
@@ -798,8 +921,18 @@ mod tests {
     use heki_semantic::analyze_module;
 
     /// The attempts in function `name` of `src`, two calls being the same when they call the
-    /// same name: `(kind, first line, second line, input, clauses)`.
+    /// same name: `(kind, first line, second line, input, clauses)`. No value is known to be a
+    /// builtin container.
     fn found(src: &str, name: &str) -> Vec<(AttemptKind, usize, usize, Input, usize)> {
+        found_with(src, name, &|_| false)
+    }
+
+    /// [`found`], with the values `builtin` tells known to be builtin containers.
+    fn found_with(
+        src: &str,
+        name: &str,
+        builtin: &dyn Fn(VarId) -> bool,
+    ) -> Vec<(AttemptKind, usize, usize, Input, usize)> {
         let parsed = parse_module(src).expect("valid python");
         let profile = RuntimeProfile::from(PythonVersion::PY315);
         let semantic = analyze_module(&parsed, src, profile);
@@ -832,7 +965,13 @@ mod tests {
         };
         let run = |budget: &Budget| {
             let flow = Values::of(f, &ir.constants);
-            lines(attempts(&shape, budget, &flow, |s| names.get(&s).cloned()))
+            lines(attempts(
+                &shape,
+                budget,
+                &flow,
+                |s| names.get(&s).cloned(),
+                builtin,
+            ))
         };
         let budget = Budget::of_function("attempts", f);
         let found = run(&budget);
@@ -951,6 +1090,20 @@ class Loader:
         except Refused:
             return parse(self.names, strict=False)
 
+    def replaced(self):
+        try:
+            return parse(self.names)
+        except Refused:
+            self.names = []
+            return parse(self.names, strict=False)
+
+    def replaced_elsewhere(self, other):
+        try:
+            return parse(self.names)
+        except Refused:
+            other.names = []
+            return parse(self.names, strict=False)
+
 
 def in_with(names, lock):
     with lock:
@@ -969,6 +1122,10 @@ def in_with(names, lock):
             found(&src, "of_attribute"),
             [(AttemptKind::Handler, 22, 24, Input::Same, 1)]
         );
+        // A store of the attribute between the reads, on any object, may replace it.
+        for name in ["replaced", "replaced_elsewhere"] {
+            assert_eq!(found(&src, name), [], "{name}");
+        }
         assert_eq!(found(&src, "in_with"), []);
     }
 
@@ -1197,8 +1354,11 @@ def measured(names):
         ] {
             assert_eq!(found(&src, name), [], "{name}");
         }
+        // `len` runs the first result's `__len__`, which may keep it, unless the result is
+        // known to be a builtin container.
+        assert_eq!(found(&src, "measured"), []);
         assert_eq!(
-            found(&src, "measured"),
+            found_with(&src, "measured", &|_| true),
             [(AttemptKind::Redo, 41, 43, Input::Same, 0)]
         );
     }

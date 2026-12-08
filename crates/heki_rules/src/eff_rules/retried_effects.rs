@@ -6,11 +6,14 @@
 //!   and a redo replacing a first result that only a test reads, over the same input or one
 //!   built from it.
 //! - **Classes**: for a handler retry or a retry loop, the classes the callee may raise
-//!   (`MayRaise::classes`) that the clause takes and no clause before it does.
+//!   (`MayRaise::classes`) that the clause takes and every clause before it is known not to
+//!   take: a clause whose classes heki cannot tell may take it first.
 //! - **Repeat**: an effect of the callee that may run before a raise of such a class
 //!   (`MayRaise::around`, `before`), or for a redo any effect of it (the first call completed),
 //!   on a target both attempts share: the output, module globals, the receiver when both calls
-//!   are on one object, an argument both calls pass as one object.
+//!   are on one object, an argument both calls pass as one object. An attribute of the receiver,
+//!   or an argument read from `self`, that a store of the attribute may replace between the two
+//!   calls is not shared.
 //! - **Silencing**: a manager silences one channel of the output (`redirect_stdout` the
 //!   standard output, `redirect_stderr` the standard error, `warnings.catch_warnings` with an
 //!   `ignore` filter the warnings), and the effects of a callee do not say which channel its
@@ -27,13 +30,27 @@ use heki_diagnostics::Diagnostic;
 use heki_effect::attempts::{Attempt, AttemptKind, CallAt, Values, attempts};
 use heki_effect::handlers::{Takes, clause_takes};
 use heki_effect::raises::Targets;
-use heki_effect::{BoundCallee, CallSite, FuncKey, SiteRole, TypeCtx};
+use heki_effect::{BoundCallee, CallSite, FuncKey, SiteRole, TypeCtx, Val};
 use heki_ir::walk::{Budget, FnShape};
 use heki_ir::{IrFunction, VarId};
 use rustc_hash::FxHashMap;
+use std::cell::OnceCell;
 
 /// The class every exception derives from: its clause takes any exception.
 const BASE_EXCEPTION: &str = "builtins.BaseException";
+
+/// The builtin containers, whose `len` runs a `__len__` of the project only on an instance of a
+/// project subclass.
+const CONTAINERS: &[&str] = &[
+    "builtins.bytearray",
+    "builtins.bytes",
+    "builtins.dict",
+    "builtins.frozenset",
+    "builtins.list",
+    "builtins.set",
+    "builtins.str",
+    "builtins.tuple",
+];
 
 pub(super) fn run(cx: &CheckContext<'_>, unit: &crate::UnitRun<'_, '_>, out: &mut Vec<Diagnostic>) {
     if !cx.enabled("EFF124", unit) {
@@ -67,8 +84,16 @@ pub(super) fn run(cx: &CheckContext<'_>, unit: &crate::UnitRun<'_, '_>, out: &mu
             Some(keys)
         };
         let values = Values::of(f, &unit.input.ir.constants);
+        // A value whose `len` runs no `__len__` of the project: an instance of a builtin
+        // container no project class derives from. The types are inferred on the first ask.
+        let types = OnceCell::new();
+        let builtin = |v: VarId| {
+            matches!(types.get_or_init(|| tcx.infer(f)).get(&v), Some(Val::Inst(class, _))
+                if CONTAINERS.contains(&class.as_str())
+                    && (tcx.project.subclasses_of(class, tcx.asker())).is_empty())
+        };
         // Past the budget no attempt is known, and none is reported.
-        let found = attempts(&shape, &budget, &values, callee).open_means(Vec::new());
+        let found = attempts(&shape, &budget, &values, callee, &builtin).open_means(Vec::new());
         if found.is_empty() {
             continue;
         }
@@ -155,7 +180,8 @@ impl Judge<'_, '_> {
     }
 
     /// Whether an exception of a class with the MRO `mro` reaches the last clause of the
-    /// attempt and that clause takes it: no clause before it does.
+    /// attempt and that clause takes it: every clause before it is known not to take it. A
+    /// clause whose classes are not all known may take it first, so it gives no report.
     fn reaches_last_clause(&self, a: &Attempt<'_>, mro: Option<&[String]>) -> bool {
         let takes = |clause| {
             clause_takes(
@@ -172,7 +198,7 @@ impl Judge<'_, '_> {
             )
         };
         (a.clauses.split_last()).is_some_and(|(last, earlier)| {
-            takes(last) == Takes::Yes && earlier.iter().all(|c| takes(c) != Takes::Yes)
+            takes(last) == Takes::Yes && earlier.iter().all(|c| takes(c) == Takes::No)
         })
     }
 }
@@ -204,6 +230,12 @@ impl Pair<'_, '_, '_> {
             (self.judge.values).same_object(self.judge.shape, self.judge.budget, a, b, self.inside)
         };
         let name = |v: VarId| f.source_var_name(v).map(str::to_owned);
+        // An attribute no store may replace between the two calls holds one object for both.
+        let kept = |attr: &str| {
+            let place = |c: CallAt<'_>| (c.block, c.at);
+            let values = &self.judge.values;
+            !(values.attr_stored_between(attr, place(first), place(second))).open_means(true)
+        };
         let offset = usize::from(self.sites.0.binds_recv);
         if offset == 1 && t.params & 1 != 0 {
             let on_self = self.sites.0.recv_is_self && self.sites.1.recv_is_self;
@@ -218,7 +250,11 @@ impl Pair<'_, '_, '_> {
                 if t.self_attrs.is_empty() {
                     out.push(format!("`{recv}`"));
                 }
-                out.extend(t.self_attrs.iter().map(|a| format!("`{recv}.{a}`")));
+                out.extend(
+                    (t.self_attrs.iter())
+                        .filter(|a| kept(a))
+                        .map(|a| format!("`{recv}.{a}`")),
+                );
             }
         }
         for k in offset..64usize.min(self.bound.0.params.len()) {
@@ -228,7 +264,8 @@ impl Pair<'_, '_, '_> {
             let (o1, o2) = (&self.bound.0.params[k], self.bound.1.params.get(k));
             let by_origin = o2.is_some_and(|o2| {
                 o1.may_params & o2.may_params != 0
-                    || (o1.self_attr.is_some() && o1.self_attr == o2.self_attr)
+                    || (o1.self_attr.as_deref())
+                        .is_some_and(|a| o2.self_attr.as_deref() == Some(a) && kept(a))
             });
             let i = k - offset;
             let (arg1, arg2) = (first.args.get(i).copied(), second.args.get(i).copied());
