@@ -30,8 +30,7 @@ user documentation (`docs/`) and the rule pages (`crates/heki_rules/rule-docs/`)
      Facts a rule needs across functions go into `EffectSummary` / `FileSummary` and take part
      in the Early Cutoff comparison.
    - Import facts go into `FileSummary`; which module an import loads is decided only in
-     `heki_effect::imports` and `ProjectDecls`, never in a rule. Contracts read from other
-     tools' files become ordinary heki contracts in `heki_env::import_contracts`.
+     `heki_effect::imports` and `ProjectDecls`, never in a rule.
 6. One interface with Ruff and `t-linter`.
    - Configuration lives under `[tool.heki]` in kebab-case; suppression comments are
      `# heki: ignore[...]` (primary) and `# noqa:` (compatible); exit codes are `0 / 1 / 2`.

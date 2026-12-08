@@ -28,7 +28,9 @@ or a glob whose `*` spans dots, never a suffix (`pkg.*` names `pkg.facts` and
 `pkg.model.shared`, not `pkg`), or one of the groups `<stdlib>` (the standard library),
 `<project>` (the project's modules), `<third-party>` (every other module), and, in
 `forbidden-imports` only, `<private>` (a private module imported from outside its package,
-[Private modules](#private-modules)). `entry-packages` names packages instead
+[Private modules](#private-modules)). Groups name imported modules only: a group in `importers`,
+`exempt-importers`, or the importer of an `ignored-imports` pair is a configuration error.
+`entry-packages` names packages instead
 ([Packages entered through their `__init__`](#packages-entered-through-their-__init__)).
 
 | Key | Default | Meaning |
@@ -40,7 +42,7 @@ or a glob whose `*` spans dots, never a suffix (`pkg.*` names `pkg.facts` and
 | `forbidden-imports` | `[]` | When set, only imports of these modules are reported, less the allowed ones, as in [Allowed and forbidden functions](ownership.md#allowed-and-forbidden-functions). `"pkg.parser:_*"` forbids the names of a module that match: `from pkg.parser.base import _helper` is reported through `"pkg.parser.*:_*"`, and `from pkg.parser import jsonschema` (a submodule) and `from pkg.parser.base import Parser` are not (a glob may stand in either part). A contract setting none of `allowed-imports`, `forbidden-imports`, `entry-packages`, and `relative-imports` allows no imports. |
 | `entry-packages` | `[]` | Packages entered from outside only through their own module, the `__init__.py`: an import of a module below one, by an importer outside it, is a forbidden import ([Packages entered through their `__init__`](#packages-entered-through-their-__init__)). |
 | `relative-imports` | `[]` | The modules the importers may import only through a relative import ([Relative imports only](#relative-imports-only)). |
-| `ignored-imports` | `[]` | `"importer -> imported"` pairs of module patterns whose imports the contract accepts (`"pkg.cli -> pkg.db"`. `"pkg.cli -> pkg.db:Session"` accepts one name of the module, as in `allowed-imports`). With `reach`, an import accepted or allowed by a name is not followed. |
+| `ignored-imports` | `[]` | Pairs of module patterns whose imports the contract accepts, each a table of the importing and the imported modules (`{ importer = "pkg.cli", imported = "pkg.db" }`). The shorthand `"pkg.cli -> pkg.db"` is still accepted for existing configurations. `imported = "pkg.db:Session"` accepts one name of the module, as in `allowed-imports`. With `reach`, an import accepted or allowed by a name is not followed. |
 | `type-checking` | `"ignore"` | `"ignore"` or `"report"`: whether the imports under `if TYPE_CHECKING:`, which never run, count. |
 | `reach` | `"statement"` | `"statement"`: each import of an importer is judged. `"import-time"`: every module loading an importer loads while it loads. `"all"`: every module a chain of imports that run leads to. |
 | `unresolved` | `"ignore"` | `"ignore"` or `"report"`: whether the imports whose module heki cannot name are reported under [`IMP202`](../rules/unresolved-guarded-import.md): a name the code does not fix, a call that may be `importlib.import_module` or `__import__` (a method of that name on an object of unknown class, a name bound to one on some path), and a relative import that climbs past the top-level package. |
@@ -194,7 +196,7 @@ block serves the whole project:
 [[tool.heki.import-boundaries]]
 name = "private-modules"
 forbidden-imports = ["<private>"]
-ignored-imports = ["pkg.parser -> pkg.model._*"]
+ignored-imports = [{ importer = "pkg.parser", imported = "pkg.model._*" }]
 ```
 
 A module with a segment that starts with an underscore belongs to the package above its first

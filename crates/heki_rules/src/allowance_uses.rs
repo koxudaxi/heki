@@ -6,7 +6,7 @@
 //! else it names.
 
 use crate::selection::RuleSelection;
-use heki_env::{EntryPlace, FunctionEntry, HekiConfig, UnusedAllowances};
+use heki_env::{EntryPlace, FunctionEntry, HekiConfig, IgnoredImport, UnusedAllowances};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 
@@ -149,7 +149,7 @@ fn contracts(config: &HekiConfig) -> Vec<Contract<'_>> {
         let lists = vec![
             texts(&r.allowed_imports),
             texts(&r.exempt_importers),
-            texts(&r.ignored_imports),
+            r.ignored_imports.iter().map(IgnoredImport::text).collect(),
             names(&r.exempt_decorators),
         ];
         add(import, i, &r.name, r.unused_allowances, lists);

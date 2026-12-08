@@ -633,7 +633,15 @@ fn indexed<T>(
     Ok((PartIndex::new(parts.iter().enumerate(), context)?, owners))
 }
 
+/// A pattern of importing modules: a group names imported modules only, so one here would
+/// match nothing.
 fn module_part(text: &str, context: &'static str) -> Result<NamePart, RuleConfigError> {
+    if text.starts_with('<') {
+        return Err(RuleConfigError::ImporterGroup {
+            pattern: text.to_owned(),
+            context,
+        });
+    }
     NamePart::new(text, text, context)
 }
 
@@ -705,14 +713,11 @@ impl<'c> ImportContracts<'c> {
                     sides[side as usize].patterns.push(pattern);
                 }
             }
-            for (position, text) in rule.ignored_imports.iter().enumerate() {
+            for (position, entry) in rule.ignored_imports.iter().enumerate() {
                 let context = "import-boundaries.ignored-imports";
-                let (importer, imported) = text
-                    .split_once("->")
-                    .map(|(a, b)| (a.trim(), b.trim()))
-                    .filter(|(a, b)| !a.is_empty() && !b.is_empty())
-                    .ok_or_else(|| RuleConfigError::ImportPair {
-                        pattern: text.clone(),
+                let (importer, imported) =
+                    entry.sides().ok_or_else(|| RuleConfigError::ImportPair {
+                        pattern: entry.text().to_owned(),
                         context,
                     })?;
                 let imported = ImportPattern::new(imported, context, true)?;
@@ -916,7 +921,9 @@ impl<'c> ImportContracts<'c> {
         let pairs = self.ignoring(c, importer, |p| p.matches(module));
         let marks = &self.contracts[c].marks;
         pairs.iter().for_each(|&p| marks.ignored.set(p));
-        !pairs.is_empty() || self.names_taken(c, importer, module)
+        // A name entry naming the step is marked beside the pairs accepting it.
+        let named = self.names_taken(c, importer, module);
+        !pairs.is_empty() || named
     }
 
     /// Whether contract `c` names the name that the import of `module` takes, as an allowed
@@ -970,14 +977,17 @@ impl<'c> ImportContracts<'c> {
         let pairs = self.ignoring(c, importer, |p| p.matches(module));
         let matched = self.matched(module.name);
         if !pairs.is_empty() {
-            let marks = &self.contracts[c].marks.ignored;
-            // A walk marks the pair of each step it cuts ([`Self::cuts`]), so a site judged for
-            // the names it takes (`!loading`) has its pair marked already.
-            if marks.is_on()
+            let marks = &self.contracts[c].marks;
+            // Each entry clearing an import the contract breaks with its allowing keys empty is
+            // used: the pairs accepting it and the `allowed-imports` entries allowing it, a name
+            // entry too. A walk marks the pair of each step it cuts ([`Self::cuts`]), so a site
+            // judged for the names it takes (`!loading`) has its pair marked already.
+            if (marks.ignored.is_on() || marks.allowed.is_on())
                 && loading
                 && self.breaks_without_allowances(c, module, &matched, absolute)
             {
-                pairs.iter().for_each(|&p| marks.set(p));
+                pairs.iter().for_each(|&p| marks.ignored.set(p));
+                self.allows(c, module, &matched);
             }
             return None;
         }
@@ -1498,11 +1508,27 @@ impl<'r, 'g> Run<'r, '_, 'g> {
                     taken: None,
                     importer: by,
                 };
-                // A name the contract names is allowed whether it is a submodule or not.
+                let submodule_breach = judge(imported, 0, true);
+                // Judging a package the contract accepts or allows marks every entry clearing it,
+                // a name entry too. The submodule is asked again with the allowing keys empty, as
+                // an allowed module pattern may have accepted it.
+                let unallowed = !whys.is_empty()
+                    || contracts.breaks_without_allowances(
+                        c,
+                        imported,
+                        &contracts.matched(submodule),
+                        absolute(0),
+                    );
+                if !unallowed {
+                    return Verdict::Fine;
+                }
+                // A name the contract names is allowed whether it is a submodule or not. It is
+                // asked only here, where the import breaks the contract with its allowing keys
+                // empty, so an entry naming an import that breaks nothing is not marked as used.
                 if contracts.names_taken(c, importer, Imported::of(graph, *package).at(site)) {
                     return Verdict::Fine;
                 }
-                if let Some(Breach { why, .. }) = judge(imported, 0, true)
+                if let Some(Breach { why, .. }) = submodule_breach
                     && !whys.contains(&why)
                 {
                     whys.push(why);

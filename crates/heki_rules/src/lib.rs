@@ -1337,6 +1337,15 @@ pub enum RuleConfigError {
         pattern: String,
         context: &'static str,
     },
+    /// A group on the importing side of an import contract (`importers`, `exempt-importers`,
+    /// the importer of an `ignored-imports` pair): a group names imported modules only.
+    #[error(
+        "group `{pattern}` in {context}: groups are only valid for imported modules (expected a module or a glob)"
+    )]
+    ImporterGroup {
+        pattern: String,
+        context: &'static str,
+    },
     /// A value of a key outside the contracts (`imports.cycle-edges`) that the key does not take.
     #[error("unknown `{key}` value `{value}` in {table} (expected {expected})")]
     UnknownValue {
@@ -1354,8 +1363,11 @@ pub enum RuleConfigError {
         pattern: String,
         context: &'static str,
     },
-    /// An `ignored-imports` entry that is not `importer -> imported`.
-    #[error("invalid pair `{pattern}` in {context} (expected `\"importer -> imported\"`)")]
+    /// An `ignored-imports` entry that is not an import pair, or a table with an empty
+    /// side.
+    #[error(
+        "invalid pair `{pattern}` in {context} (expected `{{ importer = \"...\", imported = \"...\" }}`)"
+    )]
     ImportPair {
         pattern: String,
         context: &'static str,
@@ -1529,12 +1541,16 @@ impl Explain for RuleConfigError {
                 problem.help("name the modules of the package: `\"pkg._runtime\"`, `\"pkg._runtime.*\"`"),
                 Setting::of_context(context, Some(pattern)),
             ),
+            Self::ImporterGroup { pattern, context } => (
+                problem.help("name the importing modules by a module or a glob: `\"pkg.views\"`, `\"pkg.views.*\"`; a group goes in `allowed-imports`, `forbidden-imports`, or the imported side of an `ignored-imports` pair"),
+                Setting::of_context(context, Some(pattern)),
+            ),
             Self::ImportName { pattern, context } => (
                 problem.help("write the module, one colon, and the name: `\"pkg.db:Session\"` in `allowed-imports`"),
                 Setting::of_context(context, Some(pattern)),
             ),
             Self::ImportPair { pattern, context } => (
-                problem.help("write the importing module, an arrow, and the imported one: `\"pkg.cli -> pkg.db\"`"),
+                problem.help("write the importing and the imported module in a table, `{ importer = \"pkg.cli\", imported = \"pkg.db\" }`"),
                 Setting::of_context(context, Some(pattern)),
             ),
             Self::ExternalMembers { target, context } => (

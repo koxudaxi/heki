@@ -3485,7 +3485,7 @@ The run exits with code 1. A table can also list `allowed-imports` (with `<stdli
 
 With `module-reads = "report"`, a contract also counts a module that the importer reaches by value without importing it: a submodule read through its package (`pkg._impl.helper()`, `register(pkg._impl)`), `getattr(pkg, "_impl")`, `sys.modules["pkg._impl"]`, or a call returning the module. Each is reported under `IMP201` as a read (`` `f` reads `pkg._impl` by value ``), with the module as its target, so an import and a read of it in one function share one baseline entry. A read keeps the timing an import in its place has: under `if TYPE_CHECKING:` it counts only with `type-checking = "report"`, and `reach = "import-time"` counts only the reads of the module body. Tier: heuristic, experimental, contract ([Modules reached by value](https://heki.koxudaxi.dev/contracts/imports/#modules-reached-by-value)).
 
-An `allowed-imports`, `exempt-importers`, or `ignored-imports` entry can say why it is there: list it in a [group with a `reason`](https://heki.koxudaxi.dev/contracts/governance/#reasons-for-allowances), and set `allowance-reasons = "required"` on the contract or its defaults table so that an entry without one is a configuration error. With [`unused-allowances = "warning"` or `"error"`](https://heki.koxudaxi.dev/contracts/governance/#unused-allowances) (opt-in, default `"ignore"`), `heki check` over the whole project reports each of these entries that allowed no import the contract would report without them.
+An `allowed-imports`, `exempt-importers`, or `ignored-imports` entry can say why it is there: list it in a [group with a `reason`](https://heki.koxudaxi.dev/contracts/governance/#reasons-for-allowances), and set `allowance-reasons = "required"` on the contract or its defaults table so that an entry without one is a configuration error. With [`unused-allowances = "warning"` or `"error"`](https://heki.koxudaxi.dev/contracts/governance/#unused-allowances) (opt-in, default `"ignore"`), `heki check` over the whole project reports each of these entries that allowed no import the contract would report without them and, for an `ignored-imports` pair, stopped no step of a `reach` walk.
 
 [`exempt-decorators`](https://heki.koxudaxi.dev/contracts/governance/#exempting-decorators) accepts the imports (and, with `module-reads`, the reads of a module) in the body of a function that carries a listed decorator stating a reason (`@pytest.mark.allow_json("reads a fixture")`), so one test can import what the contract forbids without an entry naming it.
 
@@ -3646,8 +3646,9 @@ table](https://heki.koxudaxi.dev/contracts/#defaults-for-the-tables-of-a-kind) s
   invalid glob, a name with more than one colon or an empty module or qualified name, call
   targets whose globs are too many to match together (tens of thousands of complex ones), an
   argument list heki cannot read, an invalid glob in `allowed-protocols`, an unknown group, a
-  group in `relative-imports`, a group or a `module:name` in `entry-packages`, or an
-  `ignored-imports` entry without `->` in `import-boundaries`, or
+  group in `relative-imports` or on the importing side of `import-boundaries`, a group or a
+  `module:name` in `entry-packages`, an `ignored-imports` entry that is not an import pair or has an
+  empty side in `import-boundaries`, or
   an unknown value of `forbid`,
   `fresh-objects`, `unresolved`, `references`, `attribution`, `own-receiver`,
   `unlisted-dict-keys`, `unlisted-attributes`, `type-checking`, or `reach`.
@@ -5743,7 +5744,9 @@ or a glob whose `*` spans dots, never a suffix (`pkg.*` names `pkg.facts` and
 `pkg.model.shared`, not `pkg`), or one of the groups `<stdlib>` (the standard library),
 `<project>` (the project's modules), `<third-party>` (every other module), and, in
 `forbidden-imports` only, `<private>` (a private module imported from outside its package,
-[Private modules](https://heki.koxudaxi.dev/contracts/imports/#private-modules)). `entry-packages` names packages instead
+[Private modules](https://heki.koxudaxi.dev/contracts/imports/#private-modules)). Groups name imported modules only: a group in `importers`,
+`exempt-importers`, or the importer of an `ignored-imports` pair is a configuration error.
+`entry-packages` names packages instead
 ([Packages entered through their `__init__`](https://heki.koxudaxi.dev/contracts/imports/#packages-entered-through-their-__init__)).
 
 | Key | Default | Meaning |
@@ -5755,7 +5758,7 @@ or a glob whose `*` spans dots, never a suffix (`pkg.*` names `pkg.facts` and
 | `forbidden-imports` | `[]` | When set, only imports of these modules are reported, less the allowed ones, as in [Allowed and forbidden functions](https://heki.koxudaxi.dev/contracts/ownership/#allowed-and-forbidden-functions). `"pkg.parser:_*"` forbids the names of a module that match: `from pkg.parser.base import _helper` is reported through `"pkg.parser.*:_*"`, and `from pkg.parser import jsonschema` (a submodule) and `from pkg.parser.base import Parser` are not (a glob may stand in either part). A contract setting none of `allowed-imports`, `forbidden-imports`, `entry-packages`, and `relative-imports` allows no imports. |
 | `entry-packages` | `[]` | Packages entered from outside only through their own module, the `__init__.py`: an import of a module below one, by an importer outside it, is a forbidden import ([Packages entered through their `__init__`](https://heki.koxudaxi.dev/contracts/imports/#packages-entered-through-their-__init__)). |
 | `relative-imports` | `[]` | The modules the importers may import only through a relative import ([Relative imports only](https://heki.koxudaxi.dev/contracts/imports/#relative-imports-only)). |
-| `ignored-imports` | `[]` | `"importer -> imported"` pairs of module patterns whose imports the contract accepts (`"pkg.cli -> pkg.db"`. `"pkg.cli -> pkg.db:Session"` accepts one name of the module, as in `allowed-imports`). With `reach`, an import accepted or allowed by a name is not followed. |
+| `ignored-imports` | `[]` | Pairs of module patterns whose imports the contract accepts, each a table of the importing and the imported modules (`{ importer = "pkg.cli", imported = "pkg.db" }`). The shorthand `"pkg.cli -> pkg.db"` is still accepted for existing configurations. `imported = "pkg.db:Session"` accepts one name of the module, as in `allowed-imports`. With `reach`, an import accepted or allowed by a name is not followed. |
 | `type-checking` | `"ignore"` | `"ignore"` or `"report"`: whether the imports under `if TYPE_CHECKING:`, which never run, count. |
 | `reach` | `"statement"` | `"statement"`: each import of an importer is judged. `"import-time"`: every module loading an importer loads while it loads. `"all"`: every module a chain of imports that run leads to. |
 | `unresolved` | `"ignore"` | `"ignore"` or `"report"`: whether the imports whose module heki cannot name are reported under [`IMP202`](https://heki.koxudaxi.dev/rules/unresolved-guarded-import/): a name the code does not fix, a call that may be `importlib.import_module` or `__import__` (a method of that name on an object of unknown class, a name bound to one on some path), and a relative import that climbs past the top-level package. |
@@ -5909,7 +5912,7 @@ block serves the whole project:
 [[tool.heki.import-boundaries]]
 name = "private-modules"
 forbidden-imports = ["<private>"]
-ignored-imports = ["pkg.parser -> pkg.model._*"]
+ignored-imports = [{ importer = "pkg.parser", imported = "pkg.model._*" }]
 ```
 
 A module with a segment that starts with an underscore belongs to the package above its first
@@ -6133,7 +6136,9 @@ error: `allowed-writers` entry `app.old.migrate` of write-owners `config-writes`
   keys empty: an `allowed-imports` entry, a module it allows that `forbidden-imports` names or
   that the contract would not allow otherwise (an open import only with
   `unresolved = "report"`). An `ignored-imports` pair, an import it accepts, or a step of a
-  walk it stops (`reach`), whatever lies past it. An `exempt-importers` entry, a module the
+  walk it stops (`reach`), whatever lies past it. Each entry is judged by itself: an import that
+  a pair accepts and an `allowed-imports` entry allows (a module or a name) uses both, and a walk
+  judges no module it reaches only through a step it stops. An `exempt-importers` entry, a module the
   contract would report an import of, with its allowing keys empty, if the module were not
   exempt. A walk that runs out of its budget counts every `allowed-imports` and
   `ignored-imports` entry of its contract as used. The `exempt-importers` entries are judged by
@@ -10188,8 +10193,7 @@ and what it does when it cannot tell.
    import cycles, are walls.
    heki's import rules ship as experimental: the `import-boundaries` contracts, and opt-in rules for
    import cycles, circular imports that fail, and imports of test code or of dependencies
-   declared only for development or in an extra. Reading tach's and import-linter's contracts is
-   planned.
+   declared only for development or in an extra.
 3. Patterns and style that one file decides belong to linters such as Ruff and isort, and type
    correctness to type checkers.
 4. An idea from another language's tools is taken when it fits the core or the walls and passes
@@ -10205,7 +10209,7 @@ and what it does when it cannot tell.
 | ---- | -------- | ------- |
 | A linter such as [Ruff](https://docs.astral.sh/ruff/) | Syntax and style, one file at a time | `time.sleep()` written directly in an `async def`; a discarded `asyncio.create_task(...)` |
 | A type checker such as mypy, Pyright, Pyrefly, or ty | Whether values match their declared types | a `str` passed where an `int` is expected |
-| An import-graph checker such as [tach](https://github.com/gauge-sh/tach) or [import-linter](https://github.com/seddonym/import-linter) | Which modules may import which | `app.api` importing `app.db` when the declared layers forbid it; planned in heki: these tools' contracts read as heki contracts, and which imports run while a module loads |
+| An import-graph checker such as [tach](https://github.com/gauge-sh/tach) or [import-linter](https://github.com/seddonym/import-linter) | Which modules may import which | `app.api` importing `app.db` when the declared layers forbid it |
 | heki | What code does, not what types it has: effects and aliases, through any number of calls | an `async def` that reaches `requests.get` three helpers away; a model field written outside the store that owns it; an attribute `__hash__` reads changing after the object went into a `set` |
 
 heki differs from these tools in what it models: effects and aliases. It leaves syntax and types

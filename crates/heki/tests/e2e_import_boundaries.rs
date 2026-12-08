@@ -259,34 +259,43 @@ unresolved = "report"
 }
 
 /// With both lists, the forbidden imports are reported less the allowed ones; `exempt-importers`
-/// and `ignored-imports` take importers and single imports out.
+/// and `ignored-imports` take importers and single imports out. A pair is written with an arrow
+/// or as a table of its two sides.
 #[test]
 fn allowed_imports_and_ignored_pairs_carve_out_of_forbidden_ones() {
-    let p = project(
-        "imp_carve",
-        r#"
+    for ignored in [
+        r#"["pkg.views.legacy -> pkg.db.session", "pkg.views.* -> <stdlib>"]"#,
+        r#"[{ importer = "pkg.views.legacy", imported = "pkg.db.session" }, "pkg.views.* -> <stdlib>"]"#,
+    ] {
+        let p = project(
+            "imp_carve",
+            &format!(
+                r#"
 [[tool.heki.import-boundaries]]
 name = "views"
 importers = ["pkg.views.*"]
 exempt-importers = ["pkg.views.admin"]
 forbidden-imports = ["pkg.db*"]
 allowed-imports = ["pkg.db.api"]
-ignored-imports = ["pkg.views.legacy -> pkg.db.session", "pkg.views.* -> <stdlib>"]
-"#,
-    );
-    p.write("pkg/__init__.py", "");
-    p.write("pkg/db/__init__.py", "");
-    p.write("pkg/db/api.py", "");
-    p.write("pkg/db/session.py", "");
-    p.write("pkg/views/__init__.py", "");
-    let body = "import pkg.db.api\nimport pkg.db.session\n";
-    p.write("pkg/views/home.py", body);
-    p.write("pkg/views/legacy.py", body);
-    p.write("pkg/views/admin.py", body);
-    assert_eq!(
-        reports(&p),
-        ["pkg/views/home.py:2 IMP201 <module> pkg.db.session"]
-    );
+ignored-imports = {ignored}
+"#
+            ),
+        );
+        p.write("pkg/__init__.py", "");
+        p.write("pkg/db/__init__.py", "");
+        p.write("pkg/db/api.py", "");
+        p.write("pkg/db/session.py", "");
+        p.write("pkg/views/__init__.py", "");
+        let body = "import pkg.db.api\nimport pkg.db.session\n";
+        p.write("pkg/views/home.py", body);
+        p.write("pkg/views/legacy.py", body);
+        p.write("pkg/views/admin.py", body);
+        assert_eq!(
+            reports(&p),
+            ["pkg/views/home.py:2 IMP201 <module> pkg.db.session"],
+            "{ignored}"
+        );
+    }
 }
 
 /// Every runtime class counts (a class body, a lazy import, a guarded one, a star import, a
@@ -769,6 +778,52 @@ fn invalid_contracts_are_configuration_errors() {
         (
             "entry-packages = [\"app:Invoice\"]",
             "invalid package `app:Invoice` in import-boundaries.entry-packages",
+        ),
+        (
+            "importers = [\"<project>\"]\nforbidden-imports = [\"pkg.db\"]",
+            "group `<project>` in import-boundaries.importers: groups are only valid for imported \
+             modules",
+        ),
+        (
+            "exempt-importers = [\"<private>\"]\nforbidden-imports = [\"pkg.db\"]",
+            "group `<private>` in import-boundaries.exempt-importers: groups are only valid for \
+             imported modules",
+        ),
+        (
+            "ignored-imports = [\"<stdlib> -> pkg.db\"]",
+            "group `<stdlib>` in import-boundaries.ignored-imports: groups are only valid for \
+             imported modules",
+        ),
+        (
+            "ignored-imports = [{ importer = \"<project>\", imported = \"pkg.db\" }]",
+            "group `<project>` in import-boundaries.ignored-imports: groups are only valid for \
+             imported modules",
+        ),
+        (
+            "ignored-imports = [{ importer = \"pkg.a\", imported = \" \" }]",
+            "invalid pair `{ importer = \"pkg.a\", imported = \" \" }` in \
+             import-boundaries.ignored-imports",
+        ),
+        (
+            "ignored-imports = [{ importer = \"pkg.a\", imported = \":B\" }]",
+            "invalid name `:B` in import-boundaries.ignored-imports",
+        ),
+        (
+            "ignored-imports = [{ importer = \"pkg.a\", to = \"pkg.b\" }]",
+            "unknown key `to` in an import pair table, which takes `importer` and `imported`",
+        ),
+        (
+            "ignored-imports = [{ importer = \"pkg.a\" }]",
+            "an import pair table takes both `importer` and `imported`, and this one has no \
+             `imported`",
+        ),
+        (
+            "ignored-imports = [1]",
+            "expected a table with `importer` and `imported`, or the shorthand `\"importer -> imported\"`",
+        ),
+        (
+            "ignored-imports = [{ importer = \"pkg.a\", imported = 1 }]",
+            "`imported` of an import pair table is a module pattern, written as a string",
         ),
     ] {
         let p = project(

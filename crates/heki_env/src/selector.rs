@@ -2,7 +2,9 @@
 //! (`{ modules = ["pkg.parser.*"], subclasses-of = ["typing.Protocol"] }`). The keys of one
 //! table must all hold, the entries of a list add up, and the entries of a table's `exclude`
 //! remove what they select from the table's selection. An attribute table names members:
-//! `{ classes = { modules = ["pkg.*"] }, attributes = "_[!_]*" }`.
+//! `{ classes = { modules = ["pkg.*"] }, attributes = "_[!_]*" }`. An import pair table
+//! (`{ importer = "pkg.cli", imported = "pkg.db" }`) is the table form of an `ignored-imports`
+//! pair.
 
 use serde::de::{Error as _, value::MapAccessDeserializer};
 use serde::{Deserialize, Serialize};
@@ -28,7 +30,9 @@ impl Kind {
 
 /// Every key of a selector table, in the order a table is written out, with the kinds of list
 /// whose tables take it.
-const KEYS: [(&str, &[&str]); 11] = [
+const KEYS: [(&str, &[&str]); 13] = [
+    ("importer", &[PAIR]),
+    ("imported", &[PAIR]),
     ("source", &["function", "attribute"]),
     ("where", &["function", "attribute"]),
     ("classes", &["function", "attribute"]),
@@ -41,6 +45,13 @@ const KEYS: [(&str, &[&str]); 11] = [
     ("key", &["attribute"]),
     ("exclude", &["class", "function", "attribute", "module"]),
 ];
+
+/// The word of an import pair table in [`KEYS`].
+const PAIR: &str = "import pair";
+
+/// The keys of the contracts whose entries are pairs of an importing and an imported module
+/// pattern, which take an import pair table beside `"importer -> imported"`.
+const PAIR_LISTS: [(&str, &str); 1] = [("import-boundaries", "ignored-imports")];
 
 /// The key whose entries are entries of the table's own list, removed from its selection.
 pub(crate) const EXCLUDE: &str = "exclude";
@@ -83,11 +94,17 @@ const ATTRIBUTE_LISTS: [(&str, &str); 2] =
 
 /// Whether the key `key` of a contract of some kind takes selector tables.
 pub(crate) fn takes_tables(key: &str) -> bool {
-    (CLASS_LISTS
-        .iter()
+    (CLASS_LISTS.iter())
         .chain(&FUNCTION_LISTS)
-        .chain(&ATTRIBUTE_LISTS))
-    .any(|&(_, k)| k == key)
+        .chain(&ATTRIBUTE_LISTS)
+        .chain(&PAIR_LISTS)
+        .any(|&(_, k)| k == key)
+}
+
+/// Whether the key `key` of a `contract` table (or its defaults table) takes tables: selector
+/// tables, or import pair tables.
+pub(crate) fn takes_tables_in(contract: &str, key: &str) -> bool {
+    kind_of(contract, key).is_some() || PAIR_LISTS.contains(&(contract, key))
 }
 
 /// What the entries of the key `key` of a `contract` table (or its defaults table) select,
@@ -154,6 +171,101 @@ impl<'de> Deserialize<'de> for ClassEntry {
         }
         deserializer.deserialize_any(Entry)
     }
+}
+
+/// An `ignored-imports` entry: an import pair table, or the arrow shorthand `"importer -> imported"`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, schemars::JsonSchema)]
+#[serde(untagged)]
+pub enum IgnoredImport {
+    Arrow(String),
+    Table(PairTable),
+}
+
+impl IgnoredImport {
+    /// The entry as reports and baselines name it: the arrow, or the table in its inline form.
+    pub fn text(&self) -> &str {
+        match self {
+            Self::Arrow(text) => text,
+            Self::Table(table) => &table.text,
+        }
+    }
+
+    /// The importing and the imported pattern, or `None` when the arrow is missing or a side
+    /// is empty.
+    pub fn sides(&self) -> Option<(&str, &str)> {
+        let (importer, imported) = match self {
+            Self::Arrow(text) => text.split_once("->").map(|(a, b)| (a.trim(), b.trim()))?,
+            Self::Table(table) => (table.importer.trim(), table.imported.trim()),
+        };
+        (!importer.is_empty() && !imported.is_empty()).then_some((importer, imported))
+    }
+}
+
+impl<'de> Deserialize<'de> for IgnoredImport {
+    fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        struct Entry;
+        impl<'de> serde::de::Visitor<'de> for Entry {
+            type Value = IgnoredImport;
+
+            fn expecting(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+                f.write_str("a table with `importer` and `imported`, or the shorthand `\"importer -> imported\"`")
+            }
+
+            fn visit_str<E: serde::de::Error>(self, pair: &str) -> Result<Self::Value, E> {
+                Ok(IgnoredImport::Arrow(pair.to_owned()))
+            }
+
+            fn visit_map<A: serde::de::MapAccess<'de>>(
+                self,
+                map: A,
+            ) -> Result<Self::Value, A::Error> {
+                let table = toml::Table::deserialize(MapAccessDeserializer::new(map))?;
+                pair_table(&table)
+                    .map(IgnoredImport::Table)
+                    .map_err(A::Error::custom)
+            }
+        }
+        deserializer.deserialize_any(Entry)
+    }
+}
+
+/// An import pair table: the imports of the modules `importer` matches of what `imported`
+/// matches.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, schemars::JsonSchema)]
+#[schemars(deny_unknown_fields)]
+pub struct PairTable {
+    /// The importing modules: a module name or a glob.
+    pub importer: String,
+    /// The imported modules: a module name, a glob, a group, or a name of a module
+    /// (`module:name`).
+    pub imported: String,
+    /// The table in its inline form ([`written`]).
+    #[serde(skip)]
+    text: String,
+}
+
+/// `table` read as an import pair table: `importer` and `imported`, each a string, and no
+/// other key.
+fn pair_table(table: &toml::Table) -> Result<PairTable, String> {
+    if let Some(key) = (table.keys()).find(|key| *key != "importer" && *key != "imported") {
+        return Err(format!(
+            "unknown key `{key}` in an import pair table, which takes `importer` and `imported`"
+        ));
+    }
+    let side = |key: &str| match table.get(key) {
+        Some(toml::Value::String(text)) => Ok(text.clone()),
+        Some(_) => Err(format!(
+            "`{key}` of an import pair table is a module pattern, written as a string"
+        )),
+        None => Err(format!(
+            "an import pair table takes both `importer` and `imported`, and this one has no `{key}`"
+        )),
+    };
+    Ok(PairTable {
+        importer: side("importer")?,
+        imported: side("imported")?,
+        text: written(table),
+    })
 }
 
 /// A selector table of a list of classes: the project classes every key of it selects, apart
@@ -895,6 +1007,7 @@ pub enum GroupEntry {
     Class(ClassTable),
     Function(FunctionTable),
     Attribute(AttributeTable),
+    Pair(PairTable),
 }
 
 impl<'de> Deserialize<'de> for GroupEntry {
@@ -925,7 +1038,9 @@ impl<'de> Deserialize<'de> for GroupEntry {
                         !kinds.contains(&"class") && kinds.iter().all(|k| *k == kind)
                     })
                 };
-                if table.keys().any(|key| only("attribute", key)) {
+                if table.keys().any(|key| only(PAIR, key)) {
+                    pair_table(&table).map(GroupEntry::Pair)
+                } else if table.keys().any(|key| only("attribute", key)) {
                     attribute_table(&table).map(GroupEntry::Attribute)
                 } else if table
                     .keys()

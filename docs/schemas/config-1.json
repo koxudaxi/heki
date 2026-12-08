@@ -3629,6 +3629,25 @@
                     "attributes"
                   ],
                   "type": "object"
+                },
+                {
+                  "additionalProperties": false,
+                  "description": "An import pair table: the imports of the modules `importer` matches of what `imported`\nmatches.",
+                  "properties": {
+                    "imported": {
+                      "description": "The imported modules: a module name, a glob, a group, or a name of a module\n(`module:name`).",
+                      "type": "string"
+                    },
+                    "importer": {
+                      "description": "The importing modules: a module name or a glob.",
+                      "type": "string"
+                    }
+                  },
+                  "required": [
+                    "importer",
+                    "imported"
+                  ],
+                  "type": "object"
                 }
               ],
               "description": "An entry of a group: a pattern, or a selector table of the kind of list the group's\n`@name` lands in, checked there."
@@ -4143,6 +4162,25 @@
                         "attributes"
                       ],
                       "type": "object"
+                    },
+                    {
+                      "additionalProperties": false,
+                      "description": "An import pair table: the imports of the modules `importer` matches of what `imported`\nmatches.",
+                      "properties": {
+                        "imported": {
+                          "description": "The imported modules: a module name, a glob, a group, or a name of a module\n(`module:name`).",
+                          "type": "string"
+                        },
+                        "importer": {
+                          "description": "The importing modules: a module name or a glob.",
+                          "type": "string"
+                        }
+                      },
+                      "required": [
+                        "importer",
+                        "imported"
+                      ],
+                      "type": "object"
                     }
                   ],
                   "description": "An entry of a group: a pattern, or a selector table of the kind of list the group's\n`@name` lands in, checked there."
@@ -4268,9 +4306,33 @@
           },
           "ignored-imports": {
             "default": [],
-            "description": "`\"importer -> imported\"` pairs of module patterns whose imports the contract accepts.",
+            "description": "Pairs of module patterns whose imports the contract accepts, each\n`{ importer = \"...\", imported = \"...\" }`. The arrow shorthand `\"importer -> imported\"`\nis still accepted.",
             "items": {
-              "type": "string"
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "additionalProperties": false,
+                  "description": "An import pair table: the imports of the modules `importer` matches of what `imported`\nmatches.",
+                  "properties": {
+                    "imported": {
+                      "description": "The imported modules: a module name, a glob, a group, or a name of a module\n(`module:name`).",
+                      "type": "string"
+                    },
+                    "importer": {
+                      "description": "The importing modules: a module name or a glob.",
+                      "type": "string"
+                    }
+                  },
+                  "required": [
+                    "importer",
+                    "imported"
+                  ],
+                  "type": "object"
+                }
+              ],
+              "description": "An `ignored-imports` entry: an import pair table, or the arrow shorthand `\"importer -> imported\"`."
             },
             "type": "array"
           },
@@ -4459,9 +4521,33 @@
         },
         "ignored-imports": {
           "default": [],
-          "description": "`\"importer -> imported\"` pairs of module patterns whose imports the contract accepts.",
+          "description": "Pairs of module patterns whose imports the contract accepts, each\n`{ importer = \"...\", imported = \"...\" }`. The arrow shorthand `\"importer -> imported\"`\nis still accepted.",
           "items": {
-            "type": "string"
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "additionalProperties": false,
+                "description": "An import pair table: the imports of the modules `importer` matches of what `imported`\nmatches.",
+                "properties": {
+                  "imported": {
+                    "description": "The imported modules: a module name, a glob, a group, or a name of a module\n(`module:name`).",
+                    "type": "string"
+                  },
+                  "importer": {
+                    "description": "The importing modules: a module name or a glob.",
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "importer",
+                  "imported"
+                ],
+                "type": "object"
+              }
+            ],
+            "description": "An `ignored-imports` entry: an import pair table, or the arrow shorthand `\"importer -> imported\"`."
           },
           "type": "array"
         },

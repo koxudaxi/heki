@@ -996,7 +996,7 @@ pub(crate) fn fold(files: &[File], root: &Path) -> Result<Folded, ConfigError> {
                     continue;
                 };
                 if let Some(entry) = entries.iter().find(|e| e.table.is_some())
-                    && selector::kind_of(kinds[k], key).is_none()
+                    && !selector::takes_tables_in(kinds[k], key)
                 {
                     let problem = FoldProblem::TableNotTaken {
                         key: key.clone(),

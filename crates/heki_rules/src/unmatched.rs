@@ -31,7 +31,7 @@ use crate::{
 use heki_effect::{AccessKind, ContractClass, FuncKey, ReadKind, Unresolved};
 use heki_env::{
     AttributeEntry, AttributeTable, ClassEntry, ClassTable, EntryPlace, FunctionEntry,
-    FunctionTable, HekiConfig, LambdaScope, UnmatchedEntries,
+    FunctionTable, HekiConfig, IgnoredImport, LambdaScope, PairTable, UnmatchedEntries,
 };
 use rustc_hash::{FxHashMap, FxHashSet};
 use schemars::JsonSchema;
@@ -267,9 +267,10 @@ enum Listed<'c> {
     Classes(&'c [ClassEntry], Subclasses),
     Functions(&'c [FunctionEntry]),
     Attributes(&'c [AttributeEntry]),
+    Pairs(&'c [IgnoredImport]),
 }
 
-/// A selector table of a judged list.
+/// A selector table of a judged list, or an import pair table.
 #[derive(Clone, Copy)]
 enum TableOf<'c> {
     /// A class table, with how its list takes subclasses.
@@ -277,6 +278,7 @@ enum TableOf<'c> {
     Function(&'c FunctionTable),
     /// An attribute table, with the entry holding it.
     Attribute(&'c AttributeEntry, &'c AttributeTable),
+    Pair(&'c PairTable),
 }
 
 /// Whether an `allowed-protocols` pattern takes in subprotocols (`protocol-subclasses`).
@@ -310,6 +312,12 @@ impl<'c> Listed<'c> {
                 .map(|e| match e {
                     AttributeEntry::Pattern(pattern) => (pattern.as_str(), None),
                     AttributeEntry::Table(table) => (e.text(), Some(TableOf::Attribute(e, table))),
+                })
+                .collect(),
+            Self::Pairs(entries) => (entries.iter())
+                .map(|e| match e {
+                    IgnoredImport::Arrow(pair) => (pair.as_str(), None),
+                    IgnoredImport::Table(table) => (e.text(), Some(TableOf::Pair(table))),
                 })
                 .collect(),
         }
@@ -594,7 +602,7 @@ fn judged_keys<'c>(config: &'c HekiConfig, selection: &RuleSelection) -> Vec<Key
             ),
             (
                 "import-boundaries.ignored-imports",
-                Listed::Texts(&r.ignored_imports),
+                Listed::Pairs(&r.ignored_imports),
                 ModulePair,
             ),
         ];
@@ -1192,6 +1200,11 @@ pub(crate) fn unmatched_entries(
                         }
                         Some(TableOf::Attribute(entry, table)) => {
                             unmatched_attributes(cx, &mut names, key.context, (entry, table))?
+                        }
+                        // Judged as the same pair written with an arrow.
+                        Some(TableOf::Pair(table)) => {
+                            let pair = format!("{} -> {}", table.importer, table.imported);
+                            unmatched_names(cx, &mut names, key.shape, (kind, key.context), &pair)?
                         }
                         None => {
                             unmatched_names(cx, &mut names, key.shape, (kind, key.context), entry)?
