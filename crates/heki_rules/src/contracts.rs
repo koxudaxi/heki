@@ -11,8 +11,8 @@ use crate::eff_rules::{forbidden_effects, names_function, scope_entries};
 use crate::exempt_scopes::ExemptScopes;
 use crate::inspect::ContractRole;
 use crate::mut_rules::{
-    Allowance, AllowanceKeys, ContractTarget, EXTERNAL, FunctionMatcher, FunctionMatchers,
-    MemberPattern, Overrides, ReadOnlyProducers, References, any_receiver_member,
+    Allowance, AllowanceKeys, ContractClasses, ContractTarget, EXTERNAL, FunctionMatcher,
+    FunctionMatchers, MemberPattern, Overrides, ReadOnlyProducers, References, any_receiver_member,
     call_owner_targets, module_name_form, named_part, names_every_callee, names_namespace,
     overrides_in, parse_read_targets, parse_targets, patterns, places, project_classes,
     split_arguments, split_item, summary_call_target,
@@ -606,7 +606,7 @@ fn distinct_last_names(
     targets
         .map(|t| last_name(t.as_ref()).to_owned())
         .filter(|name| seen.insert(name.clone()))
-        .map(|name| MemberPattern::new(&name, None, &[], context))
+        .map(|name| MemberPattern::new(&name, None, &ContractClasses::default(), context))
         .collect()
 }
 

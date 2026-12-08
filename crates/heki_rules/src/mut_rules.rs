@@ -6,7 +6,8 @@ use crate::premises::{self, OpenCause, Told};
 use crate::selector::{FunctionSelector, attribute_target, selected_by_entry, source_targets};
 use crate::{
     CheckContext, DottedPattern, FnSites, ModuleUnit, NamePart, RuleConfigError, SitesByCaller,
-    SitesBySpan, has_glob_syntax, last_name, module_of, qualname_spellings, split_last_dot,
+    SitesBySpan, def_spellings, has_glob_syntax, last_name, module_of, qualname_spellings,
+    split_last_dot,
 };
 use heki_ast::Span;
 use heki_diagnostics::{Certainty, Diagnostic, OpenPremise, OpenRecord};
@@ -41,6 +42,7 @@ use std::collections::hash_map::Entry;
 use std::collections::{BTreeMap, BTreeSet};
 use std::ops::ControlFlow;
 use std::path::{Path, PathBuf};
+use std::sync::{Arc, Mutex, PoisonError};
 
 // ==================================================================================== MUT101
 
@@ -1039,7 +1041,7 @@ pub(crate) fn module_name_form(text: &str) -> Option<Cow<'_, str>> {
 /// target.
 pub(crate) fn module_name_entry<'t>(
     cx: &CheckContext<'_>,
-    classes: &[ContractClass],
+    classes: &ContractClasses,
     text: &'t str,
 ) -> Option<Cow<'t, str>> {
     let form = module_name_form(text)?;
@@ -1050,15 +1052,14 @@ pub(crate) fn module_name_entry<'t>(
     let binds = cx.decls.module(module).is_some_and(|m| m.binds(name));
     let names_class = || {
         DottedPattern::new(module, "effect-boundaries.read-universe")
-            .is_ok_and(|p| classes.iter().any(|c| p.matches_class(c)))
+            .is_ok_and(|p| classes.any_named_by(&p))
     };
     (binds && !names_class()).then_some(form)
 }
 
 /// The names of the classes of `all` that `holder` names, without their leading underscores.
-fn holder_names(holder: &DottedPattern, all: &[ContractClass]) -> FxHashSet<String> {
-    all.iter()
-        .filter(|c| holder.matches_class(c))
+fn holder_names(holder: &DottedPattern, all: &ContractClasses) -> FxHashSet<String> {
+    all.named_by(holder)
         .map(|c| written_name(c).to_owned())
         .collect()
 }
@@ -1382,7 +1383,7 @@ impl MemberPattern {
     pub(crate) fn new(
         text: &str,
         holder: Option<&DottedPattern>,
-        all: &[ContractClass],
+        all: &ContractClasses,
         context: &'static str,
     ) -> Result<Self, RuleConfigError> {
         let holders = holder.map(|holder| holder_names(holder, all));
@@ -1747,21 +1748,132 @@ pub(crate) fn split_item(text: &str) -> Option<(&str, &str)> {
     (!key.contains(quote)).then_some((&text[..start], key))
 }
 
-/// Every project class, with its qualname, sorted by fqn.
-pub(crate) fn project_classes(cx: &CheckContext<'_>) -> Vec<ContractClass> {
-    let mut all: Vec<ContractClass> = cx
-        .index
-        .files
-        .values()
-        .flat_map(|f| {
-            f.decls.classes.keys().map(move |q| ContractClass {
-                fqn: format!("{}.{q}", f.module_name),
-                qualname: Some(q.clone()),
+/// Every project class, with its qualname, sorted by fqn: one table per state of the index
+/// ([`crate::ProjectShared`]), which every contract of the check shares.
+pub(crate) fn project_classes(cx: &CheckContext<'_>) -> Arc<ContractClasses> {
+    let build = || {
+        let mut all: Vec<ContractClass> = cx
+            .index
+            .files
+            .values()
+            .flat_map(|f| {
+                f.decls.classes.keys().map(move |q| ContractClass {
+                    fqn: format!("{}.{q}", f.module_name),
+                    qualname: Some(q.clone()),
+                })
             })
-        })
-        .collect();
-    all.sort_by(|a, b| a.fqn.cmp(&b.fqn));
-    all
+            .collect();
+        all.sort_by(|a, b| a.fqn.cmp(&b.fqn));
+        Arc::new(ContractClasses::new(all))
+    };
+    match cx.shared {
+        Some(shared) => Arc::clone(shared.classes.get_or_init(build)),
+        None => build(),
+    }
+}
+
+/// The project classes of a check, sorted by fqn, with the classes each class pattern of the
+/// contracts names ([`DottedPattern::matches_class`]) found once per pattern text, whichever
+/// contract or key it is in. A pattern ending in a literal name is tried on the classes whose
+/// spellings end in that name only.
+#[derive(Default)]
+pub(crate) struct ContractClasses {
+    list: Vec<ContractClass>,
+    /// The classes (ascending indices into `list`) by the last name of each spelling of their
+    /// qualnames ([`def_spellings`]).
+    by_last: FxHashMap<String, Vec<usize>>,
+    /// The classes each pattern names (ascending indices into `list`), by its module part and
+    /// its name.
+    named: Mutex<FxHashMap<PatternText, Arc<[usize]>>>,
+}
+
+/// The module part (when it has one) and the name of a class pattern.
+type PatternText = (Option<String>, String);
+
+impl std::ops::Deref for ContractClasses {
+    type Target = [ContractClass];
+
+    fn deref(&self) -> &[ContractClass] {
+        &self.list
+    }
+}
+
+impl ContractClasses {
+    pub(crate) fn new(list: Vec<ContractClass>) -> Self {
+        let mut by_last: FxHashMap<String, Vec<usize>> = FxHashMap::default();
+        for (i, c) in list.iter().enumerate() {
+            let qualname = c.qualname.as_deref().unwrap_or(&c.fqn);
+            for (_, spelled) in def_spellings(&c.fqn, qualname) {
+                let last = spelled.rsplit('.').next().unwrap_or(&spelled);
+                let classes = by_last.entry(last.to_owned()).or_default();
+                if classes.last() != Some(&i) {
+                    classes.push(i);
+                }
+            }
+        }
+        Self {
+            list,
+            by_last,
+            named: Mutex::default(),
+        }
+    }
+
+    /// The classes whose qualname, spelled either way, ends in the name `last`, in order.
+    pub(crate) fn ending_in<'s>(
+        &'s self,
+        last: &str,
+    ) -> impl Iterator<Item = &'s ContractClass> + use<'s> {
+        let found = self.by_last.get(last).map_or(&[][..], Vec::as_slice);
+        found.iter().map(|&i| &self.list[i])
+    }
+
+    /// The classes whose qualname, spelled either way, ends in one of `lasts`, in order.
+    pub(crate) fn ending_in_any<'s>(
+        &'s self,
+        lasts: impl IntoIterator<Item = &'s str>,
+    ) -> impl Iterator<Item = &'s ContractClass> {
+        let mut found: Vec<usize> = (lasts.into_iter())
+            .flat_map(|last| self.by_last.get(last).into_iter().flatten().copied())
+            .collect();
+        found.sort_unstable();
+        found.dedup();
+        found.into_iter().map(|i| &self.list[i])
+    }
+
+    /// The classes `pattern` names ([`DottedPattern::matches_class`]), in order.
+    pub(crate) fn named_by<'s>(
+        &'s self,
+        pattern: &DottedPattern,
+    ) -> impl Iterator<Item = &'s ContractClass> + use<'s> {
+        let key = (
+            pattern.module().map(|m| m.text().to_owned()),
+            pattern.name().text().to_owned(),
+        );
+        let known = self
+            .named
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .get(&key)
+            .cloned();
+        let found = known.unwrap_or_else(|| {
+            let names = |&i: &usize| pattern.matches_class(&self.list[i]);
+            let found: Arc<[usize]> = match pattern.name().literal_last() {
+                Some(last) => (self.by_last.get(last).into_iter().flatten())
+                    .copied()
+                    .filter(names)
+                    .collect(),
+                None => (0..self.list.len()).filter(names).collect(),
+            };
+            let mut named = self.named.lock().unwrap_or_else(PoisonError::into_inner);
+            Arc::clone(named.entry(key).or_insert(found))
+        });
+        (0..found.len()).map(move |k| &self.list[found[k]])
+    }
+
+    /// Whether `pattern` names a class.
+    pub(crate) fn any_named_by(&self, pattern: &DottedPattern) -> bool {
+        self.named_by(pattern).next().is_some()
+    }
 }
 
 /// The project classes (fqn) of `all` that `pattern` names, plus all their subclasses when
@@ -1769,10 +1881,10 @@ pub(crate) fn project_classes(cx: &CheckContext<'_>) -> Vec<ContractClass> {
 pub(crate) fn class_set(
     cx: &CheckContext<'_>,
     pattern: &DottedPattern,
-    all: &[ContractClass],
+    all: &ContractClasses,
     subclasses: Subclasses,
 ) -> FxHashSet<String> {
-    let named = all.iter().filter(|c| pattern.matches_class(c));
+    let named = all.named_by(pattern);
     with_subclasses(cx, named.map(|c| c.fqn.as_str()), subclasses)
 }
 
@@ -1798,7 +1910,7 @@ pub(crate) fn with_subclasses<'c>(
 /// `Glob { context }`.
 pub(crate) fn parse_targets(
     cx: &CheckContext<'_>,
-    all: &[ContractClass],
+    all: &ContractClasses,
     targets: &[AttributeEntry],
     section: &'static str,
     context: &'static str,
@@ -1833,8 +1945,7 @@ pub(crate) fn parse_targets(
         }
         let names_class = |base: &str| {
             *names_a_class.entry(base.to_owned()).or_insert_with(|| {
-                DottedPattern::new(base, context)
-                    .is_ok_and(|p| all.iter().any(|c| p.matches_class(c)))
+                DottedPattern::new(base, context).is_ok_and(|p| all.any_named_by(&p))
             })
         };
         if let Some((class, key)) = items_target(t, names_class) {
@@ -1903,7 +2014,7 @@ pub(crate) fn parse_targets(
 /// site is an attribute read).
 pub(crate) fn parse_read_targets(
     cx: &CheckContext<'_>,
-    all: &[ContractClass],
+    all: &ContractClasses,
     targets: &[AttributeEntry],
     section: &'static str,
     context: &'static str,
@@ -1993,7 +2104,7 @@ pub(crate) struct Allowance {
     /// With `unresolved = "report"`: the functions some code hands on as values
     /// ([`CheckContext::escaping_functions`]), which have callers heki does not see. Each judges
     /// its accesses itself, as if it had no callers ([`delegated_reports`]).
-    escaping: Option<std::sync::Arc<FxHashSet<FuncKey>>>,
+    escaping: Option<Arc<FxHashSet<FuncKey>>>,
 }
 
 /// The entries of an `allowed-*`, `forbidden-*`, or `exempt-methods` key of an [`Allowance`], in
@@ -2093,7 +2204,7 @@ enum ExemptEntry {
 /// is judged for (`targets-call-each-other = "report"`).
 #[derive(Debug, Clone, PartialEq)]
 struct GuardedTargets {
-    matchers: std::sync::Arc<FunctionMatchers>,
+    matchers: Arc<FunctionMatchers>,
     only: Option<Vec<usize>>,
 }
 
@@ -2144,10 +2255,10 @@ pub(crate) struct FunctionMatcher {
 #[derive(Debug, Clone, PartialEq)]
 enum TableMatch {
     /// Listed against the project's functions when the contract is parsed.
-    Listed(std::sync::Arc<FxHashSet<FuncKey>>),
+    Listed(Arc<FxHashSet<FuncKey>>),
     /// Judged per function by the declarations ([`FunctionMatcher::overrides_in`]): the
     /// summaries are built before the project's functions are listed.
-    ByDecls(std::sync::Arc<FunctionSelector>),
+    ByDecls(Arc<FunctionSelector>),
     /// Without the project: it names nothing.
     Unknown,
 }
@@ -2198,7 +2309,7 @@ pub(crate) enum Overrides<'a, 'c> {
     /// `include-overrides` is off: the project lists the functions a selector table selects.
     Project(&'a CheckContext<'c>),
     /// The project classes, whose subclasses the declarations list.
-    Listed(&'a CheckContext<'c>, &'a [ContractClass]),
+    Listed(&'a CheckContext<'c>, &'a ContractClasses),
     /// The bases of the class of each method ([`FunctionMatcher::overrides_in`]), with
     /// `include-overrides` (`methods`) or without it: the declarations judge a selector table
     /// per function either way.
@@ -2213,7 +2324,7 @@ impl<'a, 'c> Overrides<'a, 'c> {
     pub(crate) fn of(
         include: Option<bool>,
         cx: &'a CheckContext<'c>,
-        all: &'a [ContractClass],
+        all: &'a ContractClasses,
     ) -> Self {
         if include.unwrap_or(flags::INCLUDE_OVERRIDES) {
             Self::Listed(cx, all)
@@ -2280,7 +2391,7 @@ impl CallTargetText {
     pub(crate) fn matcher(
         &self,
         cx: &CheckContext<'_>,
-        all_classes: &[ContractClass],
+        all_classes: &ContractClasses,
         name: &str,
         context: &'static str,
     ) -> Result<FunctionMatcher, RuleConfigError> {
@@ -2335,7 +2446,7 @@ impl FunctionMatcher {
 
     pub(crate) fn new(
         cx: &CheckContext<'_>,
-        all_classes: &[ContractClass],
+        all_classes: &ContractClasses,
         text: &str,
         context: &'static str,
     ) -> Result<Self, RuleConfigError> {
@@ -2434,11 +2545,11 @@ impl FunctionMatcher {
                 let all: Vec<&FuncKey> = (cx.index.files.values())
                     .flat_map(|f| f.local_functions.keys())
                     .collect();
-                TableMatch::Listed(std::sync::Arc::new(selector.selected(cx.decls, &all)))
+                TableMatch::Listed(Arc::new(selector.selected(cx.decls, &all)))
             }
             Overrides::ByBases { sources, .. } => {
                 let selector = FunctionSelector::new(table, Some(sources), context)?;
-                TableMatch::ByDecls(std::sync::Arc::new(selector))
+                TableMatch::ByDecls(Arc::new(selector))
             }
         };
         Ok(Self {
@@ -2513,6 +2624,17 @@ impl FunctionMatcher {
 
     pub(crate) fn whole(&self) -> &DottedPattern {
         &self.whole
+    }
+
+    /// The name every function the entry [`Self::encloses`] has among the dotted names of its
+    /// fqn, spelled either way: the literal last name of its text
+    /// ([`crate::NamePart::literal_last`]). `None` when the text ends in a glob, or when a class
+    /// family or a selector table adds functions of other names.
+    pub(crate) fn enclosing_last(&self) -> Option<&str> {
+        if self.outside.is_some() || self.method.is_some() || self.table.is_some() {
+            return None;
+        }
+        self.whole.name().literal_last()
     }
 
     /// Whether the whole text names a project function or class (`fqn` is `module.qualname`), or
@@ -2840,7 +2962,7 @@ impl Allowance {
     }
 
     /// The same allowance, with the guarded functions `targets` allowed too.
-    pub(crate) fn with_targets(self, targets: std::sync::Arc<FunctionMatchers>) -> Self {
+    pub(crate) fn with_targets(self, targets: Arc<FunctionMatchers>) -> Self {
         Self {
             targets: Some(GuardedTargets {
                 matchers: targets,
@@ -2899,10 +3021,7 @@ impl Allowance {
 
     /// The same allowance, judging the accesses of the functions some code hands on as values
     /// (`escaping`, with `unresolved = "report"`) in those functions.
-    pub(crate) fn with_escaping(
-        self,
-        escaping: Option<std::sync::Arc<FxHashSet<FuncKey>>>,
-    ) -> Self {
+    pub(crate) fn with_escaping(self, escaping: Option<Arc<FxHashSet<FuncKey>>>) -> Self {
         Self { escaping, ..self }
     }
 
@@ -4051,13 +4170,13 @@ pub(crate) fn contract_places(places: impl IntoIterator<Item = usize>) -> Vec<u3
 pub(crate) fn escaping_for(
     cx: &CheckContext<'_>,
     strict: bool,
-    known: &std::cell::OnceCell<std::sync::Arc<FxHashSet<FuncKey>>>,
-) -> Option<std::sync::Arc<FxHashSet<FuncKey>>> {
+    known: &std::cell::OnceCell<Arc<FxHashSet<FuncKey>>>,
+) -> Option<Arc<FxHashSet<FuncKey>>> {
     strict.then(|| std::sync::Arc::clone(known.get_or_init(|| cx.escaping_functions().into())))
 }
 
 /// The listed decorators each project function carries ([`CheckContext::decorated_functions`]).
-pub(crate) type DecoratedFunctions = std::sync::Arc<FxHashMap<FuncKey, Vec<ExemptMark>>>;
+pub(crate) type DecoratedFunctions = Arc<FxHashMap<FuncKey, Vec<ExemptMark>>>;
 
 /// [`DecoratedFunctions`], for a contract with `exempt-decorators` `entries`, computed at most
 /// once per check (`known`).
@@ -4171,7 +4290,7 @@ pub(crate) enum Attribution {
 
 /// What the sites of one write share: each class's site of a write through a protocol has them
 /// ([`TypedFieldWriteSite::through_protocol`]).
-type WriteOf<'s> = (&'s str, WriteKind, Span, &'s [std::sync::Arc<CallHop>], u64);
+type WriteOf<'s> = (&'s str, WriteKind, Span, &'s [Arc<CallHop>], u64);
 
 fn write_of(site: &TypedFieldWriteSite) -> WriteOf<'_> {
     (
@@ -4202,7 +4321,7 @@ fn protocols_written_through<'s>(
 /// [`Allowance::allows_protocol`]).
 pub(crate) fn named_protocols(
     cx: &CheckContext<'_>,
-    all: &[ContractClass],
+    all: &ContractClasses,
     (entries, subclasses): (&[ClassEntry], Option<bool>),
     context: &'static str,
 ) -> Result<Vec<FxHashSet<String>>, RuleConfigError> {
@@ -4845,7 +4964,7 @@ enum Written<'r> {
 }
 
 /// The `write-owners` contracts parsed (`MUT201`, `MUT205`), or the first configuration error.
-pub(crate) type OwnerRules = Result<std::sync::Arc<[OwnerRule]>, RuleConfigError>;
+pub(crate) type OwnerRules = Result<Arc<[OwnerRule]>, RuleConfigError>;
 
 /// The `write-owners` contracts, parsed once per state of the index and the declarations
 /// ([`crate::ProjectShared`]): their targets name project classes and their subclasses.
@@ -5020,7 +5139,7 @@ fn parse_owner_rules(cx: &CheckContext<'_>) -> Result<Vec<OwnerRule>, RuleConfig
 fn class_patterns(
     cx: &CheckContext<'_>,
     (entries, context): (&[ClassEntry], &'static str),
-    all: &[ContractClass],
+    all: &ContractClasses,
 ) -> Result<FxHashSet<String>, RuleConfigError> {
     let selected = selected_by_entry(cx, all, (entries, context), Subclasses::Covered)?;
     Ok(selected.into_iter().flatten().collect())
@@ -5043,7 +5162,7 @@ pub(crate) fn mut205(
 /// The functions doing what a `MUT201` report can show, from places their contracts allow, kept
 /// for one state of the index with what finding them read of the declarations
 /// ([`crate::ProjectShared`]).
-pub(crate) type KeptWriteExamples = (ExampleTable<usize>, std::sync::Arc<DeclKeys>);
+pub(crate) type KeptWriteExamples = (ExampleTable<usize>, Arc<DeclKeys>);
 
 /// Every function doing what a `MUT201` report of the contracts `rules` can show from a place its
 /// contract allows: the external writes and the own typed field writes of the places.

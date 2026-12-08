@@ -16,9 +16,10 @@
 //! `import-boundaries`) are judged when an entry's first name is a module of the project.
 
 use crate::mut_rules::{
-    Allowance, AllowanceKeys, BOUNDARY_READ_KEYS, ContractTarget, FunctionMatcher, Overrides,
-    Subclasses, any_receiver_member, class_set, is_position, items_target, module_name_entry,
-    named_part, names_namespace, parse_targets, project_classes, split_arguments, split_item,
+    Allowance, AllowanceKeys, BOUNDARY_READ_KEYS, ContractClasses, ContractTarget, FunctionMatcher,
+    Overrides, Subclasses, any_receiver_member, class_set, is_position, items_target,
+    module_name_entry, named_part, names_namespace, parse_targets, project_classes,
+    split_arguments, split_item,
 };
 use crate::selection::RuleSelection;
 use crate::selector::{
@@ -39,6 +40,7 @@ use serde::Serialize;
 use std::borrow::Cow;
 use std::collections::hash_map::Entry;
 use std::fmt::Write as _;
+use std::sync::Arc;
 
 /// The most contracts, and the most names of a `{...}` group, the message of an entry names.
 const MAX_NAMED: usize = 3;
@@ -621,9 +623,7 @@ struct ProjectNames<'a> {
     /// The functions by each part of their module and of each spelling of their qualname: those
     /// a module, class, or function of that name may hold.
     functions_within: FxHashMap<Cow<'a, str>, Vec<&'a FuncKey>>,
-    classes: Vec<ContractClass>,
-    /// The classes (by index) by the last part of each spelling of their qualname.
-    classes_by_last: FxHashMap<String, Vec<usize>>,
+    classes: Arc<ContractClasses>,
     /// The attributes and constant `__dict__` keys the code writes on objects typed with each
     /// class (fqn), and the attributes and keys it reads through the namespace of one.
     accessed: FxHashMap<&'a str, FxHashSet<&'a str>>,
@@ -688,7 +688,7 @@ impl MarkedWriters {
 /// reads that key.
 fn marked_writers(
     cx: &CheckContext<'_>,
-    classes: &[ContractClass],
+    classes: &ContractClasses,
 ) -> Result<FxHashMap<usize, MarkedWriters>, RuleConfigError> {
     let mut out = FxHashMap::default();
     for (i, rule) in cx.config.write_owners.iter().enumerate() {
@@ -855,17 +855,6 @@ impl<'a> ProjectNames<'a> {
             }
         }
         let classes = project_classes(cx);
-        let mut classes_by_last: FxHashMap<String, Vec<usize>> = FxHashMap::default();
-        for (i, c) in classes.iter().enumerate() {
-            let qualname = c.qualname.as_deref().unwrap_or(&c.fqn);
-            let mut lasts: Vec<String> = def_spellings(&c.fqn, qualname)
-                .map(|(_, q)| last_part(&q).to_owned())
-                .collect();
-            lasts.dedup();
-            for last in lasts {
-                classes_by_last.entry(last).or_default().push(i);
-            }
-        }
         let mut outside_calls = FxHashSet::default();
         let mut outside_reads = FxHashSet::default();
         let mut outside_writes = FxHashSet::default();
@@ -909,7 +898,6 @@ impl<'a> ProjectNames<'a> {
             functions_by_last,
             functions_within,
             classes,
-            classes_by_last,
             accessed,
             dict_read,
             on_unknown,
@@ -1024,7 +1012,7 @@ impl<'a> ProjectNames<'a> {
             && !has_glob_syntax(first)
             && !heki_env::is_stdlib_module(first)
             && !self.imported_outside.contains(first)
-            && (self.classes_by_last.contains_key(first)
+            && (self.classes.ending_in(first).next().is_some()
                 || self.modules.iter().any(|m| last_part(m) == first))
     }
 
@@ -1062,15 +1050,10 @@ impl<'a> ProjectNames<'a> {
     /// The classes a pattern whose text is `text` may name, as [`Self::candidates`] does.
     fn candidate_classes(&self, text: &str) -> impl Iterator<Item = &ContractClass> {
         let last = last_name(text);
-        let all = has_glob_syntax(last);
-        let some = self
-            .classes_by_last
-            .get(last)
-            .map_or(&[][..], Vec::as_slice);
-        let picked: Box<dyn Iterator<Item = &ContractClass>> = if all {
+        let picked: Box<dyn Iterator<Item = &ContractClass>> = if has_glob_syntax(last) {
             Box::new(self.classes.iter())
         } else {
-            Box::new(some.iter().map(|&i| &self.classes[i]))
+            Box::new(self.classes.ending_in(last))
         };
         picked
     }
@@ -1341,7 +1324,7 @@ fn unmatched_names<'a>(
 /// its `exclude` entries removes nothing.
 fn unmatched_classes(
     cx: &CheckContext<'_>,
-    classes: &[ContractClass],
+    classes: &ContractClasses,
     context: &'static str,
     (table, subclasses): (&ClassTable, Subclasses),
 ) -> Result<Vec<(Option<String>, Missing)>, RuleConfigError> {
@@ -1989,7 +1972,7 @@ fn judge_items<'a>(
     class_part: &str,
 ) -> Result<Option<Missing>, RuleConfigError> {
     let item = &entry[class_part.len()..];
-    let classes: Vec<ContractClass> = names.candidate_classes(class_part).cloned().collect();
+    let classes = ContractClasses::new(names.candidate_classes(class_part).cloned().collect());
     let parsed = parse_targets(cx, &classes, &[entry.into()], section, context)?;
     let family = &parsed[0].classes;
     if family.iter().any(|c| cx.decls.holds_items(c))
@@ -2071,7 +2054,7 @@ fn judge_attribute<'a>(
     };
     // A target without a dot is the configuration error `parse_targets` reports.
     let (class_part, attr) = split_last_dot(base).unwrap_or(("", base));
-    let classes: Vec<ContractClass> = names.candidate_classes(class_part).cloned().collect();
+    let classes = ContractClasses::new(names.candidate_classes(class_part).cloned().collect());
     let parsed = parse_targets(cx, &classes, &[entry.into()], section, context)?;
     let target = &parsed[0];
     let mut family: Vec<&String> = target.classes.iter().collect();
