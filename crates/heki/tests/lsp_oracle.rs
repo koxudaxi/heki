@@ -2104,7 +2104,7 @@ impl Step {
 /// of another file called after the write that stores the property's name on its argument (a
 /// subclass in a test module counts for neither: production code builds none), or a
 /// name that a property defined later in another file comes to have (the stores a summary keeps
-/// are those of names of property getters: `DeclKeys::property_names`), and a function anywhere
+/// are those of names of property getters: `KeyKind::PropertyName`), and a function anywhere
 /// in the project that removes the value of a lazy setup's cached property by name
 /// (`FileSummary::kept_removals`).
 fn steps_kept_values() -> Vec<Step> {
@@ -2355,7 +2355,7 @@ fn steps_exact_effects() -> Vec<Step> {
         .present(&[("pkg/exact_fetch_use.py", "EFF101")])
         .absent(&[("pkg/exact_fetch_use.py", "EFF101 [heuristic]")]),
         // A test's call of the name another test module patches depends on that module's patches
-        // (`ProjectDecls::rebound_in_tests`, compared as `DeclKeys::grown_globals`): the caller is
+        // (`ProjectDecls::rebound_in_tests`, compared as `KeyKind::GrownGlobal`): the caller is
         // checked again when the patch comes and goes, while the production call keeps its report.
         Step::new(
             "a test calls the function no test patches",
@@ -2390,7 +2390,7 @@ fn steps_exact_effects() -> Vec<Step> {
         .present(&[("tests/test_exact_fetch_use.py", "EFF101")])
         .absent(&[("tests/test_exact_fetch_use.py", "EFF101 [heuristic]")]),
         // A test module's change in place of another module's table counts for test code alone
-        // (`Elsewhere::globals_in_tests`, compared as `DeclKeys::grown_globals`).
+        // (`Elsewhere::globals_in_tests`, compared as `KeyKind::GrownGlobal`).
         Step::new(
             "a test calls through a table no test changes",
             vec![

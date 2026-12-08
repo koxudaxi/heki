@@ -664,67 +664,32 @@ fn kept_values(selection: &RuleSelection) -> bool {
 }
 
 /// What the latest check of each file read of the declarations ([`DeclKeys`]). A check reads
-/// about every module and class of the project, so the keys as strings would grow with the
-/// number of files times the number of declarations: every key is interned once, and a file
-/// keeps the ids its check read.
+/// about every module and class of the project, so the keys would grow with the number of files
+/// times the number of declarations: every key is numbered once, and a file keeps the numbers of
+/// the keys its check read.
 #[derive(Debug, Default)]
 struct CheckReads {
-    /// Key ids, per `DeclKeys` field; checks running side by side intern into it.
-    ids: Mutex<[FxHashMap<String, u32>; DECL_KEY_KINDS]>,
+    /// Key ids by the hash of the key, and the hashes by id; checks running side by side
+    /// number into it.
+    ids: Mutex<(FxHashMap<u64, u32>, Vec<u64>)>,
     files: FxHashMap<PathBuf, KeySet>,
 }
 
-/// The number of fields of [`DeclKeys`].
-const DECL_KEY_KINDS: usize = 11;
-
 impl CheckReads {
-    /// Every field of `keys` (destructured without `..`: a new kind of key does not compile
-    /// until it is kept here too, and the table of ids has one map per field).
-    fn fields(keys: &DeclKeys) -> [&BTreeSet<String>; DECL_KEY_KINDS] {
-        let DeclKeys {
-            modules,
-            subclasses,
-            property_names,
-            returning_names,
-            binding_names,
-            alias_names,
-            class_facts,
-            protocols,
-            grown_globals,
-            package_paths,
-            pytest_names,
-        } = keys;
-        [
-            modules,
-            subclasses,
-            property_names,
-            returning_names,
-            binding_names,
-            alias_names,
-            class_facts,
-            protocols,
-            grown_globals,
-            package_paths,
-            pytest_names,
-        ]
-    }
-
     /// The ids of `keys`, giving each key read for the first time the next id.
     fn intern(&self, keys: &DeclKeys) -> KeySet {
-        let mut read = Vec::new();
-        {
+        let read = {
             let mut table = self.ids.lock().unwrap_or_else(PoisonError::into_inner);
-            let mut next = table.iter().map(FxHashMap::len).sum::<usize>() as u32;
-            for (ids, field) in table.iter_mut().zip(Self::fields(keys)) {
-                for key in field {
-                    let id = *ids.entry(key.clone()).or_insert_with(|| {
-                        next += 1;
-                        next - 1
-                    });
-                    read.push(id);
-                }
-            }
-        }
+            let (ids, hashes) = &mut *table;
+            (keys.hashes().iter())
+                .map(|&hash| {
+                    *ids.entry(hash).or_insert_with(|| {
+                        hashes.push(hash);
+                        (hashes.len() - 1) as u32
+                    })
+                })
+                .collect()
+        };
         KeySet::new(read)
     }
 
@@ -745,10 +710,8 @@ impl CheckReads {
     /// and those whose reads were not recorded, when `change` is not empty.
     fn reading<'a>(&'a self, change: &DeclKeys) -> impl Iterator<Item = &'a PathBuf> + 'a {
         let table = self.ids.lock().unwrap_or_else(PoisonError::into_inner);
-        let changed: Vec<u32> = table
-            .iter()
-            .zip(Self::fields(change))
-            .flat_map(|(ids, field)| field.iter().filter_map(|key| ids.get(key).copied()))
+        let changed: Vec<u32> = (change.hashes().iter())
+            .filter_map(|hash| table.0.get(hash).copied())
             .collect();
         let any = !change.is_empty();
         self.files
@@ -760,7 +723,7 @@ impl CheckReads {
             .map(|(path, _)| path)
     }
 
-    /// What the latest check of the file at `path` read, by key; `None` when its reads were not
+    /// What the latest check of the file at `path` read; `None` when its reads were not
     /// recorded or it has no check.
     fn keys_of(&self, path: &Path) -> Option<DeclKeys> {
         let read = self.files.get(path)?;
@@ -768,47 +731,8 @@ impl CheckReads {
             return None;
         }
         let table = self.ids.lock().unwrap_or_else(PoisonError::into_inner);
-        let mut by_id: FxHashMap<u32, (usize, &String)> = FxHashMap::default();
-        for (field, ids) in table.iter().enumerate() {
-            by_id.extend(ids.iter().map(|(key, &id)| (id, (field, key))));
-        }
-        let mut keys = DeclKeys::default();
-        let fields = Self::fields_mut(&mut keys);
-        for id in read.ids() {
-            let (field, key) = by_id[&id];
-            fields[field].insert(key.clone());
-        }
-        Some(keys)
-    }
-
-    /// [`Self::fields`], to fill.
-    fn fields_mut(keys: &mut DeclKeys) -> [&mut BTreeSet<String>; DECL_KEY_KINDS] {
-        let DeclKeys {
-            modules,
-            subclasses,
-            property_names,
-            returning_names,
-            binding_names,
-            alias_names,
-            class_facts,
-            protocols,
-            grown_globals,
-            package_paths,
-            pytest_names,
-        } = keys;
-        [
-            modules,
-            subclasses,
-            property_names,
-            returning_names,
-            binding_names,
-            alias_names,
-            class_facts,
-            protocols,
-            grown_globals,
-            package_paths,
-            pytest_names,
-        ]
+        let hashes = read.ids().into_iter().map(|id| table.1[id as usize]);
+        Some(DeclKeys::from_hashes(hashes.collect()))
     }
 }
 
@@ -2688,6 +2612,7 @@ mod panels;
 #[cfg(test)]
 mod tests {
     use super::*;
+    use heki_effect::KeyKind;
     use heki_env::Explain as _;
 
     /// The server explains a workspace that does not load as `heki check` explains its error.
@@ -2999,10 +2924,8 @@ mod tests {
                 Vec::new()
             }
         };
-        let elsewhere = DeclKeys {
-            modules: BTreeSet::from(["pkg.never_named".to_owned()]),
-            ..DeclKeys::default()
-        };
+        let mut elsewhere = DeclKeys::default();
+        elsewhere.insert(KeyKind::Module, "pkg.never_named");
 
         // The summary's reads were not recorded.
         for summary_known in [false, true] {
@@ -3140,10 +3063,8 @@ mod tests {
         reads.insert(PathBuf::from("none.py"), KeySet::new(Vec::new()));
         let none: Vec<&PathBuf> = reads.reading(&DeclKeys::default()).collect();
         assert!(none.is_empty(), "{none:?}");
-        let change = DeclKeys {
-            modules: BTreeSet::from(["pkg.never_read".to_owned()]),
-            ..DeclKeys::default()
-        };
+        let mut change = DeclKeys::default();
+        change.insert(KeyKind::Module, "pkg.never_read");
         let reading: Vec<&PathBuf> = reads.reading(&change).collect();
         assert_eq!(reading, [&PathBuf::from("all.py")]);
         assert_eq!(reads.keys_of(Path::new("all.py")), None);

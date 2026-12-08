@@ -10,8 +10,8 @@
 //! a function returning one gets no fact.
 
 use super::{
-    Asker, Callee, ClassBinding, FunctionDecl, LookupOn, ModuleDecls, ProjectDecls, Ty, TypeCtx,
-    Val, complete_decls, is_generator_function, is_summarized_function, keeps_body_result, note,
+    Asker, Callee, ClassBinding, FunctionDecl, KeyKind, LookupOn, ModuleDecls, ProjectDecls, Ty,
+    TypeCtx, Val, complete_decls, is_generator_function, is_summarized_function, keeps_body_result,
 };
 use crate::infer::{Called, HandedArgs, Inferred, MAX_HANDED_CALLS};
 use crate::partial::Partial;
@@ -538,7 +538,7 @@ impl ProjectDecls {
     /// ([`super::StoresElsewhere::untyped_deleted`]), and a getter of the name leave it open. The answer is kept per class and attribute for the life of the indexes, so
     /// the calls of a getter walk the family once.
     pub(crate) fn held_attr(&self, class: &str, attr: &str) -> Option<Ty> {
-        self.read(|k| note(&mut k.property_names, attr));
+        self.read(|k| k.note(KeyKind::PropertyName, attr));
         if self.property_names.contains(attr) || self.attr_stored_untyped(attr) {
             return None;
         }

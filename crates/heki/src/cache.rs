@@ -7,7 +7,7 @@
 use crate::{AnalysisArgs, CacheArgs, CacheDirArgs, CleanArgs, OutputFormat};
 use anyhow::Result;
 use heki_diagnostics::Diagnostic;
-use heki_effect::resolver::{DeclKeys, ModuleDecls};
+use heki_effect::resolver::{DeclKeys, KeyKind, ModuleDecls};
 use heki_effect::{
     CacheFlow, CallSite, EffectSummary, ExternalAccess, FileSummary, FuncFlow, FuncKey,
     OptInTables, UnboundCall,
@@ -712,7 +712,7 @@ struct Glance {
     /// The digest of pass 1 of the module's declarations ([`structure_digest`]): an edit that
     /// leaves it changes no declaration other files read through the module by name alone.
     structure: u64,
-    /// The files whose summaries read the module's declarations ([`DeclKeys::modules`]).
+    /// The files whose summaries read the module's declarations ([`KeyKind::Module`]).
     readers: u32,
 }
 
@@ -730,13 +730,16 @@ fn structure_digest(decls: &ModuleDecls) -> u64 {
 
 /// The files whose summaries read each module of `index` by name ([`Glance::readers`]).
 fn readers_of(index: &heki_effect::ProjectIndex) -> FxHashMap<&str, u32> {
-    let mut out: FxHashMap<&str, u32> = FxHashMap::default();
-    for file in index.files.values() {
-        for module in &file.decl_reads.modules {
-            *out.entry(module.as_str()).or_default() += 1;
-        }
-    }
-    out
+    let modules: FxHashSet<&str> = (index.files.values())
+        .map(|f| f.module_name.as_str())
+        .collect();
+    (modules.into_par_iter())
+        .map(|module| {
+            let read =
+                |f: &&heki_effect::FileSummary| f.decl_reads.contains(KeyKind::Module, module);
+            (module, index.files.values().filter(read).count() as u32)
+        })
+        .collect()
 }
 
 #[derive(Serialize, Deserialize)]
