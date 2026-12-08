@@ -9,7 +9,7 @@ opaque_packages = [
     "itertools", "collections", "threading", "multiprocessing", "concurrent", "dataclasses",
     "queue", "contextlib", "importlib", "platform", "sys", "sysconfig", "html", "json", "tomllib",
     "re", "pprint", "atexit", "signal", "weakref", "typing", "contextvars", "tempfile", "glob", "ftplib", "unittest",
-    "zipfile", "warnings", "locale", "traceback",
+    "zipfile", "warnings", "locale", "traceback", "datetime", "random", "secrets", "uuid",
 ]
 
 # --- Sleep ---
@@ -3723,6 +3723,269 @@ opaque_to_layer3 = true
 [[entries]]
 symbol = "os.unsetenv"
 environment_write = "call"
+opaque_to_layer3 = true
+
+# --- Values that change from run to run ---
+# What a call gives that differs from call to call or from run to run on the same machine:
+# `nondeterminism` effect boundaries forbid calling the functions, `"clock"` for the time of the
+# call and `"random"` for a value drawn from a generator the process seeded or from the operating
+# system. `random.SystemRandom` is tagged as the class: an instance exists only to draw from the
+# operating system. A generator the project seeds (`random.Random(seed)`), `random.seed`, and the
+# functions deterministic in their arguments (`uuid.uuid3`, `uuid.uuid5`) are not tagged.
+
+[[entries]]
+symbol = "time.time"
+nondeterminism = "clock"
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "time.time_ns"
+nondeterminism = "clock"
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "time.monotonic"
+nondeterminism = "clock"
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "time.monotonic_ns"
+nondeterminism = "clock"
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "time.perf_counter"
+nondeterminism = "clock"
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "time.perf_counter_ns"
+nondeterminism = "clock"
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "time.process_time"
+nondeterminism = "clock"
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "time.process_time_ns"
+nondeterminism = "clock"
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "time.thread_time"
+nondeterminism = "clock"
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "time.thread_time_ns"
+nondeterminism = "clock"
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "time.clock_gettime"
+nondeterminism = "clock"
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "time.clock_gettime_ns"
+nondeterminism = "clock"
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "datetime.datetime.now"
+nondeterminism = "clock"
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "datetime.datetime.utcnow"
+nondeterminism = "clock"
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "datetime.datetime.today"
+nondeterminism = "clock"
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "datetime.date.today"
+nondeterminism = "clock"
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "uuid.uuid1"
+nondeterminism = "clock"
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "uuid.uuid6"
+nondeterminism = "clock"
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "uuid.uuid7"
+nondeterminism = "clock"
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "random.random"
+nondeterminism = "random"
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "random.randint"
+nondeterminism = "random"
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "random.randrange"
+nondeterminism = "random"
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "random.choice"
+nondeterminism = "random"
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "random.choices"
+nondeterminism = "random"
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "random.shuffle"
+nondeterminism = "random"
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "random.sample"
+nondeterminism = "random"
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "random.uniform"
+nondeterminism = "random"
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "random.triangular"
+nondeterminism = "random"
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "random.getrandbits"
+nondeterminism = "random"
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "random.randbytes"
+nondeterminism = "random"
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "random.gauss"
+nondeterminism = "random"
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "random.normalvariate"
+nondeterminism = "random"
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "random.lognormvariate"
+nondeterminism = "random"
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "random.expovariate"
+nondeterminism = "random"
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "random.vonmisesvariate"
+nondeterminism = "random"
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "random.gammavariate"
+nondeterminism = "random"
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "random.betavariate"
+nondeterminism = "random"
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "random.paretovariate"
+nondeterminism = "random"
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "random.weibullvariate"
+nondeterminism = "random"
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "random.binomialvariate"
+nondeterminism = "random"
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "random.SystemRandom"
+nondeterminism = "random"
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "secrets.token_bytes"
+nondeterminism = "random"
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "secrets.token_hex"
+nondeterminism = "random"
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "secrets.token_urlsafe"
+nondeterminism = "random"
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "secrets.choice"
+nondeterminism = "random"
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "secrets.randbelow"
+nondeterminism = "random"
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "secrets.randbits"
+nondeterminism = "random"
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "secrets.SystemRandom"
+nondeterminism = "random"
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "os.urandom"
+nondeterminism = "random"
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "os.getrandom"
+nondeterminism = "random"
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "uuid.uuid4"
+nondeterminism = "random"
 opaque_to_layer3 = true
 
 # --- Process state writes ---

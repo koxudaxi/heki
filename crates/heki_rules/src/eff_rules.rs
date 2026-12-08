@@ -33,7 +33,9 @@ use heki_env::{AttributeEntry, EffectBoundaryRule, LambdaScope};
 pub(crate) use heki_ir::ItemOrigins;
 use heki_ir::walk::{self, Answer, Budget, FnShape, JoinMap, Or, Sparse, fixpoint};
 use heki_ir::{BlockId, Carries, InstKind, IrFunction, ItemOrigin, ItemSource, Must, Progress};
-use heki_kb::{EcosystemEntry, EnvironmentAccess, EnvironmentWrite, ExecEffectKind, WaitKind};
+use heki_kb::{
+    EcosystemEntry, EnvironmentAccess, EnvironmentWrite, ExecEffectKind, Nondeterminism, WaitKind,
+};
 use rustc_hash::{FxHashMap, FxHashSet};
 use std::borrow::Cow;
 use std::cell::RefCell;
@@ -1266,7 +1268,7 @@ pub(crate) fn eff124(
 
 /// `forbid` tokens of `[[tool.heki.effect-boundaries]]` and the execution effects each one
 /// forbids (`mutates-params`, `writes-targets`, `reads-targets`, `calls`, `reads-environment`,
-/// and `writes-environment` forbid facts of another kind instead).
+/// `writes-environment`, and `nondeterminism` forbid facts of another kind instead).
 const FORBID_TOKENS: &[(&str, &[ExecEffectKind])] = &[
     ("blocking", BLOCKING_EFFECTS),
     ("blocking-net", &[ExecEffectKind::BlockingNet]),
@@ -1281,6 +1283,7 @@ const FORBID_TOKENS: &[(&str, &[ExecEffectKind])] = &[
     ("calls", &[]),
     ("reads-environment", &[]),
     ("writes-environment", &[]),
+    ("nondeterminism", &[]),
 ];
 
 /// The execution effects the `forbid` tokens of `boundary` forbid, each with the place in
@@ -1361,6 +1364,8 @@ pub(crate) struct BoundaryContract {
     import_probes: bool,
     /// The place in `forbid` of `writes-environment`.
     writes_environment: Option<usize>,
+    /// The place in `forbid` of `nondeterminism`.
+    nondeterminism: Option<usize>,
     /// `unresolved = "report"`: what the boundary cannot judge in the reach is reported.
     report_unresolved: bool,
 }
@@ -1904,6 +1909,23 @@ impl<'r> Boundary<'r> {
             | AccessKind::ModuleRead(_) => None,
         }
     }
+
+    /// How `nondeterminism` forbids `access`, if it does: a call of a function the ecosystem
+    /// catalog tags as giving the time of the call or a random value.
+    fn forbids_nondeterminism(
+        &self,
+        cx: &CheckContext<'_>,
+        access: &ExternalAccess,
+    ) -> Option<EnvironmentUse> {
+        self.nondeterminism?;
+        if access.kind != AccessKind::Call {
+            return None;
+        }
+        match cx.kb.lookup(&access.name)?.nondeterminism()? {
+            Nondeterminism::Clock => Some(EnvironmentUse::Clock),
+            Nondeterminism::Random => Some(EnvironmentUse::Random),
+        }
+    }
 }
 
 /// An allowance list, an entry's text, and a member (`None`: any member) of
@@ -1917,7 +1939,8 @@ enum AllowList {
     Reads,
 }
 
-/// What a forbidden environment access does, as the report says it.
+/// What a forbidden access the ecosystem catalog tags (`reads-environment`,
+/// `writes-environment`, `nondeterminism`) does, as the report says it.
 #[derive(Clone, Copy)]
 enum EnvironmentUse {
     Call,
@@ -1925,6 +1948,10 @@ enum EnvironmentUse {
     ImportProbe,
     /// Changes an entry of the mapping.
     Write,
+    /// A call reading the clock.
+    Clock,
+    /// A call drawing a random value.
+    Random,
 }
 
 /// `effect boundary `name``, or the position of a boundary without a name.
@@ -2092,6 +2119,7 @@ fn parse_boundaries(cx: &CheckContext<'_>) -> Result<Vec<ParsedBoundary>, RuleCo
             reads_environment: position("reads-environment"),
             import_probes,
             writes_environment: position("writes-environment"),
+            nondeterminism: position("nondeterminism"),
             report_unresolved: reports_unresolved(
                 b.unresolved.as_deref(),
                 "effect-boundaries",
@@ -2543,8 +2571,9 @@ fn note_listed<K: Ord>(
     found.listed.entry(site).or_insert_with(listed);
 }
 
-/// The first environment read (`reads-environment`) or write (`writes-environment`) of a scope
-/// function: its kind and name, and every distinct site of every kind.
+/// The first environment read (`reads-environment`), environment write (`writes-environment`)
+/// or call giving a value that changes from run to run (`nondeterminism`) of a scope function:
+/// its kind and name, and every distinct site of every kind.
 type EnvironmentFound = Option<(Found, EnvironmentUse, String)>;
 
 /// Record the environment access `site`, keeping the first one `first` builds.
@@ -2643,6 +2672,7 @@ struct Reach<'a> {
     calls: BTreeMap<Vec<usize>, Found>,
     environment: EnvironmentFound,
     environment_writes: EnvironmentFound,
+    nondeterminism: EnvironmentFound,
     /// What the boundary cannot judge (`unresolved = "report"`), by kind.
     unjudged: BTreeMap<Unjudged, Found>,
     /// The callees the allowances refuse, with marks on ([`Boundary::judge_refused`]).
@@ -2719,6 +2749,7 @@ impl<'a> Reach<'a> {
             calls: BTreeMap::new(),
             environment: None,
             environment_writes: None,
+            nondeterminism: None,
             unjudged: BTreeMap::new(),
             refused: Vec::new(),
             start_span,
@@ -3988,7 +4019,8 @@ impl<'a> Reach<'a> {
             if call && b.allows_symbol(&a.name) {
                 let noted = b.calls && !b.call_targets.calling_external(a).is_empty()
                     || b.forbids_environment(cx, a).is_some()
-                    || b.forbids_environment_write(cx, a).is_some();
+                    || b.forbids_environment_write(cx, a).is_some()
+                    || b.forbids_nondeterminism(cx, a).is_some();
                 if b.marks.callees.is_on() && noted {
                     b.mark_named(&a.name, &a.name);
                 }
@@ -4030,6 +4062,11 @@ impl<'a> Reach<'a> {
             }
             if let Some(how) = b.forbids_environment(cx, a) {
                 note_environment(&mut self.environment, site.clone(), how, || {
+                    (chain(), a.span, a.kind, a.name.clone())
+                });
+            }
+            if let Some(how) = b.forbids_nondeterminism(cx, a) {
+                note_environment(&mut self.nondeterminism, site.clone(), how, || {
                     (chain(), a.span, a.kind, a.name.clone())
                 });
             }
@@ -4224,7 +4261,8 @@ impl<'a> Reach<'a> {
             && self.calls.is_empty()
             && self.unjudged.is_empty()
             && self.environment.is_none()
-            && self.environment_writes.is_none());
+            && self.environment_writes.is_none()
+            && self.nondeterminism.is_none());
         found || b.mutates_params.is_some() && self.mutated_params(cx, 64).0 != 0
     }
 
@@ -4355,30 +4393,36 @@ impl<'a> Reach<'a> {
         let environment = [
             (
                 &self.environment,
-                "reads",
+                "reads the environment",
                 "reads-environment",
                 b.reads_environment,
             ),
             (
                 &self.environment_writes,
-                "writes",
+                "writes the environment",
                 "writes-environment",
                 b.writes_environment,
             ),
+            // The verb is the first site's ([`EnvironmentUse::Clock`], [`EnvironmentUse::Random`]).
+            (&self.nondeterminism, "", "nondeterminism", b.nondeterminism),
         ];
-        for (found, verb, token, position) in environment {
+        for (found, does, token, position) in environment {
             let Some((found, how, name)) = found else {
                 continue;
             };
-            let what = match how {
-                EnvironmentUse::Call => format!("calls `{name}`"),
-                EnvironmentUse::Read => format!("reads `{name}`"),
-                EnvironmentUse::ImportProbe => format!("probes the import of `{name}`"),
-                EnvironmentUse::Write => format!("changes `{name}`"),
+            let (does, what) = match how {
+                EnvironmentUse::Call => (does, format!("calls `{name}`")),
+                EnvironmentUse::Read => (does, format!("reads `{name}`")),
+                EnvironmentUse::ImportProbe => (does, format!("probes the import of `{name}`")),
+                EnvironmentUse::Write => (does, format!("changes `{name}`")),
+                EnvironmentUse::Clock => ("reads the clock", format!("calls `{name}`")),
+                EnvironmentUse::Random => ("draws a random value", format!("calls `{name}`")),
             };
             // A call's chain ends at the function called.
             let calls_through = match how {
-                EnvironmentUse::Call => found.chain.len() > 1,
+                EnvironmentUse::Call | EnvironmentUse::Clock | EnvironmentUse::Random => {
+                    found.chain.len() > 1
+                }
                 _ => !found.chain.is_empty(),
             };
             let via = if calls_through {
@@ -4386,10 +4430,7 @@ impl<'a> Reach<'a> {
             } else {
                 String::new()
             };
-            let message = forbids(format!(
-                "`{}` {verb} the environment ({what}{via})",
-                key.qualname
-            ));
+            let message = forbids(format!("`{}` {does} ({what}{via})", key.qualname));
             emit(found, token.to_owned(), message, forbid(position));
         }
         for (kind, found) in &self.unjudged {

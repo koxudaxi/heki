@@ -205,7 +205,7 @@ pub trait Contracts: Debug + Send + Sync {
 
     /// Whether a contract names calling `symbol`, a function or class outside the project (a
     /// `call-owners` target or a boundary's `call-targets` entry names it, or a boundary forbids
-    /// `reads-environment` or `writes-environment` with the ecosystem catalog), or reading it (a call of a name a read
+    /// `reads-environment`, `writes-environment` or `nondeterminism` with the ecosystem catalog), or reading it (a call of a name a read
     /// target names is no read of it, which the unmatched-entries check tells): its calls are
     /// kept (`FileSummary::external_accesses`).
     fn external_call(&self, symbol: &str) -> bool;

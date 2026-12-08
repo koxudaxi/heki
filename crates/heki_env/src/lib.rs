@@ -969,7 +969,7 @@ pub struct EffectBoundaryRule {
     pub lambda_parameters: Vec<String>,
     /// Forbidden effects: `blocking-net`, `blocking-db`, `blocking-fs`, `blocking-subprocess`,
     /// `blocking-sync`, `sleep`, `blocking` (all six), `mutates-params`, `writes-targets`,
-    /// `reads-targets`, `calls`, `reads-environment`, `writes-environment`.
+    /// `reads-targets`, `calls`, `reads-environment`, `writes-environment`, `nondeterminism`.
     pub forbid: Vec<String>,
     /// `Class.attr` targets of `writes-targets`.
     pub write_targets: Vec<String>,
@@ -1216,6 +1216,10 @@ pub struct EcosystemOverride {
     /// The call's result keeps a data value's kinds apart (a key or comparator function that
     /// tells `true` from `1`).
     pub data_key: Option<bool>,
+    /// What the call gives that changes from call to call or from run to run (`"clock"`: the
+    /// time of the call, `"random"`: a random value), forbidden by the effect boundaries that
+    /// forbid `nondeterminism`; `false` for nothing.
+    pub nondeterminism: Option<NondeterminismSetting>,
     /// The class of what reading the attribute `symbol` names on an instance of a library
     /// class gives (`package.module.Client.chat`); it takes no other key.
     pub attribute_type: Option<String>,
@@ -1242,6 +1246,34 @@ impl<'de> Deserialize<'de> for DataValueSetting {
             }
             fn visit_str<E: serde::de::Error>(self, v: &str) -> Result<Self::Value, E> {
                 Ok(DataValueSetting::Kind(v.to_owned()))
+            }
+        }
+        deserializer.deserialize_any(Visitor)
+    }
+}
+
+/// `nondeterminism`: what the call gives that changes from run to run (`"clock"` or `"random"`,
+/// validated by `heki_kb`), or `false` for nothing.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, schemars::JsonSchema)]
+#[serde(untagged)]
+pub enum NondeterminismSetting {
+    Flag(bool),
+    Kind(String),
+}
+
+impl<'de> Deserialize<'de> for NondeterminismSetting {
+    fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        struct Visitor;
+        impl serde::de::Visitor<'_> for Visitor {
+            type Value = NondeterminismSetting;
+            fn expecting(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+                f.write_str("`\"clock\"`, `\"random\"`, or `false`")
+            }
+            fn visit_bool<E: serde::de::Error>(self, v: bool) -> Result<Self::Value, E> {
+                Ok(NondeterminismSetting::Flag(v))
+            }
+            fn visit_str<E: serde::de::Error>(self, v: &str) -> Result<Self::Value, E> {
+                Ok(NondeterminismSetting::Kind(v.to_owned()))
             }
         }
         deserializer.deserialize_any(Visitor)

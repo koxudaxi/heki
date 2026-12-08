@@ -315,6 +315,7 @@ const EXAMPLES: &[(&str, &str)] = &[
     ("ecosystem.context-token", "true"),
     ("ecosystem.data-value", r#""json""#),
     ("ecosystem.data-key", "true"),
+    ("ecosystem.nondeterminism", r#""clock""#),
     ("ecosystem.attribute-type", r#""mypkg.client.Chat""#),
     ("ecosystem.writes-in-order.arg", "0"),
     ("ecosystem.writes-in-order.param", r#""data""#),
@@ -334,6 +335,10 @@ const FORMS: &[(&str, &str)] = &[
     (
         "ecosystem.data-value",
         "a kind of data value (`\"json\"`) or `false`",
+    ),
+    (
+        "ecosystem.nondeterminism",
+        "`\"clock\"`, `\"random\"`, or `false`",
     ),
 ];
 
