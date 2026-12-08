@@ -2,7 +2,7 @@
 
 # readonly-param-mutation (MUT110)
 
-Family: Mutation & State (MUT) · Exact · Enabled by default · Severity `warning` (a bug that is rarely harmful) · No automatic fix
+Family: Mutation & State (MUT) · Exact · Default · Severity `warning` (a bug that is rarely harmful) · No automatic fix
 
 Handing a `Sequence` / `Mapping` / `AbstractSet` / `ReadOnly` parameter, as itself, to a function whose body (or a helper's) changes it in place at a named line.
 

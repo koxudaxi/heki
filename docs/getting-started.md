@@ -11,7 +11,7 @@ $ heki check
 $ heki check --heuristic
 ```
 
-The first command runs the exact rules that are not opt-in, and the rules of the
+The first command runs the default rules, which are exact, and the rules of the
 [contracts](contracts/index.md) you declare. An exact rule is certified: every report it
 made on the development corpus and on a frozen holdout corpus was checked by hand, and none was
 false ([Rule Precision](precision.md#certifications)). Without configuration, it runs:
@@ -276,7 +276,7 @@ $ heki check --ignore OPT113         # everything except one rule
 ```
 
 Codes, code prefixes, and rule names (`async-blocking-call`) are accepted. A prefix does not
-enable the opt-in rules, nor the heuristic ones without `--heuristic`: see
+enable the opt-in rules: see
 [Rule selection](configuration.md#rule-selection-toolhekilint).
 
 ## Output formats

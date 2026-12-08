@@ -114,16 +114,10 @@ Options:
           Comma-separated rule codes or slugs to ignore
 
       --heuristic
-          Also run the heuristic rules, whose reports can be wrong about the code, by default and for every prefix and `ALL` (`lint.heuristic = true`)
+          Also show the heuristic reports, which can be wrong about the code, of the rules that run without their code or name being selected (`lint.heuristic = true`). It runs no other rule
 
       --no-heuristic
-          Run a heuristic rule only when its code or name is selected (`lint.heuristic = false`)
-
-      --preview
-          Also run the preview rules, candidates for the default set, as the rules on by default run (`lint.preview = true`)
-
-      --no-preview
-          Run no preview rule, even when its code or name is selected (`lint.preview = false`)
+          Show the heuristic reports of a default rule only when its code or name is selected (`lint.heuristic = false`)
 
       --config <CONFIG>
           Explicit configuration file: a `pyproject.toml` (its `[tool.heki]` table) or a file with the keys at its top level, like `heki.toml`
@@ -208,7 +202,7 @@ Options:
           - baseline-summary-1:  The output of `heki baseline summary --output-format json`
           - inspect-1:           The output of `heki inspect --output-format json`
           - inspect-imports-1:   The output of `heki inspect --imports --output-format json`
-          - rule-1:              The output of `heki rule --output-format json`
+          - rule-2:              The output of `heki rule --output-format json`
           - assumptions-1:       The output of `heki assumptions --json`
           - error-1:             What a failed command writes to stdout with `--output-format json`
           - config-1:            The configuration, `heki.toml` or `[tool.heki]`: its keys, and the default of each key that has a fixed one
@@ -266,16 +260,10 @@ Options:
           Use stdio transport (default LSP mode)
 
       --heuristic
-          Also run the heuristic rules, whose reports can be wrong about the code, by default and for every prefix and `ALL` (`lint.heuristic = true`)
+          Also show the heuristic reports, which can be wrong about the code, of the rules that run without their code or name being selected (`lint.heuristic = true`). It runs no other rule
 
       --no-heuristic
-          Run a heuristic rule only when its code or name is selected (`lint.heuristic = false`)
-
-      --preview
-          Also run the preview rules, candidates for the default set, as the rules on by default run (`lint.preview = true`)
-
-      --no-preview
-          Run no preview rule, even when its code or name is selected (`lint.preview = false`)
+          Show the heuristic reports of a default rule only when its code or name is selected (`lint.heuristic = false`)
 
   -h, --help
           Print help (see a summary with '-h')
@@ -511,16 +499,10 @@ Options:
           Comma-separated rule codes or slugs to ignore
 
       --heuristic
-          Also run the heuristic rules, whose reports can be wrong about the code, by default and for every prefix and `ALL` (`lint.heuristic = true`)
+          Also show the heuristic reports, which can be wrong about the code, of the rules that run without their code or name being selected (`lint.heuristic = true`). It runs no other rule
 
       --no-heuristic
-          Run a heuristic rule only when its code or name is selected (`lint.heuristic = false`)
-
-      --preview
-          Also run the preview rules, candidates for the default set, as the rules on by default run (`lint.preview = true`)
-
-      --no-preview
-          Run no preview rule, even when its code or name is selected (`lint.preview = false`)
+          Show the heuristic reports of a default rule only when its code or name is selected (`lint.heuristic = false`)
 
       --config <CONFIG>
           Explicit configuration file: a `pyproject.toml` (its `[tool.heki]` table) or a file with the keys at its top level, like `heki.toml`
@@ -631,16 +613,10 @@ Options:
           Comma-separated rule codes or slugs to ignore
 
       --heuristic
-          Also run the heuristic rules, whose reports can be wrong about the code, by default and for every prefix and `ALL` (`lint.heuristic = true`)
+          Also show the heuristic reports, which can be wrong about the code, of the rules that run without their code or name being selected (`lint.heuristic = true`). It runs no other rule
 
       --no-heuristic
-          Run a heuristic rule only when its code or name is selected (`lint.heuristic = false`)
-
-      --preview
-          Also run the preview rules, candidates for the default set, as the rules on by default run (`lint.preview = true`)
-
-      --no-preview
-          Run no preview rule, even when its code or name is selected (`lint.preview = false`)
+          Show the heuristic reports of a default rule only when its code or name is selected (`lint.heuristic = false`)
 
       --config <CONFIG>
           Explicit configuration file: a `pyproject.toml` (its `[tool.heki]` table) or a file with the keys at its top level, like `heki.toml`
@@ -800,13 +776,9 @@ Options:
       --ignore <IGNORE>
           Comma-separated rule codes or slugs to ignore
       --heuristic
-          Also run the heuristic rules, whose reports can be wrong about the code, by default and for every prefix and `ALL` (`lint.heuristic = true`)
+          Also show the heuristic reports, which can be wrong about the code, of the rules that run without their code or name being selected (`lint.heuristic = true`). It runs no other rule
       --no-heuristic
-          Run a heuristic rule only when its code or name is selected (`lint.heuristic = false`)
-      --preview
-          Also run the preview rules, candidates for the default set, as the rules on by default run (`lint.preview = true`)
-      --no-preview
-          Run no preview rule, even when its code or name is selected (`lint.preview = false`)
+          Show the heuristic reports of a default rule only when its code or name is selected (`lint.heuristic = false`)
       --config <CONFIG>
           Explicit configuration file: a `pyproject.toml` (its `[tool.heki]` table) or a file with the keys at its top level, like `heki.toml`
       --target-version <TARGET_VERSION>

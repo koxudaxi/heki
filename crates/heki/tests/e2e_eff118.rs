@@ -598,12 +598,16 @@ fn reads_the_cancellation_classes_and_the_scopes_that_may_shield() {
 }
 
 #[test]
-fn runs_only_when_selected_or_heuristic() {
+fn runs_only_when_selected_not_with_heuristic_alone() {
     let p = Project::new("eff118_selection");
     p.write("pkg/__init__.py", "")
         .write("pkg/worker.py", WORKER);
-    assert_eq!(found(&diagnostics(&p, &["--no-heuristic"])), vec![]);
-    assert_eq!(found(&diagnostics(&p, &[])).len(), 1);
+    // `check` passes `--heuristic`: that alone runs no rule.
+    assert_eq!(found(&diagnostics(&p, &[])), vec![]);
+    assert_eq!(
+        found(&diagnostics(&p, &["--extend-select", "EFF118"])).len(),
+        1
+    );
     let (code, stdout, _) = p.heki(&["rule", "EFF118"]);
     assert_eq!(code, 0);
     assert!(stdout.contains("## What a report states"), "{stdout}");

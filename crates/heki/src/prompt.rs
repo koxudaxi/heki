@@ -27,7 +27,7 @@ use std::path::Path;
 use std::process::ExitCode;
 
 /// The version of the JSON object: it changes when a field is removed or changes meaning.
-const PROMPT_VERSION: u32 = 1;
+const PROMPT_VERSION: u32 = 2;
 
 /// The bytes of concise diagnostic lines a prompt holds. The diagnostics past them are counted,
 /// not shown, so that the prompt of a large run still fits what a model reads.
@@ -79,8 +79,6 @@ struct Prompt {
     question: Option<String>,
     configuration: Configuration,
     rules: Vec<AppliedRule>,
-    /// The heuristic rules that are off only because `lint.heuristic` is.
-    heuristic_rules_off: Vec<&'static str>,
     diagnostics: Diagnostics,
     guidance: &'static [&'static str],
 }
@@ -116,7 +114,6 @@ struct Selection {
     ignore: Vec<String>,
     per_file_ignores: BTreeMap<String, Vec<String>>,
     heuristic: bool,
-    preview: bool,
     fail_on: Severity,
 }
 
@@ -198,7 +195,6 @@ pub(crate) fn run(args: &CheckArgs, question: &str) -> Result<ExitCode> {
             .filter(|r| selection.is_enabled(r.code))
             .map(AppliedRule::of)
             .collect(),
-        heuristic_rules_off: selection.heuristic_off().iter().copied().collect(),
         diagnostics: Diagnostics::of(
             &diags,
             project.files.len() + project.errors.iter().filter(|e| e.kind.is_report()).count(),
@@ -254,7 +250,6 @@ impl Selection {
             ignore: selectors.ignore,
             per_file_ignores: lint.per_file_ignores.clone(),
             heuristic: selection.heuristic(),
-            preview: selection.preview(),
             fail_on: fail_on(args, lint),
         }
     }
@@ -380,7 +375,7 @@ impl Prompt {
         ));
         out.push('\n');
         write_configuration(&mut out, &self.configuration)?;
-        write_rules(&mut out, &self.rules, &self.heuristic_rules_off);
+        write_rules(&mut out, &self.rules);
         write_diagnostics(&mut out, &self.diagnostics, &self.configuration);
         out.push_str("\n## How to answer\n\n");
         for line in self.guidance {
@@ -495,7 +490,7 @@ impl Serialize for NameFirst<'_> {
     }
 }
 
-fn write_rules(out: &mut String, rules: &[AppliedRule], off: &[&str]) {
+fn write_rules(out: &mut String, rules: &[AppliedRule]) {
     let _ = write!(
         out,
         "\n## Rules that apply\n\n`heki check` runs these {} rule(s). An `exact` rule \
@@ -515,14 +510,6 @@ fn write_rules(out: &mut String, rules: &[AppliedRule], off: &[&str]) {
             r.certainty.word(),
             r.activation.word(),
             r.claim
-        );
-    }
-    if !off.is_empty() {
-        let _ = writeln!(
-            out,
-            "\nThese heuristic rules are off; `--heuristic` (`lint.heuristic = true`) runs them: \
-             {}.",
-            code_list(off)
         );
     }
 }

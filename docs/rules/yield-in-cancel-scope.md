@@ -4,7 +4,7 @@
 
 Family: Execution Effects (EFF) · Heuristic · Opt-in · Severity `error` (a bug) · No automatic fix
 
-Opt-in: a `yield` of a plain generator while a cancel scope of the running task is open (a task group, a nursery, a timeout, a cancel scope, or a project context manager holding one across its own `yield`): a cancellation of the scope while the generator is suspended lands in the code iterating it, and the scope exits wherever the generator is resumed or closed.
+A `yield` of a plain generator while a cancel scope of the running task is open (a task group, a nursery, a timeout, a cancel scope, or a project context manager holding one across its own `yield`): a cancellation of the scope while the generator is suspended lands in the code iterating it, and the scope exits wherever the generator is resumed or closed.
 
 !!! note "Heuristic"
 

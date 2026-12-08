@@ -37,8 +37,7 @@ every exact group, and `--focus types --diff` prints them as a patch
   A kind with nothing behind it has no line ([below](#the-takeaways)).
 - **Reports now**: what `heki check` prints with the configuration, as exact and heuristic
   reports (reports sharing a root cause count once, as `heki check` folds them), the heuristic
-  reports of exact rules that `lint.heuristic = false` withholds, and the heuristic rules it
-  leaves off. With a baseline, the reports it allows and the regressions.
+  reports of exact rules that `lint.heuristic = false` withholds. With a baseline, the reports it allows and the regressions.
 - **Read-only parameters**: the [suggestions](#suggestions), counted exact and
   heuristic, and whether heki found a type checker's configuration (without one, half of each
   guard is missing). The first 3 exact groups by rank are listed, each on one line with its
@@ -439,7 +438,7 @@ heki recommend (experimental) on .: 4 file(s), 13 function(s)
 3. See what 2 more rule(s) find here: 2 report(s) not shown now (MUT106 1, OPT110 1). heki check app --extend-select MUT106,OPT110 shows them (Rules to turn on)
 4. Tell heki what 1 library name(s) do, such as stripe.Charge.create: heki knows nothing of them and takes their 1 call(s) to do nothing. An [[tool.heki.ecosystem]] entry for a name whose effects you know fixes that (Code heki cannot see into)
 
-Reports now  1 shown (1 exact, 0 heuristic), 0 heuristic withheld, 4 heuristic rule(s) off
+Reports now  1 shown (1 exact, 0 heuristic), 0 heuristic withheld
 
 Read-only parameters
   2 read-only parameter group(s) heki is sure of, 2 heuristic (heki recommend app --all lists them)

@@ -71,10 +71,11 @@ diagnostic instead (exit code 1), and nothing it does is known either.
 - Do not silence it with `# heki: ignore[...]`, `# noqa`, `ignore`, `per-file-ignores`, or a
   baseline unless the rule's documentation describes the case as intended or the user asks.
 
-## A text run says heuristic rules are off
+## A text run says heuristic reports are not shown
 
-`note: N heuristic rule(s) are off` means the project runs only the exact rules and the contract
-rules. `--heuristic` runs the others too; their reports can be wrong about the code.
+`Not shown: N heuristic report(s)` counts the reports of the default rules that may be wrong
+about the code. `--heuristic` shows them. A heuristic rule runs only when `extend-select` names
+it or, for a contract rule, when its contract is declared.
 
 ## Only some diagnostics appear
 

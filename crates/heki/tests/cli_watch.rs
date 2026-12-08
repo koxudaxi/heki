@@ -546,11 +546,16 @@ fn watch_rechecks_the_user_of_a_small_display_in_another_file() {
     p.write("pkg/__init__.py", "")
         .write("pkg/levels.py", LEVELS)
         .write("pkg/user.py", LEVELS_USER);
-    let (child, rx) = spawn_watch(&p, &["--output-format", "concise"], "2");
+    // `OPT112` is opt-in: name it.
+    let (child, rx) = spawn_watch(
+        &p,
+        &["--extend-select", "OPT112", "--output-format", "concise"],
+        "2",
+    );
     wait_for(&rx, "[heki watch] 0 diagnostic(s) in 3 file(s)");
     p.write("pkg/levels.py", LEVELS_GROWN);
     wait_for(&rx, "[heki watch] 1 diagnostic(s) in 3 file(s)");
-    let (code, check, _) = p.check(&["--output-format", "concise"]);
+    let (code, check, _) = p.check(&["--extend-select", "OPT112", "--output-format", "concise"]);
     assert_eq!(code, 1, "{check}");
     assert!(check.starts_with("pkg/user.py:7:20: OPT112 "), "{check}");
     p.write("pkg/levels.py", LEVELS);

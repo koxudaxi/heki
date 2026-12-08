@@ -4,7 +4,7 @@
 
 Family: Complexity Rewrites (OPT) · Exact · Opt-in · Severity `warning` (slower code) · Proven-safe suggestion (`--fix --include-size-dependent`)
 
-Opt-in: size-dependent `q.insert(0, v)` -> `collections.deque`.
+Size-dependent `q.insert(0, v)` -> `collections.deque`.
 
 ## What it does
 Checks loops that insert at the front of a list, `q.insert(0, v)`, and suggests a

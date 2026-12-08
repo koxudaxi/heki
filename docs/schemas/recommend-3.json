@@ -28,7 +28,7 @@
       "oneOf": [
         {
           "const": "default",
-          "description": "In the default selection, and matched by a prefix or `ALL`, while the rule is exact;\nwhatever its certainty with `lint.heuristic`.",
+          "description": "In the default selection, and matched by a prefix or `ALL`. Only an exact rule is a\n`Default` one.",
           "type": "string"
         },
         {
@@ -38,12 +38,7 @@
         },
         {
           "const": "contract",
-          "description": "Selected as an exact `Default` rule is, whatever its certainty: it reports only what a\ndeclared contract asks for, so declaring the contract is what selects it.",
-          "type": "string"
-        },
-        {
-          "const": "preview",
-          "description": "A candidate for the default set: with `lint.preview` it is selected as a `Default` rule\nis, and without it not at all, not even by its exact code or name.",
+          "description": "Selected as a `Default` rule is, whatever its certainty: it reports only what a declared\ncontract asks for, so declaring the contract is what selects it.",
           "type": "string"
         }
       ]
@@ -1651,7 +1646,7 @@
           "type": "integer"
         },
         "heuristic_rules_off": {
-          "description": "The heuristic rules that are off only because `lint.heuristic` is false.",
+          "description": "Always 0: `lint.heuristic` no longer turns rules on, so no rule is off only because it\nis false. Kept for the readers of version 3.",
           "format": "uint",
           "minimum": 0,
           "type": "integer"

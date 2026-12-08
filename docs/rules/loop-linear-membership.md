@@ -4,7 +4,7 @@
 
 Family: Complexity Rewrites (OPT) · Exact · Opt-in · Severity `warning` (slower code) · Proven-safe suggestion (`--fix --include-size-dependent`)
 
-Opt-in: size-dependent `e in lst` inside a loop -> hoist `set` outside loop.
+Size-dependent `e in lst` inside a loop -> hoist `set` outside loop.
 
 ## What it does
 Checks membership tests against a list or tuple inside a loop, `e in lst`, where the list does

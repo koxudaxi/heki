@@ -163,14 +163,11 @@ pub struct LintConfig {
     /// set `false` to report slower code in tests too.
     #[schemars(extend("default" = flags::RELAX_SLOWDOWN_IN_TESTS))]
     pub relax_slowdown_in_tests: Option<bool>,
-    /// Whether the heuristic rules that are not opt-in run by default and for a prefix or `ALL`,
-    /// as the exact ones do. Defaults to `false`.
+    /// Whether the rules that run without their code or name being selected also show their
+    /// heuristic reports (an `OPT` report whose rewrite is not proven). It runs no other rule.
+    /// Defaults to `false`.
     #[schemars(extend("default" = false))]
     pub heuristic: Option<bool>,
-    /// Whether the preview rules run: then as the rules on by default do, and otherwise not even
-    /// by their code or name, as Ruff's `lint.preview`. Defaults to `false`.
-    #[schemars(extend("default" = false))]
-    pub preview: Option<bool>,
     /// The least severity whose reports make `heki check` fail (exit code 1). Defaults to
     /// `error`: warnings, and heuristic reports, which count as warnings, are reported without
     /// failing the run.

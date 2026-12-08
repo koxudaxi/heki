@@ -2,7 +2,7 @@
 
 # change-lost-on-new-object (MUT119)
 
-Family: Mutation & State (MUT) · Exact · Enabled by default · Severity `error` (a bug) · No automatic fix
+Family: Mutation & State (MUT) · Exact · Default · Severity `error` (a bug) · No automatic fix
 
 An in-place change of a builtin container applied to a new object that nothing else holds and no name keeps (`list(xs).sort()`, `env = os.environ.copy().update(...)`, `obj.settings[k] = v` with a getter returning a new dict): the change is lost when the statement ends.
 

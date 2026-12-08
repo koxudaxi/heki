@@ -4,7 +4,7 @@
 
 Family: Execution Effects (EFF) · Heuristic · Opt-in · Severity `warning` (a bug that is rarely harmful) · No automatic fix
 
-Opt-in: a call the catalog says raises on bad input (`tomllib.loads`, `Path.read_text`, `str.encode`), given a value that is no constant, whose exception no `except` takes on the way up to an entry point (a `[project.scripts]` function, a `__main__` block, a `lint.exceptions.entries` function): bad input ends the program in a traceback instead of a message.
+A call the catalog says raises on bad input (`tomllib.loads`, `Path.read_text`, `str.encode`), given a value that is no constant, whose exception no `except` takes on the way up to an entry point (a `[project.scripts]` function, a `__main__` block, a `lint.exceptions.entries` function): bad input ends the program in a traceback instead of a message.
 
 !!! note "Heuristic"
 

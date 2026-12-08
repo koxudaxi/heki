@@ -4,7 +4,7 @@
 
 Family: Data Pipelines (DATA) · Heuristic · Opt-in · Severity `error` (a bug) · No automatic fix
 
-Opt-in: a truthiness test (`if v`, `not v`, `v or d`, `bool(v)`) of a JSON value from a declared `data-value` source that is not declared a container: a JSON `false`, `0`, or `""` reads as absent.
+A truthiness test (`if v`, `not v`, `v or d`, `bool(v)`) of a JSON value from a declared `data-value` source that is not declared a container: a JSON `false`, `0`, or `""` reads as absent.
 
 !!! note "Heuristic"
 

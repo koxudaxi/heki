@@ -38,7 +38,7 @@
 mod common;
 
 use common::lsp::{Lsp, codes, uri};
-use common::{Project, SIZE_DEPENDENT_OPT_RULES, wait_or_hang};
+use common::{Project, WALKING_OPT_IN_RULES, wait_or_hang};
 use serde_json::{Value, json};
 use std::collections::{BTreeMap, BTreeSet};
 use std::io::Read;
@@ -92,9 +92,9 @@ fn heki_json(p: &Project, args: &[&str]) -> Value {
     serde_json::from_slice(&run(p, args, &[0])).unwrap()
 }
 
-/// The rules the shapes here run: every rule that is not opt-in, and the opt-in size-dependent
-/// `OPT` rules, whose Soundness-lane walks the shapes bound too.
-const EVERY_RULE: [&str; 3] = ["--heuristic", "--extend-select", SIZE_DEPENDENT_OPT_RULES];
+/// The rules the shapes here run: every default rule with its heuristic reports, and the opt-in
+/// rules whose walks the shapes bound.
+const EVERY_RULE: [&str; 3] = ["--heuristic", "--extend-select", WALKING_OPT_IN_RULES];
 
 /// `heki check --output-format json` of the project, run once without counting: a shape that
 /// guards only against a run that never ends, or a size too small to count that a test checks

@@ -2,19 +2,18 @@
 
 # unlocked-write-of-guarded-state (EFF117)
 
-Family: Execution Effects (EFF) · Heuristic · Off by default · Severity `error` (a bug) · No automatic fix
+Family: Execution Effects (EFF) · Heuristic · Opt-in · Severity `error` (a bug) · No automatic fix
 
 State that another writer changes holding a thread lock (`threading.Lock`, `RLock`, `Condition`, `Semaphore`), changed here holding none, where a thread heki resolves can run one of the writes: an update can be lost.
 
 !!! note "Heuristic"
 
-    This rule is heuristic: a premise of its claim can be open ("What a report states" lists them), so a report can be wrong about the code. It runs when `select` or `extend-select` names its code or name, and with `lint.heuristic = true` (`--heuristic`) also by default and for its prefixes and `ALL`. Of 36 sampled reports (round 5, 2026-12-04), 58% were right about the code. See [Rule Precision](../precision.md).
+    This rule is heuristic: a premise of its claim can be open ("What a report states" lists them), so a report can be wrong about the code. It runs only when `select` or `extend-select` names its code or name. Of 36 sampled reports (round 5, 2026-12-04), 58% were right about the code. See [Rule Precision](../precision.md).
 
 ## What it does
 Checks for shared state that one function changes while it holds a thread lock and another
 changes holding none, where a thread heki resolves can run one of the two writes. The rule is
-heuristic: it runs when `select` or `extend-select` names it, and with `--heuristic`
-(`lint.heuristic = true`).
+heuristic and opt-in: it runs when `select` or `extend-select` names it.
 
 A thread lock is a value whose class the catalog flags `sync-lock-or-tx`: `threading.Lock`,
 `threading.RLock`, `threading.Condition`, `threading.Semaphore`, and
@@ -218,6 +217,6 @@ Use instead:
 No automatic fix.
 
 ## Options
-- `lint.heuristic = true` (or `--heuristic`) runs the rule by default. `--select EFF117` runs
-  it alone.
+- `extend-select = ["EFF117"]` (or `--extend-select EFF117`) runs the rule. `--select EFF117`
+  runs it alone.
 - `[[tool.heki.ecosystem]]` entries with `sync-lock-or-tx = true` add lock classes.

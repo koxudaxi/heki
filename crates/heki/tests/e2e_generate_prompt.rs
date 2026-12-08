@@ -209,8 +209,7 @@ targets = ["app.store.Store.items"]
             r["activation"].as_str().unwrap(),
             first_claim_paragraph(r["doc"].as_str().unwrap())
         );
-        // `ignore` removes `OPT110`; `EFF105` is opt-in and selected; a heuristic rule that is
-        // not opt-in runs only with `lint.heuristic`.
+        // `ignore` removes `OPT110`, and `EFF105` is opt-in and selected.
         let applies = match code {
             "OPT110" => false,
             "EFF105" => true,
@@ -218,13 +217,8 @@ targets = ["app.store.Store.items"]
         };
         assert_eq!(rules.contains(&line), applies, "{code}: {rules}");
     }
-    assert!(
-        rules.ends_with(
-            "\nThese heuristic rules are off; `--heuristic` (`lint.heuristic = true`) runs them: \
-             `EFF117`, `EFF118`, `MUT118`, `OPT112`.\n"
-        ),
-        "{rules}"
-    );
+    // No rule is off for being heuristic.
+    assert!(!rules.contains("are off"), "{rules}");
 
     // The diagnostics as `heki check --output-format concise` prints them: `EFF101` and
     // `OPT101` in `app/api.py`, and the contract's `MUT201` in `app/store.py`.
@@ -276,7 +270,7 @@ fn the_json_object_holds_the_same_content_and_follows_its_schema() {
     let question = "Why is handler reported?";
     let object = prompt_json(&p, &["--generate-prompt", question]);
     let text = prompt(&p, &["--generate-prompt", question]);
-    assert_eq!(object["version"], 1);
+    assert_eq!(object["version"], 2);
     assert_eq!(object["question"], question);
     assert_eq!(
         object["configuration"],
@@ -292,7 +286,6 @@ fn the_json_object_holds_the_same_content_and_follows_its_schema() {
                 "ignore": ["OPT110"],
                 "per_file_ignores": {"tests/*": ["EFF101"]},
                 "heuristic": false,
-                "preview": false,
                 "fail_on": "warning",
             },
             "baseline": null,
@@ -373,10 +366,7 @@ fn the_json_object_holds_the_same_content_and_follows_its_schema() {
         .collect();
     let text_rules: Vec<&str> = rules.lines().filter(|l| l.starts_with("- `")).collect();
     assert_eq!(listed, text_rules);
-    assert_eq!(
-        object["heuristic_rules_off"],
-        json!(["EFF117", "EFF118", "MUT118", "OPT112"])
-    );
+    assert!(object.get("heuristic_rules_off").is_none());
     let lines = concise(&p, &[]);
     let diagnostics = &object["diagnostics"];
     let shown: Vec<String> = diagnostics["shown"]
@@ -440,7 +430,7 @@ fn the_json_object_holds_the_same_content_and_follows_its_schema() {
             "/: no `guidance`",
             "/configuration: `extra` is not allowed",
             "/diagnostics/shown/0/line: \"9\" is not of type integer",
-            "/rules/0/activation: \"sometimes\" is not one of [\"default\",\"opt-in\",\"contract\",\"preview\"]",
+            "/rules/0/activation: \"sometimes\" is not one of [\"default\",\"opt-in\",\"contract\"]",
         ]
     );
 }
@@ -497,7 +487,7 @@ fn a_run_without_a_question_contracts_configuration_or_diagnostics_says_so() {
     ] {
         assert!(configuration.contains(line), "{line}: {configuration}");
     }
-    // With `--heuristic`, no heuristic rule is off.
+    // With `--heuristic`, no rule is off either.
     assert!(
         !section(&text, "Rules that apply").contains("are off"),
         "{text}"

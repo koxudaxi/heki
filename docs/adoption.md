@@ -82,7 +82,7 @@ extend-select = [
 | [`EFF107`](rules/unretained-async-task.md) | heuristic | starts background work with `asyncio.create_task` |
 | [`EFF110`](rules/exclusive-object-fanout.md) | heuristic, experimental | shares a connection, a stream, or a WebSocket between tasks started with `asyncio.gather` or a task group |
 | [`EFF115`](rules/async-def-as-sync-callback.md) | heuristic, experimental | hands `async def` functions to threads, executors, or signal handlers |
-| [`EFF117`](rules/unlocked-write-of-guarded-state.md) | heuristic | changes state its threads share without the lock its other writers hold. It is not opt-in and runs with `--heuristic` |
+| [`EFF117`](rules/unlocked-write-of-guarded-state.md) | heuristic | changes state its threads share without the lock its other writers hold |
 
 Their reports can be wrong about the code: they are printed, and fail the run only with
 `fail-on = "warning"`. A [contract](contracts/index.md) can make its own reports fail it with
@@ -270,8 +270,7 @@ they are, since the run did not analyze them. A baseline written before version 
 whole first. `--update-baseline` takes directories: a file given to `heki check` selects what is
 shown, and a baseline records every report of what a run covers.
 
-A run that leaves a rule off (not selected, a heuristic rule without `--heuristic`,
-`per-file-ignores`) updates only the entries of the rules it ran:
+A run that leaves a rule off (not selected, `per-file-ignores`) updates only the entries of the rules it ran:
 `heki check --select OPT101 --update-baseline` keeps the `EFF101` entries as they are. Of an entry
 of the other code of a family, it keeps what the reports of the run did not take.
 [`--fix` and `--diff`](fixes.md#fix-commands) rewrite only what a check shows: a report the
@@ -401,8 +400,8 @@ error: baseline entry app/x.py::f MUT204 `app.db:Session.commit` can shrink 2 ->
   and an entry that matched no report, as with
   [`report-unused-suppressions`](configuration.md#unused-suppressions).
 - An entry is judged as an unused one is: when the run checked its files and its rule ran on
-  each. An entry of a rule the run left off (not selected, a heuristic rule without
-  `--heuristic`, `per-file-ignores`) keeps its note. A run over part of the project judges the
+  each. An entry of a rule the run left off (not selected, `per-file-ignores`) keeps its
+  note. A run over part of the project judges the
   entries of the files below its paths, and `--touched` the entries in view.
 - A heuristic report that the run withholds (an exact rule's report without `--heuristic`)
   counts for its entry, so an entry it fills is no error.
@@ -866,8 +865,8 @@ heki is pre-1.0, and any release can change what it reports, its options, and it
    the project, what heki could not see, and the contracts the code already keeps, with the keys
    to add. It writes no file.
 2. Start with the default rules and a baseline, or `--select` one family at a time. Only the
-   exact rules that are not opt-in run by default. Add the heuristic ones with
-   `lint.heuristic = true` (or `--heuristic`), or name the ones you want in `extend-select`.
+   default rules, which are exact, run by default. Name the heuristic rules you want in
+   `extend-select`.
    Their reports can be wrong about the code, and every output labels them `heuristic`
    ([Rule Precision](precision.md)).
 3. Declare [contracts](contracts/index.md) for the shared state and the operations you
@@ -892,9 +891,9 @@ heki is pre-1.0, and any release can change what it reports, its options, and it
 heki 0.1 ran every rule that is not opt-in by default. Since rules have a certainty, only the
 exact ones that are not opt-in do ([Getting Started](getting-started.md#run-it) lists them).
 
-- `lint.heuristic = true` restores the rules of 0.1, now labelled `heuristic` in every output,
-  except the size-dependent `OPT` rules, which are opt-in since 0.3.0: name them in
-  `extend-select` or `--select`, or pass `--include-size-dependent` for all but `OPT103` (`OPT103`, `OPT110`, `OPT111`, `OPT120`, `OPT121`, `OPT130`).
+- The heuristic rules of 0.1 are opt-in, labelled `heuristic` in every output: name them in
+  `extend-select` or `--select`. `--include-size-dependent` runs the size-dependent `OPT` rules
+  but `OPT103` (`OPT103`, `OPT110`, `OPT111`, `OPT120`, `OPT121`, `OPT130`).
 - A baseline keeps its entries: their keys (file, function, rule, target) do not change, with one
   exception. `MUT109` is now `MUT208` and the old code is no alias, so an entry with rule `MUT109`
   no longer matches: its report counts as a regression. Change `rule_code = "MUT109"` to

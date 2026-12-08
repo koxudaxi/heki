@@ -10,14 +10,14 @@ use std::process::Command;
 
 const POLICY: &str = "Experimental features can still change in behavior or precision, or be \
     removed, in any release, and each change is listed in the release notes. An opt-in rule that is \
-    not experimental is stable and only off by default.";
+    not experimental is stable and runs when its code or name is selected.";
 
 #[test]
 fn rule_command_says_that_a_rule_is_experimental() {
     let p = Project::new("experimental_rule");
     let (code, doc, _) = p.heki(&["rule", "MUT112"]);
     assert_eq!(code, 0);
-    let summary = "# conditional-ownership-mutation (MUT112)\n\nOpt-in: changing in place a value \
+    let summary = "# conditional-ownership-mutation (MUT112)\n\nChanging in place a value \
         that is a new object on one path and borrowed state (a parameter, an attribute, a global, or \
         what a function returns of such state) on another.\n\n";
     let heuristic = "This rule is heuristic: a premise of its claim can be open (\"What a report \
@@ -274,21 +274,20 @@ fn docs_check_fails_where_a_page_marks_a_rule_heuristic_differently_from_the_rul
     let index = docs.0.read("docs/rules/index.md");
     assert!(
         index.contains("| OPT112 | [loop-linear-list-lookup](loop-linear-list-lookup.md) | ")
-            && index.contains(" | ≈ |\n")
             && index.contains(" | ≈ 📜 |\n")
             && index.contains(" | ≈ 🔌 🧪 |\n"),
         "{index}"
     );
     let page = docs.0.read("docs/rules/loop-linear-list-lookup.md");
     assert!(
-        page.contains("· Heuristic · Off by default · ")
+        page.contains("· Heuristic · Opt-in · ")
             && page.contains("!!! note \"Heuristic\"\n\n    This rule is heuristic: ")
             && page.contains("Of 50 sampled reports (round 5, 2026-12-04), 84% were right"),
         "{page}"
     );
     let contract = docs.0.read("docs/rules/write-owner-violation.md");
     assert!(
-        contract.contains("· Heuristic · Runs when its contract is declared · ")
+        contract.contains("· Heuristic · Contract · ")
             && contract
                 .contains("It runs when its contract is declared. It has not been measured yet."),
         "{contract}"

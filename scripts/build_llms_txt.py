@@ -37,7 +37,7 @@ COMMAND_HEADING = re.compile(r"^## `(heki [a-z -]+)`$", re.MULTILINE)
 CONTRACT_ROW = re.compile(r"^\| \[`([a-z-]+)`\]\((?:[a-z]+\.md)?#[a-z-]+\) \| ([^|]+) \| ([^|]+) \|", re.MULTILINE)
 EXIT_CODE = re.compile(r"`(\d)` (.+?)(?=, `\d` |\.$)")
 # The rule pages' metadata line of an exact rule that runs by default.
-DEFAULT_EXACT = " · Exact · Enabled by default · "
+DEFAULT_EXACT = " · Exact · Default · "
 # Lines that start something other than prose: admonitions, content tabs, HTML, tables, lists,
 # headings, quotes, and images.
 NOT_PROSE = ("!!!", "===", "<", "|", "-", "* ", "#", ">", "[![", "![")

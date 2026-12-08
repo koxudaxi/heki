@@ -4,7 +4,7 @@
 
 Family: Execution Effects (EFF) · Heuristic · Opt-in · Severity `error` (a bug) · No automatic fix
 
-Opt-in: a second attempt of a call over the same input (a call in an `except` clause after the same call in the `try` body, a retry loop, a redo replacing a result only tested) that may repeat what the first attempt changed before it raised (the output, module globals, a shared receiver or argument).
+A second attempt of a call over the same input (a call in an `except` clause after the same call in the `try` body, a retry loop, a redo replacing a result only tested) that may repeat what the first attempt changed before it raised (the output, module globals, a shared receiver or argument).
 
 !!! note "Heuristic"
 

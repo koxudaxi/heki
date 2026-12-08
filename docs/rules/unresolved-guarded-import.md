@@ -2,7 +2,7 @@
 
 # unresolved-guarded-import (IMP202)
 
-Family: Imports (IMP) · Heuristic · Runs when its contract is declared · Experimental · Severity `error` (a bug) · No automatic fix
+Family: Imports (IMP) · Heuristic · Contract · Experimental · Severity `error` (a bug) · No automatic fix
 
 Strict mode of an `import-boundaries` contract (`unresolved = "report"`): an import whose module heki cannot name, which may be one the contract does not allow.
 
@@ -12,7 +12,7 @@ Strict mode of an `import-boundaries` contract (`unresolved = "report"`): an imp
 
 !!! warning "Experimental"
 
-    It is the strict mode of `IMP201`, which is experimental. Experimental features can still change in behavior or precision, or be removed, in any release, and each change is listed in the release notes. An opt-in rule that is not experimental is stable and only off by default. See [Experimental Features](../experimental.md).
+    It is the strict mode of `IMP201`, which is experimental. Experimental features can still change in behavior or precision, or be removed, in any release, and each change is listed in the release notes. An opt-in rule that is not experimental is stable and runs when its code or name is selected. See [Experimental Features](../experimental.md).
 
 ## What it does
 The strict mode of a `[[tool.heki.import-boundaries]]` contract that sets `unresolved = "report"`:

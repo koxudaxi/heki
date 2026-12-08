@@ -155,8 +155,8 @@ class K:
 
 #[test]
 fn only_codes_of_rules_that_ran_on_the_file_are_judged() {
-    // `--select` leaves `EFF101` off; `per-file-ignores` turns it off in `a.py`; a heuristic
-    // rule left off (`EFF117`) did not run either.
+    // `--select` leaves `EFF101` off; `per-file-ignores` turns it off in `a.py`; an opt-in rule
+    // (`EFF117`) runs only when selected, so `--heuristic` alone does not run it.
     let p = project("unused_ran", UNUSED, SUPPRESSED);
     let (code, stdout, _) = p.heki(&["check", "--select", "DATA101", "--output-format", "json"]);
     assert_eq!((code, json_reports(&stdout).len()), (0, 0), "{stdout}");
@@ -175,6 +175,14 @@ fn only_codes_of_rules_that_ran_on_the_file_are_judged() {
     let (code, stdout, _) = p.heki(&["check", "--output-format", "json"]);
     assert_eq!((code, json_reports(&stdout).len()), (0, 0), "{stdout}");
     let (code, stdout, _) = p.heki(&["check", "--heuristic", "--output-format", "json"]);
+    assert_eq!((code, json_reports(&stdout).len()), (0, 0), "{stdout}");
+    let (code, stdout, _) = p.heki(&[
+        "check",
+        "--extend-select",
+        "EFF117",
+        "--output-format",
+        "json",
+    ]);
     assert_eq!(code, 1);
     assert_eq!(
         found(&json_reports(&stdout)),

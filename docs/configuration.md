@@ -309,15 +309,14 @@ of PATHS, prints that report byte for byte without analyzing the project. It loo
 
 | Key | Default | Meaning |
 | --- | ------- | ------- |
-| `select` | the exact rules that are not opt-in, and the contract rules | Rules to enable instead of the defaults. An empty list enables no rule before `extend-select`, as in Ruff. |
+| `select` | the default rules, and the contract rules | Rules to enable instead of the defaults. An empty list enables no rule before `extend-select`, as in Ruff. |
 | `extend-select` | `[]` | Rules to add. |
 | `ignore` | `[]` | Rules to disable. |
 | `per-file-ignores` | `{}` | Glob → rules disabled in matching files (project-relative POSIX paths). As in Ruff, `*` also matches `/`: `scripts/*.py` covers `scripts/tools/worker.py` too, and a glob starting with `!` matches every file the rest of it does not: `"!src/**" = ["EFF"]` turns `EFF` off everywhere but below `src/`. |
 | `severity` | `"warning"` for the rules that report slower code (`EFF102`, `EFF103`, `EFF105`, `DATA101`, and the `OPT` rules) and for `MUT110`, which reports a bug that is rarely harmful; `"error"` for the others, which report bugs that can be critical (`EFF101`: a blocked event loop holds up every other task) | Rule → `"error"` or `"warning"`. It changes the output and the SARIF level. By default only exact errors make `heki check` fail: a heuristic report counts as a warning, whatever its severity; `fail-on = "warning"` makes warnings and heuristic reports fail it too. |
 | `relax-async-in-tests` | `true` | Skip `EFF101`, `EFF105`, and `EFF106` in test code as pytest finds it: the functions of `test_*.py` and `*_test.py` files, `conftest.py` files, files under `test/` or `tests/`, `tests.py` files (Django's test runner), and the files the `python_files` setting of the project's pytest settings names, below its `testpaths`. |
 | `relax-slowdown-in-tests` | `true` | Skip the rules that report slower code (`EFF102`, `EFF103`, `EFF105`, `DATA101`, and the `OPT` rules) in test code, found as `relax-async-in-tests` finds it. A rule that reports a bug is not affected. `false` reports slower code in tests too. |
-| `heuristic` | `false` | Whether the heuristic rules that are not opt-in run by default and for a prefix or `ALL`, as the exact rules do. `--heuristic` and `--no-heuristic` override it. |
-| `preview` | `false` | Whether the preview rules run, as the rules on by default do. Without it a preview rule does not run even when its code or name is selected. `--preview` and `--no-preview` override it. |
+| `heuristic` | `false` | Whether the rules that run without their code or name being selected also show their heuristic reports (an `OPT` report whose rewrite is not proven). It runs no other rule. `--heuristic` and `--no-heuristic` override it. |
 | `fail-on` | `"error"` | The least severity whose reports make `heki check` (and `--watch`) exit with code 1: `"error"`, or `"warning"` to fail on warnings too. A heuristic report counts as a warning, whatever its severity: it can be wrong about the code, so at `"error"` only exact errors fail the run. Warnings and heuristic reports are reported either way, and the language server shows them. `--fail-on` overrides it. A report of a contract with [`fail = true`](contracts/index.md#failing-on-a-contract) fails the run at either value. |
 | `fail` | `[]` | Rules whose reports fail `heki check` (and `--watch`) with exit code 1 whatever their tier and severity, named as `select` names them (`["IMP101", "EFF"]`). A rule that is not selected reports nothing, so nothing fails on it. Like [`fail = true`](contracts/index.md#failing-on-a-contract) on a contract, it leaves `fail-on`, the severities, and the tiers as they are, and a report a [baseline](adoption.md#ratchet-baselines) records or an inline [suppression](#inline-suppressions) hides does not fail the run. An unknown rule is a configuration error. |
 | `report-unused-suppressions` | `false` | Report the codes of suppression comments that suppressed no report, the baseline entries that matched none, and the exempting decorators that hid none. See [Unused suppressions](#unused-suppressions). |
@@ -332,25 +331,25 @@ of PATHS, prints that report byte for byte without analyzing the project. It loo
 
 - A rule is named by its code (`EFF101`), its name (`async-blocking-call`), a code prefix
   (`EFF`, `MUT2`), or `ALL`. An unknown rule is a configuration error.
-- Every rule is exact or heuristic ([Rule Precision](precision.md)). The defaults, a prefix, and
-  `ALL` enable the exact rules that are not opt-in, and the contract rules; with
-  `heuristic = true` they also enable the heuristic rules that are not opt-in. Its code or name
-  enables a heuristic rule either way.
-- A rule is `stable`, `preview`, or `experimental` (its `stage` in
-  `heki rule --output-format json`). An experimental rule's behavior may still change
-  ([Experimental Features](experimental.md)). A preview rule's behavior is stable, and it is a
-  candidate for the default set: it runs only with `preview = true`, then as a rule on by
-  default does, as Ruff's `lint.preview`. Without it, a `select` or `extend-select` entry that
-  would select only preview rules has no effect, and `heki check` warns about it.
-- An exact rule's report that did not establish every premise of its claim (an `OPT` report
-  whose rewrite is not proven) is heuristic, and is shown where a heuristic rule would run: with
-  `heuristic = true`, or when its code or name is selected.
-- A run of `full` or `concise` output that leaves heuristic rules off, or heuristic reports out,
-  says how many.
+- Every rule is exact or heuristic ([Rule Precision](precision.md)), and its activation is
+  `default`, `opt-in`, or `contract` (`heki rule --all` lists it). The default rules are exact.
+  A heuristic rule is opt-in or a contract rule.
+- A code or name selects its rule whatever its activation, and the rule then shows every report.
+- The defaults, a prefix, and `ALL` select the default rules and the contract rules, and never
+  an opt-in rule. `select = ["ALL"]` selects the same rules as no `select`. `heki check` warns
+  about `ALL` in `select` or `extend-select`, and about a prefix that matches opt-in rules and
+  no default rule (`IMP`).
+- An experimental rule's behavior may still change
+  ([Experimental Features](experimental.md)). Its `experimental` field in
+  `heki rule --output-format json` says why.
+- A default rule's report that did not establish every premise of its claim (an `OPT` report
+  whose rewrite is not proven) is heuristic, and is shown with `heuristic = true` or when the
+  rule's code or name is selected.
+- A run of `full` or `concise` output that leaves heuristic reports out says how many.
 - A prefix or `ALL` never enables the opt-in rules (`DATA102`, `DATA103`, `DATA104`, `EFF105`, `EFF106`,
-  `EFF107`, `EFF110`, `EFF112`, `EFF114`, `EFF115`, `EFF119`, `EFF121`, `EFF124`, `IMP101`, `IMP102`,
+  `EFF107`, `EFF110`, `EFF112`, `EFF114`, `EFF115`, `EFF117`, `EFF118`, `EFF119`, `EFF121`, `EFF124`, `IMP101`, `IMP102`,
   `IMP104`, `IMP105`, `IMP106`, `IMP301`, `IMP302`, `MUT101`, `MUT103`, `MUT106`, `MUT107`, `MUT108`,
-  `MUT111`, `MUT112`, `MUT113`, `MUT115`, `MUT120`, `MUT121`, `OPT103`, `OPT110`, `OPT111`, `OPT120`,
+  `MUT111`, `MUT112`, `MUT113`, `MUT115`, `MUT118`, `MUT120`, `MUT121`, `OPT103`, `OPT110`, `OPT111`, `OPT112`, `OPT120`,
   `OPT121`, `OPT130`): they need their exact code or name. In `ignore`, a prefix covers every rule it matches.
 - `heki check --include-size-dependent` also runs the opt-in rules whose size-dependent rewrites
   it applies (`OPT110`, `OPT111`, `OPT120`, `OPT121`, `OPT130`), as if `--extend-select` named
@@ -360,7 +359,7 @@ of PATHS, prints that report byte for byte without analyzing the project. It loo
 
 ```toml
 [tool.heki.lint]
-heuristic = true   # also the heuristic rules that are not opt-in
+heuristic = true   # also the heuristic reports of the default rules
 ```
 
 ## Contracts
@@ -655,8 +654,7 @@ a.py:6:12: unused-suppression No `EFF101` report on this line to suppress
 ```
 
 - A code is judged only when its rule ran on the file. A rule that did not run reported nothing a
-  suppression could match, so its codes are never reported: a heuristic rule left off (select it,
-  or set `heuristic = true`, to have its suppressions judged), an opt-in rule not selected, a
+  suppression could match, so its codes are never reported: an opt-in rule not selected, a
   rule `--select` leaves out or `per-file-ignores` turns off in the file, and `MUT103` without
   its summary snapshot.
 - A code that names no heki rule is another tool's and stays: `F401` in `# noqa: F401, EFF101`.

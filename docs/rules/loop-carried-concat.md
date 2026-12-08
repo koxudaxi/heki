@@ -2,7 +2,7 @@
 
 # loop-carried-concat (DATA101)
 
-Family: Data Pipelines (DATA) · Exact · Enabled by default · Severity `warning` (slower code) · No automatic fix
+Family: Data Pipelines (DATA) · Exact · Default · Severity `warning` (slower code) · No automatic fix
 
 Loop-carried quadratic `pandas.concat` / `numpy.vstack` / `numpy.append` accumulation.
 

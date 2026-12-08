@@ -414,11 +414,15 @@ fn leaves_held_setup_unshared_and_unthreaded_writes() {
 }
 
 #[test]
-fn runs_only_when_selected_or_heuristic() {
+fn runs_only_when_selected_not_with_heuristic_alone() {
     let p = Project::new("eff117_selection");
     p.write("pkg/__init__.py", "").write("pkg/stats.py", STATS);
-    assert_eq!(found(&diagnostics(&p, &["--no-heuristic"])), vec![]);
-    assert_eq!(found(&diagnostics(&p, &[])).len(), 2);
+    // `check` passes `--heuristic`: that alone runs no rule.
+    assert_eq!(found(&diagnostics(&p, &[])), vec![]);
+    assert_eq!(
+        found(&diagnostics(&p, &["--extend-select", "EFF117"])).len(),
+        2
+    );
     let plain = Project::new("eff117_no_locks");
     plain.write("m.py", "def f(xs: list[int]) -> None:\n    xs.append(1)\n");
     assert_eq!(found(&diagnostics(&plain, SELECT)), vec![]);
@@ -2876,4 +2880,17 @@ fn a_contract_guarding_a_stream_leaves_its_writes_to_the_contract() {
         d["rule_code"] == "EFF117" && d["target"].as_str().unwrap().starts_with("sys.stdout")
     };
     assert_eq!(diags.iter().filter(stdout).count(), 0, "{diags:#?}");
+}
+
+/// A global the module body assigns holding the lock, at import, before any thread starts: that
+/// write is no guard of the global, so the writes without the lock in functions a thread runs
+/// are not reported.
+#[test]
+fn a_write_the_module_body_makes_holding_the_lock_guards_nothing() {
+    let p = Project::new("eff117_module_body_lock");
+    p.write("pkg/__init__.py", "").write(
+        "pkg/state.py",
+        "import threading\n\n_lock = threading.Lock()\n_count = 0\n\nwith _lock:\n    _count = 1\n\n\ndef bump() -> None:\n    global _count\n    _count += 1\n\n\ndef reset() -> None:\n    global _count\n    _count = 0\n\n\ndef start() -> None:\n    threading.Thread(target=bump, daemon=True).start()\n",
+    );
+    assert_eq!(found(&diagnostics(&p, SELECT)), vec![]);
 }

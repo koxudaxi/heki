@@ -4,7 +4,7 @@
 
 Family: Imports (IMP) · Heuristic · Opt-in · Severity `warning` (a bug that is rarely harmful) · No automatic fix
 
-Opt-in: a literal `__all__` listing a name that only the module's `__getattr__` (PEP 562) serves, in a module with no `__dir__`: `dir()` of the module leaves the name out.
+A literal `__all__` listing a name that only the module's `__getattr__` (PEP 562) serves, in a module with no `__dir__`: `dir()` of the module leaves the name out.
 
 !!! note "Heuristic"
 

@@ -40,7 +40,7 @@ use heki_rules::experimental::{
 };
 use heki_rules::precision::{self, Certification, Measurement};
 use heki_rules::project::{Facts, FileError, Indexed, Project, ProjectOptions};
-use heki_rules::{Activation, CORE_RULES, RuleMeta, Stage, find_rule};
+use heki_rules::{CORE_RULES, RuleMeta, find_rule};
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 
@@ -132,8 +132,8 @@ enum JsonSchemaTarget {
     #[value(name = "inspect-imports-1")]
     InspectImports1,
     /// The output of `heki rule --output-format json`.
-    #[value(name = "rule-1")]
-    Rule1,
+    #[value(name = "rule-2")]
+    Rule2,
     /// The output of `heki assumptions --json`.
     #[value(name = "assumptions-1")]
     Assumptions1,
@@ -713,24 +713,18 @@ struct ServerArgs {
     modes: RuleModeArgs,
 }
 
-/// `--heuristic` / `--no-heuristic` over `lint.heuristic` and `--preview` / `--no-preview` over
-/// `lint.preview`; of each pair, the last one given wins.
+/// `--heuristic` / `--no-heuristic` over `lint.heuristic`: the last one given wins.
 #[derive(Debug, Args)]
 struct RuleModeArgs {
-    /// Also run the heuristic rules, whose reports can be wrong about the code, by default and
-    /// for every prefix and `ALL` (`lint.heuristic = true`).
+    /// Also show the heuristic reports, which can be wrong about the code, of the rules that run
+    /// without their code or name being selected (`lint.heuristic = true`). It runs no other
+    /// rule.
     #[arg(long, overrides_with = "no_heuristic")]
     heuristic: bool,
-    /// Run a heuristic rule only when its code or name is selected (`lint.heuristic = false`).
+    /// Show the heuristic reports of a default rule only when its code or name is selected
+    /// (`lint.heuristic = false`).
     #[arg(long, overrides_with = "heuristic")]
     no_heuristic: bool,
-    /// Also run the preview rules, candidates for the default set, as the rules on by default
-    /// run (`lint.preview = true`).
-    #[arg(long, overrides_with = "no_preview")]
-    preview: bool,
-    /// Run no preview rule, even when its code or name is selected (`lint.preview = false`).
-    #[arg(long, overrides_with = "preview")]
-    no_preview: bool,
 }
 
 impl RuleModeArgs {
@@ -739,18 +733,11 @@ impl RuleModeArgs {
         on_off(self.heuristic, self.no_heuristic)
     }
 
-    /// `lint.preview` from the command line; `None`: the configuration decides.
-    fn preview(&self) -> Option<bool> {
-        on_off(self.preview, self.no_preview)
-    }
-
-    /// The options that give the same values again (`--heuristic`, `--no-preview`).
+    /// The option that gives the same value again (`--heuristic`, `--no-heuristic`).
     fn words(&self) -> impl Iterator<Item = String> {
-        [("heuristic", self.heuristic()), ("preview", self.preview())]
+        self.heuristic()
+            .map(|on| format!("--{}heuristic", if on { "" } else { "no-" }))
             .into_iter()
-            .filter_map(|(name, on)| {
-                on.map(|on| format!("--{}{name}", if on { "" } else { "no-" }))
-            })
     }
 }
 
@@ -784,9 +771,6 @@ struct RuleRecord {
     rule: &'static RuleMeta,
     /// Whether the rule runs with no configuration.
     default_enabled: bool,
-    /// `stable`; `preview`, a candidate for the default set that runs only with `lint.preview`;
-    /// or `experimental`, whose behavior may still change.
-    stage: Stage,
     /// What a heuristic rule's reports mean and how the rule is selected; none for an exact
     /// rule.
     heuristic_note: Option<String>,
@@ -811,8 +795,7 @@ impl RuleRecord {
     fn new(rule: &'static RuleMeta) -> Self {
         Self {
             rule,
-            default_enabled: rule.runs_unnamed(false, false),
-            stage: rule.stage(),
+            default_enabled: rule.runs_unnamed(),
             heuristic_note: rule.heuristic_note(),
             experimental: experimental_rule(rule.code),
             default_severity: rule.default_severity(),
@@ -825,15 +808,16 @@ impl RuleRecord {
 }
 
 /// The line under the `heki rule --all` table: what each word of its `Activation` column means.
-const ACTIVATION_LEGEND: &str = "on: runs by default. off: a heuristic rule, runs with `--heuristic`. opt-in: runs only when its code or name is selected, for example with `--extend-select`. contract: runs when a declared contract selects it. preview: runs with `--preview`.";
+const ACTIVATION_LEGEND: &str = "default: runs by default and for a prefix or `ALL`. opt-in: runs only when its code or name is selected, for example with `--extend-select`. contract: runs when a declared contract selects it.";
 
-/// When a rule runs with no configuration, as `heki rule --all` lists it: `off` for a heuristic
-/// rule that would be on once exact.
-fn activation_word(rule: &RuleMeta) -> &'static str {
-    match rule.activation {
-        Activation::Default if rule.runs_unnamed(false, false) => "on",
-        Activation::Default => "off",
-        other => other.word(),
+/// When a rule runs, as `heki rule --all` lists it: the word of its activation, with
+/// `, experimental` for an experimental rule.
+fn activation_word(rule: &RuleMeta) -> String {
+    let word = rule.activation.word();
+    if experimental_rule(rule.code).is_some() {
+        format!("{word}, experimental")
+    } else {
+        word.to_owned()
     }
 }
 
@@ -1034,7 +1018,7 @@ fn rule_rows() -> Vec<Vec<(Cell, String)>> {
             (Cell::Plain, r.slug.to_owned()),
             (Cell::Plain, r.certainty.word().to_owned()),
             (Cell::Severity(severity), severity.word().to_owned()),
-            (Cell::Plain, activation_word(r).to_owned()),
+            (Cell::Plain, activation_word(r)),
             (Cell::Plain, fix.to_owned()),
             (Cell::Plain, r.summary.to_owned()),
         ]
@@ -1048,7 +1032,6 @@ fn run(cli: Cli) -> Result<ExitCode> {
         Commands::Server(args) => {
             let selectors = heki_lsp::Selectors {
                 heuristic: args.modes.heuristic(),
-                preview: args.modes.preview(),
                 ..heki_lsp::Selectors::default()
             };
             Ok(if heki_lsp::run_stdio(selectors)? {
@@ -1421,7 +1404,7 @@ mod tests {
     use super::{Cli, activation_word};
     use clap::CommandFactory;
     use heki_rules::experimental::{EXPERIMENTAL_FEATURES, ExperimentalKind};
-    use heki_rules::{Activation, CORE_RULES, Certainty, RuleMeta, find_rule};
+    use heki_rules::{Activation, CORE_RULES, RuleMeta, find_rule};
     use std::collections::BTreeSet;
 
     type Target = (ExperimentalKind, String);
@@ -1483,19 +1466,18 @@ mod tests {
 
     #[test]
     fn the_rule_listing_says_when_each_rule_runs_with_no_configuration() {
-        let rule = |certainty, activation| RuleMeta {
-            certainty,
+        let rule = |code, activation| RuleMeta {
             activation,
-            ..*find_rule("EFF102").unwrap()
+            ..*find_rule(code).unwrap()
         };
-        for (certainty, activation, word) in [
-            (Certainty::Exact, Activation::Default, "on"),
-            (Certainty::Heuristic, Activation::Default, "off"),
-            (Certainty::Heuristic, Activation::OptIn, "opt-in"),
-            (Certainty::Heuristic, Activation::Contract, "contract"),
-            (Certainty::Exact, Activation::Preview, "preview"),
+        // `EFF102` is stable and `MUT101` experimental.
+        for (code, activation, word) in [
+            ("EFF102", Activation::Default, "default"),
+            ("EFF102", Activation::OptIn, "opt-in"),
+            ("EFF102", Activation::Contract, "contract"),
+            ("MUT101", Activation::OptIn, "opt-in, experimental"),
         ] {
-            assert_eq!(activation_word(&rule(certainty, activation)), word);
+            assert_eq!(activation_word(&rule(code, activation)), word);
         }
     }
 }

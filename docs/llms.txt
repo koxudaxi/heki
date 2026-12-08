@@ -11,7 +11,7 @@
 | `heki check --diff` | Preview fixes as a unified diff without writing files |
 | `heki check --touched` | Show and fail on only the diagnostics in one of these files or with a hop of their call chain (`related`) in one, such as the files a commit or a pull request changed, and let `--fix` and `--diff` rewrite only these files; the analysis still covers PATHS (put PATHS before the option) |
 | `heki check --baseline` | Ratchet baseline TOML file (line-number-independent) |
-| `heki check --heuristic` | Also run the heuristic rules, whose reports can be wrong about the code, by default and for every prefix and `ALL` (`lint.heuristic = true`) |
+| `heki check --heuristic` | Also show the heuristic reports, which can be wrong about the code, of the rules that run without their code or name being selected (`lint.heuristic = true`) |
 | `heki check --output-format` | Output format: `full`, or `github` in GitHub Actions (`GITHUB_ACTIONS=true`); `HEKI_OUTPUT_FORMAT` sets it when the option is not given |
 | `heki server` | Start the incremental Language Server Protocol (LSP) server |
 | `heki rule` | Explain a rule, its Proof Obligations, and counterexamples (`ruff rule` style) |

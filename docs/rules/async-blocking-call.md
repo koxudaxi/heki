@@ -2,7 +2,7 @@
 
 # async-blocking-call (EFF101)
 
-Family: Execution Effects (EFF) · Exact · Enabled by default · Severity `error` (a bug) · No automatic fix
+Family: Execution Effects (EFF) · Exact · Default · Severity `error` (a bug) · No automatic fix
 
 A call in `async def` that always runs a network, database, subprocess, or sleep call that waits on the event loop; its heuristic reports, a call that can reach a blocking call.
 

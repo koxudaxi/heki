@@ -68,7 +68,7 @@ async def handler(url, callback):
 
 ```console
 $ heki check --heuristic .
-Checked 1 file(s) (2 function(s)) with 16 rule(s) for changes to objects other code holds, blocking calls and other side effects, slow pandas and NumPy building, and slow code in loops: no reports.
+Checked 1 file(s) (2 function(s)) with 12 rule(s) for changes to objects other code holds, blocking calls and other side effects, slow pandas and NumPy building, and slow code in loops: no reports.
 ...
 $ heki recommend .
 ...
@@ -108,17 +108,16 @@ declaration of the project's Python environment
 targets: nothing pins the declaration, so a report resting on the call is heuristic. The same
 holds for every report, of any rule, made in a function whose analysis reads such a declaration,
 or that calls a project function that does: `heki check --fix` applies no `OPT` rewrite there by
-default. By default heki shows the exact reports of the exact rules that are
-not opt-in, and every violation of a declared contract, the heuristic ones included.
+default. By default heki shows the exact reports of the default rules, which are all exact,
+and every violation of a declared contract, the heuristic ones included.
 
-- A heuristic rule runs when `select` or `extend-select` names its code or name. With
-  `lint.heuristic = true` (`--heuristic`), the heuristic rules that are not opt-in also run by
-  default and for their prefixes and `ALL`.
-- The heuristic reports of an exact rule are shown under the same conditions: with
-  `lint.heuristic = true`, or when its code or name is selected.
+- A heuristic rule is opt-in or a contract rule. An opt-in rule runs when `select` or
+  `extend-select` names its code or name, and then shows every report.
+- The heuristic reports of a default rule are shown with `lint.heuristic = true`
+  (`--heuristic`), or when its code or name is selected.
 - A contract rule runs when its contract is declared, whatever its certainty.
-- A run of `full` or `concise` output that leaves heuristic rules off, or heuristic reports out,
-  ends with a note saying how many.
+- A run of `full` or `concise` output that leaves heuristic reports out ends with a note saying
+  how many.
 - Only an exact report fails a run by default: a heuristic report counts as a warning for
   [`fail-on`](configuration.md#rule-selection-toolhekilint), whatever its rule's severity, and
   fails the run only with `fail-on = "warning"`, or when its contract table sets `fail = true`. A

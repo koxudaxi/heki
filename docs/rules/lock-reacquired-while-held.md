@@ -2,7 +2,7 @@
 
 # lock-reacquired-while-held (EFF109)
 
-Family: Execution Effects (EFF) · Exact · Enabled by default · Severity `error` (a bug) · No automatic fix
+Family: Execution Effects (EFF) · Exact · Default · Severity `error` (a bug) · No automatic fix
 
 A non-reentrant lock (`threading.Lock`, `asyncio.Lock`) taken again, directly or through a call, while it is held (the thread or task waits for itself).
 

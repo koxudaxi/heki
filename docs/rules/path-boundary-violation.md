@@ -2,7 +2,7 @@
 
 # path-boundary-violation (EFF202)
 
-Family: Execution Effects (EFF) · Heuristic · Runs when its contract is declared · Experimental · Severity `error` (a bug) · No automatic fix
+Family: Execution Effects (EFF) · Heuristic · Contract · Experimental · Severity `error` (a bug) · No automatic fix
 
 Reading, copying, or listing a file whose path is built from a constant path below a root of a declared `path-boundaries` contract, in one of its scopes.
 
@@ -12,7 +12,7 @@ Reading, copying, or listing a file whose path is built from a constant path bel
 
 !!! warning "Experimental"
 
-    It is new, and so is its contract: the keys of `path-boundaries`, the paths heki places, and the calls it counts as reading, copying, or listing can still change as projects try it. Experimental features can still change in behavior or precision, or be removed, in any release, and each change is listed in the release notes. An opt-in rule that is not experimental is stable and only off by default. See [Experimental Features](../experimental.md).
+    It is new, and so is its contract: the keys of `path-boundaries`, the paths heki places, and the calls it counts as reading, copying, or listing can still change as projects try it. Experimental features can still change in behavior or precision, or be removed, in any release, and each change is listed in the release notes. An opt-in rule that is not experimental is stable and runs when its code or name is selected. See [Experimental Features](../experimental.md).
 
 ## What it does
 Checks the functions of the `scopes` of a `[[tool.heki.path-boundaries]]` contract, less its

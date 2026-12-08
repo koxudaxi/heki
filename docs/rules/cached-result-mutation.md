@@ -2,7 +2,7 @@
 
 # cached-result-mutation (MUT114)
 
-Family: Mutation & State (MUT) · Exact · Enabled by default · Severity `error` (a bug) · No automatic fix
+Family: Mutation & State (MUT) · Exact · Default · Severity `error` (a bug) · No automatic fix
 
 Changing in place the list, dict, or set that a `functools.lru_cache` / `functools.cache` function returned (the cache hands the same object to later calls with the same arguments), directly or through the functions that return it.
 

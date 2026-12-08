@@ -589,16 +589,15 @@ fn a_clean_text_run_of_a_project_without_contracts_points_to_recommend() {
 }
 
 /// A method that rebinds an attribute the hash reads (`MUT107`, a heuristic rule) and bytes built
-/// up over a parameter's items (`OPT103`): the reports of two opt-in rules that ran by
-/// default in 0.24.0.
-const FORMERLY_MEASURED: &str = "class Key:\n    def __init__(self, name):\n        self.name = name\n\n    def __hash__(self):\n        return hash(self.name)\n\n    def __eq__(self, other):\n        return isinstance(other, Key) and self.name == other.name\n\n    def rename(self, name):\n        self.name = name\n\n\ndef join(parts: list[bytes]) -> bytes:\n    out = b\"\"\n    for part in parts:\n        out += part\n    return out\n";
+/// up over a parameter's items (`OPT103`): the reports of two opt-in rules.
+const OPT_IN_REPORTS: &str = "class Key:\n    def __init__(self, name):\n        self.name = name\n\n    def __hash__(self):\n        return hash(self.name)\n\n    def __eq__(self, other):\n        return isinstance(other, Key) and self.name == other.name\n\n    def rename(self, name):\n        self.name = name\n\n\ndef join(parts: list[bytes]) -> bytes:\n    out = b\"\"\n    for part in parts:\n        out += part\n    return out\n";
 
 #[test]
-fn the_formerly_measured_rules_are_opt_in_and_their_key_and_flags_are_gone() {
-    let p = Project::new("measured_rules");
-    p.write("app.py", FORMERLY_MEASURED);
+fn six_rules_run_only_when_named_and_the_removed_key_and_flags_are_refused() {
+    let p = Project::new("opt_in_six");
+    p.write("app.py", OPT_IN_REPORTS);
     let shown = vec!["MUT107".to_owned(), "OPT103".to_owned()];
-    // Off by default, for their prefixes and `ALL`, and with `--heuristic`.
+    // Not run by default, by their prefixes or `ALL`, or with `--heuristic`.
     for args in [
         &[][..],
         &["--select", "MUT,OPT"],

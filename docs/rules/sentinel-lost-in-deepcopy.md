@@ -2,13 +2,13 @@
 
 # sentinel-lost-in-deepcopy (MUT118)
 
-Family: Mutation & State (MUT) · Heuristic · Off by default · Severity `error` (a bug) · Unsafe fix (`--fix --unsafe-fixes`)
+Family: Mutation & State (MUT) · Heuristic · Opt-in · Severity `error` (a bug) · Unsafe fix (`--fix --unsafe-fixes`)
 
 `copy.deepcopy` of an instance holding an `object()` sentinel in an attribute that a function tests against the sentinel by identity (the copy holds a new object, which the test does not match).
 
 !!! note "Heuristic"
 
-    This rule is heuristic: a premise of its claim can be open ("What a report states" lists them), so a report can be wrong about the code. It runs when `select` or `extend-select` names its code or name, and with `lint.heuristic = true` (`--heuristic`) also by default and for its prefixes and `ALL`. It has not been measured yet. See [Rule Precision](../precision.md).
+    This rule is heuristic: a premise of its claim can be open ("What a report states" lists them), so a report can be wrong about the code. It runs only when `select` or `extend-select` names its code or name. It has not been measured yet. See [Rule Precision](../precision.md).
 
 ## What it does
 Checks `copy.deepcopy` calls that copy an instance holding an `object()` sentinel in an

@@ -4,7 +4,7 @@
 
 Family: Mutation & State (MUT) · Heuristic · Opt-in · Experimental · Severity `error` (a bug) · No automatic fix
 
-Opt-in: changing in place a value that is a new object on one path and borrowed state (a parameter, an attribute, a global, or what a function returns of such state) on another.
+Changing in place a value that is a new object on one path and borrowed state (a parameter, an attribute, a global, or what a function returns of such state) on another.
 
 !!! note "Heuristic"
 
@@ -12,7 +12,7 @@ Opt-in: changing in place a value that is a new object on one path and borrowed 
 
 !!! warning "Experimental"
 
-    Its precision on real code bases is still low: much of what it reports is code that changes a borrowed container on purpose. Experimental features can still change in behavior or precision, or be removed, in any release, and each change is listed in the release notes. An opt-in rule that is not experimental is stable and only off by default. See [Experimental Features](../experimental.md).
+    Its precision on real code bases is still low: much of what it reports is code that changes a borrowed container on purpose. Experimental features can still change in behavior or precision, or be removed, in any release, and each change is listed in the release notes. An opt-in rule that is not experimental is stable and runs when its code or name is selected. See [Experimental Features](../experimental.md).
 
 ## What it does
 Checks for a container that is a new object on one path and borrowed state on another, and that

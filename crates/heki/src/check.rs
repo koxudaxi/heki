@@ -44,7 +44,6 @@ pub(crate) fn selectors(args: &AnalysisArgs) -> Selectors {
         extend_select: args.extend_select.clone(),
         ignore: args.ignore.clone(),
         heuristic: args.modes.heuristic(),
-        preview: args.modes.preview(),
         size_dependent_rewrites: false,
     }
 }
@@ -1363,11 +1362,11 @@ fn leaves_out(path: &Path, entries: &[&BaselineKey], cause: &str, help: &str) ->
 }
 
 /// The entries of `baseline` that a command line which narrows the rules keeps this run from
-/// judging: the configuration alone (no `--select`, `--ignore`, `--no-heuristic` or
-/// `--no-preview`) runs their rule on all their files, and `run` does not. The upgrade would
-/// remove them as matching no report. An entry the configuration itself turns off (`select`,
-/// `per-file-ignores`, `lint.heuristic`) and one of a rule heki does not have are judged by no
-/// run: they go as before.
+/// judging: the configuration alone (no `--select`, `--ignore` or `--no-heuristic`) runs their
+/// rule on all their files, and `run` does not. The upgrade would remove them as matching no
+/// report. An entry the configuration itself turns off (`select`, `per-file-ignores`,
+/// `lint.heuristic`) and one of a rule heki does not have are judged by no run: they go as
+/// before.
 fn narrowed_out<'b, T, C>(
     baseline: &'b RatchetBaseline,
     project: &Project<T, C>,
@@ -1428,7 +1427,7 @@ fn upgradable<T, C>(
             path,
             &narrowed,
             "of rules this run leaves out",
-            "`heki baseline upgrade` rewrites every entry: run it with the rules the configuration runs, without a `--select`, `--ignore`, `--no-heuristic` or `--no-preview` that leaves out the rule of an entry",
+            "`heki baseline upgrade` rewrites every entry: run it with the rules the configuration runs, without a `--select`, `--ignore` or `--no-heuristic` that leaves out the rule of an entry",
         )
         .into());
     }
