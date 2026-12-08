@@ -15445,3 +15445,41 @@ fn many_separate_tries_take_linear_steps() {
     let diags = past_budgets(4_000, &[], shape, eff124_counted);
     assert_eq!(diags, Vec::<Value>::new());
 }
+
+/// A chain of 200 nested packages under `d`, every one an entry package through the glob
+/// `d.*`, and `importers` modules outside it, each importing the module at the bottom.
+fn entry_package_chain(importers: usize) -> Project {
+    let p = Project::new(&format!("bounds_entry_chain_{importers}"));
+    let mut path = "d".to_owned();
+    p.write("d/__init__.py", "");
+    for level in 0..200 {
+        path = format!("{path}/p{level}");
+        p.write(&format!("{path}/__init__.py"), "");
+    }
+    p.write(&format!("{path}/deep.py"), "");
+    let deep = format!("{}.deep", path.replace('/', "."));
+    p.write("u/__init__.py", "");
+    for i in 0..importers {
+        p.write(&format!("u/m{i}.py"), &format!("import {deep}\n"));
+    }
+    p.write(
+        "pyproject.toml",
+        "[project]\nname = \"t\"\n\n[[tool.heki.import-boundaries]]\nname = \"entry\"\nentry-packages = [\"d.*\"]\n",
+    );
+    p
+}
+
+/// `entry-packages` judges an import by the packages above the imported module: one pass over
+/// its name per entry, with no walk. Every importer gets one report naming the outermost
+/// package.
+#[test]
+fn entry_packages_judge_a_deep_chain_of_packages_per_import() {
+    let importers = 2_000;
+    let diags = check_past_budgets(importers, &[], entry_package_chain);
+    let reports: Vec<&Value> = (diags.iter())
+        .filter(|d| d["rule_code"] == "IMP201")
+        .collect();
+    assert_eq!(reports.len(), importers);
+    let message = reports[0]["message"].as_str().unwrap();
+    assert!(message.contains(", inside `d.p0`, "), "{message}");
+}
