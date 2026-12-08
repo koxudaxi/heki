@@ -44,6 +44,17 @@ first such segment, by a module of the same top-level package that is no test mo
 `reach`, `<private>` judges the importer's own imports only. A report of it names the package:
 `` `pkg.model._impl` while `pkg.cli` loads, private to `pkg.model` ``.
 
+`entry-packages` lists packages entered from outside only through their own module, the
+`__init__.py` (`"app.billing"`, or a glob, `"app.domain.*"`): an import of a project module
+strictly below one, by an importer outside it that is no test module, is a forbidden import.
+The package's own modules import each other freely, but a nested entry package is entered
+through itself. `import app.billing` and `from app.billing import Invoice` (a re-export) import
+the package, `from app.billing import charges` (a submodule) and
+`from app.billing.charges import refund` a module below it. With `reach`, only the importer's
+own imports are judged, as for `<private>`. A report names the package:
+`` `app.billing.charges` while `app.shipping.orders` loads, inside `app.billing`, which is
+entered through `app.billing` only ``.
+
 `allowed-imports`, `forbidden-imports` and the imported side of an `ignored-imports` pair also
 take one name of a module, `module:name` (`"pkg.model.names:Resolver"`. A glob may stand in
 either part). Only `from pkg.model.names import Resolver` is that import. Another name of the
@@ -97,7 +108,8 @@ Its premises:
   `relative-imports` and the importer's own import names it by its full name. For `<private>`:
   the module's first private segment and the importer's module name place the importer
   outside the owning package and in its top-level package, and the importer's file is no test
-  module. No
+  module. For `entry-packages`: an entry names a package above the module, the importer's
+  module name places it outside that package, and the importer's file is no test module. No
   `ignored-imports` pair accepts the import. A by-name import gives names heki knows whole, and
   every one of them does. Established from the contract.
 
@@ -143,8 +155,7 @@ Outside a package, only its public entry:
 ```toml
 [[tool.heki.import-boundaries]]
 name = "billing-entry"
-exempt-importers = ["app.billing", "app.billing.*"]
-forbidden-imports = ["app.billing.*"]
+entry-packages = ["app.billing"]
 ```
 
 ```python
@@ -154,7 +165,8 @@ from app.billing import invoice  # IMP201: the submodule `app.billing.invoice`
 ```
 
 ## How to fix
-The help is the contract's `message`. With `reach = "import-time"`, when one import carries
+The help is the contract's `message`. Without one, a report of `entry-packages` names the
+package to import from. With `reach = "import-time"`, when one import carries
 every chain from the importer to the forbidden module, the help adds it, the one nearest the
 forbidden module: moved into the functions that use it, or made `lazy` on Python 3.15 and later,
 it takes the report away. heki adds it only after one search of what the importer loads without
@@ -170,6 +182,6 @@ No automatic fix.
 
 ## Options
 - `[[tool.heki.import-boundaries]]`: `importers`, `exempt-importers`, `allowed-imports`,
-  `forbidden-imports`, `relative-imports`, `ignored-imports`, `type-checking`, `reach`,
+  `forbidden-imports`, `entry-packages`, `relative-imports`, `ignored-imports`, `type-checking`, `reach`,
   `unresolved`, `module-reads`, `message`
   ([configuration](../contracts/imports.md#import-boundaries)).
