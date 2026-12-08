@@ -306,16 +306,18 @@ fn config_inputs(cfg: &HekiConfig) -> [Vec<u8>; 2] {
     [canonical_config(&keys), loaded.key()]
 }
 
-/// The digest of what is at `path`; `None` when nothing can be read there.
-fn file_digest(path: &Path) -> Option<blake3::Hash> {
-    std::fs::read(path).ok().map(|bytes| blake3::hash(&bytes))
-}
+/// The Ratchet baseline a run compares with, as a key holds it: the digest of the bytes the run
+/// read from it ([`crate::check::ReadBaseline`]), none for a missing file `--update-baseline`
+/// records into, and its path. The key takes the digest from that read and does not open the
+/// file again.
+pub(crate) type BaselineInput<'a> = Option<(Option<blake3::Hash>, &'a Path)>;
 
 /// The parts of a run key, each a whole value: a field added to one of them is in the key.
 fn run_inputs(
     project: &ProjectSources,
     selection: &RuleSelection,
     snapshot: Option<&SummarySnapshot>,
+    baseline: BaselineInput<'_>,
     command: &Command,
     analysis: &AnalysisArgs,
     selectors: &Selectors,
@@ -326,8 +328,6 @@ fn run_inputs(
     let build = std::env::current_exe()
         .and_then(std::fs::metadata)
         .map(|m| (m.len(), m.modified().ok()));
-    let baseline = crate::check::baseline_path(analysis, env);
-    let baseline = baseline.map(|path| (file_digest(&path), path));
     [
         format!("{FORMAT_VERSION}|{FORMATS}"),
         format!("{}|{build:?}", env!("CARGO_PKG_VERSION")),
@@ -347,17 +347,22 @@ fn run_inputs(
 
 impl Key {
     /// The key of what `command` makes of the analysis of `project` with `selection` and
-    /// `snapshot`, for a command line with the analysis arguments `analysis` and `selectors`.
+    /// `snapshot`, comparing with `baseline`, for a command line with the analysis arguments
+    /// `analysis` and `selectors`.
     pub(crate) fn of(
         project: &ProjectSources,
         selection: &RuleSelection,
         snapshot: Option<&SummarySnapshot>,
+        baseline: BaselineInput<'_>,
         command: &Command,
         analysis: &AnalysisArgs,
         selectors: &Selectors,
     ) -> Self {
         let mut run = blake3::Hasher::new();
-        for part in run_inputs(project, selection, snapshot, command, analysis, selectors) {
+        let parts = run_inputs(
+            project, selection, snapshot, baseline, command, analysis, selectors,
+        );
+        for part in parts {
             run.update(&(part.len() as u64).to_le_bytes()).update(&part);
         }
         let digests: Vec<_> = project

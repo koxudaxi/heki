@@ -475,12 +475,71 @@ fn a_change_of_the_baseline_misses_the_stored_result() {
     std::fs::remove_file(p.dir.join("base.toml")).unwrap();
     let recorded = check(&p.dir, &["--update-baseline"], &[]);
     assert_eq!(recorded.0, 0, "{recorded:?}");
-    assert!(!p.read("base.toml").is_empty());
+    let recorded = p.read("base.toml");
+    assert!(!recorded.is_empty());
     let before = packs(&p.dir.join(".heki_cache")).len();
     assert_eq!(check(&p.dir, &[], &[]), no_cache(&p));
     assert_eq!(packs(&p.dir.join(".heki_cache")).len(), before + 1);
     p.write("base.toml", "");
     assert_eq!(check(&p.dir, &[], &[]), no_cache(&p));
+    // A baseline given as a FIFO or a pipe gives its bytes only to the first read: a run reads it
+    // once, and compares with and keys on those bytes.
+    #[cfg(unix)]
+    {
+        let fifo = p.dir.join("base.fifo");
+        let made = std::process::Command::new("mkfifo").arg(&fifo).status();
+        assert!(made.unwrap().success());
+        let checked = from_fifo(
+            &p.dir,
+            &["check", "--baseline", "base.fifo"],
+            &fifo,
+            &recorded,
+        );
+        assert_eq!(checked.0, 0, "{checked:?}");
+        assert!(!checked.1.contains("EFF101"), "{checked:?}");
+        let advised = from_fifo(
+            &p.dir,
+            &["recommend", "--baseline", "base.fifo"],
+            &fifo,
+            &recorded,
+        );
+        assert_eq!(advised.0, 0, "{advised:?}");
+    }
+}
+
+/// `heki <args>` in `dir` with the cache on, while a thread writes `text` into the FIFO `fifo`
+/// once. A run that opens the FIFO twice waits for a second writer, and fails as hung.
+#[cfg(unix)]
+fn from_fifo(dir: &Path, args: &[&str], fifo: &Path, text: &str) -> (i32, String, String) {
+    use common::{HANG, wait_or_hang};
+    use std::process::Stdio;
+    let writer = {
+        let (fifo, text) = (fifo.to_path_buf(), text.to_owned());
+        std::thread::spawn(move || std::fs::write(fifo, text))
+    };
+    let mut child = heki_command()
+        .args(args)
+        .current_dir(dir)
+        .env_remove("HEKI_NO_CACHE")
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap();
+    wait_or_hang(&mut child, &format!("heki {args:?}"));
+    let out = child.wait_with_output().unwrap();
+    let stderr = String::from_utf8(out.stderr).unwrap();
+    // A run that read to the end let the writer finish.
+    let started = std::time::Instant::now();
+    while !writer.is_finished() {
+        assert!(
+            started.elapsed() < HANG,
+            "heki {args:?} left the FIFO unread: {stderr}"
+        );
+        std::thread::sleep(std::time::Duration::from_millis(5));
+    }
+    writer.join().unwrap().unwrap();
+    let stdout = String::from_utf8(out.stdout).unwrap();
+    (out.status.code().unwrap(), stdout, stderr)
 }
 
 /// Runs writing the same cache at once leave whole files: every pack and entry reads, and the
