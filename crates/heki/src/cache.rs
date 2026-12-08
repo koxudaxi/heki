@@ -935,11 +935,11 @@ mod tests {
             versions.windows(2).all(|w| w[0] < w[1]),
             "each line of cache_formats.txt names a new, higher version: {versions:?}"
         );
+        let next = FORMAT_VERSION + 1;
         assert_eq!(
             lines.last().copied(),
             Some((FORMAT_VERSION, fingerprint.as_str())),
-            "a stored type changed its layout: raise FORMAT_VERSION and add the line `{} {fingerprint}` to cache_formats.txt",
-            FORMAT_VERSION + 1,
+            "a stored type changed its layout: raise FORMAT_VERSION and add the line `{next} {fingerprint}` to cache_formats.txt",
         );
     }
 
@@ -1099,6 +1099,34 @@ mod tests {
     const SAMPLES: &[(&str, &str, &str)] =
         &[(".lint.inline-suppressions<1>", "\"allow\"", "\"report\"")];
 
+    /// The leaf keys in `found` none of whose candidates `key` reads as two different keys, each
+    /// with why: both documents give one key, or `key` refuses one of them.
+    fn unshown(
+        found: Vec<(String, Candidates)>,
+        key: &dyn Fn(&Value) -> Result<Vec<u8>, String>,
+    ) -> Vec<String> {
+        let mut failures = Vec::new();
+        for (path, candidates) in found {
+            let mut errors = Vec::new();
+            let shown = candidates.iter().any(|(a, b)| match (key(a), key(b)) {
+                (Ok(a), Ok(b)) => {
+                    if a == b {
+                        errors.push("two values give one key".to_owned());
+                    }
+                    a != b
+                }
+                (Err(e), _) | (_, Err(e)) => {
+                    errors.push(e);
+                    false
+                }
+            });
+            if !shown {
+                failures.push(format!("{path}: {}", errors.join("; ")));
+            }
+        }
+        failures
+    }
+
     /// Every key of the configuration, set to two values in turn, gives two keys: a key added to
     /// the configuration is part of the key of the cache without a list to keep up to date. A
     /// key whose two values the schema cannot give fails here until the test learns a pair.
@@ -1108,30 +1136,68 @@ mod tests {
         let mut found = Vec::new();
         leaves(&schema, "", &|v| vec![v], &mut found);
         assert!(found.len() > 100, "the walk reached {} keys", found.len());
-        let config = |doc: &Value| serde_json::from_value::<HekiConfig>(doc.clone());
-        let mut failures = Vec::new();
-        for (path, candidates) in found {
-            let mut errors = Vec::new();
-            let shown = candidates
-                .iter()
-                .any(|(a, b)| match (config(a), config(b)) {
-                    (Ok(a), Ok(b)) => {
-                        let differ = canonical_config(&a) != canonical_config(&b);
-                        if !differ {
-                            errors.push("two values give one key".to_owned());
-                        }
-                        differ
-                    }
-                    (Err(e), _) | (_, Err(e)) => {
-                        errors.push(e.to_string());
-                        false
-                    }
-                });
-            if !shown {
-                failures.push(format!("{path}: {}", errors.join("; ")));
-            }
-        }
+        let key = |doc: &Value| {
+            serde_json::from_value::<HekiConfig>(doc.clone())
+                .map(|config| canonical_config(&config))
+                .map_err(|e| e.to_string())
+        };
+        let failures = unshown(found, &key);
         assert!(failures.is_empty(), "{}", failures.join("\n"));
+    }
+
+    /// The walk reads a type given as a list, and fills a required list of tables and a required
+    /// free table. A key whose two values give one key, or whose document is refused, is named
+    /// with why.
+    #[test]
+    fn the_walk_reads_every_schema_form_and_names_the_keys_it_cannot_show() {
+        let schema = json!({
+            "type": "object",
+            "properties": {
+                "name": { "type": ["string", "null"] },
+                "count": { "type": "integer" },
+                "rows": {
+                    "type": "object",
+                    "required": ["items", "extra"],
+                    "properties": {
+                        "items": {
+                            "type": "array",
+                            "items": {
+                                "type": "object",
+                                "required": ["id"],
+                                "properties": { "id": { "type": "integer" } }
+                            }
+                        },
+                        "extra": { "type": "object" },
+                        "flag": { "type": "boolean" }
+                    }
+                }
+            }
+        });
+        let mut found = Vec::new();
+        leaves(&schema, "", &|v| vec![v], &mut found);
+        let name = found.iter().find(|(path, _)| path == ".name");
+        assert_eq!(name.map(|(_, c)| c.len()), Some(2));
+        let flag = found.iter().find(|(path, _)| path == ".rows.flag");
+        let filled = json!({ "rows": { "items": [{ "id": 1 }], "extra": {}, "flag": true } });
+        assert_eq!(flag.map(|(_, c)| &c[0].0), Some(&filled));
+        // The key leaves `count` out and refuses a false `flag`.
+        let key = |doc: &Value| {
+            if doc.pointer("/rows/flag") == Some(&json!(false)) {
+                return Err("flag must be true".to_owned());
+            }
+            let mut doc = doc.clone();
+            if let Some(table) = doc.as_object_mut() {
+                table.remove("count");
+            }
+            Ok(serde_json::to_vec(&doc).unwrap())
+        };
+        assert_eq!(
+            unshown(found, &key),
+            [
+                ".count: two values give one key",
+                ".rows.flag: flag must be true"
+            ]
+        );
     }
 
     /// The configuration of a project whose load fills every field serde skips: the project's
