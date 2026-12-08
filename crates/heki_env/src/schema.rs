@@ -270,6 +270,10 @@ const EXAMPLES: &[(&str, &str)] = &[
         r#"["pkg.backends.*"]"#,
     ),
     (
+        "import-boundaries.entry-packages",
+        r#"["pkg.parser", "pkg.model"]"#,
+    ),
+    (
         "import-boundaries.relative-imports",
         r#"["pkg._runtime.*"]"#,
     ),

@@ -13328,6 +13328,45 @@ fn steps_module_reads() -> Vec<Step> {
     ]
 }
 
+/// `entry-packages`: a module imports a submodule of an entry package that no file defines yet,
+/// which is no import. The report appears when another file defines the submodule, with the
+/// importer untouched, and goes when it is deleted.
+fn steps_entry_packages() -> Vec<Step> {
+    let config = format!(
+        "{CONFIG}\n[[tool.heki.import-boundaries]]\nname = \"entry\"\nimporters = [\"pkg.ep_user\"]\nentry-packages = [\"pkg.ep_pkg\"]\n"
+    );
+    vec![
+        Step::new(
+            "a module imports a submodule the entry package does not have",
+            vec![
+                Action::Configure(config),
+                Action::Create("pkg/ep_pkg/__init__.py", String::new()),
+                Action::Create("pkg/ep_user.py", "import pkg.ep_pkg.new\n".to_owned()),
+            ],
+        )
+        .absent(&[("pkg/ep_user.py", "IMP201")]),
+        Step::new(
+            "the entry package gets the submodule",
+            vec![Action::Create("pkg/ep_pkg/new.py", String::new())],
+        )
+        .reported("pkg/ep_user.py", &[(1, "IMP201")]),
+        Step::new(
+            "the submodule is gone again",
+            vec![Action::Delete("pkg/ep_pkg/new.py")],
+        )
+        .absent(&[("pkg/ep_user.py", "IMP201")]),
+        Step::new(
+            "the files and the contracts are restored",
+            vec![
+                Action::Delete("pkg/ep_user.py"),
+                Action::Delete("pkg/ep_pkg/__init__.py"),
+                Action::Configure(CONFIG.to_owned()),
+            ],
+        )
+        .absent(&[("pkg/ep_user.py", "IMP201")]),
+    ]
+}
+
 const STAR_IMPL: &str = "import time\n\n__all__ = [\"fetch\"]\n\n\ndef fetch(url):\n    time.sleep(1)\n    return url\n";
 const STAR_USER: &str =
     "from pkg.star import fetch\n\n\nasync def handle(url):\n    return fetch(url)\n";
@@ -14272,6 +14311,7 @@ sessions!(editing, Session::start, {
     star_imports: steps_star_imports,
     import_boundaries: steps_import_boundaries,
     module_reads: steps_module_reads,
+    entry_packages: steps_entry_packages,
 });
 
 // ------------------------------------------------------- files, layout, and buffers (session 2)

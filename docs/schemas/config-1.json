@@ -4202,6 +4202,14 @@
               }
             ]
           },
+          "entry-packages": {
+            "default": [],
+            "description": "Packages entered from outside only through their own module (`__init__.py`): an import of\na module below one by an importer outside it, not a test module, is reported like a\nforbidden one.",
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
           "entry-sources": {
             "additionalProperties": {
               "type": "string"
@@ -4392,6 +4400,14 @@
               "type": "string"
             }
           ]
+        },
+        "entry-packages": {
+          "default": [],
+          "description": "Packages entered from outside only through their own module (`__init__.py`): an import of\na module below one by an importer outside it, not a test module, is reported like a\nforbidden one.",
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
         },
         "exempt-decorators": {
           "default": [],

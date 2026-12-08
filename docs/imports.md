@@ -124,6 +124,9 @@ fail = true
 
 `forbidden-imports = ["<private>"]` keeps each package's private modules (`pkg.model._impl`) to
 the package, in one block for the whole project ([Private modules](contracts/imports.md#private-modules)).
+`entry-packages = ["app.billing", "app.shipping"]` makes each listed package entered from outside
+only through its `__init__.py`
+([Packages entered through their `__init__`](contracts/imports.md#packages-entered-through-their-__init__)).
 
 A `import-boundaries` contract that lists every allowed site itself can keep its reports out of a Ratchet baseline with [`baseline = "never"`](contracts/governance.md#keeping-a-contract-out-of-the-baseline).
 

@@ -7,7 +7,7 @@
 mod common;
 
 use common::Project;
-use serde_json::Value;
+use serde_json::{Value, json};
 
 /// `heki check --output-format json`: the reports, each as `path:line CODE qualname target`.
 fn reports(p: &Project) -> Vec<String> {
@@ -760,6 +760,15 @@ fn invalid_contracts_are_configuration_errors() {
         (
             "relative-imports = [\"<private>\"]",
             "group `<private>` in import-boundaries.relative-imports: a relative import reaches only",
+        ),
+        (
+            "entry-packages = [\"<private>\"]",
+            "invalid package `<private>` in import-boundaries.entry-packages (expected a package \
+             or a glob of packages, not a group or `module:name`)",
+        ),
+        (
+            "entry-packages = [\"app:Invoice\"]",
+            "invalid package `app:Invoice` in import-boundaries.entry-packages",
         ),
     ] {
         let p = project(
@@ -1891,6 +1900,353 @@ reach = "all"
         [
             "pkg/direct.py:1 IMP201 <module> pkg.model._base",
             "pkg/direct.py:1 IMP201 <module> pkg.model._base._x",
+        ]
+    );
+}
+
+/// A billing package entered through its `__init__`, which re-exports names of its modules, with
+/// a nested package of its own, and a shipping package importing it.
+fn entry_packages(p: &Project) {
+    p.write("app/__init__.py", "");
+    p.write(
+        "app/billing/__init__.py",
+        "from app.billing.invoice import Invoice\nfrom app.billing.charges import charge\n",
+    );
+    p.write(
+        "app/billing/charges.py",
+        "def charge(amount: int) -> int:\n    return amount\n\n\ndef refund(amount: int) -> int:\n    return -amount\n",
+    );
+    p.write("app/billing/_audit.py", "def audit() -> None:\n    pass\n");
+    p.write(
+        "app/billing/api.py",
+        "from app.billing.charges import refund\nfrom app.billing.invoice.lines import total\n",
+    );
+    p.write(
+        "app/billing/invoice/__init__.py",
+        "from app.billing.invoice.lines import Invoice\n",
+    );
+    p.write(
+        "app/billing/invoice/lines.py",
+        "class Invoice:\n    pass\n\n\ndef total() -> int:\n    return 0\n",
+    );
+    p.write("app/shipping/__init__.py", "");
+    p.write(
+        "app/shipping/orders.py",
+        r#"from typing import TYPE_CHECKING
+
+import app.billing
+import app.billing.charges
+from app.billing import Invoice
+from app.billing import charge
+from app.billing.charges import refund
+from app.billing.invoice import lines
+from app.billing._audit import audit
+
+if TYPE_CHECKING:
+    from app.billing.invoice.lines import total
+"#,
+    );
+    p.write("tests/__init__.py", "");
+    p.write(
+        "tests/test_orders.py",
+        "from app.billing.charges import refund\n",
+    );
+    p.write("scripts/__init__.py", "");
+    p.write("scripts/run.py", "import app.billing.charges\n");
+}
+
+/// `entry-packages`: a module strictly below a listed package, imported from outside it, is a
+/// forbidden import. The package itself and the names it re-exports are not, the package's own
+/// modules import each other freely, a nested entry package is entered through itself from its
+/// parent, and an importer in another top-level package is outside. Test modules and imports under
+/// `TYPE_CHECKING` are not judged.
+#[test]
+fn entry_packages_are_entered_through_their_init() {
+    let p = project(
+        "imp_entry_packages",
+        r#"
+[[tool.heki.import-boundaries]]
+name = "entry-packages"
+entry-packages = ["app.billing", "app.billing.invoice", "app.shipping"]
+fail = true
+"#,
+    );
+    entry_packages(&p);
+    assert_eq!(
+        reports(&p),
+        [
+            "app/billing/api.py:2 IMP201 <module> app.billing.invoice.lines.total",
+            "app/shipping/orders.py:4 IMP201 <module> app.billing.charges",
+            "app/shipping/orders.py:7 IMP201 <module> app.billing.charges.refund",
+            "app/shipping/orders.py:8 IMP201 <module> app.billing.invoice.lines",
+            "app/shipping/orders.py:9 IMP201 <module> app.billing._audit.audit",
+            "scripts/run.py:1 IMP201 <module> app.billing.charges",
+        ]
+    );
+    assert_eq!(
+        message(&p, "app/shipping/orders.py:7"),
+        "`<module>` imports `app.billing.charges.refund` while `app.shipping.orders` loads, \
+         inside `app.billing`, which is entered through `app.billing` only, a forbidden import \
+         of `entry-packages`"
+    );
+    assert_eq!(
+        message(&p, "app/billing/api.py:2"),
+        "`<module>` imports `app.billing.invoice.lines.total` while `app.billing.api` loads, \
+         inside `app.billing.invoice`, which is entered through `app.billing.invoice` only, a \
+         forbidden import of `entry-packages`"
+    );
+    let found = diagnostics(&p);
+    let at = |line: u64| {
+        (found.iter())
+            .find(|d| d["path"] == "app/shipping/orders.py" && d["line"] == line)
+            .unwrap()
+    };
+    assert_eq!(
+        at(8)["help"],
+        "import it from `app.billing`, or add it there"
+    );
+    let entry = &at(8)["contract_locations"][1];
+    assert_eq!(
+        (&entry["line"], &entry["message"]),
+        (&json!(8), &json!("`entry-packages` entry `app.billing`")),
+        "{:#?}",
+        at(8)
+    );
+}
+
+/// `entry-packages` as a glob makes every package below a layer an entry package. Beside it,
+/// `allowed-imports` makes one submodule public, an `ignored-imports` pair is a friend,
+/// `module-reads` counts a read by value, `type-checking = "report"` counts the imports under
+/// `TYPE_CHECKING`, and `message` is the help.
+#[test]
+fn entry_packages_follow_the_contract_keys() {
+    let p = project(
+        "imp_entry_packages_keys",
+        r#"
+[[tool.heki.import-boundaries]]
+name = "domain-packages"
+entry-packages = ["app.domain.*"]
+allowed-imports = ["app.domain.*.events"]
+ignored-imports = ["app.admin -> app.domain.orders.repository"]
+module-reads = "report"
+type-checking = "report"
+message = "import from the package, not from its modules"
+"#,
+    );
+    p.write("app/__init__.py", "");
+    p.write("app/domain/__init__.py", "");
+    p.write(
+        "app/domain/orders/__init__.py",
+        "from app.domain.orders.models import Order\n",
+    );
+    p.write("app/domain/orders/models.py", "class Order:\n    pass\n");
+    p.write("app/domain/orders/events.py", "class Placed:\n    pass\n");
+    p.write(
+        "app/domain/orders/repository.py",
+        "class Repository:\n    pass\n",
+    );
+    p.write(
+        "app/domain/orders/service.py",
+        "from app.domain.orders.models import Order\nfrom app.domain.orders.repository import Repository\n",
+    );
+    p.write("app/web/__init__.py", "");
+    p.write(
+        "app/web/views.py",
+        r#"from typing import TYPE_CHECKING
+
+import app.domain.orders
+from app.domain.orders import Order
+from app.domain.orders.events import Placed
+from app.domain.orders.models import Order as Model
+
+if TYPE_CHECKING:
+    from app.domain.orders.repository import Repository
+
+
+def make() -> object:
+    return app.domain.orders.models.Order()
+"#,
+    );
+    p.write(
+        "app/admin.py",
+        "import app.domain.orders.repository\nimport app.domain.orders.models\n",
+    );
+    assert_eq!(
+        reports(&p),
+        [
+            "app/admin.py:2 IMP201 <module> app.domain.orders.models",
+            "app/web/views.py:6 IMP201 <module> app.domain.orders.models.Order",
+            "app/web/views.py:9 IMP201 <module> app.domain.orders.repository.Repository",
+            "app/web/views.py:13 IMP201 make app.domain.orders.models",
+        ]
+    );
+    assert_eq!(
+        message(&p, "app/web/views.py:13"),
+        "`make` reads `app.domain.orders.models` by value, inside `app.domain.orders`, which is \
+         entered through `app.domain.orders` only, a forbidden import of `domain-packages`"
+    );
+    let helps: Vec<String> = (diagnostics(&p).iter())
+        .map(|d| d["help"].as_str().unwrap().to_owned())
+        .collect();
+    assert_eq!(helps, ["import from the package, not from its modules"; 4]);
+}
+
+/// `entry-packages` beside `<private>` in one contract: an import breaking both is one report,
+/// by the first list that forbids it. Another contract forbids importing the root package from
+/// inside it.
+#[test]
+fn entry_packages_beside_private_modules_and_the_root() {
+    let p = project(
+        "imp_entry_packages_private",
+        r#"
+[[tool.heki.import-boundaries]]
+name = "public-api"
+entry-packages = ["pkg.parser", "pkg.model"]
+forbidden-imports = ["<private>"]
+
+[[tool.heki.import-boundaries]]
+name = "no-root-import"
+importers = ["pkg.*"]
+forbidden-imports = ["pkg"]
+"#,
+    );
+    p.write("pkg/__init__.py", "def generate() -> None:\n    pass\n");
+    p.write(
+        "pkg/parser/__init__.py",
+        "from pkg.parser.jsonschema import JsonSchemaParser\n",
+    );
+    p.write(
+        "pkg/parser/jsonschema.py",
+        "class JsonSchemaParser:\n    pass\n",
+    );
+    p.write("pkg/parser/_helper.py", "def helper() -> None:\n    pass\n");
+    p.write("pkg/model/__init__.py", "");
+    p.write("pkg/model/base.py", "from pkg import generate\n");
+    p.write(
+        "pkg/cli.py",
+        "from pkg.parser.jsonschema import JsonSchemaParser\nfrom pkg.parser._helper import helper\nfrom pkg.parser import JsonSchemaParser as Parser\n",
+    );
+    assert_eq!(
+        reports(&p),
+        [
+            "pkg/cli.py:1 IMP201 <module> pkg.parser.jsonschema.JsonSchemaParser",
+            "pkg/cli.py:2 IMP201 <module> pkg.parser._helper.helper",
+            "pkg/model/base.py:1 IMP201 <module> pkg.generate",
+        ]
+    );
+    assert_eq!(
+        message(&p, "pkg/cli.py:2"),
+        "`<module>` imports `pkg.parser._helper.helper` while `pkg.cli` loads, private to \
+         `pkg.parser`, a forbidden import of `public-api`"
+    );
+}
+
+/// With `reach`, `entry-packages` judges the importer's own imports: a module below an entry
+/// package that another module imports on the way is that module's import.
+#[test]
+fn entry_packages_with_reach_judge_the_importers_own_imports() {
+    let p = project(
+        "imp_entry_packages_reach",
+        r#"
+[[tool.heki.import-boundaries]]
+name = "entry-packages"
+importers = ["app.web", "app.direct"]
+entry-packages = ["app.billing"]
+reach = "all"
+"#,
+    );
+    entry_packages(&p);
+    p.write("app/shipping/more.py", "import app.billing.charges\n");
+    p.write(
+        "app/web.py",
+        "import app.shipping.more\nimport app.billing\n",
+    );
+    p.write("app/direct.py", "import app.billing.charges\n");
+    assert_eq!(
+        reports(&p),
+        ["app/direct.py:1 IMP201 <module> app.billing.charges"]
+    );
+}
+
+/// With `unresolved = "report"`, an import whose module heki cannot name may break
+/// `entry-packages` when it may load a module below an entry package (`IMP202`): a name under
+/// the package, a name that may be the package or a module below it. A name that starts outside
+/// every entry package, and any import of a test module, may not. Two contracts that may both be
+/// broken by one import give one report.
+#[test]
+fn entry_packages_judge_imports_heki_cannot_name() {
+    let p = project(
+        "imp_entry_packages_open",
+        r#"
+[[tool.heki.import-boundaries]]
+name = "entry-packages"
+importers = ["app.shipping.loader", "tests.test_loader"]
+entry-packages = ["app.billing"]
+unresolved = "report"
+
+[[tool.heki.import-boundaries]]
+name = "domain"
+importers = ["app.shipping.loader"]
+entry-packages = ["app.ship*"]
+unresolved = "report"
+"#,
+    );
+    entry_packages(&p);
+    let body = r#"import importlib
+
+
+def load(name: str, flag: bool) -> object:
+    a = importlib.import_module(f"app.billing.{name}")
+    b = importlib.import_module(f"app.{name}")
+    target = "app.billing.charges" if flag else "app.billing"
+    c = importlib.import_module(target)
+    return a, b, c
+"#;
+    p.write("app/shipping/loader.py", body);
+    p.write("tests/test_loader.py", body);
+    assert_eq!(
+        reports(&p),
+        [
+            "app/shipping/loader.py:5 IMP202 load app.billing.*",
+            "app/shipping/loader.py:6 IMP202 load app.*",
+            "app/shipping/loader.py:8 IMP202 load app.billing|app.billing.charges",
+        ]
+    );
+    assert_eq!(
+        message(&p, "app/shipping/loader.py:8"),
+        "`load` imports `app.billing` or `app.billing.charges` by name when it runs, which may be \
+         a module inside a package entered only through itself, a forbidden import of \
+         `entry-packages`"
+    );
+
+    // A loader inside the entry package may load any module below it: the same imports there
+    // break nothing, and the loader outside it keeps its reports.
+    p.write(
+        "pyproject.toml",
+        r#"[project]
+name = "t"
+requires-python = ">=3.11"
+
+[[tool.heki.import-boundaries]]
+name = "entry-packages"
+importers = ["app.shipping.loader", "app.billing.loader", "tests.test_loader"]
+entry-packages = ["app.billing"]
+unresolved = "report"
+
+[[tool.heki.import-boundaries]]
+name = "domain"
+importers = ["app.shipping.loader"]
+entry-packages = ["app.ship*"]
+unresolved = "report"
+"#,
+    );
+    p.write("app/billing/loader.py", body);
+    assert_eq!(
+        reports(&p),
+        [
+            "app/shipping/loader.py:5 IMP202 load app.billing.*",
+            "app/shipping/loader.py:6 IMP202 load app.*",
+            "app/shipping/loader.py:8 IMP202 load app.billing|app.billing.charges",
         ]
     );
 }

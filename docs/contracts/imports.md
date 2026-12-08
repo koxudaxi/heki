@@ -28,7 +28,8 @@ or a glob whose `*` spans dots, never a suffix (`pkg.*` names `pkg.facts` and
 `pkg.model.shared`, not `pkg`), or one of the groups `<stdlib>` (the standard library),
 `<project>` (the project's modules), `<third-party>` (every other module), and, in
 `forbidden-imports` only, `<private>` (a private module imported from outside its package,
-[Private modules](#private-modules)).
+[Private modules](#private-modules)). `entry-packages` names packages instead
+([Packages entered through their `__init__`](#packages-entered-through-their-__init__)).
 
 | Key | Default | Meaning |
 | --- | ------- | ------- |
@@ -36,7 +37,8 @@ or a glob whose `*` spans dots, never a suffix (`pkg.*` names `pkg.facts` and
 | `importers` | every module | The modules judged. |
 | `exempt-importers` | `[]` | Modules of `importers` that are not judged. |
 | `allowed-imports` | `[]` | The modules the importers may import: every other import is reported, but those of `relative-imports`. `"pkg.db:Session"` allows one name of a module: only `from pkg.db import Session` imports it (a glob may stand in either part), and another name of `pkg.db` is still reported. |
-| `forbidden-imports` | `[]` | When set, only imports of these modules are reported, less the allowed ones, as in [Allowed and forbidden functions](ownership.md#allowed-and-forbidden-functions). `"pkg.parser:_*"` forbids the names of a module that match: `from pkg.parser.base import _helper` is reported through `"pkg.parser.*:_*"`, and `from pkg.parser import jsonschema` (a submodule) and `from pkg.parser.base import Parser` are not (a glob may stand in either part). A contract setting none of `allowed-imports`, `forbidden-imports`, and `relative-imports` allows no imports. |
+| `forbidden-imports` | `[]` | When set, only imports of these modules are reported, less the allowed ones, as in [Allowed and forbidden functions](ownership.md#allowed-and-forbidden-functions). `"pkg.parser:_*"` forbids the names of a module that match: `from pkg.parser.base import _helper` is reported through `"pkg.parser.*:_*"`, and `from pkg.parser import jsonschema` (a submodule) and `from pkg.parser.base import Parser` are not (a glob may stand in either part). A contract setting none of `allowed-imports`, `forbidden-imports`, `entry-packages`, and `relative-imports` allows no imports. |
+| `entry-packages` | `[]` | Packages entered from outside only through their own module, the `__init__.py`: an import of a module below one, by an importer outside it, is a forbidden import ([Packages entered through their `__init__`](#packages-entered-through-their-__init__)). |
 | `relative-imports` | `[]` | The modules the importers may import only through a relative import ([Relative imports only](#relative-imports-only)). |
 | `ignored-imports` | `[]` | `"importer -> imported"` pairs of module patterns whose imports the contract accepts (`"pkg.cli -> pkg.db"`. `"pkg.cli -> pkg.db:Session"` accepts one name of the module, as in `allowed-imports`). With `reach`, an import accepted or allowed by a name is not followed. |
 | `type-checking` | `"ignore"` | `"ignore"` or `"report"`: whether the imports under `if TYPE_CHECKING:`, which never run, count. |
@@ -96,21 +98,6 @@ that puts another object there is not modelled.
 - Definitions are not import targets: who may use a class or a function is a
   [`call-owners`](ownership.md#call-owners) or [`read-owners`](ownership.md#read-owners) contract.
 
-Outside a package, only its public entry: every module but the package's own may import
-`app.billing`, and none of the modules under it.
-
-```toml
-[[tool.heki.import-boundaries]]
-name = "billing-entry"
-exempt-importers = ["app.billing", "app.billing.*"]
-forbidden-imports = ["app.billing.*"]
-message = "import `app.billing` and use what it exports"
-```
-
-`from app.billing import Invoice` imports the package, while `from app.billing import invoice`,
-`import app.billing.invoice`, and `from app.billing.invoice import Invoice` import the
-submodule.
-
 A start-up contract: loading `pkg.cli` must not load `torch`, however many modules lie between
 them.
 
@@ -121,6 +108,82 @@ importers = ["pkg.cli"]
 forbidden-imports = ["torch", "torch.*"]
 reach = "import-time"
 ```
+
+### Packages entered through their `__init__`
+
+`entry-packages` lists packages that the rest of the project enters only through their own
+module, the `__init__.py`. Each package keeps its modules to itself, and its own modules import
+each other freely. One block serves many packages:
+
+```toml
+[[tool.heki.import-boundaries]]
+name = "entry-packages"
+entry-packages = ["app.billing", "app.billing.invoice", "app.shipping"]
+fail = true
+```
+
+An import of a project module strictly below a listed package, by an importer outside that
+package, is a forbidden import (`` `<module>` imports `app.billing.charges` while
+`app.shipping.orders` loads, inside `app.billing`, which is entered through `app.billing` only, a
+forbidden import of `entry-packages` ``). Without `message`, the help says to import it from the
+package, or add it there.
+
+- The package itself is the entry: `import app.billing` and `from app.billing import Invoice`
+  (a name the package binds, a re-export) are fine. `from app.billing import charges` (a
+  submodule), `import app.billing.charges`, and `from app.billing.charges import refund` are
+  not.
+- Inside, imports are free, but a nested entry package is entered through itself: with
+  `app.billing.invoice` listed too, `app.billing.api` imports `app.billing.invoice.lines` only
+  through `app.billing.invoice`. A report names the outermost package the importer is outside
+  of.
+- Every importer outside the package counts, one of another top-level package too (`scripts`,
+  `tools`), but no test module, as for `<private>`. Under `if TYPE_CHECKING:` an import counts
+  only with `type-checking = "report"`, and with `module-reads = "report"` a read by value
+  (`app.billing.charges.refund(1)`) counts too. With `reach`, only the importer's own imports
+  are judged.
+- An entry is a package or a glob whose `*` spans dots: `"app.domain.*"` makes every package
+  below `app.domain` an entry package, at every depth, so list the packages by name to keep it
+  to them. A module below a name makes it a package: an entry with none below it matches nothing
+  and is an [entry that matches nothing](governance.md#entries-that-match-nothing) ("names no package with modules
+  below it"). A group or a `module:name` in `entry-packages` is a configuration error.
+- The key is a list of forbidden imports: `allowed-imports` carves a module out for every
+  importer, an `ignored-imports` pair is a friend, and `exempt-importers` takes an importer out.
+  `forbidden-imports` beside it forbids its own modules, and an import both forbid is one
+  report, by `forbidden-imports`.
+
+Every package of a layer, with one public submodule and one friend:
+
+```toml
+[[tool.heki.import-boundaries]]
+name = "domain-packages"
+entry-packages = ["app.domain.*"]
+allowed-imports = ["app.domain.*.events"]
+ignored-imports = ["app.admin -> app.domain.orders.repository"]
+module-reads = "report"
+message = "import from the package, not from its modules"
+```
+
+`from app.domain.orders.models import Order` in `app.web.views` is reported, and
+`from app.domain.orders import Order` and `from app.domain.orders.events import Placed` are not.
+`app.domain.orders.models.Order()` after `import app.domain.orders` is reported as a read by
+value.
+
+Only the names a package lists: forbid the names of the package and its modules, and allow the
+listed ones by name.
+
+```toml
+[[tool.heki.import-boundaries]]
+name = "billing-exports"
+exempt-importers = ["app.billing", "app.billing.*", "tests", "tests.*"]
+forbidden-imports = ["app.billing.*", "app.billing:*"]
+allowed-imports = ["app.billing:Invoice", "app.billing:charge"]
+```
+
+`from app.billing import refund` is reported, and `from app.billing import Invoice` and
+`import app.billing` are not. `forbidden-imports = ["app.billing"]` in place of
+`"app.billing:*"` would report `import app.billing` too. A name taken through the module
+(`billing.refund()` after `import app.billing as billing`) is no import of a name, and is not
+judged.
 
 ### Private modules
 
