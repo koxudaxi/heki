@@ -570,6 +570,7 @@ dependencies = [
  "mimalloc",
  "proc-macro2",
  "rayon",
+ "rmp",
  "rmp-serde",
  "rustc-hash",
  "schemars",

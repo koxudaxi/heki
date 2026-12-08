@@ -32,11 +32,13 @@ use std::process::ExitCode;
 use std::sync::Arc;
 use std::time::SystemTime;
 
+mod packed;
+
 /// The version of the format of the files in the cache, and the name of the folder that holds
 /// them: raised whenever the header or a stored type changes. [`FORMATS`] lists every version
 /// with the layout of the types it stores, and a test fails until a changed layout comes with a
 /// new version.
-const FORMAT_VERSION: u32 = 4;
+const FORMAT_VERSION: u32 = 5;
 
 /// Every format version with the fingerprint of the serialized layout of the types it stores, one
 /// `<version> <fingerprint>` line each, the current one last.
@@ -456,8 +458,7 @@ struct Manifest {
 
 /// What the analysis of one file left that a later run could take instead of analyzing the
 /// file again: what the language server's engine holds of it once it has loaded the project,
-/// and what the check of the file found. Written as MessagePack with named fields, compressed
-/// ([`encode`]).
+/// and what the check of the file found. Written as compressed MessagePack ([`encode`]).
 #[derive(Serialize, Deserialize)]
 pub(crate) struct FileEntry<'a, S> {
     /// The digest [`Key::of`] made of the file, or none for a module heki could not read.
@@ -618,16 +619,15 @@ impl<'a> StoredSummary<'a> {
     }
 }
 
-/// `value` as an entry's body: MessagePack with named fields in an LZ4 frame. The field names
-/// and the module and class names repeat within an entry. The encoding goes into the frame as
-/// it is made, so only the compressed body is held whole.
+/// `value` as an entry's body: MessagePack with fields and variants named by their positions
+/// ([`packed`]) in an LZ4 frame. The module and class names repeat within an entry. The encoding
+/// goes into the frame as it is made, so only the compressed body is held whole.
 fn encode(value: &impl Serialize) -> Option<Vec<u8>> {
     use lz4_flex::frame::{BlockMode, BlockSize, FrameEncoder, FrameInfo};
     // Each block refers back to the one before it, as one block over the whole body would.
     let info = (FrameInfo::new().block_size(BlockSize::Max64KB)).block_mode(BlockMode::Linked);
-    let mut frame = FrameEncoder::with_frame_info(info, Vec::new());
-    rmp_serde::encode::write_named(&mut frame, value).ok()?;
-    frame.finish().ok()
+    let frame = FrameEncoder::with_frame_info(info, Vec::new());
+    packed::write(frame, value).ok()?.finish().ok()
 }
 
 /// The value [`encode`] wrote into `body`.
@@ -1859,6 +1859,124 @@ mod tests {
         assert!(!oldest_entry.exists(), "an old entry no pack names goes");
         prune(&folder.0, 1, u64::MAX);
         assert!(newest.exists() && !middle.exists());
+    }
+
+    /// Code of many forms, each leaving facts in its file's summary.
+    const VARIED: &str = r#"import asyncio
+import functools
+import threading
+from dataclasses import dataclass, field
+
+LOCK = threading.Lock()
+CACHE: dict[str, int] = {}
+
+
+@dataclass(frozen=True)
+class Point:
+    x: int
+    y: int = 0
+    tags: list[str] = field(default_factory=list)
+
+
+class Store:
+    items: list[int]
+
+    def __init__(self, size: int) -> None:
+        self.items = [0] * size
+        self.size = size
+
+    @property
+    def first(self) -> int:
+        return self.items[0]
+
+    @functools.cache
+    def doubled(self, n: int) -> int:
+        return n * 2
+
+    def resize(self, size: int) -> None:
+        self.size = size
+
+    def bump(self, i: int) -> None:
+        with LOCK:
+            self.items[i] += 1
+        CACHE[str(i)] = self.items[i]
+
+    def read(self, path: str) -> str:
+        try:
+            with open(path) as f:
+                return f.read()
+        except OSError as e:
+            raise ValueError(path) from e
+
+
+async def fetch(store: Store, n: int) -> list[int]:
+    await asyncio.sleep(0)
+    values = [store.doubled(i) for i in range(n) if i % 2]
+    for v in values:
+        store.bump(v % store.size)
+    return sorted(set(values))
+
+
+def run(points: list[Point], *args: int, **kwargs: str) -> dict[str, int]:
+    store = Store(len(points))
+    lookup = {p.x: p for p in points}
+    total = sum(p.y for p in lookup.values())
+    asyncio.run(fetch(store, total))
+    return {k: len(v) for k, v in kwargs.items()} | {"total": total, "args": len(args)}
+"#;
+
+    /// Each summary of a project with code of many forms, and each report its check made, read
+    /// back from its entry as it was written.
+    #[test]
+    fn the_entries_of_a_project_read_back_as_written() {
+        use heki_rules::project::{Facts, Project};
+        let folder = Folder::new("varied");
+        let files = [
+            (
+                "pyproject.toml",
+                "[project]\nname = \"varied\"\n[[tool.heki.write-owners]]\nname = \"size\"\n\
+                 targets = [\"Store.size\"]\nallowed-writers = [\"pkg.varied:Store.__init__\"]\n",
+            ),
+            ("pkg/__init__.py", ""),
+            ("pkg/varied.py", VARIED),
+            (
+                "pkg/other.py",
+                "from pkg.varied import Point, run\n\nprint(run([Point(1)]))\n",
+            ),
+        ];
+        for (name, text) in files {
+            let path = folder.0.join(name);
+            std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+            std::fs::write(path, text).unwrap();
+        }
+        let paths = [folder.0.clone()];
+        let options = ProjectOptions {
+            paths: &paths,
+            ..ProjectOptions::default()
+        };
+        let project = Project::load(&options).unwrap();
+        let selection =
+            RuleSelection::resolve(&project.env.cfg.lint, &Selectors::default()).unwrap();
+        let indexed = Indexed::build(project, selection, None, Facts::Check).unwrap();
+        assert_eq!(indexed.index.files.len(), 3);
+        for summary in indexed.index.files.values() {
+            let body = encode(&StoredSummary::of(summary)).unwrap();
+            let read: StoredSummary<'_> = decode(&body).unwrap();
+            assert!(
+                read.into_summary() == *summary,
+                "{}",
+                summary.path.display()
+            );
+        }
+        let (diags, withheld) = indexed.diagnose().unwrap();
+        let reports: Vec<&Diagnostic> = diags.iter().chain(&withheld).collect();
+        assert!(
+            reports.iter().any(|d| d.rule_code == "MUT201"),
+            "{reports:?}"
+        );
+        let body = encode(&StoredDiags::Borrowed(reports)).unwrap();
+        let read: StoredDiags<'_> = decode(&body).unwrap();
+        assert_eq!(encode(&read), Some(body));
     }
 
     /// An entry gives back the summary it was written of, a local summary that propagation
