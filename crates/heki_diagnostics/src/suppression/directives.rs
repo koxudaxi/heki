@@ -701,9 +701,12 @@ mod tests {
             .collect()
     }
 
+    /// `(line, target, reach, judged line)` of a directive.
+    type Read<'a> = (u32, &'a str, Reach, u32);
+
     #[test]
     fn each_tool_s_spellings_are_read_with_their_reach() {
-        let cases: &[(&str, &[(u32, &str, Reach, u32)])] = &[
+        let cases: &[(&str, &[Read])] = &[
             (
                 "x = 1  # noqa because it is long\n",
                 &[(1, "# noqa", Line, 1)],

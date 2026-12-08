@@ -42,7 +42,10 @@ fn found(reports: &[Value]) -> Vec<(u64, String, String)> {
 
 /// The lines of the reports.
 fn lines(reports: &[Value]) -> Vec<u64> {
-    reports.iter().map(|d| d["line"].as_u64().unwrap()).collect()
+    reports
+        .iter()
+        .map(|d| d["line"].as_u64().unwrap())
+        .collect()
 }
 
 /// One comment of each tool.
@@ -149,7 +152,9 @@ fn every_tool_s_comment_is_reported_and_an_allow_table_of_the_tool_allows_it() {
 
     let every: Vec<u64> = lines(&all);
     for (name, its_lines) in TOOL_LINES {
-        let allowed = format!("{denied}\n[[tool.heki.lint.inline-suppressions.allow]]\ntools = [\"{name}\"]\n");
+        let allowed = format!(
+            "{denied}\n[[tool.heki.lint.inline-suppressions.allow]]\ntools = [\"{name}\"]\n"
+        );
         let p = project("inline_allowed", &allowed, &[("pkg/forms.py", FORMS)]);
         let left: Vec<u64> = (every.iter().copied())
             .filter(|l| !its_lines.contains(l))
@@ -174,7 +179,11 @@ fn report_is_the_table_that_denies_heki_s_comments() {
     let found = found(&serde_json::from_str::<Vec<Value>>(&word.1).unwrap());
     assert_eq!(
         found,
-        [(14, "# heki: ignore[EFF101]".to_owned(), "<module>".to_owned())]
+        [(
+            14,
+            "# heki: ignore[EFF101]".to_owned(),
+            "<module>".to_owned()
+        )]
     );
     for lint in ["", "inline-suppressions = \"allow\"\n"] {
         let (code, stdout, stderr) = run(lint);
@@ -252,9 +261,14 @@ class Store:
         ]
     );
     assert_eq!(lines(&scoped("\"pkg.places:load\"")), [1, 14, 18, 21]);
-    assert_eq!(lines(&scoped("\"pkg.places:Store\"")), [1, 4, 6, 8, 9, 12, 14]);
     assert_eq!(
-        lines(&scoped("\"pkg.places:Store.save\", \"pkg.places:<module>\"")),
+        lines(&scoped("\"pkg.places:Store\"")),
+        [1, 4, 6, 8, 9, 12, 14]
+    );
+    assert_eq!(
+        lines(&scoped(
+            "\"pkg.places:Store.save\", \"pkg.places:<module>\""
+        )),
         [4, 6, 8, 9, 12, 18]
     );
     assert_eq!(lines(&scoped("\"pkg.places\"")), [0; 0]);
@@ -314,7 +328,10 @@ fn next_line_range_and_file_level_comments_are_judged_where_they_reach() {
         scoped("\"pkg.ranges:build\", \"pkg.file_level:<module>\""),
         [at("ranges", 1, "<module>"), at("tail", 2, "<module>")]
     );
-    assert_eq!(scoped("\"pkg.ranges\", \"pkg.tail\", \"pkg.file_level\""), []);
+    assert_eq!(
+        scoped("\"pkg.ranges\", \"pkg.tail\", \"pkg.file_level\""),
+        []
+    );
 }
 
 /// `codes`: a comment is allowed when the tables allowing its tool there allow every code it
