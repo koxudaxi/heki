@@ -201,12 +201,6 @@ impl IgnoredImport {
     }
 }
 
-impl From<&str> for IgnoredImport {
-    fn from(pair: &str) -> Self {
-        Self::Arrow(pair.to_owned())
-    }
-}
-
 impl<'de> Deserialize<'de> for IgnoredImport {
     fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
         struct Entry;

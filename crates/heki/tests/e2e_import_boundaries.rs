@@ -818,6 +818,10 @@ fn invalid_contracts_are_configuration_errors() {
              `imported`",
         ),
         (
+            "ignored-imports = [1]",
+            "expected `\"importer -> imported\"`, or a table with `importer` and `imported`",
+        ),
+        (
             "ignored-imports = [{ importer = \"pkg.a\", imported = 1 }]",
             "`imported` of an import pair table is a module pattern, written as a string",
         ),
