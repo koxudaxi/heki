@@ -702,6 +702,20 @@ fn a_name_entry_is_used_only_where_the_import_breaks_the_contract_without_it() {
             "{forbidden}: {stderr}"
         );
     }
+
+    // A forbidden submodule that an allowed module pattern accepts breaks the contract with its
+    // allowing keys empty, so the pattern and the name entries are all used.
+    let p = contract_project(
+        "unused_allowances_name",
+        "importers = [\"pkg.api\"]\nforbidden-imports = [\"yaml.*\"]\n\
+         allowed-imports = [\"yaml.*\", \"yaml:safe_load\"]\n\
+         ignored-imports = [\"pkg.api -> yaml:dump\"]\n",
+        &[("pkg/api.py", "from yaml import dump, safe_load\n")],
+    );
+    let (code, stdout, stderr) = p.heki(&["check"]);
+    assert!(!stdout.contains("IMP20"), "{stdout}");
+    assert_eq!(unused(&stderr), Vec::<String>::new(), "{stderr}");
+    assert_eq!(code, 0, "{stdout}{stderr}");
 }
 
 #[test]

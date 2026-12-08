@@ -1497,12 +1497,22 @@ impl<'r, 'g> Run<'r, '_, 'g> {
                     importer: by,
                 };
                 let submodule_breach = judge(imported, 0, true);
-                if whys.is_empty() && submodule_breach.is_none() {
+                // Judging a package the contract allows marks every entry allowing it, a name
+                // entry too. The submodule is asked again with the allowing keys empty, as an
+                // allowed module pattern may have accepted it.
+                let unallowed = !whys.is_empty()
+                    || contracts.breaks_without_allowances(
+                        c,
+                        imported,
+                        &contracts.matched(submodule),
+                        absolute(0),
+                    );
+                if !unallowed {
                     return Verdict::Fine;
                 }
                 // A name the contract names is allowed whether it is a submodule or not. It is
-                // asked only here, where the import breaks the contract without it, so an entry
-                // naming an import that breaks nothing is not marked as used.
+                // asked only here, where the import breaks the contract with its allowing keys
+                // empty, so an entry naming an import that breaks nothing is not marked as used.
                 if contracts.names_taken(c, importer, Imported::of(graph, *package).at(site)) {
                     return Verdict::Fine;
                 }
@@ -1510,6 +1520,9 @@ impl<'r, 'g> Run<'r, '_, 'g> {
                     && !whys.contains(&why)
                 {
                     whys.push(why);
+                }
+                if whys.is_empty() {
+                    return Verdict::Fine;
                 }
                 Verdict::Open(
                     OpenImport::Submodule {
