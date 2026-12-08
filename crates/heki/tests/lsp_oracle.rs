@@ -22,6 +22,7 @@ use common::Project;
 use common::lsp::{Lsp, uri};
 use serde_json::{Value, json};
 use std::collections::{BTreeMap, BTreeSet};
+use std::path::{Path, PathBuf};
 
 // ------------------------------------------------------------------------------------ project
 
@@ -13491,7 +13492,28 @@ fn cli_point(p: &Project, file: &str, line: u64, column: u64) -> Range {
 
 /// `heki check --output-format json` of the project, by file.
 fn cli(p: &Project) -> BTreeMap<String, Vec<Diag>> {
-    let (code, out, err) = p.check(&["--output-format", "json"]);
+    cli_of(p, p.check(&["--output-format", "json"]))
+}
+
+/// [`cli`] from a run with the cache folder `cache` that the session's earlier runs left: the
+/// cached run analyzes again what the step changed, and prints what a run with no cache prints
+/// (the oracle of the cache).
+fn cli_incrementally(p: &Project, cache: &Path) -> BTreeMap<String, Vec<Diag>> {
+    let args = [
+        "check",
+        "--heuristic",
+        "--fail-on",
+        "warning",
+        "--output-format",
+        "json",
+    ];
+    let (out, way) = p.heki_incrementally(cache, &args);
+    eprintln!("CACHEWAY {way}");
+    cli_of(p, out)
+}
+
+/// What the CLI reports by file, from the output of `heki check --output-format json`.
+fn cli_of(p: &Project, (code, out, err): (i32, String, String)) -> BTreeMap<String, Vec<Diag>> {
     assert!(matches!(code, 0..=2), "exit {code}: {err}");
     let out: Value = serde_json::from_str(&out).unwrap_or_else(|e| panic!("{e}:\n{out}\n{err}"));
     // An invalid configuration: nothing is checked (exit 2, the error object, no report).
@@ -13628,6 +13650,9 @@ struct Session {
     versions: BTreeMap<&'static str, i32>,
     /// The Git working tree holding the project directory, when it is not the project itself.
     _working_tree: Option<Project>,
+    /// The cache folder of the session's `heki check` runs: each step's run analyzes again
+    /// what the step changed since the one before.
+    cache: PathBuf,
 }
 
 impl Session {
@@ -13718,6 +13743,7 @@ impl Session {
             assert_eq!(p.heki(&["snapshot", "--write"]).0, 0);
         }
         let root = format!("{}/", uri(&p.dir));
+        let p_dir = p.dir.clone();
         let mut lsp = Lsp::start_with_env(&p.dir, &["server", "--stdio"], env);
         lsp.request(
             "initialize",
@@ -13734,6 +13760,7 @@ impl Session {
             root,
             versions: BTreeMap::new(),
             _working_tree: working_tree,
+            cache: p_dir.join(".heki_cache"),
         };
         for (rel, text) in files {
             s.open(rel, &text);
@@ -13818,7 +13845,7 @@ impl Session {
             self.apply(action);
         }
         let after = self.lsp.settle();
-        let reference = cli(&self.p);
+        let reference = cli_incrementally(&self.p, &self.cache);
         for (file, code) in step.present {
             assert!(
                 reference

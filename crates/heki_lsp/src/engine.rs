@@ -116,8 +116,9 @@ pub struct EngineStats {
 struct FileMeta {
     module_name: String,
     /// Where the spans of the file that other files' diagnostics can show are in its text
-    /// ([`shown_places`]).
-    shown_places: Vec<SitePlace>,
+    /// ([`shown_places`]); `None` when that is not known (a restored file whose text changed
+    /// since its summary was made): any places it gets then count as moved.
+    shown_places: Option<Vec<SitePlace>>,
     /// What the help of contract reports can name of the file's functions, as of its latest
     /// analysis (`heki_rules::example_digest`; 0 for none).
     example_digest: u64,
@@ -472,6 +473,19 @@ pub struct Workspace {
     stats: EngineStats,
 }
 
+/// The final facts of the summaries of a workspace at one time ([`Workspace::mark_summaries`]).
+/// Holding each final summary keeps a later store from changing it in place, so a summary still
+/// held by the index at the same address holds the same facts.
+pub struct SummaryMarks(
+    FxHashMap<
+        PathBuf,
+        (
+            Vec<(FuncKey, std::sync::Arc<heki_effect::EffectSummary>)>,
+            Option<heki_effect::fresh::FreshReturns>,
+        ),
+    >,
+);
+
 /// When [`Workspace::refresh_all`] stops: a run that can analyze the project from scratch
 /// instead (`heki check` restoring a workspace) stops a refresh that costs about as much.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -568,8 +582,8 @@ pub struct RestoredFile {
     pub summary: FileSummary,
     /// Whether the summary holds what it read of the declarations.
     pub summary_reads: bool,
-    /// Its text, the one the summary was made of; `None` for a module heki could not read or
-    /// parse.
+    /// The text the summary was made of; `None` when that is not known (the file changed since)
+    /// or for a module heki could not read or parse.
     pub text: Option<String>,
     /// Whether it may patch `builtins` ([`ParsedFile::patches_builtins`]).
     pub patches_builtins: bool,
@@ -791,7 +805,11 @@ impl KeySet {
         match self {
             Self::Sparse(ids) => ids.to_vec(),
             Self::Dense(bits) => (bits.iter().enumerate())
-                .flat_map(|(i, w)| (0..64).filter(move |b| w & (1 << b) != 0).map(move |b| (i * 64 + b) as u32))
+                .flat_map(|(i, w)| {
+                    (0..64)
+                        .filter(move |b| w & (1 << b) != 0)
+                        .map(move |b| (i * 64 + b) as u32)
+                })
                 .collect(),
             Self::All => Vec::new(),
         }
@@ -909,7 +927,7 @@ impl Workspace {
                 m.path.clone(),
                 FileMeta {
                     module_name: m.module_name.clone(),
-                    shown_places: Vec::new(),
+                    shown_places: Some(Vec::new()),
                     example_digest: 0,
                     text_digest: None,
                 },
@@ -924,7 +942,7 @@ impl Workspace {
                     f.path.clone(),
                     FileMeta {
                         module_name: f.module_name.clone(),
-                        shown_places: shown_places(summary, &f.source),
+                        shown_places: Some(shown_places(summary, &f.source)),
                         example_digest: 0,
                         text_digest: Some(text_digest(&f.source)),
                     },
@@ -1055,13 +1073,13 @@ impl Workspace {
         let mut files = BTreeMap::new();
         let mut summaries = Vec::with_capacity(restored_files.len());
         let mut checks = Vec::new();
-        let (mut patching_builtins, mut unknown_reads) = (FxHashSet::default(), FxHashSet::default());
+        let (mut patching_builtins, mut unknown_reads) =
+            (FxHashSet::default(), FxHashSet::default());
         for file in restored_files {
             let path = file.summary.path.clone();
             let meta = FileMeta {
                 module_name: file.summary.module_name.clone(),
-                shown_places: (file.text.as_deref())
-                    .map_or_else(Vec::new, |text| shown_places(&file.summary, text)),
+                shown_places: (file.text.as_deref()).map(|text| shown_places(&file.summary, text)),
                 example_digest: 0,
                 text_digest: file.text.as_deref().map(text_digest),
             };
@@ -1206,7 +1224,10 @@ impl Workspace {
 
     /// Pass 1 of the declarations of the module `name`, when it is not the projection of its
     /// completed ones ([`DeclPasses::of_passes`]).
-    pub fn pass1_differing(&self, name: &str) -> Option<std::sync::Arc<heki_effect::resolver::ModuleDecls>> {
+    pub fn pass1_differing(
+        &self,
+        name: &str,
+    ) -> Option<std::sync::Arc<heki_effect::resolver::ModuleDecls>> {
         self.decls.pass1_of(name)
     }
 
@@ -1224,6 +1245,55 @@ impl Workspace {
     /// Where the checks marked the allowance entries ([`Self::restore`]).
     pub fn allowance_uses(&self) -> Option<&heki_rules::allowance_uses::AllowanceUses> {
         self.allowance_uses.as_ref()
+    }
+
+    /// The index of the project's summaries.
+    pub fn index(&self) -> &ProjectIndex {
+        &self.index
+    }
+
+    /// The completed declarations of the project.
+    pub fn declarations(&self) -> &heki_effect::ProjectDecls {
+        self.decls.completed()
+    }
+
+    /// The rules the workspace runs.
+    pub fn selection(&self) -> &RuleSelection {
+        &self.selection
+    }
+
+    /// What the final facts of each file's summary are now, to tell later which of them a
+    /// re-analysis of other files changed ([`Self::summaries_changed`]).
+    pub fn mark_summaries(&self) -> SummaryMarks {
+        let files = self.index.files.iter().map(|(path, file)| {
+            let functions: Vec<(FuncKey, std::sync::Arc<heki_effect::EffectSummary>)> =
+                (file.functions.iter())
+                    .map(|(k, s)| (k.clone(), s.clone()))
+                    .collect();
+            let fresh = file.opt_in_tables.as_ref().map(|t| t.fresh_returns.clone());
+            (path.clone(), (functions, fresh))
+        });
+        SummaryMarks(files.collect())
+    }
+
+    /// The files whose summary is not the one it was when `marks` were taken, the files that
+    /// were not in the index then included. A final summary that propagation stored again is a
+    /// change even when it holds the same facts.
+    pub fn summaries_changed(&self, marks: &SummaryMarks) -> Vec<PathBuf> {
+        let changed = self.index.files.iter().filter(|(path, file)| {
+            let Some((functions, fresh)) = marks.0.get(*path) else {
+                return true;
+            };
+            let same = functions.len() == file.functions.len()
+                && (functions.iter()).all(|(k, s)| {
+                    (file.functions.get(k)).is_some_and(|now| std::sync::Arc::ptr_eq(now, s))
+                })
+                && *fresh == file.opt_in_tables.as_ref().map(|t| t.fresh_returns.clone());
+            !same
+        });
+        let mut out: Vec<PathBuf> = changed.map(|(path, _)| path.clone()).collect();
+        out.sort_unstable();
+        out
     }
 
     /// Why the workspace no longer stands for the project and is loaded again: a switch of the
@@ -1825,7 +1895,7 @@ impl Workspace {
             parsed.path.clone(),
             FileMeta {
                 module_name: parsed.module_name.clone(),
-                shown_places: places,
+                shown_places: Some(places),
                 example_digest,
                 text_digest: Some(text_digest(&parsed.source)),
             },
@@ -2429,7 +2499,7 @@ impl Workspace {
             Some(m) => {
                 let meta = FileMeta {
                     module_name: m.module_name.clone(),
-                    shown_places: Vec::new(),
+                    shown_places: Some(Vec::new()),
                     example_digest: 0,
                     text_digest: None,
                 };
@@ -2617,7 +2687,338 @@ mod tests {
             let completed = ws.decls.completed().module(module);
             assert!(kept.decls.module(module) == completed, "{module}");
         }
+        // Pass 1 of the declarations comes back from the modules where it is not the
+        // projection of the completed ones.
+        let pass1: FxHashMap<String, std::sync::Arc<heki_effect::resolver::ModuleDecls>> =
+            (kept.kept.as_ref().unwrap().pass1.iter().cloned()).collect();
+        let mut summaries: Vec<&FileSummary> = kept.index.files.values().collect();
+        summaries.sort_by(|a, b| {
+            heki_effect::module_precedence(&a.path).cmp(&heki_effect::module_precedence(&b.path))
+        });
+        let passes = DeclPasses::of_passes(summaries.iter().map(|f| f.decls.clone()), &pass1);
+        assert!(passes.pass1_differing() == ws.decls.pass1_differing());
         std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    /// A project in a folder of its own, removed when the test ends.
+    struct Folder(PathBuf);
+
+    impl Folder {
+        fn new(name: &str, files: &[(&str, &str)]) -> Self {
+            let dir = std::env::temp_dir().join(format!("heki_lsp_{name}_{}", std::process::id()));
+            let _ = std::fs::remove_dir_all(&dir);
+            for (rel, text) in files {
+                let path = dir.join(rel);
+                std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+                std::fs::write(path, text).unwrap();
+            }
+            Self(dir)
+        }
+
+        fn write(&self, rel: &str, text: &str) {
+            std::fs::write(self.0.join(rel), text).unwrap();
+        }
+
+        fn load(&self) -> Workspace {
+            let paths = [self.0.clone()];
+            let opts = ProjectOptions {
+                paths: &paths,
+                ..ProjectOptions::default()
+            };
+            let texts = RunTexts::new(&Source::read_text);
+            let (ws, errors) =
+                Workspace::load(&opts, &Selectors::default(), None, Facts::Check, &texts).unwrap();
+            assert!(errors.is_empty(), "{errors:?}");
+            ws
+        }
+    }
+
+    impl Drop for Folder {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_dir_all(&self.0);
+        }
+    }
+
+    /// How a test restores each file: whether its summary holds what it read of the
+    /// declarations (`false`: it is stored with none, as a cold run stores it), what its check
+    /// read (`None`: not recorded), and reports to put in its stored check.
+    struct Kept<'k> {
+        summary_reads: &'k dyn Fn(&Path) -> bool,
+        check_reads: &'k dyn Fn(&Path, &Workspace) -> Option<DeclKeys>,
+        planted: &'k dyn Fn(&Path) -> Vec<Diagnostic>,
+    }
+
+    /// A workspace restored from what `ws`, loaded from `folder`, holds, as `kept` says. The
+    /// summaries of files whose reads are not held lose the reads the load recorded.
+    fn restored(folder: &Folder, mut ws: Workspace, kept: &Kept<'_>) -> Workspace {
+        let texts = RunTexts::new(&Source::read_text);
+        let (diags, errors) = ws.diagnose_all(&texts);
+        assert!(errors.is_empty(), "{errors:?}");
+        let files = (ws.index.files.values())
+            .map(|summary| {
+                let path = summary.path.as_path();
+                let known = (kept.summary_reads)(path);
+                let summary = FileSummary {
+                    decl_reads: if known {
+                        summary.decl_reads.clone()
+                    } else {
+                        DeclKeys::default()
+                    },
+                    ..summary.clone()
+                };
+                let mut found = diags.get(path).cloned().unwrap_or_default();
+                found.extend((kept.planted)(path));
+                RestoredFile {
+                    text: Source::read_text(path),
+                    summary_reads: known,
+                    patches_builtins: ws.patches_builtins(path),
+                    check: Some(RestoredCheck {
+                        diags: found,
+                        withheld: Vec::new(),
+                        reads: (kept.check_reads)(path, &ws),
+                    }),
+                    summary,
+                }
+            })
+            .collect();
+        let shared = ws.shared_reports().unwrap();
+        let shared = (shared.into_iter())
+            .map(|lists| {
+                (lists.into_iter())
+                    .map(|(path, reports)| (path.to_path_buf(), reports.to_vec()))
+                    .collect()
+            })
+            .collect();
+        let restored = Restored {
+            files,
+            pass1: ws.decls.pass1_differing().into_iter().collect(),
+            shared,
+        };
+        let paths = [folder.0.clone()];
+        let opts = ProjectOptions {
+            paths: &paths,
+            ..ProjectOptions::default()
+        };
+        let env = Project::read(&opts).unwrap().env_with_catalogs().unwrap();
+        let selection = ws.selection.clone();
+        Workspace::restore(
+            env,
+            &paths,
+            selection,
+            None,
+            Facts::Check,
+            restored,
+            None,
+            &texts,
+        )
+        .unwrap()
+    }
+
+    /// The reports of `rel` after `ws` re-analyzes the files `changed` gives, as they are on
+    /// the disk now; `None` when it does not analyze `rel` again.
+    fn refreshed(
+        folder: &Folder,
+        ws: &mut Workspace,
+        changed: &[&str],
+        rel: &str,
+    ) -> Option<Vec<Diagnostic>> {
+        let texts = RunTexts::new(&Source::read_text);
+        let queued = changed.iter().map(|c| folder.0.join(c));
+        let outcomes = ws.refresh_all(queued, &|p| Source::read(p), &texts);
+        let outcome = outcomes.get(&folder.0.join(rel))?.as_ref()?;
+        Some(outcome.diagnostics.clone())
+    }
+
+    const UNKNOWN_HELPERS: &str = "def other():\n    pass\n";
+    const UNKNOWN_HELPERS_DECLARING: &str =
+        "import time\n\n\ndef other():\n    pass\n\n\ndef fetch():\n    time.sleep(1)\n";
+    const UNKNOWN_USER: &str = "from pkg.helpers import fetch\n\n\nasync def run():\n    fetch()\n";
+    const UNKNOWN_UNRELATED: &str = "def alone():\n    pass\n";
+
+    fn unknown_reads_project(name: &str) -> Folder {
+        Folder::new(
+            name,
+            &[
+                ("pyproject.toml", "[project]\nname = \"t\"\n"),
+                ("pkg/__init__.py", ""),
+                ("pkg/helpers.py", UNKNOWN_HELPERS),
+                ("pkg/user.py", UNKNOWN_USER),
+                ("pkg/unrelated.py", UNKNOWN_UNRELATED),
+            ],
+        )
+    }
+
+    /// A report no analysis makes, planted in a stored check: a run that shows it answered from
+    /// the stored facts.
+    fn planted(path: &Path) -> Diagnostic {
+        static TEMPLATE: std::sync::OnceLock<Diagnostic> = std::sync::OnceLock::new();
+        let template = TEMPLATE.get_or_init(|| {
+            let folder = Folder::new(
+                "planted_template",
+                &[
+                    ("pyproject.toml", "[project]\nname = \"t\"\n"),
+                    (
+                        "m.py",
+                        "import time\n\n\nasync def run():\n    time.sleep(1)\n",
+                    ),
+                ],
+            );
+            let mut ws = folder.load();
+            let (diags, _) = ws.diagnose_all(&RunTexts::new(&Source::read_text));
+            diags
+                .into_values()
+                .flatten()
+                .next()
+                .expect("a waiting call")
+        });
+        Diagnostic {
+            path: path.to_path_buf(),
+            message: "planted in the stored check".to_owned(),
+            ..template.clone()
+        }
+    }
+
+    /// The owner's requirement for the cache of `heki check`: a file whose summary or check
+    /// reads a cold run stored as not recorded is analyzed again on the first change of the
+    /// declarations, and never answers from its stored facts.
+    ///
+    /// `pkg/user.py` calls a name `pkg/helpers.py` does not declare yet, and its stored check
+    /// holds a planted report. With its summary's reads not recorded, any change of the
+    /// declarations (one of a module it never names included) reads it, and when
+    /// `pkg/helpers.py` comes to declare the name, the restored workspace analyzes
+    /// `pkg/user.py` again: it reports what a fresh load reports (the waiting call), without the
+    /// planted report. With its check's reads not recorded, a change of the declarations of a
+    /// module it never reads checks it again, and the planted report goes. Each half has a
+    /// control in which the reads are held (recorded, and empty): no change of those
+    /// declarations reads the file then, so a run that takes the not-recorded reads for held
+    /// ones answers from the stored facts and fails the test.
+    #[test]
+    fn a_file_whose_reads_were_not_recorded_is_analyzed_again_on_any_declaration_change() {
+        let user = |folder: &Folder| folder.0.join("pkg/user.py");
+        let fresh = |folder: &Folder| {
+            let mut ws = folder.load();
+            let (diags, _) = ws.diagnose_all(&RunTexts::new(&Source::read_text));
+            diags.get(&user(folder)).cloned().unwrap_or_default()
+        };
+        let is_planted = |d: &Diagnostic| d.message == "planted in the stored check";
+        let user_only = |path: &Path| {
+            if path.ends_with("pkg/user.py") {
+                vec![planted(path)]
+            } else {
+                Vec::new()
+            }
+        };
+        let elsewhere = DeclKeys {
+            modules: BTreeSet::from(["pkg.never_named".to_owned()]),
+            ..DeclKeys::default()
+        };
+
+        // The summary's reads were not recorded.
+        for summary_known in [false, true] {
+            let folder = unknown_reads_project(&format!("unknown_summary_{summary_known}"));
+            let ws = folder.load();
+            let kept = Kept {
+                summary_reads: &|path| summary_known || !path.ends_with("pkg/user.py"),
+                check_reads: &|path, ws| ws.check_reads.keys_of(path),
+                planted: &user_only,
+            };
+            let mut ws = restored(&folder, ws, &kept);
+            let reading = ws.reading(&elsewhere).contains(&user(&folder));
+            assert_eq!(
+                reading, !summary_known,
+                "summary reads held: {summary_known}"
+            );
+            if summary_known {
+                continue;
+            }
+            folder.write("pkg/helpers.py", UNKNOWN_HELPERS_DECLARING);
+            let found = refreshed(&folder, &mut ws, &["pkg/helpers.py"], "pkg/user.py");
+            let found = found.expect("`pkg/user.py` is analyzed again");
+            let expected = fresh(&folder);
+            assert!(
+                expected.iter().any(|d| d.rule_code == "EFF101"),
+                "{expected:?}"
+            );
+            assert!(!found.iter().any(is_planted), "{found:?}");
+            assert_eq!(found, expected);
+            assert!(ws.summary_reads_known(&user(&folder)));
+        }
+
+        // The check's reads were not recorded.
+        for check_known in [false, true] {
+            let folder = unknown_reads_project(&format!("unknown_check_{check_known}"));
+            let ws = folder.load();
+            let kept = Kept {
+                summary_reads: &|_| true,
+                check_reads: &|path, ws| {
+                    if !path.ends_with("pkg/user.py") {
+                        ws.check_reads.keys_of(path)
+                    } else if check_known {
+                        Some(DeclKeys::default())
+                    } else {
+                        None
+                    }
+                },
+                planted: &user_only,
+            };
+            let mut ws = restored(&folder, ws, &kept);
+            let reading = ws.reading(&elsewhere).contains(&user(&folder));
+            assert_eq!(reading, !check_known, "check reads held: {check_known}");
+            let added = "def alone():\n    pass\n\n\ndef added():\n    pass\n";
+            folder.write("pkg/unrelated.py", added);
+            let found = refreshed(&folder, &mut ws, &["pkg/unrelated.py"], "pkg/user.py");
+            if check_known {
+                assert_eq!(found, None, "a check said to have read nothing stays");
+            } else {
+                let found = found.expect("`pkg/user.py` is checked again");
+                assert!(!found.iter().any(is_planted), "{found:?}");
+                assert_eq!(found, fresh(&folder));
+                assert!(ws.check_reads(&user(&folder)).is_some());
+            }
+        }
+    }
+
+    /// A workspace restored from what a load holds, with every read recorded, and refreshed
+    /// with no change, holds the load's checks.
+    #[test]
+    fn a_restored_workspace_refreshed_with_no_change_keeps_the_stored_checks() {
+        let folder = unknown_reads_project("restored_unchanged");
+        let mut loaded = folder.load();
+        let (expected, _) = loaded.diagnose_all(&RunTexts::new(&Source::read_text));
+        let kept = Kept {
+            summary_reads: &|_| true,
+            check_reads: &|path, ws| ws.check_reads.keys_of(path),
+            planted: &|_| Vec::new(),
+        };
+        let mut ws = restored(&folder, folder.load(), &kept);
+        let texts = RunTexts::new(&Source::read_text);
+        assert!(
+            ws.refresh_all(Vec::new(), &|p| Source::read(p), &texts)
+                .is_empty()
+        );
+        let (found, _) = ws.diagnose_all(&texts);
+        assert_eq!(found, expected);
+        assert_eq!(ws.stats().shared_judgments, 0);
+    }
+
+    #[test]
+    fn the_unknown_key_set_is_read_by_every_change() {
+        let mut reads = CheckReads::default();
+        reads.insert(PathBuf::from("all.py"), KeySet::All);
+        reads.insert(PathBuf::from("none.py"), KeySet::new(Vec::new()));
+        let none: Vec<&PathBuf> = reads.reading(&DeclKeys::default()).collect();
+        assert!(none.is_empty(), "{none:?}");
+        let change = DeclKeys {
+            modules: BTreeSet::from(["pkg.never_read".to_owned()]),
+            ..DeclKeys::default()
+        };
+        let reading: Vec<&PathBuf> = reads.reading(&change).collect();
+        assert_eq!(reading, [&PathBuf::from("all.py")]);
+        assert_eq!(reads.keys_of(Path::new("all.py")), None);
+        assert_eq!(
+            reads.keys_of(Path::new("none.py")),
+            Some(DeclKeys::default())
+        );
     }
 
     #[test]

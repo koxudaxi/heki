@@ -1898,7 +1898,15 @@ impl ProjectShared {
             .decls
             .expect("the engine judges with its declarations");
         let restored = Self::default();
-        let cx = check_context(&[], config, kb, index, selection, extras, (decls, &restored));
+        let cx = check_context(
+            &[],
+            config,
+            kb,
+            index,
+            selection,
+            extras,
+            (decls, &restored),
+        );
         let reports = reports.into_iter().map(Ok).collect();
         restored.of_given(&cx, extras.layout.root, true, Some(reports));
         drop(cx);

@@ -33,12 +33,13 @@ use std::sync::Arc;
 use std::time::SystemTime;
 
 mod packed;
+pub(crate) mod restore;
 
 /// The version of the format of the files in the cache, and the name of the folder that holds
 /// them: raised whenever the header or a stored type changes. [`FORMATS`] lists every version
 /// with the layout of the types it stores, and a test fails until a changed layout comes with a
 /// new version.
-const FORMAT_VERSION: u32 = 5;
+const FORMAT_VERSION: u32 = 6;
 
 /// Every format version with the fingerprint of the serialized layout of the types it stores, one
 /// `<version> <fingerprint>` line each, the current one last.
@@ -463,6 +464,9 @@ struct Manifest {
 pub(crate) struct FileEntry<'a, S> {
     /// The digest [`Key::of`] made of the file, or none for a module heki could not read.
     digest: Option<String>,
+    /// Whether the file parsed. One that did not is a module heki knows nothing about, with no
+    /// check.
+    parsed: bool,
     /// Its summary with its final facts ([`StoredSummary`]). Its completed declarations are
     /// the summary's, and the declarations of its module are those of the file that owns the
     /// module name among the summaries. Pass 1 of them is projected from the completed ones
@@ -470,6 +474,13 @@ pub(crate) struct FileEntry<'a, S> {
     summary: S,
     /// Whether the summary holds what it read of the declarations.
     summary_reads: Reads,
+    /// Pass 1 of the declarations of its module, where it is not the projection of the
+    /// completed ones ([`heki_effect::resolver::DeclPasses::of_passes`]).
+    pass1: Option<Cow<'a, ModuleDecls>>,
+    /// Whether it may patch `builtins`.
+    patches_builtins: bool,
+    /// What its check read of the declarations, when that was recorded.
+    check_reads: Option<Cow<'a, DeclKeys>>,
     /// Its reports after inline suppressions, before the baseline.
     diags: StoredDiags<'a>,
     /// Its heuristic reports of exact rules the selection withholds.
@@ -498,6 +509,15 @@ pub(crate) enum Reads {
 pub(crate) enum StoredDiags<'a> {
     Borrowed(Vec<&'a Diagnostic>),
     Owned(Vec<Diagnostic>),
+}
+
+impl StoredDiags<'_> {
+    fn into_owned(self) -> Vec<Diagnostic> {
+        match self {
+            Self::Borrowed(diags) => diags.into_iter().cloned().collect(),
+            Self::Owned(diags) => diags,
+        }
+    }
 }
 
 impl Serialize for StoredDiags<'_> {
@@ -588,7 +608,6 @@ impl<'a> StoredSummary<'a> {
     }
 
     /// The summary [`Self::of`] stored.
-    #[cfg(test)]
     fn into_summary(self) -> FileSummary {
         let functions = self.functions.into_owned();
         let mut local_functions = functions.clone();
@@ -634,7 +653,6 @@ fn encode(value: &impl Serialize) -> Option<Vec<u8>> {
 }
 
 /// The value [`encode`] wrote into `body`.
-#[cfg(test)]
 fn decode<T: DeserializeOwned>(body: &[u8]) -> Option<T> {
     rmp_serde::from_read(lz4_flex::frame::FrameDecoder::new(body)).ok()
 }
@@ -652,6 +670,9 @@ pub(crate) struct RunState<'a> {
     withheld_elsewhere: StoredDiags<'a>,
     /// The slots of the allowance entries the judgments over the whole index marked.
     shared_marks: Vec<u32>,
+    /// What the analysis read of the Python environment: a later run takes the state only
+    /// while every path holds what it held.
+    library: EnvironmentReads,
 }
 
 #[derive(Serialize, Deserialize)]
@@ -672,8 +693,14 @@ type FileEntryOf<'a> = FileEntry<'a, StoredSummary<'a>>;
 /// What a run analyzing a project keeps of its analysis besides its result: an entry per file
 /// of the index, and the state of the run.
 pub(crate) struct Captured<'a> {
-    files: Vec<(PathBuf, FileEntryOf<'a>)>,
+    files: Vec<(PathBuf, Kept<'a>)>,
     state: RunState<'a>,
+}
+
+/// The entry of one file a run keeps: one to write, or one an earlier run wrote, by name.
+enum Kept<'a> {
+    New(Box<FileEntryOf<'a>>),
+    Written(String),
 }
 
 impl<'a> Captured<'a> {
@@ -703,6 +730,9 @@ impl<'a> Captured<'a> {
             out
         };
         let (mut diags, mut withheld) = (by_file(&found.diags), by_file(&found.withheld));
+        let pass1: FxHashMap<&str, &ModuleDecls> = (kept.pass1.iter())
+            .map(|(name, decls)| (name.as_str(), &**decls))
+            .collect();
         let mut paths: Vec<&PathBuf> = indexed.index.files.keys().collect();
         paths.sort_unstable();
         let files = (paths.into_iter())
@@ -714,8 +744,12 @@ impl<'a> Captured<'a> {
                 };
                 let entry = FileEntry {
                     digest: digests.get(path.as_path()).map(|d| d.to_hex().to_string()),
+                    parsed: file.is_some(),
                     summary: StoredSummary::of(summary),
                     summary_reads: Reads::Unknown,
+                    pass1: (pass1.get(summary.module_name.as_str())).map(|d| Cow::Borrowed(*d)),
+                    patches_builtins: file.is_some_and(|f| f.patches_builtins()),
+                    check_reads: None,
                     diags: take(&mut diags),
                     withheld: take(&mut withheld),
                     functions: file.map_or(0, |f| f.analysis.ir.functions.len()),
@@ -724,7 +758,7 @@ impl<'a> Captured<'a> {
                         .collect(),
                     marks: marked.files.remove(path).unwrap_or_default(),
                 };
-                (path.clone(), entry)
+                (path.clone(), Kept::New(Box::new(entry)))
             })
             .collect();
         let rest = |left: FxHashMap<&'a Path, Vec<&'a Diagnostic>>| {
@@ -748,6 +782,7 @@ impl<'a> Captured<'a> {
             elsewhere: rest(diags),
             withheld_elsewhere: rest(withheld),
             shared_marks: marked.shared,
+            library: library_reads(indexed.project.env.kb.environment.as_deref()),
         };
         Some(Self { files, state })
     }
@@ -764,11 +799,17 @@ impl<'a> Captured<'a> {
         // to encode as many others.
         let mut files = self.files;
         files.sort_by_cached_key(|(_, entry)| {
-            let summary = &entry.summary;
-            std::cmp::Reverse(summary.functions.len() + summary.call_sites.len())
+            std::cmp::Reverse(match entry {
+                Kept::New(entry) => entry.summary.functions.len() + entry.summary.call_sites.len(),
+                Kept::Written(_) => 0,
+            })
         });
         let named: Option<Vec<FileAt>> = (files.into_par_iter())
             .map(|(path, entry)| {
+                let entry = match entry {
+                    Kept::New(entry) => entry,
+                    Kept::Written(name) => return Some(FileAt { path, entry: name }),
+                };
                 let body = encode(&entry)?;
                 drop(entry);
                 let len = body.len() as u64;
@@ -799,6 +840,11 @@ impl<'a> Captured<'a> {
         }
         state
     }
+}
+
+/// What the library types of a run read of the Python `environment` it loaded.
+pub(crate) fn library_reads(environment: Option<&dyn EnvironmentRows>) -> EnvironmentReads {
+    environment.map(EnvironmentRows::reads).unwrap_or_default()
 }
 
 /// Only what [`prune`] reads of a manifest.
@@ -857,16 +903,16 @@ impl Cache {
         held.then_some(pack)
     }
 
-    /// Write `result`, what the run made of the analysis of a project with the file `errors` and
-    /// the rows of the Python `environment` its library types read, as the pack of `key`, with
-    /// one warning when it cannot be written: the run's output and exit code stay as they are.
-    /// `captured`, what the analysis left for later runs, is written with it when given. A
-    /// state that cannot be written leaves the pack without one.
+    /// Write `result`, what the run made of the analysis of a project with the file `errors`,
+    /// having read `library` of the Python environment for its library types, as the pack of
+    /// `key`, with one warning when it cannot be written: the run's output and exit code stay as
+    /// they are. `captured`, what the analysis left for later runs, is written with it when
+    /// given. A state that cannot be written leaves the pack without one.
     pub(crate) fn write<T: Serialize>(
         &self,
         key: &Key,
         errors: &[FileError],
-        environment: Option<&dyn EnvironmentRows>,
+        library: EnvironmentReads,
         (result, captured): (T, Option<Captured<'_>>),
         format: OutputFormat,
     ) {
@@ -877,7 +923,7 @@ impl Cache {
         let pack = Pack {
             syntax_errors,
             result,
-            library: environment.map(EnvironmentRows::reads).unwrap_or_default(),
+            library,
         };
         if let Err(e) = self.try_write(key, &pack, captured) {
             log!(
@@ -2024,8 +2070,12 @@ def run(points: list[Point], *args: int, **kwargs: str) -> dict[str, int]:
         fn entry(summary: &FileSummary) -> FileEntryOf<'_> {
             FileEntry {
                 digest: None,
+                parsed: true,
                 summary: StoredSummary::of(summary),
                 summary_reads: Reads::Unknown,
+                pass1: None,
+                patches_builtins: false,
+                check_reads: None,
                 diags: StoredDiags::Borrowed(Vec::new()),
                 withheld: StoredDiags::Owned(Vec::new()),
                 functions: 3,
@@ -2045,7 +2095,7 @@ def run(points: list[Point], *args: int, **kwargs: str) -> dict[str, int]:
         assert!(read.summary.into_summary() == summaries[0]);
         let captured = || Captured {
             files: (summaries.iter())
-                .map(|s| (s.path.clone(), entry(s)))
+                .map(|s| (s.path.clone(), Kept::New(Box::new(entry(s)))))
                 .collect(),
             state: RunState {
                 files: Vec::new(),
@@ -2053,6 +2103,7 @@ def run(points: list[Point], *args: int, **kwargs: str) -> dict[str, int]:
                 elsewhere: StoredDiags::Owned(Vec::new()),
                 withheld_elsewhere: StoredDiags::Owned(Vec::new()),
                 shared_marks: Vec::new(),
+                library: EnvironmentReads::default(),
             },
         };
         let bodies = summaries.each_ref().map(|s| encode(&entry(s)).unwrap());
