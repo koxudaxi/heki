@@ -88,9 +88,10 @@ is not loaded, as for any other configuration error.
 - `refactor.rewrite.heki` code actions for the proven-safe size-dependent rewrites. A fix whose
   result would not parse is never offered, as `heki check --fix` refuses it.
 - A quick fix that appends `# heki: ignore[CODE]` to the line of any diagnostic, unless a comment
-  cannot go there (the line ends inside a string or with a `\` continuation), or the project sets
-  [`inline-suppressions = "report"`](configuration.md#reporting-every-inline-suppression), where
-  the comment would be a report.
+  cannot go there (the line ends inside a string or with a `\` continuation), or the project's
+  [`inline-suppressions`](configuration.md#denying-inline-suppressions) could make the comment a
+  report: it is `"report"`, or a table that denies `heki` with no allow table that allows the
+  comment everywhere (`tools` covering `heki`, no `scopes`, and `codes` naming the rule if given).
 - With [`report-unused-suppressions`](configuration.md#unused-suppressions), a quick fix that
   removes the codes of a suppression comment that suppressed nothing, or the whole comment when
   none is left.

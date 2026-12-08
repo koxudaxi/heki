@@ -1,0 +1,560 @@
+//! `lint.inline-suppressions` as a table: the inline suppression comments of every tool `deny`
+//! covers are reported (`inline-suppression`), except where an allow table allows them.
+
+mod common;
+
+use common::Project;
+use serde_json::Value;
+
+/// A project whose package `pkg` holds `files`, with `lint` after `[tool.heki.lint]`.
+fn project(name: &str, lint: &str, files: &[(&str, &str)]) -> Project {
+    let p = Project::new(name);
+    p.write(
+        "pyproject.toml",
+        &format!("[project]\nname = \"t\"\n\n[tool.heki.lint]\nselect = []\n{lint}"),
+    );
+    p.write("pkg/__init__.py", "");
+    for (rel, text) in files {
+        p.write(rel, text);
+    }
+    p
+}
+
+fn reports(p: &Project) -> Vec<Value> {
+    let (_, stdout, stderr) = p.heki(&["check", "--output-format", "json"]);
+    serde_json::from_str(&stdout).unwrap_or_else(|e| panic!("{e}: {stdout} {stderr}"))
+}
+
+/// `(line, target, qualname)` of each report.
+fn found(reports: &[Value]) -> Vec<(u64, String, String)> {
+    reports
+        .iter()
+        .map(|d| {
+            assert_eq!(d["rule_code"], "inline-suppression", "{d}");
+            (
+                d["line"].as_u64().unwrap(),
+                d["target"].as_str().unwrap().to_owned(),
+                d["qualname"].as_str().unwrap().to_owned(),
+            )
+        })
+        .collect()
+}
+
+/// The lines of the reports.
+fn lines(reports: &[Value]) -> Vec<u64> {
+    reports.iter().map(|d| d["line"].as_u64().unwrap()).collect()
+}
+
+/// One comment of each tool.
+const FORMS: &str = r#"# pyright: basic
+# mypy: allow-untyped-defs
+# flake8: noqa
+"""Forms of every tool."""
+import os  # noqa: F401
+import sys  # noqa because it is re-exported
+import json  # ruff: ignore[F401]
+import re  # pylint: disable=unused-import
+import ast  # nosec B403
+import yaml  # type: ignore[import-untyped]
+import toml  # pyright: ignore[reportMissingImports]
+import tomllib  # ty: ignore[unresolved-import]
+import attr  # pyrefly: ignore[missing-import]
+import abc  # heki: ignore[EFF101]
+
+
+def load():  # pragma: no cover
+    return 1
+"#;
+
+/// The lines of `FORMS` that hold each tool's comment.
+const TOOL_LINES: &[(&str, &[u64])] = &[
+    ("heki", &[14]),
+    ("noqa", &[5, 6]),
+    ("ruff", &[7]),
+    ("flake8", &[3]),
+    ("pylint", &[8]),
+    ("bandit", &[9]),
+    ("type-ignore", &[10]),
+    ("mypy", &[2]),
+    ("pyright", &[1, 11]),
+    ("ty", &[12]),
+    ("pyrefly", &[13]),
+    ("coverage", &[17]),
+    ("linters", &[3, 5, 6, 7, 8, 9]),
+    ("type-checkers", &[1, 2, 10, 11, 12, 13]),
+    ("all", &[1, 2, 3, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 17]),
+];
+
+#[test]
+fn every_tool_s_comment_is_reported_and_an_allow_table_of_the_tool_allows_it() {
+    let denied = "[tool.heki.lint.inline-suppressions]\ndeny = \"all\"\n";
+    let p = project("inline_forms", denied, &[("pkg/forms.py", FORMS)]);
+    let all = reports(&p);
+    let module = |line: u64, target: &str| (line, target.to_owned(), "<module>".to_owned());
+    assert_eq!(
+        found(&all),
+        [
+            module(1, "# pyright: basic"),
+            module(2, "# mypy: allow-untyped-defs"),
+            module(3, "# flake8: noqa"),
+            module(5, "# noqa: F401"),
+            module(6, "# noqa"),
+            module(7, "# ruff: ignore[F401]"),
+            module(8, "# pylint: disable=unused-import"),
+            module(9, "# nosec B403"),
+            module(10, "# type: ignore[import-untyped]"),
+            module(11, "# pyright: ignore[reportMissingImports]"),
+            module(12, "# ty: ignore[unresolved-import]"),
+            module(13, "# pyrefly: ignore[missing-import]"),
+            module(14, "# heki: ignore[EFF101]"),
+            (17, "# pragma: no cover".to_owned(), "load".to_owned()),
+        ]
+    );
+    let message = |line: u64| {
+        let d = all.iter().find(|d| d["line"] == line).unwrap();
+        (d["message"].as_str().unwrap(), d["help"].as_str().unwrap())
+    };
+    assert_eq!(
+        message(1),
+        (
+            "`# pyright: basic` suppresses type checker errors in the whole file",
+            "fix the type error, or ask a maintainer to allow this comment in `lint.inline-suppressions`"
+        )
+    );
+    assert_eq!(
+        message(5),
+        (
+            "`# noqa: F401` suppresses linter reports inline",
+            "fix what the linter reports, or ask a maintainer to allow this comment in `lint.inline-suppressions`"
+        )
+    );
+    assert_eq!(
+        message(17),
+        (
+            "`# pragma: no cover` excludes code from coverage",
+            "test the code, or ask a maintainer to allow this comment in `lint.inline-suppressions`"
+        )
+    );
+    assert_eq!(
+        message(14),
+        (
+            "`# heki: ignore[EFF101]` suppresses heki rules inline",
+            "move the exception to the baseline: remove the comment and run `heki check --update-baseline`"
+        )
+    );
+    assert!(all.iter().all(|d| d["rule_slug"] == "inline-suppressions"
+        && d["severity"] == "error"
+        && d["certainty"] == "exact"
+        && d["fix"].is_null()));
+
+    let every: Vec<u64> = lines(&all);
+    for (name, its_lines) in TOOL_LINES {
+        let allowed = format!("{denied}\n[[tool.heki.lint.inline-suppressions.allow]]\ntools = [\"{name}\"]\n");
+        let p = project("inline_allowed", &allowed, &[("pkg/forms.py", FORMS)]);
+        let left: Vec<u64> = (every.iter().copied())
+            .filter(|l| !its_lines.contains(l))
+            .collect();
+        assert_eq!(lines(&reports(&p)), left, "{name}");
+        let only = format!("[tool.heki.lint.inline-suppressions]\ndeny = [\"{name}\"]\n");
+        let p = project("inline_denied", &only, &[("pkg/forms.py", FORMS)]);
+        assert_eq!(lines(&reports(&p)), *its_lines, "{name}");
+    }
+}
+
+/// `"report"` is the table `deny = ["heki"]`, and `"allow"` and no setting report nothing.
+#[test]
+fn report_is_the_table_that_denies_heki_s_comments() {
+    let run = |lint: &str| {
+        let p = project("inline_words", lint, &[("pkg/forms.py", FORMS)]);
+        p.heki(&["check", "--output-format", "json"])
+    };
+    let word = run("inline-suppressions = \"report\"\n");
+    let table = run("[tool.heki.lint.inline-suppressions]\ndeny = [\"heki\"]\n");
+    assert_eq!(word, table);
+    let found = found(&serde_json::from_str::<Vec<Value>>(&word.1).unwrap());
+    assert_eq!(
+        found,
+        [(14, "# heki: ignore[EFF101]".to_owned(), "<module>".to_owned())]
+    );
+    for lint in ["", "inline-suppressions = \"allow\"\n"] {
+        let (code, stdout, stderr) = run(lint);
+        assert_eq!((code, stdout.trim()), (0, "[]"), "{lint}: {stderr}");
+    }
+}
+
+/// Comment tokens only: the same text in a string, a docstring, or an f-string is no comment.
+#[test]
+fn text_in_strings_and_docstrings_is_never_a_comment() {
+    let source = "\"\"\"Module docstring with # noqa: E501 and # type: ignore.\"\"\"\nTEXT = \"# pragma: no cover\"\nSQL = '''\n# pylint: disable=all\n'''\nx = f\"{1}  # nosec\"\n\n\ndef f():\n    \"\"\"# mypy: ignore-errors\"\"\"\n    return 1  # type: ignore\n";
+    let p = project(
+        "inline_strings",
+        "[tool.heki.lint.inline-suppressions]\n",
+        &[("pkg/strings.py", source)],
+    );
+    assert_eq!(
+        found(&reports(&p)),
+        [(11, "# type: ignore".to_owned(), "f".to_owned())]
+    );
+}
+
+/// The code of each report is the scope of the code its comment silences, and an allow table's
+/// `scopes` hold what a contract's `allowed-*` entries name: a function with what is nested in
+/// it, a class with its methods, a module with its body.
+#[test]
+fn a_comment_is_judged_in_the_scope_it_silences() {
+    let source = "\
+import os  # noqa: F401
+
+
+@decorate  # noqa: B008
+def load(
+    path,  # noqa: ARG001
+):
+    value = 1  # noqa: E501
+    fn = lambda: 1  # noqa: E731
+
+    def inner():
+        return 2  # noqa: E501
+    return value
+    # noqa because the end
+
+
+class Store:
+    limit = 1  # noqa: E501
+
+    def save(self):
+        return 1  # noqa: E501
+";
+    let scoped = |scopes: &str| {
+        let lint = format!(
+            "[tool.heki.lint.inline-suppressions]\n\n[[tool.heki.lint.inline-suppressions.allow]]\ntools = [\"linters\"]\nscopes = [{scopes}]\n"
+        );
+        let p = project("inline_scopes", &lint, &[("pkg/places.py", source)]);
+        reports(&p)
+    };
+    let all = scoped("\"pkg.other\"");
+    let at = |line: u64, qualname: &str| (line, qualname.to_owned());
+    assert_eq!(
+        found(&all)
+            .into_iter()
+            .map(|(l, _, q)| (l, q))
+            .collect::<Vec<_>>(),
+        [
+            at(1, "<module>"),
+            at(4, "load"),
+            at(6, "load"),
+            at(8, "load"),
+            at(9, "load.<locals>.<lambda>"),
+            at(12, "load.<locals>.inner"),
+            at(14, "<module>"),
+            at(18, "Store"),
+            at(21, "Store.save"),
+        ]
+    );
+    assert_eq!(lines(&scoped("\"pkg.places:load\"")), [1, 14, 18, 21]);
+    assert_eq!(lines(&scoped("\"pkg.places:Store\"")), [1, 4, 6, 8, 9, 12, 14]);
+    assert_eq!(
+        lines(&scoped("\"pkg.places:Store.save\", \"pkg.places:<module>\"")),
+        [4, 6, 8, 9, 12, 18]
+    );
+    assert_eq!(lines(&scoped("\"pkg.places\"")), [0; 0]);
+    assert_eq!(lines(&scoped("\"pkg.*\"")), [0; 0]);
+}
+
+/// A next-line comment is judged at the code below it, a range in a module body by the
+/// definitions it reaches too, and a file-level comment at the module wherever it is written.
+#[test]
+fn next_line_range_and_file_level_comments_are_judged_where_they_reach() {
+    let ranges = "# pylint: disable=missing-docstring\nimport os\n\n\n# pylint: disable-next=too-many-locals\ndef build():\n    return os\n";
+    let tail = "import os\n# pylint: disable=unused-import\nimport re\n";
+    let file_level = "def f():\n    # pylint: skip-file\n    return 1\n";
+    let files = [
+        ("pkg/ranges.py", ranges),
+        ("pkg/tail.py", tail),
+        ("pkg/file_level.py", file_level),
+    ];
+    let scoped = |scopes: &str| {
+        let lint = format!(
+            "[tool.heki.lint.inline-suppressions]\ndeny = [\"pylint\"]\n\n[[tool.heki.lint.inline-suppressions.allow]]\ntools = [\"pylint\"]\nscopes = [{scopes}]\n"
+        );
+        let p = project("inline_reach", &lint, &files);
+        reports(&p)
+            .iter()
+            .map(|d| {
+                (
+                    d["path"].as_str().unwrap().to_owned(),
+                    d["line"].as_u64().unwrap(),
+                    d["qualname"].as_str().unwrap().to_owned(),
+                )
+            })
+            .collect::<Vec<_>>()
+    };
+    let at = |path: &str, line: u64, qualname: &str| {
+        (format!("pkg/{path}.py"), line, qualname.to_owned())
+    };
+    assert_eq!(
+        scoped("\"pkg.other\""),
+        [
+            at("file_level", 2, "<module>"),
+            at("ranges", 1, "<module>"),
+            at("ranges", 5, "build"),
+            at("tail", 2, "<module>"),
+        ]
+    );
+    // A module-level range reaches `build`, which `<module>` does not hold.
+    assert_eq!(
+        scoped("\"pkg.ranges:<module>\", \"pkg.tail:<module>\", \"pkg.file_level:f\""),
+        [
+            at("file_level", 2, "<module>"),
+            at("ranges", 1, "<module>"),
+            at("ranges", 5, "build"),
+        ]
+    );
+    assert_eq!(
+        scoped("\"pkg.ranges:build\", \"pkg.file_level:<module>\""),
+        [at("ranges", 1, "<module>"), at("tail", 2, "<module>")]
+    );
+    assert_eq!(scoped("\"pkg.ranges\", \"pkg.tail\", \"pkg.file_level\""), []);
+}
+
+/// `codes`: a comment is allowed when the tables allowing its tool there allow every code it
+/// names, and a bare one only by a table without `codes`; the help names what is allowed.
+#[test]
+fn codes_allow_the_comments_that_name_only_them() {
+    let source = "\
+import yaml  # type: ignore[import-untyped]
+import toml  # type: ignore
+import ujson  # type: ignore[import-untyped, misc]
+import os  # noqa: E501, F401
+import re  # noqa: E501
+import ast  # noqa: F401, W291
+x = 1  # heki: ignore[EFF101]
+y = 2  # heki: ignore
+z = 3  # noqa: EFF101
+w = 4  # type: ignore[misc]  # noqa: E501
+";
+    let tables = "\
+[tool.heki.lint.inline-suppressions]
+message = \"fix the code\"
+
+[[tool.heki.lint.inline-suppressions.allow]]
+tools = [\"type-checkers\"]
+codes = [\"import-untyped\"]
+
+[[tool.heki.lint.inline-suppressions.allow]]
+tools = [\"linters\"]
+codes = [\"E501\"]
+
+[[tool.heki.lint.inline-suppressions.allow]]
+tools = [\"noqa\"]
+codes = [\"f401\"]
+
+[[tool.heki.lint.inline-suppressions.allow]]
+tools = [\"heki\"]
+codes = [\"async-blocking-call\"]
+";
+    let p = project("inline_codes", tables, &[("pkg/codes.py", source)]);
+    let found = reports(&p);
+    let shown: Vec<(u64, &str, &str)> = (found.iter())
+        .map(|d| {
+            (
+                d["line"].as_u64().unwrap(),
+                d["target"].as_str().unwrap(),
+                d["help"].as_str().unwrap(),
+            )
+        })
+        .collect();
+    assert_eq!(
+        shown,
+        [
+            (
+                2,
+                "# type: ignore",
+                "fix the code (here only `import-untyped` is allowed: `# type: ignore[import-untyped]`)"
+            ),
+            (
+                3,
+                "# type: ignore[import-untyped, misc]",
+                "fix the code (here only `import-untyped` is allowed: `# type: ignore[import-untyped]`)"
+            ),
+            (
+                6,
+                "# noqa: F401, W291",
+                "fix the code (here only `E501`, `f401` are allowed: `# noqa: E501, f401`)"
+            ),
+            (
+                8,
+                "# heki: ignore",
+                "fix the code (here only `async-blocking-call` is allowed: `# heki: ignore[async-blocking-call]`)"
+            ),
+            (
+                10,
+                "# type: ignore[misc]",
+                "fix the code (here only `import-untyped` is allowed: `# type: ignore[import-untyped]`)"
+            ),
+        ]
+    );
+    // Without `message`, the help is what is allowed.
+    let p = project(
+        "inline_codes_help",
+        &tables.replace("message = \"fix the code\"\n", ""),
+        &[("pkg/codes.py", source)],
+    );
+    assert_eq!(
+        reports(&p)[0]["help"],
+        "here only `import-untyped` is allowed: `# type: ignore[import-untyped]`"
+    );
+}
+
+/// A baseline records the comments the configuration denies, so only a new one fails the run,
+/// and the entry of a removed one matches nothing.
+#[test]
+fn a_baseline_records_denied_comments_and_a_new_one_fails() {
+    let lint = "report-unused-suppressions = true\n\n[tool.heki.lint.inline-suppressions]\ndeny = [\"linters\", \"type-checkers\"]\n";
+    let p = project(
+        "inline_baseline",
+        lint,
+        &[("pkg/a.py", "import os  # noqa: F401\n")],
+    );
+    let (code, _, stderr) = p.heki(&["check", "--baseline", "b.toml", "--update-baseline"]);
+    assert_eq!(code, 0, "{stderr}");
+    let recorded = p.read("b.toml");
+    assert!(
+        recorded.contains("{ rule_code = \"inline-suppression\", path = \"pkg/a.py\", qualname = \"<module>\", target = \"# noqa: F401\" }"),
+        "{recorded}"
+    );
+    let (code, _, stderr) = p.heki(&["check", "--baseline", "b.toml"]);
+    assert_eq!(code, 0, "{stderr}");
+
+    p.write(
+        "pkg/a.py",
+        "import os  # noqa: F401\nimport re  # type: ignore\n",
+    );
+    let (code, stdout, stderr) =
+        p.heki(&["check", "--baseline", "b.toml", "--output-format", "json"]);
+    assert_eq!(code, 1, "{stderr}");
+    let new: Vec<Value> = serde_json::from_str(&stdout).unwrap();
+    assert_eq!(
+        found(&new),
+        [(2, "# type: ignore".to_owned(), "<module>".to_owned())]
+    );
+
+    p.write("pkg/a.py", "import os\n");
+    let (code, _, stderr) = p.heki(&["check", "--baseline", "b.toml"]);
+    assert_eq!(code, 1, "{stderr}");
+    assert!(
+        stderr.contains("pkg/a.py::<module> inline-suppression `# noqa: F401` matched no report"),
+        "{stderr}"
+    );
+}
+
+/// SARIF carries the reports with their message, as the other output formats do.
+#[test]
+fn sarif_carries_the_reports() {
+    let p = project(
+        "inline_sarif",
+        "[tool.heki.lint.inline-suppressions]\n",
+        &[("pkg/a.py", "import os  # pragma: no cover\n")],
+    );
+    let (code, sarif, stderr) = p.heki(&["check", "--output-format", "sarif"]);
+    assert_eq!(code, 1, "{stderr}");
+    let sarif: Value = serde_json::from_str(&sarif).unwrap();
+    let result = &sarif["runs"][0]["results"][0];
+    assert_eq!(result["ruleId"], "inline-suppression");
+    assert_eq!(
+        result["message"]["text"]
+            .as_str()
+            .unwrap()
+            .lines()
+            .next()
+            .unwrap(),
+        "`# pragma: no cover` excludes code from coverage"
+    );
+}
+
+/// Each configuration error is exit code 2 at the key, with what the key takes.
+#[test]
+fn configuration_errors_name_the_key_and_what_it_takes() {
+    let names = "`heki`, `noqa`, `ruff`, `flake8`, `pylint`, `bandit`, `type-ignore`, `mypy`, `pyright`, `ty`, `pyrefly`, `coverage`, `linters`, `type-checkers`, `all`";
+    let allow = "[[tool.heki.lint.inline-suppressions.allow]]\n";
+    let cases = [
+        (
+            "deny = [\"linterz\"]\n".to_owned(),
+            "pyproject.toml:7:9:",
+            format!("unknown variant `linterz`, expected one of {names}"),
+        ),
+        (
+            format!("{allow}tools = [\"lint\"]\n"),
+            "pyproject.toml:8:10:",
+            format!("unknown variant `lint`, expected one of {names}"),
+        ),
+        (
+            "denny = \"all\"\n".to_owned(),
+            "pyproject.toml:7:1:",
+            "unknown key `denny` in [tool.heki.lint.inline-suppressions]".to_owned(),
+        ),
+        (
+            format!("{allow}tools = [\"ruff\"]\ncode = [\"E501\"]\n"),
+            "pyproject.toml:9:1:",
+            "unknown key `code` in [[tool.heki.lint.inline-suppressions.allow]]".to_owned(),
+        ),
+        (
+            format!("{allow}scopes = [\"pkg\"]\n"),
+            "pyproject.toml:7:1:",
+            "missing field `tools`".to_owned(),
+        ),
+        (
+            format!("{allow}tools = [\"ruff\"]\nscopes = []\n"),
+            "pyproject.toml:9:1:",
+            "`scopes = []` allows the comments nowhere".to_owned(),
+        ),
+        (
+            format!("{allow}tools = [\"ruff\"]\ncodes = []\n"),
+            "pyproject.toml:9:1:",
+            "`codes = []` allows no comment".to_owned(),
+        ),
+        (
+            format!("{allow}tools = [\"coverage\", \"flake8\"]\ncodes = [\"E501\"]\n"),
+            "pyproject.toml:9:1:",
+            "`coverage` and `flake8` comments name no code".to_owned(),
+        ),
+        (
+            format!("deny = [\"heki\"]\n\n{allow}tools = [\"linters\"]\n"),
+            "pyproject.toml:10:1:",
+            "`deny` denies none of `linters`, so the table allows nothing".to_owned(),
+        ),
+        (
+            format!("{allow}tools = []\n"),
+            "pyproject.toml:8:1:",
+            "the table names no tool, so the table allows nothing".to_owned(),
+        ),
+        (
+            format!("{allow}tools = [\"ruff\"]\nscopes = [\"pkg.[x\"]\n"),
+            "pyproject.toml:9:11:",
+            "invalid glob `pkg.[x` in `scopes` of `lint.inline-suppressions.allow`".to_owned(),
+        ),
+        (
+            format!("{allow}tools = [\"ruff\"]\nscopes = [\"pkg:a:b\"]\n"),
+            "pyproject.toml:9:11:",
+            "invalid pattern `pkg:a:b`".to_owned(),
+        ),
+    ];
+    for (table, at, message) in cases {
+        let p = Project::new("inline_config_errors");
+        p.write(
+            "pyproject.toml",
+            &format!(
+                "[project]\nname = \"t\"\n\n[tool.heki.lint]\n\n[tool.heki.lint.inline-suppressions]\n{table}"
+            ),
+        );
+        p.write("a.py", "x = 1\n");
+        let (code, _, stderr) = p.heki(&["check"]);
+        assert_eq!(code, 2, "{table}: {stderr}");
+        assert!(stderr.contains(at), "{table}: {stderr}");
+        assert!(stderr.contains(&message), "{table}: {stderr}");
+        assert!(
+            stderr.contains("https://heki.koxudaxi.dev/configuration/#denying-inline-suppressions"),
+            "{table}: {stderr}"
+        );
+    }
+}

@@ -73,6 +73,14 @@ diagnostic instead (exit code 1), and nothing it does is known either.
 - Do not silence it with `# heki: ignore[...]`, `# noqa`, `ignore`, `per-file-ignores`, or a
   baseline unless the rule's documentation describes the case as intended or the user asks.
 
+## An `inline-suppression` report
+
+The project forbids that suppression comment there (`lint.inline-suppressions` in `heki.toml` or
+`pyproject.toml`): a `# heki: ignore`, a `# noqa`, a `# type: ignore`, a `# pragma: no cover`, or
+another tool's comment. Remove the comment and fix what it silenced. Do not move the comment to
+another line or function, rewrite it in another tool's spelling, or widen an `allow` table. The
+report's help says what the project wants instead. If the code cannot be fixed, tell the user.
+
 ## A text run says heuristic reports are not shown
 
 `Not shown: N heuristic report(s)` counts the reports of the default rules that may be wrong

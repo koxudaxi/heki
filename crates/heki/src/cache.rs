@@ -1772,16 +1772,7 @@ mod tests {
         wrap: &dyn Fn(Value) -> Vec<Value>,
         out: &mut Vec<(String, Candidates)>,
     ) {
-        let known = SAMPLES.iter().find(|(p, ..)| *p == path);
-        let pairs = known.map_or_else(
-            || values(schema),
-            |(_, a, b)| {
-                vec![(
-                    serde_json::from_str(a).unwrap(),
-                    serde_json::from_str(b).unwrap(),
-                )]
-            },
-        );
+        let pairs = values(schema);
         if !pairs.is_empty() {
             let mut candidates = Vec::new();
             for (a, b) in pairs {
@@ -1841,10 +1832,6 @@ mod tests {
         }
     }
 
-    /// Two values, as JSON, of the keys whose words the schema does not list.
-    const SAMPLES: &[(&str, &str, &str)] =
-        &[(".lint.inline-suppressions<1>", "\"allow\"", "\"report\"")];
-
     /// The leaves the walk cannot set, by path or by form, each with why their keys are shown
     /// elsewhere.
     const UNSET: &[(&str, &str)] = &[
@@ -1853,8 +1840,8 @@ mod tests {
             "a table that holds itself: its keys are walked where the schema first inlines it",
         ),
         (
-            ".lint.inline-suppressions<0>",
-            "one word: the pair of `SAMPLES` sets the key",
+            ".lint.inline-suppressions<1>.deny<0>",
+            "the one word `\"all\"`: the list form beside it sets the key",
         ),
     ];
 

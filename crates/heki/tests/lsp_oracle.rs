@@ -4252,13 +4252,22 @@ fn steps_unused_suppressions() -> Vec<Step> {
     ]
 }
 
+/// A module with a `# type: ignore[import-untyped]` in `load`.
+const INL_IO: &str = "import json\n\n\ndef load(path):\n    import yaml  # type: ignore[import-untyped]\n    return yaml\n\n\ndef save(path):\n    return json\n";
+const INL_IO_MOVED: &str = "import json\n\n\ndef load(path):\n    import yaml\n    return yaml\n\n\ndef save(path):\n    import yaml  # type: ignore[import-untyped]\n    return json\n";
+
 /// `inline-suppressions = "report"`: a comment that suppresses a heki rule is a report of its own,
-/// and the report it hides stays hidden.
+/// and the report it hides stays hidden. Then a table that denies every tool's comments and
+/// allows `import-untyped` in one function: a type checker's comment is reported only outside
+/// it, as it moves and as the function is renamed.
 fn steps_inline_suppressions() -> Vec<Step> {
     let reporting = CONFIG.replacen(
         "[tool.heki.lint]\n",
         "[tool.heki.lint]\ninline-suppressions = \"report\"\n",
         1,
+    );
+    let denying = format!(
+        "{CONFIG}\n[tool.heki.lint.inline-suppressions]\ndeny = \"all\"\n\n[[tool.heki.lint.inline-suppressions.allow]]\nscopes = [\"pkg.inl_io:load\"]\ntools = [\"type-checkers\"]\ncodes = [\"import-untyped\"]\n"
     );
     let suppressed = EXACT_USE.replace("b.fetch(\"u\")\n", "b.fetch(\"u\")  # noqa: EFF101\n");
     vec![
@@ -4277,6 +4286,29 @@ fn steps_inline_suppressions() -> Vec<Step> {
         )
         .present(&[("pkg/exact_use.py", "EFF101")])
         .absent(&[("pkg/exact_use.py", "inline-suppression")]),
+        Step::new(
+            "a table denies every comment but `import-untyped` in `load`, where the comment is",
+            vec![
+                Action::Configure(denying),
+                Action::Create("pkg/inl_io.py", INL_IO.to_owned()),
+            ],
+        )
+        .absent(&[("pkg/inl_io.py", "inline-suppression")]),
+        Step::new(
+            "the comment moves to another function",
+            vec![save("pkg/inl_io.py", INL_IO_MOVED)],
+        )
+        .present(&[("pkg/inl_io.py", "inline-suppression")]),
+        Step::new(
+            "it is back in the function, which is renamed",
+            vec![save("pkg/inl_io.py", &INL_IO.replace("def load", "def read"))],
+        )
+        .present(&[("pkg/inl_io.py", "inline-suppression")]),
+        Step::new(
+            "the function has its name again",
+            vec![save("pkg/inl_io.py", INL_IO)],
+        )
+        .absent(&[("pkg/inl_io.py", "inline-suppression")]),
     ]
 }
 
