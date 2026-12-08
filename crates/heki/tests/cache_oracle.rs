@@ -429,7 +429,7 @@ fn a_cached_run_on_one_thread_prints_what_a_run_with_no_cache_prints() {
 
 /// A warm run stops analyzing again past its limit and analyzes the whole project: the output
 /// is the same. A new declaration in a module other files read is seen before the kept
-/// analysis is restored.
+/// analysis is restored, and more changed files than the limit before they are parsed.
 #[test]
 fn a_change_reaching_more_files_than_the_limit_analyzes_the_whole_project() {
     let p = project("cache_oracle_limit");
@@ -467,6 +467,18 @@ fn a_change_reaching_more_files_than_the_limit_analyzes_the_whole_project() {
     );
     assert_eq!((code, out, err), cold);
     assert!(!packs(&cache).is_empty());
+    // More changed files than the limit: the run decides before it parses them.
+    for i in [1, 2] {
+        p.write(
+            &format!("pkg/leaf_{i}.py"),
+            &format!("{}# a note\n", leaf(i)),
+        );
+    }
+    let (_, _, err) = run("1");
+    assert!(
+        err.contains("heki cache: cold (the change reaches too many files)"),
+        "{err}"
+    );
 }
 
 /// A refresh that reaches more files than the kept analysis foresaw stops at the limit, and the

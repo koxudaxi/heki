@@ -94,33 +94,36 @@ fn unchanged(
     }
 }
 
-/// The files the edits since a kept run of `files` would have a warm run analyze again, as far
-/// as the files' glances tell before any entry is read: each changed, new, or gone file, and
-/// for each whose pass 1 changed or that is gone, the files whose summaries read its module.
-/// A body edit can change the module's completed declarations too: the refresh limit stops
-/// that reach.
-fn foreseen_reach(
+/// Whether the edits since a kept run of `files` would have a warm run analyze again more than
+/// `limit` files, as far as the files' glances tell before any entry is read: each changed, new,
+/// or gone file, and for each whose pass 1 changed or that is gone, the files whose summaries
+/// read its module. A body edit can change the module's completed declarations too: the
+/// refresh limit stops that reach. The changed files are parsed only when they alone stay
+/// within the limit.
+fn foreseen_past(
     files: &[FileAt<'_>],
     texts: &FxHashMap<&Path, &str>,
     digests: &FxHashMap<&Path, String>,
     unread_now: &FxHashSet<&Path>,
     env: &ProjectEnv,
-) -> usize {
+    limit: usize,
+) -> bool {
     let listed: FxHashSet<&Path> = files.iter().map(|at| at.path.as_path()).collect();
     let new = (digests.keys().chain(unread_now))
         .filter(|path| !listed.contains(**path))
         .count();
-    let changed: usize = (files.par_iter())
+    let changed: Vec<&FileAt<'_>> = (files.iter())
+        .filter(|at| !unchanged(&at.path, at.glance.digest.as_deref(), digests, unread_now))
+        .collect();
+    if new + changed.len() > limit {
+        return true;
+    }
+    let reached: usize = (changed.into_par_iter())
         .map(|at| {
             let path = at.path.as_path();
             let Glance {
-                digest,
-                structure,
-                readers,
+                structure, readers, ..
             } = &at.glance;
-            if unchanged(path, digest.as_deref(), digests, unread_now) {
-                return 0;
-            }
             let reached = 1 + *readers as usize;
             let Some(text) = texts.get(path) else {
                 return reached;
@@ -142,7 +145,7 @@ fn foreseen_reach(
             if now == Some(*structure) { 1 } else { reached }
         })
         .sum();
-    new + changed
+    new + reached > limit
 }
 
 /// Test hook: the re-analyses a warm run may make before it analyzes the whole project
@@ -211,7 +214,14 @@ pub(crate) fn warm(run: &WarmRun<'_>, sources: &mut ProjectSources) -> Result<Fi
     // more files than it may analyze again.
     let limit = refresh_limit(state.files.len());
     if let Some(limit) = limit
-        && foreseen_reach(&state.files, &texts, &digests, &unread_now, &env) > limit.files
+        && foreseen_past(
+            &state.files,
+            &texts,
+            &digests,
+            &unread_now,
+            &env,
+            limit.files,
+        )
     {
         return Err("the change reaches too many files".into());
     }
