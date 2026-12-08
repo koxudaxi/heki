@@ -1860,7 +1860,7 @@ ends with a note on stderr counting the reports that would fail it and are not s
 before finishing.
 
 ```console
-$ heki check --touched app/users.py --output-format json
+$ heki check --touched app/users.py
 ```
 
 Or compare with the run before the edit: record the findings once in a baseline outside the
@@ -1868,31 +1868,39 @@ project, and each check with it reports only the new ones.
 
 ```console
 $ heki check --baseline /tmp/heki-before.toml --update-baseline   # before the first edit
-$ heki check --baseline /tmp/heki-before.toml --output-format json   # after each edit
+$ heki check --baseline /tmp/heki-before.toml                       # after each edit
 ```
 
 ## After an edit: `heki check`
 
 A typical instruction for the agent:
 
-> After changing Python files, run `heki check --touched <the files you changed> --output-format
-> json` in the project: it shows the diagnostics whose `path` or a `related[].path` is a file you
-> changed. For each, read its `help` and `heki rule <rule_code>`, follow `related` to the root
-> cause, and fix it there. A diagnostic whose `certainty` is `heuristic` can be wrong about the
-> code: confirm what its message says before changing anything. Apply `heki check --fix` for the
-> safe rewrites. Never silence a diagnostic with `# heki: ignore` unless the rule's documentation
-> describes the case as intended. When unsure, run `heki check --generate-prompt "<question>"`.
-> Before you finish, run `heki check` on the whole project (with `--baseline` when it has one):
-> `--touched` is for the loop while editing, and a change can cause a report in a file you did
-> not touch.
+> After changing Python files, run `heki check --touched <the files you changed>` in the
+> project: it shows the diagnostics in a file you changed or with a `related` line in one. For
+> each, follow its `related` lines to the root cause, and fix it there as its `help` line says
+> (`heki rule <CODE>` explains the rule). A diagnostic marked heuristic
+> (`[warning, heuristic]` or `[error, heuristic]`) can be wrong about the code: confirm what its
+> message says before changing anything. Apply `heki check --fix` for the safe rewrites. Never
+> silence a diagnostic with `# heki: ignore` unless the rule's documentation describes the case
+> as intended. When unsure, run `heki check --generate-prompt "<question>"`. Before you finish,
+> run `heki check` on the whole project (with `--baseline` when it has one): `--touched` is for
+> the loop while editing, and a change can cause a report in a file you did not touch.
 
 ```console
-$ heki check --touched app/users.py app/api.py --output-format json
+$ heki check --touched app/users.py app/api.py
 ```
 
 The configuration decides which rules run. `--heuristic` also shows the heuristic reports of the
 default rules, which can be wrong about the code.
 
+The text output is the one to read after an edit. Each report shows its severity and tier: an
+exact one `[error]` or `[warning]`, a heuristic one `[error, heuristic]` or
+`[warning, heuristic]`, and the summary line counts the heuristic ones. Below it are the `related`
+lines of the call chain and the `help` line ([Read a diagnostic](https://heki.koxudaxi.dev/getting-started/#read-a-diagnostic)).
+In GitHub Actions the default format is `github`, without the help: pass `--output-format full`.
+
+Use `--output-format json` when the agent needs a field the text leaves out (`sites`,
+`unresolved_sites`, `evidence`, `blocker`, a `fix`'s byte spans) or a program reads the output.
 Each diagnostic has:
 
 | Field | Content |
@@ -2086,6 +2094,56 @@ go around a wall either ([review checklist](https://heki.koxudaxi.dev/coding-age
 contracts' reports. Use it only when you want that, and record today's findings in the baseline
 first, so that only new ones fail. The [starter recipe](https://heki.koxudaxi.dev/adoption/#walls-for-a-team-or-a-coding-agent) has the whole file.
 
+A project of any domain can start from three walls: each package entered only through its
+`__init__.py`, process and sleep calls kept in one wrapper module, and a core that neither blocks
+nor reads the clock or a random value through the calls heki tags
+([Values that change from run to run](https://heki.koxudaxi.dev/contracts/effects/#values-that-change-from-run-to-run)
+lists them and the forms left out, such as `time.localtime()`). Replace `app` and the names with
+yours, and record what already crosses the walls with `heki check --update-baseline`. A baseline
+that exists already refuses the new findings: delete it and record it again
+([Ratchet baselines](https://heki.koxudaxi.dev/adoption/#ratchet-baselines)).
+
+```toml
+# heki.toml
+baseline = "heki-baseline.toml"
+
+[[import-boundaries]]   # experimental
+name = "package-entries"
+entry-packages = ["app.billing", "app.shipping"]
+forbidden-imports = ["<private>"]
+message = "import what the package's __init__.py exports, and export a name there before using it outside"
+fail = true
+
+[[call-owners]]
+name = "process-and-sleep"
+targets = ["time.sleep", "subprocess.*"]
+allowed-callers = ["app.system:*"]
+message = "run commands with app.system.run_command() and wait with app.system.wait()"
+fail = true
+
+[[effect-boundaries]]
+name = "core-is-pure"
+scopes = ["app.core.*"]
+forbid = ["blocking", "nondeterminism"]
+message = "pass the time and the data in as arguments: app.core computes, its callers do the I/O"
+fail = true
+```
+
+- `entry-packages` lets the rest of the project import `app.billing` and the names its
+  `__init__.py` binds, not `app.billing.charges`
+  ([Packages entered through their `__init__`](https://heki.koxudaxi.dev/contracts/imports/#packages-entered-through-their-__init__)).
+  `<private>` keeps each module whose name starts with an underscore to its package
+  ([Private modules](https://heki.koxudaxi.dev/contracts/imports/#private-modules)).
+- `subprocess.*` names every function and class of the module, `subprocess.Popen` too.
+  `app.system:*` names what `app.system` defines, not the modules below it
+  ([How contracts apply](https://heki.koxudaxi.dev/contracts/#how-contracts-apply)). A legacy
+  API goes into a contract the same way, with its replacement in the `message`
+  ([Stop new calls of a legacy API](https://heki.koxudaxi.dev/adoption/#stop-new-calls-of-a-legacy-api)).
+- `blocking` covers the network, the database, files, subprocesses, lock waits, and `sleep`, and
+  `nondeterminism` the clock and random values ([`effect-boundaries`](https://heki.koxudaxi.dev/contracts/effects/#effect-boundaries)).
+  A core function that calls `app.system.wait()` is still reported: `call-owners` decides who
+  may call `time.sleep`, and the boundary what the core may reach.
+
 ### Keep the walls thin
 
 Three layers carry the checks, and only the last one is written by hand:
@@ -2104,6 +2162,12 @@ architectural intent, and an agent that copies every one of them, or every exist
 caller, or import into an `allowed-*` list, writes today's debt into the architecture. Declare the
 wall the team wants, and record what already crosses it in a [Ratchet baseline](https://heki.koxudaxi.dev/adoption/#ratchet-baselines),
 so that the old violations can only shrink and a new one fails at once.
+
+The old violations go to the baseline file, which `CODEOWNERS` protects, not to inline comments.
+An agent copies the suppression comments it sees into new code.
+[`inline-suppressions = "report"`](https://heki.koxudaxi.dev/configuration/#reporting-every-inline-suppression) reports
+every such comment, and `heki check --report-suppressed <PATH>` lists the reports they hide
+([Auditing inline suppressions](https://heki.koxudaxi.dev/adoption/#auditing-inline-suppressions)).
 
 To stop agents from copying a legacy API into new code, see
 [Stop new calls of a legacy API](https://heki.koxudaxi.dev/adoption/#stop-new-calls-of-a-legacy-api).
@@ -2404,13 +2468,16 @@ $ heki check --output-format-json-schema generate-prompt
 The repository publishes an [Agent Skill](https://agentskills.io/specification) at
 [`skills/heki/`](https://github.com/koxudaxi/heki/tree/main/skills/heki) for skills-compatible
 coding agents. It is the routine of this page after an edit, short enough to read each time it
-runs: `heki check --output-format json` on the project, the diagnostics the edit caused,
-`related` and `heki rule <CODE>` to find the root cause, `heuristic` reports confirmed before
-acting on them, and only the fixes heki proves safe. `heki inspect` and
-`heki check --generate-prompt` are for when a function or a diagnostic is in question. Its
-`SKILL.md` links this page, and its `references/` hold the output fields, what to do when a
-command does not behave as expected, a playbook for adopting heki in a repository, and the
-protocol for drafting and changing contracts.
+runs: `heki check --touched` with the edited files in the text output, the `related` lines and
+the `help` to find the root cause, heuristic reports confirmed before acting on them, only the
+fixes heki proves safe, and `heki check` on the whole project before finishing.
+`--output-format json`, `heki rule <CODE>`, and `heki inspect` are for when structured fields
+are needed, and `heki check --generate-prompt` for when a diagnostic is unclear. Its `SKILL.md`
+links this page, and its `references/` hold the output fields, what to do when a command does
+not behave as expected, a playbook for adopting heki in a repository, the protocol for drafting
+and changing contracts, and an upkeep pass of the walls. The pass runs only when a person asks
+for it. It removes contract entries and baseline entries that are proved unused, edits no Python
+file, and ends `clean`, `changed`, or `blocked`.
 
 The skill is experimental: its wording, when agents load it, and the install commands can change
 as the agents evolve.
