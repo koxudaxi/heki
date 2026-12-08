@@ -8,6 +8,31 @@ that need an action from you under "Breaking changes", with the steps. After rai
 version, run `heki baseline upgrade` once
 ([After upgrading heki](docs/adoption.md#after-upgrading-heki)).
 
+## [0.26.0] - 2026-12-08
+
+### Breaking changes
+
+- A group (`<project>`, `<private>`, `<stdlib>` and the others) in `importers`, in `exempt-importers`, or on the importing side of an `ignored-imports` pair of `import-boundaries` is now a configuration error that names the entry and says that groups are only valid for imported modules. Before, such an entry matched nothing, so the contract judged nothing without a word. Name the importing modules by a module or a glob (`"pkg.views"`, `"pkg.views.*"`) instead. The arrow form of an `ignored-imports` pair (`"pkg.cli -> pkg.db"`) still reads (#1602, #1591).
+
+### Added
+
+- `import-boundaries` takes `entry-packages`, a list of packages that the rest of the project enters only through their `__init__.py`. An import of a module below a listed package by an importer outside the package is reported under `IMP201`, and with `module-reads = "report"` so is a read of such a module by value. A report reads `` `app.billing.charges` while `app.shipping.orders` loads, inside `app.billing`, which is entered through `app.billing` only ``. The package's own modules import each other freely, a nested entry package is entered through itself, and a glob (`"app.domain.*"`) makes every package below a layer an entry package. Test modules are not judged, imports under `TYPE_CHECKING` count only with `type-checking = "report"`, and with `reach` only the importer's own imports are judged, as for `<private>`. `allowed-imports`, `ignored-imports` and `exempt-importers` carve imports out as they do for `forbidden-imports`. An entry that names no package with a module below it is an unmatched contract entry. A group or a `module:name` in the key is a configuration error (#1601).
+- `forbid = ["nondeterminism"]` on `effect-boundaries`: the boundary reports, under `EFF201`, a call that gives a value that changes from run to run. The catalog tags the clock of the standard library (`time.time`, `time.monotonic`, `time.perf_counter`, `datetime.datetime.now`, `datetime.date.today`, `uuid.uuid1` and the others of their kind) and its random values (the functions of `random` that draw from its hidden generator, `random.SystemRandom`, the functions of `secrets` that draw, `os.urandom`, `uuid.uuid4`). A seeded `random.Random(seed)` and the calls that are deterministic in their arguments (`uuid.uuid5`) are not tagged. The report names the call and says "reads the clock" or "draws a random value". There is one report per scope function, with `nondeterminism` as its baseline target, as for `reads-environment` (#1600).
+- `nondeterminism = "clock" | "random" | false` on `[[tool.heki.ecosystem]]`: a library call (`pendulum.now`) joins the tagged calls, and `false` takes a built-in one off (#1600).
+- `ignored-imports` of `import-boundaries` takes a pair as a table, `{ importer = "pkg.cli", imported = "pkg.db" }`, beside the `"pkg.cli -> pkg.db"` form, which stays. A group with a reason may hold such tables, and a report names the table in its inline form. A table with another key, with a missing, empty or non-string side, or an entry that is neither a string nor a table is a configuration error (#1602, #1591).
+- `heki inspect` accepts `module:Class.method` and `module:function`, the form that snapshot keys and contract scopes use, as the same function as the dotted name (#1607, #467).
+
+### Changed
+
+- `heki check` spends less time in the rules phase. The soundness analysis shares the parts of its per-block state that a step leaves unchanged instead of copying them. On a project of 612 files the rules phase takes 0.09 s where it took 0.14 s. Reports, their order and exit codes are unchanged (#1598).
+- `heki check` judges contracts faster on projects with many of them. The class patterns of every contract are matched against the project's classes once per check, through an index of the classes' last names, and the scopes of the effect boundaries are matched once per function for all boundaries (#1603). The `EFF201` searches of the scope functions, the parsing of the `effect-boundaries` contracts and the call-target lookups of `MUT204` now run on every thread. On a project with many contracts and a baseline, the rules phase takes 0.85 s where it took 1.82 s (#1604). Reports, their order and exit codes are unchanged.
+- `heki check --watch` and the language server judge the rules over the whole project (the owner contracts, `MUT205`, `EFF112`) once per round of re-analyses after an edit, not once for each file the edit re-analyzes, and check the re-analyzed files side by side at the end of the round. Adding a function to a module that 68 modules import, in a project with contracts, did not finish in 300 s and now takes 4 s. `heki check` without `--watch` does not change (#1599, #1592).
+- On the corpus of 378 projects, 0.26.0 reports what 0.25.0 reports, by default and with every rule. The default output holds 526 reports in both.
+
+### Fixed
+
+- `unused-allowances` counted an `allowed-imports` name entry (`"yaml:safe_load"`) or an `ignored-imports` pair with a name as used where the import broke nothing, such as in a contract that forbids another module. Such an entry now counts as used only where the import breaks the contract without it. An `allowed-imports` entry that clears the same import as an `ignored-imports` pair is no longer reported as allowing nothing (#1602).
+
 ## [0.25.0] - 2026-12-08
 
 ### Breaking changes
