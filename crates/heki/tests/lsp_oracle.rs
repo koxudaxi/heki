@@ -18863,7 +18863,7 @@ const HUB_IMPORTERS: usize = 64;
 /// The importer `n` of the hub, calling its function.
 fn hub_importer(n: usize) -> (&'static str, String) {
     let rel: &'static str = Box::leak(format!("pkg/user_{n:02}.py").into_boxed_str());
-    let text = if n % 2 == 0 {
+    let text = if n.is_multiple_of(2) {
         format!("from pkg.hub import post\n\n\ndef run_{n}():\n    return post({n})\n")
     } else {
         format!("from pkg import hub\n\n\ndef run_{n}():\n    return hub.post({n})\n")
@@ -18887,12 +18887,9 @@ fn lsp_diagnostics_equal_a_full_check_through_a_declaration_edit_in_a_widely_imp
     let added = format!("{HUB}\n\ndef refund(amount):\n    return -amount\n");
     let steps = [
         Step::new("initial index", Vec::new()).present(reported),
-        Step::new(
-            "the hub gains a function",
-            vec![save("pkg/hub.py", &added)],
-        )
-        .present(reported)
-        .propagates(),
+        Step::new("the hub gains a function", vec![save("pkg/hub.py", &added)])
+            .present(reported)
+            .propagates(),
         Step::new(
             "the hub's function is renamed: the importers' calls of it are no longer exact",
             vec![save("pkg/hub.py", &added.replace("def post", "def send"))],
@@ -18910,7 +18907,8 @@ fn lsp_diagnostics_equal_a_full_check_through_a_declaration_edit_in_a_widely_imp
         failures.extend(s.run(step));
         let after = s.lsp.settle();
         let count = |stats: &Value, key: &str| stats[key].as_u64().unwrap();
-        let reanalyses = count(&after, "dependent_reanalyses") - count(&before, "dependent_reanalyses");
+        let reanalyses =
+            count(&after, "dependent_reanalyses") - count(&before, "dependent_reanalyses");
         let judgments = count(&after, "shared_judgments") - count(&before, "shared_judgments");
         // The edit's own judgment, and one per round of the re-analyses it queues.
         if step.actions.is_empty() {

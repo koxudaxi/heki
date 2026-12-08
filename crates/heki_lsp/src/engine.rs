@@ -1921,7 +1921,9 @@ impl Workspace {
         for (path, checked) in checked {
             let diagnostics = self.take_check(&path, checked);
             let outcome = out.get_mut(&path).and_then(Option::as_mut);
-            outcome.expect("a file the round re-analyzed has an outcome").diagnostics = diagnostics;
+            outcome
+                .expect("a file the round re-analyzed has an outcome")
+                .diagnostics = diagnostics;
         }
         out
     }
