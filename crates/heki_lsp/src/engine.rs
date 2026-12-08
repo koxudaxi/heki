@@ -1920,29 +1920,36 @@ impl Workspace {
     /// handed, and so do the generator's `MUT201` / `MUT203` reports (it hands them only to
     /// callers that run it).
     fn handed_over_files(&self, changed: &[FuncKey]) -> Vec<PathBuf> {
+        let index = &self.index;
+        let callers = |p: &FuncKey| index.reverse_call_graph.get(p).into_iter().flatten();
+        // The files defining a caller of a changed function, each read once: a function called
+        // from thousands of functions of one module would otherwise have that module's sites
+        // read once per caller. The sites of a caller are those of the file defining it.
+        let files: FxHashSet<&Path> = (changed.iter())
+            .flat_map(callers)
+            .filter_map(|caller| index.file_of(caller))
+            .collect();
+        let changed: FxHashSet<&FuncKey> = changed.iter().collect();
         let mut out = FxHashSet::default();
-        for p in changed {
-            let sites = self
-                .index
-                .reverse_call_graph
-                .get(p)
-                .into_iter()
-                .flatten()
-                .flat_map(|caller| {
-                    self.index
-                        .file_of(caller)
-                        .and_then(|f| self.index.files.get(f))
-                        .into_iter()
-                        .flat_map(|file| &file.call_sites)
-                        .filter(move |s| &s.caller == caller)
+        for path in files {
+            let sites = (index.files.get(path).into_iter())
+                .flat_map(|file| &file.call_sites)
+                .filter(|s| index.file_of(&s.caller) == Some(path));
+            for site in sites {
+                let SiteRole::Through { via, .. } = &site.role else {
+                    continue;
+                };
+                // A site handing its value through a changed function its caller calls.
+                let handed = via.iter().any(|(k, _)| {
+                    let calls = |callers: &FxHashSet<FuncKey>| callers.contains(&site.caller);
+                    changed.contains(k) && index.reverse_call_graph.get(k).is_some_and(calls)
                 });
-            let handed = |s: &&CallSite| matches!(&s.role, SiteRole::Through { via, .. } if via.iter().any(|(k, _)| k == p));
-            for site in sites.filter(handed) {
-                out.extend(
-                    site.project_callees()
-                        .iter()
-                        .filter_map(|bc| self.index.file_of(&bc.callee).map(Path::to_path_buf)),
-                );
+                if handed {
+                    out.extend(
+                        (site.project_callees().iter())
+                            .filter_map(|bc| index.file_of(&bc.callee).map(Path::to_path_buf)),
+                    );
+                }
             }
         }
         out.into_iter().collect()
@@ -2418,19 +2425,17 @@ impl Workspace {
         // A file checked again that does not parse (it stays a module heki knows nothing
         // about) has its syntax error for a report, as when a re-analysis finds it so.
         let this = &*self;
-        let checked: Vec<(PathBuf, Result<(Checked, UnitFacts), FileError>)> =
-            (unchecked.into_par_iter())
-                .map(|(path, text)| {
-                    let checked = this.parse(&path, &text).map(|parsed| {
-                        let unit = UnitFacts {
-                            functions: parsed.analysis.ir.functions.len(),
-                            imported: heki_rules::project::imported_modules(&parsed).collect(),
-                        };
-                        (this.checked(&parsed, texts), unit)
-                    });
-                    (path, checked)
-                })
-                .collect();
+        let check = |(path, text): (PathBuf, String)| {
+            let checked = this.parse(&path, &text).map(|parsed| {
+                let unit = UnitFacts {
+                    functions: parsed.analysis.ir.functions.len(),
+                    imported: heki_rules::project::imported_modules(&parsed).collect(),
+                };
+                (this.checked(&parsed, texts), unit)
+            });
+            (path, checked)
+        };
+        let checked: Vec<_> = unchecked.into_par_iter().map(check).collect();
         for (path, checked) in checked {
             let (diagnostics, withheld, unit) = match checked {
                 Ok((checked, unit)) => {
@@ -2734,7 +2739,8 @@ mod tests {
         /// separator as the discovery of the files spells it: the engine keeps a path as it is
         /// given, and a report names it so.
         fn path(&self, rel: &str) -> PathBuf {
-            rel.split('/').fold(self.0.clone(), |path, part| path.join(part))
+            rel.split('/')
+                .fold(self.0.clone(), |path, part| path.join(part))
         }
 
         fn write(&self, rel: &str, text: &str) {
