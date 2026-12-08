@@ -11,7 +11,7 @@ mod source;
 use serde::{Deserialize, Serialize};
 use thiserror::Error;
 
-pub use save::write_atomically;
+pub use save::{create_private, write_atomically};
 pub use source::{
     SourceEncoding, SourceError, decode_source, encode_like, encode_source, read_source,
     source_encoding, write_source,

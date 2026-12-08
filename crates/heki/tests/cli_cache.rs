@@ -576,6 +576,13 @@ fn runs_writing_one_cache_at_once_leave_files_that_read() {
     for file in packs(&cache).into_iter().chain(entries(&cache)) {
         let bytes = std::fs::read(&file).unwrap();
         assert!(bytes.starts_with(b"HEKICACHE"), "{}", file.display());
+        // Only the owner reads what the checked files said, whatever the umask.
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let mode = std::fs::metadata(&file).unwrap().permissions().mode();
+            assert_eq!(mode & 0o777, 0o600, "{}", file.display());
+        }
     }
     for args in [&[][..], &["--select", "EFF101"]] {
         let no_cache: Vec<&str> = args.iter().copied().chain(["--no-cache"]).collect();

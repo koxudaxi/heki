@@ -42,8 +42,9 @@ fn aside_path(target: &Path) -> PathBuf {
 }
 
 /// A new file only its owner can read: the bytes of a private source must not be readable by
-/// others in the window before the replaced file's permissions are applied.
-fn create_private(path: &Path) -> io::Result<File> {
+/// others in the window before the replaced file's permissions are applied, and a cache file,
+/// which holds what the checked files say, stays readable by its owner only.
+pub fn create_private(path: &Path) -> io::Result<File> {
     let mut options = OpenOptions::new();
     options.write(true).create_new(true);
     #[cfg(unix)]
