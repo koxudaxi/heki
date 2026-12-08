@@ -13507,8 +13507,7 @@ fn cli_incrementally(p: &Project, cache: &Path) -> BTreeMap<String, Vec<Diag>> {
         "--output-format",
         "json",
     ];
-    let (out, way) = p.heki_incrementally(cache, &args);
-    eprintln!("CACHEWAY {way}");
+    let (out, _way) = p.heki_incrementally(cache, &args);
     cli_of(p, out)
 }
 
