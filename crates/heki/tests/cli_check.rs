@@ -166,6 +166,8 @@ fn exit_codes_and_clean_runs() {
     #[cfg(unix)]
     {
         use std::os::unix::fs::PermissionsExt;
+        // No report besides the file that cannot be read.
+        std::fs::remove_file(p.dir.join("pkg/bad.py")).unwrap();
         p.write("pkg/broken.py", "x = 1\n");
         let locked = p.dir.join("pkg/broken.py");
         std::fs::set_permissions(&locked, std::fs::Permissions::from_mode(0o000)).unwrap();
@@ -173,6 +175,12 @@ fn exit_codes_and_clean_runs() {
         if std::fs::read(&locked).is_err() {
             let (code, _, stderr) = p.heki(&["--no-cache"]);
             assert_eq!(code, 2, "{stderr}");
+            // The summary counts no report and the file it could not read.
+            assert!(
+                stderr.contains("Found 0 diagnostic(s) in ")
+                    && stderr.contains(" file(s); 1 file(s) could not be analyzed."),
+                "{stderr}"
+            );
             assert!(
                 stderr.contains("error: pkg/broken.py: cannot read the file: "),
                 "{stderr}"
