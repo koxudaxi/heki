@@ -169,6 +169,40 @@ fn symbols_resolve_by_name_suffix_glob_line_and_file() {
     assert_eq!(report(&p, "handler")["function"]["async"], true);
 }
 
+/// `module:qualname`, the form snapshot keys and contract scopes write, names the same function
+/// as the dotted name.
+#[test]
+fn a_module_colon_qualname_names_the_dotted_function() {
+    let p = users_project("inspect_colon");
+    for (symbol, fqn) in [
+        ("pkg.users:Loader.load", "pkg.users.Loader.load"),
+        ("pkg.users:fetch", "pkg.users.fetch"),
+        ("users:fetch", "pkg.users.fetch"),
+    ] {
+        let colon = report(&p, symbol);
+        let dotted = report(&p, &symbol.replace(':', "."));
+        assert_eq!(colon["function"]["fqn"], fqn, "{symbol}");
+        assert_eq!(colon["resolved_from"], dotted["resolved_from"], "{symbol}");
+        assert_eq!(colon["callees"], dotted["callees"], "{symbol}");
+    }
+    // A line stays a line.
+    let r = report(&p, "pkg/users.py:35");
+    assert_eq!(r["resolved_from"], "line");
+    assert_eq!(r["function"]["fqn"], "pkg.users.fetch");
+    // A colon name no function has fails as the dotted name does.
+    let (code, v, err) = inspect(&p, &["pkg.users:Loader._remembers"]);
+    assert_eq!((code, v["error"]["kind"].as_str()), (2, Some("unknown")));
+    assert_eq!(
+        v["error"]["suggestions"][0]["fqn"],
+        "pkg.users.Loader._remember"
+    );
+    assert!(
+        err.contains("= help: did you mean `pkg.users.Loader._remember`?"),
+        "{err}"
+    );
+    assert!(err.contains("`module:Class.method`"), "{err}");
+}
+
 #[test]
 fn a_stub_and_conditional_definitions() {
     let p = Project::new("inspect_definitions");

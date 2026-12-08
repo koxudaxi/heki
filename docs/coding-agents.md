@@ -492,7 +492,8 @@ $ printf '%s\n' app.users.load_user 'app.orders.*' | heki inspect - --output-for
 | `contracts` | the contracts that name it, with its roles in them, and the contracts the reports above are of (role `reported`) |
 
 - A name is a dotted name (`pkg.mod.Class.method`, or a suffix such as `Class.method`, or a
-  glob), `path.py:line`, or `path.py::name`. An ambiguous or unknown name exits with 2: the error
+  glob), `module:Class.method` (as snapshot keys and contract scopes write it), `path.py:line`, or
+  `path.py::name`. An ambiguous or unknown name exits with 2: the error
   says what to do (in JSON, `error.help`. A misspelled name gets the functions whose names look
   like it) and lists the functions to choose from (`error.candidates`, `error.suggestions`,
   `error.methods`, or `error.functions`).
