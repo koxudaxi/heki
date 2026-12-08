@@ -1861,19 +1861,6 @@ mod tests {
         assert!(newest.exists() && !middle.exists());
     }
 
-    /// The files under `folder`.
-    fn files_in(folder: &Path) -> usize {
-        let Ok(dir) = std::fs::read_dir(folder) else {
-            return 0;
-        };
-        (dir.flatten())
-            .map(|e| match e.file_type().unwrap().is_dir() {
-                true => files_in(&e.path()),
-                false => 1,
-            })
-            .sum()
-    }
-
     /// An entry gives back the summary it was written of, a local summary that propagation
     /// left as the final one included. A run whose entries would take more than the cap keeps
     /// none of them, and one within it writes each entry and the state naming them.
@@ -1939,14 +1926,21 @@ mod tests {
                 unscoped_marks: Vec::new(),
             },
         };
-        let lens = summaries
+        let bodies = summaries.each_ref().map(|s| encode(&entry(s)).unwrap());
+        let names = bodies
             .each_ref()
-            .map(|s| encode(&entry(s)).unwrap().len() as u64);
+            .map(|b| blake3::hash(b).to_hex().to_string());
         let folder = Folder::new("captured");
-        assert!(captured().write(&folder.0, lens[0].max(lens[1])).is_none());
-        assert_eq!(files_in(&folder.0), 0);
+        let cap = bodies.iter().map(|b| b.len() as u64).max().unwrap();
+        assert!(captured().write(&folder.0, cap).is_none());
+        for name in &names {
+            assert!(!entry_path(&folder.0, name).exists(), "{name}");
+        }
         let (state, files) = captured().write(&folder.0, MAX_BYTES).unwrap();
         assert_eq!(files.len(), 2);
+        for name in &names {
+            assert!(entry_path(&folder.0, name).exists(), "{name}");
+        }
         let state: RunState<'_> = decode(&read_entry(&folder.0, &state).unwrap()).unwrap();
         let named: Vec<&str> = state.files.iter().map(|f| f.entry.as_str()).collect();
         assert_eq!(named, files);
