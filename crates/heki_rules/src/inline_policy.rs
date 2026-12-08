@@ -192,7 +192,8 @@ impl InlinePolicy {
     }
 
     /// What the help says when the tables allow `claim`'s tool at `key` with other codes only:
-    /// the codes they allow, and the comment that names them.
+    /// the codes they allow, and the comment that names them. None for a comment that names no
+    /// code (`# pragma: no cover`), which no code allows.
     fn only_allowed(
         &self,
         claim: &Claim<'_>,
@@ -212,13 +213,13 @@ impl InlinePolicy {
         if codes.is_empty() {
             return None;
         }
+        let example = spelling.with(&codes)?;
         let listed: Vec<String> = codes.iter().map(|c| format!("`{c}`")).collect();
         let are = if codes.len() == 1 { "is" } else { "are" };
-        let only = format!("here only {} {are} allowed", listed.join(", "));
-        Some(match spelling.with(&codes) {
-            Some(example) => format!("{only}: `{example}`"),
-            None => only,
-        })
+        Some(format!(
+            "here only {} {are} allowed: `{example}`",
+            listed.join(", ")
+        ))
     }
 }
 
@@ -240,16 +241,14 @@ impl Allowance {
 /// Whether `a` and `b` name the same code of `tool`: without case, a heki rule by its code or
 /// its name, and a mypy name with `_` for `-`.
 fn same_code(tool: SuppressionTool, a: &str, b: &str) -> bool {
-    match tool {
-        SuppressionTool::Heki => match (find_rule(a), find_rule(b)) {
-            (Some(a), Some(b)) => a.code == b.code,
-            _ => a.eq_ignore_ascii_case(b),
-        },
-        SuppressionTool::Mypy => a
-            .replace('_', "-")
-            .eq_ignore_ascii_case(&b.replace('_', "-")),
-        _ => a.eq_ignore_ascii_case(b),
-    }
+    let normal = |code: &str| match tool {
+        SuppressionTool::Heki => find_rule(code)
+            .map_or(code, |r| r.code)
+            .to_ascii_lowercase(),
+        SuppressionTool::Mypy => code.replace('_', "-").to_ascii_lowercase(),
+        _ => code.to_ascii_lowercase(),
+    };
+    normal(a) == normal(b)
 }
 
 /// The functions and classes of `file` that start below `line`, by their keys.
