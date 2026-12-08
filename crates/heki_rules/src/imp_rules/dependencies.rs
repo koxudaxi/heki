@@ -403,7 +403,10 @@ pub fn dependency_report_files(
     let Some(declared) = Distributions::of(config, kb, graph.loose_names()) else {
         return Vec::new();
     };
-    let kind = |m: u32| layout.code_kind(graph.path(m), graph.name(ModuleRef::Project(m)), config);
+    let kind = |m: u32| {
+        let module = graph.name(ModuleRef::Project(m));
+        layout.code_kind(graph.path(m), module, config, decls)
+    };
     let kinds = Kinds::new(&graph, &kind);
     let mut files: Vec<PathBuf> = (rules.into_iter())
         .flat_map(|rule| findings(&graph, config, &declared, rule, &kinds))

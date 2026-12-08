@@ -1158,13 +1158,13 @@ pub const LAZY_NOT_HIDDEN: Premise = Premise {
 
 pub const PACKAGE_CODE: Premise = Premise {
     name: "Package code",
-    states: "the module of the import is code of a package the project distributes: below a source root of a src layout, or in a top-level package named like the project (`[project] name`) or by the build backend's settings",
+    states: "the module of the import is code of a package the project distributes: in a package setuptools finds by `[tool.setuptools.packages.find]` or a module of its `py-modules`, else below a source root of a src layout, or in a top-level package named like the project (`[project] name`) or by the build backend's settings",
     decided_in: &["heki_effect::code_kind::code_kind"],
 };
 
 pub const DEVELOPMENT_CODE: Premise = Premise {
     name: "Development code",
-    states: "the module imported is development code that the installed package does not hold: a test module outside the package's tree, or a module outside the source roots of a src layout, in a project without a `setup.py` at its root (heki does not read one, and it may ship any file)",
+    states: "the module imported is development code that the installed package does not hold: a test module outside the package's tree, a module outside the source roots of a src layout, or one setuptools does not find by `packages.find`, in a project without a `setup.py` at its root (heki does not read one, and it may ship any file)",
     decided_in: &[
         "heki_effect::resolver::ModuleLayout::detect_without",
         "heki_effect::code_kind::code_kind",

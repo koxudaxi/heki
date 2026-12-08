@@ -1,7 +1,7 @@
 //! `IMP104` development code imported by package code: each import that runs (in the module
 //! body, lazily, or in a function) of a module of the package the project distributes, whose
 //! module is development code: a test module outside the package's tree or, in a src layout, a
-//! module outside the source roots. One report per function and module imported, at its first
+//! module outside the source roots, or one setuptools does not ship by `packages.find`. One report per function and module imported, at its first
 //! import: the names of one `from` statement are one import. An import under
 //! `if __name__ == "__main__":` runs only when the module runs as a script, never in an
 //! installation's imports, and gives none. Which module an import loads is decided by
@@ -57,8 +57,11 @@ pub(crate) fn imp104(cx: &CheckContext<'_>, out: &mut Vec<Diagnostic>) {
                 continue;
             }
             let rel = cx.rel_path(path);
+            let found = (cx.config.declared.as_ref()).is_some_and(|d| d.packages_find.is_some());
             let place = if is_test_module(&rel, &cx.config.test_files) {
                 "test code outside the package"
+            } else if found {
+                "a module outside the packages setuptools finds"
             } else {
                 "a module outside the source roots"
             };

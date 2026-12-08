@@ -2,9 +2,10 @@
 //! of the packages the project distributes. The rules and contracts ask here; none decides it
 //! itself.
 
-use crate::resolver::ModuleLayout;
+use crate::resolver::{ModuleLayout, ProjectDecls};
 use heki_env::{HekiConfig, TestFiles, normalize_distribution};
 use serde::Serialize;
+use std::path::Path;
 
 /// The kind of code of a project module ([`code_kind`]).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
@@ -49,11 +50,14 @@ pub fn is_test_module(rel_path: &str, configured: &TestFiles) -> bool {
 }
 
 /// The kind of code of the module in the project file `rel_path` (POSIX, relative to the
-/// project root), named `module`. A file is in the tree of a package the project distributes
-/// when the project is a src layout and the file is below a source root, or when its top-level
-/// package is named like the project (`[project] name`, normalized) or named by the build
-/// backend's settings ([`heki_env::Declared::packages`]): it is the package's code, or, as a
-/// test module, [`CodeKind::PackageTest`]. Outside every source root of a src layout, and a
+/// project root), named `module`, in the project `decls` declares. A file is in the tree of a
+/// package the project distributes when setuptools ships it by the project's
+/// `[tool.setuptools.packages.find]` or `py-modules` ([`setuptools_ships`]) outside a
+/// workspace, else when the project is a src layout and the file is below a source root, or
+/// when its top-level package
+/// is named like the project (`[project] name`, normalized) or named by the build backend's
+/// settings ([`heki_env::Declared::packages`]): it is the package's code, or, as a test module,
+/// [`CodeKind::PackageTest`]. Outside every source root of a src layout, and a
 /// test module outside the package's tree, it is development code, unless a `setup.py` at the
 /// project root ([`ModuleLayout::build_script`]) may ship it (`packages=find_packages()` finds
 /// `tests/`). Anything else is open: a workspace's members, and a flat layout whose packages
@@ -63,9 +67,10 @@ pub fn code_kind(
     module: &str,
     layout: &ModuleLayout,
     cfg: &HekiConfig,
+    decls: &ProjectDecls,
 ) -> CodeKind {
     let test = is_test_module(rel_path, &cfg.test_files);
-    let in_package = match package_tree(rel_path, module, layout, cfg) {
+    let in_package = match package_tree(rel_path, module, layout, cfg, decls) {
         Some(true) => true,
         // heki does not read the script, so it cannot tell that the distribution leaves the
         // file out.
@@ -88,13 +93,17 @@ fn package_tree(
     module: &str,
     layout: &ModuleLayout,
     cfg: &HekiConfig,
+    decls: &ProjectDecls,
 ) -> Option<bool> {
-    // The project's own src layout: its roots sit at the project root, with no workspace
-    // member's roots or packages beside them.
-    let src_layout = !layout.source_roots.is_empty()
-        && layout.member_packages.is_empty()
-        && layout.source_roots.iter().all(|root| !root.contains('/'));
-    if src_layout {
+    // A workspace's members are distributions of their own, which the root's settings do not
+    // build.
+    let workspace = !layout.member_packages.is_empty()
+        || layout.source_roots.iter().any(|root| root.contains('/'));
+    if !workspace && let Some(shipped) = setuptools_ships(rel_path, layout, cfg, decls) {
+        return Some(shipped);
+    }
+    // The project's own src layout: its roots sit at the project root.
+    if !workspace && !layout.source_roots.is_empty() {
         let below = |root: &String| {
             rel_path
                 .strip_prefix(root.as_str())
@@ -103,6 +112,30 @@ fn package_tree(
         return Some(layout.source_roots.iter().any(below));
     }
     names_import_package(cfg, module.split('.').next().unwrap_or(module)).then_some(true)
+}
+
+/// Whether setuptools ships the file `rel_path` by the project's `[tool.setuptools]` settings:
+/// in a package `packages.find` finds ([`heki_env::PackagesFind::finds`]), or as one of the
+/// `py-modules`. `None` when the project has neither setting, and for a file no `py-modules`
+/// entry names in a project without `packages.find`, whose packages other settings name.
+fn setuptools_ships(
+    rel_path: &str,
+    layout: &ModuleLayout,
+    cfg: &HekiConfig,
+    decls: &ProjectDecls,
+) -> Option<bool> {
+    let declared = cfg.declared.as_ref()?;
+    let module = declared.ships_module(rel_path);
+    let Some(find) = &declared.packages_find else {
+        return module.then_some(true);
+    };
+    // A directory holds an `__init__.py` when the module heki names after it is a package.
+    let holds_init = |dir: &str| {
+        let init = Path::new(dir).join("__init__.py");
+        (layout.module_name(&init))
+            .is_some_and(|(name, _)| decls.module(&name).is_some_and(|m| m.is_package))
+    };
+    Some(module || find.finds(rel_path, holds_init))
 }
 
 /// Whether the project names the top-level module `top` as its import package: named like the
@@ -172,7 +205,8 @@ fn file_stem(rel_path: &str) -> &str {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use heki_env::Declared;
+    use crate::resolver::ModuleDecls;
+    use heki_env::{Declared, PackagesFind};
 
     #[test]
     fn test_modules() {
@@ -223,6 +257,7 @@ mod tests {
         let src = layout(&["src"], &[]);
         let flat = layout(&[], &[]);
         let workspace = layout(&["src", "packages/b/src"], &[]);
+        let none = ProjectDecls::default();
         for (path, module, layout, kind) in [
             ("src/acme/io.py", "acme.io", &src, CodeKind::Package),
             (
@@ -261,10 +296,16 @@ mod tests {
             ("conftest.py", "conftest", &flat, CodeKind::Development),
             ("tools/run.py", "tools.run", &workspace, CodeKind::Open),
         ] {
-            assert_eq!(code_kind(path, module, layout, &cfg), kind, "{path}");
+            assert_eq!(code_kind(path, module, layout, &cfg, &none), kind, "{path}");
         }
         assert_eq!(
-            code_kind("acme/io.py", "acme.io", &flat, &HekiConfig::default()),
+            code_kind(
+                "acme/io.py",
+                "acme.io",
+                &flat,
+                &HekiConfig::default(),
+                &none
+            ),
             CodeKind::Open
         );
         // A `setup.py` may ship anything outside the trees heki knows.
@@ -285,13 +326,150 @@ mod tests {
             ("tests/helpers.py", "tests.helpers", &flat, CodeKind::Open),
         ] {
             assert_eq!(
-                code_kind(path, module, &scripted(layout), &cfg),
+                code_kind(path, module, &scripted(layout), &cfg, &none),
                 kind,
                 "{path}"
             );
         }
         assert_eq!(CodeKind::Development.as_str(), "development");
         assert_eq!(CodeKind::PackageTest.as_str(), "package test");
+    }
+
+    /// `[tool.setuptools.packages.find]` decides which files ship, before the source roots and
+    /// the names: its `where` directories, `include` and `exclude` over dotted names, and
+    /// `namespaces = false`, which ships a directory only with an `__init__.py`. `py-modules`
+    /// ship their files, below the one `where` directory.
+    #[test]
+    fn setuptools_settings_decide_the_shipped_files() {
+        let flat = ModuleLayout::default();
+        let src = ModuleLayout {
+            source_roots: vec!["src".to_owned()],
+            ..ModuleLayout::default()
+        };
+        let packages = ["acme", "tests", "acme.sub"].map(|name| ModuleDecls {
+            module_name: name.to_owned(),
+            is_package: true,
+            ..ModuleDecls::default()
+        });
+        let decls = ProjectDecls::new(packages);
+        let strings = |items: &[&str]| -> Vec<String> {
+            items.iter().map(|item| (*item).to_owned()).collect()
+        };
+        let find = |search: &[&str], include: &[&str], exclude: &[&str], namespaces: bool| {
+            Some(PackagesFind {
+                search: strings(search),
+                include: strings(include),
+                exclude: strings(exclude),
+                namespaces,
+            })
+        };
+        let kinds = |packages_find: Option<PackagesFind>,
+                     py_modules: &[&str],
+                     layout: &ModuleLayout,
+                     paths: &[&str]|
+         -> Vec<CodeKind> {
+            let cfg = HekiConfig {
+                project_name: Some("acme".to_owned()),
+                declared: Some(Declared {
+                    packages_find,
+                    py_modules: strings(py_modules).into_iter().collect(),
+                    ..Declared::default()
+                }),
+                ..HekiConfig::default()
+            };
+            (paths.iter())
+                .map(|path| {
+                    let module = path.trim_end_matches(".py").replace('/', ".");
+                    code_kind(path, &module, layout, &cfg, &decls)
+                })
+                .collect()
+        };
+        use CodeKind::{Development, Open, Package, PackageTest};
+        let flat_files = [
+            "acme/io.py",
+            "tests/helpers.py",
+            "scripts/run.py",
+            "tool.py",
+        ];
+        for (packages_find, py_modules, expected) in [
+            (None, &[][..], [Package, Development, Open, Open]),
+            (
+                find(&["."], &["*"], &[], true),
+                &[],
+                [Package, PackageTest, Package, Development],
+            ),
+            (
+                find(&["."], &["acme*", "scripts*"], &[], true),
+                &[],
+                [Package, Development, Package, Development],
+            ),
+            (
+                find(&["."], &["*"], &["tests"], true),
+                &[],
+                [Package, Development, Package, Development],
+            ),
+            (
+                find(&["."], &["*"], &[], false),
+                &[],
+                [Package, PackageTest, Development, Development],
+            ),
+            (
+                find(&["."], &["acme"], &[], true),
+                &[],
+                [Package, Development, Development, Development],
+            ),
+            (None, &["tool"], [Package, Development, Open, Package]),
+        ] {
+            let found = kinds(packages_find.clone(), py_modules, &flat, &flat_files);
+            assert_eq!(found, expected, "{packages_find:?} {py_modules:?}");
+        }
+        // `include` matches whole names: `acme` leaves out its subpackage. A directory with a
+        // `.` in its name is no package, and neither is any directory below it.
+        assert_eq!(
+            kinds(
+                find(&["."], &["acme"], &[], true),
+                &[],
+                &flat,
+                &["acme/sub/x.py"]
+            ),
+            [Development]
+        );
+        let hidden = ["acme/.hidden/x.py", "acme/.hidden/deep/y.py"];
+        assert_eq!(
+            kinds(find(&["."], &["*"], &[], true), &[], &flat, &hidden),
+            [Development, Development]
+        );
+        let src_files = ["src/acme/io.py", "src/tool.py", "tests/helpers.py"];
+        for (packages_find, py_modules, expected) in [
+            (
+                find(&["src"], &["*"], &[], true),
+                &[][..],
+                [Package, Development, Development],
+            ),
+            (
+                find(&["src"], &["*"], &[], true),
+                &["tool"],
+                [Package, Package, Development],
+            ),
+            (
+                find(&["src", "."], &["*"], &[], true),
+                &[],
+                [Package, Package, PackageTest],
+            ),
+        ] {
+            let found = kinds(packages_find.clone(), py_modules, &src, &src_files);
+            assert_eq!(found, expected, "{packages_find:?} {py_modules:?}");
+        }
+        // A workspace member is no file of the root's build.
+        let workspace = ModuleLayout {
+            source_roots: vec!["src".to_owned(), "packages/b/src".to_owned()],
+            ..ModuleLayout::default()
+        };
+        let member = ["packages/b/src/beta/io.py"];
+        assert_eq!(
+            kinds(find(&["src"], &["*"], &[], true), &[], &workspace, &member),
+            [Open]
+        );
     }
 
     #[test]
