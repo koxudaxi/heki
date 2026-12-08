@@ -534,8 +534,6 @@ pub struct RefreshLimit {
     /// The files it may re-analyze: it stops as soon as the files it re-analyzed or queued
     /// are more, before it re-analyzes them. The files it checks again only are not counted.
     pub files: usize,
-    /// The rounds it may start.
-    pub rounds: usize,
 }
 
 /// The tables of a workspace that are read off its index and declarations
@@ -2368,15 +2366,13 @@ impl Workspace {
     /// the project (`None` in the result for both). Returns the latest outcome of every file
     /// re-analyzed.
     ///
-    /// The re-analyses run in rounds. A round re-summarizes the files in the queue and those
-    /// whose summaries read what their re-analyses changed, without judging the rules over the
-    /// whole index or checking a file. At its end the state is judged once: the files whose
-    /// reports from that judgment changed and that the round did not re-analyze are queued for
-    /// the next round. When no file is left, every file re-analyzed is checked against the
-    /// final state, side by side, and so is every other file whose results may change
-    /// ([`EditOutcome::rechecked`]): its summary stays. So each outcome is that of the file
-    /// against the state after the re-analyses, and a round costs one judgment however many
-    /// files it re-analyzes.
+    /// The files in the queue and those whose summaries read what their re-analyses changed are
+    /// re-summarized, without judging the rules over the whole index or checking a file. The
+    /// state is then judged once. When no file is left, every file re-analyzed is checked
+    /// against the final state, side by side, and so is every other file whose results may
+    /// change ([`EditOutcome::rechecked`]) or whose reports from the judgment changed: their
+    /// summaries stay. So each outcome is that of the file against the state after the
+    /// re-analyses, and a refresh costs one judgment however many files it re-analyzes.
     ///
     /// It ends: re-analyzing a file whose inputs did not change since its last re-analysis
     /// changes nothing and affects no file, and each file's inputs change finitely often.
@@ -2410,96 +2406,79 @@ impl Workspace {
         let mut speculated: FxHashMap<PathBuf, Option<Speculated>> = FxHashMap::default();
         let mut wave = threads;
         let restart = most.min(2);
-        let mut rounds = 0;
-        loop {
-            rounds += 1;
-            if self.refresh_limit.is_some_and(|l| rounds > l.rounds) {
+        while let Some(path) = queue.pop_first() {
+            if reached.len() > files_limit {
                 self.refresh_exceeded = true;
                 return out;
             }
-            while let Some(path) = queue.pop_first() {
-                if reached.len() > files_limit {
-                    self.refresh_exceeded = true;
-                    return out;
+            // What a wave holds counts the files left of the waves before it.
+            if !speculated.contains_key(&path) {
+                let room = wave.saturating_sub(speculated.len() + 1);
+                let next: Vec<&PathBuf> = (queue.iter())
+                    .filter(|p| !speculated.contains_key(*p))
+                    .take(room)
+                    .collect();
+                if !next.is_empty() {
+                    let files: Vec<PathBuf> = std::iter::once(&path).chain(next).cloned().collect();
+                    speculated.extend(self.speculate(&files, source_of));
                 }
-                // What a wave holds counts the files left of the waves before it.
-                if !speculated.contains_key(&path) {
-                    let room = wave.saturating_sub(speculated.len() + 1);
-                    let next: Vec<&PathBuf> = (queue.iter())
-                        .filter(|p| !speculated.contains_key(*p))
-                        .take(room)
-                        .collect();
-                    if !next.is_empty() {
-                        let files: Vec<PathBuf> =
-                            std::iter::once(&path).chain(next).cloned().collect();
-                        speculated.extend(self.speculate(&files, source_of));
-                    }
-                }
-                // A file the wave tried and could not parse is not tried again in it.
-                let in_wave = speculated.remove(&path);
-                unchecked.remove(&path);
-                let outcome = match source_of(&path) {
-                    Source::Text(text) => {
-                        let in_wave = in_wave.flatten().filter(|s| s.parsed.source == text);
-                        let (mut outcome, update) = self.refresh(&path, &text, in_wave, texts);
-                        if update.as_ref().is_some_and(|u| u.decls_kept) {
-                            if speculated.is_empty() {
-                                wave = (wave * 2).min(most);
-                            }
-                        } else {
-                            speculated.clear();
-                            wave = restart;
+            }
+            // A file the wave tried and could not parse is not tried again in it.
+            let in_wave = speculated.remove(&path);
+            unchecked.remove(&path);
+            let outcome = match source_of(&path) {
+                Source::Text(text) => {
+                    let in_wave = in_wave.flatten().filter(|s| s.parsed.source == text);
+                    let (mut outcome, update) = self.refresh(&path, &text, in_wave, texts);
+                    if update.as_ref().is_some_and(|u| u.decls_kept) {
+                        if speculated.is_empty() {
+                            wave = (wave * 2).min(most);
                         }
-                        if update.is_some() {
-                            unchecked.insert(path.clone(), text);
-                        }
-                        reached.extend(outcome.affected.iter().cloned());
-                        queue.extend(outcome.affected.iter().cloned());
-                        rechecked.extend(std::mem::take(&mut outcome.rechecked));
-                        Some(outcome)
-                    }
-                    Source::Unreadable(cause) => {
+                    } else {
                         speculated.clear();
                         wave = restart;
-                        let unread = unread_module(&path, &self.env.root, &self.env.layout);
-                        let affected = self.replace_file(&path, Some(unread), true, texts);
-                        reached.extend(affected.iter().cloned());
-                        queue.extend(affected);
-                        // A file that is not text in its encoding is a report of its own, as for
-                        // `heki check`; one that cannot be read has no diagnostics.
-                        let error = FileError::unreadable(&path, &cause);
-                        error.kind.is_report().then(|| EditOutcome {
-                            diagnostics: self.file_report(&error),
-                            affected: Vec::new(),
-                            ..EditOutcome::default()
-                        })
                     }
-                    Source::Gone => {
-                        speculated.clear();
-                        wave = restart;
-                        let affected = self.replace_file(&path, None, true, texts);
-                        reached.extend(affected.iter().cloned());
-                        queue.extend(affected);
-                        None
+                    if update.is_some() {
+                        unchecked.insert(path.clone(), text);
                     }
-                };
-                out.insert(path, outcome);
-            }
-            // The round's one judgment. A file the round re-analyzed takes its reports from it
-            // when it is checked. The others whose reports changed are re-analyzed, as an edit
-            // re-analyzes them (a contract table the judgment builds can change what their
-            // summaries hold), and so are the files `note_import_reports` gives when the
-            // targets of the imports moved.
-            let mut changed = self.judge_changes(&[], texts);
-            changed.extend(self.note_import_reports(false));
-            changed.retain(|p| !unchecked.contains_key(p));
-            if changed.is_empty() {
-                break;
-            }
-            self.stale.extend(changed.iter().cloned());
-            reached.extend(changed.iter().cloned());
-            queue.extend(changed);
+                    reached.extend(outcome.affected.iter().cloned());
+                    queue.extend(outcome.affected.iter().cloned());
+                    rechecked.extend(std::mem::take(&mut outcome.rechecked));
+                    Some(outcome)
+                }
+                Source::Unreadable(cause) => {
+                    speculated.clear();
+                    wave = restart;
+                    let unread = unread_module(&path, &self.env.root, &self.env.layout);
+                    let affected = self.replace_file(&path, Some(unread), true, texts);
+                    reached.extend(affected.iter().cloned());
+                    queue.extend(affected);
+                    // A file that is not text in its encoding is a report of its own, as for
+                    // `heki check`; one that cannot be read has no diagnostics.
+                    let error = FileError::unreadable(&path, &cause);
+                    error.kind.is_report().then(|| EditOutcome {
+                        diagnostics: self.file_report(&error),
+                        affected: Vec::new(),
+                        ..EditOutcome::default()
+                    })
+                }
+                Source::Gone => {
+                    speculated.clear();
+                    wave = restart;
+                    let affected = self.replace_file(&path, None, true, texts);
+                    reached.extend(affected.iter().cloned());
+                    queue.extend(affected);
+                    None
+                }
+            };
+            out.insert(path, outcome);
         }
+        // The round's one judgment. A file the round re-analyzed takes its reports from it
+        // when it is checked. The others whose reports changed are checked again, and so
+        // are the files `note_import_reports` gives when the targets of the imports moved:
+        // a judgment changes no summary.
+        rechecked.extend(self.judge_changes(&[], texts));
+        rechecked.extend(self.note_import_reports(false));
         self.judge_shared(&[], texts);
         // The files to check again that the round did not re-analyze, with their texts.
         for path in rechecked {
@@ -2637,6 +2616,9 @@ impl Workspace {
             (&chains_before, &ChainFacts::new()),
             (&ecosystem_before, &EcosystemView::new()),
         );
+        // The file's declarations are gone or unread: the summaries reading them are analyzed
+        // again, with the other files affected.
+        affected.extend(self.summaries_reading(&change));
         affected.extend(shared_changed);
         affected.extend(self.note_builtins(path, false));
         affected.extend(self.note_class_members());
@@ -3132,8 +3114,7 @@ mod tests {
     }
 
     /// A refresh past its limit stops before it re-analyzes the files past it, and says so:
-    /// at its first round when no round is allowed, and before its first file when the files
-    /// it reached are more than it may re-analyze.
+    /// before its first file when the files it reached are more than it may re-analyze.
     #[test]
     fn a_refresh_past_its_limit_stops_and_says_so() {
         let folder = unknown_reads_project("restored_limit");
@@ -3143,23 +3124,13 @@ mod tests {
             planted: &|_| Vec::new(),
         };
         let texts = RunTexts::new(&Source::read_text);
-        for limit in [
-            RefreshLimit {
-                files: usize::MAX,
-                rounds: 0,
-            },
-            RefreshLimit {
-                files: 0,
-                rounds: 2,
-            },
-        ] {
-            let mut ws = restored(&folder, folder.load(), &kept);
-            ws.limit_refresh(limit);
-            let queued = [folder.0.join("pkg/user.py")];
-            let out = ws.refresh_all(queued, &|p| Source::read(p), &texts);
-            assert!(out.is_empty(), "{limit:?}");
-            assert!(ws.refresh_exceeded(), "{limit:?}");
-        }
+        let limit = RefreshLimit { files: 0 };
+        let mut ws = restored(&folder, folder.load(), &kept);
+        ws.limit_refresh(limit);
+        let queued = [folder.0.join("pkg/user.py")];
+        let out = ws.refresh_all(queued, &|p| Source::read(p), &texts);
+        assert!(out.is_empty(), "{limit:?}");
+        assert!(ws.refresh_exceeded(), "{limit:?}");
     }
 
     #[test]
