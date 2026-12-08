@@ -1121,7 +1121,7 @@ fn write_aside_then_rename(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
         .expect("a cache file has a name")
         .to_string_lossy();
     let aside = path.with_file_name(format!("{name}.{}-{n}.tmp", std::process::id()));
-    let written = std::fs::File::create_new(&aside)
+    let written = heki_ast::create_private(&aside)
         .and_then(|mut file| file.write_all(bytes))
         .and_then(|()| std::fs::rename(&aside, path));
     if written.is_err() {
