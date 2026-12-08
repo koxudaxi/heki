@@ -25,10 +25,11 @@ code no longer needs, and removes only what is proved unused.
    An `allowed-*` or `exempt-*` entry that matches nothing allows nothing: remove it. A target,
    scope, or `forbidden-*` entry that matches nothing is a wall that lost what it guarded, often
    through a rename: list it with the names the warning offers, and ask.
-2. Unused allowances. Set `unused-allowances = "warning"` in the defaults table of each kind of
-   contract the configuration declares (`[call-owners-defaults]`, or
-   `[tool.heki.call-owners-defaults]` in `pyproject.toml`), or on a table that sets the key
-   itself, and run `heki check`. Remove an unused entry only when it is plainly a finished
+2. Unused allowances. Set `unused-allowances = "warning"` in the defaults table of each kind the
+   configuration declares that takes the key (`write-owners`, `read-owners`, `call-owners`,
+   `import-boundaries`, `invalidation`, `effect-boundaries`): `[call-owners-defaults]`, or
+   `[tool.heki.call-owners-defaults]` in `pyproject.toml`, or on a table that sets the key itself.
+   Other kinds refuse it. Then run `heki check`. Remove an unused entry only when it is plainly a finished
    exception or a legacy writer, caller, or import: its group's reason or a comment says so, or
    the contract's `message` names what replaces it. An entry that may be an intended owner with
    no access today stays: list it and ask.
