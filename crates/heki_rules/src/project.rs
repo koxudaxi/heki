@@ -1966,17 +1966,14 @@ pub struct Indexed {
     /// Where the rules mark the allowance entries that allow an access, when a contract judges
     /// its allowances (`unused-allowances`).
     pub allowance_uses: Option<AllowanceUses>,
-    /// What the language server's engine keeps of the analysis besides the index, when the
-    /// index is built as its load builds one ([`Self::build_kept`]).
+    /// What a run keeps of the analysis besides the index for later runs
+    /// ([`Self::build_kept`]).
     pub kept: Option<KeptState>,
 }
 
-/// What [`Indexed::build_kept`] keeps besides the index: pass 1 of the declarations, and the
-/// judgments over the whole index the checks share.
+/// What [`Indexed::build_kept`] keeps besides the index: the judgments over the whole index the
+/// checks share.
 pub struct KeptState {
-    /// Pass 1 of the declarations, as the engine's load made it (not projected from the
-    /// completed declarations).
-    pub structural: heki_effect::resolver::ProjectDecls,
     /// The judgments the checks of this index share, kept past them.
     pub shared: crate::ProjectShared,
 }
@@ -2024,46 +2021,24 @@ impl Indexed {
         })
     }
 
-    /// [`Self::build`] as the language server's engine loads a project
-    /// (`heki_lsp::Workspace::load`): the summaries record what they read of the declarations,
-    /// both passes of the declarations are kept, the checks share one kept judgment of the
-    /// whole index, and each allowance mark notes the judgment that made it. What the checks
-    /// report is the same.
+    /// [`Self::build`] for a run that keeps its analysis for later runs (`heki check` writing
+    /// its cache): the checks share one kept judgment of the whole index, and each allowance
+    /// mark notes the judgment that made it. The summaries and declarations are those of
+    /// [`Self::build`]: what a summary read of the declarations is not recorded. What the
+    /// checks report is the same.
     pub fn build_kept(
         project: Project,
         selection: RuleSelection,
         snapshot: Option<SummarySnapshot>,
         facts: Facts,
     ) -> Result<Self, RuleConfigError> {
-        let env = &project.env;
-        let IndexFacts {
-            contracts,
-            typed_writes,
-            opt_in,
-        } = IndexFacts::of(facts, &env.cfg, &env.kb, &selection)?;
-        let (summaries, passes) = heki_effect::summarize_project_with_reads(
-            project.files.iter().collect(),
-            |file: &&ParsedFile| file.input(),
-            &project.unread,
-            &env.kb,
-            Some(&env.soundness_kb),
-            contracts.as_deref(),
-            opt_in,
-        );
-        let index = ProjectIndex::build_for(summaries, contracts, typed_writes, opt_in);
-        let (structural, completed) = passes.into_passes();
-        let allowance_uses = AllowanceUses::of(&env.cfg, &selection).map(AllowanceUses::attributed);
+        let built = Self::build(project, selection, snapshot, facts)?;
         Ok(Self {
-            project,
-            selection,
-            snapshot,
-            index,
-            decls: Arc::new(completed),
-            allowance_uses,
+            allowance_uses: built.allowance_uses.map(AllowanceUses::attributed),
             kept: Some(KeptState {
-                structural,
                 shared: crate::ProjectShared::default(),
             }),
+            ..built
         })
     }
 

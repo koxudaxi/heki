@@ -120,6 +120,18 @@ pub fn serialize<S: Serializer>(diags: &[Diagnostic], serializer: S) -> Result<S
     serializer.collect_seq(diags.iter().map(Kept))
 }
 
+/// [`serialize`] of the diagnostics `diags` points to.
+///
+/// # Errors
+///
+/// The serializer's.
+pub fn serialize_refs<S: Serializer>(
+    diags: &[&Diagnostic],
+    serializer: S,
+) -> Result<S::Ok, S::Error> {
+    serializer.collect_seq(diags.iter().map(|d| Kept(d)))
+}
+
 /// The diagnostics [`serialize`] wrote.
 ///
 /// # Errors

@@ -37,7 +37,6 @@ use heki_ir::{
     BlockId, CompareOpKind, ConstLiteral, DominatorTree, FunctionId, Inst, InstKind, IrFunction,
     PhiNode, Terminator, UnaryOpKind, VarId,
 };
-use rayon::prelude::*;
 use rustc_hash::{FxHashMap, FxHashSet};
 use std::cmp::Reverse;
 use std::collections::BinaryHeap;
@@ -70,11 +69,7 @@ pub(crate) fn mut112(cx: &CheckContext<'_>, out: &mut Vec<Diagnostic>) {
         d
     };
     // A recording keeps its reads on its own thread (`ProjectDecls::record`).
-    let found: Vec<Vec<Diagnostic>> = if cx.decls.recording() {
-        cx.units.iter().map(check_unit).collect()
-    } else {
-        cx.units.par_iter().map(check_unit).collect()
-    };
+    let found = crate::allowance_uses::per_unit(cx.units, cx.decls.recording(), check_unit);
     out.extend(found.into_iter().flatten());
 }
 

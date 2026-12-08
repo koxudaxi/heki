@@ -2133,9 +2133,9 @@ mod tests {
     }
 
     /// A run that keeps its analysis for later runs (`heki check` writing its cache) holds what
-    /// the engine's load holds: every summary with its final facts and what it read of the
-    /// declarations, and both passes of the declarations, on a project with contracts, a stub
-    /// beside its module, and a file that does not parse.
+    /// the engine's load holds besides what the summaries read of the declarations, which it
+    /// does not record: every summary with its final facts, and the completed declarations, on
+    /// a project with contracts, a stub beside its module, and a file that does not parse.
     #[test]
     fn a_kept_index_holds_what_the_load_holds() {
         let dir = std::env::temp_dir().join(format!("heki_lsp_kept_{}", std::process::id()));
@@ -2162,7 +2162,7 @@ mod tests {
             RuleSelection::resolve(&project.env.cfg.lint, &Selectors::default()).unwrap();
         let kept = heki_rules::project::Indexed::build_kept(project, selection, None, Facts::Check)
             .unwrap();
-        let passes = kept.kept.as_ref().unwrap();
+        assert!(kept.kept.is_some());
         assert!(kept.project.unread.len() == 1, "{:?}", kept.project.unread);
         assert_eq!(
             kept.index.files.keys().collect::<BTreeSet<_>>(),
@@ -2170,10 +2170,13 @@ mod tests {
         );
         for (path, loaded) in &ws.index.files {
             let captured = &kept.index.files[path];
-            assert!(captured == loaded, "{path:?}");
+            assert!(captured.decl_reads == Default::default(), "{path:?}");
+            let loaded = heki_effect::FileSummary {
+                decl_reads: Default::default(),
+                ..loaded.clone()
+            };
+            assert!(*captured == loaded, "{path:?}");
             let module = loaded.module_name.as_str();
-            let structural = ws.decls.structural().module(module);
-            assert!(passes.structural.module(module) == structural, "{module}");
             let completed = ws.decls.completed().module(module);
             assert!(kept.decls.module(module) == completed, "{module}");
         }

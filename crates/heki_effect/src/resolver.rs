@@ -11134,17 +11134,6 @@ impl DeclPasses {
         self.completed
     }
 
-    /// Pass 1: what an edit of an unchanged module computes again.
-    pub fn structural(&self) -> &ProjectDecls {
-        &self.structural
-    }
-
-    /// Both passes, pass 1 first: a caller that keeps them apart (`heki check`'s cache) holds
-    /// what the language server's engine holds.
-    pub fn into_passes(self) -> (ProjectDecls, ProjectDecls) {
-        (self.structural, self.completed)
-    }
-
     /// Replace (or add) one module's completed declarations; returns what changed.
     pub fn replace(&mut self, completed: impl Into<Arc<ModuleDecls>>) -> DeclKeys {
         let completed = completed.into();

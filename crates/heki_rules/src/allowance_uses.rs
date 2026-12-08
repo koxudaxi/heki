@@ -45,6 +45,27 @@ impl Judging {
     }
 }
 
+/// `work` of each unit, run in the judgment of the unit's file (in parallel unless `in_order`),
+/// in the order of `units`. The judgment goes with each unit's work to whichever thread runs it:
+/// a thread waiting for its own tasks runs other tasks meanwhile, and a task runs on any thread,
+/// so a judgment the thread was in would be another file's.
+pub(crate) fn per_unit<'u, T: Send>(
+    units: &'u [crate::ModuleUnit<'u>],
+    in_order: bool,
+    work: impl Fn(&'u crate::ModuleUnit<'u>) -> T + Sync,
+) -> Vec<T> {
+    let judged = |u: &'u crate::ModuleUnit<'u>| {
+        let _judging = Judging::file(&u.input.path);
+        work(u)
+    };
+    if in_order {
+        units.iter().map(judged).collect()
+    } else {
+        use rayon::prelude::*;
+        units.par_iter().map(judged).collect()
+    }
+}
+
 impl Drop for Judging {
     fn drop(&mut self) {
         let before = std::mem::take(&mut self.0);
@@ -623,6 +644,111 @@ unused-allowances = "warning"
             plain_uses.unused(&plain.project.env.cfg)
         );
         assert_eq!(uses.unused(&kept.project.env.cfg).len(), 3);
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    /// The project of [`PYPROJECT`] and [`FILES`] in a new folder named `name`, with `more`
+    /// modules like `pkg.scope` in the boundary's scopes and the importers judged.
+    fn project_dir(name: &str, more: usize) -> PathBuf {
+        let dir = std::env::temp_dir().join(format!("heki_rules_{name}_{}", std::process::id()));
+        std::fs::create_dir_all(dir.join("pkg")).unwrap();
+        let modules: Vec<String> = (0..more).map(|i| format!("pkg.more{i}")).collect();
+        let listed = |suffix: &str| {
+            let names = std::iter::once("pkg.scope".to_owned()).chain(modules.iter().cloned());
+            let quoted: Vec<String> = names.map(|m| format!("\"{m}{suffix}\"")).collect();
+            format!("[{}]", quoted.join(", "))
+        };
+        let config = PYPROJECT
+            .replace(
+                "scopes = [\"pkg.scope:*\"]",
+                &format!("scopes = {}", listed(":*")),
+            )
+            .replace(
+                "importers = [\"pkg.scope\"]",
+                &format!("importers = {}", listed("")),
+            );
+        std::fs::write(dir.join("pyproject.toml"), config).unwrap();
+        for (path, text) in FILES {
+            std::fs::write(dir.join(path), text).unwrap();
+        }
+        for i in 0..more {
+            std::fs::write(dir.join(format!("pkg/more{i}.py")), FILES[4].1).unwrap();
+        }
+        dir
+    }
+
+    /// What each judgment of a run over the project in `dir` marked, on `threads` threads.
+    fn marked_by(dir: &Path, threads: usize) -> MarkedBy {
+        let pool = rayon::ThreadPoolBuilder::new()
+            .num_threads(threads)
+            .build()
+            .unwrap();
+        pool.install(|| {
+            let paths = [dir.to_path_buf()];
+            let opts = ProjectOptions {
+                paths: &paths,
+                ..ProjectOptions::default()
+            };
+            let project = Project::load(&opts).unwrap();
+            let selection =
+                RuleSelection::resolve(&project.env.cfg.lint, &Selectors::default()).unwrap();
+            let indexed = Indexed::build_kept(project, selection, None, Facts::Check).unwrap();
+            indexed.diagnose().unwrap();
+            indexed
+                .allowance_uses
+                .as_ref()
+                .unwrap()
+                .marked_by()
+                .unwrap()
+        })
+    }
+
+    /// The checks of files run at once on several threads, and a thread waiting for its own
+    /// tasks runs another file's meanwhile: each file's marks are still those its own check
+    /// made, as when the checks run one after another.
+    #[test]
+    fn the_marks_of_each_file_are_its_own_on_any_thread() {
+        let dir = project_dir("parallel_marks", 16);
+        let alone = marked_by(&dir, 1);
+        assert_eq!(alone.files.len(), 18, "{alone:?}");
+        for _ in 0..4 {
+            assert_eq!(marked_by(&dir, 4), alone);
+        }
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    /// A mark goes to the judgment it is made in: a file's check, the judgments every check
+    /// shares, or neither.
+    #[test]
+    fn a_mark_goes_to_the_judgment_it_is_made_in() {
+        let dir = project_dir("judged_marks", 0);
+        let paths = [dir.clone()];
+        let opts = ProjectOptions {
+            paths: &paths,
+            ..ProjectOptions::default()
+        };
+        let project = Project::load(&opts).unwrap();
+        let selection =
+            RuleSelection::resolve(&project.env.cfg.lint, &Selectors::default()).unwrap();
+        let uses = AllowanceUses::of(&project.env.cfg, &selection)
+            .unwrap()
+            .attributed();
+        let at = |i: usize| {
+            let k = &uses.keys[i];
+            (uses.key(k.kind, k.contract, k.key), k.first)
+        };
+        let ((outside, first), (shared, second), (file, third)) = (at(0), at(1), at(2));
+        outside.set(0);
+        {
+            let _shared = Judging::of(Judgment::Shared);
+            shared.set(0);
+            let _file = Judging::file(Path::new("pkg/scope.py"));
+            file.set(0);
+        }
+        let by = uses.marked_by().unwrap();
+        assert_eq!(by.unscoped, [first]);
+        assert_eq!(by.shared, [second]);
+        assert_eq!(by.files[Path::new("pkg/scope.py")], [third]);
         std::fs::remove_dir_all(&dir).unwrap();
     }
 }

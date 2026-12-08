@@ -2143,7 +2143,6 @@ pub fn check_project(
     // The entry points `EFF121` follows exceptions to: one pass over the index per check.
     let entries = (cx.selection.is_enabled("EFF121")).then(|| eff_rules::Entries::of(&cx));
     let check_unit = |u: &ModuleUnit<'_>| {
-        let _judging = Judging::file(&u.input.path);
         let u = &UnitRun::new(u);
         let mut d = Vec::new();
         if let Some(view) = guarded {
@@ -2182,11 +2181,7 @@ pub fn check_project(
     };
     // A recording keeps its reads on its own thread (`ProjectDecls::record`): the units it
     // checks run there, one after another.
-    let per_unit: Vec<Vec<Diagnostic>> = if cx.decls.recording() {
-        units.iter().map(check_unit).collect()
-    } else {
-        units.par_iter().map(check_unit).collect()
-    };
+    let per_unit = allowance_uses::per_unit(units, cx.decls.recording(), check_unit);
     out.extend(per_unit.into_iter().flatten());
     cap_environment_reports(&cx, &mut out);
     heki_diagnostics::sort_diagnostics(&mut out);
