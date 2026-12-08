@@ -68,9 +68,11 @@ fn the_skill_follows_the_agent_skills_format() {
         "{description}"
     );
     assert!(
-        description.contains("heki check --touched <edited files> --output-format json"),
+        description.contains("`heki check --touched <edited files>` and act on"),
         "{description}"
     );
+    // The routine reads the text output, which marks the heuristic reports.
+    assert!(!description.contains("--output-format"), "{description}");
     // Every top-level key is one the format defines.
     for line in lines.iter().filter(|l| !l.starts_with(' ')) {
         let key = line.split(':').next().unwrap();
@@ -297,10 +299,10 @@ fn the_skill_the_page_and_the_marketplace_point_at_each_other() {
     );
 }
 
-/// The protocol for drafting contracts is installed with the skill, linked from `SKILL.md`, and
-/// says what keeps agent-drafted contracts valid.
+/// The protocol for drafting contracts and the upkeep pass are installed with the skill, linked
+/// from `SKILL.md`, and say what keeps agent-drafted contracts valid and what the pass may edit.
 #[test]
-fn the_contracts_reference_is_linked_and_installed() {
+fn the_contracts_and_upkeep_references_are_linked_and_installed() {
     let (_, body) = skill();
     assert!(
         body.contains("[references/contracts.md](references/contracts.md)"),
@@ -326,6 +328,30 @@ fn the_contracts_reference_is_linked_and_installed() {
         p.read(".agents/skills/heki/references/contracts.md"),
         reference
     );
+
+    assert!(
+        body.contains("[references/maintain.md](references/maintain.md), only when a person asks"),
+        "{body}"
+    );
+    let upkeep = repo_file(&format!("{SKILL_DIR}/references/maintain.md"));
+    assert!(
+        upkeep.contains("\nRun this pass only when a person asks"),
+        "{upkeep}"
+    );
+    for words in [
+        "Never edit a Python file",
+        "`unmatched-contract-entries`",
+        "`unused-allowances = \"warning\"`",
+        "heki check --update-baseline",
+        "Never delete the baseline",
+        "heki check --report-suppressed",
+        "- `clean`:",
+        "- `changed`:",
+        "- `blocked`:",
+    ] {
+        assert!(upkeep.contains(words), "{words}");
+    }
+    assert_eq!(p.read(".agents/skills/heki/references/maintain.md"), upkeep);
 }
 
 /// Every file below `dir`, relative to it, with its bytes.
