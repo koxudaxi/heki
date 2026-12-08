@@ -83,7 +83,7 @@ cap = { version = "0.1.2", features = ["stats"] }
 # The global allocators of the `heki` binary: jemalloc where it builds, mimalloc on Windows. Both cut the
 # analysis time by 10 to 20 % against the system allocator.
 mimalloc = "0.1"
-tikv-jemallocator = "0.6"
+tikv-jemallocator = "0.7"
 
 [workspace.lints.rust]
 unsafe_code = "forbid"
