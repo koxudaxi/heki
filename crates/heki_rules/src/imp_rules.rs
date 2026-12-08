@@ -921,7 +921,9 @@ impl<'c> ImportContracts<'c> {
         let pairs = self.ignoring(c, importer, |p| p.matches(module));
         let marks = &self.contracts[c].marks;
         pairs.iter().for_each(|&p| marks.ignored.set(p));
-        !pairs.is_empty() || self.names_taken(c, importer, module)
+        // A name entry naming the step is marked beside the pairs accepting it.
+        let named = self.names_taken(c, importer, module);
+        !pairs.is_empty() || named
     }
 
     /// Whether contract `c` names the name that the import of `module` takes, as an allowed
@@ -975,14 +977,17 @@ impl<'c> ImportContracts<'c> {
         let pairs = self.ignoring(c, importer, |p| p.matches(module));
         let matched = self.matched(module.name);
         if !pairs.is_empty() {
-            let marks = &self.contracts[c].marks.ignored;
-            // A walk marks the pair of each step it cuts ([`Self::cuts`]), so a site judged for
-            // the names it takes (`!loading`) has its pair marked already.
-            if marks.is_on()
+            let marks = &self.contracts[c].marks;
+            // Each entry clearing an import the contract breaks with its allowing keys empty is
+            // used: the pairs accepting it and the `allowed-imports` entries allowing it, a name
+            // entry too. A walk marks the pair of each step it cuts ([`Self::cuts`]), so a site
+            // judged for the names it takes (`!loading`) has its pair marked already.
+            if (marks.ignored.is_on() || marks.allowed.is_on())
                 && loading
                 && self.breaks_without_allowances(c, module, &matched, absolute)
             {
-                pairs.iter().for_each(|&p| marks.set(p));
+                pairs.iter().for_each(|&p| marks.ignored.set(p));
+                self.allows(c, module, &matched);
             }
             return None;
         }
@@ -1504,9 +1509,9 @@ impl<'r, 'g> Run<'r, '_, 'g> {
                     importer: by,
                 };
                 let submodule_breach = judge(imported, 0, true);
-                // Judging a package the contract allows marks every entry allowing it, a name
-                // entry too. The submodule is asked again with the allowing keys empty, as an
-                // allowed module pattern may have accepted it.
+                // Judging a package the contract accepts or allows marks every entry clearing it,
+                // a name entry too. The submodule is asked again with the allowing keys empty, as
+                // an allowed module pattern may have accepted it.
                 let unallowed = !whys.is_empty()
                     || contracts.breaks_without_allowances(
                         c,

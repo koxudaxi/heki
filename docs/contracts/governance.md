@@ -133,7 +133,9 @@ error: `allowed-writers` entry `app.old.migrate` of write-owners `config-writes`
   keys empty: an `allowed-imports` entry, a module it allows that `forbidden-imports` names or
   that the contract would not allow otherwise (an open import only with
   `unresolved = "report"`). An `ignored-imports` pair, an import it accepts, or a step of a
-  walk it stops (`reach`), whatever lies past it. An `exempt-importers` entry, a module the
+  walk it stops (`reach`), whatever lies past it. Each entry is judged by itself: an import that
+  a pair accepts and an `allowed-imports` entry allows (a module or a name) uses both, and a walk
+  judges no module it reaches only through a step it stops. An `exempt-importers` entry, a module the
   contract would report an import of, with its allowing keys empty, if the module were not
   exempt. A walk that runs out of its budget counts every `allowed-imports` and
   `ignored-imports` entry of its contract as used. The `exempt-importers` entries are judged by
