@@ -139,15 +139,16 @@ fn foreseen_reach(
 const REFRESH_LIMIT_ENV: &str = "HEKI_CACHE_REFRESH_LIMIT";
 
 /// Where a warm run over `files` indexed files stops analyzing again: past a quarter of the
-/// files (at least 32), the analysis of the whole project costs about as much
-/// ([`REFRESH_LIMIT_ENV`] sets the files, or lifts the limit).
+/// files (at least 32), or at a third round of judgments, the analysis of the whole project
+/// costs about as much ([`REFRESH_LIMIT_ENV`] sets the files, or lifts the limit).
 fn refresh_limit(files: usize) -> Option<RefreshLimit> {
     let set = std::env::var(REFRESH_LIMIT_ENV).ok();
     match set.as_deref().map(str::parse::<usize>) {
-        Some(Ok(files)) => Some(RefreshLimit { files }),
+        Some(Ok(files)) => Some(RefreshLimit { files, rounds: 2 }),
         Some(Err(_)) => None,
         None => Some(RefreshLimit {
             files: (files / 4).max(32),
+            rounds: 2,
         }),
     }
 }
