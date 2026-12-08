@@ -1363,8 +1363,11 @@ pub enum RuleConfigError {
         pattern: String,
         context: &'static str,
     },
-    /// An `ignored-imports` entry that is not `importer -> imported`.
-    #[error("invalid pair `{pattern}` in {context} (expected `\"importer -> imported\"`)")]
+    /// An `ignored-imports` entry that is not `importer -> imported`, or a table with an empty
+    /// side.
+    #[error(
+        "invalid pair `{pattern}` in {context} (expected `\"importer -> imported\"` or `{{ importer = \"...\", imported = \"...\" }}`)"
+    )]
     ImportPair {
         pattern: String,
         context: &'static str,
@@ -1547,7 +1550,7 @@ impl Explain for RuleConfigError {
                 Setting::of_context(context, Some(pattern)),
             ),
             Self::ImportPair { pattern, context } => (
-                problem.help("write the importing module, an arrow, and the imported one: `\"pkg.cli -> pkg.db\"`"),
+                problem.help("write the importing module, an arrow, and the imported one, `\"pkg.cli -> pkg.db\"`, or both in a table, `{ importer = \"pkg.cli\", imported = \"pkg.db\" }`"),
                 Setting::of_context(context, Some(pattern)),
             ),
             Self::ExternalMembers { target, context } => (

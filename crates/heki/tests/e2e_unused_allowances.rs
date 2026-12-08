@@ -654,6 +654,25 @@ fn an_ignored_import_is_used_where_the_contract_breaks_without_it() {
         ],
         "{stderr}"
     );
+    // The same pair written as a table, from a group with a reason: the report names the table.
+    let p = contract_project(
+        "unused_allowances_ignored_table",
+        &format!(
+            "{importers}allowance-reasons = \"required\"\nignored-imports = [\"@moved\"]\n\n\
+             [tool.heki.groups]\nmoved = {{ reason = \"Moved in 2.0.\", entries = [\
+             {{ importer = \"pkg.api\", imported = \"pkg.rel\" }}] }}\n"
+        ),
+        &[("pkg/api.py", "import pkg.rel\n")],
+    );
+    let (_, _, stderr) = p.heki(&["check"]);
+    assert_eq!(
+        unused(&stderr),
+        [
+            "error: `ignored-imports` entry `{ importer = \"pkg.api\", imported = \"pkg.rel\" }` of import-boundaries `no-db` allowed no access"
+        ],
+        "{stderr}"
+    );
+    assert!(stderr.contains("reason \"Moved in 2.0.\""), "{stderr}");
 }
 
 /// An entry naming a name a `from` import takes (`allowed-imports = ["yaml:safe_load"]`, an
@@ -677,7 +696,11 @@ fn a_name_entry_is_used_only_where_the_import_breaks_the_contract_without_it() {
         let (code, _, stderr) = p.heki(&["check"]);
         assert!(!stderr.contains("IMP201"), "{forbidden}: {stderr}");
         assert_eq!(unused(&stderr), expected, "{forbidden}: {stderr}");
-        assert_eq!(code, i32::from(!expected.is_empty()), "{forbidden}: {stderr}");
+        assert_eq!(
+            code,
+            i32::from(!expected.is_empty()),
+            "{forbidden}: {stderr}"
+        );
     }
 }
 

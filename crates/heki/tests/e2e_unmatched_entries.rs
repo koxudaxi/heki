@@ -1178,6 +1178,7 @@ ignored-imports = [
     "tests -> pkg.store",
     "pkg.store -> pkg.gone_pair",
     "pkg.gone_importer -> os",
+    { importer = "pkg.store", imported = "pkg.gone_table" },
 ]
 
 [[tool.heki.import-boundaries]]
@@ -1214,6 +1215,7 @@ fn entries_whose_first_name_is_a_project_module_are_judged() {
         "`relative-imports` entry `pkg.gone_relative.*` of import-boundaries `imports` names no module in the analyzed files",
         "`ignored-imports` entry `pkg.store -> pkg.gone_pair` of import-boundaries `imports` names no module in the analyzed files",
         "`ignored-imports` entry `pkg.gone_importer -> os` of import-boundaries `imports` names no module in the analyzed files",
+        "`ignored-imports` entry `{ importer = \"pkg.store\", imported = \"pkg.gone_table\" }` of import-boundaries `imports` names no module in the analyzed files",
         "`forbidden-imports` entry `pkg.gone_forbidden` of import-boundaries `forbidden` names no module in the analyzed files",
         "`entry-packages` entry `pkg.store` of import-boundaries `forbidden` names no package with modules below it in the analyzed files",
         "`entry-packages` entry `pkg.gone_entry.*` of import-boundaries `forbidden` names no package with modules below it in the analyzed files",

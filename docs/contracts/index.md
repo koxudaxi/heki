@@ -113,8 +113,9 @@ table](#defaults-for-the-tables-of-a-kind) sets keys once for every table of its
   invalid glob, a name with more than one colon or an empty module or qualified name, call
   targets whose globs are too many to match together (tens of thousands of complex ones), an
   argument list heki cannot read, an invalid glob in `allowed-protocols`, an unknown group, a
-  group in `relative-imports`, a group or a `module:name` in `entry-packages`, or an
-  `ignored-imports` entry without `->` in `import-boundaries`, or
+  group in `relative-imports` or on the importing side of `import-boundaries`, a group or a
+  `module:name` in `entry-packages`, an `ignored-imports` entry without `->` or with an empty side
+  in `import-boundaries`, or
   an unknown value of `forbid`,
   `fresh-objects`, `unresolved`, `references`, `attribution`, `own-receiver`,
   `unlisted-dict-keys`, `unlisted-attributes`, `type-checking`, or `reach`.

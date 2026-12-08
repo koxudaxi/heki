@@ -706,14 +706,11 @@ impl<'c> ImportContracts<'c> {
                     sides[side as usize].patterns.push(pattern);
                 }
             }
-            for (position, text) in rule.ignored_imports.iter().enumerate() {
+            for (position, entry) in rule.ignored_imports.iter().enumerate() {
                 let context = "import-boundaries.ignored-imports";
-                let (importer, imported) = text
-                    .split_once("->")
-                    .map(|(a, b)| (a.trim(), b.trim()))
-                    .filter(|(a, b)| !a.is_empty() && !b.is_empty())
-                    .ok_or_else(|| RuleConfigError::ImportPair {
-                        pattern: text.clone(),
+                let (importer, imported) =
+                    entry.sides().ok_or_else(|| RuleConfigError::ImportPair {
+                        pattern: entry.text().to_owned(),
                         context,
                     })?;
                 let imported = ImportPattern::new(imported, context, true)?;
