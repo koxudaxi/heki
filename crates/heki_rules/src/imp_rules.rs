@@ -1183,7 +1183,7 @@ pub(crate) fn imp201_imp202(
         return Ok(());
     }
     let mut contracts = ImportContracts::new(&cx.config.import_boundaries, cx.allowance_uses)?;
-    let decorated = std::cell::OnceCell::new();
+    let decorated = std::sync::OnceLock::new();
     for (contract, rule) in contracts
         .contracts
         .iter_mut()

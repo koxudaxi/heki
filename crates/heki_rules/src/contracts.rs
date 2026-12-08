@@ -1281,7 +1281,7 @@ impl<'c> ContractRoles<'c> {
     pub(crate) fn new(cx: &CheckContext<'c>) -> Result<Self, RuleConfigError> {
         let config = cx.config;
         let all_classes = crate::mut_rules::project_classes(cx);
-        let known = std::cell::OnceCell::new();
+        let known = std::sync::OnceLock::new();
         let decorated = |entries: &[heki_env::ExemptDecorator]| {
             crate::mut_rules::decorated_for(cx, entries, &known)
         };

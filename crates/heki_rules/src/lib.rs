@@ -1986,6 +1986,21 @@ const PROJECT_RULES: &[ProjectRun] = &[
     ProjectRun::PerCheck(eff_rules::eff201),
 ];
 
+/// `f` of each of `items`, in their order: on every thread, or one after another while a
+/// recording keeps what the declarations read in one log (as for the rules over the whole
+/// project in [`check_project`]: work running at once would take the other's reads).
+pub(crate) fn map_in_order<T: Sync, R: Send>(
+    decls: &ProjectDecls,
+    items: &[T],
+    f: impl Fn(&T) -> R + Sync + Send,
+) -> Vec<R> {
+    if decls.recording() {
+        items.iter().map(f).collect()
+    } else {
+        items.par_iter().map(f).collect()
+    }
+}
+
 /// The context of a check of `units`, over `decls` and with `shared` ([`ProjectShared`]).
 fn check_context<'a>(
     units: &'a [ModuleUnit<'a>],
