@@ -209,6 +209,7 @@ baseline = "heki-baseline.toml"
 [[call-owners]]
 targets = ["app.legacy.fetch_user", "datetime.datetime.utcnow"]
 allowed-callers = []
+targets-call-each-other = "report"
 message = "call app.users.get_user instead, and datetime.now(timezone.utc) for the time"
 fail = true
 ```
@@ -219,6 +220,8 @@ $ uvx heki==0.24.0 check --update-baseline   # record the calls that exist today
 
 - `allowed-callers = []` lets no function call the targets. A target can be a function of the project
   or of a library.
+- `targets-call-each-other = "report"` treats the targets as separate APIs, so a new call of one from
+  inside another is reported too. By default the targets of one contract may call each other.
 - The `message` is the help of every report. Name the replacement, so that the agent writes it
   instead.
 - `fail = true` makes a new call fail the run. Contract reports are heuristic and do not fail it
