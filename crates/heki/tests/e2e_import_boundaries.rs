@@ -2273,4 +2273,35 @@ def load(name: str, flag: bool) -> object:
          a module inside a package entered only through itself, a forbidden import of \
          `entry-packages`"
     );
+
+    // A loader inside the entry package may load any module below it: the same imports there
+    // break nothing, and the loader outside it keeps its reports.
+    p.write(
+        "pyproject.toml",
+        r#"[project]
+name = "t"
+requires-python = ">=3.11"
+
+[[tool.heki.import-boundaries]]
+name = "entry-packages"
+importers = ["app.shipping.loader", "app.billing.loader", "tests.test_loader"]
+entry-packages = ["app.billing"]
+unresolved = "report"
+
+[[tool.heki.import-boundaries]]
+name = "domain"
+importers = ["app.shipping.loader"]
+entry-packages = ["app.ship*"]
+unresolved = "report"
+"#,
+    );
+    p.write("app/billing/loader.py", body);
+    assert_eq!(
+        reports(&p),
+        [
+            "app/shipping/loader.py:5 IMP202 load app.billing.*",
+            "app/shipping/loader.py:6 IMP202 load app.*",
+            "app/shipping/loader.py:8 IMP202 load app.billing|app.billing.charges",
+        ]
+    );
 }

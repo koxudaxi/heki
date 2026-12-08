@@ -289,9 +289,16 @@ impl ImportPattern {
     /// Whether the pattern cannot break the contract for the importer `by` whatever module a
     /// site imports: `<private>` and `entry-packages` name an import by an importer outside a
     /// package, never a test module's, and no one on a step of a walk past the judged importer
-    /// (`None`).
+    /// (`None`). An `entry-packages` entry naming one package is never entered by an importer
+    /// inside it either. A glob may name a package the importer is outside of.
     fn exempts(&self, by: Option<Importer<'_>>) -> bool {
-        matches!(self, Self::Group(Group::Private) | Self::Entry(_)) && by.is_none_or(|i| i.test)
+        match self {
+            Self::Group(Group::Private) => by.is_none_or(|i| i.test),
+            Self::Entry(part) => {
+                by.is_none_or(|i| i.test || (part.glob().is_none() && !outside(i, part.text())))
+            }
+            Self::Module(_) | Self::Group(_) | Self::Name { .. } => false,
+        }
     }
 
     /// Whether every module whose name starts with `head` matches: a glob ending in its only
