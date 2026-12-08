@@ -294,9 +294,9 @@ impl ImportPattern {
     fn exempts(&self, by: Option<Importer<'_>>) -> bool {
         match self {
             Self::Group(Group::Private) => by.is_none_or(|i| i.test),
-            Self::Entry(part) => by.is_none_or(|i| {
-                i.test || (part.glob().is_none() && !outside(i, part.text()))
-            }),
+            Self::Entry(part) => {
+                by.is_none_or(|i| i.test || (part.glob().is_none() && !outside(i, part.text())))
+            }
             Self::Module(_) | Self::Group(_) | Self::Name { .. } => false,
         }
     }
