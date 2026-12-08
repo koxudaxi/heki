@@ -1067,10 +1067,35 @@ mod tests {
             out.push((path.to_owned(), candidates));
             return;
         }
-        for (i, branch) in branches(schema).iter().enumerate() {
+        // A branch that only names required keys constrains the table, it is not a form of it.
+        let forms: Vec<Value> = (branches(schema).into_iter())
+            .filter(|b| {
+                b.as_object()
+                    .is_none_or(|b| b.keys().any(|k| k != "required"))
+            })
+            .collect();
+        for (i, branch) in forms.iter().enumerate() {
             leaves(branch, &format!("{path}<{i}>"), wrap, out);
         }
-        if let Some(Value::Object(props)) = schema.get("properties") {
+        let props = schema.get("properties");
+        let free = schema.get("additionalProperties").filter(|v| v.is_object());
+        let item = (schema.get("type").and_then(Value::as_str) == Some("array"))
+            .then(|| schema.get("items"))
+            .flatten();
+        if forms.is_empty() && props.is_none() && free.is_none() && item.is_none() {
+            // A leaf the walk cannot set has no candidates, so it fails until it learns a pair
+            // or a reason in `UNSET`.
+            let form = if schema.get("$ref").is_some() {
+                "$ref"
+            } else {
+                path
+            };
+            if !UNSET.iter().any(|(p, _)| *p == form) {
+                out.push((path.to_owned(), Vec::new()));
+            }
+            return;
+        }
+        if let Some(Value::Object(props)) = props {
             for (name, prop) in props {
                 let wrap_prop = |value: Value| -> Vec<Value> {
                     (tables(schema).into_iter())
@@ -1083,13 +1108,11 @@ mod tests {
                 leaves(prop, &format!("{path}.{name}"), &wrap_prop, out);
             }
         }
-        if let Some(value) = schema.get("additionalProperties").filter(|v| v.is_object()) {
+        if let Some(value) = free {
             let wrap_key = |v: Value| wrap(json!({ "k": v }));
             leaves(value, &format!("{path}.*"), &wrap_key, out);
         }
-        if schema.get("type").and_then(Value::as_str) == Some("array")
-            && let Some(item) = schema.get("items")
-        {
+        if let Some(item) = item {
             let wrap_item = |v: Value| wrap(json!([v]));
             leaves(item, &format!("{path}[]"), &wrap_item, out);
         }
@@ -1099,6 +1122,19 @@ mod tests {
     const SAMPLES: &[(&str, &str, &str)] =
         &[(".lint.inline-suppressions<1>", "\"allow\"", "\"report\"")];
 
+    /// The leaves the walk cannot set, by path or by form, each with why their keys are shown
+    /// elsewhere.
+    const UNSET: &[(&str, &str)] = &[
+        (
+            "$ref",
+            "a table that holds itself: its keys are walked where the schema first inlines it",
+        ),
+        (
+            ".lint.inline-suppressions<0>",
+            "one word: the pair of `SAMPLES` sets the key",
+        ),
+    ];
+
     /// The leaf keys in `found` none of whose candidates `key` reads as two different keys, each
     /// with why: both documents give one key, or `key` refuses one of them.
     fn unshown(
@@ -1107,6 +1143,10 @@ mod tests {
     ) -> Vec<String> {
         let mut failures = Vec::new();
         for (path, candidates) in found {
+            if candidates.is_empty() {
+                failures.push(format!("{path}: the walk cannot set it"));
+                continue;
+            }
             let mut errors = Vec::new();
             let shown = candidates.iter().any(|(a, b)| match (key(a), key(b)) {
                 (Ok(a), Ok(b)) => {
@@ -1145,9 +1185,10 @@ mod tests {
         assert!(failures.is_empty(), "{}", failures.join("\n"));
     }
 
-    /// The walk reads a type given as a list, and fills a required list of tables and a required
-    /// free table. A key whose two values give one key, or whose document is refused, is named
-    /// with why.
+    /// The walk reads a type given as a list, fills a required list of tables and a required
+    /// free table, and passes over a branch that only names required keys and a table that holds
+    /// itself. A key whose two values give one key, whose document is refused, or that the walk
+    /// cannot set (a free table) is named with why.
     #[test]
     fn the_walk_reads_every_schema_form_and_names_the_keys_it_cannot_show() {
         let schema = json!({
@@ -1168,8 +1209,10 @@ mod tests {
                             }
                         },
                         "extra": { "type": "object" },
-                        "flag": { "type": "boolean" }
-                    }
+                        "flag": { "type": "boolean" },
+                        "inner": { "$ref": "#/$defs/Rows" }
+                    },
+                    "anyOf": [{ "required": ["items"] }, { "required": ["flag"] }]
                 }
             }
         });
@@ -1195,6 +1238,7 @@ mod tests {
             unshown(found, &key),
             [
                 ".count: two values give one key",
+                ".rows.extra: the walk cannot set it",
                 ".rows.flag: flag must be true"
             ]
         );
