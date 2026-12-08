@@ -1970,15 +1970,16 @@ def run(points: list[Point], *args: int, **kwargs: str) -> dict[str, int]:
             RuleSelection::resolve(&project.env.cfg.lint, &Selectors::default()).unwrap();
         let indexed = Indexed::build(project, selection, None, Facts::Check).unwrap();
         assert_eq!(indexed.index.files.len(), 3);
-        for summary in indexed.index.files.values() {
-            let body = encode(&StoredSummary::of(summary)).unwrap();
-            let read: StoredSummary<'_> = decode(&body).unwrap();
-            assert!(
-                read.into_summary() == *summary,
-                "{}",
-                summary.path.display()
-            );
-        }
+        let files = indexed.index.files.values();
+        let read_back: Vec<(&PathBuf, bool)> = (files.clone())
+            .map(|summary| {
+                let body = encode(&StoredSummary::of(summary)).unwrap();
+                let read: StoredSummary<'_> = decode(&body).unwrap();
+                (&summary.path, read.into_summary() == *summary)
+            })
+            .collect();
+        let every: Vec<(&PathBuf, bool)> = files.map(|summary| (&summary.path, true)).collect();
+        assert_eq!(read_back, every);
         let (diags, withheld) = indexed.diagnose().unwrap();
         let reports: Vec<&Diagnostic> = diags.iter().chain(&withheld).collect();
         assert!(

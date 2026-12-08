@@ -500,11 +500,13 @@ mod tests {
         shapes: Vec<Shape>,
         table: BTreeMap<String, Shape>,
         untold: Untold,
+        address: std::net::IpAddr,
     }
 
     /// Each form of value reads back as it was written, a field left out by
     /// `skip_serializing_if` as its default and the fields after it at their own positions, and
-    /// in fewer bytes than with names.
+    /// in fewer bytes than with names. An address is written in its compact form, which is the
+    /// one the reader expects.
     #[test]
     fn every_form_reads_back_as_written() {
         let every = Every {
@@ -531,6 +533,7 @@ mod tests {
             ],
             table: BTreeMap::from([("key".to_owned(), Shape::Newtype(11))]),
             untold: Untold(vec![12, 13], BTreeMap::from([("untold".to_owned(), 14)])),
+            address: std::net::IpAddr::from([127, 0, 0, 1]),
         };
         let bytes = write(Vec::new(), &every).unwrap();
         let read: Every = rmp_serde::from_slice(&bytes).unwrap();
@@ -561,19 +564,6 @@ mod tests {
         }
     }
 
-    /// A writer that takes nothing.
-    struct Full;
-
-    impl Write for Full {
-        fn write(&mut self, _: &[u8]) -> std::io::Result<usize> {
-            Err(std::io::ErrorKind::StorageFull.into())
-        }
-
-        fn flush(&mut self) -> std::io::Result<()> {
-            Ok(())
-        }
-    }
-
     /// A value that refuses to be written, a struct writing other fields than it counts, and a
     /// writer that takes nothing each fail the write, with why.
     #[test]
@@ -590,6 +580,7 @@ mod tests {
             fewer.as_deref(),
             Some("1 fields the struct counts are missing")
         );
-        assert!(write(Full, &1u8).is_err());
+        let mut full: [u8; 0] = [];
+        assert!(write(&mut full[..], &1u8).is_err());
     }
 }
