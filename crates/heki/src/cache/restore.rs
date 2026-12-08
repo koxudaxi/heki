@@ -498,6 +498,12 @@ pub(crate) fn warm(run: &WarmRun<'_>, sources: &mut ProjectSources) -> Result<Fi
         unmatched_entries,
         functions,
     };
+    // A path of the Python environment that changed since the run started: the kept summaries
+    // read what it held before, and the analysis of the whole project reads it again.
+    let read_now = library_reads(env.kb.environment.as_deref());
+    (library.agree(&read_now))
+        .then_some(())
+        .ok_or("the Python environment changed")?;
     let stats = ws.stats();
     trace(|| {
         format!(
@@ -602,7 +608,7 @@ pub(crate) fn warm(run: &WarmRun<'_>, sources: &mut ProjectSources) -> Result<Fi
         });
     }
     let mut library = library;
-    library.extend(&library_reads(env.kb.environment.as_deref()));
+    library.extend(&read_now);
     let captured = ws.shared_reports().map(|reports| {
         let shared = (reports.into_iter())
             .map(|lists| {
