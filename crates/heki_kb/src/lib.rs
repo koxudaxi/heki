@@ -5235,7 +5235,7 @@ mod tests {
         )]
     }
 
-    /// The calls `nondeterminism` effect boundaries forbid; they carry no other fact.
+    /// The calls `nondeterminism` effect boundaries forbid. They carry no other fact.
     fn nondeterministic_calls() -> Vec<(Vec<String>, EcosystemEntry)> {
         const RANDOM: &[&str] = &[
             "random",
