@@ -669,9 +669,6 @@ pub(crate) struct RunState<'a> {
     /// The reports of the rules judged over the whole index, by rule and file
     /// ([`heki_rules::ProjectShared::reports_by_file`]).
     shared: Vec<Vec<SharedReports<'a>>>,
-    /// The reports and withheld reports in no file of the index.
-    elsewhere: StoredDiags<'a>,
-    withheld_elsewhere: StoredDiags<'a>,
     /// The slots of the allowance entries the judgments over the whole index marked.
     shared_marks: Vec<u32>,
     /// What the analysis read of the Python environment: a later run takes the state only
@@ -774,11 +771,9 @@ impl<'a> Captured<'a> {
                 (path.clone(), Kept::New(Box::new(entry)))
             })
             .collect();
-        let rest = |left: FxHashMap<&'a Path, Vec<&'a Diagnostic>>| {
-            let mut rest: Vec<(&Path, Vec<&Diagnostic>)> = left.into_iter().collect();
-            rest.sort_unstable_by_key(|(path, _)| *path);
-            StoredDiags::Borrowed(rest.into_iter().flat_map(|(_, d)| d).collect())
-        };
+        // A report in no file of the index has no entry to hold it: the run keeps no state,
+        // and a later run analyzes the whole project.
+        (diags.is_empty() && withheld.is_empty()).then_some(())?;
         let shared = (shared.into_iter())
             .map(|lists| {
                 (lists.into_iter())
@@ -792,8 +787,6 @@ impl<'a> Captured<'a> {
         let state = RunState {
             files: Vec::new(),
             shared,
-            elsewhere: rest(diags),
-            withheld_elsewhere: rest(withheld),
             shared_marks: marked.shared,
             library: library_reads(indexed.project.env.kb.environment.as_deref()),
         };
@@ -2047,9 +2040,13 @@ def run(points: list[Point], *args: int, **kwargs: str) -> dict[str, int]:
             reports.iter().any(|d| d.rule_code == "MUT201"),
             "{reports:?}"
         );
-        let body = encode(&StoredDiags::Borrowed(reports)).unwrap();
+        let body = encode(&StoredDiags::Borrowed(reports.clone())).unwrap();
         let read: StoredDiags<'_> = decode(&body).unwrap();
         assert_eq!(encode(&read), Some(body));
+        assert_eq!(
+            StoredDiags::Borrowed(reports).into_owned(),
+            read.into_owned()
+        );
     }
 
     /// An entry gives back the summary it was written of, a local summary that propagation
@@ -2116,8 +2113,6 @@ def run(points: list[Point], *args: int, **kwargs: str) -> dict[str, int]:
             state: RunState {
                 files: Vec::new(),
                 shared: Vec::new(),
-                elsewhere: StoredDiags::Owned(Vec::new()),
-                withheld_elsewhere: StoredDiags::Owned(Vec::new()),
                 shared_marks: Vec::new(),
                 library: EnvironmentReads::default(),
             },

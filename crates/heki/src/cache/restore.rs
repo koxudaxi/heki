@@ -133,15 +133,10 @@ pub(crate) fn warm(run: &WarmRun<'_>, sources: &mut ProjectSources) -> Result<Fi
     drop(reading);
     let RunState {
         shared,
-        elsewhere,
-        withheld_elsewhere,
         shared_marks,
         library,
         ..
     } = state;
-    if !(elsewhere.into_owned().is_empty() && withheld_elsewhere.into_owned().is_empty()) {
-        return Err("the kept analysis has reports in no file of its index".into());
-    }
     let texts: FxHashMap<&Path, &str> = (sources.files.iter())
         .map(|f| (f.path.as_path(), f.source.as_str()))
         .collect();
@@ -312,12 +307,11 @@ pub(crate) fn warm(run: &WarmRun<'_>, sources: &mut ProjectSources) -> Result<Fi
     }
     // A check reports in its own file. Every file of the run that is not checked does not
     // parse: its syntax error is the report it gets.
-    for (path, check) in &checks {
-        let elsewhere = (check.diags.iter().chain(&check.withheld)).any(|d| d.path != *path);
-        if elsewhere || ws.summary(path).is_none() {
-            return Err(format!("the check of `{}` does not fit", path.display()));
-        }
-    }
+    let fit = (checks.iter()).all(|(path, check)| {
+        let own = (check.diags.iter().chain(&check.withheld)).all(|d| d.path == *path);
+        own && ws.summary(path).is_some()
+    });
+    fit.then_some(()).ok_or("a check reports in another file")?;
     let env = &ws.env;
     let mut syntax_errors: Vec<FileError> = Vec::new();
     for f in &sources.files {
@@ -332,10 +326,7 @@ pub(crate) fn warm(run: &WarmRun<'_>, sources: &mut ProjectSources) -> Result<Fi
             env.runtime,
             &env.cfg.test_files,
         );
-        match parsed {
-            Err(error) => syntax_errors.push(error),
-            Ok(_) => return Err(format!("`{}` has no check", f.path.display())),
-        }
+        syntax_errors.push(parsed.err().ok_or("a file that parses has no check")?);
     }
 
     let unused_allowances = match ws.allowance_uses() {
@@ -502,8 +493,6 @@ pub(crate) fn warm(run: &WarmRun<'_>, sources: &mut ProjectSources) -> Result<Fi
             state: RunState {
                 files: Vec::<FileAt>::new(),
                 shared,
-                elsewhere: StoredDiags::Owned(Vec::new()),
-                withheld_elsewhere: StoredDiags::Owned(Vec::new()),
                 shared_marks,
                 library: library.clone(),
             },

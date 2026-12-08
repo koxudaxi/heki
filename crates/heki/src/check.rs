@@ -2599,15 +2599,13 @@ pub(crate) fn hook_places_in(
 ) -> Vec<HookPlace> {
     let notes = heki_rules::attr_hook_notes(index);
     let mut paths: Vec<&Path> = notes.iter().map(|n| n.path.as_path()).collect();
+    paths.sort_unstable();
     paths.dedup();
     // The line, column, and innermost function of each note of a file, in the order of the
     // notes.
     let mut places: FxHashMap<PathBuf, std::vec::IntoIter<(u32, u32, String)>> =
         FxHashMap::default();
     for path in paths {
-        if places.contains_key(path) {
-            continue;
-        }
         let starts: Vec<u32> = (notes.iter())
             .filter(|n| n.path == path)
             .map(|n| n.start)
