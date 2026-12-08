@@ -1,8 +1,9 @@
 //! `IMP104` development code imported by package code: each import that runs (in the module
 //! body, lazily, or in a function) of a module of the package the project distributes, whose
 //! module is development code: a test module outside the package's tree or, in a src layout, a
-//! module outside the source roots, or one setuptools does not ship by `packages.find`. One report per function and module imported, at its first
-//! import: the names of one `from` statement are one import. An import under
+//! module outside the source roots, or one setuptools does not ship by `packages.find`. One
+//! report per function and module imported, at its first import: the names of one `from`
+//! statement are one import. An import under
 //! `if __name__ == "__main__":` runs only when the module runs as a script, never in an
 //! installation's imports, and gives none. Which module an import loads is decided by
 //! `heki_effect::imports`, and which kind of code a module is by `heki_effect::code_kind`. A

@@ -56,11 +56,12 @@ pub fn is_test_module(rel_path: &str, configured: &TestFiles) -> bool {
 /// workspace, else when the project is a src layout and the file is below a source root, or
 /// when its top-level package is named like the project (`[project] name`, normalized) or
 /// named by the build backend's settings ([`heki_env::Declared::packages`]): it is the
-/// package's code, or, as a test module, [`CodeKind::PackageTest`]. Outside every source root of a src layout, and a
-/// test module outside the package's tree, it is development code, unless a `setup.py` at the
-/// project root ([`ModuleLayout::build_script`]) may ship it (`packages=find_packages()` finds
-/// `tests/`). Anything else is open: a workspace's members, and a flat layout whose packages
-/// are named nowhere heki reads.
+/// package's code, or, as a test module, [`CodeKind::PackageTest`]. Outside every source root
+/// of a src layout, outside the packages `packages.find` finds, and a test module outside the
+/// package's tree, it is development code, unless a `setup.py` at the project root
+/// ([`ModuleLayout::build_script`]) may ship it (`packages=find_packages()` finds `tests/`).
+/// Anything else is open: a workspace's members, and a flat layout whose packages are named
+/// nowhere heki reads.
 pub fn code_kind(
     rel_path: &str,
     module: &str,
