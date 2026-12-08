@@ -29,7 +29,7 @@ version, run `heki baseline upgrade` once
 ### Changed
 
 - `heki recommend` and `heki init` propose `MUT107` again where it reports (#1577, #1575).
-- CORPUS-PARAGRAPH
+- On the corpus of 378 projects, the default output of 0.25.0 holds 526 reports in 90 projects, where 0.24.0 held 2,313 in 226 on the same machine. The 1,787 removed reports all come from the six rules that are opt-in again: 584 `OPT110`, 556 `OPT103` (8 exact), 367 `OPT111` (2 exact), 130 `OPT121`, 122 `MUT107` and 28 `OPT130` (#1577). No report is added. With every rule selected, the output holds the same 18,468 reports as 0.24.0's, 2,630 exact and 15,838 heuristic, and 6,647 heuristic reports change from `error` to `warning` (#1588). The downstream project with contracts that each release is checked on keeps its 58 reports with its baseline. Without the baseline, 4 heuristic `IMP101` reports become errors, as its configuration names `IMP101` in `lint.fail` (#1588). Under `ALL`, its `OPT111` report and, with heuristic reports shown, an `OPT112` report are gone, as both rules are opt-in now (#1577, #1587).
 
 ### Documentation
 
