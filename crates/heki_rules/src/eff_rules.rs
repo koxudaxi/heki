@@ -2409,7 +2409,7 @@ fn search_unit<'c>(
                     spans,
                 });
             } else if done.insert((key.clone(), bi)) {
-                let reach = Reach::search(cx, (&sites, &references), b, (&key, f.span), None);
+                let reach = Reach::search(cx, (sites, references), b, (&key, f.span), None);
                 reach.report(cx, b, unit, f, &key, &mut judged.reports);
                 judged.later.push(Later::Refused {
                     place: bi,
@@ -2470,7 +2470,7 @@ fn search_unit<'c>(
         }
         for (key, (f, spans)) in selected {
             let root = (&key, f.span);
-            let reach = Reach::search(cx, (&sites, &references), b, root, Some(spans));
+            let reach = Reach::search(cx, (sites, references), b, root, Some(spans));
             reach.report(cx, b, unit, f, &key, &mut judged.reports);
             judged.later.push(Later::Refused {
                 place: bi,

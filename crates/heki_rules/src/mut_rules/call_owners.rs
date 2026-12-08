@@ -1275,7 +1275,7 @@ pub(crate) fn mut204<'c>(
     let contracts = ContractCalls::new(rules.iter().map(|r| &r.targets))?;
     let mut reports = MergedReports::default();
     let mut families: Vec<Families> = rules.iter().map(|_| Families::default()).collect();
-    // The targets each site calls are found for every caller at once; the reports are then
+    // The targets each site calls are found for every caller at once, and the reports are then
     // added caller by caller, in order.
     let called_at = crate::map_in_order(cx.decls, &callers, |key| {
         let calls = sites.get(key).into_iter().flatten();
