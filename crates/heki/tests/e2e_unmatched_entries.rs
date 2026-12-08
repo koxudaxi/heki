@@ -1425,6 +1425,9 @@ write-targets = ["pkg.base.Parser.items"]
 /// The held spelling of a member or attribute that does not exist, or with another class's
 /// prefix, names nothing, and an exempt method without its class is named by its last part as
 /// written.
+/// A scope names what holds a function in every form: a module or package, a suffix, a module
+/// part (literal or a glob), a glob before a literal last part, a nested class, and a
+/// character class.
 #[test]
 fn a_private_member_is_named_in_either_spelling() {
     let p = Project::new("unmatched_private_members");
@@ -1443,7 +1446,45 @@ fn a_private_member_is_named_in_either_spelling() {
         ],
         "{stdout}{stderr}"
     );
+    p.write("pyproject.toml", SCOPE_FORMS_CONFIG);
+    let (_, stdout, stderr) = p.heki(&["check"]);
+    assert_eq!(
+        lines(&stderr, "warning: "),
+        [
+            "`scopes` entry `pkg.base:Parser.gone` of effect-boundaries `forms` names no module, class, or function in the analyzed files",
+            "`scopes` entry `pkg.*:Outer.__Inner.gone` of effect-boundaries `forms` names no module, class, or function in the analyzed files",
+            "`scopes` entry `pkg.*.Parser._Other__run` of effect-boundaries `forms` names no module, class, or function in the analyzed files",
+            "`scopes` entry `pkg.base:[OQ]*.__run` of effect-boundaries `forms` names no module, class, or function in the analyzed files",
+        ],
+        "{stdout}{stderr}"
+    );
 }
+
+const SCOPE_FORMS_CONFIG: &str = r#"[project]
+name = "t"
+
+[[tool.heki.effect-boundaries]]
+name = "forms"
+scopes = [
+    "pkg",
+    "pkg.base",
+    "base.Parser",
+    "pkg.base:Parser.__run",
+    "pkg.base:Parser._Parser__run",
+    "pkg.base:Outer.__Inner.run",
+    "pkg.base:Outer._Outer__Inner.run",
+    "pkg.*:Outer.__Inner",
+    "pkg.*.Parser.__run",
+    "p?g.base.Outer",
+    "pkg.base:[OP]*.__run",
+    "pkg.base:Parser.gone",
+    "pkg.*:Outer.__Inner.gone",
+    "pkg.*.Parser._Other__run",
+    "pkg.base:[OQ]*.__run",
+]
+forbid = ["writes-targets"]
+write-targets = ["pkg.base.Parser.items"]
+"#;
 
 /// A `__dict__` key target the code only reads names nothing: a class declares no such key, so
 /// only a write of it (an item store, `setdefault`, construction) makes it exist. An
