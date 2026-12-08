@@ -994,7 +994,9 @@ fn a_module_the_project_files_lack_leaves_its_premise_open() {
     const OPEN: &str = "pkg/b.py:5 [Nothing else loads the cycle: unseen-module]";
     const EXACT: &str = "pkg/b.py:5 []";
     let a_after = |prefix: &str| format!("{prefix}\n{TIER_A}");
-    let shapes: &[(&str, &[(&str, &str)], &str)] = &[
+    // A shape: what it is, the files it adds to the package, and the report it leaves.
+    type Shape<'a> = (&'a str, &'a [(&'a str, &'a str)], &'a str);
+    let shapes: &[Shape<'_>] = &[
         (
             "the package importing a compiled module",
             &[
@@ -1060,7 +1062,9 @@ fn a_module_the_project_files_lack_leaves_its_premise_open() {
             "an import of it after the failing statement",
             &[(
                 "pkg/b.py",
-                &format!("{TIER_B}\ntry:\n    from pkg import _speedups\nexcept ImportError:\n    pass\n"),
+                &format!(
+                    "{TIER_B}\ntry:\n    from pkg import _speedups\nexcept ImportError:\n    pass\n"
+                ),
             )],
             EXACT,
         ),
