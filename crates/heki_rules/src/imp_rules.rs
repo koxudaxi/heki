@@ -289,9 +289,16 @@ impl ImportPattern {
     /// Whether the pattern cannot break the contract for the importer `by` whatever module a
     /// site imports: `<private>` and `entry-packages` name an import by an importer outside a
     /// package, never a test module's, and no one on a step of a walk past the judged importer
-    /// (`None`).
+    /// (`None`). An `entry-packages` entry naming one package is never entered by an importer
+    /// inside it either. A glob may name a package the importer is outside of.
     fn exempts(&self, by: Option<Importer<'_>>) -> bool {
-        matches!(self, Self::Group(Group::Private) | Self::Entry(_)) && by.is_none_or(|i| i.test)
+        match self {
+            Self::Group(Group::Private) => by.is_none_or(|i| i.test),
+            Self::Entry(part) => {
+                by.is_none_or(|i| i.test || (part.glob().is_none() && !outside(i, part.text())))
+            }
+            Self::Module(_) | Self::Group(_) | Self::Name { .. } => false,
+        }
     }
 
     /// Whether every module whose name starts with `head` matches: a glob ending in its only
@@ -1497,12 +1504,22 @@ impl<'r, 'g> Run<'r, '_, 'g> {
                     importer: by,
                 };
                 let submodule_breach = judge(imported, 0, true);
-                if whys.is_empty() && submodule_breach.is_none() {
+                // Judging a package the contract allows marks every entry allowing it, a name
+                // entry too. The submodule is asked again with the allowing keys empty, as an
+                // allowed module pattern may have accepted it.
+                let unallowed = !whys.is_empty()
+                    || contracts.breaks_without_allowances(
+                        c,
+                        imported,
+                        &contracts.matched(submodule),
+                        absolute(0),
+                    );
+                if !unallowed {
                     return Verdict::Fine;
                 }
                 // A name the contract names is allowed whether it is a submodule or not. It is
-                // asked only here, where the import breaks the contract without it, so an entry
-                // naming an import that breaks nothing is not marked as used.
+                // asked only here, where the import breaks the contract with its allowing keys
+                // empty, so an entry naming an import that breaks nothing is not marked as used.
                 if contracts.names_taken(c, importer, Imported::of(graph, *package).at(site)) {
                     return Verdict::Fine;
                 }
@@ -1510,6 +1527,9 @@ impl<'r, 'g> Run<'r, '_, 'g> {
                     && !whys.contains(&why)
                 {
                     whys.push(why);
+                }
+                if whys.is_empty() {
+                    return Verdict::Fine;
                 }
                 Verdict::Open(
                     OpenImport::Submodule {
