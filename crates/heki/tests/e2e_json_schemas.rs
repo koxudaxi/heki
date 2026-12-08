@@ -515,6 +515,10 @@ fn the_configuration_schema_accepts_what_heki_reads_and_rejects_what_it_refuses(
             "[lint]\ninline-suppressions = \"deny\"\n",
             "a word the key does not take",
         ),
+        (
+            "[lint]\ninline-suppressions = 1\n",
+            "a number for a word or a table",
+        ),
     ];
     for config in [
         "target-version = \"3.12\"\n",

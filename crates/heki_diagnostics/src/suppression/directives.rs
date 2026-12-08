@@ -228,10 +228,9 @@ pub fn tool_directives(source: &str, comments: &[Span]) -> Vec<Directive> {
     let index = LineIndex::from_source(source);
     let code = CodeLines::of(source, &index, comments);
     let mut out = Vec::new();
-    for &comment in comments {
-        let Some(text) = source.get(comment.start as usize..comment.end as usize) else {
-            continue;
-        };
+    let texts =
+        (comments.iter()).filter_map(|&c| Some((c, source.get(c.start as usize..c.end as usize)?)));
+    for (comment, text) in texts {
         let line = index.line(comment.start);
         let line_start = index.line_start(line).unwrap_or(0);
         let before = source
@@ -936,6 +935,7 @@ mod tests {
             "# mypy: ignore-errors=False\n",
             "# mypy: no-check-untyped-defs=false\n",
             "# mypy: disable-error-code=\n",
+            "# mypy: allow-untyped-defs=sometimes\n",
             "    # mypy: ignore-errors\n",
             "#mypy: ignore-errors\n",
             "x = 1  # mypy: ignore-errors\n",
@@ -984,9 +984,14 @@ mod tests {
         for form in [DirectiveForm::Flake8Noqa, DirectiveForm::PragmaNoCover] {
             assert_eq!(form.spelled(&["E501"]), None, "{form:?}");
         }
-        assert_eq!(
-            DirectiveForm::PylintDisableNext.spelled(&[]).as_deref(),
-            Some("# pylint: disable-next=all")
-        );
+        for (form, spelled) in [
+            (
+                DirectiveForm::PylintDisableNext,
+                "# pylint: disable-next=all",
+            ),
+            (DirectiveForm::PylintDisableMsg, "# pylint: disable-msg=all"),
+        ] {
+            assert_eq!(form.spelled(&[]).as_deref(), Some(spelled), "{form:?}");
+        }
     }
 }
