@@ -2789,7 +2789,17 @@ mod tests {
 
     /// A workspace restored from what `ws`, loaded from `folder`, holds, as `kept` says. The
     /// summaries of files whose reads are not held lose the reads the load recorded.
-    fn restored(folder: &Folder, mut ws: Workspace, kept: &Kept<'_>) -> Workspace {
+    fn restored(folder: &Folder, ws: Workspace, kept: &Kept<'_>) -> Workspace {
+        restoring(folder, ws, kept, &|_| ()).unwrap()
+    }
+
+    /// [`restored`], with what `tamper` makes of the kept state first.
+    fn restoring(
+        folder: &Folder,
+        mut ws: Workspace,
+        kept: &Kept<'_>,
+        tamper: &dyn Fn(&mut Restored),
+    ) -> Result<Workspace, EngineError> {
         let texts = RunTexts::new(&Source::read_text);
         let (diags, errors) = ws.diagnose_all(&texts);
         assert!(errors.is_empty(), "{errors:?}");
@@ -2829,11 +2839,12 @@ mod tests {
                     .collect()
             })
             .collect();
-        let restored = Restored {
+        let mut restored = Restored {
             files,
             pass1: ws.decls.pass1_differing().into_iter().collect(),
             shared,
         };
+        tamper(&mut restored);
         let paths = [folder.0.clone()];
         let opts = ProjectOptions {
             paths: &paths,
@@ -2851,7 +2862,6 @@ mod tests {
             None,
             &texts,
         )
-        .unwrap()
     }
 
     /// The reports of `rel` after `ws` re-analyzes the files `changed` gives, as they are on
@@ -3041,6 +3051,58 @@ mod tests {
         assert_eq!(ws.stats().shared_judgments, 0);
     }
 
+    /// A kept state whose shared reports do not match the rules judged over the whole index
+    /// is refused, so the run analyzes the whole project.
+    #[test]
+    fn a_kept_state_of_other_shared_rules_is_refused() {
+        let folder = unknown_reads_project("restored_other_rules");
+        let kept = Kept {
+            summary_reads: &|_| true,
+            check_reads: &|path, ws| ws.check_reads.keys_of(path),
+            planted: &|_| Vec::new(),
+        };
+        let refused = restoring(&folder, folder.load(), &kept, &|r| {
+            r.shared.pop();
+        });
+        let Err(error) = refused else {
+            panic!("a state missing a rule's reports was restored");
+        };
+        assert!(matches!(error, EngineError::Restore));
+        let problem = heki_env::Explain::explain(&error);
+        assert_eq!(problem.message, "the kept analysis does not fit this run");
+    }
+
+    /// A refresh past its limit stops before it re-analyzes the files past it, and says so:
+    /// at its first round when no round is allowed, and before its first file when the files
+    /// it reached are more than it may re-analyze.
+    #[test]
+    fn a_refresh_past_its_limit_stops_and_says_so() {
+        let folder = unknown_reads_project("restored_limit");
+        let kept = Kept {
+            summary_reads: &|_| true,
+            check_reads: &|path, ws| ws.check_reads.keys_of(path),
+            planted: &|_| Vec::new(),
+        };
+        let texts = RunTexts::new(&Source::read_text);
+        for limit in [
+            RefreshLimit {
+                files: usize::MAX,
+                rounds: 0,
+            },
+            RefreshLimit {
+                files: 0,
+                rounds: 2,
+            },
+        ] {
+            let mut ws = restored(&folder, folder.load(), &kept);
+            ws.limit_refresh(limit);
+            let queued = [folder.0.join("pkg/user.py")];
+            let out = ws.refresh_all(queued, &|p| Source::read(p), &texts);
+            assert!(out.is_empty(), "{limit:?}");
+            assert!(ws.refresh_exceeded(), "{limit:?}");
+        }
+    }
+
     #[test]
     fn the_unknown_key_set_is_read_by_every_change() {
         let mut reads = CheckReads::default();
@@ -3077,6 +3139,9 @@ mod tests {
                 assert_eq!(set.contains(id), ids.contains(&id), "{ids:?} {id}");
             }
         }
+        // The set of a check whose reads were not recorded holds every id and lists none.
+        assert!((0..1000).all(|id| KeySet::All.contains(id)));
+        assert_eq!(KeySet::All.ids(), Vec::<u32>::new());
     }
 
     #[test]
