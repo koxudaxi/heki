@@ -9,8 +9,8 @@
 //! The rows keep their type text as written (the grammar is the script's docstring); the
 //! Advisory lane decodes it with the receiver's type arguments.
 
+use rustc_hash::{FxHashMap, FxHashSet};
 use std::borrow::Borrow;
-use std::collections::{HashMap, HashSet};
 use std::hash::Hash;
 use std::sync::OnceLock;
 
@@ -127,23 +127,23 @@ impl ThirdParty {
 /// One table's rows by name: `S` borrows the embedded text, or owns text read at run time.
 #[derive(Debug)]
 struct Rows<S> {
-    aliases: HashMap<S, S>,
-    bases: HashMap<S, S>,
-    calls: HashMap<S, S>,
-    reads: HashMap<S, S>,
-    signatures: HashMap<S, S>,
-    variables: HashMap<S, S>,
+    aliases: FxHashMap<S, S>,
+    bases: FxHashMap<S, S>,
+    calls: FxHashMap<S, S>,
+    reads: FxHashMap<S, S>,
+    signatures: FxHashMap<S, S>,
+    variables: FxHashMap<S, S>,
 }
 
 impl<S> Default for Rows<S> {
     fn default() -> Self {
         Rows {
-            aliases: HashMap::new(),
-            bases: HashMap::new(),
-            calls: HashMap::new(),
-            reads: HashMap::new(),
-            signatures: HashMap::new(),
-            variables: HashMap::new(),
+            aliases: FxHashMap::default(),
+            bases: FxHashMap::default(),
+            calls: FxHashMap::default(),
+            reads: FxHashMap::default(),
+            signatures: FxHashMap::default(),
+            variables: FxHashMap::default(),
         }
     }
 }
@@ -289,7 +289,7 @@ impl<S: Borrow<str> + Eq + Hash> Rows<S> {
         table
     }
 
-    fn map(&self, tag: Tag) -> &HashMap<S, S> {
+    fn map(&self, tag: Tag) -> &FxHashMap<S, S> {
         match tag {
             Tag::Alias => &self.aliases,
             Tag::Base => &self.bases,
@@ -318,7 +318,7 @@ impl<S: Borrow<str> + Eq + Hash> Rows<S> {
 /// top-level namespaces their names start with.
 #[derive(Debug, Default)]
 pub struct OwnedStubTable {
-    namespaces: HashSet<Box<str>>,
+    namespaces: FxHashSet<Box<str>>,
     rows: Rows<Box<str>>,
 }
 
