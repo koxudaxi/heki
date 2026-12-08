@@ -7593,13 +7593,12 @@ the installed release changed, and the changelog on GitHub lists every release.
 `heki check` keeps what its analysis found in a cache folder, as Ruff does: `.heki_cache` in the
 project root, or the folder `cache-dir`, `--cache-dir`, or `HEKI_CACHE_DIR` names (the command
 line first, then the environment variable, then the setting). A run whose files, configuration,
-rule selection, PATHS, working directory, Python environment of library types, and heki build are
-those of a stored result, and whose environment still holds the declarations the stored result
-read (below), prints that result without analyzing the project again, byte for byte what the
-analysis prints. The
-baseline, `--touched`, `--fail-on`, `--output-format`, and `--color` act on the stored result, so
-they share it. A change to any analyzed file, the configuration, or heki analyzes the project
-again and replaces the result. A run reads the files and the configuration and looks the result
+rule selection, PATHS, working directory, baseline file, Python environment of library types, and
+heki build are those of a stored result, and whose environment still holds the declarations the
+stored result read (below), prints that result without analyzing the project again, byte for byte
+what the analysis prints. `--touched`, `--fail-on`, `--output-format`, and `--color` act on the
+stored result, so they share it. A change to any analyzed file, the configuration, the baseline,
+or heki analyzes the project again and replaces the result. A run reads the files and the configuration and looks the result
 up before it parses any Python file, so an unchanged run costs about the time of reading the
 files. heki compares what the files hold, not their modification times: an edit that keeps a
 file's size and time is analyzed. In a run over part of the project, the note naming the
@@ -7615,7 +7614,8 @@ imported modules the paths leave out is made from the files on disk at each run.
   backup tools that names heki; a folder that already exists gets neither, so `heki clean`
   leaves it. Each result is written to a file aside and then renamed into place, so runs at the
   same time never read half a result; a damaged result, or one of another heki version, is
-  ignored and written again. Each version folder keeps its 8 most recent results.
+  ignored and written again. Each version folder keeps the results of its 8 most recently used
+  runs, at most 512 MiB together.
 - In CI, keep the folder between runs to reuse it, or leave it out: a run without it analyzes
   the project, as with `--no-cache`.
 - `--report-suppressed` and `--walk-steps` analyze the project each time, and `--watch` keeps

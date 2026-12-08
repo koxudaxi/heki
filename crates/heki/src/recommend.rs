@@ -55,6 +55,8 @@ pub(crate) fn run(args: &RecommendArgs) -> Result<ExitCode> {
             &current,
             snapshot.as_ref(),
             &Command::Recommend { varies },
+            &args.analysis,
+            &selectors(&args.analysis),
         );
         (cache, key)
     });

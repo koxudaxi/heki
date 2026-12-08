@@ -61,6 +61,7 @@ rustc-hash = "2.1"
 schemars = "1.2"
 serde = { version = "1.0", features = ["derive", "rc"] }
 serde_json = "1.0"
+serde-reflection = "0.7"
 smallvec = "1.13"
 # The names an error offers for a misspelled one, as similar as clap requires (clap already builds
 # this crate).

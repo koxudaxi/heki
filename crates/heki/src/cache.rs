@@ -1,9 +1,10 @@
 //! The cache of `heki check` and `heki recommend`: what a run made of the analysis of a project
 //! (the findings of `heki check` before the baseline, `--touched`, and the output options act on
-//! them; the report `heki recommend` printed), kept in a pack on disk. A run whose key equals a
+//! them, and the report `heki recommend` printed), kept on disk as an entry named by the digest of
+//! its bytes and a pack, named by the run's key, that names the entry. A run whose key equals a
 //! pack's takes its result from it instead of analyzing.
 
-use crate::{CacheArgs, CacheDirArgs, CleanArgs, OutputFormat};
+use crate::{AnalysisArgs, CacheArgs, CacheDirArgs, CleanArgs, OutputFormat};
 use anyhow::Result;
 use heki_diagnostics::Diagnostic;
 use heki_env::{CACHE_DIR_NAME, HekiConfig};
@@ -14,25 +15,41 @@ use heki_rules::exempted::DecoratorAt;
 use heki_rules::project::{
     CatalogInputs, FileError, FileErrorKind, ProjectEnv, ProjectOptions, ProjectSources,
 };
-use heki_rules::selection::RuleSelection;
+use heki_rules::selection::{RuleSelection, Selectors};
 use heki_rules::unmatched::UnmatchedEntry;
 use rayon::prelude::*;
+use rustc_hash::FxHashSet;
 use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 use std::time::SystemTime;
 
-/// The version of the pack format, and the name of the folder that holds its packs: raised
-/// whenever the header, [`Pack`], [`Findings`], or [`Printed`] change.
-const FORMAT_VERSION: u32 = 2;
+/// The version of the format of the files in the cache, and the name of the folder that holds
+/// them: raised whenever the header or a stored type changes. [`FORMATS`] lists every version
+/// with the layout of the types it stores, and a test fails until a changed layout comes with a
+/// new version.
+const FORMAT_VERSION: u32 = 3;
+
+/// Every format version with the fingerprint of the serialized layout of the types it stores, one
+/// `<version> <fingerprint>` line each, the current one last.
+const FORMATS: &str = include_str!("cache_formats.txt");
 
 const MAGIC: &[u8] = b"HEKICACHE";
 
-/// The packs a version folder keeps, the most recently written first: at most this many, and at
-/// most [`MAX_BYTES`] together (a pack larger than that is removed as soon as it is written).
+/// The manifests a version folder keeps, the most recently used first: at most this many, and at
+/// most [`MAX_BYTES`] together with the entries they name (a manifest whose entries are larger
+/// than that is removed as soon as it is written).
 const MAX_PACKS: usize = 8;
 const MAX_BYTES: u64 = 512 << 20;
+
+/// How long an entry no manifest names, or a file written aside, is kept: another run may be
+/// writing the manifest that names it.
+const GRACE: std::time::Duration = std::time::Duration::from_secs(600);
+
+/// The folder of a version folder that holds the entries, in subfolders named by the first two
+/// hexadecimal digits of their names.
+const ENTRIES: &str = "entries";
 
 /// Marks the folder as a cache for backup tools (<https://bford.info/cachedir/>), and as one heki
 /// made for `heki clean`: the comment names heki and the layout of the folder (a folder per
@@ -72,9 +89,9 @@ pub(crate) struct Findings {
     pub functions: usize,
 }
 
-/// What a pack holds: the result of a command, the syntax errors of the files the key hashed,
-/// and what the library types read of the Python environment depended on. A hit parses no
-/// file, so the errors come back from the pack.
+/// What the entry a pack names holds: the result of a command, the syntax errors of the files the
+/// key hashed, and what the library types read of the Python environment depended on. A hit
+/// parses no file, so the errors come back from the entry.
 #[derive(Serialize, Deserialize)]
 pub(crate) struct Pack<T> {
     #[serde(with = "stored_syntax_errors")]
@@ -96,16 +113,40 @@ impl<T> Pack<T> {
     }
 }
 
-/// Syntax errors stored with their file name as the bytes the file system gave, so a name that is
-/// not Unicode survives a hit (serde's path form refuses it).
+/// Syntax errors stored with their file name as the bytes of the units the file system gave
+/// (bytes on Unix, UTF-16 units on Windows, little-endian), so a name that is not Unicode survives
+/// a hit (serde's path form refuses it) and the stored layout is one on every system.
 mod stored_syntax_errors {
     use heki_rules::project::{FileError, FileErrorKind};
     use serde::{Deserialize, Deserializer, Serialize, Serializer};
-    use std::ffi::OsString;
+    use std::ffi::{OsStr, OsString};
+
+    #[cfg(unix)]
+    fn units(name: &OsStr) -> Vec<u8> {
+        std::os::unix::ffi::OsStrExt::as_bytes(name).to_vec()
+    }
+    #[cfg(windows)]
+    fn units(name: &OsStr) -> Vec<u8> {
+        (std::os::windows::ffi::OsStrExt::encode_wide(name))
+            .flat_map(u16::to_le_bytes)
+            .collect()
+    }
+
+    #[cfg(unix)]
+    fn name(units: Vec<u8>) -> OsString {
+        std::os::unix::ffi::OsStringExt::from_vec(units)
+    }
+    #[cfg(windows)]
+    fn name(units: Vec<u8>) -> OsString {
+        let wide: Vec<u16> = (units.chunks_exact(2))
+            .map(|pair| u16::from_le_bytes([pair[0], pair[1]]))
+            .collect();
+        std::os::windows::ffi::OsStringExt::from_wide(&wide)
+    }
 
     #[derive(Serialize, Deserialize)]
     struct Stored {
-        path: OsString,
+        path: Vec<u8>,
         position: Option<(u32, u32)>,
         span: Option<heki_ast::Span>,
         message: String,
@@ -118,7 +159,7 @@ mod stored_syntax_errors {
         let stored: Vec<Stored> = errors
             .iter()
             .map(|e| Stored {
-                path: e.path.clone().into_os_string(),
+                path: units(e.path.as_os_str()),
                 position: e.position,
                 span: e.span,
                 message: e.message.clone(),
@@ -134,7 +175,7 @@ mod stored_syntax_errors {
         Ok(stored
             .into_iter()
             .map(|s| FileError {
-                path: s.path.into(),
+                path: name(s.path).into(),
                 position: s.position,
                 span: s.span,
                 message: s.message,
@@ -180,45 +221,87 @@ impl Command {
 
 /// What a pack holds the result of.
 pub(crate) struct Key {
-    /// The heki build, the effective configuration with the rule selection, the catalogs, the
-    /// Python version, the source roots, the Python environment of library types (the steps
-    /// that chose it and the module roots its `pyvenv.cfg` and `.pth` files give), the summary
-    /// snapshot, the working directory, PATHS, and the command: the pack's name.
+    /// Everything a run reads besides the files' text ([`run_inputs`]): the pack's name.
     run: blake3::Hash,
     /// Every analyzed file's path, module, and content, and the files heki could not decode or read.
     files: blake3::Hash,
 }
 
+/// The configuration as one canonical text: its serialized form with the keys of every table
+/// sorted. Every key of the configuration is in it, so a key added later changes the cache key
+/// without a list of keys to keep up to date.
+fn canonical_config(cfg: &HekiConfig) -> Vec<u8> {
+    fn sorted(value: serde_json::Value) -> serde_json::Value {
+        match value {
+            serde_json::Value::Object(map) => {
+                let map: std::collections::BTreeMap<String, serde_json::Value> =
+                    map.into_iter().map(|(k, v)| (k, sorted(v))).collect();
+                serde_json::Value::Object(map.into_iter().collect())
+            }
+            serde_json::Value::Array(items) => {
+                serde_json::Value::Array(items.into_iter().map(sorted).collect())
+            }
+            other => other,
+        }
+    }
+    let value = serde_json::to_value(cfg).expect("the configuration serializes");
+    serde_json::to_vec(&sorted(value)).expect("a JSON value serializes")
+}
+
+/// The digest of what is at `path`; `None` when nothing can be read there.
+fn file_digest(path: &Path) -> Option<blake3::Hash> {
+    std::fs::read(path).ok().map(|bytes| blake3::hash(&bytes))
+}
+
+/// The parts of a run key, each a whole value: a field added to one of them is in the key.
+fn run_inputs(
+    project: &ProjectSources,
+    selection: &RuleSelection,
+    snapshot: Option<&SummarySnapshot>,
+    command: &Command,
+    analysis: &AnalysisArgs,
+    selectors: &Selectors,
+) -> Vec<Vec<u8>> {
+    let env = &project.env;
+    // Builds of one version (a local build, a branch's) differ: their executables tell them
+    // apart.
+    let build = std::env::current_exe()
+        .and_then(std::fs::metadata)
+        .map(|m| (m.len(), m.modified().ok()));
+    let baseline = crate::check::baseline_path(analysis, env);
+    let baseline = baseline.map(|path| (file_digest(&path), path));
+    [
+        format!("{FORMAT_VERSION}|{FORMATS}"),
+        format!("{}|{build:?}", env!("CARGO_PKG_VERSION")),
+        format!("{:?}|{:?}", std::env::current_dir().ok(), project.paths),
+        format!("{:?}|{:?}", env.root, env.config_file),
+        format!("{:?}|{:?}|{:?}", env.runtime, env.layout, env.python),
+        format!("{:?}|{}", env.catalogs, heki_kb::builtin_digest()),
+        format!("{selection:?}|{selectors:?}|{analysis:?}"),
+        format!("{snapshot:?}|{baseline:?}"),
+        command.key(),
+    ]
+    .into_iter()
+    .map(String::into_bytes)
+    .chain([canonical_config(&env.cfg)])
+    .collect()
+}
+
 impl Key {
     /// The key of what `command` makes of the analysis of `project` with `selection` and
-    /// `snapshot`.
+    /// `snapshot`, for a command line with the analysis arguments `analysis` and `selectors`.
     pub(crate) fn of(
         project: &ProjectSources,
         selection: &RuleSelection,
         snapshot: Option<&SummarySnapshot>,
         command: &Command,
+        analysis: &AnalysisArgs,
+        selectors: &Selectors,
     ) -> Self {
-        let env = &project.env;
-        // Builds of one version (a local build, a branch's) differ: their executables tell them
-        // apart.
-        let build = std::env::current_exe()
-            .and_then(std::fs::metadata)
-            .map(|m| (m.len(), m.modified().ok()));
-        let run = format!(
-            "{FORMAT_VERSION}|{}|{build:?}|{:?}|{:?}|{:?}|{:?}|{:?}|{:?}|{:?}|{:?}|{:?}|{}|{selection:?}|{snapshot:?}|{}",
-            env!("CARGO_PKG_VERSION"),
-            std::env::current_dir().ok(),
-            project.paths,
-            env.root,
-            env.config_file,
-            env.cfg,
-            env.runtime,
-            env.layout,
-            env.python,
-            env.catalogs,
-            heki_kb::builtin_digest(),
-            command.key(),
-        );
+        let mut run = blake3::Hasher::new();
+        for part in run_inputs(project, selection, snapshot, command, analysis, selectors) {
+            run.update(&(part.len() as u64).to_le_bytes()).update(&part);
+        }
         let digests: Vec<_> = project
             .files
             .par_iter()
@@ -242,21 +325,68 @@ impl Key {
         }
         files.update(format!("{:?}|{:?}", project.errors, project.unread).as_bytes());
         Self {
-            run: blake3::hash(run.as_bytes()),
+            run: run.finalize(),
             files: files.finalize(),
         }
     }
+}
 
-    /// The start of a pack of this key: the magic, the format version, and the key.
-    fn header(&self) -> Vec<u8> {
-        [
-            MAGIC,
-            &FORMAT_VERSION.to_le_bytes(),
-            self.run.as_bytes(),
-            self.files.as_bytes(),
-        ]
-        .concat()
-    }
+/// What a file of the cache holds, written in its header: a reader refuses a file of another kind.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+#[repr(u8)]
+enum Kind {
+    /// A pack: the key it was written for and the entries it names ([`Manifest`]).
+    Manifest = 1,
+    /// An entry, named by the digest of its body.
+    Entry = 2,
+}
+
+/// The length of the header [`frame`] writes before a body.
+const HEADER_LEN: usize = MAGIC.len() + 4 + 1 + 8 + 32;
+
+/// `body` with its header: the magic, the format version, the kind, the body's length, and its
+/// digest.
+fn frame(kind: Kind, body: &[u8]) -> Vec<u8> {
+    let sum = blake3::hash(body);
+    [
+        MAGIC,
+        &FORMAT_VERSION.to_le_bytes(),
+        &[kind as u8],
+        &(body.len() as u64).to_le_bytes(),
+        sum.as_bytes(),
+        body,
+    ]
+    .concat()
+}
+
+/// The body of `bytes` and its digest, when they are a whole file of `kind` of this format: none
+/// for another magic, version, or kind, a length other than the header's, or a changed byte.
+fn unframe(kind: Kind, bytes: &[u8]) -> Option<(&[u8], blake3::Hash)> {
+    let rest = bytes.strip_prefix(MAGIC)?;
+    let (version, rest) = rest.split_first_chunk::<4>()?;
+    let (written_kind, rest) = rest.split_first()?;
+    let (len, rest) = rest.split_first_chunk::<8>()?;
+    let (sum, body) = rest.split_first_chunk::<32>()?;
+    let whole = u32::from_le_bytes(*version) == FORMAT_VERSION
+        && *written_kind == kind as u8
+        && u64::from_le_bytes(*len) == body.len() as u64;
+    let digest = blake3::hash(body);
+    (whole && digest.as_bytes() == sum).then_some((body, digest))
+}
+
+/// What a pack holds: the key it was written for (its name says the run part) and the entries it
+/// names, the result first.
+#[derive(Serialize, Deserialize)]
+struct Manifest {
+    run: String,
+    files: String,
+    entries: Vec<String>,
+}
+
+/// Only what [`prune`] reads of a manifest.
+#[derive(Deserialize)]
+struct Named {
+    entries: Vec<String>,
 }
 
 /// The cache folder of a run.
@@ -290,18 +420,23 @@ impl Cache {
         self.folder().join(format!("{}.pack", key.run.to_hex()))
     }
 
-    /// The pack of `key`; none when there is none, when it is truncated, changed, or of
-    /// another key or format, or when a path of the Python environment its result read no
-    /// longer holds what it held.
+    /// The pack of `key` with the entry it names. None when there is none, when either is
+    /// truncated, changed, or of another kind or format, when the pack is of another key, or
+    /// when a path of the Python environment its result read no longer holds what it held.
     pub(crate) fn read<T: DeserializeOwned>(&self, key: &Key) -> Option<Pack<T>> {
-        let bytes = std::fs::read(self.pack(key)).ok()?;
-        let rest = bytes.strip_prefix(key.header().as_slice())?;
-        let (sum, body) = rest.split_first_chunk::<32>()?;
-        let intact = blake3::hash(body).as_bytes() == sum;
-        let pack: Pack<T> = intact
-            .then(|| serde_json::from_slice(body).ok())
-            .flatten()?;
-        pack.library.hold().then_some(pack)
+        let path = self.pack(key);
+        let bytes = std::fs::read(&path).ok()?;
+        let (body, _) = unframe(Kind::Manifest, &bytes)?;
+        let manifest: Manifest = serde_json::from_slice(body).ok()?;
+        let ours = manifest.run == key.run.to_hex().as_str()
+            && manifest.files == key.files.to_hex().as_str();
+        let result = manifest.entries.first().filter(|_| ours)?;
+        let pack: Pack<T> = serde_json::from_slice(&read_entry(&self.folder(), result)?).ok()?;
+        let held = pack.library.hold();
+        if held {
+            used_now(&path);
+        }
+        held.then_some(pack)
     }
 
     /// Write `result`, what the run made of the analysis of a project with the file `errors` and
@@ -343,18 +478,90 @@ impl Cache {
             std::fs::write(self.root.join(".gitignore"), GITIGNORE)?;
             std::fs::write(self.root.join("CACHEDIR.TAG"), CACHEDIR_TAG)?;
         }
-        let body = serde_json::to_vec(found)?;
-        let sum = blake3::hash(&body);
-        let bytes = [key.header().as_slice(), sum.as_bytes(), &body].concat();
-        heki_ast::write_atomically(&self.pack(key), &bytes)?;
-        prune(&folder);
+        let result = write_entry(&folder, &serde_json::to_vec(found)?)?;
+        let manifest = Manifest {
+            run: key.run.to_hex().to_string(),
+            files: key.files.to_hex().to_string(),
+            entries: vec![result],
+        };
+        let body = serde_json::to_vec(&manifest)?;
+        write_aside_then_rename(&self.pack(key), &frame(Kind::Manifest, &body))?;
+        prune(&folder, MAX_PACKS, MAX_BYTES);
         Ok(())
     }
 }
 
-/// Remove the packs of `folder` past [`MAX_PACKS`] and [`MAX_BYTES`], the least recently written
-/// first.
-fn prune(folder: &Path) {
+/// The path of the entry named `name` in the version folder `folder`.
+fn entry_path(folder: &Path, name: &str) -> PathBuf {
+    folder.join(ENTRIES).join(&name[..2]).join(name)
+}
+
+/// The body of the entry named `name`, when it is whole and its digest is its name. A damaged
+/// entry is removed, so that the run that misses it writes it again.
+fn read_entry(folder: &Path, name: &str) -> Option<Vec<u8>> {
+    if !is_entry(name) {
+        return None;
+    }
+    let path = entry_path(folder, name);
+    let bytes = std::fs::read(&path).ok()?;
+    match unframe(Kind::Entry, &bytes) {
+        Some((body, digest)) if digest.to_hex().as_str() == name => Some(body.to_vec()),
+        _ => {
+            let _ = std::fs::remove_file(&path);
+            None
+        }
+    }
+}
+
+/// Write `body` as an entry of the version folder `folder`, named by its digest, unless an entry
+/// of that name and length is there: two runs writing one entry write the same bytes.
+fn write_entry(folder: &Path, body: &[u8]) -> std::io::Result<String> {
+    let name = blake3::hash(body).to_hex().to_string();
+    let path = entry_path(folder, &name);
+    let len = (HEADER_LEN + body.len()) as u64;
+    if std::fs::metadata(&path).is_ok_and(|m| m.len() == len) {
+        return Ok(name);
+    }
+    std::fs::create_dir_all(path.parent().expect("an entry is in a subfolder"))?;
+    write_aside_then_rename(&path, &frame(Kind::Entry, body))?;
+    Ok(name)
+}
+
+/// Write `bytes` to a new file beside `path`, then rename it to `path`, so that a reader finds
+/// the old file or the whole new one, and runs writing at once each write a file of their own.
+/// Nothing is synced to the disk: a file a crash cut short fails its header's length or digest,
+/// which reads as a miss.
+fn write_aside_then_rename(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
+    use std::io::Write;
+    use std::sync::atomic::{AtomicU64, Ordering};
+    static WRITES: AtomicU64 = AtomicU64::new(0);
+    let n = WRITES.fetch_add(1, Ordering::Relaxed);
+    let name = path
+        .file_name()
+        .expect("a cache file has a name")
+        .to_string_lossy();
+    let aside = path.with_file_name(format!("{name}.{}-{n}.tmp", std::process::id()));
+    let written = std::fs::File::create_new(&aside)
+        .and_then(|mut file| file.write_all(bytes))
+        .and_then(|()| std::fs::rename(&aside, path));
+    if written.is_err() {
+        let _ = std::fs::remove_file(&aside);
+    }
+    written
+}
+
+/// Mark the pack at `path` used now: [`prune`] removes the least recently used first. A cache
+/// that cannot be written keeps its times.
+fn used_now(path: &Path) {
+    if let Ok(file) = std::fs::File::options().write(true).open(path) {
+        let _ = file.set_modified(SystemTime::now());
+    }
+}
+
+/// Remove the packs of `folder` past `max_packs`, and past `max_bytes` together with the entries
+/// they name, the least recently used first. Then remove the entries no pack names and the files
+/// written aside, once they are older than [`GRACE`]. A pack that cannot be read is removed.
+fn prune(folder: &Path, max_packs: usize, max_bytes: u64) {
     let mut packs: Vec<(SystemTime, u64, PathBuf)> = (std::fs::read_dir(folder).into_iter())
         .flatten()
         .flatten()
@@ -366,29 +573,97 @@ fn prune(folder: &Path) {
             Some((meta.modified().ok()?, meta.len(), entry.path()))
         })
         .collect();
-    packs.sort_by_key(|(written, _, _)| std::cmp::Reverse(*written));
+    packs.sort_by_key(|(used, _, _)| std::cmp::Reverse(*used));
+    let named = |path: &Path| -> Option<Vec<String>> {
+        let bytes = std::fs::read(path).ok()?;
+        let (body, _) = unframe(Kind::Manifest, &bytes)?;
+        serde_json::from_slice::<Named>(body)
+            .ok()
+            .map(|n| n.entries)
+    };
+    let mut kept_entries: FxHashSet<String> = FxHashSet::default();
     let (mut kept, mut kept_bytes) = (0, 0);
     for (_, len, path) in packs {
-        if kept < MAX_PACKS && kept_bytes + len <= MAX_BYTES {
+        let Some(entries) = named(&path) else {
+            let _ = std::fs::remove_file(&path);
+            continue;
+        };
+        let added: u64 = (entries.iter())
+            .filter(|name| is_entry(name) && !kept_entries.contains(*name))
+            .filter_map(|name| std::fs::metadata(entry_path(folder, name)).ok())
+            .map(|meta| meta.len())
+            .sum();
+        if kept < max_packs && kept_bytes + len + added <= max_bytes {
             kept += 1;
-            kept_bytes += len;
+            kept_bytes += len + added;
+            kept_entries.extend(entries);
         } else {
             let _ = std::fs::remove_file(path);
+        }
+    }
+    let old = |entry: &std::fs::DirEntry| {
+        (entry.metadata().and_then(|m| m.modified()))
+            .is_ok_and(|t| t.elapsed().is_ok_and(|age| age > GRACE))
+    };
+    for entry in (std::fs::read_dir(folder).into_iter()).flatten().flatten() {
+        let aside = entry.file_name().to_str().is_some_and(is_aside);
+        if aside && old(&entry) {
+            let _ = std::fs::remove_file(entry.path());
+        }
+    }
+    let shards = (std::fs::read_dir(folder.join(ENTRIES)).into_iter())
+        .flatten()
+        .flatten();
+    for shard in shards.filter(|s| s.file_name().to_str().is_some_and(is_shard)) {
+        for entry in (std::fs::read_dir(shard.path()).into_iter())
+            .flatten()
+            .flatten()
+        {
+            let name = entry.file_name();
+            let Some(name) = name.to_str() else { continue };
+            let unnamed = is_entry(name) && !kept_entries.contains(name);
+            if (unnamed || is_aside(name)) && old(&entry) {
+                let _ = std::fs::remove_file(entry.path());
+            }
         }
     }
 }
 
 /// Whether `name` is the name of a pack: its key in hexadecimal, then `.pack`.
 fn is_pack(name: &str) -> bool {
-    (name.strip_suffix(".pack"))
-        .is_some_and(|key| key.len() == 64 && key.bytes().all(|b| b.is_ascii_hexdigit()))
+    name.strip_suffix(".pack").is_some_and(is_digest)
 }
 
-/// Whether `name` is the name of a pack a run was writing aside: the pack's, `.<pid>.tmp`.
-fn is_pack_aside(name: &str) -> bool {
-    (name.strip_suffix(".tmp"))
-        .and_then(|name| name.rsplit_once('.'))
-        .is_some_and(|(pack, pid)| is_pack(pack) && is_number(pid))
+/// Whether `name` is the name of an entry: the digest of its body in hexadecimal.
+fn is_entry(name: &str) -> bool {
+    is_digest(name)
+}
+
+fn is_digest(text: &str) -> bool {
+    text.len() == 64 && text.bytes().all(|b| b.is_ascii_hexdigit())
+}
+
+/// Whether `name` is the name of a subfolder of the entries: two hexadecimal digits.
+fn is_shard(name: &str) -> bool {
+    name.len() == 2 && name.bytes().all(|b| b.is_ascii_hexdigit())
+}
+
+/// Whether `name` is the name of a file a run was writing aside: the pack's or the entry's,
+/// `.<pid>-<count>.tmp`; or, as earlier versions wrote them, the pack's `.<pid>.tmp`, or
+/// `.heki-<pid>-<count>.tmp`.
+fn is_aside(name: &str) -> bool {
+    let Some(name) = name.strip_suffix(".tmp") else {
+        return false;
+    };
+    let numbered = |text: &str| {
+        text.split_once('-')
+            .is_some_and(|(pid, n)| is_number(pid) && is_number(n))
+    };
+    let written = |file: &str| is_pack(file) || is_entry(file);
+    let ours = name
+        .rsplit_once('.')
+        .is_some_and(|(file, pid)| written(file) && (is_number(pid) || numbered(pid)));
+    ours || name.strip_prefix(".heki-").is_some_and(numbered)
 }
 
 fn is_number(text: &str) -> bool {
@@ -415,21 +690,61 @@ fn is_marker(entry: &std::fs::DirEntry) -> bool {
             && std::fs::read_to_string(entry.path()).is_ok_and(|text| text == GITIGNORE))
 }
 
-/// Remove the packs and the files written aside in the version folder `folder`, and the folder
-/// when nothing else is in it; the other entries, which heki did not write, are returned.
+/// Remove the packs, the entries, and the files written aside in the version folder `folder`,
+/// and each folder when nothing else is in it. The other entries, which heki did not write, are
+/// returned.
 fn remove_packs(folder: &Path) -> Result<Vec<PathBuf>> {
+    remove_written(folder, |entry, name| {
+        Ok(if entry.file_type()?.is_dir() {
+            (name == ENTRIES).then_some(Written::Folder(remove_entries))
+        } else {
+            (is_pack(name) || is_aside(name)).then_some(Written::File)
+        })
+    })
+}
+
+/// [`remove_packs`] in the folder of the entries.
+fn remove_entries(folder: &Path) -> Result<Vec<PathBuf>> {
+    remove_written(folder, |entry, name| {
+        Ok(
+            (entry.file_type()?.is_dir() && is_shard(name))
+                .then_some(Written::Folder(remove_shard)),
+        )
+    })
+}
+
+/// [`remove_packs`] in a subfolder of the entries.
+fn remove_shard(folder: &Path) -> Result<Vec<PathBuf>> {
+    remove_written(folder, |entry, name| {
+        let file = entry.file_type()?.is_file() && (is_entry(name) || is_aside(name));
+        Ok(file.then_some(Written::File))
+    })
+}
+
+/// What heki wrote in a folder: a file, or a folder whose own files the function removes.
+enum Written {
+    File,
+    Folder(fn(&Path) -> Result<Vec<PathBuf>>),
+}
+
+/// Remove what `written` says heki wrote in `folder`, and `folder` when nothing else is in it;
+/// the other entries are returned.
+fn remove_written(
+    folder: &Path,
+    written: impl Fn(&std::fs::DirEntry, &str) -> std::io::Result<Option<Written>>,
+) -> Result<Vec<PathBuf>> {
     let mut kept = Vec::new();
     for entry in std::fs::read_dir(folder)? {
         let entry = entry?;
         let name = entry.file_name();
-        let written = entry.file_type()?.is_file()
-            && name
-                .to_str()
-                .is_some_and(|n| is_pack(n) || is_pack_aside(n));
-        if written {
-            std::fs::remove_file(entry.path())?;
-        } else {
-            kept.push(entry.path());
+        let found = match name.to_str() {
+            Some(name) => written(&entry, name)?,
+            None => None,
+        };
+        match found {
+            Some(Written::File) => std::fs::remove_file(entry.path())?,
+            Some(Written::Folder(remove)) => kept.extend(remove(&entry.path())?),
+            None => kept.push(entry.path()),
         }
     }
     if kept.is_empty() {
@@ -506,4 +821,461 @@ pub(crate) fn clean(args: &CleanArgs) -> Result<ExitCode> {
         );
     }
     Ok(ExitCode::SUCCESS)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::{Value, json};
+
+    /// The serialized layout of every type a file of the cache stores, as a text that changes
+    /// whenever one of their layouts does.
+    fn traced_layout() -> String {
+        use serde_reflection::{Tracer, TracerConfig};
+        let mut tracer = Tracer::new(TracerConfig::default());
+        tracer.trace_simple_type::<Manifest>().unwrap();
+        tracer.trace_simple_type::<Pack<Findings>>().unwrap();
+        // `Pack` is traced with one result: the generic container has one layout.
+        tracer.trace_simple_type::<Printed>().unwrap();
+        // Each enum the types hold is traced on its own, so that every variant is: an enum
+        // missing here fails `registry` (`MissingVariants`) until it is added.
+        tracer
+            .trace_simple_type::<heki_diagnostics::Certainty>()
+            .unwrap();
+        tracer
+            .trace_simple_type::<heki_diagnostics::Consequence>()
+            .unwrap();
+        tracer.trace_simple_type::<heki_env::Severity>().unwrap();
+        tracer.trace_simple_type::<heki_kb::Seen>().unwrap();
+        tracer
+            .trace_simple_type::<heki_diagnostics::stored::StoredSite>()
+            .unwrap();
+        tracer
+            .trace_simple_type::<heki_diagnostics::ReadAccess>()
+            .unwrap();
+        let registry = tracer.registry().unwrap();
+        serde_json::to_string(&registry).unwrap()
+    }
+
+    /// A change of a stored type's layout needs a new format version: the last line of
+    /// [`FORMATS`] must be the current version with the current layout, and no version may be
+    /// listed twice, so the fingerprint of a shipped version never changes.
+    #[test]
+    fn cache_format_moves_with_the_stored_types() {
+        let fingerprint = blake3::hash(traced_layout().as_bytes())
+            .to_hex()
+            .to_string();
+        let lines: Vec<(u32, &str)> = (FORMATS.lines())
+            .map(|line| {
+                let (version, fingerprint) = line.split_once(' ').unwrap();
+                (version.parse().unwrap(), fingerprint)
+            })
+            .collect();
+        let versions: Vec<u32> = lines.iter().map(|(v, _)| *v).collect();
+        assert!(
+            versions.windows(2).all(|w| w[0] < w[1]),
+            "each line of cache_formats.txt names a new, higher version: {versions:?}"
+        );
+        assert_eq!(
+            lines.last().copied(),
+            Some((FORMAT_VERSION, fingerprint.as_str())),
+            "a stored type changed its layout: raise FORMAT_VERSION and add the line `{} {fingerprint}` to cache_formats.txt",
+            FORMAT_VERSION + 1,
+        );
+    }
+
+    /// Pairs of different values of the leaf of `schema` (the configuration schema, every table
+    /// inlined), the likeliest first. None when it is a table or a list of tables. A string may
+    /// have to name something (`MODULE.NAME`), so dotted names are tried too.
+    fn values(schema: &Value) -> Vec<(Value, Value)> {
+        let words: Vec<Value> = match schema.get("enum") {
+            Some(Value::Array(words)) => words.clone(),
+            _ => branches(schema)
+                .iter()
+                .filter_map(|b| b.get("const").cloned())
+                .collect(),
+        };
+        if !words.is_empty() {
+            return match words.as_slice() {
+                [a, b, ..] => vec![(a.clone(), b.clone())],
+                _ => Vec::new(),
+            };
+        }
+        let types: Vec<&str> = match schema.get("type") {
+            Some(Value::String(t)) => vec![t.as_str()],
+            Some(Value::Array(ts)) => ts.iter().filter_map(Value::as_str).collect(),
+            _ => Vec::new(),
+        };
+        match types.first().copied() {
+            Some("boolean") => vec![(json!(true), json!(false))],
+            Some("integer") => vec![(json!(1), json!(2))],
+            Some("number") => vec![(json!(0.25), json!(0.5))],
+            Some("string") => vec![(json!("m.a"), json!("m.b")), (json!("a"), json!("b"))],
+            Some("array") => (schema.get("items").map(values).into_iter().flatten())
+                .map(|(a, b)| (json!([a]), json!([b])))
+                .collect(),
+            _ => Vec::new(),
+        }
+    }
+
+    /// A value `schema` accepts, with every required key of a table set.
+    fn sample(schema: &Value) -> Value {
+        if let Some((a, _)) = values(schema).into_iter().next() {
+            return a;
+        }
+        if let Some(props) = schema.get("properties") {
+            let required = |s: &Value| -> Vec<String> {
+                (s.get("required")
+                    .and_then(Value::as_array)
+                    .into_iter()
+                    .flatten())
+                .filter_map(|n| n.as_str().map(str::to_owned))
+                .collect()
+            };
+            let mut names = required(schema);
+            names.extend(branches(schema).first().map(required).unwrap_or_default());
+            let mut table = serde_json::Map::new();
+            for name in names {
+                table.insert(name.clone(), sample(&props[name.as_str()]));
+            }
+            // A function or class table names the modules it looks in.
+            if props.get("modules").is_some() {
+                table.insert("modules".to_owned(), json!(["m"]));
+            }
+            return Value::Object(table);
+        }
+        if let Some(branch) = branches(schema).first() {
+            return sample(branch);
+        }
+        match schema.get("type").and_then(Value::as_str) {
+            Some("array") => json!([sample(&schema["items"])]),
+            _ => json!({}),
+        }
+    }
+
+    fn branches(schema: &Value) -> Vec<Value> {
+        ["anyOf", "oneOf"]
+            .iter()
+            .filter_map(|k| schema.get(*k).and_then(Value::as_array))
+            .flatten()
+            .cloned()
+            .collect()
+    }
+
+    /// The tables a key of `schema` can be set in: the table with its required keys, and one
+    /// that reads the rows of a source (a key of the row form needs both).
+    fn tables(schema: &Value) -> Vec<Value> {
+        let table = sample(schema);
+        let mut out = vec![table.clone()];
+        if schema.pointer("/properties/source").is_some() {
+            let mut rows = table;
+            rows["source"] = json!("m.ROWS");
+            if schema.pointer("/properties/methods").is_some() {
+                rows["methods"] = json!({ "field": "name" });
+            }
+            out.push(rows);
+        }
+        out
+    }
+
+    /// The documents that set a leaf key: pairs of whole configurations that differ in its value
+    /// only, any of which shows the key.
+    type Candidates = Vec<(Value, Value)>;
+
+    /// Every leaf key of `schema` under `path`, with its [`Candidates`] (`wrap` puts a value of
+    /// `schema` where `path` names it in each whole configuration it can be in).
+    fn leaves(
+        schema: &Value,
+        path: &str,
+        wrap: &dyn Fn(Value) -> Vec<Value>,
+        out: &mut Vec<(String, Candidates)>,
+    ) {
+        let known = SAMPLES.iter().find(|(p, ..)| *p == path);
+        let pairs = known.map_or_else(
+            || values(schema),
+            |(_, a, b)| {
+                vec![(
+                    serde_json::from_str(a).unwrap(),
+                    serde_json::from_str(b).unwrap(),
+                )]
+            },
+        );
+        if !pairs.is_empty() {
+            let mut candidates = Vec::new();
+            for (a, b) in pairs {
+                candidates.extend(wrap(a).into_iter().zip(wrap(b)));
+            }
+            out.push((path.to_owned(), candidates));
+            return;
+        }
+        for (i, branch) in branches(schema).iter().enumerate() {
+            leaves(branch, &format!("{path}<{i}>"), wrap, out);
+        }
+        if let Some(Value::Object(props)) = schema.get("properties") {
+            for (name, prop) in props {
+                let wrap_prop = |value: Value| -> Vec<Value> {
+                    (tables(schema).into_iter())
+                        .flat_map(|mut table| {
+                            table[name.as_str()] = value.clone();
+                            wrap(table)
+                        })
+                        .collect()
+                };
+                leaves(prop, &format!("{path}.{name}"), &wrap_prop, out);
+            }
+        }
+        if let Some(value) = schema.get("additionalProperties").filter(|v| v.is_object()) {
+            let wrap_key = |v: Value| wrap(json!({ "k": v }));
+            leaves(value, &format!("{path}.*"), &wrap_key, out);
+        }
+        if schema.get("type").and_then(Value::as_str) == Some("array")
+            && let Some(item) = schema.get("items")
+        {
+            let wrap_item = |v: Value| wrap(json!([v]));
+            leaves(item, &format!("{path}[]"), &wrap_item, out);
+        }
+    }
+
+    /// Two values, as JSON, of the keys whose words the schema does not list.
+    const SAMPLES: &[(&str, &str, &str)] =
+        &[(".lint.inline-suppressions<1>", "\"allow\"", "\"report\"")];
+
+    /// Every key of the configuration, set to two values in turn, gives two keys: a key added to
+    /// the configuration is part of the key of the cache without a list to keep up to date. A
+    /// key whose two values the schema cannot give fails here until the test learns a pair.
+    #[test]
+    fn every_configuration_key_is_part_of_the_cache_key() {
+        let schema = heki_env::config_schema("config", "config");
+        let mut found = Vec::new();
+        leaves(&schema, "", &|v| vec![v], &mut found);
+        assert!(found.len() > 100, "the walk reached {} keys", found.len());
+        let config = |doc: &Value| serde_json::from_value::<HekiConfig>(doc.clone());
+        let mut failures = Vec::new();
+        for (path, candidates) in found {
+            let mut errors = Vec::new();
+            let shown = candidates
+                .iter()
+                .any(|(a, b)| match (config(a), config(b)) {
+                    (Ok(a), Ok(b)) => {
+                        let differ = canonical_config(&a) != canonical_config(&b);
+                        if !differ {
+                            errors.push("two values give one key".to_owned());
+                        }
+                        differ
+                    }
+                    (Err(e), _) | (_, Err(e)) => {
+                        errors.push(e.to_string());
+                        false
+                    }
+                });
+            if !shown {
+                failures.push(format!("{path}: {}", errors.join("; ")));
+            }
+        }
+        assert!(failures.is_empty(), "{}", failures.join("\n"));
+    }
+
+    /// The arguments of `heki check` that do not change what the analysis finds, with why. Every
+    /// other argument is part of the key: those of `AnalysisArgs` and the selection whole, the
+    /// paths with the project.
+    const OUTPUT_ONLY: &[(&str, &str)] = &[
+        ("fix", "fix passes keep no result of their own"),
+        ("unsafe_fixes", "chooses which fixes apply"),
+        ("diff", "fix passes keep no result of their own"),
+        ("touched", "filters the reports after the analysis"),
+        ("fail_on", "decides the exit code after the analysis"),
+        ("unmatched_paths", "judges the paths after the analysis"),
+        ("output_format", "prints the result"),
+        ("color", "prints the result"),
+        ("update_baseline", "records the result"),
+        ("no_cache", "turns the cache off"),
+        ("cache_dir", "names the cache folder"),
+        ("watch", "keeps no cache"),
+        ("generate_prompt", "prints a prompt, no analysis"),
+        ("report_suppressed", "a run that writes it keeps no cache"),
+        ("output_format_json_schema", "prints a schema, no analysis"),
+        ("walk_steps", "a run that writes it keeps no cache"),
+    ];
+
+    /// Every argument of `heki check` is part of the key or listed in [`OUTPUT_ONLY`] with a
+    /// reason: a new argument fails here until it is placed.
+    #[test]
+    fn every_argument_of_check_is_keyed_or_output_only() {
+        use clap::Args;
+        let ids = |cmd: clap::Command| -> Vec<String> {
+            (cmd.get_arguments())
+                .map(|a| a.get_id().to_string())
+                .collect()
+        };
+        let analysis = ids(crate::AnalysisArgs::augment_args(clap::Command::new("a")));
+        let keyed_with_the_project = ["paths", "include_size_dependent"];
+        let unplaced: Vec<String> = ids(crate::CheckArgs::augment_args(clap::Command::new("c")))
+            .into_iter()
+            .filter(|id| {
+                !analysis.contains(id)
+                    && !keyed_with_the_project.contains(&id.as_str())
+                    && !OUTPUT_ONLY.iter().any(|(listed, _)| listed == id)
+            })
+            .collect();
+        assert!(
+            unplaced.is_empty(),
+            "arguments neither keyed nor output-only: {unplaced:?}"
+        );
+    }
+
+    #[test]
+    fn a_file_of_the_cache_reads_only_whole_and_of_its_kind_and_version() {
+        let body = b"a body";
+        let good = frame(Kind::Entry, body);
+        assert_eq!(good.len(), HEADER_LEN + body.len());
+        assert_eq!(unframe(Kind::Entry, &good).map(|(b, _)| b), Some(&body[..]));
+        assert!(unframe(Kind::Manifest, &good).is_none());
+        let mut other_version = good.clone();
+        other_version[MAGIC.len()] ^= 1;
+        let mut flipped = good.clone();
+        *flipped.last_mut().unwrap() ^= 1;
+        let mut longer = good.clone();
+        longer.push(0);
+        let mut foreign = good.clone();
+        foreign[..MAGIC.len()].copy_from_slice(b"OTHERFILE");
+        let damaged: [&[u8]; 7] = [
+            &[],
+            &good[..HEADER_LEN - 1],
+            &good[..good.len() - 1],
+            &longer,
+            &flipped,
+            &other_version,
+            &foreign,
+        ];
+        for bytes in damaged {
+            assert!(unframe(Kind::Entry, bytes).is_none());
+        }
+    }
+
+    #[test]
+    fn names_of_what_heki_writes() {
+        let digest = "0".repeat(64);
+        assert!(is_pack(&format!("{digest}.pack")) && is_entry(&digest));
+        assert!(!is_pack(&digest) && !is_entry(&format!("{digest}.pack")));
+        for aside in [
+            format!("{digest}.pack.12-3.tmp"),
+            format!("{digest}.12-3.tmp"),
+            format!("{digest}.pack.12.tmp"),
+            ".heki-12-3.tmp".to_owned(),
+        ] {
+            assert!(is_aside(&aside), "{aside}");
+        }
+        for other in [
+            "x.tmp",
+            ".heki-12.tmp",
+            "notes.txt",
+            &format!("{digest}.pack.x-3.tmp"),
+        ] {
+            assert!(!is_aside(other), "{other}");
+        }
+    }
+
+    /// A temporary folder for one test, removed when it ends.
+    struct Folder(PathBuf);
+
+    impl Folder {
+        fn new(name: &str) -> Self {
+            let path =
+                std::env::temp_dir().join(format!("heki-cache-{name}-{}", std::process::id()));
+            let _ = std::fs::remove_dir_all(&path);
+            std::fs::create_dir_all(&path).unwrap();
+            Self(path)
+        }
+    }
+
+    impl Drop for Folder {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_dir_all(&self.0);
+        }
+    }
+
+    /// A pack in `folder` named by `key` that names an entry holding `body`, used at `used`.
+    fn pack(folder: &Path, key: u8, body: &[u8], used: SystemTime) -> (PathBuf, PathBuf) {
+        let entry = write_entry(folder, body).unwrap();
+        let manifest = Manifest {
+            run: String::new(),
+            files: String::new(),
+            entries: vec![entry.clone()],
+        };
+        let path = folder.join(format!("{}.pack", format!("{key:02x}").repeat(32)));
+        let bytes = frame(Kind::Manifest, &serde_json::to_vec(&manifest).unwrap());
+        write_aside_then_rename(&path, &bytes).unwrap();
+        let file = std::fs::File::options().write(true).open(&path).unwrap();
+        file.set_modified(used).unwrap();
+        (path, entry_path(folder, &entry))
+    }
+
+    fn aged(path: &Path) {
+        let old = SystemTime::now() - GRACE - std::time::Duration::from_secs(60);
+        let file = std::fs::File::options().write(true).open(path).unwrap();
+        file.set_modified(old).unwrap();
+    }
+
+    #[test]
+    fn prune_keeps_the_most_recently_used_packs_within_the_count_and_the_bytes() {
+        let folder = Folder::new("prune");
+        let now = SystemTime::now();
+        let at = |s: u64| now - std::time::Duration::from_secs(s);
+        let (newest, newest_entry) = pack(&folder.0, 1, &[1; 1000], at(1));
+        let (middle, middle_entry) = pack(&folder.0, 2, &[2; 1000], at(2));
+        let (oldest, oldest_entry) = pack(&folder.0, 3, &[3; 1000], at(3));
+        // An entry two packs name counts once.
+        let (shared, _) = pack(&folder.0, 4, &[1; 1000], at(4));
+        for entry in [&newest_entry, &middle_entry, &oldest_entry] {
+            aged(entry);
+        }
+        let bytes = |paths: &[&PathBuf]| -> u64 {
+            paths
+                .iter()
+                .map(|p| std::fs::metadata(p).unwrap().len())
+                .sum()
+        };
+        let room = bytes(&[&newest, &newest_entry, &middle, &middle_entry]);
+        prune(&folder.0, 8, room);
+        assert!(newest.exists() && middle.exists());
+        assert!(!oldest.exists() && !shared.exists());
+        assert!(newest_entry.exists() && middle_entry.exists());
+        assert!(!oldest_entry.exists(), "an old entry no pack names goes");
+        prune(&folder.0, 1, u64::MAX);
+        assert!(newest.exists() && !middle.exists());
+    }
+
+    #[test]
+    fn prune_keeps_young_entries_no_pack_names_yet_and_removes_damaged_packs() {
+        let folder = Folder::new("young");
+        let young = write_entry(&folder.0, b"written by a run still writing its pack").unwrap();
+        let damaged = folder.0.join(format!("{}.pack", "5".repeat(64)));
+        std::fs::write(&damaged, b"HEKICACHE").unwrap();
+        let aside = folder.0.join(".heki-1-1.tmp");
+        std::fs::write(&aside, b"").unwrap();
+        aged(&aside);
+        prune(&folder.0, 8, MAX_BYTES);
+        assert!(entry_path(&folder.0, &young).exists());
+        assert!(!damaged.exists() && !aside.exists());
+    }
+
+    #[test]
+    fn a_damaged_entry_reads_as_missing_and_is_removed() {
+        let folder = Folder::new("entry");
+        let name = write_entry(&folder.0, b"body").unwrap();
+        assert_eq!(read_entry(&folder.0, &name).as_deref(), Some(&b"body"[..]));
+        let path = entry_path(&folder.0, &name);
+        let mut bytes = std::fs::read(&path).unwrap();
+        *bytes.last_mut().unwrap() ^= 1;
+        std::fs::write(&path, &bytes).unwrap();
+        assert_eq!(read_entry(&folder.0, &name), None);
+        assert!(!path.exists());
+        // Another entry's bytes under this name do not read either.
+        let other = write_entry(&folder.0, b"other").unwrap();
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        std::fs::copy(entry_path(&folder.0, &other), &path).unwrap();
+        assert_eq!(read_entry(&folder.0, &name), None);
+        assert_eq!(write_entry(&folder.0, b"body").unwrap(), name);
+        assert_eq!(read_entry(&folder.0, &name).as_deref(), Some(&b"body"[..]));
+    }
 }

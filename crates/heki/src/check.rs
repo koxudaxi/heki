@@ -237,7 +237,15 @@ fn analyze(
             judges_unmatched,
             whole_project,
         };
-        let key = Key::of(&sources, &selection, snapshot.as_ref(), &command);
+        let selectors = check_selectors(args);
+        let key = Key::of(
+            &sources,
+            &selection,
+            snapshot.as_ref(),
+            &command,
+            &args.analysis,
+            &selectors,
+        );
         (cache, key)
     });
     let snapshot_used = snapshot.is_some();

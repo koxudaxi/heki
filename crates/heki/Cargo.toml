@@ -54,6 +54,7 @@ tikv-jemallocator.workspace = true
 mimalloc.workspace = true
 
 [dev-dependencies]
+serde-reflection.workspace = true
 proc-macro2.workspace = true
 syn.workspace = true
 url.workspace = true

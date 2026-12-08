@@ -419,24 +419,102 @@ fn a_damaged_or_foreign_pack_is_ignored_and_written_again() {
     let p = project();
     let cold = check(&p.dir, &[], &[]);
     let pack = packs(&p.dir.join(".heki_cache")).remove(0);
-    let good = std::fs::read(&pack).unwrap();
-    // The body is still JSON, of another report: only the checksum tells.
-    let at = good.windows(6).position(|w| w == b"EFF101").unwrap();
-    let mut changed = good.clone();
-    changed[at..at + 6].copy_from_slice(b"EFF102");
-    let mut foreign = good.clone();
-    foreign[..9].copy_from_slice(b"OTHERFILE");
-    let damaged: [&[u8]; 5] = [
-        &[],
-        &good[..20],
-        &good[..good.len() - 1],
-        &changed,
-        &foreign,
-    ];
-    for bytes in damaged {
-        std::fs::write(&pack, bytes).unwrap();
-        assert_eq!(check(&p.dir, &[], &[]), cold);
-        assert_eq!(std::fs::read(&pack).unwrap(), good);
+    let entry = entries(&p.dir.join(".heki_cache")).remove(0);
+    for file in [pack, entry] {
+        let good = std::fs::read(&file).unwrap();
+        // The body is still JSON, of another report or key: only the checksum tells.
+        let mut changed = good.clone();
+        let at = (good.windows(6).position(|w| w == b"EFF101")).map_or(good.len() - 3, |at| at + 5);
+        changed[at] ^= 1;
+        let mut foreign = good.clone();
+        foreign[..9].copy_from_slice(b"OTHERFILE");
+        let mut other_version = good.clone();
+        other_version[9] ^= 1;
+        let damaged: [&[u8]; 6] = [
+            &[],
+            &good[..20],
+            &good[..good.len() - 1],
+            &changed,
+            &foreign,
+            &other_version,
+        ];
+        for bytes in damaged {
+            std::fs::write(&file, bytes).unwrap();
+            assert_eq!(check(&p.dir, &[], &[]), cold);
+            assert_eq!(std::fs::read(&file).unwrap(), good, "{}", file.display());
+        }
+    }
+}
+
+/// The entries of the version folders of `cache`.
+fn entries(cache: &Path) -> Vec<PathBuf> {
+    let dir = |path: &Path| -> Vec<PathBuf> {
+        (std::fs::read_dir(path).into_iter().flatten().flatten())
+            .map(|entry| entry.path())
+            .collect()
+    };
+    (dir(cache).iter())
+        .flat_map(|version| dir(&version.join("entries")))
+        .flat_map(|shard| dir(&shard))
+        .collect()
+}
+
+/// A run with the cache prints what a run without it does after the baseline changes: the
+/// baseline is part of the key, so the run analyzes again and writes a pack of its own.
+#[test]
+fn a_change_of_the_baseline_misses_the_stored_result() {
+    let p = project();
+    p.write("heki.toml", "baseline = \"base.toml\"\n");
+    let no_cache = |p: &Project| check(&p.dir, &["--no-cache"], &[]);
+    p.write("base.toml", "");
+    assert_eq!(check(&p.dir, &[], &[]), no_cache(&p));
+    let recorded = check(&p.dir, &["--update-baseline"], &[]);
+    assert_eq!(recorded.0, 0, "{recorded:?}");
+    let before = packs(&p.dir.join(".heki_cache")).len();
+    assert_eq!(check(&p.dir, &[], &[]), no_cache(&p));
+    assert_eq!(packs(&p.dir.join(".heki_cache")).len(), before + 1);
+    p.write("base.toml", "");
+    assert_eq!(check(&p.dir, &[], &[]), no_cache(&p));
+}
+
+/// Runs writing the same cache at once leave whole files: every pack and entry reads, and the
+/// next run prints what a run without the cache does.
+#[test]
+fn runs_writing_one_cache_at_once_leave_files_that_read() {
+    let p = project();
+    p.write("pkg/other.py", BLOCKS);
+    let spawn = |args: &[&str]| {
+        let mut command = heki_command();
+        command
+            .arg("check")
+            .args(args)
+            .current_dir(&p.dir)
+            .env_remove("HEKI_NO_CACHE")
+            .stdout(std::process::Stdio::null())
+            .stderr(std::process::Stdio::null());
+        command.spawn().unwrap()
+    };
+    let runs: Vec<_> = (0..4)
+        .map(|i| {
+            spawn(if i % 2 == 0 {
+                &[]
+            } else {
+                &["--select", "EFF101"]
+            })
+        })
+        .collect();
+    for mut run in runs {
+        run.wait().unwrap();
+    }
+    let cache = p.dir.join(".heki_cache");
+    assert!(!packs(&cache).is_empty() && !entries(&cache).is_empty());
+    for file in packs(&cache).into_iter().chain(entries(&cache)) {
+        let bytes = std::fs::read(&file).unwrap();
+        assert!(bytes.starts_with(b"HEKICACHE"), "{}", file.display());
+    }
+    for args in [&[][..], &["--select", "EFF101"]] {
+        let no_cache: Vec<&str> = args.iter().copied().chain(["--no-cache"]).collect();
+        assert_eq!(check(&p.dir, args, &[]), check(&p.dir, &no_cache, &[]));
     }
 }
 
