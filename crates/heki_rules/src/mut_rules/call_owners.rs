@@ -29,6 +29,7 @@ use heki_effect::{
 };
 use heki_env::flags;
 use heki_env::glob::AnyGlob;
+use rayon::prelude::*;
 use rustc_hash::{FxHashMap, FxHashSet};
 use std::borrow::Cow;
 use std::cmp::Ordering;
@@ -1200,7 +1201,7 @@ pub(crate) fn mut204<'c>(
     }
     let all_classes = project_classes(cx);
     let mut rules = Vec::new();
-    let (escaping, decorated) = (std::cell::OnceCell::new(), std::cell::OnceCell::new());
+    let (escaping, decorated) = (std::cell::OnceCell::new(), std::sync::OnceLock::new());
     for (index, rule) in cx.config.call_owners.iter().enumerate() {
         let report_unresolved =
             reports_unresolved(rule.unresolved.as_deref(), "call-owners", &rule.name)?;
@@ -1275,13 +1276,25 @@ pub(crate) fn mut204<'c>(
     let contracts = ContractCalls::new(rules.iter().map(|r| &r.targets))?;
     let mut reports = MergedReports::default();
     let mut families: Vec<Families> = rules.iter().map(|_| Families::default()).collect();
-    for key in callers {
+    // The targets each site calls are found for every caller at once (the rule is judged before
+    // any check records what it reads), and the reports are then added caller by caller, in
+    // order.
+    let called_at: Vec<Vec<_>> = (callers.par_iter())
+        .map(|key| {
+            let calls = sites.get(key).into_iter().flatten();
+            let handed = references.get(key).into_iter().flatten();
+            (calls.chain(handed))
+                .map(|(_, site)| contracts.called(cx.decls, site))
+                .collect()
+        })
+        .collect();
+    for (key, called_at) in callers.into_iter().zip(called_at) {
         let caller = key.fqn();
         let mut access_groups = AccessGroups::new();
         let calls = sites.get(key).into_iter().flatten().map(|s| (s, false));
         let handed = references.get(key).into_iter().flatten().map(|s| (s, true));
-        for (&(path, site), reference) in calls.chain(handed) {
-            let called = contracts.called(cx.decls, site).into_iter();
+        for ((&(path, site), reference), called) in calls.chain(handed).zip(called_at) {
+            let called = called.into_iter();
             for (c, groups) in
                 called.filter(|(c, _)| !reference || rules[*c].references.counts(site))
             {

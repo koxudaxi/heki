@@ -4183,7 +4183,7 @@ pub(crate) type DecoratedFunctions = Arc<FxHashMap<FuncKey, Vec<ExemptMark>>>;
 pub(crate) fn decorated_for(
     cx: &CheckContext<'_>,
     entries: &[heki_env::ExemptDecorator],
-    known: &std::cell::OnceCell<DecoratedFunctions>,
+    known: &std::sync::OnceLock<DecoratedFunctions>,
 ) -> Option<DecoratedFunctions> {
     (!entries.is_empty())
         .then(|| std::sync::Arc::clone(known.get_or_init(|| cx.decorated_functions().into())))
@@ -5037,7 +5037,7 @@ fn parse_owner_rules(cx: &CheckContext<'_>) -> Result<Vec<OwnerRule>, RuleConfig
     );
     let all_classes = project_classes(cx);
     let mut rules = Vec::new();
-    let (escaping, decorated) = (std::cell::OnceCell::new(), std::cell::OnceCell::new());
+    let (escaping, decorated) = (std::cell::OnceCell::new(), std::sync::OnceLock::new());
     for (index, rule) in cx.config.write_owners.iter().enumerate() {
         let report_unresolved =
             reports_unresolved(rule.unresolved.as_deref(), "write-owners", &rule.name)?;
@@ -7494,7 +7494,7 @@ pub(crate) fn mut203<'c>(
     }
     let all_classes = project_classes(cx);
     let mut rules = Vec::new();
-    let (escaping, decorated) = (std::cell::OnceCell::new(), std::cell::OnceCell::new());
+    let (escaping, decorated) = (std::cell::OnceCell::new(), std::sync::OnceLock::new());
     for (index, rule) in cx.config.read_owners.iter().enumerate() {
         let report_unresolved =
             reports_unresolved(rule.unresolved.as_deref(), "read-owners", &rule.name)?;

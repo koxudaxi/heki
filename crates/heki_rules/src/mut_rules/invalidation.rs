@@ -28,7 +28,7 @@ pub(crate) fn run(cx: &CheckContext<'_>, out: &mut Vec<Diagnostic>) -> Result<()
     let names = ConfigContracts::new(cx.config, cx.kb)?;
     let sites = cx.sites_by_caller();
     let covers = CoveredAfter::new(cx.index);
-    let decorated = std::cell::OnceCell::new();
+    let decorated = std::sync::OnceLock::new();
     let exempt: Vec<Exemption<'_>> = (cx.config.invalidation.iter().enumerate())
         .map(|(c, rule)| {
             let marks = |key| AllowanceUses::marks(cx.allowance_uses, "invalidation", c, key);

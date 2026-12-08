@@ -31,11 +31,13 @@ use heki_effect::{
 };
 use heki_env::{AttributeEntry, EffectBoundaryRule, LambdaScope};
 pub(crate) use heki_ir::ItemOrigins;
+use heki_ir::walk::ReadLog as _;
 use heki_ir::walk::{self, Answer, Budget, FnShape, JoinMap, Or, Sparse, fixpoint};
 use heki_ir::{BlockId, Carries, InstKind, IrFunction, ItemOrigin, ItemSource, Must, Progress};
 use heki_kb::{
     EcosystemEntry, EnvironmentAccess, EnvironmentWrite, ExecEffectKind, Nondeterminism, WaitKind,
 };
+use rayon::prelude::*;
 use rustc_hash::{FxHashMap, FxHashSet};
 use std::borrow::Cow;
 use std::cell::RefCell;
@@ -43,7 +45,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::ops::ControlFlow;
 use std::path::Path;
 use std::rc::Rc;
-use std::sync::{Arc, LazyLock};
+use std::sync::{Arc, LazyLock, OnceLock};
 
 /// The rules whose reports are split by the must-facts of execution effects
 /// (`heki_effect::EffectSummary::must_exec`): an established report is exact, the rest
@@ -2086,9 +2088,12 @@ pub(crate) fn passed_functions<'i>(
 
 fn parse_boundaries(cx: &CheckContext<'_>) -> Result<Vec<ParsedBoundary>, RuleConfigError> {
     let all_classes = project_classes(cx);
-    let decorated = std::cell::OnceCell::new();
-    let mut out = Vec::new();
-    for (index, b) in cx.config.effect_boundaries.iter().enumerate() {
+    let decorated = std::sync::OnceLock::new();
+    // Each contract is parsed on its own, on every thread: they are parsed before any check
+    // records what it reads ([`prepare_boundaries`]). The first bad one in the order of the
+    // configuration is the one reported.
+    let configured: Vec<_> = cx.config.effect_boundaries.iter().enumerate().collect();
+    let parse = |&(index, b): &(usize, &EffectBoundaryRule)| {
         let effects = forbidden_effects(b)?;
         let position = |token: &str| b.forbid.iter().position(|t| t == token);
         let forbids = |token: &str| position(token).is_some();
@@ -2219,7 +2224,7 @@ fn parse_boundaries(cx: &CheckContext<'_>) -> Result<Vec<ParsedBoundary>, RuleCo
                 &b.name,
             )?,
         });
-        out.push(ParsedBoundary {
+        Ok(ParsedBoundary {
             contract,
             allowances: Arc::new(BoundaryAllowances {
                 allow_writes,
@@ -2230,9 +2235,10 @@ fn parse_boundaries(cx: &CheckContext<'_>) -> Result<Vec<ParsedBoundary>, RuleCo
                     decorated_for(cx, &b.exempt_decorators, &decorated),
                 ),
             }),
-        });
-    }
-    Ok(out)
+        })
+    };
+    let parsed: Vec<_> = configured.par_iter().map(parse).collect();
+    parsed.into_iter().collect()
 }
 
 /// The `effect-boundaries` contracts, parsed once per state of the index and the declarations
@@ -2255,14 +2261,16 @@ pub(crate) fn prepare_boundaries(cx: &CheckContext<'_>) {
 }
 
 /// The boundaries of one check: each parsed contract with the tables and the budget of the
-/// check's searches.
-fn boundaries<'a>(cx: &CheckContext<'a>) -> Result<Vec<Boundary<'a>>, RuleConfigError> {
+/// check's searches. `call_edges` keeps the number of the project's call edges for every copy.
+fn boundaries<'a>(
+    cx: &CheckContext<'a>,
+    call_edges: &OnceLock<usize>,
+) -> Result<Vec<Boundary<'a>>, RuleConfigError> {
     let parsed = parsed_boundaries(cx).clone()?;
     let globs = Rc::default();
     let scopes_held = Rc::new(ScopeIndex::new(
         (parsed.iter()).map(|p| Arc::clone(&p.contract)).collect(),
     ));
-    let call_edges = std::cell::OnceCell::new();
     let boundary = |(place, p): (usize, &ParsedBoundary)| {
         let held = || (Rc::clone(&scopes_held), place);
         let marks = EffectMarks::of(cx.allowance_uses, p.contract.index);
@@ -2303,7 +2311,8 @@ pub(crate) fn eff201(
     if !judges_effect_boundaries(cx) {
         return Ok(());
     }
-    let boundaries = boundaries(cx)?;
+    let call_edges = OnceLock::new();
+    let boundaries = boundaries(cx, &call_edges)?;
     let sites = cx.sites_by_caller();
     let references = if boundaries
         .iter()
@@ -2314,80 +2323,164 @@ pub(crate) fn eff201(
         SitesByCaller::default()
     };
     let selects_lambdas = boundaries.iter().any(|b| !b.lambda_scopes.is_empty());
-    for unit in cx.units {
-        let mut done: FxHashSet<(FuncKey, usize)> = FxHashSet::default();
-        for f in &unit.input.ir.functions {
-            if f.is_class_body {
-                continue;
-            }
-            let key = CheckContext::key(unit, f);
-            for (bi, b) in boundaries.iter().enumerate() {
-                if !b.in_scope(&key) {
-                    continue;
+    // Each unit is searched on its own, with its own copy of the boundaries' tables, and the
+    // searches of the bare contracts (`unused-allowances`), which share a budget per boundary,
+    // run after, in the order of the units and their functions.
+    let sites_pair = (&sites, &references);
+    let searched: Vec<Result<UnitSearches, RuleConfigError>> = if cx.decls.recording() {
+        let search = |unit| search_unit(cx, &boundaries, sites_pair, selects_lambdas, unit);
+        cx.units.iter().map(search).collect()
+    } else {
+        let own = || self::boundaries(cx, &call_edges).expect("parsed for the check");
+        (cx.units.par_iter())
+            .map_init(own, |own, unit| {
+                search_unit(cx, own, sites_pair, selects_lambdas, unit)
+            })
+            .collect()
+    };
+    for unit in searched {
+        let unit = unit?;
+        out.extend(unit.reports);
+        for later in unit.later {
+            match later {
+                Later::Exempt {
+                    place,
+                    key,
+                    span,
+                    spans,
+                } => {
+                    boundaries[place].judge_exempt(cx, sites_pair, (&key, span), spans);
                 }
-                if b.allowances.exempt.exempts(&key) {
-                    b.judge_exempt(cx, (&sites, &references), (&key, f.span), None);
-                } else if done.insert((key.clone(), bi)) {
-                    let reach = Reach::search(cx, (&sites, &references), b, (&key, f.span), None);
-                    reach.report(cx, b, unit, f, &key, out);
-                    b.judge_refused(cx, (&sites, &references), &reach.refused);
+                Later::Refused { place, refused } => {
+                    boundaries[place].judge_refused(cx, sites_pair, &refused);
                 }
-            }
-        }
-        if !selects_lambdas {
-            continue;
-        }
-        let module = &unit.input.module_name;
-        let decls = cx.index.module_decls(module);
-        let module_decls = decls.as_deref();
-        let held = heki_effect::lambdas::held_lambdas(&TypeCtx::new(&unit.input, cx.decls, cx.kb));
-        for (bi, b) in boundaries.iter().enumerate() {
-            // The selected lambdas by key, with the first one's definition: a key a scope
-            // naming a function selects whole is searched whole.
-            let mut selected: BTreeMap<FuncKey, (&IrFunction, Vec<Span>)> = BTreeMap::new();
-            for lambda in &held {
-                if !(b.lambda_scopes.iter())
-                    .any(|s| lambda.selected_by(s, cx.decls, (module, module_decls)))
-                {
-                    continue;
-                }
-                let f = unit.input.ir.function(lambda.func);
-                let key = CheckContext::key(unit, f);
-                if done.contains(&(key.clone(), bi)) {
-                    continue;
-                }
-                if b.allowances.exempt.exempts(&key) {
-                    let root = (&key, f.span);
-                    b.judge_exempt(cx, (&sites, &references), root, Some(vec![lambda.span]));
-                } else {
-                    (selected.entry(key).or_insert_with(|| (f, Vec::new())).1).push(lambda.span);
-                }
-            }
-            if selected.is_empty() {
-                continue;
-            }
-            for class in &b.lambda_parameters {
-                let names_class = heki_effect::lambdas::leaves_parameter(class)
-                    || module_decls.is_some_and(|m| {
-                        !heki_effect::lambdas::parameter_classes(cx.decls, m, class).is_empty()
-                    });
-                if !names_class {
-                    return Err(RuleConfigError::LambdaTypeNamesNoClass {
-                        boundary: b.name.to_owned(),
-                        class: class.clone(),
-                        module: module.clone(),
-                    });
-                }
-            }
-            for (key, (f, spans)) in selected {
-                let root = (&key, f.span);
-                let reach = Reach::search(cx, (&sites, &references), b, root, Some(spans));
-                reach.report(cx, b, unit, f, &key, out);
-                b.judge_refused(cx, (&sites, &references), &reach.refused);
             }
         }
     }
     Ok(())
+}
+
+/// What searching one unit's scope functions found: its reports, and the judgments of the bare
+/// contracts its searches leave for the check to make in order.
+#[derive(Default)]
+struct UnitSearches {
+    reports: Vec<Diagnostic>,
+    later: Vec<Later>,
+}
+
+/// A judgment of a bare contract ([`Boundary::judge_exempt`], [`Boundary::judge_refused`]) of the
+/// boundary at `place`.
+enum Later {
+    Exempt {
+        place: usize,
+        key: FuncKey,
+        span: Span,
+        spans: Option<Vec<Span>>,
+    },
+    Refused {
+        place: usize,
+        refused: Vec<Refused>,
+    },
+}
+
+/// Search the scope functions of `unit` for [`eff201`] with `boundaries`.
+fn search_unit<'c>(
+    cx: &CheckContext<'c>,
+    boundaries: &[Boundary<'c>],
+    (sites, references): (&SitesByCaller<'_>, &SitesByCaller<'_>),
+    selects_lambdas: bool,
+    unit: &ModuleUnit<'_>,
+) -> Result<UnitSearches, RuleConfigError> {
+    let mut judged = UnitSearches::default();
+    let mut done: FxHashSet<(FuncKey, usize)> = FxHashSet::default();
+    for f in &unit.input.ir.functions {
+        if f.is_class_body {
+            continue;
+        }
+        let key = CheckContext::key(unit, f);
+        for (bi, b) in boundaries.iter().enumerate() {
+            if !b.in_scope(&key) {
+                continue;
+            }
+            if b.allowances.exempt.exempts(&key) {
+                let (key, span, spans) = (key.clone(), f.span, None);
+                judged.later.push(Later::Exempt {
+                    place: bi,
+                    key,
+                    span,
+                    spans,
+                });
+            } else if done.insert((key.clone(), bi)) {
+                let reach = Reach::search(cx, (sites, references), b, (&key, f.span), None);
+                reach.report(cx, b, unit, f, &key, &mut judged.reports);
+                judged.later.push(Later::Refused {
+                    place: bi,
+                    refused: reach.refused,
+                });
+            }
+        }
+    }
+    if !selects_lambdas {
+        return Ok(judged);
+    }
+    let module = &unit.input.module_name;
+    let decls = cx.index.module_decls(module);
+    let module_decls = decls.as_deref();
+    let held = heki_effect::lambdas::held_lambdas(&TypeCtx::new(&unit.input, cx.decls, cx.kb));
+    for (bi, b) in boundaries.iter().enumerate() {
+        // The selected lambdas by key, with the first one's definition: a key a scope
+        // naming a function selects whole is searched whole.
+        let mut selected: BTreeMap<FuncKey, (&IrFunction, Vec<Span>)> = BTreeMap::new();
+        for lambda in &held {
+            if !(b.lambda_scopes.iter())
+                .any(|s| lambda.selected_by(s, cx.decls, (module, module_decls)))
+            {
+                continue;
+            }
+            let f = unit.input.ir.function(lambda.func);
+            let key = CheckContext::key(unit, f);
+            if done.contains(&(key.clone(), bi)) {
+                continue;
+            }
+            if b.allowances.exempt.exempts(&key) {
+                let (key, span, spans) = (key.clone(), f.span, Some(vec![lambda.span]));
+                judged.later.push(Later::Exempt {
+                    place: bi,
+                    key,
+                    span,
+                    spans,
+                });
+            } else {
+                (selected.entry(key).or_insert_with(|| (f, Vec::new())).1).push(lambda.span);
+            }
+        }
+        if selected.is_empty() {
+            continue;
+        }
+        for class in &b.lambda_parameters {
+            let names_class = heki_effect::lambdas::leaves_parameter(class)
+                || module_decls.is_some_and(|m| {
+                    !heki_effect::lambdas::parameter_classes(cx.decls, m, class).is_empty()
+                });
+            if !names_class {
+                return Err(RuleConfigError::LambdaTypeNamesNoClass {
+                    boundary: b.name.to_owned(),
+                    class: class.clone(),
+                    module: module.clone(),
+                });
+            }
+        }
+        for (key, (f, spans)) in selected {
+            let root = (&key, f.span);
+            let reach = Reach::search(cx, (sites, references), b, root, Some(spans));
+            reach.report(cx, b, unit, f, &key, &mut judged.reports);
+            judged.later.push(Later::Refused {
+                place: bi,
+                refused: reach.refused,
+            });
+        }
+    }
+    Ok(judged)
 }
 
 /// Whether the helper call `hop` among the call sites `own` changes the field the write `w`
