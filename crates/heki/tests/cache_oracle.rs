@@ -409,7 +409,8 @@ fn a_cached_run_on_one_thread_prints_what_a_run_with_no_cache_prints() {
 }
 
 /// A warm run stops analyzing again past its limit and analyzes the whole project: the output
-/// is the same.
+/// is the same. A new declaration in a module other files read is seen before the kept
+/// analysis is restored.
 #[test]
 fn a_change_reaching_more_files_than_the_limit_analyzes_the_whole_project() {
     let p = project("cache_oracle_limit");
@@ -422,6 +423,7 @@ fn a_change_reaching_more_files_than_the_limit_analyzes_the_whole_project() {
                 .env_remove("HEKI_NO_CACHE")
                 .env("HEKI_CACHE_DIR", &cache)
                 .env("HEKI_CACHE_TRACE", "1")
+                .env("HEKI_TIMING", "1")
                 .env("HEKI_CACHE_REFRESH_LIMIT", limit),
         )
     };
@@ -435,8 +437,9 @@ fn a_change_reaching_more_files_than_the_limit_analyzes_the_whole_project() {
         err.contains("heki cache: cold (the change reaches too many files)"),
         "{err}"
     );
+    assert!(!err.contains("restore"), "{err}");
     let err: String = (err.split_inclusive('\n'))
-        .filter(|l| !l.starts_with("heki cache: "))
+        .filter(|l| !l.starts_with("heki cache: ") && !l.starts_with("heki timing: "))
         .collect();
     let cold = output(
         heki_command()

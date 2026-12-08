@@ -4168,6 +4168,10 @@ pub struct ProjectDeclarations {
     /// Pass 1 of the modules where it is not the projection of their completed declarations
     /// ([`DeclPasses::pass1_differing`]), when kept ([`project_declarations_keeping_pass1`]).
     pass1: Vec<(String, Arc<ModuleDecls>)>,
+    /// Whether what completing each module's declarations read is in `own`, and the summaries
+    /// over them record what they read ([`FileSummary::decl_reads`]), as the language server's
+    /// load does: when kept.
+    tracked: bool,
 }
 
 /// The declarations of `modules` and `unread` under the catalog `kb`.
@@ -4180,8 +4184,9 @@ pub fn project_declarations(
 }
 
 /// [`project_declarations`], keeping what pass 1 of the declarations holds besides the
-/// completed ones ([`ProjectDeclarations::take_pass1`]): what a later run restoring both passes
-/// needs ([`DeclPasses::of_passes`]).
+/// completed ones ([`ProjectDeclarations::take_pass1`]) and recording what the declarations
+/// and the summaries over them read: what a later run restoring both passes and analyzing
+/// again only the readers of a change needs ([`DeclPasses::of_passes`]).
 pub fn project_declarations_keeping_pass1(
     modules: &[ModuleInput<'_>],
     unread: &[UnreadModule],
@@ -4194,12 +4199,12 @@ fn declarations_of(
     modules: &[ModuleInput<'_>],
     unread: &[UnreadModule],
     kb: &EffectiveEcosystemKb,
-    keep_pass1: bool,
+    kept: bool,
 ) -> ProjectDeclarations {
     let _phase = heki_ir::walk::phase("declarations");
     let (unread, known) = unread_summaries(unread);
-    let (decls, own) = resolver::project_decls_for(modules, kb, Some(known), false);
-    let pass1 = if keep_pass1 {
+    let (decls, own) = resolver::project_decls_for(modules, kb, Some(known), kept);
+    let pass1 = if kept {
         decls.pass1_differing()
     } else {
         Vec::new()
@@ -4210,6 +4215,7 @@ fn declarations_of(
         own,
         unread,
         pass1,
+        tracked: kept,
     }
 }
 
@@ -4257,7 +4263,11 @@ pub fn analyze_declared_project(
     opt_in: OptInFacts,
 ) -> ProjectIndex {
     let ProjectDeclarations {
-        decls, own, unread, ..
+        decls,
+        own,
+        unread,
+        tracked,
+        ..
     } = declarations;
     assert!(
         declarations.made_under(kb) && modules.len() == own.len(),
@@ -4272,7 +4282,7 @@ pub fn analyze_declared_project(
         .map(|(m, (own, reads))| {
             let own = (Arc::clone(own), reads.clone());
             let contracts = contracts.as_deref();
-            summary::summarize_module(m, decls, kb, soundness, own, false, contracts, opt_in)
+            summary::summarize_module(m, decls, kb, soundness, own, *tracked, contracts, opt_in)
         })
         .collect();
     files.extend(unread.iter().cloned());

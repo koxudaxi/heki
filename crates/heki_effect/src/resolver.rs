@@ -865,12 +865,27 @@ pub enum WriteHook {
     Open,
 }
 
+/// A field of an option left out when `None` and present otherwise: present, it is `Some`,
+/// also when its value reads as `None` (`Some(None)` is written as nil, which an option alone
+/// reads back as `None`).
+fn present<'de, D, T>(deserializer: D) -> Result<Option<T>, D::Error>
+where
+    D: serde::Deserializer<'de>,
+    T: Deserialize<'de>,
+{
+    T::deserialize(deserializer).map(Some)
+}
+
 /// What a module's stores bind one name of another module to.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct StoredElsewhere {
     /// The join of the values' types, `Some(None)` when one is unknown or no tracked type covers
     /// them; `None` when every store rebinds the name in place.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present"
+    )]
     pub ty: Option<Option<Ty>>,
     /// A store rebinds the name to what an in-place operator gives on its own value
     /// (`obj.items += [x]`).
@@ -11161,6 +11176,11 @@ impl DeclPasses {
         (completed.structural() != **pass1).then(|| Arc::clone(pass1))
     }
 
+    /// Pass 1 of the module `name`: what its text declares, without completion.
+    pub fn structural_of(&self, name: &str) -> Option<&ModuleDecls> {
+        self.structural.modules.get(name).map(|m| &**m)
+    }
+
     /// The declarations summaries and rules resolve names through.
     pub fn completed(&self) -> &ProjectDecls {
         &self.completed
@@ -11625,6 +11645,12 @@ fn statement_in_module_body(semantic: &SemanticModel, class: &ClassInfo) -> bool
     std::iter::successors(first, |sc| sc.parent.and_then(scope))
         .find(|sc| sc.kind != ScopeKind::TypeParameters)
         .is_some_and(|sc| sc.kind == ScopeKind::Module)
+}
+
+/// Pass 1 of a module: what its text declares, as the passes hold it
+/// ([`DeclPasses::structural_of`]).
+pub fn module_structure(input: &ModuleInput<'_>, kb: &EffectiveEcosystemKb) -> ModuleDecls {
+    structural_decls(input, kb)
 }
 
 /// Pass 1: imports, classes (bases), functions (signatures) — no inference.

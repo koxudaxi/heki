@@ -4,15 +4,16 @@
 //! analysis of the whole project.
 
 use super::{
-    Cache, Captured, FileAt, FileEntry, Findings, Kept, Key, Kind, Manifest, Reads, RunState,
-    SharedReports, StoredDiags, StoredSummary, decode, library_reads, read_entry, unframe,
+    Cache, Captured, FileAt, FileEntry, Findings, Glance, Kept, Key, Kind, Manifest, Reads,
+    RunState, SharedReports, StoredDiags, StoredSummary, decode, library_reads, read_entry,
+    readers_of, structure_digest, unframe,
 };
 use crate::OutputFormat;
 use heki_diagnostics::Diagnostic;
 use heki_effect::resolver::ModuleDecls;
 use heki_lsp::engine::{RefreshLimit, Restored, RestoredCheck, RestoredFile, Source, Workspace};
 use heki_rules::allowance_uses::AllowanceUses;
-use heki_rules::project::{Facts, FileError, ProjectSources, parse_source};
+use heki_rules::project::{Facts, FileError, ProjectEnv, ProjectSources, parse_source};
 use heki_rules::selection::RuleSelection;
 use heki_rules::{RunTexts, SummarySnapshot};
 use rayon::prelude::*;
@@ -38,20 +39,15 @@ pub(crate) fn trace(line: impl FnOnce() -> String) {
 /// An entry as a run reads it back.
 type ReadEntry = super::FileEntryOf<'static>;
 
-/// What a run kept of its analysis: its state, and the entry of each file of its index with
-/// the entry's name.
-struct KeptRun {
-    state: RunState<'static>,
-    entries: Vec<(String, ReadEntry)>,
-}
+/// The reason a kept run that cannot be read gives.
+const DAMAGED: &str = "the kept analysis is missing or damaged";
 
 impl Cache {
-    /// What the run of `key`'s settings kept, whatever its files were. `Err` with the reason
-    /// when there is none, when the manifest, the state, or an entry is missing, damaged, of
+    /// The state of the run of `key`'s settings kept, whatever its files were. `Err` with the
+    /// reason when there is none, when the manifest or the state is missing, damaged, of
     /// another kind or format, or of another run, or when a path of the Python environment its
     /// analysis read no longer holds what it held.
-    fn read_kept(&self, key: &Key) -> Result<KeptRun, &'static str> {
-        const DAMAGED: &str = "the kept analysis is missing or damaged";
+    fn read_state(&self, key: &Key) -> Result<RunState<'static>, &'static str> {
         let bytes = std::fs::read(self.pack(key)).map_err(|_| "no run with these settings")?;
         let (body, _) = unframe(Kind::Manifest, &bytes).ok_or(DAMAGED)?;
         let manifest: Manifest = serde_json::from_slice(body).map_err(|_| DAMAGED)?;
@@ -65,15 +61,77 @@ impl Cache {
         if !state.library.hold() {
             return Err("the Python environment changed");
         }
-        let entries: Option<Vec<(String, ReadEntry)>> = (state.files.par_iter())
+        Ok(state)
+    }
+
+    /// The entry of each file `files` name, with the entry's name. `Err` when one is missing,
+    /// damaged, or of another file.
+    fn read_entries(&self, files: &[FileAt]) -> Result<Vec<(String, ReadEntry)>, &'static str> {
+        let folder = self.folder();
+        let entries: Option<Vec<(String, ReadEntry)>> = (files.par_iter())
             .map(|at| {
                 let entry: ReadEntry = decode(&read_entry(&folder, &at.entry)?)?;
                 (*entry.summary.path == *at.path).then(|| (at.entry.clone(), entry))
             })
             .collect();
-        let entries = entries.ok_or(DAMAGED)?;
-        Ok(KeptRun { state, entries })
+        entries.ok_or(DAMAGED)
     }
+}
+
+/// The files the edits since a kept run of `files` would have a warm run analyze again, as far
+/// as the files' glances tell before any entry is read: each changed, new, or gone file, and
+/// for each whose pass 1 changed or that is gone, the files whose summaries read its module.
+/// A body edit can change the module's completed declarations too: the refresh limit stops
+/// that reach.
+fn foreseen_reach(
+    files: &[FileAt],
+    texts: &FxHashMap<&Path, &str>,
+    digests: &FxHashMap<&Path, String>,
+    unread_now: &FxHashSet<&Path>,
+    env: &ProjectEnv,
+) -> usize {
+    let listed: FxHashSet<&Path> = files.iter().map(|at| at.path.as_path()).collect();
+    let new = (digests.keys().chain(unread_now))
+        .filter(|path| !listed.contains(**path))
+        .count();
+    let changed: usize = (files.par_iter())
+        .map(|at| {
+            let path = at.path.as_path();
+            let Glance {
+                digest,
+                structure,
+                readers,
+            } = &at.glance;
+            let unchanged = match (digest, digests.get(path)) {
+                (Some(was), Some(now)) => was == now,
+                (None, None) => unread_now.contains(path),
+                (Some(_), None) | (None, Some(_)) => false,
+            };
+            if unchanged {
+                return 0;
+            }
+            let reached = 1 + *readers as usize;
+            let Some(text) = texts.get(path) else {
+                return reached;
+            };
+            let (root, layout) = (&env.root, &env.layout);
+            let test_files = &env.cfg.test_files;
+            let parsed = parse_source(
+                path,
+                root,
+                (*text).to_owned(),
+                layout,
+                env.runtime,
+                test_files,
+            );
+            let now = parsed.ok().map(|parsed| {
+                let decls = heki_effect::resolver::module_structure(&parsed.input(), &env.kb);
+                structure_digest(&decls)
+            });
+            if now == Some(*structure) { 1 } else { reached }
+        })
+        .sum();
+    new + changed
 }
 
 /// Test hook: the re-analyses a warm run may make before it analyzes the whole project
@@ -81,16 +139,15 @@ impl Cache {
 const REFRESH_LIMIT_ENV: &str = "HEKI_CACHE_REFRESH_LIMIT";
 
 /// Where a warm run over `files` indexed files stops analyzing again: past a quarter of the
-/// files (at least 32), or at a third round of judgments, the analysis of the whole project
-/// costs about as much ([`REFRESH_LIMIT_ENV`] sets the files, or lifts the limit).
+/// files (at least 32), the analysis of the whole project costs about as much
+/// ([`REFRESH_LIMIT_ENV`] sets the files, or lifts the limit).
 fn refresh_limit(files: usize) -> Option<RefreshLimit> {
     let set = std::env::var(REFRESH_LIMIT_ENV).ok();
     match set.as_deref().map(str::parse::<usize>) {
-        Some(Ok(files)) => Some(RefreshLimit { files, rounds: 2 }),
+        Some(Ok(files)) => Some(RefreshLimit { files }),
         Some(Err(_)) => None,
         None => Some(RefreshLimit {
             files: (files / 4).max(32),
-            rounds: 2,
         }),
     }
 }
@@ -108,6 +165,7 @@ pub(crate) struct WarmRun<'a> {
 
 /// What a file's entry held besides its summary, as the warm run assembles its findings.
 struct Before {
+    glance: Glance,
     name: String,
     functions: usize,
     imported: Vec<[Option<String>; 2]>,
@@ -129,14 +187,7 @@ struct FileCheck {
 /// as it was.
 pub(crate) fn warm(run: &WarmRun<'_>, sources: &mut ProjectSources) -> Result<Findings, String> {
     let reading = heki_ir::walk::phase("read kept");
-    let KeptRun { state, entries } = run.cache.read_kept(run.key)?;
-    drop(reading);
-    let RunState {
-        shared,
-        shared_marks,
-        library,
-        ..
-    } = state;
+    let state = run.cache.read_state(run.key)?;
     let texts: FxHashMap<&Path, &str> = (sources.files.iter())
         .map(|f| (f.path.as_path(), f.source.as_str()))
         .collect();
@@ -144,6 +195,27 @@ pub(crate) fn warm(run: &WarmRun<'_>, sources: &mut ProjectSources) -> Result<Fi
         .map(|(path, digest)| (path.as_path(), digest.to_hex().to_string()))
         .collect();
     let unread_now: FxHashSet<&Path> = sources.unread.iter().map(|m| m.path.as_path()).collect();
+    let env = (sources.env_with_catalogs()).map_err(|_| "the library types did not load")?;
+    // The run analyzes the whole project before it reads an entry when the edits since reach
+    // more files than it may analyze again.
+    let limit = refresh_limit(state.files.len());
+    if let Some(limit) = limit
+        && foreseen_reach(&state.files, &texts, &digests, &unread_now, &env) > limit.files
+    {
+        return Err("the change reaches too many files".into());
+    }
+    let entries = run.cache.read_entries(&state.files)?;
+    drop(reading);
+    let RunState {
+        files: glances,
+        shared,
+        shared_marks,
+        unmatched,
+        library,
+    } = state;
+    let mut glances: FxHashMap<PathBuf, Glance> = (glances.into_iter())
+        .map(|at| (at.path, at.glance))
+        .collect();
 
     // What changed since: the files whose text is not the one the entry was made of or that
     // heki can read no longer, the new files, and the files gone.
@@ -179,6 +251,7 @@ pub(crate) fn warm(run: &WarmRun<'_>, sources: &mut ProjectSources) -> Result<Fi
             pass1: module_pass1,
             patches_builtins,
             shown_places,
+            example_digest,
             check_reads,
             diags,
             withheld,
@@ -209,11 +282,14 @@ pub(crate) fn warm(run: &WarmRun<'_>, sources: &mut ProjectSources) -> Result<Fi
             summary_reads: summary_reads == Reads::Recorded,
             patches_builtins,
             shown_places,
+            example_digest,
             check,
         });
+        let glance = glances.remove(&path).unwrap_or_default();
         before.insert(
             path,
             Before {
+                glance,
                 name,
                 functions,
                 imported,
@@ -230,7 +306,6 @@ pub(crate) fn warm(run: &WarmRun<'_>, sources: &mut ProjectSources) -> Result<Fi
         .collect();
 
     let restoring = heki_ir::walk::phase("restore");
-    let env = (sources.env_with_catalogs()).map_err(|_| "the library types did not load")?;
     let uses = AllowanceUses::of(&env.cfg, run.selection).map(AllowanceUses::attributed);
     let text_of = |path: &Path| texts.get(path).map(|t| (*t).to_owned());
     let run_texts = RunTexts::new(&text_of);
@@ -256,7 +331,7 @@ pub(crate) fn warm(run: &WarmRun<'_>, sources: &mut ProjectSources) -> Result<Fi
     drop(restoring);
     let refreshing = heki_ir::walk::phase("refresh");
     let marks = ws.mark_summaries();
-    if let Some(limit) = refresh_limit(ws.index().files.len()) {
+    if let Some(limit) = limit {
         ws.limit_refresh(limit);
     }
     // A file heki cannot read is a module it knows nothing about, as in the analysis of the
@@ -352,10 +427,18 @@ pub(crate) fn warm(run: &WarmRun<'_>, sources: &mut ProjectSources) -> Result<Fi
         }
         None => None,
     };
-    let unmatched_entries = (run.judges_unmatched)
-        .then(|| heki_rules::unmatched_entries(env, ws.index(), ws.declarations(), ws.selection()))
-        .transpose()
-        .map_err(|_| "the contract entries did not judge")?;
+    // The kept entries stand while the judgments over the whole index do.
+    let unmatched_entries = match unmatched {
+        Some(kept) if run.judges_unmatched && ws.stats().shared_judgments == 0 => {
+            Some(kept.into_owned())
+        }
+        _ => (run.judges_unmatched)
+            .then(|| {
+                heki_rules::unmatched_entries(env, ws.index(), ws.declarations(), ws.selection())
+            })
+            .transpose()
+            .map_err(|_| "the contract entries did not judge")?,
+    };
     let imports = heki_rules::project::import_candidates_of(
         (checks.iter()).map(|(path, c)| (path.as_path(), c.imported.iter().cloned())),
         ws.index(),
@@ -432,12 +515,28 @@ pub(crate) fn warm(run: &WarmRun<'_>, sources: &mut ProjectSources) -> Result<Fi
     let mut paths: Vec<&PathBuf> = ws.index().files.keys().collect();
     paths.sort_unstable();
     let mut kept_files = Vec::with_capacity(paths.len());
+    let readers = readers_of(ws.index());
     for path in paths {
         let was = before.get(path);
-        let entry = match was {
-            Some(was) if !rewrite.contains(path) => Kept::Written(was.name.clone()),
+        let summary = ws.summary(path).expect("an indexed file has a summary");
+        let readers = readers
+            .get(summary.module_name.as_str())
+            .copied()
+            .unwrap_or(0);
+        let (glance, entry) = match was {
+            Some(was) if !rewrite.contains(path) => {
+                let glance = Glance {
+                    readers,
+                    ..was.glance.clone()
+                };
+                (glance, Kept::Written(was.name.clone()))
+            }
             _ => {
-                let summary = ws.summary(path).expect("an indexed file has a summary");
+                let glance = Glance {
+                    digest: digests.get(path.as_path()).cloned(),
+                    structure: (ws.structure(&summary.module_name)).map_or(0, structure_digest),
+                    readers,
+                };
                 let (diags, withheld) = by_file.remove(path.as_path()).unwrap_or_default();
                 let unit = units.get(path);
                 let marks = if analyzed.contains(path) {
@@ -447,29 +546,27 @@ pub(crate) fn warm(run: &WarmRun<'_>, sources: &mut ProjectSources) -> Result<Fi
                 } else {
                     was.map(|b| b.marks.clone()).unwrap_or_default()
                 };
-                Kept::New(Box::new(FileEntry {
+                let entry = Kept::New(Box::new(FileEntry {
                     // None for a file heki cannot read now.
                     digest: digests.get(path.as_path()).cloned(),
                     parsed: unit.is_some(),
                     summary: StoredSummary::of(summary),
-                    summary_reads: if ws.summary_reads_known(path) {
-                        Reads::Recorded
-                    } else {
-                        Reads::Unknown
-                    },
+                    summary_reads: Reads::of(ws.summary_reads_known(path)),
                     pass1: (pass1.get(summary.module_name.as_str())).map(|d| Cow::Borrowed(&**d)),
                     patches_builtins: ws.patches_builtins(path),
                     shown_places: ws.shown_places(path),
+                    example_digest: ws.example_digest(path),
                     check_reads: ws.check_reads(path).map(Cow::Owned),
                     diags: StoredDiags::Borrowed(diags),
                     withheld: StoredDiags::Borrowed(withheld),
                     functions: unit.map_or(0, |u| u.0),
                     imported: unit.map(|u| u.1.clone()).unwrap_or_default(),
                     marks,
-                }))
+                }));
+                (glance, entry)
             }
         };
-        kept_files.push((path.clone(), entry));
+        kept_files.push((path.clone(), glance, entry));
     }
     let mut library = library;
     library.extend(&library_reads(env.kb.environment.as_deref()));
@@ -494,6 +591,7 @@ pub(crate) fn warm(run: &WarmRun<'_>, sources: &mut ProjectSources) -> Result<Fi
                 files: Vec::<FileAt>::new(),
                 shared,
                 shared_marks,
+                unmatched: found.unmatched_entries.as_deref().map(Cow::Borrowed),
                 library: library.clone(),
             },
         }
@@ -504,5 +602,8 @@ pub(crate) fn warm(run: &WarmRun<'_>, sources: &mut ProjectSources) -> Result<Fi
         .write(run.key, &errors, library, (&found, captured), run.format);
     drop(writing);
     sources.restore_syntax_errors(&syntax_errors);
+    // The process ends after the report: freeing the workspace one allocation at a time would
+    // only cost time, as the cold run's analysis.
+    std::mem::forget(ws);
     Ok(found)
 }
