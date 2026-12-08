@@ -626,7 +626,15 @@ fn indexed<T>(
     Ok((PartIndex::new(parts.iter().enumerate(), context)?, owners))
 }
 
+/// A pattern of importing modules: a group names imported modules only, so one here would
+/// match nothing.
 fn module_part(text: &str, context: &'static str) -> Result<NamePart, RuleConfigError> {
+    if text.starts_with('<') {
+        return Err(RuleConfigError::ImporterGroup {
+            pattern: text.to_owned(),
+            context,
+        });
+    }
     NamePart::new(text, text, context)
 }
 
