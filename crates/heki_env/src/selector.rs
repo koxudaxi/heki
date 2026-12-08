@@ -173,7 +173,7 @@ impl<'de> Deserialize<'de> for ClassEntry {
     }
 }
 
-/// An `ignored-imports` entry: `"importer -> imported"`, or an import pair table.
+/// An `ignored-imports` entry: an import pair table, or the arrow shorthand `"importer -> imported"`.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, schemars::JsonSchema)]
 #[serde(untagged)]
 pub enum IgnoredImport {
@@ -208,7 +208,7 @@ impl<'de> Deserialize<'de> for IgnoredImport {
             type Value = IgnoredImport;
 
             fn expecting(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-                f.write_str("`\"importer -> imported\"`, or a table with `importer` and `imported`")
+                f.write_str("a table with `importer` and `imported`, or the shorthand `\"importer -> imported\"`")
             }
 
             fn visit_str<E: serde::de::Error>(self, pair: &str) -> Result<Self::Value, E> {

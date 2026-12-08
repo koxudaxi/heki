@@ -774,8 +774,9 @@ pub struct ImportBoundaryRule {
     /// The modules the importers may import only through a relative import (`from . import
     /// b`): one they import by its full name is reported, whatever the other lists say.
     pub relative_imports: Vec<String>,
-    /// Pairs of module patterns whose imports the contract accepts: `"importer -> imported"`,
-    /// or `{ importer = "...", imported = "..." }`.
+    /// Pairs of module patterns whose imports the contract accepts, each
+    /// `{ importer = "...", imported = "..." }`. The arrow shorthand `"importer -> imported"`
+    /// is still accepted.
     pub ignored_imports: Vec<IgnoredImport>,
     /// `"report"`: imports under `if TYPE_CHECKING:` count too; `"ignore"` (default) does not.
     #[schemars(extend("enum" = modes::TYPE_CHECKING))]

@@ -819,7 +819,7 @@ fn invalid_contracts_are_configuration_errors() {
         ),
         (
             "ignored-imports = [1]",
-            "expected `\"importer -> imported\"`, or a table with `importer` and `imported`",
+            "expected a table with `importer` and `imported`, or the shorthand `\"importer -> imported\"`",
         ),
         (
             "ignored-imports = [{ importer = \"pkg.a\", imported = 1 }]",

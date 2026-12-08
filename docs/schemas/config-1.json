@@ -4306,7 +4306,7 @@
           },
           "ignored-imports": {
             "default": [],
-            "description": "Pairs of module patterns whose imports the contract accepts: `\"importer -> imported\"`,\nor `{ importer = \"...\", imported = \"...\" }`.",
+            "description": "Pairs of module patterns whose imports the contract accepts, each\n`{ importer = \"...\", imported = \"...\" }`. The arrow shorthand `\"importer -> imported\"`\nis still accepted.",
             "items": {
               "anyOf": [
                 {
@@ -4332,7 +4332,7 @@
                   "type": "object"
                 }
               ],
-              "description": "An `ignored-imports` entry: `\"importer -> imported\"`, or an import pair table."
+              "description": "An `ignored-imports` entry: an import pair table, or the arrow shorthand `\"importer -> imported\"`."
             },
             "type": "array"
           },
@@ -4521,7 +4521,7 @@
         },
         "ignored-imports": {
           "default": [],
-          "description": "Pairs of module patterns whose imports the contract accepts: `\"importer -> imported\"`,\nor `{ importer = \"...\", imported = \"...\" }`.",
+          "description": "Pairs of module patterns whose imports the contract accepts, each\n`{ importer = \"...\", imported = \"...\" }`. The arrow shorthand `\"importer -> imported\"`\nis still accepted.",
           "items": {
             "anyOf": [
               {
@@ -4547,7 +4547,7 @@
                 "type": "object"
               }
             ],
-            "description": "An `ignored-imports` entry: `\"importer -> imported\"`, or an import pair table."
+            "description": "An `ignored-imports` entry: an import pair table, or the arrow shorthand `\"importer -> imported\"`."
           },
           "type": "array"
         },
