@@ -2415,25 +2415,35 @@ impl Workspace {
                 unchecked.insert(path, text);
             }
         }
+        // A file checked again that does not parse (it stays a module heki knows nothing
+        // about) has its syntax error for a report, as when a re-analysis finds it so.
         let this = &*self;
-        let checked: Vec<(PathBuf, Checked, UnitFacts)> = (unchecked.into_par_iter())
-            .map(|(path, text)| {
-                let parsed = (this.parse(&path, &text)).expect("the round parsed this text");
-                let checked = this.checked(&parsed, texts);
-                let unit = UnitFacts {
-                    functions: parsed.analysis.ir.functions.len(),
-                    imported: heki_rules::project::imported_modules(&parsed).collect(),
-                };
-                (path, checked, unit)
-            })
-            .collect();
-        for (path, checked, unit) in checked {
-            let (diagnostics, withheld) = self.take_check(&path, checked);
+        let checked: Vec<(PathBuf, Result<(Checked, UnitFacts), FileError>)> =
+            (unchecked.into_par_iter())
+                .map(|(path, text)| {
+                    let checked = this.parse(&path, &text).map(|parsed| {
+                        let unit = UnitFacts {
+                            functions: parsed.analysis.ir.functions.len(),
+                            imported: heki_rules::project::imported_modules(&parsed).collect(),
+                        };
+                        (this.checked(&parsed, texts), unit)
+                    });
+                    (path, checked)
+                })
+                .collect();
+        for (path, checked) in checked {
+            let (diagnostics, withheld, unit) = match checked {
+                Ok((checked, unit)) => {
+                    let (diagnostics, withheld) = self.take_check(&path, checked);
+                    (diagnostics, withheld, Some(unit))
+                }
+                Err(e) => (self.file_report(&e), Vec::new(), None),
+            };
             let outcome = out.get_mut(&path).and_then(Option::as_mut);
             let outcome = outcome.expect("a file the round re-analyzed has an outcome");
             outcome.diagnostics = diagnostics;
             outcome.withheld = withheld;
-            outcome.unit = Some(unit);
+            outcome.unit = unit;
         }
         out
     }
