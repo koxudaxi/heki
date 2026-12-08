@@ -399,10 +399,6 @@ impl FoldedCount {
         }
     }
 
-    pub fn is_empty(&self) -> bool {
-        self.single.is_empty() && self.groups.is_empty()
-    }
-
     /// How many reports output shows.
     pub fn shown(&self) -> usize {
         self.by_rule().values().sum()

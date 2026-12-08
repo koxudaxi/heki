@@ -82,7 +82,7 @@ pub(crate) fn run(args: &RecommendArgs) -> Result<ExitCode> {
                 cache.write(
                     key,
                     &errors,
-                    environment.as_deref(),
+                    crate::cache::library_reads(environment.as_deref()),
                     (&printed, None),
                     OutputFormat::Full,
                 );

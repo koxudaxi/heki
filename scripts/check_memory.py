@@ -78,6 +78,15 @@ RSS_BUDGETS_MIB = {
 }
 RSS_RUNS = 3
 
+# Edits after the heap modes, each followed by the `check` mode, which restores the analysis the
+# earlier `check` runs kept in the cache: an edit that analyzes one file again, and one reaching
+# more files than a restored run analyzes again, which analyzes the whole project. Each is
+# bounded by the budget of `check`.
+EDITS = {
+    "check-after-comment": ("pkg/layer0.py", "\n# edited\n"),
+    "check-after-new-function": ("pkg/copies.py", "\n\ndef edited():\n    return 1\n"),
+}
+
 MIB = 1024 * 1024
 HEAP_LINE = re.compile(r"^heki heap: peak (\d+) bytes, total (\d+) bytes$", re.MULTILINE)
 
@@ -334,6 +343,23 @@ def check_heap(heki: str, root: Path) -> list[str]:
         )
         if peak > budget * MIB:
             failed.append(mode)
+    budget = HEAP_BUDGETS_MIB["check"]
+    originals = {}
+    for name, (path, added) in EDITS.items():
+        file = root / path
+        originals.setdefault(file, file.read_text())
+        file.write_text(originals[file] + added)
+        peak, total = heap_peak(heki, "check", root)
+        verdict = "ok" if peak <= budget * MIB else "OVER BUDGET"
+        print(
+            f"{name:<16} peak heap {peak:>11} bytes ({peak / MIB:6.2f} MiB)  "
+            f"total {total:>12} bytes  budget {budget:5.1f} MiB  {verdict}",
+            flush=True,
+        )
+        if peak > budget * MIB:
+            failed.append(name)
+    for file, text in originals.items():
+        file.write_text(text)
     return failed
 
 

@@ -3,7 +3,7 @@
 //! from the declarations pass ([`PytestDecls`]); [`TypeCtx::fixture_param`] is the one lookup,
 //! which only the Advisory lane's parameter seeding reads.
 
-use super::{ModuleDecls, ProjectDecls, TypeCtx, module_prefix, note, split_top_level};
+use super::{KeyKind, ModuleDecls, ProjectDecls, TypeCtx, module_prefix, split_top_level};
 use crate::ModuleInput;
 use crate::types::{Elem, Ty};
 use heki_ast::Span;
@@ -858,7 +858,7 @@ impl ProjectDecls {
     /// parametrize naming it; [`ANY_NAME`], [`GENERATE_TESTS`]), or that bind it while pytest
     /// registers their fixtures ([`indexed_names`]).
     fn pytest_modules(&self, name: &str) -> &[String] {
-        self.read(|k| note(&mut k.pytest_names, name));
+        self.read(|k| k.note(KeyKind::PytestName, name));
         self.pytest_modules.get(name).map_or(&[], Vec::as_slice)
     }
 }

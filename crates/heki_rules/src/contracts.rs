@@ -617,6 +617,15 @@ impl Contracts for ConfigContracts {
             || self.writers.iter().any(|a| a.rows_moved(project))
     }
 
+    fn read_rows(&self, project: &ProjectDecls) {
+        let read = |entries: &[FunctionMatcher]| entries.iter().for_each(|m| m.read_rows(project));
+        for i in &self.invalidations {
+            read(&i.invalidators);
+            read(&i.exempt_writers);
+        }
+        self.writers.iter().for_each(|a| a.read_rows(project));
+    }
+
     fn ownership(&self) -> bool {
         self.ownership
     }

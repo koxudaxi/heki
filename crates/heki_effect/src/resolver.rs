@@ -103,6 +103,7 @@ struct Indexes {
     families: FxHashMap<(ContainerKind, FamilyLevel), FamilyMembers>,
     setstate_called: bool,
     pytest_modules: FxHashMap<String, Vec<String>>,
+    rebound_owners: FxHashSet<String>,
 }
 
 /// The project classes a value of a container family's class may be at one level (R2 over the
@@ -865,12 +866,27 @@ pub enum WriteHook {
     Open,
 }
 
+/// A field of an option left out when `None` and present otherwise: present, it is `Some`,
+/// also when its value reads as `None` (`Some(None)` is written as nil, which an option alone
+/// reads back as `None`).
+fn present<'de, D, T>(deserializer: D) -> Result<Option<T>, D::Error>
+where
+    D: serde::Deserializer<'de>,
+    T: Deserialize<'de>,
+{
+    T::deserialize(deserializer).map(Some)
+}
+
 /// What a module's stores bind one name of another module to.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct StoredElsewhere {
     /// The join of the values' types, `Some(None)` when one is unknown or no tracked type covers
     /// them; `None` when every store rebinds the name in place.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present"
+    )]
     pub ty: Option<Option<Ty>>,
     /// A store rebinds the name to what an in-place operator gives on its own value
     /// (`obj.items += [x]`).
@@ -4257,105 +4273,147 @@ const TYPED_DICT_KEYLESS_BASES: &[&str] = &[
     "typing_extensions.Generic",
 ];
 
+/// The kinds of keys into the project declarations ([`DeclKeys`]).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[repr(u8)]
+pub enum KeyKind {
+    /// A module name looked up, whether or not such a module exists (one that appears or
+    /// disappears answers differently).
+    Module,
+    /// A class whose direct project subclasses were listed (class hierarchy analysis).
+    Subclasses,
+    /// An attribute name looked up among the project's property getter names.
+    PropertyName,
+    /// A name looked up among the names of the project functions returning a parameter or an
+    /// attribute of one (`FunctionDecl::returns_param`), or what calls return
+    /// (`FunctionDecl::forwards`).
+    ReturningName,
+    /// A name looked up among the names of the project functions whose calls the private-class
+    /// join reads ([`ProjectDecls::bound_params`]).
+    BindingName,
+    /// An attribute name looked up among the names class bodies bind to a module-level name
+    /// (`ClassDecl::named_attrs`, [`ProjectDecls::class_alias`]).
+    AliasName,
+    /// A class whose project-wide derived facts were looked up: whether it is frozen (a
+    /// `dataclass_transform` or a base in another module can make it so), a `TypedDict`, or a
+    /// protocol (a module re-exporting `Protocol` can make it one).
+    ClassFact,
+    /// A protocol whose structural implementations were listed (a class in any module can
+    /// start or stop satisfying one).
+    Protocol,
+    /// A module global asked whether another module may grow it (a module can start or stop
+    /// growing any module's global).
+    GrownGlobal,
+    /// A package asked how a module changes its `__path__`, or the path of a package under it
+    /// (a module can start or stop changing any package's, and a package can appear under
+    /// another): a change of one package's is a change of the package and of each package above
+    /// it.
+    PackagePath,
+    /// A name looked up among the names the modules' pytest declarations mention (a module can
+    /// start or stop defining a fixture of any name, [`ProjectDecls::pytest_modules`]).
+    PytestName,
+    /// A project class asked whether code outside its body may bind a name on it: a lookup
+    /// along an MRO asks of each class it passes, and names a key per name only for a class
+    /// some module binds a name on ([`ProjectDecls::lookup_rebound`]).
+    ReboundOwner,
+}
+
 /// Keys into the project declarations: what one analysis read of them
 /// ([`ProjectDecls::record`]), or what an update changed in them ([`DeclPasses`]). An analysis
 /// that read a key an update changed may come out differently: incremental re-analysis goes by
 /// this.
+///
+/// A key is kept as the hash of its kind and name ([`key_hash`]), so recording a read takes no
+/// allocation and a summary holds eight bytes per key. Two keys share a hash only by chance, and
+/// then an update reaches an analysis that read the other one: more than it needs, never less.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct DeclKeys {
-    /// Module names looked up, whether or not such a module exists (one that appears or
-    /// disappears answers differently).
-    pub modules: BTreeSet<String>,
-    /// Classes whose direct project subclasses were listed (class hierarchy analysis).
-    pub subclasses: BTreeSet<String>,
-    /// Attribute names looked up among the project's property getter names.
-    pub property_names: BTreeSet<String>,
-    /// Names looked up among the names of the project functions returning a parameter or an
-    /// attribute of one (`FunctionDecl::returns_param`), or what calls return
-    /// (`FunctionDecl::forwards`).
-    #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
-    pub returning_names: BTreeSet<String>,
-    /// Names looked up among the names of the project functions whose calls the private-class
-    /// join reads ([`ProjectDecls::bound_params`]).
-    #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
-    pub binding_names: BTreeSet<String>,
-    /// Attribute names looked up among the names class bodies bind to a module-level name
-    /// (`ClassDecl::named_attrs`, [`ProjectDecls::class_alias`]).
-    #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
-    pub alias_names: BTreeSet<String>,
-    /// Classes whose project-wide derived facts were looked up: whether they are frozen (a
-    /// `dataclass_transform` or a base in another module can make them so), a `TypedDict`, or a
-    /// protocol (a module re-exporting `Protocol` can make them one).
-    pub class_facts: BTreeSet<String>,
-    /// Protocols whose structural implementations were listed (a class in any module can start
-    /// or stop satisfying one).
-    #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
-    pub protocols: BTreeSet<String>,
-    /// Module globals asked whether another module may grow them (a module can start or stop
-    /// growing any module's global).
-    #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
-    pub grown_globals: BTreeSet<String>,
-    /// Packages asked how a module changes their `__path__`, or the path of a package under them
-    /// (a module can start or stop changing any package's, and a package can appear under
-    /// another): a change of one package's is a change of the package and of each package above
-    /// it.
-    #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
-    pub package_paths: BTreeSet<String>,
-    /// Names looked up among the names the modules' pytest declarations mention (a module can
-    /// start or stop defining a fixture of any name, [`ProjectDecls::pytest_modules`]).
-    #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
-    pub pytest_names: BTreeSet<String>,
+    /// Sorted, each once.
+    hashes: Vec<u64>,
+}
+
+/// The hash a key of `kind` named `key` is kept as ([`DeclKeys`]), never zero
+/// ([`ReadKeys::note`]).
+fn key_hash(kind: KeyKind, key: &str) -> u64 {
+    use std::hash::Hasher;
+    let mut hasher = rustc_hash::FxHasher::default();
+    hasher.write_u8(kind as u8);
+    hasher.write(key.as_bytes());
+    hasher.finish().max(1)
 }
 
 impl DeclKeys {
+    /// The keys of these hashes ([`Self::hashes`]).
+    pub fn from_hashes(mut hashes: Vec<u64>) -> Self {
+        hashes.sort_unstable();
+        hashes.dedup();
+        Self { hashes }
+    }
+
+    /// The hashes of the keys, sorted.
+    pub fn hashes(&self) -> &[u64] {
+        &self.hashes
+    }
+
+    pub fn insert(&mut self, kind: KeyKind, key: &str) {
+        let hash = key_hash(kind, key);
+        if let Err(at) = self.hashes.binary_search(&hash) {
+            self.hashes.insert(at, hash);
+        }
+    }
+
+    pub fn contains(&self, kind: KeyKind, key: &str) -> bool {
+        self.hashes.binary_search(&key_hash(kind, key)).is_ok()
+    }
+
     pub fn is_empty(&self) -> bool {
-        self.modules.is_empty()
-            && self.subclasses.is_empty()
-            && self.property_names.is_empty()
-            && self.returning_names.is_empty()
-            && self.binding_names.is_empty()
-            && self.alias_names.is_empty()
-            && self.class_facts.is_empty()
-            && self.protocols.is_empty()
-            && self.grown_globals.is_empty()
-            && self.package_paths.is_empty()
-            && self.pytest_names.is_empty()
+        self.hashes.is_empty()
     }
 
     pub fn extend(&mut self, other: Self) {
-        self.modules.extend(other.modules);
-        self.subclasses.extend(other.subclasses);
-        self.property_names.extend(other.property_names);
-        self.returning_names.extend(other.returning_names);
-        self.binding_names.extend(other.binding_names);
-        self.alias_names.extend(other.alias_names);
-        self.class_facts.extend(other.class_facts);
-        self.protocols.extend(other.protocols);
-        self.grown_globals.extend(other.grown_globals);
-        self.package_paths.extend(other.package_paths);
-        self.pytest_names.extend(other.pytest_names);
+        if other.hashes.is_empty() {
+            return;
+        }
+        if self.hashes.is_empty() {
+            self.hashes = other.hashes;
+            return;
+        }
+        self.hashes.extend(other.hashes);
+        self.hashes.sort_unstable();
+        self.hashes.dedup();
     }
 
     /// Whether the two share a key (an analysis that read `self` is affected by the change
     /// `other`).
     pub fn intersects(&self, other: &Self) -> bool {
-        !self.modules.is_disjoint(&other.modules)
-            || !self.subclasses.is_disjoint(&other.subclasses)
-            || !self.property_names.is_disjoint(&other.property_names)
-            || !self.returning_names.is_disjoint(&other.returning_names)
-            || !self.binding_names.is_disjoint(&other.binding_names)
-            || !self.alias_names.is_disjoint(&other.alias_names)
-            || !self.class_facts.is_disjoint(&other.class_facts)
-            || !self.protocols.is_disjoint(&other.protocols)
-            || !self.grown_globals.is_disjoint(&other.grown_globals)
-            || !self.package_paths.is_disjoint(&other.package_paths)
-            || !self.pytest_names.is_disjoint(&other.pytest_names)
+        let (small, large) = if self.hashes.len() <= other.hashes.len() {
+            (&self.hashes, &other.hashes)
+        } else {
+            (&other.hashes, &self.hashes)
+        };
+        small.iter().any(|h| large.binary_search(h).is_ok())
     }
 }
 
-fn note(keys: &mut BTreeSet<String>, key: &str) {
-    if !keys.contains(key) {
-        keys.insert(key.to_owned());
+/// What a recording has read so far ([`ProjectDecls::read`]).
+#[derive(Debug, Default)]
+pub struct ReadKeys {
+    hashes: FxHashSet<u64>,
+    /// The latest keys noted, each in the slot its hash picks: an analysis reads a few keys
+    /// again and again, and finds them here without a lookup in the set. An empty slot holds
+    /// zero, which no key hashes to ([`key_hash`]).
+    recent: [u64; 32],
+}
+
+impl ReadKeys {
+    /// Note that the key `key` of `kind` was read.
+    pub(crate) fn note(&mut self, kind: KeyKind, key: &str) {
+        let hash = key_hash(kind, key);
+        let slot = &mut self.recent[(hash >> 59) as usize];
+        if *slot != hash {
+            *slot = hash;
+            self.hashes.insert(hash);
+        }
     }
 }
 
@@ -4440,7 +4498,7 @@ impl Drop for Running<'_> {
 /// What a recording has read so far.
 #[derive(Debug, Default)]
 struct Recorded {
-    keys: DeclKeys,
+    keys: ReadKeys,
     /// What computing each kept answer read, once per time the answer is read again
     /// ([`ProjectDecls::class_str_constant`]): merged into `keys` once per answer when the
     /// recording ends, so reading an answer again copies no keys.
@@ -4449,14 +4507,13 @@ struct Recorded {
 
 impl Recorded {
     fn into_keys(self) -> DeclKeys {
-        let mut keys = self.keys;
         let mut merged = FxHashSet::default();
-        for reads in self.replayed {
-            if merged.insert(Arc::as_ptr(&reads)) {
-                keys.extend(DeclKeys::clone(&reads));
-            }
-        }
-        keys
+        let replayed = (self.replayed.iter())
+            .filter(|reads| merged.insert(Arc::as_ptr(reads)))
+            .flat_map(|reads| reads.hashes());
+        let mut hashes: Vec<u64> = self.keys.hashes.into_iter().collect();
+        hashes.extend(replayed);
+        DeclKeys::from_hashes(hashes)
     }
 }
 
@@ -5053,7 +5110,7 @@ impl ProjectDecls {
     }
 
     /// Note a key read during [`Self::record`].
-    fn read(&self, note: impl FnOnce(&mut DeclKeys)) {
+    fn read(&self, note: impl FnOnce(&mut ReadKeys)) {
         self.recorder.with(|recorded| note(&mut recorded.keys));
     }
 
@@ -5067,52 +5124,87 @@ impl ProjectDecls {
             if before.subclasses.get(class) != self.subclasses.get(class)
                 || before.production_subclasses.get(class) != self.production_subclasses.get(class)
             {
-                out.subclasses.insert(class.clone());
+                out.insert(KeyKind::Subclasses, class);
             }
         }
-        let differ = |a: &FxHashSet<String>, b: &FxHashSet<String>| -> BTreeSet<String> {
-            a.symmetric_difference(b).cloned().collect()
+        let mut differ = |kind: KeyKind, a: &FxHashSet<String>, b: &FxHashSet<String>| {
+            for key in a.symmetric_difference(b) {
+                out.insert(kind, key);
+            }
         };
-        out.property_names = differ(&before.property_names, &self.property_names);
-        out.returning_names = differ(&before.returning_names, &self.returning_names);
-        out.binding_names = differ(&before.binding_names, &self.binding_names);
-        out.alias_names = differ(&before.alias_names, &self.alias_names);
-        out.class_facts = differ(&before.frozen, &self.frozen);
+        differ(
+            KeyKind::PropertyName,
+            &before.property_names,
+            &self.property_names,
+        );
+        differ(
+            KeyKind::ReturningName,
+            &before.returning_names,
+            &self.returning_names,
+        );
+        differ(
+            KeyKind::BindingName,
+            &before.binding_names,
+            &self.binding_names,
+        );
+        differ(KeyKind::AliasName, &before.alias_names, &self.alias_names);
+        differ(KeyKind::ClassFact, &before.frozen, &self.frozen);
+        differ(KeyKind::ClassFact, &before.typed_dicts, &self.typed_dicts);
+        differ(
+            KeyKind::ClassFact,
+            &before.protocol_classes,
+            &self.protocol_classes,
+        );
+        differ(
+            KeyKind::GrownGlobal,
+            &before.grown_elsewhere,
+            &self.grown_elsewhere,
+        );
+        differ(
+            KeyKind::GrownGlobal,
+            &before.rebound_elsewhere,
+            &self.rebound_elsewhere,
+        );
+        differ(
+            KeyKind::GrownGlobal,
+            &before.rebound_in_tests,
+            &self.rebound_in_tests,
+        );
+        differ(
+            KeyKind::GrownGlobal,
+            &before.getattr_called,
+            &self.getattr_called,
+        );
+        differ(
+            KeyKind::ClassFact,
+            &before.copy_registered,
+            &self.copy_registered,
+        );
+        differ(
+            KeyKind::ReboundOwner,
+            &before.rebound_owners,
+            &self.rebound_owners,
+        );
+        for module in (before.getattr_open).symmetric_difference(&self.getattr_open) {
+            out.insert(KeyKind::GrownGlobal, &format!("{module}.__getattr__"));
+        }
         for class in before.built.keys().chain(self.built.keys()) {
             if before.built.get(class) != self.built.get(class) {
-                out.class_facts.insert(class.clone());
+                out.insert(KeyKind::ClassFact, class);
             }
         }
-        out.class_facts
-            .extend(differ(&before.typed_dicts, &self.typed_dicts));
-        out.class_facts
-            .extend(differ(&before.protocol_classes, &self.protocol_classes));
         for p in before.protocols.keys().chain(self.protocols.keys()) {
             if before.protocols.get(p) != self.protocols.get(p) {
-                out.protocols.insert(p.clone());
+                out.insert(KeyKind::Protocol, p);
             }
         }
-        out.grown_globals = differ(&before.grown_elsewhere, &self.grown_elsewhere);
-        out.grown_globals
-            .extend(differ(&before.rebound_elsewhere, &self.rebound_elsewhere));
-        out.grown_globals
-            .extend(differ(&before.rebound_in_tests, &self.rebound_in_tests));
-        out.grown_globals
-            .extend(differ(&before.getattr_called, &self.getattr_called));
-        out.grown_globals.extend(
-            differ(&before.getattr_open, &self.getattr_open)
-                .into_iter()
-                .map(|module| format!("{module}.__getattr__")),
-        );
-        out.class_facts
-            .extend(differ(&before.copy_registered, &self.copy_registered));
         for &(kind, level) in before.families.keys().chain(self.families.keys()) {
             if before.families.get(&(kind, level)) != self.families.get(&(kind, level)) {
-                out.class_facts.insert(family_key(kind, level).to_owned());
+                out.insert(KeyKind::ClassFact, family_key(kind, level));
             }
         }
         if before.setstate_called != self.setstate_called {
-            out.class_facts.insert(stores::SETSTATE_KEY.to_owned());
+            out.insert(KeyKind::ClassFact, stores::SETSTATE_KEY);
         }
         for name in before
             .pytest_modules
@@ -5120,14 +5212,18 @@ impl ProjectDecls {
             .chain(self.pytest_modules.keys())
         {
             if before.pytest_modules.get(name) != self.pytest_modules.get(name) {
-                out.pytest_names.insert(name.clone());
+                out.insert(KeyKind::PytestName, name);
             }
         }
-        for package in before.changed_paths.keys().chain(self.changed_paths.keys()) {
-            if before.changed_paths.get(package) != self.changed_paths.get(package) {
-                out.package_paths
-                    .extend(dotted_prefixes(package).map(str::to_owned));
-            }
+        let changed_paths = before
+            .changed_paths
+            .keys()
+            .chain(self.changed_paths.keys())
+            .filter(|package| {
+                before.changed_paths.get(*package) != self.changed_paths.get(*package)
+            });
+        for above in changed_paths.flat_map(|package| dotted_prefixes(package)) {
+            out.insert(KeyKind::PackagePath, above);
         }
         out
     }
@@ -5139,6 +5235,7 @@ impl ProjectDecls {
             self.elsewhere.clone(),
             self.field_values.clone(),
             self.held_values.clone(),
+            self.rebound_owners.clone(),
         )
     }
 
@@ -5165,6 +5262,7 @@ impl ProjectDecls {
             families: self.families.clone(),
             setstate_called: self.setstate_called,
             pytest_modules: self.pytest_modules.clone(),
+            rebound_owners: self.rebound_owners.clone(),
         }
     }
 
@@ -5416,7 +5514,7 @@ impl ProjectDecls {
     /// its own module fixes is then fixed no longer), for a read in the code `asker` names.
     pub fn grown_elsewhere(&self, fqn: &str, asker: Asker) -> bool {
         let fqn = self.canonical(fqn);
-        self.read(|k| note(&mut k.grown_globals, &fqn));
+        self.read(|k| k.note(KeyKind::GrownGlobal, &fqn));
         self.grown_elsewhere.contains(&fqn) || self.rebound_elsewhere_canonical(&fqn, asker)
     }
 
@@ -5446,7 +5544,7 @@ impl ProjectDecls {
     /// or not ([`Self::getattr_called`]).
     fn rebound_by_getattr(&self, fqn: &str) -> bool {
         fqn.rsplit_once('.').is_some_and(|(module, _)| {
-            self.read(|k| note(&mut k.grown_globals, module));
+            self.read(|k| k.note(KeyKind::GrownGlobal, module));
             self.getattr_called.contains(module)
         })
     }
@@ -5469,12 +5567,21 @@ impl ProjectDecls {
             || (canonical != fqn && stored(&canonical))
     }
 
+    /// Whether some module may bind a name on the project class `class` (canonical) from
+    /// outside its body: a name of a class that is no owner is never rebound
+    /// ([`Self::rebound_elsewhere_canonical`]), so its names are not asked one by one. Every
+    /// call whose targets are checked asks of each class it may run on, along its MRO.
+    fn rebound_owner(&self, class: &str) -> bool {
+        self.read(|k| k.note(KeyKind::ReboundOwner, class));
+        self.rebound_owners.contains(class)
+    }
+
     /// [`Self::rebound_elsewhere`] of `fqn`, canonical as it is (an attribute of a class along
     /// an MRO, of a module's function): a dotted name rebinds it, or a store heki types by its
     /// receiver ([`Self::rebound_by_store`]).
     /// A test module's rebinding counts only when test code asks.
     fn rebound_elsewhere_canonical(&self, fqn: &str, asker: Asker) -> bool {
-        self.read(|k| note(&mut k.grown_globals, fqn));
+        self.read(|k| k.note(KeyKind::GrownGlobal, fqn));
         self.rebound_elsewhere.contains(fqn)
             || self.rebound_by_store(fqn, Asker::Production)
             || self.rebound_by_tests(fqn, asker)
@@ -5484,7 +5591,7 @@ impl ProjectDecls {
     /// Whether a test module rebinds or deletes `fqn` (canonical), by a dotted name or a store
     /// heki types by its receiver, which only the code of test modules sees.
     pub(super) fn rebound_by_tests(&self, fqn: &str, asker: Asker) -> bool {
-        self.read(|k| note(&mut k.grown_globals, fqn));
+        self.read(|k| k.note(KeyKind::GrownGlobal, fqn));
         asker == Asker::Tests
             && (self.rebound_in_tests.contains(fqn) || self.rebound_by_store(fqn, Asker::Tests))
     }
@@ -5596,9 +5703,6 @@ impl ProjectDecls {
     /// type checker reads ([`Self::declared_only_base`]) before a class binding the name. For a
     /// read or a call in the code `asker` names.
     pub(crate) fn lookup_rebound(&self, mro: &[String], name: &str, asker: Asker) -> bool {
-        // Only an analysis whose reads are recorded asks for keys no module stores yet. Every
-        // call whose targets are checked asks for each class it may run on, along its MRO.
-        let recording = self.recording();
         let mut found = false;
         for c in mro.iter() {
             let Some((m, qualname, decl)) = self
@@ -5610,14 +5714,13 @@ impl ProjectDecls {
                 }
                 continue;
             };
-            let elsewhere = recording || self.rebound_owners.contains(c);
             let stored = |attr: &str| self.bound_on_class(c, attr, asker);
             let rebinds_name = || {
                 stored(name)
                     || (!m.rebound_definitions.is_empty()
                         && m.rebound_definitions
                             .contains(format!("{qualname}.{name}").as_str()))
-                    || (elsewhere
+                    || (self.rebound_owner(c)
                         && self.rebound_elsewhere_canonical(&format!("{c}.{name}.__code__"), asker))
             };
             if (!found && rebinds_name())
@@ -5956,7 +6059,7 @@ impl ProjectDecls {
     /// re-exports. A project module re-exporting it (a compatibility module importing it from
     /// `typing` or `typing_extensions`) decides, so the answer is a class fact of the class.
     pub fn is_protocol(&self, class: &str) -> bool {
-        self.read(|k| note(&mut k.class_facts, class));
+        self.read(|k| k.note(KeyKind::ClassFact, class));
         self.protocol_classes.contains(class)
     }
 
@@ -5981,7 +6084,7 @@ impl ProjectDecls {
     /// implementing it structurally, which [`ImplementedBy::listed`] gives for the code that
     /// asks.
     pub(crate) fn protocol(&self, class: &str) -> Option<&ImplementedBy> {
-        self.read(|k| note(&mut k.protocols, class));
+        self.read(|k| k.note(KeyKind::Protocol, class));
         self.protocols.get(class)
     }
 
@@ -6091,7 +6194,7 @@ impl ProjectDecls {
     /// What the class object of the project class `class` holds for the class-body names its
     /// annotations declare as instance fields.
     fn field_defaults(&self, class: &str) -> FieldDefaults {
-        self.read(|k| note(&mut k.class_facts, class));
+        self.read(|k| k.note(KeyKind::ClassFact, class));
         if self.built.contains_key(class) {
             return FieldDefaults::Replaced;
         }
@@ -6103,7 +6206,7 @@ impl ProjectDecls {
     }
 
     pub fn module(&self, name: &str) -> Option<&ModuleDecls> {
-        self.read(|k| note(&mut k.modules, name));
+        self.read(|k| k.note(KeyKind::Module, name));
         self.modules.get(name).map(Arc::as_ref)
     }
 
@@ -6123,7 +6226,7 @@ impl ProjectDecls {
     /// project module changes the `__path__` of a package the rest of the name may go through.
     pub fn holds_modules_starting_with(&self, head: &str) -> bool {
         // The key of `package` that `search_under` notes changes with the path of any package
-        // under it (`DeclKeys::package_paths`).
+        // under it (`KeyKind::PackagePath`).
         head.rsplit_once('.').is_some_and(|(package, _)| {
             self.search_under(package) == Search::Project
                 && self
@@ -6149,7 +6252,7 @@ impl ProjectDecls {
                 Some(_) => search = Search::Project,
                 None => {}
             }
-            self.read(|k| note(&mut k.package_paths, name));
+            self.read(|k| k.note(KeyKind::PackagePath, name));
             search = match self.changed_paths.get(name) {
                 None => search,
                 Some(PathChange::Appended) => search.max(Search::ProjectFirst),
@@ -6411,7 +6514,7 @@ impl ProjectDecls {
     /// alike, where one more class can only make the answer more cautious, asks for every
     /// subclass ([`Asker::Tests`]).
     fn direct_subclasses(&self, class: &str, asker: Asker) -> &[String] {
-        self.read(|k| note(&mut k.subclasses, class));
+        self.read(|k| k.note(KeyKind::Subclasses, class));
         let listed = match asker {
             Asker::Production => {
                 (self.production_subclasses.get(class)).or_else(|| self.subclasses.get(class))
@@ -6567,7 +6670,7 @@ impl ProjectDecls {
     fn served_by_getattr(&self, m: &ModuleDecls, name: &str) -> Option<Ty> {
         let exports = m.getattr_exports.as_deref()?;
         let module = &m.module_name;
-        self.read(|k| note(&mut k.grown_globals, &format!("{module}.__getattr__")));
+        self.read(|k| k.note(KeyKind::GrownGlobal, &format!("{module}.__getattr__")));
         if self.getattr_open.contains(module) {
             return None;
         }
@@ -7299,7 +7402,7 @@ impl ProjectDecls {
             if decided.is_some() {
                 continue;
             }
-            self.read(|k| note(&mut k.class_facts, c));
+            self.read(|k| k.note(KeyKind::ClassFact, c));
             decided = match self.class(c).map(&pick) {
                 Some(ModelSetting::Unset) => None,
                 Some(ModelSetting::Literal(v)) => Some(MergedSetting::Set(Some(v))),
@@ -7352,7 +7455,7 @@ impl ProjectDecls {
 
     /// Whether the canonical project class `class` is a `TypedDict`.
     pub fn is_typed_dict(&self, class: &str) -> bool {
-        self.read(|k| note(&mut k.class_facts, class));
+        self.read(|k| k.note(KeyKind::ClassFact, class));
         self.typed_dicts.contains(class)
     }
 
@@ -7520,7 +7623,7 @@ impl ProjectDecls {
             return None;
         }
         let defines = |c: &str| {
-            self.read(|k| note(&mut k.class_facts, c));
+            self.read(|k| k.note(KeyKind::ClassFact, c));
             self.class(c)
                 .is_some_and(|d| d.members.contains(attr) || d.rebound_attrs.contains(attr))
                 || self.rebound_elsewhere(&format!("{c}.{attr}"), asker)
@@ -7610,7 +7713,7 @@ impl ProjectDecls {
         let mro = self.mro(class);
         let decls: Vec<Option<&ClassDecl>> = (mro.iter())
             .map(|c| {
-                self.read(|k| note(&mut k.class_facts, c));
+                self.read(|k| k.note(KeyKind::ClassFact, c));
                 self.class(c)
             })
             .collect();
@@ -7712,7 +7815,7 @@ impl ProjectDecls {
         family.push(class);
         let immutable = |member: &String| {
             let ty = self.mro(member).iter().find_map(|c| {
-                self.read(|k| note(&mut k.class_facts, c));
+                self.read(|k| k.note(KeyKind::ClassFact, c));
                 self.class(c)?.attr_types.get(attr)
             });
             matches!(ty, Some(Ty::Inst(o)) if IMMUTABLE_SEQUENCES.contains(&o.class.as_str()))
@@ -7720,7 +7823,7 @@ impl ProjectDecls {
         let unstored = |member: &String| {
             let mro = self.mro(member);
             let frozen = mro.iter().any(|c| {
-                self.read(|k| note(&mut k.class_facts, c));
+                self.read(|k| k.note(KeyKind::ClassFact, c));
                 self.frozen.contains(c)
             }) || self.model_setting_of(member, PYDANTIC_MODELS, |d| &d.model_frozen)
                 == MergedSetting::Set(Some("True"));
@@ -7763,7 +7866,7 @@ impl ProjectDecls {
         let mut redeclared = false;
         let declared = mro.iter().find_map(|c| {
             let decl = self.class(c)?;
-            self.read(|k| note(&mut k.class_facts, c));
+            self.read(|k| k.note(KeyKind::ClassFact, c));
             let kind = if self.frozen.contains(c) && decl.container_fields.contains(attr) {
                 ReadOnlyKind::Frozen
             } else if !redeclared && decl.readonly_attrs.contains(attr) {
@@ -7806,7 +7909,7 @@ impl ProjectDecls {
     fn is_readonly_view(&self, mro: &[String]) -> bool {
         let mut getters = false;
         let views = mro.iter().all(|c| {
-            self.read(|k| note(&mut k.class_facts, c));
+            self.read(|k| k.note(KeyKind::ClassFact, c));
             let Some(decl) = self.class(c) else {
                 return NO_ATTRIBUTE_BASES.contains(&c.as_str());
             };
@@ -7824,7 +7927,7 @@ impl ProjectDecls {
     /// attribute of an instance may run code heki does not see.
     pub fn has_custom_metaclass(&self, class: &str) -> bool {
         self.mro(class).iter().any(|c| {
-            self.read(|k| note(&mut k.class_facts, c));
+            self.read(|k| k.note(KeyKind::ClassFact, c));
             self.class(c).is_some_and(|decl| decl.custom_metaclass)
         })
     }
@@ -7851,7 +7954,7 @@ impl ProjectDecls {
         let mut carries_transform = false;
         let mro = self.mro(&self.canonical(meta));
         for c in mro.iter() {
-            self.read(|k| note(&mut k.class_facts, c));
+            self.read(|k| k.note(KeyKind::ClassFact, c));
             let Some(d) = self.class(c) else {
                 let plain = [
                     "type",
@@ -7889,7 +7992,7 @@ impl ProjectDecls {
         let special = attr.len() > 4 && attr.starts_with("__") && attr.ends_with("__");
         special
             || self.mro(class).iter().any(|c| {
-                self.read(|k| note(&mut k.class_facts, c));
+                self.read(|k| k.note(KeyKind::ClassFact, c));
                 match self.class(c) {
                     Some(decl) => (decl.class_vars)
                         .binary_search_by(|v| (**v).cmp(attr))
@@ -7922,7 +8025,7 @@ impl ProjectDecls {
         let mro = self.mro(class);
         let on_class = self.has_custom_metaclass(class)
             || mro.iter().any(|c| {
-                self.read(|k| note(&mut k.class_facts, c));
+                self.read(|k| k.note(KeyKind::ClassFact, c));
                 self.class(c).is_some_and(|decl| {
                     decl.properties.contains(attr)
                         || names
@@ -7957,7 +8060,7 @@ impl ProjectDecls {
         // A class outside the project runs code heki does not read.
         self.is_project_class(&class)
             && self.value_classes(&class).iter().all(|c| {
-                self.read(|k| note(&mut k.class_facts, c));
+                self.read(|k| k.note(KeyKind::ClassFact, c));
                 self.class(c).is_some_and(|d| {
                     let one = std::slice::from_ref(c);
                     !d.custom_metaclass
@@ -7990,7 +8093,7 @@ impl ProjectDecls {
     ) -> bool {
         self.binds_none_of(class, &["__setattr__", "__delattr__"], &catalog_stores)
             && !self.value_classes(class).iter().any(|c| {
-                self.read(|k| note(&mut k.class_facts, c));
+                self.read(|k| k.note(KeyKind::ClassFact, c));
                 self.class(c)
                     .is_some_and(|d| d.properties.contains(attr) || d.code_attrs.contains(attr))
             })
@@ -8015,7 +8118,7 @@ impl ProjectDecls {
         };
         self.binds_none_of(class, &["__setattr__", "__delattr__"], &catalog_stores)
             && self.value_classes(class).iter().all(|c| {
-                self.read(|k| note(&mut k.class_facts, c));
+                self.read(|k| k.note(KeyKind::ClassFact, c));
                 self.class(c).is_some_and(|d| {
                     attrs.iter().all(|attr| {
                         !d.properties.contains(*attr)
@@ -8115,7 +8218,7 @@ impl ProjectDecls {
         let mro = self.mro(class);
         let decls: Vec<Option<&ClassDecl>> = (mro.iter())
             .map(|c| {
-                self.read(|k| note(&mut k.class_facts, c));
+                self.read(|k| k.note(KeyKind::ClassFact, c));
                 self.class(c)
             })
             .collect();
@@ -8243,7 +8346,7 @@ impl ProjectDecls {
         // and a subclass's own bases are walked as its turn comes. So each class's MRO is
         // linearized once, whatever the depth of the hierarchy below `class`.
         for sub in &subclasses {
-            self.read(|k| note(&mut k.class_facts, sub));
+            self.read(|k| k.note(KeyKind::ClassFact, sub));
             let bases = self.class(sub).map(|d| d.bases.clone()).unwrap_or_default();
             for base in bases.iter().map(|b| self.canonical(b)) {
                 if !seen.contains(&base) && self.is_project_class(&base) {
@@ -8266,7 +8369,7 @@ impl ProjectDecls {
     /// cannot, or one of them binds `__subclasshook__`. A base outside the project and the table
     /// stands for itself.
     pub fn implementers(&self, kind: ContainerKind, level: FamilyLevel) -> &FamilyMembers {
-        self.read(|k| note(&mut k.class_facts, family_key(kind, level)));
+        self.read(|k| k.note(KeyKind::ClassFact, family_key(kind, level)));
         self.families.get(&(kind, level)).unwrap_or(&NO_MEMBERS)
     }
 
@@ -8307,7 +8410,7 @@ impl ProjectDecls {
         let base = (mro.iter()).find_map(|c| self.class(c)?.container_base.as_deref())?;
         let names = ["__getitem__", "__missing__", "__iter__", method];
         let binds = |c: &String| {
-            self.read(|k| note(&mut k.class_facts, c));
+            self.read(|k| k.note(KeyKind::ClassFact, c));
             self.class(c).is_none_or(|d| {
                 (names.iter()).any(|n| {
                     d.members.contains(*n) || self.lookup_rebound(std::slice::from_ref(c), n, asker)
@@ -8454,14 +8557,14 @@ impl ProjectDecls {
             ..AttrRead::default()
         };
         for c in self.mro(class).iter() {
-            self.read(|k| note(&mut k.class_facts, c));
+            self.read(|k| k.note(KeyKind::ClassFact, c));
             match self.class(c) {
                 Some(d) => read.declared |= d.members.contains(attr),
                 None => read.bases_known &= PLAIN_BASES.contains(&c.as_str()),
             }
         }
         for c in self.value_classes(class) {
-            self.read(|k| note(&mut k.class_facts, &c));
+            self.read(|k| k.note(KeyKind::ClassFact, &c));
             let Some(d) = self.class(&c) else { continue };
             read.custom_metaclass |= d.custom_metaclass;
             read.getattribute |= d.members.contains("__getattribute__");
@@ -8642,7 +8745,7 @@ impl ProjectDecls {
     /// project other than `object`, `typing.Generic`, `abc.ABC`, and `NamedTuple`. A class of the
     /// project's own otherwise holds an annotated default only as its class attribute.
     fn may_store_defaults(&self, class: &str, decl: &ClassDecl) -> bool {
-        self.read(|k| note(&mut k.class_facts, class));
+        self.read(|k| k.note(KeyKind::ClassFact, class));
         decl.dataclass.is_some() && self.own_method(class, "__init__").is_some()
             || self.built.contains_key(class)
             || self.mro(class).iter().any(|c| {
@@ -8743,7 +8846,7 @@ impl ProjectDecls {
         let class = self.canonical(class);
         let hooks = copy_hooks(depth);
         self.mro(&class).iter().any(|c| {
-            self.read(|k| note(&mut k.class_facts, c));
+            self.read(|k| k.note(KeyKind::ClassFact, c));
             self.class(c)
                 .is_some_and(|d| hooks.iter().any(|h| d.members.contains(*h)))
         }) || self.copy_registered(&class)
@@ -8754,8 +8857,8 @@ impl ProjectDecls {
     /// copies an instance whose exact class it is by the registered function.
     pub fn copy_registered(&self, class: &str) -> bool {
         self.read(|k| {
-            note(&mut k.class_facts, class);
-            note(&mut k.class_facts, "*");
+            k.note(KeyKind::ClassFact, class);
+            k.note(KeyKind::ClassFact, "*");
         });
         self.copy_registered.contains(class) || self.copy_registered.contains("*")
     }
@@ -8789,7 +8892,7 @@ impl ProjectDecls {
     pub(crate) fn replace_constructs(&self, class: &str, how: Replace) -> bool {
         let class = self.canonical(class);
         for c in self.mro(&class).iter() {
-            self.read(|k| note(&mut k.class_facts, c));
+            self.read(|k| k.note(KeyKind::ClassFact, c));
             let Some(d) = self.class(c) else {
                 return false;
             };
@@ -8834,7 +8937,7 @@ impl ProjectDecls {
             }
         }
         for c in self.value_classes(class) {
-            self.read(|k| note(&mut k.class_facts, &c));
+            self.read(|k| k.note(KeyKind::ClassFact, &c));
             let Some(d) = self.class(&c) else { continue };
             let lookup_hooks = ["__getattr__", "__getattribute__"];
             let unknown_base = d.bases.iter().any(|b| {
@@ -8885,7 +8988,7 @@ impl ProjectDecls {
             .iter()
             .cloned()
             .find_map(|c| {
-                self.read(|k| note(&mut k.class_facts, &c));
+                self.read(|k| k.note(KeyKind::ClassFact, &c));
                 let binds =
                     |d: &ClassDecl| (d.members.contains("__hash__"), d.members.contains("__eq__"));
                 let defines = || {
@@ -8917,7 +9020,7 @@ impl ProjectDecls {
     pub fn instances_hash(&self, class: &str) -> Option<bool> {
         let mro = self.mro(class);
         for (at, c) in mro.iter().enumerate() {
-            self.read(|k| note(&mut k.class_facts, c));
+            self.read(|k| k.note(KeyKind::ClassFact, c));
             let Some(decl) = self.class(c) else {
                 return (c == "builtins.object").then_some(true);
             };
@@ -8930,7 +9033,7 @@ impl ProjectDecls {
                 // The generated `__hash__` hashes the fields the class inherits too.
                 Some(DataclassHash::Fields) => {
                     let no_container_field = |b: &String| {
-                        self.read(|k| note(&mut k.class_facts, b));
+                        self.read(|k| k.note(KeyKind::ClassFact, b));
                         match self.class(b) {
                             Some(d) => d.container_fields.is_empty(),
                             None => b == "builtins.object",
@@ -8993,7 +9096,7 @@ impl ProjectDecls {
             outside(&class)
         };
         for c in self.value_classes(&class) {
-            self.read(|k| note(&mut k.class_facts, &c));
+            self.read(|k| k.note(KeyKind::ClassFact, &c));
             let Some(d) = self.class(&c) else { continue };
             if d.custom_metaclass || d.members.contains(name) {
                 return MethodOwner::Project;
@@ -9019,7 +9122,7 @@ impl ProjectDecls {
     /// `attr`: a cached property keeps its value in the instance `__dict__` under its getter's
     /// name, so no other name holds a value a getter of the project computed.
     pub fn names_property(&self, attr: &str) -> bool {
-        self.read(|k| note(&mut k.property_names, attr));
+        self.read(|k| k.note(KeyKind::PropertyName, attr));
         self.property_names.contains(attr)
     }
 
@@ -9227,7 +9330,7 @@ impl ProjectDecls {
     pub fn may_reuse_instances(&self, class: &str, asker: Asker) -> bool {
         let mro = self.mro(class);
         mro.iter().any(|c| {
-            self.read(|k| note(&mut k.class_facts, c));
+            self.read(|k| k.note(KeyKind::ClassFact, c));
             ENUMS.contains(&c.as_str())
                 || self.own_method(c, "__new__").is_some()
                 || (self.class(c)).is_some_and(|decl| decl.members.contains("__new__"))
@@ -9251,7 +9354,7 @@ impl ProjectDecls {
         let mut mixin = None;
         let mut keeps_bound_values = true;
         for c in mro.iter() {
-            self.read(|k| note(&mut k.class_facts, c));
+            self.read(|k| k.note(KeyKind::ClassFact, c));
             match self.class(c) {
                 Some(decl) if VALUE_HOOKS.iter().any(|m| decl.members.contains(*m)) => return None,
                 Some(decl) => {
@@ -9291,7 +9394,7 @@ impl ProjectDecls {
         }
         let mro = self.mro(class);
         for c in mro.iter() {
-            self.read(|k| note(&mut k.class_facts, c));
+            self.read(|k| k.note(KeyKind::ClassFact, c));
         }
         mro.iter().any(|c| ENUMS.contains(&c.as_str()))
             && self.own_method(class, attr).is_none()
@@ -9405,9 +9508,9 @@ impl ProjectDecls {
     /// establishes the attribute and the join is an instance of the class. An attribute only
     /// other methods store (`setUp`, `connect`) has the same join where a read before they run
     /// finds nothing ([`Self::found_before_stores`]). The getter's module is a declaration read
-    /// like any other (`DeclKeys::modules`).
+    /// like any other (`KeyKind::Module`).
     pub(crate) fn member_type(&self, class: &str, attr: &str, skip_self: bool) -> Option<Ty> {
-        self.read(|k| note(&mut k.property_names, attr));
+        self.read(|k| k.note(KeyKind::PropertyName, attr));
         let property = self.property_names.contains(attr);
         for c in self.mro(class).iter().skip(usize::from(skip_self)) {
             if property && let Some(key) = self.own_method(c, attr) {
@@ -9504,7 +9607,7 @@ impl ProjectDecls {
         attr: &str,
         skip_self: bool,
     ) -> Option<Option<&Ty>> {
-        self.read(|k| note(&mut k.property_names, attr));
+        self.read(|k| k.note(KeyKind::PropertyName, attr));
         if !self.property_names.contains(attr) {
             return None;
         }
@@ -9993,7 +10096,7 @@ impl ProjectDecls {
             return false;
         }
         let overrides = |c: &String| {
-            self.read(|k| note(&mut k.class_facts, c));
+            self.read(|k| k.note(KeyKind::ClassFact, c));
             self.class(c).is_none_or(|d| {
                 (d.members.iter().chain(&d.rebound_attrs))
                     .any(|m| m.starts_with('_') || stubs.declares(base, m))
@@ -10101,7 +10204,7 @@ impl ProjectDecls {
             .collect();
         let mut may_bind = false;
         for c in &mro[..at] {
-            self.read(|k| note(&mut k.class_facts, c));
+            self.read(|k| k.note(KeyKind::ClassFact, c));
             let d = self.class(c)?;
             if d.custom_metaclass {
                 return None;
@@ -10246,7 +10349,7 @@ impl ProjectDecls {
     /// or has a metaclass heki does not know, which may install a descriptor.
     fn hooks_attribute_reads(&self, mro: &[String]) -> bool {
         mro.iter().any(|c| {
-            self.read(|k| note(&mut k.class_facts, c));
+            self.read(|k| k.note(KeyKind::ClassFact, c));
             self.class(c)
                 .is_some_and(|d| d.custom_metaclass || d.members.contains("__getattribute__"))
         })
@@ -10265,7 +10368,7 @@ impl ProjectDecls {
     ) -> Option<R> {
         for c in mro.iter() {
             if let Some(d) = self.class(c) {
-                self.read(|k| note(&mut k.class_facts, c));
+                self.read(|k| k.note(KeyKind::ClassFact, c));
                 if d.members.contains(attr) || d.rebound_attrs.contains(attr) {
                     return None;
                 }
@@ -10393,7 +10496,7 @@ impl ProjectDecls {
         }
         let mut binds = false;
         for c in mro.iter().filter(|c| *c != "builtins.object") {
-            self.read(|k| note(&mut k.class_facts, c));
+            self.read(|k| k.note(KeyKind::ClassFact, c));
             binds |= self.class(c)?.members.contains(name);
         }
         Some(binds)
@@ -10422,7 +10525,7 @@ impl ProjectDecls {
     /// Whether some class body binds `attr` to a module-level name (`ClassDecl::named_attrs`):
     /// otherwise no class reads it as an alias ([`Self::class_aliases`]).
     pub(crate) fn binds_alias(&self, attr: &str) -> bool {
-        self.read(|k| note(&mut k.alias_names, attr));
+        self.read(|k| k.note(KeyKind::AliasName, attr));
         self.alias_names.contains(attr)
     }
 
@@ -10446,7 +10549,7 @@ impl ProjectDecls {
         }
         let class = self.canonical(class);
         for c in self.mro(&class).iter() {
-            self.read(|k| note(&mut k.class_facts, c));
+            self.read(|k| k.note(KeyKind::ClassFact, c));
             let decl = self.class(c)?;
             if decl.rebound_attrs.contains(attr) {
                 return None;
@@ -10500,7 +10603,7 @@ impl ProjectDecls {
             return ClassBinding::Unknown;
         }
         for c in self.mro(&class).iter().filter(|c| *c != "builtins.object") {
-            self.read(|k| note(&mut k.class_facts, c));
+            self.read(|k| k.note(KeyKind::ClassFact, c));
             let Some(decl) = self.class(c).filter(|d| !d.custom_metaclass) else {
                 return ClassBinding::Unknown;
             };
@@ -10550,7 +10653,7 @@ impl ProjectDecls {
         }
         let mut out = BTreeSet::new();
         for c in &classes {
-            self.read(|k| note(&mut k.class_facts, c));
+            self.read(|k| k.note(KeyKind::ClassFact, c));
             let decl = self.class(c).filter(|d| !d.custom_metaclass)?;
             out.extend(decl.members.iter().map(String::as_str));
             out.extend(decl.rebound_attrs.iter().map(String::as_str));
@@ -10567,7 +10670,7 @@ impl ProjectDecls {
             return None;
         }
         for c in mro.iter() {
-            self.read(|k| note(&mut k.class_facts, c));
+            self.read(|k| k.note(KeyKind::ClassFact, c));
             let decl = self.class(c)?;
             if decl.members.contains(name) {
                 return self.own_method(c, name);
@@ -10746,7 +10849,7 @@ impl ProjectDecls {
             // and the subclasses with more bases are looked up.
             let mut classes = self.subclasses_of(&owner, asker);
             classes.retain(|c| {
-                self.read(|k| note(&mut k.class_facts, c));
+                self.read(|k| k.note(KeyKind::ClassFact, c));
                 self.class(c).is_none_or(|d| d.bases.len() > 1)
             });
             classes.push(owner.clone());
@@ -10794,7 +10897,7 @@ impl ProjectDecls {
     /// have no `__dict__`.
     pub fn defines_slots(&self, class: &str) -> bool {
         self.mro(&self.canonical(class)).iter().any(|c| {
-            self.read(|k| note(&mut k.class_facts, c));
+            self.read(|k| k.note(KeyKind::ClassFact, c));
             self.class(c)
                 .is_some_and(|d| d.members.contains("__slots__"))
         })
@@ -10866,7 +10969,7 @@ impl ProjectDecls {
         let before = &mro[..mro.iter().position(|c| c == library).unwrap_or(mro.len())];
         let own = before.iter().filter(|c| self.is_project_class(c));
         let binds = |c: &String| {
-            self.read(|k| note(&mut k.class_facts, c));
+            self.read(|k| k.note(KeyKind::ClassFact, c));
             self.class(c)
                 .is_some_and(|d| names.iter().any(|n| d.members.contains(*n)))
         };
@@ -10893,7 +10996,7 @@ impl ProjectDecls {
                                     || self.lookup_rebound(std::slice::from_ref(c), m, asker)
                             })
                         };
-                        self.read(|k| note(&mut k.class_facts, c));
+                        self.read(|k| k.note(KeyKind::ClassFact, c));
                         match self.is_project_class(c) {
                             true => self.class(c).is_none_or(own_binding),
                             false => !PLAIN_BASES.contains(&c.as_str()),
@@ -10990,14 +11093,14 @@ impl ProjectDecls {
     /// attribute of one (`FunctionDecl::returns_param`): no call or read with another name
     /// hands one out.
     pub(crate) fn may_return_param(&self, name: &str) -> bool {
-        self.read(|k| note(&mut k.returning_names, name));
+        self.read(|k| k.note(KeyKind::ReturningName, name));
         self.returning_names.contains(name)
     }
 
     /// Whether a project function named `name` (its last name) has parameters whose calls the
     /// private-class join reads ([`Self::bound_params`]).
     pub(crate) fn may_bind_params(&self, name: &str) -> bool {
-        self.read(|k| note(&mut k.binding_names, name));
+        self.read(|k| k.note(KeyKind::BindingName, name));
         self.binding_names.contains(name)
     }
 
@@ -11072,7 +11175,7 @@ impl ProjectDecls {
         exact: bool,
         asker: Asker,
     ) -> Option<Callee> {
-        self.read(|k| note(&mut k.property_names, attr));
+        self.read(|k| k.note(KeyKind::PropertyName, attr));
         if !self.property_names.contains(attr) {
             return None;
         }
@@ -11108,6 +11211,7 @@ type CompletedJoins = (
     stores::Elsewhere,
     FxHashMap<(String, String), Changeable>,
     FxHashMap<(String, String), BoundObjects>,
+    FxHashSet<String>,
 );
 
 impl DeclPasses {
@@ -11122,6 +11226,48 @@ impl DeclPasses {
             structural: ProjectDecls::new(completed.iter().map(|d| d.structural())),
             completed: ProjectDecls::new(completed),
         }
+    }
+
+    /// Both passes from the completed declarations of every module, in the order [`Self::new`]
+    /// takes them, with pass 1 from `pass1` where it holds the module's ([`Self::pass1_differing`])
+    /// and projected from the completed ones elsewhere.
+    pub fn of_passes(
+        completed: impl IntoIterator<Item = Arc<ModuleDecls>>,
+        pass1: &FxHashMap<String, Arc<ModuleDecls>>,
+    ) -> Self {
+        let completed: Vec<Arc<ModuleDecls>> = completed.into_iter().collect();
+        let structural = completed.iter().map(|d| match pass1.get(&d.module_name) {
+            Some(held) => Arc::clone(held),
+            None => Arc::new(d.structural()),
+        });
+        Self {
+            structural: ProjectDecls::new(structural),
+            completed: ProjectDecls::new(completed),
+        }
+    }
+
+    /// The modules whose pass 1 is not the projection of their completed declarations
+    /// ([`ModuleDecls::structural`]), with that pass 1: what [`Self::of_passes`] needs besides the
+    /// completed declarations to make these passes again.
+    pub fn pass1_differing(&self) -> Vec<(String, Arc<ModuleDecls>)> {
+        let modules = (self.structural.modules.par_iter())
+            .filter_map(|(name, _)| Some((name.clone(), self.pass1_of(name)?)));
+        let mut out: Vec<(String, Arc<ModuleDecls>)> = modules.collect();
+        out.sort_unstable_by(|a, b| a.0.cmp(&b.0));
+        out
+    }
+
+    /// Pass 1 of the module `name`, when it is not the projection of its completed
+    /// declarations.
+    pub fn pass1_of(&self, name: &str) -> Option<Arc<ModuleDecls>> {
+        let pass1 = self.structural.modules.get(name)?;
+        let completed = self.completed.module(name)?;
+        (completed.structural() != **pass1).then(|| Arc::clone(pass1))
+    }
+
+    /// Pass 1 of the module `name`: what its text declares, without completion.
+    pub fn structural_of(&self, name: &str) -> Option<&ModuleDecls> {
+        self.structural.modules.get(name).map(|m| &**m)
     }
 
     /// The declarations summaries and rules resolve names through.
@@ -11187,21 +11333,28 @@ impl DeclPasses {
         if let Some(b) = before_completed {
             out.extend(self.completed.index_changes(b));
         }
-        out.modules.insert(module.to_owned());
-        let (elsewhere, field_values, held_values) = before_stores;
-        out.grown_globals
-            .extend(elsewhere.changes(&self.completed.elsewhere));
+        out.insert(KeyKind::Module, module);
+        let (elsewhere, field_values, held_values, rebound_owners) = before_stores;
+        for key in elsewhere.changes(&self.completed.elsewhere) {
+            out.insert(KeyKind::GrownGlobal, &key);
+        }
         let now = &self.completed.field_values;
         for key in field_values.keys().chain(now.keys()) {
             if field_values.get(key) != now.get(key) {
-                out.class_facts.insert(fields::field_key(&key.0, &key.1));
+                out.insert(KeyKind::ClassFact, &fields::field_key(&key.0, &key.1));
             }
         }
         let now = &self.completed.held_values;
         for key in held_values.keys().chain(now.keys()) {
             if held_values.get(key) != now.get(key) {
-                out.class_facts.insert(fields::held_key(&key.0, &key.1));
+                out.insert(KeyKind::ClassFact, &fields::held_key(&key.0, &key.1));
             }
+        }
+        // The stores of the completed declarations decide some of the owners
+        // (`ProjectDecls::rebound_by_store_owners`), also when no base moved.
+        let now = &self.completed.rebound_owners;
+        for class in rebound_owners.symmetric_difference(now) {
+            out.insert(KeyKind::ReboundOwner, class);
         }
         out
     }
@@ -11588,6 +11741,12 @@ fn statement_in_module_body(semantic: &SemanticModel, class: &ClassInfo) -> bool
     std::iter::successors(first, |sc| sc.parent.and_then(scope))
         .find(|sc| sc.kind != ScopeKind::TypeParameters)
         .is_some_and(|sc| sc.kind == ScopeKind::Module)
+}
+
+/// Pass 1 of a module: what its text declares, as the passes hold it
+/// ([`DeclPasses::structural_of`]).
+pub fn module_structure(input: &ModuleInput<'_>, kb: &EffectiveEcosystemKb) -> ModuleDecls {
+    structural_decls(input, kb)
 }
 
 /// Pass 1: imports, classes (bases), functions (signatures) — no inference.

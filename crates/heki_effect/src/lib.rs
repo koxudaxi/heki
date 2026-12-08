@@ -106,7 +106,7 @@ pub use report::{BoundaryReport, boundary_reports, boundary_reports_in};
 pub use resolver::{
     ATTR_HOOKS, Asker, Callee, CapturedParams, ClassDecl, CopyMade, DeclKeys, DeclPasses,
     FamilyMembers, FamilyOpen, ForwardedReturn, ForwardingCall, FunctionDecl, HeldSentinel,
-    HookSite, LazyListing, LazyModule, ModuleDecls, ModuleLayout, NamedAttr, ProjectDecls,
+    HookSite, KeyKind, LazyListing, LazyModule, ModuleDecls, ModuleLayout, NamedAttr, ProjectDecls,
     ReadOnlyAttr, ReadOnlyKind, RestoredBy, StrConstant, StrValue, TypeCtx, UnsetPath, Val,
     WriteHook, aliases_of, detect_source_roots, func_qualname, is_source_dir, module_name_for_path,
     module_prefix, resolve_relative_module, self_aliases,
@@ -4171,6 +4171,13 @@ pub struct ProjectDeclarations {
     /// Each module's own completed declarations, in the order of the modules.
     own: Vec<(Arc<ModuleDecls>, DeclKeys)>,
     unread: Vec<FileSummary>,
+    /// Pass 1 of the modules where it is not the projection of their completed declarations
+    /// ([`DeclPasses::pass1_differing`]), when kept ([`project_declarations_keeping_pass1`]).
+    pass1: Vec<(String, Arc<ModuleDecls>)>,
+    /// Whether what completing each module's declarations read is in `own`, and the summaries
+    /// over them record what they read ([`FileSummary::decl_reads`]), as the language server's
+    /// load does: when kept.
+    tracked: bool,
 }
 
 /// The declarations of `modules` and `unread` under the catalog `kb`.
@@ -4179,14 +4186,42 @@ pub fn project_declarations(
     unread: &[UnreadModule],
     kb: &EffectiveEcosystemKb,
 ) -> ProjectDeclarations {
+    declarations_of(modules, unread, kb, false)
+}
+
+/// [`project_declarations`], keeping what pass 1 of the declarations holds besides the
+/// completed ones ([`ProjectDeclarations::take_pass1`]) and recording what the declarations
+/// and the summaries over them read: what a later run restoring both passes and analyzing
+/// again only the readers of a change needs ([`DeclPasses::of_passes`]).
+pub fn project_declarations_keeping_pass1(
+    modules: &[ModuleInput<'_>],
+    unread: &[UnreadModule],
+    kb: &EffectiveEcosystemKb,
+) -> ProjectDeclarations {
+    declarations_of(modules, unread, kb, true)
+}
+
+fn declarations_of(
+    modules: &[ModuleInput<'_>],
+    unread: &[UnreadModule],
+    kb: &EffectiveEcosystemKb,
+    kept: bool,
+) -> ProjectDeclarations {
     let _phase = heki_ir::walk::phase("declarations");
     let (unread, known) = unread_summaries(unread);
-    let (decls, own) = resolver::project_decls_for(modules, kb, Some(known), false);
+    let (decls, own) = resolver::project_decls_for(modules, kb, Some(known), kept);
+    let pass1 = if kept {
+        decls.pass1_differing()
+    } else {
+        Vec::new()
+    };
     ProjectDeclarations {
         catalog: kb.digest.clone(),
         decls: Arc::new(decls.into_completed()),
         own,
         unread,
+        pass1,
+        tracked: kept,
     }
 }
 
@@ -4201,6 +4236,12 @@ impl ProjectDeclarations {
     /// order).
     pub fn decls(&self) -> &Arc<ProjectDecls> {
         &self.decls
+    }
+
+    /// Pass 1 of the modules where it is not the projection of their completed declarations,
+    /// by module name, taken out. Empty unless kept ([`project_declarations_keeping_pass1`]).
+    pub fn take_pass1(&mut self) -> Vec<(String, Arc<ModuleDecls>)> {
+        std::mem::take(&mut self.pass1)
     }
 }
 
@@ -4228,7 +4269,11 @@ pub fn analyze_declared_project(
     opt_in: OptInFacts,
 ) -> ProjectIndex {
     let ProjectDeclarations {
-        decls, own, unread, ..
+        decls,
+        own,
+        unread,
+        tracked,
+        ..
     } = declarations;
     assert!(
         declarations.made_under(kb) && modules.len() == own.len(),
@@ -4243,7 +4288,7 @@ pub fn analyze_declared_project(
         .map(|(m, (own, reads))| {
             let own = (Arc::clone(own), reads.clone());
             let contracts = contracts.as_deref();
-            summary::summarize_module(m, decls, kb, soundness, own, false, contracts, opt_in)
+            summary::summarize_module(m, decls, kb, soundness, own, *tracked, contracts, opt_in)
         })
         .collect();
     files.extend(unread.iter().cloned());
@@ -4486,6 +4531,13 @@ impl ProjectIndex {
             .is_some_and(|c| c.rows_moved(project))
     }
 
+    /// [`Contracts::read_rows`] of the contracts the summaries were made with.
+    pub fn read_contract_rows(&self, project: &ProjectDecls) {
+        if let Some(c) = &self.contracts {
+            c.read_rows(project);
+        }
+    }
+
     /// Build an index from local file summaries and propagate the whole project.
     pub fn build(files: Vec<FileSummary>) -> Self {
         Self::build_with(files, None)
@@ -4534,6 +4586,30 @@ impl ProjectIndex {
         let _phase = heki_ir::walk::phase("propagate");
         callgraph::propagate(&mut index, &all);
         callgraph::recompute_sync_driven(&mut index);
+        index
+    }
+
+    /// The index [`Self::build_for`] made of the local summaries of `files`, from `files` as that
+    /// index held them: with their final facts already propagated. The links are made again,
+    /// and so are the parameter capacities, which read the local facts only.
+    pub fn of_propagated(
+        mut files: Vec<FileSummary>,
+        contracts: Option<Arc<dyn Contracts>>,
+        typed_writes: TypedWrites,
+        opt_in: OptInFacts,
+    ) -> Self {
+        files.sort_by(|a, b| module_precedence(&a.path).cmp(&module_precedence(&b.path)));
+        let mut index = Self {
+            contracts,
+            typed_writes,
+            opt_in,
+            ..Self::default()
+        };
+        for file in files {
+            index.add_file_links(&file);
+            index.files.insert(file.path.clone(), file);
+        }
+        index.param_capacities = capacity::ParamCapacities::of(&index);
         index
     }
 

@@ -22,6 +22,7 @@ use common::Project;
 use common::lsp::{Lsp, uri};
 use serde_json::{Value, json};
 use std::collections::{BTreeMap, BTreeSet};
+use std::path::{Path, PathBuf};
 
 // ------------------------------------------------------------------------------------ project
 
@@ -2103,7 +2104,7 @@ impl Step {
 /// of another file called after the write that stores the property's name on its argument (a
 /// subclass in a test module counts for neither: production code builds none), or a
 /// name that a property defined later in another file comes to have (the stores a summary keeps
-/// are those of names of property getters: `DeclKeys::property_names`), and a function anywhere
+/// are those of names of property getters: `KeyKind::PropertyName`), and a function anywhere
 /// in the project that removes the value of a lazy setup's cached property by name
 /// (`FileSummary::kept_removals`).
 fn steps_kept_values() -> Vec<Step> {
@@ -2354,7 +2355,7 @@ fn steps_exact_effects() -> Vec<Step> {
         .present(&[("pkg/exact_fetch_use.py", "EFF101")])
         .absent(&[("pkg/exact_fetch_use.py", "EFF101 [heuristic]")]),
         // A test's call of the name another test module patches depends on that module's patches
-        // (`ProjectDecls::rebound_in_tests`, compared as `DeclKeys::grown_globals`): the caller is
+        // (`ProjectDecls::rebound_in_tests`, compared as `KeyKind::GrownGlobal`): the caller is
         // checked again when the patch comes and goes, while the production call keeps its report.
         Step::new(
             "a test calls the function no test patches",
@@ -2389,7 +2390,7 @@ fn steps_exact_effects() -> Vec<Step> {
         .present(&[("tests/test_exact_fetch_use.py", "EFF101")])
         .absent(&[("tests/test_exact_fetch_use.py", "EFF101 [heuristic]")]),
         // A test module's change in place of another module's table counts for test code alone
-        // (`Elsewhere::globals_in_tests`, compared as `DeclKeys::grown_globals`).
+        // (`Elsewhere::globals_in_tests`, compared as `KeyKind::GrownGlobal`).
         Step::new(
             "a test calls through a table no test changes",
             vec![
@@ -13526,7 +13527,27 @@ fn cli_point(p: &Project, file: &str, line: u64, column: u64) -> Range {
 
 /// `heki check --output-format json` of the project, by file.
 fn cli(p: &Project) -> BTreeMap<String, Vec<Diag>> {
-    let (code, out, err) = p.check(&["--output-format", "json"]);
+    cli_of(p, p.check(&["--output-format", "json"]))
+}
+
+/// [`cli`] from a run with the cache folder `cache` that the session's earlier runs left: the
+/// cached run analyzes again what the step changed, and prints what a run with no cache prints
+/// (the oracle of the cache).
+fn cli_incrementally(p: &Project, cache: &Path) -> BTreeMap<String, Vec<Diag>> {
+    let args = [
+        "check",
+        "--heuristic",
+        "--fail-on",
+        "warning",
+        "--output-format",
+        "json",
+    ];
+    let (out, _way) = p.heki_incrementally(cache, &args);
+    cli_of(p, out)
+}
+
+/// What the CLI reports by file, from the output of `heki check --output-format json`.
+fn cli_of(p: &Project, (code, out, err): (i32, String, String)) -> BTreeMap<String, Vec<Diag>> {
     assert!(matches!(code, 0..=2), "exit {code}: {err}");
     let out: Value = serde_json::from_str(&out).unwrap_or_else(|e| panic!("{e}:\n{out}\n{err}"));
     // An invalid configuration: nothing is checked (exit 2, the error object, no report).
@@ -13663,6 +13684,9 @@ struct Session {
     versions: BTreeMap<&'static str, i32>,
     /// The Git working tree holding the project directory, when it is not the project itself.
     _working_tree: Option<Project>,
+    /// The cache folder of the session's `heki check` runs: each step's run analyzes again
+    /// what the step changed since the one before.
+    cache: PathBuf,
 }
 
 impl Session {
@@ -13753,6 +13777,7 @@ impl Session {
             assert_eq!(p.heki(&["snapshot", "--write"]).0, 0);
         }
         let root = format!("{}/", uri(&p.dir));
+        let p_dir = p.dir.clone();
         let mut lsp = Lsp::start_with_env(&p.dir, &["server", "--stdio"], env);
         lsp.request(
             "initialize",
@@ -13769,6 +13794,7 @@ impl Session {
             root,
             versions: BTreeMap::new(),
             _working_tree: working_tree,
+            cache: p_dir.join(".heki_cache"),
         };
         for (rel, text) in files {
             s.open(rel, &text);
@@ -13853,7 +13879,7 @@ impl Session {
             self.apply(action);
         }
         let after = self.lsp.settle();
-        let reference = cli(&self.p);
+        let reference = cli_incrementally(&self.p, &self.cache);
         for (file, code) in step.present {
             assert!(
                 reference

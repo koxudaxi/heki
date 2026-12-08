@@ -164,6 +164,42 @@ impl Project {
         cold
     }
 
+    /// `heki <args>` with the cache folder `cache`, which earlier runs of the project left, and
+    /// the same run with no cache: their exit codes, stdout, and stderr must be equal, besides
+    /// the line naming the way the cached run took (`HEKI_CACHE_TRACE`). The cached run analyzes
+    /// again what changed however many files that reaches (`HEKI_CACHE_REFRESH_LIMIT`). The run
+    /// with no cache's output, and that way (`hit`, `warm (...)`, or `cold (...)`).
+    pub fn heki_incrementally(
+        &self,
+        cache: &Path,
+        args: &[&str],
+    ) -> ((i32, String, String), String) {
+        let (code, out, err) = output(
+            heki_command()
+                .args(args)
+                .current_dir(&self.dir)
+                .env_remove("HEKI_NO_CACHE")
+                .env("HEKI_CACHE_DIR", cache)
+                .env("HEKI_CACHE_TRACE", "1")
+                .env("HEKI_CACHE_REFRESH_LIMIT", "none"),
+        );
+        let (traced, err): (Vec<&str>, Vec<&str>) = err
+            .split_inclusive('\n')
+            .partition(|l| l.starts_with("heki cache: "));
+        let way = (traced.concat().strip_prefix("heki cache: "))
+            .unwrap_or_default()
+            .trim_end()
+            .to_owned();
+        let cached = (code, out, err.concat());
+        let cold = output(heki_command().args(args).current_dir(&self.dir));
+        let shown = args.join(" ");
+        assert_eq!(
+            cached, cold,
+            "`heki {shown}` with the cache ({way}) printed another result than with none"
+        );
+        (cold, way)
+    }
+
     /// `heki check --heuristic --fail-on warning <args>`: the rules these tests exercise are
     /// heuristic, and without it they run only when named (`--no-heuristic` in `args` turns it
     /// off again); many of them report warnings, and with `--fail-on warning` exit code 1 says

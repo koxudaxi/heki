@@ -12,18 +12,17 @@
 
 use super::{
     ATTR_HOOKS, Asker, AttrStore, ClassBinding, ClassDecl, ConstructionFacts, ConstructionSite,
-    HookSite, ModuleDecls, ProjectDecls, RestoreStores, RestoredBy, StateKeys, StoreDependency,
-    StoreFallbacks, StoreTarget, StoredElsewhere, StoredName, StoresElsewhere, Table, TypeCtx,
-    UnsetPath, aliases_of, is_any_callable, is_any_module, is_summarized_function,
-    kept_in_declarations, note, of_any_class, own_class_swap, self_aliases,
+    HookSite, KeyKind, ModuleDecls, ProjectDecls, RestoreStores, RestoredBy, StateKeys,
+    StoreDependency, StoreFallbacks, StoreTarget, StoredElsewhere, StoredName, StoresElsewhere,
+    Table, TypeCtx, UnsetPath, aliases_of, is_any_callable, is_any_module, is_summarized_function,
+    kept_in_declarations, of_any_class, own_class_swap, self_aliases,
 };
 use crate::ModuleInput;
 use crate::infer::{Inferred, Keeping, KeptTypes};
 use crate::types::{Added, Change, Obj, Ty};
 
 use heki_ir::walk::{
-    Answer, Budget, Closure, Def, Facts, FnShape, Join, ReadLog, Sparse, Use, Visit, fixpoint,
-    reach,
+    Answer, Budget, Closure, Def, Facts, FnShape, Join, Sparse, Use, Visit, fixpoint, reach,
 };
 use heki_ir::{
     BinOpKind, BlockId, BuiltinKind, FunctionId, InPlaceChanges, Inst, InstKind, IrFunction,
@@ -173,10 +172,10 @@ const NAMELESS_BASES: &[&str] = &[
     "typing_extensions.Protocol",
 ];
 
-/// The `DeclKeys::class_facts` key of whether project code calls `__setstate__` itself.
+/// The `KeyKind::ClassFact` key of whether project code calls `__setstate__` itself.
 pub(super) const SETSTATE_KEY: &str = "__setstate__";
 
-/// The key of the declarations' read log ([`super::DeclKeys::grown_globals`]) an answer of
+/// The key of the declarations' read log ([`super::KeyKind::GrownGlobal`]) an answer of
 /// [`ProjectDecls::attr_stored_untyped`] or [`ProjectDecls::attr_stored_untyped_by_name`] notes:
 /// the attribute after a dot, which no fqn starts with.
 fn untyped_key(attr: &str) -> String {
@@ -5381,7 +5380,7 @@ impl Touched {
 }
 
 impl Elsewhere {
-    /// The `DeclKeys::grown_globals` keys whose answers differ in `after`: the globals, the
+    /// The `KeyKind::GrownGlobal` keys whose answers differ in `after`: the globals, the
     /// classes, and the modules.
     pub(super) fn changes(&self, after: &Self) -> BTreeSet<String> {
         let mut out = BTreeSet::new();
@@ -5680,7 +5679,7 @@ impl ProjectDecls {
     /// Whether a hook ([`ATTR_HOOKS`]) is stored on the canonical project class `class` after
     /// its body, as the code `asker` names sees it ([`Elsewhere::hooked_classes`]).
     pub(super) fn hooked_class(&self, class: &str, asker: Asker) -> bool {
-        self.read(|k| note(&mut k.grown_globals, &hooked_class_key(class)));
+        self.read(|k| k.note(KeyKind::GrownGlobal, &hooked_class_key(class)));
         (self.elsewhere.hooked_classes.get(class)).is_some_and(|by| sees(*by, asker))
     }
 
@@ -5690,7 +5689,7 @@ impl ProjectDecls {
         &self,
         m: &'m ModuleDecls,
     ) -> Option<(&'m StoreFallbacks, &FxHashSet<StoreTarget>)> {
-        self.read(|k| note(&mut k.grown_globals, &m.module_name));
+        self.read(|k| k.note(KeyKind::GrownGlobal, &m.module_name));
         let held = self.elsewhere.held.get(&m.module_name)?;
         Some((m.store_fallbacks.as_deref()?, held))
     }
@@ -5702,7 +5701,7 @@ impl ProjectDecls {
     /// (any method call on it) leaves the name bound to it.
     pub(super) fn global_type(&self, m: &ModuleDecls, name: &str, asker: Asker) -> Option<Ty> {
         let fqn = self.canonical(&format!("{}.{name}", m.module_name));
-        self.read(|k| note(&mut k.grown_globals, &fqn));
+        self.read(|k| k.note(KeyKind::GrownGlobal, &fqn));
         let fallback = self.fallbacks_of(m).and_then(|(fallbacks, held)| {
             let fallback = fallbacks.globals.get(name)?;
             held.contains(&StoreTarget::Global(name.to_owned()))
@@ -5792,7 +5791,7 @@ impl ProjectDecls {
     /// [`StoresElsewhere::handed_on`]). A test module's counts only for the code of test
     /// modules (`asker`).
     fn handed_on_elsewhere(&self, fqn: &str, asker: Asker) -> bool {
-        self.read(|k| note(&mut k.grown_globals, fqn));
+        self.read(|k| k.note(KeyKind::GrownGlobal, fqn));
         (self.elsewhere.handed_on.get(fqn)).is_some_and(|&by| sees(by, asker))
     }
 
@@ -5802,8 +5801,8 @@ impl ProjectDecls {
     /// (`lib.HANDLERS[kind] = run`). A test module's store counts only for the code of test
     /// modules (`asker`).
     pub(super) fn global_stored_elsewhere(&self, m: &ModuleDecls, fqn: &str, asker: Asker) -> bool {
-        self.read(|k| note(&mut k.grown_globals, fqn));
-        self.read(|k| note(&mut k.grown_globals, &m.module_name));
+        self.read(|k| k.note(KeyKind::GrownGlobal, fqn));
+        self.read(|k| k.note(KeyKind::GrownGlobal, &m.module_name));
         self.elsewhere.globals.contains_key(fqn)
             || self.elsewhere.unnamed.contains(&m.module_name)
             || self.stored_by_tests(m, fqn, asker)
@@ -5813,8 +5812,8 @@ impl ProjectDecls {
     /// holds in place, or stores into `m` under a name heki cannot read: stores only the code of
     /// test modules (`asker`) sees, which [`Self::global_type`] joins for it.
     pub(super) fn stored_by_tests(&self, m: &ModuleDecls, fqn: &str, asker: Asker) -> bool {
-        self.read(|k| note(&mut k.grown_globals, fqn));
-        self.read(|k| note(&mut k.grown_globals, &m.module_name));
+        self.read(|k| k.note(KeyKind::GrownGlobal, fqn));
+        self.read(|k| k.note(KeyKind::GrownGlobal, &m.module_name));
         asker == Asker::Tests
             && (self.elsewhere.globals_in_tests.contains_key(fqn)
                 || self.elsewhere.unnamed_in_tests.contains(&m.module_name))
@@ -5825,8 +5824,8 @@ impl ProjectDecls {
     /// leaves the name bound to it. A test module's store under a name heki cannot read counts
     /// only for the code of test modules.
     pub(super) fn global_rebound_by_store(&self, m: &ModuleDecls, fqn: &str, asker: Asker) -> bool {
-        self.read(|k| note(&mut k.grown_globals, fqn));
-        self.read(|k| note(&mut k.grown_globals, &m.module_name));
+        self.read(|k| k.note(KeyKind::GrownGlobal, fqn));
+        self.read(|k| k.note(KeyKind::GrownGlobal, &m.module_name));
         let bound = self.elsewhere.globals.get(fqn);
         bound.is_some_and(StoredElsewhere::binds)
             || self.elsewhere.unnamed.contains(&m.module_name)
@@ -5857,7 +5856,7 @@ impl ProjectDecls {
     /// Whether another module stores into `attr` of the instances of the canonical class
     /// `class` through a receiver of the class, by name.
     pub(super) fn attr_stored_elsewhere(&self, class: &str, attr: &str) -> bool {
-        self.read(|k| note(&mut k.grown_globals, class));
+        self.read(|k| k.note(KeyKind::GrownGlobal, class));
         (self.elsewhere.attrs.get(class)).is_some_and(|attrs| attrs.contains_key(attr))
     }
 
@@ -5866,7 +5865,7 @@ impl ProjectDecls {
     /// [`StoresElsewhere::untyped_unnamed`]). Which instances such a receiver holds is not
     /// decided, so the second leaves every attribute of every class open.
     pub(super) fn attr_stored_untyped(&self, attr: &str) -> bool {
-        self.read(|k| note(&mut k.grown_globals, UNTYPED_UNNAMED_KEY));
+        self.read(|k| k.note(KeyKind::GrownGlobal, UNTYPED_UNNAMED_KEY));
         self.attr_stored_untyped_by_name(attr) || self.elsewhere.untyped_unnamed
     }
 
@@ -5874,7 +5873,7 @@ impl ProjectDecls {
     /// ([`StoresElsewhere::untyped_attrs`]): [`Self::attr_stored_untyped`] without the stores
     /// under a name heki cannot read.
     pub(super) fn attr_stored_untyped_by_name(&self, attr: &str) -> bool {
-        self.read(|k| note(&mut k.grown_globals, &untyped_key(attr)));
+        self.read(|k| k.note(KeyKind::GrownGlobal, &untyped_key(attr)));
         self.elsewhere.untyped_attrs.contains(attr)
     }
 
@@ -5883,7 +5882,7 @@ impl ProjectDecls {
     /// rebind that variable of a module outside the project
     /// ([`StoresElsewhere::any_module_globals`]).
     pub(super) fn global_stored_any_module(&self, name: &str) -> bool {
-        self.read(|k| note(&mut k.grown_globals, &any_module_key(name)));
+        self.read(|k| k.note(KeyKind::GrownGlobal, &any_module_key(name)));
         self.elsewhere.any_module_globals.contains(name)
     }
 
@@ -5891,7 +5890,7 @@ impl ProjectDecls {
     /// through a receiver of the class, by name, past the `__setattr__` of the instance's class
     /// ([`StoredElsewhere::past_guard`]).
     pub(super) fn attr_stored_elsewhere_past_guard(&self, class: &str, attr: &str) -> bool {
-        self.read(|k| note(&mut k.grown_globals, class));
+        self.read(|k| k.note(KeyKind::GrownGlobal, class));
         let stored = self
             .elsewhere
             .attrs
@@ -5906,8 +5905,8 @@ impl ProjectDecls {
     /// [`StoresElsewhere::untyped_past_guard`]): the one such store a field of a frozen dataclass
     /// does not reject.
     pub(super) fn attr_stored_past_guard(&self, attr: &str) -> bool {
-        self.read(|k| note(&mut k.grown_globals, &past_guard_key(attr)));
-        self.read(|k| note(&mut k.grown_globals, PAST_GUARD_UNNAMED_KEY));
+        self.read(|k| k.note(KeyKind::GrownGlobal, &past_guard_key(attr)));
+        self.read(|k| k.note(KeyKind::GrownGlobal, PAST_GUARD_UNNAMED_KEY));
         self.elsewhere.untyped_past_guard.contains(attr)
             || self.elsewhere.untyped_unnamed_past_guard
     }
@@ -5916,7 +5915,7 @@ impl ProjectDecls {
     /// ([`StoresElsewhere::untyped_deleted`]): a read of it on an instance of any class may
     /// then find the class-level binding ([`ProjectDecls::class_binding`]).
     pub(crate) fn attr_deleted_untyped(&self, attr: &str) -> bool {
-        self.read(|k| note(&mut k.grown_globals, &untyped_deleted_key(attr)));
+        self.read(|k| k.note(KeyKind::GrownGlobal, &untyped_deleted_key(attr)));
         self.elsewhere.untyped_deleted.contains(attr)
     }
 
@@ -5926,8 +5925,8 @@ impl ProjectDecls {
     /// room for both ends. A store under a name of unknown value binds none of the names asked
     /// about here (`Classifier::on_class`).
     pub(super) fn bound_on_classes(&self, name: &str, asker: Asker) -> bool {
-        self.read(|k| note(&mut k.grown_globals, &on_classes_key(name)));
-        self.read(|k| note(&mut k.grown_globals, ON_CLASSES_BUILT_KEY));
+        self.read(|k| k.note(KeyKind::GrownGlobal, &on_classes_key(name)));
+        self.read(|k| k.note(KeyKind::GrownGlobal, ON_CLASSES_BUILT_KEY));
         let built = |((head, tail), by): (&(String, String), &Asker)| {
             name.len() >= head.len() + tail.len()
                 && name.starts_with(head.as_str())
@@ -5945,12 +5944,11 @@ impl ProjectDecls {
     /// a name heki cannot read ([`StoresElsewhere::unnamed_on_classes`]), which binds no special
     /// method ([`is_special_name`], R1). A store on a subclass is asked of that subclass.
     pub(super) fn bound_on_class(&self, class: &str, name: &str, asker: Asker) -> bool {
-        self.read(|k| note(&mut k.class_facts, class));
+        self.read(|k| k.note(KeyKind::ClassFact, class));
         let own = self
             .class(class)
             .is_some_and(|d| d.rebound_attrs.contains(name));
-        // Only an analysis whose reads are recorded asks for keys no module stores yet.
-        let elsewhere = (self.recording() || self.rebound_owners.contains(class))
+        let elsewhere = self.rebound_owner(class)
             && self.rebound_elsewhere_canonical(&format!("{class}.{name}"), asker);
         own || elsewhere || (!is_special_name(name) && self.unnamed_on_class(class, asker))
     }
@@ -6016,8 +6014,8 @@ impl ProjectDecls {
         if is_special_name(name) {
             return false;
         }
-        self.read(|k| note(&mut k.class_facts, class));
-        self.read(|k| note(&mut k.grown_globals, class));
+        self.read(|k| k.note(KeyKind::ClassFact, class));
+        self.read(|k| k.note(KeyKind::GrownGlobal, class));
         let elsewhere = (self.elsewhere.on_instances.get(class)).and_then(|attrs| attrs.get(name));
         self.attr_store(class, decl, name).is_some() || elsewhere.is_some_and(|by| sees(*by, asker))
     }
@@ -6036,7 +6034,7 @@ impl ProjectDecls {
     /// Whether a module whose store the code `asker` names sees stores into the class object of
     /// `class` under a name heki cannot read ([`StoresElsewhere::unnamed_on_classes`]).
     fn unnamed_on_class(&self, class: &str, asker: Asker) -> bool {
-        self.read(|k| note(&mut k.grown_globals, &unnamed_on_class_key(class)));
+        self.read(|k| k.note(KeyKind::GrownGlobal, &unnamed_on_class_key(class)));
         (self.elsewhere.unnamed_on_classes.get(class)).is_some_and(|by| sees(*by, asker))
     }
 
@@ -6063,8 +6061,8 @@ impl ProjectDecls {
     /// may be a class object ([`Self::bound_on_classes`] for every such name): a store under a
     /// constant name, or under one built at run time that may start with an underscore.
     pub(super) fn private_bound_on_classes(&self) -> bool {
-        self.read(|k| note(&mut k.grown_globals, ON_CLASSES_PRIVATE_KEY));
-        self.read(|k| note(&mut k.grown_globals, ON_CLASSES_BUILT_KEY));
+        self.read(|k| k.note(KeyKind::GrownGlobal, ON_CLASSES_PRIVATE_KEY));
+        self.read(|k| k.note(KeyKind::GrownGlobal, ON_CLASSES_BUILT_KEY));
         self.elsewhere.on_classes.keys().any(|n| n.starts_with('_'))
             || (self.elsewhere.on_classes_built.keys())
                 .any(|(head, _)| head.is_empty() || head.starts_with('_'))
@@ -6124,7 +6122,7 @@ impl ProjectDecls {
                     || decl.rebound_attrs.contains(name)
             };
             let stored_elsewhere = |name: &str| {
-                self.read(|k| note(&mut k.grown_globals, c));
+                self.read(|k| k.note(KeyKind::GrownGlobal, c));
                 (self.elsewhere.attrs.get(c)).is_some_and(|a| a.contains_key(name))
             };
             declares(attr)
@@ -6180,7 +6178,7 @@ impl ProjectDecls {
     /// Whether the code of the module of the canonical class `class` (`decl`) stores attributes
     /// heki cannot name in its instances, or another module's does.
     pub(super) fn stores_any_attr(&self, class: &str, decl: &ClassDecl) -> bool {
-        self.read(|k| note(&mut k.grown_globals, class));
+        self.read(|k| k.note(KeyKind::GrownGlobal, class));
         decl.stores_any_attr
             || self.elsewhere.unnamed.contains(class)
             || self.split_module(class).is_some_and(|(m, qualname)| {
@@ -6304,7 +6302,7 @@ impl ProjectDecls {
         family: &[String],
         of_self: impl Fn(&crate::FuncKey) -> bool,
     ) -> bool {
-        self.read(|k| note(&mut k.class_facts, SETSTATE_KEY));
+        self.read(|k| k.note(KeyKind::ClassFact, SETSTATE_KEY));
         if self.setstate_called {
             return false;
         }
@@ -6464,7 +6462,7 @@ impl ProjectDecls {
     /// Whether the definition of `attr` that the project class `class` has itself is a
     /// property's getter (`ProjectDecls::member_type` reads its declared type).
     pub(super) fn property_at(&self, class: &str, attr: &str) -> bool {
-        self.read(|k| note(&mut k.property_names, attr));
+        self.read(|k| k.note(KeyKind::PropertyName, attr));
         self.property_names.contains(attr) && self.own_method(class, attr).is_some()
     }
 }
@@ -6832,7 +6830,7 @@ fn built_elsewhere(project: &ProjectDecls, class: &str) -> bool {
         if super::PLAIN_BASES.contains(&c.as_str()) {
             continue;
         }
-        project.read(|k| super::note(&mut k.class_facts, &c));
+        project.read(|k| k.note(KeyKind::ClassFact, &c));
         let Some(d) = project.class_decl(&c) else {
             return true;
         };

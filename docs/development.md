@@ -25,6 +25,12 @@ $ cargo fmt --all -- --check
 - Every `heki check` and `heki recommend` of the end-to-end tests that can use the cache runs
   twice, cold and then warm from a fresh cache folder, and the test fails unless the warm run
   takes the stored result and prints the same bytes.
+- `lsp_oracle.rs` and `cache_oracle.rs` run each step's `heki check` with the cache the earlier
+  steps left, which restores their analysis and analyzes again what the step changed, and the
+  test fails unless it prints the bytes of a run with no cache. `HEKI_CACHE_TRACE=1` makes a run
+  name on stderr the way it took (`hit`, `warm`, or `cold` with the reason), and
+  `HEKI_CACHE_REFRESH_LIMIT` sets how many files a restored run may analyze again before it
+  analyzes the whole project (`none`: no limit). Both are for tests and measurements only.
 
 ### Coverage
 
@@ -340,7 +346,9 @@ $ python3 scripts/check_memory.py --heki target/release/heki
 
 - CI fails when the peak heap of `heki check` (with and without an ownership contract), of
   the `--watch` engine, or of `heki recommend` (with and without the contract) on a generated
-  project exceeds its budget in the script.
+  project exceeds its budget in the script. Two edits follow, each with a `heki check` that
+  restores the analysis the cache kept, under the budget of `check`: one that analyzes one file
+  again, and one that reaches too many files and analyzes the whole project.
 - The peak heap is the most bytes heki holds at once, counted by the allocator of a
   `count-alloc` build (release builds leave the feature off). The counting build also runs its
   parallel work on the thread running the command alone, what `RAYON_NUM_THREADS=1` asks
