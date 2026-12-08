@@ -1171,6 +1171,26 @@ fn a_warm_recommend_prints_the_bytes_of_the_cold_one() {
     }
     let diff = recommend(&p.dir, &["--focus", "types", "--diff"], &[]);
     assert!(diff.stdout.windows(4).any(|w| w == b"caf\xe9"), "{diff:?}");
+    // A module reading the environment next to one reading none: the report proposes a wall
+    // against environment reads, which a warm run prints as the cold one did.
+    p.write(
+        "pkg/settings.py",
+        "import os\n\n\ndef home() -> str | None:\n    return os.getenv(\"HOME\")\n",
+    )
+    .write(
+        "pkg/calc.py",
+        "def one() -> int:\n    return 1\n\n\ndef two() -> int:\n    return 2\n\n\n\
+         def three() -> int:\n    return 3\n",
+    );
+    std::fs::remove_dir_all(&cache).unwrap();
+    let json = ["--output-format", "json"];
+    let cold = recommend(&p.dir, &json, &[]);
+    assert!(
+        String::from_utf8_lossy(&cold.stdout).contains("pkg.calc without environment reads"),
+        "{cold:?}"
+    );
+    assert_eq!(recommend(&p.dir, &json, &[]), cold);
+    assert_eq!(recommend(&p.dir, &json, &[("HEKI_NO_CACHE", "true")]), cold);
 }
 
 #[test]

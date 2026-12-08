@@ -1882,6 +1882,136 @@ fn a_wall_against_blocking_calls_is_proposed_only_around_code_an_event_loop_runs
     assert!(notes.contains(&format!("1 {NOTE}")), "{notes:#?}");
 }
 
+/// A synchronous service: settings read from the environment, a command calling them, and a
+/// core package whose functions read nothing, one of its module bodies checking the Python
+/// version.
+fn service(name: &str) -> Project {
+    let p = Project::new(name);
+    p.write("pyproject.toml", "[project]\nname = \"t\"\n")
+        .write("app/__init__.py", "")
+        .write(
+            "app/settings.py",
+            "import os\n\n\ndef debug() -> bool:\n    return os.environ.get(\"DEBUG\") == \"1\"\n\n\n\
+             def home() -> str | None:\n    return os.getenv(\"HOME\")\n",
+        )
+        .write("app/core/__init__.py", "")
+        .write(
+            "app/core/pricing.py",
+            "def total(prices: list[int]) -> int:\n    return sum(prices)\n\n\n\
+             def discount(total: int, rate: int) -> int:\n    return total - total * rate // 100\n\n\n\
+             def tax(total: int) -> int:\n    return total // 10\n",
+        )
+        .write(
+            "app/core/rules.py",
+            "import sys\n\nLEGACY = sys.version_info < (3, 12)\n\n\n\
+             def allowed(age: int) -> bool:\n    return age >= 18\n\n\n\
+             def blocked(age: int) -> bool:\n    return not allowed(age)\n",
+        )
+        .write(
+            "app/cli.py",
+            "from app.core.pricing import total\nfrom app.settings import debug\n\n\n\
+             def main(prices: list[int]) -> int:\n    if debug():\n        print(total(prices))\n    \
+             return total(prices)\n",
+        );
+    p
+}
+
+const ENVIRONMENT_MESSAGE: &str = "No function here reads the environment it runs in today: pass \
+                                   the value in as an argument, or ask a maintainer to change \
+                                   this contract.";
+
+#[test]
+fn a_wall_against_environment_reads_surrounds_the_modules_reaching_none() {
+    let p = service("recommend_boundary_environment");
+    let report = recommend_json(&p, &[]);
+    // `app.settings` reads the environment and `app.cli` reaches it through `debug`. The body of
+    // `app.core.rules` checks the Python version: its functions are inside the wall, its body is
+    // not. No event loop runs any of it, so no wall against blocking calls is proposed.
+    assert_eq!(
+        kept(&report),
+        [(
+            s("effect-boundaries"),
+            strings(&["app.core"]),
+            s("high"),
+            Value::Null
+        )],
+        "{report:#}"
+    );
+    let block = candidate(&report, "effect-boundaries", "app.core");
+    assert_eq!(
+        block["entry"],
+        json!({"name": "app.core without environment reads",
+               "scopes": ["app.core:*", "app.core.*:*", "app.core:<module>",
+                          "app.core.pricing:<module>"],
+               "forbid": ["reads-environment"],
+               "message": ENVIRONMENT_MESSAGE})
+    );
+    assert_eq!(block["evidence"]["audience"]["items"], json!(["app.cli"]));
+    let notes: Vec<&str> = (report["notes"].as_array().unwrap().iter())
+        .map(|n| n.as_str().unwrap())
+        .collect();
+    assert!(
+        notes.contains(
+            &"4 function(s) in 3 module(s) read the environment, so no effect-boundaries contract \
+              forbidding reads-environment covers them: a wall over the whole package with a \
+              baseline would hold them"
+        ),
+        "{notes:#?}"
+    );
+    let (_, out, _) = p.heki(&["recommend"]);
+    assert!(
+        section(&out).contains(
+            "  effect-boundaries  app.core  high\n    5 function(s) in 3 module(s) reach no \
+             environment read heki sees; called from 1 other module(s)\n    trial: EFF201 0\n"
+        ),
+        "{out}"
+    );
+    // With the block, a read of the environment added to the core is reported, with the message.
+    let block_text = report["config_toml"].as_str().unwrap();
+    p.write(
+        "pyproject.toml",
+        &applied("[project]\nname = \"t\"\n", block_text),
+    );
+    assert!(checked(&p, &[]).iter().all(|d| d["rule_code"] != "EFF201"));
+    p.write(
+        "app/core/pricing.py",
+        "import os\n\n\ndef total(prices: list[int]) -> int:\n    \
+         return sum(prices) * int(os.environ[\"RATE\"])\n",
+    );
+    let reported: Vec<Value> = (checked(&p, &[]).into_iter())
+        .filter(|d| d["rule_code"] == "EFF201")
+        .collect();
+    assert_eq!(reported.len(), 1, "{reported:#?}");
+    let (_, full, _) = p.heki(&["check"]);
+    assert!(full.contains(ENVIRONMENT_MESSAGE), "{full}");
+}
+
+#[test]
+fn a_module_a_boundary_keeps_from_the_environment_gets_no_other_one() {
+    let p = service("recommend_boundary_environment_declared");
+    p.write(
+        "pyproject.toml",
+        "[project]\nname = \"t\"\n\n[[tool.heki.effect-boundaries]]\nname = \"rules\"\n\
+         scopes = [\"app.core.rules:*\"]\nforbid = [\"reads-environment\"]\n",
+    );
+    // The package is no longer one scope: its other module keeps a wall of its own.
+    let report = recommend_json(&p, &[]);
+    assert_eq!(
+        kept(&report),
+        [(
+            s("effect-boundaries"),
+            strings(&["app.core.pricing"]),
+            s("high"),
+            Value::Null
+        )],
+        "{report:#}"
+    );
+    assert_eq!(
+        candidate(&report, "effect-boundaries", "app.core.pricing")["entry"]["scopes"],
+        json!(["app.core.pricing:*", "app.core.pricing:<module>"])
+    );
+}
+
 #[test]
 fn candidates_with_the_same_allowances_are_one_table_whatever_their_confidence() {
     let p = Project::new("recommend_same_allowances");

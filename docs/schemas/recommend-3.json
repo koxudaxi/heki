@@ -1113,13 +1113,23 @@
     },
     "NotTried": {
       "additionalProperties": false,
-      "description": "The candidates of one kind past the first [`MAX_CANDIDATES`] (for `write-owners`, less the\nconfiguration's own), which no trial declared.",
+      "description": "The candidates of one kind past the first [`MAX_CANDIDATES`] (for `write-owners`, less the\nconfiguration's own), which no trial declared: of one family, for `effect-boundaries`.",
       "properties": {
         "candidates": {
           "description": "The candidates past them.",
           "format": "uint",
           "minimum": 0,
           "type": "integer"
+        },
+        "forbid": {
+          "description": "For `effect-boundaries`, the `forbid` of the family of the candidates: each family has\nplaces of its own.",
+          "items": {
+            "type": "string"
+          },
+          "type": [
+            "array",
+            "null"
+          ]
         },
         "kind": {
           "$ref": "#/$defs/ContractKind"

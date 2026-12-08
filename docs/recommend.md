@@ -270,6 +270,15 @@ Candidates are drawn from what the code does, never from names:
   would back the wall. A boundary is proposed only around code an event loop runs: a scope none of
   whose functions is an `async def`, or runs on the thread of one, gets no candidate, and the
   output says how many modules were left out for that reason.
+- `effect-boundaries` with `forbid = ["reads-environment"]`: a module none of whose functions
+  reaches a read of the environment (`os.environ`, `os.getenv`, `sys.platform`, an import of a
+  module that is not the project's), grouped into scopes as above, sync code included. The
+  scopes also name the body of each member module whose body reads nothing (`app.core:<module>`,
+  or `["pkg:<module>", "pkg.*:<module>"]` when every member's body is such), and the entry sets
+  `message` to say what to do instead. These boundaries are proposed only when some module of
+  the program's code does read the environment, so that the wall keeps something apart, and the
+  output counts the functions that do: a wall over them would need a baseline, and none is
+  proposed.
 
 No candidate is drawn from a module holding test code, as `relax-async-in-tests` finds it: a
 test file (Django's `tests.py` and the files the project's pytest `python_files` setting names
@@ -280,13 +289,13 @@ is one drawn from a module whose name, taken from its path, has a character a pa
 spell literally: a `:`, or glob syntax (`routes/[id].py`).
 
 What the configuration already declares is not proposed: an attribute a `write-owners` or
-`read-owners` target names, and a module an effect boundary forbidding every blocking effect
-covers. A kind whose rule the configuration ignores is not proposed either. When the block sets
-`src`, a new source root renames modules and resolves imports heki does not resolve now: the
-candidates come from the discovery run again with it, and the contract trial, the pattern trial,
-and the verification run analyze the files with it too, so that the block names each candidate as
-`heki check` names it once `src` is set. Each target has the
-module-part form (`app.models:Order.items`), which never matches another project's names.
+`read-owners` target names, and a module an effect boundary forbidding every blocking effect, or
+forbidding `reads-environment`, covers. A kind whose rule the configuration ignores is not proposed
+either. When the block sets `src`, a new source root renames modules and resolves imports heki does
+not resolve now: the candidates come from the discovery run again with it, and the contract trial,
+the pattern trial, and the verification run analyze the files with it too, so that the block names
+each candidate as `heki check` names it once `src` is set. Each target has the module-part form
+(`app.models:Order.items`), which never matches another project's names.
 
 The contract trial declares every candidate at once, the ownership contracts with
 `unresolved = "report"`, and runs their rules (`MUT201` and `MUT205`, `MUT203` and `MUT206`,
@@ -301,8 +310,9 @@ reporting a write of that key on an object of either (`Store.b` hides the report
 of unknown class, reject no candidate: they make it medium (below). Of each kind, the trial
 declares the first 32 candidates: `write-owners` with the attributes changed in place first, then
 by the modules reading them; `read-owners` by the modules using the class; boundaries by their
-functions times the functions calling into them from outside. The configuration's own
-`write-owners` contracts take places of the 32.
+functions times the functions calling into them from outside. Each family of boundaries (blocking
+calls, environment reads) has 32 places of its own, so that one takes none from the other. The
+configuration's own `write-owners` contracts take places of the 32.
 
 | Confidence | When |
 | ---------- | ---- |
@@ -615,7 +625,7 @@ added field: read a value you do not know as unknown.
 | `contract_blockers` | the sites of accesses heki cannot tie to a class that keep blocks at `unresolved = "ignore"`: how many, the first 5 (`--all`: 50) with the rule, path, line, function, the report as `heki check` writes it, and the candidates and blocks each holds back, and whether the list is cut |
 | `suggestions` | the standard types the code already keeps: per kind, the exact and heuristic groups; the type checker the project configures (`found`, `config`, or `null`); the groups, the exact ones by rank, the first 50 (`--focus types`: every exact one; `--all`: every one, the heuristic ones after them), each with its `id` (kind, module, qualified name, parameter; no line), `certainty`, `message`, `items` (path, line, column, the byte span of the annotation's head, qualified name, parameter, the annotation now and as proposed), byte-span `edits` with a path each (applied together; spans are offsets in the file's text as UTF-8, the file's own bytes unless a PEP 263 declaration names Latin-1), `premises` and whether each is established, the `open` ones with their cause and place, `related` places, `guards`, `leverage` (the calls binding it, and those passing an attribute), and `labels` (`public`, `list[str]`, `family`); `truncated`; `narrowed_out` (the exact and heuristic groups `--only-path` and `--only-private` left out); the groups the annotation trial withheld, by `reason` (`fact-would-change`, `report-would-change`, `trial-limit`), with what changed for the first 50; the parameters left out as test code, in generated files, or declared by a stub; per premise, the parameters it leaves out, the first 10 causes of those, and those it keeps heuristic; and where the project reads annotations at run time (`reader_sites`) |
 | `rejected_contracts` | the candidates a run reported for, each alone, with the run and its reports |
-| `contracts_not_tried` | per kind, the candidates past the trial's places (32 of each kind, the configuration's own `write-owners` contracts taking `write-owners` places), which no trial declared |
+| `contracts_not_tried` | per kind, the candidates past the trial's places (32 of each kind, the configuration's own `write-owners` contracts taking `write-owners` places), which no trial declared, for `effect-boundaries` per family with the family's `forbid` |
 | `unmatched_entries` | each entry of "Contract entries that match nothing": the contracts' kind, the key, the entry, the contracts holding it (a name, or `#` and its position), what it names none of, the existing names like it, the names a `{...}` group of it lists that name nothing (`alternatives`, when it lists several), and `named_at_run_time` when its class family gets attributes named at run time (only with `unmatched-contract-entries = "error"`) |
 | `notes` | the notes |
 | `config`, `config_toml` | the keys to add or change, as keys and values and as TOML |
