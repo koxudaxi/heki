@@ -459,9 +459,10 @@ struct Manifest {
 
 /// What the analysis of one file left that a later run could take instead of analyzing the
 /// file again: what the language server's engine holds of it once it has loaded the project,
-/// and what the check of the file found. Written as compressed MessagePack ([`encode`]).
+/// and what the check of the file found. Written as compressed MessagePack ([`encode`]). `S` is
+/// the summary and `D` the declarations of pass 1 ([`FileEntryOf`]).
 #[derive(Serialize, Deserialize)]
-pub(crate) struct FileEntry<'a, S> {
+pub(crate) struct FileEntry<'a, S, D> {
     /// The digest [`Key::of`] made of the file, or none for a module heki could not read.
     digest: Option<String>,
     /// Whether the file parsed. One that did not is a module heki knows nothing about, with no
@@ -476,7 +477,7 @@ pub(crate) struct FileEntry<'a, S> {
     summary_reads: Reads,
     /// Pass 1 of the declarations of its module, where it is not the projection of the
     /// completed ones ([`heki_effect::resolver::DeclPasses::of_passes`]).
-    pass1: Option<Cow<'a, ModuleDecls>>,
+    pass1: Option<D>,
     /// Whether it may patch `builtins`.
     patches_builtins: bool,
     /// What its check read of the declarations, when that was recorded.
@@ -688,7 +689,7 @@ struct SharedReports<'a> {
 }
 
 /// A [`FileEntry`] borrowing the analysis it is written of.
-type FileEntryOf<'a> = FileEntry<'a, StoredSummary<'a>>;
+type FileEntryOf<'a> = FileEntry<'a, StoredSummary<'a>, Cow<'a, ModuleDecls>>;
 
 /// What a run analyzing a project keeps of its analysis besides its result: an entry per file
 /// of the index, and the state of the run.
@@ -1322,13 +1323,15 @@ mod tests {
         tracer.trace_simple_type::<Manifest>().unwrap();
         tracer.trace_simple_type::<Pack<Findings>>().unwrap();
         // A summary cannot be traced here: a test of a summary's facts is stored untagged
-        // (`deserialize_any`), and its declarations hold enums of private modules. The entry
-        // is traced around it, and the run key, which holds the executable, keeps a summary
-        // from being read by another build.
+        // (`deserialize_any`), and its declarations, as those of pass 1, hold enums of private
+        // modules. The entry is traced around them, and the run key, which holds the
+        // executable, keeps them from being read by another build.
         #[derive(Deserialize)]
         struct UntracedSummary;
+        #[derive(Deserialize)]
+        struct UntracedDecls;
         tracer
-            .trace_simple_type::<FileEntry<'_, UntracedSummary>>()
+            .trace_simple_type::<FileEntry<'_, UntracedSummary, UntracedDecls>>()
             .unwrap();
         tracer.trace_simple_type::<Reads>().unwrap();
         tracer.trace_simple_type::<RunState<'_>>().unwrap();
@@ -2090,7 +2093,7 @@ def run(points: list[Point], *args: int, **kwargs: str) -> dict[str, int]:
             "the same local summary is not stored"
         );
         let body = encode(&entry(&summaries[0])).unwrap();
-        let read: FileEntry<'_, StoredSummary<'_>> = decode(&body).unwrap();
+        let read: FileEntryOf<'_> = decode(&body).unwrap();
         assert_eq!(read.summary_reads, Reads::Unknown);
         assert!(read.summary.into_summary() == summaries[0]);
         let captured = || Captured {

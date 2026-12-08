@@ -4227,7 +4227,7 @@ impl ProjectDeclarations {
     }
 
     /// Pass 1 of the modules where it is not the projection of their completed declarations,
-    /// by module name, taken out; empty unless kept ([`project_declarations_keeping_pass1`]).
+    /// by module name, taken out. Empty unless kept ([`project_declarations_keeping_pass1`]).
     pub fn take_pass1(&mut self) -> Vec<(String, Arc<ModuleDecls>)> {
         std::mem::take(&mut self.pass1)
     }

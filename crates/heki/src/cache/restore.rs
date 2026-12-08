@@ -36,7 +36,7 @@ pub(crate) fn trace(line: impl FnOnce() -> String) {
 }
 
 /// An entry as a run reads it back.
-type ReadEntry = FileEntry<'static, StoredSummary<'static>>;
+type ReadEntry = super::FileEntryOf<'static>;
 
 /// What a run kept of its analysis: its state, and the entry of each file of its index with
 /// the entry's name.
@@ -128,7 +128,9 @@ struct FileCheck {
 /// `Err` with the reason when the run analyzes the whole project instead; `sources` is then
 /// as it was.
 pub(crate) fn warm(run: &WarmRun<'_>, sources: &mut ProjectSources) -> Result<Findings, String> {
+    let reading = heki_ir::walk::phase("read kept");
     let KeptRun { state, entries } = run.cache.read_kept(run.key)?;
+    drop(reading);
     let RunState {
         shared,
         elsewhere,
@@ -230,6 +232,7 @@ pub(crate) fn warm(run: &WarmRun<'_>, sources: &mut ProjectSources) -> Result<Fi
         })
         .collect();
 
+    let restoring = heki_ir::walk::phase("restore");
     let env = (sources.env_with_catalogs()).map_err(|_| "the library types did not load")?;
     let uses = AllowanceUses::of(&env.cfg, run.selection).map(AllowanceUses::attributed);
     let text_of = |path: &Path| texts.get(path).map(|t| (*t).to_owned());
@@ -253,12 +256,14 @@ pub(crate) fn warm(run: &WarmRun<'_>, sources: &mut ProjectSources) -> Result<Fi
 
     // Analyze again what changed, and what that reaches, unless that costs about what the
     // analysis of the whole project does.
+    drop(restoring);
+    let refreshing = heki_ir::walk::phase("refresh");
     let marks = ws.mark_summaries();
     if let Some(limit) = refresh_limit(ws.index().files.len()) {
         ws.limit_refresh(limit);
     }
     // A file heki cannot read is a module it knows nothing about, as in the analysis of the
-    // whole project; the run's own read gave its report.
+    // whole project. The run's own read gave its report.
     let source_of = |path: &Path| match texts.get(path) {
         Some(text) => Source::Text((*text).to_owned()),
         None if unread_now.contains(path) => Source::Unreadable(std::io::Error::other("unread")),
@@ -272,6 +277,8 @@ pub(crate) fn warm(run: &WarmRun<'_>, sources: &mut ProjectSources) -> Result<Fi
         return Err(cause.into());
     }
 
+    drop(refreshing);
+    let assembling = heki_ir::walk::phase("assemble");
     // The checks of the files: the kept ones, and the new ones of the files analyzed again.
     let mut checks: BTreeMap<PathBuf, FileCheck> = BTreeMap::new();
     for (path, (diags, withheld)) in stored_checks {
@@ -401,6 +408,8 @@ pub(crate) fn warm(run: &WarmRun<'_>, sources: &mut ProjectSources) -> Result<Fi
         )
     });
 
+    drop(assembling);
+    let writing = heki_ir::walk::phase("write");
     // What the next run takes: a new entry for each file whose summary, check, or pass 1 the
     // run made again, the kept entry of each other file.
     let mut rewrite: FxHashSet<PathBuf> = analyzed.iter().cloned().collect();
@@ -500,6 +509,7 @@ pub(crate) fn warm(run: &WarmRun<'_>, sources: &mut ProjectSources) -> Result<Fi
     errors.extend(syntax_errors.iter().cloned());
     run.cache
         .write(run.key, &errors, library, (&found, captured), run.format);
+    drop(writing);
     sources.restore_syntax_errors(&syntax_errors);
     Ok(found)
 }

@@ -587,7 +587,7 @@ pub struct RestoredFile {
     pub text: Option<String>,
     /// Whether it may patch `builtins` ([`ParsedFile::patches_builtins`]).
     pub patches_builtins: bool,
-    /// What its check found; none for a module heki could not read or parse.
+    /// What its check found, or `None` for a module heki could not read or parse.
     pub check: Option<RestoredCheck>,
 }
 
@@ -766,8 +766,8 @@ impl CheckReads {
 }
 
 /// A set of key ids: a bitset when that is smaller (a check that read most keys), else the
-/// sorted ids; or every key, for a check whose reads were not recorded (a restored one a run
-/// without recording made): any change of the declarations may change it.
+/// sorted ids. `All` is every key, for a check whose reads were not recorded (a restored one a
+/// run without recording made): any change of the declarations may change it.
 #[derive(Debug, Clone, PartialEq, Eq)]
 enum KeySet {
     Sparse(Box<[u32]>),
@@ -800,7 +800,7 @@ impl KeySet {
         }
     }
 
-    /// The ids of the set; none for [`Self::All`].
+    /// The ids of the set, and none for [`Self::All`].
     fn ids(&self) -> Vec<u32> {
         match self {
             Self::Sparse(ids) => ids.to_vec(),
@@ -1237,7 +1237,7 @@ impl Workspace {
     }
 
     /// The reports of the rules judged over the whole index in the current state, by rule and
-    /// file ([`ProjectShared::reports_by_file`]); none when it is not judged.
+    /// file ([`ProjectShared::reports_by_file`]), or `None` when it is not judged.
     pub fn shared_reports(&self) -> Option<Vec<heki_rules::FileReports<'_>>> {
         self.project_shared.reports_by_file()
     }
