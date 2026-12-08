@@ -1,0 +1,414 @@
+//! The oracle of the cache of `heki check`: after each edit of a project, a run with the cache
+//! the earlier runs left (which restores their analysis and analyzes again what the edit
+//! changed) prints, byte for byte, what a run with no cache prints, in the text and the JSON
+//! output, and exits alike. Each step also says which way the cached run took
+//! (`HEKI_CACHE_TRACE`): an edit the kept analysis covers is analyzed again from it, and only
+//! what cannot be (a changed configuration) is analyzed whole.
+//!
+//! `lsp_oracle` compares every step of its groups the same way, for the facts each rule reads
+//! across files.
+
+mod common;
+
+use common::{Project, heki_command, output, packs};
+
+const CONFIG: &str = "[project]
+name = \"t\"
+
+[tool.heki.lint]
+extend-select = [\"MUT101\", \"MUT111\", \"MUT201\", \"MUT203\", \"MUT204\"]
+
+[[tool.heki.write-owners]]
+name = \"config-writes\"
+targets = [\"pkg.config.Config.debug\", \"pkg.config.Config.gone\"]
+allowed-writers = [\"pkg.setup:load\", \"pkg.setup:main\", \"pkg.setup:audit\"]
+exempt-methods = [\"reset\"]
+unused-allowances = \"warning\"
+";
+
+const CONFIG_CLASS: &str = "class Config:
+    def __init__(self) -> None:
+        self.debug = False
+
+    def reset(self) -> None:
+        self.debug = False
+";
+
+/// `load` and `main` write the guarded attribute where the contract allows them, `patch` does
+/// not, and `audit` writes nothing: its entry allows no access.
+const SETUP: &str = "from pkg.config import Config
+
+
+def load(cfg: Config) -> None:
+    cfg.debug = True
+
+
+def main() -> None:
+    load(Config())
+
+
+def patch(cfg: Config) -> None:
+    cfg.debug = False
+
+
+def audit(cfg: Config) -> str:
+    return str(cfg.debug)
+";
+
+/// The module many others import: one waiting call, one quick helper.
+const HUB: &str = "import time
+
+
+def wait() -> None:
+    time.sleep(1)
+
+
+def quick() -> int:
+    return 1
+";
+
+fn leaf(i: usize) -> String {
+    let call = if i == 0 { "wait()" } else { "quick()" };
+    format!(
+        "from pkg.hub import quick, wait\n\n\nasync def run_{i}() -> None:\n    {call}\n\n\ndef unused_{i}() -> int:\n    return quick()\n"
+    )
+}
+
+/// An attribute hook bound after a class body: the run notes the writes it drops.
+const MODELS: &str = "from functools import cached_property
+
+
+class Picked:
+    def __init__(self) -> None:
+        self.raw: dict[str, object] = {}
+
+    @cached_property
+    def features(self) -> int:
+        return len(self.raw)
+
+    def load(self, key: str) -> None:
+        self.raw[key] = 1
+";
+
+const HOOKS: &str = "from pkg.models import Picked
+
+
+def hook(target):
+    target.__delattr__ = object.__delattr__
+
+
+hook(Picked)
+";
+
+const LEAVES: usize = 6;
+
+fn project(name: &str) -> Project {
+    let p = Project::new(name);
+    p.write("pyproject.toml", CONFIG)
+        .write("pkg/__init__.py", "")
+        .write("pkg/config.py", CONFIG_CLASS)
+        .write("pkg/setup.py", SETUP)
+        .write("pkg/hub.py", HUB)
+        .write("pkg/models.py", MODELS)
+        .write("pkg/hooks.py", HOOKS);
+    for i in 0..LEAVES {
+        p.write(&format!("pkg/leaf_{i}.py"), &leaf(i));
+    }
+    p
+}
+
+/// What a step does to the project.
+enum Edit {
+    Write(&'static str, String),
+    Bytes(&'static str, &'static [u8]),
+    Remove(&'static str),
+    Rename(&'static str, &'static str),
+}
+
+/// The way the cached run takes after a step.
+#[derive(Debug, PartialEq, Eq)]
+enum Way {
+    /// The result of a run of the same files.
+    Hit,
+    /// The kept analysis, with the files whose rel paths are given analyzed again among others.
+    Warm(&'static [&'static str]),
+    /// The analysis of the whole project.
+    Cold,
+}
+
+struct Step {
+    name: &'static str,
+    edits: Vec<Edit>,
+    way: Way,
+}
+
+fn step(name: &'static str, edits: Vec<Edit>, way: Way) -> Step {
+    Step { name, edits, way }
+}
+
+fn write(rel: &'static str, text: impl Into<String>) -> Edit {
+    Edit::Write(rel, text.into())
+}
+
+fn apply(p: &Project, edit: &Edit) {
+    match edit {
+        Edit::Write(rel, text) => {
+            p.write(rel, text);
+        }
+        Edit::Bytes(rel, bytes) => std::fs::write(p.dir.join(rel), bytes).unwrap(),
+        Edit::Remove(rel) => std::fs::remove_file(p.dir.join(rel)).unwrap(),
+        Edit::Rename(from, to) => std::fs::rename(p.dir.join(from), p.dir.join(to)).unwrap(),
+    }
+}
+
+/// The number of files the trace says a warm run analyzed again.
+fn analyzed_again(way: &str) -> Option<usize> {
+    let rest = way.strip_prefix("warm (")?;
+    rest.split(' ').next()?.replace(',', "").parse().ok()
+}
+
+/// Runs `steps` on `p` with one cache folder, comparing each step's cached run with a run with
+/// no cache in the text and the JSON output, and checking the way the cached run took.
+fn run_steps(p: &Project, steps: &[Step]) {
+    let cache = p.dir.join(".heki_cache");
+    let check = ["check", "--heuristic", "--fail-on", "warning"];
+    let json = [&check[..], &["--output-format", "json"]].concat();
+    let (first, way) = p.heki_incrementally(&cache, &check);
+    assert!(way.starts_with("cold"), "{way}");
+    assert!(first.1.contains("EFF101"), "{first:?}");
+    for step in steps {
+        for edit in &step.edits {
+            apply(p, edit);
+        }
+        let (_, way) = p.heki_incrementally(&cache, &check);
+        let name = step.name;
+        match step.way {
+            Way::Hit => assert_eq!(way, "hit", "step `{name}`"),
+            Way::Cold => assert!(way.starts_with("cold"), "step `{name}`: {way}"),
+            Way::Warm(files) => {
+                let again = analyzed_again(&way);
+                assert!(
+                    again.is_some_and(|n| n >= files.len()),
+                    "step `{name}`: {way}"
+                );
+            }
+        }
+        // The JSON output of the same files: the result the run before wrote.
+        let (_, way) = p.heki_incrementally(&cache, &json);
+        assert_eq!(way, "hit", "step `{name}` in JSON");
+    }
+}
+
+fn steps() -> Vec<Step> {
+    let comment = format!("{HUB}# a note at the end\n");
+    let moved = format!("# a note at the top\n\n{HUB}");
+    let blocking_quick = HUB.replace(
+        "def quick() -> int:\n    return 1",
+        "def quick() -> int:\n    time.sleep(1)\n    return 1",
+    );
+    let declared = format!("{HUB}\n\ndef extra() -> None:\n    time.sleep(1)\n");
+    let leaf_declared = format!("{}\n\ndef more() -> None:\n    pass\n", leaf(3));
+    let no_audit = SETUP.replace(
+        "cfg.debug = False\n\n\ndef audit",
+        "cfg.debug = False\n\n\ndef audit_gone",
+    );
+    let audit_writes = SETUP.replace(
+        "    return str(cfg.debug)",
+        "    cfg.debug = True\n    return str(cfg.debug)",
+    );
+    let config_off = CONFIG.replace("unused-allowances = \"warning\"\n", "");
+    vec![
+        step("nothing changed", Vec::new(), Way::Hit),
+        step(
+            "a comment at the end of the hub",
+            vec![write("pkg/hub.py", comment)],
+            Way::Warm(&["pkg/hub.py"]),
+        ),
+        step(
+            "a line at the top of the hub moves every line below",
+            vec![write("pkg/hub.py", moved)],
+            Way::Warm(&["pkg/hub.py"]),
+        ),
+        step(
+            "a body of the hub starts waiting",
+            vec![write("pkg/hub.py", blocking_quick)],
+            Way::Warm(&["pkg/hub.py"]),
+        ),
+        step(
+            "the hub is as it was",
+            vec![write("pkg/hub.py", HUB)],
+            Way::Warm(&["pkg/hub.py"]),
+        ),
+        step(
+            "a leaf declares a function",
+            vec![write("pkg/leaf_3.py", leaf_declared)],
+            Way::Warm(&["pkg/leaf_3.py"]),
+        ),
+        step(
+            "the hub declares a function",
+            vec![write("pkg/hub.py", declared)],
+            Way::Warm(&["pkg/hub.py"]),
+        ),
+        step(
+            "a file is added",
+            vec![write(
+                "pkg/added.py",
+                "from pkg.hub import extra\n\n\nasync def go() -> None:\n    extra()\n",
+            )],
+            Way::Warm(&["pkg/added.py"]),
+        ),
+        step(
+            "a file is renamed",
+            vec![Edit::Rename("pkg/added.py", "pkg/renamed.py")],
+            Way::Warm(&["pkg/added.py", "pkg/renamed.py"]),
+        ),
+        step(
+            "a file is removed",
+            vec![Edit::Remove("pkg/renamed.py")],
+            Way::Warm(&["pkg/renamed.py"]),
+        ),
+        step(
+            "an allowed writer starts writing",
+            vec![write("pkg/setup.py", audit_writes)],
+            Way::Warm(&["pkg/setup.py"]),
+        ),
+        step(
+            "the allowed writer is gone",
+            vec![write("pkg/setup.py", no_audit)],
+            Way::Warm(&["pkg/setup.py"]),
+        ),
+        step(
+            "the writers are as they were",
+            vec![write("pkg/setup.py", SETUP)],
+            Way::Warm(&["pkg/setup.py"]),
+        ),
+        step(
+            "the hook goes",
+            vec![write("pkg/hooks.py", "from pkg.models import Picked\n")],
+            Way::Warm(&["pkg/hooks.py"]),
+        ),
+        step(
+            "the hook is back",
+            vec![write("pkg/hooks.py", HOOKS)],
+            Way::Warm(&["pkg/hooks.py"]),
+        ),
+        step(
+            "a module stops parsing",
+            vec![write("pkg/leaf_1.py", "def broken(:\n")],
+            Way::Warm(&["pkg/leaf_1.py"]),
+        ),
+        step(
+            "a module is not text in its encoding",
+            vec![Edit::Bytes(
+                "pkg/leaf_2.py",
+                b"# -*- coding: cp1252 -*-\nx = 1\n",
+            )],
+            Way::Warm(&["pkg/leaf_2.py"]),
+        ),
+        step(
+            "both modules are repaired",
+            vec![
+                write("pkg/leaf_1.py", leaf(1)),
+                write("pkg/leaf_2.py", leaf(2)),
+            ],
+            Way::Warm(&["pkg/leaf_1.py", "pkg/leaf_2.py"]),
+        ),
+        step(
+            "a package marker is added",
+            vec![
+                write("pkg/sub/__init__.py", ""),
+                write("pkg/sub/inner.py", leaf(5)),
+            ],
+            Way::Warm(&["pkg/sub/__init__.py", "pkg/sub/inner.py"]),
+        ),
+        step(
+            "the configuration changes",
+            vec![write("pyproject.toml", config_off)],
+            Way::Cold,
+        ),
+        step(
+            "the configuration is as it was, with an edit since its run",
+            vec![write("pyproject.toml", CONFIG), write("pkg/hub.py", HUB)],
+            Way::Warm(&["pkg/hub.py"]),
+        ),
+    ]
+}
+
+#[test]
+fn a_cached_run_after_each_edit_prints_what_a_run_with_no_cache_prints() {
+    let p = project("cache_oracle_edits");
+    run_steps(&p, &steps());
+}
+
+/// The same edits with the analysis on one thread: the order a refresh re-analyzes files in
+/// does not show in the output.
+#[test]
+fn a_cached_run_on_one_thread_prints_what_a_run_with_no_cache_prints() {
+    let p = project("cache_oracle_one_thread");
+    let cache = p.dir.join(".heki_cache");
+    let run = |cached: bool| {
+        let mut command = heki_command();
+        command
+            .args(["check", "--heuristic", "--fail-on", "warning"])
+            .current_dir(&p.dir)
+            .env("RAYON_NUM_THREADS", "1");
+        if cached {
+            command
+                .env_remove("HEKI_NO_CACHE")
+                .env("HEKI_CACHE_DIR", &cache)
+                .env("HEKI_CACHE_REFRESH_LIMIT", "none");
+        }
+        output(&mut command)
+    };
+    run(true);
+    for (rel, text) in [
+        (
+            "pkg/hub.py",
+            format!("{HUB}\n\ndef extra() -> None:\n    time.sleep(1)\n"),
+        ),
+        ("pkg/leaf_4.py", leaf(0)),
+        ("pkg/hub.py", HUB.to_owned()),
+    ] {
+        p.write(rel, &text);
+        assert_eq!(run(true), run(false), "{rel}");
+    }
+}
+
+/// A warm run stops analyzing again past its limit and analyzes the whole project: the output
+/// is the same.
+#[test]
+fn a_change_reaching_more_files_than_the_limit_analyzes_the_whole_project() {
+    let p = project("cache_oracle_limit");
+    let cache = p.dir.join(".heki_cache");
+    let run = |limit: &str| {
+        output(
+            heki_command()
+                .args(["check", "--heuristic", "--fail-on", "warning"])
+                .current_dir(&p.dir)
+                .env_remove("HEKI_NO_CACHE")
+                .env("HEKI_CACHE_DIR", &cache)
+                .env("HEKI_CACHE_TRACE", "1")
+                .env("HEKI_CACHE_REFRESH_LIMIT", limit),
+        )
+    };
+    run("none");
+    p.write(
+        "pkg/hub.py",
+        &format!("{HUB}\n\ndef extra() -> None:\n    pass\n"),
+    );
+    let (code, out, err) = run("1");
+    assert!(
+        err.contains("heki cache: cold (the change reaches too many files)"),
+        "{err}"
+    );
+    let err: String = (err.split_inclusive('\n'))
+        .filter(|l| !l.starts_with("heki cache: "))
+        .collect();
+    let cold = output(
+        heki_command()
+            .args(["check", "--heuristic", "--fail-on", "warning"])
+            .current_dir(&p.dir),
+    );
+    assert_eq!((code, out, err), cold);
+    assert!(!packs(&cache).is_empty());
+}
