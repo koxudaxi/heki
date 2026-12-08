@@ -488,7 +488,8 @@ type FileMarks = (
 /// instead (`heki check` restoring a workspace) stops a refresh that costs about as much.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct RefreshLimit {
-    /// The re-analyses of files it may make.
+    /// The files it may re-analyze: it stops as soon as the files it re-analyzed or queued
+    /// are more, before it re-analyzes them.
     pub files: usize,
     /// The rounds it may start.
     pub rounds: usize,
@@ -2308,6 +2309,9 @@ impl Workspace {
     ) -> BTreeMap<PathBuf, Option<EditOutcome>> {
         let mut queue: BTreeSet<PathBuf> = queued.into_iter().collect();
         let mut out: BTreeMap<PathBuf, Option<EditOutcome>> = BTreeMap::new();
+        // Every file re-analyzed or queued, which the limit bounds.
+        let mut reached: FxHashSet<PathBuf> = queue.iter().cloned().collect();
+        let files_limit = self.refresh_limit.map_or(usize::MAX, |l| l.files);
         // The text of every file re-analyzed, checked once no file is left.
         let mut unchecked: BTreeMap<PathBuf, String> = BTreeMap::new();
         // The next files in the queue (a wave) are summarized side by side against the state
@@ -2333,7 +2337,7 @@ impl Workspace {
                 return out;
             }
             while let Some(path) = queue.pop_first() {
-                if self.refresh_limit.is_some_and(|l| out.len() >= l.files) {
+                if reached.len() > files_limit {
                     self.refresh_exceeded = true;
                     return out;
                 }
@@ -2368,6 +2372,7 @@ impl Workspace {
                         if update.is_some() {
                             unchecked.insert(path.clone(), text);
                         }
+                        reached.extend(outcome.affected.iter().cloned());
                         queue.extend(outcome.affected.iter().cloned());
                         Some(outcome)
                     }
@@ -2375,7 +2380,9 @@ impl Workspace {
                         speculated.clear();
                         wave = restart;
                         let unread = unread_module(&path, &self.env.root, &self.env.layout);
-                        queue.extend(self.replace_file(&path, Some(unread), true, texts));
+                        let affected = self.replace_file(&path, Some(unread), true, texts);
+                        reached.extend(affected.iter().cloned());
+                        queue.extend(affected);
                         // A file that is not text in its encoding is a report of its own, as for
                         // `heki check`; one that cannot be read has no diagnostics.
                         let error = FileError::unreadable(&path, &cause);
@@ -2388,7 +2395,9 @@ impl Workspace {
                     Source::Gone => {
                         speculated.clear();
                         wave = restart;
-                        queue.extend(self.replace_file(&path, None, true, texts));
+                        let affected = self.replace_file(&path, None, true, texts);
+                        reached.extend(affected.iter().cloned());
+                        queue.extend(affected);
                         None
                     }
                 };
@@ -2405,6 +2414,7 @@ impl Workspace {
                 break;
             }
             self.stale.extend(changed.iter().cloned());
+            reached.extend(changed.iter().cloned());
             queue.extend(changed);
         }
         self.judge_shared(&[], texts);
