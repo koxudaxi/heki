@@ -1898,14 +1898,14 @@ impl ProjectShared {
             };
             // The contracts are parsed first, so no check parses them. The engine judges before
             // its file checks, so no recording (one log of reads) is running here.
-            par::join(owners, || par::join(boundaries, imports));
+            par::pair(owners, || par::pair(boundaries, imports));
             let guarded = cx.selection.is_enabled("EFF117").then(|| {
                 recorded(cx.decls, kept, || {
                     GuardedView::of(cx.index, cx.decls, root, &cx.config.test_files)
                 })
             });
             let readonly = recorded(cx.decls, kept, || mut_rules::ReadOnlyReturns::new(cx));
-            let reports = par::map(PROJECT_RULES, judge)
+            let reports = par::each(PROJECT_RULES, judge)
                 .into_iter()
                 .flatten()
                 .collect();
@@ -2095,7 +2095,7 @@ pub fn check_project(
     let reported: Vec<Option<Result<Vec<Diagnostic>, RuleConfigError>>> = if decls.recording() {
         PROJECT_RULES.iter().map(&report).collect()
     } else {
-        par::map(PROJECT_RULES, report)
+        par::each(PROJECT_RULES, report)
     };
     let mut out = Vec::new();
     let mut shared_lists = judged.reports.iter();

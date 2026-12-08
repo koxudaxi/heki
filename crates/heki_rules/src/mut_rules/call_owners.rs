@@ -1279,7 +1279,7 @@ pub(crate) fn mut204<'c>(
     // The targets each site calls are found for every caller at once (the rule is judged before
     // any check records what it reads), and the reports are then added caller by caller, in
     // order.
-    let called_at: Vec<Vec<_>> = par::map(&callers, |key| {
+    let called_at: Vec<Vec<_>> = par::each(&callers, |key| {
         let calls = sites.get(key).into_iter().flatten();
         let handed = references.get(key).into_iter().flatten();
         (calls.chain(handed))

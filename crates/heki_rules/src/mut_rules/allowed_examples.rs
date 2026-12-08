@@ -394,7 +394,7 @@ pub fn example_digests<'a>(
     owners: &ExampleOwners,
     index: &'a ProjectIndex,
 ) -> FxHashMap<&'a Path, u64> {
-    let digests = par::map_init(
+    let digests = par::each_with(
         &index.files,
         NamedTargets::default,
         |named, (path, file)| (path.as_path(), digest_of(owners, index, file, named)),

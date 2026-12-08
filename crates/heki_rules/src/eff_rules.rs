@@ -2237,7 +2237,7 @@ fn parse_boundaries(cx: &CheckContext<'_>) -> Result<Vec<ParsedBoundary>, RuleCo
             }),
         })
     };
-    let parsed = par::map(&configured, parse);
+    let parsed = par::each(&configured, parse);
     parsed.into_iter().collect()
 }
 
@@ -2332,7 +2332,7 @@ pub(crate) fn eff201(
         cx.units.iter().map(search).collect()
     } else {
         let own = || self::boundaries(cx, &call_edges).expect("parsed for the check");
-        par::map_init(cx.units, own, |own, unit| {
+        par::each_with(cx.units, own, |own, unit| {
             search_unit(cx, own, sites_pair, selects_lambdas, unit)
         })
     };

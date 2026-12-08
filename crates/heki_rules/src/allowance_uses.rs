@@ -60,7 +60,7 @@ impl Carried {
         Self(JUDGING.with_borrow(Option::clone))
     }
 
-    fn run<T>(&self, work: impl FnOnce() -> T) -> T {
+    fn in_judgment<T>(&self, work: impl FnOnce() -> T) -> T {
         let _judging = Judging::of(self.0.clone());
         work()
     }
@@ -83,19 +83,19 @@ pub(crate) mod par {
     use rayon::prelude::*;
 
     /// `work` of each of `items`, in their order.
-    pub(crate) fn map<I, T>(items: I, work: impl Fn(I::Item) -> T + Sync + Send) -> Vec<T>
+    pub(crate) fn each<I, T>(items: I, work: impl Fn(I::Item) -> T + Sync + Send) -> Vec<T>
     where
         I: IntoParallelIterator,
         T: Send,
     {
         let carried = Carried::here();
         (items.into_par_iter())
-            .map(|item| carried.run(|| work(item)))
+            .map(|item| carried.in_judgment(|| work(item)))
             .collect()
     }
 
-    /// [`map`] with a state `init` makes for each run of tasks on one thread.
-    pub(crate) fn map_init<I, S, T>(
+    /// [`each`] with a state `init` makes for each run of tasks on one thread.
+    pub(crate) fn each_with<I, S, T>(
         items: I,
         init: impl Fn() -> S + Sync + Send,
         work: impl Fn(&mut S, I::Item) -> T + Sync + Send,
@@ -107,20 +107,20 @@ pub(crate) mod par {
         let carried = Carried::here();
         (items.into_par_iter())
             .map_init(
-                || carried.run(&init),
-                |state, item| carried.run(|| work(state, item)),
+                || carried.in_judgment(&init),
+                |state, item| carried.in_judgment(|| work(state, item)),
             )
             .collect()
     }
 
     /// `a` and `b`, maybe at once.
-    pub(crate) fn join<A, B>(a: impl FnOnce() -> A + Send, b: impl FnOnce() -> B + Send) -> (A, B)
+    pub(crate) fn pair<A, B>(a: impl FnOnce() -> A + Send, b: impl FnOnce() -> B + Send) -> (A, B)
     where
         A: Send,
         B: Send,
     {
         let carried = Carried::here();
-        rayon::join(|| carried.run(a), || carried.run(b))
+        rayon::join(|| carried.in_judgment(a), || carried.in_judgment(b))
     }
 }
 
@@ -138,7 +138,7 @@ pub(crate) fn per_unit<'u, T: Send>(
     if in_order {
         units.iter().map(judged).collect()
     } else {
-        par::map(units, judged)
+        par::each(units, judged)
     }
 }
 
@@ -828,12 +828,12 @@ unused-allowances = "warning"
             .build()
             .unwrap();
         pool.install(|| {
-            par::map(&files, |path| {
+            par::each(&files, |path| {
                 let _file = Judging::file(Path::new(path));
                 let position = usize::from(path.ends_with("1.py") || path.ends_with("3.py"));
-                par::map(0..64, |_| file.set(position));
-                par::join(|| file.set(position), || file.set(position));
-                par::map_init(0..64, || (), |(), _| file.set(position));
+                par::each(0..64, |_| file.set(position));
+                par::pair(|| file.set(position), || file.set(position));
+                par::each_with(0..64, || (), |(), _| file.set(position));
             })
         });
         let by = uses.marked_by().unwrap();

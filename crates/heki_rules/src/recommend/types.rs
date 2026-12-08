@@ -2143,7 +2143,7 @@ impl Trial {
             None => (local.files.get(&f.path), summarize_edited()),
             Some(_) => {
                 let (original, edited) =
-                    par::join(|| f.as_is(indexed, (local, passes)), summarize_edited);
+                    par::pair(|| f.as_is(indexed, (local, passes)), summarize_edited);
                 (Some(original), edited)
             }
         };
@@ -2163,7 +2163,7 @@ impl Trial {
     ) -> Vec<R> {
         let mut order: Vec<usize> = (0..todo.len()).collect();
         order.sort_by_key(|&k| std::cmp::Reverse(self.files[file(&todo[k])].bytes));
-        let done = par::map(order, |k| (k, f(&todo[k])));
+        let done = par::each(order, |k| (k, f(&todo[k])));
         let mut out: Vec<Option<R>> = std::iter::repeat_with(|| None).take(todo.len()).collect();
         for (k, r) in done {
             out[k] = Some(r);
@@ -2348,7 +2348,7 @@ impl Trial {
         for batch in self.batches(&with_edits, |(i, _)| *i) {
             let parsed: Vec<(usize, crate::project::ParsedFile)> = {
                 let shared: &Indexed = indexed;
-                let parsed = par::map(batch, |(i, set)| {
+                let parsed = par::each(batch, |(i, set)| {
                     let f = &self.files[*i];
                     let (edits, _) = edits_of(groups, set, &f.path);
                     let (parsed, _) = edited_file(shared, f.at, &edits).ok()?;
@@ -2374,7 +2374,7 @@ impl Trial {
             let shared: &Indexed = indexed;
             let env = &shared.project.env;
             let batch: Vec<_> = texts.by_ref().take(batch.len()).collect();
-            let parsed: Vec<(usize, crate::project::ParsedFile)> = par::map(batch, |(i, text)| {
+            let parsed: Vec<(usize, crate::project::ParsedFile)> = par::each(batch, |(i, text)| {
                 let at = self.files[i].at;
                 let path = &shared.project.files[at].path;
                 let parsed = parse_source(

@@ -765,7 +765,7 @@ fn discovered_files(
             }
         }
     }
-    let resolved = par::map(candidates, |(path, explicit)| {
+    let resolved = par::each(candidates, |(path, explicit)| {
         let absolute = canonical_or_given(&path);
         let rel = relative_path(&path, &absolute, root);
         (explicit || !is_excluded(&rel, exclude))
@@ -1557,7 +1557,7 @@ impl ProjectSources {
             }));
             found.sort_by(|a, b| a.path.cmp(&b.path));
         }
-        let results: Vec<Result<ProjectFile<()>, FileError>> = par::map(found, |f| {
+        let results: Vec<Result<ProjectFile<()>, FileError>> = par::each(found, |f| {
             let path = f.path;
             let source = match opts.overrides.and_then(|o| o.get(&display_path(&path))) {
                 Some(text) => Ok(text.clone()),
@@ -1610,7 +1610,7 @@ impl ProjectSources {
         let runtime = self.env.runtime;
         let mut syntax = Vec::new();
         let mut project = self.with_catalogs(catalogs).map_files(|files| {
-            let parsed = par::map(files, |f| f.parse(runtime));
+            let parsed = par::each(files, |f| f.parse(runtime));
             parsed
                 .into_iter()
                 .filter_map(|result| match result {
