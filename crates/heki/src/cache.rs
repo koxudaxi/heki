@@ -819,7 +819,7 @@ impl Drop for NewEntries {
 }
 
 /// The entry of each file of `indexed` ([`Indexed::build_kept`]), with its glance, in path
-/// order; the file digests are `key`'s. None for an index built otherwise.
+/// order, made with the file digests of `key`. None for an index built otherwise.
 fn entries_of<'a>(indexed: &'a Indexed, key: &Key) -> Option<Vec<(PathBuf, Glance, Kept<'a>)>> {
     let kept = indexed.kept.as_ref()?;
     let digests: FxHashMap<&Path, &blake3::Hash> = (key.file_digests.iter())

@@ -4,6 +4,7 @@
 //! empty alternative stands for the globs it expands to.
 
 use globset::{Glob, GlobMatcher, GlobSetBuilder};
+use std::cell::RefCell;
 use std::collections::HashMap;
 use std::sync::{Arc, LazyLock, Mutex, PoisonError};
 
@@ -74,7 +75,7 @@ impl AnyGlob {
     pub fn is_match(&self, name: &str) -> bool {
         self.matchers.iter().any(|m| match &m.form {
             Form::Stars(stars) => stars.is_match(name),
-            Form::Compiled(glob) => glob.is_match(name),
+            Form::Compiled(glob) => matches_here(glob, name),
         })
     }
 
@@ -151,6 +152,34 @@ fn shared_matcher(glob: &Glob) -> Arc<GlobMatcher> {
     // first one kept is shared.
     let compiled = Arc::new(glob.compile_matcher());
     keep(&mut lock(), glob.glob(), compiled, MAX_SHARED)
+}
+
+/// The copies of the shared matchers a thread used, by the address of the shared one. Each
+/// copy holds the shared one, so that no other matcher takes its address while it is kept.
+type Copies = HashMap<usize, (Arc<GlobMatcher>, GlobMatcher)>;
+
+thread_local! {
+    /// This thread's copies of the shared matchers ([`matches_here`]).
+    static COPIES: RefCell<Copies> = RefCell::new(HashMap::new());
+}
+
+/// Whether the shared matcher `glob` matches `name`, matched by this thread's copy of it. A
+/// matcher keeps the scratch space of its automaton for the first thread that used it. Another
+/// thread takes one the others put back, or makes a new one when they hold them all, which
+/// costs more than the match. A copy has scratch space of its own.
+fn matches_here(glob: &Arc<GlobMatcher>, name: &str) -> bool {
+    COPIES.with_borrow_mut(|copies| copy_in(copies, glob, MAX_SHARED).is_match(name))
+}
+
+/// The copy of `glob` in `copies`, made when it holds none, emptying it first when it holds
+/// `max` copies.
+fn copy_in<'c>(copies: &'c mut Copies, glob: &Arc<GlobMatcher>, max: usize) -> &'c GlobMatcher {
+    let at = Arc::as_ptr(glob) as usize;
+    if copies.len() >= max && !copies.contains_key(&at) {
+        copies.clear();
+    }
+    let made = || (Arc::clone(glob), GlobMatcher::clone(glob));
+    &copies.entry(at).or_insert_with(made).1
 }
 
 /// Keep `compiled` as the matcher of `text` in `shared` unless it holds one, emptying it first
@@ -533,6 +562,21 @@ mod tests {
         let other = Arc::new(Glob::new("[b]").unwrap().compile_matcher());
         keep(&mut shared, "[b]", other, 1);
         assert_eq!(shared.keys().collect::<Vec<_>>(), ["[b]"]);
+    }
+
+    #[test]
+    fn a_thread_matches_with_its_own_copy_of_a_shared_matcher() {
+        let shared = Arc::new(Glob::new("[a]*").unwrap().compile_matcher());
+        let mut copies = Copies::new();
+        let copy = std::ptr::from_ref(copy_in(&mut copies, &shared, 1));
+        assert!(copy_in(&mut copies, &shared, 1).is_match("ab"));
+        assert_eq!(std::ptr::from_ref(copy_in(&mut copies, &shared, 1)), copy);
+        let other = Arc::new(Glob::new("[b]*").unwrap().compile_matcher());
+        assert!(!copy_in(&mut copies, &other, 1).is_match("ab"));
+        assert_eq!(
+            copies.keys().copied().collect::<Vec<_>>(),
+            [Arc::as_ptr(&other) as usize]
+        );
     }
 
     #[test]

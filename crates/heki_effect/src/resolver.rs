@@ -4332,13 +4332,14 @@ pub struct DeclKeys {
     hashes: Vec<u64>,
 }
 
-/// The hash a key of `kind` named `key` is kept as ([`DeclKeys`]).
+/// The hash a key of `kind` named `key` is kept as ([`DeclKeys`]), never zero
+/// ([`ReadKeys::note`]).
 fn key_hash(kind: KeyKind, key: &str) -> u64 {
     use std::hash::Hasher;
     let mut hasher = rustc_hash::FxHasher::default();
     hasher.write_u8(kind as u8);
     hasher.write(key.as_bytes());
-    hasher.finish()
+    hasher.finish().max(1)
 }
 
 impl DeclKeys {
@@ -4398,15 +4399,25 @@ impl DeclKeys {
     }
 }
 
-/// What a recording has read so far of one kind of key, or what an update collects
-/// ([`ProjectDecls::read`]).
+/// What a recording has read so far ([`ProjectDecls::read`]).
 #[derive(Debug, Default)]
-pub struct ReadKeys(FxHashSet<u64>);
+pub struct ReadKeys {
+    hashes: FxHashSet<u64>,
+    /// The latest keys noted, each in the slot its hash picks: an analysis reads a few keys
+    /// again and again, and finds them here without a lookup in the set. An empty slot holds
+    /// zero, which no key hashes to ([`key_hash`]).
+    recent: [u64; 32],
+}
 
 impl ReadKeys {
     /// Note that the key `key` of `kind` was read.
     pub(crate) fn note(&mut self, kind: KeyKind, key: &str) {
-        self.0.insert(key_hash(kind, key));
+        let hash = key_hash(kind, key);
+        let slot = &mut self.recent[(hash >> 59) as usize];
+        if *slot != hash {
+            *slot = hash;
+            self.hashes.insert(hash);
+        }
     }
 }
 
@@ -4504,7 +4515,7 @@ impl Recorded {
         let replayed = (self.replayed.iter())
             .filter(|reads| merged.insert(Arc::as_ptr(reads)))
             .flat_map(|reads| reads.hashes());
-        let mut hashes: Vec<u64> = self.keys.0.into_iter().collect();
+        let mut hashes: Vec<u64> = self.keys.hashes.into_iter().collect();
         hashes.extend(replayed);
         DeclKeys::from_hashes(hashes)
     }

@@ -669,8 +669,8 @@ fn kept_values(selection: &RuleSelection) -> bool {
 /// the keys its check read.
 #[derive(Debug, Default)]
 struct CheckReads {
-    /// Key ids by the hash of the key, and the hashes by id; checks running side by side
-    /// number into it.
+    /// Key ids by the hash of the key, and the hashes by id. Checks running side by side
+    /// number their keys into it.
     ids: Mutex<(FxHashMap<u64, u32>, Vec<u64>)>,
     files: FxHashMap<PathBuf, KeySet>,
 }
