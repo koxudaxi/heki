@@ -1168,6 +1168,18 @@ fn setuptools_where_and_py_modules_decide_the_shipped_files() {
         let p = project("import_dependencies_where", &pyproject(extra), &files);
         assert_eq!(reports(&p), expected, "{extra}");
     }
+    // Below `lib`, no source root, setuptools installs `lib/acme/` as `acme` while heki names it
+    // `lib.acme`: heki cannot tell that it is the package and gives no report.
+    let p = project(
+        "import_dependencies_where_lib",
+        &pyproject("[tool.setuptools.packages.find]\nwhere = [\"lib\"]\n"),
+        &[
+            ("lib/acme/__init__.py", "from tests.helpers import helper\n"),
+            ("tests/__init__.py", ""),
+            ("tests/helpers.py", "def helper():\n    return 1\n"),
+        ],
+    );
+    assert_eq!(reports(&p), Vec::<String>::new());
 }
 
 /// A workspace member is a distribution of its own, which the root's `packages.find` does not

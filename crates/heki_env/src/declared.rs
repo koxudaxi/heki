@@ -78,21 +78,19 @@ impl PackagesFind {
         }
     }
 
-    /// Whether setuptools finds the package of the file `rel_path` (a project-relative POSIX
-    /// path) and ships the file in it, as its walk does. The file is in a directory below a
-    /// searched one, whose path from there names the package (`acme/io` is `acme.io`). No
-    /// directory on the way has a `.` in its name, each holds an `__init__.py` when namespaces
-    /// are not found (`holds_init`, by project-relative directory), and `include` matches the
-    /// package's name while `exclude` does not.
-    pub fn finds(&self, rel_path: &str, holds_init: impl Fn(&str) -> bool) -> bool {
-        self.search.iter().any(|dir| {
+    /// The module name the file `rel_path` (a project-relative POSIX path) installs as when
+    /// setuptools finds its package and ships it, as its walk does. The file is in a directory
+    /// below a searched one, whose path from there names the package (`acme/io` is `acme.io`).
+    /// No directory on the way has a `.` in its name, each holds an `__init__.py` when
+    /// namespaces are not found (`holds_init`, by project-relative directory), and `include`
+    /// matches the package's name while `exclude` does not.
+    fn installed_name(&self, rel_path: &str, holds_init: &dyn Fn(&str) -> bool) -> Option<String> {
+        self.search.iter().find_map(|dir| {
             let below = match dir.as_str() {
                 "." => Some(rel_path),
                 _ => (rel_path.strip_prefix(dir.as_str())).and_then(|r| r.strip_prefix('/')),
             };
-            let Some((package_dir, _)) = below.and_then(|below| below.rsplit_once('/')) else {
-                return false;
-            };
+            let (package_dir, file) = below?.rsplit_once('/')?;
             let parts: Vec<&str> = package_dir.split('/').collect();
             let walked = parts.iter().all(|part| !part.contains('.'))
                 && (self.namespaces
@@ -100,10 +98,15 @@ impl PackagesFind {
             let package = parts.join(".");
             let matches = |patterns: &[String]| patterns.iter().any(|p| fnmatch_case(&package, p));
             let always = ["ez_setup", "*__pycache__"];
-            walked
+            let found = walked
                 && matches(&self.include)
                 && !matches(&self.exclude)
-                && !always.iter().any(|p| fnmatch_case(&package, p))
+                && !always.iter().any(|p| fnmatch_case(&package, p));
+            match module_stem(file)? {
+                _ if !found => None,
+                "__init__" => Some(package),
+                stem => Some(format!("{package}.{stem}")),
+            }
         })
     }
 
@@ -143,14 +146,25 @@ impl EntryPoint {
 }
 
 impl Declared {
-    /// Whether the file `rel_path` (a project-relative POSIX path) is one of the `py-modules`:
-    /// `name.py`, or the path a dotted name spells, below the directory setuptools takes them
-    /// from ([`PackagesFind::module_root`]).
-    pub fn ships_module(&self, rel_path: &str) -> bool {
+    /// The module name the file `rel_path` (a project-relative POSIX path) installs as when
+    /// setuptools ships it by the `[tool.setuptools]` settings: one of the `py-modules`, the
+    /// file `name.py` (or the path a dotted name spells) below the directory setuptools takes
+    /// them from ([`PackagesFind::module_root`]), or a module of a package `packages.find` finds.
+    /// `holds_init` tells whether a project-relative directory holds an `__init__.py`.
+    pub fn shipped_name(
+        &self,
+        rel_path: &str,
+        holds_init: &dyn Fn(&str) -> bool,
+    ) -> Option<String> {
         let root = (self.packages_find.as_ref()).map_or(".", PackagesFind::module_root);
-        self.py_modules.iter().any(|module| {
+        let module = self.py_modules.iter().find(|module| {
             let file = format!("{}.py", module.replace('.', "/"));
             rel_path == join_directory(root, &[file.as_str()])
+        });
+        (module.cloned()).or_else(|| {
+            self.packages_find
+                .as_ref()?
+                .installed_name(rel_path, holds_init)
         })
     }
 
@@ -425,6 +439,11 @@ fn project_directory(dir: &str) -> String {
     }
 }
 
+/// The module a Python file names in its package: its name without `.py` or `.pyi`.
+fn module_stem(file: &str) -> Option<&str> {
+    (file.strip_suffix(".py")).or_else(|| file.strip_suffix(".pyi"))
+}
+
 /// The project-relative path of `parts` below the directory `dir` (`.` for the project root).
 fn join_directory(dir: &str, parts: &[&str]) -> String {
     let below = parts.join("/");
@@ -680,21 +699,38 @@ dev = ["typing-extensions", "exceptiongroup; python_version < '3.11'"]
                 false
             )
         );
+        // Below `src`, the packages matching `acme*` but `acme.tests`, each directory with an
+        // `__init__.py`.
+        let holds_init = |dir: &str| dir != "src/acme/plain";
         for (path, shipped) in [
-            ("src/tool.py", true),
-            ("src/tools/cli.py", true),
-            ("tool.py", false),
-            ("src/other.py", false),
+            ("src/tool.py", Some("tool")),
+            ("src/tools/cli.py", Some("tools.cli")),
+            ("tool.py", None),
+            ("src/other.py", None),
+            ("src/acme/__init__.py", Some("acme")),
+            ("src/acme/io.py", Some("acme.io")),
+            ("src/acme/types.pyi", Some("acme.types")),
+            ("src/acme/data.json", None),
+            ("src/acme/tests/test_io.py", None),
+            ("src/acme/plain/x.py", None),
+            ("src/other/x.py", None),
         ] {
-            assert_eq!(full.ships_module(path), shipped, "{path}");
+            let name = full.shipped_name(path, &holds_init);
+            assert_eq!(name.as_deref(), shipped, "{path}");
         }
         let root = parse("[tool.setuptools]\npy-modules = [\"tool\"]\n");
         assert!(root.packages_find.is_none());
-        assert!(root.ships_module("tool.py") && !root.ships_module("src/tool.py"));
+        let shipped = |path: &str| root.shipped_name(path, &|_| true);
+        assert_eq!(
+            (shipped("tool.py").as_deref(), shipped("src/tool.py")),
+            (Some("tool"), None)
+        );
         let several = parse(
             "[tool.setuptools.packages.find]\nwhere = [\"src\", \"lib\"]\n[tool.setuptools]\npy-modules = [\"tool\"]\n",
         );
-        assert!(several.ships_module("tool.py"));
+        let shipped = |path: &str| several.shipped_name(path, &|_| true);
+        assert_eq!(shipped("tool.py").as_deref(), Some("tool"));
+        assert_eq!(shipped("lib/b/x.py").as_deref(), Some("b.x"));
         for (dir, normal) in [
             (".", "."),
             ("./", "."),

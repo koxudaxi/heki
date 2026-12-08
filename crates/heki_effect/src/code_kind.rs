@@ -51,13 +51,12 @@ pub fn is_test_module(rel_path: &str, configured: &TestFiles) -> bool {
 
 /// The kind of code of the module in the project file `rel_path` (POSIX, relative to the
 /// project root), named `module`, in the project `decls` declares. A file is in the tree of a
-/// package the project distributes when setuptools ships it by the project's
-/// `[tool.setuptools.packages.find]` or `py-modules` ([`setuptools_ships`]) outside a
+/// package the project distributes when setuptools ships it under heki's name for it by the
+/// project's `[tool.setuptools.packages.find]` or `py-modules` ([`setuptools_ships`]) outside a
 /// workspace, else when the project is a src layout and the file is below a source root, or
-/// when its top-level package
-/// is named like the project (`[project] name`, normalized) or named by the build backend's
-/// settings ([`heki_env::Declared::packages`]): it is the package's code, or, as a test module,
-/// [`CodeKind::PackageTest`]. Outside every source root of a src layout, and a
+/// when its top-level package is named like the project (`[project] name`, normalized) or
+/// named by the build backend's settings ([`heki_env::Declared::packages`]): it is the
+/// package's code, or, as a test module, [`CodeKind::PackageTest`]. Outside every source root of a src layout, and a
 /// test module outside the package's tree, it is development code, unless a `setup.py` at the
 /// project root ([`ModuleLayout::build_script`]) may ship it (`packages=find_packages()` finds
 /// `tests/`). Anything else is open: a workspace's members, and a flat layout whose packages
@@ -99,7 +98,7 @@ fn package_tree(
     // build.
     let workspace = !layout.member_packages.is_empty()
         || layout.source_roots.iter().any(|root| root.contains('/'));
-    if !workspace && let Some(shipped) = setuptools_ships(rel_path, layout, cfg, decls) {
+    if !workspace && let Some(shipped) = setuptools_ships(rel_path, module, layout, cfg, decls) {
         return Some(shipped);
     }
     // The project's own src layout: its roots sit at the project root.
@@ -114,28 +113,31 @@ fn package_tree(
     names_import_package(cfg, module.split('.').next().unwrap_or(module)).then_some(true)
 }
 
-/// Whether setuptools ships the file `rel_path` by the project's `[tool.setuptools]` settings:
-/// in a package `packages.find` finds ([`heki_env::PackagesFind::finds`]), or as one of the
-/// `py-modules`. `None` when the project has neither setting, and for a file no `py-modules`
-/// entry names in a project without `packages.find`, whose packages other settings name.
+/// Whether setuptools ships the file `rel_path` of the module `module` by the project's
+/// `[tool.setuptools]` settings ([`heki_env::Declared::shipped_name`]): in a package
+/// `packages.find` finds, or as one of the `py-modules`. `None` when heki cannot tell from
+/// them: the project has neither setting, the file is no `py-modules` entry in a project without
+/// `packages.find`, or setuptools installs the file under another name than heki gives it (a
+/// `where` directory that is no source root), where heki's module names are not the installed
+/// ones.
 fn setuptools_ships(
     rel_path: &str,
+    module: &str,
     layout: &ModuleLayout,
     cfg: &HekiConfig,
     decls: &ProjectDecls,
 ) -> Option<bool> {
     let declared = cfg.declared.as_ref()?;
-    let module = declared.ships_module(rel_path);
-    let Some(find) = &declared.packages_find else {
-        return module.then_some(true);
-    };
     // A directory holds an `__init__.py` when the module heki names after it is a package.
     let holds_init = |dir: &str| {
         let init = Path::new(dir).join("__init__.py");
         (layout.module_name(&init))
             .is_some_and(|(name, _)| decls.module(&name).is_some_and(|m| m.is_package))
     };
-    Some(module || find.finds(rel_path, holds_init))
+    match declared.shipped_name(rel_path, &holds_init) {
+        Some(installed) => (installed == module).then_some(true),
+        None => declared.packages_find.as_ref().map(|_| false),
+    }
 }
 
 /// Whether the project names the top-level module `top` as its import package: named like the
@@ -379,7 +381,7 @@ mod tests {
             };
             (paths.iter())
                 .map(|path| {
-                    let module = path.trim_end_matches(".py").replace('/', ".");
+                    let (module, _) = layout.module_name(Path::new(path)).unwrap();
                     code_kind(path, &module, layout, &cfg, &decls)
                 })
                 .collect()
@@ -460,6 +462,17 @@ mod tests {
             let found = kinds(packages_find.clone(), py_modules, &src, &src_files);
             assert_eq!(found, expected, "{packages_find:?} {py_modules:?}");
         }
+        // Below a `where` directory that is no source root, setuptools installs a module under
+        // another name than heki gives it, and heki cannot tell: open.
+        assert_eq!(
+            kinds(
+                find(&["lib"], &["*"], &[], true),
+                &[],
+                &flat,
+                &["lib/acme/io.py", "tests/helpers.py"]
+            ),
+            [Open, Development]
+        );
         // A workspace member is no file of the root's build.
         let workspace = ModuleLayout {
             source_roots: vec!["src".to_owned(), "packages/b/src".to_owned()],
