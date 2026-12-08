@@ -18850,3 +18850,77 @@ fn lsp_diagnostics_equal_a_full_check_for_types_the_environment_gives_another_fi
     assert!(failures.is_empty(), "{}", failures.join("\n\n"));
     s.lsp.stop(true);
 }
+
+// ------------------------------------------------- a declaration edit in a widely imported module
+
+// A module that many modules import, under an owner contract on its functions: a new function
+// there re-analyzes every importer, and the rules over the whole index are judged once for
+// the round of re-analyses, not once per importer.
+const HUB_CONFIG: &str = "[project]\nname = \"t\"\n\n[tool.heki.lint]\nselect = [\"MUT204\"]\n\n[[tool.heki.call-owners]]\nname = \"posting\"\ntargets = [\"pkg.hub.*\"]\nallowed-callers = [\"pkg.desk.*\"]\n";
+const HUB: &str = "def post(amount):\n    return amount\n";
+const HUB_IMPORTERS: usize = 64;
+
+/// The importer `n` of the hub, calling its function.
+fn hub_importer(n: usize) -> (&'static str, String) {
+    let rel: &'static str = Box::leak(format!("pkg/user_{n:02}.py").into_boxed_str());
+    let text = if n.is_multiple_of(2) {
+        format!("from pkg.hub import post\n\n\ndef run_{n}():\n    return post({n})\n")
+    } else {
+        format!("from pkg import hub\n\n\ndef run_{n}():\n    return hub.post({n})\n")
+    };
+    (rel, text)
+}
+
+#[test]
+fn lsp_diagnostics_equal_a_full_check_through_a_declaration_edit_in_a_widely_imported_module() {
+    let mut files = vec![
+        ("pkg/__init__.py", String::new()),
+        ("pkg/hub.py", HUB.to_owned()),
+        (
+            "pkg/desk.py",
+            "from pkg.hub import post\n\n\ndef settle():\n    return post(0)\n".to_owned(),
+        ),
+    ];
+    files.extend((0..HUB_IMPORTERS).map(hub_importer));
+    let mut s = Session::start_with("lsp_oracle_hub", HUB_CONFIG, files, false);
+    let reported: &[(&str, &str)] = &[("pkg/user_00.py", "MUT204"), ("pkg/user_63.py", "MUT204")];
+    let added = format!("{HUB}\n\ndef refund(amount):\n    return -amount\n");
+    let steps = [
+        Step::new("initial index", Vec::new()).present(reported),
+        Step::new("the hub gains a function", vec![save("pkg/hub.py", &added)])
+            .present(reported)
+            .propagates(),
+        Step::new(
+            "the hub's function is renamed: the importers' calls of it are no longer exact",
+            vec![save("pkg/hub.py", &added.replace("def post", "def send"))],
+        )
+        .present(reported),
+        Step::new(
+            "the hub keeps its function again",
+            vec![save("pkg/hub.py", HUB)],
+        )
+        .present(reported),
+    ];
+    let mut failures = Vec::new();
+    for step in &steps {
+        let before = s.lsp.settle();
+        failures.extend(s.run(step));
+        let after = s.lsp.settle();
+        let count = |stats: &Value, key: &str| stats[key].as_u64().unwrap();
+        let reanalyses =
+            count(&after, "dependent_reanalyses") - count(&before, "dependent_reanalyses");
+        let judgments = count(&after, "shared_judgments") - count(&before, "shared_judgments");
+        // The edit's own judgment, and one per round of the re-analyses it queues.
+        if step.actions.is_empty() {
+            continue;
+        }
+        if reanalyses < HUB_IMPORTERS as u64 || judgments > 4 {
+            failures.push(format!(
+                "step `{}`: {reanalyses} files re-analyzed, {judgments} judgments of the rules over the whole index",
+                step.name
+            ));
+        }
+    }
+    assert!(failures.is_empty(), "{}", failures.join("\n\n"));
+    s.lsp.stop(true);
+}

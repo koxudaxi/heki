@@ -101,11 +101,14 @@ name in turn.
   facts are computed again; a call site that only moved still updates the positions that other
   files' diagnostics show. Otherwise the callers on the reverse call graph are re-evaluated, and
   so are the files that read a changed declaration.
-- The files an edit affects are re-analyzed in waves (`Workspace::refresh_all`): the next files
-  of the queue are summarized and checked side by side against the state before them, then
-  taken one at a time in the queue's order, each keeping its summary while the re-analyses
-  before it leave the declarations and the modules as they were, and its check while they
-  change nothing another file reads. The index and the reports are those of one file at a time.
+- The files an edit affects are re-analyzed in rounds (`Workspace::refresh_all`). In waves, the
+  next files of the queue are summarized side by side against the state before them, then taken
+  one at a time in the queue's order, each keeping its summary while the re-analyses before it
+  leave the declarations and the modules as they were. The index is that of one file at a time.
+  The rules over the whole index (the owner contracts, `MUT205`, `EFF112`) are judged once at the
+  end of a round, not after each file, and the files they report differently in are queued for
+  the next round. When the queue is empty, the re-analyzed files are checked side by side
+  against the final state.
 - `crates/heki/tests/lsp_oracle.rs` compares the server with `heki check` after every step of
   an editing session, so the incremental index always equals a full build.
 

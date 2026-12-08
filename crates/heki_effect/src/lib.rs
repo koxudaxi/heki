@@ -4913,7 +4913,25 @@ impl ProjectIndex {
     /// `new_file` carries local facts (`local_functions`, `call_sites`); its
     /// final summaries are recomputed here. Callers are re-propagated only when a final
     /// summary of the file changed (location-insensitively) — **Early Cutoff**.
+    ///
+    /// A file whose local facts are those the index holds changes nothing: the index already
+    /// holds what propagating them gives, and a re-analysis of a file for what another file
+    /// changed (its text unchanged) often finds them so. It returns at once, which matters
+    /// when the file shares a large call cycle that the propagation would walk again.
     pub fn update_file(&mut self, mut new_file: FileSummary) -> IncrementalUpdate {
+        new_file.reset_final_facts();
+        if let Some(old) = self.files.get(&new_file.path) {
+            let mut local = old.clone();
+            local.reset_final_facts();
+            if local == new_file {
+                return IncrementalUpdate {
+                    summary_changed: false,
+                    affected_callers: Vec::new(),
+                    changed: Vec::new(),
+                    imports_changed: false,
+                };
+            }
+        }
         let path = new_file.path.clone();
         let old_file = self.files.remove(&path);
         let old_imports = old_file.as_ref().and_then(|f| f.imports());
@@ -4932,7 +4950,6 @@ impl ProjectIndex {
             }
             self.remove_file_links(old);
         }
-        new_file.reset_final_facts();
         // What the callers decided before the edit: the recomputation below reports a function
         // only when its flag differs from that.
         for (func, s) in &mut new_file.functions {

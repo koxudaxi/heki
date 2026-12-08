@@ -675,6 +675,7 @@ impl State {
             total.indexed_files += s.indexed_files;
             total.edited_reanalyses += s.edited_reanalyses;
             total.dependent_reanalyses += s.dependent_reanalyses;
+            total.shared_judgments += s.shared_judgments;
         }
         let latest = (self.last_edited).and_then(|i| self.folders.get(i)?.workspace.as_ref());
         if let Some(s) = latest.map(Workspace::stats) {
