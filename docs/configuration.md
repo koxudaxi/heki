@@ -813,7 +813,10 @@ How a comment is judged:
   ty reads only its own rule names there. A project that runs them and wants comments to name
   their codes allows their own forms (`# pyright: ignore[rule]`, `# ty: ignore[rule]`).
 - One comment may hold several directives (`# type: ignore[misc]  # noqa: E501`). Each is judged
-  alone, and each denied one is a report at its own `#`.
+  alone, and each denied one is a report at its own `#`. A mypy or pyright comment that sets
+  several things holds one directive per setting that relaxes checking:
+  `# mypy: allow-untyped-defs, ignore-missing-imports` is two, each with the flag's name as its
+  code.
 - Only comments count: the same text in a string or a docstring never does. Formatter comments
   (`# fmt: off`, `# isort: skip`) and PEP 484 type comments (`# type: int`) silence no check and
   are not read. So are the comments that turn checking up (`# pyright: strict`, a mypy flag that

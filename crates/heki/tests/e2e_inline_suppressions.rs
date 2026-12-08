@@ -423,6 +423,75 @@ codes = [\"async-blocking-call\"]
     );
 }
 
+/// A file-level comment's codes are the names of the flags and rules it turns off, a mypy flag
+/// written with `_` or `-`. A comment that names no code gets no hint of the codes allowed.
+#[test]
+fn file_level_comments_name_flags_and_rules_as_codes() {
+    let source = "\
+# mypy: allow-untyped-defs, ignore_missing_imports
+# pyright: reportPrivateUsage=false, reportMissingImports=none
+
+
+def f():
+    return 1  # pragma: no cover
+";
+    let tables = "\
+[tool.heki.lint.inline-suppressions]
+
+[[tool.heki.lint.inline-suppressions.allow]]
+tools = [\"mypy\"]
+codes = [\"allow_untyped_defs\"]
+
+[[tool.heki.lint.inline-suppressions.allow]]
+tools = [\"pyright\"]
+codes = [\"reportprivateusage\"]
+
+[[tool.heki.lint.inline-suppressions.allow]]
+scopes = [\"pkg.files:f\"]
+tools = [\"all\"]
+codes = [\"E501\"]
+";
+    let p = project("inline_file_codes", tables, &[("pkg/files.py", source)]);
+    let found = reports(&p);
+    let shown: Vec<(u64, &str, &str, &str)> = (found.iter())
+        .map(|d| {
+            (
+                d["line"].as_u64().unwrap(),
+                d["target"].as_str().unwrap(),
+                d["qualname"].as_str().unwrap(),
+                d["help"].as_str().unwrap(),
+            )
+        })
+        .collect();
+    assert_eq!(
+        shown,
+        [
+            (
+                1,
+                "# mypy: ignore-missing-imports",
+                "<module>",
+                "here only `allow_untyped_defs` is allowed: `# mypy: allow_untyped_defs`"
+            ),
+            (
+                2,
+                "# pyright: reportMissingImports=none",
+                "<module>",
+                "here only `reportprivateusage` is allowed: `# pyright: reportprivateusage=false`"
+            ),
+            (
+                6,
+                "# pragma: no cover",
+                "f",
+                "test the code, or ask a maintainer to allow this comment in `lint.inline-suppressions`"
+            ),
+        ]
+    );
+    assert_eq!(
+        found[0]["message"],
+        "`# mypy: ignore-missing-imports` suppresses type checker errors in the whole file"
+    );
+}
+
 /// A baseline records the comments the configuration denies, so only a new one fails the run,
 /// and the entry of a removed one matches nothing.
 #[test]

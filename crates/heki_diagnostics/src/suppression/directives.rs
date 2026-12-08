@@ -329,7 +329,9 @@ fn read_part(part: &str, place: Place) -> Vec<Found> {
     let text = part.trim_start();
     let one = |found: Option<Found>| found.into_iter().collect();
     if let Some(found) = pylint(part) {
-        return one(found);
+        // pylint finds `pylint:` anywhere, and Ruff reads `# noqa pylint: disable=...` as a
+        // blanket `noqa` with a note: both read the part.
+        return noqa_with_note(text).into_iter().chain(found).collect();
     }
     if let Some(rest) = text.strip_prefix("ruff:") {
         return one(ruff(rest.trim_start(), place));
@@ -754,6 +756,13 @@ mod tests {
             (
                 "x = 1  # pylint: disable=all\n",
                 &[(1, "# pylint: disable=all", Line, 1)],
+            ),
+            (
+                "x = 1  # noqa pylint: disable=W0611\n",
+                &[
+                    (1, "# noqa", Line, 1),
+                    (1, "# pylint: disable=W0611", Line, 1),
+                ],
             ),
             (
                 "x = 1  # kept pylint: skip-file\n",
