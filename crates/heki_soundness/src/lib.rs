@@ -31,6 +31,8 @@ use heki_ir::{BuiltinKind, VarId};
 use rustc_hash::{FxHashMap, FxHashSet};
 use serde::{Deserialize, Serialize};
 use smallvec::SmallVec;
+use std::ops::{Deref, DerefMut};
+use std::rc::Rc;
 
 pub const MAX_JOIN_ALLOC_IDS: usize = 4;
 
@@ -205,23 +207,58 @@ impl ElemKinds {
 /// Invariants kept by the interpreter: `alias_sets[a]` holds every variable whose `points_to`
 /// contains `a` (whether `Unique` or `Shared`), `derived_refs[a]` every variable whose
 /// `derives_from` contains `a`, and all member lists are sorted and free of duplicates.
+///
+/// The fixpoint keeps a state per block entry and exit, and most steps change only a few of
+/// the maps, so a cloned state shares each map with its source until one of them writes to it.
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct FrameState {
-    pub var_type: FxHashMap<VarId, ExactTypeVal>,
-    pub var_unique: FxHashMap<VarId, UniqueState>,
-    pub alias_sets: FxHashMap<AllocId, Vec<VarId>>,
-    pub derived_refs: FxHashMap<AllocId, Vec<VarId>>,
-    pub derives_from: FxHashMap<VarId, SmallVec<[AllocId; 2]>>,
+    pub var_type: CopyOnWrite<FxHashMap<VarId, ExactTypeVal>>,
+    pub var_unique: CopyOnWrite<FxHashMap<VarId, UniqueState>>,
+    pub alias_sets: CopyOnWrite<FxHashMap<AllocId, Vec<VarId>>>,
+    pub derived_refs: CopyOnWrite<FxHashMap<AllocId, Vec<VarId>>>,
+    pub derives_from: CopyOnWrite<FxHashMap<VarId, SmallVec<[AllocId; 2]>>>,
     /// Allocation sites a variable may refer to. Kept when the variable becomes `Shared`, so a
     /// mutation or escape through a shared alias still reaches every object it may name.
-    pub points_to: FxHashMap<VarId, SmallVec<[AllocId; 2]>>,
+    pub points_to: CopyOnWrite<FxHashMap<VarId, SmallVec<[AllocId; 2]>>>,
     /// Contents of each allocated `list` / `tuple` / `set` / `dict` (absent: not allocated on
     /// every path reaching this point).
-    pub alloc_elems: FxHashMap<AllocId, ElemKinds>,
+    pub alloc_elems: CopyOnWrite<FxHashMap<AllocId, ElemKinds>>,
     /// Variables that may hold an object no site of their `points_to` names: on some path
     /// they come from a parameter, an unknown result, or a container element. Facts about the
     /// objects of `points_to` (their elements) do not describe such a variable.
-    pub points_to_incomplete: FxHashSet<VarId>,
+    pub points_to_incomplete: CopyOnWrite<FxHashSet<VarId>>,
+}
+
+/// A value shared by every clone until one of them writes to it: a mutable borrow copies it
+/// first when another clone still holds it. A copy keeps the table layout of its source, so
+/// iteration orders are those of a plain clone.
+#[derive(Debug, Default)]
+pub struct CopyOnWrite<T>(Rc<T>);
+
+impl<T> Clone for CopyOnWrite<T> {
+    fn clone(&self) -> Self {
+        Self(Rc::clone(&self.0))
+    }
+}
+
+impl<T> Deref for CopyOnWrite<T> {
+    type Target = T;
+
+    fn deref(&self) -> &T {
+        &self.0
+    }
+}
+
+impl<T: Clone> DerefMut for CopyOnWrite<T> {
+    fn deref_mut(&mut self) -> &mut T {
+        Rc::make_mut(&mut self.0)
+    }
+}
+
+impl<T: Eq> PartialEq for CopyOnWrite<T> {
+    fn eq(&self, other: &Self) -> bool {
+        Rc::ptr_eq(&self.0, &other.0) || *self.0 == *other.0
+    }
 }
 
 /// Three-valued Proof Obligation status.

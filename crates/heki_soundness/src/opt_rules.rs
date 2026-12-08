@@ -2920,7 +2920,7 @@ impl<'a, 'c> Rules<'a, 'c> {
         };
         collect(st);
         for (b, entry) in cx.entered_blocks(self.an()) {
-            let (out, _) = cx.transfer_block(b, entry, |_, before, _| collect(before));
+            let (out, _) = cx.transfer_block(b, entry, &mut collect, |_, _| {});
             collect(&out);
         }
         // A phi passes it on (the phi's own uses are checked too); a terminator returns,

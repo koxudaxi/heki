@@ -165,7 +165,7 @@ pub(crate) fn join_type(a: &ExactTypeVal, b: &ExactTypeVal) -> ExactTypeVal {
 
 /// Join `other` into `st` (CFG merge).
 pub(crate) fn join_into(st: &mut FrameState, other: &FrameState) {
-    for (v, t) in &other.var_type {
+    for (v, t) in other.var_type.iter() {
         match st.var_type.get_mut(v) {
             Some(cur) => *cur = join_type(cur, t),
             None => {
@@ -173,7 +173,7 @@ pub(crate) fn join_into(st: &mut FrameState, other: &FrameState) {
             }
         }
     }
-    for (v, u) in &other.var_unique {
+    for (v, u) in other.var_unique.iter() {
         match st.var_unique.get_mut(v) {
             Some(cur) => *cur = join_unique(cur, u),
             None => {
@@ -181,25 +181,25 @@ pub(crate) fn join_into(st: &mut FrameState, other: &FrameState) {
             }
         }
     }
-    for (a, members) in &other.alias_sets {
+    for (a, members) in other.alias_sets.iter() {
         let cur = st.alias_sets.entry(*a).or_default();
         for &m in members {
             sorted_insert(cur, m);
         }
     }
-    for (a, members) in &other.derived_refs {
+    for (a, members) in other.derived_refs.iter() {
         let cur = st.derived_refs.entry(*a).or_default();
         for &m in members {
             sorted_insert(cur, m);
         }
     }
-    for (v, bases) in &other.derives_from {
+    for (v, bases) in other.derives_from.iter() {
         allocs_union(st.derives_from.entry(*v).or_default(), bases);
     }
-    for (v, pts) in &other.points_to {
+    for (v, pts) in other.points_to.iter() {
         allocs_union(st.points_to.entry(*v).or_default(), pts);
     }
-    for (a, e) in &other.alloc_elems {
+    for (a, e) in other.alloc_elems.iter() {
         match st.alloc_elems.get_mut(a) {
             Some(cur) => *cur = cur.join(*e),
             None => {
@@ -1726,20 +1726,22 @@ impl<'a> FnCtx<'a> {
         }
     }
 
-    /// Transfer a whole block. `record` sees each instruction with the state before it.
+    /// Transfer a whole block. `before` sees the state before each instruction, `effects` what
+    /// the instruction did.
     pub(crate) fn transfer_block(
         &self,
         bb: BlockId,
         mut st: FrameState,
-        mut record: impl FnMut(usize, &FrameState, &InstEffects),
+        mut before: impl FnMut(&FrameState),
+        mut effects: impl FnMut(usize, &InstEffects),
     ) -> (FrameState, Option<FrameState>) {
         let block = self.f.block(bb);
         let mut exc = block.exc_target.map(|_| st.clone());
         for (i, inst) in block.insts.iter().enumerate() {
             let mut eff = InstEffects::default();
-            let before = st.clone();
+            before(&st);
             self.step(&mut st, bb, i, inst, &mut eff);
-            record(i, &before, &eff);
+            effects(i, &eff);
             if let Some(e) = exc.as_mut() {
                 join_into(e, &st);
             }
@@ -1794,7 +1796,7 @@ impl<'a> FnCtx<'a> {
                 if block_in[bi].as_ref() == Some(&new_in) && out[bi].is_some() {
                     continue;
                 }
-                let (o, e) = self.transfer_block(b, new_in.clone(), |_, _, _| {});
+                let (o, e) = self.transfer_block(b, new_in.clone(), |_| {}, |_, _| {});
                 block_in[bi] = Some(new_in);
                 if out[bi].as_ref() != Some(&o) || exc_out[bi] != e {
                     changed = true;
@@ -1829,11 +1831,16 @@ impl<'a> FnCtx<'a> {
     pub(crate) fn mutations(&self, an: &Analysis) -> FxHashMap<(BlockId, usize), Allocs> {
         let mut out = FxHashMap::default();
         for (b, st) in self.entered_blocks(an) {
-            self.transfer_block(b, st, |i, _, eff| {
-                if !eff.mutated.is_empty() {
-                    out.insert((b, i), eff.mutated.clone());
-                }
-            });
+            self.transfer_block(
+                b,
+                st,
+                |_| {},
+                |i, eff| {
+                    if !eff.mutated.is_empty() {
+                        out.insert((b, i), eff.mutated.clone());
+                    }
+                },
+            );
         }
         out
     }
