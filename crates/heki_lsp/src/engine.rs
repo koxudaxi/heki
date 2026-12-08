@@ -476,14 +476,12 @@ pub struct Workspace {
 /// The final facts of the summaries of a workspace at one time ([`Workspace::mark_summaries`]).
 /// Holding each final summary keeps a later store from changing it in place, so a summary still
 /// held by the index at the same address holds the same facts.
-pub struct SummaryMarks(
-    FxHashMap<
-        PathBuf,
-        (
-            Vec<(FuncKey, std::sync::Arc<heki_effect::EffectSummary>)>,
-            Option<heki_effect::fresh::FreshReturns>,
-        ),
-    >,
+pub struct SummaryMarks(FxHashMap<PathBuf, FileMarks>);
+
+/// The final summaries of the functions of one file, and its fresh returns.
+type FileMarks = (
+    Vec<(FuncKey, std::sync::Arc<heki_effect::EffectSummary>)>,
+    Option<heki_effect::fresh::FreshReturns>,
 );
 
 /// When [`Workspace::refresh_all`] stops: a run that can analyze the project from scratch
@@ -1151,7 +1149,6 @@ impl Workspace {
         let (env, index) = (&ws.env, &ws.index);
         let project_shared =
             ProjectShared::restored(shared, &env.cfg, &env.kb, index, &ws.selection, &extras);
-        drop(extras);
         ws.project_shared = project_shared.ok_or(EngineError::Restore)?;
         for (path, check) in checks {
             let RestoredCheck {

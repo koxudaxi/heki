@@ -2585,14 +2585,17 @@ pub(crate) fn hook_places(indexed: &Indexed) -> Vec<HookPlace> {
     })
 }
 
+/// The line, column, and innermost function of each note of a file, in the order of the notes.
+type Places = Vec<(u32, u32, String)>;
+
 /// What a note's place takes of the file it is in: its text and IR.
-pub(crate) type PlaceOf<'p> = dyn FnMut(&str, &heki_ir::ModuleIr) -> Vec<(u32, u32, String)> + 'p;
+pub(crate) type PlaceOf<'p> = dyn FnMut(&str, &heki_ir::ModuleIr) -> Places + 'p;
 
 /// [`hook_places`] over `index`, whose files `with_file` gives: it calls the function it is
 /// given with the text and IR of the file at a path, and `None` for a file it does not have.
 pub(crate) fn hook_places_in(
     index: &heki_effect::ProjectIndex,
-    with_file: &dyn Fn(&Path, &mut PlaceOf<'_>) -> Option<Vec<(u32, u32, String)>>,
+    with_file: &dyn Fn(&Path, &mut PlaceOf<'_>) -> Option<Places>,
 ) -> Vec<HookPlace> {
     let notes = heki_rules::attr_hook_notes(index);
     let mut paths: Vec<&Path> = notes.iter().map(|n| n.path.as_path()).collect();

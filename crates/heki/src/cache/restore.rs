@@ -383,7 +383,8 @@ pub(crate) fn warm(run: &WarmRun<'_>, sources: &mut ProjectSources) -> Result<Fi
     });
     let functions = checks.values().map(|c| c.functions).sum();
     let (mut diags, mut withheld) = (Vec::new(), Vec::new());
-    let mut units: FxHashMap<PathBuf, (usize, Vec<[Option<String>; 2]>)> = FxHashMap::default();
+    // The functions and the imported names of each file.
+    let mut units = FxHashMap::default();
     for (path, check) in checks {
         diags.extend(check.diags);
         withheld.extend(check.withheld);
