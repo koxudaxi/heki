@@ -1125,6 +1125,13 @@ impl FunctionSelector {
         self.keys.source.as_ref().is_some_and(|s| s.moved(project))
     }
 
+    /// Read the rows of the table's source against `project`, unless they were read.
+    pub(crate) fn read_rows(&self, project: &ProjectDecls) {
+        if let Some(source) = &self.keys.source {
+            source.named(project);
+        }
+    }
+
     pub(crate) fn new(
         table: &FunctionTable,
         sources: Option<&BTreeMap<String, SourceTable>>,

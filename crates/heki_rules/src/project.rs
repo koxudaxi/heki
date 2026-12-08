@@ -1604,6 +1604,21 @@ impl ProjectSources {
         })
     }
 
+    /// The project's configuration with its catalogs, as [`Self::parse`] gives the project it
+    /// parses, without parsing a file.
+    pub fn env_with_catalogs(&self) -> Result<ProjectEnv, ProjectError> {
+        let env = &self.env;
+        Ok(ProjectEnv {
+            root: env.root.clone(),
+            config_file: env.config_file.clone(),
+            cfg: env.cfg.clone(),
+            runtime: env.runtime,
+            layout: env.layout.clone(),
+            python: env.python.clone(),
+            catalogs: env.catalogs()?,
+        })
+    }
+
     /// Parse the captured text, including when a file on disk has since changed.
     pub fn parse(self) -> Result<Project, ProjectError> {
         let catalogs = self.env.catalogs()?;
@@ -1801,18 +1816,8 @@ impl Project {
     /// the import statements of each file, and the by-name imports of `index`
     /// ([`imported_by_name`]) when it holds the import facts ([`OptInFacts::imports`]).
     pub fn import_candidates(&self, index: &ProjectIndex) -> Vec<[Option<String>; 2]> {
-        let by_name = |file: &ParsedFile| {
-            (index.files.get(&file.path))
-                .and_then(heki_effect::FileSummary::imports)
-                .into_iter()
-                .flat_map(imported_by_name)
-        };
-        self.files
-            .iter()
-            .flat_map(|file| imported_modules(file).chain(by_name(file)))
-            .collect::<std::collections::BTreeSet<_>>()
-            .into_iter()
-            .collect()
+        let files = (self.files.iter()).map(|file| (file.path.as_path(), imported_modules(file)));
+        import_candidates_of(files, index)
     }
 
     pub fn inputs(&self) -> Vec<ModuleInput<'_>> {
@@ -1845,6 +1850,12 @@ impl Project {
         project_declarations(&self.inputs(), &self.unread, &self.env.kb)
     }
 
+    /// [`Self::declarations`], with what their pass 1 holds besides the completed ones
+    /// ([`ProjectDeclarations::take_pass1`]).
+    pub fn declarations_keeping_pass1(&self) -> ProjectDeclarations {
+        heki_effect::project_declarations_keeping_pass1(&self.inputs(), &self.unread, &self.env.kb)
+    }
+
     /// The index of the project's files with `facts`.
     pub fn index(&self, facts: IndexFacts) -> ProjectIndex {
         self.index_declared(facts, &self.declarations())
@@ -1870,6 +1881,29 @@ impl Project {
             facts.opt_in,
         )
     }
+}
+
+/// [`Project::import_candidates`] of the files `imported` lists, each with the modules its import
+/// statements may load ([`imported_modules`]).
+pub fn import_candidates_of<'f, I>(
+    imported: impl IntoIterator<Item = (&'f Path, I)>,
+    index: &ProjectIndex,
+) -> Vec<[Option<String>; 2]>
+where
+    I: IntoIterator<Item = [Option<String>; 2]>,
+{
+    let by_name = |path: &Path| {
+        (index.files.get(path))
+            .and_then(heki_effect::FileSummary::imports)
+            .into_iter()
+            .flat_map(imported_by_name)
+    };
+    imported
+        .into_iter()
+        .flat_map(|(path, modules)| modules.into_iter().chain(by_name(path)))
+        .collect::<std::collections::BTreeSet<_>>()
+        .into_iter()
+        .collect()
 }
 
 /// Which facts an index holds besides those the selected rules read.
@@ -1968,6 +2002,9 @@ pub struct Indexed {
 pub struct KeptState {
     /// The judgments the checks of this index share, kept past them.
     pub shared: crate::ProjectShared,
+    /// Pass 1 of the declarations where it is not the projection of the completed ones
+    /// ([`ProjectDeclarations::take_pass1`]).
+    pub pass1: Vec<(String, Arc<heki_effect::resolver::ModuleDecls>)>,
 }
 
 impl Indexed {
@@ -2024,11 +2061,14 @@ impl Indexed {
         snapshot: Option<SummarySnapshot>,
         facts: Facts,
     ) -> Result<Self, RuleConfigError> {
-        let built = Self::build(project, selection, snapshot, facts)?;
+        let mut declarations = project.declarations_keeping_pass1();
+        let pass1 = declarations.take_pass1();
+        let built = Self::build_declared(project, selection, snapshot, facts, &declarations)?;
         Ok(Self {
             allowance_uses: built.allowance_uses.map(AllowanceUses::attributed),
             kept: Some(KeptState {
                 shared: crate::ProjectShared::default(),
+                pass1,
             }),
             ..built
         })

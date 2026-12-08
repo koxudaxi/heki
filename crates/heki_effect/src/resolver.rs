@@ -11124,6 +11124,43 @@ impl DeclPasses {
         }
     }
 
+    /// Both passes from the completed declarations of every module, in the order [`Self::new`]
+    /// takes them, with pass 1 from `pass1` where it holds the module's ([`Self::pass1_differing`])
+    /// and projected from the completed ones elsewhere.
+    pub fn of_passes(
+        completed: impl IntoIterator<Item = Arc<ModuleDecls>>,
+        pass1: &FxHashMap<String, Arc<ModuleDecls>>,
+    ) -> Self {
+        let completed: Vec<Arc<ModuleDecls>> = completed.into_iter().collect();
+        let structural = completed.iter().map(|d| match pass1.get(&d.module_name) {
+            Some(held) => Arc::clone(held),
+            None => Arc::new(d.structural()),
+        });
+        Self {
+            structural: ProjectDecls::new(structural),
+            completed: ProjectDecls::new(completed),
+        }
+    }
+
+    /// The modules whose pass 1 is not the projection of their completed declarations
+    /// ([`ModuleDecls::structural`]), with that pass 1: what [`Self::of_passes`] needs besides the
+    /// completed declarations to make these passes again.
+    pub fn pass1_differing(&self) -> Vec<(String, Arc<ModuleDecls>)> {
+        let modules = (self.structural.modules.keys())
+            .filter_map(|name| Some((name.clone(), self.pass1_of(name)?)));
+        let mut out: Vec<(String, Arc<ModuleDecls>)> = modules.collect();
+        out.sort_unstable_by(|a, b| a.0.cmp(&b.0));
+        out
+    }
+
+    /// Pass 1 of the module `name`, when it is not the projection of its completed
+    /// declarations.
+    pub fn pass1_of(&self, name: &str) -> Option<Arc<ModuleDecls>> {
+        let pass1 = self.structural.modules.get(name)?;
+        let completed = self.completed.module(name)?;
+        (completed.structural() != **pass1).then(|| Arc::clone(pass1))
+    }
+
     /// The declarations summaries and rules resolve names through.
     pub fn completed(&self) -> &ProjectDecls {
         &self.completed

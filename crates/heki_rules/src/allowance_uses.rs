@@ -498,6 +498,15 @@ impl AllowanceUses {
         Some(out)
     }
 
+    /// Forget the slots `judged` marked ([`Self::marked_by`]), when the marks are attributed:
+    /// the judgment is made again, and only its new marks are its own.
+    pub fn forget(&self, judged: &Judgment) {
+        if let Some(attribution) = &self.attribution {
+            let mut by = (attribution.0.lock()).unwrap_or_else(std::sync::PoisonError::into_inner);
+            by.remove(&Some(judged.clone()));
+        }
+    }
+
     /// The marks of `key` of the contract at `contract` of `kind`.
     fn key(&self, kind: &str, contract: usize, key: &str) -> EntryMarks {
         let found =
@@ -537,18 +546,29 @@ impl AllowanceUses {
 
     /// The entries no access used, by contract kind, contract, key, and position.
     pub fn unused(&self, config: &HekiConfig) -> Vec<UnusedAllowance> {
+        let marked = self.marked().into_iter().collect();
+        self.unused_of(config, &marked)
+    }
+
+    /// [`Self::unused`] when the slots `marked` are the marks of the run ([`Self::marked_by`] of
+    /// its judgments).
+    pub fn unused_of(
+        &self,
+        config: &HekiConfig,
+        marked: &rustc_hash::FxHashSet<u32>,
+    ) -> Vec<UnusedAllowance> {
         let sources = &config.sources;
         let mut out = Vec::new();
         for c in contracts(config) {
             let kind = c.kind.kind;
             for (&key, entries) in c.kind.keys.iter().zip(c.lists) {
                 // A contract that does not judge its allowances, or an empty key, has no marks.
-                let EntryMarks(Some(KeyRef { marks, .. })) = self.key(kind, c.index, key) else {
+                let EntryMarks(Some(KeyRef { marks, first, .. })) = self.key(kind, c.index, key)
+                else {
                     continue;
                 };
-                let unmarked =
-                    (marks.iter().enumerate()).filter(|(_, m)| !m.load(Ordering::Relaxed));
-                for (position, _) in unmarked {
+                let unmarked = (0..marks.len()).filter(|i| !marked.contains(&(first + *i as u32)));
+                for position in unmarked {
                     let defined = sources.entry_at(kind, c.index, key, position);
                     out.push(UnusedAllowance {
                         kind: kind.to_owned(),
