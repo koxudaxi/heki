@@ -2171,7 +2171,8 @@ reach = "all"
 /// With `unresolved = "report"`, an import whose module heki cannot name may break
 /// `entry-packages` when it may load a module below an entry package (`IMP202`): a name under
 /// the package, a name that may be the package or a module below it. A name that starts outside
-/// every entry package, and any import of a test module, may not.
+/// every entry package, and any import of a test module, may not. Two contracts that may both be
+/// broken by one import give one report.
 #[test]
 fn entry_packages_judge_imports_heki_cannot_name() {
     let p = project(
@@ -2207,7 +2208,6 @@ def load(name: str, flag: bool) -> object:
         reports(&p),
         [
             "app/shipping/loader.py:5 IMP202 load app.billing.*",
-            "app/shipping/loader.py:6 IMP202 load app.*",
             "app/shipping/loader.py:6 IMP202 load app.*",
             "app/shipping/loader.py:8 IMP202 load app.billing|app.billing.charges",
         ]
