@@ -1452,7 +1452,7 @@ fn strict_findings_are_counted_by_the_ratchet_baseline() {
     ]);
     assert_eq!(code, 1, "{stdout}");
     assert!(
-        stdout.contains("MUT205 [heuristic] `touch` writes `name`"),
+        stdout.contains("MUT205 [warning, heuristic] `touch` writes `name`"),
         "{stdout}"
     );
 

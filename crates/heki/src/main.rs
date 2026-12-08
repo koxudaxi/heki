@@ -274,8 +274,10 @@ struct CheckArgs {
     #[command(flatten)]
     analysis: AnalysisArgs,
     /// Exit with code 1 on reports of this severity or higher: `error` (the default), or
-    /// `warning` to fail on warnings too (`lint.fail-on`). A heuristic report counts as a
-    /// warning. A report of a contract with `fail = true` fails the run at either.
+    /// `warning` to fail on warnings too (`lint.fail-on`). A heuristic report is a warning unless
+    /// `lint.severity` sets its rule's severity or the configuration makes it fail (`lint.fail`,
+    /// or a contract with `fail = true`), which makes it an error. A report of a contract with
+    /// `fail = true` fails the run at either.
     #[arg(long, value_enum)]
     fail_on: Option<SeverityArg>,
     /// What to do with a path given to report on (`--touched`, a file among PATHS) that names no

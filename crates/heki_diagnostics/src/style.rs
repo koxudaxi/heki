@@ -120,9 +120,9 @@ impl Stylesheet {
         paint(self.dim, text)
     }
 
-    /// The count part of a summary line: `1 error(s), 2 warning(s)`, each in the color of its
-    /// severity, a severity without reports left out.
-    pub fn severity_counts(&self, errors: usize, warnings: usize) -> String {
+    /// The count part of a summary line: `1 error(s)`, `2 warning(s)`, joined by `sep`, each in
+    /// the color of its severity, a severity without reports left out.
+    pub fn severity_counts(&self, errors: usize, warnings: usize, sep: &str) -> String {
         [(Severity::Error, errors), (Severity::Warning, warnings)]
             .into_iter()
             .filter(|&(_, n)| n > 0)
@@ -131,7 +131,7 @@ impl Stylesheet {
                 paint(self.severity(severity), text).to_string()
             })
             .collect::<Vec<_>>()
-            .join(", ")
+            .join(sep)
     }
 
     /// `rows` as aligned lines: each column as wide as its widest cell, two spaces between

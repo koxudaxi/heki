@@ -122,7 +122,7 @@ fn each_module_of_a_cycle_imported_first_fails_at_the_other() {
         ]
     );
     let found = diagnostics(&p);
-    assert_eq!(found[1]["severity"], "error");
+    assert_eq!(found[1]["severity"], "warning");
     assert_eq!(found[1]["certainty"], "heuristic");
     assert_eq!(
         found[1]["message"],

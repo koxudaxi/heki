@@ -22,7 +22,7 @@ text{font-family:ui-monospace, SFMono-Regular, Menlo, Consolas, "Liberation Mono
 <text y="152" xml:space="preserve"><tspan x="18" textLength="27" class="b f12">7 |</tspan><tspan x="45" textLength="441">     headers["Authorization"] = f"Bearer {token}"</tspan></text>
 <text y="173" xml:space="preserve"><tspan x="36" textLength="9" class="b f12">|</tspan><tspan x="90" textLength="9" class="b f9">^</tspan></text>
 <text y="194" xml:space="preserve"><tspan x="36" textLength="9" class="b f12">=</tspan><tspan x="54" textLength="36" class="b f14">help</tspan><tspan x="90" textLength="333">: change a copy (`dict(...)`) instead</tspan></text>
-<text y="236" xml:space="preserve"><tspan x="18" textLength="252" class="b">Found 1 bug(s) in 2 file(s):</tspan><tspan x="279" textLength="90" class="b f9">1 error(s)</tspan><tspan x="369" textLength="9">.</tspan></text>
+<text y="236" xml:space="preserve"><tspan x="18" textLength="45" class="b">Found</tspan><tspan x="72" textLength="90" class="b f9">1 error(s)</tspan><tspan x="162" textLength="126"> in 2 file(s).</tspan></text>
 <text y="278" xml:space="preserve"><tspan x="18" textLength="54" class="b f1">MUT114</tspan><tspan x="72" textLength="234">  cached-result-mutation  </tspan><tspan x="306" textLength="144" class="d">heki rule MUT114</tspan></text>
 <text y="299" xml:space="preserve"><tspan x="18" textLength="495" class="d">https://heki.koxudaxi.dev/rules/cached-result-mutation/</tspan></text>
 </svg>

@@ -2,7 +2,7 @@
 
 # CLI Reference
 
-Exit codes: `0` no diagnostic that fails the run (warnings and heuristic reports are reported without failing it), `1` an exact `error` diagnostic, or any diagnostic with `--fail-on warning` (`lint.fail-on`), among the Ratchet regressions when a baseline is used (or a refused `--update-baseline`, or pending `--diff` changes), `2` configuration / I/O errors.
+Exit codes: `0` no diagnostic that fails the run (warnings are reported without failing it, and a heuristic report is a warning unless the configuration makes it fail), `1` an `error` diagnostic, or any diagnostic with `--fail-on warning` (`lint.fail-on`), among the Ratchet regressions when a baseline is used (or a refused `--update-baseline`, or pending `--diff` changes), `2` configuration / I/O errors.
 
 A file that cannot be read or does not parse does not stop the run: `heki check` checks and reports the other files. A file that does not parse or decode is a report of its own, `invalid-syntax` (an exact `error`). A file that cannot be read is an error of the run, which exits with `2`, also when it reports diagnostics. A run over given files (file PATHS, or `--touched`) reports and fails on only the errors of those files, as it does with diagnostics, and names the other files it could not analyze in a note. A file that does not parse cannot run either, so nothing it would do is assumed; a name in its module resolves to nothing, while a module below it that parses (`pkg.users` below a `pkg/__init__.py` that does not) is still known. GitHub output writes a file that cannot be read as an `error` annotation, and SARIF output lists it as an `error` notification of a run that did not execute successfully (`invocations[0].toolExecutionNotifications`, `executionSuccessful: false`). `heki recommend`, `heki inspect`, `heki dump-open-premises`, `heki snapshot`, `heki assumptions`, and `heki dump-recommend-facts` name a file that does not parse by its report on stderr and go on as without it. `heki snapshot --write` writes nothing while such a file would leave its records out.
 
@@ -49,7 +49,7 @@ Documentation:
 
 Exit codes:
   0  no diagnostic fails the run
-  1  a diagnostic at the `fail-on` severity (an exact `error` by default; a heuristic one counts as a `warning`), a report of a contract with `fail = true`, a refused `--update-baseline`, or pending `--diff` changes
+  1  a diagnostic at the `fail-on` severity (an `error` by default, and a heuristic report is a `warning` unless `lint.severity` sets its rule's severity or the configuration makes it fail with `lint.fail` or a contract with `fail = true`, in which case it is an `error`), a report of a contract with `fail = true`, a refused `--update-baseline`, or pending `--diff` changes
   2  a configuration, path, or read error; the error says what to do and links the documentation
 
 Examples:
@@ -141,7 +141,7 @@ Options:
           Find no environment (`library-types.discover-python = false`)
 
       --fail-on <FAIL_ON>
-          Exit with code 1 on reports of this severity or higher: `error` (the default), or `warning` to fail on warnings too (`lint.fail-on`). A heuristic report counts as a warning. A report of a contract with `fail = true` fails the run at either
+          Exit with code 1 on reports of this severity or higher: `error` (the default), or `warning` to fail on warnings too (`lint.fail-on`). A heuristic report is a warning unless `lint.severity` sets its rule's severity or the configuration makes it fail (`lint.fail`, or a contract with `fail = true`), which makes it an error. A report of a contract with `fail = true` fails the run at either
           
           [possible values: error, warning]
 
@@ -222,7 +222,7 @@ Documentation:
 
 Exit codes:
   0  no diagnostic fails the run
-  1  a diagnostic at the `fail-on` severity (an exact `error` by default; a heuristic one counts as a `warning`), a report of a contract with `fail = true`, a refused `--update-baseline`, or pending `--diff` changes
+  1  a diagnostic at the `fail-on` severity (an `error` by default, and a heuristic report is a `warning` unless `lint.severity` sets its rule's severity or the configuration makes it fail with `lint.fail` or a contract with `fail = true`, in which case it is an `error`), a report of a contract with `fail = true`, a refused `--update-baseline`, or pending `--diff` changes
   2  a configuration, path, or read error; the error says what to do and links the documentation
 
 Examples:

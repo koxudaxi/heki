@@ -5,6 +5,7 @@
 //! contracts ([`Diagnostic::contract_locations`]).
 
 use crate::contracts::contract_table_of_rule;
+use crate::find_rule;
 use crate::selection::RuleSelection;
 use heki_diagnostics::{ContractLocation, Diagnostic, EntryContract};
 use heki_env::{BaselineMode, DefinedAt, HekiConfig};
@@ -70,8 +71,9 @@ pub fn entry_contracts(config: &HekiConfig) -> impl Fn(&Diagnostic) -> Vec<Entry
     }
 }
 
-/// Mark the reports that fail the run by the configuration or that a baseline never holds, and
-/// give each contract report the places of its contracts. Run once the reports of a project are
+/// Mark the reports that fail the run by the configuration or that a baseline never holds, give
+/// each contract report the places of its contracts, and set the final severity of each report
+/// ([`crate::RuleMeta::report_severity`]). Run once the reports of a project and their tiers are
 /// final: a report standing for several contracts fails the run, or stays out of a baseline,
 /// when one of them says so, and points at each.
 pub(crate) fn add_contract_facts(
@@ -90,20 +92,33 @@ pub(crate) fn add_contract_facts(
         .collect();
     for d in diags {
         d.fails_run_by_config = selection.fails_run(&d.rule_code);
-        let Some(kind) = contract_table_of_rule(&d.rule_code) else {
-            continue;
-        };
-        let k = kinds
-            .iter()
-            .position(|c| *c == kind)
-            .expect("a contract kind");
-        if let Some(stances) = &stances[k] {
-            let of = |c: &u32| stances.get(*c as usize).copied();
-            d.fails_run_by_config |= d.contracts.iter().filter_map(of).any(|s| s.fails);
-            d.baseline_never = d.contracts.iter().filter_map(of).any(|s| s.never_baselined);
+        if let Some(kind) = contract_table_of_rule(&d.rule_code) {
+            add_contract_stances(config, kind, &stances, d);
         }
-        d.contract_locations = contract_locations(config, kind, d);
+        // A report no rule makes (a suppression comment) keeps the severity it was made with.
+        if let Some(rule) = find_rule(&d.rule_code) {
+            d.severity = rule.report_severity(config, d.certainty, d.fails_run_by_config);
+        }
     }
+}
+
+/// The facts the contracts of `kind` give the report `d` of a contract rule: whether one fails
+/// the run or keeps it out of a baseline, and where they are defined.
+fn add_contract_stances(
+    config: &HekiConfig,
+    kind: &str,
+    stances: &[Option<Vec<Stance>>],
+    d: &mut Diagnostic,
+) {
+    let k = (HekiConfig::CONTRACT_KEYS.iter())
+        .position(|c| *c == kind)
+        .expect("a contract kind");
+    if let Some(stances) = &stances[k] {
+        let of = |c: &u32| stances.get(*c as usize).copied();
+        d.fails_run_by_config |= d.contracts.iter().filter_map(of).any(|s| s.fails);
+        d.baseline_never = d.contracts.iter().filter_map(of).any(|s| s.never_baselined);
+    }
+    d.contract_locations = contract_locations(config, kind, d);
 }
 
 /// Where the configuration defines the contracts of `d`, of `kind`: each contract, then the

@@ -323,8 +323,8 @@ pub struct ReportsNow {
     /// With a baseline: the reports it allows, and the regressions `heki check` prints.
     pub baseline: Option<BaselineSplit>,
     /// The reports `heki check` judges, those shown or with a baseline the regressions, that
-    /// make it fail (exit code 1) at the configuration's `fail-on`: the exact errors, or every
-    /// one at `fail-on = "warning"`.
+    /// make it fail (exit code 1) at the configuration's `fail-on`: the errors, or every one at
+    /// `fail-on = "warning"`.
     pub failing: usize,
     /// Of the exact reports of a bug `heki check` judges now, the one naming the fewest other
     /// places, which the text names.

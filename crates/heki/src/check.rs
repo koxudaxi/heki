@@ -12,10 +12,10 @@ use crate::{AnalysisArgs, CheckArgs, OutputFormat, SnapshotArgs};
 use anyhow::{Result, bail};
 use heki_ast::LineIndex;
 use heki_diagnostics::{
-    BaselineKey, BaselineUpgrade, BaselineVersion, Cell, Consequence, CountUnit, Diagnostic,
-    Groups, KeyCounts, NoticeKind, RatchetBaseline, RatchetComparison, Regression, Release,
-    RunNotice, StaleEntry, Stylesheet, Tally, TextEdit, UpgradeCause, baseline_contracts,
-    baseline_counts, fix_python_source, github_escape, path_bytes, path_text, render, unified_diff,
+    BaselineKey, BaselineUpgrade, BaselineVersion, Cell, Certainty, CountUnit, Diagnostic, Groups,
+    KeyCounts, NoticeKind, RatchetBaseline, RatchetComparison, Regression, Release, RunNotice,
+    StaleEntry, Stylesheet, Tally, TextEdit, UpgradeCause, baseline_contracts, baseline_counts,
+    fix_python_source, github_escape, path_bytes, path_text, render, unified_diff,
 };
 use heki_effect::ProjectIndex;
 use heki_env::problem::INVALID_SYNTAX;
@@ -1907,37 +1907,8 @@ fn report(
         args.output_format,
         OutputFormat::Full | OutputFormat::Concise
     );
-    // The full format lists the bugs first, then the possible bugs and the improvements under
-    // their own headings. The concise format (one line per report, which scripts read) and the
-    // formats programs read keep the report order.
-    let grouped = matches!(args.output_format, OutputFormat::Full);
-    let list_rank = |d: &Diagnostic| match (d.is_improvement(), d.is_possible_bug()) {
-        (true, _) => 2,
-        (_, true) => 1,
-        _ => 0,
-    };
-    let (possible_from, improved_from) = if grouped {
-        diags.sort_by_key(list_rank);
-        (
-            diags.partition_point(|d| list_rank(d) < 1),
-            diags.partition_point(|d| list_rank(d) < 2),
-        )
-    } else {
-        (diags.len(), diags.len())
-    };
-    let format = format_of(args.output_format, fail_on);
-    let (bugs, rest) = diags.split_at(possible_from);
-    let (possible, improved) = rest.split_at(improved_from - possible_from);
-    print!("{}", render(bugs, &notices, format, styles, &source_line));
-    for (part, heading) in [
-        (possible, POSSIBLE_BUGS_HEADING),
-        (improved, IMPROVEMENTS_HEADING),
-    ] {
-        if !part.is_empty() {
-            print!("{}", list_heading(heading, styles));
-            print!("{}", render(part, &notices, format, styles, &source_line));
-        }
-    }
+    let format = format_of(args.output_format);
+    print!("{}", render(&diags, &notices, format, styles, &source_line));
     let passed = diags.is_empty() && errors.is_empty() && !failed && touched.is_none();
     let notes = stderr_styles(args.color);
     if text {
@@ -1998,7 +1969,7 @@ fn report(
 
 /// Add to `diags`, in report order, the reports of the files of `errors` that do not parse or
 /// decode ([`FileError::diagnostic`]): a baseline then records them, and they fail the run as
-/// the exact errors they are.
+/// the errors they are.
 pub(crate) fn add_file_reports(diags: &mut Vec<Diagnostic>, errors: &[FileError]) {
     for report in errors.iter().filter_map(FileError::diagnostic) {
         let at = diags.partition_point(|d| d.sort_key() <= report.sort_key());
@@ -2351,17 +2322,15 @@ fn summary(
         "diagnostic(s)"
     };
     let found = diags.len();
-    let improvements = diags.iter().filter(|d| d.is_improvement()).count();
-    let possible = diags.iter().filter(|d| d.is_possible_bug()).count();
-    let bugs = (diags.iter())
-        .filter(|d| d.consequence.is_some_and(Consequence::is_bug) && !d.is_possible_bug())
+    let count = |severity| diags.iter().filter(|d| d.severity == severity).count();
+    let (error_count, warning_count) = (count(Severity::Error), count(Severity::Warning));
+    let heuristic = (diags.iter())
+        .filter(|d| d.certainty == Certainty::Heuristic)
         .count();
-    let counts = found_counts(
-        bugs,
-        possible,
-        improvements,
-        found - bugs - possible - improvements,
-    );
+    let heuristic = match heuristic {
+        0 => String::new(),
+        n => format!(" ({n} heuristic)"),
+    };
     let checked = files + unparsed;
     let scope = match touched.filter(|_| baseline.is_none()) {
         None => format!("in {checked} file(s)"),
@@ -2375,78 +2344,45 @@ fn summary(
             ),
             _ => format!("{checked_rules}: no reports."),
         },
-        // Only improvements: the line says what was checked, as a run with no report does.
-        (found, 0, false, None) if baseline.is_none() && improvements == found => {
-            format!("{checked_rules}: no bugs, {improvements} improvement(s).")
+        // Only warnings: the line says what was checked, as a run with no report does.
+        (_, 0, false, None) if baseline.is_none() && error_count == 0 => {
+            format!("{checked_rules}: no errors, {warning_count} warning(s){heuristic}.")
         }
         (0, 0, false, Some(_)) if baseline.is_some() => format!("No Ratchet regressions {scope}."),
         (0, 0, false, Some(touched)) => format!(
             "No reports in or through {touched} touched file(s) ({files} file(s) analyzed)."
         ),
         (0, 0, true, _) => format!("Found 0 {what} {scope}; the errors above fail the run."),
+        (0, errors, failed, _) => {
+            let notices = if failed {
+                ", and the errors above fail the run"
+            } else {
+                ""
+            };
+            format!("Found 0 {what} {scope}; {errors} file(s) could not be analyzed{notices}.")
+        }
         (found, errors, _, _) => {
             let unanalyzed = match errors {
                 0 => String::new(),
                 n => format!("; {n} file(s) could not be analyzed"),
             };
-            let found = match baseline {
-                Some(_) => format!("Found {found} {what} {scope} ({counts}):"),
-                None => format!("Found {counts} {scope}:"),
+            let line = match baseline {
+                Some(_) => format!(
+                    "{} {}{heuristic}{unanalyzed}.",
+                    styles.heading(format!("Found {found} {what} {scope}:")),
+                    styles.severity_counts(error_count, warning_count, ", "),
+                ),
+                None => format!(
+                    "{} {} {scope}{heuristic}{unanalyzed}.",
+                    styles.heading("Found"),
+                    styles.severity_counts(error_count, warning_count, " and "),
+                ),
             };
-            let line = format!(
-                "{} {}{unanalyzed}.",
-                styles.heading(found),
-                styles.severity_counts(
-                    diags
-                        .iter()
-                        .filter(|d| d.severity == Severity::Error)
-                        .count(),
-                    diags
-                        .iter()
-                        .filter(|d| d.severity == Severity::Warning)
-                        .count(),
-                )
-            );
             eprintln!("{line}");
             return;
         }
     };
     eprintln!("{}", styles.heading(line));
-}
-
-/// The reports of the summary's first line, by class: `bugs`, `possible` bugs (heuristic
-/// reports of a bug rule, [`Diagnostic::is_possible_bug`]), `improvements`
-/// ([`Diagnostic::is_improvement`]), and `others`, the reports of no rule. With only
-/// improvements, it says there is no bug.
-fn found_counts(bugs: usize, possible: usize, improvements: usize, others: usize) -> String {
-    let mut parts = Vec::new();
-    if bugs > 0 {
-        parts.push(format!("{bugs} bug(s)"));
-    } else if possible == 0 && improvements > 0 {
-        parts.push("no bugs".to_owned());
-    }
-    if possible > 0 {
-        parts.push(format!("{possible} possible bug(s)"));
-    }
-    if improvements > 0 {
-        parts.push(format!("{improvements} improvement(s)"));
-    }
-    if others > 0 || parts.is_empty() {
-        let other = if parts.is_empty() { "" } else { "other " };
-        parts.push(format!("{others} {other}report(s)"));
-    }
-    match parts.split_last() {
-        Some((last, init)) if !init.is_empty() => format!("{} and {last}", init.join(", ")),
-        _ => parts.concat(),
-    }
-}
-
-const POSSIBLE_BUGS_HEADING: &str = "Possible bugs: heki has not shown that they hold";
-const IMPROVEMENTS_HEADING: &str = "Improvements: slower code that computes the right result";
-
-/// The heading the full format prints above a later class of reports.
-fn list_heading(heading: &str, styles: &Stylesheet) -> String {
-    format!("{}\n\n", styles.heading(heading))
 }
 
 /// The note of a run over touched files without a baseline that leaves out `not_shown` reports
@@ -2545,13 +2481,13 @@ pub(crate) fn finish(format: OutputFormat, errors: &[Problem], code: ExitCode) -
     })
 }
 
-/// `f` as `heki_diagnostics` renders it, `github` with the `fail_on` of the run.
-pub(crate) fn format_of(f: OutputFormat, fail_on: Severity) -> heki_diagnostics::OutputFormat {
+/// `f` as `heki_diagnostics` renders it.
+pub(crate) fn format_of(f: OutputFormat) -> heki_diagnostics::OutputFormat {
     match f {
         OutputFormat::Full => heki_diagnostics::OutputFormat::Full,
         OutputFormat::Concise => heki_diagnostics::OutputFormat::Concise,
         OutputFormat::Json => heki_diagnostics::OutputFormat::Json,
-        OutputFormat::Github => heki_diagnostics::OutputFormat::Github { fail_on },
+        OutputFormat::Github => heki_diagnostics::OutputFormat::Github,
         OutputFormat::Sarif => heki_diagnostics::OutputFormat::Sarif,
     }
 }

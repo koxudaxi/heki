@@ -2731,7 +2731,7 @@ fn a_report_names_where_the_order_is_taken_and_the_calls_to_the_output() {
         components["message"],
         "the order of a set of strings, taken by iterating a set at line 19 in `components`, reaches `json.dumps` (line 23): it changes between runs, as string hashes are randomized per process"
     );
-    assert_eq!(components["severity"], "error");
+    assert_eq!(components["severity"], "warning");
     assert_eq!(components["certainty"], "heuristic");
     let related: Vec<(u64, &str)> = components["related"]
         .as_array()

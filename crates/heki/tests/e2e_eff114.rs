@@ -771,7 +771,7 @@ fn a_report_names_the_clause_the_recursion_and_the_call_in_the_try_body() {
         "`except Exception` takes the `RecursionError` the recursion of `RefWalker._reaches` can raise, and no path through it raises, so `RefWalker.is_circular` goes on with a value instead of the error"
     );
     assert_eq!(circular["target"], "Exception->RefWalker._reaches");
-    assert_eq!(circular["severity"], "error");
+    assert_eq!(circular["severity"], "warning");
     assert_eq!(circular["certainty"], "heuristic");
     assert_eq!(circular["column"], 9);
     assert_eq!(circular["related"][0]["line"], 17);

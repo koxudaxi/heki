@@ -109,8 +109,9 @@ fn codes_that_suppressed_nothing_are_reported_only_when_asked() {
 
     let (_, concise, _) = p.heki(&["check", "--output-format", "concise"]);
     assert!(
-        concise
-            .contains("a.py:6:12: unused-suppression No `EFF101` report on this line to suppress"),
+        concise.contains(
+            "a.py:6:12: unused-suppression [error] No `EFF101` report on this line to suppress"
+        ),
         "{concise}"
     );
 }

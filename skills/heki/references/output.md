@@ -13,7 +13,7 @@ A list of diagnostics. Each one has:
 | `path`, `line`, `column`, `span` | location (byte span in the file) |
 | `rule_code`, `rule_slug`, `severity`, `message` | the finding: `message` is one sentence saying what happens |
 | `certainty` | `exact`, or `heuristic` when a premise of the report's claim can be open, so that it can be wrong about the code ([Rule Precision](https://heki.koxudaxi.dev/precision/)) |
-| `consequence` | what the rule says happens in the code: `bug`, `minor-bug`, or `slowdown`, slower code that computes the right result, which the text output counts and lists apart as an improvement. `null` for a report of no rule (`invalid-syntax`, a report on a suppression comment) |
+| `consequence` | what the rule says happens in the code: `bug`, `minor-bug`, or `slowdown`, slower code that computes the right result. It decides the rule's default severity. `null` for a report of no rule (`invalid-syntax`, a report on a suppression comment) |
 | `help` | what to do about it (`null` when the rule has no advice for the report) |
 | `qualname`, `target` | the function and the object involved |
 | `related` | every hop of the call chain behind the finding |
@@ -26,8 +26,9 @@ A list of diagnostics. Each one has:
 
 `severity` is `error` for a bug that can be critical (a wrong result, an exception, a lost
 update, a deadlock, an event loop held up for every other task, a broken contract) and `warning`
-for slower code or a bug that is rarely harmful. Only an exact `error` fails the run by default:
-a heuristic report counts as a warning.
+for slower code or a bug that is rarely harmful. A heuristic report is a `warning` unless
+`lint.severity` names its rule, and a report of a contract with `fail = true` or of a rule
+`lint.fail` lists is an `error`. An `error` fails the run.
 
 ## `heki inspect --output-format json` (experimental)
 

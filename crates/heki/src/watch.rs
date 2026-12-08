@@ -234,7 +234,7 @@ impl Watcher<'_> {
             render(
                 &all,
                 &failures,
-                crate::check::format_of(self.args.output_format, fail_on),
+                crate::check::format_of(self.args.output_format),
                 self.styles,
                 &|path: &std::path::Path, line| lines.line(&base.join(path), line)
             )

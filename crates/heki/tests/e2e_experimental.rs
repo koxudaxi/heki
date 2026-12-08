@@ -175,7 +175,8 @@ fn docs_check_fails_on_a_stale_example_image() {
     assert!(
         image.contains(r#"class="b f1">MUT114</tspan>"#)
             && image.matches(r#"class="b f9">error</tspan>"#).count() == 1
-            && image.contains(">Found 1 bug(s) in 2 file(s):</tspan>"),
+            && image.contains(r#"class="b f9">1 error(s)</tspan>"#)
+            && image.contains("> in 2 file(s).</tspan>"),
         "{image}"
     );
     assert_eq!(docs.build_docs(&["--check"]).0, 0);

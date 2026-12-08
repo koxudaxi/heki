@@ -165,7 +165,7 @@ fn each_rule_reports_its_imports_in_a_src_layout() {
     );
     let found = diagnostics(&p);
     assert_eq!(found[0]["certainty"], "heuristic");
-    assert_eq!(found[0]["severity"], "error");
+    assert_eq!(found[0]["severity"], "warning");
     let (message, related) = report_at(&p, "src/acme/cache.py");
     assert_eq!(
         message,

@@ -569,11 +569,11 @@ pub fn checked_line(
 }
 
 /// The note for the `count` reports a run shows (`which` names them) that `heki check` does not
-/// fail on at `fail-on = "error"`: warnings, and heuristic reports, which count as warnings.
-/// `heki check` ends a text run with it, and `heki recommend` lists it among its notes.
+/// fail on at `fail-on = "error"`: warnings. `heki check` ends a text run with it, and
+/// `heki recommend` lists it among its notes.
 pub fn not_failing_note(count: usize, which: &str) -> String {
     format!(
-        "heki check does not fail on {count} {which}: warnings and heuristic reports. \
+        "heki check does not fail on {count} {which}: warnings. \
          `fail-on = \"warning\"` in the lint settings makes them fail it."
     )
 }

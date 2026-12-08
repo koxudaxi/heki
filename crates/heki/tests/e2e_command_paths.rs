@@ -64,7 +64,7 @@ fn a_file_is_checked_in_its_project() {
         "{stderr}"
     );
     assert!(
-        stderr.contains("Found 1 bug(s) for 1 touched file(s) (4 file(s) analyzed): 1 error(s)."),
+        stderr.contains("Found 1 error(s) for 1 touched file(s) (4 file(s) analyzed)."),
         "{stderr}"
     );
     // As with `--touched`, a report whose call chain passes through the file is shown.
@@ -159,7 +159,7 @@ fn a_file_outside_any_project_is_analyzed_alone() {
         "{stderr}"
     );
     assert!(
-        stderr.contains("Found 2 bug(s) in 2 file(s): 2 error(s)."),
+        stderr.contains("Found 2 error(s) in 2 file(s)."),
         "{stderr}"
     );
     std::fs::remove_dir_all(&dir).unwrap();
@@ -211,7 +211,7 @@ fn an_exact_report_of_a_file_holds_for_its_project() {
             .concat(),
         );
         assert!(
-            stdout.starts_with("app/api.py:9:5: EFF101 [heuristic] ")
+            stdout.starts_with("app/api.py:9:5: EFF101 [warning, heuristic] ")
                 && stdout.lines().count() == 1,
             "{args:?}: {stdout}"
         );

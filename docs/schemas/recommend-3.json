@@ -1635,7 +1635,7 @@
           "type": "integer"
         },
         "failing": {
-          "description": "The reports `heki check` judges, those shown or with a baseline the regressions, that\nmake it fail (exit code 1) at the configuration's `fail-on`: the exact errors, or every\none at `fail-on = \"warning\"`.",
+          "description": "The reports `heki check` judges, those shown or with a baseline the regressions, that\nmake it fail (exit code 1) at the configuration's `fail-on`: the errors, or every one at\n`fail-on = \"warning\"`.",
           "format": "uint",
           "minimum": 0,
           "type": "integer"

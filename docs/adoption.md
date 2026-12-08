@@ -244,7 +244,7 @@ The recorded set can only shrink:
 | --------- | ------------ | ------------------------------ |
 | No baseline file yet | an error (exit code 2) | records today's findings |
 | A finding was fixed | a note that the entry can shrink. With [`report-unused-suppressions`](configuration.md#unused-suppressions), an entry that matches nothing is an error (exit code 1). With [`baseline-exact`](#exact-baselines), every entry that can shrink is | records the smaller entry |
-| An entry grew, a recorded heuristic report is exact now, or a new finding appeared | reports it, with a note on the allowed and found counts (exit code 1 for an exact error, and for a warning or a heuristic report with [`fail-on = "warning"`](configuration.md#rule-selection-toolhekilint)) | reports it the same way and leaves the file as it is (exit code 1) |
+| An entry grew, a recorded heuristic report is exact now, or a new finding appeared | reports it, with a note on the allowed and found counts (exit code 1 for an error, and for a warning with [`fail-on = "warning"`](configuration.md#rule-selection-toolhekilint)) | reports it the same way and leaves the file as it is (exit code 1) |
 | A recorded exact report is heuristic now | a note that the entry can shrink. An error with [`baseline-exact`](#exact-baselines) | records it as heuristic |
 | A file does not parse or decode | reports it (`invalid-syntax`, exit code 1 unless an entry holds it) and the other files' findings | records its report in a new baseline. In an existing one, a report no entry holds is a new finding, reported the same way, and the baseline is left as it is (exit code 1). With an entry that holds the report, keeps the file's other entries and the groups of its module, which a run that reads the file decides again |
 | A file cannot be read | reports the error and the other files' findings (exit code 2). A run over given files fails only on an error in one of them | writes nothing, so the entries of that file are not lost (exit code 2) |
@@ -637,7 +637,7 @@ pre-commit appends the files after the hook's `args`, so `--touched` comes last:
 every commit instead, set `args: []` and `pass_filenames: false` on the hook, or drop `--touched`
 from a local hook's `entry` and set `pass_filenames: false`.
 
-The hook fails on exact errors and passes with warnings and heuristic reports, which it prints. To
+The hook fails on errors and passes with warnings, which it prints. To
 make them fail it too, set `fail-on = "warning"` in `[tool.heki.lint]`, or add `--fail-on warning`
 before `--touched`.
 With a baseline configured, the hook fails only on new findings. A baseline entry counts every
@@ -659,7 +659,8 @@ that touch them only: a stale entry elsewhere is left to a run over the whole pr
 A run fails (exit code 1) on an exact report of an `error` rule: a bug that can be critical, such
 as a call that blocks the event loop (`EFF101`). Warnings (slower code, or a bug that is rarely
 harmful) and heuristic reports, which can be wrong about the code, are reported without failing
-it, whatever their rule's severity: a contract report, heuristic today, is one of them.
+it by default: a contract report, heuristic today, is one of them, unless `lint.severity` or a failing
+configuration makes it an `error`.
 `fail = true` on a contract table makes the reports of that contract fail the run, and
 `fail-on = "warning"` in `[tool.heki.lint]` (or `--fail-on warning`) makes every one of them fail it. A
 code base with errors today records them in a [Ratchet baseline](#ratchet-baselines) first, so
@@ -690,15 +691,14 @@ A configuration or baseline entry a setting judges is an annotation at the entry
 setting (`heki unmatched-contract-entries`), and a file heki could not read or parse is an `error`
 annotation titled `heki`.
 
-The level of an annotation says whether its report fails the run. A report that fails it keeps
-its severity, `error` or `warning`. One that does not is a `warning`, so an annotation reads as
-a failure only when the step fails on it. Warnings and heuristic reports do not fail the step:
-by default a heuristic report of an `error` rule is a `warning` annotation. `fail-on =
-"warning"` in `[tool.heki.lint]` (or `--fail-on warning`) makes them fail it, as in pre-commit,
-and the heuristic `error` is then an `error` annotation. So are the reports of a contract with
+The level of an annotation is its report's severity, as in the JSON, SARIF, and text formats.
+An `error` fails the run, so an `error` annotation reads as a failure. Warnings do not fail the
+step, and a heuristic report is a `warning` unless `lint.severity` sets its rule's severity or the
+configuration makes it fail (`lint.fail`, or a contract with `fail = true`), which makes it an
+`error`. `fail-on = "warning"` in `[tool.heki.lint]` (or `--fail-on warning`) makes warnings
+fail the step, as in pre-commit, and a heuristic report stays a warning that fails the run. The reports of a contract with
 [`fail = true`](contracts/index.md#failing-on-a-contract) and of a rule
-[`lint.fail`](configuration.md#rule-selection-toolhekilint) names. The JSON, SARIF, and text
-formats give each report its severity.
+[`lint.fail`](configuration.md#rule-selection-toolhekilint) names are `error` annotations.
 
 In GitHub Actions (`GITHUB_ACTIONS=true`), `heki check` writes these annotations without
 `--output-format github`. To keep the text output there, pass `--output-format full`, or set

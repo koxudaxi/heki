@@ -358,8 +358,9 @@ def cli_page(heki: Path) -> str:
         GENERATED,
         "# CLI Reference",
         "",
-        "Exit codes: `0` no diagnostic that fails the run (warnings and heuristic reports are "
-        "reported without failing it), `1` an exact `error` diagnostic, or any diagnostic with "
+        "Exit codes: `0` no diagnostic that fails the run (warnings are reported without failing "
+        "it, and a heuristic report is a warning unless the configuration makes it fail), `1` an "
+        "`error` diagnostic, or any diagnostic with "
         "`--fail-on warning` (`lint.fail-on`), among the Ratchet regressions when a baseline is "
         "used (or a refused `--update-baseline`, or pending `--diff` changes), `2` configuration "
         "/ I/O errors.",

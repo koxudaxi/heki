@@ -247,7 +247,7 @@ fn a_text_run_says_how_many_heuristic_reports_it_left_off() {
         ),
         ("concise", ""),
     ] {
-        // The contract report is heuristic: it counts as a warning, and the run passes.
+        // The contract report is heuristic: it is a warning, and the run passes.
         let (code, stdout, stderr) = p.heki(&["check", "--output-format", format]);
         assert_eq!(code, 0, "{stdout}{stderr}");
         let tail = format!("{note}{after}");
@@ -283,16 +283,16 @@ fn every_output_labels_a_heuristic_report_and_only_that() {
     let p = heuristic_and_contract("heuristic_labels", "heuristic = true\n");
     let (_, full, _) = p.heki(&["check"]);
     assert!(
-        full.contains("app.py:5:5: EFF101 (async-blocking-call) [error, heuristic] `handler`"),
+        full.contains("app.py:5:5: EFF101 (async-blocking-call) [warning, heuristic] `handler`"),
         "{full}"
     );
     assert!(
-        full.contains("MUT201 (write-owner-violation) [error, heuristic] "),
+        full.contains("MUT201 (write-owner-violation) [warning, heuristic] "),
         "{full}"
     );
     let (_, concise, _) = p.heki(&["check", "--output-format", "concise"]);
     assert!(
-        concise.starts_with("app.py:5:5: EFF101 [heuristic] `handler`"),
+        concise.starts_with("app.py:5:5: EFF101 [warning, heuristic] `handler`"),
         "{concise}"
     );
     let (_, github, _) = p.heki(&["check", "--output-format", "github"]);
@@ -684,7 +684,7 @@ def hits(probes, n):
 ";
 
 #[test]
-fn the_text_output_counts_and_lists_bugs_and_improvements_apart() {
+fn the_text_output_counts_errors_and_warnings_in_the_report_order() {
     let p = Project::new("bugs_and_improvements");
     // The two slowdown rules are opt-in.
     p.write("app.py", BUG_AND_SLOWDOWNS).write(
@@ -693,13 +693,12 @@ fn the_text_output_counts_and_lists_bugs_and_improvements_apart() {
     );
     let concise =
         |args: &[&str]| p.heki(&[&["check", "--output-format", "concise"][..], args].concat());
-    let blocking =
-        "app.py:5:5: EFF101 `handler` runs the waiting call `time.sleep` on the event loop\n";
-    let improvements = "app.py:12:9: OPT103 [heuristic] concatenating to `out` copies the whole `bytes` each time \
+    let blocking = "app.py:5:5: EFF101 [error] `handler` runs the waiting call `time.sleep` on the event loop\n";
+    let improvements = "app.py:12:9: OPT103 [warning, heuristic] concatenating to `out` copies the whole `bytes` each time \
          it runs in the loop\n\
-         app.py:20:12: OPT110 `... in known` scans the list each time it runs in the loop\n";
-    // The concise format has no heading and keeps the report order; the summary counts the
-    // bugs and the improvements apart.
+         app.py:20:12: OPT110 [warning] `... in known` scans the list each time it runs in the loop\n";
+    // The concise format has no heading and keeps the report order. The summary counts the
+    // errors and the warnings, and the heuristic reports among them.
     let (code, out, err) = concise(&[]);
     assert_eq!(code, 1, "{out}{err}");
     assert_eq!(out, format!("{blocking}{improvements}"));
@@ -708,32 +707,29 @@ fn the_text_output_counts_and_lists_bugs_and_improvements_apart() {
         "{out}"
     );
     assert!(
-        err.starts_with(
-            "\nFound 1 bug(s) and 2 improvement(s) in 1 file(s): 1 error(s), 2 warning(s).\n"
-        ),
+        err.starts_with("\nFound 1 error(s) and 2 warning(s) in 1 file(s) (1 heuristic).\n"),
         "{err}"
     );
-    // The full format puts a blank line under the heading, as after every report, and lists
-    // the bug before the improvements.
+    // The full format has no heading either, and keeps the same order.
     let (_, full, _) = p.heki(&["check"]);
     assert!(
-        full.contains(
-            "\n\nImprovements: slower code that computes the right result\n\napp.py:12:9: OPT103"
-        ),
+        !full.contains("Improvements") && !full.contains("Possible bugs"),
         "{full}"
     );
+    let at = |site: &str| full.find(site).unwrap();
     assert!(
-        full.find("app.py:5:5: EFF101").unwrap() < full.find("Improvements: ").unwrap(),
+        at("app.py:5:5: EFF101") < at("app.py:12:9: OPT103")
+            && at("app.py:12:9: OPT103") < at("app.py:20:12: OPT110"),
         "{full}"
     );
-    // Improvements alone never fail the run, and the line says what was checked.
+    // Warnings alone do not fail the run, and the line says what was checked.
     let (code, out, err) = concise(&["--ignore", "EFF101"]);
     assert_eq!((code, out.as_str()), (0, improvements), "{err}");
     assert!(
         err.starts_with(
             "\nChecked 1 file(s) (4 function(s)) with 13 rule(s) for changes to objects other code \
              holds, blocking calls and other side effects, slow pandas and NumPy building, and \
-             slow code in loops: no bugs, 2 improvement(s).\n"
+             slow code in loops: no errors, 2 warning(s) (1 heuristic).\n"
         ),
         "{err}"
     );
@@ -744,7 +740,7 @@ fn the_text_output_counts_and_lists_bugs_and_improvements_apart() {
         .map(|r| r["consequence"].as_str().unwrap())
         .collect();
     assert_eq!(consequences, ["bug", "slowdown", "slowdown"]);
-    // With a baseline, the regressions are counted apart in the same way.
+    // With a baseline, the regressions are counted in the same way.
     let (code, _, err) = concise(&[
         "--ignore",
         "EFF101",
@@ -760,10 +756,7 @@ fn the_text_output_counts_and_lists_bugs_and_improvements_apart() {
     let (code, _, err) = concise(&["--ignore", "EFF101", "--baseline", "b.toml"]);
     assert_eq!(code, 0, "{err}");
     assert!(
-        err.contains(
-            "\nFound 1 Ratchet regression(s) in 2 file(s) (no bugs and 1 improvement(s)): 1 \
-             warning(s).\n"
-        ),
+        err.contains("\nFound 1 Ratchet regression(s) in 2 file(s): 1 warning(s) (1 heuristic).\n"),
         "{err}"
     );
 }

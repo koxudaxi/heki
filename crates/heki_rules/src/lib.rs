@@ -207,6 +207,32 @@ impl RuleMeta {
             Consequence::MinorBug | Consequence::Slowdown => Severity::Warning,
         }
     }
+
+    /// The severity `lint.severity` gives the rule, by code or name, when it names the rule.
+    pub fn configured_severity(&self, config: &HekiConfig) -> Option<Severity> {
+        (config.lint.severity.iter())
+            .find(|(k, _)| k.eq_ignore_ascii_case(self.code) || k.eq_ignore_ascii_case(self.slug))
+            .map(|(_, v)| *v)
+    }
+
+    /// The final severity of a report of the rule, once its tier and the facts of its contracts
+    /// are known: `error` when it fails the run by the configuration, else the severity
+    /// `lint.severity` gives the rule, else [`Self::default_severity`], a `warning` for a
+    /// heuristic report. Severity is then what fails a run: an `error` fails it by default.
+    pub fn report_severity(
+        &self,
+        config: &HekiConfig,
+        certainty: Certainty,
+        fails_run_by_config: bool,
+    ) -> Severity {
+        if fails_run_by_config {
+            return Severity::Error;
+        }
+        self.configured_severity(config).unwrap_or(match certainty {
+            Certainty::Exact => self.default_severity(),
+            Certainty::Heuristic => Severity::Warning,
+        })
+    }
 }
 
 /// The certainty of the eight Soundness-lane `OPT` rules (`OPT101`-`OPT103`, `OPT110`, `OPT111`,
@@ -2552,13 +2578,8 @@ impl<'a> CheckContext<'a> {
             return None;
         }
         let meta = find_rule(code).expect("emitted rules are registered");
-        let severity = self
-            .config
-            .lint
-            .severity
-            .iter()
-            .find(|(k, _)| k.eq_ignore_ascii_case(meta.code) || k.eq_ignore_ascii_case(meta.slug))
-            .map(|(_, v)| *v)
+        let severity = meta
+            .configured_severity(self.config)
             .unwrap_or(meta.default_severity());
         out.push(Diagnostic {
             path: path.to_path_buf(),

@@ -1041,7 +1041,7 @@ fn watch_follows_a_generator_through_the_factory_returning_it() {
     let stdout = String::from_utf8(out.stdout).unwrap();
     assert!(
         stdout.contains(
-            "pkg/api.py:5:16: EFF101 [heuristic] `handler` reaches the blocking call `time.sleep` on the event loop by iterating `pkg.rows.rows`"
+            "pkg/api.py:5:16: EFF101 [warning, heuristic] `handler` reaches the blocking call `time.sleep` on the event loop by iterating `pkg.rows.rows`"
         ),
         "{stdout}"
     );

@@ -320,8 +320,8 @@ fn a_glob_target_names_the_protocol_method_called() {
     assert_eq!(
         lines,
         vec![
-            "pkg/use.py:9:12: MUT204 [heuristic] `through_protocol` calls `pkg.host.Host._helper` outside the call owners of `compute`",
-            "pkg/use.py:9:26: MUT204 [heuristic] `through_protocol` calls `pkg.host.Host._outer` outside the call owners of `compute`",
+            "pkg/use.py:9:12: MUT204 [warning, heuristic] `through_protocol` calls `pkg.host.Host._helper` outside the call owners of `compute`",
+            "pkg/use.py:9:26: MUT204 [warning, heuristic] `through_protocol` calls `pkg.host.Host._outer` outside the call owners of `compute`",
         ],
         "{stdout}"
     );
@@ -1322,10 +1322,10 @@ fn a_target_covers_the_accesses_through_a_protocol_only_its_family_implements() 
     assert_eq!(
         concise(&p),
         vec![
-            "pkg/use.py:5:5: MUT204 [heuristic] `one_implementation` calls `pkg.host:Impl.build` outside the call owners of `build`",
-            "pkg/use.py:6:11: MUT203 [heuristic] `one_implementation` reads `pkg.host.Impl.table` (by attribute) outside the read owners of `table`",
-            "pkg/use.py:10:5: MUT204 [heuristic] `a_subclass_implements` calls `pkg.host:Impl.build` outside the call owners of `build`",
-            "pkg/use.py:11:11: MUT203 [heuristic] `a_subclass_implements` reads `pkg.host.Impl.table` (by attribute) outside the read owners of `table`",
+            "pkg/use.py:5:5: MUT204 [warning, heuristic] `one_implementation` calls `pkg.host:Impl.build` outside the call owners of `build`",
+            "pkg/use.py:6:11: MUT203 [warning, heuristic] `one_implementation` reads `pkg.host.Impl.table` (by attribute) outside the read owners of `table`",
+            "pkg/use.py:10:5: MUT204 [warning, heuristic] `a_subclass_implements` calls `pkg.host:Impl.build` outside the call owners of `build`",
+            "pkg/use.py:11:11: MUT203 [warning, heuristic] `a_subclass_implements` reads `pkg.host.Impl.table` (by attribute) outside the read owners of `table`",
         ]
     );
     // `allowed-protocols` still allows the accesses through the protocols it names.
@@ -1346,8 +1346,8 @@ fn a_target_covers_the_accesses_through_a_protocol_only_its_family_implements() 
     assert_eq!(
         concise(&p),
         vec![
-            "pkg/use.py:10:5: MUT204 [heuristic] `a_subclass_implements` calls `pkg.host:Impl.build` outside the call owners of `build`",
-            "pkg/use.py:11:11: MUT203 [heuristic] `a_subclass_implements` reads `pkg.host.Impl.table` (by attribute) outside the read owners of `table`",
+            "pkg/use.py:10:5: MUT204 [warning, heuristic] `a_subclass_implements` calls `pkg.host:Impl.build` outside the call owners of `build`",
+            "pkg/use.py:11:11: MUT203 [warning, heuristic] `a_subclass_implements` reads `pkg.host.Impl.table` (by attribute) outside the read owners of `table`",
         ]
     );
 }
@@ -1374,8 +1374,8 @@ fn a_class_target_and_a_protocol_target_of_one_contract_are_one_report() {
     assert_eq!(
         through_host(&p),
         vec![
-            "pkg/use.py:5:5: MUT204 [heuristic] `one_implementation` calls `pkg.host:Impl.build` outside the call owners of `build` (also `pkg.host:Host.build`)",
-            "pkg/use.py:6:11: MUT203 [heuristic] `one_implementation` reads `pkg.host.Impl.table` (by attribute) outside the read owners of `table` (also `pkg.host.Host.table`)",
+            "pkg/use.py:5:5: MUT204 [warning, heuristic] `one_implementation` calls `pkg.host:Impl.build` outside the call owners of `build` (also `pkg.host:Host.build`)",
+            "pkg/use.py:6:11: MUT203 [warning, heuristic] `one_implementation` reads `pkg.host.Impl.table` (by attribute) outside the read owners of `table` (also `pkg.host.Host.table`)",
         ]
     );
     let p = family_project(
@@ -1386,8 +1386,8 @@ fn a_class_target_and_a_protocol_target_of_one_contract_are_one_report() {
     assert_eq!(
         through_host(&p),
         vec![
-            "pkg/use.py:5:5: MUT204 [heuristic] `one_implementation` calls `pkg.host:Host.build` outside the call owners of `build` (also `pkg.host:Impl.build`)",
-            "pkg/use.py:6:11: MUT203 [heuristic] `one_implementation` reads `pkg.host.Host.table` (by attribute) outside the read owners of `table` (also `pkg.host.Impl.table`)",
+            "pkg/use.py:5:5: MUT204 [warning, heuristic] `one_implementation` calls `pkg.host:Host.build` outside the call owners of `build` (also `pkg.host:Impl.build`)",
+            "pkg/use.py:6:11: MUT203 [warning, heuristic] `one_implementation` reads `pkg.host.Host.table` (by attribute) outside the read owners of `table` (also `pkg.host.Impl.table`)",
         ]
     );
 }
@@ -1423,8 +1423,8 @@ fn a_protocol_heki_cannot_list_leaves_the_accesses_to_the_strict_rules() {
     assert_eq!(
         through_host,
         vec![
-            "pkg/use.py:5:5: MUT207 [heuristic] `one_implementation` calls `build` on an object of unknown class outside the call owners of `build`: heki cannot tell whether it calls `pkg.host:Impl.build`",
-            "pkg/use.py:6:11: MUT206 [heuristic] `one_implementation` reads `table` (by attribute) on an object of unknown class outside the read owners of `table`: heki cannot tell whether it reads `pkg.host.Impl.table`",
+            "pkg/use.py:5:5: MUT207 [warning, heuristic] `one_implementation` calls `build` on an object of unknown class outside the call owners of `build`: heki cannot tell whether it calls `pkg.host:Impl.build`",
+            "pkg/use.py:6:11: MUT206 [warning, heuristic] `one_implementation` reads `table` (by attribute) on an object of unknown class outside the read owners of `table`: heki cannot tell whether it reads `pkg.host.Impl.table`",
         ]
     );
 }
@@ -1489,7 +1489,7 @@ fn a_call_through_a_protocol_calls_a_target_only_when_each_method_it_runs_is_one
     assert_eq!(
         concise(&p),
         vec![
-            "pkg/use.py:13:5: MUT204 [heuristic] `through_subclass` calls `pkg.host:Impl.build` outside the call owners of `build`",
+            "pkg/use.py:13:5: MUT204 [warning, heuristic] `through_subclass` calls `pkg.host:Impl.build` outside the call owners of `build`",
         ]
     );
 }
@@ -1617,13 +1617,13 @@ allowed-readers = ["pkg.host:*"]
     assert_eq!(
         concise(&p),
         vec![
-            "pkg/use.py:5:5: MUT204 [heuristic] `static_call` calls `pkg.host:Impl.build` outside the call owners of `members`",
-            "pkg/use.py:9:5: MUT204 [heuristic] `class_call` calls `pkg.host:Impl.make` outside the call owners of `members`",
-            "pkg/use.py:13:5: MUT204 [heuristic] `instance_call` calls `pkg.host:Impl.run` outside the call owners of `members`",
-            "pkg/use.py:17:11: MUT203 [heuristic] `reads` reads `pkg.host.Impl.build` (by attribute) outside the read owners of `members`",
-            "pkg/use.py:17:20: MUT203 [heuristic] `reads` reads `pkg.host.Impl.make` (by attribute) outside the read owners of `members`",
-            "pkg/use.py:28:12: MUT203 [heuristic] `handed` reads `pkg.host.Impl.build` (by attribute) outside the read owners of `members`",
-            "pkg/use.py:32:12: MUT203 [heuristic] `handed_class` reads `pkg.host.Impl.make` (by attribute) outside the read owners of `members`",
+            "pkg/use.py:5:5: MUT204 [warning, heuristic] `static_call` calls `pkg.host:Impl.build` outside the call owners of `members`",
+            "pkg/use.py:9:5: MUT204 [warning, heuristic] `class_call` calls `pkg.host:Impl.make` outside the call owners of `members`",
+            "pkg/use.py:13:5: MUT204 [warning, heuristic] `instance_call` calls `pkg.host:Impl.run` outside the call owners of `members`",
+            "pkg/use.py:17:11: MUT203 [warning, heuristic] `reads` reads `pkg.host.Impl.build` (by attribute) outside the read owners of `members`",
+            "pkg/use.py:17:20: MUT203 [warning, heuristic] `reads` reads `pkg.host.Impl.make` (by attribute) outside the read owners of `members`",
+            "pkg/use.py:28:12: MUT203 [warning, heuristic] `handed` reads `pkg.host.Impl.build` (by attribute) outside the read owners of `members`",
+            "pkg/use.py:32:12: MUT203 [warning, heuristic] `handed_class` reads `pkg.host.Impl.make` (by attribute) outside the read owners of `members`",
         ]
     );
 }
@@ -1641,11 +1641,11 @@ fn a_boundary_covers_static_and_class_members_through_a_protocol_only_its_family
     assert_eq!(
         concise(&p),
         vec![
-            "pkg/use.py:5:5: EFF201 [heuristic] `static_call` calls `pkg.host:Impl.*`, which effect boundary `no-impl` forbids",
-            "pkg/use.py:9:5: EFF201 [heuristic] `class_call` calls `pkg.host:Impl.*`, which effect boundary `no-impl` forbids",
-            "pkg/use.py:13:5: EFF201 [heuristic] `instance_call` calls `pkg.host:Impl.*`, which effect boundary `no-impl` forbids",
-            "pkg/use.py:17:11: EFF201 [heuristic] `reads` reads `pkg.host.Impl.build` (by attribute), which effect boundary `no-impl` forbids",
-            "pkg/use.py:28:12: EFF201 [heuristic] `handed` reads `pkg.host.Impl.build` (by attribute), which effect boundary `no-impl` forbids",
+            "pkg/use.py:5:5: EFF201 [warning, heuristic] `static_call` calls `pkg.host:Impl.*`, which effect boundary `no-impl` forbids",
+            "pkg/use.py:9:5: EFF201 [warning, heuristic] `class_call` calls `pkg.host:Impl.*`, which effect boundary `no-impl` forbids",
+            "pkg/use.py:13:5: EFF201 [warning, heuristic] `instance_call` calls `pkg.host:Impl.*`, which effect boundary `no-impl` forbids",
+            "pkg/use.py:17:11: EFF201 [warning, heuristic] `reads` reads `pkg.host.Impl.build` (by attribute), which effect boundary `no-impl` forbids",
+            "pkg/use.py:28:12: EFF201 [warning, heuristic] `handed` reads `pkg.host.Impl.build` (by attribute), which effect boundary `no-impl` forbids",
         ]
     );
 }
@@ -1661,11 +1661,11 @@ fn allowed_protocols_allow_static_and_class_members_through_a_named_protocol() {
         )
     };
     let reported = vec![
-        "pkg/use.py:5:5: MUT204 [heuristic] `static_call` calls `pkg.host.Host.build` outside the call owners of `members`",
-        "pkg/use.py:9:5: MUT204 [heuristic] `class_call` calls `pkg.host.Host.make` outside the call owners of `members`",
-        "pkg/use.py:13:5: MUT204 [heuristic] `instance_call` calls `pkg.host.Host.run` outside the call owners of `members`",
-        "pkg/use.py:28:12: MUT204 [heuristic] `handed` hands on `pkg.host.Impl.build` outside the call owners of `members`",
-        "pkg/use.py:32:12: MUT204 [heuristic] `handed_class` hands on `pkg.host.Impl.make` outside the call owners of `members`",
+        "pkg/use.py:5:5: MUT204 [warning, heuristic] `static_call` calls `pkg.host.Host.build` outside the call owners of `members`",
+        "pkg/use.py:9:5: MUT204 [warning, heuristic] `class_call` calls `pkg.host.Host.make` outside the call owners of `members`",
+        "pkg/use.py:13:5: MUT204 [warning, heuristic] `instance_call` calls `pkg.host.Host.run` outside the call owners of `members`",
+        "pkg/use.py:28:12: MUT204 [warning, heuristic] `handed` hands on `pkg.host.Impl.build` outside the call owners of `members`",
+        "pkg/use.py:32:12: MUT204 [warning, heuristic] `handed_class` hands on `pkg.host.Impl.make` outside the call owners of `members`",
     ];
     let p = members_project(
         "protocol_static_members_allowed",
@@ -1767,9 +1767,9 @@ def render(field: Rendering[_D], data_type: _D) -> bool:
     assert_eq!(
         concise(&p),
         vec![
-            "pkg/m.py:46:8: MUT204 [heuristic] `render` calls `pkg.m.Rendering._needs_extra` inside the forbidden callers of `fields`",
-            "pkg/m.py:46:41: MUT204 [heuristic] `render` calls `pkg.m.Rendering._kind` inside the forbidden callers of `fields`",
-            "pkg/m.py:48:12: MUT204 [heuristic] `render` calls `pkg.m.Rendering._renders_none` inside the forbidden callers of `fields`",
+            "pkg/m.py:46:8: MUT204 [warning, heuristic] `render` calls `pkg.m.Rendering._needs_extra` inside the forbidden callers of `fields`",
+            "pkg/m.py:46:41: MUT204 [warning, heuristic] `render` calls `pkg.m.Rendering._kind` inside the forbidden callers of `fields`",
+            "pkg/m.py:48:12: MUT204 [warning, heuristic] `render` calls `pkg.m.Rendering._renders_none` inside the forbidden callers of `fields`",
         ]
     );
 }
