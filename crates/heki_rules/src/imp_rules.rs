@@ -426,6 +426,8 @@ struct ImportContract<'c> {
     /// The `forbidden-imports` patterns, then the `entry-packages` ones from `entries_from` on.
     forbidden: Imports,
     entries_from: usize,
+    /// The `entry-packages` entries, as `forbidden` holds them.
+    entries: Vec<NamePart>,
     /// The modules allowed only through a relative import.
     relative: Imports,
     type_checking: bool,
@@ -532,10 +534,7 @@ impl ImportContract<'_> {
     /// module `name` that `importer` imports.
     fn entered<'n>(&self, name: &'n str, breach: &Breach, importer: &'n str) -> Option<&'n str> {
         let (_, position) = breach.entry?;
-        let ImportPattern::Entry(part) = &self.forbidden.patterns[self.entries_from + position]
-        else {
-            return None;
-        };
+        let part = &self.entries[position];
         let module = Imported {
             name,
             project: true,
@@ -721,16 +720,17 @@ impl<'c> ImportContracts<'c> {
             }
             let [allowed, mut forbidden, relative] = sides;
             let entries_from = forbidden.patterns.len();
-            for text in &rule.entry_packages {
-                let part = entry_package_part(text, "import-boundaries.entry-packages")?;
-                forbidden.patterns.push(ImportPattern::Entry(part));
-            }
+            let entries = (rule.entry_packages.iter())
+                .map(|text| entry_package_part(text, "import-boundaries.entry-packages"))
+                .collect::<Result<Vec<_>, _>>()?;
+            (forbidden.patterns).extend(entries.iter().cloned().map(ImportPattern::Entry));
             contracts.push(ImportContract {
                 label: heki_env::contract_label(SECTION, c, &rule.name),
                 note: rule.message.as_deref(),
                 allowed,
                 forbidden,
                 entries_from,
+                entries,
                 relative,
                 type_checking: mode(
                     rule.type_checking.as_deref(),
