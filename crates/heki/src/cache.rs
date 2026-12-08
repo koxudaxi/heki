@@ -621,13 +621,16 @@ impl<'a> StoredSummary<'a> {
 
 /// `value` as an entry's body: MessagePack with fields and variants named by their positions
 /// ([`packed`]) in an LZ4 frame. The module and class names repeat within an entry. The encoding
-/// goes into the frame as it is made, so only the compressed body is held whole.
+/// goes into the frame as it is made, a buffer at a time, so only the compressed body is held
+/// whole.
 fn encode(value: &impl Serialize) -> Option<Vec<u8>> {
     use lz4_flex::frame::{BlockMode, BlockSize, FrameEncoder, FrameInfo};
     // Each block refers back to the one before it, as one block over the whole body would.
     let info = (FrameInfo::new().block_size(BlockSize::Max64KB)).block_mode(BlockMode::Linked);
     let frame = FrameEncoder::with_frame_info(info, Vec::new());
-    packed::write(frame, value).ok()?.finish().ok()
+    let buffered = std::io::BufWriter::with_capacity(1 << 16, frame);
+    let frame = packed::write(buffered, value).ok()?.into_inner().ok()?;
+    frame.finish().ok()
 }
 
 /// The value [`encode`] wrote into `body`.
@@ -757,7 +760,14 @@ impl<'a> Captured<'a> {
         use std::sync::atomic::{AtomicU64, Ordering};
         let total = AtomicU64::new(0);
         let written = std::sync::Mutex::new(Vec::new());
-        let named: Option<Vec<FileAt>> = (self.files.into_par_iter())
+        // The largest entries first, so that none of them starts last: one file can take as long
+        // to encode as many others.
+        let mut files = self.files;
+        files.sort_by_cached_key(|(_, entry)| {
+            let summary = &entry.summary;
+            std::cmp::Reverse(summary.functions.len() + summary.call_sites.len())
+        });
+        let named: Option<Vec<FileAt>> = (files.into_par_iter())
             .map(|(path, entry)| {
                 let body = encode(&entry)?;
                 drop(entry);
@@ -772,7 +782,8 @@ impl<'a> Captured<'a> {
                 Some(FileAt { path, entry: name })
             })
             .collect();
-        let state = named.and_then(|files| {
+        let state = named.and_then(|mut files| {
+            files.sort_unstable_by(|a, b| a.path.cmp(&b.path));
             let names = files.iter().map(|f| f.entry.clone()).collect();
             let state = RunState {
                 files,
