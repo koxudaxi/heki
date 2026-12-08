@@ -110,7 +110,12 @@ fn project(name: &str) -> Project {
         .write("pkg/setup.py", SETUP)
         .write("pkg/hub.py", HUB)
         .write("pkg/models.py", MODELS)
-        .write("pkg/hooks.py", HOOKS);
+        .write("pkg/hooks.py", HOOKS)
+        // A heuristic report of an exact rule, which a run without `--heuristic` withholds.
+        .write(
+            "pkg/delays.py",
+            "import time\n\n\nasync def handler(delay: float) -> None:\n    time.sleep(delay)\n",
+        );
     for i in 0..LEAVES {
         p.write(&format!("pkg/leaf_{i}.py"), &leaf(i));
     }
@@ -182,7 +187,10 @@ fn run_steps(p: &Project, steps: &[Step]) {
     assert!(way.starts_with("cold"), "{way}");
     assert!(first.1.contains("EFF101"), "{first:?}");
     let (first, _) = p.heki_incrementally(&cache, &exact);
-    assert!(first.1.contains("heuristic"), "{first:?}");
+    assert!(
+        first.2.contains("Not shown: 1 heuristic report(s)"),
+        "{first:?}"
+    );
     for step in steps {
         for edit in &step.edits {
             apply(p, edit);

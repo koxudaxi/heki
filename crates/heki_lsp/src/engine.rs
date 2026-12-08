@@ -3064,9 +3064,9 @@ mod tests {
         let refused = restoring(&folder, folder.load(), &kept, &|r| {
             r.shared.pop();
         });
-        let Err(error) = refused else {
-            panic!("a state missing a rule's reports was restored");
-        };
+        let error = refused
+            .err()
+            .expect("a state missing a rule's reports is refused");
         assert!(matches!(error, EngineError::Restore));
         let problem = heki_env::Explain::explain(&error);
         assert_eq!(problem.message, "the kept analysis does not fit this run");
