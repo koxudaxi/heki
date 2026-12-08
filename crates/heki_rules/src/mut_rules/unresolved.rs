@@ -401,15 +401,17 @@ pub(super) fn mut207(
                             && !p.names_any_receiver()
                             && p.name.matches_on_unknown(&a.name, || {
                                 // A text naming no class names members of any.
-                                let family: Box<dyn Iterator<Item = &str>> =
-                                    if p.name.names_any_class() {
-                                        let every = every_class.get_or_insert_with(|| {
-                                            project_classes(cx).into_iter().map(|c| c.fqn).collect()
-                                        });
-                                        Box::new(every.iter().map(String::as_str))
-                                    } else {
-                                        Box::new(p.family().iter().map(String::as_str))
-                                    };
+                                let family: Box<dyn Iterator<Item = &str>> = if p
+                                    .name
+                                    .names_any_class()
+                                {
+                                    let every = every_class.get_or_insert_with(|| {
+                                        project_classes(cx).iter().map(|c| c.fqn.clone()).collect()
+                                    });
+                                    Box::new(every.iter().map(String::as_str))
+                                } else {
+                                    Box::new(p.family().iter().map(String::as_str))
+                                };
                                 globs.of(cx, (r, *i), family).has(&a.name)
                             })
                     });

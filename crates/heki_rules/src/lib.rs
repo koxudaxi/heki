@@ -1778,6 +1778,8 @@ struct Judged {
 #[derive(Default)]
 pub struct ProjectShared {
     kept: OnceLock<Judged>,
+    /// The project classes every contract's class patterns are matched against.
+    pub(crate) classes: OnceLock<Arc<mut_rules::ContractClasses>>,
     pub(crate) owner_rules: OnceLock<mut_rules::OwnerRules>,
     pub(crate) boundaries: OnceLock<eff_rules::ParsedBoundaries>,
     pub(crate) import_targets: OnceLock<imp_rules::KeptTargets>,
@@ -2710,6 +2712,18 @@ impl NamePart {
             .map_or(name == self.text, |glob| glob.is_match(name))
     }
 
+    /// The last dotted name of every name the part matches as a whole or as a suffix, when the
+    /// text ends in a literal name (`Model` of `pkg.*.Model`): a name it matches ends with
+    /// that name after a dot, or is it. `None` when the last name holds a glob, or when a
+    /// bracket, an alternative, or an escape could hide a dot.
+    pub fn literal_last(&self) -> Option<&str> {
+        if self.text.contains(['[', '{', '\\']) {
+            return None;
+        }
+        let last = self.text.rsplit('.').next().unwrap_or(&self.text);
+        (!last.contains(['*', '?'])).then_some(last)
+    }
+
     /// [`Self::matches_suffix`] of `module.qualname`, a project definition's fqn: a literal name
     /// is compared with the two parts, and only a glob reads them joined.
     fn matches_suffix_of(&self, module: &str, qualname: &str) -> bool {
@@ -3337,6 +3351,57 @@ mod explain_tests {
         ];
         for (error, cause) in cases {
             assert_eq!(error.explain(), cause);
+        }
+    }
+
+    #[test]
+    fn indexed_class_patterns_name_what_a_scan_names() {
+        let classes: Vec<heki_effect::ContractClass> = [
+            ("pkg.model", "Model"),
+            ("pkg.model", "Model.Meta"),
+            ("pkg.other", "BigModel"),
+            ("pkg.store", "Store"),
+            ("pkg.store", "Store.__Cache"),
+            ("pkg.store", "_Store__Cache.Entry"),
+            ("pkg.notes", "Mode1"),
+        ]
+        .into_iter()
+        .map(|(module, qualname)| heki_effect::ContractClass {
+            fqn: format!("{module}.{qualname}"),
+            qualname: Some(qualname.to_owned()),
+        })
+        .collect();
+        let all = crate::mut_rules::ContractClasses::new(classes.clone());
+        for (text, last) in [
+            ("Model", Some("Model")),
+            ("model.Model", Some("Model")),
+            ("pkg.model:Model", Some("Model")),
+            ("pkg.*:Model", Some("Model")),
+            ("pkg.*.Model", Some("Model")),
+            ("Model.Meta", Some("Meta")),
+            ("Store.__Cache", Some("__Cache")),
+            ("Store._Store__Cache", Some("_Store__Cache")),
+            ("_Store__Cache.Entry", Some("Entry")),
+            ("pkg.store:Store.__Cache", Some("__Cache")),
+            ("*Model", None),
+            ("pkg.model:*", None),
+            ("Mode?", None),
+            ("Mode[0-9]", None),
+            ("{Model,Store}", None),
+            ("pkg.notes:Mode[1]", None),
+            ("Missing", Some("Missing")),
+        ] {
+            let pattern = crate::DottedPattern::new(text, "test").unwrap();
+            assert_eq!(pattern.name().literal_last(), last, "{text}");
+            let scanned: Vec<&str> = (classes.iter())
+                .filter(|c| pattern.matches_class(c))
+                .map(|c| c.fqn.as_str())
+                .collect();
+            for _ in 0..2 {
+                let indexed: Vec<&str> = all.named_by(&pattern).map(|c| c.fqn.as_str()).collect();
+                assert_eq!(indexed, scanned, "{text}");
+            }
+            assert_eq!(all.any_named_by(&pattern), !scanned.is_empty(), "{text}");
         }
     }
 }

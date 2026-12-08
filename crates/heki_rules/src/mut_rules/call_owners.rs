@@ -7,11 +7,12 @@
 //! facts.
 
 use super::{
-    ANY_RECEIVER, AccessGroups, Allowance, AllowanceKeys, CallTargetText, DelegatedReport,
-    FunctionMatcher, InsideAllowed, MemberPattern, MergedReports, Named, Overrides, References,
-    Sites, allows_own_receiver, attribution, binds_receiver, counts_references, decorated_for,
-    delegated_reports, escaping_for, implemented_within, matched_name, named_protocols,
-    placed_functions, project_classes, reports_unresolved, targets_call_each_other,
+    ANY_RECEIVER, AccessGroups, Allowance, AllowanceKeys, CallTargetText, ContractClasses,
+    DelegatedReport, FunctionMatcher, InsideAllowed, MemberPattern, MergedReports, Named,
+    Overrides, References, Sites, allows_own_receiver, attribution, binds_receiver,
+    counts_references, decorated_for, delegated_reports, escaping_for, implemented_within,
+    matched_name, named_protocols, placed_functions, project_classes, reports_unresolved,
+    targets_call_each_other,
 };
 use crate::allowance_uses::AllowanceUses;
 use crate::patterns::{ModuleIndex, PartIndex};
@@ -572,6 +573,14 @@ impl FunctionMatchers {
         self.matchers[i].guards()
     }
 
+    /// The last names of the whole texts that may name a project definition, when each ends in
+    /// a literal name ([`crate::NamePart::literal_last`]): a definition one of them names ends in
+    /// one of these names, spelled either way.
+    fn literal_lasts(&self) -> Option<Vec<&str>> {
+        let project = self.matchers.iter().filter(|m| !m.names_outside_only());
+        project.map(|m| m.whole().name().literal_last()).collect()
+    }
+
     /// The matchers whose whole text names the project class `class`.
     fn naming_class(&self, class: &ContractClass) -> Vec<usize> {
         let qualname = class.qualname.as_deref().unwrap_or(&class.fqn);
@@ -911,7 +920,7 @@ fn literal_prefix(text: &str) -> Option<(ArgValue, &str)> {
 /// The last name of the call target `text` as a member of the classes the rest names.
 fn member_name(
     text: &str,
-    all_classes: &[ContractClass],
+    all_classes: &ContractClasses,
     context: &'static str,
 ) -> Result<MemberPattern, RuleConfigError> {
     let holder = match split_last_dot(text) {
@@ -924,7 +933,7 @@ fn member_name(
 /// Parse call targets (`call-owners.targets`, `effect-boundaries.call-targets`).
 pub(crate) fn parse_call_targets(
     cx: &CheckContext<'_>,
-    all_classes: &[ContractClass],
+    all_classes: &ContractClasses,
     targets: &[CallTargetText],
     context: &'static str,
     subclasses: Subclasses,
@@ -951,9 +960,14 @@ pub(crate) fn parse_call_targets(
         matchers.push(functions);
     }
     let functions = Arc::new(FunctionMatchers::new(matchers, context)?);
-    // The classes each target names, found class by class.
+    // The classes each target names, found class by class: when every target ends in a literal
+    // name, among the classes whose names end in one.
     let mut constructors: FxHashMap<String, Vec<usize>> = FxHashMap::default();
-    for class in all_classes {
+    let candidates: Box<dyn Iterator<Item = &ContractClass>> = match functions.literal_lasts() {
+        Some(lasts) => Box::new(all_classes.ending_in_any(lasts)),
+        None => Box::new(all_classes.iter()),
+    };
+    for class in candidates {
         let naming = functions.naming_class(class);
         if naming.is_empty() {
             continue;

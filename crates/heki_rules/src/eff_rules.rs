@@ -1402,6 +1402,10 @@ struct Boundary<'r> {
     /// unknown class (`unresolved = "report"`), found once per entry, by boundary and entry
     /// ([`Self::read_entries`]): one table for every boundary of the check.
     globs: Rc<RefCell<GlobFamilies<'r>>>,
+    /// The boundaries holding each function, for every boundary of the check, and this one's
+    /// place among them.
+    scopes_held: Rc<ScopeIndex>,
+    place: usize,
     /// Whether the allowances name the member (`None`: any member) for every class of an
     /// entry's family, by allowance list, entry text, and member ([`Self::allows_unresolved`]).
     covered: RefCell<FxHashMap<CoverKey, bool>>,
@@ -1496,7 +1500,7 @@ pub(crate) fn scope_entries(
         .collect()
 }
 
-impl<'r> Boundary<'r> {
+impl BoundaryContract {
     /// A function of the boundary's scopes, or a module body a scope names as `<module>`
     /// (`pkg.gen:<module>`): a scope naming its module (`pkg.*`, `pkg.gen:*`) does not cover it.
     fn in_scope(&self, key: &FuncKey) -> bool {
@@ -1507,6 +1511,88 @@ impl<'r> Boundary<'r> {
         self.scopes
             .iter()
             .any(|p| p.whole().names_module_bodies() && p.whole().names_within(&fqn, &key.qualname))
+    }
+}
+
+/// The boundaries of a check whose scopes hold each function ([`BoundaryContract::in_scope`]),
+/// found once per function for all of them: a boundary whose every scope entry ends in a
+/// literal name ([`FunctionMatcher::enclosing_last`]) is tried only on the functions with that
+/// name among the dotted names of their fqn, spelled either way.
+struct ScopeIndex {
+    contracts: Vec<Arc<BoundaryContract>>,
+    /// The boundaries (by place) with a scope entry ending in each literal name.
+    by_name: FxHashMap<String, Vec<usize>>,
+    /// The boundaries tried on every function: those with an entry ending in a glob, and those
+    /// selecting the functions calls pass.
+    every: Vec<usize>,
+    /// The boundaries holding each function asked about, one bit per place.
+    held: RefCell<FxHashMap<FuncKey, Box<[u64]>>>,
+}
+
+impl ScopeIndex {
+    fn new(contracts: Vec<Arc<BoundaryContract>>) -> Self {
+        let mut by_name: FxHashMap<String, Vec<usize>> = FxHashMap::default();
+        let mut every = Vec::new();
+        for (place, b) in contracts.iter().enumerate() {
+            let lasts: Option<Vec<&str>> = (b.scopes.iter())
+                .map(FunctionMatcher::enclosing_last)
+                .collect();
+            match lasts {
+                Some(lasts) if b.passed_functions.0.is_empty() => {
+                    for last in lasts {
+                        let places = by_name.entry(last.to_owned()).or_default();
+                        if places.last() != Some(&place) {
+                            places.push(place);
+                        }
+                    }
+                }
+                _ => every.push(place),
+            }
+        }
+        Self {
+            contracts,
+            by_name,
+            every,
+            held: RefCell::default(),
+        }
+    }
+
+    /// Whether the scopes of the boundary at `place` hold `key`.
+    fn holds(&self, place: usize, key: &FuncKey) -> bool {
+        if let Some(bits) = self.held.borrow().get(key) {
+            return bits[place / 64] >> (place % 64) & 1 != 0;
+        }
+        let bits = self.places_of(key);
+        let held = bits[place / 64] >> (place % 64) & 1 != 0;
+        self.held.borrow_mut().insert(key.clone(), bits);
+        held
+    }
+
+    /// The boundaries whose scopes hold `key`, one bit per place.
+    fn places_of(&self, key: &FuncKey) -> Box<[u64]> {
+        let mut tried = self.every.clone();
+        let fqn = key.fqn();
+        for (spelled, _) in crate::def_spellings(&fqn, &key.qualname) {
+            for name in spelled.split('.') {
+                tried.extend(self.by_name.get(name).into_iter().flatten());
+            }
+        }
+        tried.sort_unstable();
+        tried.dedup();
+        let mut bits = vec![0u64; self.contracts.len().div_ceil(64)].into_boxed_slice();
+        for place in tried {
+            if self.contracts[place].in_scope(key) {
+                bits[place / 64] |= 1 << (place % 64);
+            }
+        }
+        bits
+    }
+}
+
+impl<'r> Boundary<'r> {
+    /// [`BoundaryContract::in_scope`], from the check's [`ScopeIndex`].
+    fn in_scope(&self, key: &FuncKey) -> bool {
+        self.scopes_held.holds(self.place, key)
     }
 
     /// Whether `allowed-callees` names the project function `key`, or an `exempt-decorators`
@@ -1547,11 +1633,17 @@ impl<'r> Boundary<'r> {
     }
 
     /// The contract with its allowing keys empty, marking nothing.
-    fn new(contract: Arc<BoundaryContract>, globs: Rc<RefCell<GlobFamilies<'r>>>) -> Self {
+    fn new(
+        contract: Arc<BoundaryContract>,
+        globs: Rc<RefCell<GlobFamilies<'r>>>,
+        (scopes_held, place): (Rc<ScopeIndex>, usize),
+    ) -> Self {
         Self {
             contract,
             allowances: Arc::default(),
             globs,
+            scopes_held,
+            place,
             covered: RefCell::default(),
             marks: EffectMarks::default(),
             bare: None,
@@ -2166,11 +2258,20 @@ pub(crate) fn prepare_boundaries(cx: &CheckContext<'_>) {
 fn boundaries<'a>(cx: &CheckContext<'a>) -> Result<Vec<Boundary<'a>>, RuleConfigError> {
     let parsed = parsed_boundaries(cx).clone()?;
     let globs = Rc::default();
+    let scopes_held = Rc::new(ScopeIndex::new(
+        (parsed.iter()).map(|p| Arc::clone(&p.contract)).collect(),
+    ));
     let call_edges = std::cell::OnceCell::new();
-    let boundary = |p: &ParsedBoundary| {
+    let boundary = |(place, p): (usize, &ParsedBoundary)| {
+        let held = || (Rc::clone(&scopes_held), place);
         let marks = EffectMarks::of(cx.allowance_uses, p.contract.index);
-        let bare = (marks.is_on())
-            .then(|| Box::new(Boundary::new(Arc::clone(&p.contract), Rc::clone(&globs))));
+        let bare = (marks.is_on()).then(|| {
+            Box::new(Boundary::new(
+                Arc::clone(&p.contract),
+                Rc::clone(&globs),
+                held(),
+            ))
+        });
         let bare_budget = match bare {
             Some(_) => Budget::of_graph(
                 "effect_boundaries_unused_allowances",
@@ -2183,10 +2284,10 @@ fn boundaries<'a>(cx: &CheckContext<'a>) -> Result<Vec<Boundary<'a>>, RuleConfig
             marks,
             bare,
             bare_budget,
-            ..Boundary::new(Arc::clone(&p.contract), Rc::clone(&globs))
+            ..Boundary::new(Arc::clone(&p.contract), Rc::clone(&globs), held())
         }
     };
-    Ok(parsed.iter().map(boundary).collect())
+    Ok(parsed.iter().enumerate().map(boundary).collect())
 }
 
 /// `EFF201`: functions of `effect-boundaries` scopes must not reach a forbidden effect,

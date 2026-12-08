@@ -5,8 +5,8 @@
 //! ([`FunctionSelector::selects`]).
 
 use crate::mut_rules::{
-    ContractTarget, FunctionMatcher, MemberPattern, Overrides, Subclasses, class_set,
-    parse_targets, with_subclasses, written_name,
+    ContractClasses, ContractTarget, FunctionMatcher, MemberPattern, Overrides, Subclasses,
+    class_set, parse_targets, with_subclasses, written_name,
 };
 use crate::{CheckContext, DottedPattern, NamePart, RuleConfigError, module_of};
 use heki_effect::resolver::ClassDecl;
@@ -90,7 +90,7 @@ fn excluded(
 fn selections(
     nodes: &[Node],
     cx: &CheckContext<'_>,
-    all: &[ContractClass],
+    all: &ContractClasses,
     subclasses: Subclasses,
 ) -> Vec<FxHashSet<String>> {
     let mut sets: Vec<FxHashSet<String>> = Vec::with_capacity(nodes.len());
@@ -123,7 +123,7 @@ impl ClassSelector {
     pub(crate) fn select(
         &self,
         cx: &CheckContext<'_>,
-        all: &[ContractClass],
+        all: &ContractClasses,
         subclasses: Subclasses,
     ) -> FxHashSet<String> {
         let mut sets = selections(&self.nodes, cx, all, subclasses);
@@ -175,7 +175,7 @@ impl TableSelector {
     pub(crate) fn unmatched(
         &self,
         cx: &CheckContext<'_>,
-        all: &[ContractClass],
+        all: &ContractClasses,
         subclasses: Subclasses,
     ) -> Option<String> {
         let selected = match self.keys.narrowed(cx, all) {
@@ -264,7 +264,7 @@ impl TableKeys {
     }
 
     /// The classes of `all` every key selects.
-    fn selected_classes(&self, cx: &CheckContext<'_>, all: &[ContractClass]) -> FxHashSet<String> {
+    fn selected_classes(&self, cx: &CheckContext<'_>, all: &ContractClasses) -> FxHashSet<String> {
         let conditions = self.conditions(cx);
         (all.iter())
             .filter(|c| conditions.iter().all(|(_, _, k)| k.holds(c)))
@@ -277,7 +277,7 @@ impl TableKeys {
     fn narrowed<'a>(
         &self,
         cx: &CheckContext<'_>,
-        all: &'a [ContractClass],
+        all: &'a ContractClasses,
     ) -> Result<FxHashSet<&'a str>, String> {
         let mut kept: Vec<&ContractClass> = all.iter().collect();
         let mut said: Vec<String> = Vec::new();
@@ -316,7 +316,7 @@ impl TableKeys {
     fn carried_by_none(
         &self,
         cx: &CheckContext<'_>,
-        all: &[ContractClass],
+        all: &ContractClasses,
         before: &[String],
     ) -> String {
         let names: Vec<String> = self
@@ -368,7 +368,7 @@ fn plural(count: usize, one: &'static str, many: &'static str) -> &'static str {
 /// its own.
 pub(crate) fn selected_by_entry(
     cx: &CheckContext<'_>,
-    all: &[ContractClass],
+    all: &ContractClasses,
     (entries, context): (&[ClassEntry], &'static str),
     subclasses: Subclasses,
 ) -> Result<Vec<FxHashSet<String>>, RuleConfigError> {
@@ -384,7 +384,7 @@ pub(crate) fn selected_by_entry(
 /// constant heki cannot read ([`constant_text`]) makes the table select nothing.
 pub(crate) fn attribute_target(
     cx: &CheckContext<'_>,
-    all: &[ContractClass],
+    all: &ContractClasses,
     (text, table): (&str, &AttributeTable),
     (section, context): (&'static str, &'static str),
 ) -> Result<ContractTarget, RuleConfigError> {
@@ -594,7 +594,7 @@ impl ReadSource<'_> {
 /// left out, never guessed ([`ReadSource::kept`]), and a table keeping no row selects nothing.
 pub(crate) fn source_targets(
     cx: &CheckContext<'_>,
-    all: &[ContractClass],
+    all: &ContractClasses,
     (text, table): (&str, &AttributeTable),
     (section, context): (&'static str, &'static str),
 ) -> Result<Vec<ContractTarget>, RuleConfigError> {

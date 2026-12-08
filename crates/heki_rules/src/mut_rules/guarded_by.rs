@@ -3,7 +3,8 @@
 //! ([`HeldLocks::holds_at_read`]) holds it.
 use super::held_by_callers::{HeldLock, LockedCall, every_call_holds};
 use super::is_private;
-use crate::{CheckContext, ContractClass, DottedPattern, RuleConfigError};
+use crate::mut_rules::ContractClasses;
+use crate::{CheckContext, DottedPattern, RuleConfigError};
 use heki_ast::Span;
 use heki_effect::guarded::{self, Conditions, LockKey, StateKey};
 use heki_effect::{CallHop, CallSite, FuncKey, SiteRole, TypedFieldWriteSite};
@@ -40,7 +41,7 @@ impl LockSpec {
     /// `Class.attr` with the project classes `all` the class part names.
     pub(crate) fn new(
         text: &str,
-        all: &[ContractClass],
+        all: &ContractClasses,
         (section, contract): (&'static str, &str),
     ) -> Result<Self, RuleConfigError> {
         let invalid = || RuleConfigError::InvalidLock {
@@ -69,8 +70,7 @@ impl LockSpec {
             _ => "write-owners.guarded-by",
         };
         let pattern = DottedPattern::new(class, context)?;
-        let globals = (all.iter())
-            .filter(|c| pattern.matches_class(c))
+        let globals = (all.named_by(&pattern))
             .map(|c| format!("{}.{attr}", c.fqn))
             .collect();
         Ok(Self {
