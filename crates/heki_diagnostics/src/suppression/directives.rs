@@ -266,7 +266,17 @@ pub fn tool_directives(source: &str, comments: &[Span]) -> Vec<Directive> {
                 end: start + 1 + u32::try_from(part.trim_end().len()).unwrap_or(0),
             };
             let mut ends = Vec::new();
-            for found in read_part(part, place, &mut ends) {
+            let found = read_part(part, place, &mut ends);
+            // The comments that end ranges are kept among the directives in the order of the
+            // pragma, as pylint applies its actions in order.
+            let mut ends = ends.into_iter().peekable();
+            for (n, found) in found.into_iter().enumerate() {
+                drain_ends(
+                    &mut ends,
+                    n,
+                    place.own_line.then_some((line, before)),
+                    &mut events,
+                );
                 let reach = found.form.reach(place, found.codes.is_empty());
                 let codes: Vec<&str> = found.codes.iter().map(String::as_str).collect();
                 let target = found
@@ -294,17 +304,31 @@ pub fn tool_directives(source: &str, comments: &[Span]) -> Vec<Directive> {
                     codes: found.codes,
                 });
             }
-            // Only a comment on a line of its own ends a range.
-            if place.own_line {
-                events.extend(
-                    ends.into_iter()
-                        .map(|end| RangeEvent::End(line, before, end)),
-                );
-            }
+            drain_ends(
+                &mut ends,
+                usize::MAX,
+                place.own_line.then_some((line, before)),
+                &mut events,
+            );
         }
     }
     close_ranges(&mut out, events);
     out
+}
+
+/// Move the comments of `ends` that come before directive `n` of a pragma to `events`. They end
+/// ranges only in a comment on a line of its own (`at`: its line and indentation).
+fn drain_ends<'s>(
+    ends: &mut std::iter::Peekable<std::vec::IntoIter<(usize, RangeEnd)>>,
+    n: usize,
+    at: Option<(u32, &'s str)>,
+    events: &mut Vec<RangeEvent<'s>>,
+) {
+    while let Some((_, end)) = ends.next_if(|(pos, _)| *pos <= n) {
+        if let Some((line, before)) = at {
+            events.push(RangeEvent::End(line, before, end));
+        }
+    }
 }
 
 /// A comment that ends ranges: Ruff's `enable[...]` with its codes, or the messages a pylint
@@ -427,16 +451,20 @@ impl CodeLines {
 
 /// The directives in `part`, the text after one `#` of a comment up to the next `#`, and in
 /// `ends` the comments in it that end ranges.
-fn read_part(part: &str, place: Place, ends: &mut Vec<RangeEnd>) -> Vec<Found> {
+fn read_part(part: &str, place: Place, ends: &mut Vec<(usize, RangeEnd)>) -> Vec<Found> {
     let mut out = leading(part, place, ends);
     // pylint finds `pylint:` anywhere in the part, in the note after another tool's directive
     // too (`# type: ignore  pylint: disable=...`): both are read.
-    out.extend(pylint(part, ends));
+    let mut later = Vec::new();
+    let found = pylint(part, &mut later);
+    let n = out.len();
+    ends.extend(later.into_iter().map(|(at, end)| (n + at, end)));
+    out.extend(found);
     out
 }
 
 /// The directives `part` starts with, and in `ends` a Ruff `enable` it is.
-fn leading(part: &str, place: Place, ends: &mut Vec<RangeEnd>) -> Vec<Found> {
+fn leading(part: &str, place: Place, ends: &mut Vec<(usize, RangeEnd)>) -> Vec<Found> {
     let text = part.trim_start();
     let one = |found: Option<Found>| found.into_iter().collect();
     if let Some(rest) = text.strip_prefix("ruff:") {
@@ -528,10 +556,10 @@ fn ruff_codes(list: &str) -> Vec<String> {
 }
 
 /// `# ruff: ...` after the colon, and in `ends` an `enable[...]` on a line of its own.
-fn ruff(text: &str, place: Place, ends: &mut Vec<RangeEnd>) -> Option<Found> {
+fn ruff(text: &str, place: Place, ends: &mut Vec<(usize, RangeEnd)>) -> Option<Found> {
     if let Some(rest) = text.strip_prefix("enable") {
         let codes = bracket_list(rest).filter(|codes| !codes.is_empty())?;
-        ends.push(RangeEnd::Ruff(codes));
+        ends.push((0, RangeEnd::Ruff(codes)));
         return None;
     }
     if let Some(rest) = text.strip_prefix("noqa") {
@@ -584,7 +612,7 @@ fn flake8(text: &str, place: Place) -> Option<Found> {
 /// The directives of a `pylint:` pragma, which may follow other text of the part
 /// (`# note pylint: disable=x`): one for each action that turns messages off, and in `ends`
 /// the messages each `enable` turns back on.
-fn pylint(part: &str, ends: &mut Vec<RangeEnd>) -> Vec<Found> {
+fn pylint(part: &str, ends: &mut Vec<(usize, RangeEnd)>) -> Vec<Found> {
     let at = part.match_indices("pylint:").map(|(i, _)| i).find(|&i| {
         part[..i]
             .chars()
@@ -608,7 +636,7 @@ fn pylint(part: &str, ends: &mut Vec<RangeEnd>) -> Vec<Found> {
             "disable-next" => DirectiveForm::PylintDisableNext,
             "disable-msg" => DirectiveForm::PylintDisableMsg,
             _ => {
-                ends.push(RangeEnd::Pylint(codes));
+                ends.push((out.len(), RangeEnd::Pylint(codes)));
                 continue;
             }
         };
@@ -837,18 +865,37 @@ fn mypy_setting(name: &str, value: Option<&str>) -> Option<Found> {
             })
         }
         _ => {
-            let flag = if is("true") {
-                name
-            } else if value.is_some_and(|v| v.eq_ignore_ascii_case("false")) {
-                name.strip_prefix("no-")
-                    .map_or_else(|| format!("no-{name}"), str::to_owned)
+            let on = if is("true") {
+                true
+            } else if is("false") {
+                false
             } else {
                 return None;
             };
+            let flag = mypy_flag(&name, on);
             MYPY_RELAXING_FLAGS
                 .contains(&flag.as_str())
                 .then(|| Found::new(DirectiveForm::MypyFlag, vec![flag]))
         }
+    }
+}
+
+/// The spelling in [`MYPY_RELAXING_FLAGS`] of the setting `name` set to `on`. mypy reads
+/// `no-x` as `x` inverted and `allow-x` as `disallow-x` inverted, so each setting has several
+/// spellings. Each is turned into the option and its value first, and a value that turns the
+/// option's check off is spelled `allow-x` for a `disallow-x` option and `no-x` for the others.
+fn mypy_flag(name: &str, on: bool) -> String {
+    let (option, on) = if let Some(option) = name.strip_prefix("no-") {
+        (option.to_owned(), !on)
+    } else if let Some(rest) = name.strip_prefix("allow-") {
+        (format!("disallow-{rest}"), !on)
+    } else {
+        (name.to_owned(), on)
+    };
+    match (on, option.strip_prefix("disallow-")) {
+        (false, Some(rest)) => format!("allow-{rest}"),
+        (false, None) => format!("no-{option}"),
+        (true, _) => option,
     }
 }
 
