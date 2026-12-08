@@ -1835,6 +1835,11 @@
           "type": "string"
         },
         {
+          "const": "source-root-discovery",
+          "description": "The discovery run again with the source roots the block sets (`src`): the contract\ncandidates, named as `heki check` names the modules with them, and the reports of the\nconfiguration's own contracts there. The contract trial, the pattern trial, and the\nverification run analyze the files with them too.",
+          "type": "string"
+        },
+        {
           "const": "contract-trial",
           "description": "The configuration with every contract candidate declared, the contract rules selected.",
           "type": "string"

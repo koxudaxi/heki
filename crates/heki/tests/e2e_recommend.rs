@@ -2029,8 +2029,8 @@ fn subdirectory_app(name: &str) -> Project {
 }
 
 #[test]
-fn a_block_setting_src_is_not_verified_on_the_files_as_they_are_named_now() {
-    let p = subdirectory_app("recommend_source_root_unverified");
+fn a_block_setting_src_is_verified_with_it() {
+    let p = subdirectory_app("recommend_source_root_verified");
     p.write(
         "backend/tasks.py",
         "import asyncio\n\n\nasync def work():\n    await asyncio.sleep(1)\n\n\n\
@@ -2043,14 +2043,12 @@ fn a_block_setting_src_is_not_verified_on_the_files_as_they_are_named_now() {
     );
     assert_eq!(
         report["runs"],
-        json!([{"label": "discovery"}, {"label": "source-roots"}])
+        json!([{"label": "discovery"}, {"label": "source-roots"},
+               {"label": "source-root-discovery"}, {"label": "verification"}])
     );
-    assert!(
-        report["notes"].as_array().unwrap().contains(&json!(
-            "the block sets src, which renames modules and resolves imports heki does not resolve \
-             now: the counts of the block's rules are of the files as they are named now; run \
-             heki recommend again with it for the counts under it"
-        )),
+    assert_eq!(
+        (&report["rules"][0]["code"], &report["rules"][0]["reports"]),
+        (&json!("EFF107"), &json!(1)),
         "{report:#}"
     );
     assert_follows_the_schema(&report);
@@ -2093,7 +2091,8 @@ fn a_directory_whose_files_imports_name_becomes_a_source_root_after_its_trial() 
     assert_eq!(blind["totals"]["below_source_roots"], json!(2));
     assert_eq!(
         report["runs"],
-        json!([{"label": "discovery"}, {"label": "source-roots"}])
+        json!([{"label": "discovery"}, {"label": "source-roots"},
+               {"label": "source-root-discovery"}])
     );
     assert_eq!(report["config"], json!({"src": ["backend"]}));
     assert_follows_the_schema(&report);

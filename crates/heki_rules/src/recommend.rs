@@ -297,6 +297,11 @@ pub enum RunLabel {
     /// The project analyzed again with the annotations offered for the attributes whose `Any`
     /// items calls read applied (`unresolved[].slot.offer`).
     SlotTrial,
+    /// The discovery run again with the source roots the block sets (`src`): the contract
+    /// candidates, named as `heki check` names the modules with them, and the reports of the
+    /// configuration's own contracts there. The contract trial, the pattern trial, and the
+    /// verification run analyze the files with them too.
+    SourceRootDiscovery,
     /// The configuration with every contract candidate declared, the contract rules selected.
     ContractTrial,
     /// The configuration with each class pattern of the blocks shown declared alone, the rules
@@ -464,29 +469,9 @@ pub fn recommend(request: Request<'_>) -> Result<Advice, RecommendError> {
     let configured_now = contracts::configured_reports(&discovery.project.env.cfg, &diags);
     let env = &discovery.project.env;
     let (index, completed) = (&discovery.index, &discovery.decls);
-    let declared = crate::declared_contracts(env, index, completed, &current)?;
     let unmatched_entries = crate::unmatched_entries(env, index, completed, &current)?;
-    // Test code as `relax-async-in-tests` finds it: the test files.
-    let tests: FxHashSet<&Path> = (discovery.project.files.iter())
-        .filter(|f| heki_effect::code_kind::is_test_module(&f.rel, &env.cfg.test_files))
-        .map(|f| f.path.as_path())
-        .collect();
-    let apart: FxHashSet<&Path> = (discovery.project.files.iter())
-        .filter(|f| {
-            tests.contains(f.path.as_path())
-                || blind_spots::Code::of(&f.rel, &env.cfg.test_files) != blind_spots::Code::Own
-        })
-        .map(|f| f.path.as_path())
-        .collect();
     phase("Searching contract candidates");
-    let generated = contracts::generate(
-        &discovery.index,
-        &env.cfg,
-        &declared,
-        &current,
-        (&tests, &apart),
-    );
-    drop((tests, apart));
+    let generated = candidates(&discovery, &current)?;
     // The annotation trial builds its index from the discovery index's files: the discovery
     // index is gone afterwards.
     phase("Trying type annotations");
@@ -521,7 +506,7 @@ pub fn recommend(request: Request<'_>) -> Result<Advice, RecommendError> {
         });
     }
     let tried = discovered.to_try(&roots);
-    let (mut project, trial) = if tried.is_empty() {
+    let (project, trial) = if tried.is_empty() {
         (project, blind_spots::Trial::default())
     } else {
         phase("Trying what heki could not see");
@@ -533,15 +518,26 @@ pub fn recommend(request: Request<'_>) -> Result<Advice, RecommendError> {
     let src = roots.src.clone();
     let blind_spots = discovered.finish(&trial, roots, &project.files);
     let user = project.env.cfg.clone();
-    // The candidates name modules as the files are named now, from an analysis without the
-    // imports a new source root resolves: with `src` in the block, a run after it proposes them.
-    let section = if src.is_some() {
-        contracts::Section::deferred(generated)
-    } else if generated.is_empty() {
+    // A source root the block sets renames modules and resolves imports the discovery run did
+    // not: the contracts are drawn, tried, and verified with it, so that the block names them as
+    // `heki check` will once it is set.
+    let (mut project, generated, configured_now, decls) = match &src {
+        Some(roots) => {
+            phase("Searching contract candidates under the source roots");
+            runs.push(Run {
+                label: RunLabel::SourceRootDiscovery,
+            });
+            under_source_roots(project.with_src(roots.clone()), &current)?
+        }
+        None => (project, generated, configured_now, decls),
+    };
+    // The configuration as the trials and the verification run apply it, `src` included.
+    let tried = project.env.cfg.clone();
+    let section = if generated.is_empty() {
         contracts::Section::untried(generated)
     } else {
         phase("Checking contract candidates");
-        let trial = contracts::trial_config(&user, &generated);
+        let trial = contracts::trial_config(&tried, &generated);
         let rules_run = contracts::trial_rules(&generated);
         let (analyzed, kept, suppressed) = analyze(project, trial, &rules_run, &decls)?;
         project = analyzed;
@@ -550,7 +546,7 @@ pub fn recommend(request: Request<'_>) -> Result<Advice, RecommendError> {
         });
         contracts::judge(
             generated,
-            &user,
+            &tried,
             (&kept, &suppressed),
             &configured_now,
             (&left_out, project.errors.len()),
@@ -561,7 +557,7 @@ pub fn recommend(request: Request<'_>) -> Result<Advice, RecommendError> {
     // The pattern trial: each class pattern of the blocks shown, declared alone in place of the
     // class's targets.
     let mut section = section;
-    if let Some(trial) = section.pattern_config(&user) {
+    if let Some(trial) = section.pattern_config(&tried) {
         phase("Checking class patterns");
         let rules_run = section.pattern_rules();
         let (analyzed, kept, suppressed) = analyze(project, trial, &rules_run, &decls)?;
@@ -569,19 +565,18 @@ pub fn recommend(request: Request<'_>) -> Result<Advice, RecommendError> {
         runs.push(Run {
             label: RunLabel::PatternTrial,
         });
-        section.judge_patterns(&user, (&kept, &suppressed), &configured_now, shown);
+        section.judge_patterns(&tried, (&kept, &suppressed), &configured_now, shown);
     }
     // The verification run: `heki check` with the block's rules and contracts applied, which
     // gives the counts the block promises. One run suffices: discovery ran every rule, so it has
     // every fact this run has, and the contracts come from its census, so a kept contract never
-    // reports here. With `src` in the block, a run on the files as they are named now would not
-    // count the reports through the imports the new source roots resolve.
+    // reports here. With `src` in the block, it runs with it, and counts the reports through the
+    // imports the new source roots resolve.
     let verification = additions(&rules, &section, &current);
-    let unverified = src.is_some() && verification != block::Additions::default();
-    let verified = src.is_none() && verification != block::Additions::default();
+    let verified = verification != block::Additions::default();
     if verified {
         phase("Checking the proposed keys");
-        let mut applied = user.clone();
+        let mut applied = tried.clone();
         (applied.lint.extend_select).extend(verification.extend_select.iter().cloned());
         section.declare_in(&mut applied);
         let mut rules_run: Vec<&str> = verification
@@ -619,13 +614,6 @@ pub fn recommend(request: Request<'_>) -> Result<Advice, RecommendError> {
     notes.extend(exit_notes(&reports_now, fail_on));
     notes.extend(blind_spots::notes(&blind_spots, &trial));
     notes.extend(section.notes());
-    if unverified {
-        notes.push(format!(
-            "{}: the counts of the block's rules are of the files as they are named now; run \
-             heki recommend again with it for the counts under it",
-            contracts::SRC_RENAMES
-        ));
-    }
     if section.has_candidates() {
         notes.push(candidates_note(fail_on == Severity::Error));
     }
@@ -739,6 +727,74 @@ fn analyze(
     drop(index);
     project.set_config(own)?;
     Ok((project, kept, suppressed))
+}
+
+/// The contract candidates of the project a discovery run analyzed: what the census of its
+/// index finds that the configuration does not declare.
+fn candidates(
+    discovery: &Indexed,
+    current: &RuleSelection,
+) -> Result<contracts::Generated, RecommendError> {
+    let env = &discovery.project.env;
+    let index = &discovery.index;
+    let declared = crate::declared_contracts(env, index, &discovery.decls, current)?;
+    // Test code as `relax-async-in-tests` finds it: the test files.
+    let tests: FxHashSet<&Path> = (discovery.project.files.iter())
+        .filter(|f| heki_effect::code_kind::is_test_module(&f.rel, &env.cfg.test_files))
+        .map(|f| f.path.as_path())
+        .collect();
+    let apart: FxHashSet<&Path> = (discovery.project.files.iter())
+        .filter(|f| {
+            tests.contains(f.path.as_path())
+                || blind_spots::Code::of(&f.rel, &env.cfg.test_files) != blind_spots::Code::Own
+        })
+        .map(|f| f.path.as_path())
+        .collect();
+    Ok(contracts::generate(
+        index,
+        &env.cfg,
+        &declared,
+        current,
+        (&tests, &apart),
+    ))
+}
+
+/// The discovery run of `project` named under the source roots the block sets
+/// ([`Project::with_src`]): the project, its contract candidates, the reports the
+/// configuration's own contracts make on it, and its declarations, which the later runs are
+/// summarized against.
+type UnderSourceRoots = (
+    Project,
+    contracts::Generated,
+    Vec<Diagnostic>,
+    ProjectDeclarations,
+);
+
+/// [`UnderSourceRoots`] of `project`, every rule selected as for the discovery run, so that the
+/// census is the one a run with the source roots set has.
+fn under_source_roots(
+    project: Project,
+    current: &RuleSelection,
+) -> Result<UnderSourceRoots, RecommendError> {
+    let decls = project.declarations();
+    let selection = discovery_selection(&project.env.cfg.lint, current)?;
+    let mut discovery =
+        Indexed::build_declared(project, selection, None, Facts::Recommend, &decls)?;
+    let generated = candidates(&discovery, current)?;
+    // A rule's reports do not depend on which other rules run: those of the contracts the
+    // configuration declares are all a candidate must leave reported.
+    let rules = contracts::configured_rules(&discovery.project.env.cfg);
+    let configured_now = if rules.is_empty() {
+        Vec::new()
+    } else {
+        let codes = rules.iter().map(|r| (*r).to_owned()).collect();
+        discovery.selection = selection_of(&discovery.project.env.cfg.lint, codes)?;
+        let (diags, _) = discovery.diagnose_units(&discovery.project.units(), false)?;
+        contracts::configured_reports(&discovery.project.env.cfg, &diags)
+    };
+    let Indexed { project, index, .. } = discovery;
+    drop(index);
+    Ok((project, generated, configured_now, decls))
 }
 
 /// What the block adds: the rules section 2 enables, the contracts section 3 keeps, and the

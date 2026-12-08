@@ -130,7 +130,7 @@ with the same lines:
   modules reading its targets (`write-owners`), using their classes (`read-owners`), or calling
   into its scopes (`effect-boundaries`), then the one with the fewest targets. With
   `fail-on = "warning"`, its reports fail `heki check` without `fail = true`. Without a
-  candidate (when the block sets `src`, for one), there is no line.
+  candidate, there is no line.
 - **What heki cannot see into**: a source root the block adds, with its `src` key. Otherwise the part
   of "Code heki cannot see into" with the most calls among those something you can write removes:
   the calls of library names without a catalog entry (an `[[tool.heki.ecosystem]]` entry, for a
@@ -144,7 +144,8 @@ with the same lines:
 
 The lines come in the order above: what heki found in the code first, then what it cannot see.
 A source root the block adds is that last line, and it says to run `heki recommend` again with
-it, as it renames modules, so the other counts and the contract candidates change.
+it, as it renames modules, so the other counts change. The contract candidates and the counts of
+the block's rules are already those under it ([below](#which-contracts-the-block-declares)).
 
 ## Code heki cannot see into
 
@@ -281,9 +282,10 @@ spell literally: a `:`, or glob syntax (`routes/[id].py`).
 What the configuration already declares is not proposed: an attribute a `write-owners` or
 `read-owners` target names, and a module an effect boundary forbidding every blocking effect
 covers. A kind whose rule the configuration ignores is not proposed either. When the block sets
-`src`, no contract is proposed, and no verification run counts the block's rules: a new source
-root renames modules and resolves imports heki does not resolve now, so run `heki recommend` again
-once it is set. Each target has the
+`src`, a new source root renames modules and resolves imports heki does not resolve now: the
+candidates come from the discovery run again with it, and the contract trial, the pattern trial,
+and the verification run analyze the files with it too, so that the block names each candidate as
+`heki check` names it once `src` is set. Each target has the
 module-part form (`app.models:Order.items`), which never matches another project's names.
 
 The contract trial declares every candidate at once, the ownership contracts with
@@ -595,14 +597,15 @@ are counted in the text and in `suggestions.narrowed_out` (`exact`, `heuristic`)
 `heki recommend --output-format-json-schema` prints. Version 3 lists contracts as blocks, with
 `targets` in place of one `target`.
 Within a `version`, fields are only added; the `version` changes when a field is removed or
-changes meaning.
+changes meaning. A new value of an enumeration, such as a contract kind or a run, counts as an
+added field: read a value you do not know as unknown.
 
 | Field | Content |
 | ----- | ------- |
 | `kind`, `version`, `heki` | `heki-recommend`, the version of the object, and the version of heki |
 | `root`, `config_file`, `table_prefix` | the project root, the configuration file (`null` without one), and the table its keys are under (`tool.heki`, or empty) |
 | `analyzed` | the files and functions analyzed, the files that could not be read or parsed, the paths given, and the Python files below the root they leave out |
-| `runs` | the analyses the report was computed from: `discovery`, then `annotation-trial` (the files of the suggestions analyzed again with their edits) when there was a suggestion to try, `source-roots` (the source-root trial) and `hypothetical-catalog` (the trial of library names) when they ran, `slot-trial` (the project analyzed again with the annotations offered for `Any` slots) when there was an offer to try, `contract-trial` when it tried a contract candidate (none when the block sets `src`, or when every candidate is past the places of its kind), `pattern-trial` when a block shown has a class pattern to try, and `verification` when the block adds rules or contracts and does not set `src` |
+| `runs` | the analyses the report was computed from: `discovery`, then `annotation-trial` (the files of the suggestions analyzed again with their edits) when there was a suggestion to try, `source-roots` (the source-root trial) and `hypothetical-catalog` (the trial of library names) when they ran, `slot-trial` (the project analyzed again with the annotations offered for `Any` slots) when there was an offer to try, `source-root-discovery` (the discovery run again with the source roots the block sets, which the later runs keep) when the block sets `src`, `contract-trial` when it tried a contract candidate (none when every candidate is past the places of its kind), `pattern-trial` when a block shown has a class pattern to try, and `verification` when the block adds rules or contracts |
 | `reports_now` | the counts of "Reports now", and `failing`: the reports shown (with a baseline, the regressions) that make `heki check` fail at the configuration's `fail-on` |
 | `open_premises` | the counts of "Why some reports are heuristic": by code; by premise or condition and cause, with what the cause states, what closes it, the reports, the reports it is the only open cause of, and the first 50 reports; the sets of causes that reports leave open together |
 | `blind_spots` | the counts of "Code heki cannot see into": the calls of library names without a catalog entry, by package and name, with what the trial run found; the names heki's catalog lacks in packages it covers; the calls heki does not resolve, by function and reason, an `any-value` group on the items of an attribute (iterated or subscripted) with its `slot`: the holder class, attribute, part (`items`, `values`, or `["key"]`), its annotation, the annotation `offer` naming the classes the project stores there in any instance of the class that writes the annotation, added in place or held by a container bound to the attribute or by the class's default (none when heki cannot type what such a container holds, or when a constructor heki does not see may bind the attribute, as for a dataclass field or a model a library base builds) (at most 3, each nameable in the module of the annotation, the whole union in quotes when the annotation is in the class body, evaluated when the class statement runs, and the module binds a class only below it; offered only when, in the trial run with it, the function makes fewer calls on `Any` items of the slot, so calls may still be left unresolved, a member no named class has, for example) or, for a literal key of a dict whose every key is literal, the `typed_dict` candidate, and the `stores` of those classes; each name and group with its `code` (`own`, `test`, `sample`, `vendored`), and each group with `reaches_blocking`; the source-root candidates and their trials; the functions with an A1 hazard; the totals |
