@@ -2678,13 +2678,13 @@ impl RatchetBaseline {
         format!("{BASELINE_HEADER}{body}")
     }
 
-    /// [`Self::from_toml_str`] of the file at `path`.
-    pub fn load(path: &Path, group_rule: fn(&str) -> bool) -> Result<Self, BaselineError> {
-        let text = std::fs::read_to_string(path).map_err(|cause| BaselineError::Read {
+    /// The text of the baseline file at `path`, which [`Self::from_toml_str`] reads. A run reads
+    /// the file once: a pipe or a FIFO gives its bytes only to the first read.
+    pub fn read_text(path: &Path) -> Result<String, BaselineError> {
+        std::fs::read_to_string(path).map_err(|cause| BaselineError::Read {
             path: path.to_path_buf(),
             cause,
-        })?;
-        Self::from_toml_str(&text, path, group_rule)
+        })
     }
 
     pub fn save(&self, path: &Path) -> Result<(), BaselineError> {
