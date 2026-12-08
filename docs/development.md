@@ -346,9 +346,10 @@ $ python3 scripts/check_memory.py --heki target/release/heki
 
 - CI fails when the peak heap of `heki check` (with and without an ownership contract), of
   the `--watch` engine, or of `heki recommend` (with and without the contract) on a generated
-  project exceeds its budget in the script. Two edits follow, each with a `heki check` that
-  restores the analysis the cache kept, under the budget of `check`: one that analyzes one file
-  again, and one that reaches too many files and analyzes the whole project.
+  project exceeds its budget in the script. Each run writes a cache folder of its own, as the
+  first run of a project with the cache on does. Two edits follow, each with a `heki check` that
+  restores the analysis the `check` run kept, under the budget of `check`: one that analyzes one
+  file again, and one that reaches too many files and analyzes the whole project.
 - The peak heap is the most bytes heki holds at once, counted by the allocator of a
   `count-alloc` build (release builds leave the feature off). The counting build also runs its
   parallel work on the thread running the command alone, what `RAYON_NUM_THREADS=1` asks
@@ -513,8 +514,12 @@ modeled too, since past the budget a shape measures the cutoff, not the walks it
 shape of thousands of functions in one module grows like a shape in one function (the budget of
 the module body bounds the functions it defines). Each runs with every rule and one contract of
 each kind (a family may add its own), through `heki check` and the `--watch` engine (a family of
-the facts only `heki recommend` reads also through `heki dump-recommend-facts`), and fails when it
-costs more than 2 s (on the machine the limits were measured on, scaled to the machine running
+the facts only `heki recommend` reads also through `heki dump-recommend-facts`). `heki check` runs
+with `--no-cache`, since the shapes take turns in one project folder and a cached run would restore
+the analysis of the shape before. A `cached` run is the same check writing into a cache folder of
+its own, as the first run of a project with the cache on does, under the limits of `heki check`.
+A shape fails when it costs more than 2 s (on the machine the limits were measured on, scaled to
+the machine running
 the gate by linear shapes of calls and of loops, and for a project shape also of a module of
 thousands of functions, whose heap slows down more on a CI runner. They are timed on a fixed
 release of heki from PyPI, so that a change to the binary under test never moves its own limits)
