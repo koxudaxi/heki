@@ -673,6 +673,37 @@ fn an_ignored_import_is_used_where_the_contract_breaks_without_it() {
         "{stderr}"
     );
     assert!(stderr.contains("reason \"Moved in 2.0.\""), "{stderr}");
+
+    // A pair and an allowed entry both clearing one import of a forbidden module are both used,
+    // however the import names it, and neither is where the module is not forbidden.
+    let both = [
+        "error: `allowed-imports` entry `pkg.db` of import-boundaries `no-db` allowed no access",
+        "error: `ignored-imports` entry `pkg.api -> pkg.db` of import-boundaries `no-db` allowed no access",
+    ];
+    for (forbidden, import, expected) in [
+        ("pkg.db", "import pkg.db", &[][..]),
+        ("pkg.db", "from pkg import db", &[][..]),
+        ("pkg.db", "from . import db", &[][..]),
+        ("pkg.db", "from .db import *", &[][..]),
+        ("pkg.rel", "import pkg.db", &both[..]),
+    ] {
+        let p = contract_project(
+            "unused_allowances_ignored_and_allowed",
+            &format!(
+                "importers = [\"pkg.api\"]\nforbidden-imports = [\"{forbidden}\"]\n\
+                 allowed-imports = [\"pkg.db\"]\nignored-imports = [\"pkg.api -> pkg.db\"]\n"
+            ),
+            &[("pkg/api.py", &format!("{import}\n"))],
+        );
+        let (code, stdout, stderr) = p.heki(&["check"]);
+        assert!(!stdout.contains("IMP20"), "{import}: {stdout}");
+        assert_eq!(unused(&stderr), expected, "{import}: {stderr}");
+        assert_eq!(
+            code,
+            i32::from(!expected.is_empty()),
+            "{import}: {stdout}{stderr}"
+        );
+    }
 }
 
 /// An entry naming a name a `from` import takes (`allowed-imports = ["yaml:safe_load"]`, an
@@ -693,13 +724,44 @@ fn a_name_entry_is_used_only_where_the_import_breaks_the_contract_without_it() {
             ),
             &[("pkg/api.py", "from yaml import dump, safe_load\n")],
         );
-        let (code, _, stderr) = p.heki(&["check"]);
-        assert!(!stderr.contains("IMP201"), "{forbidden}: {stderr}");
+        let (code, stdout, stderr) = p.heki(&["check"]);
+        assert!(!stdout.contains("IMP20"), "{forbidden}: {stdout}");
         assert_eq!(unused(&stderr), expected, "{forbidden}: {stderr}");
         assert_eq!(
             code,
             i32::from(!expected.is_empty()),
-            "{forbidden}: {stderr}"
+            "{forbidden}: {stdout}{stderr}"
+        );
+    }
+
+    // A pair and an allowed entry naming the same name both clear it: both are used where the
+    // import breaks the contract without them, in a statement check and in a walk, and neither
+    // where it breaks nothing.
+    let both = [
+        "error: `allowed-imports` entry `yaml:safe_load` of import-boundaries `no-db` allowed no access",
+        "error: `ignored-imports` entry `pkg.api -> yaml:safe_load` of import-boundaries `no-db` allowed no access",
+    ];
+    for (forbidden, reach, expected) in [
+        ("yaml", "", &[][..]),
+        ("yaml", "reach = \"all\"\n", &[][..]),
+        ("pkg.db", "", &both[..]),
+    ] {
+        let p = contract_project(
+            "unused_allowances_name_twice",
+            &format!(
+                "importers = [\"pkg.api\"]\nforbidden-imports = [\"{forbidden}\"]\n\
+                 allowed-imports = [\"yaml:safe_load\"]\n\
+                 ignored-imports = [\"pkg.api -> yaml:safe_load\"]\n{reach}"
+            ),
+            &[("pkg/api.py", "from yaml import safe_load\n")],
+        );
+        let (code, stdout, stderr) = p.heki(&["check"]);
+        assert!(!stdout.contains("IMP20"), "{forbidden} {reach}: {stdout}");
+        assert_eq!(unused(&stderr), expected, "{forbidden} {reach}: {stderr}");
+        assert_eq!(
+            code,
+            i32::from(!expected.is_empty()),
+            "{forbidden} {reach}: {stdout}{stderr}"
         );
     }
 
@@ -745,8 +807,8 @@ fn a_module_of_relative_imports_is_allowed_where_a_walk_reaches_it() {
          reach = \"all\"\n",
         &[("pkg/api.py", "from . import rel\n")],
     );
-    let (code, _, stderr) = p.heki(&["check"]);
-    assert!(!stderr.contains("IMP201"), "{stderr}");
+    let (code, stdout, stderr) = p.heki(&["check"]);
+    assert!(!stdout.contains("IMP201"), "{stdout}");
     assert_eq!(
         unused(&stderr),
         [
