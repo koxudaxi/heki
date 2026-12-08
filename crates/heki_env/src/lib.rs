@@ -7,6 +7,7 @@ pub mod environment;
 pub mod flags;
 mod fold;
 pub mod glob;
+mod inline_suppressions;
 mod markers;
 pub mod modes;
 pub mod problem;
@@ -21,6 +22,10 @@ pub use config_schema::config_schema;
 pub use declared::{Declared, EntryPoint, normalize_distribution, requirement_name};
 pub use defaults::with_defaults;
 pub use fold::{ConfigSources, DefinedAt, EntryPlace, FoldProblem, UnusedGroup, included_files};
+pub use inline_suppressions::{
+    AllowTable, DeniedTools, EveryTool, InlineSuppressionTable, InlineSuppressionWord,
+    InlineSuppressions, SuppressionTool, SuppressionTools, ToolGroup, ToolSet,
+};
 pub use problem::{Docs, Explain, Problem, Setting};
 pub use published::{SCHEMA_SITE, published_schema};
 pub use pytest_settings::{PYTEST_SETTINGS_FILES, TestFiles, pytest_discovery_open};
@@ -189,8 +194,9 @@ pub struct LintConfig {
     /// Report `# heki: ignore` comments that name no rule. Defaults to `false`.
     #[schemars(extend("default" = false))]
     pub require_suppression_codes: Option<bool>,
-    /// `"report"`: every inline comment that suppresses heki rules is reported. Defaults to
-    /// `"allow"`.
+    /// Which inline suppression comments are reported: `"allow"` (the default) none, `"report"`
+    /// those that suppress heki rules, and a table the comments of the tools its `deny` names,
+    /// heki's and other tools', except where an `allow` table allows them.
     #[schemars(extend("default" = InlineSuppressions::default()))]
     pub inline_suppressions: Option<InlineSuppressions>,
     /// What `heki check` does with a path it is given to report on (`--touched`, a file among
@@ -250,9 +256,12 @@ impl LintConfig {
         self.unmatched_paths.unwrap_or(Severity::Warning)
     }
 
-    /// Whether `inline-suppressions` is `"report"`.
-    pub fn reports_inline_suppressions(&self) -> bool {
-        self.inline_suppressions.unwrap_or_default() == InlineSuppressions::Report
+    /// The table `inline-suppressions` stands for ([`InlineSuppressions::table`]): `None` when
+    /// it denies no comment.
+    pub fn inline_suppression_table(&self) -> Option<InlineSuppressionTable> {
+        self.inline_suppressions
+            .as_ref()
+            .and_then(InlineSuppressions::table)
     }
 }
 
@@ -270,20 +279,6 @@ pub enum UnmatchedEntries {
     Error,
     /// Not reported.
     Ignore,
-}
-
-/// `lint.inline-suppressions`: whether a comment may suppress heki rules on its line
-/// (`# heki: ignore[...]`, `# noqa`).
-#[derive(
-    Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize, schemars::JsonSchema,
-)]
-#[serde(rename_all = "lowercase")]
-pub enum InlineSuppressions {
-    #[default]
-    Allow,
-    /// The comment still suppresses, and is a report of its own: the exceptions belong in the
-    /// baseline.
-    Report,
 }
 
 /// Whether a contract's allowances must state a reason (`allowance-reasons`).
@@ -1750,6 +1745,7 @@ impl ConfigLayout {
                 .with_source_roots(path)
             }
         }?;
+        inline_suppressions::check(&config.lint, self, path, text, doc.as_table())?;
         let place = |line| EntryPlace {
             file: path
                 .strip_prefix(root)
