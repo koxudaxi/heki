@@ -266,8 +266,12 @@ first, so that only new ones fail. The [starter recipe](adoption.md#walls-for-a-
 
 A project of any domain can start from three walls: each package entered only through its
 `__init__.py`, process and sleep calls kept in one wrapper module, and a core that neither blocks
-nor reads the clock or a random value. Replace `app` and the names with yours, and record what
-already crosses the walls with `heki check --update-baseline`:
+nor reads the clock or a random value through the calls heki tags
+([Values that change from run to run](contracts/effects.md#values-that-change-from-run-to-run)
+lists them and the forms left out, such as `time.localtime()`). Replace `app` and the names with
+yours, and record what already crosses the walls with `heki check --update-baseline`. A baseline
+that exists already refuses the new findings: delete it and record it again
+([Ratchet baselines](adoption.md#ratchet-baselines)).
 
 ```toml
 # heki.toml
@@ -283,7 +287,7 @@ fail = true
 [[call-owners]]
 name = "process-and-sleep"
 targets = ["time.sleep", "subprocess.*"]
-allowed-callers = ["app.system.*"]
+allowed-callers = ["app.system:*"]
 message = "run commands with app.system.run_command() and wait with app.system.wait()"
 fail = true
 
@@ -300,7 +304,9 @@ fail = true
   ([Packages entered through their `__init__`](contracts/imports.md#packages-entered-through-their-__init__)).
   `<private>` keeps each module whose name starts with an underscore to its package
   ([Private modules](contracts/imports.md#private-modules)).
-- `subprocess.*` names every function and class of the module, `subprocess.Popen` too. A legacy
+- `subprocess.*` names every function and class of the module, `subprocess.Popen` too.
+  `app.system:*` names what `app.system` defines, not the modules below it
+  ([How contracts apply](contracts/index.md#how-contracts-apply)). A legacy
   API goes into a contract the same way, with its replacement in the `message`
   ([Stop new calls of a legacy API](adoption.md#stop-new-calls-of-a-legacy-api)).
 - `blocking` covers the network, the database, files, subprocesses, lock waits, and `sleep`, and
