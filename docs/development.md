@@ -346,7 +346,9 @@ $ python3 scripts/check_memory.py --heki target/release/heki
 
 - CI fails when the peak heap of `heki check` (with and without an ownership contract), of
   the `--watch` engine, or of `heki recommend` (with and without the contract) on a generated
-  project exceeds its budget in the script.
+  project exceeds its budget in the script. Two edits follow, each with a `heki check` that
+  restores the analysis the cache kept, under the budget of `check`: one that analyzes one file
+  again, and one that reaches too many files and analyzes the whole project.
 - The peak heap is the most bytes heki holds at once, counted by the allocator of a
   `count-alloc` build (release builds leave the feature off). The counting build also runs its
   parallel work on the thread running the command alone, what `RAYON_NUM_THREADS=1` asks
