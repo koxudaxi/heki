@@ -583,27 +583,36 @@ fn traced(dir: &Path, args: &[&str]) -> ((i32, String, String), String) {
 
 /// A run whose files changed since a run of its settings restores that run's analysis. A
 /// damaged manifest, state, or file entry, or an entry of another format version, reads as
-/// missing: the run analyzes the whole project, prints what a run with no cache prints, and
-/// writes what it keeps again, which the next run restores.
+/// missing, and so does the manifest of another run in the place of this run's: the run
+/// analyzes the whole project, prints what a run with no cache prints, and writes what it keeps
+/// again, which the next run restores.
 #[test]
 fn a_damaged_kept_analysis_reads_as_missing_and_is_written_again() {
     let edited = "import time\n\n\ndef handler():\n    time.sleep(1)\n";
-    for damage in ["manifest", "state", "entry", "version"] {
+    for damage in ["manifest", "state", "entry", "version", "another run"] {
         let p = project();
         p.write("pkg/other.py", BLOCKS);
         check(&p.dir, &[], &[]);
         let pack = packs(&p.dir.join(".heki_cache")).remove(0);
-        let kept = named(&pack);
-        let (file, at) = match damage {
-            "manifest" => (pack, None),
-            "state" => (kept[1].clone(), None),
-            "entry" => (kept[2].clone(), None),
-            _ => (kept[3].clone(), Some(b"HEKICACHE".len())),
-        };
-        let mut bytes = std::fs::read(&file).unwrap();
-        let at = at.unwrap_or(bytes.len() - 1);
-        bytes[at] ^= 1;
-        std::fs::write(&file, &bytes).unwrap();
+        if damage == "another run" {
+            check(&p.dir, &["--select", "EFF"], &[]);
+            let other = (packs(&p.dir.join(".heki_cache")).into_iter())
+                .find(|other| *other != pack)
+                .unwrap();
+            std::fs::copy(other, &pack).unwrap();
+        } else {
+            let kept = named(&pack);
+            let (file, at) = match damage {
+                "manifest" => (pack, None),
+                "state" => (kept[1].clone(), None),
+                "entry" => (kept[2].clone(), None),
+                _ => (kept[3].clone(), Some(b"HEKICACHE".len())),
+            };
+            let mut bytes = std::fs::read(&file).unwrap();
+            let at = at.unwrap_or(bytes.len() - 1);
+            bytes[at] ^= 1;
+            std::fs::write(&file, &bytes).unwrap();
+        }
         p.write("pkg/mod.py", edited);
         let (found, way) = traced(&p.dir, &[]);
         assert!(way.starts_with("heki cache: cold ("), "{damage}: {way}");

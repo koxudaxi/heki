@@ -132,6 +132,9 @@ enum Way {
     Hit,
     /// The kept analysis, with the files whose rel paths are given analyzed again among others.
     Warm(&'static [&'static str]),
+    /// As `Warm`, with no judgment over the whole index: the restored judgments and their
+    /// allowance marks hold.
+    Unjudged(&'static [&'static str]),
     /// The analysis of the whole project.
     Cold,
 }
@@ -173,9 +176,13 @@ fn run_steps(p: &Project, steps: &[Step]) {
     let cache = p.dir.join(".heki_cache");
     let check = ["check", "--heuristic", "--fail-on", "warning"];
     let json = [&check[..], &["--output-format", "json"]].concat();
+    // Without `--heuristic`, the heuristic reports of exact rules are withheld and counted.
+    let exact = ["check", "--fail-on", "warning"];
     let (first, way) = p.heki_incrementally(&cache, &check);
     assert!(way.starts_with("cold"), "{way}");
     assert!(first.1.contains("EFF101"), "{first:?}");
+    let (first, _) = p.heki_incrementally(&cache, &exact);
+    assert!(first.1.contains("heuristic"), "{first:?}");
     for step in steps {
         for edit in &step.edits {
             apply(p, edit);
@@ -185,14 +192,27 @@ fn run_steps(p: &Project, steps: &[Step]) {
         match step.way {
             Way::Hit => assert_eq!(way, "hit", "step `{name}`"),
             Way::Cold => assert!(way.starts_with("cold"), "step `{name}`: {way}"),
-            Way::Warm(files) => {
+            Way::Warm(files) | Way::Unjudged(files) => {
                 let again = analyzed_again(&way);
                 assert!(
                     again.is_some_and(|n| n >= files.len()),
                     "step `{name}`: {way}"
                 );
+                if matches!(step.way, Way::Unjudged(_)) {
+                    assert!(way.ends_with(" 0 judgments over the whole index)"), "{way}");
+                }
             }
         }
+        let (_, way) = p.heki_incrementally(&cache, &exact);
+        let expected = if matches!(step.way, Way::Hit) {
+            "hit"
+        } else {
+            ""
+        };
+        assert!(
+            way.starts_with(expected),
+            "step `{name}` without --heuristic: {way}"
+        );
         // The JSON output of the same files: the result the run before wrote.
         let (_, way) = p.heki_incrementally(&cache, &json);
         assert_eq!(way, "hit", "step `{name}` in JSON");
@@ -201,6 +221,7 @@ fn run_steps(p: &Project, steps: &[Step]) {
 
 fn steps() -> Vec<Step> {
     let comment = format!("{HUB}# a note at the end\n");
+    let comments = format!("{comment}# another note\n");
     let moved = format!("# a note at the top\n\n{HUB}");
     let blocking_quick = HUB.replace(
         "def quick() -> int:\n    return 1",
@@ -223,6 +244,11 @@ fn steps() -> Vec<Step> {
             "a comment at the end of the hub",
             vec![write("pkg/hub.py", comment)],
             Way::Warm(&["pkg/hub.py"]),
+        ),
+        step(
+            "another comment at the end of the hub",
+            vec![write("pkg/hub.py", comments)],
+            Way::Unjudged(&["pkg/hub.py"]),
         ),
         step(
             "a line at the top of the hub moves every line below",
