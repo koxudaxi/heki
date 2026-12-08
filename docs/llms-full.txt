@@ -7061,14 +7061,15 @@ Candidates are drawn from what the code does, never from names:
   whose functions is an `async def`, or runs on the thread of one, gets no candidate, and the
   output says how many modules were left out for that reason.
 - `effect-boundaries` with `forbid = ["reads-environment"]`: a module none of whose functions
-  reaches a read of the environment (`os.environ`, `os.getenv`, `sys.platform`, an import of a
-  module that is not the project's), grouped into scopes as above, sync code included. The
-  scopes also name the body of each member module whose body reads nothing (`app.core:<module>`,
-  or `["pkg:<module>", "pkg.*:<module>"]` when every member's body is such), and the entry sets
-  `message` to say what to do instead. These boundaries are proposed only when some module of
-  the program's code does read the environment, so that the wall keeps something apart, and the
-  output counts the functions that do: a wall over them would need a baseline, and none is
-  proposed.
+  reaches what the ecosystem catalog tags as a read of the environment (`os.environ`, `os.getenv`,
+  `sys.platform`, `importlib.import_module` of a module that is not the project's, see
+  [`reads-environment`](https://heki.koxudaxi.dev/contracts/effects/#effect-boundaries)), grouped into scopes as above, sync
+  code included. The scopes also name the body of each member module whose body reads nothing
+  (`app.core:<module>`, or `["pkg:<module>", "pkg.*:<module>"]` when every member's body is such),
+  and the entry sets `message` to say what to do instead. These boundaries are proposed only when
+  some module of the program's code does read the environment, so that the wall keeps something
+  apart, and the output counts the functions that do: a wall over them would need a baseline, and
+  none is proposed.
 
 No candidate is drawn from a module holding test code, as `relax-async-in-tests` finds it: a
 test file (Django's `tests.py` and the files the project's pytest `python_files` setting names
