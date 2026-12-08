@@ -742,13 +742,7 @@ fn the_prompt_writes_no_file_and_does_not_combine_with_the_options_that_do() {
     prompt(&p, &["--generate-prompt", "--extend-select", "MUT103"]);
     prompt_json(&p, &["--generate-prompt"]);
     assert_eq!(tree(&p.dir), before);
-    for option in [
-        "--fix",
-        "--diff",
-        "--watch",
-        "--update-baseline",
-        "--include-size-dependent",
-    ] {
+    for option in ["--fix", "--diff", "--watch", "--update-baseline"] {
         let (code, out, err) = p.heki(&["check", option, "--generate-prompt"]);
         assert_eq!((code, out.as_str()), (2, ""), "{option}: {err}");
         assert!(err.contains("cannot be used with"), "{option}: {err}");

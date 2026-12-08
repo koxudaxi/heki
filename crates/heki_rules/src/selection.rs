@@ -15,8 +15,8 @@
 //! - An exact rule whose single reports can be heuristic (an `OPT` report whose rewrite is not
 //!   proven) shows those reports only with `lint.heuristic` or when its code or slug is
 //!   selected.
-//! - `--include-size-dependent` selects the rules whose size-dependent rewrites it applies, as if
-//!   `extend-select` named them.
+//! - `lint.unfixable` names rules (as `ignore` does, prefixes covering every matching rule)
+//!   whose fixes `--fix` and `--diff` leave out: their reports are still shown.
 
 use crate::{Activation, CORE_RULES, Certainty, RuleMeta, find_rule};
 use heki_diagnostics::Diagnostic;
@@ -131,7 +131,7 @@ pub fn unknown_rule(problem: Problem, selector: &str, prefixes: bool) -> Problem
 }
 
 /// The selection options of the command line, over the configuration (`--select`,
-/// `--extend-select`, `--ignore`, `--heuristic` / `--no-heuristic`, `--include-size-dependent`).
+/// `--extend-select`, `--ignore`, `--heuristic` / `--no-heuristic`).
 #[derive(Debug, Clone, Default)]
 pub struct Selectors {
     pub select: Vec<String>,
@@ -139,10 +139,6 @@ pub struct Selectors {
     pub ignore: Vec<String>,
     /// `None`: `lint.heuristic` decides.
     pub heuristic: Option<bool>,
-    /// `--include-size-dependent`: the rules with a size-dependent rewrite
-    /// ([`RuleMeta::size_dependent_fix`]) run as if `extend-select` named them, since applying
-    /// their rewrites is what the option asks for.
-    pub size_dependent_rewrites: bool,
 }
 
 #[derive(Debug, Clone)]
@@ -158,6 +154,9 @@ pub struct RuleSelection {
     ignored: BTreeSet<&'static str>,
     /// The rules `lint.fail` names (by code, slug, or prefix): their reports fail the run.
     fail: BTreeSet<&'static str>,
+    /// The rules `lint.unfixable` names (by code, slug, or prefix): `--fix` and `--diff` apply
+    /// none of their fixes.
+    unfixable: BTreeSet<&'static str>,
     /// The prefixes and `ALL` of `select` / `extend-select` that leave out opt-in rules they
     /// match ([`unnamed_opt_in`]).
     leaves_out_opt_in: Vec<String>,
@@ -194,7 +193,7 @@ fn named(rules: &'static [RuleMeta], selector: &str) -> Option<&'static RuleMeta
 /// Which of the rules its selectors name a list takes.
 #[derive(Debug, Clone, Copy)]
 enum Takes {
-    /// Every rule: `ignore`, `per-file-ignores`, `fail`.
+    /// Every rule: `ignore`, `per-file-ignores`, `fail`, `unfixable`.
     Any,
     /// A named rule whatever its activation, and of the rules a prefix or `ALL` matches those
     /// that run without being named: `select` and `extend-select`.
@@ -303,12 +302,10 @@ fn enabled_before_ignore(
     for list in extend {
         enabled.extend(codes(rules, list, takes)?);
     }
-    enabled.extend(size_dependent_rules(rules, cli));
     Ok(enabled)
 }
 
-/// The rules `select` / `extend-select` name by their code or slug, and those
-/// `--include-size-dependent` names.
+/// The rules `select` / `extend-select` name by their code or slug.
 fn named_rules(
     rules: &'static [RuleMeta],
     lint: &LintConfig,
@@ -320,20 +317,7 @@ fn named_rules(
         .chain(extend)
         .flat_map(|(list, _)| list)
         .filter_map(|s| named(rules, s).map(|r| r.code))
-        .chain(size_dependent_rules(rules, cli))
         .collect()
-}
-
-/// The rules `--include-size-dependent` selects ([`Selectors::size_dependent_rewrites`]) as if
-/// `extend-select` named them.
-fn size_dependent_rules(
-    rules: &'static [RuleMeta],
-    cli: &Selectors,
-) -> impl Iterator<Item = &'static str> {
-    rules
-        .iter()
-        .filter(move |r| cli.size_dependent_rewrites && r.size_dependent_fix)
-        .map(|r| r.code)
 }
 
 /// The selectors of `select` / `extend-select` that leave out opt-in rules they match, where
@@ -405,6 +389,7 @@ impl RuleSelection {
             });
         }
         let fail = codes(rules, (&lint.fail, "lint.fail"), Takes::Any)?;
+        let unfixable = codes(rules, (&lint.unfixable, "lint.unfixable"), Takes::Any)?;
         Ok(Self {
             leaves_out_opt_in: unnamed_opt_in(rules, lint, cli),
             enabled,
@@ -413,6 +398,7 @@ impl RuleSelection {
             heuristic,
             ignored,
             fail,
+            unfixable,
         })
     }
 
@@ -443,6 +429,11 @@ impl RuleSelection {
     /// (`lint.heuristic`).
     pub fn heuristic(&self) -> bool {
         self.heuristic
+    }
+
+    /// Whether `lint.unfixable` names the rule `code`: `--fix` and `--diff` leave its fixes out.
+    pub fn is_unfixable(&self, code: &str) -> bool {
+        self.unfixable.contains(code)
     }
 
     /// Whether `lint.fail` names the rule `code`.
@@ -596,7 +587,6 @@ mod tests {
             extend_select: v(extend),
             ignore: v(ignore),
             heuristic: None,
-            size_dependent_rewrites: false,
         };
         RuleSelection::resolve(lint, &cli).unwrap()
     }
@@ -715,6 +705,7 @@ mod tests {
             heuristic: false,
             ignored: BTreeSet::new(),
             fail: BTreeSet::new(),
+            unfixable: BTreeSet::new(),
             leaves_out_opt_in: Vec::new(),
         };
         let mut diags = vec![
@@ -817,6 +808,38 @@ mod tests {
             ..Selectors::default()
         };
         assert!(RuleSelection::resolve(&LintConfig::default(), &empty).is_err());
+    }
+
+    #[test]
+    fn unfixable_takes_selectors_as_ignore_does() {
+        // A prefix covers the opt-in rules too, a name its rule, and an unknown selector is an
+        // error naming the key.
+        for (selectors, unfixable) in [
+            (&["OPT12"][..], &["OPT120", "OPT121"][..]),
+            (&["list-front-pop"], &["OPT120"]),
+            (&[], &[]),
+        ] {
+            let lint = LintConfig {
+                unfixable: selectors.iter().map(|s| (*s).into()).collect(),
+                ..LintConfig::default()
+            };
+            let s = sel(&lint, &[], &[], &[]);
+            for code in ["OPT101", "OPT110", "OPT120", "OPT121", "MUT118"] {
+                assert_eq!(
+                    s.is_unfixable(code),
+                    unfixable.contains(&code),
+                    "{selectors:?} {code}"
+                );
+            }
+        }
+        let lint = LintConfig {
+            unfixable: vec!["NOPE1".into()],
+            ..LintConfig::default()
+        };
+        let err = RuleSelection::resolve(&lint, &Selectors::default());
+        assert!(
+            matches!(err, Err(SelectionError::UnknownRule { selector, origin: "lint.unfixable" }) if selector == "NOPE1")
+        );
     }
 
     #[test]

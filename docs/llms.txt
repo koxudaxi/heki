@@ -7,7 +7,7 @@
 | Command | What it does |
 | --- | --- |
 | `heki check` | Check Python files or directories for blocking calls, mutations, imports, and broken contracts |
-| `heki check --fix` | Apply `safe` + `unconditional` fixes (`OPT101`/`OPT102`) |
+| `heki check --fix` | Apply the safe fixes of the rules that run: `OPT101`/`OPT102`, and the size-dependent rewrites of the opt-in rules a selection names (`OPT110`, `OPT111`, `OPT120`, `OPT121`, `OPT130`). `lint.unfixable` keeps the rules it names out |
 | `heki check --diff` | Preview fixes as a unified diff without writing files |
 | `heki check --touched` | Show and fail on only the diagnostics in one of these files or with a hop of their call chain (`related`) in one, such as the files a commit or a pull request changed, and let `--fix` and `--diff` rewrite only these files; the analysis still covers PATHS (put PATHS before the option) |
 | `heki check --baseline` | Ratchet baseline TOML file (line-number-independent) |

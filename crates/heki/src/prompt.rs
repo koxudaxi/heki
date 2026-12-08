@@ -6,8 +6,8 @@
 //! command writes no file and exits with 0 once the prompt is printed.
 
 use crate::check::{
-    RunBaseline, Touched, add_file_reports, check_selectors, fail_on, load_and_index, show_paths,
-    shown_dir, shown_errors, shown_text,
+    RunBaseline, Touched, add_file_reports, fail_on, load_and_index, show_paths, shown_dir,
+    shown_errors, shown_text,
 };
 use crate::{CheckArgs, OutputFormat};
 use anyhow::Result;
@@ -160,7 +160,7 @@ pub(crate) fn run(args: &CheckArgs, question: &str) -> Result<ExitCode> {
     let indexed = load_and_index(
         &paths.analyzed,
         &args.analysis,
-        &check_selectors(args),
+        &crate::check::selectors(&args.analysis),
         args.output_format,
         None,
         Facts::Check,
@@ -243,7 +243,7 @@ impl Configuration {
 impl Selection {
     fn of(args: &CheckArgs, env: &ProjectEnv, selection: &RuleSelection) -> Self {
         let lint = &env.cfg.lint;
-        let selectors = EffectiveSelectors::of(lint, &check_selectors(args));
+        let selectors = EffectiveSelectors::of(lint, &crate::check::selectors(&args.analysis));
         Self {
             select: selectors.select,
             extend_select: selectors.extend_select,

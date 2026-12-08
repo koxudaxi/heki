@@ -44,7 +44,7 @@ fn fix_note(c: &OptCandidate) -> String {
     match (c.verdict.tier, c.fix().is_some(), c.profitability) {
         (SafetyTier::Safe, true, ProfitabilityTier::Unconditional) => DEFAULT_FIX_NOTE.into(),
         (SafetyTier::Safe, true, ProfitabilityTier::SizeDependent) => {
-            " [proven-safe suggestion: `heki check --fix --include-size-dependent`]".into()
+            " [proven-safe suggestion: `heki check --fix` with the rule selected]".into()
         }
         (SafetyTier::Safe, false, _) => BY_HAND_NOTE.into(),
         // Reported candidates that are not safe are `Blocked`, which names its obligation.

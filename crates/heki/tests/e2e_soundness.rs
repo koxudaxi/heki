@@ -4,12 +4,12 @@
 //! Each fixture under `tests/difftest/soundness_e2e_*.py` is checked twice:
 //! 1. its `OPT` diagnostics (`--output-format json`) must be exactly the table below, function by
 //!    function: the rule, and either the proven-safe edits or the first blocker;
-//! 2. CPython must print the same transcript before and after `--fix --include-size-dependent`
-//!    (and after the default `--fix`), and a second run finds nothing left to fix.
+//! 2. CPython must print the same transcript before and after `--fix` with the size-dependent
+//!    rules selected (and after the default `--fix`), and a second run finds nothing left to fix.
 
 mod common;
 
-use common::{Project, repo_file, run_python};
+use common::{Project, SIZE_DEPENDENT_RULES, repo_file, run_python};
 use serde_json::Value;
 
 /// What one `OPT` diagnostic must say.
@@ -105,7 +105,10 @@ fn check_fixture(name: &str, fixture: &str, expect: &[Expect]) {
     p.write("cases.py", &original);
     assert_verdicts(&opt_json(&p, &[]), expect);
     let before = run_python(&p.dir, "cases.py");
-    for args in [&["--fix"][..], &["--fix", "--include-size-dependent"][..]] {
+    for args in [
+        &["--fix"][..],
+        &["--fix", "--extend-select", SIZE_DEPENDENT_RULES][..],
+    ] {
         p.write("cases.py", &original);
         let (_, _, stderr) = p.check(&[&["--select", "OPT"][..], args].concat());
         assert!(stderr.contains("Fixed "), "{args:?}: {stderr}");
@@ -116,8 +119,8 @@ fn check_fixture(name: &str, fixture: &str, expect: &[Expect]) {
             "{args:?} changed the output:\n{fixed}"
         );
         // Every applicable proven-safe edit was applied; nothing is left for another run.
-        let size_dependent = args.len() == 2;
-        let left = opt_json(&p, &["--include-size-dependent"]);
+        let size_dependent = args.len() > 1;
+        let left = opt_json(&p, &["--extend-select", SIZE_DEPENDENT_RULES]);
         assert!(
             left.iter().all(|d| d["fix"].is_null()
                 || (!size_dependent
@@ -1249,10 +1252,16 @@ print(drain(3), __all__)
 ";
     p.write("cases.py", source);
     assert_verdicts(
-        &opt_json(&p, &["--include-size-dependent"]),
+        &opt_json(&p, &["--extend-select", SIZE_DEPENDENT_RULES]),
         &[("drain", &[("OPT120", V::Hand)])],
     );
-    let (_, _, stderr) = p.check(&["--select", "OPT", "--fix", "--include-size-dependent"]);
+    let (_, _, stderr) = p.check(&[
+        "--select",
+        "OPT",
+        "--fix",
+        "--extend-select",
+        SIZE_DEPENDENT_RULES,
+    ]);
     assert!(stderr.contains("Fixed 0 issue(s)"), "{stderr}");
     assert_eq!(p.read("cases.py"), source);
 }
@@ -1724,7 +1733,13 @@ fn counterexamples_found_in_m8_stay_unrewritten() {
     let p = Project::new("sound_cx_unchanged");
     let original = repo_file("tests/difftest/soundness_e2e_counterexamples.py");
     p.write("cases.py", &original);
-    let (_, _, stderr) = p.check(&["--select", "OPT", "--fix", "--include-size-dependent"]);
+    let (_, _, stderr) = p.check(&[
+        "--select",
+        "OPT",
+        "--fix",
+        "--extend-select",
+        SIZE_DEPENDENT_RULES,
+    ]);
     assert!(stderr.contains("Fixed 0 issue(s)"), "{stderr}");
     assert_eq!(p.read("cases.py"), original);
     assert!(run_python(&p.dir, "cases.py").contains("old rewrites diverge: 66/66"));
@@ -1822,7 +1837,7 @@ fn release_order_needs_the_kind_of_every_item() {
 // ======================================================================== module-level facts
 
 /// One project's verdicts and, when `runs`, its first file's CPython output before and after
-/// `--fix --include-size-dependent`.
+/// `--fix` with the size-dependent rules selected.
 fn check_module(name: &str, files: &[(&str, &str)], expect: &[Expect], runs: bool) -> Project {
     let p = Project::new(name);
     for (path, text) in files {
@@ -1831,7 +1846,13 @@ fn check_module(name: &str, files: &[(&str, &str)], expect: &[Expect], runs: boo
     assert_verdicts(&opt_json(&p, &[]), expect);
     if runs {
         let before = run_python(&p.dir, files[0].0);
-        let (_, _, stderr) = p.check(&["--select", "OPT", "--fix", "--include-size-dependent"]);
+        let (_, _, stderr) = p.check(&[
+            "--select",
+            "OPT",
+            "--fix",
+            "--extend-select",
+            SIZE_DEPENDENT_RULES,
+        ]);
         assert!(stderr.contains("Fixed "), "{stderr}");
         assert_eq!(
             before,
@@ -1939,7 +1960,13 @@ fn deque_spellings_and_import_insertion() {
         assert_eq!(diags[0]["rule_code"], "OPT120", "{diags:#?}");
         assert_eq!(replacements(&diags[0]), reps, "{diags:#?}");
         let before = run_python(&p.dir, "cases.py");
-        p.check(&["--select", "OPT", "--fix", "--include-size-dependent"]);
+        p.check(&[
+            "--select",
+            "OPT",
+            "--fix",
+            "--extend-select",
+            SIZE_DEPENDENT_RULES,
+        ]);
         assert_eq!(
             before,
             run_python(&p.dir, "cases.py"),
@@ -2045,7 +2072,13 @@ fn deque_import_reuse_and_placement() {
         assert_eq!(replacements(&diags[0]), *reps, "{head}: {diags:#?}");
         if *runs {
             let before = run_python(&p.dir, "cases.py");
-            p.check(&["--select", "OPT", "--fix", "--include-size-dependent"]);
+            p.check(&[
+                "--select",
+                "OPT",
+                "--fix",
+                "--extend-select",
+                SIZE_DEPENDENT_RULES,
+            ]);
             let fixed = p.read("cases.py");
             assert_eq!(before, run_python(&p.dir, "cases.py"), "{fixed}");
             let first = head.lines().next().unwrap();
@@ -2070,7 +2103,13 @@ fn the_deque_import_a_fix_adds_is_skipped_by_a_star_import() {
     );
     let before = run_python(&p.dir, "main.py").replace("\r\n", "\n");
     assert_eq!(before, "mine [0, 1, 2]\n");
-    let (_, _, stderr) = p.check(&["--select", "OPT", "--fix", "--include-size-dependent"]);
+    let (_, _, stderr) = p.check(&[
+        "--select",
+        "OPT",
+        "--fix",
+        "--extend-select",
+        SIZE_DEPENDENT_RULES,
+    ]);
     assert!(
         stderr.contains("Fixed 1 issue(s) in 1 file(s)."),
         "{stderr}"
@@ -2100,7 +2139,13 @@ fn the_deque_import_skips_a_type_parameter_of_the_same_name() {
     );
     let before = run_python(&p.dir, "lib.py").replace("\r\n", "\n");
     assert_eq!(before, "[0, 1, 2]\n");
-    let (_, _, stderr) = p.check(&["--select", "OPT", "--fix", "--include-size-dependent"]);
+    let (_, _, stderr) = p.check(&[
+        "--select",
+        "OPT",
+        "--fix",
+        "--extend-select",
+        SIZE_DEPENDENT_RULES,
+    ]);
     assert!(
         stderr.contains("Fixed 1 issue(s) in 1 file(s)."),
         "{stderr}"
@@ -2216,7 +2261,13 @@ fn the_added_deque_import_takes_a_name_the_module_does_not_use() {
         assert_eq!(diags.len(), 1, "{head}: {diags:#?}");
         assert_eq!(replacements(&diags[0]), *reps, "{head}: {diags:#?}");
         let before = run_python(&p.dir, "cases.py");
-        p.check(&["--select", "OPT", "--fix", "--include-size-dependent"]);
+        p.check(&[
+            "--select",
+            "OPT",
+            "--fix",
+            "--extend-select",
+            SIZE_DEPENDENT_RULES,
+        ]);
         let fixed = p.read("cases.py");
         assert_eq!(before, run_python(&p.dir, "cases.py"), "{fixed}");
     }
@@ -2443,10 +2494,21 @@ fn check_fixture_unchanged(name: &str, fixture: &str, expect: &[Expect]) {
     p.write("cases.py", &original);
     // Before 3.14 annotations are evaluated eagerly, from 3.14 lazily: both keep the object.
     for version in ["py313", "py315"] {
-        let args = ["--include-size-dependent", "--target-version", version];
+        let args = [
+            "--extend-select",
+            SIZE_DEPENDENT_RULES,
+            "--target-version",
+            version,
+        ];
         assert_verdicts(&opt_json(&p, &args), expect);
     }
-    let (_, _, stderr) = p.check(&["--select", "OPT", "--fix", "--include-size-dependent"]);
+    let (_, _, stderr) = p.check(&[
+        "--select",
+        "OPT",
+        "--fix",
+        "--extend-select",
+        SIZE_DEPENDENT_RULES,
+    ]);
     assert!(stderr.contains("Fixed 0 issue(s)"), "{stderr}");
     assert_eq!(p.read("cases.py"), original);
     let transcript = run_python(&p.dir, "cases.py");

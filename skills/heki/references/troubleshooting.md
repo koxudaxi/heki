@@ -84,8 +84,9 @@ only the findings the baseline does not allow. Do not update the baseline to mak
 
 ## `--fix` leaves a reported rewrite
 
-`--fix` applies the rewrites heki proves safe and always faster. `--include-size-dependent` also
-applies the proven ones that pay off only for large inputs: ask the user before using it.
+`--fix` applies the rewrites heki proves safe of the rules that run. The size-dependent `OPT`
+rules, whose rewrites pay off only for large inputs, are opt-in: ask the user before selecting
+one, and list it in `lint.unfixable` to read its reports without rewriting the code.
 
 ## `MUT103` warns that the snapshot does not exist
 

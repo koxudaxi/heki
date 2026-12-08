@@ -3,7 +3,7 @@
 
 - `pos_*`: rewrites heki must prove safe; `OPT101` / `OPT102` are applied by the default `--fix`.
 - `sd_*`: proven-safe size-dependent rewrites (`OPT110`, `OPT111`, `OPT120`, `OPT121`,
-  `OPT130`), applied only with `--fix --include-size-dependent`.
+  `OPT130`), applied by `--fix` when the rules are selected.
 - `cx_*`: the seven counterexamples of `counterexamples.py` (S23, S24, S26,
   `{**other, **d}`, S27, S9b, S22) written in the exact shape the rules match, and `neg_*`
   further unsafe shapes. heki must judge every one `Blocked` or `Disproved` and never
@@ -146,7 +146,7 @@ def pos_set_union(groups):
 
 
 # ==============================================================================
-# Size-dependent positives (`--fix --include-size-dependent`)
+# Size-dependent positives (`--fix` with the rules selected)
 # ==============================================================================
 def sd_membership(probes):
     allowed = list(range(0, 50, 3))

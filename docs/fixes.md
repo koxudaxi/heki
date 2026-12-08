@@ -8,8 +8,8 @@ must prove.
 
 ```console
 $ heki check --diff                              # preview (exit code 1 when something would change)
-$ heki check --fix                               # apply safe, unconditional fixes
-$ heki check --fix --include-size-dependent      # also the proven-safe size-dependent rewrites
+$ heki check --fix                               # apply the safe fixes of the rules that run
+$ heki check --fix --extend-select OPT110        # also the proven-safe OPT110 rewrites
 $ heki check --fix --unsafe-fixes                # also the unsafe fixes
 ```
 
@@ -23,12 +23,17 @@ $ heki check --fix --unsafe-fixes                # also the unsafe fixes
 - The size-dependent rules (`OPT103`, `OPT110`, `OPT111`, `OPT120`, `OPT121`, `OPT130`) are
   opt-in: their rewrites are proven, but the loops they report were rarely large enough to matter
   ([Rule precision](precision.md#certifications)).
-- `--include-size-dependent` runs the size-dependent rules with a rewrite (`OPT110`, `OPT111`,
-  `OPT120`, `OPT121`, `OPT130`, but not `OPT103`, which has no rewrite), as if `extend-select`
-  named them. The flag alone changes no file: with `--fix` it applies their proven
-  rewrites in every function outside test code, which `relax-slowdown-in-tests = false` includes (with `--diff`, it shows them), also over a loop whose trip count
-  the data does not decide. After the fixes, the run lists their reports it could not rewrite, each with the obligation that
-  blocks it.
+- `--fix` applies the safe fixes of every rule that runs. Selecting a size-dependent rule with a
+  rewrite (`OPT110`, `OPT111`, `OPT120`, `OPT121`, `OPT130`, but not `OPT103`, which has no
+  rewrite) is the call that its rewrites pay off: with `--fix` its proven rewrites apply in every
+  function outside test code, which `relax-slowdown-in-tests = false` includes (with `--diff`,
+  they are shown), also over a loop whose trip count the data does not decide. A report whose
+  rewrite is not proven has no fix and stays as it is. After the fixes, the run lists their
+  reports it could not rewrite, each with the obligation that blocks it.
+- [`lint.unfixable`](configuration.md#rule-selection-toolhekilint) names rules whose fixes
+  `--fix`, `--diff`, and `--unsafe-fixes` leave out, as Ruff's `unfixable` does: their reports are
+  still shown, and the language server still offers the fixes. Select a size-dependent rule and
+  list it there to read its reports without rewriting the code.
 - An unsafe fix may change what the program does, and applies only with `--unsafe-fixes`. One
   rule has one: a [`MUT118`](rules/sentinel-lost-in-deepcopy.md) report for a Python 3.15
   target replaces the `object()` sentinel with `sentinel("NAME")`, whose type, repr, and
@@ -78,7 +83,7 @@ containers can differ in it.
 | Profitability | Rules | Certainty | Applied by |
 | ------------- | ----- | --------- | ---------- |
 | Unconditional (faster from the first iteration) | `OPT101`, `OPT102` | exact (the proven reports) | `heki check --fix` |
-| Size-dependent | `OPT110`, `OPT111`, `OPT120`, `OPT121`, `OPT130` (opt-in) | exact (the proven reports over a loop the data sizes) | `heki check --fix --include-size-dependent` |
+| Size-dependent | `OPT110`, `OPT111`, `OPT120`, `OPT121`, `OPT130` (opt-in) | exact (the proven reports over a loop the data sizes) | `heki check --fix` with the rule selected |
 | Size-dependent, no rewrite | `OPT103` (opt-in), `OPT112`, `OPT113` | `OPT103` exact (the proven reports over a loop the data sizes), `OPT113` exact (its exact tier; a join on `==` or on `in` against the inner item), `OPT112` heuristic | none: suggestion only |
 
 ### When the size is fixed
@@ -147,7 +152,7 @@ A `collections.deque` rewrite (`OPT120`, `OPT121`) also rewrites the variable's 
 adds the import:
 
 ```console
-$ heki check --diff --include-size-dependent jobs.py
+$ heki check --diff --extend-select OPT120,OPT121 jobs.py
 --- a/jobs.py
 +++ b/jobs.py
 @@ -1,13 +1,14 @@

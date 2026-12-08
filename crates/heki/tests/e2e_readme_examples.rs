@@ -135,7 +135,7 @@ fn the_ownership_example_prints_what_the_page_shows() {
 /// from the command to the end of the output.
 fn deque_example(doc: &str) -> &str {
     let start = doc
-        .find("$ heki check --diff --include-size-dependent jobs.py\n")
+        .find("$ heki check --diff --extend-select OPT120,OPT121 jobs.py\n")
         .expect("the deque example");
     let end = doc[start..].find("\n```").expect("the end of its block");
     &doc[start..=start + end]

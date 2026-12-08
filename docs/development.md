@@ -262,8 +262,8 @@ a rule becomes exact](precision.md#how-a-rule-becomes-exact):
    the statement ends (or that ran a method of the program, or whose assigned result is not
    `None`), an `OPT` accumulator of another type,
    or an `OPT113` inner item with a different key that ran more than the comparison. For the
-   `OPT` rewrites, the driver applies `heki check --fix --include-size-dependent` to a copy and
-   compares results, exceptions, arguments, output, and library calls on the same inputs.
+   `OPT` rewrites, the driver applies `heki check --fix` with the size-dependent rules selected
+   to a copy and compares results, exceptions, arguments, output, and library calls on the same inputs.
 5. `minimize.py` shrinks a refuting project, running heki again on every candidate, until no
    statement can go.
 

@@ -475,7 +475,7 @@
           "type": "array"
         },
         "size_dependent_fix": {
-          "description": "A proven-safe rewrite that `--fix` applies only with `--include-size-dependent`.",
+          "description": "A proven-safe rewrite that pays off with size: the rule is opt-in, and `--fix` applies the\nrewrite when a selection names the rule.",
           "type": "boolean"
         },
         "slug": {

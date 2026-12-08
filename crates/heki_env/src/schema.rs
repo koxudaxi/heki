@@ -149,6 +149,7 @@ const EXAMPLES: &[(&str, &str)] = &[
     ("lint.heuristic", "true"),
     ("lint.fail-on", r#""warning""#),
     ("lint.fail", r#"["IMP101"]"#),
+    ("lint.unfixable", r#"["OPT110"]"#),
     ("lint.report-unused-suppressions", "true"),
     ("lint.require-suppression-codes", "true"),
     ("lint.inline-suppressions", r#""report""#),
