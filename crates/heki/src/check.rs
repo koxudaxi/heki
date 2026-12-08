@@ -984,12 +984,8 @@ fn fix_in_memory(
         if pass == 0 || passes == MAX_FIX_PASSES {
             break a;
         }
-        a = analyze(
-            args,
-            paths,
-            read_pass(args, paths, Some(&overrides))?,
-            baseline,
-        )?;
+        let read = read_pass(args, paths, Some(&overrides))?;
+        a = analyze(args, paths, read, baseline)?;
     };
     let files = originals
         .into_iter()
