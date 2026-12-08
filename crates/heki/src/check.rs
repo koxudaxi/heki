@@ -376,7 +376,10 @@ fn analyze(
     if let Some((cache, key)) = &cache
         && writes
     {
+        let capturing = heki_ir::walk::phase("capture");
         let captured = Captured::of(&indexed, &found, key);
+        drop(capturing);
+        let _writing = heki_ir::walk::phase("write");
         cache.write(
             key,
             &indexed.project.errors,
