@@ -10,12 +10,12 @@
 
 use super::call_owners::split_arguments;
 use super::{Allowance, AllowanceKeys, Named, Overrides, items_target, patterns};
+use crate::allowance_uses::par;
 use crate::{CheckContext, DottedPattern, last_name};
 use heki_diagnostics::AllowedExample;
 use heki_effect::{EffectSummary, FileSummary, FuncKey, ProjectIndex, SiteRole};
 use heki_env::{AttributeEntry, HekiConfig};
 use heki_semantic::mangling::unmangled;
-use rayon::prelude::*;
 use rustc_hash::FxHashMap;
 use std::cell::LazyCell;
 use std::collections::{BTreeMap, BTreeSet};
@@ -394,11 +394,12 @@ pub fn example_digests<'a>(
     owners: &ExampleOwners,
     index: &'a ProjectIndex,
 ) -> FxHashMap<&'a Path, u64> {
-    (index.files.par_iter())
-        .map_init(NamedTargets::default, |named, (path, file)| {
-            (path.as_path(), digest_of(owners, index, file, named))
-        })
-        .collect()
+    let digests = par::map_init(
+        &index.files,
+        NamedTargets::default,
+        |named, (path, file)| (path.as_path(), digest_of(owners, index, file, named)),
+    );
+    digests.into_iter().collect()
 }
 
 /// Whether the targets of each kind of owner contract name an attribute or a callee, by name:

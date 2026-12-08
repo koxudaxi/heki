@@ -62,7 +62,7 @@ pub use selection::{
 };
 pub use snapshot::{SNAPSHOT_FILE, SnapshotError, SummarySnapshot};
 
-use allowance_uses::{AllowanceUses, Judging, Judgment};
+use allowance_uses::{AllowanceUses, Judging, par};
 use heki_ast::{LineIndex, Span};
 use heki_diagnostics::{Diagnostic, RelatedLocation};
 use heki_effect::code_kind::CodeKind;
@@ -77,7 +77,6 @@ use heki_ir::walk::ReadLog;
 use heki_ir::{IrFunction, ModuleConstants};
 use heki_kb::{EffectiveEcosystemKb, EffectiveSoundnessKb};
 use heki_semantic::mangling;
-use rayon::prelude::*;
 use rustc_hash::{FxHashMap, FxHashSet};
 use serde::{Deserialize, Serialize};
 use std::borrow::Cow;
@@ -1882,26 +1881,16 @@ impl ProjectShared {
     /// building the view and `MUT202`'s table reads is recorded for them.
     fn of(&self, cx: &CheckContext<'_>, root: &Path, kept: bool) -> &Judged {
         self.kept.get_or_init(|| {
-            // What the judgments mark of the allowances is theirs, on every thread they run on.
-            let shared = || Judging::of(Judgment::Shared);
-            let _shared = shared();
+            // What the judgments mark of the allowances is theirs, on every thread they run on
+            // ([`par`]).
+            let _shared = Judging::shared();
             let (owners, boundaries, imports) = (
-                || {
-                    let _shared = shared();
-                    mut_rules::prepare_owner_rules(cx);
-                },
-                || {
-                    let _shared = shared();
-                    eff_rules::prepare_boundaries(cx);
-                },
-                || {
-                    let _shared = shared();
-                    imp_rules::prepare_import_targets(cx, kept);
-                },
+                || mut_rules::prepare_owner_rules(cx),
+                || eff_rules::prepare_boundaries(cx),
+                || imp_rules::prepare_import_targets(cx, kept),
             );
             let judge = |run: &ProjectRun| match run {
                 ProjectRun::Shared(rule) => {
-                    let _shared = shared();
                     let mut d = Vec::new();
                     Some(rule(cx, &mut d).map(|()| by_file(d)))
                 }
@@ -1909,14 +1898,17 @@ impl ProjectShared {
             };
             // The contracts are parsed first, so no check parses them. The engine judges before
             // its file checks, so no recording (one log of reads) is running here.
-            rayon::join(owners, || rayon::join(boundaries, imports));
+            par::join(owners, || par::join(boundaries, imports));
             let guarded = cx.selection.is_enabled("EFF117").then(|| {
                 recorded(cx.decls, kept, || {
                     GuardedView::of(cx.index, cx.decls, root, &cx.config.test_files)
                 })
             });
             let readonly = recorded(cx.decls, kept, || mut_rules::ReadOnlyReturns::new(cx));
-            let reports = PROJECT_RULES.par_iter().filter_map(judge).collect();
+            let reports = par::map(PROJECT_RULES, judge)
+                .into_iter()
+                .flatten()
+                .collect();
             Judged {
                 reports,
                 guarded,
@@ -2088,7 +2080,7 @@ pub fn check_project(
     let report = |run: &ProjectRun| match run {
         ProjectRun::PerCheck(rule) => {
             // A rule over the checked files marks for the file it judges ([`Judging::file`]).
-            let _unscoped = Judging::of(Judgment::Unscoped);
+            let _none = Judging::none();
             let mut d = Vec::new();
             Some(rule(&cx, &mut d).map(|()| {
                 d.retain(|d| cx.unit(&d.path).is_some());
@@ -2103,7 +2095,7 @@ pub fn check_project(
     let reported: Vec<Option<Result<Vec<Diagnostic>, RuleConfigError>>> = if decls.recording() {
         PROJECT_RULES.iter().map(&report).collect()
     } else {
-        PROJECT_RULES.par_iter().map(&report).collect()
+        par::map(PROJECT_RULES, report)
     };
     let mut out = Vec::new();
     let mut shared_lists = judged.reports.iter();

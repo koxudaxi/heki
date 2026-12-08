@@ -1,6 +1,7 @@
 //! Family 2 execution-effect rules: `EFF101`, `EFF105`, `EFF102`, `EFF103`, `EFF106`,
 //! `EFF107`, `EFF109`, `EFF110`, `EFF112`, `EFF114`, `EFF115`, `EFF116`, `EFF201`.
 
+use crate::allowance_uses::par;
 use crate::allowance_uses::{AllowanceUses, EntryMarks};
 use crate::mut_rules::{
     CallTargetText, CallTargets, ContractTarget, FunctionMatcher, FunctionMatchers, GlobFamilies,
@@ -37,7 +38,6 @@ use heki_ir::{BlockId, Carries, InstKind, IrFunction, ItemOrigin, ItemSource, Mu
 use heki_kb::{
     EcosystemEntry, EnvironmentAccess, EnvironmentWrite, ExecEffectKind, Nondeterminism, WaitKind,
 };
-use rayon::prelude::*;
 use rustc_hash::{FxHashMap, FxHashSet};
 use std::borrow::Cow;
 use std::cell::RefCell;
@@ -2237,7 +2237,7 @@ fn parse_boundaries(cx: &CheckContext<'_>) -> Result<Vec<ParsedBoundary>, RuleCo
             }),
         })
     };
-    let parsed: Vec<_> = configured.par_iter().map(parse).collect();
+    let parsed = par::map(&configured, parse);
     parsed.into_iter().collect()
 }
 
@@ -2332,11 +2332,9 @@ pub(crate) fn eff201(
         cx.units.iter().map(search).collect()
     } else {
         let own = || self::boundaries(cx, &call_edges).expect("parsed for the check");
-        (cx.units.par_iter())
-            .map_init(own, |own, unit| {
-                search_unit(cx, own, sites_pair, selects_lambdas, unit)
-            })
-            .collect()
+        par::map_init(cx.units, own, |own, unit| {
+            search_unit(cx, own, sites_pair, selects_lambdas, unit)
+        })
     };
     for (searched, unit) in searched.into_iter().zip(cx.units) {
         let _judging = crate::allowance_uses::Judging::file(&unit.input.path);

@@ -647,10 +647,8 @@ pub(crate) struct RunState<'a> {
     /// The reports and withheld reports in no file of the index.
     elsewhere: StoredDiags<'a>,
     withheld_elsewhere: StoredDiags<'a>,
-    /// The slots of the allowance entries the judgments over the whole index marked, and those
-    /// marked outside them and the checks of files.
+    /// The slots of the allowance entries the judgments over the whole index marked.
     shared_marks: Vec<u32>,
-    unscoped_marks: Vec<u32>,
 }
 
 #[derive(Serialize, Deserialize)]
@@ -677,13 +675,16 @@ pub(crate) struct Captured<'a> {
 
 impl<'a> Captured<'a> {
     /// What `indexed` keeps ([`Indexed::build_kept`]), with what its run `found` and the file
-    /// digests of `key`. None for an index built otherwise, or whose judgments failed.
+    /// digests of `key`. None for an index built otherwise, whose judgments failed, or with an
+    /// allowance marked in no judgment.
     pub(crate) fn of(indexed: &'a Indexed, found: &'a Findings, key: &Key) -> Option<Self> {
         let kept = indexed.kept.as_ref()?;
         let shared = kept.shared.reports_by_file()?;
-        let mut marked = (indexed.allowance_uses.as_ref())
-            .and_then(heki_rules::allowance_uses::AllowanceUses::marked_by)
-            .unwrap_or_default();
+        // Marks made in no judgment belong to no file, so the run keeps no state.
+        let mut marked = match &indexed.allowance_uses {
+            Some(uses) => uses.marked_by()?,
+            None => heki_rules::allowance_uses::MarkedBy::default(),
+        };
         let digests: FxHashMap<&Path, &blake3::Hash> = (key.file_digests.iter())
             .map(|(path, digest)| (path.as_path(), digest))
             .collect();
@@ -744,7 +745,6 @@ impl<'a> Captured<'a> {
             elsewhere: rest(diags),
             withheld_elsewhere: rest(withheld),
             shared_marks: marked.shared,
-            unscoped_marks: marked.unscoped,
         };
         Some(Self { files, state })
     }
@@ -2041,7 +2041,6 @@ def run(points: list[Point], *args: int, **kwargs: str) -> dict[str, int]:
                 elsewhere: StoredDiags::Owned(Vec::new()),
                 withheld_elsewhere: StoredDiags::Owned(Vec::new()),
                 shared_marks: Vec::new(),
-                unscoped_marks: Vec::new(),
             },
         };
         let bodies = summaries.each_ref().map(|s| encode(&entry(s)).unwrap());

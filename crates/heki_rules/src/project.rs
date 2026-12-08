@@ -4,6 +4,7 @@
 //! commands that report from `heki check`'s analysis build.
 
 use crate::allowance_uses::AllowanceUses;
+use crate::allowance_uses::par;
 use crate::{
     CheckExtras, ModuleUnit, ProjectLayout, RuleConfigError, RuleSelection, SummarySnapshot,
     check_project, find_rule,
@@ -29,7 +30,6 @@ use heki_ir::ModuleIr;
 use heki_ir::walk::Answer;
 use heki_kb::{EcosystemPatch, EffectiveEcosystemKb, EffectiveSoundnessKb, KbError};
 use heki_semantic::SemanticModel;
-use rayon::prelude::*;
 use rustc_hash::{FxHashMap, FxHashSet};
 use std::path::{Component, Path, PathBuf};
 use std::sync::{Arc, Mutex, PoisonError};
@@ -765,15 +765,12 @@ fn discovered_files(
             }
         }
     }
-    let resolved: Vec<_> = candidates
-        .into_par_iter()
-        .map(|(path, explicit)| {
-            let absolute = canonical_or_given(&path);
-            let rel = relative_path(&path, &absolute, root);
-            (explicit || !is_excluded(&rel, exclude))
-                .then_some((absolute, DiscoveredFile { path, rel }))
-        })
-        .collect();
+    let resolved = par::map(candidates, |(path, explicit)| {
+        let absolute = canonical_or_given(&path);
+        let rel = relative_path(&path, &absolute, root);
+        (explicit || !is_excluded(&rel, exclude))
+            .then_some((absolute, DiscoveredFile { path, rel }))
+    });
     // Keep the spelling of the first path that included each file, including a symlink.
     let mut seen = FxHashSet::default();
     let mut files: Vec<_> = resolved
@@ -1560,21 +1557,16 @@ impl ProjectSources {
             }));
             found.sort_by(|a, b| a.path.cmp(&b.path));
         }
-        let results: Vec<Result<ProjectFile<()>, FileError>> = found
-            .into_par_iter()
-            .map(|f| {
-                let path = f.path;
-                let source = match opts.overrides.and_then(|o| o.get(&display_path(&path))) {
-                    Some(text) => Ok(text.clone()),
-                    None => {
-                        heki_ast::read_source(&path).map_err(|e| FileError::unreadable(&path, &e))
-                    }
-                };
-                source.map(|source| {
-                    ProjectFile::new(&path, f.rel, source, &env.layout, &env.cfg.test_files)
-                })
+        let results: Vec<Result<ProjectFile<()>, FileError>> = par::map(found, |f| {
+            let path = f.path;
+            let source = match opts.overrides.and_then(|o| o.get(&display_path(&path))) {
+                Some(text) => Ok(text.clone()),
+                None => heki_ast::read_source(&path).map_err(|e| FileError::unreadable(&path, &e)),
+            };
+            source.map(|source| {
+                ProjectFile::new(&path, f.rel, source, &env.layout, &env.cfg.test_files)
             })
-            .collect();
+        });
         let error_order = if results.iter().any(Result::is_err) {
             results
                 .iter()
@@ -1618,7 +1610,7 @@ impl ProjectSources {
         let runtime = self.env.runtime;
         let mut syntax = Vec::new();
         let mut project = self.with_catalogs(catalogs).map_files(|files| {
-            let parsed: Vec<_> = files.into_par_iter().map(|f| f.parse(runtime)).collect();
+            let parsed = par::map(files, |f| f.parse(runtime));
             parsed
                 .into_iter()
                 .filter_map(|result| match result {

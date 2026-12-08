@@ -1084,3 +1084,77 @@ fn tests_read_no_compiled_in_path() {
         elsewhere.join("\n")
     );
 }
+
+/// The places a source starts parallel work by itself: a `rayon` path, or a method of rayon's
+/// parallel iterators (`par_iter`, `into_par_iter`, ...). Test modules are left out.
+#[derive(Default)]
+struct Parallel(Vec<String>);
+
+impl<'ast> Visit<'ast> for Parallel {
+    fn visit_item_mod(&mut self, m: &'ast syn::ItemMod) {
+        if !is_test(&m.attrs) {
+            visit::visit_item_mod(self, m);
+        }
+    }
+
+    fn visit_path(&mut self, path: &'ast syn::Path) {
+        if path.segments.first().is_some_and(|s| s.ident == "rayon") {
+            let names: Vec<String> = (path.segments.iter())
+                .map(|s| s.ident.to_string())
+                .collect();
+            self.0.push(names.join("::"));
+        }
+        visit::visit_path(self, path);
+    }
+
+    fn visit_use_tree(&mut self, tree: &'ast syn::UseTree) {
+        if let syn::UseTree::Path(p) = tree
+            && p.ident == "rayon"
+        {
+            self.0.push("use rayon".to_owned());
+        }
+        visit::visit_use_tree(self, tree);
+    }
+
+    fn visit_expr_method_call(&mut self, call: &'ast syn::ExprMethodCall) {
+        let name = call.method.to_string();
+        if name.starts_with("par_") || name == "into_par_iter" {
+            self.0.push(format!(".{name}()"));
+        }
+        visit::visit_expr_method_call(self, call);
+    }
+}
+
+/// The rules start parallel work only through `heki_rules::allowance_uses::par`, whose tasks
+/// run in the judgment of the code that started them. A thread waiting for its own tasks runs
+/// other tasks meanwhile, so a task started otherwise runs in whatever judgment its thread is
+/// in, and the allowance entries it marks (`unused-allowances`) would go to another file's check.
+/// The helpers' own module is where the scan finds them.
+#[test]
+fn rules_start_parallel_work_only_through_their_judging_helpers() {
+    let mut elsewhere = Vec::new();
+    let mut helpers = Vec::new();
+    for (module, path) in sources("heki_rules") {
+        let text = std::fs::read_to_string(&path).unwrap();
+        let file = syn::parse_file(&text).unwrap_or_else(|e| panic!("{}: {e}", path.display()));
+        let mut found = Parallel::default();
+        found.visit_file(&file);
+        if module == "heki_rules::allowance_uses" {
+            helpers.extend(found.0);
+        } else {
+            elsewhere.extend(found.0.into_iter().map(|at| format!("{module}: {at}")));
+        }
+    }
+    for call in ["rayon::join", ".into_par_iter()", "use rayon"] {
+        assert!(
+            helpers.iter().any(|at| at == call),
+            "the scan finds the helpers' `{call}`: {helpers:?}"
+        );
+    }
+    assert!(
+        elsewhere.is_empty(),
+        "start parallel work in the rules through `allowance_uses::par`, which keeps each task \
+         in the judgment that started it:\n{}",
+        elsewhere.join("\n")
+    );
+}

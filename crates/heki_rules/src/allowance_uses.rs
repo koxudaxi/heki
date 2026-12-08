@@ -14,45 +14,122 @@ use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 
-/// Whose judgment a mark belongs to: a check of one file, the judgments over the whole index
-/// that every check shares ([`crate::ProjectShared`]), or neither.
-#[derive(Debug, Clone, PartialEq, Eq, Hash, PartialOrd, Ord, Default)]
+/// Whose judgment a mark belongs to: a check of one file, or the judgments over the whole index
+/// that every check shares ([`crate::ProjectShared`]).
+#[derive(Debug, Clone, PartialEq, Eq, Hash, PartialOrd, Ord)]
 pub enum Judgment {
-    /// A mark made outside the judgments and the checks of files.
-    #[default]
-    Unscoped,
     Shared,
     File(PathBuf),
 }
 
 thread_local! {
-    /// What the code running on this thread judges ([`Judging`]).
-    static JUDGING: RefCell<Judgment> = const { RefCell::new(Judgment::Unscoped) };
+    /// What the code running on this thread judges ([`Judging`]), if anything.
+    static JUDGING: RefCell<Option<Judgment>> = const { RefCell::new(None) };
 }
 
-/// While it lives, the marks made on its thread belong to one judgment. It gives the thread
-/// back to the judgment it was in when dropped.
-pub(crate) struct Judging(Judgment);
+/// While it lives, the marks made on its thread belong to one judgment, or to none. It gives
+/// the thread back to the judgment it was in when dropped.
+pub(crate) struct Judging(Option<Judgment>);
 
 impl Judging {
-    pub(crate) fn of(judged: Judgment) -> Self {
+    fn of(judged: Option<Judgment>) -> Self {
         Self(JUDGING.with_borrow_mut(|now| std::mem::replace(now, judged)))
+    }
+
+    /// The judgments over the whole index.
+    pub(crate) fn shared() -> Self {
+        Self::of(Some(Judgment::Shared))
     }
 
     /// The check of the file at `path`.
     pub(crate) fn file(path: &Path) -> Self {
-        Self::of(Judgment::File(path.to_path_buf()))
+        Self::of(Some(Judgment::File(path.to_path_buf())))
+    }
+
+    /// No judgment: code that judges several files sets each one's.
+    pub(crate) fn none() -> Self {
+        Self::of(None)
+    }
+}
+
+/// The judgment of the code that made it, to run tasks in on other threads.
+struct Carried(Option<Judgment>);
+
+impl Carried {
+    fn here() -> Self {
+        Self(JUDGING.with_borrow(Option::clone))
+    }
+
+    fn run<T>(&self, work: impl FnOnce() -> T) -> T {
+        let _judging = Judging::of(self.0.clone());
+        work()
+    }
+}
+
+impl Drop for Judging {
+    fn drop(&mut self) {
+        let before = self.0.take();
+        JUDGING.with_borrow_mut(|now| *now = before);
+    }
+}
+
+/// The parallel work of the rules. A thread waiting for its own tasks runs other tasks
+/// meanwhile, and a task runs on any thread, so the judgment a thread is in may be another
+/// file's or none. Each task these start runs in the judgment of the code that started it, so
+/// its marks are that judgment's. The rules start parallel work through these only (a test reads
+/// their sources for any other).
+pub(crate) mod par {
+    use super::Carried;
+    use rayon::prelude::*;
+
+    /// `work` of each of `items`, in their order.
+    pub(crate) fn map<I, T>(items: I, work: impl Fn(I::Item) -> T + Sync + Send) -> Vec<T>
+    where
+        I: IntoParallelIterator,
+        T: Send,
+    {
+        let carried = Carried::here();
+        (items.into_par_iter())
+            .map(|item| carried.run(|| work(item)))
+            .collect()
+    }
+
+    /// [`map`] with a state `init` makes for each run of tasks on one thread.
+    pub(crate) fn map_init<I, S, T>(
+        items: I,
+        init: impl Fn() -> S + Sync + Send,
+        work: impl Fn(&mut S, I::Item) -> T + Sync + Send,
+    ) -> Vec<T>
+    where
+        I: IntoParallelIterator,
+        T: Send,
+    {
+        let carried = Carried::here();
+        (items.into_par_iter())
+            .map_init(
+                || carried.run(&init),
+                |state, item| carried.run(|| work(state, item)),
+            )
+            .collect()
+    }
+
+    /// `a` and `b`, maybe at once.
+    pub(crate) fn join<A, B>(a: impl FnOnce() -> A + Send, b: impl FnOnce() -> B + Send) -> (A, B)
+    where
+        A: Send,
+        B: Send,
+    {
+        let carried = Carried::here();
+        rayon::join(|| carried.run(a), || carried.run(b))
     }
 }
 
 /// `work` of each unit, run in the judgment of the unit's file (in parallel unless `in_order`),
-/// in the order of `units`. The judgment goes with each unit's work to whichever thread runs it:
-/// a thread waiting for its own tasks runs other tasks meanwhile, and a task runs on any thread,
-/// so a judgment the thread was in would be another file's.
+/// in the order of `units`.
 pub(crate) fn per_unit<'u, T: Send>(
     units: &'u [crate::ModuleUnit<'u>],
     in_order: bool,
-    work: impl Fn(&'u crate::ModuleUnit<'u>) -> T + Sync,
+    work: impl Fn(&'u crate::ModuleUnit<'u>) -> T + Sync + Send,
 ) -> Vec<T> {
     let judged = |u: &'u crate::ModuleUnit<'u>| {
         let _judging = Judging::file(&u.input.path);
@@ -61,26 +138,23 @@ pub(crate) fn per_unit<'u, T: Send>(
     if in_order {
         units.iter().map(judged).collect()
     } else {
-        use rayon::prelude::*;
-        units.par_iter().map(judged).collect()
-    }
-}
-
-impl Drop for Judging {
-    fn drop(&mut self) {
-        let before = std::mem::take(&mut self.0);
-        JUDGING.with_borrow_mut(|now| *now = before);
+        par::map(units, judged)
     }
 }
 
 /// The slots each judgment marked, while a run attributes its marks
-/// ([`AllowanceUses::attributed`]).
+/// ([`AllowanceUses::attributed`]). A mark made in no judgment is noted under none: it belongs
+/// to no file, and fails a debug build at once.
 #[derive(Debug, Default)]
-struct Attribution(Mutex<FxHashMap<Judgment, BTreeSet<u32>>>);
+struct Attribution(Mutex<FxHashMap<Option<Judgment>, BTreeSet<u32>>>);
 
 impl Attribution {
     fn mark(&self, slot: u32) {
-        let judged = JUDGING.with_borrow(Judgment::clone);
+        let judged = JUDGING.with_borrow(Option::clone);
+        debug_assert!(
+            judged.is_some(),
+            "an allowance entry was marked outside the check of a file and the judgments every check shares"
+        );
         let mut by = self
             .0
             .lock()
@@ -97,8 +171,6 @@ pub struct MarkedBy {
     pub shared: Vec<u32>,
     /// By the check of each file.
     pub files: BTreeMap<PathBuf, Vec<u32>>,
-    /// Outside both.
-    pub unscoped: Vec<u32>,
 }
 
 /// A contract kind whose allowances a run judges: its section, the rule that judges its
@@ -397,7 +469,8 @@ impl AllowanceUses {
         slots.collect()
     }
 
-    /// The slots each judgment marked, when the marks are [`Self::attributed`].
+    /// The slots each judgment marked, when the marks are [`Self::attributed`] and each was
+    /// made in a judgment.
     pub fn marked_by(&self) -> Option<MarkedBy> {
         let attribution = self.attribution.as_ref()?;
         let by = attribution
@@ -405,10 +478,12 @@ impl AllowanceUses {
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
         let mut out = MarkedBy::default();
-        for (judged, slots) in by.iter() {
+        let judged: Option<Vec<_>> = (by.iter())
+            .map(|(j, slots)| Some((j.as_ref()?, slots)))
+            .collect();
+        for (judged, slots) in judged? {
             let slots = slots.iter().copied().collect();
             match judged {
-                Judgment::Unscoped => out.unscoped = slots,
                 Judgment::Shared => out.shared = slots,
                 Judgment::File(path) => {
                     out.files.insert(path.clone(), slots);
@@ -624,7 +699,6 @@ unused-allowances = "warning"
         let marked = uses.marked();
         assert_eq!(marked, plain_uses.marked());
         let by = uses.marked_by().unwrap();
-        assert!(by.unscoped.is_empty(), "{by:?}");
         let files: BTreeSet<&Path> = by.files.keys().map(PathBuf::as_path).collect();
         // `pkg.store:Store.bump` is used by the check of the file writing, `pkg.helpers:*` of
         // `allowed-callees` and `pkg.helpers` of `allowed-imports` by the check of the file in
@@ -717,11 +791,10 @@ unused-allowances = "warning"
         std::fs::remove_dir_all(&dir).unwrap();
     }
 
-    /// A mark goes to the judgment it is made in: a file's check, the judgments every check
-    /// shares, or neither.
-    #[test]
-    fn a_mark_goes_to_the_judgment_it_is_made_in() {
-        let dir = project_dir("judged_marks", 0);
+    /// The marks of the attributed run of the project of `project_dir(name, 0)`, with each key's
+    /// marks and first slot.
+    fn attributed(name: &str) -> (PathBuf, AllowanceUses) {
+        let dir = project_dir(name, 0);
         let paths = [dir.clone()];
         let opts = ProjectOptions {
             paths: &paths,
@@ -733,22 +806,54 @@ unused-allowances = "warning"
         let uses = AllowanceUses::of(&project.env.cfg, &selection)
             .unwrap()
             .attributed();
+        (dir, uses)
+    }
+
+    /// A mark goes to the judgment it is made in: a file's check or the judgments every check
+    /// shares. The tasks a judged piece of work starts mark for its judgment, on whichever
+    /// thread runs them.
+    #[test]
+    fn a_mark_goes_to_the_judgment_it_is_made_in() {
+        let (dir, uses) = attributed("judged_marks");
         let at = |i: usize| {
             let k = &uses.keys[i];
             (uses.key(k.kind, k.contract, k.key), k.first)
         };
-        let ((outside, first), (shared, second), (file, third)) = (at(0), at(1), at(2));
-        outside.set(0);
-        {
-            let _shared = Judging::of(Judgment::Shared);
-            shared.set(0);
-            let _file = Judging::file(Path::new("pkg/scope.py"));
-            file.set(0);
-        }
+        let ((shared, first), (file, second)) = (at(0), at(1));
+        let _shared = Judging::shared();
+        shared.set(0);
+        let files: Vec<String> = (0..8).map(|i| format!("pkg/m{i}.py")).collect();
+        let pool = rayon::ThreadPoolBuilder::new()
+            .num_threads(4)
+            .build()
+            .unwrap();
+        pool.install(|| {
+            par::map(&files, |path| {
+                let _file = Judging::file(Path::new(path));
+                let position = usize::from(path.ends_with("1.py") || path.ends_with("3.py"));
+                par::map(0..64, |_| file.set(position));
+                par::join(|| file.set(position), || file.set(position));
+                par::map_init(0..64, || (), |(), _| file.set(position));
+            })
+        });
         let by = uses.marked_by().unwrap();
-        assert_eq!(by.unscoped, [first]);
-        assert_eq!(by.shared, [second]);
-        assert_eq!(by.files[Path::new("pkg/scope.py")], [third]);
+        assert_eq!(by.shared, [first]);
+        for path in &files {
+            let position = u32::from(path.ends_with("1.py") || path.ends_with("3.py"));
+            assert_eq!(by.files[Path::new(path)], [second + position], "{path}");
+        }
         std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    /// A mark made in no judgment belongs to no file: a debug build fails at once, and the marks
+    /// of the run are not attributed.
+    #[test]
+    #[should_panic(expected = "marked outside the check of a file")]
+    fn a_mark_outside_every_judgment_fails() {
+        let (dir, uses) = attributed("unjudged_marks");
+        let k = &uses.keys[0];
+        let marks = uses.key(k.kind, k.contract, k.key);
+        std::fs::remove_dir_all(&dir).unwrap();
+        marks.set(0);
     }
 }
