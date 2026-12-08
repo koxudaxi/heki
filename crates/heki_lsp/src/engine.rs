@@ -2721,16 +2721,24 @@ mod tests {
         fn new(name: &str, files: &[(&str, &str)]) -> Self {
             let dir = std::env::temp_dir().join(format!("heki_lsp_{name}_{}", std::process::id()));
             let _ = std::fs::remove_dir_all(&dir);
+            let folder = Self(dir);
             for (rel, text) in files {
-                let path = dir.join(rel);
+                let path = folder.path(rel);
                 std::fs::create_dir_all(path.parent().unwrap()).unwrap();
                 std::fs::write(path, text).unwrap();
             }
-            Self(dir)
+            folder
+        }
+
+        /// The path of `rel` (`/`-separated) in the folder, spelled with the platform's
+        /// separator as the discovery of the files spells it: the engine keeps a path as it is
+        /// given, and a report names it so.
+        fn path(&self, rel: &str) -> PathBuf {
+            rel.split('/').fold(self.0.clone(), |path, part| path.join(part))
         }
 
         fn write(&self, rel: &str, text: &str) {
-            std::fs::write(self.0.join(rel), text).unwrap();
+            std::fs::write(self.path(rel), text).unwrap();
         }
 
         fn load(&self) -> Workspace {
@@ -2849,9 +2857,9 @@ mod tests {
         rel: &str,
     ) -> Option<Vec<Diagnostic>> {
         let texts = RunTexts::new(&Source::read_text);
-        let queued = changed.iter().map(|c| folder.0.join(c));
+        let queued = changed.iter().map(|c| folder.path(c));
         let outcomes = ws.refresh_all(queued, &|p| Source::read(p), &texts);
-        let outcome = outcomes.get(&folder.0.join(rel))?.as_ref()?;
+        let outcome = outcomes.get(&folder.path(rel))?.as_ref()?;
         Some(outcome.diagnostics.clone())
     }
 
@@ -2920,7 +2928,7 @@ mod tests {
     /// ones answers from the stored facts and fails the test.
     #[test]
     fn a_file_whose_reads_were_not_recorded_is_analyzed_again_on_any_declaration_change() {
-        let user = |folder: &Folder| folder.0.join("pkg/user.py");
+        let user = |folder: &Folder| folder.path("pkg/user.py");
         let fresh = |folder: &Folder| {
             let mut ws = folder.load();
             let (diags, _) = ws.diagnose_all(&RunTexts::new(&Source::read_text));
@@ -3060,7 +3068,7 @@ mod tests {
         let limit = RefreshLimit { files: 0 };
         let mut ws = restored(&folder, folder.load(), &kept);
         ws.limit_refresh(limit);
-        let queued = [folder.0.join("pkg/user.py")];
+        let queued = [folder.path("pkg/user.py")];
         let out = ws.refresh_all(queued, &|p| Source::read(p), &texts);
         assert!(out.is_empty(), "{limit:?}");
         assert!(ws.refresh_exceeded(), "{limit:?}");
