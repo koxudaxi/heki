@@ -15560,3 +15560,41 @@ fn a_restored_run_analyzes_the_whole_project_past_its_share_of_files() {
     let (_, way) = check_restoring(&p, &cache);
     assert_eq!(way, "heki cache: hit");
 }
+
+/// The inline suppression comments of a file are judged in one sweep over its functions, and
+/// the definitions a range reaches once per allow table: a module of `n` functions, each below
+/// a module-level range and holding a linter comment, takes time that grows with `n`, not `n²`.
+#[test]
+fn inline_suppression_scopes_take_linear_time() {
+    let project = |name: &str, n: usize| {
+        let mut source = String::new();
+        for i in 0..n {
+            source.push_str(&format!(
+                "# ruff: disable[E402]\nimport os\n\n\ndef f{i}():\n    return os  # noqa: E501\n\n\n"
+            ));
+        }
+        let p = Project::new(name);
+        p.write(
+            "pyproject.toml",
+            "[project]\nname = \"t\"\n\n[tool.heki.lint]\nselect = []\n\n[tool.heki.lint.inline-suppressions]\ndeny = [\"linters\"]\n\n[[tool.heki.lint.inline-suppressions.allow]]\nscopes = [\"m:<module>\"]\ntools = [\"ruff\"]\n",
+        )
+        .write("m.py", &source);
+        p
+    };
+    let timed = |name: &str, n: usize| {
+        let p = project(name, n);
+        let started = std::time::Instant::now();
+        let (_, stdout, _) = p.heki(&["check", "--output-format", "json"]);
+        let diags: Vec<Value> = serde_json::from_str(&stdout).unwrap();
+        (diags.len(), started.elapsed())
+    };
+    let (small_reports, small) = timed("bounds_inline_scopes_small", 1_000);
+    let (big_reports, big) = timed("bounds_inline_scopes_big", 10_000);
+    // Each range reaches the function below it, which `<module>` does not hold, and each
+    // `# noqa` is denied.
+    assert_eq!((small_reports, big_reports), (2_000, 20_000));
+    assert!(
+        big < small * 30 + std::time::Duration::from_secs(5),
+        "{small:?} {big:?}"
+    );
+}

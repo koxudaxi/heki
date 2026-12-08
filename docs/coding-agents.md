@@ -370,8 +370,10 @@ Before approving a pull request that adds or changes contracts:
 4. The baseline did not grow, and no new suppression comment hides a report. With
    [`lint.inline-suppressions`](configuration.md#denying-inline-suppressions) denying them, a new
    comment fails the run, and a wider `allow` table in `heki.toml` is part of the change to review.
-   Without it, compare the `heki check --report-suppressed <PATH>` file of the pull request with
-   the base branch's ([Auditing inline suppressions](adoption.md#auditing-inline-suppressions)).
+   A comment that replaces a recorded one with the same text in the same function still passes
+   the baseline, so compare the `heki check --report-suppressed <PATH>` file of the pull request
+   with the base branch's as well
+   ([Auditing inline suppressions](adoption.md#auditing-inline-suppressions)).
 
 ### A Stop hook for Claude Code
 

@@ -12,6 +12,7 @@ use heki_effect::FuncKey;
 use heki_env::problem::suppression_settings;
 use heki_env::{LintConfig, SuppressionTool, ToolGroup, ToolSet};
 use std::borrow::Cow;
+use std::cell::OnceCell;
 
 /// The key an error of a `scopes` entry names.
 const SCOPES: &str = "`scopes` of `lint.inline-suppressions.allow`";
@@ -81,47 +82,56 @@ impl InlinePolicy {
         ign: &InlineIgnores,
         lines: &LineIndex,
     ) -> Vec<(SuppressionReport, Span, String)> {
-        let functions = std::cell::LazyCell::new(|| FunctionLines::of(&file.ir, lines));
+        let directives = self.directives(file, ign);
+        if directives.is_empty() {
+            return Vec::new();
+        }
+        let judged: Vec<u32> = directives.iter().map(|d| d.judged_line).collect();
+        let scopes = FunctionLines::of(&file.ir, lines).innermost_each(&judged);
+        let defs = Definitions::new(self, file, lines);
         let mut out = Vec::new();
-        for d in self.directives(file, ign) {
-            let qualname = match d.reach {
-                Reach::File => MODULE,
-                _ => functions.innermost(d.judged_line),
+        for (d, scope) in directives.iter().zip(scopes) {
+            let qualname = if d.reach == Reach::File {
+                MODULE
+            } else {
+                scope
             };
             let key = FuncKey {
                 module: file.module_name.clone(),
                 qualname: qualname.to_owned(),
             };
-            // A range in a module body reaches the definitions below it: a scope holds them too.
-            let below = if d.reach == Reach::Range && qualname == MODULE {
-                defined_below(file, lines, d.line)
-            } else {
-                Vec::new()
+            // A range in a module body reaches the definitions below it, up to the comment that
+            // ends it: a scope holds them too.
+            let range = (d.reach == Reach::Range && qualname == MODULE).then_some((d.line, d.end));
+            let at = At {
+                key: &key,
+                range,
+                defs: &defs,
             };
             let denied: Vec<&Claim<'_>> = (d.claims.iter())
-                .filter(|c| self.denied.contains(c.tool) && !self.allows(c, &key, &below))
+                .filter(|c| self.denied.contains(c.tool) && !self.allows(c, &at))
                 .collect();
             if denied.is_empty() {
                 continue;
             }
-            let report = self.report(&d, &denied, &key, &below);
+            let report = self.report(d, &denied, &at);
             out.push((report, d.span, qualname.to_owned()));
         }
         out
     }
 
-    /// The directives of `file` and their claims: heki's reading of `# heki: ignore` and
-    /// `# noqa`, and, when the policy denies another tool, the other tools' comments.
+    /// The directives of `file` that make a claim for a tool the policy denies, with their
+    /// claims: heki's reading of `# heki: ignore` and `# noqa`, and, when the policy denies
+    /// another tool, the other tools' comments.
     fn directives<'a>(&self, file: &ParsedFile, ign: &'a InlineIgnores) -> Vec<Judged<'a>> {
         let mut out: Vec<Judged<'a>> = ign.suppressions().iter().map(heki_read).collect();
-        if !self.denied.iter().any(|t| t != SuppressionTool::Heki) {
-            return out;
-        }
-        for d in heki_diagnostics::tool_directives(&file.source, &file.comments) {
-            out.push(Judged {
+        if self.denied.iter().any(|t| t != SuppressionTool::Heki) {
+            let tools = heki_diagnostics::tool_directives(&file.source, &file.comments);
+            out.extend(tools.into_iter().map(|d| Judged {
                 span: d.span,
                 line: d.line,
                 judged_line: d.judged_line,
+                end: d.end_line,
                 reach: d.reach,
                 spelling: Spelling::Tool(d.form),
                 claims: vec![Claim {
@@ -129,43 +139,37 @@ impl InlinePolicy {
                     codes: d.codes.into_iter().map(Cow::Owned).collect(),
                 }],
                 target: d.target,
-            });
+            }));
         }
+        out.retain(|d| d.claims.iter().any(|c| self.denied.contains(c.tool)));
         out
     }
 
-    /// The allow tables whose tools cover `tool` and whose scopes hold `key` (and `below`).
+    /// The allow tables whose tools cover `tool` and whose scopes hold the place `at`.
     fn holding<'s>(
         &'s self,
         tool: SuppressionTool,
-        key: &'s FuncKey,
-        below: &'s [FuncKey],
+        at: &'s At<'_>,
     ) -> impl Iterator<Item = &'s Allowance> {
-        (self.allow.iter()).filter(move |a| a.tools.contains(tool) && a.holds(key, below))
+        (self.allow.iter().enumerate())
+            .filter(move |(i, a)| a.tools.contains(tool) && a.holds(*i, at))
+            .map(|(_, a)| a)
     }
 
-    /// Whether the allow tables allow `claim` at `key`: a bare claim by a table without `codes`,
+    /// Whether the allow tables allow `claim` at `at`: a bare claim by a table without `codes`,
     /// one that names codes when the tables together allow each of them.
-    fn allows(&self, claim: &Claim<'_>, key: &FuncKey, below: &[FuncKey]) -> bool {
+    fn allows(&self, claim: &Claim<'_>, at: &At<'_>) -> bool {
         if claim.codes.is_empty() {
-            return self
-                .holding(claim.tool, key, below)
-                .any(|a| a.codes.is_none());
+            return self.holding(claim.tool, at).any(|a| a.codes.is_none());
         }
         claim.codes.iter().all(|code| {
-            self.holding(claim.tool, key, below)
+            self.holding(claim.tool, at)
                 .any(|a| a.allows_code(claim.tool, code))
         })
     }
 
-    /// The report on `d`, whose claims `denied` the policy denies at `key`.
-    fn report(
-        &self,
-        d: &Judged<'_>,
-        denied: &[&Claim<'_>],
-        key: &FuncKey,
-        below: &[FuncKey],
-    ) -> SuppressionReport {
+    /// The report on `d`, whose claims `denied` the policy denies at `at`.
+    fn report(&self, d: &Judged<'_>, denied: &[&Claim<'_>], at: &At<'_>) -> SuppressionReport {
         let mut groups: Vec<ToolGroup> = denied.iter().map(|c| c.tool.group()).collect();
         groups.sort_unstable();
         groups.dedup();
@@ -174,7 +178,7 @@ impl InlinePolicy {
             .clone()
             .unwrap_or_else(|| default_help(&groups).to_owned());
         if let [claim] = denied
-            && let Some(only) = self.only_allowed(claim, d.spelling, key, below)
+            && let Some(only) = self.only_allowed(claim, d.spelling, at)
         {
             help = match &self.message {
                 Some(message) => format!("{message} ({only})"),
@@ -191,28 +195,25 @@ impl InlinePolicy {
         }
     }
 
-    /// What the help says when the tables allow `claim`'s tool at `key` with other codes only:
-    /// the codes they allow, and the comment that names them. None for a comment that names no
-    /// code (`# pragma: no cover`), which no code allows.
-    fn only_allowed(
-        &self,
-        claim: &Claim<'_>,
-        spelling: Spelling,
-        key: &FuncKey,
-        below: &[FuncKey],
-    ) -> Option<String> {
-        let mut codes: Vec<&str> = Vec::new();
+    /// What the help says when the tables allow `claim`'s tool at `at` with other codes only:
+    /// the codes they allow, written as the tool reads them, and the comment that names them.
+    /// None for a comment that names no code (`# pragma: no cover`), which no code allows.
+    fn only_allowed(&self, claim: &Claim<'_>, spelling: Spelling, at: &At<'_>) -> Option<String> {
+        let mut codes: Vec<Cow<'_, str>> = Vec::new();
+        // `*` makes a comment bare, which no list allows: it is no code to offer.
         for code in self
-            .holding(claim.tool, key, below)
+            .holding(claim.tool, at)
             .flat_map(|a| a.codes.iter().flatten())
+            .filter(|code| *code != "*")
         {
             if !codes.iter().any(|c| same_code(claim.tool, c, code)) {
-                codes.push(code);
+                codes.push(written(claim.tool, code));
             }
         }
         if codes.is_empty() {
             return None;
         }
+        let codes: Vec<&str> = codes.iter().map(AsRef::as_ref).collect();
         let example = spelling.with(&codes)?;
         let listed: Vec<String> = codes.iter().map(|c| format!("`{c}`")).collect();
         let are = if codes.len() == 1 { "is" } else { "are" };
@@ -224,13 +225,14 @@ impl InlinePolicy {
 }
 
 impl Allowance {
-    /// Whether the scopes hold `key` and each of `below` (no `scopes`: everywhere).
-    fn holds(&self, key: &FuncKey, below: &[FuncKey]) -> bool {
+    /// Whether the scopes of this table, the `i`th, hold the place `at` (no `scopes`:
+    /// everywhere): its scope, and for a range, every definition it reaches.
+    fn holds(&self, i: usize, at: &At<'_>) -> bool {
         let Some(scopes) = &self.scopes else {
             return true;
         };
-        let held = |k: &FuncKey| scopes.iter().any(|m| m.encloses(k));
-        held(key) && below.iter().all(held)
+        scopes.iter().any(|m| m.encloses(at.key))
+            && (at.range).is_none_or(|(from, to)| at.defs.all_held(i, from, to))
     }
 
     fn allows_code(&self, tool: SuppressionTool, code: &str) -> bool {
@@ -251,15 +253,99 @@ fn same_code(tool: SuppressionTool, a: &str, b: &str) -> bool {
     normal(a) == normal(b)
 }
 
-/// The functions and classes of `file` that start below `line`, by their keys.
-fn defined_below(file: &ParsedFile, lines: &LineIndex, line: u32) -> Vec<FuncKey> {
-    (file.ir.functions.iter())
-        .filter(|f| !f.is_module_body && lines.line(f.span.start) > line)
-        .map(|f| FuncKey {
-            module: file.module_name.clone(),
-            qualname: heki_effect::func_qualname(f).to_owned(),
+/// `code` as its tool reads it in a comment, for a comment the help offers: Ruff's codes and
+/// bandit's test ids in upper case, the type checkers' error codes in lower case, and the others
+/// as the allow table writes them.
+fn written(tool: SuppressionTool, code: &str) -> Cow<'_, str> {
+    let bandit_id = || {
+        let digits = code.get(1..).unwrap_or_default();
+        code.starts_with(['b', 'B'])
+            && !digits.is_empty()
+            && digits.bytes().all(|b| b.is_ascii_digit())
+    };
+    match tool {
+        SuppressionTool::Noqa | SuppressionTool::Ruff => Cow::Owned(code.to_ascii_uppercase()),
+        SuppressionTool::Bandit if bandit_id() => Cow::Owned(code.to_ascii_uppercase()),
+        SuppressionTool::TypeIgnore
+        | SuppressionTool::Mypy
+        | SuppressionTool::Ty
+        | SuppressionTool::Pyrefly => Cow::Owned(code.to_ascii_lowercase()),
+        _ => Cow::Borrowed(code),
+    }
+}
+
+/// Where a directive is judged: its scope, and for a range in a module body the line it starts
+/// at and the line of the comment that ends it (none: the end of the file).
+struct At<'a> {
+    key: &'a FuncKey,
+    range: Option<(u32, Option<u32>)>,
+    defs: &'a Definitions<'a>,
+}
+
+/// The definitions of a file a range in its module body may reach, read on the first range an
+/// allow table with `scopes` judges, and for each such table, how many of the first of them its
+/// scopes hold. A range is then judged by two lookups, whatever the number of definitions.
+struct Definitions<'a> {
+    policy: &'a InlinePolicy,
+    file: &'a ParsedFile,
+    lines: &'a LineIndex,
+    /// The first line and the key of each function and class, in the order of their lines.
+    keys: OnceCell<Vec<(u32, FuncKey)>>,
+    /// For each allow table, by its index: how many of the first `n` of `keys` its scopes hold.
+    held: Vec<OnceCell<Vec<u32>>>,
+}
+
+impl<'a> Definitions<'a> {
+    fn new(policy: &'a InlinePolicy, file: &'a ParsedFile, lines: &'a LineIndex) -> Self {
+        Self {
+            policy,
+            file,
+            lines,
+            keys: OnceCell::new(),
+            held: policy.allow.iter().map(|_| OnceCell::new()).collect(),
+        }
+    }
+
+    fn keys(&self) -> &[(u32, FuncKey)] {
+        self.keys.get_or_init(|| {
+            let mut keys: Vec<(u32, FuncKey)> = (self.file.ir.functions.iter())
+                .filter(|f| !f.is_module_body)
+                .map(|f| {
+                    let key = FuncKey {
+                        module: self.file.module_name.clone(),
+                        qualname: heki_effect::func_qualname(f).to_owned(),
+                    };
+                    (self.lines.line(f.span.start), key)
+                })
+                .collect();
+            keys.sort_by_key(|(line, _)| *line);
+            keys
         })
-        .collect()
+    }
+
+    /// Whether the scopes of allow table `i` hold every definition that starts below line
+    /// `from` and above line `to` (none: the end of the file).
+    fn all_held(&self, i: usize, from: u32, to: Option<u32>) -> bool {
+        let keys = self.keys();
+        let start = keys.partition_point(|(line, _)| *line <= from);
+        let end = to.map_or(keys.len(), |to| {
+            keys.partition_point(|(line, _)| *line < to)
+        });
+        if start >= end {
+            return true;
+        }
+        let held = self.held[i].get_or_init(|| {
+            let scopes = self.policy.allow[i].scopes.as_deref().unwrap_or_default();
+            let mut counts = Vec::with_capacity(keys.len() + 1);
+            counts.push(0);
+            for (_, key) in keys {
+                let last = counts.last().copied().unwrap_or_default();
+                counts.push(last + u32::from(scopes.iter().any(|m| m.encloses(key))));
+            }
+            counts
+        });
+        held[end] - held[start] == u32::try_from(end - start).unwrap_or(u32::MAX)
+    }
 }
 
 /// A directive and the claims it makes, one for each tool it speaks for.
@@ -267,6 +353,8 @@ struct Judged<'a> {
     span: Span,
     line: u32,
     judged_line: u32,
+    /// For a range, the line of the comment that ends it.
+    end: Option<u32>,
     reach: Reach,
     spelling: Spelling,
     claims: Vec<Claim<'a>>,
@@ -292,7 +380,7 @@ impl Spelling {
     fn with(self, codes: &[&str]) -> Option<String> {
         match self {
             Self::HekiIgnore => Some(format!("# heki: ignore[{}]", codes.join(", "))),
-            Self::Noqa => DirectiveForm::NoqaWithNote.spelled(codes),
+            Self::Noqa => DirectiveForm::Noqa.spelled(codes),
             Self::Tool(form) => form.spelled(codes),
         }
     }
@@ -305,11 +393,16 @@ fn heki_read(s: &Suppression) -> Judged<'_> {
     let codes = || s.codes.iter().map(|c| Cow::Borrowed(c.as_str()));
     let names_heki_rule = |c: &str| c == "*" || find_rule(c).is_some();
     let (spelling, claims) = match s.form {
+        // `*` names every rule: the claim is bare.
         SuppressionForm::Heki => (
             Spelling::HekiIgnore,
             vec![Claim {
                 tool: SuppressionTool::Heki,
-                codes: codes().collect(),
+                codes: if s.codes.iter().any(|c| c == "*") {
+                    Vec::new()
+                } else {
+                    codes().collect()
+                },
             }],
         ),
         SuppressionForm::Noqa => {
@@ -325,7 +418,12 @@ fn heki_read(s: &Suppression) -> Judged<'_> {
                     },
                 });
             }
-            let others: Vec<_> = codes().filter(|c| !names_heki_rule(c)).collect();
+            // The linters' codes as Ruff reads them, each of several written together on its own.
+            let others: Vec<_> = (s.codes.iter())
+                .filter(|c| !names_heki_rule(c))
+                .flat_map(|c| heki_diagnostics::ruff_code_parts(c))
+                .map(Cow::Borrowed)
+                .collect();
             if s.codes.is_empty() || !others.is_empty() {
                 claims.push(Claim {
                     tool: SuppressionTool::Noqa,
@@ -339,6 +437,7 @@ fn heki_read(s: &Suppression) -> Judged<'_> {
         span: s.span,
         line: s.line,
         judged_line: s.line,
+        end: None,
         reach: Reach::Line,
         spelling,
         claims,

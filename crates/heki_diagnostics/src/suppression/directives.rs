@@ -5,6 +5,7 @@
 
 use heki_ast::{LineIndex, Span};
 use heki_env::SuppressionTool;
+use std::collections::HashMap;
 
 /// How far a directive reaches from its comment.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -23,9 +24,10 @@ pub enum Reach {
 /// is written with other codes.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum DirectiveForm {
-    /// `# noqa` followed by a note (`# noqa because ...`), which Ruff and flake8 read as a bare
-    /// `# noqa`.
-    NoqaWithNote,
+    /// `# noqa` in a spelling heki's own reading does not take: a note after it (`# noqa
+    /// because ...`), which Ruff and flake8 read as a bare `# noqa`, or a blank before its colon
+    /// (`# noqa : F401`), which Ruff reads as a list of codes.
+    Noqa,
     RuffNoqa,
     RuffIgnore,
     RuffDisable,
@@ -57,7 +59,7 @@ pub enum DirectiveForm {
 impl DirectiveForm {
     pub const fn tool(self) -> SuppressionTool {
         match self {
-            Self::NoqaWithNote => SuppressionTool::Noqa,
+            Self::Noqa => SuppressionTool::Noqa,
             Self::RuffNoqa | Self::RuffIgnore | Self::RuffDisable | Self::RuffFileIgnore => {
                 SuppressionTool::Ruff
             }
@@ -88,8 +90,8 @@ impl DirectiveForm {
         let list = codes.join(", ");
         let bare = codes.is_empty();
         let text = match self {
-            Self::NoqaWithNote if bare => "# noqa".to_owned(),
-            Self::NoqaWithNote => format!("# noqa: {list}"),
+            Self::Noqa if bare => "# noqa".to_owned(),
+            Self::Noqa => format!("# noqa: {list}"),
             Self::RuffNoqa if bare => "# ruff: noqa".to_owned(),
             Self::RuffNoqa => format!("# ruff: noqa: {list}"),
             Self::RuffIgnore => format!("# ruff: ignore[{list}]"),
@@ -135,10 +137,12 @@ impl DirectiveForm {
         Some(text)
     }
 
-    /// How far the directive reaches, written at `place`.
-    fn reach(self, place: Place) -> Reach {
+    /// How far the directive reaches, written at `place`, naming no code when `bare`.
+    fn reach(self, place: Place, bare: bool) -> Reach {
         let own_line = place.own_line;
         match self {
+            // pylint skips the whole file for `disable=all`, wherever it is written.
+            Self::PylintDisable if bare => Reach::File,
             Self::RuffNoqa
             | Self::RuffFileIgnore
             | Self::Flake8Noqa
@@ -174,9 +178,14 @@ pub struct Directive {
     pub span: Span,
     /// The 1-based line of its comment.
     pub line: u32,
-    /// The line whose code it silences: the next line that holds code for [`Reach::NextLine`],
-    /// else its own.
+    /// The line whose code it silences: for [`Reach::NextLine`], the line below it for pylint,
+    /// which reads the line after the comment whatever it holds, and the next line that holds
+    /// code for the other tools. Its own line for the other reaches.
     pub judged_line: u32,
+    /// For a [`Reach::Range`], the line of the comment that ends it: Ruff's `enable` with the
+    /// same codes and indentation, or the pylint `enable` at its indentation that turns its last
+    /// message back on. `None` when no comment does, and the range runs to the end of its block.
+    pub end_line: Option<u32>,
     /// The directive in a normal spelling, the same whatever the blanks and case it is written
     /// with.
     pub target: String,
@@ -228,6 +237,8 @@ pub fn tool_directives(source: &str, comments: &[Span]) -> Vec<Directive> {
     let index = LineIndex::from_source(source);
     let code = CodeLines::of(source, &index, comments);
     let mut out = Vec::new();
+    // The ranges opened and the comments that end ranges, in the order of the file.
+    let mut events = Vec::new();
     let texts =
         (comments.iter()).filter_map(|&c| Some((c, source.get(c.start as usize..c.end as usize)?)));
     for (comment, text) in texts {
@@ -254,29 +265,120 @@ pub fn tool_directives(source: &str, comments: &[Span]) -> Vec<Directive> {
                 start,
                 end: start + 1 + u32::try_from(part.trim_end().len()).unwrap_or(0),
             };
-            for found in read_part(part, place) {
-                let reach = found.form.reach(place);
+            let mut ends = Vec::new();
+            for found in read_part(part, place, &mut ends) {
+                let reach = found.form.reach(place, found.codes.is_empty());
                 let codes: Vec<&str> = found.codes.iter().map(String::as_str).collect();
                 let target = found
                     .target
                     .or_else(|| found.form.spelled(&codes))
                     .unwrap_or_else(|| pragma_text(found.form));
+                let judged_line = match reach {
+                    Reach::NextLine if found.form == DirectiveForm::PylintDisableNext => {
+                        index.line_start(line + 1).map_or(line, |_| line + 1)
+                    }
+                    Reach::NextLine => code.next_after(line),
+                    _ => line,
+                };
+                if reach == Reach::Range {
+                    events.push(RangeEvent::Open(out.len(), before));
+                }
                 out.push(Directive {
                     form: found.form,
                     reach,
                     span,
                     line,
-                    judged_line: match reach {
-                        Reach::NextLine => code.next_after(line),
-                        _ => line,
-                    },
+                    judged_line,
+                    end_line: None,
                     target,
                     codes: found.codes,
                 });
             }
+            // Only a comment on a line of its own ends a range.
+            if place.own_line {
+                events.extend(
+                    ends.into_iter()
+                        .map(|end| RangeEvent::End(line, before, end)),
+                );
+            }
         }
     }
+    close_ranges(&mut out, events);
     out
+}
+
+/// A comment that ends ranges: Ruff's `enable[...]` with its codes, or the messages a pylint
+/// `enable=` turns back on.
+#[derive(Debug, PartialEq, Eq)]
+enum RangeEnd {
+    Ruff(Vec<String>),
+    Pylint(Vec<String>),
+}
+
+/// A range opened (the index of its directive) or a comment that ends ranges (its line), with
+/// the blanks the comment is indented by.
+enum RangeEvent<'s> {
+    Open(usize, &'s str),
+    End(u32, &'s str, RangeEnd),
+}
+
+/// The end of each range of `out` ([`Directive::end_line`]), from `events` in the order of the
+/// file. Ruff pairs a `disable` with the next `enable` that has the same indentation and the
+/// same codes, the inner pair first. A pylint range ends at the `enable` at its indentation that
+/// turns its last message (or, with `all`, every message) back on. Each opened code is looked at
+/// once, so the work grows with the comments.
+fn close_ranges(out: &mut [Directive], events: Vec<RangeEvent<'_>>) {
+    let mut ruff: HashMap<(&str, Vec<String>), Vec<usize>> = HashMap::new();
+    let mut by_indent: HashMap<&str, Vec<usize>> = HashMap::new();
+    let mut by_message: HashMap<(&str, String), Vec<usize>> = HashMap::new();
+    // The messages of each pylint range still turned off.
+    let mut left = vec![0_usize; out.len()];
+    for event in events {
+        match event {
+            RangeEvent::Open(i, indent) if out[i].form == DirectiveForm::RuffDisable => {
+                ruff.entry((indent, out[i].codes.clone()))
+                    .or_default()
+                    .push(i);
+            }
+            RangeEvent::Open(i, indent) => {
+                let mut codes: Vec<String> = (out[i].codes.iter())
+                    .map(|c| c.to_ascii_lowercase())
+                    .collect();
+                codes.sort_unstable();
+                codes.dedup();
+                left[i] = codes.len();
+                by_indent.entry(indent).or_default().push(i);
+                for code in codes {
+                    by_message.entry((indent, code)).or_default().push(i);
+                }
+            }
+            RangeEvent::End(line, indent, RangeEnd::Ruff(codes)) => {
+                if let Some(i) = ruff.get_mut(&(indent, codes)).and_then(Vec::pop) {
+                    out[i].end_line = Some(line);
+                }
+            }
+            RangeEvent::End(line, indent, RangeEnd::Pylint(messages)) => {
+                let every = messages.iter().any(|m| m.eq_ignore_ascii_case("all"));
+                let closed: Vec<usize> = if every {
+                    by_indent.remove(indent).unwrap_or_default()
+                } else {
+                    (messages.iter())
+                        .flat_map(|m| {
+                            let key = (indent, m.to_ascii_lowercase());
+                            by_message.remove(&key).unwrap_or_default()
+                        })
+                        .filter(|&i| {
+                            left[i] = left[i].saturating_sub(1);
+                            left[i] == 0
+                        })
+                        .collect()
+                };
+                for i in closed {
+                    out[i].end_line.get_or_insert(line);
+                }
+            }
+        }
+    }
 }
 
 /// The normal spelling of a form that names no code.
@@ -323,17 +425,22 @@ impl CodeLines {
     }
 }
 
-/// The directives in `part`, the text after one `#` of a comment up to the next `#`.
-fn read_part(part: &str, place: Place) -> Vec<Found> {
+/// The directives in `part`, the text after one `#` of a comment up to the next `#`, and in
+/// `ends` the comments in it that end ranges.
+fn read_part(part: &str, place: Place, ends: &mut Vec<RangeEnd>) -> Vec<Found> {
+    let mut out = leading(part, place, ends);
+    // pylint finds `pylint:` anywhere in the part, in the note after another tool's directive
+    // too (`# type: ignore  pylint: disable=...`): both are read.
+    out.extend(pylint(part, ends));
+    out
+}
+
+/// The directives `part` starts with, and in `ends` a Ruff `enable` it is.
+fn leading(part: &str, place: Place, ends: &mut Vec<RangeEnd>) -> Vec<Found> {
     let text = part.trim_start();
     let one = |found: Option<Found>| found.into_iter().collect();
-    if let Some(found) = pylint(part) {
-        // pylint finds `pylint:` anywhere, and Ruff reads `# noqa pylint: disable=...` as a
-        // blanket `noqa` with a note: both read the part.
-        return noqa_with_note(text).into_iter().chain(found).collect();
-    }
     if let Some(rest) = text.strip_prefix("ruff:") {
-        return one(ruff(rest.trim_start(), place));
+        return one(ruff(rest.trim_start(), place, ends));
     }
     if let Some(rest) = text.strip_prefix("mypy:") {
         // mypy reads `# mypy: ` written exactly so at the start of a line.
@@ -352,7 +459,7 @@ fn read_part(part: &str, place: Place) -> Vec<Found> {
     if let Some(rest) = tool_colon(text, "ty") {
         return one(ignore_list(rest).map(|codes| Found::new(DirectiveForm::TyIgnore, codes)));
     }
-    one(noqa_with_note(text)
+    one(noqa(text)
         .or_else(|| flake8(text, place))
         .or_else(|| nosec(text))
         .or_else(|| pragma(text)))
@@ -391,18 +498,42 @@ fn words(text: &str, sep: impl Fn(char) -> bool) -> Vec<String> {
         .collect()
 }
 
-/// `# noqa` and a note that does not start with `:` (`# noqa because ...`): Ruff and flake8
-/// read it as a bare `# noqa`. heki's own reading takes the other `# noqa` forms.
-fn noqa_with_note(text: &str) -> Option<Found> {
-    let rest = text.get(..4).filter(|w| w.eq_ignore_ascii_case("noqa"))?;
-    let rest = &text[rest.len()..];
+/// `# noqa`, blanks, and what heki's own reading does not take after them: a note that does
+/// not start with `:` (`# noqa because ...`), which Ruff and flake8 read as a bare `# noqa`, or
+/// a colon and the codes Ruff reads after it (`# noqa : F401`). heki's own reading takes the
+/// forms without the blanks.
+fn noqa(text: &str) -> Option<Found> {
+    let word = text.get(..4).filter(|w| w.eq_ignore_ascii_case("noqa"))?;
+    let rest = &text[word.len()..];
     let note = rest.trim_start();
-    let blank_then_note = rest.len() > note.len() && !note.is_empty() && !note.starts_with(':');
-    blank_then_note.then(|| Found::new(DirectiveForm::NoqaWithNote, Vec::new()))
+    if rest.len() == note.len() || note.is_empty() {
+        return None;
+    }
+    let codes = match note.strip_prefix(':') {
+        Some(list) => Some(ruff_codes(list)).filter(|codes| !codes.is_empty())?,
+        None => Vec::new(),
+    };
+    Some(Found::new(DirectiveForm::Noqa, codes))
 }
 
-/// `# ruff: ...` after the colon.
-fn ruff(text: &str, place: Place) -> Option<Found> {
+/// The codes of a `noqa:` list as Ruff reads them: up to the first word that is no code, each
+/// of several codes written together (`F401F841`) on its own.
+fn ruff_codes(list: &str) -> Vec<String> {
+    words(list, |c| c == ',' || c.is_whitespace())
+        .iter()
+        .take_while(|w| super::is_ruff_code(w))
+        .flat_map(|w| super::ruff_code_parts(w))
+        .map(str::to_owned)
+        .collect()
+}
+
+/// `# ruff: ...` after the colon, and in `ends` an `enable[...]` on a line of its own.
+fn ruff(text: &str, place: Place, ends: &mut Vec<RangeEnd>) -> Option<Found> {
+    if let Some(rest) = text.strip_prefix("enable") {
+        let codes = bracket_list(rest).filter(|codes| !codes.is_empty())?;
+        ends.push(RangeEnd::Ruff(codes));
+        return None;
+    }
     if let Some(rest) = text.strip_prefix("noqa") {
         // A file-level `noqa` counts only on a line of its own.
         if !(place.own_line && place.starts_comment) {
@@ -435,10 +566,7 @@ fn noqa_codes(rest: &str) -> Option<Vec<String>> {
         let ends = after.is_empty() || rest.len() > after.len();
         return ends.then(Vec::new);
     };
-    let codes: Vec<String> = words(list, |c| c == ',' || c.is_whitespace())
-        .into_iter()
-        .take_while(|w| super::is_ruff_code(w))
-        .collect();
+    let codes = ruff_codes(list);
     (!codes.is_empty()).then_some(codes)
 }
 
@@ -453,63 +581,175 @@ fn flake8(text: &str, place: Place) -> Option<Found> {
         .then(|| Found::new(DirectiveForm::Flake8Noqa, Vec::new()))
 }
 
-/// A `pylint:` pragma, which may follow other text of the part (`# note pylint: disable=x`).
-fn pylint(part: &str) -> Option<Option<Found>> {
+/// The directives of a `pylint:` pragma, which may follow other text of the part
+/// (`# note pylint: disable=x`): one for each action that turns messages off, and in `ends`
+/// the messages each `enable` turns back on.
+fn pylint(part: &str, ends: &mut Vec<RangeEnd>) -> Vec<Found> {
     let at = part.match_indices("pylint:").map(|(i, _)| i).find(|&i| {
         part[..i]
             .chars()
             .next_back()
             .is_none_or(|c| !(c.is_alphanumeric() || c == '_'))
-    })?;
+    });
+    let Some(at) = at else {
+        return Vec::new();
+    };
     let pragma = part[at + "pylint:".len()..]
         .split(';')
         .next()
         .unwrap_or_default();
-    Some(pylint_pragma(pragma.trim()))
-}
-
-/// The directive of a pylint pragma (`disable=a, b`, `skip-file`): none for one that relaxes
-/// nothing (`enable=...`).
-fn pylint_pragma(pragma: &str) -> Option<Found> {
-    for (word, form) in [
-        ("skip-file", DirectiveForm::PylintSkipFile),
-        ("disable-all", DirectiveForm::PylintDisableAll),
-    ] {
-        if pragma.starts_with(word) {
-            return Some(Found::new(form, Vec::new()));
+    let mut out = Vec::new();
+    for (keyword, messages) in pylint_actions(pragma) {
+        let codes: Vec<String> = messages.iter().map(|m| (*m).to_owned()).collect();
+        let form = match keyword {
+            "skip-file" => DirectiveForm::PylintSkipFile,
+            "disable-all" => DirectiveForm::PylintDisableAll,
+            "disable" => DirectiveForm::PylintDisable,
+            "disable-next" => DirectiveForm::PylintDisableNext,
+            "disable-msg" => DirectiveForm::PylintDisableMsg,
+            _ => {
+                ends.push(RangeEnd::Pylint(codes));
+                continue;
+            }
+        };
+        // `all` turns every message off: the bare form.
+        let file = matches!(
+            form,
+            DirectiveForm::PylintSkipFile | DirectiveForm::PylintDisableAll
+        );
+        let bare = file || codes.iter().any(|c| c.eq_ignore_ascii_case("all"));
+        out.push(Found::new(form, if bare { Vec::new() } else { codes }));
+        // pylint stops reading the file at a pragma that skips it.
+        if bare && (file || form == DirectiveForm::PylintDisable) {
+            break;
         }
     }
-    let (form, rest) = [
-        ("disable-next", DirectiveForm::PylintDisableNext),
-        ("disable-msg", DirectiveForm::PylintDisableMsg),
-        ("disable", DirectiveForm::PylintDisable),
-    ]
-    .into_iter()
-    .find_map(|(word, form)| Some((form, pragma.strip_prefix(word)?)))?;
-    let messages = rest.trim_start().strip_prefix('=')?;
-    let codes: Vec<String> = words(messages, |c| c == ',' || c.is_whitespace())
-        .into_iter()
-        .take_while(|w| !w.contains('='))
-        .collect();
-    if codes.is_empty() {
-        return None;
-    }
-    // `all` disables every message: the bare form.
-    let bare = codes.iter().any(|c| c.eq_ignore_ascii_case("all"));
-    Some(Found::new(form, if bare { Vec::new() } else { codes }))
+    out
 }
 
-/// `# nosec`, with the tests it names by id (`B101`) or by name (`assert_used`).
+/// The keywords of a pylint pragma, longer ones first, as pylint's pragma parser tries them.
+const PYLINT_KEYWORDS: [&str; 7] = [
+    "disable-next",
+    "disable-msg",
+    "disable-all",
+    "enable-msg",
+    "skip-file",
+    "disable",
+    "enable",
+];
+
+/// The keywords that take messages after a `=`.
+const PYLINT_MESSAGE_KEYWORDS: [&str; 5] = [
+    "disable-next",
+    "disable-msg",
+    "enable-msg",
+    "disable",
+    "enable",
+];
+
+/// A token of a pylint pragma.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum PylintToken<'a> {
+    Keyword(&'a str),
+    Message(&'a str),
+    Assign,
+}
+
+/// The tokens of a pylint pragma as pylint's pragma parser finds them: a keyword as a whole
+/// word, a message (two or more letters, digits, `-` or `_`, or one of the letters `CREIWF`
+/// with digits), a `=`, and nothing for the other characters.
+fn pylint_tokens(pragma: &str) -> Vec<PylintToken<'_>> {
+    let word = |c: char| c.is_alphanumeric() || c == '_';
+    let message = |c: char| c.is_ascii_alphanumeric() || c == '-' || c == '_';
+    let mut out = Vec::new();
+    let mut i = 0;
+    while let Some(c) = pragma[i..].chars().next() {
+        let rest = &pragma[i..];
+        let after_word = pragma[..i].chars().next_back().is_some_and(word);
+        let keyword = PYLINT_KEYWORDS
+            .into_iter()
+            .find(|k| !after_word && rest.starts_with(k) && !rest[k.len()..].starts_with(word));
+        let run = rest.find(|c: char| !message(c)).unwrap_or(rest.len());
+        let (token, len) = match keyword {
+            Some(k) => (Some(PylintToken::Keyword(k)), k.len()),
+            None if run >= 2 => (Some(PylintToken::Message(&rest[..run])), run),
+            None if c == '=' => (Some(PylintToken::Assign), 1),
+            None if run == 1 && "CREIWF".contains(c) => (Some(PylintToken::Message(&rest[..1])), 1),
+            None => (None, c.len_utf8()),
+        };
+        out.extend(token);
+        i += len;
+    }
+    out
+}
+
+/// The actions of a pylint pragma (`enable=a disable=b, c`), each keyword with the messages
+/// after it, as pylint's pragma parser reads them. It stops at the first token pylint rejects
+/// (a `=` out of place, a keyword without its `=` or its messages) and keeps the actions
+/// before it, which pylint applies.
+fn pylint_actions(pragma: &str) -> Vec<(&str, Vec<&str>)> {
+    /// Add `action` to `out`: false when it is a keyword that takes messages and has none.
+    fn done<'a>(
+        out: &mut Vec<(&'a str, Vec<&'a str>)>,
+        action: Option<(&'a str, Vec<&'a str>)>,
+    ) -> bool {
+        match action {
+            Some((k, m)) if m.is_empty() && PYLINT_MESSAGE_KEYWORDS.contains(&k) => false,
+            Some(action) => {
+                out.push(action);
+                true
+            }
+            None => true,
+        }
+    }
+    let takes_messages = |k: &str| PYLINT_MESSAGE_KEYWORDS.contains(&k);
+    let mut out = Vec::new();
+    let mut action: Option<(&str, Vec<&str>)> = None;
+    let mut assignment_required = false;
+    for token in pylint_tokens(pragma) {
+        match token {
+            PylintToken::Assign if assignment_required => assignment_required = false,
+            PylintToken::Assign => return out,
+            _ if assignment_required => return out,
+            PylintToken::Keyword(k) => {
+                if !done(&mut out, action.take()) {
+                    return out;
+                }
+                assignment_required = takes_messages(k);
+                action = Some((k, Vec::new()));
+            }
+            PylintToken::Message(m) => {
+                if let Some((_, messages)) = &mut action {
+                    messages.push(m);
+                }
+            }
+        }
+    }
+    done(&mut out, action);
+    out
+}
+
+/// `# nosec`, with the tests it names by id (`B101`) or by name (`assert_used`). As bandit
+/// reads them, a test is a run of letters, digits, and `_`, so punctuation after it ends it
+/// (`B101:`), and the list ends at the first word that names no test: the note after it.
 fn nosec(text: &str) -> Option<Found> {
     let rest = text.strip_prefix("nosec")?;
     if rest.starts_with(|c: char| !(c == ':' || c.is_whitespace())) {
         return None;
     }
     let rest = rest.strip_prefix(':').unwrap_or(rest);
-    let codes = words(rest, |c| c == ',' || c.is_whitespace())
-        .into_iter()
-        .take_while(|w| is_bandit_test(w))
-        .collect();
+    let mut codes = Vec::new();
+    for word in words(rest, |c| c == ',' || c.is_whitespace()) {
+        let end =
+            (word.find(|c: char| !(c.is_ascii_alphanumeric() || c == '_'))).unwrap_or(word.len());
+        if !is_bandit_test(&word[..end]) {
+            break;
+        }
+        codes.push(word[..end].to_owned());
+        if end < word.len() {
+            break;
+        }
+    }
     Some(Found::new(DirectiveForm::Nosec, codes))
 }
 
@@ -521,7 +761,7 @@ fn is_bandit_test(word: &str) -> bool {
     let name = word
         .chars()
         .all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '_');
-    id || name
+    !word.is_empty() && (id || name)
 }
 
 /// The settings of a `# mypy: ` line that relax checking: one directive each.
@@ -753,8 +993,52 @@ mod tests {
                 &[(1, "# pylint: disable-msg=W0611", Line, 1)],
             ),
             (
-                "x = 1  # pylint: disable=all\n",
-                &[(1, "# pylint: disable=all", Line, 1)],
+                "def f():\n    x = 1  # pylint: disable=all\n",
+                &[(2, "# pylint: disable=all", File, 2)],
+            ),
+            (
+                "x = 1  # pylint: disable=unused-import, all  disable=W0611\n",
+                &[(1, "# pylint: disable=all", File, 1)],
+            ),
+            (
+                "# pylint: enable=unused-variable disable=unused-import\n",
+                &[(1, "# pylint: disable=unused-import", Range, 1)],
+            ),
+            (
+                "x = 1  # pylint: disable-next=ab disable-msg=bc disable=C (noisy)\n",
+                &[
+                    (1, "# pylint: disable-next=ab", NextLine, 2),
+                    (1, "# pylint: disable-msg=bc", Line, 1),
+                    (1, "# pylint: disable=C, noisy", Line, 1),
+                ],
+            ),
+            (
+                "x = 1  # pylint: W0611 disable=ab enable\n",
+                &[(1, "# pylint: disable=ab", Line, 1)],
+            ),
+            (
+                "x = f()  # type: ignore  pylint: enable=unused-import\n",
+                &[(1, "# type: ignore", Line, 1)],
+            ),
+            (
+                "x = f()  # type: ignore[misc] pylint: disable=W0611\n",
+                &[
+                    (1, "# type: ignore[misc]", Line, 1),
+                    (1, "# pylint: disable=W0611", Line, 1),
+                ],
+            ),
+            (
+                "# pylint: disable-next=ab\n\ndef f():\n    pass\n",
+                &[(1, "# pylint: disable-next=ab", NextLine, 2)],
+            ),
+            ("x = 1  # noqa : E501\n", &[(1, "# noqa: E501", Line, 1)]),
+            (
+                "x = 1  #  NOQA  :F401F841, E501 because\n",
+                &[(1, "# noqa: F401, F841, E501", Line, 1)],
+            ),
+            (
+                "# ruff: noqa: F401F841\n",
+                &[(1, "# ruff: noqa: F401, F841", File, 1)],
             ),
             (
                 "x = 1  # noqa pylint: disable=W0611\n",
@@ -780,6 +1064,15 @@ mod tests {
                 "x = 1  # nosec: assert_used Reason\n",
                 &[(1, "# nosec assert_used", Line, 1)],
             ),
+            (
+                "x = 1  # nosec B101: Reason\n",
+                &[(1, "# nosec B101", Line, 1)],
+            ),
+            (
+                "x = 1  # nosec B101. B102, - assert is fine\n",
+                &[(1, "# nosec B101", Line, 1)],
+            ),
+            ("x = 1  # nosec: Reason\n", &[(1, "# nosec", Line, 1)]),
             (
                 "x = f()  # type: ignore\n",
                 &[(1, "# type: ignore", Line, 1)],
@@ -888,8 +1181,8 @@ mod tests {
                 &[(1, "# pragma: no branch", Line, 1)],
             ),
             (
-                "x = 1\n# pylint: disable-next=a\n",
-                &[(2, "# pylint: disable-next=a", NextLine, 2)],
+                "x = 1\n# pylint: disable-next=ab",
+                &[(2, "# pylint: disable-next=ab", NextLine, 2)],
             ),
         ];
         for (src, expected) in cases {
@@ -906,7 +1199,9 @@ mod tests {
             "x = 1  # noqa\n",
             "x = 1  # noqa: E501\n",
             "x = 1  # noqa:\n",
-            "x = 1  # noqa : E501\n",
+            "x = 1  # noqa :\n",
+            "x = 1  # noqa : because\n",
+            "x = 1  # noqa : e501\n",
             "x = 1  # noqanote\n",
             "x = 1  # ruff: noqa\n",
             "# ruff: noqanote\n",
@@ -922,9 +1217,15 @@ mod tests {
             "# flake8 noqa\n",
             "# flake8: skip\n",
             "# pylint: enable=W0611\n",
+            "# pylint: enable=W0611 enable-msg=W0612\n",
             "# mypylint: disable=W0611\n",
             "# pylint: disable=\n",
             "# pylint: disable\n",
+            "# pylint: disable W0611\n",
+            "# pylint: disable-next=a\n",
+            "# pylint: disable==W0611\n",
+            "# pylint: skip-file=x\n",
+            "# pylint: = W0611\n",
             "x = 1  # nosecurity\n",
             "x = 1  # NOSEC\n",
             "x: int = 1  # type: int\n",
@@ -951,6 +1252,62 @@ mod tests {
             "x = 1  # isort: skip\n",
         ] {
             assert_eq!(read(src), [], "{src:?}");
+        }
+    }
+
+    /// `(line, end line)` of a range.
+    type Ended = (u32, Option<u32>);
+
+    /// The ranges of `src`.
+    fn ranges(src: &str) -> Vec<Ended> {
+        tool_directives(src, &comments(src))
+            .into_iter()
+            .filter(|d| d.reach == Range)
+            .map(|d| (d.line, d.end_line))
+            .collect()
+    }
+
+    #[test]
+    fn a_range_ends_at_the_comment_that_turns_its_codes_back_on() {
+        let cases: &[(&str, &[Ended])] = &[
+            (
+                "# ruff: disable[E501]\nx = 1\n# ruff: enable[E501]\n",
+                &[(1, Some(3))],
+            ),
+            // Ruff pairs a `disable` with an `enable` of the same codes in the same order.
+            (
+                "# ruff: disable[E501,F401]\n#ruff:enable[E501, F401]\n",
+                &[(1, Some(2))],
+            ),
+            (
+                "# ruff: disable[E501, F401]\n# ruff: enable[F401, E501]\n# ruff: enable[E501]\n",
+                &[(1, None)],
+            ),
+            (
+                "# ruff: disable[E501]\n# ruff: disable[E501]\n# ruff: enable[E501]\n# ruff: enable[E501]\n",
+                &[(1, Some(4)), (2, Some(3))],
+            ),
+            // Only an `enable` on a line of its own at the same indentation ends a range.
+            (
+                "# ruff: disable[E501]\nif x:\n    # ruff: enable[E501]\n    y = 1  # ruff: enable[E501]\n",
+                &[(1, None)],
+            ),
+            (
+                "# pylint: disable=unused-import,W0611\n# pylint: enable=unused-import\nx = 1\n# pylint: enable=w0611\n",
+                &[(1, Some(4))],
+            ),
+            (
+                "# pylint: disable=ab, bc\nx = 1  # pylint: enable=ab, bc\n    # pylint: enable=ab, bc\n# pylint: enable=all\n",
+                &[(1, Some(4))],
+            ),
+            (
+                "# pylint: disable-msg=all\n# pylint: enable=ab\n# pylint: enable-msg=all\n",
+                &[(1, Some(3))],
+            ),
+            ("# pylint: disable=ab\n# ruff: enable[ab]\n", &[(1, None)]),
+        ];
+        for (src, expected) in cases {
+            assert_eq!(ranges(src), *expected, "{src:?}");
         }
     }
 
