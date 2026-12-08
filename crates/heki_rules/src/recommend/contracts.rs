@@ -366,14 +366,6 @@ impl Entry {
         }
     }
 
-    /// The family a boundary's `forbid` is of, `None` for an ownership entry.
-    fn wall(&self) -> Option<Wall> {
-        let Self::Boundary(e) = self else {
-            return None;
-        };
-        (Wall::ALL.into_iter()).find(|w| e.forbid.iter().any(|t| t == w.forbid()))
-    }
-
     fn set_name(&mut self, name: String) {
         match self {
             Self::Write(e) => e.name = name,
@@ -1108,6 +1100,11 @@ struct Walls<'a> {
 }
 
 impl Wall {
+    /// The family a boundary's `forbid` is of.
+    fn of(boundary: &EffectBoundaryRule) -> Option<Self> {
+        (Self::ALL.into_iter()).find(|w| boundary.forbid.iter().any(|t| t == w.forbid()))
+    }
+
     /// What a boundary of the family keeps out, as its name says it.
     fn without(self) -> &'static str {
         match self {
@@ -1935,23 +1932,18 @@ impl Block {
         let merged = match &self.entry {
             Entry::Write(e) if e.targets.len() == 1 => return one(e.targets[0].text(), "writers"),
             Entry::Read(e) if e.targets.len() == 1 => return one(e.targets[0].text(), "readers"),
-            Entry::Boundary(_) if self.shown.len() == 1 => {
-                let name = format!("{} without {}", self.shown[0], self.without());
+            Entry::Boundary(e) if self.shown.len() == 1 => {
+                let name = format!("{} without {}", self.shown[0], without(e));
                 return (name.clone(), name);
             }
             Entry::Write(e) => owned_by("written", &e.allowed_writers, e.own_receiver.as_deref()),
             Entry::Read(e) => owned_by("read", &e.allowed_readers, e.own_receiver.as_deref()),
-            Entry::Boundary(_) => match common_package(&self.shown) {
-                Some(package) => format!("scopes of {package} without {}", self.without()),
-                None => format!("scopes without {}", self.without()),
+            Entry::Boundary(e) => match common_package(&self.shown) {
+                Some(package) => format!("scopes of {package} without {}", without(e)),
+                None => format!("scopes without {}", without(e)),
             },
         };
         (merged.clone(), merged)
-    }
-
-    /// What a boundary block keeps out, as its name says it.
-    fn without(&self) -> &'static str {
-        self.entry.wall().map_or("", Wall::without)
     }
 
     /// Propose a pattern for each class of an ownership block whose family, as the census sees
@@ -2429,6 +2421,11 @@ fn render_block(out: &mut String, c: &ContractAdvice) {
         }
     }
     let _ = writeln!(out, "    {trial}");
+}
+
+/// What a boundary keeps out, as its name says it.
+fn without(boundary: &EffectBoundaryRule) -> &'static str {
+    Wall::of(boundary).map_or("", Wall::without)
 }
 
 /// What a boundary block keeps out of its scopes, as one access, from its entry as the report
