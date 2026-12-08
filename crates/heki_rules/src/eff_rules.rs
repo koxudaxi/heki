@@ -2089,10 +2089,11 @@ pub(crate) fn passed_functions<'i>(
 fn parse_boundaries(cx: &CheckContext<'_>) -> Result<Vec<ParsedBoundary>, RuleConfigError> {
     let all_classes = project_classes(cx);
     let decorated = std::sync::OnceLock::new();
-    // Each contract is parsed on its own, and the first bad one in the order of the
+    // Each contract is parsed on its own, on every thread: they are parsed before any check
+    // records what it reads ([`prepare_boundaries`]). The first bad one in the order of the
     // configuration is the one reported.
     let configured: Vec<_> = cx.config.effect_boundaries.iter().enumerate().collect();
-    let parsed = crate::map_in_order(cx.decls, &configured, |&(index, b)| {
+    let parse = |&(index, b): &(usize, &EffectBoundaryRule)| {
         let effects = forbidden_effects(b)?;
         let position = |token: &str| b.forbid.iter().position(|t| t == token);
         let forbids = |token: &str| position(token).is_some();
@@ -2235,7 +2236,8 @@ fn parse_boundaries(cx: &CheckContext<'_>) -> Result<Vec<ParsedBoundary>, RuleCo
                 ),
             }),
         })
-    });
+    };
+    let parsed: Vec<_> = configured.par_iter().map(parse).collect();
     parsed.into_iter().collect()
 }
 

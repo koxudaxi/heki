@@ -29,6 +29,7 @@ use heki_effect::{
 };
 use heki_env::flags;
 use heki_env::glob::AnyGlob;
+use rayon::prelude::*;
 use rustc_hash::{FxHashMap, FxHashSet};
 use std::borrow::Cow;
 use std::cmp::Ordering;
@@ -1275,15 +1276,18 @@ pub(crate) fn mut204<'c>(
     let contracts = ContractCalls::new(rules.iter().map(|r| &r.targets))?;
     let mut reports = MergedReports::default();
     let mut families: Vec<Families> = rules.iter().map(|_| Families::default()).collect();
-    // The targets each site calls are found for every caller at once, and the reports are then
-    // added caller by caller, in order.
-    let called_at = crate::map_in_order(cx.decls, &callers, |key| {
-        let calls = sites.get(key).into_iter().flatten();
-        let handed = references.get(key).into_iter().flatten();
-        (calls.chain(handed))
-            .map(|(_, site)| contracts.called(cx.decls, site))
-            .collect::<Vec<_>>()
-    });
+    // The targets each site calls are found for every caller at once (the rule is judged before
+    // any check records what it reads), and the reports are then added caller by caller, in
+    // order.
+    let called_at: Vec<Vec<_>> = (callers.par_iter())
+        .map(|key| {
+            let calls = sites.get(key).into_iter().flatten();
+            let handed = references.get(key).into_iter().flatten();
+            (calls.chain(handed))
+                .map(|(_, site)| contracts.called(cx.decls, site))
+                .collect()
+        })
+        .collect();
     for (key, called_at) in callers.into_iter().zip(called_at) {
         let caller = key.fqn();
         let mut access_groups = AccessGroups::new();
