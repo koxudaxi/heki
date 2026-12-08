@@ -16,7 +16,7 @@
 
 use heki_env::{
     ContextTokenSetting, CopySanitizerSetting, DataValueSetting, Docs, EcosystemOverride, Explain,
-    Problem, PythonVersion, Setting,
+    NondeterminismSetting, Problem, PythonVersion, Setting,
 };
 use serde::de::IntoDeserializer;
 use serde::{Deserialize, Serialize};
@@ -92,6 +92,10 @@ pub enum KbError {
     InvalidTokenReset(String),
     #[error("invalid data-value `{0}` in user ecosystem override (`\"json\"` or `false`)")]
     InvalidDataValue(String),
+    #[error(
+        "invalid nondeterminism `{0}` in user ecosystem override (`\"clock\"`, `\"random\"`, or `false`)"
+    )]
+    InvalidNondeterminism(String),
 }
 
 impl Explain for KbError {
@@ -134,6 +138,12 @@ impl Explain for KbError {
                 value: (value != "true").then(|| value.clone()),
                 ..entry("data-value", value)
             }),
+            Self::InvalidNondeterminism(value) => problem
+                .one_of(value, &["clock", "random"])
+                .setting(Setting {
+                    value: (value != "true").then(|| value.clone()),
+                    ..entry("nondeterminism", value)
+                }),
             Self::AttributeTypeWithCallKeys(symbol) => problem
                 .help("describe reading the attribute and calling what it gives in two entries: one with `attribute-type`, one with the call's keys for the class it names")
                 .setting(entry("symbol", symbol)),
@@ -748,6 +758,10 @@ pub struct EcosystemEntry {
     /// environment variables of the process: the `writes-environment` effect boundaries forbid
     /// it.
     pub environment_write: Option<EnvironmentWrite>,
+    /// Calling the function gives a value that changes from call to call or from run to run on
+    /// the same machine: the time of the call (`time.time`) or a random value (`uuid.uuid4`).
+    /// The effect boundaries forbidding `nondeterminism` forbid it.
+    pub nondeterminism: Option<Nondeterminism>,
     /// Calling the function (`os.chdir`), binding the module attribute (`sys.stdout`), or
     /// changing in place the container it holds (`sys.path`) writes a piece of state that every
     /// thread of the process shares, which `EFF117` keys as one shared state. Changes of the
@@ -1075,6 +1089,29 @@ pub enum EnvironmentAccess {
     Import,
 }
 
+/// What a call of a symbol tagged `nondeterminism` gives (`EcosystemEntry::nondeterminism`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Nondeterminism {
+    /// The time of the call (`time.time`, `datetime.datetime.now`, `uuid.uuid1`).
+    Clock,
+    /// A value drawn from a generator the process seeded, or from the operating system
+    /// (`random.random`, `secrets.token_hex`, `uuid.uuid4`).
+    Random,
+}
+
+impl Nondeterminism {
+    /// The kind `name` spells (`"clock"`, `"random"`), as the catalog and `nondeterminism` write
+    /// it.
+    pub fn from_name(name: &str) -> Option<Self> {
+        match name {
+            "clock" => Some(Self::Clock),
+            "random" => Some(Self::Random),
+            _ => None,
+        }
+    }
+}
+
 /// How a symbol tagged `environment_write` changes the environment variables of the process
 /// (`EcosystemEntry::environment_write`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -1399,6 +1436,12 @@ impl EcosystemEntry {
         self.environment_write.filter(|_| !self.excluded)
     }
 
+    /// What calling the symbol gives that changes from run to run, as `nondeterminism`
+    /// boundaries forbid it: never for an `excluded` entry.
+    pub fn nondeterminism(&self) -> Option<Nondeterminism> {
+        self.nondeterminism.filter(|_| !self.excluded)
+    }
+
     /// The piece of process state calling, binding, or changing the symbol writes, as `EFF117`
     /// keys it: never for an `excluded` entry.
     pub fn process_state(&self) -> Option<&ProcessStateWrite> {
@@ -1530,6 +1573,8 @@ pub struct EcosystemPatch {
     /// `Some(None)`: the symbol gives no data value.
     pub data_value: Option<Option<DataKind>>,
     pub data_key: Option<bool>,
+    /// `Some(None)`: the call gives no value that changes from run to run.
+    pub nondeterminism: Option<Option<Nondeterminism>>,
     /// The `[[attributes]]` row of `symbol` ([`AttributeType`]); a patch setting it sets
     /// nothing else.
     pub attribute_type: Option<String>,
@@ -1582,6 +1627,9 @@ impl EcosystemPatch {
         if let Some(v) = self.data_key {
             entry.data_key = v;
         }
+        if let Some(v) = self.nondeterminism {
+            entry.nondeterminism = v;
+        }
     }
 }
 
@@ -1629,6 +1677,18 @@ impl TryFrom<&EcosystemOverride> for EcosystemPatch {
                 DataKind::from_name(name).ok_or_else(|| KbError::InvalidDataValue(name.clone()))?,
             )),
         };
+        let nondeterminism = match &value.nondeterminism {
+            None => None,
+            Some(NondeterminismSetting::Flag(false)) => Some(None),
+            Some(NondeterminismSetting::Flag(true)) => {
+                return Err(KbError::InvalidNondeterminism("true".to_owned()));
+            }
+            Some(NondeterminismSetting::Kind(name)) => {
+                Some(Some(Nondeterminism::from_name(name).ok_or_else(|| {
+                    KbError::InvalidNondeterminism(name.clone())
+                })?))
+            }
+        };
         let patch = Self {
             symbol: value.symbol.clone(),
             effects,
@@ -1658,6 +1718,7 @@ impl TryFrom<&EcosystemOverride> for EcosystemPatch {
             context_token,
             data_value,
             data_key: value.data_key,
+            nondeterminism,
             attribute_type: value.attribute_type.clone(),
         };
         // `data-value` also describes reading an attribute, so it may stand beside
@@ -3925,6 +3986,7 @@ mod tests {
             synchronous_waits(),
             lazy_iterators(),
             environment_reads(),
+            nondeterministic_calls(),
             process_state_writes(),
             ordered_outputs(),
             output_writes(),
@@ -5171,6 +5233,83 @@ mod tests {
             ]),
             entry(&[Output]),
         )]
+    }
+
+    /// The calls `nondeterminism` effect boundaries forbid. They carry no other fact.
+    fn nondeterministic_calls() -> Vec<(Vec<String>, EcosystemEntry)> {
+        const RANDOM: &[&str] = &[
+            "random",
+            "randint",
+            "randrange",
+            "choice",
+            "choices",
+            "shuffle",
+            "sample",
+            "uniform",
+            "triangular",
+            "getrandbits",
+            "randbytes",
+            "gauss",
+            "normalvariate",
+            "lognormvariate",
+            "expovariate",
+            "vonmisesvariate",
+            "gammavariate",
+            "betavariate",
+            "paretovariate",
+            "weibullvariate",
+            "binomialvariate",
+            "SystemRandom",
+        ];
+        const SECRETS: &[&str] = &[
+            "token_bytes",
+            "token_hex",
+            "token_urlsafe",
+            "choice",
+            "randbelow",
+            "randbits",
+            "SystemRandom",
+        ];
+        let tagged = |kind| EcosystemEntry {
+            nondeterminism: Some(kind),
+            ..entry(&[])
+        };
+        vec![
+            (
+                [
+                    s(&[
+                        "time.time",
+                        "time.time_ns",
+                        "time.monotonic",
+                        "time.monotonic_ns",
+                        "time.perf_counter",
+                        "time.perf_counter_ns",
+                        "time.process_time",
+                        "time.process_time_ns",
+                        "time.thread_time",
+                        "time.thread_time_ns",
+                        "time.clock_gettime",
+                        "time.clock_gettime_ns",
+                        "datetime.datetime.now",
+                        "datetime.datetime.utcnow",
+                        "datetime.datetime.today",
+                        "datetime.date.today",
+                    ]),
+                    s(&["uuid.uuid1", "uuid.uuid6", "uuid.uuid7"]),
+                ]
+                .concat(),
+                tagged(Nondeterminism::Clock),
+            ),
+            (
+                [
+                    with_prefix("random", RANDOM),
+                    with_prefix("secrets", SECRETS),
+                    s(&["os.urandom", "os.getrandom", "uuid.uuid4"]),
+                ]
+                .concat(),
+                tagged(Nondeterminism::Random),
+            ),
+        ]
     }
 
     /// The calls and module attributes `reads-environment` effect boundaries forbid; they carry
@@ -7378,6 +7517,10 @@ mod tests {
         "atexit",
         "signal",
         "weakref",
+        "datetime",
+        "random",
+        "secrets",
+        "uuid",
         "requests",
         "httpx",
         "aiohttp",
@@ -9635,6 +9778,7 @@ mod tests {
             context_token: Some(ContextTokenSetting::Flag(true)),
             data_value: Some(DataValueSetting::Kind("json".into())),
             data_key: Some(true),
+            nondeterminism: Some(NondeterminismSetting::Kind("clock".into())),
             attribute_type: None,
         };
         assert_eq!(
@@ -9664,6 +9808,7 @@ mod tests {
                 context_token: Some(Some(ContextToken::Scoped)),
                 data_value: Some(Some(DataKind::Json)),
                 data_key: Some(true),
+                nondeterminism: Some(Some(Nondeterminism::Clock)),
                 attribute_type: None,
             }
         );
@@ -9717,6 +9862,35 @@ mod tests {
             assert!(matches!(
                 EcosystemPatch::try_from(&data_value(setting)),
                 Err(KbError::InvalidDataValue(v)) if v == shown
+            ));
+        }
+        // `false` takes a built-in row off; `true` and another word name nothing.
+        let nondeterminism = |setting: NondeterminismSetting| EcosystemOverride {
+            symbol: "uuid.uuid4".into(),
+            nondeterminism: Some(setting),
+            ..EcosystemOverride::default()
+        };
+        assert_eq!(
+            EcosystemPatch::try_from(&nondeterminism(NondeterminismSetting::Flag(false)))
+                .unwrap()
+                .nondeterminism,
+            Some(None)
+        );
+        assert_eq!(
+            EcosystemPatch::try_from(&nondeterminism(NondeterminismSetting::Kind(
+                "random".into()
+            )))
+            .unwrap()
+            .nondeterminism,
+            Some(Some(Nondeterminism::Random))
+        );
+        for (setting, shown) in [
+            (NondeterminismSetting::Flag(true), "true"),
+            (NondeterminismSetting::Kind("time".into()), "time"),
+        ] {
+            assert!(matches!(
+                EcosystemPatch::try_from(&nondeterminism(setting)),
+                Err(KbError::InvalidNondeterminism(v)) if v == shown
             ));
         }
         for (name, kind) in [

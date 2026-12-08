@@ -480,6 +480,27 @@ fn contract_errors_point_at_the_value() {
             "configuration/#ecosystem-knowledge-toolhekiecosystem",
         ),
         (
+            "[[tool.heki.ecosystem]]\nsymbol = \"m.f\"\nnondeterminism = \"time\"\n".to_owned(),
+            vec![
+                "error: pyproject.toml:6:18: invalid nondeterminism `time` in user ecosystem override (`\"clock\"`, `\"random\"`, or `false`)",
+            ],
+            "configuration/#ecosystem-knowledge-toolhekiecosystem",
+        ),
+        (
+            "[[tool.heki.ecosystem]]\nsymbol = \"m.f\"\nnondeterminism = true\n".to_owned(),
+            vec![
+                "error: pyproject.toml:6:1: invalid nondeterminism `true` in user ecosystem override (`\"clock\"`, `\"random\"`, or `false`)",
+            ],
+            "configuration/#ecosystem-knowledge-toolhekiecosystem",
+        ),
+        (
+            "[[tool.heki.ecosystem]]\nsymbol = \"m.f\"\nnondeterminism = 1\n".to_owned(),
+            vec![
+                "error: pyproject.toml:6:18: invalid `nondeterminism` in [[tool.heki.ecosystem]]: invalid type: integer `1`, expected `\"clock\"`, `\"random\"`, or `false`",
+            ],
+            "configuration/#ecosystem-knowledge-toolhekiecosystem",
+        ),
+        (
             "[[tool.heki.ecosystem]]\nsymbol = \"m.f\"\ndata-key = \"yes\"\n".to_owned(),
             vec![
                 "error: pyproject.toml:6:12: invalid `data-key` in [[tool.heki.ecosystem]]: invalid type: string \"yes\", expected a boolean",

@@ -168,6 +168,7 @@ mod tests {
         "context-token",
         "data-value",
         "data-key",
+        "nondeterminism",
         "arg",
         "param",
         "sorted-by",

@@ -200,6 +200,9 @@ struct ExternalNames {
     environment: FxHashMap<String, EnvironmentAccess>,
     /// The catalog's environment writes, when a boundary forbids `writes-environment`.
     environment_writes: FxHashMap<String, EnvironmentWrite>,
+    /// The catalog's calls giving a value that changes from run to run, when a boundary forbids
+    /// `nondeterminism`.
+    nondeterminism: FxHashSet<String>,
     probes: bool,
     /// [`Contracts::reads_modules`].
     module_reads: bool,
@@ -241,6 +244,14 @@ impl ExternalNames {
         } else {
             FxHashMap::default()
         };
+        let nondeterminism = if forbidding("nondeterminism").next().is_some() {
+            (kb.entries.values())
+                .filter(|e| e.nondeterminism().is_some())
+                .map(|e| e.symbol.clone())
+                .collect()
+        } else {
+            FxHashSet::default()
+        };
         // A selector table names project functions only, no name outside the project.
         let call_owners = (config.call_owners.iter())
             .flat_map(|r| r.targets.iter().filter_map(FunctionEntry::pattern));
@@ -274,6 +285,7 @@ impl ExternalNames {
             ),
             environment,
             environment_writes,
+            nondeterminism,
             probes: forbidding("reads-environment")
                 .any(|b| b.import_probes.as_deref() == Some("report")),
             module_reads: (config.import_boundaries.iter())
@@ -299,6 +311,7 @@ impl ExternalNames {
             && none(&self.writes)
             && self.environment.is_empty()
             && self.environment_writes.is_empty()
+            && self.nondeterminism.is_empty()
             && !self.probes
             && !self.module_reads
     }
@@ -719,6 +732,7 @@ impl Contracts for ConfigContracts {
         self.external.environment(symbol, EnvironmentAccess::Call)
             || self.external.environment(symbol, EnvironmentAccess::Import)
             || (self.external).environment_write(symbol, EnvironmentWrite::Call)
+            || self.external.nondeterminism.contains(symbol)
             || names(&self.external.calls)
             || names(&self.external.reads)
     }

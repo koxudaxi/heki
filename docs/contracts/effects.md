@@ -71,6 +71,7 @@ import-probes = "report"
 | `calls` | calling a `call-targets` function or class |
 | `reads-environment` | reading the environment the program runs in: calling or reading what the ecosystem catalog tags `environment` (below), and import probes with `import-probes = "report"` |
 | `writes-environment` | changing the environment variables of the process: calling `os.putenv` or `os.unsetenv`, and changing an entry of `os.environ` or `os.environb` (below) |
+| `nondeterminism` | calling what gives a value that changes from run to run: the time of the call (`time.time`, `datetime.datetime.now`) or a random value (`random.random`, `uuid.uuid4`), as the ecosystem catalog tags them (below) |
 
 ### Names of a project module in read entries
 
@@ -214,6 +215,83 @@ allowed-callees = ["app.proc:run_child"]
 - A violation inside another scope function is reported there only, once.
 - One report per scope function and forbidden kind (or target) stands for every distinct site of
   it that the function reaches.
+
+### Values that change from run to run
+
+`nondeterminism` needs no targets either. It forbids calling a function whose value differs
+from call to call or from run to run on the same machine, so that the code under the scopes
+gives the same output for the same input. The ecosystem catalog tags these calls of the
+standard library:
+
+- the clock: `time.time`, `time.monotonic`, `time.perf_counter`, `time.process_time`,
+  `time.thread_time`, `time.clock_gettime` (each with its `_ns` form),
+  `datetime.datetime.now`, `datetime.datetime.utcnow`, `datetime.datetime.today`,
+  `datetime.date.today`, and `uuid.uuid1`, `uuid.uuid6`, `uuid.uuid7`, which are built from it.
+- random values: the functions of `random` that draw from its hidden generator
+  (`random.random`, `randint`, `randrange`, `choice`, `choices`, `shuffle`, `sample`,
+  `uniform`, `getrandbits`, `randbytes`, `gauss`, and the other distributions), the
+  construction of `random.SystemRandom`, the functions of `secrets` that draw
+  (`secrets.token_bytes`, `token_hex`, `token_urlsafe`, `choice`, `randbelow`, `randbits`,
+  `secrets.SystemRandom`), `os.urandom`, `os.getrandom`, and `uuid.uuid4`.
+
+These are not tagged:
+
+- a generator the code seeds (`random.Random(seed)` and its methods), and `random.seed`,
+  `getstate`, and `setstate`, which make a sequence repeatable.
+- the functions deterministic in their arguments: `uuid.uuid3`, `uuid.uuid5`, `uuid.uuid8`,
+  and `secrets.compare_digest`.
+- the forms that read the clock only when an argument is left out: `time.localtime()`,
+  `time.gmtime()`, `time.ctime()`, `time.asctime()`, `time.strftime(fmt)`, and `random.Random()`
+  without a seed.
+- what is the same on every call of one run and describes where the program runs:
+  `time.timezone`, `time.tzname`, `uuid.getnode`, `os.getpid`, and `threading.get_ident`.
+- `time.sleep`, which gives no value (`sleep` forbids it).
+
+A function handed on without a call (`clock=time.time` as a default argument, the way a clock is
+injected) is not reported. One report per scope function names the first call it reaches and
+counts every one, with the verb of that call:
+
+```text
+pkg/core.py:8:12: EFF201 (effect-boundary-violation) [warning, heuristic] `total` reads the clock (calls `time.perf_counter` via `pkg.core.elapsed`), which effect boundary `pure-core` forbids
+pkg/core.py:16:15: EFF201 (effect-boundary-violation) [warning, heuristic] `label` draws a random value (calls `uuid.uuid4`), which effect boundary `pure-core` forbids
+```
+
+The baseline target of the report is the token, `pure-core:nondeterminism`, so an entry does not
+move when the first call changes. `allowed-callees` names a source a boundary accepts
+(`allowed-callees = ["uuid.uuid4"]`), or the project function that wraps it. `reads-environment`
+is the other half of reproducible output: it forbids what the program finds where it runs, the
+same on every call of one run on one machine, and no call carries both tags. A boundary for
+output that is the same on every machine and every run forbids both, and a scope function
+reaching both gets one report for each:
+
+```toml
+[[tool.heki.effect-boundaries]]
+name = "pure-core"
+scopes = ["app.core.*"]
+forbid = ["reads-environment", "nondeterminism"]
+allowed-callees = ["app.ids:new_id"]
+```
+
+A library outside the standard library adds its calls with the `nondeterminism` key of
+[`[[tool.heki.ecosystem]]`](../configuration.md#ecosystem-knowledge-toolhekiecosystem),
+`"clock"` or `"random"`, and `nondeterminism = false` takes a call off for the whole project:
+
+```toml
+[[tool.heki.ecosystem]]
+symbol = "pendulum.now"
+nondeterminism = "clock"
+
+[[tool.heki.ecosystem]]
+symbol = "numpy.random.rand"
+nondeterminism = "random"
+```
+
+A row names a library function only. A project function needs none: heki follows its body and
+reports the call inside it. `excluded = true` also takes a call off, but drops its other effects
+too.
+
+For the order of a set of strings, which changes from run to run through hash randomization, enable
+[`EFF112`](../rules/set-order-output.md).
 
 ### Lambda scopes
 

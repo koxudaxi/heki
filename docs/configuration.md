@@ -597,6 +597,7 @@ excluded = true               # never reported
 | `context-token` | The call sets a context variable (a value of the current `contextvars.Context`) for the code that runs after it in the same context. `true`: a `with` over the result of this call, or over an instance of this class, sets it on entry and takes it back on exit (`opentelemetry.trace.use_span`, `Tracer.start_as_current_span`, `structlog.contextvars.bound_contextvars`, `sentry_sdk.new_scope`, `logfire.span`). `{ reset = "opentelemetry.context.detach" }`: the call sets it and returns a token, and the value stays set until the token is handed to `reset`, a function by its dotted path, or a method of the same receiver by its name (`contextvars.ContextVar.set` takes `reset = "reset"`). A generator suspended at a `yield` in between leaves the value set for the code iterating it. `false` takes a built-in entry's off. |
 | `data-value` | The call returns a data value, or reading the attribute `symbol` gives one: `"json"`, a value a JSON, YAML or TOML loader builds (`None`, a `bool`, an `int`, a `float`, a `str`, and lists and `str`-keyed dicts of them). The data keeps `true` and `1` apart; Python merges them under hashing and equality (`True == 1`, `{1, True} == {1}`). The built-in catalog marks `json.load` and `json.loads`, `tomllib.load` and `tomllib.loads`, PyYAML's `yaml.safe_load`, `load`, `full_load` and `unsafe_load`, and `orjson.loads`. `false` takes a built-in entry's off. Read by the opt-in [`DATA102`](rules/merged-json-kinds.md) and [`DATA103`](rules/json-falsy-as-absent.md). |
 | `data-key` | The call's result keeps a data value's kinds apart: a key or comparator function that tells `true` from `1` (one returning `(type(v).__name__, v)`). |
+| `nondeterminism` | The call gives a value that changes from run to run: `"clock"`, the time of the call (`pendulum.now`), or `"random"`, a random value (`numpy.random.rand`). The [effect boundaries](contracts/effects.md#values-that-change-from-run-to-run) that forbid `nondeterminism` report it, with "reads the clock" or "draws a random value". The built-in catalog marks the standard library's clock and random functions. `false` takes a built-in entry's off. |
 
 - An override sets the keys it lists on the built-in entry for the same symbol. The keys it leaves
   out keep their built-in values; `effects = []` removes every effect.
@@ -614,7 +615,7 @@ For a project function:
 | `offloads-blocking-arg` | the parameter the body offloads, counted as for a library method |
 | `data-value` | its result is a data value; on an attribute of a project class (`mypkg.schema.Schema.default`), what reading it gives |
 | `data-key` | its result keeps a data value's kinds apart |
-| `copy-sanitizer`, `sync-lock-or-tx`, `non-reentrant-lock`, `one-at-a-time`, `writes-in-order`, `task-scope`, `wraps-generator`, `context-token`, `attribute-type` | not read: library symbols only (the project's own declarations type its attributes) |
+| `copy-sanitizer`, `sync-lock-or-tx`, `non-reentrant-lock`, `one-at-a-time`, `writes-in-order`, `task-scope`, `wraps-generator`, `context-token`, `nondeterminism`, `attribute-type` | not read: library symbols only (the project's own declarations type its attributes) |
 
 ## Inline suppressions
 
