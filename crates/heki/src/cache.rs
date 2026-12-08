@@ -480,6 +480,9 @@ pub(crate) struct FileEntry<'a, S, D> {
     pass1: Option<D>,
     /// Whether it may patch `builtins`.
     patches_builtins: bool,
+    /// The digest of the places other files' reports can show in it
+    /// ([`heki_lsp::engine::shown_places_digest`]), for a file that parsed.
+    shown_places: Option<u64>,
     /// What its check read of the declarations, when that was recorded.
     check_reads: Option<Cow<'a, DeclKeys>>,
     /// Its reports after inline suppressions, before the baseline.
@@ -736,6 +739,14 @@ impl<'a> Captured<'a> {
             .collect();
         let mut paths: Vec<&PathBuf> = indexed.index.files.keys().collect();
         paths.sort_unstable();
+        let places: FxHashMap<&Path, u64> = (paths.par_iter())
+            .filter_map(|path| {
+                let file = parsed.get(path.as_path())?;
+                let summary = &indexed.index.files[*path];
+                let digest = heki_lsp::engine::shown_places_digest(summary, &file.source);
+                Some((path.as_path(), digest))
+            })
+            .collect();
         let files = (paths.into_iter())
             .map(|path| {
                 let summary = &indexed.index.files[path];
@@ -750,6 +761,7 @@ impl<'a> Captured<'a> {
                     summary_reads: Reads::Unknown,
                     pass1: (pass1.get(summary.module_name.as_str())).map(|d| Cow::Borrowed(*d)),
                     patches_builtins: file.is_some_and(|f| f.patches_builtins()),
+                    shown_places: places.get(path.as_path()).copied(),
                     check_reads: None,
                     diags: take(&mut diags),
                     withheld: take(&mut withheld),
@@ -2078,6 +2090,7 @@ def run(points: list[Point], *args: int, **kwargs: str) -> dict[str, int]:
                 summary_reads: Reads::Unknown,
                 pass1: None,
                 patches_builtins: false,
+                shown_places: Some(7),
                 check_reads: None,
                 diags: StoredDiags::Borrowed(Vec::new()),
                 withheld: StoredDiags::Owned(Vec::new()),

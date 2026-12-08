@@ -183,6 +183,7 @@ pub(crate) fn warm(run: &WarmRun<'_>, sources: &mut ProjectSources) -> Result<Fi
             summary_reads,
             pass1: module_pass1,
             patches_builtins,
+            shown_places,
             check_reads,
             diags,
             withheld,
@@ -212,6 +213,7 @@ pub(crate) fn warm(run: &WarmRun<'_>, sources: &mut ProjectSources) -> Result<Fi
             summary,
             summary_reads: summary_reads == Reads::Recorded,
             patches_builtins,
+            shown_places,
             check,
         });
         before.insert(
@@ -466,6 +468,7 @@ pub(crate) fn warm(run: &WarmRun<'_>, sources: &mut ProjectSources) -> Result<Fi
                     },
                     pass1: (pass1.get(summary.module_name.as_str())).map(|d| Cow::Borrowed(&**d)),
                     patches_builtins: ws.patches_builtins(path),
+                    shown_places: ws.shown_places(path),
                     check_reads: ws.check_reads(path).map(Cow::Owned),
                     diags: StoredDiags::Borrowed(diags),
                     withheld: StoredDiags::Borrowed(withheld),

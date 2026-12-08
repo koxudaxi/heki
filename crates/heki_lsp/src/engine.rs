@@ -115,10 +115,11 @@ pub struct EngineStats {
 #[derive(Debug, Clone)]
 struct FileMeta {
     module_name: String,
-    /// Where the spans of the file that other files' diagnostics can show are in its text
-    /// ([`shown_places`]); `None` when that is not known (a restored file whose text changed
-    /// since its summary was made): any places it gets then count as moved.
-    shown_places: Option<Vec<SitePlace>>,
+    /// The digest of where the spans of the file that other files' diagnostics can show are in
+    /// its text ([`shown_places_digest`]); `None` when that is not known (a restored file whose
+    /// text changed since its summary was made, kept without it): any places it gets then
+    /// count as moved.
+    shown_places: Option<u64>,
     /// What the help of contract reports can name of the file's functions, as of its latest
     /// analysis (`heki_rules::example_digest`; 0 for none).
     example_digest: u64,
@@ -128,6 +129,25 @@ struct FileMeta {
 }
 
 /// The digest [`FileMeta::text_digest`] keeps of a file's text.
+/// The digest of `places` ([`shown_places`]) that [`FileMeta`] compares.
+fn places_digest(places: &[SitePlace]) -> u64 {
+    let mut hasher = std::hash::DefaultHasher::new();
+    places.hash(&mut hasher);
+    hasher.finish()
+}
+
+/// The digest of the places in its text `source` of the spans of `file` that other files'
+/// diagnostics can show ([`shown_places`]), which a workspace compares when the file is
+/// analyzed again: a restored file keeps the one its analysis had ([`RestoredFile`]).
+pub fn shown_places_digest(file: &heki_effect::FileSummary, source: &str) -> u64 {
+    places_digest(&shown_places(file, source))
+}
+
+/// The digest of a file with no places (a module heki could not read or parse).
+fn no_places() -> u64 {
+    places_digest(&[])
+}
+
 fn text_digest(text: &str) -> u64 {
     let mut hasher = std::hash::DefaultHasher::new();
     text.hash(&mut hasher);
@@ -141,7 +161,7 @@ fn text_digest(text: &str) -> u64 {
 type SitePlace = (heki_ast::Span, [(u32, u32, u32); 2], ShownAt);
 
 /// What is at a place other files' diagnostics can show.
-#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash)]
 enum ShownAt {
     /// A call site, with its project callees.
     Call(Vec<FuncKey>),
@@ -586,6 +606,10 @@ pub struct RestoredFile {
     pub text: Option<String>,
     /// Whether it may patch `builtins` ([`ParsedFile::patches_builtins`]).
     pub patches_builtins: bool,
+    /// The digest of its shown places in the text its summary was made of
+    /// ([`shown_places_digest`], [`Workspace::shown_places`]); `None` when it was not kept, and
+    /// then they are read off `text` when that is known.
+    pub shown_places: Option<u64>,
     /// What its check found, or `None` for a module heki could not read or parse.
     pub check: Option<RestoredCheck>,
 }
@@ -926,7 +950,7 @@ impl Workspace {
                 m.path.clone(),
                 FileMeta {
                     module_name: m.module_name.clone(),
-                    shown_places: Some(Vec::new()),
+                    shown_places: Some(no_places()),
                     example_digest: 0,
                     text_digest: None,
                 },
@@ -941,7 +965,7 @@ impl Workspace {
                     f.path.clone(),
                     FileMeta {
                         module_name: f.module_name.clone(),
-                        shown_places: Some(shown_places(summary, &f.source)),
+                        shown_places: Some(shown_places_digest(summary, &f.source)),
                         example_digest: 0,
                         text_digest: Some(text_digest(&f.source)),
                     },
@@ -1078,7 +1102,9 @@ impl Workspace {
             let path = file.summary.path.clone();
             let meta = FileMeta {
                 module_name: file.summary.module_name.clone(),
-                shown_places: (file.text.as_deref()).map(|text| shown_places(&file.summary, text)),
+                shown_places: file.shown_places.or_else(|| {
+                    (file.text.as_deref()).map(|text| shown_places_digest(&file.summary, text))
+                }),
                 example_digest: 0,
                 text_digest: file.text.as_deref().map(text_digest),
             };
@@ -1227,6 +1253,12 @@ impl Workspace {
         name: &str,
     ) -> Option<std::sync::Arc<heki_effect::resolver::ModuleDecls>> {
         self.decls.pass1_of(name)
+    }
+
+    /// The digest of the shown places of the file at `path` in the text of its latest analysis
+    /// ([`shown_places_digest`]); `None` when that is not known.
+    pub fn shown_places(&self, path: &Path) -> Option<u64> {
+        self.files.get(path).and_then(|m| m.shown_places)
     }
 
     /// Whether the file at `path` may patch `builtins`.
@@ -1885,7 +1917,7 @@ impl Workspace {
             .index
             .files
             .get(&parsed.path)
-            .map_or_else(Vec::new, |f| shown_places(f, &parsed.source));
+            .map_or_else(no_places, |f| shown_places_digest(f, &parsed.source));
         let example_digest = (self.example_owners.as_ref()).map_or(0, |owners| {
             example_digest(owners, &self.index, &parsed.path)
         });
@@ -2506,7 +2538,7 @@ impl Workspace {
             Some(m) => {
                 let meta = FileMeta {
                     module_name: m.module_name.clone(),
-                    shown_places: Some(Vec::new()),
+                    shown_places: Some(no_places()),
                     example_digest: 0,
                     text_digest: None,
                 };
@@ -2779,6 +2811,7 @@ mod tests {
                     text: Source::read_text(path),
                     summary_reads: known,
                     patches_builtins: ws.patches_builtins(path),
+                    shown_places: ws.shown_places(path),
                     check: Some(RestoredCheck {
                         diags: found,
                         withheld: Vec::new(),
