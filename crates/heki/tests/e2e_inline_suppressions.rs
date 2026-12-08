@@ -393,6 +393,90 @@ fn ranges_end_at_their_enable_and_pylint_reads_the_next_line_and_the_file() {
     );
 }
 
+/// pylint applies the actions of one pragma in order: `enable=all` before a `disable` closes
+/// nothing that is open after it, and after it closes the range it just opened.
+#[test]
+fn the_actions_of_one_pylint_pragma_apply_in_order() {
+    let before = "# pylint: enable=all disable=missing-function-docstring
+
+
+def build():
+    return 1
+";
+    let after = "# pylint: disable=missing-function-docstring enable=all
+
+
+def build():
+    return 1
+";
+    let lint = "[tool.heki.lint.inline-suppressions]\ndeny = [\"pylint\"]\n\n[[tool.heki.lint.inline-suppressions.allow]]\ntools = [\"pylint\"]\nscopes = [\"pkg.before:<module>\", \"pkg.after:<module>\"]\n";
+    let p = project(
+        "inline_pylint_order",
+        lint,
+        &[("pkg/before.py", before), ("pkg/after.py", after)],
+    );
+    let shown: Vec<(String, String)> = (reports(&p).iter())
+        .map(|d| {
+            (
+                d["path"].as_str().unwrap().to_owned(),
+                d["qualname"].as_str().unwrap().to_owned(),
+            )
+        })
+        .collect();
+    // The range opened by `disable` reaches `build` in the first file, and in the second the
+    // `enable=all` that follows it closes it on its own line.
+    assert_eq!(shown, [("pkg/before.py".to_owned(), "<module>".to_owned())]);
+}
+
+/// mypy reads `no-x` and `allow-x` as the inverse of `x` and `disallow-x`, so these spellings
+/// are judged as the flag they turn off.
+#[test]
+fn mypy_inverse_spellings_are_judged_as_the_flag_they_relax() {
+    let source = "\
+# mypy: disallow-untyped-defs=False
+# mypy: no-disallow-incomplete-defs
+# mypy: no_warn_unused_ignores
+# mypy: warn-return-any=False
+# mypy: strict-optional=false
+# mypy: no-implicit-reexport=False
+# mypy: allow-untyped-calls
+# mypy: allow-untyped-decorators=False
+# mypy: no-disallow-any-generics=False
+";
+    let lint = "[tool.heki.lint.inline-suppressions]\ndeny = [\"mypy\"]\n";
+    let p = project("inline_mypy_inverse", lint, &[("pkg/m.py", source)]);
+    let shown: Vec<(u64, String)> = (reports(&p).iter())
+        .map(|d| {
+            (
+                d["line"].as_u64().unwrap(),
+                d["target"].as_str().unwrap().to_owned(),
+            )
+        })
+        .collect();
+    assert_eq!(
+        shown,
+        [
+            (1, "# mypy: allow-untyped-defs".to_owned()),
+            (2, "# mypy: allow-incomplete-defs".to_owned()),
+            (3, "# mypy: no-warn-unused-ignores".to_owned()),
+            (4, "# mypy: no-warn-return-any".to_owned()),
+            (5, "# mypy: no-strict-optional".to_owned()),
+            (6, "# mypy: implicit-reexport".to_owned()),
+            (7, "# mypy: allow-untyped-calls".to_owned()),
+        ]
+    );
+    // An allow table of the flag allows each spelling of it.
+    let allowed = format!(
+        "{lint}\n[[tool.heki.lint.inline-suppressions.allow]]\ntools = [\"mypy\"]\ncodes = [\"allow-untyped-defs\"]\n"
+    );
+    let p = project(
+        "inline_mypy_inverse_allow",
+        &allowed,
+        &[("pkg/m.py", source)],
+    );
+    assert_eq!(lines(&reports(&p)), [2, 3, 4, 5, 6, 7]);
+}
+
 /// The spellings another tool reads that differ from the common ones: a blank before the colon
 /// of `# noqa`, Ruff codes written together, pylint pragmas with several actions or after
 /// another directive, and bandit tests followed by punctuation. `# heki: ignore[*]` is bare.
