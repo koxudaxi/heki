@@ -259,9 +259,9 @@ impl ImportGraph<'_> {
     /// modules. A module heki has no import facts of may; a site heki cannot name the module of
     /// may load any module of the project. A module below a project package that the project's
     /// files lack is taken to load nothing here: whether it may load the import cycle is the
-    /// circular run's question ([`CircularFailure::rests_on_unseen`]). One walk, each module visited once; each module a
-    /// site may load takes a step of `budget` (a site naming a package prefix may load every
-    /// module under it), and past it the answer is open.
+    /// circular run's question ([`CircularFailure::rests_on_unseen`]). One walk visits each module
+    /// once. Each module a site may load takes a step of `budget` (a site naming a package prefix
+    /// may load every module under it), and past it the answer is open.
     pub fn may_load_dynamically(
         &self,
         starts: impl IntoIterator<Item = u32>,
@@ -309,9 +309,9 @@ impl ImportGraph<'_> {
 
     /// Into `out`, what site `j` of the project module `m` may load anew ([`Load`]): the project
     /// modules its target may be, each after its parent packages, but `m` and the packages
-    /// holding it, which loaded before `m` ran; any module when heki cannot name the target,
-    /// and what a module below a project package that the project's files lack loads when the
-    /// target may be one, as `unseen` takes it.
+    /// holding it, which loaded before `m` ran. Any module when heki cannot name the target, and
+    /// what a module below a project package that the project's files lack loads when the target
+    /// may be one, as `unseen` takes it.
     fn may_load(&self, m: u32, j: usize, unseen: Unseen, out: &mut Vec<Load>) {
         let target = &self.sites(m).expect("a module with sites")[j].1;
         self.target_loads(m, target, unseen, out);
