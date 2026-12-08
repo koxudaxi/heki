@@ -234,8 +234,7 @@ impl Pair<'_, '_, '_> {
         let kept = |attr: &str| {
             let place = |c: CallAt<'_>| (c.block, c.at);
             let values = &self.judge.values;
-            !(values.attr_stored_between(self.judge.budget, attr, place(first), place(second)))
-                .open_means(true)
+            !(values.attr_stored_between(attr, place(first), place(second))).open_means(true)
         };
         let offset = usize::from(self.sites.0.binds_recv);
         if offset == 1 && t.params & 1 != 0 {

@@ -15345,6 +15345,35 @@ fn retry_attempts_take_steps_linear_in_the_function() {
     assert_eq!(lines, [&json!(13 + 2_000 + 2_000 + 2)], "{diags:#?}");
 }
 
+/// A thousand `try` statements in a method, each storing `self.rows` in its body and passing
+/// it to `parse` there and in its clause, and a last one passing the method's argument
+/// (`EFF124`): whether a store of the attribute may run between two reads is one walk from the
+/// first read, which visits each block at most twice however many stores there are. The walks
+/// share a budget of their own: past it two reads of the attribute share no object and give no
+/// report, the first retries are still decided, and the rest of the rule goes on.
+#[test]
+fn attribute_stores_between_retries_take_bounded_steps() {
+    let shape = |n: usize| {
+        let mut src = "class Bad(Exception):\n    pass\n\n\ndef parse(xs, strict=True):\n    xs.append(1)\n    if strict:\n        raise Bad\n    return xs\n\n\nclass Loader:\n    def load(self, xs):\n".to_owned();
+        for _ in 0..n {
+            src.push_str("        try:\n            self.rows = xs\n            parse(self.rows)\n        except Bad:\n            parse(self.rows, strict=False)\n");
+        }
+        src.push_str("        try:\n            parse(xs)\n        except Bad:\n            parse(xs, strict=False)\n");
+        let p = Project::new(&format!("bounds_retry_attribute_stores_{n}"));
+        p.write("m.py", &src);
+        p
+    };
+    let owners = ["attempts::attr_stored_between"];
+    let diags = past_budgets(1_000, &owners, shape, eff124_counted);
+    let lines: Vec<&Value> = diags.iter().map(|d| &d["line"]).collect();
+    assert!(lines.contains(&&json!(18)), "{diags:#?}");
+    assert_eq!(
+        lines.last(),
+        Some(&&json!(13 + 5 * 1_000 + 4)),
+        "{diags:#?}"
+    );
+}
+
 /// `heki check --select EFF124` of `p`, with the steps of its walks.
 fn eff124_counted(p: &Project) -> (Vec<Value>, StepsByOwner) {
     let path = p.dir.join(".walk-steps.json");

@@ -24,7 +24,9 @@
 //!
 //! Which classes a clause takes, and whether the effects of the attempts reach one target, are
 //! the rule's questions. Every walk spends the function's budget, and past it the answer is
-//! open.
+//! open. The walks asking whether an attribute may be stored between two places spend a budget
+//! of their own ([`Values::attr_stored_between`]): past it an attribute read twice holds no
+//! object both reads share, and the rest of the rule goes on.
 
 use crate::handlers::{Clause, clause_chain, dispatch_blocks};
 use heki_ast::Span;
@@ -168,8 +170,13 @@ pub struct Values<'f> {
     blocks: FxHashMap<VarId, BlockId>,
     /// The block and the index of the instruction defining each value an instruction defines.
     places: FxHashMap<VarId, (BlockId, usize)>,
-    /// The places of the instructions storing or deleting each attribute, of any object.
-    attr_stores: FxHashMap<&'f str, Vec<(BlockId, usize)>>,
+    /// The instructions storing or deleting each attribute, of any object: per block, their
+    /// indices in order.
+    attr_stores: FxHashMap<&'f str, FxHashMap<BlockId, Vec<usize>>>,
+    /// The answers of [`Self::attr_stored_between`] known so far.
+    stored: RefCell<FxHashMap<(&'f str, (BlockId, usize), (BlockId, usize)), bool>>,
+    /// The steps of the walks of [`Self::attr_stored_between`].
+    stores_budget: Budget,
     joins: FxHashMap<VarId, Vec<VarId>>,
     uses: FxHashMap<VarId, Vec<Use>>,
     /// The elements a comprehension appends to the accumulator it builds.
@@ -187,6 +194,8 @@ impl<'f> Values<'f> {
             blocks: FxHashMap::default(),
             places: FxHashMap::default(),
             attr_stores: FxHashMap::default(),
+            stored: RefCell::default(),
+            stores_budget: Budget::of_function("attempts::attr_stored_between", f),
             joins: FxHashMap::default(),
             uses: FxHashMap::default(),
             filled: FxHashMap::default(),
@@ -206,7 +215,8 @@ impl<'f> Values<'f> {
                 if let InstKind::AttrStore { attr, .. } | InstKind::AttrDelete { attr, .. } =
                     &inst.kind
                 {
-                    (flow.attr_stores.entry(attr)).or_default().push((b.id, at));
+                    let blocks = flow.attr_stores.entry(attr).or_default();
+                    blocks.entry(b.id).or_default().push(at);
                 }
             }
         }
@@ -288,46 +298,53 @@ impl<'f> Values<'f> {
     /// Whether an instruction may store or delete the attribute `attr`, of any object (heki
     /// does not tell the objects apart), on a way from the place `from` to the place `to` of
     /// the function (a block and the index of an instruction in it), normal and exception
-    /// edges alike.
+    /// edges alike. One walk from `from` notes whether it has passed a store of the attribute,
+    /// so each block is visited at most three times whatever the number of stores. The
+    /// walks share a budget of the function: past it the answer is open, which the callers read
+    /// as a store.
     pub fn attr_stored_between(
         &self,
-        budget: &Budget,
         attr: &str,
         from: (BlockId, usize),
         to: (BlockId, usize),
     ) -> Answer<bool> {
+        let Some((&attr, stores)) = self.attr_stores.get_key_value(attr) else {
+            return Answer::Known(false);
+        };
+        if let Some(&known) = self.stored.borrow().get(&(attr, from, to)) {
+            return Answer::Known(known);
+        }
         let f = self.f;
-        let after = |p: (BlockId, usize), q: (BlockId, usize)| {
-            if p.0 == q.0 && p.1 < q.1 {
-                return Answer::Known(true);
-            }
-            let next = |b: BlockId, next: &mut Vec<BlockId>| {
+        // The stores of block `b` at or after the index `entry`.
+        let from_entry = |b: BlockId, entry: usize| {
+            let at = stores.get(&b).map_or(&[][..], Vec::as_slice);
+            &at[at.partition_point(|&i| i < entry)..]
+        };
+        // A walk from just after `from`: a node is a block, the index the walk enters it at, and
+        // whether a store has run on the way.
+        let found = reach(
+            &self.stores_budget,
+            [(from.0, from.1 + 1, false)],
+            |(b, entry, passed), next| {
+                let passed = passed || !from_entry(b, entry).is_empty();
                 let block = f.block(b);
-                next.extend(block.terminator.successors());
-                next.extend(block.exc_target);
-            };
-            let mut starts = Vec::new();
-            next(p.0, &mut starts);
-            let found = reach(budget, starts, next, |b| {
-                if b == q.0 {
+                let successors = block.terminator.successors().into_iter();
+                next.extend(successors.chain(block.exc_target).map(|s| (s, 0, passed)));
+            },
+            |(b, entry, passed)| {
+                if b == to.0 && (passed || from_entry(b, entry).first().is_some_and(|&i| i < to.1))
+                {
                     Visit::Stop(())
                 } else {
                     Visit::Expand
                 }
-            });
-            found.map(|f| f.is_some())
-        };
-        for &at in self.attr_stores.get(attr).into_iter().flatten() {
-            let between = after(from, at).and_then(|reached| match reached {
-                true => after(at, to),
-                false => Answer::Known(false),
-            });
-            // A store found, or one not decided: either way the attribute may be replaced.
-            if between.as_ref().open_means(&true) == &true {
-                return between;
-            }
+            },
+        )
+        .map(|w| w.is_some());
+        if let Answer::Known(known) = found {
+            self.stored.borrow_mut().insert((attr, from, to), known);
         }
-        Answer::Known(false)
+        found
     }
 
     /// The value `v` is a copy of. Each value's answer is kept, so a chain of copies is walked
@@ -405,7 +422,7 @@ impl<'f> Values<'f> {
                         Some(InstKind::AttrLoad { attr: y, .. }),
                     ) if x == y => {
                         let place = |v| self.places.get(&self.root_in(budget, v)).copied();
-                        let stored = |p, q| self.attr_stored_between(budget, x, p, q);
+                        let stored = |p, q| self.attr_stored_between(x, p, q);
                         // A store either way round, or one not decided, may replace the object.
                         let kept = (place(a).zip(place(b)))
                             .map(|(pa, pb)| stored(pa, pb).zip(stored(pb, pa)));
