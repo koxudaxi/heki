@@ -507,3 +507,52 @@ fn a_refresh_past_the_limit_analyzes_the_whole_project() {
     );
     assert_eq!((code, out, err), cold);
 }
+
+/// An edit can make a rule option name nothing: the lambdas a contract selects take parameters
+/// of a pattern no class of their module matches any more. The check that reads the option fails
+/// in the refresh, and the run analyzes the whole project, which reports the error.
+#[test]
+fn a_check_failing_on_a_rule_option_analyzes_the_whole_project() {
+    const TABLES: &str = "class LocalParser:
+    config = 1
+    results: list[int] = []
+
+
+GATES = ((\"a\", lambda self: bool(self.results)),)
+";
+    let p = Project::new("cache_oracle_rule_option");
+    p.write(
+        "pyproject.toml",
+        "[project]
+name = \"t\"
+
+[tool.heki.lint]
+select = [\"EFF201\"]
+
+[[tool.heki.effect-boundaries]]
+name = \"gate\"
+scopes = [\"pkg.tables:GATES:<lambda>\"]
+lambda-parameters = [\"pkg.tables.Local*\"]
+read-universe = [\"pkg.tables.LocalParser.*\"]
+allow-reads = [\"pkg.tables.LocalParser.config\"]
+",
+    )
+    .write("pkg/__init__.py", "")
+    .write("pkg/tables.py", TABLES);
+    let cache = p.dir.join(".heki_cache");
+    let check = ["check", "--heuristic", "--fail-on", "warning"];
+    let ((code, out, _), way) = p.heki_incrementally(&cache, &check);
+    assert!(way.starts_with("cold"), "{way}");
+    assert_eq!(code, 1, "{out}");
+    p.write(
+        "pkg/tables.py",
+        &TABLES.replace("LocalParser", "OtherParser"),
+    );
+    let ((code, _, err), way) = p.heki_incrementally(&cache, &check);
+    assert_eq!(way, "cold (a check failed on the rule options)");
+    assert_eq!(code, 2, "{err}");
+    assert!(err.contains("names no class in `pkg.tables`"), "{err}");
+    p.write("pkg/tables.py", TABLES);
+    let (_, way) = p.heki_incrementally(&cache, &check);
+    assert_eq!(way, "hit");
+}
