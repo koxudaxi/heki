@@ -15562,39 +15562,39 @@ fn a_restored_run_analyzes_the_whole_project_past_its_share_of_files() {
 }
 
 /// The inline suppression comments of a file are judged in one sweep over its functions, and
-/// the definitions a range reaches once per allow table: a module of `n` functions, each below
-/// a module-level range and holding a linter comment, takes time that grows with `n`, not `n²`.
+/// the definitions a range reaches once per allow table: in a module of 5,000 functions, each
+/// below a module-level range and holding a linter comment, the table adds a fraction of the
+/// time of the run without it, where judging each comment against every function multiplied it
+/// by seven. The module stays well inside the lowering budget of a module body, past which its
+/// later functions would be left out.
 #[test]
 fn inline_suppression_scopes_take_linear_time() {
-    let project = |name: &str, n: usize| {
+    const TABLE: &str = "\n[tool.heki.lint.inline-suppressions]\ndeny = [\"linters\"]\n\n[[tool.heki.lint.inline-suppressions.allow]]\nscopes = [\"m:<module>\"]\ntools = [\"ruff\"]\n";
+    let timed = |name: &str, table: &str| {
         let mut source = String::new();
-        for i in 0..n {
+        for i in 0..5_000 {
             source.push_str(&format!(
-                "# ruff: disable[E402]\nimport os\n\n\ndef f{i}():\n    return os  # noqa: E501\n\n\n"
+                "# ruff: disable[E501]\n\n\ndef f{i}():\n    return {i}  # noqa: E501\n\n\n"
             ));
         }
         let p = Project::new(name);
         p.write(
             "pyproject.toml",
-            "[project]\nname = \"t\"\n\n[tool.heki.lint]\nselect = []\n\n[tool.heki.lint.inline-suppressions]\ndeny = [\"linters\"]\n\n[[tool.heki.lint.inline-suppressions.allow]]\nscopes = [\"m:<module>\"]\ntools = [\"ruff\"]\n",
+            &format!("[project]\nname = \"t\"\n\n[tool.heki.lint]\nselect = []\n{table}"),
         )
         .write("m.py", &source);
-        p
-    };
-    let timed = |name: &str, n: usize| {
-        let p = project(name, n);
         let started = std::time::Instant::now();
         let (_, stdout, _) = p.heki(&["check", "--output-format", "json"]);
         let diags: Vec<Value> = serde_json::from_str(&stdout).unwrap();
         (diags.len(), started.elapsed())
     };
-    let (small_reports, small) = timed("bounds_inline_scopes_small", 1_000);
-    let (big_reports, big) = timed("bounds_inline_scopes_big", 10_000);
+    let (_, without) = timed("bounds_inline_scopes_without", "");
+    let (reports, with) = timed("bounds_inline_scopes_with", TABLE);
     // Each range reaches the function below it, which `<module>` does not hold, and each
     // `# noqa` is denied.
-    assert_eq!((small_reports, big_reports), (2_000, 20_000));
+    assert_eq!(reports, 10_000);
     assert!(
-        big < small * 30 + std::time::Duration::from_secs(5),
-        "{small:?} {big:?}"
+        with < without * 3 + std::time::Duration::from_secs(1),
+        "{without:?} {with:?}"
     );
 }
