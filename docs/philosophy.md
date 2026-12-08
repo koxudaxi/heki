@@ -94,7 +94,9 @@ moving it is a change reviewed on its own
 
 The only heki comment a `.py` file holds is an inline suppression (`# heki: ignore[...]`, or
 Ruff's `# noqa`). `heki check --report-suppressed` writes them to a file, so CI can compare a pull
-request with its base ([Auditing inline suppressions](adoption.md#auditing-inline-suppressions)).
+request with its base ([Auditing inline suppressions](adoption.md#auditing-inline-suppressions)),
+and [`lint.inline-suppressions`](configuration.md#denying-inline-suppressions) can make each one a
+report, other tools' suppression comments too, outside the places `heki.toml` allows them.
 
 ### 5. Silent when unsure
 

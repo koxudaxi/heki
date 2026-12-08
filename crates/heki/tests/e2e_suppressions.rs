@@ -463,7 +463,8 @@ def fill(n: int) -> list[int]:
     assert_eq!(code, 1, "{stderr}");
     let reports = json_reports(&stdout);
     // The `OPT121` reports the comments name stay hidden. A rule named in the note after a
-    // `noqa` list suppresses nothing (line 6), and a comment with two directives is one report.
+    // `noqa` list suppresses nothing (line 6), and each directive of a comment is a report of
+    // its own (line 7).
     assert_eq!(
         found(&reports),
         [
@@ -471,12 +472,14 @@ def fill(n: int) -> list[int]:
             (5, "inline-suppression", "# noqa: E501, OPT121"),
             (6, "OPT121", "items"),
             (7, "inline-suppression", "# heki: ignore[OPT121]"),
+            (7, "inline-suppression", "# noqa"),
             (8, "inline-suppression", "# noqa: list-front-insert"),
             (10, "inline-suppression", "# heki: ignore"),
         ],
         "{stdout}"
     );
-    assert_eq!(reports[4]["column"], 49);
+    assert_eq!(reports[4]["column"], 57);
+    assert_eq!(reports[5]["column"], 49);
 }
 
 #[test]
@@ -851,19 +854,28 @@ fn the_footer_points_an_inline_suppression_to_its_setting_and_a_rule_to_its_page
     assert_eq!(inline.unwrap()["helpUri"], LINT_SETTINGS, "{sarif}");
 }
 
-/// The server offers `# heki: ignore[CODE]` for a diagnostic unless the project reports every
-/// inline suppression, where the comment it writes would be a report itself.
+/// The server offers `# heki: ignore[CODE]` for a diagnostic only where the comment it writes
+/// cannot be a report itself: heki's comments are not denied, or an allow table without `scopes`
+/// allows them with that code.
 #[test]
 fn the_server_offers_no_ignore_comment_when_inline_suppressions_are_reported() {
+    let table = "[tool.heki.lint.inline-suppressions]\n";
+    let allow = "\n[[tool.heki.lint.inline-suppressions.allow]]\ntools = [\"heki\"]\n";
     for (config, offered) in [
-        ("", true),
-        ("[tool.heki.lint]\ninline-suppressions = \"allow\"\n", true),
+        ("".to_owned(), true),
+        ("[tool.heki.lint]\ninline-suppressions = \"allow\"\n".to_owned(), true),
         (
-            "[tool.heki.lint]\ninline-suppressions = \"report\"\n",
+            "[tool.heki.lint]\ninline-suppressions = \"report\"\n".to_owned(),
             false,
         ),
+        (format!("{table}deny = [\"linters\", \"type-ignore\"]\n"), true),
+        (table.to_owned(), false),
+        (format!("{table}{allow}"), true),
+        (format!("{table}{allow}codes = [\"async-blocking-call\"]\n"), true),
+        (format!("{table}{allow}codes = [\"EFF102\"]\n"), false),
+        (format!("{table}{allow}scopes = [\"a\"]\n"), false),
     ] {
-        let p = project("ignore_action", config, BLOCKING);
+        let p = project("ignore_action", &config, BLOCKING);
         let a = uri(&p.dir.join("a.py"));
         let mut lsp = Lsp::start(&p.dir, &["server", "--stdio"]);
         lsp.request(

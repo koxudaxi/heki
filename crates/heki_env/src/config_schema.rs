@@ -173,6 +173,11 @@ mod tests {
         "param",
         "sorted-by",
         "unmatched-contract-entries",
+        // An allow table of `lint.inline-suppressions`: without `scopes` or `codes`, every place
+        // or code, which no value of the key says. `tools` is required.
+        "scopes",
+        "codes",
+        "tools",
     ];
 
     /// The table of the schema at `path`, a dotted path of the configuration.
@@ -186,6 +191,12 @@ mod tests {
                     .expect("a group table"),
                 key => &node["properties"][key],
             };
+            // A key written as a word or as a table (`lint.inline-suppressions`): its table.
+            if let Some(table) = (node["anyOf"].as_array().into_iter().flatten())
+                .find(|branch| branch.get("properties").is_some())
+            {
+                node = table;
+            }
             if node["type"] == "array" && node.get("items").is_some() {
                 node = &node["items"];
             }
