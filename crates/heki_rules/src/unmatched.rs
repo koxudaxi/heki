@@ -622,9 +622,9 @@ struct ProjectNames<'a> {
     /// The functions by the last part of each spelling of their qualname ([`def_spellings`]:
     /// `Parser.__run` and `Parser._Parser__run`), as the matchers accept either.
     functions_by_last: FxHashMap<Cow<'a, str>, Vec<&'a FuncKey>>,
-    /// The functions by each part of their module and of each spelling of their qualname: those
-    /// a module, class, or function of that name may hold.
-    functions_within: FxHashMap<Cow<'a, str>, Vec<&'a FuncKey>>,
+    /// The functions by each part of their module and of each spelling of their qualname, as
+    /// positions in `functions`: those a module, class, or function of that name may hold.
+    functions_within: FxHashMap<Cow<'a, str>, Vec<usize>>,
     classes: Arc<ContractClasses>,
     /// The attributes and constant `__dict__` keys the code writes on objects typed with each
     /// class (fqn), and the attributes and keys it reads through the namespace of one.
@@ -800,12 +800,12 @@ impl<'a> ProjectNames<'a> {
     fn new(cx: &CheckContext<'a>) -> Self {
         let defined = cx.defined_functions();
         let mut functions_by_last: FxHashMap<Cow<'a, str>, Vec<&FuncKey>> = FxHashMap::default();
-        let mut functions_within: FxHashMap<Cow<'a, str>, Vec<&FuncKey>> = FxHashMap::default();
+        let mut functions_within: FxHashMap<Cow<'a, str>, Vec<usize>> = FxHashMap::default();
         let mut accessed: FxHashMap<&str, FxHashSet<&str>> = FxHashMap::default();
         let mut dict_read: FxHashMap<&str, FxHashSet<&str>> = FxHashMap::default();
         let (mut on_unknown, mut computed) = (FxHashSet::default(), FxHashSet::default());
         let mut fqns = Vec::with_capacity(defined.len());
-        for &(key, s) in &defined {
+        for (at, &(key, s)) in defined.iter().enumerate() {
             on_unknown.extend(s.unresolved_access_sites.iter().map(|a| a.name.as_str()));
             for w in &s.unresolved_write_sites {
                 match &w.what {
@@ -841,7 +841,7 @@ impl<'a> ProjectNames<'a> {
             parts.sort_unstable();
             parts.dedup();
             for part in parts {
-                functions_within.entry(part).or_default().push(key);
+                functions_within.entry(part).or_default().push(at);
             }
             let writes = (s.typed_field_write_sites.iter()).map(|w| (&w.class_qualname, &w.attr));
             let reads =
@@ -1051,6 +1051,18 @@ impl<'a> ProjectNames<'a> {
     /// in that part, as every name it matches does.
     fn candidates(&self, text: &str) -> &[&'a FuncKey] {
         (self.functions_by_last.get(last_name(text))).map_or(&[], Vec::as_slice)
+    }
+
+    /// Whether `pattern` names a function of the project or a module, class, or function holding
+    /// one ([`DottedPattern::names_within`]). `part`, when known, is a dotted part every name
+    /// the pattern matches ends in: only the functions with that part are tried.
+    fn names_within(&self, pattern: &DottedPattern, part: Option<&str>) -> bool {
+        let names =
+            |&at: &usize| pattern.names_within(&self.fqns[at], &self.functions[at].qualname);
+        match part {
+            Some(part) => (self.functions_within.get(part)).is_some_and(|at| at.iter().any(names)),
+            None => (0..self.functions.len()).any(|at| names(&at)),
+        }
     }
 
     /// The classes a pattern whose text is `text` may name, as [`Self::candidates`] does.
@@ -1834,9 +1846,7 @@ fn names_definition<'a>(
         }
         Definition::Scope => {
             let p = DottedPattern::new(name, context)?;
-            (names.functions.iter().zip(&names.fqns))
-                .any(|(k, fqn)| p.names_within(fqn, &k.qualname))
-                || classes().any(|c| p.matches_class(c))
+            names.names_within(&p, p.name().literal_last()) || classes().any(|c| p.matches_class(c))
         }
         Definition::Class => {
             let p = DottedPattern::new(name, context)?;
@@ -2020,13 +2030,8 @@ fn glob_holder_named(
         return Ok(Some(true));
     };
     let p = DottedPattern::new(holder, context)?;
-    let last = last_name(holder);
-    let functions = names
-        .functions_within
-        .get(last)
-        .map_or(&[][..], Vec::as_slice);
     Ok(Some(
-        (functions.iter()).any(|k| p.names_within(&k.fqn(), &k.qualname))
+        names.names_within(&p, Some(last_name(holder)))
             || names.candidate_classes(holder).any(|c| p.matches_class(c)),
     ))
 }
