@@ -162,6 +162,9 @@ struct Tested {
     joins: Vec<VarId>,
 }
 
+/// A question of [`Values::attr_stored_between`]: an attribute and two places of the function.
+type StoredBetween<'f> = (&'f str, (BlockId, usize), (BlockId, usize));
+
 /// The values of one function: what defines each, what each is used by.
 pub struct Values<'f> {
     f: &'f IrFunction,
@@ -174,7 +177,7 @@ pub struct Values<'f> {
     /// indices in order.
     attr_stores: FxHashMap<&'f str, FxHashMap<BlockId, Vec<usize>>>,
     /// The answers of [`Self::attr_stored_between`] known so far.
-    stored: RefCell<FxHashMap<(&'f str, (BlockId, usize), (BlockId, usize)), bool>>,
+    stored: RefCell<FxHashMap<StoredBetween<'f>, bool>>,
     /// The steps of the walks of [`Self::attr_stored_between`].
     stores_budget: Budget,
     joins: FxHashMap<VarId, Vec<VarId>>,
