@@ -365,13 +365,18 @@ impl PartialEq for EntryMarks {
 
 impl EntryMarks {
     pub(crate) fn set(&self, position: usize) {
-        let Some(key) = &self.0 else { return };
-        if let Some(mark) = key.marks.get(position) {
-            mark.store(true, Ordering::Relaxed);
-            if let Some(attribution) = &key.attribution {
-                attribution.mark(key.first + position as u32);
-            }
+        self.mark(position);
+    }
+
+    /// Set the mark at `position` and note it in the judgment it is made in. None when the
+    /// marks are off or `position` is past them.
+    fn mark(&self, position: usize) -> Option<()> {
+        let key = self.0.as_ref()?;
+        key.marks.get(position)?.store(true, Ordering::Relaxed);
+        if let Some(attribution) = &key.attribution {
+            attribution.mark(key.first + position as u32);
         }
+        Some(())
     }
 
     /// Mark every entry: the run cannot tell which of them allowed an access.
