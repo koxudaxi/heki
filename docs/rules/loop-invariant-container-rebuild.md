@@ -2,7 +2,7 @@
 
 # loop-invariant-container-rebuild (OPT130)
 
-Family: Complexity Rewrites (OPT) · Exact · Opt-in · Severity `warning` (slower code) · Proven-safe suggestion (`--fix --include-size-dependent`)
+Family: Complexity Rewrites (OPT) · Exact · Opt-in · Severity `warning` (slower code) · Safe fix (`--fix`), pays off with size
 
 Size-dependent loop-invariant container reconstruction (`e in set(keys)`).
 
@@ -11,8 +11,8 @@ Checks loops that rebuild the same container on every iteration just to test mem
 `e in set(keys)` (also `list(...)`, `tuple(...)`, `dict(...)`), and suggests building it once
 before the loop.
 
-Opt-in and size-dependent: it runs when `extend-select` names it or with
-`--include-size-dependent`, which also applies its proven rewrites with `--fix`.
+Opt-in and size-dependent: it runs when `extend-select` names it, and `--fix` then applies its
+proven rewrites (`lint.unfixable` keeps them out).
 
 ## What a report states
 

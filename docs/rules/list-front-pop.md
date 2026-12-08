@@ -2,7 +2,7 @@
 
 # list-front-pop (OPT120)
 
-Family: Complexity Rewrites (OPT) · Exact · Opt-in · Severity `warning` (slower code) · Proven-safe suggestion (`--fix --include-size-dependent`)
+Family: Complexity Rewrites (OPT) · Exact · Opt-in · Severity `warning` (slower code) · Safe fix (`--fix`), pays off with size
 
 Size-dependent `q.pop(0)` / `del q[0]` / `q = q[1:]` -> `collections.deque`.
 
@@ -10,8 +10,8 @@ Size-dependent `q.pop(0)` / `del q[0]` / `q = q[1:]` -> `collections.deque`.
 Checks loops that remove the first element of a list: `q.pop(0)`, `del q[0]`, and
 `q = q[1:]`, and suggests a `collections.deque` with `popleft()`.
 
-Opt-in and size-dependent: it runs when `extend-select` names it or with
-`--include-size-dependent`, which also applies its proven rewrites with `--fix`.
+Opt-in and size-dependent: it runs when `extend-select` names it, and `--fix` then applies its
+proven rewrites (`lint.unfixable` keeps them out).
 
 The rewrite changes the list's creation to a `deque(...)` and rewrites the variable's
 `list[...]` annotation to `deque[...]`. It names the class as the module already imports it

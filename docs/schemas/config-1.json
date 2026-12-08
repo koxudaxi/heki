@@ -5791,6 +5791,14 @@
           "default": {},
           "type": "object"
         },
+        "unfixable": {
+          "default": [],
+          "description": "Rules (codes, names, or prefixes, as `select` takes them) whose fixes `--fix`, `--diff`,\nand `--unsafe-fixes` do not apply. Their reports are still shown, and the language server\nstill offers their fixes.",
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
         "unmatched-contract-entries": {
           "description": "`lint.unmatched-contract-entries`: how `heki check` reports a contract entry that names no\ndefinition, attribute, method, or `__dict__` key in the analyzed files.",
           "oneOf": [

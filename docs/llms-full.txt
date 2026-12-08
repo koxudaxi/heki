@@ -263,8 +263,8 @@ false ([Rule Precision](https://heki.koxudaxi.dev/precision/#certifications)). W
 
 `MUT101`, `MUT111`, and the size-dependent `OPT` rules (`OPT103`, `OPT110`, `OPT111`, `OPT120`,
 `OPT121`, `OPT130`) are exact too, but run only when `select` or `extend-select` names them (in `pyproject.toml` or on the command
-line, by code or name), or, for the five with a rewrite (not `OPT103`), when
-`--include-size-dependent` is given: their reports were rarely harmful ([Rule Precision](https://heki.koxudaxi.dev/precision/)).
+line, by code or name), and `--fix` then applies the proven rewrites of the five with one (not
+`OPT103`): their reports were rarely harmful ([Rule Precision](https://heki.koxudaxi.dev/precision/)).
 
 A report of an exact rule that did not establish every premise of its claim, such as an `OPT`
 rewrite heki could not prove safe, is heuristic. A text run says how many heuristic rules and
@@ -1456,7 +1456,7 @@ heki is pre-1.0, and any release can change what it reports, its options, and it
     | [`MUT103`](https://heki.koxudaxi.dev/rules/summary-effect-regression/) | heuristic | library APIs (with [effect snapshots](https://heki.koxudaxi.dev/adoption/#effect-snapshots-mut103)) |
     | [`MUT106`](https://heki.koxudaxi.dev/rules/iterator-double-consumption/) | heuristic | code that passes iterators and generators around |
     | [`MUT108`](https://heki.koxudaxi.dev/rules/readonly-type-mutation/) | heuristic | code that relies on frozen dataclasses and `ReadOnly` fields |
-    | `OPT103`, `OPT110`, `OPT111`, `OPT120`, `OPT121`, `OPT130` | exact | loops over large inputs. `--include-size-dependent` runs all of them except `OPT103` (which has no rewrite), and `--fix` then applies the rewrites |
+    | `OPT103`, `OPT110`, `OPT111`, `OPT120`, `OPT121`, `OPT130` | exact | loops over large inputs. Once selected, `--fix` applies the rewrites of all of them except `OPT103` (which has no rewrite) |
 
 5. Use `per-file-ignores` rather than broad `ignore` lists, so new code stays covered.
 
@@ -1466,8 +1466,8 @@ heki 0.1 ran every rule that is not opt-in by default. Since rules have a certai
 exact ones that are not opt-in do ([Getting Started](https://heki.koxudaxi.dev/getting-started/#run-it) lists them).
 
 - The heuristic rules of 0.1 are opt-in, labelled `heuristic` in every output: name them in
-  `extend-select` or `--select`. `--include-size-dependent` runs the size-dependent `OPT` rules
-  but `OPT103` (`OPT103`, `OPT110`, `OPT111`, `OPT120`, `OPT121`, `OPT130`).
+  `extend-select` or `--select`, the size-dependent `OPT` rules (`OPT103`, `OPT110`, `OPT111`,
+  `OPT120`, `OPT121`, `OPT130`) too.
 - A baseline keeps its entries: their keys (file, function, rule, target) do not change, with one
   exception. `MUT109` is now `MUT208` and the old code is no alias, so an entry with rule `MUT109`
   no longer matches: its report counts as a regression. Change `rule_code = "MUT109"` to
@@ -2349,8 +2349,7 @@ $ heki check --output-format-json-schema generate-prompt
 - The prompt comes from the analysis `heki check` runs with the same options and configuration.
   The command writes no file and exits with 0 once the prompt is printed, also when a file could
   not be analyzed. A configuration error exits with 2, as for `heki check`.
-- It cannot be combined with `--fix`, `--diff`, `--watch`, `--update-baseline`, or
-  `--include-size-dependent`.
+- It cannot be combined with `--fix`, `--diff`, `--watch`, or `--update-baseline`.
 - `--output-format json` prints the same content as one object, and
   `--output-format-json-schema generate-prompt` prints its JSON Schema. Its `version` changes
   when a field is removed or changes meaning. Every other output format prints the Markdown
@@ -6301,8 +6300,8 @@ must prove.
 
 ```console
 $ heki check --diff                              # preview (exit code 1 when something would change)
-$ heki check --fix                               # apply safe, unconditional fixes
-$ heki check --fix --include-size-dependent      # also the proven-safe size-dependent rewrites
+$ heki check --fix                               # apply the safe fixes of the rules that run
+$ heki check --fix --extend-select OPT110        # also the proven-safe OPT110 rewrites
 $ heki check --fix --unsafe-fixes                # also the unsafe fixes
 ```
 
@@ -6316,12 +6315,17 @@ $ heki check --fix --unsafe-fixes                # also the unsafe fixes
 - The size-dependent rules (`OPT103`, `OPT110`, `OPT111`, `OPT120`, `OPT121`, `OPT130`) are
   opt-in: their rewrites are proven, but the loops they report were rarely large enough to matter
   ([Rule precision](https://heki.koxudaxi.dev/precision/#certifications)).
-- `--include-size-dependent` runs the size-dependent rules with a rewrite (`OPT110`, `OPT111`,
-  `OPT120`, `OPT121`, `OPT130`, but not `OPT103`, which has no rewrite), as if `extend-select`
-  named them. The flag alone changes no file: with `--fix` it applies their proven
-  rewrites in every function outside test code, which `relax-slowdown-in-tests = false` includes (with `--diff`, it shows them), also over a loop whose trip count
-  the data does not decide. After the fixes, the run lists their reports it could not rewrite, each with the obligation that
-  blocks it.
+- `--fix` applies the safe fixes of every rule that runs. Selecting a size-dependent rule with a
+  rewrite (`OPT110`, `OPT111`, `OPT120`, `OPT121`, `OPT130`, but not `OPT103`, which has no
+  rewrite) is the call that its rewrites pay off: with `--fix` its proven rewrites apply in every
+  function outside test code, which `relax-slowdown-in-tests = false` includes (with `--diff`,
+  they are shown), also over a loop whose trip count the data does not decide. A report whose
+  rewrite is not proven has no fix and stays as it is. After the fixes, the run lists their
+  reports it could not rewrite, each with the obligation that blocks it.
+- [`lint.unfixable`](https://heki.koxudaxi.dev/configuration/#rule-selection-toolhekilint) names rules whose fixes
+  `--fix`, `--diff`, and `--unsafe-fixes` leave out, as Ruff's `unfixable` does: their reports are
+  still shown, and the language server still offers the fixes. Select a size-dependent rule and
+  list it there to read its reports without rewriting the code.
 - An unsafe fix may change what the program does, and applies only with `--unsafe-fixes`. One
   rule has one: a [`MUT118`](https://heki.koxudaxi.dev/rules/sentinel-lost-in-deepcopy/) report for a Python 3.15
   target replaces the `object()` sentinel with `sentinel("NAME")`, whose type, repr, and
@@ -6371,7 +6375,7 @@ containers can differ in it.
 | Profitability | Rules | Certainty | Applied by |
 | ------------- | ----- | --------- | ---------- |
 | Unconditional (faster from the first iteration) | `OPT101`, `OPT102` | exact (the proven reports) | `heki check --fix` |
-| Size-dependent | `OPT110`, `OPT111`, `OPT120`, `OPT121`, `OPT130` (opt-in) | exact (the proven reports over a loop the data sizes) | `heki check --fix --include-size-dependent` |
+| Size-dependent | `OPT110`, `OPT111`, `OPT120`, `OPT121`, `OPT130` (opt-in) | exact (the proven reports over a loop the data sizes) | `heki check --fix` with the rule selected |
 | Size-dependent, no rewrite | `OPT103` (opt-in), `OPT112`, `OPT113` | `OPT103` exact (the proven reports over a loop the data sizes), `OPT113` exact (its exact tier; a join on `==` or on `in` against the inner item), `OPT112` heuristic | none: suggestion only |
 
 ### When the size is fixed
@@ -6440,7 +6444,7 @@ A `collections.deque` rewrite (`OPT120`, `OPT121`) also rewrites the variable's 
 adds the import:
 
 ```console
-$ heki check --diff --include-size-dependent jobs.py
+$ heki check --diff --extend-select OPT120,OPT121 jobs.py
 --- a/jobs.py
 +++ b/jobs.py
 @@ -1,13 +1,14 @@
@@ -7445,6 +7449,7 @@ of PATHS, prints that report byte for byte without analyzing the project. It loo
 | `heuristic` | `false` | Whether the rules that run without their code or name being selected also show their heuristic reports (an `OPT` report whose rewrite is not proven). It runs no other rule. `--heuristic` and `--no-heuristic` override it. |
 | `fail-on` | `"error"` | The least severity whose reports make `heki check` (and `--watch`) exit with code 1: `"error"`, or `"warning"` to fail on warnings too. A heuristic report is a warning unless `lint.severity` sets its rule's severity, or the configuration makes it fail (`lint.fail`, or a contract with `fail = true`), in which case it is an `error`. It can be wrong about the code, so otherwise it does not fail the run at `"error"`. Warnings are reported either way, and the language server shows them. `--fail-on` overrides it. A report of a contract with [`fail = true`](https://heki.koxudaxi.dev/contracts/#failing-on-a-contract) fails the run at either value. |
 | `fail` | `[]` | Rules whose reports fail `heki check` (and `--watch`) with exit code 1 whatever their tier, named as `select` names them (`["IMP101", "EFF"]`). A rule that is not selected reports nothing, so nothing fails on it. Like [`fail = true`](https://heki.koxudaxi.dev/contracts/#failing-on-a-contract) on a contract, it makes the severity of those reports `error` (a heuristic one shows `[error, heuristic]`) and leaves `fail-on` and the tiers as they are, and a report a [baseline](https://heki.koxudaxi.dev/adoption/#ratchet-baselines) records or an inline [suppression](https://heki.koxudaxi.dev/configuration/#inline-suppressions) hides does not fail the run. An unknown rule is a configuration error. |
+| `unfixable` | `[]` | Rules whose fixes `heki check --fix`, `--diff`, and `--unsafe-fixes` do not apply, named as `ignore` names them (a prefix covers every rule it matches). Their reports are still shown, and the language server still offers their fixes as code actions. Selecting a [size-dependent](https://heki.koxudaxi.dev/fixes/#profitability) rule (`OPT110`) and listing it here shows its reports and leaves the code as it is. An unknown rule is a configuration error. |
 | `report-unused-suppressions` | `false` | Report the codes of suppression comments that suppressed no report, the baseline entries that matched none, and the exempting decorators that hid none. See [Unused suppressions](https://heki.koxudaxi.dev/configuration/#unused-suppressions). |
 | `require-suppression-codes` | `false` | Report the `# heki: ignore` comments that name no rule. See [Suppressions that name no rule](https://heki.koxudaxi.dev/configuration/#suppressions-that-name-no-rule). |
 | `inline-suppressions` | `"allow"` | `"report"`: every comment that suppresses heki rules is reported, so that the exceptions stay in the baseline. See [Reporting every inline suppression](https://heki.koxudaxi.dev/configuration/#reporting-every-inline-suppression). |
@@ -7477,9 +7482,6 @@ of PATHS, prints that report byte for byte without analyzing the project. It loo
   `IMP104`, `IMP105`, `IMP106`, `IMP301`, `IMP302`, `MUT101`, `MUT103`, `MUT106`, `MUT107`, `MUT108`,
   `MUT111`, `MUT112`, `MUT113`, `MUT115`, `MUT118`, `MUT120`, `MUT121`, `OPT103`, `OPT110`, `OPT111`, `OPT112`, `OPT120`,
   `OPT121`, `OPT130`): they need their exact code or name. In `ignore`, a prefix covers every rule it matches.
-- `heki check --include-size-dependent` also runs the opt-in rules whose size-dependent rewrites
-  it applies (`OPT110`, `OPT111`, `OPT120`, `OPT121`, `OPT130`), as if `--extend-select` named
-  them; `ignore` still removes them.
 - The command line wins: `--select` replaces `select`, `--extend-select` and `--ignore` add to the
   configured lists, and `--heuristic` / `--no-heuristic` replace `heuristic`.
 
@@ -7877,8 +7879,7 @@ heki has 65 rules in four families. A rule is exact when it reports only what it
 
 ## Legend
 
-- 🛠️ The fix is applied by `heki check --fix` when heki proves it safe.
-- 🔧 A proven-safe rewrite applied only with `--fix --include-size-dependent` (it can be slower for tiny inputs).
+- 🛠️ The fix is applied by `heki check --fix` when heki proves it safe. The fix of a size-dependent rule (it can be slower for tiny inputs) applies once the rule is selected.
 - ≈ Heuristic rule: a report can be wrong about the code. Every output labels its reports `heuristic`.
 - 🔌 Opt-in rule.
 - 📜 Contract rule: it reports only what a declared contract asks for.
@@ -7960,13 +7961,13 @@ Quadratic patterns heki can rewrite, each proven safe by the alias analysis befo
 | OPT101 | [list-quadratic-concat](https://heki.koxudaxi.dev/rules/list-quadratic-concat/) | Unconditionally profitable `list` quadratic concatenation (`x = x + [e]` -> `x.append(e)`). | 🛠️ |
 | OPT102 | [set-dict-quadratic-merge](https://heki.koxudaxi.dev/rules/set-dict-quadratic-merge/) | Unconditionally profitable `set`/`dict` quadratic merge (`{**d, ...}` with `d` first). | 🛠️ |
 | OPT103 | [immutable-quadratic-concat](https://heki.koxudaxi.dev/rules/immutable-quadratic-concat/) | Size-dependent immutable quadratic accumulation (`bytes`/`tuple`/attr `str`). | 🔌 |
-| OPT110 | [loop-linear-membership](https://heki.koxudaxi.dev/rules/loop-linear-membership/) | Size-dependent `e in lst` inside a loop -> hoist `set` outside loop. | 🔧 🔌 |
-| OPT111 | [loop-linear-dedup](https://heki.koxudaxi.dev/rules/loop-linear-dedup/) | Size-dependent `if v not in seen: seen.append(v)` -> auxiliary `set`. | 🔧 🔌 |
+| OPT110 | [loop-linear-membership](https://heki.koxudaxi.dev/rules/loop-linear-membership/) | Size-dependent `e in lst` inside a loop -> hoist `set` outside loop. | 🛠️ 🔌 |
+| OPT111 | [loop-linear-dedup](https://heki.koxudaxi.dev/rules/loop-linear-dedup/) | Size-dependent `if v not in seen: seen.append(v)` -> auxiliary `set`. | 🛠️ 🔌 |
 | OPT112 | [loop-linear-list-lookup](https://heki.koxudaxi.dev/rules/loop-linear-list-lookup/) | Size-dependent `list.index` / `list.remove` / `list.count` inside a loop (repeated linear scans). | ≈ 🔌 |
 | OPT113 | [nested-loop-equijoin](https://heki.koxudaxi.dev/rules/nested-loop-equijoin/) | Size-dependent nested-loop equi-join (`for a in A: for b in B: if a.k == b.k`) -> `dict` index. |  |
-| OPT120 | [list-front-pop](https://heki.koxudaxi.dev/rules/list-front-pop/) | Size-dependent `q.pop(0)` / `del q[0]` / `q = q[1:]` -> `collections.deque`. | 🔧 🔌 |
-| OPT121 | [list-front-insert](https://heki.koxudaxi.dev/rules/list-front-insert/) | Size-dependent `q.insert(0, v)` -> `collections.deque`. | 🔧 🔌 |
-| OPT130 | [loop-invariant-container-rebuild](https://heki.koxudaxi.dev/rules/loop-invariant-container-rebuild/) | Size-dependent loop-invariant container reconstruction (`e in set(keys)`). | 🔧 🔌 |
+| OPT120 | [list-front-pop](https://heki.koxudaxi.dev/rules/list-front-pop/) | Size-dependent `q.pop(0)` / `del q[0]` / `q = q[1:]` -> `collections.deque`. | 🛠️ 🔌 |
+| OPT121 | [list-front-insert](https://heki.koxudaxi.dev/rules/list-front-insert/) | Size-dependent `q.insert(0, v)` -> `collections.deque`. | 🛠️ 🔌 |
+| OPT130 | [loop-invariant-container-rebuild](https://heki.koxudaxi.dev/rules/loop-invariant-container-rebuild/) | Size-dependent loop-invariant container reconstruction (`e in set(keys)`). | 🛠️ 🔌 |
 
 ## Imports (IMP)
 
@@ -8079,10 +8080,7 @@ Arguments:
 
 Options:
       --fix
-          Apply `safe` + `unconditional` fixes (`OPT101`/`OPT102`)
-
-      --include-size-dependent
-          Also run the opt-in rules with a `size-dependent` rewrite (`OPT110`, `OPT111`, `OPT120`, `OPT121`, `OPT130`), as if `--extend-select` named them, and with `--fix` or `--diff` apply their proven-safe rewrites, in every function
+          Apply the safe fixes of the rules that run: `OPT101`/`OPT102`, and the size-dependent rewrites of the opt-in rules a selection names (`OPT110`, `OPT111`, `OPT120`, `OPT121`, `OPT130`). `lint.unfixable` keeps the rules it names out
 
       --unsafe-fixes
           With `--fix` or `--diff`, also apply the unsafe fixes, which change what the program does in a way the rule's page states (`MUT118`)

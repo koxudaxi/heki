@@ -2,7 +2,7 @@
 
 # loop-linear-dedup (OPT111)
 
-Family: Complexity Rewrites (OPT) · Exact · Opt-in · Severity `warning` (slower code) · Proven-safe suggestion (`--fix --include-size-dependent`)
+Family: Complexity Rewrites (OPT) · Exact · Opt-in · Severity `warning` (slower code) · Safe fix (`--fix`), pays off with size
 
 Size-dependent `if v not in seen: seen.append(v)` -> auxiliary `set`.
 
@@ -10,8 +10,8 @@ Size-dependent `if v not in seen: seen.append(v)` -> auxiliary `set`.
 Checks the de-duplication idiom `if v not in seen: seen.append(v)` inside a loop and suggests
 keeping an auxiliary `set` next to the list.
 
-Opt-in and size-dependent: it runs when `extend-select` names it or with
-`--include-size-dependent`, which also applies its proven rewrites with `--fix`.
+Opt-in and size-dependent: it runs when `extend-select` names it, and `--fix` then applies its
+proven rewrites (`lint.unfixable` keeps them out).
 
 ## What a report states
 

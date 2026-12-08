@@ -2,7 +2,7 @@
 
 # list-front-insert (OPT121)
 
-Family: Complexity Rewrites (OPT) · Exact · Opt-in · Severity `warning` (slower code) · Proven-safe suggestion (`--fix --include-size-dependent`)
+Family: Complexity Rewrites (OPT) · Exact · Opt-in · Severity `warning` (slower code) · Safe fix (`--fix`), pays off with size
 
 Size-dependent `q.insert(0, v)` -> `collections.deque`.
 
@@ -10,8 +10,8 @@ Size-dependent `q.insert(0, v)` -> `collections.deque`.
 Checks loops that insert at the front of a list, `q.insert(0, v)`, and suggests a
 `collections.deque` with `appendleft(v)`.
 
-Opt-in and size-dependent: it runs when `extend-select` names it or with
-`--include-size-dependent`, which also applies its proven rewrites with `--fix`. A list rebuilt
+Opt-in and size-dependent: it runs when `extend-select` names it, and `--fix` then applies its
+proven rewrites (`lint.unfixable` keeps them out). A list rebuilt
 in every iteration of the loop is not reported: its front insert costs no more than building it.
 
 ## What a report states

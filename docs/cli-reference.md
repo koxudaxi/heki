@@ -90,10 +90,7 @@ Arguments:
 
 Options:
       --fix
-          Apply `safe` + `unconditional` fixes (`OPT101`/`OPT102`)
-
-      --include-size-dependent
-          Also run the opt-in rules with a `size-dependent` rewrite (`OPT110`, `OPT111`, `OPT120`, `OPT121`, `OPT130`), as if `--extend-select` named them, and with `--fix` or `--diff` apply their proven-safe rewrites, in every function
+          Apply the safe fixes of the rules that run: `OPT101`/`OPT102`, and the size-dependent rewrites of the opt-in rules a selection names (`OPT110`, `OPT111`, `OPT120`, `OPT121`, `OPT130`). `lint.unfixable` keeps the rules it names out
 
       --unsafe-fixes
           With `--fix` or `--diff`, also apply the unsafe fixes, which change what the program does in a way the rule's page states (`MUT118`)
