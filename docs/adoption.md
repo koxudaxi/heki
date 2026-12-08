@@ -197,6 +197,39 @@ fail = true
 [The whole setup, end to end](coding-agents.md#the-whole-setup-end-to-end) adds the GitHub Actions
 workflow that compares a pull request with its base branch, the Stop hook, and the skill.
 
+### Stop new calls of a legacy API
+
+A coding agent copies the calls it sees in the code around it. To retire an API, let no function call
+it, name the replacement in the message, and record the calls that exist today in the baseline:
+
+```toml
+# heki.toml
+baseline = "heki-baseline.toml"
+
+[[call-owners]]
+targets = ["app.legacy.fetch_user", "datetime.datetime.utcnow"]
+allowed-callers = []
+message = "call app.users.get_user instead, and datetime.now(timezone.utc) for the time"
+fail = true
+```
+
+```console
+$ uvx heki==0.24.0 check --update-baseline   # record the calls that exist today
+```
+
+- `allowed-callers = []` lets no function call the targets. A target can be a function of the project
+  or of a library.
+- The `message` is the help of every report. Name the replacement, so that the agent writes it
+  instead.
+- `fail = true` makes a new call fail the run. Contract reports are heuristic and do not fail it
+  otherwise.
+- The baseline records each function that calls a target today. A new call fails `heki check`, also
+  one more call in a function the baseline holds. Removing an old call passes, and the next
+  `--update-baseline` shrinks the entry. Set [`baseline-exact`](#exact-baselines) to make that
+  update required.
+- A call in a module body counts. A function handed on without a call (`{"user": fetch_user}`)
+  counts only with `references = "calls"`.
+
 ## Ratchet baselines
 
 A Ratchet baseline records the findings you have today and fails only on new ones:

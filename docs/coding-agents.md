@@ -275,6 +275,9 @@ caller, or import into an `allowed-*` list, writes today's debt into the archite
 wall the team wants, and record what already crosses it in a [Ratchet baseline](adoption.md#ratchet-baselines),
 so that the old violations can only shrink and a new one fails at once.
 
+To stop agents from copying a legacy API into new code, see
+[Stop new calls of a legacy API](adoption.md#stop-new-calls-of-a-legacy-api).
+
 1. The agent inspects the code with `heki recommend`, `heki inspect`, and `heki inspect
    --imports`.
 2. It proposes a thin ideal wall in `heki.toml`, with `fail = true` on each table and a `message` that
