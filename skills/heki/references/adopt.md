@@ -36,9 +36,10 @@ with them, and wait for the user's answer again:
 $ heki init --yes --contracts commented --agents-md --skill claude-code --dry-run
 ```
 
-Leave out `--skill` when the project has the skill already, and `--agents-md` when the user wants
-no heki section, in the preview as well. Then run the command the user approved, without
-`--dry-run`.
+Leave out `--skill` when the project has the skill of the agent it names already
+(`.claude/skills/heki/` for Claude Code, `.agents/skills/heki/` for Codex), and `--agents-md` when
+the user wants no heki section, in the preview as well. Then run the command the user approved,
+without `--dry-run`.
 
 A test that needs the state a contract keeps reads it through the functions the contract allows.
 Adding a test module to a contract's allowed list is the user's decision, not yours.
