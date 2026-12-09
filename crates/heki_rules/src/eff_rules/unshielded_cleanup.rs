@@ -45,16 +45,17 @@ const CANCELLED_CLASS_CALL: &str = "anyio.get_cancelled_exc_class";
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Cleanup {
     Finally,
-    Handler,
+    /// An `except` clause, by its keyword (`except`, `except*`).
+    Handler(&'static str),
     Aexit,
 }
 
 impl Cleanup {
-    fn phrase(self) -> &'static str {
+    fn phrase(self) -> String {
         match self {
-            Self::Finally => "a `finally` body",
-            Self::Handler => "an `except` clause taking the cancellation",
-            Self::Aexit => "`__aexit__`",
+            Self::Finally => "a `finally` body".to_owned(),
+            Self::Handler(keyword) => format!("an `{keyword}` clause taking the cancellation"),
+            Self::Aexit => "`__aexit__`".to_owned(),
         }
     }
 }
@@ -196,7 +197,7 @@ fn cleanups_of(f: &IrFunction, tcx: &TypeCtx<'_>, decls: &ProjectDecls) -> Vec<(
             let takes = takes_cancellation(&shape, tcx, decls, clause);
             match takes {
                 Takes::Yes => {
-                    out.push((clause.span, Cleanup::Handler));
+                    out.push((clause.span, Cleanup::Handler(clause.keyword())));
                     break;
                 }
                 Takes::Unknown => break,

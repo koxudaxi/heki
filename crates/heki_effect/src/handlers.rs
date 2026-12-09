@@ -28,13 +28,14 @@ pub enum Takes {
 
 /// One `except` clause of a `try`: the block testing its classes, the block its body starts in
 /// (with the `CatchException`), its classes (none for a bare `except`), the
-/// variable it binds the exception to, and its span.
+/// variable it binds the exception to, whether it is an `except*` clause, and its span.
 #[derive(Debug, Clone, Copy)]
 pub struct Clause<'f> {
     pub test: BlockId,
     pub body: BlockId,
     pub types: Option<&'f CaughtTypes>,
     pub caught: Option<VarId>,
+    pub is_star: bool,
     pub span: Span,
 }
 
@@ -44,15 +45,25 @@ impl<'f> Clause<'f> {
     pub fn at(f: &'f IrFunction, test: BlockId, body: BlockId) -> Option<Self> {
         let inst = f.block(body).insts.first()?;
         match &inst.kind {
-            InstKind::CatchException { dst, exc_types } => Some(Self {
+            InstKind::CatchException {
+                dst,
+                exc_types,
+                is_star,
+            } => Some(Self {
                 test,
                 body,
                 types: exc_types.as_ref(),
                 caught: *dst,
+                is_star: *is_star,
                 span: inst.span,
             }),
             _ => None,
         }
+    }
+
+    /// The keyword the clause is written with, for messages.
+    pub fn keyword(&self) -> &'static str {
+        if self.is_star { "except*" } else { "except" }
     }
 
     /// The classes the clause is written with, by their dotted names as written (`None` for one

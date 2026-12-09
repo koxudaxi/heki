@@ -1161,7 +1161,10 @@ fn report(
         chain,
     } = finding;
     let (handler, classes) = match clause.types {
-        Some(types) => (format!("`except {}`", types.text), types.text.as_str()),
+        Some(types) => (
+            format!("`{} {}`", clause.keyword(), types.text),
+            types.text.as_str(),
+        ),
         None => ("the bare `except`".to_owned(), "bare"),
     };
     let own_cycle = cx
@@ -1214,9 +1217,10 @@ fn report(
         format!(
             "{handler} takes the `RecursionError` {recursion} can raise, and no path through it raises, so `{function}` goes on with a value instead of the error"
         ),
-        Some(
-            "let `RecursionError` through (`except RecursionError: raise` before this clause), or catch only the errors the `try` body is expected to raise".to_owned(),
-        ),
+        Some(format!(
+            "let `RecursionError` through (`{} RecursionError: raise` before this clause), or catch only the errors the `try` body is expected to raise",
+            clause.keyword()
+        )),
         &[],
     )
         .expect("`run` checked that EFF114 runs on the unit");

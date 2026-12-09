@@ -830,6 +830,20 @@ fn a_report_names_the_clause_the_recursion_and_the_call_in_the_try_body() {
             .starts_with("the bare `except` takes")
     );
     assert_eq!(at(&diags, "pkg/shapes.py", 24)["target"], "bare->depth");
+    // An `except*` clause is named as written, and the help lets the error through in one.
+    let starred = at(&diags, "pkg/shapes.py", 283);
+    assert!(
+        starred["message"]
+            .as_str()
+            .unwrap()
+            .starts_with("`except* Exception` takes")
+    );
+    assert!(
+        starred["help"]
+            .as_str()
+            .unwrap()
+            .contains("(`except* RecursionError: raise` before this clause)")
+    );
     // Another module's function on the cycle.
     assert!(
         at(&diags, "pkg/cycle_a.py", 11)["message"]
