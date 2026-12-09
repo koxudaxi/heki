@@ -1691,21 +1691,46 @@ fn the_option_needs_recommend_and_an_existing_configuration_needs_force() {
 #[test]
 fn a_contract_short_of_high_confidence_or_under_a_proposed_src_stays_commented_out() {
     // A report the trial finds under an inline suppression may be a crossing: the contract is of
-    // medium confidence.
+    // medium confidence. It stays commented out above the contract of high confidence enabled
+    // beside it, and the summary says where the other keys are.
     let p = sample_service("init_contracts_suppressed");
     p.write("app/util.py", "def push(xs: list[str], x: str) -> None:\n    xs.append(x)\n")
         .write(
             "app/admin.py",
             "from app.models import Order\nfrom app.util import push\n\n\n\
              def sneak(order: Order) -> None:\n    push(order.items, \"x\")  # heki: ignore[MUT201]\n",
+        )
+        .write(
+            "app/meter.py",
+            "class Meter:\n    def __init__(self) -> None:\n        self._ticks = 0\n\n\
+             \x20   def ticks(self) -> int:\n        return self._ticks\n",
         );
+    for function in ["first", "second"] {
+        p.write(
+            &format!("app/{function}.py"),
+            &format!(
+                "from app.meter import Meter\n\n\ndef {function}() -> int:\n    return Meter().ticks()\n"
+            ),
+        );
+    }
     let (code, _, stderr) = p.heki(&["init", "--yes", "--contracts", "high"]);
     assert_eq!(code, 0, "{stderr}");
     let text = p.read("heki.toml");
+    let (commented, enabled) = text.split_once(ENABLED).expect(&text);
     assert!(
-        text.contains("\n# [[write-owners]]\n") && !text.contains(ENABLED),
+        commented.contains("\n# [[write-owners]]\n# name = \"Order.* writers\"\n"),
         "{text}"
     );
+    assert!(
+        enabled.starts_with("[[read-owners]]\nname = \"Meter._* readers\"\n"),
+        "{text}"
+    );
+    assert!(!enabled.contains("write-owners"), "{text}");
+    assert!(
+        stderr.contains("\nheki.toml enables the 1 contract(s) the code keeps with high confidence (1 read-owners), with `fail = true`: heki check fails on a change that breaks one. Look over them before you commit heki.toml.\nheki.toml holds the other keys heki recommend proposes, commented out: review them (`heki recommend` shows the evidence of each) and remove the `#` of those you keep.\n"),
+        "{stderr}"
+    );
+    assert_eq!(concise(&p), (0, String::new()));
 
     // The block proposes `src`, and names its contracts as under it: none is enabled while the
     // configuration sets `src` commented out, and the summary says why.
