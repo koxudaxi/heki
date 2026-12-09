@@ -1347,6 +1347,356 @@ def eff116(sc, strip):
     _add_inputs(sc, entry, lambda k: [])
 
 
+# ---------------------------------------------------------------------------------------------
+# IMP102 and IMP104: whole projects, run by an import in a fresh interpreter (`import_runs.py`)
+# ---------------------------------------------------------------------------------------------
+class ImportProgram:
+    """The files of a program of an import rule and the run that shows its claim. The run
+    imports `entry` in a fresh interpreter: with `roots` (directories of the project) first on
+    `sys.path`, or, with `roots` None, from the wheel the project builds (which installs the
+    files below the source root `source_root`), or not at all when the project builds no
+    distribution. `fails_at` is where that import raises as the program is built (`[path,
+    line]`, the path relative to the project or to the installed files), None when it
+    completes."""
+
+    def __init__(self, files, entry, roots=None, fails_at=None, source_root="", builds=False):
+        self.files = files
+        self.entry = entry
+        self.roots = roots
+        self.fails_at = fails_at
+        self.source_root = source_root
+        self.builds = builds
+
+    def run(self):
+        return {
+            "entry": self.entry,
+            "roots": self.roots,
+            "fails_at": self.fails_at,
+            "source_root": self.source_root,
+            "builds": self.builds,
+        }
+
+
+def _module(*chunks):
+    """Module text: `chunks` (lists of lines) apart by two blank lines."""
+    return "\n\n\n".join("\n".join(c) for c in chunks if c) + "\n"
+
+
+def _line_of(text, statement):
+    """The line of `text` holding `statement`, indented or not."""
+    return next(i for i, line in enumerate(text.splitlines(), 1) if line.strip() == statement)
+
+
+def _project_table(name, build=None):
+    """A `pyproject.toml` naming the project `name`, with the `[build-system]` table `build` gives
+    (requirement, backend)."""
+    table = ""
+    if build:
+        table = f'[build-system]\nrequires = ["{build[0]}"]\nbuild-backend = "{build[1]}"\n\n'
+    return table + f'[project]\nname = "{name}"\nversion = "0"\ndescription = "A generated project."\n'
+
+
+# The ways `imp102` strips each premise of its claim. Each makes the premise false: the import
+# of the module named first completes (an import system table, a binding, a handler, or a load
+# heki does not follow), except for "Installed names" and "Spelled names", whose run under
+# heki's names still fails: those premises say whether a run names the modules as heki does,
+# which no run under heki's names shows. "Installed names" is stripped in a distribution,
+# "Spelled names" in an application (a project without packaging metadata).
+IMP102_WAYS = {
+    "Chain": ["in-function", "on-branch", "failing-in-function"],
+    "Not loaded before": ["package-branch"],
+    "No ImportError handler": ["at-statement", "on-chain", "suppress", "exception"],
+    "Not a submodule": ["submodule", "dunder"],
+    "Not bound yet": ["defined-first", "branch-bound", "star", "getattr", "globals", "global-function"],
+    "Not bound elsewhere": ["attribute", "setattr"],
+    "Nothing else loads the cycle": ["unseen", "unseen-handled", "loader-function"],
+    "Installed names": ["example-tree", "unnamed"],
+    "Spelled names": ["relative-only", "test-module", "short-name", "second-directory"],
+    "No dynamic loading": ["sys-modules", "sys-modules-update"],
+}
+
+
+def _hop(rng, pkg, target, relative, absolute_only=False):
+    """An import of the module `target` of the package `pkg` that loads it: its helper, the
+    module, or the module from its package, by an absolute or a relative name. With `relative`
+    None, by a relative name only (an `import` statement has none, so it imports the helper)."""
+    form = "from-name" if absolute_only else rng.choice(["from-name", "import", "from-package"])
+    if relative is None:
+        relative = True
+        form = "from-name" if form == "import" else form
+    if form == "import":
+        return f"import {pkg}.{target}"
+    if form == "from-package":
+        return f"from . import {target}" if relative else f"from {pkg} import {target}"
+    return f"from .{target} import helper_{target}" if relative else f"from {pkg}.{target} import helper_{target}"
+
+
+def imp102(rng, strip):
+    """A ring of two or three modules of a package, each importing the next while it loads:
+    importing the first one first fails where the last one imports the first one's helper, which
+    it has not bound yet. The others bind their helper before their import, so importing them
+    first completes. The project is a distribution, or an application without packaging
+    metadata, whose own absolute imports name the package."""
+    way = rng.choice(IMP102_WAYS[strip]) if strip else None
+    size = rng.choice([2, 3])
+    names = [f"m{i}" for i in range(size)]
+    head, last = names[0], names[-1]
+    pkg = rng.choice(["app", "app", "app.core"])
+    src = "src" if rng.random() < 0.3 else ""
+    project = "app"
+    application = strip == "Spelled names" or (strip != "Installed names" and rng.random() < 0.4)
+    if way == "example-tree":
+        pkg, src = "examples.demo", ""
+    elif way == "unnamed":
+        project, src = "toolkit", ""
+    elif way == "test-module":
+        pkg = "tests"
+    elif way == "second-directory":
+        pkg = "lib.app"
+    if application:
+        src = ""
+    base = "/".join(filter(None, [src, *pkg.split(".")]))
+    files = {}
+    if not application:
+        files["pyproject.toml"] = _project_table(project, ("setuptools>=61", "setuptools.build_meta") if rng.random() < 0.5 else None)
+    for depth in range(1, len(pkg.split(".")) + 1):
+        package = "/".join(filter(None, [src, *pkg.split(".")[:depth]]))
+        files[f"{package}/__init__.py"] = ""
+    init = f"{base}/__init__.py"
+    relative = {name: rng.random() < 0.3 for name in names}
+    if way == "relative-only":
+        # No import of the project names the package: every import of the ring is relative
+        # (`None`: never `import pkg.m`), and no script imports it.
+        relative = dict.fromkeys(names, None)
+    elif application and rng.random() < 0.5:
+        # A script at the root names the package, whatever the ring spells.
+        files["main.py"] = _module([f"from {pkg} import {head}"])
+    elif application and all(relative.values()):
+        relative[last] = False
+    # The import the first module is paused at: absolute in a package `__init__.py`, whose
+    # relative names are its own.
+    paused = _hop(rng, pkg, names[1], relative[head] and way != "submodule", absolute_only=way == "submodule")
+    failing = f"from {'.' if relative[last] is not False else pkg + '.'}{head} import helper_{head}"
+    helper = [f"def helper_{head}():", "    return 0"]
+    head_chunks = []
+    imports = []
+    if way in ("in-function", "on-branch"):
+        imports.append("import os")
+        header = "def load():" if way == "in-function" else 'if os.environ.get("APP_LOAD"):'
+        head_chunks.append(block(header, [paused]))
+    elif way == "on-chain":
+        head_chunks.append(block("try:", [paused]) + block("except ImportError:", ["pass"]))
+    else:
+        head_chunks.append([paused])
+    if way == "defined-first":
+        head_chunks.insert(0, helper)
+    elif way == "branch-bound":
+        imports.append("import os")
+        head_chunks.insert(0, block('if not os.environ.get("APP_SKIP_BIND"):', [f"helper_{head} = len"]))
+    elif way == "star":
+        files[f"{base}/common.py"] = _module(helper)
+        head_chunks.insert(0, [f"from {pkg}.common import *"])
+    elif way == "getattr":
+        head_chunks.insert(0, block("def __getattr__(name):", ["return len"]))
+    elif way == "globals":
+        head_chunks.insert(0, [f'globals()["helper_{head}"] = len'])
+    elif way == "global-function":
+        head_chunks.insert(0, block("def setup():", [f"global helper_{head}", f"helper_{head} = len"]) + ["", "", "setup()"])
+    head_text = _module(imports, *head_chunks, helper)
+    if way == "submodule":
+        files[f"{base}/{head}/__init__.py"] = head_text
+        files[f"{base}/{head}/helper_{head}.py"] = "VALUE = 0\n"
+    else:
+        files[f"{base}/{head}.py"] = head_text
+    for i, name in enumerate(names[1:-1], 1):
+        own = [f"def helper_{name}():", f"    return {i}"]
+        files[f"{base}/{name}.py"] = _module(own, [_hop(rng, pkg, names[i + 1], relative[name])])
+    own = [f"def helper_{last}():", f"    return {size - 1}"]
+    statement = failing
+    uses = block(f"def uses_{head}():", [f"return helper_{head}()"])
+    before, imports = [], []
+    if way == "dunder":
+        statement = f"from {pkg}.{head} import __name__ as {head}_name"
+        uses = block(f"def uses_{head}():", [f"return {head}_name"])
+    if way == "failing-in-function":
+        failing_chunk = []
+        uses = block(f"def uses_{head}():", [statement, "", f"return helper_{head}()"])
+    elif way in ("at-statement", "exception"):
+        caught = "ImportError" if way == "at-statement" else "Exception"
+        failing_chunk = block("try:", [statement]) + block(f"except {caught}:", [f"helper_{head} = None"])
+    elif way == "suppress":
+        imports.append("import contextlib")
+        failing_chunk = block("with contextlib.suppress(ImportError):", [statement])
+    else:
+        failing_chunk = [statement]
+    if way in ("attribute", "setattr"):
+        store = f"_{head}.helper_{head} = len" if way == "attribute" else f'setattr(_{head}, "helper_{head}", len)'
+        before = [f"import {pkg}.{head} as _{head}", "", store]
+    last_text = _module(imports, own, before, failing_chunk, uses)
+    files[f"{base}/{last}.py"] = last_text
+    init_chunks = []
+    if way == "package-branch":
+        init_chunks = [["import os"], block('if not os.environ.get("APP_LAZY"):', [f"from {pkg} import {names[1]}"])]
+    elif way in ("unseen", "unseen-handled"):
+        load = [f"from {pkg} import _speedups"]
+        if way == "unseen-handled":
+            load = block("try:", load) + block("except ImportError:", ["_speedups = None"])
+        init_chunks = [load]
+        # Built to a module without source before the run (`import_runs.py`), as a compiled
+        # extension is.
+        files[f"{base}/_speedups.pyx"] = _module([f"import {pkg}.{names[1]}"], ["FAST = 1"])
+    elif way == "loader-function":
+        files[f"{base}/loader.py"] = _module(block("def warm():", [f"import {pkg}.{names[1]}"]))
+        init_chunks = [[f"from {pkg}.loader import warm"], ["warm()"]]
+    elif way in ("sys-modules", "sys-modules-update"):
+        stand_in = f'_stand_in = types.ModuleType("{pkg}.{names[1]}")'
+        store = (
+            f'sys.modules["{pkg}.{names[1]}"] = _stand_in'
+            if way == "sys-modules"
+            else f'sys.modules.update({{"{pkg}.{names[1]}": _stand_in}})'
+        )
+        init_chunks = [["import sys", "import types"], [stand_in, f"_stand_in.helper_{names[1]} = len", store]]
+    if init_chunks:
+        files[init] = _module(*init_chunks)
+    if way == "short-name":
+        # A script in the package importing a module of the ring by its short name, which
+        # works when it runs from its own directory, and gives the file a second name.
+        files[f"{base}/run.py"] = _module([f"import {names[1]}"])
+    elif way == "second-directory":
+        # A tool naming the package from the directory holding it.
+        files["tools/report.py"] = _module([f"from app.{head} import helper_{head}"])
+    fails = strip in (None, "Installed names", "Spelled names")
+    fails_at = [f"{base}/{last}.py", _line_of(last_text, statement)] if fails else None
+    return ImportProgram(files, f"{pkg}.{head}", roots=[src], fails_at=fails_at)
+
+
+# The ways `imp104` strips each premise of its claim: the installed package imports the module,
+# or the import never runs on load, or the project builds no distribution. "No dynamic loading"
+# is stripped for a table that lists it.
+IMP104_WAYS = {
+    "Package code": ["no-metadata-src", "no-metadata-python"],
+    "Development code": ["find-ships", "listed", "setup-script", "hatch-force-include"],
+    "Module": ["by-name"],
+    "Runs on load": ["function", "branch", "main-guard"],
+    "No handler": ["module-not-found", "import-error", "suppress"],
+    "No dynamic loading": ["sys-modules"],
+}
+
+# The build backends whose shipped files heki reads, with the layouts each builds here: the
+# requirement, the backend, and the settings naming the package.
+IMP104_BACKENDS = {
+    "setuptools": ("setuptools>=61", "setuptools.build_meta"),
+    "setuptools-list": ("setuptools>=61", "setuptools.build_meta"),
+    "setuptools-find": ("setuptools>=61", "setuptools.build_meta"),
+    "hatch": ("hatchling", "hatchling.build"),
+    "uv": ("uv_build", "uv_build"),
+    "flit": ("flit_core>=3.4,<4", "flit_core.buildapi"),
+}
+
+
+def _backend_settings(backend, src):
+    """The settings of `backend` naming the package `app` in the layout (`src` or flat)."""
+    if backend == "setuptools-list":
+        return '\n[tool.setuptools]\npackages = ["app"]\n'
+    if backend == "setuptools-find":
+        return '\n[tool.setuptools.packages.find]\nwhere = ["src"]\n' if src else '\n[tool.setuptools.packages.find]\ninclude = ["app*"]\n'
+    if backend == "hatch" and not src:
+        return '\n[tool.hatch.build.targets.wheel]\npackages = ["app"]\n'
+    if backend == "uv" and not src:
+        return '\n[tool.uv.build-backend]\nmodule-root = ""\n'
+    return ""
+
+
+def imp104(rng, strip):
+    """A project distributing the package `app` whose module `app.report` imports development
+    code at its top: a test helper beside the package, or, in a src layout, a script outside the
+    source root. Importing `app.report` from the wheel the project builds raises
+    `ModuleNotFoundError` there."""
+    way = rng.choice(IMP104_WAYS[strip]) if strip else None
+    backend = rng.choice(list(IMP104_BACKENDS))
+    if way in ("find-ships", "listed", "setup-script"):
+        backend = "setuptools-find" if way == "find-ships" else "setuptools-list" if way == "listed" else "setuptools"
+    elif way == "hatch-force-include":
+        backend = "hatch"
+    src = "" if backend == "setuptools-list" or way in ("find-ships", "listed", "setup-script") else rng.choice(["", "src"])
+    if way == "no-metadata-src":
+        src = "src"
+    elif way == "no-metadata-python":
+        src = "python"
+    base = "/".join(filter(None, [src, "app"]))
+    # A test helper, or a script outside the source root, which only a src layout or
+    # `packages.find` leaves out of the package.
+    outside = src == "src" or backend == "setuptools-find"
+    dev = rng.choice(["tests.helpers", "scripts.tool"]) if outside and way != "find-ships" else "tests.helpers"
+    dev_package, dev_name = dev.split(".")
+    files = {
+        f"{base}/__init__.py": "",
+        f"{dev_package}/{dev_name}.py": _module(block("def make():", ["return 1"])),
+    }
+    if way in ("find-ships", "listed", "setup-script") or (dev_package == "tests" and rng.random() < 0.5):
+        files[f"{dev_package}/__init__.py"] = ""
+    if not way or not way.startswith("no-metadata"):
+        settings = _backend_settings(backend, src)
+        if way == "find-ships":
+            settings = '\n[tool.setuptools.packages.find]\nwhere = ["."]\n'
+        elif way == "listed":
+            settings = '\n[tool.setuptools]\npackages = ["app", "tests"]\n'
+        elif way == "hatch-force-include":
+            settings = '\n[tool.hatch.build.targets.wheel.force-include]\n"tests" = "tests"\n'
+            if not src:
+                settings = '\n[tool.hatch.build.targets.wheel]\npackages = ["app"]\n' + settings
+        files["pyproject.toml"] = _project_table("app", IMP104_BACKENDS[backend]) + settings
+    if way == "setup-script":
+        files["setup.py"] = _module(["from setuptools import find_packages, setup"], ["setup(packages=find_packages())"])
+    statement = rng.choice(
+        [f"from {dev} import make", f"import {dev}", f"from {dev_package} import {dev_name}"]
+    )
+    used = {f"from {dev} import make": "make()", f"import {dev}": f"{dev}.make()"}.get(statement, f"{dev_name}.make()")
+    imports, body = [], [statement]
+    if way == "by-name":
+        imports = ["import importlib", "import os"]
+        statement = 'helpers = importlib.import_module(os.environ.get("APP_HELPERS", "json"))'
+        body, used = [statement], "helpers"
+    elif way == "function":
+        body = []
+    elif way == "branch":
+        imports = ["import os"]
+        body = block('if os.environ.get("APP_DEV"):', [statement])
+    elif way == "main-guard":
+        body = []
+    elif way in ("module-not-found", "import-error"):
+        caught = "ModuleNotFoundError" if way == "module-not-found" else "ImportError"
+        body = block("try:", [statement]) + block(f"except {caught}:", ["pass"])
+    elif way == "suppress":
+        imports = ["import contextlib"]
+        body = block("with contextlib.suppress(ImportError):", [statement])
+    sample = block("def sample():", ([statement, ""] if way == "function" else []) + [f"return {used}"])
+    guard = block('if __name__ == "__main__":', [statement, "", f"print({used})"]) if way == "main-guard" else []
+    report_text = _module(imports, body, sample, guard)
+    files[f"{base}/report.py"] = report_text
+    if way == "sys-modules":
+        files[f"{base}/__init__.py"] = _module(
+            ["import sys", "import types"],
+            [
+                f'_helpers = types.ModuleType("{dev}")',
+                "_helpers.make = len",
+                f'sys.modules.setdefault("{dev_package}", types.ModuleType("{dev_package}"))',
+                f'sys.modules.setdefault("{dev}", _helpers)',
+            ],
+        )
+    builds = not (way or "").startswith("no-metadata")
+    # The wheel installs the module below the source root.
+    fails_at = ["app/report.py", _line_of(report_text, statement)] if strip is None else None
+    return ImportProgram(files, "app.report", fails_at=fails_at, source_root=src, builds=builds)
+
+
+IMPORT_BUILDERS = {"IMP102": imp102, "IMP104": imp104}
+
+# The rules whose programs the oracle makes only when `--table-rules` names them: they run
+# each program in fresh interpreters, and `IMP104` builds a wheel with the project's backend.
+ON_REQUEST = frozenset(IMPORT_BUILDERS)
+
+
 BUILDERS = {
     "EFF101": eff101,
     "EFF105": eff105,
@@ -1417,6 +1767,8 @@ STRIPS = {
         "Idle on a mismatch",
         "Same collection, same keys",
     ],
+    "IMP102": list(IMP102_WAYS),
+    "IMP104": list(IMP104_WAYS),
 }
 
 
@@ -1424,7 +1776,9 @@ RELEVANCE = {("MUT114", "Keyed"), ("OPT113", "Steps through inputs")}
 
 # The exact rules whose heuristic reports record the premises they leave open
 # (`heki dump-open-premises`). With a premise stripped, such a report has to name it among them.
-OPEN_PREMISE_RULES = frozenset({"EFF101", "EFF105", "EFF102", "EFF103", "DATA101", "MUT110", "MUT114", *OPT_PATTERNS, "OPT113"})
+OPEN_PREMISE_RULES = frozenset(
+    {"EFF101", "EFF105", "EFF102", "EFF103", "DATA101", "MUT110", "MUT114", *OPT_PATTERNS, "OPT113", *IMPORT_BUILDERS}
+)
 
 
 class TableError(Exception):
@@ -1457,6 +1811,14 @@ def generate(seed, table):
     code = rng.choice(rules)
     premises = table[code]
     strip = rng.choice([None, *premises])
+    if code in IMPORT_BUILDERS:
+        program = IMPORT_BUILDERS[code](rng, strip)
+        files = dict(program.files)
+        files["heki.toml"] = HEKI_TOML.format(rules=f'"{code}"')
+        project = Project(seed, files, [], [f"table:{code}"])
+        project.premise = {"rule": code, "stripped": strip, "premises": premises}
+        project.imports = program.run()
+        return project
     sc = _base_scenario(rng)
     BUILDERS[code](sc, strip)
     # After the builder: it may have asked for the container subclasses.
