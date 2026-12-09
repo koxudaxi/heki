@@ -133,9 +133,14 @@ fn the_proposed_keys_are_commented_out_and_hold_once_uncommented() {
         )),
         "{text}"
     );
+    // The table as `heki recommend` writes it, with its `message` and `fail = true`.
     assert!(
-        text.contains(
-            "\n# [[write-owners]]\n# name = \"Order.* writers\"\n# targets = [\"app.models:Order.*\"]\n"
+        text.ends_with(
+            "\n# [[write-owners]]\n# name = \"Order.* writers\"\n# targets = [\"app.models:Order.*\"]\n\
+             # allowed-writers = [\"app.store:*\"]\n# message = \"only the functions of \
+             `app.store:*` change these attributes after their object is constructed: change them \
+             there, or ask a maintainer to change this contract\"\n# unresolved = \"report\"\n\
+             # fail = true\n"
         ),
         "{text}"
     );
@@ -157,6 +162,31 @@ fn the_proposed_keys_are_commented_out_and_hold_once_uncommented() {
     let (code, stdout, stderr) = p.heki(&["check"]);
     assert_eq!((code, stdout.as_str()), (0, ""), "{stderr}");
     assert!(stderr.starts_with("Checked 4 file(s)"), "{stderr}");
+    // A change crossing the contract fails the run, with the table's message as its help.
+    p.write(
+        "app/agent_edit.py",
+        "from app.models import Order\n\n\ndef reset(order: Order) -> None:\n    order.items = []\n",
+    );
+    let (code, stdout, _) = p.heki(&["check", "--output-format", "json"]);
+    let reports: Vec<serde_json::Value> = serde_json::from_str(&stdout).unwrap();
+    assert_eq!(code, 1, "{stdout}");
+    assert_eq!(
+        (reports.iter())
+            .map(|d| (
+                &d["rule_code"],
+                &d["severity"],
+                d["help"].as_str().unwrap_or("")
+            ))
+            .collect::<Vec<_>>(),
+        [(
+            &serde_json::json!("MUT201"),
+            &serde_json::json!("error"),
+            "only the functions of `app.store:*` change these attributes after their object is \
+             constructed: change them there, or ask a maintainer to change this contract; allowed \
+             writers of `app.models.Order.items`: `app.store.add_item`"
+        )],
+        "{stdout}"
+    );
 }
 
 #[test]

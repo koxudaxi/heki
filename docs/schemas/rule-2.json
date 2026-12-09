@@ -131,7 +131,7 @@
       "additionalProperties": false,
       "properties": {
         "id": {
-          "description": "`<kind>.<name>`, stable while the feature is experimental (`rule.MUT101`).",
+          "description": "`<kind>.<name>`, stable while the feature is experimental (`rule.MUT111`).",
           "type": "string"
         },
         "kind": {
@@ -172,7 +172,7 @@
       "oneOf": [
         {
           "const": "rule",
-          "description": "A rule code (`MUT101`).",
+          "description": "A rule code (`MUT111`).",
           "type": "string"
         },
         {

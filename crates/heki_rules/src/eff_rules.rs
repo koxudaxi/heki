@@ -36,7 +36,8 @@ use heki_ir::walk::ReadLog as _;
 use heki_ir::walk::{self, Answer, Budget, FnShape, JoinMap, Or, Sparse, fixpoint};
 use heki_ir::{BlockId, Carries, InstKind, IrFunction, ItemOrigin, ItemSource, Must, Progress};
 use heki_kb::{
-    EcosystemEntry, EnvironmentAccess, EnvironmentWrite, ExecEffectKind, Nondeterminism, WaitKind,
+    EcosystemEntry, EffectiveEcosystemKb, EnvironmentAccess, EnvironmentWrite, ExecEffectKind,
+    Nondeterminism, WaitKind,
 };
 use rustc_hash::{FxHashMap, FxHashSet};
 use std::borrow::Cow;
@@ -1942,34 +1943,14 @@ impl<'r> Boundary<'r> {
         allows
     }
 
-    /// How `reads-environment` forbids `access`, if it does: a call or a read the ecosystem
-    /// catalog tags as one of the environment, an import of a module not established to be the
-    /// project's, or an import probe with `import-probes = "report"`.
+    /// How `reads-environment` forbids `access`, if it does ([`reads_environment`]).
     fn forbids_environment(
         &self,
         cx: &CheckContext<'_>,
         access: &ExternalAccess,
     ) -> Option<EnvironmentUse> {
-        let tagged = |kind| {
-            cx.kb
-                .lookup(&access.name)
-                .and_then(EcosystemEntry::environment_access)
-                == Some(kind)
-        };
         self.reads_environment?;
-        match access.kind {
-            AccessKind::Call => (tagged(EnvironmentAccess::Call)
-                || tagged(EnvironmentAccess::Import) && !access.imports_project_module)
-                .then_some(EnvironmentUse::Call),
-            AccessKind::Read => tagged(EnvironmentAccess::Read).then_some(EnvironmentUse::Read),
-            AccessKind::ImportProbe => self.import_probes.then_some(EnvironmentUse::ImportProbe),
-            // The catalog tags no write, and a project module's names are no environment.
-            AccessKind::Write(_)
-            | AccessKind::NamespaceRead(_)
-            | AccessKind::OwnGlobalRead
-            | AccessKind::NamespaceWrite(_)
-            | AccessKind::ModuleRead(_) => None,
-        }
+        reads_environment(cx.kb, access, self.import_probes)
     }
 
     /// How `writes-environment` forbids `access`, if it does: a call of a function the
@@ -2030,10 +2011,39 @@ enum AllowList {
     Reads,
 }
 
+/// How `access` reads the environment, as a boundary forbidding `reads-environment` forbids it:
+/// a call or a read the ecosystem catalog tags as one of the environment, an import of a module
+/// not established to be the project's, or, with `import_probes` (`import-probes = "report"`), an
+/// import probe.
+pub(crate) fn reads_environment(
+    kb: &EffectiveEcosystemKb,
+    access: &ExternalAccess,
+    import_probes: bool,
+) -> Option<EnvironmentUse> {
+    let tagged = |kind| {
+        kb.lookup(&access.name)
+            .and_then(EcosystemEntry::environment_access)
+            == Some(kind)
+    };
+    match access.kind {
+        AccessKind::Call => (tagged(EnvironmentAccess::Call)
+            || tagged(EnvironmentAccess::Import) && !access.imports_project_module)
+            .then_some(EnvironmentUse::Call),
+        AccessKind::Read => tagged(EnvironmentAccess::Read).then_some(EnvironmentUse::Read),
+        AccessKind::ImportProbe => import_probes.then_some(EnvironmentUse::ImportProbe),
+        // The catalog tags no write, and a project module's names are no environment.
+        AccessKind::Write(_)
+        | AccessKind::NamespaceRead(_)
+        | AccessKind::OwnGlobalRead
+        | AccessKind::NamespaceWrite(_)
+        | AccessKind::ModuleRead(_) => None,
+    }
+}
+
 /// What a forbidden access the ecosystem catalog tags (`reads-environment`,
 /// `writes-environment`, `nondeterminism`) does, as the report says it.
 #[derive(Clone, Copy)]
-enum EnvironmentUse {
+pub(crate) enum EnvironmentUse {
     Call,
     Read,
     ImportProbe,

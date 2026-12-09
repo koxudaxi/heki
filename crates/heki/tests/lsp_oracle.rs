@@ -16366,7 +16366,8 @@ const FAILING_A: &str = "import pkg.b\n\n\ndef helper_a():\n    return 1\n";
 /// of any import error around the failing import or around the import that leads to it,
 /// another module storing the name, and a function that may load the cycle called before the
 /// import each take the report away, and undoing them brings it back. A handler of a missing
-/// module takes nothing of it.
+/// module takes nothing of it, and neither does a switch of every import to a lazy one, which
+/// leaves the report's premise "No dynamic loading" open.
 #[test]
 fn lsp_diagnostics_equal_a_full_check_through_circular_imports() {
     let files = vec![
@@ -16481,6 +16482,16 @@ fn lsp_diagnostics_equal_a_full_check_through_circular_imports() {
             vec![save("pkg/loader.py", "def load():\n    pass\n")],
         )
         .present(&[("pkg/b.py", "IMP102")]),
+        Step::new(
+            "the package switches every import to a lazy one",
+            vec![save(
+                "pkg/__init__.py",
+                "import sys\n\nsys.set_lazy_imports(\"all\")\n",
+            )],
+        )
+        .present(&[("pkg/b.py", "IMP102")]),
+        Step::new("the switch goes", vec![save("pkg/__init__.py", "")])
+            .present(&[("pkg/b.py", "IMP102")]),
     ];
     run_steps(s, &steps);
 }
@@ -16497,7 +16508,9 @@ const DEPENDENCIES_CONFIG: &str = "[project]\nname = \"pkg\"\ndependencies = [\"
 /// The declarations decide them: moving a distribution into
 /// the dependencies, or `module-distributions` naming another one, takes the report away, and
 /// dependencies the build backend computes take every report away.
-/// `IMP104` follows the module an import names, which a deleted file no longer is.
+/// `IMP104` follows the module an import names, which a deleted file no longer is, and keeps
+/// its report when the package switches every import to a lazy one, which leaves its premise
+/// "No dynamic loading" open.
 #[test]
 fn lsp_diagnostics_equal_a_full_check_through_dependencies_at_import_time() {
     let files = vec![
@@ -16645,6 +16658,19 @@ fn lsp_diagnostics_equal_a_full_check_through_dependencies_at_import_time() {
         Step::new(
             "the setup script is deleted",
             vec![Action::Delete("setup.py")],
+        )
+        .present(&[("pkg/clock.py", "IMP104")]),
+        Step::new(
+            "the package switches every import to a lazy one",
+            vec![save(
+                "pkg/__init__.py",
+                "import sys\n\nsys.set_lazy_imports(\"all\")\nfrom pkg import cache, clock\n",
+            )],
+        )
+        .present(&[("pkg/clock.py", "IMP104")]),
+        Step::new(
+            "the switch goes",
+            vec![save("pkg/__init__.py", "from pkg import cache, clock\n")],
         )
         .present(&[("pkg/clock.py", "IMP104")]),
     ];

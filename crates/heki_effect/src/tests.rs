@@ -1160,6 +1160,7 @@ fn module_names_and_relative_imports() {
             member_packages: vec!["packages/b/beta".to_owned()],
             root_is_package: false,
             build_script: false,
+            ..ModuleLayout::default()
         };
         layout.module_name(Path::new(p))
     };

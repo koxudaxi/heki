@@ -293,6 +293,82 @@ fn a_distribution_in_an_extra_and_a_group_is_an_extras() {
     );
 }
 
+/// A distribution a dependency installs with it, as the catalog's `requires` rows list it
+/// (`pymatgen-core` requires `numpy` and `pandas`), is installed with the package: neither rule
+/// reports a module it provides, and both report it once the dependency is gone. heki reads no
+/// lock file, so every `IMP302` report leaves "Not installed otherwise" open.
+#[test]
+fn a_distribution_a_dependency_installs_is_no_failure() {
+    let pyproject = r#"[project]
+name = "acme"
+dependencies = ["pymatgen-core>=2026.9.23"]
+
+[project.optional-dependencies]
+numpy-v1 = ["numpy<2"]
+plot = ["seaborn"]
+
+[dependency-groups]
+dev = ["pandas", "pytest"]
+"#;
+    let p = project(
+        "import_dependencies_installed_with",
+        pyproject,
+        &[(
+            "src/acme/__init__.py",
+            "import numpy\nimport seaborn\nimport pandas\nimport pytest\n",
+        )],
+    );
+    assert_eq!(
+        reports(&p),
+        [
+            "src/acme/__init__.py:2 IMP302 [seaborn]",
+            "src/acme/__init__.py:4 IMP301 [pytest]",
+        ],
+    );
+    let (code, stdout, stderr) = p.heki(&["dump-open-premises", "--select", "IMP302", "."]);
+    assert_eq!(code, 0, "{stderr}");
+    let out: Value = serde_json::from_str(&stdout).unwrap();
+    let open: Vec<String> = (out["reports"].as_array().unwrap().iter())
+        .flat_map(|r| r["open_premises"].as_array().unwrap())
+        .map(|o| {
+            format!(
+                "{}: {}",
+                o["premise"].as_str().unwrap(),
+                o["cause"].as_str().unwrap()
+            )
+        })
+        .collect();
+    assert_eq!(open, ["Not installed otherwise: no-lock"]);
+    p.write(
+        "pyproject.toml",
+        &pyproject.replace("pymatgen-core>=2026.9.23", "requests"),
+    );
+    assert_eq!(
+        reports(&p),
+        [
+            "src/acme/__init__.py:1 IMP302 [numpy]",
+            "src/acme/__init__.py:2 IMP302 [seaborn]",
+            "src/acme/__init__.py:3 IMP301 [pandas]",
+            "src/acme/__init__.py:4 IMP301 [pytest]",
+        ],
+    );
+    // A rule `per-file-ignores` turns off in the file reports nothing there.
+    p.write(
+        "pyproject.toml",
+        &format!(
+            "{}\n[tool.heki.lint]\nper-file-ignores = {{ \"src/acme/__init__.py\" = [\"IMP302\"] }}\n",
+            pyproject.replace("pymatgen-core>=2026.9.23", "requests")
+        ),
+    );
+    assert_eq!(
+        reports(&p),
+        [
+            "src/acme/__init__.py:3 IMP301 [pandas]",
+            "src/acme/__init__.py:4 IMP301 [pytest]",
+        ],
+    );
+}
+
 /// A module that is not installed raises `ModuleNotFoundError`: a handler taking it gives the
 /// package a fallback, and none of the three rules reports the import. A handler of other
 /// classes, one of every exception that raises again, and a `finally` body leave every report;
@@ -1061,6 +1137,155 @@ fn a_setup_script_leaves_the_shipped_files_unknown() {
     assert_eq!(reports(&with), Vec::<String>::new());
 }
 
+/// `[tool.setuptools.packages.find]` decides what ships, as setuptools does: every directory
+/// below `where` is a package unless `include` leaves it out or `exclude` takes it, matched over
+/// its whole dotted name, and with `namespaces = false` only a directory with an `__init__.py`.
+/// A `tests/` setuptools ships is no development code, and a package `include` adds imports
+/// test code it does not ship.
+#[test]
+fn setuptools_find_decides_the_shipped_files() {
+    let reported = &["acme/__init__.py:1 IMP104 [tests.helpers]"][..];
+    let find = "\n[tool.setuptools.packages.find]\n";
+    let cases: &[(&str, &str, &[&str])] = &[
+        ("every directory of the root", "", &[]),
+        (
+            "`include` leaving tests out",
+            "include = [\"acme*\"]\n",
+            reported,
+        ),
+        (
+            "`exclude` taking tests",
+            "exclude = [\"tests*\"]\n",
+            reported,
+        ),
+        (
+            "`exclude` naming the package",
+            "exclude = [\"tests\"]\n",
+            reported,
+        ),
+        (
+            "`exclude` naming another one",
+            "exclude = [\"test\"]\n",
+            &[],
+        ),
+        ("a package `__init__.py` marks", "namespaces = false\n", &[]),
+        ("`where` naming the root", "where = [\".\"]\n", &[]),
+    ];
+    for (why, keys, expected) in cases {
+        let p = setup_script_layout("import_dependencies_find", false);
+        let pyproject = std::fs::read_to_string(p.dir.join("pyproject.toml")).unwrap();
+        p.write("pyproject.toml", &format!("{pyproject}{find}{keys}"));
+        assert_eq!(reports(&p), *expected, "{why}");
+    }
+    // Without its `__init__.py`, `tests/` ships only as a namespace package.
+    for (keys, expected) in [("", &[][..]), ("namespaces = false\n", reported)] {
+        let p = setup_script_layout("import_dependencies_find_namespaces", false);
+        std::fs::remove_file(p.dir.join("tests/__init__.py")).unwrap();
+        let pyproject = std::fs::read_to_string(p.dir.join("pyproject.toml")).unwrap();
+        p.write("pyproject.toml", &format!("{pyproject}{find}{keys}"));
+        assert_eq!(reports(&p), expected, "{keys}");
+    }
+    // `include` ships `scripts/`, which imports test code it does not ship, and a module at the
+    // root, which setuptools does not find, is development code.
+    let p = setup_script_layout("import_dependencies_find_scripts", false);
+    let pyproject = std::fs::read_to_string(p.dir.join("pyproject.toml")).unwrap();
+    p.write(
+        "pyproject.toml",
+        &format!("{pyproject}{find}include = [\"acme*\", \"scripts*\"]\n"),
+    );
+    p.write("acme/__init__.py", "import tool\n");
+    p.write("tool.py", "VALUE = 1\n");
+    p.write("scripts/run.py", "from tests.helpers import helper\n");
+    assert_eq!(
+        reports(&p),
+        [
+            "acme/__init__.py:1 IMP104 [tool]",
+            "scripts/run.py:1 IMP104 [tests.helpers]",
+        ]
+    );
+    let (message, _) = report_at(&p, "acme/__init__.py");
+    assert_eq!(
+        message,
+        "`<module>` imports `tool` while `acme` loads, a module outside the packages setuptools \
+         finds (`tool.py`) that the installed package does not include"
+    );
+}
+
+/// `where` decides where setuptools looks, and `py-modules` ships modules outside the packages,
+/// below the one `where` directory: the module shipped is package code whose imports count.
+#[test]
+fn setuptools_where_and_py_modules_decide_the_shipped_files() {
+    let pyproject = |extra: &str| {
+        format!(
+            "[project]\nname = \"acme\"\nversion = \"0\"\n\n[build-system]\nrequires = \
+             [\"setuptools\"]\nbuild-backend = \"setuptools.build_meta\"\n{extra}"
+        )
+    };
+    let files = [
+        ("src/acme/__init__.py", "VALUE = 1\n"),
+        ("src/tool.py", "from tests.helpers import helper\n"),
+        ("tests/__init__.py", ""),
+        ("tests/helpers.py", "def helper():\n    return 1\n"),
+    ];
+    for (extra, expected) in [
+        (
+            "[tool.setuptools.packages.find]\nwhere = [\"src\"]\n",
+            &[][..],
+        ),
+        (
+            "[tool.setuptools]\npy-modules = [\"tool\"]\n[tool.setuptools.packages.find]\nwhere = [\"src\"]\n",
+            &["src/tool.py:1 IMP104 [tests.helpers]"][..],
+        ),
+        (
+            "[tool.setuptools]\npy-modules = [\"tool\"]\n[tool.setuptools.packages.find]\nwhere = [\"src\", \".\"]\n",
+            &[][..],
+        ),
+    ] {
+        let p = project("import_dependencies_where", &pyproject(extra), &files);
+        assert_eq!(reports(&p), expected, "{extra}");
+    }
+    // Below `lib`, no source root, setuptools installs `lib/acme/` as `acme` while heki names it
+    // `lib.acme`: heki cannot tell that it is the package and gives no report.
+    let p = project(
+        "import_dependencies_where_lib",
+        &pyproject("[tool.setuptools.packages.find]\nwhere = [\"lib\"]\n"),
+        &[
+            ("lib/acme/__init__.py", "from tests.helpers import helper\n"),
+            ("tests/__init__.py", ""),
+            ("tests/helpers.py", "def helper():\n    return 1\n"),
+        ],
+    );
+    assert_eq!(reports(&p), Vec::<String>::new());
+}
+
+/// A workspace member is a distribution of its own, which the root's `packages.find` does not
+/// build: the root's package imports it without a report, and still gets one for test code.
+#[test]
+fn setuptools_find_leaves_workspace_members_to_their_own_build() {
+    let p = project(
+        "import_dependencies_find_workspace",
+        "[project]\nname = \"acme\"\nversion = \"0\"\n\n[build-system]\nrequires = \
+         [\"setuptools\"]\nbuild-backend = \"setuptools.build_meta\"\n\n\
+         [tool.setuptools.packages.find]\nwhere = [\"src\"]\n\n\
+         [tool.uv.workspace]\nmembers = [\"packages/*\"]\n",
+        &[
+            (
+                "src/acme/__init__.py",
+                "from beta.io import VALUE\nfrom tests.helpers import helper\n",
+            ),
+            ("packages/b/pyproject.toml", "[project]\nname = \"beta\"\n"),
+            ("packages/b/src/beta/__init__.py", ""),
+            ("packages/b/src/beta/io.py", "VALUE = 1\n"),
+            ("tests/__init__.py", ""),
+            ("tests/helpers.py", "def helper():\n    return 1\n"),
+        ],
+    );
+    assert_eq!(
+        reports(&p),
+        ["src/acme/__init__.py:2 IMP104 [tests.helpers]"]
+    );
+}
+
 /// A file the rule is ignored for gives no IMP104 report, while the same import in another file
 /// still does.
 #[test]
@@ -1210,4 +1435,367 @@ fn a_pyproject_that_is_not_toml_is_reported_beside_a_heki_toml() {
         stderr.contains("pyproject.toml:1:") && stderr.contains("not valid TOML"),
         "{stderr}"
     );
+}
+
+/// Which build ships the files decides the premises a report leaves open. heki reads
+/// setuptools (also when no backend is named), Hatch, uv and Flit: their reports leave none
+/// open. Another backend, or a setting of one of them that adds or renames files, may ship the
+/// module imported ("Development code": `unread-build`). Without packaging metadata nothing
+/// says that a distribution ships the package and leaves the rest out ("Package code":
+/// `no-distribution`).
+#[test]
+fn the_build_decides_the_premises_a_report_leaves_open() {
+    let files = [
+        ("src/acme/__init__.py", "from tests.helpers import helper\n"),
+        ("tests/__init__.py", ""),
+        ("tests/helpers.py", "def helper():\n    return 1\n"),
+    ];
+    let built = |backend: &str, extra: &str| {
+        format!(
+            "[project]\nname = \"acme\"\nversion = \"0\"\n\n[build-system]\nrequires = \
+             [\"backend\"]\nbuild-backend = \"{backend}\"\n{extra}"
+        )
+    };
+    let exact = "src/acme/__init__.py:1 []";
+    let unread = "src/acme/__init__.py:1 [Development code: unread-build]";
+    // (case, pyproject.toml, other files, expected premises)
+    type Case<'a> = (&'a str, String, &'a [(&'a str, &'a str)], &'a str);
+    let cases: &[Case] = &[
+        (
+            "no backend named",
+            "[project]\nname = \"acme\"\n".to_owned(),
+            &[],
+            exact,
+        ),
+        ("setuptools", built("setuptools.build_meta", ""), &[], exact),
+        ("Hatch", built("hatchling.build", ""), &[], exact),
+        ("uv", built("uv_build", ""), &[], exact),
+        ("Flit", built("flit_core.buildapi", ""), &[], exact),
+        ("Poetry", built("poetry.core.masonry.api", ""), &[], unread),
+        ("PDM", built("pdm.backend", ""), &[], unread),
+        (
+            "setuptools' package-dir",
+            built(
+                "setuptools.build_meta",
+                "[tool.setuptools.package-dir]\n\"\" = \"src\"\n",
+            ),
+            &[],
+            unread,
+        ),
+        (
+            "a setup.cfg that configures setuptools",
+            built("setuptools.build_meta", ""),
+            &[("setup.cfg", "[options]\npackages = find:\n")],
+            unread,
+        ),
+        (
+            "a setup.cfg of other tools",
+            built("setuptools.build_meta", ""),
+            &[("setup.cfg", "[flake8]\nmax-line-length = 100\n")],
+            exact,
+        ),
+        (
+            "a setup.cfg beside another backend",
+            built("hatchling.build", ""),
+            &[("setup.cfg", "[options]\npackages = find:\n")],
+            exact,
+        ),
+        (
+            "Hatch's force-include",
+            built(
+                "hatchling.build",
+                "[tool.hatch.build.targets.wheel.force-include]\n\"tests\" = \"tests\"\n",
+            ),
+            &[],
+            unread,
+        ),
+        (
+            "Hatch's only-include for every target",
+            built(
+                "hatchling.build",
+                "[tool.hatch.build]\nonly-include = [\"src/acme\", \"tests\"]\n",
+            ),
+            &[],
+            unread,
+        ),
+        (
+            "Hatch's build settings in hatch.toml",
+            built("hatchling.build", ""),
+            &[("hatch.toml", "[build.targets.wheel]\nsources = [\"src\"]\n")],
+            unread,
+        ),
+        (
+            "a hatch.toml of environments only",
+            built("hatchling.build", ""),
+            &[(
+                "hatch.toml",
+                "[envs.default]\ndependencies = [\"pytest\"]\n",
+            )],
+            exact,
+        ),
+        (
+            "uv's site-packages data",
+            built(
+                "uv_build",
+                "[tool.uv.build-backend.data]\npurelib = \"extra\"\n",
+            ),
+            &[],
+            unread,
+        ),
+        (
+            "uv's scripts data",
+            built(
+                "uv_build",
+                "[tool.uv.build-backend.data]\nscripts = \"bin\"\n",
+            ),
+            &[],
+            exact,
+        ),
+    ];
+    for (why, pyproject, extra, expected) in cases {
+        let p = project("import_dependencies_build", pyproject, &files);
+        for (path, text) in *extra {
+            p.write(path, text);
+        }
+        assert_eq!(imp104_open_premises(&p), [*expected], "{why}");
+    }
+    // The backend's premise and "Runs on load" are both open for an import in a function.
+    let p = project(
+        "import_dependencies_build_function",
+        &built("poetry.core.masonry.api", ""),
+        &files,
+    );
+    p.write(
+        "src/acme/__init__.py",
+        "def run():\n    from tests.helpers import helper\n\n    return helper()\n",
+    );
+    assert_eq!(
+        imp104_open_premises(&p),
+        ["src/acme/__init__.py:2 [Development code: unread-build, Runs on load: not-run-on-load]"]
+    );
+}
+
+/// PEP 810 lazy imports in each form the code can take, checked on CPython 3.15: an installation
+/// holding only the package then imports `acme.report`. The reported import made `lazy`, or
+/// listed in its module's `__lazy_modules__` for a target of 3.15, does not run on load. Every
+/// import switched to a lazy one by the package (`sys.set_lazy_imports("all")`), a filter
+/// deciding which are, and any other dynamic loading the package may run, such as a store into
+/// `sys.modules` that may give the import a module, leave "No dynamic loading" open, also beside
+/// a build heki does not read. Reading the mode leaves the claim exact, and so does a switch in a
+/// test module the package never imports, which counts as the interpreter's setting.
+#[test]
+fn lazy_imports_and_dynamic_loading_leave_the_claim_open() {
+    const PY315: &str =
+        "[project]\nname = \"acme\"\nversion = \"0\"\nrequires-python = \">=3.15\"\n";
+    let files = [
+        ("src/acme/__init__.py", ""),
+        ("src/acme/report.py", "from tests.helpers import helper\n"),
+        ("tests/__init__.py", ""),
+        ("tests/helpers.py", "def helper():\n    return 1\n"),
+    ];
+    let exact = "src/acme/report.py:1 []";
+    let not_on_load =
+        |line: u32| format!("src/acme/report.py:{line} [Runs on load: not-run-on-load]");
+    let dynamic = "src/acme/report.py:1 [No dynamic loading: dynamic-loading]";
+    let cases: &[(&str, (&str, &str), String)] = &[
+        (
+            "the import made lazy",
+            (
+                "src/acme/report.py",
+                "lazy from tests.helpers import helper\n",
+            ),
+            not_on_load(1),
+        ),
+        (
+            "the import listed in __lazy_modules__",
+            (
+                "src/acme/report.py",
+                "__lazy_modules__ = [\"tests.helpers\"]\nfrom tests.helpers import helper\n",
+            ),
+            not_on_load(2),
+        ),
+        (
+            "every import switched to a lazy one",
+            (
+                "src/acme/__init__.py",
+                "import sys\n\nsys.set_lazy_imports(\"all\")\n",
+            ),
+            dynamic.to_owned(),
+        ),
+        (
+            "a filter of lazy imports set",
+            (
+                "src/acme/__init__.py",
+                "import sys\n\nsys.set_lazy_imports_filter(None)\n",
+            ),
+            dynamic.to_owned(),
+        ),
+        (
+            "an entry of sys.modules stored",
+            (
+                "src/acme/__init__.py",
+                "import sys\nimport types\n\nsys.modules.setdefault(\"tests.helpers\", types.ModuleType(\"tests.helpers\"))\n",
+            ),
+            dynamic.to_owned(),
+        ),
+        (
+            "the mode read",
+            (
+                "src/acme/__init__.py",
+                "import sys\n\nMODE = sys.get_lazy_imports()\n",
+            ),
+            exact.to_owned(),
+        ),
+        (
+            "a switch in a test module the package never imports",
+            (
+                "tests/conftest.py",
+                "import sys\n\nsys.set_lazy_imports(\"all\")\n",
+            ),
+            exact.to_owned(),
+        ),
+    ];
+    for (why, (path, text), expected) in cases {
+        let p = project("import_dependencies_lazy", PY315, &files);
+        p.write(path, text);
+        assert_eq!(imp104_open_premises(&p), [expected.as_str()], "{why}");
+    }
+    // Both premises are open for a switch beside a build heki does not read.
+    let p = project(
+        "import_dependencies_lazy_unread",
+        &format!(
+            "{PY315}\n[build-system]\nrequires = [\"pdm-backend\"]\nbuild-backend = \"pdm.backend\"\n"
+        ),
+        &files,
+    );
+    p.write(
+        "src/acme/__init__.py",
+        "import sys\n\nsys.set_lazy_imports(\"all\")\n",
+    );
+    assert_eq!(
+        imp104_open_premises(&p),
+        [
+            "src/acme/report.py:1 [Development code: unread-build, No dynamic loading: dynamic-loading]"
+        ]
+    );
+}
+
+/// Python before 3.15 ignores `__lazy_modules__`, and code for an older target may also run on
+/// 3.15, where the imports the list names are lazy: whether they run on load is open. The
+/// `IMP104` report of a listed import leaves "Runs on load" open, and `IMP301` and `IMP302`
+/// judge no listed import.
+#[test]
+fn a_lazy_modules_list_for_an_older_target_leaves_the_claims_open() {
+    let p = src_layout();
+    p.write(
+        "pyproject.toml",
+        &SRC_PYPROJECT.replace(
+            "name = \"acme\"\n",
+            "name = \"acme\"\nrequires-python = \">=3.10\"\n",
+        ),
+    )
+    .write(
+        "src/acme/cache.py",
+        "__lazy_modules__ = [\"redis\"]\nimport redis\n\n\nclass Cache:\n    pass\n",
+    )
+    .write(
+        "src/acme/clock.py",
+        "__lazy_modules__ = [\"freezegun\"]\nfrom freezegun import freeze_time, tick\n",
+    )
+    .write(
+        "src/acme/report.py",
+        "__lazy_modules__ = [\"tests.factories\"]\nfrom tests.factories import make_order\n",
+    );
+    assert_eq!(
+        reports(&p),
+        [
+            "src/acme/report.py:2 IMP104 [tests.factories]",
+            "src/acme/serve.py:1 IMP302 [pyyaml]",
+        ]
+    );
+    assert_eq!(
+        imp104_open_premises(&p),
+        ["src/acme/report.py:2 [Runs on load: not-run-on-load]"]
+    );
+}
+
+/// A `src/` or `python/` tree without packaging metadata: no `pyproject.toml` (or one that only
+/// configures tools), `setup.py` or `setup.cfg` that configures setuptools. heki still names
+/// the modules below the source root, and the report leaves "Package code" open.
+#[test]
+fn a_tree_without_packaging_metadata_leaves_package_code_open() {
+    let undeclared =
+        |root: &str| format!("{root}/pkg/__init__.py:1 [Package code: no-distribution]");
+    for root in ["src", "python"] {
+        let p = Project::new("import_dependencies_undeclared");
+        std::fs::remove_file(p.dir.join("pyproject.toml")).unwrap();
+        p.write(
+            &format!("{root}/pkg/__init__.py"),
+            "from scripts.tool import run\n",
+        )
+        .write("scripts/__init__.py", "")
+        .write("scripts/tool.py", "def run():\n    return 1\n");
+        assert_eq!(imp104_open_premises(&p), [undeclared(root)], "{root}");
+        // A `pyproject.toml` of tool settings is no packaging metadata.
+        p.write("pyproject.toml", "[tool.ruff]\nline-length = 100\n");
+        assert_eq!(imp104_open_premises(&p), [undeclared(root)], "{root}");
+        // A `setup.cfg` that configures setuptools may ship the scripts.
+        p.write(
+            "setup.cfg",
+            "[metadata]\nname = acme\n\n[options.packages.find]\nwhere = .\n",
+        );
+        assert_eq!(
+            imp104_open_premises(&p),
+            [format!(
+                "{root}/pkg/__init__.py:1 [Development code: unread-build]"
+            )],
+            "{root}"
+        );
+    }
+}
+
+/// Hatch's `packages` for every target, and Flit's module name, name the package as the wheel's
+/// own `packages` and uv's `module-name` do.
+#[test]
+fn hatch_build_packages_and_flit_module_names_are_read() {
+    let files = [
+        ("acme_lib/__init__.py", "from tests.helpers import helper\n"),
+        ("tests/__init__.py", ""),
+        ("tests/helpers.py", "def helper():\n    return 1\n"),
+    ];
+    let built = |backend: &str, extra: &str| {
+        format!(
+            "[project]\nname = \"acme\"\nversion = \"0\"\n\n[build-system]\nrequires = \
+             [\"backend\"]\nbuild-backend = \"{backend}\"\n{extra}"
+        )
+    };
+    let reported = &["acme_lib/__init__.py:1 []"][..];
+    for (pyproject, expected) in [
+        (built("flit_core.buildapi", ""), &[][..]),
+        (
+            built(
+                "flit_core.buildapi",
+                "[tool.flit.module]\nname = \"acme_lib\"\n",
+            ),
+            reported,
+        ),
+        (
+            built(
+                "hatchling.build",
+                "[tool.hatch.build]\npackages = [\"acme_lib\"]\n",
+            ),
+            reported,
+        ),
+        // `tests` ships too.
+        (
+            built(
+                "hatchling.build",
+                "[tool.hatch.build]\npackages = [\"acme_lib\", \"tests\"]\n",
+            ),
+            &[],
+        ),
+    ] {
+        let p = project("import_dependencies_named", &pyproject, &files);
+        assert_eq!(imp104_open_premises(&p), expected, "{pyproject}");
+    }
 }

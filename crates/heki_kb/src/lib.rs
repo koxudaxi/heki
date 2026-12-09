@@ -974,6 +974,22 @@ pub struct Provides {
     pub modules: Vec<String>,
 }
 
+/// The distributions installing a distribution always installs with it (`[[requires]]`): each
+/// release `verified` admits requires them without an extra, on every platform and every Python
+/// version the release supports, which `tests/sentinel/verify_ecosystem_kb.py` checks against
+/// the release's metadata. A row may leave some of them out. The analysis never reads the
+/// project's versions.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Requires {
+    /// The name on PyPI.
+    pub distribution: String,
+    /// The names on PyPI of what it requires.
+    pub distributions: Vec<String>,
+    /// A PEP 440 version specifier (`>=2026.2.24`).
+    pub verified: String,
+}
+
 /// `EFF115` (`[[calls_unawaited]]`): the callable argument the call of `symbol` calls as a plain
 /// function, now or later, on this thread or another, and never awaits what it returns
 /// (`threading.Thread(target=f)`, `atexit.register(f)`, `filter(f, xs)`): the one at position
@@ -2118,6 +2134,8 @@ struct EcosystemKbFile {
     #[serde(default)]
     provides: Vec<Provides>,
     #[serde(default)]
+    requires: Vec<Requires>,
+    #[serde(default)]
     entries: Vec<EcosystemEntry>,
     #[serde(default)]
     attributes: Vec<AttributeType>,
@@ -2205,6 +2223,8 @@ pub struct EffectiveEcosystemKb {
     pub distributions: Vec<Distribution>,
     /// The modules distributions install under other names than their own ([`Provides`]).
     pub provides: Vec<Provides>,
+    /// What installing a distribution installs with it ([`Requires`]).
+    pub requires: Vec<Requires>,
     /// The last name of every symbol with a [`EcosystemEntry::result_of`] (`to_thread`,
     /// `run_in_executor`), so a call of another name is known to hand nothing back without
     /// resolving it ([`Self::may_hand_back`]).
@@ -2310,6 +2330,7 @@ impl EffectiveEcosystemKb {
             patches: BTreeMap::new(),
             distributions: Vec::new(),
             provides: Vec::new(),
+            requires: Vec::new(),
             result_of_names,
             loads_module_names,
             api_classes,
@@ -2340,10 +2361,12 @@ impl EffectiveEcosystemKb {
         let mut patches = BTreeMap::new();
         let mut distributions = Vec::new();
         let mut provides = Vec::new();
+        let mut requires = Vec::new();
         for &(file, text) in ECOSYSTEM_KB_FILES {
             let parsed = parse_ecosystem_file(file, text)?;
             distributions.extend(parsed.distributions);
             provides.extend(parsed.provides);
+            requires.extend(parsed.requires);
             raw.extend(parsed.entries.into_iter().map(|e| (e.symbol.clone(), e)));
             attributes.extend(parsed.attributes.into_iter().map(|a| (a.symbol, a.class)));
             class_attributes.extend(parsed.class_attributes);
@@ -2409,6 +2432,7 @@ impl EffectiveEcosystemKb {
         let served = serde_json::to_string(&getattr_objects).unwrap_or_default();
         let patched = serde_json::to_string(&patches).unwrap_or_default();
         let provided = serde_json::to_string(&provides).unwrap_or_default();
+        let required = serde_json::to_string(&requires).unwrap_or_default();
         let mut stub_digest = blake3::Hasher::new();
         for text in StubTable::texts() {
             stub_digest.update(text.as_bytes());
@@ -2416,7 +2440,7 @@ impl EffectiveEcosystemKb {
         let stubs = stub_digest.finalize().to_hex();
         kb.digest = blake3::hash(
             format!(
-                "{}|{listed}|{caches}|{unawaited}|{fields}|{readers}|{read}|{class_read}|{patterns}|{held}|{fixtures}|{served}|{patched}|{provided}|{stubs}",
+                "{}|{listed}|{caches}|{unawaited}|{fields}|{readers}|{read}|{class_read}|{patterns}|{held}|{fixtures}|{served}|{patched}|{provided}|{required}|{stubs}",
                 kb.digest
             )
             .as_bytes(),
@@ -2437,6 +2461,7 @@ impl EffectiveEcosystemKb {
         kb.patches = patches;
         kb.distributions = distributions;
         kb.provides = provides;
+        kb.requires = requires;
         kb.user_symbols = overrides
             .iter()
             .filter(|p| p.attribute_type.is_none())

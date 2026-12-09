@@ -69,8 +69,9 @@ const SECTION: &str = "<!-- heki:begin -->
 /// What goes above the keys `heki recommend` proposes.
 const PROPOSED: &str = "\
 # The keys `heki recommend` proposes, commented out. A contract candidate is an invariant the
-# code keeps today, not a decision: keep the contracts you intend to keep, give each a `message`
-# and `fail = true`, and remove the `#` of its lines. `heki recommend` shows the evidence of each.
+# code keeps today, not a decision: keep the contracts you intend to keep, and remove the `#` of
+# their lines. Each has a `message` for its reports and `fail = true`, so that a change breaking
+# it fails heki check. `heki recommend` shows the evidence of each.
 ";
 
 pub(crate) fn run(args: &InitArgs) -> Result<ExitCode> {
@@ -706,8 +707,10 @@ impl Config<'_> {
         }
         if let Some(block) = self.proposed.filter(|b| !b.toml.is_empty()) {
             // The keys of the settings table itself go below this file's header of it.
+            let contracts = block.contracts.iter().map(|table| &table.toml);
             let parts: Vec<String> = [&block.settings, &block.tables]
                 .into_iter()
+                .chain(contracts)
                 .filter(|part| !part.is_empty())
                 .map(|part| commented(part))
                 .collect();
