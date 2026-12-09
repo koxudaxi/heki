@@ -7,9 +7,10 @@
 //!   in the body of an `except` clause of that `try`.
 //! - **Retry loop** ([`AttemptKind::Loop`]): a call in the `try` body of a loop the builder
 //!   recognizes as a retry loop (`LoopBound::RetryPattern`), with a clause of the `try` inside
-//!   the loop that can go round it again (`continue`, or falling through to the loop's end):
-//!   the next iteration runs the call again. A clause leaving the loop (`break`, `return`,
-//!   `raise`) runs nothing again.
+//!   the loop that can go round it again (`continue`, falling through to the loop's end, or
+//!   raising into a clause of an enclosing `try` in the loop that does): the next iteration runs
+//!   the call again. A clause leaving the loop (`break`, `return`, `raise` past the loop) runs
+//!   nothing again.
 //! - **Redo** ([`AttemptKind::Redo`]): `r = f(x)`, then `r = f(x2)` on a way one outcome of a
 //!   test of the first result takes and the other does not, before the first call runs again.
 //!   Nothing else reads the first result: every use of it ends in a test or in the join with
@@ -32,7 +33,7 @@ use crate::handlers::{Clause, clause_chain, dispatch_blocks};
 use heki_ast::Span;
 use heki_ir::walk::{Answer, Budget, FnShape, Visit, reach};
 use heki_ir::{BlockId, InstKind, IrFunction, LoopBound, ModuleConstants, Terminator, VarId};
-use rustc_hash::FxHashMap;
+use rustc_hash::{FxHashMap, FxHashSet};
 use std::cell::RefCell;
 
 /// The most first calls a second call is tried against: past them a second call over the same
@@ -598,83 +599,81 @@ fn settled<T>(budget: &Budget, answer: Answer<T>) -> Answer<T> {
     if budget.spent() { Answer::Open } else { answer }
 }
 
-/// The dispatch block an exception of an instruction of block `b` goes to, past the exits of
-/// the `with` statements around it, when it is a dispatch with clauses.
+/// The block an exception of an instruction of block `b` goes to, past the exits of the `with`
+/// statements around it, whose managers are taken to let it through: `None` when it leaves the
+/// function.
+fn handler_of(shape: &FnShape<'_>, budget: &Budget, b: BlockId) -> Answer<Option<BlockId>> {
+    let f = shape.f;
+    let out = |at: BlockId| f.block(at).exc_target.map(|t| shape.raised_into(t));
+    reach(
+        budget,
+        out(b),
+        |at, next| next.extend(out(at)),
+        |at| match f.block(at).insts.first().map(|i| &i.kind) {
+            Some(InstKind::ExitWith { .. }) => Visit::Expand,
+            _ => Visit::Stop(at),
+        },
+    )
+}
+
+/// [`handler_of`] when it is a dispatch with clauses.
 fn dispatch_of(
     shape: &FnShape<'_>,
     budget: &Budget,
     chains: &FxHashMap<BlockId, Vec<Clause<'_>>>,
     b: BlockId,
 ) -> Answer<Option<BlockId>> {
-    let f = shape.f;
-    let out = |at: BlockId| f.block(at).exc_target.map(|t| shape.raised_into(t));
-    let found = reach(
-        budget,
-        out(b),
-        |at, next| next.extend(out(at)),
-        |at| {
-            let exits_with = matches!(
-                f.block(at).insts.first().map(|i| &i.kind),
-                Some(InstKind::ExitWith { .. })
-            );
-            match (chains.contains_key(&at), exits_with) {
-                (true, _) => Visit::Stop(Some(at)),
-                (false, true) => Visit::Expand,
-                (false, false) => Visit::Stop(None),
-            }
-        },
-    );
-    found.map(Option::flatten)
+    handler_of(shape, budget, b).map(|at| at.filter(|at| chains.contains_key(at)))
 }
 
-/// Whether block `to` is reached from block `from` by normal edges without passing block
-/// `avoid`.
-fn reaches(
+/// The blocks from which normal edges reach block `to` without passing block `avoid`. The walk
+/// goes back from `to` and stops at `avoid`, so it visits no block past `to` that cannot reach
+/// it again.
+fn reaching(
+    shape: &FnShape<'_>,
     budget: &Budget,
-    f: &IrFunction,
-    from: BlockId,
     to: BlockId,
     avoid: BlockId,
-) -> Answer<bool> {
-    let found = reach(
+) -> Answer<FxHashSet<BlockId>> {
+    let f = shape.f;
+    let mut found = FxHashSet::default();
+    let walked = reach(
         budget,
-        [from],
-        |b, next| next.extend(f.block(b).terminator.successors()),
+        (to != avoid).then_some(to),
+        |b, next| {
+            let normal = |p: &&BlockId| f.block(**p).terminator.successors().contains(&b);
+            next.extend(shape.preds(b).iter().filter(normal));
+        },
         |b| {
             if b == avoid {
-                Visit::Prune
-            } else if b == to {
-                Visit::Stop(())
+                Visit::<()>::Prune
             } else {
+                found.insert(b);
                 Visit::Expand
             }
         },
     );
-    found.map(|f| f.is_some())
-}
-
-/// Whether one of the outcomes `(then, else)` of a test reaches the block `second` before the
-/// block `first` runs again and the other does not: the test selects the second call.
-fn selects(
-    budget: &Budget,
-    f: &IrFunction,
-    (then_bb, else_bb): (BlockId, BlockId),
-    first: BlockId,
-    second: BlockId,
-) -> Answer<bool> {
-    let reached = |from| reaches(budget, f, from, second, first);
-    (reached(then_bb).zip(reached(else_bb))).map(|(a, b)| a != b)
+    walked.map(|_| found)
 }
 
 /// Whether the code from block `from` can go round loop `li` (an index into the loops of the
-/// function of `shape`): reach its header without leaving its body.
+/// function of `shape`): reach its header without leaving its body. A `raise` goes on in the
+/// block its exception goes to ([`handler_of`]), where a clause of a `try` in the loop may go
+/// round it.
 fn goes_round(shape: &FnShape<'_>, budget: &Budget, li: usize, from: BlockId) -> Answer<bool> {
     let f = shape.f;
     let header = f.loops[li].header;
     let found = reach(
         budget,
         [from],
-        |b, next| next.extend(f.block(b).terminator.successors()),
+        |b, next| {
+            let terminator = &f.block(b).terminator;
+            next.extend(terminator.successors());
+            if matches!(terminator, Terminator::Raise(_)) {
+                // Past the budget the walk answers open, and so does every attempt (`settled`).
+                next.extend(handler_of(shape, budget, b).open_means(None));
+            }
+        },
         |b| {
             if b == header {
                 Visit::Stop(())
@@ -745,7 +744,7 @@ fn find<'f, K: Eq + std::hash::Hash>(
         return Some(out);
     }
     retries(shape, budget, flow, &calls, &mut out)?;
-    redos(f, budget, flow, &calls, builtin, &mut out)?;
+    redos(shape, budget, flow, &calls, builtin, &mut out)?;
     out.sort_by_key(|a| (a.second.span.start, a.first.span.start));
     Some(out)
 }
@@ -846,7 +845,7 @@ fn retries<'f, K: Eq + std::hash::Hash>(
 
 /// The redos among `calls`, into `out`. `None` past the budget.
 fn redos<'f, K: Eq + std::hash::Hash>(
-    f: &'f IrFunction,
+    shape: &FnShape<'f>,
     budget: &Budget,
     flow: &Values<'f>,
     calls: &[Found<'f, K>],
@@ -879,14 +878,12 @@ fn redos<'f, K: Eq + std::hash::Hash>(
                 if !flow.join_only_with(budget, &tested.joins, again.dst) {
                     continue;
                 }
-                let mut decided = false;
-                for &outcomes in &tested.tests {
-                    if known(selects(budget, f, outcomes, first.block, second.block))? {
-                        decided = true;
-                        break;
-                    }
-                }
-                if !decided {
+                // A test selects the second call when one of its outcomes reaches it before the
+                // first call runs again and the other does not.
+                let reaching = known(reaching(shape, budget, second.block, first.block))?;
+                let selects =
+                    |(then_bb, else_bb)| reaching.contains(&then_bb) != reaching.contains(&else_bb);
+                if !tested.tests.iter().copied().any(selects) {
                     continue;
                 }
                 if let Some(input) = known(flow.input(budget, args, again))? {
@@ -1296,6 +1293,62 @@ def fell_through(names):
             found(&src, "fell_through"),
             [(AttemptKind::Loop, 48, 48, Input::Same, 1)]
         );
+    }
+
+    #[test]
+    fn a_clause_raising_into_an_enclosing_try_goes_round_through_its_clause() {
+        let src = format!(
+            "{PARSE}def translated(names):
+    for attempt in range(3):
+        try:
+            try:
+                result = parse(names)
+            except Refused:
+                raise ValueError('again')
+            return result
+        except ValueError:
+            continue
+
+
+def managed(names, lock):
+    for attempt in range(3):
+        try:
+            with lock:
+                try:
+                    result = parse(names)
+                except Refused:
+                    raise
+            if result:
+                return result
+        except Refused:
+            continue
+
+
+def managed_left(names, lock):
+    for attempt in range(3):
+        try:
+            with lock:
+                try:
+                    result = parse(names)
+                except Refused:
+                    raise
+            if result:
+                return result
+        except Refused:
+            break
+"
+        );
+        assert_eq!(
+            found(&src, "translated"),
+            [(AttemptKind::Loop, 13, 13, Input::Same, 1)]
+        );
+        assert_eq!(
+            found(&src, "managed"),
+            [(AttemptKind::Loop, 26, 26, Input::Same, 1)]
+        );
+        // The manager is taken to let the exception through, so the way past the `with` that
+        // goes round the loop is not the raise's.
+        assert_eq!(found(&src, "managed_left"), []);
     }
 
     #[test]

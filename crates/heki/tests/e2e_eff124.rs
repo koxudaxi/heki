@@ -699,6 +699,97 @@ fn a_shared_argument_passed_by_keyword_is_named() {
     assert_eq!(reports(&p), expected);
 }
 
+/// A clause raising into an enclosing `try` of the same loop iteration: the next iteration runs
+/// the call again when a clause of that `try` goes round the loop.
+const NESTED: &str = r#"import time
+
+
+class ParseError(Exception):
+    pass
+
+
+class Retry(Exception):
+    pass
+
+
+def show(text):
+    print(text)
+    if not text.strip():
+        raise ParseError(text)
+    return text
+
+
+def translated(text):
+    for attempt in range(3):
+        try:
+            try:
+                result = show(text)
+            except ParseError as e:
+                raise Retry() from e
+            return result
+        except Retry:
+            continue
+    return ""
+
+
+def reraised(text):
+    for attempt in range(3):
+        try:
+            try:
+                result = show(text)
+            except ParseError:
+                print("failed")
+                raise
+            finally:
+                print("tried")
+            return result
+        except ParseError:
+            time.sleep(1)
+    return ""
+
+
+def given_up(text):
+    for attempt in range(3):
+        try:
+            try:
+                result = show(text)
+            except ParseError:
+                raise
+            return result
+        except ParseError:
+            break
+    return ""
+
+
+def logged_then_left(text):
+    for attempt in range(3):
+        try:
+            try:
+                result = show(text)
+            except ParseError:
+                print("failed")
+                break
+            return result
+        except Exception:
+            continue
+    return ""
+"#;
+
+#[test]
+fn a_clause_raising_into_an_enclosing_try_retries_through_its_clause() {
+    let p = Project::new("eff124_nested");
+    p.write("pyproject.toml", PYPROJECT);
+    p.write("pkg/__init__.py", "");
+    p.write("pkg/nested.py", NESTED);
+    // No report: `given_up` (the outer clause leaves the loop) and `logged_then_left` (the
+    // clause leaves the loop, and only its call may raise into the outer `try`).
+    let expected = [
+        "pkg/nested.py:23: This retried call of `show` may repeat in its next iteration what it changed before it raised `ParseError`: the output",
+        "pkg/nested.py:36: This retried call of `show` may repeat in its next iteration what it changed before it raised `ParseError`: the output",
+    ];
+    assert_eq!(reports(&p), expected);
+}
+
 #[test]
 fn the_rule_is_opt_in() {
     let p = Project::new("eff124_opt_in");

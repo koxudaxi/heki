@@ -15704,6 +15704,33 @@ def parse(xs, strict=True):
 
 ";
 
+/// A handler retry, then thousands of redos one after another (`EFF124`): whether a test of a
+/// first result selects its redo is one walk back from the second call, which stops at the
+/// first, so it never visits the redos after it. The handler retry and every redo are reported.
+#[test]
+fn consecutive_redos_take_steps_linear_in_the_function() {
+    let shape = |n: usize| {
+        let mut src = format!(
+            "{RETRIED_PARSE}def load(xs):\n    try:\n        parse(xs)\n    except Bad:\n        parse(xs, strict=False)\n"
+        );
+        for i in 0..n {
+            src.push_str(&format!(
+                "    r{i} = parse(xs)\n    if not r{i}:\n        r{i} = parse(xs)\n"
+            ));
+        }
+        let p = Project::new(&format!("bounds_retry_redos_{n}"));
+        p.write("m.py", &src);
+        p
+    };
+    let n = 2_000;
+    let diags = past_budgets(n, &[], shape, eff124_counted);
+    let lines: Vec<&Value> = diags.iter().map(|d| &d["line"]).collect();
+    let expected: Vec<Value> = std::iter::once(json!(16))
+        .chain((0..n).map(|i| json!(19 + 3 * i)))
+        .collect();
+    assert_eq!(lines, expected.iter().collect::<Vec<_>>(), "{diags:#?}");
+}
+
 /// A chain of thousands of copies of the input before a handler retry (`EFF124`): each value's
 /// copy is resolved once, so the steps grow with the chain.
 #[test]
