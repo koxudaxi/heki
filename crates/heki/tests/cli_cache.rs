@@ -691,8 +691,9 @@ fn a_damaged_kept_analysis_reads_as_missing_and_is_written_again() {
 }
 
 /// Two runs restoring and writing one cache at once, one of them over a copy of the project
-/// whose file changed otherwise: every file of the cache reads whole, and the next runs over
-/// either tree print what runs with no cache print.
+/// whose file changed otherwise: each restores its run's analysis and prints what a run with no
+/// cache prints, every file of the cache reads whole, and the next runs over either tree print
+/// what runs with no cache print.
 #[test]
 fn runs_restoring_one_cache_at_once_leave_files_that_read() {
     let p = project();
@@ -719,13 +720,22 @@ fn runs_restoring_one_cache_at_once_leave_files_that_read() {
             .args(args)
             .current_dir(dir)
             .env_remove("HEKI_NO_CACHE")
-            .stdout(std::process::Stdio::null())
-            .stderr(std::process::Stdio::null());
+            .env("HEKI_CACHE_TRACE", "1")
+            .stdout(std::process::Stdio::piped())
+            .stderr(std::process::Stdio::piped());
         command.spawn().unwrap()
     };
     let runs = [spawn(&p.dir), spawn(&copy.dir)];
-    for mut run in runs {
-        run.wait().unwrap();
+    let outputs = runs.map(|run| run.wait_with_output().unwrap());
+    for (dir, out) in [&p.dir, &copy.dir].into_iter().zip(outputs) {
+        let err = String::from_utf8(out.stderr).unwrap();
+        let (way, err): (Vec<&str>, Vec<&str>) =
+            (err.split_inclusive('\n')).partition(|l| l.starts_with("heki cache: "));
+        let way = way.concat();
+        assert!(way.starts_with("heki cache: warm ("), "{way}");
+        let stdout = String::from_utf8(out.stdout).unwrap();
+        let found = (out.status.code().unwrap(), stdout, err.concat());
+        assert_eq!(found, check(dir, &["--no-cache"], &[]), "{way}");
     }
     for file in packs(&cache).into_iter().chain(entries(&cache)) {
         let bytes = std::fs::read(&file).unwrap();
