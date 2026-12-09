@@ -6674,9 +6674,10 @@ impl<'a> Extractor<'a> {
     /// in the edge's source block, through any number of phis, each value from each block once.
     /// A phi the function stores somewhere (`kept`) is one value, as the origin walk takes it:
     /// held state whichever value it is, which a way from an incoming parameter would not say.
-    /// Empty unless the values fall into more than one group and one group has a test; a group
-    /// past [`crate::MAX_GIVEN_TESTS`] tests has none, and past [`MAX_RETURN_WAYS`] groups, or
-    /// past the walk's budget, there are no ways.
+    /// Empty unless the values fall into more than one group and one group has a test. A value
+    /// returned under more than [`crate::MAX_GIVEN_TESTS`] tests is grouped by the outermost
+    /// ones ([`LocalGuards::outer_param_facts_at`]). Past [`MAX_RETURN_WAYS`] groups, or past
+    /// the walk's budget, there are no ways.
     fn returned_by_tests(
         &self,
         returned: &[(VarId, BlockId)],
@@ -6714,14 +6715,8 @@ impl<'a> Extractor<'a> {
         let cx = self.guard_inputs();
         let mut groups: BTreeMap<Vec<InputGuard>, OriginRoots> = BTreeMap::new();
         for (v, at) in values {
-            let mut needs: Vec<InputGuard> = (self.guards.facts_at(&cx, at).into_iter())
-                .filter(|g| g.subject.attr.is_none())
-                .collect();
+            let mut needs = self.guards.outer_param_facts_at(&cx, at);
             needs.sort();
-            needs.dedup();
-            if needs.len() > crate::MAX_GIVEN_TESTS {
-                needs.clear();
-            }
             groups
                 .entry(needs)
                 .or_default()

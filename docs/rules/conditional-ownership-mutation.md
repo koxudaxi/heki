@@ -50,8 +50,10 @@ call's result borrowed. Only the returns a run can reach count: a `return` after
 returns behind a test of a parameter that the call's argument decides against: a constant
 (`convert(data, ensure_copy=True)`, also through a local variable), the literal default of a
 parameter the call leaves out, or the class the caller types the argument with decides `if p:`,
-`if not p:`, `p is None`, `isinstance(p, C)`, and `and` / `or` chains of them, for a `return` or
-for the value a conditional expression or an `if` gives the returned variable. A parameter the
+`if not p:`, `p is None`, `isinstance(p, C)`, a comparison with literals (`p == "a"`,
+`p in ("a", "b")`), and `and` / `or` chains of them, for a `return` or for the value a
+conditional expression or an `if` gives the returned variable. A return under more than four
+such tests keeps those of the outermost branches around it, at most four. A parameter the
 caller hands on as itself is typed by its annotation (`def renamed(schema: dict[str, Any])`,
 then `rewrite(schema)`), unless it allows `None` (a nullable alias
 or a renamed `Optional` too), and an `isinstance` test of a container ABC
@@ -164,7 +166,8 @@ def collect(name: str, scopes: list[str] | None = None) -> list[str]:
   container, when the argument's class is not known (no annotation, `Any`, or one allowing
   `None`). A call rules out a callee's return only by a constant, a literal default, or the class
   it types the argument with: a wrapper handing its own parameter on (`return convert(data,
-  copy)`) returns both for its callers whatever they pass.
+  copy)`) returns both for its callers whatever they pass. A call that decides only the inner
+  tests of a return under more than four (the last `elif` of a long chain) still gets its value.
 - A parameter the function changes on every path counts only through its own changes before the
   change in question: one after it, or one a helper makes, does not.
 - A new object that a function gets from a project call and stores on its argument before
