@@ -3,8 +3,10 @@
 //! tools reading a spelling takes is a directive. heki's own reading of `# heki: ignore` and
 //! `# noqa` is [`super::InlineIgnores`].
 
+use super::tool_codes::{is_bandit_test, tool_code_keys};
 use heki_ast::{LineIndex, Span};
 use heki_env::SuppressionTool;
+use std::borrow::Cow;
 use std::collections::HashMap;
 
 /// How far a directive reaches from its comment.
@@ -112,13 +114,12 @@ impl DirectiveForm {
             Self::Nosec => format!("# nosec {list}"),
             Self::TypeIgnore if bare => "# type: ignore".to_owned(),
             Self::TypeIgnore => format!("# type: ignore[{list}]"),
-            Self::MypyIgnoreErrors | Self::MypyDisableErrorCode if bare => {
+            Self::MypyIgnoreErrors | Self::MypyDisableErrorCode | Self::MypyFlag if bare => {
                 "# mypy: ignore-errors".to_owned()
             }
-            Self::MypyIgnoreErrors | Self::MypyDisableErrorCode => {
-                format!("# mypy: disable-error-code=\"{list}\"")
+            Self::MypyIgnoreErrors | Self::MypyDisableErrorCode | Self::MypyFlag => {
+                mypy_comment(codes)
             }
-            Self::MypyFlag => format!("# mypy: {list}"),
             Self::PyrightIgnore if bare => "# pyright: ignore".to_owned(),
             Self::PyrightIgnore => format!("# pyright: ignore[{list}]"),
             Self::PyrightBasic if bare => "# pyright: basic".to_owned(),
@@ -266,7 +267,17 @@ pub fn tool_directives(source: &str, comments: &[Span]) -> Vec<Directive> {
                 end: start + 1 + u32::try_from(part.trim_end().len()).unwrap_or(0),
             };
             let mut ends = Vec::new();
-            for found in read_part(part, place, &mut ends) {
+            let found = read_part(part, place, &mut ends);
+            // The comments that end ranges are kept among the directives in the order of the
+            // pragma, as pylint applies its actions in order.
+            let mut ends = ends.into_iter().peekable();
+            for (n, found) in found.into_iter().enumerate() {
+                drain_ends(
+                    &mut ends,
+                    n,
+                    place.own_line.then_some((line, before)),
+                    &mut events,
+                );
                 let reach = found.form.reach(place, found.codes.is_empty());
                 let codes: Vec<&str> = found.codes.iter().map(String::as_str).collect();
                 let target = found
@@ -294,17 +305,31 @@ pub fn tool_directives(source: &str, comments: &[Span]) -> Vec<Directive> {
                     codes: found.codes,
                 });
             }
-            // Only a comment on a line of its own ends a range.
-            if place.own_line {
-                events.extend(
-                    ends.into_iter()
-                        .map(|end| RangeEvent::End(line, before, end)),
-                );
-            }
+            drain_ends(
+                &mut ends,
+                usize::MAX,
+                place.own_line.then_some((line, before)),
+                &mut events,
+            );
         }
     }
     close_ranges(&mut out, events);
     out
+}
+
+/// Move the comments of `ends` that come before directive `n` of a pragma to `events`. They end
+/// ranges only in a comment on a line of its own (`at`: its line and indentation).
+fn drain_ends<'s>(
+    ends: &mut std::iter::Peekable<std::vec::IntoIter<(usize, RangeEnd)>>,
+    n: usize,
+    at: Option<(u32, &'s str)>,
+    events: &mut Vec<RangeEvent<'s>>,
+) {
+    while let Some((_, end)) = ends.next_if(|(pos, _)| *pos <= n) {
+        if let Some((line, before)) = at {
+            events.push(RangeEvent::End(line, before, end));
+        }
+    }
 }
 
 /// A comment that ends ranges: Ruff's `enable[...]` with its codes, or the messages a pylint
@@ -325,12 +350,13 @@ enum RangeEvent<'s> {
 /// The end of each range of `out` ([`Directive::end_line`]), from `events` in the order of the
 /// file. Ruff pairs a `disable` with the next `enable` that has the same indentation and the
 /// same codes, the inner pair first. A pylint range ends at the `enable` at its indentation that
-/// turns its last message (or, with `all`, every message) back on. Each opened code is looked at
-/// once, so the work grows with the comments.
+/// turns its last message (or, with `all`, every message) back on, by any name pylint takes for
+/// it ([`tool_code_keys`]). Each opened message is looked at once, so the work grows with
+/// the comments.
 fn close_ranges(out: &mut [Directive], events: Vec<RangeEvent<'_>>) {
     let mut ruff: HashMap<(&str, Vec<String>), Vec<usize>> = HashMap::new();
     let mut by_indent: HashMap<&str, Vec<usize>> = HashMap::new();
-    let mut by_message: HashMap<(&str, String), Vec<usize>> = HashMap::new();
+    let mut by_message: HashMap<(&str, Cow<'static, str>), Vec<usize>> = HashMap::new();
     // The messages of each pylint range still turned off.
     let mut left = vec![0_usize; out.len()];
     for event in events {
@@ -341,8 +367,8 @@ fn close_ranges(out: &mut [Directive], events: Vec<RangeEvent<'_>>) {
                     .push(i);
             }
             RangeEvent::Open(i, indent) => {
-                let mut codes: Vec<String> = (out[i].codes.iter())
-                    .map(|c| c.to_ascii_lowercase())
+                let mut codes: Vec<Cow<'static, str>> = (out[i].codes.iter())
+                    .flat_map(|c| tool_code_keys(SuppressionTool::Pylint, c))
                     .collect();
                 codes.sort_unstable();
                 codes.dedup();
@@ -363,10 +389,8 @@ fn close_ranges(out: &mut [Directive], events: Vec<RangeEvent<'_>>) {
                     by_indent.remove(indent).unwrap_or_default()
                 } else {
                     (messages.iter())
-                        .flat_map(|m| {
-                            let key = (indent, m.to_ascii_lowercase());
-                            by_message.remove(&key).unwrap_or_default()
-                        })
+                        .flat_map(|m| tool_code_keys(SuppressionTool::Pylint, m))
+                        .flat_map(|key| by_message.remove(&(indent, key)).unwrap_or_default())
                         .filter(|&i| {
                             left[i] = left[i].saturating_sub(1);
                             left[i] == 0
@@ -427,16 +451,20 @@ impl CodeLines {
 
 /// The directives in `part`, the text after one `#` of a comment up to the next `#`, and in
 /// `ends` the comments in it that end ranges.
-fn read_part(part: &str, place: Place, ends: &mut Vec<RangeEnd>) -> Vec<Found> {
+fn read_part(part: &str, place: Place, ends: &mut Vec<(usize, RangeEnd)>) -> Vec<Found> {
     let mut out = leading(part, place, ends);
     // pylint finds `pylint:` anywhere in the part, in the note after another tool's directive
     // too (`# type: ignore  pylint: disable=...`): both are read.
-    out.extend(pylint(part, ends));
+    let mut later = Vec::new();
+    let found = pylint(part, &mut later);
+    let n = out.len();
+    ends.extend(later.into_iter().map(|(at, end)| (n + at, end)));
+    out.extend(found);
     out
 }
 
 /// The directives `part` starts with, and in `ends` a Ruff `enable` it is.
-fn leading(part: &str, place: Place, ends: &mut Vec<RangeEnd>) -> Vec<Found> {
+fn leading(part: &str, place: Place, ends: &mut Vec<(usize, RangeEnd)>) -> Vec<Found> {
     let text = part.trim_start();
     let one = |found: Option<Found>| found.into_iter().collect();
     if let Some(rest) = text.strip_prefix("ruff:") {
@@ -528,10 +556,10 @@ fn ruff_codes(list: &str) -> Vec<String> {
 }
 
 /// `# ruff: ...` after the colon, and in `ends` an `enable[...]` on a line of its own.
-fn ruff(text: &str, place: Place, ends: &mut Vec<RangeEnd>) -> Option<Found> {
+fn ruff(text: &str, place: Place, ends: &mut Vec<(usize, RangeEnd)>) -> Option<Found> {
     if let Some(rest) = text.strip_prefix("enable") {
         let codes = bracket_list(rest).filter(|codes| !codes.is_empty())?;
-        ends.push(RangeEnd::Ruff(codes));
+        ends.push((0, RangeEnd::Ruff(codes)));
         return None;
     }
     if let Some(rest) = text.strip_prefix("noqa") {
@@ -584,7 +612,7 @@ fn flake8(text: &str, place: Place) -> Option<Found> {
 /// The directives of a `pylint:` pragma, which may follow other text of the part
 /// (`# note pylint: disable=x`): one for each action that turns messages off, and in `ends`
 /// the messages each `enable` turns back on.
-fn pylint(part: &str, ends: &mut Vec<RangeEnd>) -> Vec<Found> {
+fn pylint(part: &str, ends: &mut Vec<(usize, RangeEnd)>) -> Vec<Found> {
     let at = part.match_indices("pylint:").map(|(i, _)| i).find(|&i| {
         part[..i]
             .chars()
@@ -608,7 +636,7 @@ fn pylint(part: &str, ends: &mut Vec<RangeEnd>) -> Vec<Found> {
             "disable-next" => DirectiveForm::PylintDisableNext,
             "disable-msg" => DirectiveForm::PylintDisableMsg,
             _ => {
-                ends.push(RangeEnd::Pylint(codes));
+                ends.push((out.len(), RangeEnd::Pylint(codes)));
                 continue;
             }
         };
@@ -729,39 +757,50 @@ fn pylint_actions(pragma: &str) -> Vec<(&str, Vec<&str>)> {
     out
 }
 
-/// `# nosec`, with the tests it names by id (`B101`) or by name (`assert_used`). As bandit
-/// reads them, a test is a run of letters, digits, and `_`, so punctuation after it ends it
-/// (`B101:`), and the list ends at the first word that names no test: the note after it.
+/// `# nosec`, with the tests it names. bandit reads the text after `nosec` and a `:` as runs of
+/// words joined by single commas (`B101,B602`), each word letters, digits, and `_`, where `B` and
+/// digits end one (`B101x` is `B101` and `x`). Of each run it keeps the last word when that names
+/// a test, by its id or its name, and drops the other words, a note among them: `# nosec B101
+/// this is intentional` names `B101`, and a comment of which it keeps no test is bare. heki claims
+/// every test of the runs, the earlier words of a run included, and takes any id for a test, as a
+/// plugin or a later release of bandit may have it.
 fn nosec(text: &str) -> Option<Found> {
     let rest = text.strip_prefix("nosec")?;
     if rest.starts_with(|c: char| !(c == ':' || c.is_whitespace())) {
         return None;
     }
-    let rest = rest.strip_prefix(':').unwrap_or(rest);
-    let mut codes = Vec::new();
-    for word in words(rest, |c| c == ',' || c.is_whitespace()) {
-        let end =
-            (word.find(|c: char| !(c.is_ascii_alphanumeric() || c == '_'))).unwrap_or(word.len());
-        if !is_bandit_test(&word[..end]) {
-            break;
-        }
-        codes.push(word[..end].to_owned());
-        if end < word.len() {
-            break;
-        }
-    }
+    let runs = bandit_runs(rest.strip_prefix(':').unwrap_or(rest));
+    let kept = (runs.iter()).any(|run| run.last().is_some_and(|word| is_bandit_test(word)));
+    let codes = (runs.iter().flatten())
+        .filter(|word| kept && is_bandit_test(word))
+        .map(|word| (*word).to_owned())
+        .collect();
     Some(Found::new(DirectiveForm::Nosec, codes))
 }
 
-/// Whether `word` names a bandit test: its id (`B101`) or its name (`assert_used`).
-fn is_bandit_test(word: &str) -> bool {
-    let id = word
-        .strip_prefix('B')
-        .is_some_and(|n| !n.is_empty() && n.chars().all(|c| c.is_ascii_digit()));
-    let name = word
-        .chars()
-        .all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '_');
-    !word.is_empty() && (id || name)
+/// The runs of words of a `# nosec` comment, as bandit's pattern finds them ([`nosec`]).
+fn bandit_runs(text: &str) -> Vec<Vec<&str>> {
+    let in_word = |c: char| c.is_ascii_alphanumeric() || c == '_';
+    let mut runs = Vec::new();
+    let mut rest = text;
+    while let Some(start) = rest.find(in_word) {
+        rest = &rest[start..];
+        let mut run = Vec::new();
+        while rest.starts_with(in_word) {
+            let after = &rest[1..];
+            let digits = after.len() - after.trim_start_matches(|c: char| c.is_ascii_digit()).len();
+            let len = if rest.starts_with(['B', 'b']) && digits > 0 {
+                1 + digits
+            } else {
+                rest.find(|c: char| !in_word(c)).unwrap_or(rest.len())
+            };
+            run.push(&rest[..len]);
+            rest = &rest[len..];
+            rest = rest.strip_prefix(',').unwrap_or(rest);
+        }
+        runs.push(run);
+    }
+    runs
 }
 
 /// The settings of a `# mypy: ` line that relax checking: one directive each.
@@ -815,13 +854,34 @@ const MYPY_RELAXING_FLAGS: &[&str] = &[
     "no-warn-unused-ignores",
 ];
 
+/// The `# mypy:` comment that sets `codes`, each as the setting it names: a flag of
+/// [`MYPY_RELAXING_FLAGS`] by its name, `follow-imports` to `silent` (mypy's documentation
+/// advises against `skip`), and the other codes, error codes, in one `disable-error-code`.
+fn mypy_comment(codes: &[&str]) -> String {
+    let mut settings = Vec::new();
+    let mut errors = Vec::new();
+    for code in codes {
+        let name = code.replace('_', "-");
+        if name == "follow-imports" {
+            settings.push("follow-imports=silent".to_owned());
+        } else if MYPY_RELAXING_FLAGS.contains(&name.as_str()) {
+            settings.push(name);
+        } else {
+            errors.push(*code);
+        }
+    }
+    if !errors.is_empty() {
+        settings.push(format!("disable-error-code=\"{}\"", errors.join(", ")));
+    }
+    format!("# mypy: {}", settings.join(", "))
+}
+
 /// The directive of one inline mypy setting. mypy takes `_` for `-` in a name, and a boolean
-/// option inverted by `no-` or set to `False`.
+/// option inverted by `no-` or set to false.
 fn mypy_setting(name: &str, value: Option<&str>) -> Option<Found> {
     let name = name.replace('_', "-");
-    let is = |v: &str| value.is_none_or(|value| value.eq_ignore_ascii_case(v));
     match name.as_str() {
-        "ignore-errors" if is("true") => {
+        "ignore-errors" if mypy_bool(value) == Some(true) => {
             Some(Found::new(DirectiveForm::MypyIgnoreErrors, Vec::new()))
         }
         "disable-error-code" => {
@@ -837,18 +897,44 @@ fn mypy_setting(name: &str, value: Option<&str>) -> Option<Found> {
             })
         }
         _ => {
-            let flag = if is("true") {
-                name
-            } else if value.is_some_and(|v| v.eq_ignore_ascii_case("false")) {
-                name.strip_prefix("no-")
-                    .map_or_else(|| format!("no-{name}"), str::to_owned)
-            } else {
-                return None;
-            };
+            let flag = mypy_flag(&name, mypy_bool(value)?);
             MYPY_RELAXING_FLAGS
                 .contains(&flag.as_str())
                 .then(|| Found::new(DirectiveForm::MypyFlag, vec![flag]))
         }
+    }
+}
+
+/// The value of a boolean inline mypy setting, read as mypy reads it with configparser's
+/// `getboolean`: true for the name alone and for `1`, `yes`, `true`, and `on`, false for `0`,
+/// `no`, `false`, and `off`, in any case. `None` for another value, which mypy refuses.
+fn mypy_bool(value: Option<&str>) -> Option<bool> {
+    let Some(value) = value else {
+        return Some(true);
+    };
+    match value.to_ascii_lowercase().as_str() {
+        "1" | "yes" | "true" | "on" => Some(true),
+        "0" | "no" | "false" | "off" => Some(false),
+        _ => None,
+    }
+}
+
+/// The spelling in [`MYPY_RELAXING_FLAGS`] of the setting `name` set to `on`. mypy reads
+/// `no-x` as `x` inverted and `allow-x` as `disallow-x` inverted, so each setting has several
+/// spellings. Each is turned into the option and its value first, and a value that turns the
+/// option's check off is spelled `allow-x` for a `disallow-x` option and `no-x` for the others.
+fn mypy_flag(name: &str, on: bool) -> String {
+    let (option, on) = if let Some(option) = name.strip_prefix("no-") {
+        (option.to_owned(), !on)
+    } else if let Some(rest) = name.strip_prefix("allow-") {
+        (format!("disallow-{rest}"), !on)
+    } else {
+        (name.to_owned(), on)
+    };
+    match (on, option.strip_prefix("disallow-")) {
+        (false, Some(rest)) => format!("allow-{rest}"),
+        (false, None) => format!("no-{option}"),
+        (true, _) => option,
     }
 }
 
@@ -1070,8 +1156,28 @@ mod tests {
             ),
             (
                 "x = 1  # nosec B101. B102, - assert is fine\n",
+                &[(1, "# nosec B101, B102", Line, 1)],
+            ),
+            // The words that name no test are a note, and a comment that keeps no test is bare:
+            // a run joined by commas keeps its last word only, and an id is read with its case.
+            (
+                "x = 1  # nosec B101 this is intentional\n",
                 &[(1, "# nosec B101", Line, 1)],
             ),
+            (
+                "x = 1  # nosec B101 eval, B950\n",
+                &[(1, "# nosec B101, eval, B950", Line, 1)],
+            ),
+            (
+                "x = 1  # nosec this is intentional\n",
+                &[(1, "# nosec", Line, 1)],
+            ),
+            (
+                "x = 1  # nosec B101,because it is\n",
+                &[(1, "# nosec", Line, 1)],
+            ),
+            ("x = 1  # nosec B101x\n", &[(1, "# nosec", Line, 1)]),
+            ("x = 1  # nosec b101\n", &[(1, "# nosec", Line, 1)]),
             ("x = 1  # nosec: Reason\n", &[(1, "# nosec", Line, 1)]),
             (
                 "x = f()  # type: ignore\n",
@@ -1118,6 +1224,21 @@ mod tests {
             (
                 "# mypy: follow-imports=Skip\n",
                 &[(1, "# mypy: follow-imports=skip", File, 1)],
+            ),
+            // mypy reads a boolean value as configparser does.
+            (
+                "# mypy: ignore-errors=yes\n",
+                &[(1, "# mypy: ignore-errors", File, 1)],
+            ),
+            (
+                "# mypy: ignore_errors=On, allow-untyped-calls=1, disallow-any-generics=OFF, warn-return-any=no, strict-optional=0\n",
+                &[
+                    (1, "# mypy: ignore-errors", File, 1),
+                    (1, "# mypy: allow-untyped-calls", File, 1),
+                    (1, "# mypy: allow-any-generics", File, 1),
+                    (1, "# mypy: no-warn-return-any", File, 1),
+                    (1, "# mypy: no-strict-optional", File, 1),
+                ],
             ),
             (
                 "x = f()  # pyright: ignore\n",
@@ -1235,6 +1356,9 @@ mod tests {
             "# mypy: follow-imports=normal\n",
             "# mypy: disallow-untyped-defs\n",
             "# mypy: ignore-errors=False\n",
+            "# mypy: ignore-errors=off\n",
+            "# mypy: ignore-errors=maybe\n",
+            "# mypy: allow-untyped-defs=0\n",
             "# mypy: no-check-untyped-defs=false\n",
             "# mypy: disable-error-code=\n",
             "# mypy: allow-untyped-defs=sometimes\n",
@@ -1293,9 +1417,31 @@ mod tests {
                 "# ruff: disable[E501]\nif x:\n    # ruff: enable[E501]\n    y = 1  # ruff: enable[E501]\n",
                 &[(1, None)],
             ),
+            // An `enable` turns a message back on by any name pylint takes for it: its id or
+            // symbol, an old name, its category, or its checker.
             (
-                "# pylint: disable=unused-import,W0611\n# pylint: enable=unused-import\nx = 1\n# pylint: enable=w0611\n",
+                "# pylint: disable=unused-import,W0611\n# pylint: enable=unused-import\n",
+                &[(1, Some(2))],
+            ),
+            (
+                "# pylint: disable=unused-import,unused-variable\n# pylint: enable=W0611\nx = 1\n# pylint: enable=w0612\n",
                 &[(1, Some(4))],
+            ),
+            (
+                "# pylint: disable=missing-docstring\n# pylint: enable=C0114,C0115\n# pylint: enable=missing-function-docstring\n",
+                &[(1, Some(3))],
+            ),
+            (
+                "# pylint: disable=unused-import\n# pylint: enable=W0612\n# pylint: enable=W\n",
+                &[(1, Some(3))],
+            ),
+            (
+                "# pylint: disable=W0611\n# pylint: enable=Variables\n",
+                &[(1, Some(2))],
+            ),
+            (
+                "# pylint: disable=W\n# pylint: enable=unused-import\n# pylint: enable=W\n",
+                &[(1, Some(3))],
             ),
             (
                 "# pylint: disable=ab, bc\nx = 1  # pylint: enable=ab, bc\n    # pylint: enable=ab, bc\n# pylint: enable=all\n",
@@ -1325,7 +1471,10 @@ mod tests {
                 DirectiveForm::MypyIgnoreErrors,
                 "# mypy: disable-error-code=\"E501\"",
             ),
-            (DirectiveForm::MypyFlag, "# mypy: E501"),
+            (
+                DirectiveForm::MypyFlag,
+                "# mypy: disable-error-code=\"E501\"",
+            ),
             (DirectiveForm::PyrightBasic, "# pyright: E501=false"),
             (
                 DirectiveForm::PyreflyIgnoreErrors,
@@ -1342,6 +1491,19 @@ mod tests {
         for form in [DirectiveForm::Flake8Noqa, DirectiveForm::PragmaNoCover] {
             assert_eq!(form.spelled(&["E501"]), None, "{form:?}");
         }
+        // A mypy comment sets each code as the setting it names, one that takes a value with it.
+        let mixed = [
+            "allow-untyped-defs",
+            "follow_imports",
+            "import-untyped",
+            "misc",
+        ];
+        assert_eq!(
+            DirectiveForm::MypyFlag.spelled(&mixed).as_deref(),
+            Some(
+                "# mypy: allow-untyped-defs, follow-imports=silent, disable-error-code=\"import-untyped, misc\""
+            )
+        );
         for (form, spelled) in [
             (
                 DirectiveForm::PylintDisableNext,

@@ -429,7 +429,7 @@ fn a_cached_run_on_one_thread_prints_what_a_run_with_no_cache_prints() {
 
 /// A warm run stops analyzing again past its limit and analyzes the whole project: the output
 /// is the same. A new declaration in a module other files read is seen before the kept
-/// analysis is restored.
+/// analysis is restored, and more changed files than the limit before they are parsed.
 #[test]
 fn a_change_reaching_more_files_than_the_limit_analyzes_the_whole_project() {
     let p = project("cache_oracle_limit");
@@ -467,6 +467,18 @@ fn a_change_reaching_more_files_than_the_limit_analyzes_the_whole_project() {
     );
     assert_eq!((code, out, err), cold);
     assert!(!packs(&cache).is_empty());
+    // More changed files than the limit: the run decides before it parses them.
+    for i in [1, 2] {
+        p.write(
+            &format!("pkg/leaf_{i}.py"),
+            &format!("{}# a note\n", leaf(i)),
+        );
+    }
+    let (_, _, err) = run("1");
+    assert!(
+        err.contains("heki cache: cold (the change reaches too many files)"),
+        "{err}"
+    );
 }
 
 /// A refresh that reaches more files than the kept analysis foresaw stops at the limit, and the
@@ -506,4 +518,125 @@ fn a_refresh_past_the_limit_analyzes_the_whole_project() {
             .current_dir(&p.dir),
     );
     assert_eq!((code, out, err), cold);
+}
+
+/// An edit can make a rule option name nothing: the lambdas a contract selects take parameters
+/// of a pattern no class of their module matches any more. The check that reads the option fails
+/// in the refresh, and the run analyzes the whole project, which reports the error.
+#[test]
+fn a_check_failing_on_a_rule_option_analyzes_the_whole_project() {
+    const TABLES: &str = "class LocalParser:
+    config = 1
+    results: list[int] = []
+
+
+GATES = ((\"a\", lambda self: bool(self.results)),)
+";
+    let p = Project::new("cache_oracle_rule_option");
+    p.write(
+        "pyproject.toml",
+        "[project]
+name = \"t\"
+
+[tool.heki.lint]
+select = [\"EFF201\"]
+
+[[tool.heki.effect-boundaries]]
+name = \"gate\"
+scopes = [\"pkg.tables:GATES:<lambda>\"]
+lambda-parameters = [\"pkg.tables.Local*\"]
+read-universe = [\"pkg.tables.LocalParser.*\"]
+allow-reads = [\"pkg.tables.LocalParser.config\"]
+",
+    )
+    .write("pkg/__init__.py", "")
+    .write("pkg/tables.py", TABLES);
+    let cache = p.dir.join(".heki_cache");
+    let check = ["check", "--heuristic", "--fail-on", "warning"];
+    let ((code, out, _), way) = p.heki_incrementally(&cache, &check);
+    assert!(way.starts_with("cold"), "{way}");
+    assert_eq!(code, 1, "{out}");
+    p.write(
+        "pkg/tables.py",
+        &TABLES.replace("LocalParser", "OtherParser"),
+    );
+    let ((code, _, err), way) = p.heki_incrementally(&cache, &check);
+    assert_eq!(way, "cold (a check failed on the rule options)");
+    assert_eq!(code, 2, "{err}");
+    assert!(err.contains("names no class in `pkg.tables`"), "{err}");
+    p.write("pkg/tables.py", TABLES);
+    let (_, way) = p.heki_incrementally(&cache, &check);
+    assert_eq!(way, "hit");
+}
+
+/// The entry of each file of a module name holds pass 1 of the module. When the implementation
+/// goes, the stub left beside it holds the pass 1 the module has now, though the stub does not
+/// parse and no edit reaches it: a later run reading the module completes against it.
+#[test]
+fn a_stub_left_by_its_implementation_holds_the_pass_1_of_its_module() {
+    let p = Project::new("cache_oracle_stub_left");
+    p.write("pyproject.toml", "[project]\nname = \"t\"\n")
+        .write("pkg/__init__.py", "")
+        .write(
+            "pkg/impl.py",
+            "import time
+
+
+class Slow:
+    def wait(self) -> None:
+        time.sleep(1)
+",
+        )
+        .write(
+            "pkg/mod.py",
+            "from pkg.impl import Slow
+
+
+def make() -> Slow:
+    return Slow()
+
+
+def call(f):
+    f()
+
+
+def call_through(g):
+    call(g)
+",
+        )
+        .write("pkg/mod.pyi", "def broken(:\n")
+        .write(
+            "pkg/user.py",
+            "from pkg.mod import make
+
+box = make()
+
+
+async def go() -> None:
+    box.wait()
+",
+        )
+        .write("pkg/other.py", "def f() -> int:\n    return 1\n");
+    let cache = p.dir.join(".heki_cache");
+    let check = ["check", "--heuristic", "--fail-on", "warning"];
+    let (first, way) = p.heki_incrementally(&cache, &check);
+    assert!(way.starts_with("cold"), "{way}");
+    assert!(first.1.contains("EFF101"), "{first:?}");
+    // A declaration edit after the cold run records what the checks read.
+    p.write(
+        "pkg/other.py",
+        "def f() -> int:\n    return 1\n\n\ndef g() -> int:\n    return 2\n",
+    );
+    let (_, way) = p.heki_incrementally(&cache, &check);
+    assert!(way.starts_with("warm"), "{way}");
+    std::fs::remove_file(p.dir.join("pkg/mod.py")).unwrap();
+    let (gone, way) = p.heki_incrementally(&cache, &check);
+    assert!(way.starts_with("warm"), "{way}");
+    assert!(!gone.1.contains("EFF101"), "{gone:?}");
+    p.write(
+        "pkg/user.py",
+        "from pkg.mod import make\n\nbox = make()\n\n\nasync def go() -> None:\n    box.wait()\n# a note\n",
+    );
+    let (_, way) = p.heki_incrementally(&cache, &check);
+    assert!(way.starts_with("warm"), "{way}");
 }

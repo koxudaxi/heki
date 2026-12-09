@@ -798,18 +798,32 @@ fn structure_digest(decls: &ModuleDecls) -> u64 {
     )
 }
 
-/// The files whose summaries read each module of `index` by name ([`Glance::readers`]).
+/// The files whose summaries read each module of `index` by name ([`Glance::readers`]), counted
+/// in one pass over what the summaries read.
 fn readers_of(index: &heki_effect::ProjectIndex) -> FxHashMap<&str, u32> {
-    let modules: FxHashSet<&str> = (index.files.values())
-        .map(|f| f.module_name.as_str())
-        .collect();
-    (modules.into_par_iter())
-        .map(|module| {
-            let read =
-                |f: &&heki_effect::FileSummary| f.decl_reads.contains(KeyKind::Module, module);
-            (module, index.files.values().filter(read).count() as u32)
+    let modules: FxHashMap<u64, &str> = (index.files.values())
+        .map(|f| {
+            let module = f.module_name.as_str();
+            (DeclKeys::hash_of(KeyKind::Module, module), module)
         })
-        .collect()
+        .collect();
+    (index.files.par_iter())
+        .fold(
+            FxHashMap::default,
+            |mut counts: FxHashMap<&str, u32>, (_, f)| {
+                let read = f.decl_reads.hashes().iter();
+                for module in read.filter_map(|hash| modules.get(hash)) {
+                    *counts.entry(*module).or_default() += 1;
+                }
+                counts
+            },
+        )
+        .reduce(FxHashMap::default, |mut all, counts| {
+            for (module, n) in counts {
+                *all.entry(module).or_default() += n;
+            }
+            all
+        })
 }
 
 #[derive(Serialize, Deserialize)]
