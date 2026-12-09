@@ -11,7 +11,6 @@ use super::{chosen_cut, cut_help, hop_text};
 use crate::{CheckContext, premises};
 use heki_diagnostics::{Certainty, Diagnostic, OpenRecord};
 use heki_effect::ProjectIndex;
-use heki_effect::code_kind::CodeKind;
 use heki_effect::imports::{CircularFailure, ImportGraph, ModuleRef, Timing};
 use heki_effect::resolver::ProjectDecls;
 use rustc_hash::FxHashSet;
@@ -75,15 +74,7 @@ impl<'t, 'c, 'i> Tier<'t, 'c, 'i> {
 
     /// By module id, whether the module is package code.
     fn packaged(&self) -> &[bool] {
-        self.packaged.get_or_init(|| {
-            let graph = self.graph;
-            (0..graph.module_count())
-                .map(|m| {
-                    let name = graph.name(ModuleRef::Project(m));
-                    self.cx.code_kind(graph.path(m), name) == CodeKind::Package
-                })
-                .collect()
-        })
+        (self.packaged).get_or_init(|| super::package_modules(self.cx, self.graph))
     }
 
     /// The premises `failure` leaves open: "Nothing else loads the cycle" when it rests on a
@@ -104,12 +95,8 @@ impl<'t, 'c, 'i> Tier<'t, 'c, 'i> {
         if !involved.into_iter().all(|m| packaged[m as usize]) {
             open.push(&premises::NOT_INSTALLED_NAMES);
         }
-        let dynamic = *self.dynamic.get_or_init(|| {
-            let package = (0..self.graph.module_count()).filter(|&m| packaged[m as usize]);
-            let budget = self.graph.budget("import_dynamic_loading");
-            // Past the budget, code of the package may load modules dynamically.
-            (self.graph.may_load_dynamically(package, &budget)).open_means(true)
-        });
+        let dynamic =
+            *(self.dynamic).get_or_init(|| super::package_loads_dynamically(self.graph, packaged));
         if dynamic {
             open.push(&premises::MAY_LOAD_DYNAMICALLY);
         }

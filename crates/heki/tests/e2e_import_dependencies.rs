@@ -1497,6 +1497,111 @@ fn the_build_decides_the_premises_a_report_leaves_open() {
     );
 }
 
+/// PEP 810 lazy imports in each form the code can take, checked on CPython 3.15: an installation
+/// holding only the package then imports `acme.report`. The reported import made `lazy`, or
+/// listed in its module's `__lazy_modules__` for a target of 3.15, does not run on load. Every
+/// import switched to a lazy one by the package (`sys.set_lazy_imports("all")`), a filter
+/// deciding which are, and any other dynamic loading the package may run, such as a store into
+/// `sys.modules` that may give the import a module, leave "No dynamic loading" open, also beside
+/// a build heki does not read. Reading the mode leaves the claim exact, and so does a switch in a
+/// test module the package never imports, which counts as the interpreter's setting.
+#[test]
+fn lazy_imports_and_dynamic_loading_leave_the_claim_open() {
+    const PY315: &str =
+        "[project]\nname = \"acme\"\nversion = \"0\"\nrequires-python = \">=3.15\"\n";
+    let files = [
+        ("src/acme/__init__.py", ""),
+        ("src/acme/report.py", "from tests.helpers import helper\n"),
+        ("tests/__init__.py", ""),
+        ("tests/helpers.py", "def helper():\n    return 1\n"),
+    ];
+    let exact = "src/acme/report.py:1 []";
+    let not_on_load =
+        |line: u32| format!("src/acme/report.py:{line} [Runs on load: not-run-on-load]");
+    let dynamic = "src/acme/report.py:1 [No dynamic loading: dynamic-loading]";
+    let cases: &[(&str, (&str, &str), String)] = &[
+        (
+            "the import made lazy",
+            (
+                "src/acme/report.py",
+                "lazy from tests.helpers import helper\n",
+            ),
+            not_on_load(1),
+        ),
+        (
+            "the import listed in __lazy_modules__",
+            (
+                "src/acme/report.py",
+                "__lazy_modules__ = [\"tests.helpers\"]\nfrom tests.helpers import helper\n",
+            ),
+            not_on_load(2),
+        ),
+        (
+            "every import switched to a lazy one",
+            (
+                "src/acme/__init__.py",
+                "import sys\n\nsys.set_lazy_imports(\"all\")\n",
+            ),
+            dynamic.to_owned(),
+        ),
+        (
+            "a filter of lazy imports set",
+            (
+                "src/acme/__init__.py",
+                "import sys\n\nsys.set_lazy_imports_filter(None)\n",
+            ),
+            dynamic.to_owned(),
+        ),
+        (
+            "an entry of sys.modules stored",
+            (
+                "src/acme/__init__.py",
+                "import sys\nimport types\n\nsys.modules.setdefault(\"tests.helpers\", types.ModuleType(\"tests.helpers\"))\n",
+            ),
+            dynamic.to_owned(),
+        ),
+        (
+            "the mode read",
+            (
+                "src/acme/__init__.py",
+                "import sys\n\nMODE = sys.get_lazy_imports()\n",
+            ),
+            exact.to_owned(),
+        ),
+        (
+            "a switch in a test module the package never imports",
+            (
+                "tests/conftest.py",
+                "import sys\n\nsys.set_lazy_imports(\"all\")\n",
+            ),
+            exact.to_owned(),
+        ),
+    ];
+    for (why, (path, text), expected) in cases {
+        let p = project("import_dependencies_lazy", PY315, &files);
+        p.write(path, text);
+        assert_eq!(imp104_open_premises(&p), [expected.as_str()], "{why}");
+    }
+    // Both premises are open for a switch beside a build heki does not read.
+    let p = project(
+        "import_dependencies_lazy_unread",
+        &format!(
+            "{PY315}\n[build-system]\nrequires = [\"pdm-backend\"]\nbuild-backend = \"pdm.backend\"\n"
+        ),
+        &files,
+    );
+    p.write(
+        "src/acme/__init__.py",
+        "import sys\n\nsys.set_lazy_imports(\"all\")\n",
+    );
+    assert_eq!(
+        imp104_open_premises(&p),
+        [
+            "src/acme/report.py:1 [Development code: unread-build, No dynamic loading: dynamic-loading]"
+        ]
+    );
+}
+
 /// A `src/` or `python/` tree without packaging metadata: no `pyproject.toml` (or one that only
 /// configures tools), `setup.py` or `setup.cfg` that configures setuptools. heki still names
 /// the modules below the source root, and the report leaves "Package code" open.
