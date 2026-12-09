@@ -128,8 +128,7 @@ fn getattr_exports(
         }
     };
     let shape = FnShape::new(hook);
-    // A name the module binds only under `if TYPE_CHECKING:` is no name it binds at run time.
-    let unbound = |key: &str| !decls.binds(key) || decls.type_checking_only.contains(key);
+    let unbound = |key: &str| !decls.binds(key);
     let mut globals = own_globals(&shape, decls);
     globals.push(hook_global);
     let mut served = BTreeMap::new();
@@ -1573,9 +1572,7 @@ fn lazy_listing(
     let ir = input.ir;
     let (served, binds_served, warns, globals) = match own? {
         Ok((hook, name, decided)) => {
-            // A name the module binds only under `if TYPE_CHECKING:` is no name it binds.
-            let unbound =
-                |key: &&String| !decls.binds(key) || decls.type_checking_only.contains(*key);
+            let unbound = |key: &&String| !decls.binds(key);
             let served: Box<[String]> = decided.names.iter().filter(unbound).cloned().collect();
             let warns =
                 (std::iter::once(*hook).chain(loaded_functions(functions, hook))).any(calls_warn);
