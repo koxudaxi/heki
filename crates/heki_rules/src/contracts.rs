@@ -12,10 +12,10 @@ use crate::exempt_scopes::ExemptScopes;
 use crate::inspect::ContractRole;
 use crate::mut_rules::{
     Allowance, AllowanceKeys, ContractClasses, ContractTarget, EXTERNAL, FunctionMatcher,
-    FunctionMatchers, MemberPattern, Overrides, ReadOnlyProducers, References, any_receiver_member,
-    call_owner_targets, module_name_form, named_part, names_every_callee, names_namespace,
-    overrides_in, parse_read_targets, parse_targets, patterns, places, project_classes,
-    split_arguments, split_item, summary_call_target,
+    FunctionMatchers, MemberPattern, Overrides, ReadOnlyProducers, References, UnresolvedMode,
+    any_receiver_member, call_owner_targets, module_name_form, named_part, names_every_callee,
+    names_namespace, overrides_in, parse_read_targets, parse_targets, patterns, places,
+    project_classes, split_arguments, split_item, summary_call_target,
 };
 use crate::{
     CheckContext, DottedPattern, RuleConfigError, RuleSelection, last_name, split_last_dot,
@@ -407,13 +407,13 @@ impl ConfigContracts {
             includes(r.include_overrides)
                 || tables(&[&r.allowed_writers, &r.forbidden_writers, &r.exempt_methods])
         });
-        let strict = |mode: &Option<String>| mode.as_deref() == Some("report");
+        let strict = |mode: &Option<String>| UnresolvedMode::named(mode.as_deref()).is_strict();
         let reads = config.read_owners.iter().filter(|r| strict(&r.unresolved));
         let calls = config.call_owners.iter().filter(|r| strict(&r.unresolved));
         // A bad pattern is the boundary's configuration error (`EFF201` parses its entries),
         // left out here.
         let boundary_reads: Vec<MemberPattern> = (config.effect_boundaries.iter())
-            .filter(|b| strict(&b.unresolved))
+            .filter(|b| b.unresolved.as_deref() == Some("report"))
             .flat_map(|b| {
                 let targets = b.forbid.iter().any(|f| f == "reads-targets");
                 (b.read_targets.iter().filter(move |_| targets)).chain(&b.read_universe)
@@ -868,7 +868,8 @@ fn counts_references(config: &HekiConfig) -> References {
         .map(|b| counted(&b.references));
     // A strict owner contract judges a function handed on as a value in that function
     // (`CheckContext::escaping_functions`), which the references handing it on tell.
-    let strict = |unresolved: &Option<String>| unresolved.as_deref() == Some("report");
+    let strict =
+        |unresolved: &Option<String>| UnresolvedMode::named(unresolved.as_deref()).is_strict();
     let handed = config.write_owners.iter().any(|r| strict(&r.unresolved))
         || config.read_owners.iter().any(|r| strict(&r.unresolved))
         || config.call_owners.iter().any(|r| strict(&r.unresolved));

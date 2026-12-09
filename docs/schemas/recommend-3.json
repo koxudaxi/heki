@@ -473,7 +473,7 @@
           "type": "boolean"
         },
         "shared_names": {
-          "description": "The names its targets name that project classes they do not cover have too, sorted:\nheki cannot tell an access of one on an object of unknown class from one of theirs, so\nthe block is of medium confidence and sets `unresolved = \"ignore\"`.",
+          "description": "The names its targets name that project classes they do not cover have too, sorted: an\naccess of one on an object of unknown class may be one of theirs, which\n`unresolved = \"unique\"` reports only where a caller binds the object to an instance of a\ntarget's class. A public one keeps the block at medium confidence, and so does one in a\n`call-owners` block naming a public method ([`shared_review`]).",
           "items": {
             "type": "string"
           },

@@ -424,7 +424,10 @@ fn the_configuration_schema_names_the_default_of_every_key() {
     assert_eq!(defaults["unresolved"]["default"], json!("ignore"));
     assert_eq!(defaults["protocol-subclasses"]["default"], json!(true));
     assert_eq!(defaults["fresh-objects"]["default"], json!("allow"));
-    assert_eq!(defaults["unresolved"]["enum"], json!(["ignore", "report"]));
+    assert_eq!(
+        defaults["unresolved"]["enum"],
+        json!(["ignore", "report", "unique"])
+    );
     // A defaults table does not take the keys that name one contract.
     for key in ["name", "targets", "source", "entry-sources"] {
         assert!(defaults.get(key).is_none(), "{key}");

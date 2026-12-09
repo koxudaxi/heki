@@ -9,9 +9,9 @@
 use super::{
     ANY_RECEIVER, AccessGroups, Allowance, AllowanceKeys, CallTargetText, ContractClasses,
     DelegatedReport, FunctionMatcher, InsideAllowed, MemberPattern, MergedReports, Named,
-    Overrides, References, Sites, allows_own_receiver, attribution, binds_receiver,
+    Overrides, References, Sites, UnresolvedMode, allows_own_receiver, attribution, binds_receiver,
     counts_references, decorated_for, delegated_reports, escaping_for, implemented_within,
-    matched_name, named_protocols, placed_functions, project_classes, reports_unresolved,
+    matched_name, named_protocols, owner_unresolved, placed_functions, project_classes,
     targets_call_each_other,
 };
 use crate::allowance_uses::AllowanceUses;
@@ -1152,8 +1152,8 @@ pub(super) struct CallOwnerRule<'r> {
     pub(super) targets: CallTargets,
     pub(super) allowance: Allowance,
     pub(super) note: Option<&'r str>,
-    /// `unresolved = "report"`: calls heki cannot tie to a class are reported (`MUT207`).
-    pub(super) report_unresolved: bool,
+    /// `unresolved`: whether calls heki cannot tie to a class are reported (`MUT207`).
+    pub(super) unresolved: UnresolvedMode,
     /// The references that count as calls of a target (`references`).
     pub(super) references: References,
     /// `targets-call-each-other = "allow"` (default): a target may call the others. With
@@ -1203,8 +1203,7 @@ pub(crate) fn mut204<'c>(
     let mut rules = Vec::new();
     let (escaping, decorated) = (std::cell::OnceCell::new(), std::sync::OnceLock::new());
     for (index, rule) in cx.config.call_owners.iter().enumerate() {
-        let report_unresolved =
-            reports_unresolved(rule.unresolved.as_deref(), "call-owners", &rule.name)?;
+        let unresolved = owner_unresolved(rule.unresolved.as_deref(), "call-owners", &rule.name)?;
         let context = "call-owners.targets";
         let subclasses = Subclasses::of(rule.subclasses, flags::SUBCLASSES);
         let texts = super::call_owner_targets(cx, &rule.targets, context)?;
@@ -1240,7 +1239,7 @@ pub(crate) fn mut204<'c>(
                 (&rule.allowed_protocols, rule.protocol_subclasses),
                 "call-owners.allowed-protocols",
             )?)
-            .with_escaping(escaping_for(cx, report_unresolved, &escaping))
+            .with_escaping(escaping_for(cx, unresolved.is_strict(), &escaping))
             .with_exempt_decorators(
                 &rule.exempt_decorators,
                 decorated_for(cx, &rule.exempt_decorators, &decorated),
@@ -1251,7 +1250,7 @@ pub(crate) fn mut204<'c>(
                 index,
             )),
             note: rule.message.as_deref(),
-            report_unresolved,
+            unresolved,
             references: counts_references(rule.references.as_deref(), "call-owners", &rule.name)?,
             targets_call_each_other: targets_call_each_other(
                 rule.targets_call_each_other.as_deref(),

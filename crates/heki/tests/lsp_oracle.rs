@@ -2000,6 +2000,9 @@ struct Step {
     fails: Option<&'static str>,
     /// Early Cutoff: no other file is re-analyzed or re-published.
     cutoff: bool,
+    /// No other file is re-analyzed or re-published, though the edited file's summary changes:
+    /// no other file's results read what changed.
+    contained: bool,
     /// The edit changes a fact callers read, though no diagnostic shows it: the server
     /// re-analyzes a caller's file (the opposite of `cutoff`).
     propagates: bool,
@@ -2037,6 +2040,7 @@ impl Step {
             reported: None,
             fails: None,
             cutoff: false,
+            contained: false,
             propagates: false,
             only_reads: None,
             reads: None,
@@ -2088,6 +2092,11 @@ impl Step {
 
     fn cutoff(mut self) -> Self {
         self.cutoff = true;
+        self
+    }
+
+    fn contained(mut self) -> Self {
+        self.contained = true;
         self
     }
 
@@ -7374,12 +7383,13 @@ fn steps_outside_targets() -> Vec<Step> {
 
 /// A glob target of a strict `read-owners` contract on an object of unknown class matches only
 /// the members a class it covers has from project code, among them the names any module writes
-/// on objects typed with it (`heki_rules::class_member_names`): a write of `_cache` on a
+/// on objects typed with it: a write of `_cache` on a
 /// `Parser` in a module the reader neither imports nor calls makes the reader's untyped
 /// `parser._cache` a `MUT206`, and its removal clears it. The same write on an object of unknown
 /// class gives no class the name. A strict `write-owners` glob target and an effect boundary's
 /// glob read entry read the same names: the reader's untyped write is a `MUT205`, and its scope
-/// function's read an `EFF201`, while a parser has `_cache`.
+/// function's read an `EFF201`, while a parser has `_cache`. Another class gaining a name changes
+/// no other file's results, and no other file is analyzed again.
 fn steps_glob_members() -> Vec<Step> {
     let contract = format!(
         "{CONFIG}\n[[tool.heki.read-owners]]\nname = \"parser-state\"\ntargets = [\"pkg.glob_model.Parser._*\"]\nallowed-readers = [\"pkg.glob_model:*\"]\nunresolved = \"report\"\n"
@@ -7394,6 +7404,9 @@ fn steps_glob_members() -> Vec<Step> {
         format!(
             "from pkg.glob_model import Parser\n\n\ndef fill(obj, parser: Parser):\n    {body}\n"
         )
+    };
+    let spare = |body: &str| {
+        format!("class Spare:\n    pass\n\n\ndef mark(spare: Spare) -> None:\n    {body}\n")
     };
     vec![
         Step::new(
@@ -7448,6 +7461,83 @@ fn steps_glob_members() -> Vec<Step> {
             ("pkg/glob_poke.py", "MUT205"),
             ("pkg/glob_peek.py", "EFF201"),
         ]),
+        Step::new(
+            "a module of another class",
+            vec![Action::Create("pkg/glob_spare.py", spare("return None"))],
+        )
+        .absent(&[
+            ("pkg/glob_poke.py", "MUT205"),
+            ("pkg/glob_peek.py", "EFF201"),
+        ]),
+        Step::new(
+            "it writes a name on an instance of its class",
+            vec![save("pkg/glob_spare.py", &spare("spare._size = 1"))],
+        )
+        .absent(&[
+            ("pkg/glob_poke.py", "MUT205"),
+            ("pkg/glob_peek.py", "EFF201"),
+        ])
+        .contained(),
+        Step::new(
+            "the write goes",
+            vec![save("pkg/glob_spare.py", &spare("return None"))],
+        )
+        .absent(&[
+            ("pkg/glob_poke.py", "MUT205"),
+            ("pkg/glob_peek.py", "EFF201"),
+        ])
+        .contained(),
+    ]
+}
+
+/// `unresolved = "unique"`: a read on an object of unknown class of a name only a target's
+/// class has is a `MUT206`, and a call of a method only it has a `MUT207`. Another class
+/// gaining the names (its module writes them on its instances), in a module neither the reader
+/// nor the model imports, makes the accesses ones heki cannot tie to the target, and losing
+/// them makes the accesses ones of the target again.
+/// Another class gaining a name the targets do not name changes no other file's results, and no
+/// other file is analyzed again.
+fn steps_unique_names() -> Vec<Step> {
+    let contract = format!(
+        "{CONFIG}\n[[tool.heki.read-owners]]\nname = \"store-reads\"\ntargets = [\"pkg.uq_model.Store._*\"]\nallowed-readers = [\"pkg.uq_model:*\"]\nunresolved = \"unique\"\n\n[[tool.heki.call-owners]]\nname = \"store-calls\"\ntargets = [\"pkg.uq_model.Store.uq_flush\"]\nallowed-callers = [\"pkg.uq_model:*\"]\nunresolved = \"unique\"\n"
+    );
+    let model = "class Store:\n    def __init__(self) -> None:\n        self._uq_rows = 1\n\n    def uq_flush(self) -> None:\n        pass\n";
+    let peek =
+        "def peek(store):\n    return store._uq_rows\n\n\ndef run(store):\n    store.uq_flush()\n";
+    let other = |body: &str| {
+        format!("class Other:\n    pass\n\n\ndef tag(other: Other) -> None:\n    {body}\n")
+    };
+    let reported: &[(&str, &str)] = &[("pkg/uq_peek.py", "MUT206"), ("pkg/uq_peek.py", "MUT207")];
+    vec![
+        Step::new(
+            "unique targets, and an untyped read and call of names only the targets' class has",
+            vec![
+                Action::Configure(contract),
+                Action::Create("pkg/uq_model.py", model.to_owned()),
+                Action::Create("pkg/uq_peek.py", peek.to_owned()),
+                Action::Create("pkg/uq_other.py", other("return None")),
+            ],
+        )
+        .present(reported),
+        Step::new(
+            "another class gains a name the targets do not name",
+            vec![save("pkg/uq_other.py", &other("other._uq_mark = 0"))],
+        )
+        .present(reported)
+        .contained(),
+        Step::new(
+            "it gains the targets' names",
+            vec![save(
+                "pkg/uq_other.py",
+                &other("other._uq_rows = None\n    other.uq_flush = None"),
+            )],
+        )
+        .absent(reported),
+        Step::new(
+            "it loses them again",
+            vec![save("pkg/uq_other.py", &other("other._uq_mark = 0"))],
+        )
+        .present(reported),
     ]
 }
 
@@ -14262,7 +14352,7 @@ impl Session {
                 step.name
             ));
         }
-        if step.cutoff {
+        if step.cutoff || step.contained {
             let edited: BTreeSet<String> = step
                 .actions
                 .iter()
@@ -14280,12 +14370,17 @@ impl Session {
                 .iter()
                 .filter(|u| !edited.contains(*u))
                 .collect();
+            let failed = if step.cutoff {
+                "no Early Cutoff"
+            } else {
+                "other files analyzed again"
+            };
             if after["dependent_reanalyses"] != before["dependent_reanalyses"]
-                || after["last_summary_changed"] != false
+                || (step.cutoff && after["last_summary_changed"] != false)
                 || !others.is_empty()
             {
                 out.push(format!(
-                    "step `{}`: no Early Cutoff: stats before {before}, after {after}; re-published {others:?}",
+                    "step `{}`: {failed}: stats before {before}, after {after}; re-published {others:?}",
                     step.name
                 ));
             }
@@ -14560,6 +14655,7 @@ sessions!(editing, Session::start, {
     environment: steps_environment,
     outside_targets: steps_outside_targets,
     glob_members: steps_glob_members,
+    unique_names: steps_unique_names,
     boundary_reads_and_callees: steps_boundary_reads_and_callees,
     module_keys: steps_module_keys,
     class_keys: steps_class_keys,
