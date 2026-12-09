@@ -1160,9 +1160,7 @@ impl SourceRootTrial<'_> {
             // its roots, and the imports resolved now that it would change keep it out.
             let layout = ModuleLayout {
                 source_roots: with.clone(),
-                member_packages: Vec::new(),
-                root_is_package: false,
-                build_script: false,
+                ..ModuleLayout::default()
             };
             let next = Names::under(self.tree, &layout);
             let prev = block.names.as_ref().unwrap_or(self.current);

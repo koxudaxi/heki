@@ -26,7 +26,6 @@ heki is pre-1.0, and any release can change what it reports, its options, and it
 | `rule.IMP202` | rule | [`IMP202`](rules/unresolved-guarded-import.md) | 0.2.7 | - |
 | `rule.IMP301` | rule | [`IMP301`](rules/development-dependency-at-import-time.md) | 0.3.0 | - |
 | `rule.IMP302` | rule | [`IMP302`](rules/optional-dependency-at-import-time.md) | 0.3.0 | - |
-| `rule.MUT101` | rule | [`MUT101`](rules/cached-property-stale-mutation.md) | 0.1.0 | - |
 | `rule.MUT111` | rule | [`MUT111`](rules/cached-property-stale-read.md) | 0.1.1 | - |
 | `rule.MUT112` | rule | [`MUT112`](rules/conditional-ownership-mutation.md) | 0.2.0 | - |
 | `rule.MUT113` | rule | [`MUT113`](rules/iterated-container-mutation.md) | 0.2.0 | - |
@@ -161,21 +160,13 @@ It is new: every report rests on established premises only, but its reports are 
 
 It is new: every report rests on established premises only, but its reports are heuristic until a review of its reports on real code bases certifies its claim, and which distributions provide a module and which modules are base modules can still change.
 
-## `rule.MUT101`
-
-- **Kind:** rule
-- **Target:** [`MUT101`](rules/cached-property-stale-mutation.md)
-- **Since:** 0.1.0
-
-Its precision outside a few code bases is still low.
-
 ## `rule.MUT111`
 
 - **Kind:** rule
 - **Target:** [`MUT111`](rules/cached-property-stale-read.md)
 - **Since:** 0.1.1
 
-It reports the readers of the stale writes `MUT101` finds, so it shares `MUT101`'s precision.
+Its heuristic reports, which it shows as warnings once selected, are right about the code in only about half of a measured sample.
 
 ## `rule.MUT112`
 

@@ -1987,6 +1987,8 @@ struct Step {
     /// `(file, [(line, code)])`: every diagnostic the CLI reports in the file after the step, by
     /// its 1-based line and its code with the tier.
     reported: Option<(&'static str, Reported)>,
+    /// A part of the error the CLI fails with after the step (exit code 2, no report).
+    fails: Option<&'static str>,
     /// Early Cutoff: no other file is re-analyzed or re-published.
     cutoff: bool,
     /// The edit changes a fact callers read, though no diagnostic shows it: the server
@@ -2024,6 +2026,7 @@ impl Step {
             present: &[],
             absent: &[],
             reported: None,
+            fails: None,
             cutoff: false,
             propagates: false,
             only_reads: None,
@@ -2066,6 +2069,11 @@ impl Step {
 
     fn reported(mut self, file: &'static str, at: Reported) -> Self {
         self.reported = Some((file, at));
+        self
+    }
+
+    fn fails(mut self, error: &'static str) -> Self {
+        self.fails = Some(error);
         self
     }
 
@@ -5748,7 +5756,9 @@ fn gate_states(extra: &str) -> String {
 /// A boundary whose `lambda-parameters` types the second parameter of its lambdas by a pattern
 /// of the classes of another file: a class that file starts declaring joins the parameter's
 /// classes, so its read is reported in the lambda's file, and removing it takes the report away.
-/// A class without the read name takes no part in the read until its `__init__` stores it.
+/// A class without the read name takes no part in the read until its `__init__` stores it. A
+/// file whose classes all go leaves the pattern naming none: the checks fail on it, in the
+/// server as in `heki check`, until a class comes back.
 fn steps_lambda_parameter_classes() -> Vec<Step> {
     let config = format!(
         "{CONFIG}\n[[tool.heki.effect-boundaries]]\nname = \"gate\"\nscopes = [\"pkg.passes:PassSpec(when)<lambda>\"]\nlambda-parameters = [\"_\", \"pkg.gate_states.*\"]\nread-universe = [\"pkg.gate_states.State.*\", \"pkg.gate_states.Draft.*\"]\nallow-reads = [\"pkg.gate_states.State.models\"]\n"
@@ -5790,12 +5800,61 @@ fn steps_lambda_parameter_classes() -> Vec<Step> {
         )
         .absent(&[("pkg/passes.py", "EFF201")]),
         Step::new(
+            "the other file declares no class: the pattern names none",
+            vec![save("pkg/gate_states.py", "WITH_IMPORT = True\n")],
+        )
+        .fails("`pkg.gate_states.*` of effect-boundaries `gate` names no class"),
+        Step::new(
+            "the class comes back: the checks pass again",
+            vec![save("pkg/gate_states.py", &gate_states(""))],
+        )
+        .absent(&[("pkg/passes.py", "EFF201")]),
+        Step::new(
             "the boundary and the files are removed",
             vec![
                 Action::Configure(CONFIG.to_owned()),
                 Action::Delete("pkg/passes.py"),
                 Action::Delete("pkg/pass_spec.py"),
                 Action::Delete("pkg/gate_states.py"),
+            ],
+        ),
+    ]
+}
+
+const RO_TABLES: &str = "class LocalParser:\n    config = 1\n    results: list[int] = []\n\n\nGATES = ((\"a\", lambda self: bool(self.results)),)\n";
+
+/// A boundary types its lambdas' parameter by a pattern of the classes of their module, and an
+/// edit renames the only class the pattern names: `heki check` fails with the error and reports
+/// nothing, and the server shows nothing and logs the error, until the class gets its name back.
+fn steps_rule_option_failures() -> Vec<Step> {
+    let boundary = format!(
+        "{CONFIG}\n[[tool.heki.effect-boundaries]]\nname = \"rule-option\"\nscopes = [\"pkg.ro_tables:GATES:<lambda>\"]\nlambda-parameters = [\"pkg.ro_tables.Local*\"]\nread-universe = [\"pkg.ro_tables.LocalParser.*\"]\nallow-reads = [\"pkg.ro_tables.LocalParser.config\"]\n"
+    );
+    let renamed = RO_TABLES.replace("LocalParser", "OtherParser");
+    vec![
+        Step::new(
+            "a boundary types its lambdas' parameter by the classes of their module",
+            vec![
+                Action::Create("pkg/ro_tables.py", RO_TABLES.to_owned()),
+                Action::Configure(boundary),
+            ],
+        )
+        .present(&[("pkg/ro_tables.py", "EFF201")]),
+        Step::new(
+            "the only class the pattern names is renamed",
+            vec![save("pkg/ro_tables.py", &renamed)],
+        )
+        .fails("`pkg.ro_tables.Local*` of effect-boundaries `rule-option` names no class in `pkg.ro_tables`"),
+        Step::new(
+            "the class gets its name back",
+            vec![save("pkg/ro_tables.py", RO_TABLES)],
+        )
+        .present(&[("pkg/ro_tables.py", "EFF201")]),
+        Step::new(
+            "the boundary and the file are removed",
+            vec![
+                Action::Configure(CONFIG.to_owned()),
+                Action::Delete("pkg/ro_tables.py"),
             ],
         ),
     ]
@@ -13597,13 +13656,13 @@ fn cli_point(p: &Project, file: &str, line: u64, column: u64) -> Range {
 
 /// `heki check --output-format json` of the project, by file.
 fn cli(p: &Project) -> BTreeMap<String, Vec<Diag>> {
-    cli_of(p, p.check(&["--output-format", "json"]))
+    cli_of(p, p.check(&["--output-format", "json"])).0
 }
 
 /// [`cli`] from a run with the cache folder `cache` that the session's earlier runs left: the
 /// cached run analyzes again what the step changed, and prints what a run with no cache prints
 /// (the oracle of the cache).
-fn cli_incrementally(p: &Project, cache: &Path) -> BTreeMap<String, Vec<Diag>> {
+fn cli_incrementally(p: &Project, cache: &Path) -> (BTreeMap<String, Vec<Diag>>, Option<String>) {
     let args = [
         "check",
         "--heuristic",
@@ -13616,12 +13675,20 @@ fn cli_incrementally(p: &Project, cache: &Path) -> BTreeMap<String, Vec<Diag>> {
     cli_of(p, out)
 }
 
-/// What the CLI reports by file, from the output of `heki check --output-format json`.
-fn cli_of(p: &Project, (code, out, err): (i32, String, String)) -> BTreeMap<String, Vec<Diag>> {
+/// What the CLI reports by file, from the output of `heki check --output-format json`, and the
+/// message of the error it fails with.
+fn cli_of(
+    p: &Project,
+    (code, out, err): (i32, String, String),
+) -> (BTreeMap<String, Vec<Diag>>, Option<String>) {
     assert!(matches!(code, 0..=2), "exit {code}: {err}");
     let out: Value = serde_json::from_str(&out).unwrap_or_else(|e| panic!("{e}:\n{out}\n{err}"));
     // An invalid configuration: nothing is checked (exit 2, the error object, no report).
-    let diags: Vec<Value> = if code == 2 && out.get("error").is_some() {
+    let error = (code == 2)
+        .then(|| out["error"]["message"].as_str())
+        .flatten();
+    let error = error.map(str::to_owned);
+    let diags: Vec<Value> = if error.is_some() {
         Vec::new()
     } else {
         serde_json::from_value(out).unwrap()
@@ -13677,7 +13744,7 @@ fn cli_of(p: &Project, (code, out, err): (i32, String, String)) -> BTreeMap<Stri
             related,
         });
     }
-    by_file
+    (by_file, error)
 }
 
 fn lsp_range(root: &str, location_uri: &Value, range: &Value) -> Range {
@@ -13757,6 +13824,8 @@ struct Session {
     /// The cache folder of the session's `heki check` runs: each step's run analyzes again
     /// what the step changed since the one before.
     cache: PathBuf,
+    /// The error the CLI failed with after the step before.
+    failed: Option<String>,
 }
 
 impl Session {
@@ -13865,6 +13934,7 @@ impl Session {
             versions: BTreeMap::new(),
             _working_tree: working_tree,
             cache: p_dir.join(".heki_cache"),
+            failed: None,
         };
         for (rel, text) in files {
             s.open(rel, &text);
@@ -13949,7 +14019,22 @@ impl Session {
             self.apply(action);
         }
         let after = self.lsp.settle();
-        let reference = cli_incrementally(&self.p, &self.cache);
+        let (reference, error) = cli_incrementally(&self.p, &self.cache);
+        if let Some(part) = step.fails {
+            assert!(
+                error.as_deref().is_some_and(|e| e.contains(part)),
+                "step `{}`: the CLI does not fail with `{part}`: {error:?}",
+                step.name
+            );
+        }
+        // The server logs an error the CLI starts failing with, as the CLI prints it.
+        if let Some(message) = error
+            .as_deref()
+            .filter(|e| self.failed.as_deref() != Some(*e))
+        {
+            self.lsp.log(message);
+        }
+        self.failed = error;
         for (file, code) in step.present {
             assert!(
                 reference
@@ -14407,6 +14492,7 @@ sessions!(editing, Session::start, {
     call_argument_scopes: steps_call_argument_scopes,
     call_argument_row_filter: steps_call_argument_row_filter,
     lambda_parameter_classes: steps_lambda_parameter_classes,
+    rule_option_failures: steps_rule_option_failures,
     bases_and_attribution: steps_bases_and_attribution,
     argument_lists: steps_argument_lists,
     callee_globs: steps_callee_globs,
@@ -16323,7 +16409,8 @@ const FAILING_A: &str = "import pkg.b\n\n\ndef helper_a():\n    return 1\n";
 /// of any import error around the failing import or around the import that leads to it,
 /// another module storing the name, and a function that may load the cycle called before the
 /// import each take the report away, and undoing them brings it back. A handler of a missing
-/// module takes nothing of it.
+/// module takes nothing of it, and neither does a switch of every import to a lazy one, which
+/// leaves the report's premise "No dynamic loading" open.
 #[test]
 fn lsp_diagnostics_equal_a_full_check_through_circular_imports() {
     let files = vec![
@@ -16438,6 +16525,16 @@ fn lsp_diagnostics_equal_a_full_check_through_circular_imports() {
             vec![save("pkg/loader.py", "def load():\n    pass\n")],
         )
         .present(&[("pkg/b.py", "IMP102")]),
+        Step::new(
+            "the package switches every import to a lazy one",
+            vec![save(
+                "pkg/__init__.py",
+                "import sys\n\nsys.set_lazy_imports(\"all\")\n",
+            )],
+        )
+        .present(&[("pkg/b.py", "IMP102")]),
+        Step::new("the switch goes", vec![save("pkg/__init__.py", "")])
+            .present(&[("pkg/b.py", "IMP102")]),
     ];
     run_steps(s, &steps);
 }
@@ -16454,7 +16551,9 @@ const DEPENDENCIES_CONFIG: &str = "[project]\nname = \"pkg\"\ndependencies = [\"
 /// The declarations decide them: moving a distribution into
 /// the dependencies, or `module-distributions` naming another one, takes the report away, and
 /// dependencies the build backend computes take every report away.
-/// `IMP104` follows the module an import names, which a deleted file no longer is.
+/// `IMP104` follows the module an import names, which a deleted file no longer is, and keeps
+/// its report when the package switches every import to a lazy one, which leaves its premise
+/// "No dynamic loading" open.
 #[test]
 fn lsp_diagnostics_equal_a_full_check_through_dependencies_at_import_time() {
     let files = vec![
@@ -16602,6 +16701,19 @@ fn lsp_diagnostics_equal_a_full_check_through_dependencies_at_import_time() {
         Step::new(
             "the setup script is deleted",
             vec![Action::Delete("setup.py")],
+        )
+        .present(&[("pkg/clock.py", "IMP104")]),
+        Step::new(
+            "the package switches every import to a lazy one",
+            vec![save(
+                "pkg/__init__.py",
+                "import sys\n\nsys.set_lazy_imports(\"all\")\nfrom pkg import cache, clock\n",
+            )],
+        )
+        .present(&[("pkg/clock.py", "IMP104")]),
+        Step::new(
+            "the switch goes",
+            vec![save("pkg/__init__.py", "from pkg import cache, clock\n")],
         )
         .present(&[("pkg/clock.py", "IMP104")]),
     ];

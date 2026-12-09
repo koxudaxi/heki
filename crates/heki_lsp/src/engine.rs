@@ -335,6 +335,8 @@ struct Checked {
     withheld: Vec<Diagnostic>,
     /// The other files the reports point into.
     shown: FxHashSet<PathBuf>,
+    /// The rule option error the check failed on, which left it no diagnostics.
+    failure: Option<heki_rules::RuleConfigError>,
 }
 
 /// What [`Workspace::speculate`] computed for one file against the state before its wave.
@@ -513,8 +515,8 @@ pub struct Workspace {
     /// ([`Self::refresh_exceeded`]).
     refresh_limit: Option<RefreshLimit>,
     refresh_exceeded: bool,
-    /// The rule option error the first failed check met ([`Self::check_failure`]).
-    check_failure: std::sync::OnceLock<heki_rules::RuleConfigError>,
+    /// The rule option error the latest check of each file failed on ([`Self::check_failure`]).
+    check_failures: BTreeMap<PathBuf, heki_rules::RuleConfigError>,
     stats: EngineStats,
 }
 
@@ -1009,7 +1011,7 @@ impl Workspace {
                 allowance_uses: None,
                 refresh_limit: None,
                 refresh_exceeded: false,
-                check_failure: std::sync::OnceLock::new(),
+                check_failures: BTreeMap::new(),
                 stats,
             },
             errors,
@@ -1115,7 +1117,7 @@ impl Workspace {
             allowance_uses,
             refresh_limit: None,
             refresh_exceeded: false,
-            check_failure: std::sync::OnceLock::new(),
+            check_failures: BTreeMap::new(),
             stats: EngineStats::default(),
         };
         ws.stats.indexed_files = ws.index.files.len();
@@ -1163,6 +1165,7 @@ impl Workspace {
             examples,
             withheld,
             shown,
+            failure: None,
         }
     }
 
@@ -1177,12 +1180,16 @@ impl Workspace {
         self.refresh_exceeded
     }
 
-    /// The rule option error a check failed on since the workspace was loaded: an option that
-    /// names what the project no longer holds (a `lambda-parameters` pattern whose classes are
-    /// gone) fails the checks of the files it reads, which then find nothing, where `heki check`
-    /// reports the error.
-    pub fn check_failure(&self) -> Option<&heki_rules::RuleConfigError> {
-        self.check_failure.get()
+    /// Why the checks fail: the rule option error the latest check of a file failed on (of the
+    /// first such file by path), located in the configuration as `heki check` locates it. An
+    /// option that names what the project no longer holds (a `lambda-parameters` pattern whose
+    /// classes are gone) fails the checks of the files it reads, which then find nothing, where
+    /// `heki check` fails with the error. The error lasts until the checks of those files pass
+    /// again or the files leave the project.
+    pub fn check_failure(&self) -> Option<heki_env::Problem> {
+        let error = self.check_failures.values().next()?;
+        let problem = heki_env::Explain::explain(error);
+        Some(problem.locate(self.env.config_file.as_deref()))
     }
 
     /// The summary of the file at `path` in the index.
@@ -1377,27 +1384,27 @@ impl Workspace {
         let unit = parsed.unit();
         self.judge_shared(std::slice::from_ref(&unit), texts);
         let extras = self.check_extras(texts);
-        let (mut diags, reads) = self.decls.completed().record(|| {
-            let checked = check_project(
+        let (checked, reads) = self.decls.completed().record(|| {
+            let mut diags = check_project(
                 std::slice::from_ref(&unit),
                 &self.env.cfg,
                 &self.env.kb,
                 &self.index,
                 &self.selection,
                 &extras,
-            );
-            let mut diags = checked.unwrap_or_else(|e| {
-                let _ = self.check_failure.set(e);
-                Vec::new()
-            });
+            )?;
             let run = RulesRun {
                 selection: &self.selection,
                 snapshot: self.snapshot.is_some(),
                 lint: &self.env.cfg.lint,
             };
             retain_unsuppressed(&mut diags, [parsed], &run);
-            diags
+            Ok(diags)
         });
+        let (mut diags, failure) = match checked {
+            Ok(diags) => (diags, None),
+            Err(e) => (Vec::new(), Some(e)),
+        };
         // A withheld report counts: an edit to its call chain can make it exact.
         let chains = diags
             .iter()
@@ -1423,6 +1430,7 @@ impl Workspace {
             examples,
             withheld,
             shown,
+            failure,
         }
     }
 
@@ -1436,6 +1444,7 @@ impl Workspace {
             examples,
             withheld,
             shown,
+            failure,
         } = checked;
         if chains {
             self.chain_reports.insert(path.to_path_buf());
@@ -1456,6 +1465,11 @@ impl Workspace {
         }
         self.shown.insert(path.to_path_buf(), shown);
         self.check_reads.insert(path.to_path_buf(), reads);
+        if let Some(e) = failure {
+            self.check_failures.insert(path.to_path_buf(), e);
+        } else {
+            self.check_failures.remove(path);
+        }
         (diags, withheld)
     }
 
@@ -2528,6 +2542,7 @@ impl Workspace {
         self.example_reports.remove(path);
         self.withheld.remove(path);
         self.check_reads.remove(path);
+        self.check_failures.remove(path);
         self.unknown_reads.remove(path);
         let named_examples = self.files.get(path).is_some_and(|m| m.example_digest != 0);
         let module_name = match &unread {
