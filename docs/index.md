@@ -5,19 +5,29 @@
   <img src="assets/heki-banner.png" alt="The heki banner, a snake in front of a brick wall" width="480">
 </p>
 
-heki (壁, Japanese for "wall") is a static checker for Python, written in Rust. It runs after
-Ruff and a type checker and checks what a change does across files, without repeating their checks
-of style and types. It follows calls through helpers to find shared state changed in place,
-database queries and new clients in loops, blocking calls in `async` code, and locks taken again
-while held. It also enforces the walls your project sets on who may change, read, or call what.
+heki (壁, Japanese for "wall") is a static checker for Python, written in Rust. Ruff checks syntax
+and style, and type checkers check declared types. heki follows calls across files to check side
+effects, state ownership, and the walls your project sets on who may change, read, or call what,
+without repeating their checks. It finds shared state changed in place through helpers, database
+queries and new clients in loops, blocking calls in `async` code, and locks taken again while held.
 heki never runs your code.
 
 <p><a class="md-button md-button--primary" href="getting-started/">Quickstart</a> <a class="md-button" href="rules/">Rules</a> <a class="md-button" href="configuration/#contracts">Contracts</a> <a class="md-button" href="coding-agents/">Coding Agents</a></p>
 
+<p align="center">
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="assets/layers-dark.svg">
+    <source media="(prefers-color-scheme: light)" srcset="assets/layers-light.svg">
+    <img src="assets/layers-light.svg" alt="Three nested frames: heki (the whole project: cross-file effects, state ownership, and project walls) around type checkers (types and signatures) around Ruff (single file)" width="720">
+  </picture>
+</p>
+
 ## Quick start
 
 Run both steps in the root of a project. heki is one binary with no Python dependencies, so `uvx` runs
-it with no install, and it checks a 100,000-line project in a few seconds.
+it with no install, and it checks a 100,000-line project in a few seconds. Later runs reuse the
+[cache](configuration.md#the-cache) and analyze again only the changed files
+and the files they reach.
 
 1. `uvx heki check` finds bugs that cross files, with no configuration. Its default rules report only [what heki proves](precision.md#certifications): every report they gave on 378 packages and a holdout of 100 more was checked by hand, and none was false. So a report can fail CI, a commit, or a coding agent's turn.
 2. `uvx heki init --contracts high` writes `heki.toml` with the [walls](#walls-from-the-code) the code already keeps that are ready to turn on, and a Ratchet baseline of today's reports, so that only new ones fail. Look over `heki.toml` before you commit it. Each wall is a decision once you keep it.
@@ -77,6 +87,8 @@ is the help of the report ([the whole example](ownership.md#only-the-store-chang
 `heki init --contracts high` writes those the code keeps with high confidence into `heki.toml`, enabled
 with a `message` and `fail = true`, and the others commented out.
 Give `heki.toml` an owner in `CODEOWNERS`, so that a maintainer reviews every change to a wall.
+A [`[lint.inline-suppressions]`](configuration.md#denying-inline-suppressions) table with
+`deny = "all"` makes each new suppression comment go through the same review.
 
 ## In CI, pre-commit, and coding agents
 
@@ -97,7 +109,7 @@ repos:
 
 - The [pre-commit hook](adoption.md#pre-commit) fails a commit on the reports in the staged files and on those whose call chain reaches them, so a project can run it without a baseline.
 - In [CI](adoption.md#continuous-integration), a run fails on an exact error and on a wall with `fail = true`, and a Ratchet baseline lets only new reports fail.
-- For coding agents, `heki init` installs the [Agent Skill](coding-agents.md#agent-skill-experimental) (experimental) and a heki section in `AGENTS.md` if you ask, and a [Stop hook](coding-agents.md#a-stop-hook-for-claude-code) hands the reports that fail the run to Claude Code before it ends its turn. In [our agent runs](coding-agents.md#what-agents-did-with-heki-measurements), heki found an N+1 query that had passed the tests, Ruff, and strict mypy.
+- A coding agent runs `heki check` once at the project root before it finishes, through a [Stop hook](coding-agents.md#a-stop-hook-for-claude-code) or the heki section of `AGENTS.md`, and `heki init` installs the [Agent Skill](coding-agents.md#agent-skill-experimental) (experimental) if you ask.
 - Editors show the reports through heki's [language server](lsp.md), and agents read them as JSON (`--output-format json`).
 
 heki is pre-1.0 and can change in any release. The release notes say how to upgrade, and `heki baseline upgrade` moves a Ratchet baseline to the new release. [Adopting heki](adoption.md) covers baselines and CI.
@@ -115,6 +127,9 @@ the review rounds still pile up, and these problems should be fixed before a com
 place. An LLM does not always follow rules written in natural language, and the more rules there
 are, the more context they take up. I built heki to catch these problems before a commit
 ([Why heki exists](philosophy.md#why-heki-exists)).
+
+heki grew out of [datamodel-code-generator](https://github.com/datamodel-code-generator/datamodel-code-generator),
+where heki contracts have replaced a 929-line architecture checker.
 
 ## Where heki fits
 
