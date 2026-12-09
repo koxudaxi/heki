@@ -85,6 +85,17 @@ Its premises:
   `except`, whose body may end without raising, no `with` block around it, and no `finally` body
   that may leave without raising the error again. A clause whose body raises on every path
   (`raise`) takes nothing, and a clause that certainly matches hides the clauses after it.
+- **No dynamic loading**: no code of the package, nor of a project module it may import, loads
+  modules in ways the import graph does not follow or switches imports to lazy ones, as
+  [`IMP102`](circular-import-failure.md) lists them: a change of `sys.modules`, `sys.path` or
+  `sys.meta_path` may give the import a module, and `sys.set_lazy_imports("all")` or a filter
+  set by `sys.set_lazy_imports_filter` (Python 3.15, PEP 810) makes the import wait for the
+  first use of its name.
+
+Besides R1-R10, the claim assumes one thing of the way Python runs. The interpreter runs without
+`-X lazy_imports=all` or `PYTHON_LAZY_IMPORTS=all`. Either one makes every import lazy, as
+`sys.set_lazy_imports("all")` does. Code outside the package that calls it before the package
+loads, such as an application, counts as that setting.
 
 **Module** and **No handler** are established for every report. **Package code** is open in a
 project without packaging metadata (`no-distribution`), such as a `src/` or `python/` tree run
@@ -94,8 +105,9 @@ from the checkout: nothing says that a distribution ships the package and leaves
 above, may ship the module imported. **Runs on load** is open for an import in a function, a lazy
 import, or one on a branch or in a class body of the module body (`not-run-on-load`): its message
 says the import runs "when it runs", "at its first use", or "in code that may run while" the
-module loads. The rule is experimental, and all its
-reports are heuristic until a review of its reports certifies the claim (see
+module loads. **No dynamic loading** is open when code the package may run loads modules
+dynamically or switches imports to lazy ones (`dynamic-loading`). The rule is experimental, and
+all its reports are heuristic until a review of its reports certifies the claim (see
 [precision](../precision.md)).
 
 ## Why is this bad?

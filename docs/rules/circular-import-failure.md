@@ -102,7 +102,17 @@ Its premises:
   `runpy.run_module`, `runpy.run_path`, `pkgutil.walk_packages`, `pkgutil.resolve_name`, or
   `site.addsitedir`, running code by `exec` or `eval`, changing a package's own `__path__`, and storing an object's `__class__`: an
   import then finds the module object heki names, and its names are the ones its body binds.
+  So does calling or handing on `sys.set_lazy_imports` or `sys.set_lazy_imports_filter`
+  (Python 3.15, PEP 810): `sys.set_lazy_imports("all")` makes every import lazy, and a filter
+  decides which imports are, so an import of the chain may not run where it is written.
   Past the budget of the walk through what the package may import, the premise stays open.
+
+Besides R1-R10, the claim assumes one thing of the way Python runs. The interpreter runs without
+`-X lazy_imports=all` or `PYTHON_LAZY_IMPORTS=all`. Either one makes every import lazy, as
+`sys.set_lazy_imports("all")` does. Code outside the package that calls it before the package
+loads, such as an application or a test run, counts as that setting. A `lazy import` of the
+project is no import of the chain (**Chain**), and neither is an import a module's
+`__lazy_modules__` lists when the target version is 3.15 or later.
 
 Every premise but **Nothing else loads the cycle**, **Installed names** and **No dynamic
 loading** is established for every report. A report that rests on a module the project's files
