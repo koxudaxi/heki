@@ -910,6 +910,28 @@ fn a_name_other_classes_have_makes_its_table_medium() {
         .filter(|d| ["MUT203", "MUT206"].contains(&d["rule_code"].as_str().unwrap()))
         .collect();
     assert_eq!(reports, Vec::<Value>::new());
+    // Past three names, the caveat counts the rest.
+    let q = Project::new("recommend_shared_names_counted");
+    let class = |name: &str, method: &str| {
+        format!(
+            "class {name}:\n    def __init__(self) -> None:\n        self._total = 0\n        \
+             self._lines = 0\n        self._tax = 0\n        self._fee = 0\n\n    \
+             def {method}(self) -> int:\n        \
+             return self._total + self._lines + self._tax + self._fee\n"
+        )
+    };
+    let uses = "from app.cart import Cart\nfrom app.order import Order\n\n\n\
+                def total() -> int:\n    return Cart().total() + Order().due()\n";
+    q.write("app/__init__.py", "")
+        .write("app/cart.py", &class("Cart", "total"))
+        .write("app/order.py", &class("Order", "due"))
+        .write("app/a.py", uses)
+        .write("app/b.py", uses);
+    let (_, out, _) = q.heki(&["recommend", "--ignore", "EFF201"]);
+    let line = "    other classes of the project have _fee, _lines, _tax and 1 more too: heki cannot \
+                tell an access of one of them on an object of unknown class from one of theirs, so \
+                the entry sets unresolved = \"ignore\"\n";
+    assert_eq!(section(&out).matches(line).count(), 2, "{out}");
 }
 
 #[test]
