@@ -67,7 +67,8 @@ so it repeats only after a statement raised (`while True: try: ... except Confli
 then `return`). A test of a call's result for `None` that goes round counts as such a clause
 when every project function the call runs returns `None` only after entering one of its own
 `except` clauses (`if (client := next_attempt()) is None: continue`, where `next_attempt` returns
-`None` only from `except RetryRequest:`). A library call's `None` (`fetchone()`) or a `None` a
+`None` only from `except RetryRequest:`), also when the loop awaits a call of a coroutine
+function that does (`if (client := await next_attempt()) is None: continue`). A library call's `None` (`fetchone()`) or a `None` a
 function returns on a normal path means "no item", and the loop stays a loop over data. A
 daemon polling loop runs until a
 flag or an event says to stop (`while self._running:`, `while not self._stopped:`, `while not
@@ -138,6 +139,12 @@ covers constant arguments and the literal defaults of omitted ones (`False`, `No
 empty displays), also where the branch compares the value with literals
 (`if mode == "offline": return`), tests the caller has already made on the same value
 (`isinstance`, `is None`, truthiness), and wrappers that pass the value on.
+An `isinstance` test is also decided by the caller's own parameter passed on as itself. `self`
+is an instance of its method's class or of a subclass, and so is a parameter annotated with one
+class, without `Optional` or a `None` default, of the class it names (R2). A test of that class or
+of a base of it holds (`infer_model(model)` in `def wrap(model: Model)` takes the branch of
+`isinstance(model, Model)`), and a test of another class stays open, since a subclass may derive
+from both. A call's result or a loop's item decides no such test: one typed `Model` may be `None`.
 
 A list whose length constructing its instance checks at 16 or fewer (a pydantic `Field(max_length=3)`, also in `Annotated[...]`, or `conlist(str, max_length=3)`, a `__post_init__` raising above three items) may still grow afterwards, so a loop over it read through a parameter is reported as heuristic, not exact. A cap heki does not read as a number (a name bound more than once or imported, or a call in the `Annotated[...]` metadata of a type alias such as `Tags = Annotated[list[str], Field(max_length=3)]`) may be 16 or fewer too: a loop under it is reported as heuristic, also over an immutable field. A module constant counts by its value. An immutable field (`tuple[str, ...]`) nothing rebinds after construction keeps the checked length for good, and a loop over it is not reported: a frozen dataclass or pydantic model (`ConfigDict(frozen=True)`, `class Config: frozen = True`) that no code stores the field of through `object.__setattr__`, or a class no code of the project stores the field of.
 
@@ -169,7 +176,10 @@ Its premises:
   only the branches the caller's arguments switch off, and the cases listed above, are left out.
 - **Every implementation**: each call on the chain has as its targets every implementation it
   can run (assumptions R1, R2, and R5), each with the fact. Open in a heuristic report: through a
-  method call, one candidate implementation that leads on is enough.
+  method call, one candidate implementation that leads on is enough. A call on the loop's item
+  (the target, or a part of it the target unpacks) runs on each iteration the implementation of
+  that item's class, so there it counts only when the implementation of the class the item is
+  typed with leads on, or every override of it in a subclass does.
 - **Allocates**: the last call makes a new client, session, connection, or pool on every call
   that returns, as the ecosystem catalog describes it (R3), for every argument heki cannot
   evaluate (R6). Open in a heuristic report: a call whose case an argument from the caller can

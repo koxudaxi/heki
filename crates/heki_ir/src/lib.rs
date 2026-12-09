@@ -84,7 +84,8 @@ pub struct NaturalLoop {
     /// order. When every function each call runs returns `None` only after entering one of its
     /// own `except` clauses ([`FnIndex::returns_none_only_after_a_catch`]), and is a coroutine
     /// function exactly when the call is awaited, the loop goes round only after a statement
-    /// raised and retries; the resolver decides that. Empty for every other loop (Profitability only).
+    /// raised and retries. The resolver decides that. Empty for every other loop (Profitability
+    /// only).
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub none_retries: Vec<VarId>,
 }
