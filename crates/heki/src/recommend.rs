@@ -7,7 +7,7 @@
 
 use crate::cache::{Cache, Command, Key, Printed};
 use crate::check::{
-    baseline_path, finish, read, selectors, shown_dir, shown_errors, shown_text,
+    ReadBaseline, baseline_path, finish, read, selectors, shown_dir, shown_errors, shown_text,
     warn_files_not_analyzed,
 };
 use crate::color::stdout_styles;
@@ -43,10 +43,9 @@ pub(crate) fn run(args: &RecommendArgs) -> Result<ExitCode> {
         None,
     )?;
     warn_files_not_analyzed(&paths, &sources, OutputFormat::Full);
-    let baseline = match baseline_path(&args.analysis, &sources.env) {
-        Some(path) => Some(heki_rules::load_baseline(&path)?),
-        None => None,
-    };
+    let path = baseline_path(&args.analysis, &sources.env);
+    let read = path.as_deref().map(ReadBaseline::of).transpose()?;
+    let (baseline, digest) = read.map(|read| (read.entries, read.digest)).unzip();
     let surroundings = Surroundings::read(&sources, &shown_text)?;
     let cache = Cache::of(&args.cache, &sources.env).map(|cache| {
         let varies = varies(args, &styles, baseline.as_ref(), &surroundings);
@@ -54,7 +53,10 @@ pub(crate) fn run(args: &RecommendArgs) -> Result<ExitCode> {
             &sources,
             &current,
             snapshot.as_ref(),
+            path.as_deref().map(|path| (digest, path)),
             &Command::Recommend { varies },
+            &args.analysis,
+            &selectors(&args.analysis),
         );
         (cache, key)
     });

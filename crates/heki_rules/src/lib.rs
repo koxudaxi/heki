@@ -1179,10 +1179,21 @@ pub fn reports_groups(code: &str) -> bool {
 pub fn load_baseline(
     path: &std::path::Path,
 ) -> Result<heki_diagnostics::RatchetBaseline, heki_diagnostics::BaselineError> {
+    parse_baseline(&heki_diagnostics::RatchetBaseline::read_text(path)?, path)
+}
+
+/// [`load_baseline`] of `text`, read from the file at `path`.
+pub fn parse_baseline(
+    text: &str,
+    path: &std::path::Path,
+) -> Result<heki_diagnostics::RatchetBaseline, heki_diagnostics::BaselineError> {
     let families = (CORE_RULES.iter())
         .filter_map(|rule| Some((rule.code, rule.resolved_code?)))
         .collect();
-    Ok(heki_diagnostics::RatchetBaseline::load(path, reports_groups)?.with_families(families))
+    Ok(
+        heki_diagnostics::RatchetBaseline::from_toml_str(text, path, reports_groups)?
+            .with_families(families),
+    )
 }
 
 // ==================================================================== project check

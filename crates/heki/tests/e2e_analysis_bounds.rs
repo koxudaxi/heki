@@ -14760,7 +14760,15 @@ fn only_the_environment_namespaces_a_lookup_asks_for_are_read() {
     assert_eq!(reports.count(), 10, "{out}");
     let packs = common::packs(&p.dir.join(".heki_cache"));
     assert_eq!(packs.len(), 1, "{packs:?}");
-    let stored = String::from_utf8_lossy(&std::fs::read(&packs[0]).unwrap()).replace("\\\\", "/");
+    // The pack names the entry that holds the result, with the files of the environment it read.
+    let version = packs[0].parent().unwrap();
+    let entries = (std::fs::read_dir(version.join("entries"))
+        .unwrap()
+        .flatten())
+    .flat_map(|shard| std::fs::read_dir(shard.path()).unwrap().flatten());
+    let stored = (entries.map(|entry| std::fs::read(entry.path()).unwrap()))
+        .map(|bytes| String::from_utf8_lossy(&bytes).replace("\\\\", "/"))
+        .collect::<String>();
     let read: Vec<usize> = (0..300)
         .filter(|i| stored.contains(&format!("/ns{i}/__init__.pyi")))
         .collect();

@@ -4,7 +4,7 @@
 //! are reported), a baseline update refused, or pending `--diff` changes, 2 configuration / I/O /
 //! unknown rule errors.
 
-use crate::cache::{Cache, Command, Findings, Key};
+use crate::cache::{BaselineInput, Cache, Command, Findings, Key};
 use crate::color::{print_part, stderr_styles, stdout_styles};
 use crate::failure;
 use crate::progress::{Spinner, counted};
@@ -207,16 +207,25 @@ impl Analyzed {
     }
 }
 
-/// [`Analyzed`] for one pass. `overrides` holds the text a fix pass of `--fix` / `--diff` gives
-/// files. A disk result with no applicable fixes also answers the first fix pass. A preview
-/// may read that result. Only a check of the files on disk, outside a preview, writes a pack.
-fn analyze(
+/// What one pass reads before its analysis: the project's files, the rules it runs, and the
+/// summary snapshot it compares with.
+struct Read {
+    sources: ProjectSources,
+    selection: RuleSelection,
+    snapshot: Option<SummarySnapshot>,
+    /// Whether the files are read from disk, not with the text a fix pass of `--fix` / `--diff`
+    /// gives them: only such a pass is reported.
+    on_disk: bool,
+}
+
+/// [`Read`] for one pass. `overrides` holds the text a fix pass gives files.
+fn read_pass(
     args: &CheckArgs,
     paths: &CommandPaths,
     overrides: Option<&FxHashMap<PathBuf, String>>,
-) -> Result<Analyzed> {
+) -> Result<Read> {
     let reading = heki_ir::walk::phase("read");
-    let (mut sources, selection, snapshot) = read(
+    let (sources, selection, snapshot) = read(
         &paths.analyzed,
         &args.analysis,
         &selectors(&args.analysis),
@@ -224,7 +233,29 @@ fn analyze(
         overrides,
     )?;
     drop(reading);
-    let reported = overrides.is_none();
+    Ok(Read {
+        sources,
+        selection,
+        snapshot,
+        on_disk: overrides.is_none(),
+    })
+}
+
+/// [`Analyzed`] for the pass that read `read`, comparing with `baseline`. A disk result with no
+/// applicable fixes also answers the first fix pass. A preview may read that result. Only a
+/// check of the files on disk, outside a preview, writes a pack.
+fn analyze(
+    args: &CheckArgs,
+    paths: &CommandPaths,
+    read: Read,
+    baseline: &RunBaseline,
+) -> Result<Analyzed> {
+    let Read {
+        mut sources,
+        selection,
+        snapshot,
+        on_disk: reported,
+    } = read;
     let whole_project = analyzes_whole_project(&sources)?;
     let judges_unmatched = reported && judges_unmatched(&sources, whole_project);
     // The runs that write what their analysis did keep no cache.
@@ -237,7 +268,16 @@ fn analyze(
             judges_unmatched,
             whole_project,
         };
-        let key = Key::of(&sources, &selection, snapshot.as_ref(), &command);
+        let selectors = selectors(&args.analysis);
+        let key = Key::of(
+            &sources,
+            &selection,
+            snapshot.as_ref(),
+            baseline.input(),
+            &command,
+            &args.analysis,
+            &selectors,
+        );
         (cache, key)
     });
     let snapshot_used = snapshot.is_some();
@@ -944,7 +984,8 @@ fn fix_in_memory(
         if pass == 0 || passes == MAX_FIX_PASSES {
             break a;
         }
-        a = analyze(args, paths, Some(&overrides))?;
+        let read = read_pass(args, paths, Some(&overrides))?;
+        a = analyze(args, paths, read, baseline)?;
     };
     let files = originals
         .into_iter()
@@ -1084,9 +1125,11 @@ fn run_check(args: &CheckArgs) -> Result<ExitCode> {
     if args.watch {
         return crate::watch::run(args, &styles);
     }
-    let first = analyze(args, &paths, None)?;
+    let read = read_pass(args, &paths, None)?;
     // A baseline that cannot be read stops the run before a fix is planned or a file written.
-    let baseline = RunBaseline::load(args, &first.project.env)?;
+    // It is read once, before the cache key takes its digest.
+    let baseline = RunBaseline::load(args, &read.sources.env)?;
+    let first = analyze(args, &paths, read, &baseline)?;
     if args.diff {
         let run = fix_in_memory(args, &paths, first, &baseline)?;
         if let Some(touched) = &run.last.touched {
@@ -1132,7 +1175,7 @@ fn run_check(args: &CheckArgs) -> Result<ExitCode> {
         analyzed = if run.fixes == 0 {
             run.last
         } else {
-            analyze(args, &paths, None)?
+            analyze(args, &paths, read_pass(args, &paths, None)?, &baseline)?
         };
     }
     analyzed.project.errors.extend(conflicts);
@@ -1547,6 +1590,26 @@ pub(crate) struct RunBaseline {
     /// The entries read from `path`: none without a baseline, or when `--update-baseline`
     /// records into a missing file.
     recorded: Option<RatchetBaseline>,
+    /// The digest of the bytes `recorded` was read from, which the cache key takes.
+    digest: Option<blake3::Hash>,
+}
+
+/// A Ratchet baseline file read once: its entries, and the digest of the bytes they were read
+/// from. A run that keys its cache on the baseline takes the digest from here and does not open
+/// the file again, as a pipe or a FIFO gives its bytes only to the first read.
+pub(crate) struct ReadBaseline {
+    pub(crate) entries: RatchetBaseline,
+    pub(crate) digest: blake3::Hash,
+}
+
+impl ReadBaseline {
+    pub(crate) fn of(path: &Path) -> Result<Self> {
+        let text = RatchetBaseline::read_text(path)?;
+        Ok(Self {
+            entries: heki_rules::parse_baseline(&text, path)?,
+            digest: blake3::hash(text.as_bytes()),
+        })
+    }
 }
 
 impl RunBaseline {
@@ -1565,13 +1628,23 @@ impl RunBaseline {
         // `--update-baseline` records the current findings into a missing baseline, and
         // otherwise only lets it shrink: it compares like a check first. An upgrade needs the
         // file.
-        let recorded = match &path {
+        let read = match &path {
             Some(bp) if !args.update_baseline || args.upgrade_baseline || bp.exists() => {
-                Some(heki_rules::load_baseline(bp)?)
+                Some(ReadBaseline::of(bp)?)
             }
             _ => None,
         };
-        Ok(Self { path, recorded })
+        let (recorded, digest) = read.map(|read| (read.entries, read.digest)).unzip();
+        Ok(Self {
+            path,
+            recorded,
+            digest,
+        })
+    }
+
+    /// The baseline as a cache key holds it ([`BaselineInput`]).
+    pub(crate) fn input(&self) -> BaselineInput<'_> {
+        (self.path.as_deref()).map(|path| (self.digest, path))
     }
 
     /// Keep the reports of `diags` the run shows, the one set its output, `--diff` and `--fix`
@@ -1641,6 +1714,7 @@ fn report(
     let RunBaseline {
         path: baseline_path,
         recorded,
+        digest: _,
     } = baseline;
     let fmt = args.output_format;
     if let Some(touched) = &analyzed.touched {

@@ -4,7 +4,7 @@
 
 mod common;
 
-use common::{Project, heki_command, output, packs};
+use common::{Project, heki_command, keep, output, packs, taken};
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 
@@ -419,24 +419,174 @@ fn a_damaged_or_foreign_pack_is_ignored_and_written_again() {
     let p = project();
     let cold = check(&p.dir, &[], &[]);
     let pack = packs(&p.dir.join(".heki_cache")).remove(0);
-    let good = std::fs::read(&pack).unwrap();
-    // The body is still JSON, of another report: only the checksum tells.
-    let at = good.windows(6).position(|w| w == b"EFF101").unwrap();
-    let mut changed = good.clone();
-    changed[at..at + 6].copy_from_slice(b"EFF102");
-    let mut foreign = good.clone();
-    foreign[..9].copy_from_slice(b"OTHERFILE");
-    let damaged: [&[u8]; 5] = [
-        &[],
-        &good[..20],
-        &good[..good.len() - 1],
-        &changed,
-        &foreign,
-    ];
-    for bytes in damaged {
-        std::fs::write(&pack, bytes).unwrap();
-        assert_eq!(check(&p.dir, &[], &[]), cold);
-        assert_eq!(std::fs::read(&pack).unwrap(), good);
+    let entry = entries(&p.dir.join(".heki_cache")).remove(0);
+    for file in [pack, entry] {
+        let good = std::fs::read(&file).unwrap();
+        // The body is still JSON, of another report or key: only the checksum tells.
+        let mut changed = good.clone();
+        let at = (good.windows(6).position(|w| w == b"EFF101")).map_or(good.len() - 3, |at| at + 5);
+        changed[at] ^= 1;
+        let mut foreign = good.clone();
+        foreign[..9].copy_from_slice(b"OTHERFILE");
+        let mut other_version = good.clone();
+        other_version[9] ^= 1;
+        let damaged: [&[u8]; 6] = [
+            &[],
+            &good[..20],
+            &good[..good.len() - 1],
+            &changed,
+            &foreign,
+            &other_version,
+        ];
+        for bytes in damaged {
+            std::fs::write(&file, bytes).unwrap();
+            assert_eq!(check(&p.dir, &[], &[]), cold);
+            assert_eq!(std::fs::read(&file).unwrap(), good, "{}", file.display());
+        }
+    }
+}
+
+/// The entries of the version folders of `cache`.
+fn entries(cache: &Path) -> Vec<PathBuf> {
+    let dir = |path: &Path| -> Vec<PathBuf> {
+        (std::fs::read_dir(path).into_iter().flatten().flatten())
+            .map(|entry| entry.path())
+            .collect()
+    };
+    (dir(cache).iter())
+        .flat_map(|version| dir(&version.join("entries")))
+        .flat_map(|shard| dir(&shard))
+        .collect()
+}
+
+/// A run with the cache prints what a run without it does after the baseline changes: the
+/// baseline is part of the key, so the run analyzes again and writes a pack of its own.
+#[test]
+fn a_change_of_the_baseline_misses_the_stored_result() {
+    let p = project();
+    p.write("heki.toml", "baseline = \"base.toml\"\n");
+    let no_cache = |p: &Project| check(&p.dir, &["--no-cache"], &[]);
+    p.write("base.toml", "");
+    assert_eq!(check(&p.dir, &[], &[]), no_cache(&p));
+    // A Ratchet baseline only shrinks: the empty one is not updated, and the run fails.
+    let refused = check(&p.dir, &["--update-baseline"], &[]);
+    assert_eq!(refused.0, 1, "{refused:?}");
+    assert!(refused.2.contains("not updated"), "{refused:?}");
+    std::fs::remove_file(p.dir.join("base.toml")).unwrap();
+    let recorded = check(&p.dir, &["--update-baseline"], &[]);
+    assert_eq!(recorded.0, 0, "{recorded:?}");
+    let recorded = p.read("base.toml");
+    assert!(!recorded.is_empty());
+    let before = packs(&p.dir.join(".heki_cache")).len();
+    assert_eq!(check(&p.dir, &[], &[]), no_cache(&p));
+    assert_eq!(packs(&p.dir.join(".heki_cache")).len(), before + 1);
+    p.write("base.toml", "");
+    assert_eq!(check(&p.dir, &[], &[]), no_cache(&p));
+    // A baseline given as a FIFO or a pipe gives its bytes only to the first read: a run reads it
+    // once, and compares with and keys on those bytes.
+    #[cfg(unix)]
+    {
+        let fifo = p.dir.join("base.fifo");
+        let made = std::process::Command::new("mkfifo").arg(&fifo).status();
+        assert!(made.unwrap().success());
+        let checked = from_fifo(
+            &p.dir,
+            &["check", "--baseline", "base.fifo"],
+            &fifo,
+            &recorded,
+        );
+        assert_eq!(checked.0, 0, "{checked:?}");
+        assert!(!checked.1.contains("EFF101"), "{checked:?}");
+        let advised = from_fifo(
+            &p.dir,
+            &["recommend", "--baseline", "base.fifo"],
+            &fifo,
+            &recorded,
+        );
+        assert_eq!(advised.0, 0, "{advised:?}");
+    }
+}
+
+/// `heki <args>` in `dir` with the cache on, while a thread writes `text` into the FIFO `fifo`
+/// once. A run that opens the FIFO twice waits for a second writer, and fails as hung.
+#[cfg(unix)]
+fn from_fifo(dir: &Path, args: &[&str], fifo: &Path, text: &str) -> (i32, String, String) {
+    use common::{HANG, wait_or_hang};
+    use std::process::Stdio;
+    let writer = {
+        let (fifo, text) = (fifo.to_path_buf(), text.to_owned());
+        std::thread::spawn(move || std::fs::write(fifo, text))
+    };
+    let mut child = heki_command()
+        .args(args)
+        .current_dir(dir)
+        .env_remove("HEKI_NO_CACHE")
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap();
+    wait_or_hang(&mut child, &format!("heki {args:?}"));
+    let out = child.wait_with_output().unwrap();
+    let stderr = String::from_utf8(out.stderr).unwrap();
+    // A run that read to the end let the writer finish.
+    let started = std::time::Instant::now();
+    while !writer.is_finished() {
+        assert!(
+            started.elapsed() < HANG,
+            "heki {args:?} left the FIFO unread: {stderr}"
+        );
+        std::thread::sleep(std::time::Duration::from_millis(5));
+    }
+    writer.join().unwrap().unwrap();
+    let stdout = String::from_utf8(out.stdout).unwrap();
+    (out.status.code().unwrap(), stdout, stderr)
+}
+
+/// Runs writing the same cache at once leave whole files: every pack and entry reads, and the
+/// next run prints what a run without the cache does.
+#[test]
+fn runs_writing_one_cache_at_once_leave_files_that_read() {
+    let p = project();
+    p.write("pkg/other.py", BLOCKS);
+    let spawn = |args: &[&str]| {
+        let mut command = heki_command();
+        command
+            .arg("check")
+            .args(args)
+            .current_dir(&p.dir)
+            .env_remove("HEKI_NO_CACHE")
+            .stdout(std::process::Stdio::null())
+            .stderr(std::process::Stdio::null());
+        command.spawn().unwrap()
+    };
+    let runs: Vec<_> = (0..4)
+        .map(|i| {
+            spawn(if i % 2 == 0 {
+                &[]
+            } else {
+                &["--select", "EFF101"]
+            })
+        })
+        .collect();
+    for mut run in runs {
+        run.wait().unwrap();
+    }
+    let cache = p.dir.join(".heki_cache");
+    assert!(!packs(&cache).is_empty() && !entries(&cache).is_empty());
+    for file in packs(&cache).into_iter().chain(entries(&cache)) {
+        let bytes = std::fs::read(&file).unwrap();
+        assert!(bytes.starts_with(b"HEKICACHE"), "{}", file.display());
+        // Only the owner reads what the checked files said, whatever the umask.
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let mode = std::fs::metadata(&file).unwrap().permissions().mode();
+            assert_eq!(mode & 0o777, 0o600, "{}", file.display());
+        }
+    }
+    for args in [&[][..], &["--select", "EFF101"]] {
+        let no_cache: Vec<&str> = args.iter().copied().chain(["--no-cache"]).collect();
+        assert_eq!(check(&p.dir, args, &[]), check(&p.dir, &no_cache, &[]));
     }
 }
 
@@ -456,12 +606,22 @@ fn a_cache_that_cannot_be_written_leaves_the_output_as_it_is() {
         "{blocked:?}"
     );
     let folder = pack.parent().unwrap();
-    let left: Vec<_> = std::fs::read_dir(folder)
+    let mut left: Vec<_> = std::fs::read_dir(folder)
         .unwrap()
         .flatten()
         .map(|e| e.file_name())
         .collect();
-    assert_eq!(left.len(), 1, "no file left aside: {left:?}");
+    left.sort();
+    let mut kept = vec![pack.file_name().unwrap().to_owned(), "entries".into()];
+    kept.sort();
+    assert_eq!(left, kept, "no file left aside");
+    let entries = entries(&p.dir.join(".heki_cache"));
+    assert!(
+        entries
+            .iter()
+            .all(|e| e.file_name().unwrap().len() == 64 && e.extension().is_none()),
+        "no entry left aside: {entries:?}"
+    );
     p.write("file", "");
     let under_a_file = check(&p.dir, &["--cache-dir", "file/cache"], &[]);
     assert_eq!((under_a_file.0, &under_a_file.1), (cold.0, &cold.1));
@@ -757,13 +917,9 @@ fn a_fix_with_nothing_to_fix_writes_the_pack_a_later_check_takes() {
     assert_eq!(fixed.0, 1, "{fixed:?}");
     let written = packs(&p.dir.join(".heki_cache"));
     assert_eq!(written.len(), 1, "{fixed:?}");
-    // A check that analyzed again would write the pack anew, with the time of now.
-    let old = std::time::SystemTime::UNIX_EPOCH + std::time::Duration::from_secs(1 << 30);
-    let pack = std::fs::File::options().write(true).open(&written[0]);
-    pack.unwrap().set_modified(old).unwrap();
+    let kept = keep(&written);
     let warm = check(&p.dir, &[], &[]);
-    let modified = std::fs::metadata(&written[0]).unwrap().modified().unwrap();
-    assert_eq!(modified, old, "the check analyzed again: {warm:?}");
+    assert!(taken(&kept[0]), "the check analyzed again: {warm:?}");
     assert_eq!(warm, check(&p.dir, &["--no-cache"], &[]));
     assert_eq!(fixed.1, warm.1);
     assert_eq!(
@@ -817,16 +973,6 @@ fn advised() -> Project {
     p
 }
 
-/// Set the time `packs` were written to long ago: a run that analyzes again writes its pack anew.
-fn age(packs: &[std::path::PathBuf]) -> std::time::SystemTime {
-    let old = std::time::SystemTime::UNIX_EPOCH + std::time::Duration::from_secs(1 << 30);
-    for pack in packs {
-        let file = std::fs::File::options().write(true).open(pack).unwrap();
-        file.set_modified(old).unwrap();
-    }
-    old
-}
-
 #[test]
 fn a_warm_recommend_prints_the_bytes_of_the_cold_one() {
     let p = advised();
@@ -855,14 +1001,14 @@ fn a_warm_recommend_prints_the_bytes_of_the_cold_one() {
                 before + 1,
                 "{args:?}: one pack per option set"
             );
-            let old = age(&written);
+            let kept = keep(&written);
             let warm = recommend(&p.dir, args, &[]);
             assert_eq!(warm, cold, "{config:?} {args:?}");
-            for pack in &written {
-                let modified = std::fs::metadata(pack).unwrap().modified().unwrap();
-                assert_eq!(
-                    modified, old,
-                    "{args:?} analyzed again instead of taking {pack:?}"
+            for kept in &kept {
+                assert!(
+                    taken(kept),
+                    "{args:?} analyzed again instead of taking {:?}",
+                    kept.0
                 );
             }
             assert_eq!(warm, recommend(&p.dir, args, &[("HEKI_NO_CACHE", "true")]));
@@ -968,36 +1114,40 @@ fn recommend_with_no_cache_reads_and_writes_none() {
     }
     let cold = recommend(&p.dir, &[], &[]);
     let written = packs(&cache);
-    let old = age(&written);
+    let kept = keep(&written);
     assert_eq!(recommend(&p.dir, &["-n"], &[]), cold);
     assert_eq!(packs(&cache), written);
-    let modified = std::fs::metadata(&written[0]).unwrap().modified().unwrap();
-    assert_eq!(modified, old);
+    assert!(taken(&kept[0]));
 }
 
 #[test]
 fn a_damaged_or_foreign_recommend_pack_is_ignored_and_written_again() {
     let p = advised();
     let cold = recommend(&p.dir, &[], &[]);
+    assert_eq!(cold, recommend(&p.dir, &[], &[("HEKI_NO_CACHE", "true")]));
     let pack = packs(&p.dir.join(".heki_cache")).remove(0);
-    let good = std::fs::read(&pack).unwrap();
-    // The body is still JSON, of another report: only the checksum tells.
-    let at = good.windows(10).position(|w| w == b"],\"stderr\"").unwrap() - 1;
-    let mut changed = good.clone();
-    changed[at] = if changed[at] == b'1' { b'2' } else { b'1' };
-    let mut foreign = good.clone();
-    foreign[..9].copy_from_slice(b"OTHERFILE");
-    let damaged: [&[u8]; 5] = [
-        &[],
-        &good[..20],
-        &good[..good.len() - 1],
-        &changed,
-        &foreign,
-    ];
-    for bytes in damaged {
-        std::fs::write(&pack, bytes).unwrap();
-        assert_eq!(recommend(&p.dir, &[], &[]), cold);
-        assert_eq!(std::fs::read(&pack).unwrap(), good);
+    let entry = entries(&p.dir.join(".heki_cache")).remove(0);
+    for file in [pack, entry] {
+        let good = std::fs::read(&file).unwrap();
+        // The body is still JSON, of another report or key: only the checksum tells.
+        let at = (good.windows(10).position(|w| w == b"],\"stderr\""))
+            .map_or(good.len() - 3, |at| at - 1);
+        let mut changed = good.clone();
+        changed[at] = if changed[at] == b'1' { b'2' } else { b'1' };
+        let mut foreign = good.clone();
+        foreign[..9].copy_from_slice(b"OTHERFILE");
+        let damaged: [&[u8]; 5] = [
+            &[],
+            &good[..20],
+            &good[..good.len() - 1],
+            &changed,
+            &foreign,
+        ];
+        for bytes in damaged {
+            std::fs::write(&file, bytes).unwrap();
+            assert_eq!(recommend(&p.dir, &[], &[]), cold);
+            assert_eq!(std::fs::read(&file).unwrap(), good, "{}", file.display());
+        }
     }
 }
 
@@ -1009,12 +1159,11 @@ fn check_and_recommend_keep_their_own_packs_in_one_folder() {
     let advice = recommend(&p.dir, &[], &[]);
     let written = packs(&cache);
     assert_eq!(written.len(), 2, "{written:?}");
-    let old = age(&written);
+    let kept = keep(&written);
     assert_eq!(check(&p.dir, &[], &[]), checked);
     assert_eq!(recommend(&p.dir, &[], &[]), advice);
-    for pack in &written {
-        let modified = std::fs::metadata(pack).unwrap().modified().unwrap();
-        assert_eq!(modified, old, "{pack:?} was written again");
+    for kept in &kept {
+        assert!(taken(kept), "{:?} was written again", kept.0);
     }
 }
 
@@ -1169,14 +1318,10 @@ fn an_environment_file_that_is_not_utf8_is_checked_by_its_bytes() {
     std::fs::write(&legacy, b"x: int  # \xff\n").unwrap();
     assert_eq!(blocking_with_environment(&p), ["app.py:5"]);
     let pack = packs(&p.dir.join(".heki_cache")).remove(0);
-    let old = std::time::SystemTime::UNIX_EPOCH + std::time::Duration::from_secs(1_000_000_000);
-    let written = || std::fs::metadata(&pack).unwrap().modified().unwrap();
-    let file = std::fs::File::options().write(true).open(&pack).unwrap();
-    file.set_modified(old).unwrap();
-    drop(file);
+    let kept = keep(std::slice::from_ref(&pack));
     assert_eq!(blocking_with_environment(&p), ["app.py:5"]);
-    assert_eq!(written(), old, "the stored result is taken");
+    assert!(taken(&kept[0]), "the stored result is taken");
     std::fs::write(&legacy, b"x: str  # \xff\n").unwrap();
     assert_eq!(blocking_with_environment(&p), ["app.py:5"]);
-    assert_ne!(written(), old, "a changed file misses");
+    assert!(!taken(&kept[0]), "a changed file misses");
 }

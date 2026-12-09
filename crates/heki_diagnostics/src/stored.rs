@@ -34,6 +34,7 @@ struct Whole {
     contract_locations: Vec<ContractLocation>,
     fix: Option<Vec<TextEdit>>,
     sites: u32,
+    #[serde(with = "tagged_sites")]
     unresolved_sites: Vec<UnresolvedSite>,
     fold_key: Option<String>,
     // What the rules record while they run (the open premises of a heuristic report, the entries
@@ -50,6 +51,48 @@ struct Whole {
     key_module: Option<String>,
     fails_run_by_config: bool,
     baseline_never: bool,
+}
+
+/// The sites a report stands for, tagged by their kind ([`StoredSite`]).
+mod tagged_sites {
+    use super::{StoredSite as Tagged, UnresolvedSite};
+    use serde::{Deserialize, Deserializer, Serialize, Serializer};
+
+    pub fn serialize<S: Serializer>(
+        sites: &[UnresolvedSite],
+        serializer: S,
+    ) -> Result<S::Ok, S::Error> {
+        let tagged: Vec<Tagged> = (sites.iter().cloned())
+            .map(|site| match site {
+                UnresolvedSite::Call(c) => Tagged::Call(c),
+                UnresolvedSite::Read(r) => Tagged::Read(r),
+                UnresolvedSite::Write(w) => Tagged::Write(w),
+            })
+            .collect();
+        tagged.serialize(serializer)
+    }
+
+    pub fn deserialize<'de, D: Deserializer<'de>>(
+        deserializer: D,
+    ) -> Result<Vec<UnresolvedSite>, D::Error> {
+        let tagged = Vec::<Tagged>::deserialize(deserializer)?;
+        Ok((tagged.into_iter())
+            .map(|site| match site {
+                Tagged::Call(c) => UnresolvedSite::Call(c),
+                Tagged::Read(r) => UnresolvedSite::Read(r),
+                Tagged::Write(w) => UnresolvedSite::Write(w),
+            })
+            .collect())
+    }
+}
+
+/// An unresolved site as the cache keeps it: tagged by its kind. The output writes sites
+/// untagged, which a trace of the cache's layout cannot follow (`deserialize_any`).
+#[derive(Serialize, Deserialize)]
+pub enum StoredSite {
+    Call(super::UnresolvedCall),
+    Read(super::UnresolvedRead),
+    Write(super::UnresolvedWrite),
 }
 
 struct Kept<'d>(&'d Diagnostic);
