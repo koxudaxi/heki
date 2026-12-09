@@ -656,17 +656,18 @@ def run_known(raw) -> object:
 /// in a function nothing calls (`forward`), or a caller passes an object of unknown class
 /// (`loaded`), an instance of another class (`run_plain`), or nothing (`run_default`). A write of
 /// such a name is `MUT201`'s at a caller binding an instance, and a name computed at run time
-/// written on an `Options` stays reported. With `unlisted-attributes = "report"`, a write of a name the class
-/// does not have is a new attribute, as on any class.
+/// written on an `Options` stays reported. With `unlisted-attributes = "report"`, a write of a
+/// name the class does not have is a new attribute, as on any class. A written-out `_other`
+/// matches by name on any object.
 #[test]
 fn a_name_only_data_gives_a_class_is_its_glob_targets_on_an_instance_a_caller_binds() {
-    let config = |unlisted: &str| {
+    let config = |read: &str, unlisted: &str| {
         format!(
-            "[project]\nname = \"t\"\n\n[tool.heki.lint]\nselect = [\"MUT205\", \"MUT206\"]\n\n[[tool.heki.read-owners]]\nname = \"readers\"\ntargets = [\"pkg.options:Options._[!_]*\"]\nallowed-readers = [\"pkg.options:Options.*\"]\nunresolved = \"report\"\n\n[[tool.heki.write-owners]]\nname = \"writers\"\ntargets = [\"pkg.options:Options.*\"]\nallowed-writers = [\"pkg.options:Options.*\"]\nunresolved = \"report\"\n{unlisted}"
+            "[project]\nname = \"t\"\n\n[tool.heki.lint]\nselect = [\"MUT205\", \"MUT206\"]\n\n[[tool.heki.read-owners]]\nname = \"readers\"\ntargets = [\"pkg.options:Options._[!_]*\"{read}]\nallowed-readers = [\"pkg.options:Options.*\"]\nunresolved = \"report\"\n\n[[tool.heki.write-owners]]\nname = \"writers\"\ntargets = [\"pkg.options:Options.*\"]\nallowed-writers = [\"pkg.options:Options.*\"]\nunresolved = \"report\"\n{unlisted}"
         )
     };
     let p = Project::new("unknown_objects_data_names");
-    p.write("pyproject.toml", &config(""))
+    p.write("pyproject.toml", &config("", ""))
         .write("pkg/__init__.py", "")
         .write("pkg/options.py", OPTIONS)
         .write("pkg/use.py", OPTIONS_USE);
@@ -684,7 +685,10 @@ fn a_name_only_data_gives_a_class_is_its_glob_targets_on_an_instance_a_caller_bi
     );
     p.write(
         "pyproject.toml",
-        &config("unlisted-attributes = \"report\"\n"),
+        &config(
+            ", \"pkg.options:Options._other\"",
+            "unlisted-attributes = \"report\"\n",
+        ),
     );
     assert_eq!(
         lines(&p),
@@ -693,7 +697,9 @@ fn a_name_only_data_gives_a_class_is_its_glob_targets_on_an_instance_a_caller_bi
             (17, "MUT206"),
             (21, "MUT205"),
             (25, "MUT205"),
-            (29, "MUT205")
+            (29, "MUT205"),
+            (33, "MUT206"),
+            (45, "MUT206"),
         ])
     );
 }
