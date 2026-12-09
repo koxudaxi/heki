@@ -612,6 +612,10 @@ struct Nesting {
     /// The rebound cells that only the comprehension and generator expression scopes their
     /// function creates store: the function reads in the variable what those scopes store.
     stored_by_children: FxHashSet<CellKey>,
+    /// The rebound cells that only plain functions (no generator or coroutine) nested directly
+    /// in their function store, with those functions: such a store runs only inside a call of
+    /// one of them.
+    stored_by_calls: FxHashMap<CellKey, Vec<FunctionId>>,
     /// The cells their function binds only as one of its parameters (`i < 64`), and that
     /// parameter ([`cell_bindings`]).
     param_cells: FxHashMap<CellKey, u8>,
@@ -633,6 +637,7 @@ impl Nesting {
             rebound: FxHashSet::default(),
             stored_by_one: FxHashMap::default(),
             stored_by_children: FxHashSet::default(),
+            stored_by_calls: FxHashMap::default(),
             param_cells: FxHashMap::default(),
         };
         // No function keeps a cell: no scope reads or rebinds one.
@@ -688,6 +693,8 @@ impl Nesting {
         // cells another scope or an unmodeled body may store.
         let mut storers: FxHashMap<CellKey, Vec<&IrFunction>> = FxHashMap::default();
         let mut stored_elsewhere: FxHashSet<CellKey> = FxHashSet::default();
+        // The cells an unmodeled body may store, whose stores no call is known to run.
+        let mut stored_unseen: FxHashSet<CellKey> = FxHashSet::default();
         // The cells the scopes each function creates outside its inlined comprehensions can
         // read, shared by them.
         let mut for_nested: FxHashMap<FunctionId, Rc<Cells>> = FxHashMap::default();
@@ -712,6 +719,7 @@ impl Nesting {
                 for cell in nested_in(f, &cells).values() {
                     out.rebound.insert(cell.clone());
                     stored_elsewhere.insert(cell.clone());
+                    stored_unseen.insert(cell.clone());
                 }
             }
             for inst in f.blocks.iter().flat_map(|b| &b.insts) {
@@ -748,6 +756,15 @@ impl Nesting {
             }
         }
         for (cell, scopes) in storers {
+            let called = |g: &&IrFunction| {
+                g.kind == FunctionKind::Sync
+                    && g.passed_from.is_none()
+                    && g.enclosing == Some(cell.0)
+            };
+            if !stored_unseen.contains(&cell) && scopes.iter().all(called) {
+                let functions = scopes.iter().map(|g| g.id).collect();
+                out.stored_by_calls.insert(cell.clone(), functions);
+            }
             if stored_elsewhere.contains(&cell) {
                 continue;
             }
@@ -780,6 +797,11 @@ impl Nesting {
             }
         }
         out
+    }
+
+    /// The functions whose calls run the only stores of `cell` ([`Self::stored_by_calls`]).
+    fn stored_by_calls(&self, cell: &CellKey) -> Option<&[FunctionId]> {
+        self.stored_by_calls.get(cell).map(Vec::as_slice)
     }
 
     /// The cells the inference of `f` reads, by the name `f` reads each with.
@@ -1451,6 +1473,13 @@ impl<'a> TypeCtx<'a> {
     pub(crate) fn bound_cell(&self, f: &IrFunction, name: &str) -> Option<&CellKey> {
         let nesting = self.nesting();
         nesting.bound_only(nesting.visible.get(&f.id)?.get(name)?)
+    }
+
+    /// The plain functions nested in `f` whose calls run every store a nested scope makes in
+    /// the variable `name` of `f`; none when another scope may store it
+    /// ([`Nesting::stored_by_calls`]).
+    pub(crate) fn cell_stored_by_calls(&self, f: &IrFunction, name: &str) -> Option<&[FunctionId]> {
+        self.nesting().stored_by_calls(&(f.id, name.to_owned()))
     }
 
     /// The function enclosing scope `f` whose parameter the variable `name` `f` reads from it is

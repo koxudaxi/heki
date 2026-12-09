@@ -5,6 +5,7 @@
 //! time and dropped as soon as its summary and diagnostics are computed.
 
 use heki_diagnostics::{Diagnostic, RatchetBaseline};
+use heki_effect::resolver::DerivedPasses;
 use heki_effect::{
     CallSite, DeclKeys, DeclPasses, FileSummary, FuncKey, ProjectIndex, SiteRole, UnreadModule,
     summarize_project_with_reads,
@@ -182,7 +183,7 @@ enum ShownAt {
 }
 
 /// The files the selected import rules that read every module's imports report in: `IMP101`'s,
-/// `IMP102`'s, `IMP301`'s, and `IMP302`'s, sorted.
+/// `IMP102`'s, and `IMP302`'s, sorted.
 fn import_report_files(
     env: &ProjectEnv,
     selection: &RuleSelection,
@@ -489,8 +490,8 @@ pub struct Workspace {
     /// lazy setup steps read whether any function removes them).
     kept_removals: FxHashMap<PathBuf, BTreeSet<String>>,
     /// The files the import rules reading every module's imports report in, as of the latest
-    /// analysis ([`import_report_files`]): kept while `IMP101`, `IMP102`, `IMP301`, or `IMP302`
-    /// is selected (`Workspace::note_import_reports`).
+    /// analysis ([`import_report_files`]): kept while `IMP101`, `IMP102`, or `IMP302` is selected
+    /// (`Workspace::note_import_reports`).
     import_report_files: Vec<PathBuf>,
     /// Whether the targets of the project's imports moved since the last `note_import_reports`
     /// ([`ProjectShared::import_targets_differ_from`]).
@@ -660,6 +661,9 @@ pub struct Restored {
     /// The reports of the rules judged over the whole index, by rule and file
     /// ([`ProjectShared::restored`]).
     pub shared: Vec<FxHashMap<PathBuf, Vec<Diagnostic>>>,
+    /// The indexes both passes of the declarations derive from their modules
+    /// ([`DeclPasses::of_passes_derived`]).
+    pub derived: DerivedPasses,
 }
 
 /// Whether `selection` runs a rule reading the kept-value facts (`MUT101`, `MUT111`).
@@ -1019,10 +1023,11 @@ impl Workspace {
     }
 
     /// The workspace [`Self::load`] would make of the files `restored` holds, from what a run
-    /// over them kept (`heki check`'s cache): `env`, `selection`, `snapshot`, and `facts` are
-    /// those of that run, which compared with no Ratchet baseline, and `paths` the directories
-    /// it walked. The facts that run did not record what they read of the declarations for
-    /// depend on any change of them ([`RestoredFile::summary_reads`], [`RestoredCheck::reads`]).
+    /// over them kept (`heki check`'s cache): `env`, `selection`, and `snapshot` are those of
+    /// that run, which compared with no Ratchet baseline, `facts` the facts its index read
+    /// ([`IndexFacts::of`]), and `paths` the directories it walked. The facts that run did not
+    /// record what they read of the declarations for depend on any change of them
+    /// ([`RestoredFile::summary_reads`], [`RestoredCheck::reads`]).
     /// With `allowance_uses` (attributed), the checks mark the allowance entries they use, by
     /// judgment. `texts` gives the text of every file.
     #[allow(clippy::too_many_arguments)]
@@ -1031,7 +1036,7 @@ impl Workspace {
         paths: &[PathBuf],
         selection: RuleSelection,
         snapshot: Option<SummarySnapshot>,
-        facts: Facts,
+        facts: IndexFacts,
         restored: Restored,
         allowance_uses: Option<heki_rules::allowance_uses::AllowanceUses>,
         texts: &RunTexts<'_>,
@@ -1040,13 +1045,14 @@ impl Workspace {
             files: restored_files,
             pass1,
             shared,
+            derived,
         } = restored;
         let exclude = exclude_set(&env.cfg).map_err(EngineError::Project)?;
         let IndexFacts {
             contracts,
             typed_writes,
             opt_in,
-        } = IndexFacts::of(facts, &env.cfg, &env.kb, &selection).map_err(EngineError::Rules)?;
+        } = facts;
         let mut files = BTreeMap::new();
         let mut summaries = Vec::with_capacity(restored_files.len());
         let mut checks = Vec::new();
@@ -1077,8 +1083,11 @@ impl Workspace {
         summaries.sort_by(|a, b| {
             heki_effect::module_precedence(&a.path).cmp(&heki_effect::module_precedence(&b.path))
         });
-        let decls = DeclPasses::of_passes(summaries.iter().map(|f| f.decls.clone()), &pass1);
-        let index = ProjectIndex::of_propagated(summaries, contracts, typed_writes, opt_in);
+        let modules: Vec<_> = summaries.iter().map(|f| f.decls.clone()).collect();
+        let (decls, index) = rayon::join(
+            || DeclPasses::of_passes_derived(modules, &pass1, derived),
+            || ProjectIndex::of_propagated(summaries, contracts, typed_writes, opt_in),
+        );
         // What the summaries read of the rows of the contracts' sources, read again: the rows
         // of the restored declarations are those the summaries were made with.
         index.read_contract_rows(decls.completed());
@@ -1211,6 +1220,12 @@ impl Workspace {
     /// Pass 1 of the declarations of the module `name` ([`DeclPasses::structural_of`]).
     pub fn structure(&self, name: &str) -> Option<&heki_effect::resolver::ModuleDecls> {
         self.decls.structural_of(name)
+    }
+
+    /// The indexes both passes of the declarations derive from their modules
+    /// ([`Restored::derived`]).
+    pub fn derived_decls(&self) -> DerivedPasses {
+        self.decls.derived()
     }
 
     /// Pass 1 of the declarations of the module `name`, when it is not the projection of its
@@ -1822,7 +1837,7 @@ impl Workspace {
         deep_copy_files(&self.index)
     }
 
-    /// Record the files `IMP101`, `IMP102`, `IMP301`, and `IMP302` report in against the current
+    /// Record the files `IMP101`, `IMP102`, and `IMP302` report in against the current
     /// index. Their reports read the imports of every module: when some file's imports changed
     /// (`imports_changed`), or those files did, the files reporting before and after need a new
     /// check, and are returned.
@@ -2747,6 +2762,8 @@ mod tests {
         });
         let passes = DeclPasses::of_passes(summaries.iter().map(|f| f.decls.clone()), &pass1);
         assert!(passes.pass1_differing() == ws.decls.pass1_differing());
+        // So do the indexes both passes derive from their modules.
+        assert!(kept.kept.as_ref().unwrap().derived.as_ref() == Some(&passes.derived()));
         std::fs::remove_dir_all(&dir).unwrap();
     }
 
@@ -2864,6 +2881,7 @@ mod tests {
             files,
             pass1: ws.decls.pass1_differing().into_iter().collect(),
             shared,
+            derived: ws.decls.derived(),
         };
         tamper(&mut restored);
         let paths = [folder.0.clone()];
@@ -2873,16 +2891,8 @@ mod tests {
         };
         let env = Project::read(&opts).unwrap().env_with_catalogs().unwrap();
         let selection = ws.selection.clone();
-        Workspace::restore(
-            env,
-            &paths,
-            selection,
-            None,
-            Facts::Check,
-            restored,
-            None,
-            &texts,
-        )
+        let facts = IndexFacts::of(Facts::Check, &env.cfg, &env.kb, &selection).unwrap();
+        Workspace::restore(env, &paths, selection, None, facts, restored, None, &texts)
     }
 
     /// The reports of `rel` after `ws` re-analyzes the files `changed` gives, as they are on
@@ -2944,7 +2954,7 @@ mod tests {
         });
         Diagnostic {
             path: path.to_path_buf(),
-            message: "planted in the stored check".to_owned(),
+            message: "planted in the stored check".into(),
             ..template.clone()
         }
     }

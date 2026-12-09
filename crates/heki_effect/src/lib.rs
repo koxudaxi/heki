@@ -113,7 +113,7 @@ pub use resolver::{
 };
 pub use summary::BLOCKING_EFFECTS;
 
-use heki_ast::Span;
+use heki_ast::{Place, Span};
 use heki_ir::ModuleIr;
 use heki_kb::{EffectiveEcosystemKb, EffectiveSoundnessKb, ExecEffectKind};
 use heki_semantic::SemanticModel;
@@ -708,10 +708,9 @@ pub struct TypedFieldWriteSite {
     pub class_qualname: String,
     pub attr: String,
     pub kind: WriteKind,
-    /// Span of the write (or of the helper call for `IndirectHelper`) in the file of the
-    /// function that performs it: the summary owner when `via_chain` is empty, else the
-    /// last hop's callee.
-    pub span: Span,
+    /// The write, or for `IndirectHelper` the call of the helper, in the file of the function
+    /// that makes it.
+    pub place: Place,
     pub via_chain: SharedChain,
     /// Parameters of the summary owner the written object may be, as itself (bit 0: a
     /// method's own `self`), mapped through every hop. Empty for an object that is no
@@ -1946,6 +1945,9 @@ pub enum GuardTest {
     IsInstance(InstanceTest),
     /// `hasattr(x, "name")` with a string literal.
     HasAttr(String),
+    /// `x == "name"` with a literal, or `x in ("a", "b")` with a display of literals: whether
+    /// the value equals one of the literals (sorted).
+    Equals(Vec<heki_kb::LiteralValue>),
     /// What the catalog says a call the function makes with the value does ([`ValueTest`]).
     Value(Box<ValueTest>),
 }
@@ -2435,7 +2437,7 @@ impl EffectSummary {
             .typed_field_write_sites
             .into_iter()
             .map(|mut site| {
-                site.span = Span { start: 0, end: 0 };
+                site.place.span = Span { start: 0, end: 0 };
                 zero_hop_spans(&mut site.via_chain);
                 site
             })
@@ -2536,7 +2538,7 @@ impl EffectSummary {
             .into_iter()
             .map(|mut w| {
                 w.span = Span { start: 0, end: 0 };
-                w.origin = Span { start: 0, end: 0 };
+                w.origin.span = Span { start: 0, end: 0 };
                 zero_hop_spans(&mut w.via_chain);
                 w
             })
@@ -4175,6 +4177,8 @@ pub struct ProjectDeclarations {
     /// Pass 1 of the modules where it is not the projection of their completed declarations
     /// ([`DeclPasses::pass1_differing`]), when kept ([`project_declarations_keeping_pass1`]).
     pass1: Vec<(String, Arc<ModuleDecls>)>,
+    /// The indexes both passes derive from their modules ([`DeclPasses::derived`]), when kept.
+    derived: Option<resolver::DerivedPasses>,
     /// Whether what completing each module's declarations read is in `own`, and the summaries
     /// over them record what they read ([`FileSummary::decl_reads`]), as the language server's
     /// load does: when kept.
@@ -4211,10 +4215,10 @@ fn declarations_of(
     let _phase = heki_ir::walk::phase("declarations");
     let (unread, known) = unread_summaries(unread);
     let (decls, own) = resolver::project_decls_for(modules, kb, Some(known), kept);
-    let pass1 = if kept {
-        decls.pass1_differing()
+    let (pass1, derived) = if kept {
+        (decls.pass1_differing(), Some(decls.derived()))
     } else {
-        Vec::new()
+        (Vec::new(), None)
     };
     ProjectDeclarations {
         catalog: kb.digest.clone(),
@@ -4222,6 +4226,7 @@ fn declarations_of(
         own,
         unread,
         pass1,
+        derived,
         tracked: kept,
     }
 }
@@ -4243,6 +4248,13 @@ impl ProjectDeclarations {
     /// by module name, taken out. Empty unless kept ([`project_declarations_keeping_pass1`]).
     pub fn take_pass1(&mut self) -> Vec<(String, Arc<ModuleDecls>)> {
         std::mem::take(&mut self.pass1)
+    }
+
+    /// The indexes both passes derive from their modules, taken out: what a later run restoring
+    /// the passes takes instead of deriving them again ([`DeclPasses::of_passes_derived`]).
+    /// None unless kept.
+    pub fn take_derived(&mut self) -> Option<resolver::DerivedPasses> {
+        self.derived.take()
     }
 }
 

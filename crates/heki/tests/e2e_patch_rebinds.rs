@@ -1847,7 +1847,9 @@ def install() -> None:
 /// through `getattr`), or to `functools.partial`; a partial object it holds in a class attribute
 /// or in a list its constructor stores, read through a list or a subscript; `object.__new__`
 /// of an open class object; an in-place operator; an item of an unpacked tuple; and an
-/// attribute `getattr` reads. Each call is heuristic with the binding and exact without it.
+/// attribute `getattr` reads. The iterator a catalog method of it returns (`rglob`) is open too,
+/// iterated by `sorted` or by a `for` loop. Each call is heuristic with the binding and exact
+/// without it, but for the `for` loop, heuristic in both.
 #[test]
 fn a_rebound_method_result_stays_open_where_it_is_handed_on_or_read_through() {
     const TOOLS: &str = r#"import functools
@@ -1926,6 +1928,13 @@ class Tools:
     async def unpacked(self) -> None:
         a, _ = self.pair()
         a.touch()
+
+    async def walked(self) -> None:
+        for p in self.path_of().rglob("*"):
+            print(p)
+
+    async def walked_sorted(self) -> None:
+        print(sorted(self.path_of().rglob("*")))
 "#;
     const LIB: &str = "def invoke(f):\n    f()\n";
     const PATCH: &str = r#"from pkg.tools import Tools
@@ -1941,11 +1950,13 @@ def install() -> None:
     Tools.pair = _other
     Tools.kind = _other
 "#;
-    let lines = [41, 44, 47, 51, 54, 57, 61, 64, 67, 72, 76];
+    let lines = [41, 44, 47, 51, 54, 57, 61, 64, 67, 72, 76, 79, 83];
+    // A `for` loop's iteration is heuristic either way.
     let expected = |certainty: &str| {
         (lines.iter())
             .map(|line| {
                 let file = "pkg/tools.py".to_owned();
+                let certainty = if *line == 79 { "heuristic" } else { certainty };
                 (file, *line, "EFF105".to_owned(), certainty.to_owned())
             })
             .collect::<Vec<_>>()

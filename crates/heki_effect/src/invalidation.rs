@@ -17,7 +17,7 @@ use crate::callgraph::Through;
 use crate::{
     CallSite, Delivery, EffectSummary, Facts, FuncKey, ProjectIndex, SharedChain, WriteKind,
 };
-use heki_ast::Span;
+use heki_ast::{Place, Span};
 use heki_ir::walk::{self, And, Answer, Budget, FnShape, Sparse, Visit, fixpoint, reach};
 use heki_ir::{BlockId, ConstLiteral, InstKind, IrFunction, Terminator, VarId};
 use rustc_hash::FxHashMap;
@@ -114,7 +114,7 @@ pub struct UnmetWrite {
     /// The original write, in the file of the function that writes (the owner's own write:
     /// `span`). With the writing function it identifies the violation site
     /// (`Diagnostic::sites`).
-    pub origin: Span,
+    pub origin: Place,
     /// Calls from the owner down to the function that writes (empty: the owner itself).
     pub via_chain: SharedChain,
     /// Where the written object comes from, as the owner sees it.
@@ -899,7 +899,7 @@ pub(crate) fn propagate_facts(
                 attr: w.attr.clone(),
                 kind: w.kind,
                 span: w.span,
-                origin: w.span,
+                origin: Place::new(path, w.span),
                 via_chain: Vec::new(),
                 reach: w.reach,
                 obj_params: w.obj_params,
@@ -962,7 +962,7 @@ pub(crate) fn propagate_facts(
                         attr: w.attr.to_owned(),
                         kind: w.kind,
                         span: site.span,
-                        origin: site.span,
+                        origin: Place::new(site_path, site.span),
                         via_chain: w.via_chain(&lead),
                         reach,
                         obj_params: w.obj_params,
@@ -1005,7 +1005,7 @@ pub(crate) fn propagate_facts(
                     attr: u.attr.clone(),
                     kind: u.kind,
                     span: site.span,
-                    origin: u.origin,
+                    origin: u.origin.clone(),
                     via_chain,
                     reach,
                     obj_params,
@@ -1052,7 +1052,7 @@ fn shortest_chains(set: BTreeSet<UnmetWrite>) -> BTreeSet<UnmetWrite> {
             w.reach,
             w.obj_params,
             w.via_chain.last().map(|h| h.callee.clone()),
-            w.origin,
+            w.origin.clone(),
         )
     };
     let mut all: Vec<UnmetWrite> = set.into_iter().collect();

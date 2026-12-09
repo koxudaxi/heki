@@ -105,6 +105,7 @@ fn wall(contracts: &[ContractAdvice]) -> Option<String> {
     for kind in [
         ContractKind::WriteOwners,
         ContractKind::ReadOwners,
+        ContractKind::CallOwners,
         ContractKind::EffectBoundaries,
     ] {
         let of_kind = contracts.iter().filter(|c| c.kind == kind);
@@ -142,6 +143,13 @@ fn wall(contracts: &[ContractAdvice]) -> Option<String> {
                  {them}"
             ),
             "such a read".to_owned(),
+        ),
+        ContractKind::CallOwners => (
+            format!(
+                "{audience} other module(s) use the class of {target}, where an edit could call \
+                 {them}"
+            ),
+            "such a call".to_owned(),
         ),
         ContractKind::EffectBoundaries => {
             let (what, one) = super::contracts::kept_out(&block.entry);

@@ -25,7 +25,6 @@ heki is pre-1.0, and any release can change what it reports, its options, and it
 | `rule.IMP104` | rule | [`IMP104`](rules/development-code-import.md) | 0.3.0 | - |
 | `rule.IMP201` | rule | [`IMP201`](rules/import-boundary-violation.md) | 0.2.7 | - |
 | `rule.IMP202` | rule | [`IMP202`](rules/unresolved-guarded-import.md) | 0.2.7 | - |
-| `rule.IMP301` | rule | [`IMP301`](rules/development-dependency-at-import-time.md) | 0.3.0 | - |
 | `rule.IMP302` | rule | [`IMP302`](rules/optional-dependency-at-import-time.md) | 0.3.0 | - |
 | `rule.MUT111` | rule | [`MUT111`](rules/cached-property-stale-read.md) | 0.1.1 | - |
 | `rule.MUT112` | rule | [`MUT112`](rules/conditional-ownership-mutation.md) | 0.2.0 | - |
@@ -152,14 +151,6 @@ It is new: its reports are heuristic until a review of its reports on real code 
 - **Since:** 0.2.7
 
 It is the strict mode of `IMP201`, which is experimental.
-
-## `rule.IMP301`
-
-- **Kind:** rule
-- **Target:** [`IMP301`](rules/development-dependency-at-import-time.md)
-- **Since:** 0.3.0
-
-It is new: every report rests on established premises only, but its reports are heuristic until a review of its reports on real code bases certifies its claim, and which distributions provide a module can still change.
 
 ## `rule.IMP302`
 

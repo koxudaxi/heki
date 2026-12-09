@@ -655,7 +655,7 @@ pub enum FamilyRole {
 
 /// How much of a family a value annotated with one of its classes may be: the builtin and its
 /// lineage, the mutable ABC's classes, or the read-only ABC's (every class of the family).
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize)]
 pub enum FamilyLevel {
     Builtin,
     Mutable,

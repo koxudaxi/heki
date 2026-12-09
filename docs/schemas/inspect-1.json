@@ -877,15 +877,27 @@
           "type": "string"
         },
         "test": {
-          "description": "`truthy`, `is_none`, `isinstance`, `hasattr`, or `catalog`.",
+          "description": "`truthy`, `is_none`, `isinstance`, `hasattr`, `equals`, or `catalog`.",
           "enum": [
             "truthy",
             "is_none",
             "isinstance",
             "hasattr",
+            "equals",
             "catalog"
           ],
           "type": "string"
+        },
+        "values": {
+          "description": "`equals`: the literals the value is compared with (`==`, or `in` a display of them).",
+          "items": {
+            "type": [
+              "boolean",
+              "number",
+              "string"
+            ]
+          },
+          "type": "array"
         }
       },
       "required": [

@@ -12,8 +12,8 @@
 
 use super::{StaleWrite, invalidates};
 use crate::{CheckContext, ModuleUnit};
-use heki_ast::Span;
-use heki_diagnostics::Diagnostic;
+use heki_ast::{Place, Span};
+use heki_diagnostics::{Diagnostic, FoldKey};
 use heki_effect::Asker;
 use heki_effect::{FuncKey, ProjectDecls, ProjectIndex, TypedFieldReadSite};
 use heki_semantic::mangling;
@@ -291,13 +291,12 @@ impl<'a> CachedReads<'a> {
                 .and_then(|ps| ps.owner_class_qualname.as_deref())
                 .unwrap_or_default();
             // Readers of the same property after the same writes share a fix at those writes.
-            let fold_key = std::iter::once(format!("{class_qualname}.{attr}"))
-                .chain(
-                    (writes.keys())
-                        .map(|(path, span, _)| format!("{}:{}", path.display(), span.start)),
-                )
-                .collect::<Vec<_>>()
-                .join("|");
+            let fold_key = FoldKey {
+                text: format!("{class_qualname}.{attr}"),
+                places: (writes.keys())
+                    .map(|(path, span, _)| Place::new(*path, *span))
+                    .collect(),
+            };
             let related = writes
                 .values()
                 .map(|(_, w)| {

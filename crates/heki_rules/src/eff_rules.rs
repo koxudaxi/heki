@@ -18,8 +18,8 @@ use crate::{
 };
 use heki_ast::Span;
 use heki_diagnostics::{
-    Certainty, ContractEntry, Diagnostic, OpenPremise, OpenRecord, ReadAccess, UnresolvedCall,
-    UnresolvedRead, UnresolvedSite, UnresolvedWrite,
+    Certainty, ContractEntry, Diagnostic, FoldKey, OpenPremise, OpenRecord, ReadAccess,
+    UnresolvedCall, UnresolvedRead, UnresolvedSite, UnresolvedWrite,
 };
 use heki_effect::guards::{loop_bit, per_item_bit};
 use heki_effect::resolver::{NoItems, PassedArgument};
@@ -268,15 +268,12 @@ pub(crate) fn eff101_105(cx: &CheckContext<'_>, out: &mut Vec<Diagnostic>) {
                 }
                 _ => chain.last().into_iter().collect(),
             };
-            let fold_key = format!(
-                "{target}|{}|{}",
-                effect_name(r.effect),
-                blocking
-                    .iter()
-                    .map(|h| format!("{}:{}", h.path.display(), h.span.start))
-                    .collect::<Vec<_>>()
-                    .join(",")
-            );
+            let fold_key = FoldKey {
+                text: format!("{target}|{}", effect_name(r.effect)),
+                places: (blocking.iter())
+                    .map(|h| heki_ast::Place::new(&h.path, h.span))
+                    .collect(),
+            };
             let open_premises = if cx.open_premises && tier == Certainty::Heuristic {
                 boundary_open_premises(cx, r)
             } else {
@@ -294,7 +291,7 @@ pub(crate) fn eff101_105(cx: &CheckContext<'_>, out: &mut Vec<Diagnostic>) {
                 &chain,
             ) {
                 d.certainty = tier.at_most(d.certainty);
-                d.key_target = (d.target != r.root_cause).then_some(r.root_cause.clone());
+                d.key_target = (d.target != r.root_cause.as_str()).then_some(r.root_cause.clone());
                 d.fold_key = Some(fold_key);
                 d.open_records = open_premises.into_iter().map(OpenRecord::from).collect();
             }
@@ -312,7 +309,7 @@ pub const ROOT_CAUSE_GROUP_THRESHOLD: usize = 10;
 /// exact and the heuristic reports of a rule state different claims, so they never share a
 /// group.
 pub fn fold_root_causes(diags: &mut Vec<Diagnostic>) {
-    let mut groups: BTreeMap<(&str, &str, &str), Vec<usize>> = BTreeMap::new();
+    let mut groups: BTreeMap<(&str, &str, &FoldKey), Vec<usize>> = BTreeMap::new();
     for (i, d) in diags.iter().enumerate() {
         if let Some(group) = fold_group(d) {
             groups.entry(group).or_default().push(i);
@@ -334,22 +331,17 @@ pub fn fold_root_causes(diags: &mut Vec<Diagnostic>) {
     for (&i, &more) in &folded {
         let d = &mut diags[i];
         // An exact report's group shares the call each of its reports claims.
-        d.message = if d.rule_code == "EFF101" && d.certainty == Certainty::Exact {
+        let more = if d.rule_code == "EFF101" && d.certainty == Certainty::Exact {
             format!(
-                "{} (+{more} more async call sites that always run `{}`)",
-                d.message, d.target
+                " (+{more} more async call sites that always run `{}`)",
+                d.target.as_str()
             )
         } else if d.rule_code == "MUT111" {
-            format!(
-                "{} (+{more} more functions reading it after the same writes)",
-                d.message
-            )
+            format!(" (+{more} more functions reading it after the same writes)")
         } else {
-            format!(
-                "{} (+{more} more async call sites reaching the same blocking root cause)",
-                d.message
-            )
+            format!(" (+{more} more async call sites reaching the same blocking root cause)")
         };
+        d.message.push_str(&more);
     }
     *diags = std::mem::take(diags)
         .into_iter()
@@ -361,8 +353,8 @@ pub fn fold_root_causes(diags: &mut Vec<Diagnostic>) {
 
 /// The group output may fold `d` into ([`fold_root_causes`]): its rule, its certainty, and its
 /// [`Diagnostic::fold_key`].
-fn fold_group(d: &Diagnostic) -> Option<(&str, &'static str, &str)> {
-    let key = d.fold_key.as_deref()?;
+fn fold_group(d: &Diagnostic) -> Option<(&str, &'static str, &FoldKey)> {
+    let key = d.fold_key.as_ref()?;
     Some((&d.rule_code, d.certainty.word(), key))
 }
 
@@ -373,7 +365,7 @@ fn fold_group(d: &Diagnostic) -> Option<(&str, &'static str, &str)> {
 pub struct FoldedCount {
     /// The reports of no group, by rule code.
     single: BTreeMap<String, usize>,
-    groups: BTreeMap<(String, &'static str, String), usize>,
+    groups: BTreeMap<(String, &'static str, FoldKey), usize>,
 }
 
 impl FoldedCount {
@@ -382,7 +374,7 @@ impl FoldedCount {
         for d in reports {
             match fold_group(d) {
                 Some((rule, certainty, key)) => {
-                    let group = (rule.to_owned(), certainty, key.to_owned());
+                    let group = (rule.to_owned(), certainty, key.clone());
                     *count.groups.entry(group).or_default() += 1;
                 }
                 None => *count.single.entry(d.rule_code.clone()).or_default() += 1,
@@ -642,7 +634,7 @@ pub(crate) fn eff102_103(
                 )
                 .expect("the rule runs on the unit: it found no call otherwise");
             d.certainty = tier.at_most(d.certainty);
-            d.key_target = (d.target != root).then_some(root);
+            d.key_target = (d.target != root.as_str()).then_some(root);
             debug_assert!(
                 !cx.open_premises || tier == Certainty::Exact || !verdict.open.is_empty(),
                 "a heuristic {code} report records why it is not exact"
@@ -2708,8 +2700,7 @@ struct Found {
     listed: BTreeMap<SiteId, Listed>,
 }
 
-/// A site a report lists, at `span` of `path`: its line and column are found when the report
-/// is emitted, with the lines of each file read once ([`listed_sites`]).
+/// A site a report lists, at `span` of `path`: its line and column are rendered with the report.
 struct Listed {
     path: std::path::PathBuf,
     span: Span,
@@ -2734,11 +2725,12 @@ enum ListedWhat {
     },
 }
 
-/// The sites `found` lists, ordered by place ([`Diagnostic::unresolved_sites`]).
-fn listed_sites(cx: &CheckContext<'_>, found: &Found) -> Vec<UnresolvedSite> {
-    let mut out: Vec<UnresolvedSite> = (found.listed.values())
+/// The sites `found` lists ([`Diagnostic::unresolved_sites`]), placed and ordered by place when
+/// their report is rendered.
+fn listed_sites(found: &Found) -> Vec<UnresolvedSite> {
+    (found.listed.values())
         .map(|l| {
-            let (line, column) = cx.line_col(&l.path, l.span.start);
+            let (line, column) = (0, 0);
             let (path, function) = (l.path.clone(), l.function.clone());
             match &l.what {
                 ListedWhat::Call {
@@ -2753,6 +2745,7 @@ fn listed_sites(cx: &CheckContext<'_>, found: &Found) -> Vec<UnresolvedSite> {
                     callee: callee.clone(),
                     reason: (*reason).to_owned(),
                     parameter: parameter.clone(),
+                    span: l.span,
                 }),
                 ListedWhat::Write { attribute, kind } => UnresolvedSite::Write(UnresolvedWrite {
                     path,
@@ -2761,6 +2754,7 @@ fn listed_sites(cx: &CheckContext<'_>, found: &Found) -> Vec<UnresolvedSite> {
                     function,
                     attribute: attribute.clone(),
                     kind: (*kind).to_owned(),
+                    span: l.span,
                 }),
                 ListedWhat::Read { attribute, kind } => UnresolvedSite::Read(UnresolvedRead {
                     path,
@@ -2770,12 +2764,11 @@ fn listed_sites(cx: &CheckContext<'_>, found: &Found) -> Vec<UnresolvedSite> {
                     attribute: attribute.clone(),
                     kind: (*kind).to_owned(),
                     access: ReadAccess::Read,
+                    span: l.span,
                 }),
             }
         })
-        .collect();
-    out.sort();
-    out
+        .collect()
 }
 
 /// Record `site` under `key`, keeping the first violation `first` builds; the record.
@@ -3274,7 +3267,7 @@ impl<'a> Reach<'a> {
             .into_iter()
             .flat_map(|s| &s.typed_field_write_sites);
         for w in writes {
-            if self.outside_root(i, w.span) {
+            if self.outside_root(i, w.place.span) {
                 continue;
             }
             let route = match self.handed(i, &w.construction) {
@@ -3500,9 +3493,12 @@ impl<'a> Reach<'a> {
         let buckets = self.write_buckets(cx, b, i, w, &b.allowances.allow_writes);
         let nodes = &self.nodes;
         for (bucket, entry) in buckets {
-            let found = note(&mut self.writes, bucket, (nodes[i].0.fqn(), w.span), || {
-                (chain(nodes), w.span, w.kind.describe())
-            });
+            let found = note(
+                &mut self.writes,
+                bucket,
+                (nodes[i].0.fqn(), w.place.span),
+                || (chain(nodes), w.place.span, w.kind.describe()),
+            );
             found.entry = found.entry.or(entry);
         }
     }
@@ -3603,11 +3599,15 @@ impl<'a> Reach<'a> {
         };
         match what {
             Unresolved::Name(class) | Unresolved::Existing(class) if b.checks_writes() => {
+                let path = cx
+                    .index
+                    .file_of(&func)
+                    .expect("a node's function is summarized");
                 let site = TypedFieldWriteSite {
                     class_qualname: class.clone(),
                     attr: name.to_owned(),
                     kind: w.kind,
-                    span: w.span,
+                    place: heki_ast::Place::new(path, w.span),
                     obj_params: w.obj_params,
                     fresh: false,
                     key: None,
@@ -4535,7 +4535,7 @@ impl<'a> Reach<'a> {
                 &found.chain,
             ) {
                 d.sites = u32::try_from(found.sites.len()).unwrap_or(u32::MAX);
-                d.unresolved_sites = listed_sites(cx, found);
+                d.unresolved_sites = listed_sites(found);
                 of_boundary(d, entry);
             }
         };

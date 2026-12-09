@@ -976,7 +976,7 @@ pub fn opt_in_facts(selection: &RuleSelection) -> OptInFacts {
         // `EFF124` reads the module globals among the effects around raises.
         shared_state: selection.is_enabled("EFF124"),
         blind_spots: false,
-        imports: ["IMP101", "IMP102", "IMP104", "IMP301", "IMP302"]
+        imports: ["IMP101", "IMP102", "IMP104", "IMP302"]
             .iter()
             .any(|code| selection.is_enabled(code)),
         only_read: false,
@@ -1041,6 +1041,8 @@ pub fn recommend_facts(selection: &RuleSelection) -> OptInFacts {
 pub(crate) struct Declared {
     write_targets: TargetsByClass,
     read_targets: TargetsByClass,
+    /// The targets of the `call-owners` contracts.
+    call_targets: Vec<FunctionMatcher>,
     /// The scopes of the effect boundaries forbidding every blocking effect.
     blocking_scopes: Vec<FunctionMatcher>,
     /// The scopes of the effect boundaries forbidding `reads-environment`.
@@ -1111,6 +1113,13 @@ impl Declared {
                 parse_read_targets(cx, &all_classes, &rule.targets, "read-owners", context)?;
             read_targets.extend(targets);
         }
+        let mut call_targets = Vec::new();
+        for rule in &config.call_owners {
+            let context = "call-owners.targets";
+            for target in call_owner_targets(cx, &rule.targets, context)? {
+                call_targets.push(target.matcher(cx, &all_classes, &target.text, context)?);
+            }
+        }
         let (mut blocking_scopes, mut environment_scopes) = (Vec::new(), Vec::new());
         for boundary in &config.effect_boundaries {
             let forbidden = forbidden_effects(boundary)?;
@@ -1131,6 +1140,7 @@ impl Declared {
         Ok(Self {
             write_targets: TargetsByClass::new(write_targets),
             read_targets: TargetsByClass::new(read_targets),
+            call_targets,
             blocking_scopes,
             environment_scopes,
         })
@@ -1144,6 +1154,11 @@ impl Declared {
     /// Whether a `read-owners` target names attribute `attr` of the project class `class`.
     pub(crate) fn owns_reads(&self, class: &str, attr: &str) -> bool {
         self.read_targets.name(class, attr)
+    }
+
+    /// Whether a `call-owners` target names the project function `function`.
+    pub(crate) fn owns_calls(&self, function: &FuncKey) -> bool {
+        self.call_targets.iter().any(|t| t.matches(function))
     }
 
     /// Whether an effect boundary forbidding the effects of `wall` (every blocking effect, or

@@ -11,6 +11,8 @@
 
 use super::{relaxed, shortest};
 use crate::{CheckContext, ModuleUnit, SitesBySpan};
+use heki_ast::text;
+use heki_ast::text::{Piece, Text};
 use heki_diagnostics::Diagnostic;
 use heki_effect::consumption::resolve_inst;
 use heki_effect::held::{self, Acquisitions, Change};
@@ -73,7 +75,7 @@ pub(super) fn run(cx: &CheckContext<'_>, unit: &crate::UnitRun<'_, '_>, out: &mu
                     && let Some(offense) = offense(cx, unit, sites, &key.qualname, inst)
                 {
                     let mgr = *taken.item(k);
-                    let line = unit.lines.line_col(taken.span(k).start).0;
+                    let line = cx.line(&unit.input.path, taken.span(k));
                     let Report {
                         target,
                         message,
@@ -135,28 +137,29 @@ fn offense(
 
 struct Report {
     target: String,
-    message: String,
+    message: Text,
     help: &'static str,
     chain: Vec<CallHop>,
 }
 
 /// The report of `offense` in `qualname` while `held` (taken at `line`) is held.
-fn describe(qualname: &str, held: &Held, line: u32, offense: Offense) -> Report {
+fn describe(qualname: &str, held: &Held, line: Piece, offense: Offense) -> Report {
     let holding = if held.transaction {
-        format!(
-            "the database transaction from `{}` (line {line}) is open",
-            held.symbol
-        )
+        text![
+            format!("the database transaction from `{}` (line ", held.symbol),
+            line,
+            ") is open"
+        ]
     } else {
-        format!(
-            "holding the synchronous `{}` taken at line {line}",
-            held.symbol
-        )
+        text![
+            format!("holding the synchronous `{}` taken at line ", held.symbol),
+            line
+        ]
     };
     match offense {
         Offense::Await => Report {
             target: format!("{}->await", held.symbol),
-            message: format!("`async def {qualname}` awaits while {holding}"),
+            message: text![format!("`async def {qualname}` awaits while "), holding],
             help: if held.transaction {
                 "move the `await` before or after the transaction"
             } else {
@@ -176,7 +179,7 @@ fn describe(qualname: &str, held: &Held, line: u32, offense: Offense) -> Report 
             };
             Report {
                 target: format!("{}->{root}", held.symbol),
-                message: format!("`{qualname}` {call} while {holding}"),
+                message: text![format!("`{qualname}` {call} while "), holding],
                 help: if held.transaction {
                     "make the request before or after the transaction"
                 } else {

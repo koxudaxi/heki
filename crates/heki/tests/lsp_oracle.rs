@@ -1324,6 +1324,13 @@ const LC_REBIND: &str = "def configure():\n    return None\n";
 const LC_REBIND_STORES: &str =
     "import pkg.lc_settings\n\n\ndef configure():\n    pkg.lc_settings.PAUSE = 5\n";
 
+// A helper of another module returns before its wait when its parameter equals the literal
+// the `async def` passes (`GuardTest::Equals`). The helper stops comparing, and compares again.
+const EQ_ENGINES: &str = "import time\n\n\ndef get_engine(selection=\"python\"):\n    if selection == \"python\":\n        return None\n    time.sleep(1)\n    return selection\n";
+const EQ_ENGINES_ALWAYS: &str = "import time\n\n\ndef get_engine(selection=\"python\"):\n    time.sleep(1)\n    return selection\n";
+const EQ_USE: &str =
+    "from pkg.eq_engines import get_engine\n\n\nasync def start():\n    get_engine(\"python\")\n";
+
 // Witnesses through a helper (`MustExec::alternatives`): a helper calls a method whose two
 // implementations wait in different calls, the one in another module through a longer chain, so
 // the helper's shortest chain is the other's. An `async def` reaches the helper through a module
@@ -1942,6 +1949,8 @@ fn initial_files() -> Vec<(&'static str, String)> {
         ("pkg/ml_base.py", ML_BASE),
         ("pkg/ml_use.py", ML_USE),
         ("pkg/lc_rebind.py", LC_REBIND),
+        ("pkg/eq_engines.py", EQ_ENGINES),
+        ("pkg/eq_use.py", EQ_USE),
         ("pkg/wit_repo.py", WIT_REPO),
         ("pkg/wit_local.py", WIT_LOCAL),
         ("pkg/wit_fetch.py", WIT_FETCH),
@@ -4385,6 +4394,23 @@ fn steps_imported_constants() -> Vec<Step> {
             vec![save("pkg/lc_rebind.py", LC_REBIND)],
         )
         .absent(&[("pkg/lc_use.py", "EFF101")]),
+    ]
+}
+
+/// A helper of another module stops comparing its parameter with the literal the `async def`
+/// passes before its wait, and compares it again (`GuardTest::Equals`).
+fn steps_equality_guards() -> Vec<Step> {
+    vec![
+        Step::new(
+            "the helper waits for every literal",
+            vec![save("pkg/eq_engines.py", EQ_ENGINES_ALWAYS)],
+        )
+        .present(&[("pkg/eq_use.py", "EFF101")]),
+        Step::new(
+            "it returns early for the literal passed again",
+            vec![save("pkg/eq_engines.py", EQ_ENGINES)],
+        )
+        .absent(&[("pkg/eq_use.py", "EFF101")]),
     ]
 }
 
@@ -14487,6 +14513,7 @@ sessions!(editing, Session::start, {
     helper_witnesses: steps_helper_witnesses,
     witness_ways: steps_witness_ways,
     imported_constants: steps_imported_constants,
+    equality_guards: steps_equality_guards,
     path_constants: steps_path_constants,
     method_lookups: steps_method_lookups,
     exact_instances: steps_exact_instances,
@@ -16564,9 +16591,9 @@ fn lsp_diagnostics_equal_a_full_check_through_circular_imports() {
 
 // --------------------------------------------- development code and dependencies at import time
 
-const DEPENDENCIES_CONFIG: &str = "[project]\nname = \"pkg\"\ndependencies = [\"httpx\"]\n\n[project.optional-dependencies]\nredis = [\"redis\"]\n\n[dependency-groups]\ntest = [\"pytest\"]\n\n[tool.heki.lint]\nselect = [\"IMP104\", \"IMP301\", \"IMP302\"]\n";
+const DEPENDENCIES_CONFIG: &str = "[project]\nname = \"pkg\"\ndependencies = [\"httpx\"]\n\n[project.optional-dependencies]\nredis = [\"redis\"]\ntest = [\"pytest\"]\n\n[tool.heki.lint]\nselect = [\"IMP104\", \"IMP302\"]\n";
 
-/// `IMP301` and `IMP302` read what the base module loads, through every module's imports: an
+/// `IMP302` reads what the base module loads, through every module's imports: an
 /// edit of the package's `__init__` adds or removes the report in the module it loads, also
 /// through a module that is no package code, and a handler around that import that takes the
 /// missing module, or raises an install hint for it, takes it away; one of every exception
@@ -16595,7 +16622,7 @@ fn lsp_diagnostics_equal_a_full_check_through_dependencies_at_import_time() {
     );
     let steps = [
         Step::new("no base module loads the extra's module", Vec::new())
-            .absent(&[("pkg/cache.py", "IMP302"), ("helpers.py", "IMP301")]),
+            .absent(&[("pkg/cache.py", "IMP302"), ("helpers.py", "IMP302")]),
         Step::new(
             "the package imports it",
             vec![save("pkg/__init__.py", "from pkg import cache, clock\n")],
@@ -16647,22 +16674,22 @@ fn lsp_diagnostics_equal_a_full_check_through_dependencies_at_import_time() {
         )
         .present(&[("pkg/cache.py", "IMP302")]),
         Step::new(
-            "a package module imports a development dependency",
+            "a package module imports another extra's distribution",
             vec![save("pkg/clock.py", "import pytest\n")],
         )
-        .present(&[("pkg/clock.py", "IMP301")]),
+        .present(&[("pkg/clock.py", "IMP302")]),
         Step::new(
             "the dependency is declared",
             vec![Action::Configure(
                 DEPENDENCIES_CONFIG.replace("[\"httpx\"]", "[\"httpx\", \"pytest\"]"),
             )],
         )
-        .absent(&[("pkg/clock.py", "IMP301")]),
+        .absent(&[("pkg/clock.py", "IMP302")]),
         Step::new(
-            "it is a development dependency again",
+            "it is only in the extra again",
             vec![Action::Configure(DEPENDENCIES_CONFIG.to_owned())],
         )
-        .present(&[("pkg/clock.py", "IMP301")]),
+        .present(&[("pkg/clock.py", "IMP302")]),
         Step::new(
             "the package loads a module that is no package code",
             vec![save(
@@ -16670,12 +16697,12 @@ fn lsp_diagnostics_equal_a_full_check_through_dependencies_at_import_time() {
                 "from pkg import cache, clock\nimport helpers\n",
             )],
         )
-        .present(&[("helpers.py", "IMP301"), ("pkg/cache.py", "IMP302")]),
+        .present(&[("helpers.py", "IMP302"), ("pkg/cache.py", "IMP302")]),
         Step::new(
             "it no longer does",
             vec![save("pkg/__init__.py", "from pkg import cache, clock\n")],
         )
-        .absent(&[("helpers.py", "IMP301")]),
+        .absent(&[("helpers.py", "IMP302")]),
         Step::new(
             "the user's map names a dependency for the extra's module",
             vec![Action::Configure(format!(
@@ -16695,12 +16722,12 @@ fn lsp_diagnostics_equal_a_full_check_through_dependencies_at_import_time() {
                 "dynamic = [\"dependencies\"]",
             ))],
         )
-        .absent(&[("pkg/cache.py", "IMP302"), ("pkg/clock.py", "IMP301")]),
+        .absent(&[("pkg/cache.py", "IMP302"), ("pkg/clock.py", "IMP302")]),
         Step::new(
             "they are listed again",
             vec![Action::Configure(DEPENDENCIES_CONFIG.to_owned())],
         )
-        .present(&[("pkg/cache.py", "IMP302"), ("pkg/clock.py", "IMP301")]),
+        .present(&[("pkg/cache.py", "IMP302"), ("pkg/clock.py", "IMP302")]),
         Step::new(
             "a package module imports test code",
             vec![save("pkg/clock.py", "import tests.factories\n")],

@@ -342,7 +342,7 @@ impl Diagnostics {
                 column: d.column,
                 rule_code: d.rule_code.clone(),
                 certainty: d.certainty,
-                message: d.message.clone(),
+                message: d.message.as_str().to_owned(),
                 concise: concise.trim_end().to_owned(),
             });
         }

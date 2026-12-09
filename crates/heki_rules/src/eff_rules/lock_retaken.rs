@@ -26,6 +26,7 @@
 
 use crate::{CheckContext, ModuleUnit, SitesBySpan};
 use heki_ast::Span;
+use heki_ast::text;
 use heki_diagnostics::{Diagnostic, RelatedLocation};
 use heki_effect::ProjectDecls;
 use heki_effect::held::{self, Change, HeldSet};
@@ -437,24 +438,30 @@ fn report<'d>(
     out: &'d mut Vec<Diagnostic>,
 ) -> &'d mut Diagnostic {
     let name = held.lock.name_in(f);
-    let line = unit.lines.line_col(taken.start).0;
+    let line = cx.line(&unit.input.path, taken);
     let class = &held.class;
     let (message, target, help) = match chain.first() {
         None => (
-            format!(
-                "`{}` takes `{name}` again while it holds it (taken at line {line}); `{class}` is \
-                 not reentrant, so this waits forever",
-                key.qualname
-            ),
+            text![
+                format!(
+                    "`{}` takes `{name}` again while it holds it (taken at line ",
+                    key.qualname
+                ),
+                line,
+                format!("); `{class}` is not reentrant, so this waits forever")
+            ],
             format!("{name}->again"),
             "take the lock once: drop the inner acquisition",
         ),
         Some(first) => (
-            format!(
-                "`{}` calls `{}`, which takes `{name}` while `{}` holds it (taken at line \
-                 {line}); `{class}` is not reentrant, so this waits forever",
-                key.qualname, first.callee, key.qualname
-            ),
+            text![
+                format!(
+                    "`{}` calls `{}`, which takes `{name}` while `{}` holds it (taken at line ",
+                    key.qualname, first.callee, key.qualname
+                ),
+                line,
+                format!("); `{class}` is not reentrant, so this waits forever")
+            ],
             format!("{name}->{}", first.callee),
             "call a variant that expects the lock to be held, or make the call after releasing \
              the lock",

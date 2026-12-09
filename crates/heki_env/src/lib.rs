@@ -837,8 +837,8 @@ pub struct ImportsConfig {
     #[schemars(extend("default" = modes::CYCLE_EDGES, "items" = {"type": "string", "enum": modes::TIMING}))]
     pub cycle_edges: Option<Vec<String>>,
     /// The distributions that may provide a module outside the project, by the module (it and
-    /// the modules below it): `IMP301` and `IMP302` take them instead of the catalog's and of
-    /// the distributions named like the module.
+    /// the modules below it): `IMP302` takes them instead of the catalog's and of the
+    /// distributions named like the module.
     pub module_distributions: BTreeMap<String, Vec<String>>,
 }
 

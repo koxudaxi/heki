@@ -472,6 +472,13 @@
           "description": "The table can be enabled as the block writes it: its confidence is high, and it is not a\n`write-owners` table allowing no writer after construction, whose targets want a review\nfirst.",
           "type": "boolean"
         },
+        "shared_names": {
+          "description": "The names its targets name that project classes they do not cover have too, sorted:\nheki cannot tell an access of one on an object of unknown class from one of theirs, so\nthe block is of medium confidence and sets `unresolved = \"ignore\"`.",
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
         "targets": {
           "description": "What the block is about, sorted: the attributes (`module:Class.attr`) and class patterns\n(`module:Class.*`) its targets name, or the packages and modules its scopes cover.",
           "items": {
@@ -491,6 +498,7 @@
         "entry",
         "confidence",
         "ready",
+        "shared_names",
         "evidence",
         "trial",
         "patterns",
@@ -578,6 +586,7 @@
       "enum": [
         "write-owners",
         "read-owners",
+        "call-owners",
         "effect-boundaries"
       ],
       "type": "string"
@@ -687,11 +696,11 @@
       "properties": {
         "audience": {
           "$ref": "#/$defs/Listed",
-          "description": "The other modules reading the attribute (`write-owners`), using its class\n(`read-owners`), or calling into the scopes (`effect-boundaries`)."
+          "description": "The other modules reading the attribute (`write-owners`), using its class\n(`read-owners`, `call-owners`), or calling into the scopes (`effect-boundaries`)."
         },
         "functions": {
           "$ref": "#/$defs/Listed",
-          "description": "The functions the entry allows (`write-owners`: those writing the attribute after its\nobject is constructed; `read-owners`: those reading it) or holds (`effect-boundaries`:\nthe functions its scopes' modules define, without the comprehensions and lambdas inside\nthem), fully qualified."
+          "description": "The functions the entry allows (`write-owners`: those writing the attribute after its\nobject is constructed; `read-owners`: those reading it; `call-owners`: those calling the\nmethod) or holds (`effect-boundaries`: the functions its scopes' modules define, without\nthe comprehensions and lambdas inside them), fully qualified."
         },
         "in_place": {
           "description": "`write-owners`: a writer changes the attribute's object in place (a container).",
@@ -1310,7 +1319,7 @@
     },
     "PatternAdvice": {
       "additionalProperties": false,
-      "description": "A pattern naming every attribute of a class and its subclasses (`module:Class.*`; for\n`read-owners`, the private ones, `module:Class._*`), tried in place of the targets of the\nclass a block lists: it also names the attributes the code adds later.",
+      "description": "A pattern naming every attribute of a class and its subclasses (`module:Class.*`; for\n`read-owners`, the private ones, `module:Class._[!_]*`), tried in place of the targets of the\nclass a block lists: it also names the attributes the code adds later.",
       "properties": {
         "kept": {
           "description": "Whether the block names it in place of them: the pattern trial reported nothing for it\nthat they did not.",

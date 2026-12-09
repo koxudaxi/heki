@@ -463,8 +463,9 @@ fn manifest(pack: &Path) -> serde_json::Value {
     serde_json::from_slice(&bytes[b"HEKICACHE".len() + 4 + 1 + 8 + 32..]).unwrap()
 }
 
-/// A run that analyzes keeps, besides its result, an entry for each file it indexed and the
-/// state of its analysis naming them, before the pack names them all. A run judging which
+/// A run that analyzes keeps, besides its result, an entry for each file it indexed, one for
+/// the indexes its declarations derive, and the state of its analysis naming them, before the
+/// pack names them all. A run judging which
 /// exempting decorators hid nothing analyzes a second index, and keeps its result only.
 #[test]
 fn a_run_keeps_an_entry_per_file_and_the_state_naming_them() {
@@ -475,8 +476,9 @@ fn a_run_keeps_an_entry_per_file_and_the_state_naming_them() {
     let kept = named(&pack);
     let state = manifest(&pack)["state"].as_str().unwrap().to_owned();
     assert_eq!(kept[1].file_name().unwrap(), state.as_str());
-    // The result, the state, and the three files of the index (the broken one too).
-    assert_eq!(kept.len(), 5, "{kept:?}");
+    // The result, the state, the three files of the index (the broken one too), and the
+    // indexes the declarations derive.
+    assert_eq!(kept.len(), 6, "{kept:?}");
     for entry in &kept {
         assert!(entry.is_file(), "{}", entry.display());
     }
@@ -648,19 +650,33 @@ fn traced(dir: &Path, args: &[&str]) -> ((i32, String, String), String) {
 }
 
 /// A run whose files changed since a run of its settings restores that run's analysis. A
-/// damaged manifest, state, or file entry, or an entry of another format version, reads as
-/// missing, and so does the manifest of another run in the place of this run's: the run
-/// analyzes the whole project, prints what a run with no cache prints, and writes what it keeps
-/// again, which the next run restores.
+/// damaged manifest, state, or entry, an entry of another format version, or a cache an older
+/// format version wrote reads as missing, and so does the manifest of another run in the place
+/// of this run's: the run analyzes the whole project, prints what a run with no cache prints,
+/// and writes what it keeps again, which the next run restores.
 #[test]
 fn a_damaged_kept_analysis_reads_as_missing_and_is_written_again() {
     let edited = "import time\n\n\ndef handler():\n    time.sleep(1)\n";
-    for damage in ["manifest", "state", "entry", "version", "another run"] {
+    let damages = [
+        "manifest",
+        "state",
+        "entry",
+        "decls",
+        "version",
+        "older format",
+        "another run",
+    ];
+    for damage in damages {
         let p = project();
         p.write("pkg/other.py", BLOCKS);
         check(&p.dir, &[], &[]);
         let pack = packs(&p.dir.join(".heki_cache")).remove(0);
-        if damage == "another run" {
+        if damage == "older format" {
+            // The version folder of the cache, numbered as the format before.
+            let folder = pack.parent().unwrap().to_path_buf();
+            let version: u32 = (folder.file_name().unwrap().to_str().unwrap().parse()).unwrap();
+            std::fs::rename(&folder, folder.with_file_name((version - 1).to_string())).unwrap();
+        } else if damage == "another run" {
             check(&p.dir, &["--select", "EFF"], &[]);
             let other = (packs(&p.dir.join(".heki_cache")).into_iter())
                 .find(|other| *other != pack)
@@ -672,6 +688,7 @@ fn a_damaged_kept_analysis_reads_as_missing_and_is_written_again() {
                 "manifest" => (pack, None),
                 "state" => (kept[1].clone(), None),
                 "entry" => (kept[2].clone(), None),
+                "decls" => (kept.last().unwrap().clone(), None),
                 _ => (kept[3].clone(), Some(b"HEKICACHE".len())),
             };
             let mut bytes = std::fs::read(&file).unwrap();
@@ -1197,6 +1214,27 @@ fn a_warm_recommend_prints_the_bytes_of_the_cold_one() {
     let cold = recommend(&p.dir, &json, &[]);
     assert!(
         String::from_utf8_lossy(&cold.stdout).contains("pkg.calc without environment reads"),
+        "{cold:?}"
+    );
+    assert_eq!(recommend(&p.dir, &json, &[]), cold);
+    assert_eq!(recommend(&p.dir, &json, &[("HEKI_NO_CACHE", "true")]), cold);
+    // A class changed by a method only a function of its module calls, read in another module:
+    // the report proposes who may call the method, which a warm run prints as the cold one did.
+    p.write(
+        "pkg/ledger.py",
+        "class Ledger:\n    def __init__(self) -> None:\n        self.items: list[int] = []\n\n    \
+         def add(self, x: int) -> None:\n        self.items.append(x)\n\n\n\
+         def post(ledger: Ledger) -> None:\n    ledger.add(1)\n",
+    )
+    .write(
+        "pkg/show.py",
+        "from pkg.ledger import Ledger\n\n\ndef show(ledger: Ledger) -> list[int]:\n    \
+         return ledger.items\n",
+    );
+    std::fs::remove_dir_all(&cache).unwrap();
+    let cold = recommend(&p.dir, &json, &[]);
+    assert!(
+        String::from_utf8_lossy(&cold.stdout).contains("\"call-owners\""),
         "{cold:?}"
     );
     assert_eq!(recommend(&p.dir, &json, &[]), cold);
