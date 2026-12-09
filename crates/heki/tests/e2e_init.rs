@@ -139,9 +139,9 @@ fn the_proposed_keys_are_commented_out_and_hold_once_uncommented() {
         text.ends_with(
             "\n# [[write-owners]]\n# name = \"Order.* writers\"\n# targets = [\"app.models:Order.*\"]\n\
              # allowed-writers = [\"app.store:*\"]\n# message = \"only the functions of \
-             `app.store:*` change these attributes after their object is constructed: change them \
-             there, or ask a maintainer to change this contract\"\n# unresolved = \"report\"\n\
-             # fail = true\n"
+             `app.store:*` and methods through their own receiver change these attributes after \
+             their object is constructed: change them there, or ask a maintainer to change this \
+             contract\"\n# unresolved = \"unique\"\n# own-receiver = \"allow\"\n# fail = true\n"
         ),
         "{text}"
     );
@@ -183,9 +183,10 @@ fn the_proposed_keys_are_commented_out_and_hold_once_uncommented() {
         [(
             &serde_json::json!("MUT201"),
             &serde_json::json!("error"),
-            "only the functions of `app.store:*` change these attributes after their object is \
-             constructed: change them there, or ask a maintainer to change this contract; allowed \
-             writers of `app.models.Order.items`: `app.store.add_item`"
+            "only the functions of `app.store:*` and methods through their own receiver change \
+             these attributes after their object is constructed: change them there, or ask a \
+             maintainer to change this contract; allowed writers of `app.models.Order.items`: \
+             `app.store.add_item`"
         )],
         "{stdout}"
     );
@@ -1379,8 +1380,9 @@ fn order_writers(prefix: &str) -> String {
     format!(
         "[[{prefix}write-owners]]\nname = \"Order.* writers\"\ntargets = [\"app.models:Order.*\"]\n\
          allowed-writers = [\"app.store:*\"]\nmessage = \"only the functions of `app.store:*` \
-         change these attributes after their object is constructed: change them there, or ask a \
-         maintainer to change this contract\"\nunresolved = \"report\"\nfail = true\n"
+         and methods through their own receiver change these attributes after their object is \
+         constructed: change them there, or ask a maintainer to change this contract\"\n\
+         unresolved = \"unique\"\nown-receiver = \"allow\"\nfail = true\n"
     )
 }
 
@@ -1430,8 +1432,9 @@ fn high_writes_the_ready_contracts_enabled_and_heki_check_keeps_them() {
     let reports: Vec<serde_json::Value> = serde_json::from_str(&stdout).unwrap();
     assert!(
         reports[0]["help"].as_str().unwrap().starts_with(
-            "only the functions of `app.store:*` change these attributes after their object is \
-             constructed: change them there, or ask a maintainer to change this contract; "
+            "only the functions of `app.store:*` and methods through their own receiver change \
+             these attributes after their object is constructed: change them there, or ask a \
+             maintainer to change this contract; "
         ),
         "{stdout}"
     );
@@ -1719,7 +1722,7 @@ fn a_contract_short_of_high_confidence_stays_commented_out_beside_one_enabled() 
     let text = p.read("heki.toml");
     let (commented, enabled) = text.split_once(ENABLED).expect(&text);
     assert!(
-        commented.contains("\n# [[write-owners]]\n# name = \"Order.items writers\"\n"),
+        commented.contains("\n# [[write-owners]]\n# name = \"Order.* writers\"\n"),
         "{text}"
     );
     assert!(
