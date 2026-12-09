@@ -401,7 +401,9 @@ fn a_pylint_range_in_a_block_of_the_module_body_ends_with_the_block() {
     let guarded = "try:\n    # pylint: disable=import-error\n    import fastjson as json\nexcept ImportError:\n    import json\n\n\ndef load(text):\n    return json.loads(text)\n";
     let branch = "import sys\n\nif sys.platform == \"win32\":\n    # pylint: disable=import-error\n    import winreg\nelse:\n    winreg = None\n\n\ndef read():\n    return winreg\n";
     let below = "if True:\n    pass\n# pylint: disable=import-error\nimport json\n\n\ndef load(text):\n    return json.loads(text)\n";
-    let lint = "[tool.heki.lint.inline-suppressions]\ndeny = [\"pylint\"]\n\n[[tool.heki.lint.inline-suppressions.allow]]\ntools = [\"pylint\"]\nscopes = [\"pkg.guarded:<module>\", \"pkg.branch:<module>\", \"pkg.below:<module>\"]\n";
+    // A loop's body and its `else`, a `with` body, and a `case`.
+    let blocks = "import contextlib\n\nwhile True:\n    # pylint: disable=import-error\n    import fastjson\n    break\nfor name in ():\n    pass\nelse:\n    # pylint: disable=import-error\n    import ujson\nwith contextlib.suppress(ImportError):\n    # pylint: disable=import-error\n    import orjson\nmatch name:\n    case \"a\":\n        # pylint: disable=import-error\n        import simplejson\n\n\ndef load():\n    return None\n";
+    let lint = "[tool.heki.lint.inline-suppressions]\ndeny = [\"pylint\"]\n\n[[tool.heki.lint.inline-suppressions.allow]]\ntools = [\"pylint\"]\nscopes = [\"pkg.guarded:<module>\", \"pkg.branch:<module>\", \"pkg.below:<module>\", \"pkg.blocks:<module>\"]\n";
     let p = project(
         "inline_pylint_blocks",
         lint,
@@ -409,6 +411,7 @@ fn a_pylint_range_in_a_block_of_the_module_body_ends_with_the_block() {
             ("pkg/guarded.py", guarded),
             ("pkg/branch.py", branch),
             ("pkg/below.py", below),
+            ("pkg/blocks.py", blocks),
         ],
     );
     let shown: Vec<(String, u64)> = (reports(&p).iter())
