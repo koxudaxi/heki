@@ -752,6 +752,7 @@ fn candidates(
         .collect();
     Ok(contracts::generate(
         index,
+        &env.kb,
         &env.cfg,
         &declared,
         current,

@@ -21,7 +21,7 @@
 use super::block::set_keys;
 use super::{LeftOut, MAX_EXAMPLES, MAX_LISTED, RunLabel};
 use crate::census::{Accesses, AttributeUse, Census, ModuleUse};
-use crate::contracts::Declared;
+use crate::contracts::{Declared, Wall};
 use crate::eff_rules::names_function;
 use crate::mut_rules::{FunctionMatcher, Overrides};
 use crate::names_module_literally;
@@ -32,6 +32,7 @@ use heki_effect::{FuncKey, ProjectDecls, ProjectIndex};
 use heki_env::{
     AttributeEntry, EffectBoundaryRule, HekiConfig, ReadOwnerRule, WriteOwnerRule, with_defaults,
 };
+use heki_kb::EffectiveEcosystemKb;
 use rustc_hash::{FxHashMap, FxHashSet};
 use schemars::JsonSchema;
 use serde::Serialize;
@@ -40,8 +41,9 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::fmt::Write as _;
 use std::path::Path;
 
-/// The most candidates of one kind a trial declares, the first by rank. A configuration's
-/// `write-owners` contracts past the 32nd share bits in
+/// The most candidates of one kind a trial declares, the first by rank, and of each family of
+/// `effect-boundaries` candidates ([`Wall`]): the families take no places from each other. A
+/// configuration's `write-owners` contracts past the 32nd share bits in
 /// [`heki_effect::Contracts::writer_contexts`], which would blur the trial, so the configuration's
 /// own `write-owners` contracts count against it.
 pub const MAX_CANDIDATES: usize = 32;
@@ -332,11 +334,15 @@ pub struct RejectedContract {
 }
 
 /// The candidates of one kind past the first [`MAX_CANDIDATES`] (for `write-owners`, less the
-/// configuration's own), which no trial declared.
+/// configuration's own), which no trial declared: of one family, for `effect-boundaries`.
 #[derive(Debug, Clone, Serialize, JsonSchema)]
 #[schemars(deny_unknown_fields)]
 pub struct NotTried {
     pub kind: ContractKind,
+    /// For `effect-boundaries`, the `forbid` of the family of the candidates: each family has
+    /// places of its own.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub forbid: Option<Vec<String>>,
     /// The candidates the trial declared.
     pub tried: usize,
     /// The candidates past them.
@@ -596,8 +602,12 @@ pub(super) struct Generated {
     /// The classes of the ownership candidates tried, by their fully qualified names.
     classes: FxHashMap<String, ClassFacts>,
     /// The modules reaching no blocking effect that no `effect-boundaries` candidate covers
-    /// because no event loop runs their code ([`effect_boundaries`]).
+    /// because no event loop runs their code ([`Walls::blocking`]).
     off_loop: usize,
+    /// The functions of the program's code reaching a read of the environment, module bodies
+    /// included, and the modules defining them: no boundary forbidding `reads-environment` is
+    /// proposed around them.
+    environment_readers: (usize, usize),
 }
 
 impl Generated {
@@ -658,9 +668,9 @@ pub fn allowed_pattern(
     format!("{module}:*")
 }
 
-/// The candidates of the project `index` analyzes, the census's, ranked and capped: what `cfg`
-/// and the rules `current` ignores leave to propose. `tests`: the files holding test code
-/// ([`heki_effect::code_kind::is_test_module`]: the test files), which no
+/// The candidates of the project `index` analyzes, the census's (judged by the catalog `kb`),
+/// ranked and capped: what `cfg` and the rules `current` ignores leave to propose. `tests`: the
+/// files holding test code ([`heki_effect::code_kind::is_test_module`]: the test files), which no
 /// contract is drawn from and no effect boundary covers: a boundary is about the program's
 /// layers. `apart`: those files and the files of samples and vendored code (docs/recommend.md,
 /// "Code heki cannot see into"), which no contract is drawn from either and no effect boundary
@@ -669,6 +679,7 @@ pub fn allowed_pattern(
 /// class and its project subclasses), which its target covers.
 pub(super) fn generate(
     index: &ProjectIndex,
+    kb: &EffectiveEcosystemKb,
     cfg: &HekiConfig,
     declared: &Declared,
     current: &RuleSelection,
@@ -684,7 +695,7 @@ pub(super) fn generate(
         .filter(|k| proposes(*k) && k.strict_rule().is_some_and(|r| current.is_ignored(r)))
         .collect();
     let decls = index.project_decls();
-    let census = Census::of(index, &decls);
+    let census = Census::of(index, &decls, kb);
     let class_modules: FxHashMap<&str, &[&str]> = (census.classes.iter())
         .map(|c| (c.class, c.modules.as_slice()))
         .collect();
@@ -695,8 +706,10 @@ pub(super) fn generate(
         by_attribute.insert((a.class, a.attr), a);
     }
     let mut families: FxHashMap<&str, Vec<String>> = FxHashMap::default();
-    let mut by_kind: BTreeMap<ContractKind, Vec<Candidate>> = BTreeMap::new();
+    // By kind, and for `effect-boundaries` by family: each has its own places in the trial.
+    let mut by_kind: BTreeMap<(ContractKind, Option<Wall>), Vec<Candidate>> = BTreeMap::new();
     let mut off_loop = 0;
+    let mut environment_readers = (0, 0);
     // A protocol's member is no attribute of one class: the classes implementing it hold it.
     // A contract on test scaffolding (a recorder, a fake), or on code beside the program,
     // guards nothing of the program.
@@ -722,7 +735,7 @@ pub(super) fn generate(
         let site = (&decls, module, qualname);
         if proposes(ContractKind::WriteOwners) && !declared.owns_writes(class, attr) {
             by_kind
-                .entry(ContractKind::WriteOwners)
+                .entry((ContractKind::WriteOwners, None))
                 .or_default()
                 .extend(write_owner(site, attribute, &family, tests));
         }
@@ -731,7 +744,7 @@ pub(super) fn generate(
             && !declared.owns_reads(class, attr)
         {
             by_kind
-                .entry(ContractKind::ReadOwners)
+                .entry((ContractKind::ReadOwners, None))
                 .or_default()
                 .extend(read_owner(site, attribute, &family, &class_modules, tests));
         }
@@ -741,18 +754,34 @@ pub(super) fn generate(
             .filter(|m| !apart.contains(m.path))
             .collect();
         let on_event_loop = index.blind_spot_reach().on_event_loop;
-        let (candidates, off) =
-            effect_boundaries(index, &modules, &test_modules, declared, &on_event_loop);
-        by_kind.insert(ContractKind::EffectBoundaries, candidates);
+        let walls = Walls {
+            index,
+            modules: &modules,
+            test_modules: &test_modules,
+            declared,
+        };
+        let (candidates, off) = walls.blocking(&on_event_loop);
+        by_kind.insert(
+            (ContractKind::EffectBoundaries, Some(Wall::Blocking)),
+            candidates,
+        );
         off_loop = off;
+        let (candidates, readers) = walls.environment();
+        by_kind.insert(
+            (ContractKind::EffectBoundaries, Some(Wall::Environment)),
+            candidates,
+        );
+        environment_readers = readers;
     }
     let mut out = Generated {
         ignored,
         strict_ignored,
         off_loop,
+        environment_readers,
         ..Generated::default()
     };
-    for (kind, mut candidates) in by_kind {
+    let mut taken_of: FxHashMap<ContractKind, FxHashSet<String>> = FxHashMap::default();
+    for ((kind, wall), mut candidates) in by_kind {
         candidates.sort_by(|a, b| (a.rank, &a.shown).cmp(&(b.rank, &b.shown)));
         let cap = match kind {
             ContractKind::WriteOwners => MAX_CANDIDATES.saturating_sub(cfg.write_owners.len()),
@@ -761,16 +790,17 @@ pub(super) fn generate(
         if candidates.len() > cap {
             out.not_tried.push(NotTried {
                 kind,
+                forbid: wall.map(|w| vec![w.forbid().to_owned()]),
                 tried: cap,
                 candidates: candidates.len() - cap,
             });
             candidates.truncate(cap);
         }
-        let mut taken: FxHashSet<String> = (kind.names_in(cfg).into_iter())
-            .map(str::to_owned)
-            .collect();
+        let taken = taken_of
+            .entry(kind)
+            .or_insert_with(|| kind.names_in(cfg).into_iter().map(str::to_owned).collect());
         for mut candidate in candidates {
-            let name = unique_name(&mut taken, &candidate.name, &candidate.full_name);
+            let name = unique_name(taken, &candidate.name, &candidate.full_name);
             candidate.entry.set_name(name);
             if let Some((class, attr, ancestors)) = &mut candidate.attribute {
                 *ancestors = decls.ancestors_of(class);
@@ -1059,127 +1089,212 @@ fn read_owner(
     })
 }
 
-/// The `effect-boundaries` candidates: each module whose functions reach no blocking effect,
-/// a package whose every module does as one scope, with at least [`MIN_SCOPE_FUNCTIONS`]
-/// functions; none for the modules a declared boundary forbidding every blocking effect covers,
-/// for one each function of which reaches code heki does not see, nor for one whose name a
-/// pattern cannot spell, nor for a scope no function of which runs on an event loop
-/// (`on_event_loop`): a wall against blocking calls guards an event loop. With them, how many
-/// modules those scopes held. `modules` leave out the modules holding test code, `test_modules`.
-fn effect_boundaries(
-    index: &ProjectIndex,
-    modules: &[&ModuleUse<'_>],
-    test_modules: &FxHashSet<&str>,
-    declared: &Declared,
-    on_event_loop: &FxHashSet<FuncKey>,
-) -> (Vec<Candidate>, usize) {
-    // A module each function of which reaches code heki does not see gives no ground for the
-    // claim: the wall would rest on nothing heki saw.
-    let qualifies = |m: &ModuleUse<'_>| {
-        m.blocking.is_empty()
-            && (m.functions.is_empty()
-                || (m.functions.iter()).any(|f| m.unseen.binary_search(f).is_err()))
-            && !m.functions.iter().any(|f| declared.bounds(f))
-            && names_module_literally(m.module)
-    };
-    // Per dotted prefix of a module name (the name itself included): the modules at or below
-    // it, and how many of them qualify.
-    let mut below: BTreeMap<&str, (usize, usize)> = BTreeMap::new();
-    for m in modules {
-        let ok = usize::from(qualifies(m));
-        for (end, _) in m.module.match_indices('.').chain([(m.module.len(), "")]) {
-            let counts = below.entry(&m.module[..end]).or_default();
-            counts.0 += 1;
-            counts.1 += ok;
+/// What the `effect-boundaries` candidates are drawn from: the modules of the program's code
+/// (`modules`, without the modules holding test code, `test_modules`), the calls between them,
+/// and the boundaries the configuration declares.
+struct Walls<'a> {
+    index: &'a ProjectIndex,
+    modules: &'a [&'a ModuleUse<'a>],
+    test_modules: &'a FxHashSet<&'a str>,
+    declared: &'a Declared,
+}
+
+impl Wall {
+    /// The family a boundary's `forbid` is of.
+    fn of(boundary: &EffectBoundaryRule) -> Option<Self> {
+        (Self::ALL.into_iter()).find(|w| boundary.forbid.iter().any(|t| t == w.forbid()))
+    }
+
+    /// What a boundary of the family keeps out, as its name says it.
+    fn without(self) -> &'static str {
+        match self {
+            Self::Blocking => "blocking calls",
+            Self::Environment => "environment reads",
         }
     }
-    // Each qualifying module goes into the outermost package (two modules or more) whose every
-    // module qualifies, or stands alone.
-    let mut scopes: BTreeMap<&str, Vec<&ModuleUse<'_>>> = BTreeMap::new();
-    for &m in modules.iter().filter(|m| qualifies(m)) {
-        let package = (m.module.match_indices('.').map(|(end, _)| end))
-            .chain([m.module.len()])
-            .map(|end| &m.module[..end])
-            .find(|p| matches!(below.get(p), Some(&(all, ok)) if all >= 2 && all == ok));
+
+    /// The help of every report of a proposed boundary of the family (`message`).
+    fn message(self) -> Option<&'static str> {
+        match self {
+            Self::Blocking => None,
+            Self::Environment => Some(
+                "No function here reads the environment it runs in today: pass the value in as \
+                 an argument, or ask a maintainer to change this contract.",
+            ),
+        }
+    }
+}
+
+/// Whether `function` is a module body (`<module>`), which a scope names only by that name.
+fn is_module_body(function: &FuncKey) -> bool {
+    function.qualname == "<module>"
+}
+
+impl<'a> Walls<'a> {
+    /// The candidates forbidding every blocking effect ([`Self::scopes`]), none for a scope no
+    /// function of which runs on an event loop (`on_event_loop`): a wall against blocking calls
+    /// guards an event loop. With them, how many modules those scopes held.
+    fn blocking(&self, on_event_loop: &FxHashSet<FuncKey>) -> (Vec<Candidate>, usize) {
+        let mut scopes = self.scopes(Wall::Blocking, |m| m.blocking.is_empty());
+        let mut off_loop = 0;
+        scopes.retain(|_, members| {
+            let on_loop =
+                (members.iter().flat_map(|m| &m.functions)).any(|f| on_event_loop.contains(*f));
+            if !on_loop {
+                off_loop += members.len();
+            }
+            on_loop
+        });
+        (self.candidates(Wall::Blocking, scopes), off_loop)
+    }
+
+    /// The candidates forbidding `reads-environment` ([`Self::scopes`]), around modules none of
+    /// whose functions reaches a read of the environment, with the bodies of those whose body
+    /// reaches none ([`body_patterns`]). None when no module of the program's code reaches one:
+    /// such a wall would keep nothing apart. With them, the functions reaching one, module bodies
+    /// included, and the modules defining them.
+    fn environment(&self) -> (Vec<Candidate>, (usize, usize)) {
+        let readers: Vec<&ModuleUse<'_>> = (self.modules.iter().copied())
+            .filter(|m| !m.environment.is_empty())
+            .collect();
+        let functions = (readers.iter().flat_map(|m| &m.environment))
+            .filter(|f| is_module_body(f) || !is_synthetic(f))
+            .count();
+        if readers.is_empty() {
+            return (Vec::new(), (0, 0));
+        }
+        let scopes = self.scopes(Wall::Environment, |m| {
+            m.environment.iter().all(|f| is_module_body(f))
+        });
+        (
+            self.candidates(Wall::Environment, scopes),
+            (functions, readers.len()),
+        )
+    }
+
+    /// The scopes of `wall`'s candidates: each module whose functions are `clear` of its
+    /// effects, a package whose every module is as one scope, with at least
+    /// [`MIN_SCOPE_FUNCTIONS`] functions. No scope holds a module a declared boundary forbidding
+    /// those effects covers, one each function of which reaches code heki does not see, or one
+    /// whose name a pattern cannot spell.
+    fn scopes(
+        &self,
+        wall: Wall,
+        clear: impl Fn(&ModuleUse<'_>) -> bool,
+    ) -> BTreeMap<&'a str, Vec<&'a ModuleUse<'a>>> {
+        // A module each function of which reaches code heki does not see gives no ground for the
+        // claim: the wall would rest on nothing heki saw.
+        let qualifies = |m: &ModuleUse<'_>| {
+            clear(m)
+                && (m.functions.is_empty()
+                    || (m.functions.iter()).any(|f| m.unseen.binary_search(f).is_err()))
+                && !m.functions.iter().any(|f| self.declared.bounds(wall, f))
+                && names_module_literally(m.module)
+        };
+        // Per dotted prefix of a module name (the name itself included): the modules at or below
+        // it, and how many of them qualify.
+        let mut below: BTreeMap<&str, (usize, usize)> = BTreeMap::new();
+        for m in self.modules {
+            let ok = usize::from(qualifies(m));
+            for (end, _) in m.module.match_indices('.').chain([(m.module.len(), "")]) {
+                let counts = below.entry(&m.module[..end]).or_default();
+                counts.0 += 1;
+                counts.1 += ok;
+            }
+        }
+        // Each qualifying module goes into the outermost package (two modules or more) whose every
+        // module qualifies, or stands alone.
+        let mut scopes: BTreeMap<&str, Vec<&ModuleUse<'_>>> = BTreeMap::new();
+        for &m in self.modules.iter().filter(|m| qualifies(m)) {
+            let package = (m.module.match_indices('.').map(|(end, _)| end))
+                .chain([m.module.len()])
+                .map(|end| &m.module[..end])
+                .find(|p| matches!(below.get(p), Some(&(all, ok)) if all >= 2 && all == ok));
+            scopes
+                .entry(package.unwrap_or(m.module))
+                .or_default()
+                .push(m);
+        }
+        scopes.retain(|_, members| defined_functions(members).len() >= MIN_SCOPE_FUNCTIONS);
         scopes
-            .entry(package.unwrap_or(m.module))
-            .or_default()
-            .push(m);
     }
-    scopes.retain(|_, members| defined_functions(members).len() >= MIN_SCOPE_FUNCTIONS);
-    // A wall against blocking calls keeps them off an event loop: around code no event loop
-    // runs, it guards nothing.
-    let mut off_loop = 0;
-    scopes.retain(|_, members| {
-        let on_loop =
-            (members.iter().flat_map(|m| &m.functions)).any(|f| on_event_loop.contains(*f));
-        if !on_loop {
-            off_loop += members.len();
-        }
-        on_loop
-    });
-    // The packages holding test code: a wildcard below one would cover the tests too.
-    let holding_tests: FxHashSet<&str> = (test_modules.iter())
-        .flat_map(|t| t.match_indices('.').map(|(end, _)| &t[..end]))
-        .collect();
-    // Who calls into each scope from outside it.
-    let scope_of: FxHashMap<&FuncKey, usize> = (scopes.values().enumerate())
-        .flat_map(|(s, members)| {
-            members
-                .iter()
-                .flat_map(|m| &m.functions)
-                .map(move |f| (*f, s))
-        })
-        .collect();
-    let mut callers: Vec<FxHashSet<&FuncKey>> = vec![FxHashSet::default(); scopes.len()];
-    for file in index.files.values() {
-        for site in &file.call_sites {
-            let from = scope_of.get(&site.caller);
-            for callee in site.project_callees() {
-                if let Some(&s) = scope_of.get(&callee.callee)
-                    && from != Some(&s)
-                {
-                    callers[s].insert(&site.caller);
+
+    /// The candidates of `wall` around `scopes`, ranked by their functions times the functions
+    /// calling into them from outside.
+    fn candidates(
+        &self,
+        wall: Wall,
+        scopes: BTreeMap<&'a str, Vec<&'a ModuleUse<'a>>>,
+    ) -> Vec<Candidate> {
+        // The packages holding test code: a wildcard below one would cover the tests too.
+        let holding_tests: FxHashSet<&str> = (self.test_modules.iter())
+            .flat_map(|t| t.match_indices('.').map(|(end, _)| &t[..end]))
+            .collect();
+        // Who calls into each scope from outside it.
+        let scope_of: FxHashMap<&FuncKey, usize> = (scopes.values().enumerate())
+            .flat_map(|(s, members)| {
+                members
+                    .iter()
+                    .flat_map(|m| &m.functions)
+                    .map(move |f| (*f, s))
+            })
+            .collect();
+        let mut callers: Vec<FxHashSet<&FuncKey>> =
+            scopes.values().map(|_| FxHashSet::default()).collect();
+        for file in self.index.files.values() {
+            for site in &file.call_sites {
+                let from = scope_of.get(&site.caller);
+                for callee in site.project_callees() {
+                    if let Some(&s) = scope_of.get(&callee.callee)
+                        && from != Some(&s)
+                    {
+                        callers[s].insert(&site.caller);
+                    }
                 }
             }
         }
+        let name = |scope: &str| format!("{scope} without {}", wall.without());
+        scopes
+            .into_iter()
+            .zip(callers)
+            .map(|((scope, members), callers)| {
+                let holding = holding_tests.contains(scope);
+                let mut patterns = scope_patterns(scope, &members, holding);
+                if wall == Wall::Environment {
+                    patterns.extend(body_patterns(scope, &members, holding));
+                }
+                let functions = defined_functions(&members);
+                Candidate {
+                    entry: Entry::Boundary(EffectBoundaryRule {
+                        scopes: patterns,
+                        forbid: vec![wall.forbid().to_owned()],
+                        message: wall.message().map(str::to_owned),
+                        ..EffectBoundaryRule::default()
+                    }),
+                    name: name(scope),
+                    full_name: name(scope),
+                    seen: Seen {
+                        functions: functions.iter().map(|f| f.fqn()).collect(),
+                        modules: members.iter().map(|m| m.module.to_owned()).collect(),
+                        audience: callers.iter().map(|c| c.module.clone()).collect(),
+                        in_place: false,
+                        unseen: (members.iter())
+                            .flat_map(|m| &m.unseen)
+                            .map(|f| f.fqn())
+                            .collect(),
+                    },
+                    attribute: None,
+                    members: Vec::new(),
+                    rank: (
+                        false,
+                        Reverse(functions.len() * callers.len()),
+                        Reverse(functions.len()),
+                    ),
+                    shown: scope.to_owned(),
+                }
+            })
+            .collect()
     }
-    let candidates = scopes
-        .into_iter()
-        .zip(callers)
-        .map(|((scope, members), callers)| {
-            let patterns = scope_patterns(scope, &members, holding_tests.contains(scope));
-            let functions = defined_functions(&members);
-            Candidate {
-                entry: Entry::Boundary(EffectBoundaryRule {
-                    scopes: patterns,
-                    forbid: vec!["blocking".to_owned()],
-                    ..EffectBoundaryRule::default()
-                }),
-                name: format!("{scope} without blocking calls"),
-                full_name: format!("{scope} without blocking calls"),
-                seen: Seen {
-                    functions: functions.iter().map(|f| f.fqn()).collect(),
-                    modules: members.iter().map(|m| m.module.to_owned()).collect(),
-                    audience: callers.iter().map(|c| c.module.clone()).collect(),
-                    in_place: false,
-                    unseen: (members.iter())
-                        .flat_map(|m| &m.unseen)
-                        .map(|f| f.fqn())
-                        .collect(),
-                },
-                attribute: None,
-                members: Vec::new(),
-                rank: (
-                    false,
-                    Reverse(functions.len() * callers.len()),
-                    Reverse(functions.len()),
-                ),
-                shown: scope.to_owned(),
-            }
-        })
-        .collect();
-    (candidates, off_loop)
 }
 
 /// `cfg` with every candidate declared after its own contracts, the ownership contracts with
@@ -1278,6 +1393,8 @@ pub(super) struct Section {
     ignored: Vec<ContractKind>,
     /// [`Generated::off_loop`].
     off_loop: usize,
+    /// [`Generated::environment_readers`].
+    environment_readers: (usize, usize),
 }
 
 /// Where each report a run made belongs: the candidates `entries` (in the order they are
@@ -1325,6 +1442,27 @@ fn scope_patterns(scope: &str, members: &[&ModuleUse<'_>], holding_tests: bool) 
         }
     }
     patterns
+}
+
+/// The patterns naming the bodies (`<module>`) of the members of a boundary around `members`,
+/// the modules at or below `scope`, whose body reaches no read of the environment. When every
+/// member's does not, and no test code lives below the package, the package's own body and the
+/// bodies of every module below it, also of those added later. Otherwise each body by its
+/// module.
+fn body_patterns(scope: &str, members: &[&ModuleUse<'_>], holding_tests: bool) -> Vec<String> {
+    let clean: Vec<&str> = (members.iter())
+        .filter(|m| !m.environment.iter().any(|f| is_module_body(f)))
+        .map(|m| m.module)
+        .collect();
+    let below = members.iter().any(|m| m.module != scope);
+    if clean.len() == members.len() && below && !holding_tests {
+        let own = clean.contains(&scope).then(|| format!("{scope}:<module>"));
+        return own
+            .into_iter()
+            .chain([format!("{scope}.*:<module>")])
+            .collect();
+    }
+    clean.iter().map(|m| format!("{m}:<module>")).collect()
 }
 
 /// The rules reporting for the contracts `cfg` declares of the kinds candidates are drawn for,
@@ -1473,6 +1611,7 @@ pub(super) fn judge<'d>(
         strict_ignored,
         classes,
         off_loop,
+        environment_readers,
     } = generated;
     let entries: Vec<&Entry> = candidates.iter().map(|c| &c.entry).collect();
     let mut reports = attribute_reports(cfg, &entries, kept, suppressed);
@@ -1492,6 +1631,7 @@ pub(super) fn judge<'d>(
         not_tried,
         ignored,
         off_loop,
+        environment_readers,
         ..Section::default()
     };
     let mut kept_ones = Vec::new();
@@ -1792,15 +1932,15 @@ impl Block {
         let merged = match &self.entry {
             Entry::Write(e) if e.targets.len() == 1 => return one(e.targets[0].text(), "writers"),
             Entry::Read(e) if e.targets.len() == 1 => return one(e.targets[0].text(), "readers"),
-            Entry::Boundary(_) if self.shown.len() == 1 => {
-                let name = format!("{} without blocking calls", self.shown[0]);
+            Entry::Boundary(e) if self.shown.len() == 1 => {
+                let name = format!("{} without {}", self.shown[0], without(e));
                 return (name.clone(), name);
             }
             Entry::Write(e) => owned_by("written", &e.allowed_writers, e.own_receiver.as_deref()),
             Entry::Read(e) => owned_by("read", &e.allowed_readers, e.own_receiver.as_deref()),
-            Entry::Boundary(_) => match common_package(&self.shown) {
-                Some(package) => format!("scopes of {package} without blocking calls"),
-                None => "scopes without blocking calls".to_owned(),
+            Entry::Boundary(e) => match common_package(&self.shown) {
+                Some(package) => format!("scopes of {package} without {}", without(e)),
+                None => format!("scopes without {}", without(e)),
             },
         };
         (merged.clone(), merged)
@@ -1894,6 +2034,7 @@ impl Section {
             not_tried: generated.not_tried,
             ignored: generated.ignored,
             off_loop: generated.off_loop,
+            environment_readers: generated.environment_readers,
             ..Self::default()
         }
     }
@@ -2079,6 +2220,14 @@ impl Section {
                 self.off_loop
             ));
         }
+        let (functions, modules) = self.environment_readers;
+        if functions > 0 {
+            notes.push(format!(
+                "{functions} function(s) in {modules} module(s) read the environment, so no \
+                 effect-boundaries contract forbidding reads-environment covers them: a wall \
+                 over the whole package with a baseline would hold them"
+            ));
+        }
         notes
     }
 }
@@ -2173,9 +2322,12 @@ pub(super) fn render(
         );
     }
     for n in not_tried {
+        let forbidding = (n.forbid.as_ref())
+            .map(|f| format!(" forbidding {}", f.join(", ")))
+            .unwrap_or_default();
         let _ = writeln!(
             out,
-            "  Not tried: {} more {} candidate(s) past the first {}",
+            "  Not tried: {} more {} candidate(s){forbidding} past the first {}",
             n.candidates,
             n.kind.key(),
             n.tried
@@ -2271,6 +2423,26 @@ fn render_block(out: &mut String, c: &ContractAdvice) {
     let _ = writeln!(out, "    {trial}");
 }
 
+/// What a boundary keeps out, as its name says it.
+fn without(boundary: &EffectBoundaryRule) -> &'static str {
+    Wall::of(boundary).map_or("", Wall::without)
+}
+
+/// What a boundary block keeps out of its scopes, as one access, from its entry as the report
+/// holds it (a blocking call, or a read of the environment): the noun, and the noun with its
+/// article.
+pub(super) fn kept_out(
+    entry: &serde_json::Map<String, serde_json::Value>,
+) -> (&'static str, &'static str) {
+    let environment = (entry.get("forbid").and_then(|v| v.as_array()))
+        .is_some_and(|f| f.iter().any(|t| t == Wall::Environment.forbid()));
+    if environment {
+        ("environment read", "an environment read")
+    } else {
+        ("blocking call", "a blocking call")
+    }
+}
+
 /// What a block rests on, as one line of the text.
 fn evidence_line(c: &ContractAdvice) -> String {
     let e = &c.evidence;
@@ -2329,8 +2501,9 @@ fn evidence_line(c: &ContractAdvice) -> String {
             e.audience.count
         ),
         ContractKind::EffectBoundaries => {
+            let (what, _) = kept_out(&c.entry);
             let mut line = format!(
-                "{} function(s) in {} module(s) reach no blocking call heki sees",
+                "{} function(s) in {} module(s) reach no {what} heki sees",
                 e.functions.count, e.modules.count
             );
             if e.audience.count > 0 {

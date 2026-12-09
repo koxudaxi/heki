@@ -137,24 +137,25 @@ fn wall(contracts: &[ContractAdvice], ask_fail: bool) -> Option<String> {
     let (crossing, failure) = match block.kind {
         ContractKind::WriteOwners => (
             format!("{audience} other module(s) read {target}, where an edit could write {them}"),
-            "such a write",
+            "such a write".to_owned(),
         ),
         ContractKind::ReadOwners => (
             format!(
                 "{audience} other module(s) use the class of {target}, where an edit could read \
                  {them}"
             ),
-            "such a read",
+            "such a read".to_owned(),
         ),
         ContractKind::EffectBoundaries => {
+            let (what, one) = super::contracts::kept_out(&block.entry);
             let mut scopes = format!(
-                "{} function(s) of {target} reach no blocking call heki sees",
+                "{} function(s) of {target} reach no {what} heki sees",
                 block.evidence.functions.count
             );
             if audience > 0 {
                 let _ = write!(scopes, ", called from {audience} other module(s)");
             }
-            (scopes, "an edit that makes one reach a blocking call")
+            (scopes, format!("an edit that makes one reach {one}"))
         }
     };
     let name = (block.entry.get("name").and_then(|v| v.as_str())).unwrap_or_default();
