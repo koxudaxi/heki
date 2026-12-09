@@ -1196,7 +1196,7 @@ pub const IMPORTED_MODULE: Premise = Premise {
 
 pub const RUNS_ON_LOAD: Premise = Premise {
     name: "Runs on load",
-    states: "the import is in the module body, on every path through it, outside class bodies, and not lazy: importing the module runs it",
+    states: "the import is in the module body, on every path through it, outside class bodies, and not lazy: importing the module runs it (assuming the interpreter runs without `-X lazy_imports=all` or `PYTHON_LAZY_IMPORTS=all`)",
     decided_in: &["heki_effect::imports::ImportSite::always_imports_leaving"],
 };
 
@@ -1215,7 +1215,7 @@ pub const NO_MISSING_MODULE_HANDLER: Premise = Premise {
 
 pub const CHAIN: Premise = Premise {
     name: "Chain",
-    states: "each import of the chain, and the reported statement, is in a module body (or a class body it runs, or a constant by-name import there), runs on every path through it, is no lazy import, and loads the module shown, its parent packages first",
+    states: "each import of the chain, and the reported statement, is in a module body (or a class body it runs, or a constant by-name import there), runs on every path through it, is no lazy import (assuming the interpreter runs without `-X lazy_imports=all` or `PYTHON_LAZY_IMPORTS=all`), and loads the module shown, its parent packages first",
     decided_in: &["heki_effect::imports::ImportGraph::circular_failures"],
 };
 
@@ -1262,9 +1262,32 @@ pub const UNSEEN_MODULE: OpenCause = OpenCause {
     closer: Closer::None,
 };
 
+pub const SPELLED_NAMES: Premise = Premise {
+    name: "Spelled names",
+    states: "in a project without packaging metadata (an application), every module of the chain and every module the report names is no test module, an absolute import in the project's files loads a module of its top-level package from the directory heki derives its name from, and no absolute import whose first name is no top-level name of the project starts with the name of another directory of its path or of its file, so every run in which the project's own imports work gives it heki's name",
+    decided_in: &[
+        "heki_effect::imports::ImportGraph::spelled_names",
+        "heki_effect::code_kind::is_test_module",
+    ],
+};
+
+pub const NOT_SPELLED: OpenCause = OpenCause {
+    id: "not-spelled",
+    premise: &SPELLED_NAMES,
+    states: "the project's absolute imports load no module of the top-level package of a module of the chain or one the report names (the package imports itself by relative names only, or nothing imports it), or an absolute import whose first name is no top-level name of the project starts with the name of another directory of its path (a script run from inside the package importing its neighbours by their short names): a run may give the module another name",
+    closer: Closer::Code,
+};
+
+pub const TEST_MODULE: OpenCause = OpenCause {
+    id: "test-module",
+    premise: &SPELLED_NAMES,
+    states: "a module of the chain or one the report names is a test module, which a test runner may import under a name of its own choosing",
+    closer: Closer::None,
+};
+
 pub const INSTALLED_NAMES: Premise = Premise {
     name: "Installed names",
-    states: "every module of the chain and every module the report names is code of a package the project distributes, so heki's module names are the names an installation gives them: below a source root of a src layout, or in a top-level package named like the project (`[project] name`) or by the build backend's settings",
+    states: "in a project whose packaging metadata says it is a distribution, every module of the chain and every module the report names is code of a package the project distributes, so heki's module names are the names an installation gives them: below a source root of a src layout, or in a top-level package named like the project (`[project] name`) or by the build backend's settings",
     decided_in: &["heki_effect::code_kind::code_kind"],
 };
 
@@ -1277,14 +1300,14 @@ pub const NOT_INSTALLED_NAMES: OpenCause = OpenCause {
 
 pub const NO_DYNAMIC_LOADING: Premise = Premise {
     name: "No dynamic loading",
-    states: "no code of the package, nor of a project module it may import, uses the import system's tables (`sys.modules`, `sys.meta_path`, `sys.path_hooks`, `sys.path`, `sys.path_importer_cache`) but to read them, changes a package's `__path__`, replaces or hands on its import functions, calls or hands on `importlib`'s loaders (`importlib.reload`, `importlib.util`, `importlib.machinery`, an entry point's `load`), `runpy` or `pkgutil`'s importers, or `site.addsitedir`, runs code by `exec` or `eval`, or gives an object another class: an import then finds the module heki names",
+    states: "no code of the package, nor of a project module it may import, uses the import system's tables (`sys.modules`, `sys.meta_path`, `sys.path_hooks`, `sys.path`, `sys.path_importer_cache`) but to read them, changes a package's `__path__`, replaces or hands on its import functions, calls or hands on `importlib`'s loaders (`importlib.reload`, `importlib.util`, `importlib.machinery`, an entry point's `load`), `runpy` or `pkgutil`'s importers, or `site.addsitedir`, switches lazy imports on or filters them (`sys.set_lazy_imports`, `sys.set_lazy_imports_filter`), runs code by `exec` or `eval`, or gives an object another class: an import then finds the module heki names, and runs where heki places it",
     decided_in: &["heki_effect::imports::ImportGraph::may_load_dynamically"],
 };
 
 pub const MAY_LOAD_DYNAMICALLY: OpenCause = OpenCause {
     id: "dynamic-loading",
     premise: &NO_DYNAMIC_LOADING,
-    states: "code of the package, or of a project module it may import, changes a table of the import system or hands it on, replaces or hands on an import function, calls or hands on a loader of `importlib`, `runpy`, `pkgutil` or `site`, runs code by `exec` or `eval`, or stores an object's `__class__` or a package's `__path__`",
+    states: "code of the package, or of a project module it may import, changes a table of the import system or hands it on, replaces or hands on an import function, calls or hands on a loader of `importlib`, `runpy`, `pkgutil` or `site`, switches lazy imports on or filters them, runs code by `exec` or `eval`, or stores an object's `__class__` or a package's `__path__`",
     closer: Closer::Code,
 };
 
@@ -1296,7 +1319,7 @@ pub const BASE_MODULE: Premise = Premise {
 
 pub const LOAD_CHAIN: Premise = Premise {
     name: "Load chain",
-    states: "the reported import, and each import leading to it from the base module, is in a module body (or a class body it runs, or a constant by-name import there), runs on every path through it, is no lazy import, and loads the module shown, its parent packages first",
+    states: "the reported import, and each import leading to it from the base module, is in a module body (or a class body it runs, or a constant by-name import there), runs on every path through it, is no lazy import (assuming the interpreter runs without `-X lazy_imports=all` or `PYTHON_LAZY_IMPORTS=all`), and loads the module shown, its parent packages first",
     decided_in: &["heki_effect::imports::ImportGraph::loaded_from"],
 };
 
@@ -1509,6 +1532,7 @@ pub const ALL: &[&Premise] = &[
     &NOT_BOUND_ELSEWHERE,
     &NOTHING_ELSE_LOADS_THE_CYCLE,
     &INSTALLED_NAMES,
+    &SPELLED_NAMES,
     &NO_DYNAMIC_LOADING,
     &BASE_MODULE,
     &LOAD_CHAIN,
@@ -1600,6 +1624,8 @@ pub const CAUSES: &[&OpenCause] = &[
     &NOT_RUN_ON_LOAD,
     &UNSEEN_MODULE,
     &NOT_INSTALLED_NAMES,
+    &NOT_SPELLED,
+    &TEST_MODULE,
     &MAY_LOAD_DYNAMICALLY,
     &NO_LOCK,
 ];
@@ -1813,6 +1839,7 @@ pub fn of_rule(code: &str) -> &'static [&'static Premise] {
             &NOT_BOUND_ELSEWHERE,
             &NOTHING_ELSE_LOADS_THE_CYCLE,
             &INSTALLED_NAMES,
+            &SPELLED_NAMES,
             &NO_DYNAMIC_LOADING,
         ],
         "IMP105" => &[&LAZY_SERVED, &LAZY_BOUND_ON_READ, &LAZY_JOINED_AS_LIST],
@@ -1823,6 +1850,7 @@ pub fn of_rule(code: &str) -> &'static [&'static Premise] {
             &IMPORTED_MODULE,
             &RUNS_ON_LOAD,
             &NO_MISSING_MODULE_HANDLER,
+            &NO_DYNAMIC_LOADING,
         ],
         "IMP302" => &[
             &BASE_MODULE,

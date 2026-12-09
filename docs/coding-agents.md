@@ -323,7 +323,8 @@ Three layers carry the checks, and only the last one is written by hand:
 3. A dedicated `heki.toml` holds the core boundaries the team wants enforced, and nothing else.
 
 A contract list nobody can review stops protecting anything. Declare a wall when breaking it is a
-decision for the maintainers, not when the code happens to keep it today.
+decision for the maintainers, not when the code happens to keep it today. The walls
+`heki init --contracts high` enables are kept that way only when the maintainers choose it.
 
 ### Draft walls over legacy code
 
@@ -332,6 +333,15 @@ architectural intent, and an agent that copies every one of them, or every exist
 caller, or import into an `allowed-*` list, writes today's debt into the architecture. Declare the
 wall the team wants, and record what already crosses it in a [Ratchet baseline](adoption.md#ratchet-baselines),
 so that the old violations can only shrink and a new one fails at once.
+
+[`heki init --contracts high`](getting-started.md#set-up-a-repository-heki-init) (experimental)
+is the one way to take the candidates as they are: it writes enabled only those the code keeps
+with high confidence, without the tables of attributes set only while an object is built, and
+only when a person passes the option or answers `y`. Each is a decision once it is kept, moved in
+a reviewed change like any other. A test that needs the state a contract keeps to its owners reads
+it through their functions, or a person adds the test module to the contract's allowed list. The
+comment above the enabled tables in `heki.toml` says so, and no report's `help` does: an agent
+follows a `help` word for word.
 
 The old violations go to the baseline file, which `CODEOWNERS` protects, not to inline comments.
 An agent copies the suppression comments it sees into new code, and silences a linter or a type
@@ -371,9 +381,11 @@ Before approving a pull request that adds or changes contracts:
    [`lint.inline-suppressions`](configuration.md#denying-inline-suppressions) denying them, a new
    comment fails the run, and a wider `allow` table in `heki.toml` is part of the change to review.
    A comment that replaces a recorded one with the same text in the same function still passes
-   the baseline, so compare the `heki check --report-suppressed <PATH>` file of the pull request
-   with the base branch's as well
-   ([Auditing inline suppressions](adoption.md#auditing-inline-suppressions)).
+   the baseline. Compare the `heki check --report-suppressed <PATH>` file of the pull request
+   with the base branch's for the heki reports such a comment hides
+   ([Auditing inline suppressions](adoption.md#auditing-inline-suppressions)), and read the diff
+   for another tool's comment that moved, such as a `# type: ignore[import-untyped]` on another
+   statement: what it hides is no heki report, so the file does not show it.
 
 ### A Stop hook for Claude Code
 
@@ -386,6 +398,7 @@ Claude Code is already continuing because of a stop hook. The script stops block
 
 ```sh
 #!/bin/sh
+cd "${CLAUDE_PROJECT_DIR}" || exit 0
 input=$(cat)
 case $input in
   *'"stop_hook_active":true'* | *'"stop_hook_active": true'*) exit 0 ;;
@@ -398,12 +411,15 @@ exit 2
 ```
 
 Save it as `.claude/hooks/heki-stop.sh`, make it executable with `chmod +x .claude/hooks/heki-stop.sh`, and
-register it in `.claude/settings.json`:
+register it in `.claude/settings.json`.
+Claude Code runs a hook in the session's current directory, which is a subdirectory after the agent has run
+`cd`. The registration and the script therefore both go through `CLAUDE_PROJECT_DIR`, the project root, so that
+the hook is found and `heki check` runs on the whole project:
 
 ```json
 {
   "hooks": {
-    "Stop": [{ "hooks": [{ "type": "command", "command": ".claude/hooks/heki-stop.sh" }] }]
+    "Stop": [{ "hooks": [{ "type": "command", "command": "\"${CLAUDE_PROJECT_DIR}\"/.claude/hooks/heki-stop.sh" }] }]
   }
 }
 ```
@@ -480,7 +496,7 @@ against them. Replace `app` with your package.
               fetch-depth: 0   # the base branch is compared below
           - uses: astral-sh/setup-uv@1db35dd8eee11c5894872e0b383ae6c406cf738d # v10.4.0
           - name: Walls
-            run: uvx heki==0.25.0 check
+            run: uvx heki==0.26.0 check
           - name: Compare with the base branch
             shell: bash
             env:
@@ -489,12 +505,12 @@ against them. Replace `app` with your package.
             run: |
               git worktree add ../base "origin/$BASE"
               keys() { jq -r '.suppressed[] | [.file, .function, .code, .target] | @tsv' "$1" | sort; }
-              uvx heki==0.25.0 check --report-suppressed "$RUNNER_TEMP/head.json" > /dev/null || test "$?" -eq 1
-              (cd ../base && uvx heki==0.25.0 check --report-suppressed "$RUNNER_TEMP/base.json" > /dev/null || test "$?" -eq 1)
+              uvx heki==0.26.0 check --report-suppressed "$RUNNER_TEMP/head.json" > /dev/null || test "$?" -eq 1
+              (cd ../base && uvx heki==0.26.0 check --report-suppressed "$RUNNER_TEMP/base.json" > /dev/null || test "$?" -eq 1)
               new=$(diff <(keys "$RUNNER_TEMP/base.json") <(keys "$RUNNER_TEMP/head.json") | grep '^>' || true)
               test -z "$new" || { echo "New inline suppressions:"; echo "$new"; exit 1; }
-              (cd ../base && uvx heki==0.25.0 snapshot --config "$GITHUB_WORKSPACE/heki.toml" --target-version "$TARGET" > "$RUNNER_TEMP/base-summary.json")
-              uvx heki==0.25.0 check --select MUT103 --fail-on warning --target-version "$TARGET" --snapshot "$RUNNER_TEMP/base-summary.json" \
+              (cd ../base && uvx heki==0.26.0 snapshot --config "$GITHUB_WORKSPACE/heki.toml" --target-version "$TARGET" > "$RUNNER_TEMP/base-summary.json")
+              uvx heki==0.26.0 check --select MUT103 --fail-on warning --target-version "$TARGET" --snapshot "$RUNNER_TEMP/base-summary.json" \
                 --report-suppressed "$RUNNER_TEMP/mut103.json"
               hidden=$(keys "$RUNNER_TEMP/mut103.json")
               test -z "$hidden" || { echo "Effect changes hidden by inline suppressions:"; echo "$hidden"; exit 1; }

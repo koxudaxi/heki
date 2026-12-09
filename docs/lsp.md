@@ -119,6 +119,10 @@ Code actions edit the version of the document their diagnostics were computed on
 - A configuration `heki check` rejects (an unknown rule, a contract target that is not
   `Class.attr`, an invalid pattern) is logged as a warning, and the server analyzes nothing until
   it is fixed.
+- An edit can make an option name what the project no longer holds (a `lambda-parameters`
+  pattern whose classes are gone). `heki check` then fails with the error and reports nothing,
+  and so does the server: it logs the error as a warning, and the folder shows no diagnostics
+  until an edit makes the checks pass again.
 
 One difference is deliberate. When more than ten `async def` boundaries reach the same blocking
 call, `heki check` reports them once, with a count. The server groups them per file, so the file
@@ -223,7 +227,9 @@ $ heki check --watch
   root `__init__.py` appearing or disappearing: module names below a source root, or relative imports that climb to the root,
   change with the module layout. The server does the same.
 - What fails once the watch runs (a configuration that no longer parses, a watched path that
-  disappears) is reported, and the watch goes on until it is fixed.
+  disappears) is reported, and the watch goes on until it is fixed. A check that fails on an
+  option an edit made name nothing (a `lambda-parameters` pattern whose classes are gone) prints
+  the error alone, as `heki check` does, until an edit makes the checks pass again.
 - A file counts as changed when its size, its modification time, or (on Unix) its inode or
   status-change time changes, so a replacement that keeps the modification time is seen too. A
   file stamped within the last two seconds is also compared by content, for file systems whose

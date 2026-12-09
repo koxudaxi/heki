@@ -956,20 +956,24 @@ fn tier_project(extra: &[(&str, &str)]) -> Project {
 }
 
 /// A failure among modules of the package the project names leaves no premise open; the same
-/// modules in a project naming no package leave "Installed names" open.
+/// modules in a distribution of another package leave "Installed names" open.
 #[test]
 fn a_failure_in_package_code_leaves_no_premise_open() {
     assert_eq!(open_premises(&tier_project(&[])), ["pkg/b.py:5 []"]);
-    let unnamed = project(
-        "circular_imports_tier_unnamed",
+    let other = project(
+        "circular_imports_tier_other",
         &[
+            (
+                "pyproject.toml",
+                "[project]\nname = \"other\"\nversion = \"0\"\n",
+            ),
             ("pkg/__init__.py", ""),
             ("pkg/a.py", TIER_A),
             ("pkg/b.py", TIER_B),
         ],
     );
     assert_eq!(
-        open_premises(&unnamed),
+        open_premises(&other),
         ["pkg/b.py:5 [Installed names: not-package-code]"]
     );
     // A suppressed failure is not reported, so it has no premises to list.
@@ -978,6 +982,231 @@ fn a_failure_in_package_code_leaves_no_premise_open() {
         "def helper_b():\n    return 2\n\n\nfrom pkg.a import helper_a  # heki: ignore[IMP102]\n",
     )]);
     assert!(open_premises(&suppressed).is_empty());
+}
+
+/// An application: a project without packaging metadata, its root marked by an empty
+/// `heki.toml`, with `files`.
+fn application(name: &str, files: &[(&str, &str)]) -> Project {
+    let p = project(name, files);
+    std::fs::remove_file(p.dir.join("pyproject.toml")).unwrap();
+    p.write("heki.toml", "");
+    p
+}
+
+/// In an application (no packaging metadata), heki's names are the ones a run gives the modules
+/// when the project's own absolute imports name them: an absolute import of a module of the
+/// package, from the directory heki names it from, anywhere in the project (relative imports in
+/// the package then keep those names). The report stays heuristic ("Spelled names") when
+/// nothing imports the package by an absolute name, when an import names a module by another
+/// directory of its path (a script inside the package importing a neighbour by its short
+/// name, or the package under the directory holding it), when a test module takes part, and,
+/// as in a distribution, when code of the named modules may load modules dynamically. A
+/// standard-library name, by-name imports of names no module path has, and dynamic loading in
+/// a script nothing imports leave it exact.
+#[test]
+fn a_failure_in_an_application_is_exact_when_its_own_imports_name_the_modules() {
+    const EXACT: &str = "pkg/b.py:5 []";
+    const NOT_SPELLED: &str = "pkg/b.py:5 [Spelled names: not-spelled]";
+    const REL_A: &str = "from .b import helper_b\n\n\ndef helper_a():\n    return 1\n";
+    const REL_B: &str = "def helper_b():\n    return 2\n\n\nfrom .a import helper_a\n";
+    // A shape: what it is, its files besides `pkg/__init__.py`, and the report it leaves.
+    type Shape<'a> = (&'a str, &'a [(&'a str, &'a str)], &'a str);
+    let shapes: &[Shape<'_>] = &[
+        (
+            "the cycle written by absolute names",
+            &[("pkg/a.py", TIER_A), ("pkg/b.py", TIER_B)],
+            EXACT,
+        ),
+        (
+            "relative imports only",
+            &[("pkg/a.py", REL_A), ("pkg/b.py", REL_B)],
+            NOT_SPELLED,
+        ),
+        (
+            "relative imports, the package imported by its name from a script",
+            &[
+                ("pkg/a.py", REL_A),
+                ("pkg/b.py", REL_B),
+                ("main.py", "from pkg import a\n"),
+            ],
+            EXACT,
+        ),
+        (
+            "a script in the package importing a neighbour by its short name",
+            &[
+                ("pkg/a.py", TIER_A),
+                ("pkg/b.py", TIER_B),
+                ("pkg/run.py", "import b\n"),
+            ],
+            NOT_SPELLED,
+        ),
+        (
+            "a standard-library name a module of the package has",
+            &[
+                ("pkg/a.py", TIER_A),
+                ("pkg/b.py", &format!("import json\n{TIER_B}")),
+                ("pkg/json.py", ""),
+            ],
+            "pkg/b.py:6 []",
+        ),
+        (
+            "by-name imports in a script the run does not load",
+            &[
+                ("pkg/a.py", TIER_A),
+                ("pkg/b.py", TIER_B),
+                (
+                    "tools/load.py",
+                    "import importlib\nimport sys\n\nimportlib.import_module(sys.argv[1])\nimportlib.import_module(f\"plugins.{sys.argv[2]}\")\n",
+                ),
+            ],
+            EXACT,
+        ),
+        (
+            "dynamic loading in a module of the package",
+            &[
+                ("pkg/a.py", TIER_A),
+                ("pkg/b.py", TIER_B),
+                (
+                    "pkg/registry.py",
+                    "import sys\n\n\ndef register(name, module):\n    sys.modules[name] = module\n",
+                ),
+            ],
+            "pkg/b.py:5 [No dynamic loading: dynamic-loading]",
+        ),
+        (
+            "dynamic loading in a script nothing imports",
+            &[
+                ("pkg/a.py", TIER_A),
+                ("pkg/b.py", TIER_B),
+                ("manage.py", "import sys\n\nsys.path.insert(0, \"lib\")\n"),
+            ],
+            EXACT,
+        ),
+    ];
+    let mut wrong = Vec::new();
+    for (shape, files, expected) in shapes {
+        let p = application("circular_imports_application", &[("pkg/__init__.py", "")]);
+        for (path, text) in *files {
+            p.write(path, text);
+        }
+        let found = open_premises(&p);
+        if found != [*expected] {
+            wrong.push(format!("{shape}: {found:?}"));
+        }
+    }
+    assert!(wrong.is_empty(), "{wrong:#?}");
+}
+
+/// The package under the directory holding it is a second name of its files, and a test
+/// module of the failure may get a name from the test runner: both leave "Spelled names" open.
+/// Two shapes of applications whose modules fail when one is imported first, written by
+/// absolute names through nested packages, are exact: a package whose `__init__` imports a
+/// module that imports back into a module importing below the package, and two packages whose
+/// `__init__` files import their classes by relative names while the classes import each other
+/// (either package imported first fails).
+#[test]
+fn application_names_a_run_may_change_leave_their_premise_open() {
+    let nested = application(
+        "circular_imports_application_nested",
+        &[
+            ("lib/__init__.py", ""),
+            ("lib/pkg/__init__.py", ""),
+            (
+                "lib/pkg/a.py",
+                "from lib.pkg.b import helper_b\n\n\ndef helper_a():\n    return 1\n",
+            ),
+            (
+                "lib/pkg/b.py",
+                "def helper_b():\n    return 2\n\n\nfrom lib.pkg.a import helper_a\n",
+            ),
+        ],
+    );
+    assert_eq!(open_premises(&nested), ["lib/pkg/b.py:5 []"]);
+    nested.write("tools/report.py", "from pkg.a import helper_a\n");
+    assert_eq!(
+        open_premises(&nested),
+        ["lib/pkg/b.py:5 [Spelled names: not-spelled]"]
+    );
+    let tests = application(
+        "circular_imports_application_tests",
+        &[
+            ("tests/__init__.py", ""),
+            (
+                "tests/a.py",
+                "from tests.b import helper_b\n\n\ndef helper_a():\n    return 1\n",
+            ),
+            (
+                "tests/b.py",
+                "def helper_b():\n    return 2\n\n\nfrom tests.a import helper_a\n",
+            ),
+        ],
+    );
+    assert_eq!(
+        open_premises(&tests),
+        ["tests/b.py:5 [Spelled names: test-module]"]
+    );
+    // The package's `__init__` imports every router, a router imports a use case, and the use
+    // case imports a repository below the package: importing the use case first enters the
+    // package's `__init__` while the use case has bound nothing.
+    let routers = application(
+        "circular_imports_application_routers",
+        &[
+            ("app/__init__.py", ""),
+            (
+                "app/modules/__init__.py",
+                "from app.modules.category import router\n",
+            ),
+            ("app/modules/category/__init__.py", ""),
+            (
+                "app/modules/category/router.py",
+                "from app.application.create_category import create\n",
+            ),
+            (
+                "app/modules/category/repository.py",
+                "class Repository:\n    pass\n",
+            ),
+            ("app/application/__init__.py", ""),
+            (
+                "app/application/create_category.py",
+                "from app.modules.category.repository import Repository\n\n\ndef create():\n    return Repository()\n",
+            ),
+            ("app/main.py", "from app import modules\n"),
+        ],
+    );
+    assert_eq!(
+        open_premises(&routers),
+        ["app/modules/category/router.py:1 []"]
+    );
+    let models = application(
+        "circular_imports_application_models",
+        &[
+            ("src/__init__.py", ""),
+            ("src/models/__init__.py", ""),
+            (
+                "src/models/projects/__init__.py",
+                "from .project import Project\n",
+            ),
+            (
+                "src/models/projects/project.py",
+                "from src.models.processing.lifecycle import advance\n\n\nclass Project:\n    pass\n",
+            ),
+            (
+                "src/models/processing/__init__.py",
+                "from .lifecycle import advance\n",
+            ),
+            (
+                "src/models/processing/lifecycle.py",
+                "from src.models.projects import Project\n\n\ndef advance(p: Project):\n    return p\n",
+            ),
+        ],
+    );
+    assert_eq!(
+        open_premises(&models),
+        [
+            "src/models/processing/lifecycle.py:1 []",
+            "src/models/projects/project.py:1 []"
+        ]
+    );
 }
 
 /// A module below the package that the project's files lack, imported before the failing
@@ -1609,6 +1838,81 @@ fn dynamic_loading_the_package_may_run_leaves_its_premise_open() {
 
 const OPEN_DYNAMIC: &str = "pkg/b.py:5 [No dynamic loading: dynamic-loading]";
 const EXACT_TIER: &str = "pkg/b.py:5 []";
+
+/// PEP 810 lazy imports in each form the code can take, checked on CPython 3.15. The import
+/// `pkg.a` pauses at made `lazy`, or listed in its `__lazy_modules__` for a target of 3.15, is no
+/// import of the chain, and the report goes. So does one listed for an older target: Python
+/// before 3.15 ignores the list, but the code may also run on 3.15. Every import of the package switched to a lazy one
+/// (`sys.set_lazy_imports("all")`) or a filter deciding which are, called or handed on by the
+/// package in any spelling, leaves "No dynamic loading" open: importing `pkg.a` first then
+/// works. Reading the mode leaves the claim exact, and so does a switch in a test module the
+/// package never imports, which counts as the interpreter's setting.
+#[test]
+fn lazy_imports_in_every_form_leave_no_exact_claim() {
+    let py315 = (
+        "pyproject.toml",
+        "[project]\nname = \"pkg\"\nversion = \"0\"\nrequires-python = \">=3.15\"\n",
+    );
+    let lazy_a = format!("lazy {TIER_A}");
+    let listed_a = format!("__lazy_modules__ = [\"pkg.b\"]\n{TIER_A}");
+    for (form, a) in [
+        ("the lazy keyword", &lazy_a),
+        ("__lazy_modules__", &listed_a),
+    ] {
+        let found = open_premises(&tier_project(&[py315, ("pkg/a.py", a.as_str())]));
+        assert!(found.is_empty(), "{form}: {found:?}");
+    }
+    let py310 = (
+        "pyproject.toml",
+        "[project]\nname = \"pkg\"\nversion = \"0\"\nrequires-python = \">=3.10\"\n",
+    );
+    let older = open_premises(&tier_project(&[py310, ("pkg/a.py", listed_a.as_str())]));
+    assert!(older.is_empty(), "{older:?}");
+    assert_import_system_forms(
+        &[py315],
+        &[
+            (
+                "every import switched to a lazy one",
+                "import sys\n\nsys.set_lazy_imports(\"all\")\n",
+                OPEN_DYNAMIC,
+            ),
+            (
+                "a filter of lazy imports set",
+                "import sys\n\n\ndef keep(importer, name, fromlist):\n    return True\n\n\nsys.set_lazy_imports_filter(keep)\n",
+                OPEN_DYNAMIC,
+            ),
+            (
+                "the switch imported from `sys`",
+                "from sys import set_lazy_imports\n\nset_lazy_imports(\"all\")\n",
+                OPEN_DYNAMIC,
+            ),
+            (
+                "the filter imported from `sys`, in a function",
+                "from sys import set_lazy_imports_filter\n\n\ndef install(keep):\n    set_lazy_imports_filter(keep)\n",
+                OPEN_DYNAMIC,
+            ),
+            (
+                "the switch handed on",
+                "import sys\n\n\ndef modes(register):\n    register(sys.set_lazy_imports)\n",
+                OPEN_DYNAMIC,
+            ),
+            (
+                "the mode and the filter read",
+                "import sys\n\n\ndef mode():\n    return sys.get_lazy_imports(), sys.get_lazy_imports_filter()\n",
+                EXACT_TIER,
+            ),
+        ],
+    );
+    let outside = tier_project(&[
+        py315,
+        ("tests/__init__.py", ""),
+        (
+            "tests/conftest.py",
+            "import sys\n\nsys.set_lazy_imports(\"all\")\n",
+        ),
+    ]);
+    assert_eq!(open_premises(&outside), [EXACT_TIER]);
+}
 
 /// The forms a use of the import system takes, each in a module beside the failing cycle: the
 /// ones that only read or leave imports finding the same modules keep the claim exact, the ones

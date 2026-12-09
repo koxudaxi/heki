@@ -5,9 +5,11 @@
 //! As a `with` module, it serializes and deserializes a `Vec<Diagnostic>`.
 
 use super::{
-    AllowedExample, Certainty, Consequence, ContractEntry, ContractLocation, Diagnostic,
-    OpenRecord, RelatedLocation, Severity, Span, TextEdit, UnresolvedSite,
+    AllowedExample, Certainty, Consequence, ContractEntry, ContractLocation, Diagnostic, FoldKey,
+    OpenRecord, ReadAccess, RelatedLocation, Severity, Span, TextEdit, UnresolvedCall,
+    UnresolvedRead, UnresolvedSite, UnresolvedWrite,
 };
+use heki_ast::text::{Text, stored as text};
 use serde::{Deserialize, Deserializer, Serialize, Serializer};
 use std::path::PathBuf;
 
@@ -22,21 +24,28 @@ struct Whole {
     qualname: String,
     rule_code: String,
     rule_slug: String,
-    target: String,
+    #[serde(with = "text")]
+    target: Text,
     severity: Severity,
     certainty: Certainty,
     consequence: Option<Consequence>,
-    message: String,
-    help: Option<String>,
-    evidence: Option<String>,
-    blocker: Option<String>,
+    #[serde(with = "text")]
+    message: Text,
+    #[serde(with = "text::option")]
+    help: Option<Text>,
+    #[serde(with = "text::option")]
+    evidence: Option<Text>,
+    #[serde(with = "text::option")]
+    blocker: Option<Text>,
+    #[serde(with = "kept_related")]
     related: Vec<RelatedLocation>,
     contract_locations: Vec<ContractLocation>,
+    #[serde(with = "kept_fix")]
     fix: Option<Vec<TextEdit>>,
     sites: u32,
     #[serde(with = "tagged_sites")]
     unresolved_sites: Vec<UnresolvedSite>,
-    fold_key: Option<String>,
+    fold_key: Option<FoldKey>,
     // What the rules record while they run (the open premises of a heuristic report, the entries
     // an access matched): read by the rules and by `heki recommend`, never after `heki check`'s
     // analysis.
@@ -51,6 +60,76 @@ struct Whole {
     key_module: Option<String>,
     fails_run_by_config: bool,
     baseline_never: bool,
+}
+
+/// The related locations of a report, their messages as the cache keeps texts.
+mod kept_related {
+    use super::{RelatedLocation, StoredRelated};
+    use serde::{Deserialize, Deserializer, Serialize, Serializer};
+
+    #[derive(Serialize, Deserialize)]
+    struct KeptRelated(#[serde(with = "StoredRelated")] RelatedLocation);
+
+    pub fn serialize<S: Serializer>(
+        related: &[RelatedLocation],
+        serializer: S,
+    ) -> Result<S::Ok, S::Error> {
+        let kept: Vec<KeptRelated> = related.iter().cloned().map(KeptRelated).collect();
+        kept.serialize(serializer)
+    }
+
+    pub fn deserialize<'de, D: Deserializer<'de>>(
+        deserializer: D,
+    ) -> Result<Vec<RelatedLocation>, D::Error> {
+        let kept = Vec::<KeptRelated>::deserialize(deserializer)?;
+        Ok(kept.into_iter().map(|k| k.0).collect())
+    }
+}
+
+/// Every field of [`RelatedLocation`].
+#[derive(Serialize, Deserialize)]
+#[serde(remote = "RelatedLocation")]
+struct StoredRelated {
+    path: PathBuf,
+    line: u32,
+    column: u32,
+    span: Span,
+    #[serde(with = "text")]
+    message: Text,
+}
+
+/// The edits of a report's fix, their replacements as the cache keeps texts.
+mod kept_fix {
+    use super::{StoredEdit, TextEdit};
+    use serde::{Deserialize, Deserializer, Serialize, Serializer};
+
+    #[derive(Serialize, Deserialize)]
+    struct KeptEdit(#[serde(with = "StoredEdit")] TextEdit);
+
+    pub fn serialize<S: Serializer>(
+        fix: &Option<Vec<TextEdit>>,
+        serializer: S,
+    ) -> Result<S::Ok, S::Error> {
+        let kept: Option<Vec<KeptEdit>> =
+            (fix.as_ref()).map(|edits| edits.iter().cloned().map(KeptEdit).collect());
+        kept.serialize(serializer)
+    }
+
+    pub fn deserialize<'de, D: Deserializer<'de>>(
+        deserializer: D,
+    ) -> Result<Option<Vec<TextEdit>>, D::Error> {
+        let kept = Option::<Vec<KeptEdit>>::deserialize(deserializer)?;
+        Ok(kept.map(|edits| edits.into_iter().map(|k| k.0).collect()))
+    }
+}
+
+/// Every field of [`TextEdit`].
+#[derive(Serialize, Deserialize)]
+#[serde(remote = "TextEdit")]
+struct StoredEdit {
+    span: Span,
+    #[serde(with = "text")]
+    replacement: Text,
 }
 
 /// The sites a report stands for, tagged by their kind ([`StoredSite`]).
@@ -86,13 +165,55 @@ mod tagged_sites {
     }
 }
 
-/// An unresolved site as the cache keeps it: tagged by its kind. The output writes sites
-/// untagged, which a trace of the cache's layout cannot follow (`deserialize_any`).
+/// An unresolved site as the cache keeps it: tagged by its kind, with its span, which the
+/// output leaves out. The output writes sites untagged, which a trace of the cache's layout
+/// cannot follow (`deserialize_any`).
 #[derive(Serialize, Deserialize)]
 pub enum StoredSite {
-    Call(super::UnresolvedCall),
-    Read(super::UnresolvedRead),
-    Write(super::UnresolvedWrite),
+    Call(#[serde(with = "StoredCall")] UnresolvedCall),
+    Read(#[serde(with = "StoredRead")] UnresolvedRead),
+    Write(#[serde(with = "StoredWrite")] UnresolvedWrite),
+}
+
+/// Every field of [`UnresolvedCall`].
+#[derive(Serialize, Deserialize)]
+#[serde(remote = "UnresolvedCall")]
+struct StoredCall {
+    path: PathBuf,
+    line: u32,
+    column: u32,
+    function: String,
+    callee: Option<String>,
+    reason: String,
+    parameter: Option<String>,
+    span: Span,
+}
+
+/// Every field of [`UnresolvedRead`].
+#[derive(Serialize, Deserialize)]
+#[serde(remote = "UnresolvedRead")]
+struct StoredRead {
+    path: PathBuf,
+    line: u32,
+    column: u32,
+    function: String,
+    attribute: Option<String>,
+    kind: String,
+    access: ReadAccess,
+    span: Span,
+}
+
+/// Every field of [`UnresolvedWrite`].
+#[derive(Serialize, Deserialize)]
+#[serde(remote = "UnresolvedWrite")]
+struct StoredWrite {
+    path: PathBuf,
+    line: u32,
+    column: u32,
+    function: String,
+    attribute: Option<String>,
+    kind: String,
+    span: Span,
 }
 
 struct Kept<'d>(&'d Diagnostic);

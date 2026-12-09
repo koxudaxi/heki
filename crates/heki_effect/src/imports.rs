@@ -277,12 +277,14 @@ pub struct ModuleImports {
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub names_read: BTreeMap<String, ReadTime>,
     /// Whether code of the module, anywhere in it, may load or replace modules in ways the
-    /// import graph does not follow: a use of a table of the import system (`sys.modules`,
-    /// `sys.path`, ...) that is not a read, which includes handing it to any code heki does not
-    /// know only reads it; the import function replaced or handed on; a loader of `importlib`
-    /// called or handed on; a patch of any of them; or a store of an object's `__class__`, which
-    /// gives a module object another class. An import may then find another module object than
-    /// the one heki names, or a name it binds.
+    /// import graph does not follow, or change when imports run. Such code uses a table of the
+    /// import system (`sys.modules`, `sys.path`, ...) other than to read it, which includes
+    /// handing it to any code heki does not know only reads it, replaces or hands on the import
+    /// function, calls or hands on a loader of `importlib`, switches lazy imports on or filters
+    /// them (`sys.set_lazy_imports`, `sys.set_lazy_imports_filter`), patches any of them, or
+    /// stores an object's `__class__`, which gives a module object another class. An import may
+    /// then find another module object than the one heki names, or a name it binds, or run at
+    /// another time than heki places it.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub loads_dynamically: bool,
 }
@@ -1631,6 +1633,73 @@ impl<'i> ImportGraph<'i> {
             }
         }
         names
+    }
+
+    /// By project module id, whether the project's own absolute imports fix the name a run gives
+    /// the module (premise "Spelled names"): an absolute import of the project, in any of its
+    /// files and at any time, loads a module of the same top-level package from the same
+    /// directory (a run in which that import works has the directory heki derives the names
+    /// from on `sys.path`, and the module is importable there under heki's name), and no
+    /// absolute import whose first name is no top-level name of the project starts with the
+    /// name of another directory of the module's path or of its file (`utils` while
+    /// `app/utils.py` is `app.utils`, `src.app.utils` beside `app.utils`: a run that gives the
+    /// file a second name). Standard-library names are no such evidence. `rel_path` gives each
+    /// module's file relative to the project root.
+    pub fn spelled_names(&self, rel_path: impl Fn(u32) -> String) -> Vec<bool> {
+        // Per module, its path's parts without the suffix, from the project root, and the
+        // index of the part its name starts at: its root directory is the parts before it.
+        let paths: Vec<(Vec<String>, usize)> = (0..self.module_count())
+            .map(|m| {
+                let rel = rel_path(m);
+                let stem = (rel.rsplit_once('.'))
+                    .filter(|(_, suffix)| !suffix.contains('/'))
+                    .map_or(rel.as_str(), |(stem, _)| stem);
+                let stem = stem.strip_suffix("/__init__").unwrap_or(stem);
+                let parts: Vec<String> = stem.split('/').map(str::to_owned).collect();
+                let depth = self.modules[m as usize].split('.').count();
+                let own = parts.len().saturating_sub(depth);
+                (parts, own)
+            })
+            .collect();
+        let root_and_top = |m: u32| {
+            let name = self.modules[m as usize].as_str();
+            let (parts, own) = &paths[m as usize];
+            (&parts[..*own], name.split('.').next().unwrap_or(name))
+        };
+        let tops: FxHashSet<&str> = (self.modules.iter())
+            .map(|name| name.split('.').next().unwrap_or(name))
+            .collect();
+        let mut spelled = FxHashSet::default();
+        // The first part of every absolute name that is no top-level name of the project.
+        let mut elsewhere: FxHashSet<&str> = FxHashSet::default();
+        for (site, target) in self.sites.iter().flatten().flatten() {
+            if let (Some(ModuleRef::Project(m)), Spelling::Absolute) =
+                (target.certain(), &site.spelling)
+            {
+                spelled.insert(root_and_top(m));
+            }
+            let Answer::Known(named) = &site.modules else {
+                continue;
+            };
+            for (i, named) in named.iter().enumerate() {
+                let (Named::Module(text) | Named::Under(text)) = named;
+                let first = text.split('.').next().unwrap_or(text);
+                if !site.spelling.relative(i)
+                    && !tops.contains(first)
+                    && !heki_env::is_stdlib_module(first)
+                {
+                    elsewhere.insert(first);
+                }
+            }
+        }
+        (0..self.module_count())
+            .map(|m| {
+                let (parts, own) = &paths[m as usize];
+                spelled.contains(&root_and_top(m))
+                    && !(parts.iter().enumerate())
+                        .any(|(i, part)| i != *own && elsewhere.contains(part.as_str()))
+            })
+            .collect()
     }
 
     /// How many project modules there are: their ids are `0..` it, in the order of their names.

@@ -2151,7 +2151,7 @@ fn rule_and_explain_commands() {
     );
     assert_eq!(
         words(lines[1]),
-        "MUT101 cached-property-stale-mutation exact error opt-in, experimental"
+        "MUT101 cached-property-stale-mutation exact error opt-in no"
     );
     // Every column starts where its title starts.
     let summary_at = lines[0].find("Summary").unwrap();
@@ -2170,6 +2170,7 @@ fn rule_and_explain_commands() {
         ("MUT201", "heuristic error contract no"),
         ("MUT202", "heuristic error contract no"),
         ("EFF124", "heuristic error opt-in no"),
+        ("MUT111", "exact error opt-in, experimental"),
     ] {
         assert!(
             lines.iter().any(|l| {

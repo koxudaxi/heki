@@ -691,8 +691,9 @@ fn a_damaged_kept_analysis_reads_as_missing_and_is_written_again() {
 }
 
 /// Two runs restoring and writing one cache at once, one of them over a copy of the project
-/// whose file changed otherwise: every file of the cache reads whole, and the next runs over
-/// either tree print what runs with no cache print.
+/// whose file changed otherwise: each restores its run's analysis and prints what a run with no
+/// cache prints, every file of the cache reads whole, and the next runs over either tree print
+/// what runs with no cache print.
 #[test]
 fn runs_restoring_one_cache_at_once_leave_files_that_read() {
     let p = project();
@@ -719,13 +720,22 @@ fn runs_restoring_one_cache_at_once_leave_files_that_read() {
             .args(args)
             .current_dir(dir)
             .env_remove("HEKI_NO_CACHE")
-            .stdout(std::process::Stdio::null())
-            .stderr(std::process::Stdio::null());
+            .env("HEKI_CACHE_TRACE", "1")
+            .stdout(std::process::Stdio::piped())
+            .stderr(std::process::Stdio::piped());
         command.spawn().unwrap()
     };
     let runs = [spawn(&p.dir), spawn(&copy.dir)];
-    for mut run in runs {
-        run.wait().unwrap();
+    let outputs = runs.map(|run| run.wait_with_output().unwrap());
+    for (dir, out) in [&p.dir, &copy.dir].into_iter().zip(outputs) {
+        let err = String::from_utf8(out.stderr).unwrap();
+        let (way, err): (Vec<&str>, Vec<&str>) =
+            (err.split_inclusive('\n')).partition(|l| l.starts_with("heki cache: "));
+        let way = way.concat();
+        assert!(way.starts_with("heki cache: warm ("), "{way}");
+        let stdout = String::from_utf8(out.stdout).unwrap();
+        let found = (out.status.code().unwrap(), stdout, err.concat());
+        assert_eq!(found, check(dir, &["--no-cache"], &[]), "{way}");
     }
     for file in packs(&cache).into_iter().chain(entries(&cache)) {
         let bytes = std::fs::read(&file).unwrap();
@@ -1171,6 +1181,26 @@ fn a_warm_recommend_prints_the_bytes_of_the_cold_one() {
     }
     let diff = recommend(&p.dir, &["--focus", "types", "--diff"], &[]);
     assert!(diff.stdout.windows(4).any(|w| w == b"caf\xe9"), "{diff:?}");
+    // A module reading the environment next to one reading none: the report proposes a wall
+    // against environment reads, which a warm run prints as the cold one did.
+    p.write(
+        "pkg/settings.py",
+        "import os\n\n\ndef home() -> str | None:\n    return os.getenv(\"HOME\")\n",
+    )
+    .write(
+        "pkg/calc.py",
+        "def one() -> int:\n    return 1\n\n\ndef two() -> int:\n    return 2\n\n\n\
+         def three() -> int:\n    return 3\n",
+    );
+    std::fs::remove_dir_all(&cache).unwrap();
+    let json = ["--output-format", "json"];
+    let cold = recommend(&p.dir, &json, &[]);
+    assert!(
+        String::from_utf8_lossy(&cold.stdout).contains("pkg.calc without environment reads"),
+        "{cold:?}"
+    );
+    assert_eq!(recommend(&p.dir, &json, &[]), cold);
+    assert_eq!(recommend(&p.dir, &json, &[("HEKI_NO_CACHE", "true")]), cold);
 }
 
 #[test]

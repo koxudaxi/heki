@@ -3,17 +3,19 @@
 //! modules whose import does that. The statements and their chains come from
 //! `heki_effect::imports` ([`ImportGraph::circular_failures`]). A report is exact when its
 //! failure does not rest on a module the project's files lack loading nothing (premise "Nothing
-//! else loads the cycle"), every module it involves is package code, whose names are the ones an
-//! installation gives them (premise "Installed names"), and no code the package may run loads
+//! else loads the cycle"), heki's name of every module it involves is the one a run gives it
+//! (in a distribution, package code, named as an installation names it: premise "Installed
+//! names"; in an application, a module the project's own absolute imports name: premise
+//! "Spelled names"), and no code of those modules, nor of a module it may import, loads
 //! modules in ways the graph does not follow (premise "No dynamic loading").
 
 use super::{chosen_cut, cut_help, hop_text};
 use crate::{CheckContext, premises};
 use heki_diagnostics::{Certainty, Diagnostic, OpenRecord};
 use heki_effect::ProjectIndex;
-use heki_effect::code_kind::CodeKind;
+use heki_effect::code_kind::is_test_module;
 use heki_effect::imports::{CircularFailure, ImportGraph, ModuleRef, Timing};
-use heki_effect::resolver::ProjectDecls;
+use heki_effect::resolver::{Distribution, ProjectDecls};
 use rustc_hash::FxHashSet;
 use std::cell::OnceCell;
 use std::path::PathBuf;
@@ -53,13 +55,13 @@ pub(crate) fn imp102(cx: &CheckContext<'_>, out: &mut Vec<Diagnostic>) {
     }
 }
 
-/// What decides the tier of a report beyond the premises every report establishes: which
-/// modules are package code, and whether code the package may run loads modules dynamically,
-/// each found once per check.
+/// What decides the tier of a report beyond the premises every report establishes: whether
+/// heki's name of each module is the one a run gives it, and whether the code of the modules
+/// whose names are fixed may load modules dynamically, each found once per check.
 struct Tier<'t, 'c, 'i> {
     cx: &'t CheckContext<'c>,
     graph: &'t ImportGraph<'i>,
-    packaged: OnceCell<Vec<bool>>,
+    names: OnceCell<Vec<Option<&'static premises::OpenCause>>>,
     dynamic: OnceCell<bool>,
 }
 
@@ -68,47 +70,69 @@ impl<'t, 'c, 'i> Tier<'t, 'c, 'i> {
         Self {
             cx,
             graph,
-            packaged: OnceCell::new(),
+            names: OnceCell::new(),
             dynamic: OnceCell::new(),
         }
     }
 
-    /// By module id, whether the module is package code.
-    fn packaged(&self) -> &[bool] {
-        self.packaged.get_or_init(|| {
+    /// By module id, the cause that leaves heki's name of the module open, `None` when the name
+    /// is the one a run gives it. In a project whose packaging metadata says it is a
+    /// distribution, that is package code ("Installed names"). In an application, a module that
+    /// is no test module and that the project's own absolute imports name ("Spelled names").
+    fn names(&self) -> &[Option<&'static premises::OpenCause>] {
+        self.names.get_or_init(|| {
             let graph = self.graph;
+            let layout = self
+                .cx
+                .layout
+                .expect("the rules run with the project's layout");
+            if layout.modules.distribution != Distribution::Undeclared {
+                return (super::package_modules(self.cx, graph).into_iter())
+                    .map(|packaged| (!packaged).then_some(&premises::NOT_INSTALLED_NAMES))
+                    .collect();
+            }
+            let rel = |m: u32| self.cx.rel_path(graph.path(m));
+            let spelled = graph.spelled_names(rel);
             (0..graph.module_count())
                 .map(|m| {
-                    let name = graph.name(ModuleRef::Project(m));
-                    self.cx.code_kind(graph.path(m), name) == CodeKind::Package
+                    if is_test_module(&rel(m), &self.cx.config.test_files) {
+                        Some(&premises::TEST_MODULE)
+                    } else {
+                        (!spelled[m as usize]).then_some(&premises::NOT_SPELLED)
+                    }
                 })
                 .collect()
         })
     }
 
     /// The premises `failure` leaves open: "Nothing else loads the cycle" when it rests on a
-    /// module the project's files lack loading nothing; "Installed names" unless every module
-    /// it involves (its statement's, the one paused, its entries, and those of its chain) is
-    /// package code; "No dynamic loading" when code of the package may load modules
-    /// dynamically.
+    /// module the project's files lack loading nothing; "Installed names" or "Spelled names"
+    /// unless heki's name of every module it involves (its statement's, the one paused, its
+    /// entries, and those of its chain) is fixed; "No dynamic loading" when code of the modules
+    /// whose names are fixed may load modules dynamically.
     fn open(&self, failure: &CircularFailure) -> Vec<&'static premises::OpenCause> {
-        let packaged = self.packaged();
-        let involved = [failure.module, failure.from]
+        let names = self.names();
+        let involved: FxHashSet<u32> = [failure.module, failure.from]
             .into_iter()
             .chain(failure.entries.iter().copied())
-            .chain(failure.chain.iter().flat_map(|hop| [hop.from, hop.to]));
+            .chain(failure.chain.iter().flat_map(|hop| [hop.from, hop.to]))
+            .collect();
         let mut open = Vec::new();
         if failure.rests_on_unseen {
             open.push(&premises::UNSEEN_MODULE);
         }
-        if !involved.into_iter().all(|m| packaged[m as usize]) {
-            open.push(&premises::NOT_INSTALLED_NAMES);
+        for cause in [
+            &premises::NOT_INSTALLED_NAMES,
+            &premises::NOT_SPELLED,
+            &premises::TEST_MODULE,
+        ] {
+            if involved.iter().any(|&m| names[m as usize] == Some(cause)) {
+                open.push(cause);
+            }
         }
-        let dynamic = *self.dynamic.get_or_init(|| {
-            let package = (0..self.graph.module_count()).filter(|&m| packaged[m as usize]);
-            let budget = self.graph.budget("import_dynamic_loading");
-            // Past the budget, code of the package may load modules dynamically.
-            (self.graph.may_load_dynamically(package, &budget)).open_means(true)
+        let dynamic = *(self.dynamic).get_or_init(|| {
+            let fixed: Vec<bool> = names.iter().map(Option::is_none).collect();
+            super::package_loads_dynamically(self.graph, &fixed)
         });
         if dynamic {
             open.push(&premises::MAY_LOAD_DYNAMICALLY);

@@ -2,7 +2,8 @@
 //! attribute, the functions writing it outside the initialization of their own instance, the
 //! initializers writing it, and the functions reading it; per project class, the modules using
 //! it; per project module, its functions, those reaching a blocking effect, and those reaching
-//! code heki does not see ([`ProjectIndex::reaching_blind_spots`]).
+//! code heki does not see ([`ProjectIndex::reaching_blind_spots`]). Each module also lists its
+//! functions reaching a read of the environment.
 //!
 //! The sites are each function's own typed read and write sites, which every local summary keeps
 //! for every project class whatever the contracts, so the census is a pass over the index and
@@ -12,11 +13,13 @@
 //! container (`obj.attr["k"].append(v)`) and do not answer whether a write constructs its
 //! object; a contract trial, which declares the contracts, sees those.
 
+use crate::eff_rules::reads_environment;
 use crate::mut_rules::binds_receiver;
 use heki_ast::Span;
 use heki_effect::{
     BLOCKING_EFFECTS, EffectSummary, FuncKey, ProjectDecls, ProjectIndex, initializes_own_self,
 };
+use heki_kb::EffectiveEcosystemKb;
 use rustc_hash::FxHashSet;
 use serde::Serialize;
 use std::collections::BTreeMap;
@@ -83,6 +86,10 @@ pub struct ModuleUse<'i> {
     pub functions: Vec<&'i FuncKey>,
     /// The functions reaching a blocking effect (`effect-boundaries`' `blocking`), sorted.
     pub blocking: Vec<&'i FuncKey>,
+    /// The functions reaching a read of the environment that a boundary forbidding
+    /// `reads-environment` reports, sorted, the module body (`<module>`) among them when it
+    /// reaches one as the module is imported.
+    pub environment: Vec<&'i FuncKey>,
     /// The functions reaching code heki does not see, sorted.
     pub unseen: Vec<&'i FuncKey>,
 }
@@ -116,14 +123,23 @@ struct Gathered<'i> {
 }
 
 impl<'i> Census<'i> {
-    /// The census of `index`, whose blind spots (`heki_rules::recommend_facts`) count for
-    /// [`ModuleUse::unseen`] when it has them; `decls` are its declarations.
-    pub fn of(index: &'i ProjectIndex, decls: &ProjectDecls) -> Self {
+    /// The census of `index`, whose blind spots and reads of the environment
+    /// (`heki_rules::recommend_facts`) count for [`ModuleUse::unseen`] and
+    /// [`ModuleUse::environment`] when it has them, judged by the catalog `kb`; `decls` are its
+    /// declarations.
+    pub fn of(index: &'i ProjectIndex, decls: &ProjectDecls, kb: &EffectiveEcosystemKb) -> Self {
         let mut attributes: BTreeMap<(&str, &str), Gathered<'_>> = BTreeMap::new();
         let mut classes: BTreeMap<&str, FxHashSet<&str>> = BTreeMap::new();
         let mut modules: BTreeMap<&str, ModuleUse<'_>> = BTreeMap::new();
         let blocking: FxHashSet<_> = BLOCKING_EFFECTS.iter().collect();
         let unseen = index.reaching_blind_spots();
+        let environment = index.functions_reaching("reaching_environment", |func| {
+            (index.file_of(func))
+                .and_then(|path| index.files[path].external_accesses.get(func))
+                .is_some_and(|accesses| {
+                    (accesses.iter()).any(|a| reads_environment(kb, a, false).is_some())
+                })
+        });
         let mut files: Vec<_> = index.files.values().collect();
         // A module's implementation before its stub: the module's entry shows the first.
         files.sort_by_key(|f| (&f.module_name, heki_effect::is_stub(&f.path), &f.path));
@@ -147,12 +163,16 @@ impl<'i> Census<'i> {
                 path,
                 functions: Vec::new(),
                 blocking: Vec::new(),
+                environment: Vec::new(),
                 unseen: Vec::new(),
             });
             for &(function, local) in &functions {
                 let binds = decls.function_decl(function).is_some_and(binds_receiver);
                 let at = (module, path, function, binds);
                 gather(index, &mut attributes, &mut classes, at, local);
+                if environment.contains(function) {
+                    census.environment.push(function);
+                }
                 if function.qualname == "<module>" {
                     continue;
                 }
@@ -198,6 +218,7 @@ impl<'i> Census<'i> {
                 .map(|mut m| {
                     m.functions.sort_unstable();
                     m.blocking.sort_unstable();
+                    m.environment.sort_unstable();
                     m.unseen.sort_unstable();
                     m
                 })
@@ -254,9 +275,9 @@ fn gather<'i>(
         let gathered = attributes.entry((class, site.attr.as_str())).or_default();
         if initializes_own_instance(function, local, class, site.obj_params) {
             match gathered.initializers.get_mut(function) {
-                Some(a) => add(a, site.span, site.obj_params),
+                Some(a) => add(a, site.place.span, site.obj_params),
                 None => {
-                    let first = access(function, site.span, site.obj_params);
+                    let first = access(function, site.place.span, site.obj_params);
                     gathered.initializers.insert(function, first);
                 }
             }
@@ -265,10 +286,10 @@ fn gather<'i>(
         // A local summary holds no `IndirectHelper` site: propagation makes those.
         let rebinds = site.kind.rebinds();
         let in_place = !rebinds;
-        let owner = index.owner_at(function, site.span);
+        let owner = index.owner_at(function, site.place.span);
         match gathered.writers.get_mut(owner) {
             Some(w) => {
-                add(&mut w.accesses, site.span, site.obj_params);
+                add(&mut w.accesses, site.place.span, site.obj_params);
                 w.rebinds |= rebinds;
                 w.in_place |= in_place;
                 w.fresh &= site.fresh;
@@ -277,7 +298,7 @@ fn gather<'i>(
                 gathered.writers.insert(
                     owner,
                     Writes {
-                        accesses: access(owner, site.span, site.obj_params),
+                        accesses: access(owner, site.place.span, site.obj_params),
                         rebinds,
                         in_place,
                         fresh: site.fresh,

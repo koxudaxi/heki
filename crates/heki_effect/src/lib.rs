@@ -113,7 +113,7 @@ pub use resolver::{
 };
 pub use summary::BLOCKING_EFFECTS;
 
-use heki_ast::Span;
+use heki_ast::{Place, Span};
 use heki_ir::ModuleIr;
 use heki_kb::{EffectiveEcosystemKb, EffectiveSoundnessKb, ExecEffectKind};
 use heki_semantic::SemanticModel;
@@ -708,10 +708,9 @@ pub struct TypedFieldWriteSite {
     pub class_qualname: String,
     pub attr: String,
     pub kind: WriteKind,
-    /// Span of the write (or of the helper call for `IndirectHelper`) in the file of the
-    /// function that performs it: the summary owner when `via_chain` is empty, else the
-    /// last hop's callee.
-    pub span: Span,
+    /// The write, or for `IndirectHelper` the call of the helper, in the file of the function
+    /// that makes it.
+    pub place: Place,
     pub via_chain: SharedChain,
     /// Parameters of the summary owner the written object may be, as itself (bit 0: a
     /// method's own `self`), mapped through every hop. Empty for an object that is no
@@ -2435,7 +2434,7 @@ impl EffectSummary {
             .typed_field_write_sites
             .into_iter()
             .map(|mut site| {
-                site.span = Span { start: 0, end: 0 };
+                site.place.span = Span { start: 0, end: 0 };
                 zero_hop_spans(&mut site.via_chain);
                 site
             })
@@ -2536,7 +2535,7 @@ impl EffectSummary {
             .into_iter()
             .map(|mut w| {
                 w.span = Span { start: 0, end: 0 };
-                w.origin = Span { start: 0, end: 0 };
+                w.origin.span = Span { start: 0, end: 0 };
                 zero_hop_spans(&mut w.via_chain);
                 w
             })
@@ -3692,7 +3691,8 @@ pub struct FileSummary {
     pub cache_flows: FxHashMap<FuncKey, Vec<CacheFlow>>,
     /// What each function of the file accesses outside the project that a contract names, in
     /// its own body and in the class bodies it runs (local, IR-free; empty unless a contract
-    /// names such an access, [`Contracts::external_call`]).
+    /// names such an access, [`Contracts::external_call`], or [`OptInFacts::environment`] keeps
+    /// the reads of the environment).
     #[serde(default, skip_serializing_if = "FxHashMap::is_empty")]
     pub external_accesses: FxHashMap<FuncKey, Vec<ExternalAccess>>,
     /// The calls each function of the file makes that heki binds to no project function or
@@ -4421,11 +4421,16 @@ pub struct OptInFacts {
     /// [`OptInTables::slot_stores`], which `heki inspect` lists and `heki recommend`'s offer
     /// for an `Any` slot reads ([`slots`]).
     pub slot_classes: bool,
+    /// The calls and reads the catalog tags as reads of the environment
+    /// (`EcosystemEntry::environment_access`) in [`FileSummary::external_accesses`], also when
+    /// no contract names them: the facts `heki recommend`'s boundaries forbidding
+    /// `reads-environment` are drawn from.
+    pub environment: bool,
 }
 
 impl OptInFacts {
-    /// Every opt-in fact a rule or `heki inspect` reads. The blind spots, which neither reads,
-    /// are left out, and so are the registration facts, which summary snapshots do not record,
+    /// Every opt-in fact a rule or `heki inspect` reads. The blind spots and the environment
+    /// reads no contract names, which neither reads, are left out, and so are the registration facts, which summary snapshots do not record,
     /// and the class owners, which an index holds only for contracts naming owners.
     pub const ALL: Self = Self {
         return_origins: true,
@@ -4453,6 +4458,7 @@ impl OptInFacts {
         raises: true,
         raise_effects: true,
         slot_classes: true,
+        environment: false,
     };
 
     /// Whether the summaries keep the effect `e` of the catalog calls and declared functions:

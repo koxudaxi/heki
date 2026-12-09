@@ -25,6 +25,7 @@ use crate::mut_rules::{contract_places, decorated_for, mode, reports_unresolved}
 use crate::patterns::PartIndex;
 use crate::{CheckContext, GLOB_CHARACTERS, NamePart, RuleConfigError, RuleSelection};
 use heki_diagnostics::{ContractEntry, Diagnostic, RelatedLocation};
+use heki_effect::code_kind::CodeKind;
 use heki_effect::imports::{
     ChainStep, ImportForm, ImportGraph, ImportSite, ImportTargets, ModuleRef, Named, ReadTime,
     Target, Timing, path_cuts,
@@ -1159,6 +1160,26 @@ pub(crate) fn project_graph<'a>(cx: &CheckContext<'a>) -> ImportGraph<'a> {
     ImportGraph::with_targets(cx.index.files.values(), &import_targets(cx).0)
 }
 
+/// By module id of `graph`, whether the module is package code.
+pub(crate) fn package_modules(cx: &CheckContext<'_>, graph: &ImportGraph<'_>) -> Vec<bool> {
+    (0..graph.module_count())
+        .map(|m| {
+            let name = graph.name(ModuleRef::Project(m));
+            cx.code_kind(graph.path(m), name) == CodeKind::Package
+        })
+        .collect()
+}
+
+/// Whether code of the package (`packaged`, [`package_modules`], or for `IMP102` in an
+/// application the modules whose names the project's imports fix), or of a project module it
+/// may import, may load modules in ways `graph` does not follow, or switch its imports to lazy
+/// ones: premise "No dynamic loading" open. Past the budget of the walk, it may.
+pub(crate) fn package_loads_dynamically(graph: &ImportGraph<'_>, packaged: &[bool]) -> bool {
+    let package = (0..graph.module_count()).filter(|&m| packaged[m as usize]);
+    let budget = graph.budget("import_dynamic_loading");
+    (graph.may_load_dynamically(package, &budget)).open_means(true)
+}
+
 fn import_targets<'a>(cx: &CheckContext<'a>) -> &'a KeptTargets {
     (cx.shared_tables().import_targets)
         .get()
@@ -1170,7 +1191,7 @@ fn import_targets<'a>(cx: &CheckContext<'a>) -> &'a KeptTargets {
 /// reads. `kept`: the checks of the state record what they read, and an `import-boundaries`
 /// contract walking imports takes what resolving them read as the check's own.
 pub(crate) fn prepare_import_targets(cx: &CheckContext<'_>, kept: bool) {
-    if ["IMP101", "IMP102", "IMP302"]
+    if ["IMP101", "IMP102", "IMP104", "IMP302"]
         .iter()
         .any(|code| cx.selection.is_enabled(code))
         || walks_imports(cx.config, cx.selection)
