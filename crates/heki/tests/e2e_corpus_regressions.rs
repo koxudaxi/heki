@@ -1243,6 +1243,194 @@ fn loops_that_go_round_on_none_from_a_failed_attempt_are_retries() {
     );
 }
 
+const RETRIES_ON_AN_AWAITED_ATTEMPT: &str = r#"import sqlite3
+
+import httpx
+
+
+class RetryRequest(Exception):
+    pass
+
+
+def prepare() -> httpx.Client:
+    return httpx.Client()
+
+
+async def next_attempt() -> httpx.Client | None:
+    try:
+        return prepare()
+    except RetryRequest:
+        return None
+
+
+async def maybe_attempt(url: str) -> httpx.Client | None:
+    if not url:
+        return None
+    return prepare()
+
+
+def on_error(path: str, exc: Exception) -> None:
+    conn = sqlite3.connect(path)
+    conn.execute("INSERT INTO errors VALUES (?)", (str(exc),))
+
+
+async def open_stream(url: str, path: str) -> bytes:
+    while True:
+        if (client := await next_attempt()) is None:
+            continue
+        try:
+            return client.get(url).content
+        except httpx.HTTPError as exc:
+            on_error(path, exc)
+            continue
+
+
+async def open_stream_assigned(url: str, path: str) -> bytes:
+    while True:
+        client = await next_attempt()
+        if client is None:
+            continue
+        try:
+            return client.get(url).content
+        except httpx.HTTPError as exc:
+            on_error(path, exc)
+            continue
+
+
+async def open_unless_empty(url: str, path: str) -> bytes:
+    while True:
+        if (client := await maybe_attempt(url)) is None:
+            continue
+        try:
+            return client.get(url).content
+        except httpx.HTTPError as exc:
+            on_error(path, exc)
+            continue
+
+
+async def fetch_each(urls: list[str], path: str) -> None:
+    for url in urls:
+        client = await next_attempt()
+        if client is None:
+            on_error(path, RetryRequest())
+            continue
+        client.get(url)
+"#;
+
+#[test]
+fn loops_that_go_round_on_none_from_an_awaited_failed_attempt_are_retries() {
+    // Not reported: a loop that goes round on the `None` an awaited coroutine function returns
+    // only from an `except` clause of its own, tested in a walrus or after an assignment.
+    // Reported: an awaited coroutine function that returns `None` on a normal path, and such a
+    // loop over data.
+    assert_reports(
+        "reg_retries_on_an_awaited_failed_attempt",
+        RETRIES_ON_AN_AWAITED_ATTEMPT,
+        "EFF102,EFF103",
+        &[
+            ("open_unless_empty", "EFF102"),
+            ("open_unless_empty", "EFF102"),
+            ("open_unless_empty", "EFF103 [heuristic]"),
+            ("fetch_each", "EFF102"),
+            ("fetch_each", "EFF102"),
+            ("fetch_each", "EFF103 [heuristic]"),
+        ],
+    );
+}
+
+const HOOKS_PER_ITEM: &str = r#"import sqlite3
+
+
+class Capability:
+    def after_run(self, conn: sqlite3.Connection, result: int) -> int:
+        return result
+
+
+class Persistence(Capability):
+    def after_run(self, conn: sqlite3.Connection, result: int) -> int:
+        conn.execute("INSERT INTO runs VALUES (?)", (result,))
+        return result
+
+
+class Counter(Capability):
+    def after_run(self, conn: sqlite3.Connection, result: int) -> int:
+        return result + 1
+
+
+class Combined(Capability):
+    def __init__(self, capabilities: list[Capability]) -> None:
+        self.capabilities = capabilities
+
+    def after_run(self, conn: sqlite3.Connection, result: int) -> int:
+        for capability in self.capabilities:
+            result = capability.after_run(conn, result)
+        return result
+
+
+def run_named(conn: sqlite3.Connection, named: dict[str, Capability], result: int) -> int:
+    for _, capability in named.items():
+        result = capability.after_run(conn, result)
+    return result
+
+
+def run_each(conn: sqlite3.Connection, capability: Capability, results: list[int]) -> None:
+    for result in results:
+        capability.after_run(conn, result)
+
+
+class Recorder:
+    def record(self, conn: sqlite3.Connection, row: int) -> None:
+        conn.execute("INSERT INTO rows VALUES (?)", (row,))
+
+
+class Silent(Recorder):
+    def record(self, conn: sqlite3.Connection, row: int) -> None:
+        pass
+
+
+def record_all(conn: sqlite3.Connection, recorders: list[Recorder], row: int) -> None:
+    for recorder in recorders:
+        recorder.record(conn, row)
+
+
+class Backend:
+    def write(self, conn: sqlite3.Connection, row: int) -> None:
+        raise NotImplementedError
+
+
+class SqlBackend(Backend):
+    def write(self, conn: sqlite3.Connection, row: int) -> None:
+        conn.execute("INSERT INTO a VALUES (?)", (row,))
+
+
+class LogBackend(Backend):
+    def write(self, conn: sqlite3.Connection, row: int) -> None:
+        conn.execute("INSERT INTO log VALUES (?)", (row,))
+
+
+def write_all(conn: sqlite3.Connection, backends: list[Backend], row: int) -> None:
+    for backend in backends:
+        backend.write(conn, row)
+"#;
+
+#[test]
+fn a_hook_called_on_each_item_runs_the_items_own_implementation() {
+    // Not reported: a loop calling a method on each of its items (or on a part of each item it
+    // unpacks) where only some overrides of subclasses query, while the declared class's own
+    // implementation does not. Reported: the same call on an object that stays the same across
+    // the loop, a declared class whose own implementation queries, and every override querying.
+    assert_reports(
+        "reg_hooks_per_item",
+        HOOKS_PER_ITEM,
+        "EFF102,EFF103",
+        &[
+            ("run_each", "EFF103 [heuristic]"),
+            ("record_all", "EFF103 [heuristic]"),
+            ("write_all", "EFF103"),
+        ],
+    );
+}
+
 // ======================================================================== fix quality
 
 const R15_NO_IMPORT: &str = "\"\"\"A module without imports.\"\"\"\n\n\ndef bfs(start, children):\n    queue = [1]\n    order = []\n    while queue:\n        node = queue.pop(0)\n        order.append(node)\n        if node < 4:\n            queue.append(node + 1)\n    return order\n\n\nprint(bfs(1, lambda n: [n + 1] if n < 4 else []))\n";

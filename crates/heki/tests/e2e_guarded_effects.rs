@@ -3010,6 +3010,126 @@ fn a_returned_class_decides_isinstance_tests() {
     );
 }
 
+/// A callee that makes a client only when its parameter is not an instance of `Model`, reached
+/// with the caller's own parameter annotated `Model` or a subclass (R2), and with `self` of a
+/// subclass. Reported: a parameter whose annotation also admits a string or `None` (also through
+/// a `None` default) or names an unrelated class, a test of a class the annotation does not name
+/// (a subclass may derive from both), and values typed `Model` that may be `None`: a call's
+/// `Optional` result, an item of a `list[Optional[Model]]`, a construction joined with `None`.
+const ANNOTATED_MODELS: &str = r#"import sqlite3
+from typing import Optional
+
+
+class Model:
+    pass
+
+
+class Other:
+    pass
+
+
+class SqlModel(Model):
+    def __init__(self, path: str) -> None:
+        self.conn = sqlite3.connect(path)
+
+
+def infer_model(model: Model | str | None) -> Model:
+    if isinstance(model, Model):
+        return model
+    return SqlModel(model or "default.db")
+
+
+def infer_unless_text(model: Model | str) -> Model:
+    if not isinstance(model, str):
+        return model
+    return SqlModel(model)
+
+
+class Wrapper(Model):
+    def __init__(self, wrapped: Model | str | None) -> None:
+        self.wrapped = infer_model(wrapped)
+
+    def again(self) -> Model:
+        return infer_model(self)
+
+
+class Judging(Wrapper):
+    pass
+
+
+def wrap(model: Model) -> Model:
+    return Judging(model)
+
+
+def wrap_sql(model: SqlModel) -> Model:
+    return Wrapper(model)
+
+
+def wrap_any(model: Model | str) -> Model:
+    return Wrapper(model)
+
+
+def wrap_optional(model: Optional[Model]) -> Model:
+    return infer_model(model)
+
+
+def wrap_default(model: Model = None) -> Model:
+    return infer_model(model)
+
+
+def wrap_other(model: Other) -> Model:
+    return infer_model(model)
+
+
+def wrap_kept(model: Model) -> Model:
+    return infer_unless_text(model)
+
+
+def find(name: str) -> Optional[Model]:
+    return None
+
+
+def wrap_all(
+    models: list[Model],
+    sqls: list[SqlModel],
+    wrappers: list[Wrapper],
+    mixed: list[Model | str],
+    maybe: list[Optional[Model]],
+    others: list[Other],
+    names: list[str],
+    flag: bool,
+) -> None:
+    for model in models:
+        wrap(model)
+        wrap_kept(model)  # EFF102
+    for sql in sqls:
+        wrap_sql(sql)
+    for wrapper in wrappers:
+        wrapper.again()
+    for item in mixed:
+        wrap_any(item)  # EFF102
+    for m in maybe:
+        wrap_optional(m)  # EFF102
+        infer_model(m)  # EFF102
+    for name in names:
+        wrap_default()  # EFF102
+        infer_model(find(name))  # EFF102
+        built = Model() if flag else None
+        infer_model(built)  # EFF102
+    for other in others:
+        wrap_other(other)  # EFF102
+"#;
+
+#[test]
+fn an_argument_of_the_tested_class_decides_isinstance_tests() {
+    check_marks(
+        "guards_annotated_class",
+        &[("pkg/__init__.py", ""), ("pkg/models.py", ANNOTATED_MODELS)],
+        &[],
+        &["EFF102"],
+    );
+}
+
 /// The guards of a callee in another module reach its callers through the index.
 #[test]
 fn guards_cross_modules() {

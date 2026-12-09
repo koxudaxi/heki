@@ -562,8 +562,16 @@ pub(crate) fn eff102_103(
                 });
                 // The shortest chain of an effect of `kind` that some data-sized loop runs on
                 // every iteration, the builtin whose loop over its items does, and the call site
-                // the chain starts at.
+                // the chain starts at. A call on a loop's item that has the effect only through
+                // some overrides of subclasses has it only on the items of those subclasses.
                 let per_iteration = |kind: ExecEffectKind| {
+                    let has = |site: &CallSite, bc: &BoundCallee| {
+                        effects.iter().any(|(o, s)| {
+                            std::ptr::eq(*s, site)
+                                && o.effect == kind
+                                && o.callee.as_ref() == Some(&bc.callee)
+                        })
+                    };
                     effects
                         .iter()
                         .filter(|(e, _)| e.effect == kind)
@@ -572,7 +580,8 @@ pub(crate) fn eff102_103(
                             let items = per_item
                                 .filter(|p| sizes.items_data_sized(inst, &p.items))
                                 .map_or(0, |_| per_item_bit(depth));
-                            let repeated = (around | items) & !e.once_loops;
+                            let some_items = site.some_items_loops(|bc| has(site, bc));
+                            let repeated = (around | items) & !e.once_loops & !some_items;
                             let by = per_item.filter(|_| repeated & items != 0);
                             (repeated != 0).then_some((e.chain.as_slice(), Repeats(by), *site))
                         })

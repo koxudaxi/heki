@@ -283,6 +283,11 @@ const BUF_DEFAULT_USE: &str =
 // A guard the class a function returns decides (`EFF101`): a function in another module returns
 // a string, then a tuple display, which decides the reader's `isinstance` test, then a string again.
 const RET_DEPS: &str = "def sources():\n    return \"https://example.com\"\n";
+// A function in another module makes a client unless its parameter is an instance of `Base`,
+// called with a parameter annotated `Model` (`ArgBinding::param_class`): it decides the test
+// while `Model` derives from `Base` in that module.
+const INFER_MODELS: &str = "import sqlite3\n\n\nclass Base:\n    pass\n\n\nclass Model(Base):\n    pass\n\n\nclass SqlModel(Base):\n    def __init__(self, path: str) -> None:\n        self.conn = sqlite3.connect(path)\n\n\ndef infer_model(model: Base | str) -> Base:\n    if isinstance(model, Base):\n        return model\n    return SqlModel(model)\n";
+const INFER_USE: &str = "from pkg.infer_models import Model, infer_model\n\n\ndef wrap(model: Model) -> object:\n    return infer_model(model)\n\n\ndef wrap_all(models: list[Model]) -> None:\n    for model in models:\n        wrap(model)\n";
 const RET_USE: &str = "from urllib.request import urlopen\n\nfrom pkg.ret_deps import sources\n\n\ndef read_all(src):\n    if isinstance(src, (list, tuple)):\n        return list(src)\n    return urlopen(src).read()\n\n\nasync def load():\n    return read_all(sources())\n";
 
 // Contracts: private helpers writing / reading guarded attributes report themselves without
@@ -619,6 +624,18 @@ const WORKER_VIEW: &str = "from pkg.worker_ops import load\n\n\nasync def load_a
 const RETRY_ATTEMPT: &str = "import httpx\n\n\ndef next_attempt(ready: bool) -> httpx.Client | None:\n    try:\n        return httpx.Client()\n    except ValueError:\n        return None\n";
 const RETRY_ATTEMPT_UNREADY: &str = "import httpx\n\n\ndef next_attempt(ready: bool) -> httpx.Client | None:\n    if not ready:\n        return None\n    return httpx.Client()\n";
 const RETRY_LOOP: &str = "from pkg.retry_attempt import next_attempt\n\n\ndef open_stream(url: str) -> bytes:\n    while True:\n        if (client := next_attempt(True)) is None:\n            continue\n        return client.get(url).content\n";
+// The same loop awaiting a coroutine function of another module (`FunctionDecl::is_async`): what
+// `await` gives is what the function returns.
+const ARETRY_ATTEMPT: &str = "import httpx\n\n\nasync def next_attempt(ready: bool) -> httpx.Client | None:\n    try:\n        return httpx.Client()\n    except ValueError:\n        return None\n";
+const ARETRY_ATTEMPT_UNREADY: &str = "import httpx\n\n\nasync def next_attempt(ready: bool) -> httpx.Client | None:\n    if not ready:\n        return None\n    return httpx.Client()\n";
+const ARETRY_LOOP: &str = "from pkg.aretry_attempt import next_attempt\n\n\nasync def open_stream(url: str) -> bytes:\n    while True:\n        if (client := await next_attempt(True)) is None:\n            continue\n        return client.get(url).content\n";
+// A loop calling a hook on each item, the item's class in one module and its overrides in two
+// others (`Dispatch::item_overrides`): each item runs its own class's implementation, so the
+// loop queries per iteration only when the class's own implementation or every override does.
+const HOOK_BASE: &str = "import sqlite3\n\n\nclass Capability:\n    def after_run(self, conn: sqlite3.Connection, result: int) -> int:\n        return result\n";
+const HOOK_STORE: &str = "import sqlite3\n\nfrom pkg.hook_base import Capability\n\n\nclass Persistence(Capability):\n    def after_run(self, conn: sqlite3.Connection, result: int) -> int:\n        conn.execute(\"INSERT INTO runs VALUES (?)\", (result,))\n        return result\n";
+const HOOK_COUNT: &str = "import sqlite3\n\nfrom pkg.hook_base import Capability\n\n\nclass Counter(Capability):\n    def after_run(self, conn: sqlite3.Connection, result: int) -> int:\n        return result + 1\n";
+const HOOK_LOOP: &str = "import sqlite3\n\nfrom pkg.hook_base import Capability\n\n\ndef run_all(conn: sqlite3.Connection, capabilities: list[Capability], result: int) -> int:\n    for capability in capabilities:\n        result = capability.after_run(conn, result)\n    return result\n";
 const RANK_KEY: &str =
     "from sqlalchemy.orm import Session\n\n\ndef rank(session: Session, i):\n    return i\n";
 const RANK_USER: &str = "from functools import partial\n\nfrom pkg.rank_key import rank\n\n\ndef ordered(session, ids):\n    return sorted(ids, key=partial(rank, session))\n";
@@ -7653,6 +7670,65 @@ fn steps_body_runs() -> Vec<Step> {
             vec![save("pkg/retry_attempt.py", RETRY_ATTEMPT)],
         )
         .absent(&[("pkg/retry_loop.py", "EFF102")]),
+        Step::new(
+            "a loop goes round on the None an awaited coroutine function of another module returns from its except",
+            vec![
+                Action::Create("pkg/aretry_attempt.py", ARETRY_ATTEMPT.to_owned()),
+                Action::Create("pkg/aretry_loop.py", ARETRY_LOOP.to_owned()),
+            ],
+        )
+        .absent(&[("pkg/aretry_loop.py", "EFF102")]),
+        Step::new(
+            "the coroutine function returns None on a normal path instead",
+            vec![save("pkg/aretry_attempt.py", ARETRY_ATTEMPT_UNREADY)],
+        )
+        .present(&[("pkg/aretry_loop.py", "EFF102")]),
+        Step::new(
+            "the coroutine function returns None from its except again",
+            vec![save("pkg/aretry_attempt.py", ARETRY_ATTEMPT)],
+        )
+        .absent(&[("pkg/aretry_loop.py", "EFF102")]),
+        Step::new(
+            "a loop calls a hook on each item, which one override in another module queries in",
+            vec![
+                Action::Create("pkg/hook_base.py", HOOK_BASE.to_owned()),
+                Action::Create("pkg/hook_store.py", HOOK_STORE.to_owned()),
+                Action::Create("pkg/hook_count.py", HOOK_COUNT.to_owned()),
+                Action::Create("pkg/hook_loop.py", HOOK_LOOP.to_owned()),
+            ],
+        )
+        .absent(&[("pkg/hook_loop.py", "EFF103 [heuristic]")]),
+        Step::new(
+            "the other override queries too",
+            vec![Action::Save(
+                "pkg/hook_count.py",
+                HOOK_STORE
+                    .replace("Persistence", "Counter")
+                    .replace("runs", "counts"),
+            )],
+        )
+        .present(&[("pkg/hook_loop.py", "EFF103 [heuristic]")]),
+        Step::new(
+            "the other override stops querying",
+            vec![save("pkg/hook_count.py", HOOK_COUNT)],
+        )
+        .absent(&[("pkg/hook_loop.py", "EFF103 [heuristic]")]),
+        Step::new(
+            "the item's class queries in its own implementation",
+            vec![Action::Save(
+                "pkg/hook_base.py",
+                HOOK_BASE.replace(
+                    "        return result\n",
+                    "        conn.execute(\"SELECT 1\")\n        return result\n",
+                ),
+            )],
+        )
+        .present(&[("pkg/hook_loop.py", "EFF103 [heuristic]")]),
+        Step::new(
+            "the item's class stops querying",
+            vec![save("pkg/hook_base.py", HOOK_BASE)],
+        )
+        .absent(&[("pkg/hook_loop.py", "EFF103 [heuristic]")]),
         // A function a builtin calls once per item: its caller is re-checked when the
         // function in another module starts or stops querying.
         Step::new(
@@ -12304,6 +12380,27 @@ fn steps_guarded_effects() -> Vec<Step> {
             vec![save("pkg/ret_deps.py", RET_DEPS)],
         )
         .present(&[("pkg/ret_use.py", "EFF101 [heuristic]")]),
+        Step::new(
+            "a parameter annotated with a class another module derives from the tested class decides the callee's `isinstance` test",
+            vec![
+                Action::Create("pkg/infer_models.py", INFER_MODELS.to_owned()),
+                Action::Create("pkg/infer_use.py", INFER_USE.to_owned()),
+            ],
+        )
+        .absent(&[("pkg/infer_use.py", "EFF102")]),
+        Step::new(
+            "the annotated class no longer derives from the tested class",
+            vec![Action::Save(
+                "pkg/infer_models.py",
+                INFER_MODELS.replace("class Model(Base):", "class Model:"),
+            )],
+        )
+        .present(&[("pkg/infer_use.py", "EFF102")]),
+        Step::new(
+            "the annotated class derives from the tested class again",
+            vec![save("pkg/infer_models.py", INFER_MODELS)],
+        )
+        .absent(&[("pkg/infer_use.py", "EFF102")]),
         Step::new(
             "a helper in another file keeps its connection in a module global",
             vec![save(
