@@ -7613,10 +7613,9 @@ impl ProjectDecls {
         let mut ids: FxHashMap<String, usize> = FxHashMap::default();
         ids.insert(names.borrow()[0].clone(), 0);
         let next = |id: usize, out: &mut Vec<usize>| {
-            let Some(decl) = self.class(&names.borrow()[id]) else {
-                return;
-            };
-            for base in decl.bases.iter().rev() {
+            // Only a project class is expanded (`visit`), so it has a declaration.
+            let class = names.borrow()[id].clone();
+            for base in self.class(&class).iter().flat_map(|d| d.bases.iter().rev()) {
                 let base = self.chase(base, Chase::Reexports);
                 let id = *ids.entry(base).or_insert_with_key(|base| {
                     names.borrow_mut().push(base.clone());
