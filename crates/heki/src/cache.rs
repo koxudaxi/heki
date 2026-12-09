@@ -272,6 +272,7 @@ struct Loaded<'a> {
     declared: &'a Option<heki_env::Declared>,
     build: &'a Option<heki_env::Build>,
     test_files: &'a heki_env::TestFiles,
+    configured: &'a bool,
 }
 
 impl<'a> Loaded<'a> {
@@ -287,6 +288,7 @@ impl<'a> Loaded<'a> {
             declared: &cfg.declared,
             build: &cfg.build,
             test_files: &cfg.test_files,
+            configured: &cfg.configured,
         }
     }
 
@@ -305,12 +307,14 @@ impl<'a> Loaded<'a> {
             declared,
             build,
             test_files,
+            configured,
         } = self;
         let mut key = Hashing::default();
         (src_places, sources).hash(&mut key);
         write!(
             key,
-            "{requires_python:?}|{project_name:?}|{workspaces:?}|{declared:?}|{build:?}|{:?}",
+            "{requires_python:?}|{project_name:?}|{workspaces:?}|{declared:?}|{build:?}|{:?}|\
+             {configured}",
             test_files.settings()
         )
         .expect("hashing a text does not fail");
@@ -2068,6 +2072,7 @@ mod tests {
             declared,
             build,
             test_files,
+            configured,
         } = &loaded;
         read_back.src_places = src_places.to_vec();
         read_back.sources = (*sources).clone();
@@ -2077,6 +2082,7 @@ mod tests {
         read_back.declared = (*declared).clone();
         read_back.build = (*build).clone();
         read_back.test_files = (*test_files).clone();
+        read_back.configured = **configured;
         assert_eq!(
             read_back, cfg,
             "the load fills a field serde skips that `Loaded` does not hold"
@@ -2106,6 +2112,10 @@ mod tests {
         ("output_format", "prints the result"),
         ("color", "prints the result"),
         ("update_baseline", "records the result"),
+        (
+            "no_baseline",
+            "leaves the baseline out, which the key holds",
+        ),
         ("no_cache", "turns the cache off"),
         ("cache_dir", "names the cache folder"),
         ("watch", "keeps no cache"),

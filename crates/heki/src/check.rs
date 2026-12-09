@@ -1683,7 +1683,9 @@ impl ReadBaseline {
 
 impl RunBaseline {
     pub(crate) fn load<C>(args: &CheckArgs, env: &ProjectEnv<C>) -> Result<Self> {
-        let path = baseline_path(&args.analysis, env);
+        let path = (!args.no_baseline)
+            .then(|| baseline_path(&args.analysis, env))
+            .flatten();
         if args.update_baseline && path.is_none() {
             return Err(
                 Problem::new(format!("{} needs a baseline file", recording(args)))
@@ -2091,10 +2093,14 @@ fn report(
         }
         let not_failing = not_failing_hint(&diags, fail_on, baseline_path.is_some())
             .map(|note| notes.dim(note).to_string());
-        let heuristic =
-            heki_rules::heuristic_hint(&Touched::shown(touched, &analyzed.found.withheld));
+        let cfg = &project.env.cfg;
+        let heuristic = heki_rules::heuristic_hint(
+            &Touched::shown(touched, &analyzed.found.withheld),
+            cfg,
+            baseline_path.is_some(),
+        );
         // A file given as a path selects what is shown, as `--touched` does.
-        let next = (passed && baseline_path.is_none() && !project.env.cfg.declares_contracts())
+        let next = (passed && heki_rules::shows_next_steps(cfg, baseline_path.is_some()))
             .then(|| heki_rules::RECOMMEND_HINT.to_owned());
         let lines = [not_failing, heuristic, next].into_iter().flatten();
         // A run that shows nothing prints at most three lines: no blank line sets the notes

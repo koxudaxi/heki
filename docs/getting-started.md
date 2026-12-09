@@ -68,10 +68,14 @@ now, so that only new reports fail. Run it in the project root after `heki check
 $ uvx heki init --contracts high
 heki init in .: Enter takes the answer in capitals.
 Write the configuration to heki.toml (n: the [tool.heki] table of pyproject.toml)? [Y/n]
-heki check reports 3 diagnostic(s) now: record them in a Ratchet baseline, heki-baseline.toml? [Y/n]
+heki check reports 1 diagnostic(s) now: record them in a Ratchet baseline, heki-baseline.toml? [Y/n]
 Set up coding agents (the Agent Skill, AGENTS.md)? [y/N]
 Created heki.toml
-Created heki-baseline.toml (3 entries, 3 diagnostic(s))
+Created heki-baseline.toml (1 entries, 1 diagnostic(s))
+
+heki-baseline.toml records 1 report(s), which heki check no longer shows:
+handler.py:4:5: EFF101 [error] `handler` runs the waiting call `time.sleep` on the event loop
+`heki check --no-baseline` shows them.
 
 heki.toml enables the 1 contract(s) the code keeps with high confidence (1 write-owners), with `fail = true`: heki check fails on a change that breaks one. Look over them before you commit heki.toml.
 heki recommend found 1 exact type suggestion group(s): `heki recommend --focus types --diff | git apply` adds the annotations (heki init changes no Python file).
@@ -95,16 +99,19 @@ when that takes more than a second), and writes:
   from `requires-python`.
 - With `--contracts high` (experimental), every contract `heki recommend` marks ready, enabled
   with its `message` and `fail = true`. These are the contracts the code keeps with high
-  confidence. When `heki recommend` names them under source roots it proposes, `src` is enabled
-  with them, and the baseline holds what `heki check` reports with it.
+  confidence. When one of them names a module by the name the source roots `heki recommend`
+  proposes give it, `src` is enabled with them. Otherwise `src` stays commented out with the
+  other keys. The baseline holds what `heki check` reports with the configuration written.
 - The other keys `heki recommend` proposes (experimental), commented out, with the first three
   contracts of each kind: `heki check` reports what it reported before until you remove the `#`
   of a key. `--no-recommend` leaves them out, and skips `heki recommend`, the slower analysis.
 - `heki-baseline.toml` and the `baseline` key, when `heki check` reports something now, so that
-  only new reports fail. A file that does not parse or decode is listed in the summary as one to
-  repair and stays checked: `heki check` reports it (`invalid-syntax`), and the baseline records
-  that report. With `--exclude-unparseable` (or `y` at the question), `heki init` names these
-  files in `extend-exclude` instead, for data that is broken on purpose. It finds them with
+  only new reports fail. The summary lists the reports it records once, those that fail a run
+  first, up to ten and a count of the rest. `heki check --no-baseline` shows them all. A file
+  that does not parse or decode is listed in the summary as one to repair and stays checked:
+  `heki check` reports it (`invalid-syntax`), and the baseline records that report. With
+  `--exclude-unparseable` (or `y` at the question), `heki init` names these files in
+  `extend-exclude` instead, for data that is broken on purpose. It finds them with
   `--no-recommend --no-baseline` too, and lists them by their paths.
 - When you set up the coding agents, the [Agent Skill](coding-agents.md#agent-skill-experimental)
   (experimental) for Claude Code or Codex, and a short heki section in `AGENTS.md` and
@@ -119,8 +126,8 @@ them commented out:
 Enable the 1 contract(s) the code keeps with high confidence (1 write-owners), so that heki check fails on a change that breaks one? [y/N]
 ```
 
-It is asked only when `heki recommend` found such a contract. When it proposes `src` too, the
-question names it, as `src` is enabled with them. `--contracts high` answers it with yes, and
+It is asked only when `heki recommend` found such a contract. When one of them needs the `src`
+it proposes, the question names it, as `src` is enabled with them. `--contracts high` answers it with yes, and
 `--contracts commented` with no. After a no, the summary names `heki init --force --contracts high`,
 which writes them enabled. When there is none, `--contracts high` enables nothing, and the summary
 says so.
@@ -138,13 +145,15 @@ only as `--skill` and `--agents-md` say:
 ```console
 $ heki init --yes --contracts high
 $ heki init --yes --dry-run
-$ heki init --yes --skill claude-code --agents-md
+$ heki init --yes --agents-md --skill claude-code
 $ heki init --config pyproject.toml --no-recommend --no-baseline
 ```
 
 When the standard input is not a terminal, as in CI or a coding agent's shell, a question no
-option answers stops the run at once with exit code 2. The [CLI reference](cli-reference.md#heki-init)
-lists the options.
+option answers stops the run at once with exit code 2. Its help names the command for a coding
+agent's shell, `heki init --yes --agents-md --skill claude-code` (`--skill codex` for Codex), as
+the default answers set up no agent. The [CLI reference](cli-reference.md#heki-init) lists the
+options.
 
 For completion and checking of `heki.toml` in an editor that reads JSON Schema, put
 `#:schema https://heki.koxudaxi.dev/schemas/config-1.json` on the first line of the file (Taplo and
@@ -156,7 +165,7 @@ Even Better TOML read it). The schema lists every key with its default.
 each. It analyzes the project as `heki check` does and says which parameter types
 and contracts the code already keeps, which rules would report here, and what heki could not
 see, with the keys to add to `[tool.heki]`. It writes no file. A run of `heki check` that shows nothing
-starts with what it checked (the files, and the kinds of bugs its rules look for), and on a project without contracts or a baseline it ends with a line that points to
+starts with what it checked (the files, and the kinds of bugs its rules look for), and on a project without a heki configuration or a baseline it ends with a line that points to
 `heki recommend`. On the
 [sample service](https://github.com/koxudaxi/heki/tree/main/tests/sample_service) in heki's
 tests:
@@ -329,7 +338,7 @@ $ heki check --output-format json
 | ------ | ------ |
 | `full` (default, `github` in GitHub Actions) | each diagnostic with its source line, call chain, and help |
 | `concise` | one line per diagnostic: the message, without the help |
-| `json` | every field: also the help, the evidence, the blocker that stops a fix, and the fix edits ([fields](coding-agents.md#after-an-edit-heki-check)) |
+| `json` | every field: also the help, the evidence, the blocker that stops a fix, and the fix edits ([fields](coding-agents.md#before-finishing-heki-check)) |
 | `github` | GitHub Actions annotations with the message ([CI](adoption.md#continuous-integration)) |
 | `sarif` | the message, the location, the call chain, and the help (`properties.help`), for code-scanning dashboards (no evidence or blocker) |
 

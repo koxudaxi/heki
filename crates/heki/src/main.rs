@@ -308,6 +308,10 @@ struct CheckArgs {
     /// files the paths leave out stay as they are.
     #[arg(long)]
     update_baseline: bool,
+    /// Compare with no Ratchet baseline, not the one the configuration names either: the run
+    /// shows and judges every report, those the baseline records among them.
+    #[arg(long, conflicts_with_all = ["baseline", "update_baseline", "watch"])]
+    no_baseline: bool,
     #[command(flatten)]
     cache: CacheArgs,
     /// Watch the directories given for file changes and re-run incrementally.
@@ -375,6 +379,7 @@ impl CheckArgs {
             output_format,
             color: args.color.color,
             update_baseline: true,
+            no_baseline: false,
             cache: args.cache,
             watch: false,
             generate_prompt: None,
@@ -661,10 +666,11 @@ struct InitArgs {
     no_recommend: bool,
     /// Experimental: `high` writes the contracts `heki recommend` finds the code keeps with high
     /// confidence enabled, with their `message` and `fail = true`, so that `heki check` fails on
-    /// a change that breaks one, and the other keys commented out. When `heki recommend` names
-    /// them under source roots it proposes, `src` is enabled with them, and the baseline is of
-    /// what `heki check` reports with it. `commented` (the default answer) comments them out too.
-    /// Without it, `heki init` asks when there are such contracts.
+    /// a change that breaks one, and the other keys commented out. When one of them names a
+    /// module by the name the source roots `heki recommend` proposes give it, `src` is enabled
+    /// with them, and the baseline is of what `heki check` reports with the configuration
+    /// written. `commented` (the default answer) comments them out too. Without it, `heki init`
+    /// asks when there are such contracts.
     #[arg(
         long,
         value_enum,

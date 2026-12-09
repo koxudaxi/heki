@@ -41,9 +41,9 @@ Shared state written behind its owner's back: stale caches, write-ownership cont
 | MUT202 | [readonly-return-mutation](readonly-return-mutation.md) | Mutating a shared object returned by a declared `readonly-returns` producer, directly or through the functions that return it. | ≈ 📜 |
 | MUT203 | [read-owner-violation](read-owner-violation.md) | Reading a guarded attribute (directly, via alias, `getattr`, or `__dict__`) outside declared `read-owners`. | ≈ 📜 |
 | MUT204 | [call-owner-violation](call-owner-violation.md) | Calling a guarded function or method, or constructing a guarded class (directly, via a bound method, `getattr`, or a helper), outside declared `call-owners`. | ≈ 📜 |
-| MUT205 | [unresolved-guarded-write](unresolved-guarded-write.md) | Strict mode of a `write-owners` contract (`unresolved = "report"`): writing an attribute named like a target on an object of unknown class, or a computed attribute name on a guarded class. | ≈ 📜 |
-| MUT206 | [unresolved-guarded-read](unresolved-guarded-read.md) | Strict mode of a `read-owners` contract (`unresolved = "report"`): reading an attribute named like a target on an object of unknown class. | ≈ 📜 |
-| MUT207 | [unresolved-guarded-call](unresolved-guarded-call.md) | Strict mode of a `call-owners` contract (`unresolved = "report"`): calling a method named like a target on an object of unknown class. | ≈ 📜 |
+| MUT205 | [unresolved-guarded-write](unresolved-guarded-write.md) | Strict mode of a `write-owners` contract (`unresolved = "report"` or `"unique"`): writing an attribute named like a target on an object of unknown class, or a computed attribute name on a guarded class. | ≈ 📜 |
+| MUT206 | [unresolved-guarded-read](unresolved-guarded-read.md) | Strict mode of a `read-owners` contract (`unresolved = "report"` or `"unique"`): reading an attribute named like a target on an object of unknown class. | ≈ 📜 |
+| MUT207 | [unresolved-guarded-call](unresolved-guarded-call.md) | Strict mode of a `call-owners` contract (`unresolved = "report"` or `"unique"`): calling a method named like a target on an object of unknown class. | ≈ 📜 |
 | MUT208 | [write-without-invalidation](write-without-invalidation.md) | Writing a declared `invalidation` target (directly, via alias, or via helper) without reaching one of its invalidators on every path to the function's return. | ≈ 📜 |
 
 ## Execution Effects (EFF)

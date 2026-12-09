@@ -15,6 +15,15 @@ const BLOCKING: &str = "import time\n\nasync def handler():\n    time.sleep(1)\n
 const DOCS: &str = "https://heki.koxudaxi.dev/getting-started/#set-up-a-repository-heki-init";
 const HEADER: &str = "# heki settings: https://heki.koxudaxi.dev/configuration/\n";
 const NEXT: &str = "\nNext: `heki check`, and `heki recommend` for what else fits the project.\n";
+/// The help line of a question left open without a terminal, unless `--skill` or `--agents-md`
+/// is given: the command a coding agent's shell sets heki up with.
+const AGENT_HELP: &str = "  = help: in a coding agent's shell, run `heki init --yes --agents-md \
+    --skill claude-code` (`--skill codex` for Codex): the default answers set up no agent\n";
+/// What the summary says of the report of [`BLOCKING`] in `app.py` that a new baseline records,
+/// after the line of the baseline and a blank line.
+const RECORDED_BLOCKING: &str = "heki-baseline.toml records 1 report(s), which heki check no \
+    longer shows:\napp.py:4:5: EFF101 [error] `handler` runs the waiting call `time.sleep` on the \
+    event loop\n`heki check --no-baseline` shows them.\n";
 /// The last line of the comment above the keys `heki recommend` proposes.
 const PROPOSED_END: &str = "`heki recommend` shows the evidence of each.\n";
 const BEGIN: &str = "<!-- heki:begin -->";
@@ -115,7 +124,7 @@ fn yes_writes_the_configuration_and_a_baseline_of_the_reports_now() {
     assert_eq!(
         stderr,
         format!(
-            "Created heki.toml\nCreated heki-baseline.toml (1 entries, 1 diagnostic(s))\n\nGive heki.toml and heki-baseline.toml an owner in CODEOWNERS (.github/CODEOWNERS), so that a maintainer reviews every change to them.\n{NEXT}"
+            "Created heki.toml\nCreated heki-baseline.toml (1 entries, 1 diagnostic(s))\n\n{RECORDED_BLOCKING}\nGive heki.toml and heki-baseline.toml an owner in CODEOWNERS (.github/CODEOWNERS), so that a maintainer reviews every change to them.\n{NEXT}"
         )
     );
     // The baseline is the one `heki check --update-baseline` writes, and the reports it records
@@ -158,6 +167,129 @@ fn yes_writes_the_configuration_and_a_baseline_of_the_reports_now() {
     assert_eq!(code, 0, "{stderr}");
 }
 
+/// A coding agent's shell has no terminal: `heki init` stops at its first question and names
+/// `--yes`. `--yes` records the reports `heki check` makes now in the baseline, and the summary
+/// lists them once, those that fail a run first, ten of them and a count of the rest, with the
+/// command that shows them all: `heki check --no-baseline`.
+#[test]
+fn the_reports_a_new_baseline_records_are_listed_once() {
+    let p = Project::new("init_recorded_listed");
+    // Eleven exact warnings, then an exact error in the order of the reports.
+    let concat =
+        "def build(items):\n    x = []\n    for i in items:\n        x = x + [i]\n    return x\n";
+    for n in 0..11 {
+        p.write(&format!("a{n:02}.py"), concat);
+    }
+    p.write("z.py", BLOCKING);
+    let (code, _, stderr) = p.heki(&["init", "--no-recommend"]);
+    assert_eq!(code, 2, "{stderr}");
+    assert!(
+        stderr.starts_with(
+            "error: `heki init` needs an answer, and the standard input is not a terminal: "
+        ) && stderr.contains(
+            "\n  = help: pass `--yes` to take the default answers, or answer this question with "
+        ) && stderr.contains(AGENT_HELP),
+        "{stderr}"
+    );
+    let (code, _, stderr) = p.heki(&["init", "--yes", "--no-recommend"]);
+    assert_eq!(code, 0, "{stderr}");
+    let warnings: String = (0..9)
+        .map(|n| {
+            format!(
+                "a{n:02}.py:4:9: OPT101 [warning] `x = x + [...]` copies the whole list each time \
+                 it runs in the loop\n"
+            )
+        })
+        .collect();
+    assert!(
+        stderr.starts_with(&format!(
+            "Created heki.toml\nCreated heki-baseline.toml (12 entries, 12 diagnostic(s))\n\n\
+             heki-baseline.toml records 12 report(s), which heki check no longer shows:\n\
+             z.py:4:5: EFF101 [error] `handler` runs the waiting call `time.sleep` on the event \
+             loop\n{warnings}and 2 more.\n`heki check --no-baseline` shows them.\n\n"
+        )),
+        "{stderr}"
+    );
+    // The run after it passes and counts them, and `--no-baseline` shows them all and fails on
+    // the error.
+    let (code, _, stderr) = p.heki(&["check"]);
+    assert_eq!(code, 0, "{stderr}");
+    assert!(
+        stderr.ends_with(": no reports besides the 12 recorded in heki-baseline.toml.\n"),
+        "{stderr}"
+    );
+    let all = ["check", "--no-baseline", "--output-format", "concise"];
+    let (code, stdout, _) = p.heki(&all);
+    assert_eq!(code, 1, "{stdout}");
+    assert_eq!(stdout.lines().count(), 12, "{stdout}");
+    // One cache for both runs: the baseline left out is part of the key.
+    let cache = fresh_dir("init_recorded_listed_cache");
+    let cached = |args: &[&str]| {
+        common::output(
+            heki_command()
+                .args(args)
+                .current_dir(&p.dir)
+                .env_remove("HEKI_NO_CACHE")
+                .env("HEKI_CACHE_DIR", &cache),
+        )
+    };
+    assert_eq!(cached(&["check", "--output-format", "concise"]).0, 0);
+    let (code, uncached, _) = cached(&all);
+    assert_eq!((code, uncached), (1, stdout));
+    // It leaves every baseline out, so it takes none and records none.
+    for other in [
+        &["--baseline", "heki-baseline.toml"][..],
+        &["--update-baseline"],
+        &["--watch"],
+    ] {
+        let (code, _, stderr) = p.heki(&[&["check", "--no-baseline"][..], other].concat());
+        assert_eq!(code, 2, "{other:?}");
+        assert!(
+            stderr.starts_with("error: the argument '--no-baseline' cannot be used with"),
+            "{stderr}"
+        );
+    }
+}
+
+/// A legacy API retired after `heki init` wrote a baseline: the calls of it the code has today
+/// are new findings, which the baseline refuses, so the adoption steps delete it before
+/// recording it again.
+#[test]
+fn a_contract_added_after_init_is_recorded_once_the_baseline_is_deleted() {
+    let p = Project::new("init_then_contract");
+    p.write("app.py", BLOCKING)
+        .write("legacy.py", "def fetch_user():\n    return None\n")
+        .write(
+            "users.py",
+            "from legacy import fetch_user\n\n\ndef load():\n    return fetch_user()\n",
+        );
+    let (code, _, stderr) = p.heki(&["init", "--yes", "--no-recommend"]);
+    assert_eq!(code, 0, "{stderr}");
+    let baseline = p.read("heki-baseline.toml");
+    let config = p.read("heki.toml");
+    p.write(
+        "heki.toml",
+        &format!(
+            "{config}\n[[call-owners]]\ntargets = [\"legacy.fetch_user\"]\nallowed-callers = []\n\
+             message = \"call users.get_user instead\"\nfail = true\n"
+        ),
+    );
+    let (code, _, stderr) = p.heki(&["check", "--update-baseline"]);
+    assert_eq!(code, 1, "{stderr}");
+    assert_eq!(p.read("heki-baseline.toml"), baseline);
+    std::fs::remove_file(p.dir.join("heki-baseline.toml")).unwrap();
+    assert_eq!(p.heki(&["check", "--update-baseline"]).0, 0);
+    let (code, _, stderr) = p.heki(&["check"]);
+    assert_eq!(code, 0, "{stderr}");
+    // A new call fails the run.
+    p.write(
+        "users.py",
+        "from legacy import fetch_user\n\n\ndef load():\n    return fetch_user()\n\n\n\
+         def reload():\n    return fetch_user()\n",
+    );
+    assert_eq!(p.heki(&["check"]).0, 1);
+}
+
 #[test]
 fn the_proposed_keys_are_commented_out_and_hold_once_uncommented() {
     let p = sample_service("init_recommend");
@@ -176,9 +308,9 @@ fn the_proposed_keys_are_commented_out_and_hold_once_uncommented() {
         text.ends_with(
             "\n# [[write-owners]]\n# name = \"Order.* writers\"\n# targets = [\"app.models:Order.*\"]\n\
              # allowed-writers = [\"app.store:*\"]\n# message = \"only the functions of \
-             `app.store:*` change these attributes after their object is constructed: change them \
-             there, or ask a maintainer to change this contract\"\n# unresolved = \"report\"\n\
-             # fail = true\n"
+             `app.store:*` and methods through their own receiver change these attributes after \
+             their object is constructed: change them there, or ask a maintainer to change this \
+             contract\"\n# unresolved = \"unique\"\n# own-receiver = \"allow\"\n# fail = true\n"
         ),
         "{text}"
     );
@@ -189,8 +321,14 @@ fn the_proposed_keys_are_commented_out_and_hold_once_uncommented() {
     ] {
         assert!(stderr.contains(line), "{line}: {stderr}");
     }
-    // `heki check` reports what it reported before.
-    assert_eq!(p.heki(&["check"]), before);
+    // `heki check` reports what it reported before. heki is set up in the project now, so the
+    // run no longer points to `heki recommend`.
+    let recommend = "Next: `heki recommend` lists the rules worth turning on here and the \
+                     parameter types the code already keeps.\n";
+    let (code, stdout, stderr) = before;
+    assert!(stderr.ends_with(recommend), "{stderr}");
+    let stderr = stderr.replace(recommend, "");
+    assert_eq!(p.heki(&["check"]), (code, stdout, stderr));
     // Uncommented, the keys are contracts the code keeps.
     let (head, proposed) = text.split_once(PROPOSED_END).unwrap();
     let uncommented: String = proposed
@@ -220,9 +358,10 @@ fn the_proposed_keys_are_commented_out_and_hold_once_uncommented() {
         [(
             &serde_json::json!("MUT201"),
             &serde_json::json!("error"),
-            "only the functions of `app.store:*` change these attributes after their object is \
-             constructed: change them there, or ask a maintainer to change this contract; allowed \
-             writers of `app.models.Order.items`: `app.store.add_item`"
+            "only the functions of `app.store:*` and methods through their own receiver change \
+             these attributes after their object is constructed: change them there, or ask a \
+             maintainer to change this contract; allowed writers of `app.models.Order.items`: \
+             `app.store.add_item`"
         )],
         "{stdout}"
     );
@@ -260,7 +399,10 @@ fn a_dry_run_writes_nothing() {
     assert_eq!(
         stderr,
         format!(
-            "Would create heki.toml\nWould create heki-baseline.toml (1 entries, 1 diagnostic(s))\nWould update AGENTS.md\nWould install the heki Agent Skill (experimental) at .agents/skills/heki\n\nAdd heki.toml and heki-baseline.toml to .github/CODEOWNERS, so that a maintainer reviews every change to them.\n{NEXT}"
+            "Would create heki.toml\nWould create heki-baseline.toml (1 entries, 1 diagnostic(s))\nWould update AGENTS.md\nWould install the heki Agent Skill (experimental) at .agents/skills/heki\n\n{}\nAdd heki.toml and heki-baseline.toml to .github/CODEOWNERS, so that a maintainer reviews every change to them.\n{NEXT}",
+            RECORDED_BLOCKING
+                .replace("records", "would record")
+                .replace("no longer shows", "would no longer show")
         )
     );
 }
@@ -270,7 +412,7 @@ fn a_dry_run_writes_nothing() {
 /// text is the plain one.
 #[test]
 fn the_summary_and_the_dry_run_are_colored_with_the_stylesheet() {
-    use common::esc::{BOLD, COMMAND, RESET};
+    use common::esc::{BOLD, COMMAND, ERROR, RESET, RULE_CODE};
     let p = Project::new("init_color");
     p.write(
         "pyproject.toml",
@@ -295,6 +437,15 @@ fn the_summary_and_the_dry_run_are_colored_with_the_stylesheet() {
         assert!(
             colored.ends_with(&format!(
                 "\n\n{BOLD}Next:{RESET} {COMMAND}`heki check`{RESET}, and {COMMAND}`heki recommend`{RESET} for what else fits the project.\n"
+            )),
+            "{colored}"
+        );
+        // The reports the baseline records are reports, styled as `heki check` styles them.
+        assert!(
+            colored.contains(&format!(
+                " {RULE_CODE}EFF101{RESET} [{ERROR}error{RESET}] `handler` runs"
+            )) && colored.contains(&format!(
+                "\n{COMMAND}`heki check --no-baseline`{RESET} shows them.\n"
             )),
             "{colored}"
         );
@@ -470,7 +621,7 @@ fn a_question_left_open_without_a_terminal_fails_at_once() {
     assert_eq!(
         stderr,
         format!(
-            "error: `heki init` needs an answer, and the standard input is not a terminal: Write the configuration to heki.toml (n: the [tool.heki] table of pyproject.toml)?\n  = help: pass `--yes` to take the default answers, or answer this question with `--config`\n  = docs: {DOCS}\n"
+            "error: `heki init` needs an answer, and the standard input is not a terminal: Write the configuration to heki.toml (n: the [tool.heki] table of pyproject.toml)?\n  = help: pass `--yes` to take the default answers, or answer this question with `--config`\n{AGENT_HELP}  = docs: {DOCS}\n"
         )
     );
     assert_eq!(files(&p.dir).len(), 1);
@@ -485,6 +636,21 @@ fn a_question_left_open_without_a_terminal_fails_at_once() {
         "codex",
     ]);
     assert_eq!(code, 0, "{stderr}");
+    // The command the help names sets up the agent without a terminal.
+    let agent = [
+        "init",
+        "--yes",
+        "--agents-md",
+        "--skill",
+        "claude-code",
+        "--force",
+    ];
+    let (code, _, stderr) = p.heki(&agent);
+    assert_eq!(code, 0, "{stderr}");
+    assert!(
+        stderr.contains("\nCreated AGENTS.md\nInstalled the heki Agent Skill (experimental) at .claude/skills/heki\n"),
+        "{stderr}"
+    );
 }
 
 #[test]
@@ -589,7 +755,7 @@ fn the_agents_section_is_written_once() {
     assert_eq!(p.read("CLAUDE.md"), "@AGENTS.md\n");
     assert!(stderr.contains("\nUpdated AGENTS.md\n"), "{stderr}");
     // The maintainer edits the section and writes on after it: a run leaves it as it is.
-    let edited = written.replace("- Do not silence", "- Never silence") + "\n## After\n";
+    let edited = written.replace("- A report that names", "- A report naming") + "\n## After\n";
     p.write("AGENTS.md", &edited);
     std::fs::remove_file(p.dir.join("heki.toml")).unwrap();
     let (code, _, stderr) = init(&[]);
@@ -1097,18 +1263,40 @@ fn a_data_subpackage_of_the_real_package_stays_in_src() {
     assert!(text.contains("src = [\"lib\"]"), "{text}");
 }
 
+/// The section is the three lines "Architecture rules with agents" in `docs/coding-agents.md`
+/// gives, word for word: what a finished change needs, with no rule and no step of the work.
 #[test]
-fn the_instruction_section_names_no_rule() {
+fn the_instruction_section_is_the_policy_of_the_page() {
     let p = Project::new("init_section_general");
     p.write("app.py", BLOCKING);
     let (code, _, stderr) = p.heki(&["init", "--yes", "--no-recommend", "--agents-md"]);
     assert_eq!(code, 0, "{stderr}");
     let text = p.read("AGENTS.md");
-    assert!(
-        text.contains("- Then write a test that keeps the fixed behaviour.\n"),
-        "{text}"
-    );
-    assert!(!text.contains("batching"), "{text}");
+    let section = (text.split_once(&format!("{BEGIN}\n## heki\n")))
+        .and_then(|(_, rest)| rest.split_once(END))
+        .map(|(section, _)| section)
+        .unwrap_or_else(|| panic!("{text}"));
+    let page = repo_file("docs/coding-agents.md");
+    let (_, after) = (page.split_once("\n## Architecture rules with agents\n")).unwrap();
+    let policy: Vec<&str> = (after.lines())
+        .skip_while(|line| !line.starts_with('>'))
+        .take_while(|line| line.starts_with('>'))
+        .map(|line| line.trim_start_matches('>'))
+        .collect();
+    let words = |text: &str| text.split_whitespace().collect::<Vec<_>>().join(" ");
+    assert_eq!(words(section), words(&policy.join("\n")));
+    for absent in [
+        "--touched",
+        "batching",
+        "test",
+        "EFF",
+        "MUT",
+        "OPT",
+        "IMP",
+        "DATA",
+    ] {
+        assert!(!section.contains(absent), "{absent}: {section}");
+    }
 }
 
 #[test]
@@ -1135,7 +1323,7 @@ fn a_baseline_there_is_replaced_only_with_force() {
     assert_eq!(
         stderr,
         format!(
-            "Created heki.toml\nUpdated heki-baseline.toml (1 entries, 1 diagnostic(s))\n\n.github/CODEOWNERS gives heki.toml and heki-baseline.toml an owner.\n{NEXT}"
+            "Created heki.toml\nUpdated heki-baseline.toml (1 entries, 1 diagnostic(s))\n\n{RECORDED_BLOCKING}\n.github/CODEOWNERS gives heki.toml and heki-baseline.toml an owner.\n{NEXT}"
         )
     );
     assert_eq!(p.heki(&["check"]).0, 0);
@@ -1191,13 +1379,13 @@ fn each_question_needs_an_answer_or_an_option() {
     assert_eq!(
         open(&["--no-recommend"]),
         format!(
-            "error: `heki init` needs an answer, and the standard input is not a terminal: heki check reports 1 diagnostic(s) now: record them in a Ratchet baseline, heki-baseline.toml?\n  = help: pass `--yes` to take the default answers, or answer this question with `--baseline` or `--no-baseline`\n  = docs: {DOCS}\n"
+            "error: `heki init` needs an answer, and the standard input is not a terminal: heki check reports 1 diagnostic(s) now: record them in a Ratchet baseline, heki-baseline.toml?\n  = help: pass `--yes` to take the default answers, or answer this question with `--baseline` or `--no-baseline`\n{AGENT_HELP}  = docs: {DOCS}\n"
         )
     );
     assert_eq!(
         open(&["--no-recommend", "--no-baseline"]),
         format!(
-            "error: `heki init` needs an answer, and the standard input is not a terminal: Set up coding agents (the Agent Skill, AGENTS.md)?\n  = help: pass `--yes` to take the default answers, or answer this question with `--skill` and `--agents-md`\n  = docs: {DOCS}\n"
+            "error: `heki init` needs an answer, and the standard input is not a terminal: Set up coding agents (the Agent Skill, AGENTS.md)?\n  = help: pass `--yes` to take the default answers, or answer this question with `--skill` and `--agents-md`\n{AGENT_HELP}  = docs: {DOCS}\n"
         )
     );
     assert_eq!(files(&p.dir).len(), 2);
@@ -1404,8 +1592,9 @@ fn order_writers(prefix: &str) -> String {
     format!(
         "[[{prefix}write-owners]]\nname = \"Order.* writers\"\ntargets = [\"app.models:Order.*\"]\n\
          allowed-writers = [\"app.store:*\"]\nmessage = \"only the functions of `app.store:*` \
-         change these attributes after their object is constructed: change them there, or ask a \
-         maintainer to change this contract\"\nunresolved = \"report\"\nfail = true\n"
+         and methods through their own receiver change these attributes after their object is \
+         constructed: change them there, or ask a maintainer to change this contract\"\n\
+         unresolved = \"unique\"\nown-receiver = \"allow\"\nfail = true\n"
     )
 }
 
@@ -1455,8 +1644,9 @@ fn high_writes_the_ready_contracts_enabled_and_heki_check_keeps_them() {
     let reports: Vec<serde_json::Value> = serde_json::from_str(&stdout).unwrap();
     assert!(
         reports[0]["help"].as_str().unwrap().starts_with(
-            "only the functions of `app.store:*` change these attributes after their object is \
-             constructed: change them there, or ask a maintainer to change this contract; "
+            "only the functions of `app.store:*` and methods through their own receiver change \
+             these attributes after their object is constructed: change them there, or ask a \
+             maintainer to change this contract; "
         ),
         "{stdout}"
     );
@@ -1744,7 +1934,7 @@ fn a_contract_short_of_high_confidence_stays_commented_out_beside_one_enabled() 
     let text = p.read("heki.toml");
     let (commented, enabled) = text.split_once(ENABLED).expect(&text);
     assert!(
-        commented.contains("\n# [[write-owners]]\n# name = \"Order.items writers\"\n"),
+        commented.contains("\n# [[write-owners]]\n# name = \"Order.* writers\"\n"),
         "{text}"
     );
     assert!(
@@ -1812,6 +2002,11 @@ fn high_enables_the_proposed_src_with_the_contracts_and_the_baseline_is_read_wit
     assert!(
         stderr.starts_with(
             "Created heki.toml\nCreated heki-baseline.toml (2 entries, 2 diagnostic(s))\n\n\
+             heki-baseline.toml records 2 report(s), which heki check no longer shows:\n\
+             backend/jobs.py:5:5: EFF101 [error] `wait` runs the waiting call `time.sleep` on the \
+             event loop\nbackend/main.py:5:12: EFF101 [error] `config.env.load` always runs the \
+             waiting call `time.sleep` on the event loop (1 call down, on every path)\n\
+             `heki check --no-baseline` shows them.\n\n\
              heki.toml enables the 1 contract(s) the code keeps with high confidence (1 \
              effect-boundaries), with `fail = true`: heki check fails on a change that breaks \
              one. It sets `src = [\"backend\"]` too, the source roots they are named under. Look \
@@ -1895,5 +2090,53 @@ fn src_stays_commented_out_with_the_contracts_unless_they_are_enabled() {
     assert_eq!(code, 0, "{stderr}");
     assert_eq!(p.read("heki.toml"), without_baseline);
     assert!(!stderr.contains("heki-baseline.toml"), "{stderr}");
+    assert_eq!(concise(&p), (0, String::new()));
+}
+
+/// `heki recommend` proposes `src = ["backend"]` for the imports below `backend`, and the
+/// contract of high confidence is on `pricing` at the project root, whose name `src` leaves as it
+/// is: the contract is enabled alone, `src` stays commented out with the other keys, and no line
+/// says it is set.
+#[test]
+fn high_leaves_src_commented_out_when_no_enabled_contract_needs_it() {
+    let p = backend_project("init_contracts_src_unneeded");
+    let pricing = p.read("backend/pricing.py");
+    std::fs::remove_file(p.dir.join("backend/pricing.py")).unwrap();
+    p.write("pricing.py", &pricing)
+        .write("handler.py", BLOCKING);
+    let (code, _, stderr) = answered(&p, &["--config", "heki.toml", "--agents-md"], "\n\n");
+    assert_eq!(code, 0, "{stderr}");
+    assert!(
+        stderr.contains("[Y/n] Enable the 1 contract(s) the code keeps with high confidence (1 effect-boundaries), so that heki check fails on a change that breaks one? [y/N] "),
+        "{stderr}"
+    );
+    assert!(
+        stderr.contains("\nheki recommend found 1 contract(s) the code keeps with high confidence (1 effect-boundaries). Keeping them"),
+        "{stderr}"
+    );
+    let (code, _, stderr) = p.heki(&["init", "--yes", "--force", "--contracts", "high"]);
+    assert_eq!(code, 0, "{stderr}");
+    let text = p.read("heki.toml");
+    assert!(
+        text.starts_with(&format!("{HEADER}baseline = \"heki-baseline.toml\"\n\n"))
+            && text.ends_with(&format!(
+                "{PROPOSED_END}# src = [\"backend\"]\n\n{ENABLED}{PRICING_BOUNDARY}"
+            )),
+        "{text}"
+    );
+    assert!(
+        stderr.contains(
+            "\nheki.toml enables the 1 contract(s) the code keeps with high confidence (1 \
+             effect-boundaries), with `fail = true`: heki check fails on a change that breaks \
+             one. Look over them before you commit heki.toml.\nheki.toml holds the other keys \
+             heki recommend proposes, commented out"
+        ),
+        "{stderr}"
+    );
+    // The baseline is of the configuration written, without `src`.
+    assert!(
+        stderr.contains("\nUpdated heki-baseline.toml (1 entries, 1 diagnostic(s))\n"),
+        "{stderr}"
+    );
     assert_eq!(concise(&p), (0, String::new()));
 }

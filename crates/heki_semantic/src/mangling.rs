@@ -11,7 +11,7 @@
 use std::borrow::Cow;
 
 /// Whether the compiler mangles `name` written inside a class.
-fn is_private(name: &str) -> bool {
+pub fn is_private(name: &str) -> bool {
     name.starts_with("__") && !name.ends_with("__") && !name.contains('.')
 }
 

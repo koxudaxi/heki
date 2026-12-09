@@ -161,6 +161,9 @@ Options:
       --update-baseline
           Generate or shrink-update the Ratchet baseline file, from directories: the entries of files the paths leave out stay as they are
 
+      --no-baseline
+          Compare with no Ratchet baseline, not the one the configuration names either: the run shows and judges every report, those the baseline records among them
+
   -n, --no-cache
           Read and write no cache: analyze the project again, and keep nothing of the run
           
@@ -701,7 +704,7 @@ Options:
           Do not run `heki recommend`, which takes longer than `heki check` on a large project
 
       --contracts <WHICH>
-          Experimental: `high` writes the contracts `heki recommend` finds the code keeps with high confidence enabled, with their `message` and `fail = true`, so that `heki check` fails on a change that breaks one, and the other keys commented out. When `heki recommend` names them under source roots it proposes, `src` is enabled with them, and the baseline is of what `heki check` reports with it. `commented` (the default answer) comments them out too. Without it, `heki init` asks when there are such contracts
+          Experimental: `high` writes the contracts `heki recommend` finds the code keeps with high confidence enabled, with their `message` and `fail = true`, so that `heki check` fails on a change that breaks one, and the other keys commented out. When one of them names a module by the name the source roots `heki recommend` proposes give it, `src` is enabled with them, and the baseline is of what `heki check` reports with the configuration written. `commented` (the default answer) comments them out too. Without it, `heki init` asks when there are such contracts
           
           [possible values: commented, high]
 

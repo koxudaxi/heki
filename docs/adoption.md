@@ -241,10 +241,11 @@ $ uvx heki==0.26.0 check --update-baseline   # record the calls that exist today
   instead.
 - `fail = true` makes a new call fail the run. Contract reports are heuristic and do not fail it
   otherwise.
-- The baseline records each function that calls a target today. A new call fails `heki check`, also
-  one more call in a function the baseline holds. Removing an old call passes, and the next
-  `--update-baseline` shrinks the entry. Set [`baseline-exact`](#exact-baselines) to make that
-  update required.
+- The baseline records each function that calls a target today. A baseline refuses new findings
+  once it exists, so delete the one `heki init` wrote, if any, before you record it again. A new
+  call fails `heki check`, also one more call in a function the baseline holds. Removing an old
+  call passes, and the next `--update-baseline` shrinks the entry. Set
+  [`baseline-exact`](#exact-baselines) to make that update required.
 - A call in a module body counts. A function handed on without a call (`{"user": fetch_user}`)
   counts only with `references = "calls"`.
 
@@ -260,7 +261,8 @@ $ heki check --baseline heki-baseline.toml                     # fail on regress
 Set `baseline = "heki-baseline.toml"` in the [configuration](configuration.md#top-level-settings)
 to use it without the flag, also in `--watch` and the language server. A run without regressions
 counts the reports the baseline holds back: its first line, which says what the run checked,
-ends with `no reports besides the 3 recorded in heki-baseline.toml.`
+ends with `no reports besides the 3 recorded in heki-baseline.toml.` `heki check --no-baseline`
+leaves every baseline out and shows those reports too.
 
 Entries are keyed by file, function, rule, and target, not by line number, so unrelated edits and
 reformatting do not break the baseline ([import cycle groups](#import-cycle-groups) are keyed by
@@ -624,8 +626,8 @@ pre-commit passes only the files a commit leaves in place, so a commit that dele
 file, a stub, or a module does not run the hook for it: the whole-project run in continuous
 integration covers it.
 
-Use `--touched` while editing and in the hook, and run the whole project, with the baseline, before
-finishing a change and in continuous integration. A local hook may also pass the files as paths
+Use `--touched` in the hook, and run the whole project, with the baseline, before finishing a
+change and in continuous integration. A local hook may also pass the files as paths
 (`entry: heki check`): a file given to `heki check` is checked in its project, as with `--touched`.
 With `--fix`, the hook rewrites only the staged Python files: the fix of a shown report in another
 file is left, and the run says how many were.
@@ -815,7 +817,7 @@ With SARIF:
   the object it is about.
 
 For custom tooling, `--output-format json` gives every field: see
-[Coding Agents](coding-agents.md#after-an-edit-heki-check).
+[Coding Agents](coding-agents.md#before-finishing-heki-check).
 
 ### Auditing inline suppressions
 
