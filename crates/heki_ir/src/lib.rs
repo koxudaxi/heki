@@ -79,11 +79,13 @@ pub struct NaturalLoop {
     pub len_caps: Vec<LenCap>,
     /// For a `while` loop, or a `for` loop whose body never reads its target, that goes round
     /// without entering an `except` clause of its body only through the `None` arm of a test of
-    /// a call's result (`if (x := attempt()) is None: continue`): the results of those calls,
-    /// in block order. When every function each call runs returns `None` only after entering
-    /// one of its own `except` clauses ([`FnIndex::returns_none_only_after_a_catch`]),
-    /// the loop goes round only after a statement raised and retries; the resolver decides
-    /// that. Empty for every other loop (Profitability only).
+    /// a call's result (`if (x := attempt()) is None: continue`) or of awaiting it (`if (x :=
+    /// await attempt()) is None:`): the results of those calls, or of those `await`s, in block
+    /// order. When every function each call runs returns `None` only after entering one of its
+    /// own `except` clauses ([`FnIndex::returns_none_only_after_a_catch`]), and is a coroutine
+    /// function exactly when the call is awaited, the loop goes round only after a statement
+    /// raised and retries. The resolver decides that. Empty for every other loop (Profitability
+    /// only).
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub none_retries: Vec<VarId>,
 }

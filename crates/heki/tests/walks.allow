@@ -45,7 +45,6 @@ heki_effect::resolver::constant_source  W3  passes until nothing changes: fixpoi
 heki_effect::resolver::imported_fqn  W1  recursion (calls itself): Memo or Closure
 heki_effect::resolver::kept_in_declarations  W1  recursion (calls itself): Memo or Closure
 heki_effect::resolver::set_flags  W2  worklist: reach, Closure, or fixpoint
-heki_effect::summary::Extractor::binding  W1  recursion (calls itself): Memo or Closure
 heki_effect::summary::Extractor::build_aliases  W3  passes until nothing changes: fixpoint
 heki_effect::summary::Extractor::build_fresh  W3  passes until nothing changes: fixpoint
 heki_effect::summary::Extractor::build_may_params  W3  passes until nothing changes: fixpoint

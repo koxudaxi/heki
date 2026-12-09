@@ -2312,7 +2312,7 @@ impl<'a> Extractor<'a> {
     }
 
     /// [`ArgBinding`] of the argument `var` of a call inside `loops`.
-    fn binding(&self, var: VarId, loops: &[&NaturalLoop]) -> ArgBinding {
+    fn arg_binding(&self, var: VarId, loops: &[&NaturalLoop]) -> ArgBinding {
         let cx = self.guard_inputs();
         let mut b = self.guards.binding(&cx, var, loops);
         let mut fact = self.arg_fact(var);
@@ -2331,6 +2331,9 @@ impl<'a> Extractor<'a> {
             fact.class = None;
         }
         b.fact = self.kept_fact(fact);
+        if let Some(GuardSubject { param, attr: None }) = b.input {
+            b.param_class = self.own_param_class(var, param);
+        }
         b.from_params = self.opt_in.must_effects
             && resolver::from_parameter(
                 &|d| self.defs.get(&d).copied(),
@@ -2339,6 +2342,21 @@ impl<'a> Extractor<'a> {
                 var,
             );
         b
+    }
+
+    /// [`ArgBinding::param_class`] of the parameter `param` the argument `var` is: the method's
+    /// own class for `self`, else the project class the parameter's annotation names. A `None`
+    /// default makes the annotation an implicit `Optional` (PEP 484 before 2018).
+    fn own_param_class(&self, var: VarId, param: u8) -> Option<SharedLine> {
+        if self.self_vars.contains(&var) {
+            return self.own_line();
+        }
+        let p = (self.f.params.get(usize::from(param)))
+            .filter(|p| !matches!(p.default, Some(ConstLiteral::None)))?;
+        let class = self.cx.module.param_class(self.cx.project, self.f, p)?;
+        (self.cx.project)
+            .is_project_class(&class)
+            .then(|| self.cx.project.lineage(&class, false))
     }
 
     /// `fact` as an argument binding keeps it ([`ArgBinding::fact`]): the flags the catalog
@@ -8288,7 +8306,7 @@ impl<'a> Extractor<'a> {
     /// The receiver binds the parameter exactly (`ArgOrigin::binding`) at a call in `bb`.
     fn receiver(&self, recv: VarId, bb: BlockId) -> (ArgOrigin, bool) {
         let mut origin = self.origin(recv);
-        let mut binding = self.binding(recv, self.loops_around(bb));
+        let mut binding = self.arg_binding(recv, self.loops_around(bb));
         let is_super = matches!(self.val(recv), Some(Val::Super(_)));
         // `super()` is the method's own `self`, found along the MRO past its class.
         if is_super {
@@ -10543,7 +10561,7 @@ impl<'a> Extractor<'a> {
                             continue;
                         };
                         let mut o = self.origin(a);
-                        o.binding = Some(self.binding(a, loops));
+                        o.binding = Some(self.arg_binding(a, loops));
                         handed.extend(self.handed_queue(key, slot, a));
                         if params.len() <= slot {
                             params.resize(slot + 1, ArgOrigin::default());
@@ -10572,7 +10590,7 @@ impl<'a> Extractor<'a> {
                             }
                         };
                         params[pos] = self.origin(v);
-                        params[pos].binding = Some(self.binding(v, loops));
+                        params[pos].binding = Some(self.arg_binding(v, loops));
                         handed.extend(self.handed_queue(key, pos, v));
                         if let Ok(pos) = u8::try_from(pos) {
                             bound.push((pos, v));
@@ -10607,7 +10625,7 @@ impl<'a> Extractor<'a> {
                             .map(|b| b.unwrap_or_default());
                         let items = recv
                             .into_iter()
-                            .chain((collected.iter()).map(|v| self.binding(*v, loops)));
+                            .chain((collected.iter()).map(|v| self.arg_binding(*v, loops)));
                         let joined = items.fold(
                             ArgBinding {
                                 derived_fresh: true,
@@ -10979,20 +10997,69 @@ impl<'a> Extractor<'a> {
                 }
             }
         }
+        let item_loops = call.recv_var.map_or(0, |recv| self.item_loops(recv));
+        let item_overrides: Vec<u16> = (callees.iter().enumerate())
+            .filter(|(_, bc)| item_loops != 0 && class_of(bc).is_some_and(|c| !in_line(c)))
+            .filter_map(|(i, _)| u16::try_from(i).ok())
+            .collect();
+        let item_loops = if item_overrides.is_empty() {
+            0
+        } else {
+            item_loops
+        };
         let declared = through.and_then(|(p, name)| project.mro_method(&p, &name));
-        (receiver.is_some() || !providers.is_empty() || protocol.is_some()).then(|| {
-            Box::new(Dispatch {
-                receiver,
-                receiver_param: receiver_param
-                    .filter(|_| !providers.is_empty())
-                    .unwrap_or(0),
-                receiver_field: receiver_field.filter(|_| !providers.is_empty()),
-                providers,
-                declared,
-                protocol,
-                recv_params: 0,
-            })
-        })
+        (receiver.is_some() || !providers.is_empty() || protocol.is_some() || item_loops != 0).then(
+            || {
+                Box::new(Dispatch {
+                    receiver,
+                    receiver_param: receiver_param
+                        .filter(|_| !providers.is_empty())
+                        .unwrap_or(0),
+                    receiver_field: receiver_field.filter(|_| !providers.is_empty()),
+                    providers,
+                    item_loops,
+                    item_overrides,
+                    declared,
+                    protocol,
+                    recv_params: 0,
+                })
+            },
+        )
+    }
+
+    /// [`Dispatch::item_loops`] of a call on `recv` at the current instruction: the loop around
+    /// it whose item `recv` is, the loop's target or a part of it the target unpacks (`for name,
+    /// plugin in plugins.items():`).
+    fn item_loops(&self, recv: VarId) -> u64 {
+        let shape = self.shape;
+        let mut item = shape.copy_root(recv);
+        if let Some(Inst {
+            kind:
+                InstKind::SubscriptLoad {
+                    obj,
+                    index,
+                    is_slice: false,
+                    ..
+                },
+            span,
+        }) = shape.inst(item)
+            && crate::consumption::is_unpacking(shape, *index, *span)
+        {
+            item = shape.copy_root(*obj);
+        }
+        let header = match shape.defining(item) {
+            Some((
+                header,
+                Inst {
+                    kind: InstKind::IterNext { .. },
+                    ..
+                },
+            )) => header,
+            _ => return 0,
+        };
+        (self.loops_around(self.pos.0).iter())
+            .filter(|lp| lp.header == header)
+            .fold(0, |mask, lp| mask | guards::loop_bit(lp))
     }
 
     /// The site of `callees` an offloading API runs on a worker thread for `call`
@@ -11517,14 +11584,16 @@ impl<'a> Extractor<'a> {
                 // `max(a, b, key=f)` passes one value at a time.
                 (ItemArgs::OnePerIterable, _) => Some(iterables.len().max(1)),
             },
-            // An item is not its iterable: neither a constant nor an input of the caller.
+            // An item is not its iterable: neither a constant, an input of the caller, nor an
+            // instance of the iterable's class.
             items: iterables
                 .iter()
                 .filter(|_| !open)
                 .map(|it| ArgBinding {
                     fact: None,
                     input: None,
-                    ..self.binding(*it, loops)
+                    param_class: None,
+                    ..self.arg_binding(*it, loops)
                 })
                 .collect(),
         }

@@ -727,6 +727,18 @@ fn typed_outcome(
     family_outcome(&line, &g.test)
 }
 
+/// The outcome of the callee's `isinstance` test `g` of its parameter itself on the argument
+/// bound as `b`, by the class the caller's own parameter passed as itself is an instance of
+/// ([`ArgBinding::param_class`], [`family_outcome`]). The class the caller types another value
+/// with is not enough: a call's annotated result or a loop's item typed `Model` may be `None`
+/// where the annotation says `Optional[Model]`.
+fn class_outcome(b: &ArgBinding, g: &InputGuard) -> Option<bool> {
+    if g.subject.attr.is_some() {
+        return None;
+    }
+    family_outcome(&b.param_class.as_deref()?.mro, &g.test)
+}
+
 /// The outcome of the `isinstance` test `test` on an argument of the class the caller types it
 /// with: true when a tested class is on its MRO; false when it is an instance of exactly its
 /// class and the test is decided by the MRO alone ([`crate::InstanceTest::nominal`]).
@@ -823,7 +835,8 @@ pub(crate) fn through_call(
         let of_param = matches!(b.input, Some(GuardSubject { attr: None, .. }));
         let outcome = (b.fact.as_deref())
             .filter(|_| g.subject.attr.is_none())
-            .and_then(|f| fact_outcome(f, &g.test, of_param));
+            .and_then(|f| fact_outcome(f, &g.test, of_param))
+            .or_else(|| class_outcome(b, g));
         match test_at_call(g, outcome, b.input.as_ref(), b.input_changed, &site.guards) {
             TestAtCall::Fails => return None,
             TestAtCall::Caller(t) => {
@@ -1918,6 +1931,7 @@ impl LocalGuards {
         ArgBinding {
             fact: None,
             input: cx.subject(var),
+            param_class: None,
             input_changed: cx
                 .subject(var)
                 .is_some_and(|s| cx.changed_inputs.contains(&(s.param, s.attr))),
