@@ -4164,7 +4164,7 @@ impl<'a> Extractor<'a> {
             .collect();
         cache_flow::container_writes(self.shape, &objects, &defaults)
             .into_iter()
-            .filter(|(attr, w)| w.fills_memo(attr) || w.lazy_init)
+            .filter(|(attr, w)| w.fills_lazily(attr))
             .map(|(_, w)| (w.block, w.index as usize))
             .collect()
     }

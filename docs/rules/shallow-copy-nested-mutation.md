@@ -66,8 +66,7 @@ It does not report:
 - the elements of an iteration over the copy (`for task in list(tasks): task.x = 1`): iterating
   a copy is how code changes a container while looping over it.
 - a copy of a value the function made itself.
-- filling a memo of the shared object, or initializing one of its attributes lazily (as for
-  `MUT202`).
+- filling a memo of the shared object, or initializing it lazily (as for `MUT202`).
 
 ## What a report states
 

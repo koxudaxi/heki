@@ -17,8 +17,10 @@
 //!   attribute, runs at most once per object. `EffectGuards::once_per` records where the objects
 //!   come from; a loop calling it on objects it does not construct does not run it per
 //!   iteration. The recognition of the branch is shared with `MUT107`
-//!   ([`lazy_init_branches`]). A `functools.cached_property` getter is one as a whole
-//!   ([`kept_per`]), a module global set the same way is set once per process, and a
+//!   ([`lazy_init_branches`]), and with it whether every way out sets the attribute
+//!   ([`initializes`]) with the lazy fills of `MUT114`, `MUT202`, and `MUT115`
+//!   (`cache_flow::SelfAttrWrite::in_lazy_init`). A `functools.cached_property` getter is one
+//!   as a whole ([`kept_per`]), a module global set the same way is set once per process, and a
 //!   local variable a loop carries (`if conn is None: conn = connect()`, or a first-iteration
 //!   flag) once per run of the loop, also one a nested function sets (`nonlocal`) where that
 //!   function is only called outside the loop. The keyed form is an item of a container held by an
@@ -2003,24 +2005,24 @@ impl LocalGuards {
             .map(|fresh| *fresh)
     }
 
-    /// The lazy initializations of attributes: [`attr_tests`] branches that [`initializes`].
+    /// The lazy initializations of attributes: [`lazy_init_branches`] that [`initializes`].
     fn attr_regions(&self, cx: &GuardInputs<'_, '_>, cells: &mut Cells) -> Vec<LazyRegion> {
         let def = |v: &VarId| cx.def(*v);
         let mut values: FxHashMap<VarId, FxHashSet<VarId>> = FxHashMap::default();
         let mut out = Vec::new();
-        for t in attr_tests(cx.shape, &def) {
-            if !initializes(cx, &mut values, &t, cells) {
+        for b in branches(cx.shape, &def) {
+            if !initializes(cx.shape, &def, &mut values, &b, cells) {
                 continue;
             }
             // An object whose origin the walks did not decide may be one the function
             // constructs, initialized on every call: no `once_per`, as EFF102 and EFF103 count a
             // call as running on every iteration unless heki shows that it runs once.
-            let d = self.derived(cx, t.subject.0).open_means(Derived::ANY);
+            let d = self.derived(cx, b.obj).open_means(Derived::ANY);
             out.push(LazyRegion {
-                test: t.test,
-                initialized: Initialized::Attr(t.subject.0, t.subject.1.clone()),
+                test: b.test,
+                initialized: Initialized::Attr(b.obj, b.attr),
                 root: (!d.fresh).then_some(d.params),
-                blocks: dominated(cx.shape, t.init, cells),
+                blocks: dominated(cx.shape, b.init, cells),
             });
         }
         out
@@ -2498,17 +2500,18 @@ pub fn per_item_bit(depth: u16) -> u64 {
     1u64 << depth.min(63)
 }
 
-/// Every path from `t.init` to a normal return, or back to the test, assigns `obj.attr`
-/// (stores in a block end the path; exceptions leave without a return).
-fn initializes(
-    cx: &GuardInputs<'_, '_>,
+/// Every path from the block `branch` leads to (`init`) to a normal return, or back to its test,
+/// assigns `obj.attr`: a store in a block ends the path, and an exception leaves without a
+/// return.
+pub(crate) fn initializes(
+    shape: &FnShape<'_>,
+    def: DefOf<'_, '_>,
     values: &mut FxHashMap<VarId, FxHashSet<VarId>>,
-    t: &StateTest<(VarId, String)>,
+    branch: &LazyInitBranch,
     cells: &mut Cells,
 ) -> bool {
-    let f = cx.f;
-    let def = |v: &VarId| cx.def(*v);
-    let (tested, attr) = (t.subject.0, t.subject.1.as_str());
+    let f = shape.f;
+    let (tested, attr) = (branch.obj, branch.attr.as_str());
     // The same object: an alias, or the same attribute of an alias of the same base
     // (`self.conn._sock` tested and assigned through two loads of `self.conn`).
     let base_of = |v: &VarId| match def(v) {
@@ -2532,10 +2535,10 @@ fn initializes(
     };
     sets_on_every_way(
         f,
-        t.test,
-        t.init,
+        branch.test,
+        branch.init,
         true,
-        |i| matches!(stored_attr(cx.shape, &i.kind), Some((obj, a)) if a == attr && same(&obj)),
+        |i| matches!(stored_attr(shape, &i.kind), Some((obj, a)) if a == attr && same(&obj)),
         cells,
     )
 }

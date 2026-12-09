@@ -834,7 +834,8 @@ fn mut115_reads_a_comprehension_over_the_copy_as_an_iteration() {
 
 /// What is no report at all: a change of the copy itself, a copy of a value the function made,
 /// a deep copy, the elements of an iteration over the copy, a level rebound before the change
-/// on every path, and a memo filled on the shared object.
+/// on every path, a memo filled on the shared object, and a lazy initialization of it that sets
+/// a flag, in the function or in a method.
 const NO_REPORT: &str = r#"import copy
 
 
@@ -874,6 +875,27 @@ class Box:
 def memo(boxes: dict[str, Box]) -> None:
     copied = boxes.copy()
     copied["a"]._cache["k"] = 1
+
+
+class Index:
+    def __init__(self) -> None:
+        self._built = False
+        self.names: list[str] = []
+
+    def build(self) -> None:
+        if self._built:
+            return
+        self.names = ["x"]
+        self._built = True
+
+
+def lazily(indexes: dict[str, Index]) -> None:
+    copied = indexes.copy()
+    found = copied["a"]
+    if not found._built:
+        found.names = ["x"]
+        found._built = True
+    copied["b"].build()
 "#;
 
 #[test]

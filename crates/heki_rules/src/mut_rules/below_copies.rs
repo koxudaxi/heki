@@ -1453,7 +1453,7 @@ impl<'a> Mut202Fn<'a> {
         }
         attr_writes(&self.ix.shape, &objects)
             .into_iter()
-            .filter(|(attr, w)| w.fills_memo(attr) || w.lazy_init)
+            .filter(|(attr, w)| w.fills_lazily(attr))
             .map(|(_, w)| (w.block, w.index))
             .collect()
     }

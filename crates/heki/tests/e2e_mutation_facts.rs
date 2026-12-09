@@ -1427,6 +1427,125 @@ def changed(name):
     );
 }
 
+/// A lazy initialization that sets a flag of its object on every way out of it (`if
+/// self._analyzed: return`, then the other stores and `self._analyzed = True`, also with a `try`
+/// whose handler raises) changes the object's other attributes once per object, as `__init__`
+/// does: it fills them, also through a method and on a shared value in the caller. A branch that
+/// sets no flag or sets it on one path only, a change after the branch, a branch testing another
+/// object, and a store resetting the flag change the shared object.
+#[test]
+fn a_lazy_initialization_setting_a_flag_fills_the_other_attributes() {
+    let p = project(
+        "shared_lazy_flags",
+        "[[tool.heki.readonly-returns]]\nname = \"shared\"\nproducers = [\"app.shared\"]\n",
+    );
+    p.write(
+        "app.py",
+        r#"from functools import cache
+
+
+class Analyzer:
+    def __init__(self, code):
+        self.code = code
+        self._analyzed = False
+        self._parsed = None
+        self._ready = False
+        self.tags = {}
+        self.order = []
+        self.count = 0
+
+    def analyze(self):
+        if self._analyzed:
+            return
+        self.tags = {line: n for n, line in enumerate(self.code)}
+        self._analyzed = True
+
+    def parse(self):
+        if self._parsed is not None:
+            return self._parsed
+        try:
+            self.order = []
+            for n, line in enumerate(self.code):
+                self.order.append(line)
+                self.tags[line] = n
+            self._parsed = self.order
+        except ValueError as exc:
+            raise RuntimeError(str(exc)) from exc
+        return self._parsed
+
+    def unflagged(self):
+        if not self._ready:
+            self.tags["x"] = 1
+
+    def flagged_on_one_path(self, done):
+        if not self._ready:
+            self.order.append("x")
+            if done:
+                self._ready = True
+
+    def after_the_test(self):
+        if not self._ready:
+            self._ready = True
+        self.count += 1
+
+    def other_object(self, other):
+        if not other._ready:
+            self.order.append("x")
+            other._ready = True
+
+    def reset(self):
+        self._analyzed = False
+
+
+ANALYZER = Analyzer(["a"])
+
+
+@cache
+def for_module(name):
+    return Analyzer([name])
+
+
+def shared() -> Analyzer:
+    return ANALYZER
+
+
+def kept(name):
+    a = for_module(name)
+    a.analyze()
+    a.parse()
+    if not a._ready:
+        a.count = 1
+        a._ready = True
+    b = shared()
+    b.analyze()
+    b.parse()
+
+
+def changed(name, other):
+    a = for_module(name)
+    a.unflagged()
+    a.flagged_on_one_path(name)
+    a.after_the_test()
+    a.other_object(other)
+    a.reset()
+    if not other._ready:
+        a.count = 2
+        other._ready = True
+    b = shared()
+    b.unflagged()
+    b.reset()
+"#,
+    );
+    let changed = |lines: &[u64]| -> Vec<_> {
+        lines
+            .iter()
+            .map(|line| at("app.py", *line, "changed"))
+            .collect()
+    };
+    assert_eq!(reports(&p, "MUT114"), changed(&[83, 84, 85, 86, 87, 89]));
+    assert_eq!(reports(&p, "MUT202"), changed(&[92, 93]));
+}
+
 #[test]
 fn a_slice_of_a_shared_list_is_a_new_list_holding_the_shared_elements() {
     let p = project("shared_slices", DEEP_SHARED);
