@@ -1604,6 +1604,45 @@ fn lazy_imports_and_dynamic_loading_leave_the_claim_open() {
     );
 }
 
+/// Python before 3.15 ignores `__lazy_modules__`, and code for an older target may also run on
+/// 3.15, where the imports the list names are lazy: whether they run on load is open. The
+/// `IMP104` report of a listed import leaves "Runs on load" open, and `IMP301` and `IMP302`
+/// judge no listed import.
+#[test]
+fn a_lazy_modules_list_for_an_older_target_leaves_the_claims_open() {
+    let p = src_layout();
+    p.write(
+        "pyproject.toml",
+        &SRC_PYPROJECT.replace(
+            "name = \"acme\"\n",
+            "name = \"acme\"\nrequires-python = \">=3.10\"\n",
+        ),
+    )
+    .write(
+        "src/acme/cache.py",
+        "__lazy_modules__ = [\"redis\"]\nimport redis\n\n\nclass Cache:\n    pass\n",
+    )
+    .write(
+        "src/acme/clock.py",
+        "__lazy_modules__ = [\"freezegun\"]\nfrom freezegun import freeze_time, tick\n",
+    )
+    .write(
+        "src/acme/report.py",
+        "__lazy_modules__ = [\"tests.factories\"]\nfrom tests.factories import make_order\n",
+    );
+    assert_eq!(
+        reports(&p),
+        [
+            "src/acme/report.py:2 IMP104 [tests.factories]",
+            "src/acme/serve.py:1 IMP302 [pyyaml]",
+        ]
+    );
+    assert_eq!(
+        imp104_open_premises(&p),
+        ["src/acme/report.py:2 [Runs on load: not-run-on-load]"]
+    );
+}
+
 /// A `src/` or `python/` tree without packaging metadata: no `pyproject.toml` (or one that only
 /// configures tools), `setup.py` or `setup.cfg` that configures setuptools. heki still names
 /// the modules below the source root, and the report leaves "Package code" open.

@@ -1612,7 +1612,8 @@ const EXACT_TIER: &str = "pkg/b.py:5 []";
 
 /// PEP 810 lazy imports in each form the code can take, checked on CPython 3.15. The import
 /// `pkg.a` pauses at made `lazy`, or listed in its `__lazy_modules__` for a target of 3.15, is no
-/// import of the chain, and the report goes. Every import of the package switched to a lazy one
+/// import of the chain, and the report goes. So does one listed for an older target: Python
+/// before 3.15 ignores the list, but the code may also run on 3.15. Every import of the package switched to a lazy one
 /// (`sys.set_lazy_imports("all")`) or a filter deciding which are, called or handed on by the
 /// package in any spelling, leaves "No dynamic loading" open: importing `pkg.a` first then
 /// works. Reading the mode leaves the claim exact, and so does a switch in a test module the
@@ -1632,6 +1633,12 @@ fn lazy_imports_in_every_form_leave_no_exact_claim() {
         let found = open_premises(&tier_project(&[py315, ("pkg/a.py", a.as_str())]));
         assert!(found.is_empty(), "{form}: {found:?}");
     }
+    let py310 = (
+        "pyproject.toml",
+        "[project]\nname = \"pkg\"\nversion = \"0\"\nrequires-python = \">=3.10\"\n",
+    );
+    let older = open_premises(&tier_project(&[py310, ("pkg/a.py", listed_a.as_str())]));
+    assert!(older.is_empty(), "{older:?}");
     assert_import_system_forms(
         &[py315],
         &[

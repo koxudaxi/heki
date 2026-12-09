@@ -436,7 +436,8 @@ cycle-edges = ["body", "lazy"]   # also the lazy imports the module body does no
 - `"function"`: an import inside a function, which runs when the function does.
 - `"type-checking"`: an import under `if TYPE_CHECKING:`, which never runs.
 - An import whose class heki cannot tell (a lazy import whose reads it cannot place, such as a
-  read in a function the module body calls) counts for no class.
+  read in a function the module body calls, or one `__lazy_modules__` lists in code for a
+  version before 3.15, which may run lazily or not) counts for no class.
 
 `IMP301` and `IMP302` compare the modules a package loads with the distributions its
 `pyproject.toml` declares. A distribution provides the modules named like it (PEP 503 names:
