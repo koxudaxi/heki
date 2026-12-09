@@ -266,7 +266,7 @@ impl KeyText {
         Self(Piece::OneLine(place).into())
     }
 
-    /// Appends `text`.
+    /// [`Text::append`].
     pub fn append(&mut self, text: Self) {
         self.0.append(text.0);
     }
