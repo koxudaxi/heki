@@ -352,6 +352,21 @@ dev = ["pandas", "pytest"]
             "src/acme/__init__.py:4 IMP301 [pytest]",
         ],
     );
+    // A rule `per-file-ignores` turns off in the file reports nothing there.
+    p.write(
+        "pyproject.toml",
+        &format!(
+            "{}\n[tool.heki.lint]\nper-file-ignores = {{ \"src/acme/__init__.py\" = [\"IMP302\"] }}\n",
+            pyproject.replace("pymatgen-core>=2026.9.23", "requests")
+        ),
+    );
+    assert_eq!(
+        reports(&p),
+        [
+            "src/acme/__init__.py:3 IMP301 [pandas]",
+            "src/acme/__init__.py:4 IMP301 [pytest]",
+        ],
+    );
 }
 
 /// A module that is not installed raises `ModuleNotFoundError`: a handler taking it gives the
