@@ -16,9 +16,10 @@ heki never runs your code.
 
 ## Quick start
 
-Run both steps in the root of a project. `uvx` runs heki with no install.
+Run both steps in the root of a project. heki is one binary with no Python dependencies, so `uvx` runs
+it with no install, and it checks a 100,000-line project in a few seconds.
 
-1. `uvx heki check` finds bugs that cross files, with no configuration. Its default rules report only [what heki proves](precision.md#certifications), so a report can fail CI, a commit, or a coding agent's turn.
+1. `uvx heki check` finds bugs that cross files, with no configuration. Its default rules report only [what heki proves](precision.md#certifications): every report they gave on 378 packages and a holdout of 100 more was checked by hand, and none was false. So a report can fail CI, a commit, or a coding agent's turn.
 2. `uvx heki init` writes `heki.toml` with [walls](#walls-from-the-code) the code already keeps, for you to review and turn on, and a Ratchet baseline of today's reports, so that only new ones fail.
 
 A first run on mature code often reports nothing. `heki recommend` (experimental) then lists the rules, types, and contracts that fit the project, with the evidence for each. [Getting started](getting-started.md) reads a diagnostic and applies a fix, and `heki check --fix` rewrites code only when it proves that the results, the calls into other code, and the changes to shared objects stay the same ([Fixes](fixes.md)).
@@ -81,8 +82,8 @@ Give `heki.toml` an owner in `CODEOWNERS`, so that a maintainer reviews every ch
 
 Install heki with `uv tool install heki`, `pipx install heki`, or `pip install heki`. It has no
 Python dependencies, and the prebuilt wheels for Linux, macOS, and Windows need no Rust toolchain
-([Installation](installation.md)). It checks a 100,000-line project in a few
-seconds, and a run over unchanged files prints its [cached result](configuration.md#the-cache).
+([Installation](installation.md)). A run over unchanged files prints its
+[cached result](configuration.md#the-cache).
 heki is pre-release, so pin the version in CI with `uvx heki==0.25.0 check` and in the pre-commit hook.
 
 ```yaml
