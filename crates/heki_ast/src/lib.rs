@@ -400,10 +400,9 @@ impl ParsedModule {
                 // its own.
                 let below = self.line_start(keyword.to_usize());
                 let above = self.line_start(below.saturating_sub(1));
-                if let (Some(from), Some(to)) = (above.checked_sub(1), below.checked_sub(1)) {
-                    let at = |i: usize| TextSize::try_from(i).unwrap_or_default();
-                    self.push(at(from), at(to), false, first.end());
-                }
+                let at = |i: usize| TextSize::try_from(i).unwrap_or_default();
+                let (from, to) = (above.saturating_sub(1), below.saturating_sub(1));
+                self.push(at(from), at(to), false, first.end());
                 self.push(first.start(), final_last.end(), false, final_last.end());
             }
         }
