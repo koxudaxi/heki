@@ -7399,7 +7399,11 @@ the candidates they hold back (`--all`: up to 50). An annotation naming the obje
 heki judge such an access by that class.
 
 The verification run then applies the whole block, the rules it enables and the contracts it
-declares, as `heki check` would; the counts of the block's rules come from it.
+declares, as `heki check` would. The counts of the block's rules come from it. It also judges
+each block as one table: with `unresolved = "unique"`, a name the classes of a block share may
+be one no class outside its targets has, and then the block reports an access of it on an object
+of unknown class that the trial of each class left to the callers. Such a block is medium, with
+`unresolved = "ignore"` and a caveat naming the first site.
 
 ## How the advice is kept honest
 
@@ -7410,7 +7414,8 @@ declares, as `heki check` would; the counts of the block's rules come from it.
   code as it is, and hides no report the configuration's own contracts make; accesses on objects
   of unknown class make it medium, with `unresolved = "ignore"`, and a public name of its targets
   that a class they do not cover has too makes it medium. The verification run then
-  applies the whole block as `heki check` would.
+  applies the whole block as `heki check` would, and a block whose targets report together there
+  is medium.
 - How often a rule's reports are right is quoted only from published measurements, with their
   sample, interval, and date; a rule without one is "not measured". No score is computed.
 - What keeps a report heuristic comes from the report itself, as the analysis decided its

@@ -995,11 +995,12 @@ fn targets_whose_names_no_other_class_has_together_keep_their_table_medium() {
         .write("app/b.py", uses)
         .write(
             "app/peek.py",
-            "def peek(o) -> int:\n    return len(o._cache)\n",
+            "def peek(o) -> int:\n    return len(o._cache)\n\n\ndef poke(o) -> int:\n    \
+             return len(o._cache)\n",
         );
-    // Alone, each table leaves the read in `peek` to the callers, as the other class has
-    // `_cache` too. In one table no class outside the targets has it, so the table reports the
-    // read: the block is of medium confidence and sets `unresolved = "ignore"`.
+    // Alone, each table leaves the reads in `peek` and `poke` to the callers, as the other class
+    // has `_cache` too. In one table no class outside the targets has it, so the table reports
+    // the reads: the block is of medium confidence and sets `unresolved = "ignore"`.
     let report = recommend_json(&p, &["--ignore", "EFF201"]);
     let blocks: Vec<&Value> = (report["contracts"].as_array().unwrap().iter())
         .filter(|c| c["kind"] == "read-owners")
@@ -1018,7 +1019,7 @@ fn targets_whose_names_no_other_class_has_together_keep_their_table_medium() {
             "medium",
             false,
             "ignore",
-            "in one table its targets make MUT206 report 1 access(es) on objects of unknown \
+            "in one table its targets make MUT206 report 2 access(es) on objects of unknown \
              class, first at app/peek.py:2: no class outside the targets has the name, so the \
              entry sets unresolved = \"ignore\""
         ]),
