@@ -67,8 +67,10 @@ fn answered(p: &Project, args: &[&str], answers: &str) -> (i32, String, String) 
 
 /// Applies `patch`, the diff of a dry run, to the files of `p` with `git apply`.
 fn apply(p: &Project, patch: &str) {
+    // `core.autocrlf` is off so the patch's bytes are written as they are: the Windows runner's git
+    // turns it on, which wrote the preview's new files with CRLF where `heki init` writes LF.
     let mut child = std::process::Command::new("git")
-        .args(["apply", "-"])
+        .args(["-c", "core.autocrlf=false", "apply", "-"])
         .current_dir(&p.dir)
         .stdin(Stdio::piped())
         .spawn()
@@ -319,19 +321,7 @@ fn a_dry_run_patch_applied_gives_a_project_that_checks_clean() {
     assert_eq!(code, 0, "{stderr}");
     assert!(patch.contains("+++ b/heki-baseline.toml\n"), "{patch}");
     assert!(!p.dir.join("heki-baseline.toml").exists());
-    let mut child = std::process::Command::new("git")
-        .args(["apply", "-"])
-        .current_dir(&p.dir)
-        .stdin(Stdio::piped())
-        .spawn()
-        .unwrap();
-    child
-        .stdin
-        .take()
-        .unwrap()
-        .write_all(patch.as_bytes())
-        .unwrap();
-    assert!(child.wait().unwrap().success(), "{patch}");
+    apply(&p, &patch);
     let (code, _, stderr) = p.heki(&["check"]);
     assert_eq!(code, 0, "{stderr}");
 }
