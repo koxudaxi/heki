@@ -1061,6 +1061,155 @@ fn a_setup_script_leaves_the_shipped_files_unknown() {
     assert_eq!(reports(&with), Vec::<String>::new());
 }
 
+/// `[tool.setuptools.packages.find]` decides what ships, as setuptools does: every directory
+/// below `where` is a package unless `include` leaves it out or `exclude` takes it, matched over
+/// its whole dotted name, and with `namespaces = false` only a directory with an `__init__.py`.
+/// A `tests/` setuptools ships is no development code, and a package `include` adds imports
+/// test code it does not ship.
+#[test]
+fn setuptools_find_decides_the_shipped_files() {
+    let reported = &["acme/__init__.py:1 IMP104 [tests.helpers]"][..];
+    let find = "\n[tool.setuptools.packages.find]\n";
+    let cases: &[(&str, &str, &[&str])] = &[
+        ("every directory of the root", "", &[]),
+        (
+            "`include` leaving tests out",
+            "include = [\"acme*\"]\n",
+            reported,
+        ),
+        (
+            "`exclude` taking tests",
+            "exclude = [\"tests*\"]\n",
+            reported,
+        ),
+        (
+            "`exclude` naming the package",
+            "exclude = [\"tests\"]\n",
+            reported,
+        ),
+        (
+            "`exclude` naming another one",
+            "exclude = [\"test\"]\n",
+            &[],
+        ),
+        ("a package `__init__.py` marks", "namespaces = false\n", &[]),
+        ("`where` naming the root", "where = [\".\"]\n", &[]),
+    ];
+    for (why, keys, expected) in cases {
+        let p = setup_script_layout("import_dependencies_find", false);
+        let pyproject = std::fs::read_to_string(p.dir.join("pyproject.toml")).unwrap();
+        p.write("pyproject.toml", &format!("{pyproject}{find}{keys}"));
+        assert_eq!(reports(&p), *expected, "{why}");
+    }
+    // Without its `__init__.py`, `tests/` ships only as a namespace package.
+    for (keys, expected) in [("", &[][..]), ("namespaces = false\n", reported)] {
+        let p = setup_script_layout("import_dependencies_find_namespaces", false);
+        std::fs::remove_file(p.dir.join("tests/__init__.py")).unwrap();
+        let pyproject = std::fs::read_to_string(p.dir.join("pyproject.toml")).unwrap();
+        p.write("pyproject.toml", &format!("{pyproject}{find}{keys}"));
+        assert_eq!(reports(&p), expected, "{keys}");
+    }
+    // `include` ships `scripts/`, which imports test code it does not ship, and a module at the
+    // root, which setuptools does not find, is development code.
+    let p = setup_script_layout("import_dependencies_find_scripts", false);
+    let pyproject = std::fs::read_to_string(p.dir.join("pyproject.toml")).unwrap();
+    p.write(
+        "pyproject.toml",
+        &format!("{pyproject}{find}include = [\"acme*\", \"scripts*\"]\n"),
+    );
+    p.write("acme/__init__.py", "import tool\n");
+    p.write("tool.py", "VALUE = 1\n");
+    p.write("scripts/run.py", "from tests.helpers import helper\n");
+    assert_eq!(
+        reports(&p),
+        [
+            "acme/__init__.py:1 IMP104 [tool]",
+            "scripts/run.py:1 IMP104 [tests.helpers]",
+        ]
+    );
+    let (message, _) = report_at(&p, "acme/__init__.py");
+    assert_eq!(
+        message,
+        "`<module>` imports `tool` while `acme` loads, a module outside the packages setuptools \
+         finds (`tool.py`) that the installed package does not include"
+    );
+}
+
+/// `where` decides where setuptools looks, and `py-modules` ships modules outside the packages,
+/// below the one `where` directory: the module shipped is package code whose imports count.
+#[test]
+fn setuptools_where_and_py_modules_decide_the_shipped_files() {
+    let pyproject = |extra: &str| {
+        format!(
+            "[project]\nname = \"acme\"\nversion = \"0\"\n\n[build-system]\nrequires = \
+             [\"setuptools\"]\nbuild-backend = \"setuptools.build_meta\"\n{extra}"
+        )
+    };
+    let files = [
+        ("src/acme/__init__.py", "VALUE = 1\n"),
+        ("src/tool.py", "from tests.helpers import helper\n"),
+        ("tests/__init__.py", ""),
+        ("tests/helpers.py", "def helper():\n    return 1\n"),
+    ];
+    for (extra, expected) in [
+        (
+            "[tool.setuptools.packages.find]\nwhere = [\"src\"]\n",
+            &[][..],
+        ),
+        (
+            "[tool.setuptools]\npy-modules = [\"tool\"]\n[tool.setuptools.packages.find]\nwhere = [\"src\"]\n",
+            &["src/tool.py:1 IMP104 [tests.helpers]"][..],
+        ),
+        (
+            "[tool.setuptools]\npy-modules = [\"tool\"]\n[tool.setuptools.packages.find]\nwhere = [\"src\", \".\"]\n",
+            &[][..],
+        ),
+    ] {
+        let p = project("import_dependencies_where", &pyproject(extra), &files);
+        assert_eq!(reports(&p), expected, "{extra}");
+    }
+    // Below `lib`, no source root, setuptools installs `lib/acme/` as `acme` while heki names it
+    // `lib.acme`: heki cannot tell that it is the package and gives no report.
+    let p = project(
+        "import_dependencies_where_lib",
+        &pyproject("[tool.setuptools.packages.find]\nwhere = [\"lib\"]\n"),
+        &[
+            ("lib/acme/__init__.py", "from tests.helpers import helper\n"),
+            ("tests/__init__.py", ""),
+            ("tests/helpers.py", "def helper():\n    return 1\n"),
+        ],
+    );
+    assert_eq!(reports(&p), Vec::<String>::new());
+}
+
+/// A workspace member is a distribution of its own, which the root's `packages.find` does not
+/// build: the root's package imports it without a report, and still gets one for test code.
+#[test]
+fn setuptools_find_leaves_workspace_members_to_their_own_build() {
+    let p = project(
+        "import_dependencies_find_workspace",
+        "[project]\nname = \"acme\"\nversion = \"0\"\n\n[build-system]\nrequires = \
+         [\"setuptools\"]\nbuild-backend = \"setuptools.build_meta\"\n\n\
+         [tool.setuptools.packages.find]\nwhere = [\"src\"]\n\n\
+         [tool.uv.workspace]\nmembers = [\"packages/*\"]\n",
+        &[
+            (
+                "src/acme/__init__.py",
+                "from beta.io import VALUE\nfrom tests.helpers import helper\n",
+            ),
+            ("packages/b/pyproject.toml", "[project]\nname = \"beta\"\n"),
+            ("packages/b/src/beta/__init__.py", ""),
+            ("packages/b/src/beta/io.py", "VALUE = 1\n"),
+            ("tests/__init__.py", ""),
+            ("tests/helpers.py", "def helper():\n    return 1\n"),
+        ],
+    );
+    assert_eq!(
+        reports(&p),
+        ["src/acme/__init__.py:2 IMP104 [tests.helpers]"]
+    );
+}
+
 /// A file the rule is ignored for gives no IMP104 report, while the same import in another file
 /// still does.
 #[test]

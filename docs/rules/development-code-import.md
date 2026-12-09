@@ -16,7 +16,8 @@ A module of the package the project distributes imports test code, or a module o
 
 ## What it does
 Reports an import, in a module of the package the project distributes, of development code: test
-code beside the package, or a module outside the source roots of a src layout. The import runs: it
+code beside the package, a module outside the source roots of a src layout, or one outside the
+packages setuptools finds. The import runs: it
 is in the module body, a lazy import, or inside a function. An import under `TYPE_CHECKING` never
 runs, an import under `if __name__ == "__main__":` runs only when the module runs as a script,
 and an import whose missing module a handler takes (`except ModuleNotFoundError:` with a
@@ -25,9 +26,19 @@ names of one `from` statement are one import.
 
 heki finds it without configuration, from the project's layout and `pyproject.toml`:
 
-- **Package code** is a module in the tree of the package the project distributes: in a src
-  layout, below a source root (`src/acme/io.py`). In a flat layout, below a top-level package
-  named like the project (`[project] name`, normalized) or named by the build backend's settings
+- **Package code** is a module in the tree of the package the project distributes. With
+  `[tool.setuptools.packages.find]` in a project that is no workspace, a module of a package
+  it finds, as setuptools finds them: each directory below a `where` directory (the project
+  root by default) is a package named by its path from there (`acme/io` is `acme.io`), unless a
+  directory on the way has a `.` in its name or, with `namespaces = false`, lacks an
+  `__init__.py`. Its whole dotted name must match a pattern of `include` (`*` by default) and
+  none of `exclude`, as Python's `fnmatch` matches them: `acme*` takes `acme.io`, `acme` takes
+  only `acme`. Each module of `[tool.setuptools] py-modules` is package code too, below the one
+  `where` directory or else at the project root. A module setuptools installs under another
+  name than heki gives it (below a `where` directory that is no source root) is neither package
+  nor development code. Without `packages.find`: in a src layout, below a source root
+  (`src/acme/io.py`). In a flat layout, below a top-level package named like the project
+  (`[project] name`, normalized) or named by the build backend's settings
   (`[tool.setuptools] packages`, `[tool.hatch.build.targets.wheel] packages`,
   `[tool.uv.build-backend] module-name`). Test modules, the files pytest collects tests or
   fixtures from by default (under a `tests/` or `test/` directory, `test_*.py`, `*_test.py`,
@@ -36,7 +47,8 @@ heki finds it without configuration, from the project's layout and `pyproject.to
   neither package nor development code here.
 - **Development code** is what no installed distribution holds: a test module outside the
   package's tree (`tests/` beside the package), and, in a src layout, every module outside the
-  source roots (`scripts/`, `tools/`, `examples/`, run from the project root). A project with a
+  source roots (`scripts/`, `tools/`, `examples/`, run from the project root). With
+  `packages.find`, it is every module setuptools does not ship that way. A project with a
   `setup.py` at its root has none: heki does not read the script, which may ship any file
   (`packages=find_packages()` ships `tests/` when it has an `__init__.py`).
 

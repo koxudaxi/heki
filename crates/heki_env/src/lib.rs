@@ -19,7 +19,7 @@ mod selector;
 mod stdlib;
 
 pub use config_schema::config_schema;
-pub use declared::{Declared, EntryPoint, normalize_distribution, requirement_name};
+pub use declared::{Declared, EntryPoint, PackagesFind, normalize_distribution, requirement_name};
 pub use defaults::with_defaults;
 pub use fold::{ConfigSources, DefinedAt, EntryPlace, FoldProblem, UnusedGroup, included_files};
 pub use inline_suppressions::{
