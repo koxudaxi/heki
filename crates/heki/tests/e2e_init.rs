@@ -65,6 +65,23 @@ fn answered(p: &Project, args: &[&str], answers: &str) -> (i32, String, String) 
     )
 }
 
+/// Applies `patch`, the diff of a dry run, to the files of `p` with `git apply`.
+fn apply(p: &Project, patch: &str) {
+    let mut child = std::process::Command::new("git")
+        .args(["apply", "-"])
+        .current_dir(&p.dir)
+        .stdin(Stdio::piped())
+        .spawn()
+        .unwrap();
+    child
+        .stdin
+        .take()
+        .unwrap()
+        .write_all(patch.as_bytes())
+        .unwrap();
+    assert!(child.wait().unwrap().success(), "{patch}");
+}
+
 /// The project of `tests/sample_service`, on which `heki recommend` proposes contracts and an
 /// exact type suggestion.
 fn sample_service(name: &str) -> Project {
@@ -1481,6 +1498,18 @@ fn yes_takes_the_default_answer_and_leaves_the_contracts_commented_out() {
     assert_eq!(p.heki(&["check"]).0, 0);
     assert_eq!(p.heki(&["recommend"]).0, 0);
     assert_eq!(dry_run(&["--contracts", "high"]), high);
+    // The preview of `--contracts commented`, which the skill shows when the user wants no wall
+    // enabled, is what the command then writes.
+    let before = files(&p.dir);
+    apply(&p, &default);
+    let previewed = files(&p.dir);
+    assert_ne!(previewed, before);
+    for written in previewed.keys().filter(|f| !before.contains_key(*f)) {
+        std::fs::remove_file(p.dir.join(written)).unwrap();
+    }
+    let (code, _, stderr) = p.heki(&["init", "--yes", "--contracts", "commented"]);
+    assert_eq!(code, 0, "{stderr}");
+    assert_eq!(files(&p.dir), previewed);
 }
 
 #[test]
@@ -1642,19 +1671,7 @@ fn a_dry_run_with_the_contracts_enabled_applies_to_a_project_that_checks_clean()
         patch.contains("+++ b/heki-baseline.toml\n") && patch.contains("\n+[[write-owners]]\n"),
         "{patch}"
     );
-    let mut child = std::process::Command::new("git")
-        .args(["apply", "-"])
-        .current_dir(&p.dir)
-        .stdin(Stdio::piped())
-        .spawn()
-        .unwrap();
-    child
-        .stdin
-        .take()
-        .unwrap()
-        .write_all(patch.as_bytes())
-        .unwrap();
-    assert!(child.wait().unwrap().success(), "{patch}");
+    apply(&p, &patch);
     assert_eq!(concise(&p), (0, String::new()));
 }
 
