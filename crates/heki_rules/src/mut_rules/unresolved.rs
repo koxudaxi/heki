@@ -30,7 +30,7 @@ pub(super) fn mut205(
     named: &NamedMembers<'_>,
     out: &mut Vec<Diagnostic>,
 ) {
-    let strict = strict_rules(rules, |r| r.report_unresolved);
+    let strict = strict_rules(rules, |r| r.unresolved.reports());
     if strict.is_empty() {
         return;
     }
@@ -285,7 +285,7 @@ pub(super) fn mut206(
     rules: &[ReadOwnerRule<'_>],
     out: &mut Vec<Diagnostic>,
 ) {
-    let strict = strict_rules(rules, |r| r.report_unresolved);
+    let strict = strict_rules(rules, |r| r.unresolved.reports());
     if !cx.selection.is_enabled("MUT206") || strict.is_empty() {
         return;
     }
@@ -390,7 +390,7 @@ pub(super) fn mut207(
     rules: &[CallOwnerRule<'_>],
     out: &mut Vec<Diagnostic>,
 ) {
-    let strict = strict_rules(rules, |r| r.report_unresolved);
+    let strict = strict_rules(rules, |r| r.unresolved.reports());
     if !cx.selection.is_enabled("MUT207") || strict.is_empty() {
         return;
     }

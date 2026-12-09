@@ -507,8 +507,9 @@ pub struct WriteOwnerRule {
     pub fresh_objects: Option<String>,
     /// `"report"`: also report (`MUT205`) writes of an attribute named like a target on an
     /// object of unknown class, and computed attribute names written on a target class;
-    /// `"ignore"` (default) does not.
-    #[schemars(extend("enum" = modes::UNRESOLVED))]
+    /// `"unique"`: as `"report"`, but a write on an object of unknown class only of a name no
+    /// project class outside the targets' classes has; `"ignore"` (default) reports neither.
+    #[schemars(extend("enum" = modes::UNRESOLVED_OWNERS))]
     pub unresolved: Option<String>,
     /// `"lexical"`: a write is judged in the function that holds it; `"call-graph"` (default):
     /// a private helper hands its writes to its callers, and a function that only runs inside
@@ -608,8 +609,10 @@ pub struct ReadOwnerRule {
     /// The help of every `MUT203` report of this contract.
     pub message: Option<String>,
     /// `"report"`: also report (`MUT206`) reads of an attribute named like a target on an
-    /// object of unknown class; `"ignore"` (default) does not.
-    #[schemars(extend("enum" = modes::UNRESOLVED))]
+    /// object of unknown class; `"unique"`: only of a name no project class outside the targets'
+    /// classes has, or of an object a caller passes an instance of a target's class;
+    /// `"ignore"` (default) does not.
+    #[schemars(extend("enum" = modes::UNRESOLVED_OWNERS))]
     pub unresolved: Option<String>,
     /// `"lexical"` or `"call-graph"` (default), as for `WriteOwnerRule`.
     #[schemars(extend("enum" = modes::ATTRIBUTION))]
@@ -680,8 +683,10 @@ pub struct CallOwnerRule {
     /// The help of every `MUT204` report of this contract.
     pub message: Option<String>,
     /// `"report"`: also report (`MUT207`) calls of a method named like a target on an object
-    /// of unknown class; `"ignore"` (default) does not.
-    #[schemars(extend("enum" = modes::UNRESOLVED))]
+    /// of unknown class; `"unique"`: only of a name no project class outside the targets'
+    /// classes has, or on an object a caller passes an instance of a target's class;
+    /// `"ignore"` (default) does not.
+    #[schemars(extend("enum" = modes::UNRESOLVED_OWNERS))]
     pub unresolved: Option<String>,
     /// `false`: a class target names the class itself (constructing a subclass is no call of
     /// it); `true` (default) covers its subclasses. `Class.method` targets cover the method's

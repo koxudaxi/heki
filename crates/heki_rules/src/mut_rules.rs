@@ -27,7 +27,7 @@ use heki_effect::{
 use heki_env::flags;
 use heki_env::modes::{
     ATTRIBUTION, FRESH_OBJECTS, IMPORT_PROBES, OWN_RECEIVER, REFERENCES, TARGETS_CALL_EACH_OTHER,
-    UNLISTED_ATTRIBUTES, UNLISTED_DICT_KEYS, UNRESOLVED,
+    UNLISTED_ATTRIBUTES, UNLISTED_DICT_KEYS, UNRESOLVED, UNRESOLVED_OWNERS,
 };
 use heki_env::{AttributeEntry, ClassEntry, FunctionEntry, HekiConfig};
 use heki_ir::walk::{
@@ -4235,7 +4235,38 @@ pub(crate) fn decorated_for(
         .then(|| std::sync::Arc::clone(known.get_or_init(|| cx.decorated_functions().into())))
 }
 
-/// Whether a contract reports the accesses heki cannot tie to a class (`unresolved`).
+/// What a contract does with the accesses heki cannot tie to a class (`unresolved`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum UnresolvedMode {
+    /// `"ignore"`: none is reported.
+    Ignore,
+    /// `"report"`: each is reported.
+    Report,
+    /// `"unique"`, of an ownership contract: each is reported, but an access on an object of
+    /// unknown class of a name a project class outside the targets' families has too
+    /// ([`MemberNames`]) only where a path of callers binds the object to an instance of a
+    /// target's class.
+    Unique,
+}
+
+impl UnresolvedMode {
+    /// The mode the value `value` names, a value outside [`UNRESOLVED_OWNERS`] naming none: it
+    /// is checked where the rules parse it ([`owner_unresolved`]).
+    pub(crate) fn named(value: Option<&str>) -> Self {
+        match value {
+            Some("report") => Self::Report,
+            Some("unique") => Self::Unique,
+            _ => Self::Ignore,
+        }
+    }
+
+    /// Whether the contract reports the accesses heki cannot tie to a class.
+    pub(crate) fn reports(self) -> bool {
+        self != Self::Ignore
+    }
+}
+
+/// Whether a boundary reports what it cannot judge (`unresolved`, [`UNRESOLVED`]).
 pub(crate) fn reports_unresolved(
     value: Option<&str>,
     section: &'static str,
@@ -4249,6 +4280,24 @@ pub(crate) fn reports_unresolved(
         contract,
         "unresolved",
     )? == "report")
+}
+
+/// What an ownership contract does with the accesses heki cannot tie to a class (`unresolved`,
+/// [`UNRESOLVED_OWNERS`]).
+pub(crate) fn owner_unresolved(
+    value: Option<&str>,
+    section: &'static str,
+    contract: &str,
+) -> Result<UnresolvedMode, RuleConfigError> {
+    let value = mode(
+        value,
+        UNRESOLVED_OWNERS,
+        "`ignore`, `report`, or `unique`",
+        section,
+        contract,
+        "unresolved",
+    )?;
+    Ok(UnresolvedMode::named(Some(value)))
 }
 
 /// Whether a contract allows the writes that construct the object they write (`fresh-objects`).
@@ -4485,8 +4534,8 @@ pub(crate) struct OwnerRule {
     note: Option<String>,
     /// `fresh-objects = "allow"`: writes constructing the object they write are allowed.
     allow_fresh: bool,
-    /// `unresolved = "report"`: writes heki cannot tie to a class are reported (`MUT205`).
-    report_unresolved: bool,
+    /// `unresolved`: whether writes heki cannot tie to a class are reported (`MUT205`).
+    unresolved: UnresolvedMode,
     /// `unlisted-dict-keys = "report"`: the `__dict__` keys of the targets' classes that no
     /// target names are reported too.
     report_unlisted_keys: bool,
@@ -5109,8 +5158,7 @@ fn parse_owner_rules(cx: &CheckContext<'_>) -> Result<Vec<OwnerRule>, RuleConfig
     let mut rules = Vec::new();
     let (escaping, decorated) = (std::cell::OnceCell::new(), std::sync::OnceLock::new());
     for (index, rule) in cx.config.write_owners.iter().enumerate() {
-        let report_unresolved =
-            reports_unresolved(rule.unresolved.as_deref(), "write-owners", &rule.name)?;
+        let unresolved = owner_unresolved(rule.unresolved.as_deref(), "write-owners", &rule.name)?;
         let targets = parse_targets(
             cx,
             &all_classes,
@@ -5149,7 +5197,7 @@ fn parse_owner_rules(cx: &CheckContext<'_>) -> Result<Vec<OwnerRule>, RuleConfig
                 (&rule.allowed_protocols, rule.protocol_subclasses),
                 "write-owners.allowed-protocols",
             )?)
-            .with_escaping(escaping_for(cx, report_unresolved, &escaping))
+            .with_escaping(escaping_for(cx, unresolved.reports(), &escaping))
             .with_exempt_decorators(
                 &rule.exempt_decorators,
                 decorated_for(cx, &rule.exempt_decorators, &decorated),
@@ -5183,7 +5231,7 @@ fn parse_owner_rules(cx: &CheckContext<'_>) -> Result<Vec<OwnerRule>, RuleConfig
             forbid_cached,
             note: rule.message.clone(),
             allow_fresh: allows_fresh(rule.fresh_objects.as_deref(), "write-owners", &rule.name)?,
-            report_unresolved,
+            unresolved,
             report_unlisted_keys: mode(
                 rule.unlisted_dict_keys.as_deref(),
                 UNLISTED_DICT_KEYS,
@@ -7403,8 +7451,8 @@ struct ReadOwnerRule<'r> {
     external: FunctionMatchers,
     allowance: Allowance,
     note: Option<&'r str>,
-    /// `unresolved = "report"`: reads heki cannot tie to a class are reported (`MUT206`).
-    report_unresolved: bool,
+    /// `unresolved`: whether reads heki cannot tie to a class are reported (`MUT206`).
+    unresolved: UnresolvedMode,
 }
 
 /// Where one access (a read, a call) is reported.
@@ -7567,8 +7615,7 @@ pub(crate) fn mut203<'c>(
     let mut rules = Vec::new();
     let (escaping, decorated) = (std::cell::OnceCell::new(), std::sync::OnceLock::new());
     for (index, rule) in cx.config.read_owners.iter().enumerate() {
-        let report_unresolved =
-            reports_unresolved(rule.unresolved.as_deref(), "read-owners", &rule.name)?;
+        let unresolved = owner_unresolved(rule.unresolved.as_deref(), "read-owners", &rule.name)?;
         let context = "read-owners.targets";
         // The targets as `Class.attr` first, whose errors name the part of a target that is
         // wrong.
@@ -7612,7 +7659,7 @@ pub(crate) fn mut203<'c>(
                 (&rule.allowed_protocols, rule.protocol_subclasses),
                 "read-owners.allowed-protocols",
             )?)
-            .with_escaping(escaping_for(cx, report_unresolved, &escaping))
+            .with_escaping(escaping_for(cx, unresolved.reports(), &escaping))
             .with_exempt_decorators(
                 &rule.exempt_decorators,
                 decorated_for(cx, &rule.exempt_decorators, &decorated),
@@ -7623,7 +7670,7 @@ pub(crate) fn mut203<'c>(
                 index,
             )),
             note: rule.message.as_deref(),
-            report_unresolved,
+            unresolved,
         });
     }
     unresolved::mut206(cx, &rules, out);
