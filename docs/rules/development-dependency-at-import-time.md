@@ -46,7 +46,8 @@ Its premises, each established or no report:
   [`IMP302`](optional-dependency-at-import-time.md) says.
 - **Chain**: the reported import, and each import leading to it from that module, is in a module
   body (or a class body it runs, or a constant by-name import there), runs on every path through
-  the body, is no lazy import, and loads the module shown, its parent packages first.
+  the body, is no lazy import (written `lazy`, or listed in the module's `__lazy_modules__` for
+  any target version), and loads the module shown, its parent packages first.
 - **No handler**: no handler may take the `ModuleNotFoundError` of any of them, which a module
   that is not installed raises: no `except` clause naming `ModuleNotFoundError`, `ImportError`,
   `Exception`, `BaseException`, a type heki cannot tell is another builtin exception, or a bare
@@ -61,7 +62,9 @@ Its premises, each established or no report:
   lists. Otherwise the ones the catalog lists for it (`PyYAML` provides `yaml`, `pytest` provides
   `_pytest`) and the ones named like the module or a package holding it, with names compared as
   PEP 503 normalizes them (`ruamel.yaml` is `ruamel-yaml`). The project declares at least one of
-  them, and each one it declares is in no dependency and no extra. The project's own name in a
+  them, and each one it declares is in no dependency and no extra, and is no distribution a
+  dependency installs with it as the catalog's `requires` rows list them (`pymatgen-core` installs
+  `numpy`). The project's own name in a
   group or an extra (`dev = ["acme[test]"]`) adds that extra, no distribution.
 - **Markers**: a runtime dependency (`[project] dependencies` or an extra) whose
   `python_version` or `python_full_version` marker is false on every Python `requires-python`
@@ -76,6 +79,10 @@ Its premises, each established or no report:
   import may find that copy.
 - **Known dependencies**: the project's `pyproject.toml` has a `[project]` or `[tool.poetry]`
   table, and `[project] dynamic` lists neither `dependencies` nor `optional-dependencies`.
+
+The interpreter runs without `-X lazy_imports=all` or `PYTHON_LAZY_IMPORTS=all`. Besides R1-R10,
+the claim assumes this of the way Python runs, as either setting makes every import lazy (PEP
+810), so that importing the base module runs none of them.
 
 ## Why is this bad?
 A dependency group is installed only in the project's own environments: `uv sync`, `pdm install`,
@@ -148,8 +155,8 @@ No automatic fix.
   judged: they need not run while the module loads.
 - Dependencies declared outside `pyproject.toml` (`setup.py`, `setup.cfg`, a requirements file a
   build backend reads) are not known, and neither are Hatch environments' dependencies.
-- A distribution a dependency installs is still reported: the report is about what the project
-  declares, and relying on another distribution's dependencies breaks when that one changes.
+- A distribution a dependency installs with it is still reported unless the catalog lists it:
+  heki reads no lock file (`uv.lock`, `pdm.lock`, `poetry.lock`).
 - A package module no base module loads is not judged, though a user who imports it needs the
   development dependency too: a helper for the user's tests, or a plugin a host program loads,
   installs with what the host or the test environment installs.

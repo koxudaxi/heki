@@ -513,6 +513,8 @@ pub struct Workspace {
     /// ([`Self::refresh_exceeded`]).
     refresh_limit: Option<RefreshLimit>,
     refresh_exceeded: bool,
+    /// The rule option error the first failed check met ([`Self::check_failure`]).
+    check_failure: std::sync::OnceLock<heki_rules::RuleConfigError>,
     stats: EngineStats,
 }
 
@@ -1006,6 +1008,7 @@ impl Workspace {
                 allowance_uses: None,
                 refresh_limit: None,
                 refresh_exceeded: false,
+                check_failure: std::sync::OnceLock::new(),
                 stats,
             },
             errors,
@@ -1111,6 +1114,7 @@ impl Workspace {
             allowance_uses,
             refresh_limit: None,
             refresh_exceeded: false,
+            check_failure: std::sync::OnceLock::new(),
             stats: EngineStats::default(),
         };
         ws.stats.indexed_files = ws.index.files.len();
@@ -1170,6 +1174,14 @@ impl Workspace {
     /// date.
     pub fn refresh_exceeded(&self) -> bool {
         self.refresh_exceeded
+    }
+
+    /// The rule option error a check failed on since the workspace was loaded: an option that
+    /// names what the project no longer holds (a `lambda-parameters` pattern whose classes are
+    /// gone) fails the checks of the files it reads, which then find nothing, where `heki check`
+    /// reports the error.
+    pub fn check_failure(&self) -> Option<&heki_rules::RuleConfigError> {
+        self.check_failure.get()
     }
 
     /// The summary of the file at `path` in the index.
@@ -1365,15 +1377,18 @@ impl Workspace {
         self.judge_shared(std::slice::from_ref(&unit), texts);
         let extras = self.check_extras(texts);
         let (mut diags, reads) = self.decls.completed().record(|| {
-            let mut diags = check_project(
+            let checked = check_project(
                 std::slice::from_ref(&unit),
                 &self.env.cfg,
                 &self.env.kb,
                 &self.index,
                 &self.selection,
                 &extras,
-            )
-            .expect("a check fails only on invalid rule options, which fail `Workspace::load`");
+            );
+            let mut diags = checked.unwrap_or_else(|e| {
+                let _ = self.check_failure.set(e);
+                Vec::new()
+            });
             let run = RulesRun {
                 selection: &self.selection,
                 snapshot: self.snapshot.is_some(),
