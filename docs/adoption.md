@@ -188,7 +188,9 @@ fail = true
 - `fail = true` makes the reports of that contract fail the run and leaves every other warning
   and heuristic report advisory. `fail-on = "warning"` would fail on all of them, which a project
   that wants that can still set. Record today's findings in the baseline first
-  (`uvx heki==0.26.0 check --update-baseline`), so that only new ones fail.
+  (`uvx heki==0.26.0 check --update-baseline`), so that only new ones fail. A baseline refuses
+  new findings once it exists, so delete the one `heki init` wrote, if any, before you record it
+  again.
 - The `message` is the help of every report of the contract: write it as an instruction.
 - A baseline does not stop a new `# heki: ignore[...]`, `# noqa`, or `# type: ignore` from hiding
   a report. The `lint.inline-suppressions` table makes a new suppression comment fail the run, a
@@ -239,10 +241,11 @@ $ uvx heki==0.26.0 check --update-baseline   # record the calls that exist today
   instead.
 - `fail = true` makes a new call fail the run. Contract reports are heuristic and do not fail it
   otherwise.
-- The baseline records each function that calls a target today. A new call fails `heki check`, also
-  one more call in a function the baseline holds. Removing an old call passes, and the next
-  `--update-baseline` shrinks the entry. Set [`baseline-exact`](#exact-baselines) to make that
-  update required.
+- The baseline records each function that calls a target today. A baseline refuses new findings
+  once it exists, so delete the one `heki init` wrote, if any, before you record it again. A new
+  call fails `heki check`, also one more call in a function the baseline holds. Removing an old
+  call passes, and the next `--update-baseline` shrinks the entry. Set
+  [`baseline-exact`](#exact-baselines) to make that update required.
 - A call in a module body counts. A function handed on without a call (`{"user": fetch_user}`)
   counts only with `references = "calls"`.
 
@@ -258,7 +261,8 @@ $ heki check --baseline heki-baseline.toml                     # fail on regress
 Set `baseline = "heki-baseline.toml"` in the [configuration](configuration.md#top-level-settings)
 to use it without the flag, also in `--watch` and the language server. A run without regressions
 counts the reports the baseline holds back: its first line, which says what the run checked,
-ends with `no reports besides the 3 recorded in heki-baseline.toml.`
+ends with `no reports besides the 3 recorded in heki-baseline.toml.` `heki check --no-baseline`
+leaves every baseline out and shows those reports too.
 
 Entries are keyed by file, function, rule, and target, not by line number, so unrelated edits and
 reformatting do not break the baseline ([import cycle groups](#import-cycle-groups) are keyed by

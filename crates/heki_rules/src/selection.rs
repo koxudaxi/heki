@@ -533,10 +533,12 @@ pub fn shows_next_steps(cfg: &HekiConfig, baseline: bool) -> bool {
 }
 
 /// The line a text output ends with when a run withholds heuristic reports of the rules that ran
-/// (`lint.heuristic` is off): how many, as output would show them, and how to see them (as Ruff
-/// says how to apply the fixes it holds back). Nothing withheld, no line: the heuristic rules that
-/// are off alone are no report the run held back. Only a run [`shows_next_steps`] of the project
-/// configured by `cfg`, run with a `baseline` or without, has it.
+/// (`lint.heuristic` is off): how many, as output would show them, and the option that lists them,
+/// named as a description, not as a command: a first run would take a command for its next step,
+/// while a report whose premises heki could not establish may be wrong about the code. Nothing
+/// withheld, no line: the heuristic
+/// rules that are off alone are no report the run held back. Only a run [`shows_next_steps`] of
+/// the project configured by `cfg`, run with a `baseline` or without, has it.
 pub fn heuristic_hint(
     withheld: &crate::FoldedCount,
     cfg: &HekiConfig,
@@ -545,8 +547,8 @@ pub fn heuristic_hint(
     let reports: usize = withheld.by_rule().values().sum();
     (reports > 0 && shows_next_steps(cfg, baseline)).then(|| {
         format!(
-            "Not shown: {reports} heuristic report(s), which may be wrong about the code. Add \
-             `--heuristic` to see them."
+            "Not shown: {reports} heuristic report(s), which may be wrong about the code \
+             (`--heuristic` lists them)."
         )
     })
 }

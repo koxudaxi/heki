@@ -17,12 +17,12 @@ use heki_rules::project::{
     unread_module,
 };
 use heki_rules::{
-    CHAIN_RULES, ChainFacts, CheckExtras, EXAMPLE_RULES, ExampleOwners, FoldedCount, MemberName,
-    ModuleUnit, ProjectLayout, ProjectShared, RuleSelection, RunTexts, SNAPSHOT_FILE,
-    SelectionError, SentinelTestKey, SnapshotError, StaleWriteKey, SummarySnapshot, chain_facts,
-    check_project, circular_failure_files, class_member_names, deep_copy_files,
-    dependency_report_files, example_digest, example_digests, family_readers, import_cycle_files,
-    kept_removals_in, lazy_setup_files, sentinel_tests_in, stale_writes_by_file,
+    CHAIN_RULES, ChainFacts, CheckExtras, EXAMPLE_RULES, ExampleOwners, FoldedCount, ModuleUnit,
+    ProjectLayout, ProjectShared, RuleSelection, RunTexts, SNAPSHOT_FILE, SelectionError,
+    SentinelTestKey, SnapshotError, StaleWriteKey, SummarySnapshot, chain_facts, check_project,
+    circular_failure_files, deep_copy_files, dependency_report_files, example_digest,
+    example_digests, family_readers, import_cycle_files, kept_removals_in, lazy_setup_files,
+    sentinel_tests_in, stale_writes_by_file,
 };
 use rayon::prelude::*;
 use rustc_hash::{FxHashMap, FxHashSet};
@@ -472,10 +472,6 @@ pub struct Workspace {
     /// The indexed files that may patch `builtins` (they import it or touch `__builtins__`):
     /// while there is one, no module trusts builtin names (Assumption A1(b)).
     patching_builtins: FxHashSet<PathBuf>,
-    /// The member names the code gives instances of project classes, as of the latest analysis
-    /// ([`heki_rules::class_member_names`]); kept while a strict glob target reads them
-    /// ([`ContractReach::class_members`]).
-    class_members: BTreeSet<MemberName<String>>,
     /// The writes that leave a `@cached_property` stale (`MUT101`'s) in the methods of each file,
     /// as of the file's latest analysis; kept while `MUT111` is selected: the files reading a
     /// property whose writes change need a new check.
@@ -548,14 +544,12 @@ struct SideTables {
     sentinel_tests: FxHashMap<PathBuf, BTreeSet<SentinelTestKey>>,
     kept_removals: FxHashMap<PathBuf, BTreeSet<String>>,
     import_report_files: Vec<PathBuf>,
-    class_members: BTreeSet<MemberName<String>>,
 }
 
 impl SideTables {
     fn of(
         env: &ProjectEnv,
         selection: &RuleSelection,
-        reach: &ContractReach,
         index: &ProjectIndex,
         decls: &heki_effect::ProjectDecls,
     ) -> Result<Self, EngineError> {
@@ -586,19 +580,11 @@ impl SideTables {
         };
         let import_report_files =
             import_report_files(env, selection, index, decls).map_err(EngineError::Rules)?;
-        let class_members = if reach.class_members {
-            (class_member_names(index).into_iter())
-                .map(MemberName::into_owned)
-                .collect()
-        } else {
-            BTreeSet::new()
-        };
         Ok(Self {
             stale_writes,
             sentinel_tests,
             kept_removals,
             import_report_files,
-            class_members,
         })
     }
 }
@@ -617,7 +603,6 @@ fn contract_reach(cfg: &heki_env::HekiConfig, selection: &RuleSelection) -> Cont
                 .any(|b| b.forbid.iter().any(|t| t == "calls")),
         ecosystem_calls: !cfg.effect_boundaries.is_empty(),
         import_walks: heki_rules::walks_imports(cfg, selection),
-        class_members: heki_rules::reads_class_members(cfg),
     }
 }
 
@@ -817,11 +802,6 @@ struct ContractReach {
     /// selected rule: an importer's report reads the imports of every module its walk reaches,
     /// and the walks share a budget.
     import_walks: bool,
-    /// A strict contract with a glob target or entry (`write-owners`, `read-owners`,
-    /// `call-owners`, an effect boundary): whether it matches an access on an object of unknown
-    /// class depends on the member names the code of every file writes
-    /// ([`heki_rules::class_member_names`]).
-    class_members: bool,
 }
 
 /// Per function of one file: its project call sites without positions, the cached properties
@@ -976,8 +956,7 @@ impl Workspace {
             sentinel_tests,
             kept_removals,
             import_report_files,
-            class_members,
-        } = SideTables::of(&env, &selection, &reach, &index, decls.completed())?;
+        } = SideTables::of(&env, &selection, &index, decls.completed())?;
         let stats = EngineStats {
             indexed_files: index.files.len(),
             ..EngineStats::default()
@@ -1002,7 +981,6 @@ impl Workspace {
                 withheld: FxHashMap::default(),
                 check_reads: CheckReads::default(),
                 patching_builtins,
-                class_members,
                 stale_writes,
                 sentinel_tests,
                 kept_removals,
@@ -1093,7 +1071,7 @@ impl Workspace {
         index.read_contract_rows(decls.completed());
         let reach = contract_reach(&env.cfg, &selection);
         let example_owners = ExampleOwners::new(&env.cfg);
-        let tables = SideTables::of(&env, &selection, &reach, &index, decls.completed())?;
+        let tables = SideTables::of(&env, &selection, &index, decls.completed())?;
         let mut ws = Self {
             env,
             selection,
@@ -1113,7 +1091,6 @@ impl Workspace {
             withheld: FxHashMap::default(),
             check_reads: CheckReads::default(),
             patching_builtins,
-            class_members: tables.class_members,
             stale_writes: tables.stale_writes,
             sentinel_tests: tables.sentinel_tests,
             kept_removals: tables.kept_removals,
@@ -1737,21 +1714,6 @@ impl Workspace {
         self.check_reads.paths().cloned().collect()
     }
 
-    /// Record the member names the code gives instances of project classes; when they changed, a
-    /// strict glob target may match another access on an object of unknown class, in any file:
-    /// returns every checked file.
-    fn note_class_members(&mut self) -> Vec<PathBuf> {
-        if !self.reach.class_members {
-            return Vec::new();
-        }
-        let now = class_member_names(&self.index);
-        if (now.iter().copied()).eq(self.class_members.iter().map(MemberName::as_str)) {
-            return Vec::new();
-        }
-        self.class_members = now.into_iter().map(MemberName::into_owned).collect();
-        self.check_reads.paths().cloned().collect()
-    }
-
     /// Record the stale writes (`MUT101`'s) in the methods of `path` against the current index;
     /// when they changed, the files reading the cached properties they leave stale (`MUT111`)
     /// may report differently: returns those files.
@@ -2294,7 +2256,6 @@ impl Workspace {
         );
         affected.extend(summarized.shared_changed.iter().cloned());
         affected.extend(self.note_builtins(&parsed.path, parsed.patches_builtins()));
-        affected.extend(self.note_class_members());
         affected.extend(self.note_stale_writes(&parsed.path));
         affected.extend(self.note_sentinel_tests(&parsed.path));
         affected.extend(self.note_kept_removals(&parsed.path));
@@ -2606,7 +2567,6 @@ impl Workspace {
         affected.extend(self.summaries_reading(&change));
         affected.extend(shared_changed);
         affected.extend(self.note_builtins(path, false));
-        affected.extend(self.note_class_members());
         affected.extend(self.note_stale_writes(path));
         affected.extend(self.note_sentinel_tests(path));
         affected.extend(self.note_kept_removals(path));

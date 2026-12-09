@@ -2112,6 +2112,10 @@ mod tests {
         ("output_format", "prints the result"),
         ("color", "prints the result"),
         ("update_baseline", "records the result"),
+        (
+            "no_baseline",
+            "leaves the baseline out, which the key holds",
+        ),
         ("no_cache", "turns the cache off"),
         ("cache_dir", "names the cache folder"),
         ("watch", "keeps no cache"),

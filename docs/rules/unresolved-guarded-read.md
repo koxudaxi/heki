@@ -4,14 +4,15 @@
 
 Family: Mutation & State (MUT) · Heuristic · Contract · Severity `error` (a bug) · No automatic fix
 
-Strict mode of a `read-owners` contract (`unresolved = "report"`): reading an attribute named like a target on an object of unknown class.
+Strict mode of a `read-owners` contract (`unresolved = "report"` or `"unique"`): reading an attribute named like a target on an object of unknown class.
 
 !!! note "Heuristic"
 
     This rule is heuristic: a premise of its claim can be open ("What a report states" lists them), so a report can be wrong about the code. It runs when its contract is declared. It has not been measured yet. See [Rule Precision](../precision.md).
 
 ## What it does
-The strict mode of a `[[tool.heki.read-owners]]` contract that sets `unresolved = "report"`:
+The strict mode of a `[[tool.heki.read-owners]]` contract that sets `unresolved = "report"` or
+`"unique"`:
 reports the reads outside the read owners that `MUT203` cannot tie to a target class, so a clean
 `MUT203` run says how much it did not check. A read of an attribute named like a target attribute
 (`children` for `Reference.children`, and for `Reference.*`, a name `Reference`, a project subclass,
@@ -35,9 +36,19 @@ attribute annotated so), or an instance of a protocol whose implementations heki
 decide for such a parameter: the read is reported unless every caller path binds an instance of
 a project class outside the targets' classes to it. A parameter some caller binds to an instance
 of a target class is reported here: that read is a read of the target that no other rule sees.
+A glob target on a class whose instances the code gives names computed at run time also names
+there a name of its form that only data gives them (`obj._debug` with `Options._[!_]*`), but
+only on such a parameter: on any other object of unknown class, only the names the class has
+from project code count.
 With `attribution = "lexical"`, a function that only runs inside allowed readers is not allowed,
 and a caller path through an allowed reader counts like any other: the read is the function's
 own, and its callers only tell the object's class.
+
+With `unresolved = "unique"`, a read of a name some project class outside the targets' classes
+has too is reported only where a caller path binds the object to an instance of a target's
+class, as for a name only data gives a class
+([configuration](../contracts/ownership.md#names-other-classes-have)). A name no class outside
+them has is reported as with `"report"`.
 
 The help names up to three allowed readers that read a target of the attribute's name
 themselves, as for `MUT203`, after the contract's `message`:
@@ -82,6 +93,22 @@ def size(ref: Reference) -> int:
     return len(ref.children)  # MUT203: a typed read
 ```
 
+With `unresolved = "unique"`, and another class having `children` too:
+
+```python
+class Tree:
+    def __init__(self) -> None:
+        self.children: list[Tree] = []
+
+
+def count(node) -> int:
+    return len(node.children)  # not reported: `Tree` has `children`
+
+
+def count_ref(ref: Reference) -> int:
+    return count(ref)  # makes the read in `count` one of the target: MUT206 there
+```
+
 Use instead:
 ```python
 def render(ref: Reference, index: GenerationIndex) -> str:
@@ -93,6 +120,6 @@ No automatic fix.
 
 ## Options
 - `[[tool.heki.read-owners]]`:
-  - `unresolved`: `"ignore"` (default) or `"report"`.
+  - `unresolved`: `"ignore"` (default), `"report"`, or `"unique"`.
   - `targets`, `allowed-readers`, `forbidden-readers`, `exempt-methods`, `attribution`,
     `message`: as for `MUT203`.
