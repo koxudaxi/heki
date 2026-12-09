@@ -2332,7 +2332,7 @@ impl<'a> Extractor<'a> {
         }
         b.fact = self.kept_fact(fact);
         if let Some(GuardSubject { param, attr: None }) = b.input {
-            b.param_class = self.param_class(var, param);
+            b.param_class = self.own_param_class(var, param);
         }
         b.from_params = self.opt_in.must_effects
             && resolver::from_parameter(
@@ -2347,7 +2347,7 @@ impl<'a> Extractor<'a> {
     /// [`ArgBinding::param_class`] of the parameter `param` the argument `var` is: the method's
     /// own class for `self`, else the project class the parameter's annotation names. A `None`
     /// default makes the annotation an implicit `Optional` (PEP 484 before 2018).
-    fn param_class(&self, var: VarId, param: u8) -> Option<SharedLine> {
+    fn own_param_class(&self, var: VarId, param: u8) -> Option<SharedLine> {
         if self.self_vars.contains(&var) {
             return self.own_line();
         }
