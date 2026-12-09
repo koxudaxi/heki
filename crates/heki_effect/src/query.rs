@@ -204,27 +204,37 @@ impl ProjectIndex {
     /// The functions whose own body runs, itself or through what its calls hand on, a call heki
     /// is blind to (`OptInTables::blind_spots`), a call it cannot resolve or an A1 hazard
     /// (`EffectSummary::unknown_calls`), or a function whose body it does not know (defined only
-    /// in a stub): what they do is not all seen. One closure over the facts calls hand on, as
-    /// [`Self::blind_spot_reach`] walks them, each state expanded once.
+    /// in a stub): what they do is not all seen ([`Self::functions_reaching`]).
     pub fn reaching_blind_spots(&self) -> FxHashSet<FuncKey> {
+        self.functions_reaching("reaching_blind_spots", |func| {
+            let path = self.file_of(func);
+            self.summary(func).is_some_and(|s| s.unknown_calls)
+                || path.is_some_and(crate::is_stub)
+                || path.is_some_and(|p| {
+                    (self.files[p].opt_in_tables.as_ref())
+                        .is_some_and(|t| t.blind_spots.contains_key(func))
+                })
+        })
+    }
+
+    /// The functions whose own body runs, itself or through what its calls hand on, the body of
+    /// a function `own` holds for. One closure over the facts calls hand on, as
+    /// [`Self::blind_spot_reach`] walks them, each state expanded once, spending the budget of
+    /// `owner`.
+    pub fn functions_reaching(
+        &self,
+        owner: &'static str,
+        own: impl Fn(&FuncKey) -> bool,
+    ) -> FxHashSet<FuncKey> {
         let mut calls = self.calls_by_caller();
         let closure: Closure<(&FuncKey, Facts), bool> = Closure::new();
-        let budget = Budget::unmetered("reaching_blind_spots");
-        let blind = |(func, facts): (&FuncKey, Facts)| {
-            let path = self.file_of(func);
-            facts == self.own_facts(func)
-                && (self.summary(func).is_some_and(|s| s.unknown_calls)
-                    || path.is_some_and(crate::is_stub)
-                    || path.is_some_and(|p| {
-                        (self.files[p].opt_in_tables.as_ref())
-                            .is_some_and(|t| t.blind_spots.contains_key(func))
-                    }))
-        };
+        let budget = Budget::unmetered(owner);
+        let holds = |(func, facts): (&FuncKey, Facts)| facts == self.own_facts(func) && own(func);
         let mut out = FxHashSet::default();
         for file in self.files.values() {
             for func in file.functions.keys() {
                 let start = (func, self.own_facts(func));
-                let reaches = closure.ask(&budget, start, blind, |(func, facts), next| {
+                let reaches = closure.ask(&budget, start, holds, |(func, facts), next| {
                     for site in calls.of(func) {
                         next.extend(self.handed_on(site, facts));
                     }
