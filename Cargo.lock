@@ -659,6 +659,7 @@ version = "0.26.0"
 dependencies = [
  "blake3",
  "heki_env",
+ "rustc-hash",
  "serde",
  "serde_json",
  "thiserror 2.0.21",

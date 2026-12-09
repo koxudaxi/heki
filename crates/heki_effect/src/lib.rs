@@ -134,7 +134,13 @@ pub struct FuncKey {
 impl FuncKey {
     /// Dotted fully qualified name (`pkg.mod.Class.method`).
     pub fn fqn(&self) -> String {
-        format!("{}.{}", self.module, self.qualname)
+        // Sized once and copied, without the formatting machinery: the rules build it for
+        // every function a contract entry is tried on.
+        let mut fqn = String::with_capacity(self.module.len() + 1 + self.qualname.len());
+        fqn.push_str(&self.module);
+        fqn.push('.');
+        fqn.push_str(&self.qualname);
+        fqn
     }
 }
 

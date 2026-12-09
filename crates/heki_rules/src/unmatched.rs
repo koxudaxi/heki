@@ -617,6 +617,8 @@ fn judged_keys<'c>(config: &'c HekiConfig, selection: &RuleSelection) -> Vec<Key
 /// the classes have.
 struct ProjectNames<'a> {
     functions: Vec<&'a FuncKey>,
+    /// The fqn of each of `functions`, in their order: built once for all the entries judged.
+    fqns: Vec<String>,
     /// The functions by the last part of each spelling of their qualname ([`def_spellings`]:
     /// `Parser.__run` and `Parser._Parser__run`), as the matchers accept either.
     functions_by_last: FxHashMap<Cow<'a, str>, Vec<&'a FuncKey>>,
@@ -802,6 +804,7 @@ impl<'a> ProjectNames<'a> {
         let mut accessed: FxHashMap<&str, FxHashSet<&str>> = FxHashMap::default();
         let mut dict_read: FxHashMap<&str, FxHashSet<&str>> = FxHashMap::default();
         let (mut on_unknown, mut computed) = (FxHashSet::default(), FxHashSet::default());
+        let mut fqns = Vec::with_capacity(defined.len());
         for &(key, s) in &defined {
             on_unknown.extend(s.unresolved_access_sites.iter().map(|a| a.name.as_str()));
             for w in &s.unresolved_write_sites {
@@ -824,11 +827,13 @@ impl<'a> ProjectNames<'a> {
             }
             let mut parts: Vec<Cow<'a, str>> = key.module.split('.').map(Cow::Borrowed).collect();
             let mut lasts: Vec<Cow<'a, str>> = Vec::new();
-            for (_, qualname) in def_spellings(&key.fqn(), &key.qualname) {
+            let fqn = key.fqn();
+            for (_, qualname) in def_spellings(&fqn, &key.qualname) {
                 let spelled = dotted_parts(qualname);
                 lasts.extend(spelled.last().cloned());
                 parts.extend(spelled);
             }
+            fqns.push(fqn);
             lasts.dedup();
             for last in lasts {
                 functions_by_last.entry(last).or_default().push(key);
@@ -895,6 +900,7 @@ impl<'a> ProjectNames<'a> {
             outside_reads,
             outside_writes,
             functions: defined.into_iter().map(|(key, _)| key).collect(),
+            fqns,
             functions_by_last,
             functions_within,
             classes,
@@ -1828,7 +1834,8 @@ fn names_definition<'a>(
         }
         Definition::Scope => {
             let p = DottedPattern::new(name, context)?;
-            (names.functions.iter()).any(|k| p.names_within(&k.fqn(), &k.qualname))
+            (names.functions.iter().zip(&names.fqns))
+                .any(|(k, fqn)| p.names_within(fqn, &k.qualname))
                 || classes().any(|c| p.matches_class(c))
         }
         Definition::Class => {
