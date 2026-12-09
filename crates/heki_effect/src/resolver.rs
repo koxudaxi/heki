@@ -11409,12 +11409,8 @@ impl DeclPasses {
         pass1: &FxHashMap<String, Arc<ModuleDecls>>,
     ) -> Self {
         let completed: Vec<Arc<ModuleDecls>> = completed.into_iter().collect();
-        let structural = completed.iter().map(|d| match pass1.get(&d.module_name) {
-            Some(held) => Arc::clone(held),
-            None => Arc::new(d.structural()),
-        });
         Self {
-            structural: ProjectDecls::new(structural),
+            structural: ProjectDecls::new(Self::pass1_from(&completed, pass1)),
             completed: ProjectDecls::new(completed),
         }
     }
@@ -11426,16 +11422,28 @@ impl DeclPasses {
         pass1: &FxHashMap<String, Arc<ModuleDecls>>,
         derived: DerivedPasses,
     ) -> Self {
-        let structural: Vec<Arc<ModuleDecls>> = (completed.par_iter())
+        Self {
+            structural: ProjectDecls::with_derived(
+                Self::pass1_from(&completed, pass1),
+                derived.structural,
+            ),
+            completed: ProjectDecls::with_derived(completed, derived.completed),
+        }
+    }
+
+    /// Pass 1 of each of the `completed` declarations, in their order: the module's own from
+    /// `pass1` where it holds one, else projected from the completed ones
+    /// ([`ModuleDecls::structural`]).
+    fn pass1_from(
+        completed: &[Arc<ModuleDecls>],
+        pass1: &FxHashMap<String, Arc<ModuleDecls>>,
+    ) -> Vec<Arc<ModuleDecls>> {
+        (completed.par_iter())
             .map(|d| match pass1.get(&d.module_name) {
                 Some(held) => Arc::clone(held),
                 None => Arc::new(d.structural()),
             })
-            .collect();
-        Self {
-            structural: ProjectDecls::with_derived(structural, derived.structural),
-            completed: ProjectDecls::with_derived(completed, derived.completed),
-        }
+            .collect()
     }
 
     /// The indexes both passes derive from their modules ([`Self::of_passes_derived`]).
