@@ -47,7 +47,8 @@ heki finds it without configuration, from the project's layout and `pyproject.to
   names, are not package code: those in the package's tree install with it, and are
   neither package nor development code here.
 - **Development code** is what no installed distribution holds: a test module outside the
-  package's tree (`tests/` beside the package), and, in a src layout, every module outside the
+  package's tree (`tests/` beside the package, also without an `__init__.py`, as a namespace
+  package that `from tests import helpers` imports from), and, in a src layout, every module outside the
   source roots (`scripts/`, `tools/`, `examples/`, run from the project root). With
   `packages.find`, it is every module setuptools does not ship that way. A project with a
   `setup.py` at its root has none: heki does not read the script, which may ship any file

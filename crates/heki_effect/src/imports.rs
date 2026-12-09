@@ -1255,6 +1255,15 @@ pub struct ImportGraph<'i> {
     reads: OnceCell<ReadIndex<'i>>,
 }
 
+/// The submodule `from package import name` loads when `package` is a namespace package of the
+/// project, a directory without `__init__.py` holding the project module `package.name`
+/// (`from tests import helpers` beside `tests/helpers.py`): no code of the package binds `name`,
+/// so the import loads the submodule.
+fn namespace_submodule(package: &str, name: &str, decls: &ProjectDecls) -> Option<String> {
+    let submodule = format!("{package}.{name}");
+    (decls.module(package).is_none() && decls.holds_module(&submodule)).then_some(submodule)
+}
+
 impl<'i> ImportGraph<'i> {
     /// The graph of the project `files` summarize, with `decls` their declarations. A module
     /// several files define is the one of its owner (`module_precedence`).
@@ -1378,11 +1387,17 @@ impl<'i> ImportGraph<'i> {
     }
 
     /// What `site` loads: the modules it names resolved against the project, a `from` import
-    /// split between a submodule and an attribute by `ProjectDecls::from_import`.
+    /// split between a submodule and an attribute by `ProjectDecls::from_import`, or of a
+    /// namespace package taking the submodule ([`namespace_submodule`]).
     fn target(&mut self, site: &ImportSite, decls: &ProjectDecls) -> Target {
         let Answer::Known(named) = &site.modules else {
             return Target::Open;
         };
+        if let (ImportForm::From(name), [Named::Module(package)]) = (&site.form, &named[..])
+            && let Some(submodule) = namespace_submodule(package, name, decls)
+        {
+            return self.module_target(&submodule, decls);
+        }
         let mut targets: Vec<Target> = named
             .iter()
             .map(|n| match n {

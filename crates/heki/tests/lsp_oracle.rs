@@ -17189,7 +17189,9 @@ const DEPENDENCIES_CONFIG: &str = "[project]\nname = \"pkg\"\ndependencies = [\"
 /// "No dynamic loading" open. That premise reads every module of the package: a switch in a
 /// module nothing imports checks the report's file again. The build decides which modules
 /// ship: with `namespaces = false`, setuptools finds `tests` only while it has an
-/// `__init__.py`, Hatch ships the `packages` it lists, and Flit the module it names.
+/// `__init__.py`, Hatch ships the `packages` it lists, and Flit the module it names. Without its
+/// `__init__.py`, `tests` is a namespace package, and `from tests import factories` loads the
+/// test module while it is there.
 #[test]
 fn lsp_diagnostics_equal_a_full_check_through_dependencies_at_import_time() {
     let files = vec![
@@ -17426,6 +17428,26 @@ fn lsp_diagnostics_equal_a_full_check_through_dependencies_at_import_time() {
         Step::new(
             "the first configuration is back",
             vec![Action::Configure(DEPENDENCIES_CONFIG.to_owned())],
+        )
+        .present(&[("pkg/clock.py", "IMP104")]),
+        Step::new(
+            "the package module imports the test module from `tests`",
+            vec![save("pkg/clock.py", "from tests import factories\n")],
+        )
+        .present(&[("pkg/clock.py", "IMP104")]),
+        Step::new(
+            "the `__init__.py` of `tests` is deleted, which leaves a namespace package",
+            vec![Action::Delete("tests/__init__.py")],
+        )
+        .present(&[("pkg/clock.py", "IMP104")]),
+        Step::new(
+            "the test module is deleted from the namespace package",
+            vec![Action::Delete("tests/factories.py")],
+        )
+        .absent(&[("pkg/clock.py", "IMP104")]),
+        Step::new(
+            "it is back",
+            vec![Action::Create("tests/factories.py", String::new())],
         )
         .present(&[("pkg/clock.py", "IMP104")]),
     ];

@@ -158,7 +158,7 @@ extend-select = ["MUT113", "MUT115"]
 
 ### A read-only parameter changed by a helper
 
-A parameter annotated `Sequence`, `Mapping`, or `AbstractSet` promises that the function only reads it. `MUT110` reports a call that hands such a parameter, as itself, to a function that changes it in place. Tier: exact, default ([`MUT110`](rules/readonly-param-mutation.md)).
+A parameter annotated `Sequence`, `Mapping`, or `AbstractSet` promises that the function only reads it. `MUT110` reports a call that hands such a parameter, as itself, to a function that changes it in place. A change the helper makes only under a type test such as `isinstance` is reported too, since the type checker narrows the value there and accepts the change. Tier: exact, default ([`MUT110`](rules/readonly-param-mutation.md)).
 
 ```python
 # app/stock.py

@@ -24,7 +24,7 @@ Its premises:
   statement of the module binds, or a hook a project factory makes serves it as a key of the
   table the call passes.
 - **Listed in `__all__`**: the module binds `__all__` once, on every path, to a tuple or an
-  unchanged list of string literals naming the name, which no other module rebinds or changes
+  unchanged list of at most 4,096 string literals naming the name, which no other module rebinds or changes
   in place.
 - **No `__dir__`**: no statement of the module binds `__dir__`, neither a `def` nor the result
   of a factory call.

@@ -2345,7 +2345,8 @@ pub struct ModuleDecls {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub construction: Option<Box<ConstructionFacts>>,
     /// The names a star import of the module binds when the module fixes them: its `__all__`,
-    /// bound once to a tuple or an unchanged list of string literals (`stores::exported_names`).
+    /// bound once to a tuple or an unchanged list of at most 4,096 string literals
+    /// (`stores::exported_names`).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub exports: Option<Box<[String]>>,
     /// The modules the module's runtime star imports name (`from ._utils import *`), in source

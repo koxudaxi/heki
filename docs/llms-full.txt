@@ -2899,7 +2899,7 @@ extend-select = ["MUT113", "MUT115"]
 
 ### A read-only parameter changed by a helper
 
-A parameter annotated `Sequence`, `Mapping`, or `AbstractSet` promises that the function only reads it. `MUT110` reports a call that hands such a parameter, as itself, to a function that changes it in place. Tier: exact, default ([`MUT110`](https://heki.koxudaxi.dev/rules/readonly-param-mutation/)).
+A parameter annotated `Sequence`, `Mapping`, or `AbstractSet` promises that the function only reads it. `MUT110` reports a call that hands such a parameter, as itself, to a function that changes it in place. A change the helper makes only under a type test such as `isinstance` is reported too, since the type checker narrows the value there and accepts the change. Tier: exact, default ([`MUT110`](https://heki.koxudaxi.dev/rules/readonly-param-mutation/)).
 
 ```python
 # app/stock.py
@@ -3300,6 +3300,7 @@ extend-select = ["EFF105", "EFF107"]
 | [`EFF112`](https://heki.koxudaxi.dev/rules/set-order-output/) | the iteration order of a set of strings, which changes between runs, or of a directory listing, which differs between file systems, reaching a file, a stream, or a serializer, in the function taking it or across calls and attributes | heuristic, experimental, opt-in |
 | [`EFF114`](https://heki.koxudaxi.dev/rules/recursion-error-as-value/) | an `except` around a recursion that takes the `RecursionError` and goes on, so the result depends on the stack depth | heuristic, experimental, opt-in |
 | [`EFF115`](https://heki.koxudaxi.dev/rules/async-def-as-sync-callback/) | an `async def` handed to a library call that does not await it (a thread target, an executor function, a signal handler), so the body never runs | heuristic, experimental, opt-in |
+| [`EFF124`](https://heki.koxudaxi.dev/rules/retry-repeats-effects/) | a second attempt of a call over the same input that repeats what the first attempt did to the output, module globals, or an object both attempts share: a retry in an `except` clause, in a retry loop, or after a raise into an enclosing `try` whose handler retries | heuristic, opt-in |
 | [`DATA104`](https://heki.koxudaxi.dev/rules/invalid-regex-pattern/) | the `pattern` of a pydantic model's field that the Rust `regex` engine the model's configuration chooses refuses (look-around, backreferences), so building the model raises `SchemaError` | heuristic, opt-in |
 
 `EFF112` follows the order through formatting, string concatenation, the iteration of an ordered value, the calls of the project, and attributes of objects: an attribute keeps the order stored in it for every function reading it on an instance of the class, of a class derived from it, or of a class it derives from, in any module. It also follows template strings: a template holds the values of its replacement fields in order, and `string.templatelib.convert` formats one as `repr()` does. A sort ends the order only when its key tells every pair apart: no key, a lambda each of whose values is the element or a tuple holding it at any place (`key=lambda n: (n.lower(), n)`, `key=lambda n: (n, len(n))`, also a conditional `key=lambda n: (alias[n], n) if n in alias else (n, "")`), the key of a mapping's items, or the name of an entry listed from one directory. A sort by any other key (`key=str.lower`, `key=len`, a named function) keeps the elements of a tie in the set's or the listing's order, and the report names the key. Tier: heuristic, experimental, opt-in.
@@ -3710,6 +3711,8 @@ pkg/__init__.py:1:8: IMP302 [warning, heuristic] `<module>` imports `typing_exte
 
 Checked 1 file(s) (1 function(s)) with 14 rule(s) for changes to objects other code holds, blocking calls and other side effects, slow pandas and NumPy building, slow code in loops, and imports: no errors, 1 warning(s) (1 heuristic).
 ```
+
+`from tests import helpers` also resolves the module `tests/helpers.py` when `tests/` has no `__init__.py` (a namespace package), so such an import counts as test code too.
 
 `IMP104` takes the same files for test code as the async rules (see [Effects](https://heki.koxudaxi.dev/effects/)): pytest's default names, an app's `tests.py`, and the files `python_files` names in the pytest settings file in use, below its `testpaths` when it sets them. A package module that imports one of them is reported (heuristic, experimental, opt-in), and `tests.py` or a configured name is no longer treated as production code.
 
