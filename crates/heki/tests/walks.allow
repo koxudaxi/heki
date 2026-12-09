@@ -151,7 +151,7 @@ heki_rules::mut_rules::Mut202Fn::propagate  W3  passes until nothing changes: fi
 heki_rules::mut_rules::changes_param  W2  worklist: reach, Closure, or fixpoint
 heki_rules::mut_rules::conditional_ownership::FnCheck::fixpoint  W2  worklist: reach, Closure, or fixpoint
 heki_rules::mut_rules::conditional_ownership::FnCheck::is_flag  W2  worklist: reach, Closure, or fixpoint
-heki_rules::mut_rules::delegates  W2  worklist: reach, Closure, or fixpoint
+heki_rules::mut_rules::Delegations::delegates  W2  worklist: reach, Closure, or fixpoint
 heki_rules::mut_rules::invalidation::announced_by_callers  W2  worklist: reach, Closure, or fixpoint
 heki_rules::mut_rules::iter_consumption::back_to_header  W2  worklist: reach, Closure, or fixpoint
 heki_rules::mut_rules::iter_consumption::reaches  W2  worklist: reach, Closure, or fixpoint
