@@ -1551,6 +1551,9 @@ def refilled(name):
     if not a._ready:
         a.order.append("w")
         a._ready = True
+    if not hasattr(a, "_loaded"):
+        a.order.append("v")
+        a._loaded = None
 "#,
     );
     let changed = |lines: &[u64]| -> Vec<_> {
@@ -1560,7 +1563,8 @@ def refilled(name):
             .collect()
     };
     // A store of a value the test still finds unset (`False` under `not`, `None` under
-    // `is None`, an empty dict under `not`) ends no branch: each call runs it again.
+    // `is None`, an empty dict under `not`) ends no branch: each call runs it again. A presence
+    // test (`hasattr`) takes any store, `None` included.
     let mut expected = changed(&[83, 84, 85, 86, 87, 89]);
     expected.extend([99, 102, 105].map(|line| at("app.py", line, "refilled")));
     assert_eq!(reports(&p, "MUT114"), expected);

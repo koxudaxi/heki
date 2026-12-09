@@ -1171,7 +1171,7 @@ fn write_ops<'f>(
         for (index, inst) in bb.insts.iter().enumerate() {
             let rebound = match &inst.kind {
                 InstKind::AttrDelete { obj, attr } => Some((*obj, attr.as_str())),
-                kind => guards::stored_attr(shape, kind),
+                kind => guards::stored_attr(shape, kind).map(|(obj, attr, _)| (obj, attr)),
             }
             .filter(|(_, attr)| *attr != "__dict__");
             let w = match &inst.kind {

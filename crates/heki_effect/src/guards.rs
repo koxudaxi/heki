@@ -1222,16 +1222,21 @@ fn catching_clause<'f>(
 /// The attribute an instruction binds by a constant name: `obj.attr = v`,
 /// `setattr(obj, "attr", v)`, `object.__setattr__(obj, "attr", v)`, or
 /// `obj.__setattr__("attr", v)`.
-pub(crate) fn stored_attr<'f>(shape: &FnShape<'f>, kind: &'f InstKind) -> Option<(VarId, &'f str)> {
-    let (obj, name) = match kind {
-        InstKind::AttrStore { obj, attr, .. } => return Some((*obj, attr.as_str())),
+pub(crate) fn stored_attr<'f>(
+    shape: &FnShape<'f>,
+    kind: &'f InstKind,
+) -> Option<(VarId, &'f str, VarId)> {
+    let (obj, name, value) = match kind {
+        InstKind::AttrStore { obj, attr, value } => return Some((*obj, attr.as_str(), *value)),
         InstKind::Call {
             callee,
             args,
             kwargs,
             star_from: None,
             ..
-        } if kwargs.is_empty() && callee == "setattr" && args.len() == 3 => (args[0], args[1]),
+        } if kwargs.is_empty() && callee == "setattr" && args.len() == 3 => {
+            (args[0], args[1], args[2])
+        }
         InstKind::MethodCall {
             recv,
             method,
@@ -1245,11 +1250,12 @@ pub(crate) fn stored_attr<'f>(shape: &FnShape<'f>, kind: &'f InstKind) -> Option
             (
                 if bound { *recv } else { args[0] },
                 args[usize::from(!bound)],
+                args[args.len() - 1],
             )
         }
         _ => return None,
     };
-    Some((obj, shape.str_const(name)?))
+    Some((obj, shape.str_const(name)?, value))
 }
 
 /// What a branch of a `None` or truthiness test finds the tested value to be.
@@ -2607,10 +2613,7 @@ pub(crate) fn initializes(
     };
     // A store of a constant the test finds unset (`self._ready = False` under
     // `if not self._ready:`) leaves the test to run the branch again.
-    let ends = |kind: &InstKind| {
-        let Some(value) = stored_value(kind) else {
-            return true;
-        };
+    let ends = |value: VarId| {
         let (none, truthy) = match def(&shape.copy_root(value)) {
             Some(InstKind::Const { literal, .. }) => {
                 let c = ConstArg::of_literal(literal);
@@ -2638,21 +2641,11 @@ pub(crate) fn initializes(
         branch.init,
         true,
         |i| {
-            matches!(stored_attr(shape, &i.kind), Some((obj, a)) if a == attr && same(&obj))
-                && ends(&i.kind)
+            matches!(stored_attr(shape, &i.kind), Some((obj, a, value))
+                if a == attr && same(&obj) && ends(value))
         },
         cells,
     )
-}
-
-/// The value a store [`stored_attr`] finds puts in the attribute.
-fn stored_value(kind: &InstKind) -> Option<VarId> {
-    match kind {
-        InstKind::AttrStore { value, .. } => Some(*value),
-        InstKind::Call { args, .. } => args.get(2).copied(),
-        InstKind::MethodCall { args, .. } => args.last().copied(),
-        _ => None,
-    }
 }
 
 /// Every path from `init` back to `test`, and also every path to a normal return when
