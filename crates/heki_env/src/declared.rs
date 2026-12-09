@@ -30,9 +30,183 @@ pub struct Declared {
     /// `[tool.poetry.scripts]`.
     pub entry_points: Vec<EntryPoint>,
     /// The import packages the build backend's settings name: `[tool.setuptools] packages`,
-    /// `[tool.hatch.build.targets.wheel] packages` (directories: the last component), and
-    /// `[tool.uv.build-backend] module-name`.
+    /// `[tool.hatch.build.targets.wheel] packages` and `[tool.hatch.build] packages`
+    /// (directories: the last component), `[tool.uv.build-backend] module-name`, and
+    /// `[tool.flit.module] name`.
     pub packages: BTreeSet<String>,
+    /// `[tool.setuptools.packages.find]`: the packages setuptools finds and ships.
+    pub packages_find: Option<PackagesFind>,
+    /// `[tool.setuptools] py-modules`: the modules setuptools ships outside its packages, by
+    /// dotted name ([`Self::shipped_name`]).
+    pub py_modules: BTreeSet<String>,
+}
+
+/// `[tool.setuptools.packages.find]`: setuptools ships each package it finds below a searched
+/// directory whose dotted name `include` matches and `exclude` does not
+/// ([`Declared::shipped_name`]).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PackagesFind {
+    /// `where`: the directories it searches, project-relative POSIX paths (`.` for the
+    /// project root); `["."]` by default.
+    pub search: Vec<String>,
+    /// Shell patterns over a package's whole dotted name, matched as Python's
+    /// `fnmatch.fnmatchcase` matches them: `acme*` matches `acme.io`, `acme` does not. `["*"]`
+    /// by default.
+    pub include: Vec<String>,
+    /// As `include`, none by default. setuptools adds `ez_setup` and `*__pycache__`.
+    pub exclude: Vec<String>,
+    /// A directory without an `__init__.py` is a package too (PEP 420 namespace packages);
+    /// `true` by default.
+    pub namespaces: bool,
+}
+
+impl PackagesFind {
+    fn of(find: &Table) -> Self {
+        let patterns = |key: &str, default: &[&str]| -> Vec<String> {
+            match find.get(key) {
+                Some(value) => strings(Some(value)).map(str::to_owned).collect(),
+                None => default.iter().map(|p| (*p).to_owned()).collect(),
+            }
+        };
+        let search = (patterns("where", &["."]).iter())
+            .map(|dir| project_directory(dir))
+            .collect();
+        Self {
+            search,
+            include: patterns("include", &["*"]),
+            exclude: patterns("exclude", &[]),
+            namespaces: find.get("namespaces").and_then(Value::as_bool) != Some(false),
+        }
+    }
+
+    /// The module name the file `rel_path` (a project-relative POSIX path) installs as when
+    /// setuptools finds its package and ships it, as its walk does. The file is in a directory
+    /// below a searched one, whose path from there names the package (`acme/io` is `acme.io`).
+    /// No directory on the way has a `.` in its name, each holds an `__init__.py` when
+    /// namespaces are not found (`holds_init`, by project-relative directory), and `include`
+    /// matches the package's name while `exclude` does not.
+    fn installed_name(&self, rel_path: &str, holds_init: &dyn Fn(&str) -> bool) -> Option<String> {
+        self.search.iter().find_map(|dir| {
+            let below = match dir.as_str() {
+                "." => Some(rel_path),
+                _ => (rel_path.strip_prefix(dir.as_str())).and_then(|r| r.strip_prefix('/')),
+            };
+            let (package_dir, file) = below?.rsplit_once('/')?;
+            let parts: Vec<&str> = package_dir.split('/').collect();
+            let walked = parts.iter().all(|part| !part.contains('.'))
+                && (self.namespaces
+                    || (1..=parts.len()).all(|n| holds_init(&join_directory(dir, &parts[..n]))));
+            let package = parts.join(".");
+            let matches = |patterns: &[String]| patterns.iter().any(|p| fnmatch_case(&package, p));
+            let always = ["ez_setup", "*__pycache__"];
+            let found = walked
+                && matches(&self.include)
+                && !matches(&self.exclude)
+                && !always.iter().any(|p| fnmatch_case(&package, p));
+            match module_stem(file)? {
+                _ if !found => None,
+                "__init__" => Some(package),
+                stem => Some(format!("{package}.{stem}")),
+            }
+        })
+    }
+
+    /// The directory setuptools takes the `py-modules` from: the one searched directory other
+    /// than the project root, which becomes the root of the distribution's files, else the
+    /// project root.
+    fn module_root(&self) -> &str {
+        match self.search.as_slice() {
+            [one] => one,
+            _ => ".",
+        }
+    }
+}
+
+/// What a project's `pyproject.toml` says about the build of its distribution ([`Build::of`]):
+/// whether it describes one, and what decides the files the wheel ships that heki does not
+/// read.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Build {
+    /// The file has a `[build-system]` or a `[project]` table: it describes a distribution.
+    pub declares: bool,
+    /// The build backend is setuptools: `[build-system] build-backend` names it, or names no
+    /// backend, and pip builds with setuptools then. setuptools also reads a `setup.cfg`
+    /// ([`setup_cfg_builds`]).
+    pub setuptools: bool,
+    /// What decides the files the wheel ships that heki does not read: a backend other than
+    /// setuptools, Hatch, uv and Flit, or a setting of one of them that adds files or renames
+    /// them. `None` when heki reads all of it.
+    pub unread: Option<String>,
+}
+
+/// The `build-backend` entries of setuptools.
+const SETUPTOOLS_BACKENDS: &[&str] = &["setuptools.build_meta", "setuptools.build_meta:__legacy__"];
+
+/// The settings of a Hatch build that add files to the wheel or rename them, which heki does
+/// not read: `packages` is read ([`Declared::packages`]), and the others only take files out.
+const HATCH_UNREAD: &[&str] = &[
+    "include",
+    "only-include",
+    "force-include",
+    "sources",
+    "artifacts",
+];
+
+impl Build {
+    /// The build of the `pyproject.toml` parsed as `table`, with the `hatch.toml` beside it
+    /// (`hatch_toml`), whose `[build]` tables Hatch reads as well.
+    pub fn of(table: &Table, hatch_toml: Option<&Value>) -> Self {
+        let system = table.get("build-system").and_then(Value::as_table);
+        let declares = system.is_some() || table.get("project").is_some_and(Value::is_table);
+        let backend = system.and_then(|s| s.get("build-backend")?.as_str());
+        let tool = table.get("tool");
+        let setuptools = backend.is_none_or(|b| SETUPTOOLS_BACKENDS.contains(&b));
+        let unread = match backend {
+            Some("hatchling.build") => {
+                let file = hatch_toml
+                    .and_then(|h| h.get("build"))
+                    .map(|_| "`hatch.toml` `[build]`".to_owned());
+                let key = hatch_builds(tool.and_then(|t| t.get("hatch")))
+                    .find_map(|build| HATCH_UNREAD.iter().find(|key| build.contains_key(**key)));
+                (key.map(|key| format!("Hatch's `{key}`"))).or(file)
+            }
+            Some("uv_build") => {
+                let data = tool.and_then(|t| t.get("uv")?.get("build-backend")?.get("data"));
+                let site = ["purelib", "platlib"]
+                    .into_iter()
+                    .find(|key| data.is_some_and(|d| d.get(*key).is_some()));
+                site.map(|key| format!("`[tool.uv.build-backend] data` `{key}`"))
+            }
+            Some("flit_core.buildapi") => None,
+            Some(other) if !setuptools => Some(format!("the build backend `{other}`")),
+            _ => (tool.and_then(|t| t.get("setuptools")?.get("package-dir")))
+                .map(|_| "`[tool.setuptools] package-dir`".to_owned()),
+        };
+        Self {
+            declares,
+            setuptools,
+            unread,
+        }
+    }
+}
+
+/// Whether the text of a `setup.cfg` configures the files setuptools ships: an `[options]`
+/// section (`packages`, `py_modules`, `package_dir`) or one below it
+/// (`[options.packages.find]`). Other sections configure other tools.
+pub fn setup_cfg_builds(text: &str) -> bool {
+    (text.lines().map(str::trim_end))
+        .any(|line| line == "[options]" || line.starts_with("[options."))
+}
+
+/// The wheel's build tables of a `[tool.hatch]` table: `[tool.hatch.build]`, whose settings
+/// every target takes, and `[tool.hatch.build.targets.wheel]`.
+fn hatch_builds(hatch: Option<&Value>) -> impl Iterator<Item = &Table> {
+    let build = hatch.and_then(|h| h.get("build"));
+    let wheel = build.and_then(|b| b.get("targets")?.get("wheel"));
+    [build, wheel]
+        .into_iter()
+        .flatten()
+        .filter_map(Value::as_table)
 }
 
 /// One entry point the distribution installs.
@@ -60,6 +234,28 @@ impl EntryPoint {
 }
 
 impl Declared {
+    /// The module name the file `rel_path` (a project-relative POSIX path) installs as when
+    /// setuptools ships it by the `[tool.setuptools]` settings: one of the `py-modules`, the
+    /// file `name.py` (or the path a dotted name spells) below the directory setuptools takes
+    /// them from ([`PackagesFind::module_root`]), or a module of a package `packages.find` finds.
+    /// `holds_init` tells whether a project-relative directory holds an `__init__.py`.
+    pub fn shipped_name(
+        &self,
+        rel_path: &str,
+        holds_init: &dyn Fn(&str) -> bool,
+    ) -> Option<String> {
+        let root = (self.packages_find.as_ref()).map_or(".", PackagesFind::module_root);
+        let module = self.py_modules.iter().find(|module| {
+            let file = format!("{}.py", module.replace('.', "/"));
+            rel_path == join_directory(root, &[file.as_str()])
+        });
+        (module.cloned()).or_else(|| {
+            self.packages_find
+                .as_ref()?
+                .installed_name(rel_path, holds_init)
+        })
+    }
+
     /// Every distribution the project declares: its dependencies, its extras', and its
     /// development groups'.
     pub fn distributions(&self) -> impl Iterator<Item = &String> {
@@ -107,23 +303,30 @@ impl Declared {
                 declared.add_group(group, requirements(Some(list), supported));
             }
         }
-        let setuptools = tool_table("setuptools").and_then(|s| s.get("packages"));
+        let setuptools = tool_table("setuptools");
+        let packages = setuptools.and_then(|s| s.get("packages"));
         declared
             .packages
-            .extend(strings(setuptools).map(str::to_owned));
-        let wheel = tool_table("hatch").and_then(|h| {
-            h.get("build")?
-                .get("targets")?
-                .get("wheel")?
-                .get("packages")
-        });
-        declared.packages.extend(strings(wheel).map(|dir| {
-            dir.trim_end_matches('/')
-                .rsplit('/')
-                .next()
-                .unwrap_or(dir)
-                .to_owned()
-        }));
+            .extend(strings(packages).map(str::to_owned));
+        declared.packages_find =
+            (packages.and_then(|p| p.get("find")?.as_table())).map(PackagesFind::of);
+        declared.py_modules = strings(setuptools.and_then(|s| s.get("py-modules")))
+            .map(str::to_owned)
+            .collect();
+        let hatch = tool.and_then(|t| t.get("hatch"));
+        for build in hatch_builds(hatch) {
+            declared
+                .packages
+                .extend(strings(build.get("packages")).map(|dir| {
+                    dir.trim_end_matches('/')
+                        .rsplit('/')
+                        .next()
+                        .unwrap_or(dir)
+                        .to_owned()
+                }));
+        }
+        let flit = tool_table("flit").and_then(|f| f.get("module")?.get("name"));
+        declared.packages.extend(strings(flit).map(str::to_owned));
         Some(declared)
     }
 
@@ -314,6 +517,137 @@ fn requirement_marker(requirement: &str) -> Option<&str> {
     Some(&requirement[at + 1..])
 }
 
+/// The directory `dir` of a `pyproject.toml` as a project-relative POSIX path: no `./` before it
+/// and no `/` after it, `.` for the project root.
+fn project_directory(dir: &str) -> String {
+    let dir = dir.trim_end_matches('/');
+    let dir = dir.strip_prefix("./").unwrap_or(dir);
+    match dir {
+        "" | "." => ".".to_owned(),
+        dir => dir.to_owned(),
+    }
+}
+
+/// The module a Python file names in its package: its name without `.py` or `.pyi`.
+fn module_stem(file: &str) -> Option<&str> {
+    (file.strip_suffix(".py")).or_else(|| file.strip_suffix(".pyi"))
+}
+
+/// The project-relative path of `parts` below the directory `dir` (`.` for the project root).
+fn join_directory(dir: &str, parts: &[&str]) -> String {
+    let below = parts.join("/");
+    match dir {
+        "." => below,
+        dir => format!("{dir}/{below}"),
+    }
+}
+
+/// Whether `name` matches the shell pattern `pattern` as Python's `fnmatch.fnmatchcase` matches
+/// it, which setuptools matches package names with: `*` any text, dots too, `?` one character,
+/// `[seq]` one character of the set (`a-z` a range) and `[!seq]` one outside it. A `[` without
+/// its `]` is itself.
+fn fnmatch_case(name: &str, pattern: &str) -> bool {
+    let name: Vec<char> = name.chars().collect();
+    // `reached[i]`: the pattern read so far matches the first `i` characters of the name.
+    let mut reached = vec![false; name.len() + 1];
+    reached[0] = true;
+    for token in pattern_tokens(pattern) {
+        match token {
+            Token::Any => {
+                for i in 1..=name.len() {
+                    reached[i] |= reached[i - 1];
+                }
+            }
+            Token::One(set) => {
+                for i in (1..=name.len()).rev() {
+                    reached[i] = reached[i - 1] && set.contains(name[i - 1]);
+                }
+                reached[0] = false;
+            }
+        }
+    }
+    reached[name.len()]
+}
+
+/// One step of a shell pattern ([`fnmatch_case`]).
+enum Token {
+    /// `*`.
+    Any,
+    One(CharSet),
+}
+
+/// The characters one step of a shell pattern takes.
+enum CharSet {
+    /// `?`.
+    Every,
+    /// `[seq]`, or `[!seq]` when `negated`: the characters of the inclusive ranges.
+    Ranges {
+        negated: bool,
+        ranges: Vec<(char, char)>,
+    },
+    Is(char),
+}
+
+impl CharSet {
+    fn contains(&self, c: char) -> bool {
+        match self {
+            Self::Every => true,
+            Self::Ranges { negated, ranges } => {
+                negated ^ ranges.iter().any(|&(low, high)| low <= c && c <= high)
+            }
+            Self::Is(own) => *own == c,
+        }
+    }
+}
+
+fn pattern_tokens(pattern: &str) -> Vec<Token> {
+    let chars: Vec<char> = pattern.chars().collect();
+    let mut tokens = Vec::new();
+    let mut i = 0;
+    while i < chars.len() {
+        let c = chars[i];
+        i += 1;
+        tokens.push(match c {
+            '*' => Token::Any,
+            '?' => Token::One(CharSet::Every),
+            '[' => match bracket(&chars, i) {
+                Some((set, after)) => {
+                    i = after;
+                    Token::One(set)
+                }
+                None => Token::One(CharSet::Is('[')),
+            },
+            c => Token::One(CharSet::Is(c)),
+        });
+    }
+    tokens
+}
+
+/// The set of a `[...]` whose text starts at `start`, past its `[`, and the index past its `]`:
+/// a `!` first negates it, and a `]` first (after the `!`) is one of its characters. `None`
+/// when no `]` closes it.
+fn bracket(chars: &[char], start: usize) -> Option<(CharSet, usize)> {
+    let negated = chars.get(start) == Some(&'!');
+    let first = start + usize::from(negated);
+    let mut end = first + usize::from(chars.get(first) == Some(&']'));
+    while *chars.get(end)? != ']' {
+        end += 1;
+    }
+    let items = &chars[first..end];
+    let mut ranges = Vec::new();
+    let mut k = 0;
+    while k < items.len() {
+        if items.get(k + 1) == Some(&'-') && k + 2 < items.len() {
+            ranges.push((items[k], items[k + 2]));
+            k += 3;
+        } else {
+            ranges.push((items[k], items[k]));
+            k += 1;
+        }
+    }
+    Some((CharSet::Ranges { negated, ranges }, end + 1))
+}
+
 /// The strings of an array value, or the string itself.
 fn strings(value: Option<&Value>) -> impl Iterator<Item = &str> {
     let (one, many) = match value {
@@ -415,6 +749,121 @@ dev = ["typing-extensions", "exceptiongroup; python_version < '3.11'"]
         let declared =
             parse("[project]\nname = \"a\"\ndependencies = [\"x; python_version < '3.12'\"]\n");
         assert_eq!(names(&declared.dependencies), ["x"]);
+    }
+
+    /// `[tool.setuptools.packages.find]` with its defaults, directories written as a project
+    /// may write them, and `py-modules`, by name below the one `where` directory.
+    #[test]
+    fn setuptools_find_and_py_modules() {
+        let parse = |text: &str| {
+            let text = format!("[project]\nname = \"acme\"\n{text}");
+            Declared::of(&toml::from_str::<Table>(&text).unwrap()).unwrap()
+        };
+        let find = parse("[tool.setuptools.packages.find]\n");
+        assert_eq!(
+            find.packages_find,
+            Some(PackagesFind {
+                search: vec![".".to_owned()],
+                include: vec!["*".to_owned()],
+                exclude: Vec::new(),
+                namespaces: true,
+            })
+        );
+        assert!(find.packages.is_empty() && find.py_modules.is_empty());
+        let full = parse(
+            "[tool.setuptools]\npy-modules = [\"tool\", \"tools.cli\"]\n[tool.setuptools.packages.find]\nwhere = [\"./src/\"]\ninclude = \"acme*\"\nexclude = [\"acme.tests\"]\nnamespaces = false\n",
+        );
+        let found = full.packages_find.as_ref().unwrap();
+        assert_eq!(
+            (
+                &found.search,
+                &found.include,
+                &found.exclude,
+                found.namespaces
+            ),
+            (
+                &vec!["src".to_owned()],
+                &vec!["acme*".to_owned()],
+                &vec!["acme.tests".to_owned()],
+                false
+            )
+        );
+        // Below `src`, the packages matching `acme*` but `acme.tests`, each directory with an
+        // `__init__.py`.
+        let holds_init = |dir: &str| dir != "src/acme/plain";
+        for (path, shipped) in [
+            ("src/tool.py", Some("tool")),
+            ("src/tools/cli.py", Some("tools.cli")),
+            ("tool.py", None),
+            ("src/other.py", None),
+            ("src/acme/__init__.py", Some("acme")),
+            ("src/acme/io.py", Some("acme.io")),
+            ("src/acme/types.pyi", Some("acme.types")),
+            ("src/acme/data.json", None),
+            ("src/acme/tests/test_io.py", None),
+            ("src/acme/plain/x.py", None),
+            ("src/other/x.py", None),
+        ] {
+            let name = full.shipped_name(path, &holds_init);
+            assert_eq!(name.as_deref(), shipped, "{path}");
+        }
+        let root = parse("[tool.setuptools]\npy-modules = [\"tool\"]\n");
+        assert!(root.packages_find.is_none());
+        let shipped = |path: &str| root.shipped_name(path, &|_| true);
+        assert_eq!(
+            (shipped("tool.py").as_deref(), shipped("src/tool.py")),
+            (Some("tool"), None)
+        );
+        let several = parse(
+            "[tool.setuptools.packages.find]\nwhere = [\"src\", \"lib\"]\n[tool.setuptools]\npy-modules = [\"tool\"]\n",
+        );
+        let shipped = |path: &str| several.shipped_name(path, &|_| true);
+        assert_eq!(shipped("tool.py").as_deref(), Some("tool"));
+        assert_eq!(shipped("lib/b/x.py").as_deref(), Some("b.x"));
+        for (dir, normal) in [
+            (".", "."),
+            ("./", "."),
+            ("", "."),
+            ("src/", "src"),
+            ("./lib", "lib"),
+        ] {
+            assert_eq!(project_directory(dir), normal, "{dir}");
+        }
+    }
+
+    /// Package names match as `fnmatch.fnmatchcase` matches them.
+    #[test]
+    fn shell_patterns_match_as_python_matches_them() {
+        for (name, pattern, matched) in [
+            ("acme", "acme", true),
+            ("acme.io", "acme", false),
+            ("acme.io", "acme*", true),
+            ("acme", "acme.*", false),
+            ("acme.io", "acme.*", true),
+            ("acme_extra", "acme*", true),
+            ("acme", "*", true),
+            ("", "*", true),
+            ("", "?", false),
+            ("ab", "a?", true),
+            ("abc", "a?", false),
+            ("tests", "test?", true),
+            ("pkg1", "pkg[0-9]", true),
+            ("pkgx", "pkg[0-9]", false),
+            ("pkgx", "pkg[!0-9]", true),
+            ("pkg1", "pkg[!0-9]", false),
+            ("a]", "a[]]", true),
+            ("ab", "a[!]]", true),
+            ("a]", "a[!]]", false),
+            ("a-", "a[x-]", true),
+            ("a[b", "a[b", true),
+            ("ab", "a[b", false),
+            ("az", "a[z-a]", false),
+            ("a.b.c", "*.c", true),
+            ("ez_setup", "ez_setup", true),
+            ("acme.__pycache__", "*__pycache__", true),
+        ] {
+            assert_eq!(fnmatch_case(name, pattern), matched, "{name} {pattern}");
+        }
     }
 
     #[test]

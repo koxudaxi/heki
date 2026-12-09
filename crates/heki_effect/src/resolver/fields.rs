@@ -1628,7 +1628,7 @@ fn own_bindings(m: &ModuleDecls) -> impl Iterator<Item = &str> {
         .chain(m.aliases.keys())
         .chain(m.classes.keys().filter(top))
         .chain(m.functions.keys().filter(top))
-        .chain(&m.unknown_globals)
+        .chain(m.unknown_globals.iter().filter(|name| m.binds(name)))
         .map(String::as_str)
 }
 

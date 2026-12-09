@@ -1217,9 +1217,31 @@ struct CellAlias {
     attr: Option<ObjAttr>,
     item: Option<ItemOf>,
     dict: Option<Owner>,
-    /// The attribute of an object of unknown class whose container (or an entry of it, `true`)
-    /// every binding holds ([`Extractor::untyped_container`]).
-    untyped: Option<(String, bool)>,
+    /// The attribute of an object no project class holds whose container (or an entry of it)
+    /// every binding holds ([`Extractor::held_container`]).
+    held: Option<HeldContainer>,
+}
+
+/// The attribute, of an object heki ties to no project class, whose container a value holds
+/// ([`Extractor::held_container`]): a change of the container in place writes the attribute.
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct HeldContainer {
+    holder: AttrHolder,
+    attr: String,
+    /// The value is an entry of the container (`obj.attr["k"]`), not the container itself.
+    nested: bool,
+}
+
+/// What holds the attribute of a [`HeldContainer`].
+#[derive(Debug, Clone, PartialEq, Eq)]
+enum AttrHolder {
+    /// An object of unknown class.
+    Untyped,
+    /// A value that may be any module (`sys.modules[name]`): the attribute is a name of a module
+    /// heki cannot name.
+    AnyModule,
+    /// The project module of this name: the attribute is a name of its namespace.
+    Module(String),
 }
 
 /// The [`CellAlias`] of the cells the functions of one module summarized so far bind. The
@@ -4222,7 +4244,8 @@ impl<'a> Extractor<'a> {
         if self.opt_in.site_paths() {
             self.path_facts();
         }
-        let reads_external = self.contracts.is_some_and(|c| c.reads_external());
+        let reads_external =
+            self.contracts.is_some_and(|c| c.reads_external()) || self.opt_in.environment;
         let names_namespaces = self.contracts.is_some_and(|c| c.names_namespaces());
         let reads_modules = self.contracts.is_some_and(|c| c.reads_modules());
         let computed_reads = self.contracts.is_some_and(|c| c.computed_reads());
@@ -5536,15 +5559,14 @@ impl<'a> Extractor<'a> {
     fn own_cell_aliases(&mut self) -> Vec<(CellKey, CellAlias)> {
         let mut out = Vec::new();
         for (name, vars) in crate::infer::cell_bindings(self.f) {
-            let mut untyped = vars.iter().map(|&v| {
+            let mut held = vars.iter().map(|&v| {
                 if let Def::Inst(b, i) = self.shape.def(v) {
                     self.pos = (b, i as usize);
                 }
-                self.untyped_container(v)
-                    .map(|(attr, _, nested)| (attr, nested))
+                self.held_container(v).map(|(held, _)| held)
             });
-            let first = untyped.next().flatten();
-            let untyped = first.filter(|f| untyped.all(|u| u.as_ref() == Some(f)));
+            let first = held.next().flatten();
+            let held = first.filter(|f| held.all(|u| u.as_ref() == Some(f)));
             let attr = joined_obj_attr(vars.iter().map(|v| self.obj_attr_alias.get(v)));
             let attr = attr.map(|a| ObjAttr {
                 obj_params: 0,
@@ -5581,12 +5603,12 @@ impl<'a> Extractor<'a> {
                 var: None,
                 ..o
             });
-            if attr.is_some() || item.is_some() || dict.is_some() || untyped.is_some() {
+            if attr.is_some() || item.is_some() || dict.is_some() || held.is_some() {
                 let alias = CellAlias {
                     attr,
                     item,
                     dict,
-                    untyped,
+                    held,
                 };
                 out.push(((self.f.id, name.to_owned()), alias));
             }
@@ -5765,6 +5787,16 @@ impl<'a> Extractor<'a> {
         }
     }
 
+    /// Whether the summary keeps the calls (`read` false) or the reads (`read` true) of `symbol`
+    /// without a contract naming it: the catalog tags it as a read of the environment of that
+    /// form, and [`OptInFacts::environment`] keeps those (`heki recommend`).
+    fn keeps_environment(&self, symbol: &str, read: bool) -> bool {
+        self.opt_in.environment
+            && (self.cx.kb.lookup(symbol))
+                .and_then(EcosystemEntry::environment_access)
+                .is_some_and(|access| (access == EnvironmentAccess::Read) == read)
+    }
+
     /// Record `inst` when it reads an attribute of a module outside the project that a contract
     /// names (`sys.platform`, or `platform` bound by `from sys import platform`). The value
     /// read must be that object by name: a value of unknown origin reads nothing, nor does a
@@ -5795,7 +5827,8 @@ impl<'a> Extractor<'a> {
             },
             _ => return,
         };
-        if self.contracts.is_some_and(|c| c.external_read(&read))
+        if (self.contracts.is_some_and(|c| c.external_read(&read))
+            || self.keeps_environment(&read, true))
             && matches!(self.cx.project.symbol(&read), resolver::Symbol::External)
         {
             let read = ExternalAccess::new(AccessKind::Read, read.into_owned(), span);
@@ -5816,14 +5849,32 @@ impl<'a> Extractor<'a> {
                 .filter(|(dst, _)| !self.only_called(*dst))
                 .and_then(|(_, name)| self.cx.module.fixed_import(name).map(String::as_str)),
         };
-        let Some(imported) = imported else {
-            return;
-        };
+        if let Some((module, name)) = imported.and_then(|i| self.imported_definition(i)) {
+            self.namespace_access(&module, &name, AccessKind::NamespaceRead(None), span);
+        }
+    }
+
+    /// The project module and the name of its namespace an import of `imported` binds, at its
+    /// definition: the module binding it that the import's re-exports lead to.
+    fn imported_definition(&self, imported: &str) -> Option<(String, String)> {
         let definition = self.cx.project.canonical(imported);
-        if let Some((module, name)) = definition.rsplit_once('.')
-            && self.cx.project.module(module).is_some()
-        {
-            self.namespace_access(module, name, AccessKind::NamespaceRead(None), span);
+        let (module, name) = definition.rsplit_once('.')?;
+        self.cx.project.module(module)?;
+        Some((module.to_owned(), name.to_owned()))
+    }
+
+    /// The project module whose name `name`, loaded as a global in a function, is, and the name
+    /// at its definition: a name only an import binds is the defining module's
+    /// ([`Self::imported_definition`]), one the module binds itself its own. Only when a contract
+    /// names a name of a module's namespace.
+    fn global_definition(&self, name: &str) -> Option<(String, String)> {
+        if !self.contracts.is_some_and(|c| c.names_namespaces()) {
+            return None;
+        }
+        let module = self.cx.module;
+        match module.fixed_import(name) {
+            Some(imported) => self.imported_definition(imported),
+            None => (module.binds(name)).then(|| (module.module_name.clone(), name.to_owned())),
         }
     }
 
@@ -8944,10 +8995,11 @@ impl<'a> Extractor<'a> {
             && self.cx.project.restores_held_state(class)
     }
 
-    /// The attribute of an object of unknown class whose container (or an entry of it, `true`)
-    /// `var` holds, and the object (`None`: one of an enclosing function, reached from a closure
-    /// cell): `obj.attr`, `obj.attr["k"]`, through copies and closure cells.
-    fn untyped_container(&self, var: VarId) -> Option<(String, Option<VarId>, bool)> {
+    /// The attribute whose container (or an entry of it) `var` holds, of an object of unknown
+    /// class, of a value that may be any module, or of a project module, and the object (`None`:
+    /// a module's global, or one of an enclosing function, reached from a closure cell):
+    /// `obj.attr`, `obj.attr["k"]`, `NAME`, through copies and closure cells.
+    fn held_container(&self, var: VarId) -> Option<(HeldContainer, Option<VarId>)> {
         let mut cur = var;
         let mut nested = false;
         for _ in 0..16 {
@@ -8955,8 +9007,9 @@ impl<'a> Extractor<'a> {
                 InstKind::Copy { src, .. } => cur = *src,
                 InstKind::LoadDeref { name, .. } => {
                     let cell = self.cx.bound_cell(self.f, name)?;
-                    let (attr, entry) = self.cell_aliases.get(cell)?.untyped.clone()?;
-                    return Some((attr, None, nested || entry));
+                    let held = self.cell_aliases.get(cell)?.held.clone()?;
+                    let nested = nested || held.nested;
+                    return Some((HeldContainer { nested, ..held }, None));
                 }
                 InstKind::SubscriptLoad {
                     obj,
@@ -8966,15 +9019,50 @@ impl<'a> Extractor<'a> {
                     nested = true;
                     cur = *obj;
                 }
-                InstKind::AttrLoad { obj, attr, .. }
-                    if attr != "__dict__" && self.unknown_class(*obj) =>
-                {
-                    return Some((attr.clone(), Some(*obj), nested));
+                InstKind::AttrLoad { obj, attr, .. } if attr != "__dict__" => {
+                    let holder = self.attr_holder(*obj)?;
+                    let attr = attr.clone();
+                    return Some((
+                        HeldContainer {
+                            holder,
+                            attr,
+                            nested,
+                        },
+                        Some(*obj),
+                    ));
+                }
+                // A global of the module, or a name an import binds, in a function: the module
+                // body binding its own names defines them.
+                InstKind::LoadGlobal { name, .. } if !self.f.is_module_body => {
+                    let (module, attr) = self.global_definition(name)?;
+                    let holder = AttrHolder::Module(module);
+                    return Some((
+                        HeldContainer {
+                            holder,
+                            attr,
+                            nested,
+                        },
+                        None,
+                    ));
                 }
                 _ => return None,
             }
         }
         None
+    }
+
+    /// What `obj` is as the holder of an attribute whose container changes in place, when heki
+    /// ties it to no project class: an object of unknown class, a value that may be any module,
+    /// or a project module by name.
+    fn attr_holder(&self, obj: VarId) -> Option<AttrHolder> {
+        if self.unknown_class(obj) {
+            Some(AttrHolder::Untyped)
+        } else if self.any_module(obj) {
+            Some(AttrHolder::AnyModule)
+        } else {
+            let (module, project) = self.named_holder(obj)?;
+            project.then(|| AttrHolder::Module(module.to_owned()))
+        }
     }
 
     fn write_attr(&mut self, obj: VarId, attr: &str, kind: WriteKind, span: Span) {
@@ -9425,13 +9513,27 @@ impl<'a> Extractor<'a> {
                     self.typed_site(class, attr, key.clone(), WriteKind::ItemMut, span, written);
                 }
             }
-        } else if let Some((attr, obj, nested)) = self.untyped_container(var) {
-            let kind = if nested {
+        } else if let Some((held, obj)) = self.held_container(var) {
+            let kind = if held.nested {
                 WriteKind::ItemMut
             } else {
                 WriteKind::ContainerMut
             };
-            self.unresolved(Unresolved::Receiver(attr), obj, kind, span);
+            // A change of the container a module's name holds writes the name, as a store of
+            // it through the module object does.
+            match held.holder {
+                AttrHolder::Untyped => {
+                    self.unresolved(Unresolved::Receiver(held.attr), obj, kind, span);
+                }
+                AttrHolder::AnyModule => {
+                    let what = Unresolved::AnyModule(Some(held.attr));
+                    self.unresolved(what, obj, kind, span);
+                }
+                AttrHolder::Module(module) => {
+                    let access = AccessKind::NamespaceWrite(Some(kind));
+                    self.namespace_access(&module, &held.attr, access, span);
+                }
+            }
         }
         self.instance_items_change(var, method, by_name, item_key, span);
     }
@@ -10142,18 +10244,20 @@ impl<'a> Extractor<'a> {
                     self.import_by_name(bb, symbol, call);
                     self.loads_dynamically |= imports::loads_dynamically(symbol);
                 }
+                if self.contracts.is_some_and(|c| c.external_call(symbol))
+                    || self.keeps_environment(symbol, false)
+                {
+                    let imports = self.cx.catalog(symbol).and_then(|e| e.environment_access())
+                        == Some(EnvironmentAccess::Import);
+                    self.external.push(ExternalAccess {
+                        imports_project_module: imports
+                            && !environment::guarded_against_import_errors(self.shape, bb)
+                            && self.imports_project_module(&call.passed()),
+                        arguments: self.library_marks(call, symbol),
+                        ..ExternalAccess::new(AccessKind::Call, symbol.clone(), call.span)
+                    });
+                }
                 if let Some(c) = self.contracts {
-                    if c.external_call(symbol) {
-                        let imports = self.cx.catalog(symbol).and_then(|e| e.environment_access())
-                            == Some(EnvironmentAccess::Import);
-                        self.external.push(ExternalAccess {
-                            imports_project_module: imports
-                                && !environment::guarded_against_import_errors(self.shape, bb)
-                                && self.imports_project_module(&call.passed()),
-                            arguments: self.library_marks(call, symbol),
-                            ..ExternalAccess::new(AccessKind::Call, symbol.clone(), call.span)
-                        });
-                    }
                     if let Some(dst) = call.dst.filter(|d| self.may_return(*d))
                         && let Some(produced) = c.readonly_producer(symbol, symbol)
                     {

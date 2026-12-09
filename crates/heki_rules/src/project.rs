@@ -1844,6 +1844,32 @@ impl Project {
         Ok(std::mem::replace(&mut self.env.cfg, cfg))
     }
 
+    /// The project with `src` set to `roots`, its files named as `heki check` names them under
+    /// that setting. Each file is parsed again: a module's name decides what its relative imports
+    /// name. A file that parsed parses again, as its text is the same.
+    pub fn with_src(self, roots: Vec<String>) -> Project {
+        let runtime = self.env.runtime;
+        let (mut sources, parses) = self.split_parses();
+        drop(parses);
+        sources.env.cfg.src = Some(roots);
+        sources.env.layout = ModuleLayout::detect(&sources.env.root, &sources.env.cfg);
+        let env = &sources.env;
+        let renamed: Vec<ProjectFile<()>> = (std::mem::take(&mut sources.files).into_iter())
+            .map(|f| ProjectFile::new(&f.path, f.rel, f.source, &env.layout, &env.cfg.test_files))
+            .collect();
+        sources.unread = (sources.errors.iter())
+            .map(|e| unread_module(&e.path, &env.root, &env.layout))
+            .collect();
+        let mut syntax = Vec::new();
+        let project = sources.map_files(|_| {
+            (par::each(renamed, |f| f.parse(runtime)).into_iter())
+                .filter_map(|parsed| parsed.map_err(|e| syntax.push(e)).ok())
+                .collect()
+        });
+        debug_assert!(syntax.is_empty(), "a file that parsed parses again");
+        project
+    }
+
     /// The declarations of the project's files under its catalog: they stay those of the
     /// project while its files and catalog do ([`Self::index_declared`]).
     pub fn declarations(&self) -> ProjectDeclarations {
