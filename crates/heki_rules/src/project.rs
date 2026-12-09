@@ -2027,6 +2027,9 @@ pub struct KeptState {
     /// Pass 1 of the declarations where it is not the projection of the completed ones
     /// ([`ProjectDeclarations::take_pass1`]).
     pub pass1: Vec<(String, Arc<heki_effect::resolver::ModuleDecls>)>,
+    /// The indexes both passes of the declarations derive from their modules
+    /// ([`ProjectDeclarations::take_derived`]).
+    pub derived: Option<heki_effect::resolver::DerivedPasses>,
 }
 
 impl Indexed {
@@ -2085,12 +2088,14 @@ impl Indexed {
     ) -> Result<Self, RuleConfigError> {
         let mut declarations = project.declarations_keeping_pass1();
         let pass1 = declarations.take_pass1();
+        let derived = declarations.take_derived();
         let built = Self::build_declared(project, selection, snapshot, facts, &declarations)?;
         Ok(Self {
             allowance_uses: built.allowance_uses.map(AllowanceUses::attributed),
             kept: Some(KeptState {
                 shared: crate::ProjectShared::default(),
                 pass1,
+                derived,
             }),
             ..built
         })

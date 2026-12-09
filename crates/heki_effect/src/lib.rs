@@ -4177,6 +4177,8 @@ pub struct ProjectDeclarations {
     /// Pass 1 of the modules where it is not the projection of their completed declarations
     /// ([`DeclPasses::pass1_differing`]), when kept ([`project_declarations_keeping_pass1`]).
     pass1: Vec<(String, Arc<ModuleDecls>)>,
+    /// The indexes both passes derive from their modules ([`DeclPasses::derived`]), when kept.
+    derived: Option<resolver::DerivedPasses>,
     /// Whether what completing each module's declarations read is in `own`, and the summaries
     /// over them record what they read ([`FileSummary::decl_reads`]), as the language server's
     /// load does: when kept.
@@ -4213,10 +4215,10 @@ fn declarations_of(
     let _phase = heki_ir::walk::phase("declarations");
     let (unread, known) = unread_summaries(unread);
     let (decls, own) = resolver::project_decls_for(modules, kb, Some(known), kept);
-    let pass1 = if kept {
-        decls.pass1_differing()
+    let (pass1, derived) = if kept {
+        (decls.pass1_differing(), Some(decls.derived()))
     } else {
-        Vec::new()
+        (Vec::new(), None)
     };
     ProjectDeclarations {
         catalog: kb.digest.clone(),
@@ -4224,6 +4226,7 @@ fn declarations_of(
         own,
         unread,
         pass1,
+        derived,
         tracked: kept,
     }
 }
@@ -4245,6 +4248,13 @@ impl ProjectDeclarations {
     /// by module name, taken out. Empty unless kept ([`project_declarations_keeping_pass1`]).
     pub fn take_pass1(&mut self) -> Vec<(String, Arc<ModuleDecls>)> {
         std::mem::take(&mut self.pass1)
+    }
+
+    /// The indexes both passes derive from their modules, taken out: what a later run restoring
+    /// the passes takes instead of deriving them again ([`DeclPasses::of_passes_derived`]).
+    /// None unless kept.
+    pub fn take_derived(&mut self) -> Option<resolver::DerivedPasses> {
+        self.derived.take()
     }
 }
 
