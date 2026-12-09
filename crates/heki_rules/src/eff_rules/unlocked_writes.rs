@@ -35,13 +35,13 @@ use heki_effect::guarded::{
     StateWrite, WriteKind, Written,
 };
 use heki_effect::{
-    Asker, FuncKey, ProjectDecls, ProjectIndex, TypeCtx, UnawaitedHandoff, anchors_call_site,
+    Asker, CallSite, FuncKey, ProjectDecls, ProjectIndex, TypeCtx, UnawaitedHandoff, anchors_call_site,
     code_kind, ownership,
 };
 use heki_env::TestFiles;
 use heki_ir::walk::{Budget, Closure, FnShape, Join};
 use heki_ir::{BlockId, Inst, InstKind, IrFunction, VarId};
-use heki_kb::{EffectiveEcosystemKb, RunsOn};
+use heki_kb::{EffectiveEcosystemKb, OffloadsTo, RunsOn};
 use rustc_hash::{FxHashMap, FxHashSet};
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;
@@ -206,6 +206,13 @@ impl Lineage {
     }
 }
 
+/// Whether a call runs its project callees in another process (a process pool's worker), on
+/// copies of the caller's state, not where the caller runs: its handoff makes them functions of
+/// that process ([`Off::Child`]).
+fn in_another_process(site: &CallSite) -> bool {
+    site.runner == Runner::Worker && site.offloads_to == OffloadsTo::Process
+}
+
 /// Whether handing the function to a thread runs its body: a coroutine function or a generator
 /// function only creates the object.
 fn runs_body(index: &ProjectIndex, f: &FuncKey) -> bool {
@@ -246,7 +253,7 @@ impl GuardedView {
         let mut callees: FxHashMap<&FuncKey, Vec<&FuncKey>> = FxHashMap::default();
         let mut starters: FxHashSet<&FuncKey> = FxHashSet::default();
         for file in index.files.values() {
-            for site in &file.call_sites {
+            for site in (file.call_sites.iter()).filter(|site| !in_another_process(site)) {
                 let calls = callees.entry(&site.caller).or_default();
                 calls.extend(site.project_callees().iter().map(|bc| &bc.callee));
             }
@@ -290,7 +297,7 @@ impl GuardedView {
         let steps = Budget::unmetered("heki_rules::eff_rules::unlocked_writes::GuardedView");
         let starts_thread = starts_thread(&callees, &starters, &steps);
         for file in index.files.values() {
-            for site in &file.call_sites {
+            for site in (file.call_sites.iter()).filter(|site| !in_another_process(site)) {
                 let after_start = match site.after.as_deref() {
                     None => false,
                     Some(After::Start) => true,
