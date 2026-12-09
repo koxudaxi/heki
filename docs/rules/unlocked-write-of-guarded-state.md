@@ -74,7 +74,10 @@ thread pool (or of an executor of unknown kind), `anyio.to_thread.run_sync`,
 `trio.to_thread.run_sync`, and `run_in_threadpool`, and the `run` method of a
 `threading.Thread` subclass, with every function they reach over project calls. A coroutine
 function or a generator function handed to a thread is no entry (the thread only creates the
-object), nor is a function `loop.run_in_executor` hands to a process pool. A function a thread
+object). A function handed to a process (`multiprocessing.Process(target=...)`, the `submit` and
+`map` of a process pool, `loop.run_in_executor` with a process pool) runs there on copies of the
+parent's state: its writes, and those of the functions only it calls, meet no write of the
+parent. A function a thread
 runs is not taken for one that only construction runs, even when a constructor calls it too. A
 call on `self` made only while the object is built, before every thread start that the building
 function makes there or through the project functions it calls, runs the callee then, not later
@@ -89,8 +92,11 @@ It does not report:
 
 - a write in a constructor (`__init__`, `__new__`, `__post_init__`, `__init_subclass__`), in an
   `os.register_at_fork(after_in_child=...)` handler, or in a function only those call before
-  they start a thread (up to two calls above): the object or the child process is not shared
-  yet. Nor does a write there make the state one a lock guards.
+  they start a thread (up to two calls above), made before every thread start there: the object
+  or the child process is not shared yet. A write such a function makes on a path from a thread
+  start, its own, one in a scope nested there, or a call of a project function starting one,
+  runs beside that thread and is reported. Nor does a write there make the state one a lock
+  guards.
 - a write made before every thread that runs the other writer is started, in the function that
   starts all of them: no path from such a start (a `threading.Thread(target=...)`, an executor's
   `submit`, or the like, made there or in a scope nested there) reaches the write, and the
@@ -149,8 +155,11 @@ Its premises:
 - **Same state**: both writes reach the same attribute of the same instance, the same global
   (assumption R1 for the methods), or the same piece of process state, which the catalog says
   the call or the module attribute writes, not two items of a dict under different constant keys, and
-  not by storing one constant in one place. Open: two instances of the class are not told apart, and the
-  methods of a base class and its subclasses write the same attribute.
+  not by storing one constant in one place. A method of a base class and one of a subclass meet
+  only where an instance of the subclass, or of a project subclass of it, runs both: a method
+  the subclass replaces without calling it through `super()` does not run on its instances.
+  Open: two instances of the class are not told apart, and the methods of a base class and its
+  subclasses write the same attribute.
 - **Guarded**: the other writer holds the lock at its write. Open: a timed `acquire()` that
   failed is not told apart from one that succeeded.
 - **Not held**: no thread lock is held at the write in the function, through the helpers it
