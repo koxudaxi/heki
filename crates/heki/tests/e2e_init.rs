@@ -152,8 +152,14 @@ fn the_proposed_keys_are_commented_out_and_hold_once_uncommented() {
     ] {
         assert!(stderr.contains(line), "{line}: {stderr}");
     }
-    // `heki check` reports what it reported before.
-    assert_eq!(p.heki(&["check"]), before);
+    // `heki check` reports what it reported before. heki is set up in the project now, so the
+    // run no longer points to `heki recommend`.
+    let recommend = "Next: `heki recommend` lists the rules worth turning on here and the \
+                     parameter types the code already keeps.\n";
+    let (code, stdout, stderr) = before;
+    assert!(stderr.ends_with(recommend), "{stderr}");
+    let stderr = stderr.replace(recommend, "");
+    assert_eq!(p.heki(&["check"]), (code, stdout, stderr));
     // Uncommented, the keys are contracts the code keeps.
     let (head, proposed) = text.split_once(PROPOSED_END).unwrap();
     let uncommented: String = proposed
@@ -564,7 +570,7 @@ fn the_agents_section_is_written_once() {
     assert_eq!(p.read("CLAUDE.md"), "@AGENTS.md\n");
     assert!(stderr.contains("\nUpdated AGENTS.md\n"), "{stderr}");
     // The maintainer edits the section and writes on after it: a run leaves it as it is.
-    let edited = written.replace("- Do not silence", "- Never silence") + "\n## After\n";
+    let edited = written.replace("- A report that names", "- A report naming") + "\n## After\n";
     p.write("AGENTS.md", &edited);
     std::fs::remove_file(p.dir.join("heki.toml")).unwrap();
     let (code, _, stderr) = init(&[]);

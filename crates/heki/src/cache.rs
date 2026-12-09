@@ -272,6 +272,7 @@ struct Loaded {
     declared: Option<heki_env::Declared>,
     build: Option<heki_env::Build>,
     test_files: heki_env::TestFiles,
+    configured: bool,
 }
 
 impl Loaded {
@@ -289,6 +290,7 @@ impl Loaded {
             declared: cfg.declared.take(),
             build: cfg.build.take(),
             test_files: take(&mut cfg.test_files),
+            configured: take(&mut cfg.configured),
         }
     }
 
@@ -307,12 +309,14 @@ impl Loaded {
             declared,
             build,
             test_files,
+            configured,
         } = self;
         let mut key = Hashing::default();
         (src_places, sources).hash(&mut key);
         write!(
             key,
-            "{requires_python:?}|{project_name:?}|{workspaces:?}|{declared:?}|{build:?}|{:?}",
+            "{requires_python:?}|{project_name:?}|{workspaces:?}|{declared:?}|{build:?}|{:?}|\
+             {configured}",
             test_files.settings()
         )
         .expect("hashing a text does not fail");

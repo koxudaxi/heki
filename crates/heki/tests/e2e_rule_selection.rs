@@ -264,13 +264,18 @@ fn a_text_run_says_how_many_heuristic_reports_it_left_off() {
         let tail = format!("{note}{after}");
         assert!(stderr.ends_with(&tail), "{format}: {stderr}");
     }
-    // The heuristic rules that are off, which `--heuristic` also runs, are not counted.
+    // The heuristic rules that are off, which `--heuristic` also runs, are not counted. The run
+    // shows nothing, so it also points to `heki recommend`.
+    let next = format!(
+        "{note}Next: `heki recommend` lists the rules worth turning on here and the parameter \
+         types the code already keeps.\n"
+    );
     for args in [
         &["--select", "EFF"][..],
         &["--select", "EFF", "--ignore", "EFF117,EFF118"],
     ] {
         let (_, _, stderr) = p.heki(&[&["check"][..], args].concat());
-        assert!(stderr.ends_with(note), "{args:?}: {stderr}");
+        assert!(stderr.ends_with(&next), "{args:?}: {stderr}");
     }
     // Nothing withheld, nothing said: also when heuristic rules are off.
     for args in [
