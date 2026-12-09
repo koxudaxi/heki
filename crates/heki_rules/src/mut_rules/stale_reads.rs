@@ -33,12 +33,8 @@ struct CachedRead<'a> {
     /// The code the reader is in: the subclasses whose instances it may hold, and the tier of
     /// the writes it reads after ([`StaleWrite::exact_for`]).
     asker: Asker,
-    /// The classes the read object may be: the read's class and its project subclasses whose
-    /// instances the reader's code may hold, and for a read of `self` in a method, whose
-    /// instances run that method ([`MethodsRun::may_run`]).
-    classes: Vec<String>,
-    /// `(class, getter)`: those of `classes` whose instances run a `@cached_property` getter for
-    /// the attribute.
+    /// `(class, getter)`: the classes the read object may be ([`CachedReads::object_classes`])
+    /// whose instances run a `@cached_property` getter for the attribute.
     props: Vec<(String, FuncKey)>,
 }
 
@@ -97,7 +93,10 @@ impl MethodsRun {
                 })
             })
         };
-        defs[..=at].windows(2).all(calls_next).then_some(&defs[..at])
+        defs[..=at]
+            .windows(2)
+            .all(calls_next)
+            .then_some(&defs[..at])
     }
 
     /// Whether `method` runs on an instance and can leave the cached property `prop` stale
@@ -180,7 +179,6 @@ impl<'a> CachedReads<'a> {
                     },
                     site,
                     asker,
-                    classes,
                     props,
                 });
             }
@@ -237,25 +235,30 @@ impl<'a> CachedReads<'a> {
         out
     }
 
-    /// `MUT111`'s exact claim about `read`: every class the read object may be
-    /// ([`Self::object_classes`]) gets the property from a `@cached_property` getter and runs a
-    /// write of it whose `MUT101` report is exact.
+    /// `MUT111`'s exact claim about `read`: every class the read object may be (the read's class
+    /// and each project subclass the reader's code may hold, R2) gets the property from a
+    /// `@cached_property` getter and runs a write of it whose `MUT101` report is exact. A read of
+    /// `self` may also read another object, so the classes a replacing subclass leaves out of
+    /// [`Self::object_classes`] count here, and the claim does not hold for them.
     fn exact_read(
         &self,
         cx: &CheckContext<'_>,
         read: &CachedRead<'_>,
         stale: &FxHashMap<&FuncKey, Vec<StaleWrite<'_, '_>>>,
     ) -> bool {
-        (read.classes.iter()).all(|c| {
-                let Some((_, getter)) = read.props.iter().find(|(pc, _)| pc == c) else {
-                    return false;
-                };
-                let lineage = &self.lineages[c];
-                stale.get(getter).into_iter().flatten().any(|w| {
-                    w.exact_for(read.asker)
-                        && lineage.runs_stale(cx.index, &w.writer.key, &read.site.attr)
-                })
+        let class = &read.site.class_qualname;
+        let classes =
+            std::iter::once(class.clone()).chain(cx.decls.subclasses_of(class, read.asker));
+        classes.into_iter().all(|c| {
+            let Some((_, getter)) = read.props.iter().find(|(pc, _)| *pc == c) else {
+                return false;
+            };
+            let lineage = &self.lineages[&c];
+            stale.get(getter).into_iter().flatten().any(|w| {
+                w.exact_for(read.asker)
+                    && lineage.runs_stale(cx.index, &w.writer.key, &read.site.attr)
             })
+        })
     }
 
     /// The classes defining the cached properties read.

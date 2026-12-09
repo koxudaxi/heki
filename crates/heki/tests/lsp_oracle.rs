@@ -10873,7 +10873,9 @@ fn steps_eff117() -> Vec<Step> {
     let unheld_reset =
         LOCKED_LIST_RESET.replace("    with _lock:\n        clear()\n", "    clear()\n");
     let spawn = |call: &str| {
-        format!("import multiprocessing\n\nfrom pkg.locked_list_clear import clear\n\n\ndef spawn():\n    {call}\n")
+        format!(
+            "import multiprocessing\n\nfrom pkg.locked_list_clear import clear\n\n\ndef spawn():\n    {call}\n"
+        )
     };
     let claim_super = CLAIM_LOCKED.replace(
         "        with self._lock:\n            self.held = False\n",

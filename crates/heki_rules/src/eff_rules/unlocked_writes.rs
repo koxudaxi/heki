@@ -35,8 +35,8 @@ use heki_effect::guarded::{
     StateWrite, WriteKind, Written,
 };
 use heki_effect::{
-    Asker, CallSite, FuncKey, ProjectDecls, ProjectIndex, TypeCtx, UnawaitedHandoff, anchors_call_site,
-    code_kind, ownership,
+    Asker, CallSite, FuncKey, ProjectDecls, ProjectIndex, TypeCtx, UnawaitedHandoff,
+    anchors_call_site, code_kind, ownership,
 };
 use heki_env::TestFiles;
 use heki_ir::walk::{Budget, Closure, FnShape, Join};
@@ -1268,6 +1268,10 @@ fn one_instance_runs_both(
     let (StateKey::Attr { class: a, .. }, StateKey::Attr { class: b, .. }) = (a, b) else {
         return true;
     };
+    // An instance of exactly that class runs the methods it defines.
+    if a == b {
+        return true;
+    }
     let derived = if cx.decls.mro_of(b).contains(a) { b } else { a };
     std::iter::once(derived.clone())
         .chain(cx.decls.subclasses_of(derived, Asker::Production))

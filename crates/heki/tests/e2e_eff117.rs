@@ -1409,8 +1409,7 @@ class Helper:
 #[test]
 fn a_write_while_an_object_is_built_after_it_starts_a_thread_is_shared() {
     let p = Project::new("eff117_built_after_start");
-    p.write("pkg/__init__.py", "")
-        .write("pkg/built.py", BUILT);
+    p.write("pkg/__init__.py", "").write("pkg/built.py", BUILT);
     let diags = diagnostics(&p, SELECT);
     let reported: Vec<(u64, String)> = (found(&diags).into_iter()).map(|f| (f.1, f.2)).collect();
     let at = |key: &str| line_of(BUILT, &format!(r#"self.items["{key}"] = 1"#));
@@ -1501,7 +1500,11 @@ fn a_base_method_a_subclass_replaces_meets_no_write_of_that_subclass() {
         .write("pkg/claims.py", CLAIMS);
     let diags = diagnostics(&p, SELECT);
     let reported: Vec<(u64, String)> = (found(&diags).into_iter()).map(|f| (f.1, f.2)).collect();
-    assert_eq!(reported, vec![(50, "Lease.release".to_owned())], "{diags:#?}");
+    assert_eq!(
+        reported,
+        vec![(50, "Lease.release".to_owned())],
+        "{diags:#?}"
+    );
 }
 
 /// A base class whose methods write a timer, a subclass calling them holding its lock and
