@@ -272,6 +272,11 @@ fn families(targets: &[&ContractTarget]) -> FxHashSet<String> {
 /// the name ([`Membership::Has`]) rather than only an instance of its classes holding it.
 type MatchedTargets<'r> = (Vec<&'r ContractTarget>, FxHashSet<&'r str>, bool);
 
+/// The places of the targets of a `call-owners` rule a call of a method name on an object of
+/// unknown class may be one of, and the places of those of them having the name
+/// ([`Membership::Has`]).
+type MatchedPatterns = (Vec<usize>, Vec<usize>);
+
 /// Whether an access is a finding of a strict rule ([`Unseen::counts`]), by the rule, the
 /// function, the parameters its object may be, and what is accessed (`N`: the name read or
 /// called, the attribute or class written, which decides the targets it matches): the accesses
@@ -402,9 +407,8 @@ pub(super) fn mut207(
     // An object of unknown class is no class's own `self`.
     let no_class = FxHashSet::default();
     let mut classified: FxHashMap<(usize, &FuncKey, u64, &str), Vec<usize>> = FxHashMap::default();
-    // The targets of each rule a method name matches, and those of them having it
-    // ([`Membership::Has`]), found once per rule and name.
-    let mut matched: FxHashMap<(usize, &str), (Vec<usize>, Vec<usize>)> = FxHashMap::default();
+    // The targets of each rule a method name matches, found once per rule and name.
+    let mut matched: FxHashMap<(usize, &str), MatchedPatterns> = FxHashMap::default();
     let mut globs = GlobFamilies::default();
     let mut every_class: Option<Vec<String>> = None;
     let mut reports = MergedReports::default();
