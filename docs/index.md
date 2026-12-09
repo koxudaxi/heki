@@ -87,10 +87,8 @@ is the help of the report ([the whole example](ownership.md#only-the-store-chang
 `heki init --contracts high` writes those the code keeps with high confidence into `heki.toml`, enabled
 with a `message` and `fail = true`, and the others commented out.
 Give `heki.toml` an owner in `CODEOWNERS`, so that a maintainer reviews every change to a wall.
-A `[lint.inline-suppressions]` table with `deny = "all"` in `heki.toml` reports every `# noqa`,
-`# type: ignore`, and `# heki: ignore` comment its `allow` tables do not allow, so a new exception
-goes through that review. A Ratchet baseline records the comments the code has today
-([Denying inline suppressions](configuration.md#denying-inline-suppressions)).
+A [`[lint.inline-suppressions]`](configuration.md#denying-inline-suppressions) table with
+`deny = "all"` makes each new suppression comment go through the same review.
 
 ## In CI, pre-commit, and coding agents
 
