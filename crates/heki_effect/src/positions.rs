@@ -73,12 +73,13 @@ pub fn relocation<T: Serialize + ?Sized>(file: &Path, old: &T, new: &T) -> Optio
 }
 
 /// The places `value`, a fact of the file at `root`, holds in that file, in the order it holds
-/// them.
+/// them. The value is written keeping those alone ([`Writer::only_in`]): its other tokens are
+/// never all in memory.
 pub fn places<T: Serialize + ?Sized>(value: &T, root: &Path) -> Option<Vec<Span>> {
-    let tokens = Tokens::of(value, None)?;
-    let files = tokens.files();
-    let own = (tokens.toks.iter()).filter_map(|tok| match tok {
-        Tok::Span(p) if files[p.frame].is_none_or(|f| f == root) => Some(p.span),
+    let mut writer = Writer::new(None, Some(root));
+    value.serialize(&mut writer).ok()?;
+    let own = (writer.toks.into_iter()).filter_map(|tok| match tok {
+        Tok::Span(p) => Some(p.span),
         _ => None,
     });
     Some(own.collect())
@@ -214,15 +215,7 @@ impl Tokens {
         value: &T,
         at: Option<&dyn Fn(u32) -> u32>,
     ) -> Option<Self> {
-        let mut writer = Writer {
-            toks: Vec::new(),
-            frames: vec![Frame {
-                parent: 0,
-                path: None,
-            }],
-            open: vec![0],
-            at,
-        };
+        let mut writer = Writer::new(at, None);
         value.serialize(&mut writer).ok()?;
         Some(Self {
             toks: writer.toks,
@@ -257,33 +250,97 @@ struct Writer<'m> {
     /// The frames of the structs being written, innermost last.
     open: Vec<usize>,
     at: Option<&'m dyn Fn(u32) -> u32>,
+    /// The file whose places alone are kept ([`places`]), when given.
+    only_in: Option<&'m Path>,
+    /// Whether the tokens written now are kept: always, but where only the places are kept, the
+    /// ones they are read from alone (a span's offsets, the path a struct names).
+    reading: bool,
 }
 
 impl<'m> Writer<'m> {
+    fn new(at: Option<&'m dyn Fn(u32) -> u32>, only_in: Option<&'m Path>) -> Self {
+        Self {
+            toks: Vec::new(),
+            frames: vec![Frame {
+                parent: 0,
+                path: None,
+            }],
+            open: vec![0],
+            at,
+            only_in,
+            reading: only_in.is_none(),
+        }
+    }
+
+    /// Of the compound written from `from`, the places in [`Self::only_in`] alone. Those of a
+    /// struct (its frame `frame`) are now known to be in the file it names, and its frame goes:
+    /// they are in the struct around it when it names none, kept when it names that file, and
+    /// dropped when it names another.
+    fn keep_places(&mut self, from: usize, frame: Option<usize>) {
+        let settled = frame.map(|frame| {
+            self.open.pop();
+            let around = self.open.last().copied().unwrap_or_default();
+            let named = self.frames.pop().and_then(|f| f.path);
+            let to = match named {
+                None => Some(around),
+                Some(path) => (self.only_in == Some(Path::new(&*path))).then_some(0),
+            };
+            (frame, to)
+        });
+        let mut kept = from;
+        for i in from..self.toks.len() {
+            let Tok::Span(mut place) = self.toks[i] else {
+                continue;
+            };
+            if let Some((frame, to)) = settled
+                && place.frame == frame
+            {
+                let Some(to) = to else {
+                    continue;
+                };
+                place.frame = to;
+            }
+            self.toks[kept] = Tok::Span(place);
+            kept += 1;
+        }
+        self.toks.truncate(kept);
+    }
+
     fn push(&mut self, tok: Tok) -> Done {
-        self.toks.push(tok);
+        self.keep(tok);
         Ok(())
+    }
+
+    /// Write `tok` when the tokens written now are kept ([`Self::reading`]).
+    fn keep(&mut self, tok: Tok) {
+        if self.reading {
+            self.toks.push(tok);
+        }
     }
 
     fn open(&mut self, kind: Kind) -> Compound<'_, 'm> {
         let from = self.toks.len();
+        let reading = self.reading;
         let frame = match kind {
             Kind::Seq => {
-                self.toks.push(Tok::Seq);
+                self.keep(Tok::Seq);
                 None
             }
             Kind::Map => {
-                self.toks.push(Tok::Map);
+                self.keep(Tok::Map);
                 None
             }
             Kind::Struct => {
-                self.toks.push(Tok::Struct);
+                self.keep(Tok::Struct);
                 let parent = self.open.last().copied().unwrap_or_default();
                 self.frames.push(Frame { parent, path: None });
                 self.open.push(self.frames.len() - 1);
                 Some(self.frames.len() - 1)
             }
-            Kind::Span => None,
+            Kind::Span => {
+                self.reading = true;
+                None
+            }
         };
         Compound {
             writer: self,
@@ -291,6 +348,7 @@ impl<'m> Writer<'m> {
             from,
             frame,
             entries: Vec::new(),
+            reading,
         }
     }
 }
@@ -312,6 +370,8 @@ struct Compound<'a, 'm> {
     from: usize,
     frame: Option<usize>,
     entries: Vec<usize>,
+    /// Whether the writer kept the tokens written before the compound.
+    reading: bool,
 }
 
 impl Compound<'_, '_> {
@@ -320,9 +380,13 @@ impl Compound<'_, '_> {
     }
 
     fn field<T: Serialize + ?Sized>(&mut self, key: &'static str, value: &T) -> Done {
-        self.writer.toks.push(Tok::Field(key));
+        self.writer.keep(Tok::Field(key));
         let at = self.writer.toks.len();
+        let names = self.frame.is_some() && key == "path";
+        let reading = self.writer.reading;
+        self.writer.reading |= names;
         self.element(value)?;
+        self.writer.reading = reading;
         if let (Some(frame), "path", [Tok::Str(path)]) = (self.frame, key, &self.writer.toks[at..])
         {
             self.writer.frames[frame].path = Some(path.clone());
@@ -347,8 +411,14 @@ impl Compound<'_, '_> {
                     _ => return Err(Refused),
                 };
                 w.toks.truncate(self.from);
+                w.reading = self.reading;
                 let frame = w.open.last().copied().unwrap_or_default();
-                w.push(Tok::Span(Placed { span, frame }))
+                w.toks.push(Tok::Span(Placed { span, frame }));
+                Ok(())
+            }
+            Kind::Seq | Kind::Map | Kind::Struct if w.only_in.is_some() => {
+                w.keep_places(self.from, self.frame);
+                Ok(())
             }
             Kind::Map => {
                 // A hash map writes its entries in the order of its buckets: sorted, two equal
@@ -430,16 +500,22 @@ impl<'a, 'm> ser::Serializer for &'a mut Writer<'m> {
         self.push(Tok::Char(v))
     }
     fn serialize_str(self, v: &str) -> Done {
+        if !self.reading {
+            return Ok(());
+        }
         self.push(Tok::Str(v.into()))
     }
     fn serialize_bytes(self, v: &[u8]) -> Done {
+        if !self.reading {
+            return Ok(());
+        }
         self.push(Tok::Bytes(v.into()))
     }
     fn serialize_none(self) -> Done {
         self.push(Tok::None)
     }
     fn serialize_some<T: Serialize + ?Sized>(self, value: &T) -> Done {
-        self.toks.push(Tok::Some);
+        self.keep(Tok::Some);
         value.serialize(self)
     }
     fn serialize_unit(self) -> Done {
@@ -449,7 +525,7 @@ impl<'a, 'm> ser::Serializer for &'a mut Writer<'m> {
         self.push(Tok::Unit)
     }
     fn serialize_unit_variant(self, _: &'static str, _: u32, variant: &'static str) -> Done {
-        self.toks.push(Tok::Variant(variant));
+        self.keep(Tok::Variant(variant));
         self.push(Tok::Unit)
     }
     fn serialize_newtype_struct<T: Serialize + ?Sized>(self, _: &'static str, value: &T) -> Done {
@@ -462,7 +538,7 @@ impl<'a, 'm> ser::Serializer for &'a mut Writer<'m> {
         variant: &'static str,
         value: &T,
     ) -> Done {
-        self.toks.push(Tok::Variant(variant));
+        self.keep(Tok::Variant(variant));
         value.serialize(self)
     }
     fn serialize_seq(self, _: Option<usize>) -> Result<Compound<'a, 'm>, Refused> {
@@ -485,7 +561,7 @@ impl<'a, 'm> ser::Serializer for &'a mut Writer<'m> {
         variant: &'static str,
         _: usize,
     ) -> Result<Compound<'a, 'm>, Refused> {
-        self.toks.push(Tok::Variant(variant));
+        self.keep(Tok::Variant(variant));
         Ok(self.open(Kind::Seq))
     }
     fn serialize_map(self, _: Option<usize>) -> Result<Compound<'a, 'm>, Refused> {
@@ -505,7 +581,7 @@ impl<'a, 'm> ser::Serializer for &'a mut Writer<'m> {
         variant: &'static str,
         _: usize,
     ) -> Result<Compound<'a, 'm>, Refused> {
-        self.toks.push(Tok::Variant(variant));
+        self.keep(Tok::Variant(variant));
         Ok(self.open(Kind::Struct))
     }
 }
@@ -558,7 +634,9 @@ impl ser::SerializeMap for Compound<'_, '_> {
     type Ok = ();
     type Error = Refused;
     fn serialize_key<T: Serialize + ?Sized>(&mut self, key: &T) -> Done {
-        self.entries.push(self.writer.toks.len());
+        if self.writer.reading {
+            self.entries.push(self.writer.toks.len());
+        }
         self.element(key)
     }
     fn serialize_value<T: Serialize + ?Sized>(&mut self, value: &T) -> Done {
@@ -1002,6 +1080,20 @@ mod tests {
         assert_eq!(relocated(&elsewhere, other, file, &moved), Some(None));
         let unplaced = every(10, vec![hop(FILE, 21)]);
         assert_eq!(relocated(&unplaced, other, file, &moved), None);
+    }
+
+    #[test]
+    fn the_places_of_a_value_are_the_ones_in_its_file() {
+        let held = every(10, vec![hop(FILE, 20), hop("other.py", 30)]);
+        assert_eq!(
+            places(&held, Path::new(FILE)),
+            Some(vec![span(10), span(20)])
+        );
+        assert_eq!(
+            places(&held, Path::new("other.py")),
+            Some(vec![span(10), span(30)])
+        );
+        assert_eq!(places(&Refuses, Path::new(FILE)), None);
     }
 
     struct Refuses;
