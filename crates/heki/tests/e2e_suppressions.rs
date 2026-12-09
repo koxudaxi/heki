@@ -296,6 +296,112 @@ async def handler():
     assert_eq!(lines, [5, 7], "{stdout}");
 }
 
+/// What follows `noqa` is read as Ruff reads it: a note after a blank leaves the comment bare,
+/// blanks may come before the colon of a list, and another word right after `noqa` (line 9) or a
+/// list without a code (line 10) suppresses nothing. The reports on the comments and the hidden
+/// reports read them the same way.
+#[test]
+fn a_noqa_with_a_note_is_bare_and_blanks_may_come_before_its_colon() {
+    let source = "\
+import time
+
+
+async def handler():
+    time.sleep(1)  # noqa because the loop is idle here
+    time.sleep(2)  # NOQA\tkept
+    time.sleep(3)  # noqa : EFF101
+    time.sleep(4)  # noqa : F401
+    time.sleep(5)  # noqanote
+    time.sleep(6)  # noqa : because
+";
+    let p = project("noqa_note_colon", "", source);
+    let (code, stdout, stderr) = p.heki(&["check", "--output-format", "json"]);
+    assert_eq!(code, 1, "{stderr}");
+    assert_eq!(
+        found(&json_reports(&stdout)),
+        [
+            (8, "EFF101", "time.sleep"),
+            (9, "EFF101", "time.sleep"),
+            (10, "EFF101", "time.sleep"),
+        ],
+        "{stdout}"
+    );
+
+    let (_, _, stderr) = p.heki(&["check", "--report-suppressed", "out.json"]);
+    let doc: Value =
+        serde_json::from_str(&p.read("out.json")).unwrap_or_else(|e| panic!("{e}: {stderr}"));
+    let kinds: Vec<(u64, &str)> = (doc["suppressed"].as_array().unwrap().iter())
+        .map(|e| {
+            (
+                e["line"].as_u64().unwrap(),
+                e["directive"]["kind"].as_str().unwrap(),
+            )
+        })
+        .collect();
+    assert_eq!(
+        kinds,
+        [(5, "noqa-bare"), (6, "noqa-bare"), (7, "noqa-code")]
+    );
+
+    let p = project(
+        "noqa_note_colon_reported",
+        "[tool.heki.lint]\ninline-suppressions = \"report\"\n",
+        source,
+    );
+    let (code, stdout, stderr) = p.heki(&["check", "--output-format", "json"]);
+    assert_eq!(code, 1, "{stderr}");
+    let reports = json_reports(&stdout);
+    assert_eq!(
+        found(&reports),
+        [
+            (5, "inline-suppression", "# noqa"),
+            (6, "inline-suppression", "# noqa"),
+            (7, "inline-suppression", "# noqa: EFF101"),
+            (8, "EFF101", "time.sleep"),
+            (9, "EFF101", "time.sleep"),
+            (10, "EFF101", "time.sleep"),
+        ],
+        "{stdout}"
+    );
+    assert_eq!(reports[0]["column"], 20);
+    // The linters' part: a bare `# noqa` speaks for them too, and `EFF101` names only a heki rule.
+    let p = project(
+        "noqa_note_colon_linters",
+        "[tool.heki.lint.inline-suppressions]\ndeny = [\"noqa\"]\n",
+        source,
+    );
+    let (_, stdout, _) = p.heki(&["check", "--output-format", "json"]);
+    let reports = json_reports(&stdout);
+    let denied: Vec<_> = (reports.iter())
+        .filter(|d| d["rule_code"] == "inline-suppression")
+        .map(|d| (d["line"].as_u64().unwrap(), d["message"].as_str().unwrap()))
+        .collect();
+    assert_eq!(
+        denied,
+        [
+            (5, "`# noqa` suppresses linter reports inline"),
+            (6, "`# noqa` suppresses linter reports inline"),
+            (8, "`# noqa: F401` suppresses linter reports inline"),
+        ],
+        "{stdout}"
+    );
+
+    let unused = "async def handler():\n    a = 1  # noqa : EFF101, F401 kept\n    return a\n";
+    let p = project("noqa_colon_unused", UNUSED, unused);
+    let (code, stdout, stderr) = p.heki(&["check", "--output-format", "json"]);
+    assert_eq!(code, 1, "{stderr}");
+    assert_eq!(
+        found(&json_reports(&stdout)),
+        [(2, "unused-suppression", "EFF101")],
+        "{stdout}"
+    );
+    p.heki(&["check", "--fix"]);
+    assert_eq!(
+        p.read("a.py"),
+        "async def handler():\n    a = 1  # noqa : F401 kept\n    return a\n"
+    );
+}
+
 #[test]
 fn removing_a_standalone_suppression_takes_only_its_line_whatever_the_line_ending() {
     for (name, eol) in [("lf", "\n"), ("crlf", "\r\n"), ("cr", "\r")] {

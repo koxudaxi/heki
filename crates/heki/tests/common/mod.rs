@@ -224,11 +224,15 @@ const SPAWN_THREADS: (&str, &str) = ("RAYON_NUM_THREADS", "2");
 
 /// `path` as heki's reports write it: with `/` separators on every platform.
 /// The real `heki` binary, run as from a terminal wherever the tests run: without the variables
-/// that choose `heki check`'s output format (`GITHUB_ACTIONS` is set in CI) and its colors.
-/// It reads and writes no cache (`HEKI_NO_CACHE`), unless a test turns it on.
+/// that choose `heki check`'s output format (`GITHUB_ACTIONS` is set in CI) and its colors, that
+/// add lines to it, or that choose the way a cached run takes. It reads and writes no cache
+/// (`HEKI_NO_CACHE`), unless a test turns it on.
 pub fn heki_command() -> Command {
     let mut command = Command::new(heki_exe());
     command
+        .env_remove("HEKI_TIMING")
+        .env_remove("HEKI_CACHE_TRACE")
+        .env_remove("HEKI_CACHE_REFRESH_LIMIT")
         .env_remove("GITHUB_ACTIONS")
         .env_remove("GITHUB_WORKSPACE")
         .env_remove("HEKI_OUTPUT_FORMAT")

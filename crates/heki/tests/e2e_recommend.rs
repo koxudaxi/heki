@@ -177,8 +177,8 @@ fn reports_now_are_what_heki_check_shows_and_withholds() {
          \x20 OPT110        1      0  slowdown     100% (93-100%), n=50, 2026-12-04  32%        \
          no: slower code, not a bug\n\
          \x20 see the 3 report(s): heki check --extend-select EFF101,OPT101,OPT110\n\
-         \x20 No reports here: 39 rule(s); exact: EFF105, OPT103, OPT111, OPT120, OPT121, OPT130; \
-         experimental and exact: MUT101, MUT111; heki recommend --all names the 31 heuristic \
+         \x20 No reports here: 39 rule(s); exact: EFF105, MUT101, OPT103, OPT111, OPT120, OPT121, \
+         OPT130; experimental and exact: MUT111; heki recommend --all names the 31 heuristic \
          one(s)\n\
          \n\
          Rules the code already follows (contract candidates)\n\
@@ -778,8 +778,8 @@ fn rules_worth_enabling_follow_the_policy() {
         \x20 Optional (experimental, never in the block)\n\
         \x20 EFF110        1      -  bug          not measured                      -          no: experimental\n\
         \x20 see the 7 report(s): heki check --extend-select EFF101,EFF107,MUT106,MUT107,OPT101,OPT110,EFF110\n\
-        \x20 No reports here: 35 rule(s); exact: EFF105, OPT103, OPT111, OPT120, OPT121, OPT130; \
-        experimental and exact: MUT101, MUT111; heki recommend --all names the 27 heuristic one(s)"
+        \x20 No reports here: 35 rule(s); exact: EFF105, MUT101, OPT103, OPT111, OPT120, OPT121, \
+        OPT130; experimental and exact: MUT111; heki recommend --all names the 27 heuristic one(s)"
     );
     assert!(
         out.contains(
@@ -802,7 +802,7 @@ fn rules_worth_enabling_follow_the_policy() {
     let listed = quiet_lines(&["--all"]);
     assert!(
         listed[0].ends_with(
-            "; experimental and exact: MUT101, MUT111; heuristic: DATA102, DATA103, DATA104, EFF106, EFF112, EFF114, \
+            "; experimental and exact: MUT111; heuristic: DATA102, DATA103, DATA104, EFF106, EFF112, EFF114, \
              EFF115, EFF117, EFF118, EFF119, EFF121, EFF124, IMP101, IMP102, IMP104, IMP105, IMP106, IMP301, IMP302, \
              MUT108, MUT112, MUT113, MUT115, MUT118, MUT120, MUT121, OPT112"
         ),
@@ -1439,6 +1439,56 @@ fn a_bug_without_an_assessed_harm_is_listed_for_review() {
     assert_eq!(
         (&eff117["in_block"], &eff117["reports"], &eff117["reason"]),
         (&json!(false), &json!(1), &json!("listed for review"))
+    );
+}
+
+/// `MUT101` is exact and opt-in for its share of real harm: few of its exact reports, which fail
+/// a run once it is selected, were of real harm. The block lists it for review, among the stable
+/// rules, and does not enable it.
+#[test]
+fn an_exact_rule_opt_in_for_its_harm_is_listed_for_review() {
+    let p = shop("recommend_exact_opt_in_bug");
+    p.write(
+        "app/settings.py",
+        "from functools import cached_property\n\n\nclass Settings:\n    \
+         def __init__(self, raw: dict[str, str]) -> None:\n        self.raw = raw\n\n    \
+         @cached_property\n    def keys(self) -> tuple[str, ...]:\n        \
+         return tuple(self.raw)\n\n    def replace(self, raw: dict[str, str]) -> None:\n        \
+         self.raw = raw\n",
+    );
+    let (_, report, _) = recommend_json(&p, &[]);
+    let mut101 = rule(&report, "MUT101");
+    assert_eq!(
+        (
+            &mut101["experimental"],
+            &mut101["exact"],
+            &mut101["in_block"],
+            &mut101["reason"]
+        ),
+        (
+            &json!(false),
+            &json!(1),
+            &json!(false),
+            &json!("listed for review")
+        )
+    );
+    assert!(
+        !report["config"].to_string().contains("MUT101"),
+        "{}",
+        report["config"]
+    );
+    let (_, out, _) = p.heki(&["recommend"]);
+    let section = out
+        .split("\nRules to turn on\n")
+        .nth(1)
+        .and_then(|rest| rest.split("\n\n").next())
+        .unwrap_or_else(|| panic!("{out}"));
+    assert!(
+        section.contains(
+            "\n  MUT101        1      1  bug          90% (79-96%), n=50, 2026-12-04    20%        \
+             no: listed for review\n"
+        ) && !section.contains("Optional (experimental"),
+        "{section}"
     );
 }
 
