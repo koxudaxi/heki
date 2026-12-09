@@ -227,17 +227,13 @@ impl PartialEq for Text {
             (
                 Inner::Placed {
                     pieces: a,
-                    rendered: None,
+                    rendered: r,
                 },
-                Inner::Placed { pieces: b, .. },
-            )
-            | (
-                Inner::Placed { pieces: a, .. },
                 Inner::Placed {
                     pieces: b,
-                    rendered: None,
+                    rendered: s,
                 },
-            ) => a == b,
+            ) if r.is_none() || s.is_none() => a == b,
             _ => self.rendered() == other.rendered(),
         }
     }
