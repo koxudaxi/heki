@@ -50,8 +50,8 @@ pub(crate) fn run(cx: &CheckContext<'_>, unit: &ModuleUnit<'_>, out: &mut Vec<Di
         if merged {
             let r = resolve(&summary_of, facts, Live::Own);
             let sites = (r.sites.iter())
-                .filter(|(_, site)| site.kind != SiteKind::Truth)
-                .map(|(source, site)| Found {
+                .filter(|(_, _, site)| site.kind != SiteKind::Truth)
+                .map(|(source, _, site)| Found {
                     span: site.span,
                     how: How::Site(site.kind),
                     source,
@@ -68,8 +68,8 @@ pub(crate) fn run(cx: &CheckContext<'_>, unit: &ModuleUnit<'_>, out: &mut Vec<Di
         if falsy {
             let r = resolve(&summary_of, facts, Live::Loaded);
             let sites = (r.sites.iter())
-                .filter(|(_, site)| site.kind == SiteKind::Truth)
-                .map(|(source, site)| Found {
+                .filter(|(_, _, site)| site.kind == SiteKind::Truth)
+                .map(|(source, _, site)| Found {
                     span: site.span,
                     how: How::Site(site.kind),
                     source,

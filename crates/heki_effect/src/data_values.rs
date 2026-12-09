@@ -959,8 +959,9 @@ impl Live {
 pub struct Resolved<'a> {
     /// How the values the function returns hold data values.
     pub returns: ValueKinds,
-    /// The sites reached, each with the flow's source, holding the value as it arrives there.
-    pub sites: Vec<(&'a DataSource, DataSite)>,
+    /// The sites reached, each with the flow's source, the site as the flow records it, and the
+    /// site holding the value as it arrives there.
+    pub sites: Vec<(&'a DataSource, &'a DataSite, DataSite)>,
     /// The project calls handing a live value to a parameter that reaches a site in the callee
     /// or further down.
     pub args: Vec<ArgReach<'a>>,
@@ -1069,12 +1070,12 @@ pub fn resolve<'a, 'i>(
                         Holder::AsSource => Holder::No,
                         held => held,
                     };
-                    let site = DataSite {
+                    let reached = DataSite {
                         holder,
                         opened: kind.opened,
                         ..site.clone()
                     };
-                    out.sites.push((&flow.source, site));
+                    out.sites.push((&flow.source, site, reached));
                 }
                 DataEnd::Arg {
                     site,
@@ -1127,17 +1128,25 @@ pub(crate) fn propagate<'i>(
     };
     let own = resolve(summary_of, facts, Live::Own);
     let loaded = resolve(summary_of, facts, Live::Loaded);
-    // The sites the function's own values reach are reported here; a parameter reaching one of
-    // them adds nothing for its callers.
-    let reported: FxHashSet<&DataSite> = (own.sites.iter())
-        .filter(|(_, site)| site.kind != SiteKind::Truth)
+    // The sites the function's own values reach are reported here, and a parameter reaching one
+    // of them adds nothing for its callers. Both are compared as a flow starting from a data
+    // value reaches them, whatever the callees return.
+    let as_value = |site: &DataSite| DataSite {
+        holder: match site.holder {
+            Holder::AsSource => Holder::No,
+            held => held,
+        },
+        ..site.clone()
+    };
+    let reported: FxHashSet<DataSite> = (own.sites.iter())
+        .filter(|(_, _, site)| site.kind != SiteKind::Truth)
         .chain(
             loaded
                 .sites
                 .iter()
-                .filter(|(_, site)| site.kind == SiteKind::Truth),
+                .filter(|(_, _, site)| site.kind == SiteKind::Truth),
         )
-        .map(|(_, site)| site)
+        .map(|(_, recorded, _)| as_value(recorded))
         .collect();
     let params = facts.flows.iter().filter_map(|f| match f.source {
         DataSource::Param(i) => Some(i),
@@ -1154,8 +1163,8 @@ pub(crate) fn propagate<'i>(
         // Only exact paths are handed up: a value out of a call heki cannot resolve stays a
         // local report.
         let fresh = (r.sites.iter())
-            .filter(|(_, site)| !site.opened && !reported.contains(site))
-            .map(|(_, site)| site.kind);
+            .filter(|(_, recorded, site)| !site.opened && !reported.contains(&as_value(recorded)))
+            .map(|(_, _, site)| site.kind);
         for kind in fresh {
             if kind == SiteKind::Truth {
                 truth_params |= bit;
