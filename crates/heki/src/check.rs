@@ -2679,18 +2679,15 @@ pub(crate) fn hook_places_in(
     with_file: &dyn Fn(&Path, &mut PlaceOf<'_>) -> Option<Places>,
 ) -> Vec<HookPlace> {
     let notes = heki_rules::attr_hook_notes(index);
-    let mut paths: Vec<&Path> = notes.iter().map(|n| n.path.as_path()).collect();
-    paths.sort_unstable();
-    paths.dedup();
+    let mut starts_by_path: FxHashMap<&Path, Vec<u32>> = FxHashMap::default();
+    for note in &notes {
+        (starts_by_path.entry(note.path.as_path()).or_default()).push(note.start);
+    }
     // The line, column, and innermost function of each note of a file, in the order of the
     // notes.
     let mut places: FxHashMap<PathBuf, std::vec::IntoIter<(u32, u32, String)>> =
         FxHashMap::default();
-    for path in paths {
-        let starts: Vec<u32> = (notes.iter())
-            .filter(|n| n.path == path)
-            .map(|n| n.start)
-            .collect();
+    for (path, starts) in starts_by_path {
         let mut place = |source: &str, ir: &heki_ir::ModuleIr| {
             let lines = LineIndex::from_source(source);
             let functions = heki_rules::project::FunctionLines::of(ir, &lines);

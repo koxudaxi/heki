@@ -2,8 +2,10 @@
 //! edit that takes codes out of one.
 
 mod directives;
+mod tool_codes;
 
 pub use directives::{Directive, DirectiveForm, Reach, tool_directives};
+pub use tool_codes::tool_code_keys;
 
 use crate::TextEdit;
 use heki_ast::{LineIndex, Span};

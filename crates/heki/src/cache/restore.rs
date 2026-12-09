@@ -94,33 +94,36 @@ fn unchanged(
     }
 }
 
-/// The files the edits since a kept run of `files` would have a warm run analyze again, as far
-/// as the files' glances tell before any entry is read: each changed, new, or gone file, and
-/// for each whose pass 1 changed or that is gone, the files whose summaries read its module.
-/// A body edit can change the module's completed declarations too: the refresh limit stops
-/// that reach.
-fn foreseen_reach(
+/// Whether the edits since a kept run of `files` would have a warm run analyze again more than
+/// `limit` files, as far as the files' glances tell before any entry is read: each changed, new,
+/// or gone file, and for each whose pass 1 changed or that is gone, the files whose summaries
+/// read its module. A body edit can change the module's completed declarations too: the
+/// refresh limit stops that reach. The changed files are parsed only when they alone stay
+/// within the limit.
+fn foreseen_past(
     files: &[FileAt<'_>],
     texts: &FxHashMap<&Path, &str>,
     digests: &FxHashMap<&Path, String>,
     unread_now: &FxHashSet<&Path>,
     env: &ProjectEnv,
-) -> usize {
+    limit: usize,
+) -> bool {
     let listed: FxHashSet<&Path> = files.iter().map(|at| at.path.as_path()).collect();
     let new = (digests.keys().chain(unread_now))
         .filter(|path| !listed.contains(**path))
         .count();
-    let changed: usize = (files.par_iter())
+    let changed: Vec<&FileAt<'_>> = (files.iter())
+        .filter(|at| !unchanged(&at.path, at.glance.digest.as_deref(), digests, unread_now))
+        .collect();
+    if new + changed.len() > limit {
+        return true;
+    }
+    let reached: usize = (changed.into_par_iter())
         .map(|at| {
             let path = at.path.as_path();
             let Glance {
-                digest,
-                structure,
-                readers,
+                structure, readers, ..
             } = &at.glance;
-            if unchanged(path, digest.as_deref(), digests, unread_now) {
-                return 0;
-            }
             let reached = 1 + *readers as usize;
             let Some(text) = texts.get(path) else {
                 return reached;
@@ -142,7 +145,7 @@ fn foreseen_reach(
             if now == Some(*structure) { 1 } else { reached }
         })
         .sum();
-    new + changed
+    new + reached > limit
 }
 
 /// Test hook: the re-analyses a warm run may make before it analyzes the whole project
@@ -211,7 +214,14 @@ pub(crate) fn warm(run: &WarmRun<'_>, sources: &mut ProjectSources) -> Result<Fi
     // more files than it may analyze again.
     let limit = refresh_limit(state.files.len());
     if let Some(limit) = limit
-        && foreseen_reach(&state.files, &texts, &digests, &unread_now, &env) > limit.files
+        && foreseen_past(
+            &state.files,
+            &texts,
+            &digests,
+            &unread_now,
+            &env,
+            limit.files,
+        )
     {
         return Err("the change reaches too many files".into());
     }
@@ -241,6 +251,8 @@ pub(crate) fn warm(run: &WarmRun<'_>, sources: &mut ProjectSources) -> Result<Fi
     let queued_set: FxHashSet<&Path> = queued.iter().map(PathBuf::as_path).collect();
 
     let mut pass1: FxHashMap<String, Arc<ModuleDecls>> = FxHashMap::default();
+    // The module names of the files that changed since, as their entries name them.
+    let mut changed_modules: FxHashSet<String> = FxHashSet::default();
     let mut before: FxHashMap<PathBuf, Before> = FxHashMap::default();
     let mut stored_checks: BTreeMap<PathBuf, (Vec<Diagnostic>, Vec<Diagnostic>)> = BTreeMap::new();
     let mut files = Vec::with_capacity(entries.len());
@@ -269,6 +281,9 @@ pub(crate) fn warm(run: &WarmRun<'_>, sources: &mut ProjectSources) -> Result<Fi
             pass1.insert(summary.module_name.clone(), Arc::new(decls.into_owned()));
         }
         let unchanged = !queued_set.contains(path.as_path());
+        if !unchanged {
+            changed_modules.insert(summary.module_name.clone());
+        }
         let check = parsed.then(|| {
             let (diags, withheld) = (stored.diags.into_owned(), stored.withheld.into_owned());
             stored_checks.insert(path.clone(), (diags.clone(), withheld.clone()));
@@ -350,6 +365,10 @@ pub(crate) fn warm(run: &WarmRun<'_>, sources: &mut ProjectSources) -> Result<Fi
     }
     if let Some(cause) = ws.reload_cause() {
         return Err(cause.into());
+    }
+    // The analysis of the whole project reports the error.
+    if ws.check_failure().is_some() {
+        return Err("a check failed on the rule options".into());
     }
 
     drop(refreshing);
@@ -479,6 +498,12 @@ pub(crate) fn warm(run: &WarmRun<'_>, sources: &mut ProjectSources) -> Result<Fi
         unmatched_entries,
         functions,
     };
+    // A path of the Python environment that changed since the run started: the kept summaries
+    // read what it held before, and the analysis of the whole project reads it again.
+    let read_now = library_reads(env.kb.environment.as_deref());
+    (library.agree(&read_now))
+        .then_some(())
+        .ok_or("the Python environment changed")?;
     let stats = ws.stats();
     trace(|| {
         format!(
@@ -492,11 +517,14 @@ pub(crate) fn warm(run: &WarmRun<'_>, sources: &mut ProjectSources) -> Result<Fi
     let writing = heki_ir::walk::phase("write");
     // What the next run takes: a new entry for each file the run analyzed again or whose summary
     // or pass 1 it made again, the kept entry of each other file, and the check of every file.
+    // The entries of the files sharing a module name each hold pass 1 of the module: a file
+    // analyzed again or gone leaves the others' out of date.
     let mut rewrite: FxHashSet<PathBuf> = analyzed.iter().cloned().collect();
     rewrite.extend(ws.summaries_changed(&marks));
     let modules: FxHashSet<&str> = (analyzed.iter())
         .filter_map(|path| ws.summary(path))
         .map(|s| s.module_name.as_str())
+        .chain(changed_modules.iter().map(String::as_str))
         .collect();
     let sharing: Vec<PathBuf> = (ws.index().files.values())
         .filter(|s| modules.contains(s.module_name.as_str()))
@@ -580,7 +608,7 @@ pub(crate) fn warm(run: &WarmRun<'_>, sources: &mut ProjectSources) -> Result<Fi
         });
     }
     let mut library = library;
-    library.extend(&library_reads(env.kb.environment.as_deref()));
+    library.extend(&read_now);
     let captured = ws.shared_reports().map(|reports| {
         let shared = (reports.into_iter())
             .map(|lists| {
