@@ -861,6 +861,17 @@ def sorted_first(values):
     for v in values:
         x = np.append(np.sort(x), v)
     return x
+
+
+def shifted(a):
+    return np.roll(a, 1)
+
+
+def shifted_first(values):
+    x = np.zeros(10)
+    for v in values:
+        x = np.append(shifted(x), v)
+    return x
 "#;
 
 #[test]
@@ -868,7 +879,7 @@ fn a_value_with_items_removed_from_the_previous_one_is_not_an_accumulation() {
     // Not reported: the reallocation combines the previous value only with some of its items
     // removed (`np.delete`), so the loop replaces items of its value. Reported: the previous
     // value itself beside items removed from another value, items removed from a value grown
-    // from the previous one, and a call keeping every item.
+    // from the previous one, and a call keeping every item, of a library or of the project.
     assert_reports(
         "reg_data101_items_removed",
         ITEMS_REMOVED_FROM_THE_PREVIOUS_VALUE,
@@ -877,6 +888,7 @@ fn a_value_with_items_removed_from_the_previous_one_is_not_an_accumulation() {
             ("other_deleted", "DATA101"),
             ("deleted_from_grown", "DATA101"),
             ("sorted_first", "DATA101"),
+            ("shifted_first", "DATA101"),
         ],
     );
 }

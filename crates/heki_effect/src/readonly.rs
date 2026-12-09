@@ -576,14 +576,15 @@ pub fn container_mutator(method: &str) -> bool {
         || matches!(method, "__setitem__" | "__delitem__")
 }
 
-/// Whether the method call `kind` may change its receiver in place as a builtin list, dict, or
-/// set of unknown kind: a changing method of some kind ([`container_mutator`]) called with
-/// arguments it takes. These methods take their arguments by position, at most
-/// [`most_positional`] of them, and no keyword but those of `list.sort` and the items
-/// `dict.update` stores. Any other call raises `TypeError` before it changes anything:
-/// `resolver.reverse(name)` calls no `list.reverse()`.
-pub fn container_method_call(kind: &InstKind) -> bool {
+/// The receiver the instruction `kind` may change in place as a builtin list, dict, or set of
+/// unknown kind: a call of a changing method of some kind ([`container_mutator`]) with arguments
+/// it takes. These methods take their arguments by position, at most [`most_positional`] of
+/// them, and no keyword but those of `list.sort` and the items `dict.update` stores. Any other
+/// call raises `TypeError` before it changes anything: `resolver.reverse(name)` calls no
+/// `list.reverse()`.
+pub fn container_call_receiver(kind: &InstKind) -> Option<VarId> {
     let InstKind::MethodCall {
+        recv,
         method,
         args,
         kwargs,
@@ -591,7 +592,7 @@ pub fn container_method_call(kind: &InstKind) -> bool {
         ..
     } = kind
     else {
-        return false;
+        return None;
     };
     // `*rest` may unpack nothing: only the arguments before it are certain.
     let positional = star_from.map_or(args.len(), usize::from);
@@ -600,11 +601,11 @@ pub fn container_method_call(kind: &InstKind) -> bool {
         "update" => true,
         _ => false,
     };
-    container_mutator(method)
-        && positional <= most_positional(method)
+    let takes_arguments = positional <= most_positional(method)
         && (kwargs.iter())
             .filter_map(|(name, _)| name.as_deref())
-            .all(takes_keyword)
+            .all(takes_keyword);
+    (container_mutator(method) && takes_arguments).then_some(*recv)
 }
 
 /// The most positional arguments the changing method `method` takes, of the builtin list, dict,

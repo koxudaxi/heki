@@ -1352,7 +1352,6 @@ impl<'a> Mut202Fn<'a> {
             | InstKind::AttrDelete { obj, .. }
             | InstKind::SubscriptStore { obj, .. }
             | InstKind::SubscriptDelete { obj, .. } => Some(*obj),
-            InstKind::MethodCall { .. } => self.container_method_receiver(inst),
             InstKind::BinOp {
                 lhs,
                 in_place: true,
@@ -1361,7 +1360,7 @@ impl<'a> Mut202Fn<'a> {
                 self.class_of(*lhs)
                     .is_some_and(|t| mutable_builtin(self.cx.decls, t))
             }),
-            _ => None,
+            _ => self.container_method_receiver(inst),
         };
         if let Some(v) = changed {
             let sites = self.copies_below(facts, v, Step::Below);
