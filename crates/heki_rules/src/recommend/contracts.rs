@@ -1051,9 +1051,9 @@ fn family_of(decls: &ProjectDecls, class: &str) -> Vec<String> {
 }
 
 /// What a pattern on `class` (fully qualified; `family` it and its subclasses) names, from the
-/// census's attributes `by_class`; what the family's member names are is read after the contract
-/// trial ([`Generated::read_members`]). A function of test code is never in a block's owner
-/// module, so only `own-receiver = "allow"` can allow its accesses.
+/// census's attributes `by_class`. The family's member names are read after the contract trial
+/// ([`Generated::read_members`]). A function of test code is never in a block's owner module,
+/// so only `own-receiver = "allow"` can allow its accesses.
 fn class_facts(
     decls: &ProjectDecls,
     class: &str,

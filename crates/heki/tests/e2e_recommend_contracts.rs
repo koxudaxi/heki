@@ -754,7 +754,7 @@ fn a_private_pattern_leaves_dunder_names_out() {
         )
     );
     // With the table, a read of a private name of `Feed` on an object of unknown class elsewhere
-    // is a report; the protocol method is not.
+    // is a report, and the protocol method is not.
     p.write(
         "pyproject.toml",
         &applied(
