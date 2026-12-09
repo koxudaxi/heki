@@ -654,6 +654,11 @@ const LOOKUP_SHARED_ITEM: &str = "from pkg.catalog import Catalog, defaults\n\n\
 // changes its state instead.
 const GLYPHS: &str = "from functools import lru_cache\n\n\nclass Glyphs:\n    def __init__(self):\n        self._width_cache = {}\n        self.seen = []\n\n    def width(self, ch):\n        if ch not in self._width_cache:\n            self._width_cache[ch] = len(ch)\n        return self._width_cache[ch]\n\n\n@lru_cache\ndef shared_glyphs() -> Glyphs:\n    return Glyphs()\n";
 const GLYPHS_RECORDING: &str = "from functools import lru_cache\n\n\nclass Glyphs:\n    def __init__(self):\n        self._width_cache = {}\n        self.seen = []\n\n    def width(self, ch):\n        self.seen.append(ch)\n        return len(ch)\n\n\n@lru_cache\ndef shared_glyphs() -> Glyphs:\n    return Glyphs()\n";
+// `MUT114`: a method of that name the cached object's class in another module defines runs on
+// `reverse()`, in place of the builtin `list.reverse`.
+const GLYPHS_REVERSING: &str = "from functools import lru_cache\n\n\nclass Glyphs:\n    def __init__(self):\n        self._width_cache = {}\n        self.seen = []\n\n    def width(self, ch):\n        if ch not in self._width_cache:\n            self._width_cache[ch] = len(ch)\n        return self._width_cache[ch]\n\n    def reverse(self):\n        return list(reversed(self.seen))\n\n\n@lru_cache\ndef shared_glyphs() -> Glyphs:\n    return Glyphs()\n";
+const GLYPH_FLIP: &str =
+    "from pkg.glyphs import shared_glyphs\n\n\ndef flip():\n    return shared_glyphs().reverse()\n";
 const GLYPH_USER: &str = "from pkg.glyphs import shared_glyphs\n\n\ndef measure(text):\n    return sum(shared_glyphs().width(ch) for ch in text)\n\n\ndef first(text):\n    return shared_glyphs().width(text[0])\n";
 // `MUT114`: whether a cached function in another module hands out a list on every return
 // (`EffectSummary::cached_result`) decides which claim the caller's report states.
@@ -9094,6 +9099,26 @@ fn steps_mut114_mut202_mut208() -> Vec<Step> {
             vec![save("pkg/glyphs.py", GLYPHS)],
         )
         .absent(&[("pkg/glyph_user.py", "MUT114")]),
+        Step::new(
+            "a new module calls `reverse()` on the cached object, whose class has no such method",
+            vec![Action::Create("pkg/glyph_flip.py", GLYPH_FLIP.to_owned())],
+        )
+        .present(&[("pkg/glyph_flip.py", "MUT114")]),
+        Step::new(
+            "the class in another module defines a `reverse` that changes nothing",
+            vec![save("pkg/glyphs.py", GLYPHS_REVERSING)],
+        )
+        .absent(&[("pkg/glyph_flip.py", "MUT114")]),
+        Step::new(
+            "the class drops its `reverse` again",
+            vec![save("pkg/glyphs.py", GLYPHS)],
+        )
+        .present(&[("pkg/glyph_flip.py", "MUT114")]),
+        Step::new(
+            "the module calling `reverse()` is deleted",
+            vec![Action::Delete("pkg/glyph_flip.py")],
+        )
+        .absent(&[("pkg/glyph_flip.py", "MUT114")]),
         Step::new(
             "a cached function in another module may return `None`: the report states less",
             vec![save("pkg/fields.py", FIELDS_MAYBE)],

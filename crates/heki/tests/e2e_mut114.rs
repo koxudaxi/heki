@@ -466,19 +466,21 @@ fn mut114_knows_each_container_kind_by_annotation_or_construction() {
 /// Under R2 a cached function annotated `-> list` may hand out an instance of a project subclass
 /// of `list`; when a project subclass overrides the changing method or operator (`sort`,
 /// `setdefault`, `__ior__`), the change may change nothing, so the report states no exact claim.
+/// The cached functions hand out the builtin on some paths: a call that runs the override on
+/// every path is read through it.
 #[test]
 fn mut114_leaves_open_a_project_subclass_overriding_the_change() {
     for (name, subclass, producer, change) in [
         (
             "list_sort",
             "class Frozen(list):\n    def sort(self, *args, **kwargs):\n        pass\n",
-            "@lru_cache(maxsize=8)\ndef get(name) -> list:\n    return Frozen([name, \"id\"])\n",
+            "@lru_cache(maxsize=8)\ndef get(name) -> list:\n    return Frozen([name, \"id\"]) if name else [name]\n",
             "    result.sort()\n",
         ),
         (
             "dict_setdefault",
             "class FrozenDict(dict):\n    def setdefault(self, key, default=None):\n        pass\n",
-            "@cache\ndef get(name) -> dict[str, object]:\n    return FrozenDict(dict(name=name))\n",
+            "@cache\ndef get(name) -> dict[str, object]:\n    return FrozenDict(dict(name=name)) if name else {}\n",
             "    result.setdefault(\"x\", 1)\n",
         ),
         (
@@ -491,7 +493,7 @@ fn mut114_leaves_open_a_project_subclass_overriding_the_change() {
         (
             "list_mixin",
             "class NoSort:\n    def sort(self, *args, **kwargs):\n        pass\n\n\nclass Mixed(NoSort, list):\n    pass\n",
-            "@lru_cache\ndef get(name) -> list:\n    return Mixed([name])\n",
+            "@lru_cache\ndef get(name) -> list:\n    return Mixed([name]) if name else [name]\n",
             "    result.sort()\n",
         ),
         // A metaclass may install the method when it creates the subclass.
@@ -1433,9 +1435,10 @@ class Fresh(Base):
 }
 
 /// A method a class defines itself runs on a call of its name, even when the name is one of a
-/// builtin container's changing methods: `resolver(key).reverse()` runs `Resolver.reverse`, which
-/// changes nothing, while `Recorder.append` changes the recorder the cache keeps. The builtin
-/// `list.reverse` of a cached list stays a change of that list.
+/// builtin container's changing methods: `resolver(key).reverse()` runs `Resolver.reverse`, and
+/// `frozen(key).sort()` the override of a `list` subclass, which change nothing, while
+/// `Recorder.append` changes the recorder the cache keeps. The builtin `list.reverse` of a cached
+/// list stays a change of that list.
 #[test]
 fn mut114_reads_a_project_method_named_as_a_container_change_through_its_summary() {
     let p = Project::new("mut114_project_method_names");
@@ -1460,9 +1463,19 @@ class Recorder:
         self.seen.append(name)
 
 
+class Frozen(list):
+    def sort(self, *args, **kwargs):
+        pass
+
+
 @cache
 def resolver(key):
     return Resolver([key])
+
+
+@cache
+def frozen(key) -> list:
+    return Frozen([key])
 
 
 @cache
@@ -1477,12 +1490,13 @@ def names(key) -> list[str]:
 
 def use(key):
     resolver(key).reverse()
+    frozen(key).sort()
     recorder(key).append(key)
     names(key).reverse()
 "#,
     );
     let diags = diagnostics(&p, &["--select", "MUT114"]);
-    assert_eq!(claims(&diags), vec![(37, false), (38, true)], "{diags:#?}");
+    assert_eq!(claims(&diags), vec![(48, false), (49, true)], "{diags:#?}");
 }
 
 /// A cached value of a class heki does not know changes as a builtin container only through a

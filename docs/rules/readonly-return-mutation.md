@@ -23,10 +23,14 @@ Mutations through attributes, subscripts, container methods, in-place operators,
 that mutate their argument (also run on a worker thread: `asyncio.to_thread(clear, shared)`, not
 a worker in another process, which changes a copy made by pickling: `ProcessPoolExecutor`,
 `anyio.to_process.run_sync`) are followed, also on the call result itself
-(`schema_of(raw).items.append(x)`). A generator function mutates its argument only where the
-generator that call returns is iterated. Copies end the protection: `copy.deepcopy(...)`,
-`model.model_copy(deep=True)` (without `update=`, whose values Pydantic assigns to the copy by
-reference), and the deep copy sanitizers of the ecosystem knowledge base clear it, shallow copies
+(`schema_of(raw).items.append(x)`). A call of a container method's name changes its receiver as a
+container only where a builtin `list`, `dict`, or `set` takes its arguments
+(`resolver.reverse(name)` is no `list.reverse()`), and not where every implementation it can run
+is a project method of that name, which is followed as a helper. A generator function mutates its
+argument only where the generator that call returns is iterated. Copies end the protection:
+`copy.deepcopy(...)`, `model.model_copy(deep=True)` (without `update=`, whose values Pydantic
+assigns to the copy by reference), and the deep copy sanitizers of the ecosystem knowledge base
+clear it, shallow copies
 (`copy.copy`, `.copy()`, `dataclasses.replace(...)`, `dict(...)`, `list(...)`, `tuple(...)`,
 `set(...)`, `frozenset(...)`, `frozendict(...)`, `dict(**shared)`, displays that only unpack
 the value (`{**shared}`, `[*rows]`), a

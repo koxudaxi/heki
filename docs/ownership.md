@@ -198,7 +198,7 @@ def prepare(names: Sequence[str]) -> list[str]:
 
 Or annotate the helper's parameter with a mutable type, so the type checker shows the mismatch at the call.
 
-What a helper changes is the object the call hands it: a container method called on the class (`list.append(items, x)`, `dict.update(table, other)`) changes its first argument, as `items.append(x)` does, and `setattr(obj, name, value)` with a name computed at run time changes `obj`. The dict `**kwargs` binds is new at each call, so `kwargs.pop("key")` or `kwargs["key"] = value` changes nothing of the caller's. A change of a value it holds (`kwargs["items"].append(x)`) changes the caller's value.
+What a helper changes is the object the call hands it: a container method called on the class (`list.append(items, x)`, `dict.update(table, other)`) changes its first argument, as `items.append(x)` does, and `setattr(obj, name, value)` with a name computed at run time changes `obj`. The dict `**kwargs` binds is new at each call, so `kwargs.pop("key")` or `kwargs["key"] = value` changes nothing of the caller's. A change of a value it holds (`kwargs["items"].append(x)`) changes the caller's value. A call of a container method's name changes its receiver as a container only with arguments the builtin's method takes, so `resolver.reverse(name)` is no `list.reverse()`. Where every implementation the call can run is a project method of that name (`Resolver.reverse`), the call changes what that method changes, as any helper does.
 
 ### A cached result changed in place
 
