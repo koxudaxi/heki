@@ -2491,3 +2491,66 @@ def flip(rows: dict[str, list[int]]) -> None:
         "{diags:#?}"
     );
 }
+
+/// A helper handed a shallow copy of an object changes what the copy holds at an attribute:
+/// not reported where the copy was given an object of its own there on every path before the
+/// call (`shallow.children = []`), as for a change the function makes itself. Reported: the
+/// attribute rebound on one path only, after the call, or another attribute rebound.
+#[test]
+fn mut115_reads_an_attribute_rebound_before_a_helper_call_as_the_copys_own() {
+    let p = Project::new("mut115_rebound_before_helper");
+    p.write(
+        "nodes.py",
+        r#"from copy import copy
+
+
+class Node:
+    def __init__(self, name):
+        self.name = name
+        self.children = []
+        self.index = {}
+
+    def adopt(self, child):
+        self.children.append(child)
+        self.index[child.name] = child
+
+    def copy(self):
+        shallow = copy(self)
+        shallow.children = []
+        shallow.index = {}
+        for child in self.children:
+            shallow.adopt(child.copy())
+        return shallow
+
+    def copy_some(self, deep):
+        shallow = copy(self)
+        if deep:
+            shallow.children = []
+            shallow.index = {}
+        for child in self.children:
+            shallow.adopt(child)
+        return shallow
+
+    def copy_late(self):
+        shallow = copy(self)
+        for child in self.children:
+            shallow.adopt(child)
+        shallow.children = []
+        shallow.index = {}
+        return shallow
+
+    def copy_index(self):
+        shallow = copy(self)
+        shallow.index = {}
+        for child in self.children:
+            shallow.adopt(child)
+        return shallow
+"#,
+    );
+    let diags = diagnostics(&p);
+    assert_eq!(
+        claims(&diags, "nodes.py"),
+        vec![(28, false), (34, false), (43, false)],
+        "{diags:#?}"
+    );
+}
