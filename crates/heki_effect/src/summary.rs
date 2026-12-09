@@ -2312,7 +2312,7 @@ impl<'a> Extractor<'a> {
     }
 
     /// [`ArgBinding`] of the argument `var` of a call inside `loops`.
-    fn binding(&self, var: VarId, loops: &[&NaturalLoop]) -> ArgBinding {
+    fn arg_binding(&self, var: VarId, loops: &[&NaturalLoop]) -> ArgBinding {
         let cx = self.guard_inputs();
         let mut b = self.guards.binding(&cx, var, loops);
         let mut fact = self.arg_fact(var);
@@ -8306,7 +8306,7 @@ impl<'a> Extractor<'a> {
     /// The receiver binds the parameter exactly (`ArgOrigin::binding`) at a call in `bb`.
     fn receiver(&self, recv: VarId, bb: BlockId) -> (ArgOrigin, bool) {
         let mut origin = self.origin(recv);
-        let mut binding = self.binding(recv, self.loops_around(bb));
+        let mut binding = self.arg_binding(recv, self.loops_around(bb));
         let is_super = matches!(self.val(recv), Some(Val::Super(_)));
         // `super()` is the method's own `self`, found along the MRO past its class.
         if is_super {
@@ -10561,7 +10561,7 @@ impl<'a> Extractor<'a> {
                             continue;
                         };
                         let mut o = self.origin(a);
-                        o.binding = Some(self.binding(a, loops));
+                        o.binding = Some(self.arg_binding(a, loops));
                         handed.extend(self.handed_queue(key, slot, a));
                         if params.len() <= slot {
                             params.resize(slot + 1, ArgOrigin::default());
@@ -10590,7 +10590,7 @@ impl<'a> Extractor<'a> {
                             }
                         };
                         params[pos] = self.origin(v);
-                        params[pos].binding = Some(self.binding(v, loops));
+                        params[pos].binding = Some(self.arg_binding(v, loops));
                         handed.extend(self.handed_queue(key, pos, v));
                         if let Ok(pos) = u8::try_from(pos) {
                             bound.push((pos, v));
@@ -10625,7 +10625,7 @@ impl<'a> Extractor<'a> {
                             .map(|b| b.unwrap_or_default());
                         let items = recv
                             .into_iter()
-                            .chain((collected.iter()).map(|v| self.binding(*v, loops)));
+                            .chain((collected.iter()).map(|v| self.arg_binding(*v, loops)));
                         let joined = items.fold(
                             ArgBinding {
                                 derived_fresh: true,
@@ -11591,7 +11591,7 @@ impl<'a> Extractor<'a> {
                 .map(|it| ArgBinding {
                     fact: None,
                     input: None,
-                    ..self.binding(*it, loops)
+                    ..self.arg_binding(*it, loops)
                 })
                 .collect(),
         }
