@@ -838,6 +838,115 @@ fn a_star_import_of_an_unread_module_binds_open_names() {
     assert!(!stdout.contains("EFF101"), "{stdout}");
 }
 
+/// The module a package star-imports for its names: a function and a class.
+const TYPED_IMPL: &str = r#"import time
+
+
+def fetch(url):
+    time.sleep(1)
+    return url
+
+
+class Client:
+    def get(self, url):
+        time.sleep(1)
+        return url
+"#;
+
+/// The names `TYPED_IMPL` defines, imported under `TYPE_CHECKING` only: the module does not bind
+/// them at run time.
+const TYPED_HINTS: &str = r#"from typing import TYPE_CHECKING
+
+if TYPE_CHECKING:
+    from ._impl import Client, fetch
+
+
+def hint(client: "Client") -> None:
+    pass
+"#;
+
+/// A package star-importing a module that imports its names under `TYPE_CHECKING` only, then the
+/// module defining them.
+const TYPED_INIT: &str = "from ._hints import *\nfrom ._impl import *\n";
+
+/// A star import binds no name a module imports only under `if TYPE_CHECKING:`, which never runs:
+/// the names read through the package are those of the module defining them. Shapes: a star
+/// import of a module without an `__all__`, of one whose `__all__` heki does not read (a list too
+/// long for it), of one that star-imports the module defining the names and imports them under
+/// `TYPE_CHECKING` too, and that module read directly.
+const TYPED_USERS: &str = r#"import pkg.typed.listed
+from pkg.typed.bare import Client as BareClient
+from pkg.typed.bare import fetch as bare_fetch
+from pkg.typed.listed import Client as ListedClient
+from pkg.typed.listed import fetch as listed_fetch
+from pkg.typed.nested import Client as NestedClient
+from pkg.typed.nested import fetch as nested_fetch
+from pkg.typed.nested._api import fetch as api_fetch
+
+
+async def without_all(url):
+    return bare_fetch(url)  # EFF101
+
+
+async def class_without_all(client: BareClient, url):
+    return client.get(url)  # EFF101
+
+
+async def through_an_unread_all(url):
+    return listed_fetch(url)  # EFF101
+
+
+async def class_through_an_unread_all(client: ListedClient, url):
+    return client.get(url)  # EFF101
+
+
+async def class_read_on_the_package(client: pkg.typed.listed.Client, url):
+    return client.get(url)  # EFF101
+
+
+async def through_a_nested_star_import(url):
+    return nested_fetch(url)  # EFF101
+
+
+async def class_through_a_nested_star_import(client: NestedClient, url):
+    return client.get(url)  # EFF101
+
+
+async def the_star_importing_module(url):
+    return api_fetch(url)  # EFF101
+"#;
+
+#[test]
+fn a_star_import_binds_no_name_imported_only_under_type_checking() {
+    let listed = (1..=17)
+        .map(|i| format!("    \"Error{i}\",\n"))
+        .collect::<String>();
+    let errors = (1..=17)
+        .map(|i| format!("\n\nclass Error{i}(Exception):\n    pass\n"))
+        .collect::<String>();
+    let listed_hints = format!("{TYPED_HINTS}\n__all__ = [\n{listed}]\n{errors}");
+    check_marks(
+        "star_type_checking",
+        &[
+            ("pkg/typed/__init__.py", ""),
+            ("pkg/typed/bare/__init__.py", TYPED_INIT),
+            ("pkg/typed/bare/_hints.py", TYPED_HINTS),
+            ("pkg/typed/bare/_impl.py", TYPED_IMPL),
+            ("pkg/typed/listed/__init__.py", TYPED_INIT),
+            ("pkg/typed/listed/_hints.py", &listed_hints),
+            ("pkg/typed/listed/_impl.py", TYPED_IMPL),
+            ("pkg/typed/nested/__init__.py", "from ._api import *\n"),
+            (
+                "pkg/typed/nested/_api.py",
+                &format!("from ._impl import *\n\n{TYPED_HINTS}"),
+            ),
+            ("pkg/typed/nested/_impl.py", TYPED_IMPL),
+            ("pkg/typed_users.py", TYPED_USERS),
+        ],
+        &["EFF101"],
+    );
+}
+
 /// The issue's shape: `heki inspect` follows a call of a name re-exported by a star import into
 /// the project's function, read as an imported name and as an attribute of the package.
 #[test]
