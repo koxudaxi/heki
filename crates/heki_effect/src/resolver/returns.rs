@@ -491,16 +491,19 @@ impl TypeCtx<'_> {
     /// Whether every function `callee` runs returns `None` only after entering one of its
     /// own `except` clauses ([`ReturnFact::none_after_catch`]), as defined (no decorator
     /// replaces it): a `None` the call gives reports a failed attempt, as a caught exception
-    /// does ([`heki_ir::NaturalLoop::none_retries`]). A library call, or one heki does not
-    /// resolve to every function it may run, does not.
-    pub fn none_only_after_a_catch(&self, callee: &Callee) -> bool {
+    /// does ([`heki_ir::NaturalLoop::none_retries`]). What a coroutine function returns is what
+    /// `await` gives (`awaited`), and calling one gives a coroutine. A library call, or one heki
+    /// does not resolve to every function it may run, does not.
+    pub fn none_only_after_a_catch(&self, callee: &Callee, awaited: bool) -> bool {
         let Callee::Project(keys, _) = callee else {
             return false;
         };
         !keys.is_empty()
             && keys.iter().all(|key| {
                 self.project.function_decl(key).is_some_and(|d| {
-                    d.called_as_defined && d.returns.as_ref().is_some_and(|r| r.none_after_catch)
+                    d.called_as_defined
+                        && d.is_async == awaited
+                        && d.returns.as_ref().is_some_and(|r| r.none_after_catch)
                 })
             })
     }

@@ -659,6 +659,16 @@ pub struct Dispatch {
     /// The parameter of the caller the receiver is when there are `providers` (`self`: 0).
     #[serde(default)]
     pub receiver_param: u8,
+    /// The loops around the call (bit `d - 1`: the one at depth `d`) whose item the receiver is
+    /// (the loop's target, or a part of it the target unpacks), when some callees are overrides
+    /// of subclasses of the receiver's class: each iteration runs the implementation of its own
+    /// item's class, so such an override runs only on the items that are instances of its
+    /// class ([`CallSite::some_items_loops`]).
+    #[serde(default, skip_serializing_if = "no_params")]
+    pub item_loops: u64,
+    /// With [`Self::item_loops`], the callees (by index) that are those overrides.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub item_overrides: Vec<u16>,
     /// The attribute of [`Self::receiver_param`] the receiver is, when it is what the parameter
     /// holds there (`self.client.send()`: `client`) rather than the parameter itself.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -2184,6 +2194,14 @@ pub struct ArgBinding {
     pub fact: Option<Box<heki_kb::ArgFact>>,
     /// The caller's own input the argument is (a guard subject of the caller).
     pub input: Option<GuardSubject>,
+    /// For the caller's own parameter passed as itself: the class it is an instance of, or of a
+    /// subclass, with its MRO. A method's `self` is one of its own class, and another parameter
+    /// one of the class its annotation names when it admits no `None` (R2). It decides an
+    /// `isinstance` test of the callee at the call (`guards::through_call`). The class another
+    /// value is typed with does not: a call's result or a loop's item typed `Model` may be `None`
+    /// where its annotation says `Optional[Model]`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub param_class: Option<SharedLine>,
     /// The caller changes that input in place somewhere ([`GuardInputs::changed_inputs`]).
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub input_changed: bool,
@@ -3624,6 +3642,34 @@ impl CallSite {
                 field: dispatch.receiver_field.clone(),
                 provider: Arc::clone(line),
             })
+    }
+
+    /// The loops around the call whose item its receiver is ([`Dispatch::item_loops`]) across
+    /// which a fact only the callees `has` picks out hold does not hold on every iteration: none
+    /// of them is an implementation the receiver's class runs, and some override of a subclass is
+    /// not one of them. The fact then holds only on the iterations whose item is an instance of
+    /// the class of one of them.
+    pub fn some_items_loops(&self, has: impl Fn(&BoundCallee) -> bool) -> u64 {
+        let Some(d) = self.dispatch.as_deref().filter(|d| d.item_loops != 0) else {
+            return 0;
+        };
+        let overrides = |i: usize| u16::try_from(i).is_ok_and(|i| d.item_overrides.contains(&i));
+        let (mut by_override, mut every_override) = (false, true);
+        for (i, bc) in self.project_callees().iter().enumerate() {
+            match (overrides(i), has(bc)) {
+                (false, true) => return 0,
+                (true, holds) => {
+                    by_override |= holds;
+                    every_override &= holds;
+                }
+                (false, false) => {}
+            }
+        }
+        if by_override && !every_override {
+            d.item_loops
+        } else {
+            0
+        }
     }
 
     /// The resolved project callees (none for a Layer 2 API).

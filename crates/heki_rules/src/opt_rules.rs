@@ -450,17 +450,21 @@ impl<'a, 'c> Sizes<'a, 'c> {
     }
 
     /// Whether `lp` goes round only after a statement raised, here or in a function returning
-    /// the `None` it tests ([`NaturalLoop::none_retries`]).
+    /// the `None` it tests ([`NaturalLoop::none_retries`]): the value of a call, or of the
+    /// `await` of one.
     fn retries_on_none(&self, lp: &NaturalLoop) -> bool {
+        let shape = &self.ix.shape;
         !lp.none_retries.is_empty()
-            && lp.none_retries.iter().all(|&call| {
-                self.ix
-                    .shape
-                    .inst(call)
+            && lp.none_retries.iter().all(|&tested| {
+                let (made, awaited) = match shape.inst(tested).map(|i| &i.kind) {
+                    Some(InstKind::Await { value, .. }) => (shape.copy_root(*value), true),
+                    _ => (tested, false),
+                };
+                (shape.inst(made))
                     .and_then(|inst| CallInst::of(&inst.kind))
                     .is_some_and(|call| {
                         let callee = call.callee(self.tcx, self.types());
-                        self.tcx.none_only_after_a_catch(&callee)
+                        self.tcx.none_only_after_a_catch(&callee, awaited)
                     })
             })
     }

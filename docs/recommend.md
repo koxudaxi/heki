@@ -321,7 +321,7 @@ each candidate as `heki check` names it once `src` is set. Each target has the m
 (`app.models:Order.items`), which never matches another project's names.
 
 The contract trial declares every candidate at once, the ownership contracts with
-`unresolved = "report"`, and runs their rules (`MUT201` and `MUT205`, `MUT203` and `MUT206`,
+`unresolved = "unique"`, and runs their rules (`MUT201` and `MUT205`, `MUT203` and `MUT206`,
 `MUT204` and `MUT207`, `EFF201`) as `heki check` would: inline suppressions and
 `per-file-ignores` apply, and the reports inline suppressions drop are counted apart (a rule
 `per-file-ignores` turns off for a file reports nothing there). A candidate the rule of its
@@ -342,8 +342,15 @@ takes none from the other. The configuration's own `write-owners` contracts take
 
 | Confidence | When |
 | ---------- | ---- |
-| high | the trial reports nothing for the contract, and no inline suppression drops a report of it, every Python file below the project root was read, parsed, and analyzed (when the paths given leave part of the root out, the count of the files there got to its end and found none), no function of a boundary's scopes reaches code heki does not see (a call it does not resolve, a library name without a catalog entry, a function it does not model), and no project class the targets do not cover has a name they name |
-| medium | the trial reports no violation, but `MUT205`, `MUT206`, or `MUT207` reports accesses on objects of unknown class (they are listed), an inline suppression drops a report of it (each may be a crossing of the contract), files were left out (or the count of them stopped before the end) or could not be parsed, a scope function reaches code heki does not see (it is listed), or a project class the targets do not cover has a name they name (it is listed): heki cannot tell an access of it on an object of unknown class from one of that class's |
+| high | the trial reports nothing for the contract, and no inline suppression drops a report of it, every Python file below the project root was read, parsed, and analyzed (when the paths given leave part of the root out, the count of the files there got to its end and found none), no function of a boundary's scopes, a module body it holds included, reaches code heki does not see (a call it does not resolve, a library name without a catalog entry, a function it does not model), and no name of the block's targets that a project class they do not cover has too is public or, for `call-owners`, stands beside a public method |
+| medium | the trial reports no violation, but `MUT205`, `MUT206`, or `MUT207` reports accesses on objects of unknown class (they are listed), an inline suppression drops a report of it (each may be a crossing of the contract), files were left out (or the count of them stopped before the end) or could not be parsed, a scope function reaches code heki does not see (it is listed), or a project class the targets do not cover has a name they name that is public (no leading `_`), or the block is a `call-owners` one naming a public method (they are listed): such a name is often one of a protocol or of an API other code uses, so the table wants a review |
+
+With `unresolved = "unique"`, an access on an object of unknown class of a name a class the
+targets do not cover has too is reported only where a caller binds the object to an instance of
+a target's class ([Names other classes have](contracts/ownership.md#names-other-classes-have)),
+so such a name does not keep a block from being enabled. A private one (`_buffer` of a stream and
+of a transport) is the state each class keeps under its own name, and its block stays high. The
+block lists the names (`shared_names`).
 
 A class has a name when it declares it (in its body, set on its instances by its methods or its
 module, or stored on the class object) or the code writes it on objects typed with the class. A
@@ -354,7 +361,7 @@ analysis, which has the facts of the contracts it declares.
 
 Medium candidates are in the block too, an ownership one with `unresolved = "ignore"`: heki may
 not see every access on objects of unknown class (in the files left out or not parsed, for one)
-that the rule of such accesses would report. A high one sets `unresolved = "report"`, unless the
+that the rule of such accesses would report. A high one sets `unresolved = "unique"`, unless the
 configuration ignores that rule (`MUT205`, `MUT206`, `MUT207`): it stays ignored, so the entry
 sets `unresolved = "ignore"` and the block does not select the rule. A candidate on a subclass is
 left out when the one on its base class is kept: a target covers the subclasses of its class.
@@ -363,7 +370,7 @@ Every candidate carries the caveat that accesses inside code heki cannot follow 
 ### Blocks and class patterns
 
 The kept candidates of one kind whose entries set the same keys but `name` and `targets` (or
-`scopes`) are one block, whatever their confidence (the block sets `unresolved = "report"` only
+`scopes`) are one block, whatever their confidence (the block sets `unresolved = "unique"` only
 when every candidate in it does, and `"ignore"` otherwise): its targets are theirs, and its trial their reports, each once. A
 contract reports every access of one of its targets that it does not allow, whichever target it
 is, so the block reports what its candidates do. A block's confidence is the lowest of its
@@ -376,21 +383,21 @@ Where the census sees no function writing an attribute of a class or its subclas
 does not allow, the block may name them all by one pattern, `module:Class.*`
 (`module:Class._[!_]*`), which also names the attributes the code adds later. A dunder name
 (`__iter__`) is no private name: any object may have it. A name written `__name` in a class body
-is held as `_Class__name`, which the pattern names. No pattern is tried for a class when a class of
-its family may have any member (the code writes names computed at run time on its objects,
-`setattr(self, name, v)`, or its module stores names heki cannot tell): on an object of unknown
-class the pattern would name every name of its form. Nor is one tried when the family, its
-project bases included, has a name of the pattern's form that a class outside it has too (for
-`module:Class.*`, methods and dunders such as `__init__` included): on an object of unknown
-class the pattern would name that class's name. The block then lists the class's targets, each
-judged by its own name. The pattern trial declares each such pattern alone, with the
-block's other keys and `unresolved = "report"`, and runs the rules of its kind: the block names
+is held as `_Class__name`, which the pattern names. On an object of unknown class, the pattern
+names only the names the family has from project code, and with `unresolved = "unique"` only
+those no class outside the family has. The pattern also names the attributes of the subclasses
+and those added later, which their own methods use through `self`: a block naming a pattern sets
+`own-receiver = "allow"`. The pattern trial declares each such pattern alone, with the
+block's other keys, `own-receiver = "allow"`, and `unresolved = "unique"`, and runs the rules of its kind: the block names
 the pattern in place of the class's targets only when the trial reports nothing for it that they
 did not, under the contract's rule, under the rule of accesses on objects of unknown class when
 the block reports them (on an object of unknown class a pattern names the names the class or a
 project subclass has, [Globs on objects of unknown class](contracts/ownership.md#globs-on-objects-of-unknown-class)), and by
 hiding a report of the configuration's own contracts. A refused pattern is listed with its first
-report.
+report. A block ready to enable is left out when another ready block of its kind, allowing the
+same functions, names its targets too, by its targets or by a pattern it names: a `Class._[!_]*`
+block allowing the methods through their own receiver stands for a block listing other private
+attributes of the class.
 
 Blocks are ranked within each kind: `write-owners` with an attribute changed in place first,
 then by the modules reading their targets times their candidates; `call-owners` by the functions
@@ -411,8 +418,8 @@ declares, as `heki check` would; the counts of the block's rules come from it.
   applied, `heki check` prints the reports it promises.
 - A contract enters the block only when the trial of its rules reports no violation of it on the
   code as it is, and hides no report the configuration's own contracts make; accesses on objects
-  of unknown class make it medium, with `unresolved = "ignore"`, and so does a name of its targets
-  that a class they do not cover has too. The verification run then
+  of unknown class make it medium, with `unresolved = "ignore"`, and a public name of its targets
+  that a class they do not cover has too makes it medium. The verification run then
   applies the whole block as `heki check` would.
 - How often a rule's reports are right is quoted only from published measurements, with their
   sample, interval, and date; a rule without one is "not measured". No score is computed.

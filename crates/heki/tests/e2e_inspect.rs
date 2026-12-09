@@ -1934,6 +1934,22 @@ fn roles(r: &Value) -> Vec<(String, String, Vec<String>)> {
 }
 
 #[test]
+fn a_call_target_naming_every_callee_by_its_arguments_is_no_functions_role() {
+    let p = Project::new("inspect_every_callee");
+    p.write(
+        "pyproject.toml",
+        "[project]\nname = \"t\"\n\n\
+         [[tool.heki.call-owners]]\nname = \"vendor\"\n\
+         targets = ['*(module=\"vendor.*\")']\nallowed-callers = [\"m.Store.*\"]\n",
+    )
+    .write("m.py", CONTRACTS_CODE);
+    assert_eq!(
+        roles(&report(&p, "Model.save")),
+        Vec::<(String, String, Vec<String>)>::new()
+    );
+}
+
+#[test]
 fn contracts_name_the_roles_a_function_has() {
     let p = Project::new("inspect_contracts");
     p.write("pyproject.toml", CONTRACTS)
@@ -2002,6 +2018,19 @@ fn contracts_name_the_roles_a_function_has() {
     for (e, symbol) in entries.iter().zip(symbols) {
         assert_eq!(e["contracts"], report(&p, symbol)["contracts"], "{symbol}");
     }
+    // A target with argument conditions names the method its name names, a colon in a string
+    // of its list included.
+    p.write(
+        "pyproject.toml",
+        &CONTRACTS.replace(
+            "targets = [\"Model.save\"]",
+            "targets = [\"Model.save(kind=\\\"a:b\\\")\"]",
+        ),
+    );
+    assert_eq!(
+        roles(&report(&p, "Model.save")),
+        [entry("call-owners", "saves", &["call-target"])]
+    );
 }
 
 /// A `MUT202` report is of a `readonly-returns` contract, so `inspect` lists it as `reported`.

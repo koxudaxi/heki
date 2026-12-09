@@ -499,7 +499,7 @@ pub fn recommend(request: Request<'_>) -> Result<Advice, RecommendError> {
     }
     let project = any_slots::trial(project, selection, &mut discovered.unresolved, slot_edits)?;
     let left_out_files = (!left_out.truncated).then_some(&left_out_files[..]);
-    let roots = blind_spots::source_roots(&project, left_out_files, baseline.as_ref(), shown);
+    let mut roots = blind_spots::source_roots(&project, left_out_files, baseline.as_ref(), shown);
     if !roots.candidates.is_empty() {
         runs.push(Run {
             label: RunLabel::SourceRoots,
@@ -516,6 +516,7 @@ pub fn recommend(request: Request<'_>) -> Result<Advice, RecommendError> {
         blind_spots::hypothetical_catalog(project, tried, &decls)?
     };
     let src = roots.src.clone();
+    let renamed = std::mem::take(&mut roots.renamed);
     let blind_spots = discovered.finish(&trial, roots, &project.files);
     let user = project.env.cfg.clone();
     // A source root the block sets renames modules and resolves imports the discovery run did
@@ -575,7 +576,8 @@ pub fn recommend(request: Request<'_>) -> Result<Advice, RecommendError> {
     // every fact this run has, and the contracts come from its census, so a kept contract never
     // reports here. With `src` in the block, it runs with it, and counts the reports through the
     // imports the new source roots resolve.
-    let verification = additions(&rules, &section, &current);
+    // The verification run reads no table's mark.
+    let verification = additions(&rules, &section, &current, &|_| false);
     let verified = verification != block::Additions::default();
     if verified {
         phase("Checking the proposed keys");
@@ -607,9 +609,10 @@ pub fn recommend(request: Request<'_>) -> Result<Advice, RecommendError> {
             label: RunLabel::Verification,
         });
     }
+    let needs_src = |cfg: &HekiConfig| renamed.changes_names_of(cfg);
     let additions = block::Additions {
         src,
-        ..additions(&rules, &section, &current)
+        ..additions(&rules, &section, &current, &needs_src)
     };
     let block = block::render(&additions, &user, layout);
     let mut notes = Vec::new();
@@ -812,12 +815,14 @@ fn under_source_roots(
     Ok((project, generated, configured_now, decls))
 }
 
-/// What the block adds: the rules section 2 enables, the contracts section 3 keeps, and the
-/// contract rules those need that the current selection does not run.
+/// What the block adds: the rules section 2 enables, the contracts section 3 keeps, each marked
+/// when `needs_src` says it needs the source roots the block sets, and the contract rules those
+/// need that the current selection does not run.
 fn additions(
     rules: &[rules::RuleAdvice],
     section: &contracts::Section,
     current: &RuleSelection,
+    needs_src: &dyn Fn(&HekiConfig) -> bool,
 ) -> block::Additions {
     let (on_now, off): (Vec<&rules::RuleAdvice>, Vec<&rules::RuleAdvice>) = rules
         .iter()
@@ -836,7 +841,7 @@ fn additions(
     block::Additions {
         extend_select,
         heuristic_of,
-        contracts: section.proposed(),
+        contracts: section.proposed(needs_src),
         ..block::Additions::default()
     }
 }

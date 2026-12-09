@@ -409,7 +409,7 @@ fn contract_errors_point_at_the_value() {
         (
             "[[tool.heki.write-owners]]\nname = \"s\"\ntargets = [\"M.f\"]\nunresolved = \"reprot\"\n".to_owned(),
             vec![
-                "error: pyproject.toml:7:14: unknown `unresolved` value `reprot` in write-owners `s` (expected `ignore` or `report`)",
+                "error: pyproject.toml:7:14: unknown `unresolved` value `reprot` in write-owners `s` (expected `ignore`, `report`, or `unique`)",
                 "  = help: did you mean `report`?",
             ],
             "configuration/#write-owners",

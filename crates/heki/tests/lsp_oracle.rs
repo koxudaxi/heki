@@ -283,6 +283,11 @@ const BUF_DEFAULT_USE: &str =
 // A guard the class a function returns decides (`EFF101`): a function in another module returns
 // a string, then a tuple display, which decides the reader's `isinstance` test, then a string again.
 const RET_DEPS: &str = "def sources():\n    return \"https://example.com\"\n";
+// A function in another module makes a client unless its parameter is an instance of `Base`,
+// called with a parameter annotated `Model` (`ArgBinding::param_class`): it decides the test
+// while `Model` derives from `Base` in that module.
+const INFER_MODELS: &str = "import sqlite3\n\n\nclass Base:\n    pass\n\n\nclass Model(Base):\n    pass\n\n\nclass SqlModel(Base):\n    def __init__(self, path: str) -> None:\n        self.conn = sqlite3.connect(path)\n\n\ndef infer_model(model: Base | str) -> Base:\n    if isinstance(model, Base):\n        return model\n    return SqlModel(model)\n";
+const INFER_USE: &str = "from pkg.infer_models import Model, infer_model\n\n\ndef wrap(model: Model) -> object:\n    return infer_model(model)\n\n\ndef wrap_all(models: list[Model]) -> None:\n    for model in models:\n        wrap(model)\n";
 const RET_USE: &str = "from urllib.request import urlopen\n\nfrom pkg.ret_deps import sources\n\n\ndef read_all(src):\n    if isinstance(src, (list, tuple)):\n        return list(src)\n    return urlopen(src).read()\n\n\nasync def load():\n    return read_all(sources())\n";
 
 // Contracts: private helpers writing / reading guarded attributes report themselves without
@@ -619,6 +624,18 @@ const WORKER_VIEW: &str = "from pkg.worker_ops import load\n\n\nasync def load_a
 const RETRY_ATTEMPT: &str = "import httpx\n\n\ndef next_attempt(ready: bool) -> httpx.Client | None:\n    try:\n        return httpx.Client()\n    except ValueError:\n        return None\n";
 const RETRY_ATTEMPT_UNREADY: &str = "import httpx\n\n\ndef next_attempt(ready: bool) -> httpx.Client | None:\n    if not ready:\n        return None\n    return httpx.Client()\n";
 const RETRY_LOOP: &str = "from pkg.retry_attempt import next_attempt\n\n\ndef open_stream(url: str) -> bytes:\n    while True:\n        if (client := next_attempt(True)) is None:\n            continue\n        return client.get(url).content\n";
+// The same loop awaiting a coroutine function of another module (`FunctionDecl::is_async`): what
+// `await` gives is what the function returns.
+const ARETRY_ATTEMPT: &str = "import httpx\n\n\nasync def next_attempt(ready: bool) -> httpx.Client | None:\n    try:\n        return httpx.Client()\n    except ValueError:\n        return None\n";
+const ARETRY_ATTEMPT_UNREADY: &str = "import httpx\n\n\nasync def next_attempt(ready: bool) -> httpx.Client | None:\n    if not ready:\n        return None\n    return httpx.Client()\n";
+const ARETRY_LOOP: &str = "from pkg.aretry_attempt import next_attempt\n\n\nasync def open_stream(url: str) -> bytes:\n    while True:\n        if (client := await next_attempt(True)) is None:\n            continue\n        return client.get(url).content\n";
+// A loop calling a hook on each item, the item's class in one module and its overrides in two
+// others (`Dispatch::item_overrides`): each item runs its own class's implementation, so the
+// loop queries per iteration only when the class's own implementation or every override does.
+const HOOK_BASE: &str = "import sqlite3\n\n\nclass Capability:\n    def after_run(self, conn: sqlite3.Connection, result: int) -> int:\n        return result\n";
+const HOOK_STORE: &str = "import sqlite3\n\nfrom pkg.hook_base import Capability\n\n\nclass Persistence(Capability):\n    def after_run(self, conn: sqlite3.Connection, result: int) -> int:\n        conn.execute(\"INSERT INTO runs VALUES (?)\", (result,))\n        return result\n";
+const HOOK_COUNT: &str = "import sqlite3\n\nfrom pkg.hook_base import Capability\n\n\nclass Counter(Capability):\n    def after_run(self, conn: sqlite3.Connection, result: int) -> int:\n        return result + 1\n";
+const HOOK_LOOP: &str = "import sqlite3\n\nfrom pkg.hook_base import Capability\n\n\ndef run_all(conn: sqlite3.Connection, capabilities: list[Capability], result: int) -> int:\n    for capability in capabilities:\n        result = capability.after_run(conn, result)\n    return result\n";
 const RANK_KEY: &str =
     "from sqlalchemy.orm import Session\n\n\ndef rank(session: Session, i):\n    return i\n";
 const RANK_USER: &str = "from functools import partial\n\nfrom pkg.rank_key import rank\n\n\ndef ordered(session, ids):\n    return sorted(ids, key=partial(rank, session))\n";
@@ -2005,6 +2022,9 @@ struct Step {
     fails: Option<&'static str>,
     /// Early Cutoff: no other file is re-analyzed or re-published.
     cutoff: bool,
+    /// No other file is re-analyzed or re-published, though the edited file's summary changes:
+    /// no other file's results read what changed.
+    contained: bool,
     /// The edit changes a fact callers read, though no diagnostic shows it: the server
     /// re-analyzes a caller's file (the opposite of `cutoff`).
     propagates: bool,
@@ -2042,6 +2062,7 @@ impl Step {
             reported: None,
             fails: None,
             cutoff: false,
+            contained: false,
             propagates: false,
             only_reads: None,
             reads: None,
@@ -2093,6 +2114,11 @@ impl Step {
 
     fn cutoff(mut self) -> Self {
         self.cutoff = true;
+        self
+    }
+
+    fn contained(mut self) -> Self {
+        self.contained = true;
         self
     }
 
@@ -7379,12 +7405,13 @@ fn steps_outside_targets() -> Vec<Step> {
 
 /// A glob target of a strict `read-owners` contract on an object of unknown class matches only
 /// the members a class it covers has from project code, among them the names any module writes
-/// on objects typed with it (`heki_rules::class_member_names`): a write of `_cache` on a
+/// on objects typed with it: a write of `_cache` on a
 /// `Parser` in a module the reader neither imports nor calls makes the reader's untyped
 /// `parser._cache` a `MUT206`, and its removal clears it. The same write on an object of unknown
 /// class gives no class the name. A strict `write-owners` glob target and an effect boundary's
 /// glob read entry read the same names: the reader's untyped write is a `MUT205`, and its scope
-/// function's read an `EFF201`, while a parser has `_cache`.
+/// function's read an `EFF201`, while a parser has `_cache`. Another class gaining a name changes
+/// no other file's results, and no other file is analyzed again.
 fn steps_glob_members() -> Vec<Step> {
     let contract = format!(
         "{CONFIG}\n[[tool.heki.read-owners]]\nname = \"parser-state\"\ntargets = [\"pkg.glob_model.Parser._*\"]\nallowed-readers = [\"pkg.glob_model:*\"]\nunresolved = \"report\"\n"
@@ -7399,6 +7426,9 @@ fn steps_glob_members() -> Vec<Step> {
         format!(
             "from pkg.glob_model import Parser\n\n\ndef fill(obj, parser: Parser):\n    {body}\n"
         )
+    };
+    let spare = |body: &str| {
+        format!("class Spare:\n    pass\n\n\ndef mark(spare: Spare) -> None:\n    {body}\n")
     };
     vec![
         Step::new(
@@ -7453,6 +7483,83 @@ fn steps_glob_members() -> Vec<Step> {
             ("pkg/glob_poke.py", "MUT205"),
             ("pkg/glob_peek.py", "EFF201"),
         ]),
+        Step::new(
+            "a module of another class",
+            vec![Action::Create("pkg/glob_spare.py", spare("return None"))],
+        )
+        .absent(&[
+            ("pkg/glob_poke.py", "MUT205"),
+            ("pkg/glob_peek.py", "EFF201"),
+        ]),
+        Step::new(
+            "it writes a name on an instance of its class",
+            vec![save("pkg/glob_spare.py", &spare("spare._size = 1"))],
+        )
+        .absent(&[
+            ("pkg/glob_poke.py", "MUT205"),
+            ("pkg/glob_peek.py", "EFF201"),
+        ])
+        .contained(),
+        Step::new(
+            "the write goes",
+            vec![save("pkg/glob_spare.py", &spare("return None"))],
+        )
+        .absent(&[
+            ("pkg/glob_poke.py", "MUT205"),
+            ("pkg/glob_peek.py", "EFF201"),
+        ])
+        .contained(),
+    ]
+}
+
+/// `unresolved = "unique"`: a read on an object of unknown class of a name only a target's
+/// class has is a `MUT206`, and a call of a method only it has a `MUT207`. Another class
+/// gaining the names (its module writes them on its instances), in a module neither the reader
+/// nor the model imports, makes the accesses ones heki cannot tie to the target, and losing
+/// them makes the accesses ones of the target again.
+/// Another class gaining a name the targets do not name changes no other file's results, and no
+/// other file is analyzed again.
+fn steps_unique_names() -> Vec<Step> {
+    let contract = format!(
+        "{CONFIG}\n[[tool.heki.read-owners]]\nname = \"store-reads\"\ntargets = [\"pkg.uq_model.Store._*\"]\nallowed-readers = [\"pkg.uq_model:*\"]\nunresolved = \"unique\"\n\n[[tool.heki.call-owners]]\nname = \"store-calls\"\ntargets = [\"pkg.uq_model.Store.uq_flush\"]\nallowed-callers = [\"pkg.uq_model:*\"]\nunresolved = \"unique\"\n"
+    );
+    let model = "class Store:\n    def __init__(self) -> None:\n        self._uq_rows = 1\n\n    def uq_flush(self) -> None:\n        pass\n";
+    let peek =
+        "def peek(store):\n    return store._uq_rows\n\n\ndef run(store):\n    store.uq_flush()\n";
+    let other = |body: &str| {
+        format!("class Other:\n    pass\n\n\ndef tag(other: Other) -> None:\n    {body}\n")
+    };
+    let reported: &[(&str, &str)] = &[("pkg/uq_peek.py", "MUT206"), ("pkg/uq_peek.py", "MUT207")];
+    vec![
+        Step::new(
+            "unique targets, and an untyped read and call of names only the targets' class has",
+            vec![
+                Action::Configure(contract),
+                Action::Create("pkg/uq_model.py", model.to_owned()),
+                Action::Create("pkg/uq_peek.py", peek.to_owned()),
+                Action::Create("pkg/uq_other.py", other("return None")),
+            ],
+        )
+        .present(reported),
+        Step::new(
+            "another class gains a name the targets do not name",
+            vec![save("pkg/uq_other.py", &other("other._uq_mark = 0"))],
+        )
+        .present(reported)
+        .contained(),
+        Step::new(
+            "it gains the targets' names",
+            vec![save(
+                "pkg/uq_other.py",
+                &other("other._uq_rows = None\n    other.uq_flush = None"),
+            )],
+        )
+        .absent(reported),
+        Step::new(
+            "it loses them again",
+            vec![save("pkg/uq_other.py", &other("other._uq_mark = 0"))],
+        )
+        .present(reported),
     ]
 }
 
@@ -7658,6 +7765,65 @@ fn steps_body_runs() -> Vec<Step> {
             vec![save("pkg/retry_attempt.py", RETRY_ATTEMPT)],
         )
         .absent(&[("pkg/retry_loop.py", "EFF102")]),
+        Step::new(
+            "a loop goes round on the None an awaited coroutine function of another module returns from its except",
+            vec![
+                Action::Create("pkg/aretry_attempt.py", ARETRY_ATTEMPT.to_owned()),
+                Action::Create("pkg/aretry_loop.py", ARETRY_LOOP.to_owned()),
+            ],
+        )
+        .absent(&[("pkg/aretry_loop.py", "EFF102")]),
+        Step::new(
+            "the coroutine function returns None on a normal path instead",
+            vec![save("pkg/aretry_attempt.py", ARETRY_ATTEMPT_UNREADY)],
+        )
+        .present(&[("pkg/aretry_loop.py", "EFF102")]),
+        Step::new(
+            "the coroutine function returns None from its except again",
+            vec![save("pkg/aretry_attempt.py", ARETRY_ATTEMPT)],
+        )
+        .absent(&[("pkg/aretry_loop.py", "EFF102")]),
+        Step::new(
+            "a loop calls a hook on each item, which one override in another module queries in",
+            vec![
+                Action::Create("pkg/hook_base.py", HOOK_BASE.to_owned()),
+                Action::Create("pkg/hook_store.py", HOOK_STORE.to_owned()),
+                Action::Create("pkg/hook_count.py", HOOK_COUNT.to_owned()),
+                Action::Create("pkg/hook_loop.py", HOOK_LOOP.to_owned()),
+            ],
+        )
+        .absent(&[("pkg/hook_loop.py", "EFF103 [heuristic]")]),
+        Step::new(
+            "the other override queries too",
+            vec![Action::Save(
+                "pkg/hook_count.py",
+                HOOK_STORE
+                    .replace("Persistence", "Counter")
+                    .replace("runs", "counts"),
+            )],
+        )
+        .present(&[("pkg/hook_loop.py", "EFF103 [heuristic]")]),
+        Step::new(
+            "the other override stops querying",
+            vec![save("pkg/hook_count.py", HOOK_COUNT)],
+        )
+        .absent(&[("pkg/hook_loop.py", "EFF103 [heuristic]")]),
+        Step::new(
+            "the item's class queries in its own implementation",
+            vec![Action::Save(
+                "pkg/hook_base.py",
+                HOOK_BASE.replace(
+                    "        return result\n",
+                    "        conn.execute(\"SELECT 1\")\n        return result\n",
+                ),
+            )],
+        )
+        .present(&[("pkg/hook_loop.py", "EFF103 [heuristic]")]),
+        Step::new(
+            "the item's class stops querying",
+            vec![save("pkg/hook_base.py", HOOK_BASE)],
+        )
+        .absent(&[("pkg/hook_loop.py", "EFF103 [heuristic]")]),
         // A function a builtin calls once per item: its caller is re-checked when the
         // function in another module starts or stops querying.
         Step::new(
@@ -12330,6 +12496,27 @@ fn steps_guarded_effects() -> Vec<Step> {
         )
         .present(&[("pkg/ret_use.py", "EFF101 [heuristic]")]),
         Step::new(
+            "a parameter annotated with a class another module derives from the tested class decides the callee's `isinstance` test",
+            vec![
+                Action::Create("pkg/infer_models.py", INFER_MODELS.to_owned()),
+                Action::Create("pkg/infer_use.py", INFER_USE.to_owned()),
+            ],
+        )
+        .absent(&[("pkg/infer_use.py", "EFF102")]),
+        Step::new(
+            "the annotated class no longer derives from the tested class",
+            vec![Action::Save(
+                "pkg/infer_models.py",
+                INFER_MODELS.replace("class Model(Base):", "class Model:"),
+            )],
+        )
+        .present(&[("pkg/infer_use.py", "EFF102")]),
+        Step::new(
+            "the annotated class derives from the tested class again",
+            vec![save("pkg/infer_models.py", INFER_MODELS)],
+        )
+        .absent(&[("pkg/infer_use.py", "EFF102")]),
+        Step::new(
             "a helper in another file keeps its connection in a module global",
             vec![save(
                 "pkg/guard_global.py",
@@ -14287,7 +14474,7 @@ impl Session {
                 step.name
             ));
         }
-        if step.cutoff {
+        if step.cutoff || step.contained {
             let edited: BTreeSet<String> = step
                 .actions
                 .iter()
@@ -14305,12 +14492,17 @@ impl Session {
                 .iter()
                 .filter(|u| !edited.contains(*u))
                 .collect();
+            let failed = if step.cutoff {
+                "no Early Cutoff"
+            } else {
+                "other files analyzed again"
+            };
             if after["dependent_reanalyses"] != before["dependent_reanalyses"]
-                || after["last_summary_changed"] != false
+                || (step.cutoff && after["last_summary_changed"] != false)
                 || !others.is_empty()
             {
                 out.push(format!(
-                    "step `{}`: no Early Cutoff: stats before {before}, after {after}; re-published {others:?}",
+                    "step `{}`: {failed}: stats before {before}, after {after}; re-published {others:?}",
                     step.name
                 ));
             }
@@ -14585,6 +14777,7 @@ sessions!(editing, Session::start, {
     environment: steps_environment,
     outside_targets: steps_outside_targets,
     glob_members: steps_glob_members,
+    unique_names: steps_unique_names,
     boundary_reads_and_callees: steps_boundary_reads_and_callees,
     module_keys: steps_module_keys,
     class_keys: steps_class_keys,
