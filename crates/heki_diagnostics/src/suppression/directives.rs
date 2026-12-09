@@ -3,7 +3,7 @@
 //! tools reading a spelling takes is a directive. heki's own reading of `# heki: ignore` and
 //! `# noqa` is [`super::InlineIgnores`].
 
-use super::tool_codes::{is_bandit_test, pylint_messages};
+use super::tool_codes::{is_bandit_test, tool_code_keys};
 use heki_ast::{LineIndex, Span};
 use heki_env::SuppressionTool;
 use std::borrow::Cow;
@@ -351,7 +351,7 @@ enum RangeEvent<'s> {
 /// file. Ruff pairs a `disable` with the next `enable` that has the same indentation and the
 /// same codes, the inner pair first. A pylint range ends at the `enable` at its indentation that
 /// turns its last message (or, with `all`, every message) back on, by any name pylint takes for
-/// it ([`pylint_message_keys`]). Each opened message is looked at once, so the work grows with
+/// it ([`tool_code_keys`]). Each opened message is looked at once, so the work grows with
 /// the comments.
 fn close_ranges(out: &mut [Directive], events: Vec<RangeEvent<'_>>) {
     let mut ruff: HashMap<(&str, Vec<String>), Vec<usize>> = HashMap::new();
@@ -368,7 +368,7 @@ fn close_ranges(out: &mut [Directive], events: Vec<RangeEvent<'_>>) {
             }
             RangeEvent::Open(i, indent) => {
                 let mut codes: Vec<Cow<'static, str>> = (out[i].codes.iter())
-                    .flat_map(|c| pylint_message_keys(c))
+                    .flat_map(|c| tool_code_keys(SuppressionTool::Pylint, c))
                     .collect();
                 codes.sort_unstable();
                 codes.dedup();
@@ -389,7 +389,7 @@ fn close_ranges(out: &mut [Directive], events: Vec<RangeEvent<'_>>) {
                     by_indent.remove(indent).unwrap_or_default()
                 } else {
                     (messages.iter())
-                        .flat_map(|m| pylint_message_keys(m))
+                        .flat_map(|m| tool_code_keys(SuppressionTool::Pylint, m))
                         .flat_map(|key| by_message.remove(&(indent, key)).unwrap_or_default())
                         .filter(|&i| {
                             left[i] = left[i].saturating_sub(1);
@@ -402,15 +402,6 @@ fn close_ranges(out: &mut [Directive], events: Vec<RangeEvent<'_>>) {
                 }
             }
         }
-    }
-}
-
-/// The keys of the pylint messages `name` turns off or on: their ids, or the name itself in lower
-/// case when heki does not know it (a plugin's message).
-fn pylint_message_keys(name: &str) -> Vec<Cow<'static, str>> {
-    match pylint_messages(name) {
-        Some(ids) => ids.into_iter().map(Cow::Borrowed).collect(),
-        None => vec![Cow::Owned(name.to_ascii_lowercase())],
     }
 }
 

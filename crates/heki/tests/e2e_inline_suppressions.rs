@@ -475,6 +475,16 @@ fn a_pylint_message_is_the_same_under_each_of_its_names() {
         left[0]["help"],
         "here only `unused-import`, `missing-docstring` are allowed: `# pylint: disable=unused-import, missing-docstring`"
     );
+
+    // A name of several messages is allowed when the tables allow each of them.
+    let source = "import os  # pylint: disable=missing-docstring\nimport re  # pylint: disable=unused-import\nx = 1  # pylint: disable=C\n";
+    let codes = "[tool.heki.lint.inline-suppressions]\ndeny = [\"pylint\"]\n\n[[tool.heki.lint.inline-suppressions.allow]]\ntools = [\"pylint\"]\ncodes = [\"C0114\", \"C0115\", \"C0116\", \"W\"]\n";
+    let p = project(
+        "inline_pylint_messages",
+        codes,
+        &[("pkg/messages.py", source)],
+    );
+    assert_eq!(lines(&reports(&p)), [3]);
 }
 
 /// bandit reads a test by its id or its name and drops the other words, a note: a comment that

@@ -1,8 +1,9 @@
-//! The codes of the tools that name one code in several ways, and the key under which a tool's
+//! The codes of the tools that name one code in several ways, and the keys under which a tool's
 //! codes compare. pylint names a message by its id (`W0611`) or its symbol (`unused-import`), an
-//! old name included, and every message of a category (`W`) or of a checker (`variables`) by one
-//! name. bandit names a test by its id (`B101`) or its name (`assert_used`). Their tables are
-//! `tool_codes.tsv`, which `scripts/build_tool_codes.py` writes from the releases it pins.
+//! old name included, and several messages by one name: an old name split since, a category
+//! (`W`), or a checker (`variables`). bandit names a test by its id (`B101`) or its name
+//! (`assert_used`). Their tables are `tool_codes.tsv`, which `scripts/build_tool_codes.py` writes
+//! from the releases it pins.
 
 use heki_env::SuppressionTool;
 use std::borrow::Cow;
@@ -49,7 +50,7 @@ static TABLES: LazyLock<Tables> = LazyLock::new(|| {
 /// category letter, then a checker's name, then a message's id or symbol (an old name may stand
 /// for several messages: `missing-docstring` is three today). `None` for a name heki does not
 /// know: a plugin's message, `all`, or a misspelling.
-pub(crate) fn pylint_messages(name: &str) -> Option<Vec<&'static str>> {
+fn pylint_messages(name: &str) -> Option<Vec<&'static str>> {
     let tables = &*TABLES;
     let category = name.len() == 1 && "IRCWEF".contains(name.to_ascii_uppercase().as_str());
     let mut ids = if category {
@@ -91,21 +92,26 @@ fn is_bandit_id(word: &str) -> bool {
         .is_some_and(|n| !n.is_empty() && n.bytes().all(|b| b.is_ascii_digit()))
 }
 
-/// The key under which `code`, a code of `tool` other than heki, compares: two codes are the same
-/// when their keys are. Keys ignore case. A pylint name is the messages it stands for, a bandit
-/// test its id, and a mypy name takes `_` for `-`.
-pub fn tool_code_key(tool: SuppressionTool, code: &str) -> Cow<'_, str> {
+/// The keys of what `code`, a code of `tool` other than heki, stands for: one code covers another
+/// when it has each of the other's keys. Keys ignore case. A pylint name is the messages it stands
+/// for, one key each, a bandit test its id, a mypy name takes `-` for `_`, and a code heki does
+/// not know (a plugin's message) is its own key.
+pub fn tool_code_keys(tool: SuppressionTool, code: &str) -> Vec<Cow<'static, str>> {
     let known = match tool {
-        SuppressionTool::Pylint => pylint_messages(code).map(|ids| Cow::Owned(ids.join(","))),
-        SuppressionTool::Bandit => bandit_key(code),
-        SuppressionTool::Mypy => Some(Cow::Owned(code.replace('_', "-").to_ascii_lowercase())),
+        SuppressionTool::Pylint => {
+            pylint_messages(code).map(|ids| ids.into_iter().map(Cow::Borrowed).collect())
+        }
+        SuppressionTool::Bandit => bandit_key(code).map(|id| vec![id]),
+        SuppressionTool::Mypy => Some(vec![Cow::Owned(
+            code.replace('_', "-").to_ascii_lowercase(),
+        )]),
         _ => None,
     };
-    known.unwrap_or_else(|| Cow::Owned(code.to_ascii_lowercase()))
+    known.unwrap_or_else(|| vec![Cow::Owned(code.to_ascii_lowercase())])
 }
 
 /// The id of the bandit test `code` names, without case: `None` when it names none.
-fn bandit_key(code: &str) -> Option<Cow<'_, str>> {
+fn bandit_key(code: &str) -> Option<Cow<'static, str>> {
     let upper = code.to_ascii_uppercase();
     if is_bandit_id(&upper) {
         return Some(Cow::Owned(upper));
@@ -163,8 +169,8 @@ mod tests {
     }
 
     #[test]
-    fn the_codes_of_a_tool_compare_by_their_key() {
-        let same = |tool, a, b| tool_code_key(tool, a) == tool_code_key(tool, b);
+    fn the_codes_of_a_tool_compare_by_their_keys() {
+        let same = |tool, a, b| tool_code_keys(tool, a) == tool_code_keys(tool, b);
         assert!(same(SuppressionTool::Pylint, "unused-import", "W0611"));
         assert!(same(SuppressionTool::Pylint, "missing-docstring", "C0111"));
         assert!(same(
@@ -173,7 +179,10 @@ mod tests {
             "Plugin-Message"
         ));
         assert!(!same(SuppressionTool::Pylint, "unused-import", "W0612"));
-        assert!(!same(SuppressionTool::Pylint, "missing-docstring", "C0116"));
+        assert_eq!(
+            tool_code_keys(SuppressionTool::Pylint, "missing-docstring"),
+            ["C0114", "C0115", "C0116"]
+        );
         assert!(same(SuppressionTool::Bandit, "assert_used", "B101"));
         assert!(same(SuppressionTool::Bandit, "ASSERT_USED", "b101"));
         assert!(same(SuppressionTool::Bandit, "xml_bad_elementtree", "B314"));

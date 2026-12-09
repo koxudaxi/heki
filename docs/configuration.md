@@ -770,7 +770,7 @@ An allow table takes:
 | --- | ------- | ------- |
 | `tools` | required | The tools and groups whose comments it allows. |
 | `scopes` | everywhere | Where it allows them: modules, classes, and functions, written as the [`allowed-*` entries of a contract](contracts/index.md) name places (below). |
-| `codes` | any codes, and none | The codes the comments may name, as each tool writes them, compared without case. A code is the same under each of its names: a heki rule by its code or its name, a pylint message by its id or its symbol, an old one included (`W0611` is `unused-import`), and a bandit test by its id or its name (`B101` is `assert_used`). |
+| `codes` | any codes, and none | The codes the comments may name, as each tool writes them, compared without case. A code is the same under each of its names: a heki rule by its code or its name, a pylint message by its id or its symbol, an old one included (`W0611` is `unused-import`), and a bandit test by its id or its name (`B101` is `assert_used`). A pylint name of several messages (`missing-docstring`, a category such as `W`, or a checker) is allowed when the tables allow each of them: `C0114`, `C0115`, and `C0116` allow `missing-docstring`. |
 
 The names `deny` and `tools` take:
 

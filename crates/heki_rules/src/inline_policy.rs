@@ -8,7 +8,7 @@ use crate::project::{FunctionLines, ParsedFile, SuppressionReport};
 use crate::selection::SelectionError;
 use heki_ast::{LineIndex, Span};
 use heki_diagnostics::{
-    DirectiveForm, InlineIgnores, Reach, Suppression, SuppressionForm, tool_code_key,
+    DirectiveForm, InlineIgnores, Reach, Suppression, SuppressionForm, tool_code_keys,
 };
 use heki_effect::FuncKey;
 use heki_env::problem::suppression_settings;
@@ -37,9 +37,29 @@ pub struct InlinePolicy {
 struct Allowance {
     tools: ToolSet,
     scopes: Option<Vec<FunctionMatcher>>,
-    /// For each tool of `tools`, the codes it lists as written, each with its key ([`code_key`]).
-    /// `None`: any codes.
-    codes: Option<HashMap<SuppressionTool, Vec<(String, String)>>>,
+    /// For each tool of `tools`, the codes the table lists. `None`: any codes.
+    codes: Option<HashMap<SuppressionTool, ListedCodes>>,
+}
+
+/// The codes an allow table lists, read as codes of one tool.
+#[derive(Debug, Clone)]
+struct ListedCodes {
+    /// Each code as the table writes it, with its keys ([`code_keys`]).
+    written: Vec<(String, Vec<Cow<'static, str>>)>,
+    /// The keys of them all.
+    keys: HashSet<Cow<'static, str>>,
+}
+
+impl ListedCodes {
+    fn of(tool: SuppressionTool, codes: &[String]) -> Self {
+        let written: Vec<_> = (codes.iter())
+            .map(|c| (c.clone(), code_keys(tool, c)))
+            .collect();
+        let keys = (written.iter())
+            .flat_map(|(_, keys)| keys.iter().cloned())
+            .collect();
+        Self { written, keys }
+    }
 }
 
 impl InlinePolicy {
@@ -63,12 +83,7 @@ impl InlinePolicy {
             let tools = ToolSet::of(&entry.tools);
             let codes = entry.codes.as_ref().map(|codes| {
                 (tools.iter())
-                    .map(|tool| {
-                        let keyed = (codes.iter())
-                            .map(|c| (c.clone(), code_key(tool, c).into_owned()))
-                            .collect();
-                        (tool, keyed)
-                    })
+                    .map(|tool| (tool, ListedCodes::of(tool, codes)))
                     .collect()
             });
             allow.push(Allowance {
@@ -173,16 +188,18 @@ impl InlinePolicy {
     }
 
     /// Whether the allow tables allow `claim` at `at`: a bare claim by a table without `codes`,
-    /// one that names codes when the tables together allow each of them.
+    /// one that names codes when the tables together allow each key of them ([`code_keys`]), so
+    /// that `C0114`, `C0115`, and `C0116` allow pylint's `missing-docstring`, which is all three.
     fn allows(&self, claim: &Claim<'_>, at: &At<'_>) -> bool {
         if claim.codes.is_empty() {
             return self.holding(claim.tool, at).any(|a| a.codes.is_none());
         }
-        claim.codes.iter().all(|code| {
-            let key = code_key(claim.tool, code);
-            self.holding(claim.tool, at)
-                .any(|a| a.allows_code(claim.tool, &key))
-        })
+        (claim.codes.iter())
+            .flat_map(|code| code_keys(claim.tool, code))
+            .all(|key| {
+                self.holding(claim.tool, at)
+                    .any(|a| a.allows_key(claim.tool, &key))
+            })
     }
 
     /// The report on `d`, whose claims `denied` the policy denies at `at`.
@@ -219,13 +236,13 @@ impl InlinePolicy {
         let mut codes: Vec<Cow<'_, str>> = Vec::new();
         let mut seen = HashSet::new();
         // `*` makes a comment bare, which no list allows: it is no code to offer.
-        for (code, key) in self
+        for (code, keys) in self
             .holding(claim.tool, at)
             .filter_map(|a| a.codes.as_ref()?.get(&claim.tool))
-            .flatten()
+            .flat_map(|listed| &listed.written)
             .filter(|(code, _)| code != "*")
         {
-            if seen.insert(key) {
+            if seen.insert(keys) {
                 codes.push(written(claim.tool, code));
             }
         }
@@ -254,24 +271,27 @@ impl Allowance {
             && (at.range).is_none_or(|(from, to)| at.defs.all_held(i, from, to))
     }
 
-    /// Whether this table, which covers `tool`, allows a code of it whose key is `key`.
-    fn allows_code(&self, tool: SuppressionTool, key: &str) -> bool {
+    /// Whether this table, which covers `tool`, allows what a code of it with the key `key`
+    /// stands for.
+    fn allows_key(&self, tool: SuppressionTool, key: &str) -> bool {
         (self.codes.as_ref()).is_none_or(|codes| {
-            (codes.get(&tool).into_iter().flatten()).any(|(_, allowed)| allowed == key)
+            codes
+                .get(&tool)
+                .is_some_and(|listed| listed.keys.contains(key))
         })
     }
 }
 
-/// The key under which `code` of `tool` compares with another code of it: a heki rule by its code
-/// or its name, without case, and another tool's code as [`tool_code_key`] keys it.
-fn code_key(tool: SuppressionTool, code: &str) -> Cow<'_, str> {
+/// The keys of what `code` of `tool` stands for: a heki rule by its code or its name, without
+/// case, and another tool's code as [`tool_code_keys`] keys it.
+fn code_keys(tool: SuppressionTool, code: &str) -> Vec<Cow<'static, str>> {
     match tool {
-        SuppressionTool::Heki => Cow::Owned(
+        SuppressionTool::Heki => vec![Cow::Owned(
             find_rule(code)
                 .map_or(code, |r| r.code)
                 .to_ascii_lowercase(),
-        ),
-        _ => tool_code_key(tool, code),
+        )],
+        _ => tool_code_keys(tool, code),
     }
 }
 
@@ -518,10 +538,10 @@ pub fn allows_heki_ignore_everywhere(lint: &LintConfig, code: &str) -> bool {
             a.scopes.is_none()
                 && ToolSet::of(&a.tools).contains(SuppressionTool::Heki)
                 && (a.codes.as_ref()).is_none_or(|codes| {
-                    let key = code_key(SuppressionTool::Heki, code);
+                    let keys = code_keys(SuppressionTool::Heki, code);
                     codes
                         .iter()
-                        .any(|c| code_key(SuppressionTool::Heki, c) == key)
+                        .any(|c| code_keys(SuppressionTool::Heki, c) == keys)
                 })
         })
 }
