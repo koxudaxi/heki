@@ -1,9 +1,10 @@
 """The files that scripts write from sources that are in the repository.
 
-`build_docs.py`, `build_llms_txt.py` and `build_typeshed_kb.py` take their output paths from here,
-and `prepare_release_draft_artifacts.py` replaces the diff of each of these files by one summary
-line when a diff is too long to read. A writer refuses to run with an output that is not listed,
-so a new generated file reaches the draft preparation as soon as its writer has it.
+`build_docs.py`, `build_llms_txt.py`, `build_typeshed_kb.py` and `build_tool_codes.py` take their
+output paths from here, and `prepare_release_draft_artifacts.py` replaces the diff of each of these
+files by one summary line when a diff is too long to read. A writer refuses to run with an output
+that is not listed, so a new generated file reaches the draft preparation as soon as its writer has
+it.
 
 A page that holds generated parts between hand-written text is listed apart, under
 `PAGES_WITH_GENERATED_PARTS`: a writer may write it, but it is not a generated file, so its whole
@@ -54,6 +55,7 @@ LLMS_FULL = "docs/llms-full.txt"
 TYPESHED_STDLIB = "kb/ecosystem/typeshed_stdlib.tsv"
 TYPESHED_THIRD_PARTY = "kb/ecosystem/typeshed_thirdparty.tsv"
 TYPESHED_SKELETONS = "kb/ecosystem/typeshed_skeletons.tsv"
+TOOL_CODES = "crates/heki_diagnostics/src/suppression/tool_codes.tsv"
 
 
 def schema_file(name: str) -> str:
@@ -75,6 +77,7 @@ GENERATED_FILES = frozenset(
         TYPESHED_STDLIB,
         TYPESHED_THIRD_PARTY,
         TYPESHED_SKELETONS,
+        TOOL_CODES,
     }
 )
 PAGES_WITH_GENERATED_PARTS = frozenset({PRECISION_PAGE, RECOMMEND_PAGE, GETTING_STARTED_PAGE})
