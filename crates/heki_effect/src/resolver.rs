@@ -81,6 +81,7 @@ pub use sym_paths::{MAX_PATH_SEGMENTS, PathBase, PathReads, PathSegment, SymPath
 pub(crate) use type_names::type_expression_text;
 
 /// The derived indexes of a [`ProjectDecls`] version (`ProjectDecls::index_changes`).
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 struct Indexes {
     subclasses: FxHashMap<String, Vec<String>>,
     production_subclasses: FxHashMap<String, Vec<String>>,
@@ -108,7 +109,7 @@ struct Indexes {
 
 /// The project classes a value of a container family's class may be at one level (R2 over the
 /// family: [`ProjectDecls::implementers`]), and what may make a class outside them one.
-#[derive(Debug, Clone, Default, PartialEq, Eq)]
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct FamilyMembers {
     /// Sorted, each once.
     pub classes: Vec<String>,
@@ -116,7 +117,7 @@ pub struct FamilyMembers {
 }
 
 /// What lets a value of a container ABC be of a class heki does not list.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub enum FamilyOpen {
     /// A `register` call registers a class heki cannot name with this class.
     Register(String),
@@ -4226,7 +4227,7 @@ impl Transform {
 
 /// The settings the transforms building a project class build its own fields with
 /// (`ProjectDecls::built`).
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub(crate) struct Built {
     /// Whether they are keyword-only: `None` when the settings that may apply disagree or one is
     /// no literal.
@@ -4639,6 +4640,24 @@ impl<K: Eq + std::hash::Hash, T> KeptAnswers<K, T> {
     }
 }
 
+/// The indexes a [`ProjectDecls`] derives from its modules ([`ProjectDecls::build_indexes`]).
+/// They depend on the modules alone, so declarations made again of the same modules take them
+/// instead of deriving them again ([`ProjectDecls::with_derived`]).
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct DerivedDecls {
+    indexes: Indexes,
+    elsewhere: stores::Elsewhere,
+    field_values: FxHashMap<(String, String), Changeable>,
+    held_values: FxHashMap<(String, String), BoundObjects>,
+}
+
+/// The indexes both passes of a [`DeclPasses`] derive from their modules.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct DerivedPasses {
+    structural: DerivedDecls,
+    completed: DerivedDecls,
+}
+
 /// Declarations of every project module plus derived indexes.
 #[derive(Debug, Default)]
 pub struct ProjectDecls {
@@ -4904,7 +4923,7 @@ const EVERY_STORE: Asker = Asker::Tests;
 /// The code that asks what a project name holds (R1). A test module's stores and patches
 /// ([`ModuleDecls::test_module`]) run only while the test runner runs the tests, never in
 /// production, so they bind the name again for the code of test modules alone.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub enum Asker {
     /// The code of a module that is no test module, and every fact of the declarations.
     Production,
@@ -4926,7 +4945,7 @@ impl Asker {
 /// The project classes implementing a project protocol structurally
 /// ([`ProjectDecls::protocol_implementations`]), each list `None` past [`CHA_CANDIDATE_LIMIT`]
 /// (or for a protocol without members).
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub(crate) struct ImplementedBy {
     /// Every implementing class: test code runs with the production and the test modules.
     every: Option<Vec<String>>,
@@ -5136,6 +5155,109 @@ impl ProjectDecls {
         }
         out.rebuild_indexes();
         out
+    }
+
+    /// The declarations [`Self::new`] makes of `modules`, with the indexes [`Self::derived`]
+    /// gave of declarations of the same modules instead of deriving them again.
+    pub fn with_derived(
+        modules: impl IntoIterator<Item = Arc<ModuleDecls>>,
+        derived: DerivedDecls,
+    ) -> Self {
+        let DerivedDecls {
+            indexes:
+                Indexes {
+                    subclasses,
+                    production_subclasses,
+                    property_names,
+                    returning_names,
+                    binding_names,
+                    alias_names,
+                    frozen,
+                    built,
+                    typed_dicts,
+                    protocol_classes,
+                    protocols,
+                    grown_elsewhere,
+                    rebound_elsewhere,
+                    rebound_in_tests,
+                    getattr_called,
+                    getattr_open,
+                    changed_paths,
+                    copy_registered,
+                    families,
+                    setstate_called,
+                    pytest_modules,
+                    rebound_owners,
+                },
+            elsewhere,
+            field_values,
+            held_values,
+        } = derived;
+        // Every field: a new one is either derived from the modules, and kept in
+        // `DerivedDecls`, or an answer kept per lookup, which new declarations start without.
+        Self {
+            modules: (modules.into_iter())
+                .map(|m| (m.module_name.clone(), m))
+                .collect(),
+            pytest_modules,
+            subclasses,
+            production_subclasses,
+            property_names,
+            returning_names,
+            binding_names,
+            alias_names,
+            typed_dicts,
+            frozen,
+            built,
+            protocol_classes,
+            protocols,
+            grown_elsewhere,
+            rebound_elsewhere,
+            rebound_in_tests,
+            getattr_called,
+            getattr_open,
+            rebound_owners,
+            elsewhere,
+            field_values,
+            held_values,
+            setstate_called,
+            changed_paths,
+            copy_registered,
+            families,
+            recorder: Default::default(),
+            mros: Default::default(),
+            lines: Default::default(),
+            class_constants: Default::default(),
+            attr_joins: Default::default(),
+            attr_candidates: Default::default(),
+            found_before_stores: Default::default(),
+            held_attrs: Default::default(),
+            constructed_values: Default::default(),
+            overriding: Default::default(),
+            first_of_both: Default::default(),
+            first_definitions: Default::default(),
+            private_families: Default::default(),
+            super_runs: Default::default(),
+            copies: Default::default(),
+            capacities: Default::default(),
+            star_bindings: Default::default(),
+            late_star_bindings: Default::default(),
+            catalog_attributes: Default::default(),
+            class_object_attributes: Default::default(),
+            effect_methods_replaced: Default::default(),
+            object_attr_reads: Default::default(),
+            attr_reads: Default::default(),
+        }
+    }
+
+    /// The indexes derived from the modules ([`Self::with_derived`]).
+    pub fn derived(&self) -> DerivedDecls {
+        DerivedDecls {
+            indexes: self.indexes(),
+            elsewhere: self.elsewhere.clone(),
+            field_values: self.field_values.clone(),
+            held_values: self.held_values.clone(),
+        }
     }
 
     /// Replace (or add) one module's declarations; the derived indexes are rebuilt because a
@@ -11294,6 +11416,33 @@ impl DeclPasses {
         Self {
             structural: ProjectDecls::new(structural),
             completed: ProjectDecls::new(completed),
+        }
+    }
+
+    /// [`Self::of_passes`], with the indexes [`Self::derived`] gave of passes over the same
+    /// modules instead of deriving them again.
+    pub fn of_passes_derived(
+        completed: Vec<Arc<ModuleDecls>>,
+        pass1: &FxHashMap<String, Arc<ModuleDecls>>,
+        derived: DerivedPasses,
+    ) -> Self {
+        let structural: Vec<Arc<ModuleDecls>> = (completed.par_iter())
+            .map(|d| match pass1.get(&d.module_name) {
+                Some(held) => Arc::clone(held),
+                None => Arc::new(d.structural()),
+            })
+            .collect();
+        Self {
+            structural: ProjectDecls::with_derived(structural, derived.structural),
+            completed: ProjectDecls::with_derived(completed, derived.completed),
+        }
+    }
+
+    /// The indexes both passes derive from their modules ([`Self::of_passes_derived`]).
+    pub fn derived(&self) -> DerivedPasses {
+        DerivedPasses {
+            structural: self.structural.derived(),
+            completed: self.completed.derived(),
         }
     }
 

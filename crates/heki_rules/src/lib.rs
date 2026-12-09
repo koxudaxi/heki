@@ -9,7 +9,7 @@
 //! - Family 3 (`OPT`): Complexity Rewrite (`OPT101`, `OPT102`, `OPT103`, `OPT110`, `OPT111`,
 //!   `OPT112`, `OPT113`, `OPT120`, `OPT121`, `OPT130`); `OPT112` / `OPT113` are Advisory-lane
 //!   reports without a rewrite.
-//! - Family 4 (`IMP`): Imports (`IMP101`, `IMP102`, `IMP104`, `IMP105`, `IMP106`, `IMP201`, `IMP202`, `IMP301`,
+//! - Family 4 (`IMP`): Imports (`IMP101`, `IMP102`, `IMP104`, `IMP105`, `IMP106`, `IMP201`, `IMP202`,
 //!   `IMP302`)
 
 pub mod allowance_uses;
@@ -37,6 +37,7 @@ mod run_texts;
 pub mod selection;
 mod selector;
 pub mod snapshot;
+mod unit;
 pub mod unmatched;
 
 pub use contracts::{
@@ -62,14 +63,16 @@ pub use selection::{
     heuristic_hint, not_failing_note,
 };
 pub use snapshot::{SNAPSHOT_FILE, SnapshotError, SummarySnapshot};
+pub use unit::ModuleUnit;
 
 use allowance_uses::{AllowanceUses, Judging, par};
-use heki_ast::{LineIndex, Span};
+use heki_ast::text::{Piece, Text};
+use heki_ast::{Place, Span};
 use heki_diagnostics::{Diagnostic, RelatedLocation};
 use heki_effect::code_kind::CodeKind;
 use heki_effect::{
     Asker, CallHop, CallSite, ContractClass, DeclKeys, EffectSummary, FileSummary, FuncKey,
-    ModuleInput, ProjectDecls, ProjectIndex,
+    ProjectDecls, ProjectIndex,
 };
 use heki_env::flags;
 use heki_env::glob::AnyGlob;
@@ -987,20 +990,6 @@ pub const CORE_RULES: &[RuleMeta] = &[
         doc: include_str!("../rule-docs/IMP202.md"),
     },
     RuleMeta {
-        code: "IMP301",
-        slug: "development-dependency-at-import-time",
-        family: RuleFamily::Imp,
-        certainty: Certainty::Heuristic,
-        activation: Activation::OptIn,
-        consequence: Consequence::Bug,
-        size_dependent_fix: false,
-        unsafe_fix: false,
-        auto_fix_default: false,
-        resolved_code: None,
-        summary: "Importing a top-level package or a script's module loads, while it loads, a module whose distribution the project declares only for development (a dependency group), not in its dependencies or extras.",
-        doc: include_str!("../rule-docs/IMP301.md"),
-    },
-    RuleMeta {
         code: "IMP302",
         slug: "optional-dependency-at-import-time",
         family: RuleFamily::Imp,
@@ -1163,6 +1152,87 @@ pub fn find_rule(query: &str) -> Option<&'static RuleMeta> {
         .find(|r| r.code.eq_ignore_ascii_case(query) || r.slug.eq_ignore_ascii_case(query))
 }
 
+/// A rule code heki no longer has. Naming it is an unknown rule, and the error says what became
+/// of it instead of offering the nearest rule.
+#[derive(Debug, Clone, Copy)]
+pub struct RemovedRule {
+    pub code: &'static str,
+    /// Its name, when no rule has that name now (`MUT208` kept the name of `MUT109`).
+    pub slug: Option<&'static str>,
+    pub fate: Removal,
+}
+
+/// What became of a [`RemovedRule`].
+#[derive(Debug, Clone, Copy)]
+pub enum Removal {
+    /// Its reports are the heuristic reports of this rule.
+    Folded(&'static str),
+    /// The rule has this code now.
+    Renamed(&'static str),
+    /// No rule took its reports. The text says what reports them.
+    Removed(&'static str),
+}
+
+/// The codes heki dropped, oldest first.
+pub const REMOVED_RULES: &[RemovedRule] = &[
+    RemovedRule {
+        code: "MUT109",
+        slug: None,
+        fate: Removal::Renamed("MUT208"),
+    },
+    RemovedRule {
+        code: "EFF111",
+        slug: Some("async-possibly-blocking-call"),
+        fate: Removal::Folded("EFF101"),
+    },
+    RemovedRule {
+        code: "EFF113",
+        slug: Some("loop-possible-db-query"),
+        fate: Removal::Folded("EFF103"),
+    },
+    RemovedRule {
+        code: "IMP301",
+        slug: Some("development-dependency-at-import-time"),
+        fate: Removal::Removed(
+            "ty's `missing-direct-dependency` reports imports of distributions declared only in a dependency group",
+        ),
+    },
+];
+
+/// The removed rule `query` names by its code or its name.
+pub fn removed_rule(query: &str) -> Option<&'static RemovedRule> {
+    REMOVED_RULES.iter().find(|r| {
+        r.code.eq_ignore_ascii_case(query) || r.slug.is_some_and(|s| s.eq_ignore_ascii_case(query))
+    })
+}
+
+impl RemovedRule {
+    /// The code of the rule that has its reports now, if one has.
+    pub fn now(&self) -> Option<&'static str> {
+        match self.fate {
+            Removal::Folded(code) | Removal::Renamed(code) => Some(code),
+            Removal::Removed(_) => None,
+        }
+    }
+
+    /// What became of it, as a line of help.
+    pub fn note(&self) -> String {
+        let old = match self.slug {
+            Some(slug) => format!("`{}` ({slug})", self.code),
+            None => format!("`{}`", self.code),
+        };
+        let now = |code: &str| {
+            let r = find_rule(code).expect("a removed rule points at a registered one");
+            format!("`{}` ({}): write `{}`", r.code, r.slug, r.code)
+        };
+        match self.fate {
+            Removal::Folded(code) => format!("{old} is now the heuristic tier of {}", now(code)),
+            Removal::Renamed(code) => format!("{old} is now {}", now(code)),
+            Removal::Removed(what) => format!("{old} was removed: {what}"),
+        }
+    }
+}
+
 /// The rules whose report stands for a group of modules, which its target lists
 /// ([`Diagnostic::group`]): `IMP101` reports each group of modules importing each other once.
 const GROUP_RULES: [&str; 1] = ["IMP101"];
@@ -1197,13 +1267,6 @@ pub fn parse_baseline(
 }
 
 // ==================================================================== project check
-
-/// One analyzed module: its summarization input plus source text for positions.
-pub struct ModuleUnit<'a> {
-    pub input: ModuleInput<'a>,
-    pub source: &'a str,
-    pub lines: LineIndex,
-}
 
 /// A module unit while the per-unit rules check it, with the types of its functions that the
 /// rules' contexts share ([`heki_effect::KeptTypes`]): every rule reads the unit's module against
@@ -2005,31 +2068,22 @@ fn recorded<T>(decls: &ProjectDecls, kept: bool, build: impl FnOnce() -> T) -> (
     (built, Arc::new(reads))
 }
 
+/// The reports of a shared rule by file. The check of a file places those it takes
+/// ([`check_project`] renders them), whichever files were checked when they were judged.
 fn by_file(reports: Vec<Diagnostic>) -> FxHashMap<PathBuf, Vec<Diagnostic>> {
     let mut out: FxHashMap<PathBuf, Vec<Diagnostic>> = FxHashMap::default();
-    for mut d in reports {
-        // The check of its file places it ([`shared_reports_in`]), whichever files were checked
-        // when it was judged.
-        (d.line, d.column) = (0, 0);
+    for d in reports {
         out.entry(d.path.clone()).or_default().push(d);
     }
     out
 }
 
-/// The reports `shared` holds in the file of `unit`, positioned in its lines (a report judged
-/// while another file was checked was placed without them).
+/// The reports `shared` holds in the file of `unit`.
 fn shared_reports_in(
     shared: &FxHashMap<PathBuf, Vec<Diagnostic>>,
     unit: &ModuleUnit<'_>,
 ) -> Vec<Diagnostic> {
-    let mut out = shared.get(&unit.input.path).cloned().unwrap_or_default();
-    for d in &mut out {
-        (d.line, d.column) = unit.lines.line_col(d.span.start);
-        for r in d.related.iter_mut().filter(|r| r.path == unit.input.path) {
-            (r.line, r.column) = unit.lines.line_col(r.span.start);
-        }
-    }
-    out
+    shared.get(&unit.input.path).cloned().unwrap_or_default()
 }
 
 /// The rules over the whole project, in the order their reports are joined. They only read the
@@ -2075,7 +2129,7 @@ const PROJECT_RULES: &[ProjectRun] = &[
         Ok(())
     }),
     ProjectRun::PerCheck(|cx, out| {
-        imp_rules::imp301_imp302(cx, out);
+        imp_rules::imp302(cx, out);
         Ok(())
     }),
     ProjectRun::PerCheck(imp_rules::imp201_imp202),
@@ -2256,6 +2310,12 @@ pub fn check_project(
     // checks run there, one after another.
     let per_unit = allowance_uses::per_unit(units, cx.decls.recording(), check_unit);
     out.extend(per_unit.into_iter().flatten());
+    // The rules name places: their lines, columns, and source text are rendered from the texts
+    // of this check, as it shows them.
+    let sources = cx.sources();
+    for d in &mut out {
+        d.render(&sources);
+    }
     cap_environment_reports(&cx, &mut out);
     heki_diagnostics::sort_diagnostics(&mut out);
     // One report per access, rule, and target: the one kept stands for the contracts of both.
@@ -2625,26 +2685,34 @@ impl<'a> CheckContext<'a> {
         )
     }
 
-    /// The 1-based line and column of `offset` in `path`: in a checked file's lines, or in the
-    /// text the run reads of a file that is not checked; `(0, 0)` when that cannot be read.
-    pub fn line_col(&self, path: &Path, offset: u32) -> (u32, u32) {
-        match self.unit(path) {
-            Some(u) => u.lines.line_col(offset),
-            None => self
-                .texts
-                .map_or((0, 0), |texts| texts.line_col(path, offset)),
+    /// The texts the check renders its reports from: a checked file's, or the text the run
+    /// reads of a file that is not checked.
+    pub(crate) fn sources(&self) -> unit::CheckSources<'_, 'a> {
+        unit::CheckSources {
+            units: self.units,
+            unit_by_path: &self.unit_by_path,
+            texts: self.texts,
         }
     }
 
-    /// A related location at `span` of `path`.
-    pub fn related_at(&self, path: &Path, span: Span, message: String) -> RelatedLocation {
-        let (line, column) = self.line_col(path, span.start);
+    /// The line where `span` of `path` starts, as a report's text names it.
+    pub fn line(&self, path: &Path, span: Span) -> Piece {
+        Piece::Line(Place::new(path, span))
+    }
+
+    /// The source text of `span` of `path` on one line, as a report's text quotes it.
+    pub fn excerpt(&self, path: &Path, span: Span) -> Piece {
+        Piece::OneLine(Place::new(path, span))
+    }
+
+    /// A related location at `span` of `path`, placed when its report is rendered.
+    pub fn related_at(&self, path: &Path, span: Span, message: impl Into<Text>) -> RelatedLocation {
         RelatedLocation {
             path: path.to_path_buf(),
-            line,
-            column,
+            line: 0,
+            column: 0,
             span,
-            message,
+            message: message.into(),
         }
     }
 
@@ -2659,20 +2727,27 @@ impl<'a> CheckContext<'a> {
         unit: &ModuleUnit<'_>,
         span: Span,
         qualname: &str,
-        target: String,
-        message: String,
+        target: impl Into<Text>,
+        message: impl Into<Text>,
         help: Option<String>,
         chain: &[CallHop],
     ) -> Option<&'o mut Diagnostic> {
-        let place = (unit.input.path.as_path(), unit.lines.line_col(span.start));
         let enabled = self.enabled(code, unit);
+        let texts = (target.into(), message.into(), help.map(Text::from));
         self.report_at(
-            out, code, place, enabled, span, qualname, target, message, help, chain,
+            out,
+            code,
+            &unit.input.path,
+            enabled,
+            span,
+            qualname,
+            texts,
+            chain,
         )
     }
 
     /// [`Self::emit`] in the project file `path`, checked or not: a report in a file that is not
-    /// checked has no position until the check of its file places it.
+    /// checked is placed by the check of its file.
     #[allow(clippy::too_many_arguments)]
     pub fn emit_in<'o>(
         &self,
@@ -2681,19 +2756,14 @@ impl<'a> CheckContext<'a> {
         path: &Path,
         span: Span,
         qualname: &str,
-        target: String,
-        message: String,
+        target: impl Into<Text>,
+        message: impl Into<Text>,
         help: Option<String>,
         chain: &[CallHop],
     ) -> Option<&'o mut Diagnostic> {
-        let position = self
-            .unit(path)
-            .map_or((0, 0), |u| u.lines.line_col(span.start));
         let enabled = self.selection.is_enabled_for(code, &self.rel_path(path));
-        let place = (path, position);
-        self.report_at(
-            out, code, place, enabled, span, qualname, target, message, help, chain,
-        )
+        let texts = (target.into(), message.into(), help.map(Text::from));
+        self.report_at(out, code, path, enabled, span, qualname, texts, chain)
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -2701,13 +2771,11 @@ impl<'a> CheckContext<'a> {
         &self,
         out: &'o mut Vec<Diagnostic>,
         code: &'static str,
-        (path, (line, column)): (&Path, (u32, u32)),
+        path: &Path,
         enabled: bool,
         span: Span,
         qualname: &str,
-        target: String,
-        message: String,
-        help: Option<String>,
+        (target, message, help): (Text, Text, Option<Text>),
         chain: &[CallHop],
     ) -> Option<&'o mut Diagnostic> {
         if !enabled {
@@ -2719,8 +2787,9 @@ impl<'a> CheckContext<'a> {
             .unwrap_or(meta.default_severity());
         out.push(Diagnostic {
             path: path.to_path_buf(),
-            line,
-            column,
+            // Placed when the check renders its reports.
+            line: 0,
+            column: 0,
             span,
             qualname: qualname.to_owned(),
             rule_code: meta.code.to_owned(),
@@ -3281,6 +3350,18 @@ mod registry_tests {
                 "{}",
                 r.code
             );
+        }
+    }
+
+    /// A removed code or name names no rule now, and the rule that took its reports is one.
+    #[test]
+    fn removed_rules_name_no_rule_and_point_at_one() {
+        for r in REMOVED_RULES {
+            assert!(find_rule(r.code).is_none(), "{}", r.code);
+            assert!(r.slug.is_none_or(|s| find_rule(s).is_none()), "{}", r.code);
+            assert!(r.now().is_none_or(|c| find_rule(c).is_some()), "{}", r.code);
+            let lower = r.code.to_ascii_lowercase();
+            assert_eq!(removed_rule(&lower).map(|f| f.code), Some(r.code));
         }
     }
 

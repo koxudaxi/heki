@@ -1,5 +1,5 @@
 //! Which declared distribution provides a module outside the project, and how the project
-//! declares it: the premise `IMP301` and `IMP302` rest on. The map from a module to the
+//! declares it: the premise `IMP302` rests on. The map from a module to the
 //! distributions that may provide it is the user's (`[tool.heki.imports] module-distributions`)
 //! when it names the module, else the catalog's `provides` rows together with the distributions
 //! named like the module or a package holding it (PEP 503 names: `ruamel.yaml` is
@@ -12,22 +12,12 @@ use heki_kb::EffectiveEcosystemKb;
 use rustc_hash::FxHashSet;
 use std::collections::{BTreeMap, BTreeSet};
 
-/// Where the project declares every distribution that may provide a module, when it declares
-/// them all in one kind of place other than its dependencies ([`Distributions::declared_only`]).
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum Only {
-    /// In development groups (`[dependency-groups]` and the older tool tables) alone.
-    Development,
-    /// In extras (`[project.optional-dependencies]`, `[tool.poetry.extras]`), maybe also in
-    /// development groups.
-    Extras,
-}
-
-/// The distributions that may provide a module, all declared [`Only`] in one kind of place.
+/// The distributions that may provide a module, each declared in an extra
+/// (`[project.optional-dependencies]`, `[tool.poetry.extras]`), maybe also in a development
+/// group, and none installed with the package ([`Distributions::declared_only`]).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct DeclaredOnly {
-    pub only: Only,
-    /// Each distribution (normalized), with the groups or extras declaring it, ascending.
+    /// Each distribution (normalized), with the extras declaring it, ascending.
     pub distributions: Vec<(String, Vec<String>)>,
 }
 
@@ -39,7 +29,8 @@ pub struct Distributions<'d> {
     user: &'d BTreeMap<String, Vec<String>>,
     /// Every distribution the project declares anywhere, normalized, but the project's own: a
     /// requirement naming the project (`all = ["acme[redis,yaml]"]`) adds its extras, not a
-    /// distribution.
+    /// distribution. A distribution of a development group alone that may provide a module
+    /// keeps the module out of [`Self::declared_only`].
     names: BTreeSet<&'d str>,
     /// The top-level names of the project's own copies of modules.
     copies: FxHashSet<&'d str>,
@@ -111,39 +102,22 @@ impl<'d> Distributions<'d> {
             .collect()
     }
 
-    /// Where the project declares the distributions that may provide `module`, when it declares
-    /// at least one and each of them [`Only`] in one kind of place: none of them installed with the
-    /// package (a dependency, or a distribution one of them installs with it), and all in
-    /// development groups alone, or all in extras.
+    /// The extras declaring each distribution that may provide `module`, when the project
+    /// declares at least one and each of them in an extra, none of them installed with the
+    /// package (a dependency, or a distribution one of them installs with it).
     pub fn declared_only(&self, module: &str) -> Option<DeclaredOnly> {
-        let providing = self.providing(module);
-        let declared = self.declared;
-        let in_tables = |tables: &BTreeMap<String, BTreeSet<String>>, d: &str| -> Vec<String> {
-            (tables.iter())
+        let mut distributions = Vec::new();
+        for d in self.providing(module) {
+            let extras: Vec<String> = (self.declared.extras.iter())
                 .filter(|(_, members)| members.contains(d))
                 .map(|(name, _)| name.clone())
-                .collect()
-        };
-        let mut kinds: Vec<(Only, String, Vec<String>)> = Vec::new();
-        for d in providing {
-            if self.installed.contains(d) {
+                .collect();
+            if self.installed.contains(d) || extras.is_empty() {
                 return None;
             }
-            let extras = in_tables(&declared.extras, d);
-            let only = if extras.is_empty() {
-                (Only::Development, in_tables(&declared.groups, d))
-            } else {
-                (Only::Extras, extras)
-            };
-            kinds.push((only.0, d.to_owned(), only.1));
+            distributions.push((d.to_owned(), extras));
         }
-        let only = kinds.first()?.0;
-        (kinds.iter().all(|(k, _, _)| *k == only)).then(|| DeclaredOnly {
-            only,
-            distributions: (kinds.into_iter())
-                .map(|(_, d, places)| (d, places))
-                .collect(),
-        })
+        (!distributions.is_empty()).then_some(DeclaredOnly { distributions })
     }
 }
 
@@ -170,7 +144,7 @@ mod tests {
     use super::*;
 
     #[test]
-    fn distributions_declared_only_for_development_or_in_extras() {
+    fn distributions_providing_modules_and_declared_only_in_extras() {
         let set = |names: &[&str]| -> BTreeSet<String> {
             names.iter().map(|n| normalize_distribution(n)).collect()
         };
@@ -205,53 +179,55 @@ mod tests {
             ..HekiConfig::default()
         };
         let kb = EffectiveEcosystemKb::load_builtin(&[]).unwrap();
-        let dev = |names: &[(&str, &[&str])]| {
+        let extras = |names: &[(&str, &[&str])]| {
             Some(DeclaredOnly {
-                only: Only::Development,
                 distributions: (names.iter())
                     .map(|(d, g)| ((*d).to_owned(), g.iter().map(|g| (*g).to_owned()).collect()))
                     .collect(),
             })
         };
-        let extras = |names: &[(&str, &[&str])]| {
-            dev(names).map(|d| DeclaredOnly {
-                only: Only::Extras,
-                ..d
-            })
-        };
         let distributions = Distributions::of(&cfg, &kb, FxHashSet::default()).unwrap();
-        for (module, found) in [
-            ("pytest", dev(&[("pytest", &["test"])])),
+        for (module, providing) in [
+            ("pytest", &["pytest"][..]),
             // The catalog: `pytest` installs `_pytest`.
-            ("_pytest.fixtures", dev(&[("pytest", &["test"])])),
-            ("ruff", dev(&[("ruff", &["lint"])])),
+            ("_pytest.fixtures", &["pytest"]),
             // A namespace package's portion is named like the package holding the module.
-            ("ruamel.yaml.main", dev(&[("ruamel-yaml", &["docs"])])),
-            // `zope.interface` may come from `zope` (development) or `zope-interface`
-            // (installed): no report.
-            ("zope.interface", None),
-            ("zope", dev(&[("zope", &["test"])])),
+            ("ruamel.yaml.main", &["ruamel-yaml"]),
+            ("zope.interface", &["zope", "zope-interface"]),
+            // Of the catalog's distributions of `cv2`, the one the project declares.
+            ("cv2", &["opencv-python"]),
+            // `attrs` installs `attr`; the project declares the unrelated `attr` only.
+            ("attr", &["attr"]),
+            ("numpy", &[]),
+            ("json", &[]),
+            ("os.path", &[]),
+            // The project's own name in an extra adds that extra, no distribution.
+            ("acme.plugins", &[]),
+        ] {
+            assert_eq!(distributions.providing(module), providing, "{module}");
+        }
+        for (module, found) in [
             ("redis", extras(&[("redis", &["redis"])])),
             ("redis.asyncio", extras(&[("redis", &["redis"])])),
             ("yaml", extras(&[("pyyaml", &["yaml"])])),
             // In an extra and a development group: an extra.
             ("hiredis", extras(&[("hiredis", &["redis"])])),
             ("orjson", extras(&[("orjson", &["both"])])),
+            ("msgpack", extras(&[("msgpack", &["tracing"])])),
+            // Only in a development group.
+            ("pytest", None),
+            ("ruamel.yaml.main", None),
+            // `zope.interface` may come from `zope` (development) or `zope-interface`
+            // (installed).
+            ("zope.interface", None),
             ("requests", None),
             // The catalog maps `psycopg2` to `psycopg2-binary`, a dependency.
             ("psycopg2", None),
-            // Both catalog distributions of `cv2` that the project declares: one.
-            ("cv2", dev(&[("opencv-python", &["test"])])),
-            // `attrs` installs `attr`; the project declares the unrelated `attr` only.
-            ("attr", dev(&[("attr", &["docs"])])),
-            ("numpy", None),
             // The catalog: the dependency `openinference-instrumentation-litellm` installs
             // `opentelemetry-sdk` with it.
             ("opentelemetry.sdk.trace", None),
-            ("msgpack", extras(&[("msgpack", &["tracing"])])),
+            ("numpy", None),
             ("json", None),
-            ("os.path", None),
-            // The project's own name in an extra adds that extra, no distribution.
             ("acme.plugins", None),
         ] {
             assert_eq!(distributions.declared_only(module), found, "{module}");
@@ -259,11 +235,8 @@ mod tests {
         // A copy of `ruamel` the project holds outside its packages may be the one imported.
         let copies = Distributions::of(&cfg, &kb, ["ruamel", "packaging"].into_iter().collect());
         let copies = copies.unwrap();
-        assert_eq!(copies.declared_only("ruamel.yaml.main"), None);
-        assert_eq!(
-            copies.declared_only("pytest"),
-            dev(&[("pytest", &["test"])])
-        );
+        assert_eq!(copies.providing("ruamel.yaml.main"), Vec::<&str>::new());
+        assert_eq!(copies.providing("pytest"), ["pytest"]);
         // The user's map decides for the module and the modules below it.
         cfg.imports.module_distributions = BTreeMap::from([
             ("zope.interface".to_owned(), vec!["Zope".to_owned()]),
@@ -272,13 +245,32 @@ mod tests {
                 "yaml".to_owned(),
                 vec!["PyYAML".to_owned(), "requests".to_owned()],
             ),
+            (
+                "msgpack".to_owned(),
+                vec!["msgpack".to_owned(), "ruff".to_owned()],
+            ),
+            (
+                "redis".to_owned(),
+                vec!["redis".to_owned(), "orjson".to_owned()],
+            ),
         ]);
         let distributions = Distributions::of(&cfg, &kb, FxHashSet::default()).unwrap();
+        for (module, providing) in [
+            ("zope.interface.verify", &["zope"][..]),
+            ("cv2", &[]),
+            ("yaml", &["pyyaml", "requests"]),
+            ("pytest", &["pytest"]),
+        ] {
+            assert_eq!(distributions.providing(module), providing, "{module}");
+        }
         for (module, found) in [
-            ("zope.interface.verify", dev(&[("zope", &["test"])])),
-            ("cv2", None),
             ("yaml", None),
-            ("pytest", dev(&[("pytest", &["test"])])),
+            // One in an extra, the other only in a development group.
+            ("msgpack", None),
+            (
+                "redis",
+                extras(&[("orjson", &["both"]), ("redis", &["redis"])]),
+            ),
         ] {
             assert_eq!(distributions.declared_only(module), found, "{module}");
         }

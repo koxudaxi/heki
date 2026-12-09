@@ -7,7 +7,7 @@
 use crate::{AnalysisArgs, CacheArgs, CacheDirArgs, CleanArgs, OutputFormat};
 use anyhow::Result;
 use heki_diagnostics::Diagnostic;
-use heki_effect::resolver::{DeclKeys, KeyKind, ModuleDecls};
+use heki_effect::resolver::{DeclKeys, DerivedPasses, KeyKind, ModuleDecls};
 use heki_effect::{
     CacheFlow, CallSite, EffectSummary, ExternalAccess, FileSummary, FuncFlow, FuncKey,
     OptInTables, UnboundCall,
@@ -39,7 +39,7 @@ pub(crate) mod restore;
 /// them: raised whenever the header or a stored type changes. [`FORMATS`] lists every version
 /// with the layout of the types it stores, and a test fails until a changed layout comes with a
 /// new version.
-const FORMAT_VERSION: u32 = 6;
+const FORMAT_VERSION: u32 = 9;
 
 /// Every format version with the fingerprint of the serialized layout of the types it stores, one
 /// `<version> <fingerprint>` line each, the current one last.
@@ -263,32 +263,30 @@ fn canonical_config(cfg: &HekiConfig) -> Vec<u8> {
 /// The fields of the configuration that serde skips: what the load reads besides the keys (the
 /// project's `pyproject.toml` and pytest settings, the included files, the places entries are
 /// defined at). [`canonical_config`] leaves them out, so the key takes them from here.
-struct Loaded {
-    src_places: Vec<heki_env::EntryPlace>,
-    sources: heki_env::ConfigSources,
-    requires_python: Option<heki_env::RequiresPython>,
-    project_name: Option<String>,
-    workspaces: Vec<heki_env::WorkspaceMembers>,
-    declared: Option<heki_env::Declared>,
-    build: Option<heki_env::Build>,
-    test_files: heki_env::TestFiles,
+struct Loaded<'a> {
+    src_places: &'a [heki_env::EntryPlace],
+    sources: &'a heki_env::ConfigSources,
+    requires_python: &'a Option<heki_env::RequiresPython>,
+    project_name: &'a Option<String>,
+    workspaces: &'a [heki_env::WorkspaceMembers],
+    declared: &'a Option<heki_env::Declared>,
+    build: &'a Option<heki_env::Build>,
+    test_files: &'a heki_env::TestFiles,
 }
 
-impl Loaded {
-    /// Moves the fields serde skips out of `cfg`, leaving their defaults. What is left of `cfg`
-    /// is what its serialized form holds, which a test checks, so a field the load fills that
-    /// this misses fails it.
-    fn take(cfg: &mut HekiConfig) -> Self {
-        use std::mem::take;
+impl<'a> Loaded<'a> {
+    /// The fields serde skips of `cfg`. They and its serialized form give `cfg` back, which a
+    /// test checks, so a field the load fills that this misses fails it.
+    fn of(cfg: &'a HekiConfig) -> Self {
         Self {
-            src_places: take(&mut cfg.src_places),
-            sources: take(&mut cfg.sources),
-            requires_python: cfg.requires_python.take(),
-            project_name: cfg.project_name.take(),
-            workspaces: take(&mut cfg.workspaces),
-            declared: cfg.declared.take(),
-            build: cfg.build.take(),
-            test_files: take(&mut cfg.test_files),
+            src_places: &cfg.src_places,
+            sources: &cfg.sources,
+            requires_python: &cfg.requires_python,
+            project_name: &cfg.project_name,
+            workspaces: &cfg.workspaces,
+            declared: &cfg.declared,
+            build: &cfg.build,
+            test_files: &cfg.test_files,
         }
     }
 
@@ -365,10 +363,7 @@ impl std::fmt::Write for Hashing {
 /// The whole configuration as two parts of a key: its keys ([`canonical_config`]) and what the
 /// load read besides them ([`Loaded`]).
 fn config_inputs(cfg: &HekiConfig) -> [Vec<u8>; 2] {
-    // Serde skips what the load reads besides the keys, so the keys of `cfg` are those it holds
-    // without the fields `Loaded` takes.
-    let loaded = || Loaded::take(&mut cfg.clone()).key();
-    let (keys, loaded) = rayon::join(|| canonical_config(cfg), loaded);
+    let (keys, loaded) = rayon::join(|| canonical_config(cfg), || Loaded::of(cfg).key());
     [keys, loaded]
 }
 
@@ -739,9 +734,13 @@ fn encode(value: &impl Serialize) -> Option<Vec<u8>> {
     frame.finish().ok()
 }
 
-/// The value [`encode`] wrote into `body`.
+/// The value [`encode`] wrote into `body`. The frame is decompressed whole first: reading the
+/// value from a slice costs less than reading it from the frame a few bytes at a time.
 fn decode<T: DeserializeOwned>(body: &[u8]) -> Option<T> {
-    rmp_serde::from_read(lz4_flex::frame::FrameDecoder::new(body)).ok()
+    use std::io::Read;
+    let mut bytes = Vec::with_capacity(body.len() * 4);
+    (lz4_flex::frame::FrameDecoder::new(body).read_to_end(&mut bytes)).ok()?;
+    rmp_serde::from_slice(&bytes).ok()
 }
 
 /// What the analysis of a project left besides its files' entries.
@@ -749,6 +748,9 @@ fn decode<T: DeserializeOwned>(body: &[u8]) -> Option<T> {
 pub(crate) struct RunState<'a> {
     /// The entry of each file of the index and what its check found, in path order.
     files: Vec<FileAt<'a>>,
+    /// The entry holding the indexes the declarations derive from their modules
+    /// ([`heki_effect::resolver::DeclPasses::derived`]).
+    decls: String,
     /// The reports of the rules judged over the whole index, by rule and file
     /// ([`heki_rules::ProjectShared::reports_by_file`]).
     shared: Vec<Vec<SharedReports<'a>>>,
@@ -839,6 +841,8 @@ type FileEntryOf<'a> = FileEntry<StoredSummary<'a>, Cow<'a, ModuleDecls>>;
 /// of the index, and the state of the run.
 pub(crate) struct Captured<'a> {
     files: Vec<CapturedFile<'a>>,
+    /// The indexes the declarations derive from their modules ([`RunState::decls`]).
+    decls: Kept<Cow<'a, DerivedPasses>>,
     state: RunState<'a>,
     /// The entries the run wrote while its rules ran ([`Cache::write_entries`]).
     new: NewEntries,
@@ -848,21 +852,26 @@ pub(crate) struct Captured<'a> {
 struct CapturedFile<'a> {
     path: PathBuf,
     glance: Glance,
-    entry: Kept<'a>,
+    entry: Kept<Box<FileEntryOf<'a>>>,
     check: StoredCheck<'a>,
 }
 
-/// The entry of one file a run keeps: one to write, or one written before, by name.
-enum Kept<'a> {
-    New(Box<FileEntryOf<'a>>),
+/// An entry a run keeps: one to write, or one written before, by name.
+enum Kept<T> {
+    New(T),
     Written(String),
 }
+
+/// A file's path, glance, and entry, as a run keeps them.
+type KeptFile<'a> = (PathBuf, Glance, Kept<Box<FileEntryOf<'a>>>);
 
 /// The entries of the files of a run's index, written while its rules ran
 /// ([`Cache::write_entries`]).
 pub(crate) struct WrittenEntries {
     /// Each file's path, glance, and the name of its entry, in path order.
     files: Vec<(PathBuf, Glance, String)>,
+    /// The name of the entry holding the indexes the declarations derive from their modules.
+    decls: String,
     new: NewEntries,
 }
 
@@ -891,7 +900,7 @@ impl Drop for NewEntries {
 
 /// The entry of each file of `indexed` ([`Indexed::build_kept`]), with its glance, in path
 /// order, made with the file digests of `key`. None for an index built otherwise.
-fn entries_of<'a>(indexed: &'a Indexed, key: &Key) -> Option<Vec<(PathBuf, Glance, Kept<'a>)>> {
+fn entries_of<'a>(indexed: &'a Indexed, key: &Key) -> Option<Vec<KeptFile<'a>>> {
     let kept = indexed.kept.as_ref()?;
     let digests: FxHashMap<&Path, &blake3::Hash> = (key.file_digests.iter())
         .map(|(path, digest)| (path.as_path(), digest))
@@ -956,17 +965,29 @@ fn entries_of<'a>(indexed: &'a Indexed, key: &Key) -> Option<Vec<(PathBuf, Glanc
     Some(files)
 }
 
-/// Write the entries of `files` that are not in `folder` yet, each body dropped once written.
-/// None, with the entries this call wrote removed, when an entry cannot be encoded or written,
-/// or when they would take more than `max_bytes`.
+/// Write the entries of `files` and `decls` that are not in `folder` yet, each body dropped
+/// once written. None, with the entries this call wrote removed, when an entry cannot be
+/// encoded or written, or when they would take more than `max_bytes`.
 fn write_entries(
     folder: &Path,
-    mut files: Vec<(PathBuf, Glance, Kept<'_>)>,
+    mut files: Vec<KeptFile<'_>>,
+    decls: Kept<Cow<'_, DerivedPasses>>,
     max_bytes: u64,
 ) -> Option<WrittenEntries> {
     use std::sync::atomic::{AtomicU64, Ordering};
     let total = AtomicU64::new(0);
     let written = std::sync::Mutex::new(Vec::new());
+    let write = |body: Vec<u8>| {
+        let len = body.len() as u64;
+        if total.fetch_add(len, Ordering::Relaxed) + len > max_bytes {
+            return None;
+        }
+        let (name, new) = write_entry_noting(folder, &body).ok()?;
+        if new {
+            (written.lock().ok()?).push(name.clone());
+        }
+        Some(name)
+    };
     // The largest entries first, so that none of them starts last: one file can take as long
     // to encode as many others.
     files.sort_by_cached_key(|(_, _, entry)| {
@@ -975,32 +996,36 @@ fn write_entries(
             Kept::Written(_) => 0,
         })
     });
-    let named: Option<Vec<(PathBuf, Glance, String)>> = (files.into_par_iter())
-        .map(|(path, glance, entry)| {
-            let entry = match entry {
-                Kept::New(entry) => entry,
-                Kept::Written(name) => return Some((path, glance, name)),
-            };
-            let body = encode(&entry)?;
-            drop(entry);
-            let len = body.len() as u64;
-            if total.fetch_add(len, Ordering::Relaxed) + len > max_bytes {
-                return None;
-            }
-            let (name, new) = write_entry_noting(folder, &body).ok()?;
-            if new {
-                (written.lock().ok()?).push(name.clone());
-            }
-            Some((path, glance, name))
-        })
-        .collect();
+    let (decls, named) = rayon::join(
+        || match decls {
+            Kept::New(decls) => write(encode(&decls)?),
+            Kept::Written(name) => Some(name),
+        },
+        || {
+            (files.into_par_iter())
+                .map(|(path, glance, entry)| {
+                    let entry = match entry {
+                        Kept::New(entry) => entry,
+                        Kept::Written(name) => return Some((path, glance, name)),
+                    };
+                    let body = encode(&entry)?;
+                    drop(entry);
+                    Some((path, glance, write(body)?))
+                })
+                .collect::<Option<Vec<_>>>()
+        },
+    );
     let new = NewEntries {
         folder: folder.to_path_buf(),
         names: written.into_inner().unwrap_or_default(),
     };
     let mut files = named?;
     files.sort_unstable_by(|a, b| a.0.cmp(&b.0));
-    Some(WrittenEntries { files, new })
+    Some(WrittenEntries {
+        files,
+        decls: decls?,
+        new,
+    })
 }
 
 impl<'a> Captured<'a> {
@@ -1013,7 +1038,7 @@ impl<'a> Captured<'a> {
         found: &'a Findings,
         written: WrittenEntries,
     ) -> Option<Self> {
-        let WrittenEntries { files, new } = written;
+        let WrittenEntries { files, decls, new } = written;
         let kept = indexed.kept.as_ref()?;
         let shared = kept.shared.reports_by_file()?;
         // Marks made in no judgment belong to no file, so the run keeps no state.
@@ -1064,12 +1089,18 @@ impl<'a> Captured<'a> {
             .collect();
         let state = RunState {
             files: Vec::new(),
+            decls: String::new(),
             shared,
             shared_marks: marked.shared,
             unmatched: found.unmatched_entries.as_deref().map(Cow::Borrowed),
             library: library_reads(indexed.project.env.kb.environment.as_deref()),
         };
-        Some(Self { files, state, new })
+        Some(Self {
+            files,
+            decls: Kept::Written(decls),
+            state,
+            new,
+        })
     }
 
     /// Write the entries of the files that are not in `folder` yet, then the state naming them
@@ -1079,6 +1110,7 @@ impl<'a> Captured<'a> {
     fn write(self, folder: &Path, max_bytes: u64) -> Option<(String, Vec<String>)> {
         let Self {
             files,
+            decls,
             state,
             new: before,
         } = self;
@@ -1088,8 +1120,11 @@ impl<'a> Captured<'a> {
             checks.insert(file.path.clone(), file.check);
             entries.push((file.path, file.glance, file.entry));
         }
-        let WrittenEntries { files, new } = write_entries(folder, entries, max_bytes)?;
-        let names = files.iter().map(|(_, _, name)| name.clone()).collect();
+        let WrittenEntries { files, decls, new } =
+            write_entries(folder, entries, decls, max_bytes)?;
+        let names = (files.iter().map(|(_, _, name)| name.clone()))
+            .chain([decls.clone()])
+            .collect();
         let files: Option<Vec<FileAt<'a>>> = (files.into_iter())
             .map(|(path, glance, entry)| {
                 let check = checks.remove(&path)?;
@@ -1103,6 +1138,7 @@ impl<'a> Captured<'a> {
             .collect();
         let state = RunState {
             files: files?,
+            decls,
             ..state
         };
         let state = write_entry(folder, &encode(&state)?).ok()?;
@@ -1194,7 +1230,8 @@ impl Cache {
     /// entries cannot be written: the run then keeps no state.
     pub(crate) fn write_entries(&self, indexed: &Indexed, key: &Key) -> Option<WrittenEntries> {
         let files = entries_of(indexed, key)?;
-        write_entries(&self.made_folder().ok()?, files, MAX_BYTES)
+        let decls = Kept::New(Cow::Borrowed(indexed.kept.as_ref()?.derived.as_ref()?));
+        write_entries(&self.made_folder().ok()?, files, decls, MAX_BYTES)
     }
 
     /// Write `result`, what the run made of the analysis of a project with the file `errors`,
@@ -1608,9 +1645,10 @@ mod tests {
         tracer.trace_simple_type::<Manifest>().unwrap();
         tracer.trace_simple_type::<Pack<Findings>>().unwrap();
         // A summary cannot be traced here: a test of a summary's facts is stored untagged
-        // (`deserialize_any`), and its declarations, as those of pass 1, hold enums of private
-        // modules. The entry is traced around them, and the run key, which holds the
-        // executable, keeps them from being read by another build.
+        // (`deserialize_any`), and its declarations, as those of pass 1 and the indexes derived
+        // from them ([`RunState::decls`]), hold enums of private modules. The entry is traced
+        // around them, and the run key, which holds the executable, keeps them from being read
+        // by another build.
         #[derive(Deserialize)]
         struct UntracedSummary;
         #[derive(Deserialize)]
@@ -1638,6 +1676,10 @@ mod tests {
         tracer
             .trace_simple_type::<heki_diagnostics::ReadAccess>()
             .unwrap();
+        tracer
+            .trace_simple_type::<heki_ast::text::stored::StoredText>()
+            .unwrap();
+        tracer.trace_simple_type::<heki_ast::text::Piece>().unwrap();
         let registry = tracer.registry().unwrap();
         serde_json::to_string(&registry).unwrap()
     }
@@ -2012,14 +2054,32 @@ mod tests {
             &folder.0,
             "[pytest]\npython_files = check_*.py\ntestpaths = tests\n",
         );
-        let mut keys = cfg.clone();
-        let loaded = Loaded::take(&mut keys);
-        assert_ne!(cfg, keys, "the project fills no field serde skips");
-        let read_back: HekiConfig =
-            serde_json::from_value(serde_json::to_value(&keys).unwrap()).unwrap();
+        let loaded = Loaded::of(&cfg);
+        let mut read_back: HekiConfig =
+            serde_json::from_value(serde_json::to_value(&cfg).unwrap()).unwrap();
+        assert_ne!(read_back, cfg, "the project fills no field serde skips");
+        // The fields `Loaded` holds, put back into what the serialized form gave.
+        let Loaded {
+            src_places,
+            sources,
+            requires_python,
+            project_name,
+            workspaces,
+            declared,
+            build,
+            test_files,
+        } = &loaded;
+        read_back.src_places = src_places.to_vec();
+        read_back.sources = (*sources).clone();
+        read_back.requires_python = **requires_python;
+        read_back.project_name = (*project_name).clone();
+        read_back.workspaces = workspaces.to_vec();
+        read_back.declared = (*declared).clone();
+        read_back.build = (*build).clone();
+        read_back.test_files = (*test_files).clone();
         assert_eq!(
-            read_back, keys,
-            "the load fills a field serde skips that `Loaded` does not take"
+            read_back, cfg,
+            "the load fills a field serde skips that `Loaded` does not hold"
         );
         assert_eq!(config_inputs(&cfg), config_inputs(&cfg.clone()));
         let other = [
@@ -2387,7 +2447,9 @@ def run(points: list[Point], *args: int, **kwargs: str) -> dict[str, int]:
         let read: FileEntryOf<'_> = decode(&body).unwrap();
         assert_eq!(read.summary_reads, Reads::Unknown);
         assert!(read.summary.into_summary() == summaries[0]);
+        let derived = heki_effect::DeclPasses::of_passes([], &FxHashMap::default()).derived();
         let captured = || Captured {
+            decls: Kept::New(Cow::Borrowed(&derived)),
             files: (summaries.iter())
                 .map(|s| CapturedFile {
                     path: s.path.clone(),
@@ -2403,6 +2465,7 @@ def run(points: list[Point], *args: int, **kwargs: str) -> dict[str, int]:
                 .collect(),
             state: RunState {
                 files: Vec::new(),
+                decls: String::new(),
                 shared: Vec::new(),
                 shared_marks: Vec::new(),
                 unmatched: None,
@@ -2421,13 +2484,17 @@ def run(points: list[Point], *args: int, **kwargs: str) -> dict[str, int]:
             assert!(!entry_path(&folder.0, name).exists(), "{name}");
         }
         let (state, files) = captured().write(&folder.0, MAX_BYTES).unwrap();
-        assert_eq!(files.len(), 2);
+        assert_eq!(files.len(), 3);
         for name in &names {
             assert!(entry_path(&folder.0, name).exists(), "{name}");
         }
         let state: RunState<'_> = decode(&read_entry(&folder.0, &state).unwrap()).unwrap();
         let named: Vec<&str> = state.files.iter().map(|f| f.entry.as_str()).collect();
-        assert_eq!(named, files);
+        assert_eq!(named, files[..2]);
+        // The indexes the declarations derive are an entry of their own.
+        assert_eq!(state.decls, files[2]);
+        let decls: DerivedPasses = decode(&read_entry(&folder.0, &state.decls).unwrap()).unwrap();
+        assert!(decls == derived);
         assert!(state.files.iter().all(|f| f.check.marks == [1]));
     }
 

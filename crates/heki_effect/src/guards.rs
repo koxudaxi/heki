@@ -2,7 +2,8 @@
 //! effect not happen although the code reaching it runs.
 //!
 //! - **Input guards**: tests of the function's own inputs that dominate an effect, `if cache:`,
-//!   `if x is None:`, `isinstance(x, T)`, `hasattr(x, "write")` (also inside `and` / `or` /
+//!   `if x is None:`, `isinstance(x, T)`, `hasattr(x, "write")`, a comparison with literals
+//!   (`x == "a"`, `x in ("a", "b")`) (also inside `and` / `or` /
 //!   `not`, early returns, and conditional expressions), on a parameter or on an attribute of
 //!   one that the function never assigns. A test of a value a phi merges (`buf = StringIO()`
 //!   when `buf is None`, then `isinstance(buf, str)`) is read along each edge into the phi:
@@ -19,7 +20,8 @@
 //!   ([`lazy_init_branches`]). A `functools.cached_property` getter is one as a whole
 //!   ([`kept_per`]), a module global set the same way is set once per process, and a
 //!   local variable a loop carries (`if conn is None: conn = connect()`, or a first-iteration
-//!   flag) once per run of the loop. The keyed form is an item of a container held by an
+//!   flag) once per run of the loop, also one a nested function sets (`nonlocal`) where that
+//!   function is only called outside the loop. The keyed form is an item of a container held by an
 //!   attribute or a module global, made where a lookup of a key misses and stored there on
 //!   every way on ([`keyed_tests`]), once per holder and key; a function a `functools` cache
 //!   keeps is one as a whole, once per distinct arguments. A loop that drops what one of them
@@ -222,7 +224,48 @@ pub(crate) fn fact_outcome(fact: &ArgFact, test: &GuardTest, of_param: bool) -> 
             None
         }
         GuardTest::Value(t) => t.outcome(fact),
+        GuardTest::Equals(literals) => {
+            let c = ConstArg::of_fact(fact)?;
+            match &fact.literal {
+                Some(value) => equal_to_one(value, literals),
+                None => c.decide(test),
+            }
+        }
         _ => ConstArg::of_fact(fact)?.decide(test),
+    }
+}
+
+/// Whether the constant `value` equals one of `literals` as `==` compares them: strings by
+/// their text, numbers by their value (`True == 1`). A float with a fraction is not compared.
+fn equal_to_one(value: &LiteralValue, literals: &[LiteralValue]) -> Option<bool> {
+    let value = EqualityKey::of(value)?;
+    let mut found = false;
+    for literal in literals {
+        found |= EqualityKey::of(literal)? == value;
+    }
+    Some(found)
+}
+
+/// What `==` compares of a literal: the text of a string, the value of a number.
+#[derive(PartialEq)]
+enum EqualityKey<'l> {
+    Text(&'l str),
+    Number(i64),
+}
+
+impl<'l> EqualityKey<'l> {
+    /// The key of `literal`; none for a float with a fraction or past the integers a float
+    /// holds exactly.
+    fn of(literal: &'l LiteralValue) -> Option<Self> {
+        const EXACT: f64 = 9_007_199_254_740_992.0;
+        match literal {
+            LiteralValue::Str(text) => Some(Self::Text(text)),
+            LiteralValue::Bool(b) => Some(Self::Number(i64::from(*b))),
+            LiteralValue::Int(n) => Some(Self::Number(*n)),
+            LiteralValue::Float(f) => {
+                (f.fract() == 0.0 && f.abs() <= EXACT).then_some(Self::Number(*f as i64))
+            }
+        }
     }
 }
 
@@ -388,6 +431,8 @@ impl ConstClass {
             GuardTest::Truthy => matches!(self, Self::StringIo | Self::BytesIo).then_some(true),
             GuardTest::IsNone => Some(self == Self::None),
             GuardTest::IsInstance(t) => self.is_instance(&t.classes),
+            // `None` equals no literal: a value of another class needs its constant.
+            GuardTest::Equals(_) => (self == Self::None).then_some(false),
             GuardTest::HasAttr(_) | GuardTest::Value(_) => self.has_attr(test.attr()?),
         }
     }
@@ -1463,6 +1508,9 @@ pub(crate) struct GuardInputs<'f, 'a> {
     pub stored_attrs: &'f [&'a str],
     /// The inputs (`(param, attr)`) whose object the function changes in place somewhere.
     pub changed_inputs: &'f FxHashSet<(u8, Option<String>)>,
+    /// The variables read from their cell that nested scopes store in only through calls of
+    /// functions this one makes, with the values holding those functions.
+    pub cell_stores: &'f FxHashMap<&'a str, Vec<VarId>>,
     /// Instances the function constructs (copies and agreeing phis included).
     pub fresh: &'f FxHashSet<VarId>,
     /// The block and phi defining each phi variable (built on first use).
@@ -2593,6 +2641,12 @@ fn local_regions(
     let def = |v: &VarId| cx.def(*v);
     let merging = |v: &VarId| {
         let p = cx.shape.copy_root(*v);
+        // A variable a nested scope stores in is read from its cell, which holds what the
+        // function binds and what those stores put there ([`cell_store_calls`]).
+        if let Some(InstKind::LoadCell { name, .. }) = cx.def(p) {
+            let name = name.as_str();
+            return cx.cell_stores.contains_key(name).then_some((p, name));
+        }
         cx.phi(p)?;
         Some((p, f.var_name(p)?))
     };
@@ -2623,9 +2677,19 @@ fn local_regions(
         }
         let blocks = dominated(cx.shape, t.init, cells);
         let set_here = |v: VarId| def_block.get(&v).is_some_and(|b| blocks[b.0 as usize]);
+        // A call of a nested function storing in the tested cell inside the loop may unset it.
+        let stores = match cx.def(t.subject.0) {
+            Some(InstKind::LoadCell { .. }) => Some(cell_store_calls(cx, name)),
+            _ => None,
+        };
+        let stored_in = |lp: &NaturalLoop| {
+            stores.as_ref().is_some_and(|calls| {
+                (calls.as_ref()).is_none_or(|calls| calls.iter().any(|b| cx.shape.in_body(lp, *b)))
+            })
+        };
         let mut carried = 0;
         for lp in f.loops.iter().filter(|lp| cx.shape.in_body(lp, t.test)) {
-            if stays_set(cx, classes, &t, lp, &set_here, cells) {
+            if !stored_in(lp) && stays_set(cx, classes, &t, lp, &set_here, cells) {
                 carried |= loop_bit(lp);
             }
         }
@@ -2639,6 +2703,46 @@ fn local_regions(
         }
     }
     out
+}
+
+/// The blocks calling the functions that alone store in the variable `name`
+/// ([`GuardInputs::cell_stores`]): their calls run the stores. `None` when one of those functions
+/// is used otherwise (handed on, stored, merged with another value, or held in a variable a
+/// nested scope reads), as it may then be called anywhere.
+fn cell_store_calls(cx: &GuardInputs<'_, '_>, name: &str) -> Option<Vec<BlockId>> {
+    let f = cx.f;
+    let functions = aliases_of(f, cx.cell_stores.get(name)?.iter().copied());
+    let captured = |v: &VarId| {
+        f.var_name(*v)
+            .is_some_and(|n| f.captured_vars.iter().any(|c| c == n))
+    };
+    if functions.iter().any(captured) {
+        return None;
+    }
+    let mut calls = Vec::new();
+    for bb in &f.blocks {
+        let merged = (bb.phis.iter()).any(|p| {
+            !functions.contains(&p.dst) && p.incoming.iter().any(|(_, v)| functions.contains(v))
+        });
+        if merged {
+            return None;
+        }
+        for inst in &bb.insts {
+            let used = (inst.kind.operands().iter())
+                .filter(|v| functions.contains(v))
+                .count();
+            match &inst.kind {
+                _ if used == 0 => {}
+                InstKind::Copy { dst, .. } if functions.contains(dst) => {}
+                InstKind::Call {
+                    callee_var: Some(c),
+                    ..
+                } if used == 1 && functions.contains(c) => calls.push(bb.id),
+                _ => return None,
+            }
+        }
+    }
+    Some(calls)
 }
 
 /// Whether the tested local takes the other branch of `t` in every iteration of `lp` after the
@@ -2658,7 +2762,22 @@ fn stays_set(
 ) -> bool {
     let inside: FxHashSet<BlockId> = lp.body.iter().copied().collect();
     let mut seen = FxHashSet::default();
-    let mut stack = vec![t.subject.0];
+    let mut stack = match cx.def(t.subject.0) {
+        // A cell holds the last value the function bound to the variable: in an iteration
+        // after the first, one of the bindings inside the loop.
+        Some(InstKind::LoadCell { name, .. }) => (lp.body.iter())
+            .flat_map(|b| &cx.f.block(*b).insts)
+            .filter(|i| {
+                !matches!(
+                    i.kind,
+                    InstKind::LoadName { .. } | InstKind::LoadCell { .. }
+                )
+            })
+            .filter_map(|i| i.kind.dst())
+            .filter(|d| cx.f.var_name(*d) == Some(name.as_str()))
+            .collect(),
+        _ => vec![t.subject.0],
+    };
     let kept = 'walk: {
         while let Some(v) = stack.pop() {
             if !seen.insert(v) {
@@ -3178,6 +3297,7 @@ impl<'c, 'f, 'a> Facts<'c, 'f, 'a> {
         let mut seen = FxHashSet::default();
         let mut merged = Vec::new();
         let mut done_tests = Vec::new();
+        let mut equalities = Vec::new();
         while let Some(v) = stack.pop() {
             if !seen.insert(v) {
                 continue;
@@ -3190,6 +3310,8 @@ impl<'c, 'f, 'a> Facts<'c, 'f, 'a> {
                 self.test_of.insert(v, (atom, polarity));
             } else if let Some(test) = self.phi_test(v) {
                 self.phi_tests.insert(v, test);
+            } else if let Some(test) = self.equality_test(v) {
+                equalities.push((v, test));
             }
             match cx.def(v) {
                 Some(InstKind::Copy { src, .. })
@@ -3208,6 +3330,7 @@ impl<'c, 'f, 'a> Facts<'c, 'f, 'a> {
                 }
             }
         }
+        self.intern_equalities(equalities, &merged, &done_tests);
         let first = u32::try_from(self.tests.len()).unwrap_or(u32::MAX);
         for w in merged {
             let next = first.saturating_add(u32::try_from(self.merged.len()).unwrap_or(u32::MAX));
@@ -3231,6 +3354,79 @@ impl<'c, 'f, 'a> Facts<'c, 'f, 'a> {
                 }
             }
         }
+    }
+
+    /// Intern the equality tests `equalities` ([`Self::equality_test`]) while an atom is left
+    /// for every other test, every merge and every future: atoms past [`ATOMS`] are not tracked,
+    /// and a function comparing an input with many literals keeps the facts it has without them.
+    fn intern_equalities(
+        &mut self,
+        equalities: Vec<(VarId, (GuardSubject, GuardTest, bool))>,
+        merged: &[VarId],
+        done_tests: &[(VarId, FutureKey)],
+    ) {
+        if equalities.is_empty() {
+            return;
+        }
+        let cx = self.cx;
+        let merges: FxHashSet<VarId> = merged.iter().copied().collect();
+        let futures: FxHashSet<FutureKey> = (done_tests.iter().map(|(_, f)| f.clone()))
+            .chain(
+                cx.f.blocks
+                    .iter()
+                    .flat_map(|b| &b.insts)
+                    .filter_map(|i| finished_by(cx, &i.kind)),
+            )
+            .collect();
+        let limit = (ATOMS as usize).saturating_sub(merges.len() + futures.len());
+        for (v, (subject, test, polarity)) in equalities {
+            let key = (subject, test);
+            if self.tests.len() < limit || self.tests.contains(&key) {
+                let atom = self.intern(key.0, key.1);
+                self.test_of.insert(v, (atom, polarity));
+            }
+        }
+    }
+
+    /// The test `v` makes of an input with literals, as [`GuardTest::Equals`]: `x == "a"` or
+    /// `x != "a"` (either operand the literal), `x in ("a", "b")` or `not in` with a tuple, list
+    /// or set display of literals, and the outcome its truthiness means. `in` compares the
+    /// items with `==`.
+    fn equality_test(&self, v: VarId) -> Option<(GuardSubject, GuardTest, bool)> {
+        let cx = self.cx;
+        let InstKind::Compare { op, lhs, rhs, .. } = cx.def(v)? else {
+            return None;
+        };
+        let literal = |w: &VarId| match cx.def(*w)? {
+            InstKind::Const { literal, .. } => crate::resolver::literal_value(literal),
+            _ => None,
+        };
+        let (value, mut literals, holds) = match op {
+            CompareOpKind::Eq | CompareOpKind::NotEq => {
+                let (value, l) = match (literal(lhs), literal(rhs)) {
+                    (None, Some(l)) => (*lhs, l),
+                    (Some(l), None) => (*rhs, l),
+                    _ => return None,
+                };
+                (value, vec![l], *op == CompareOpKind::Eq)
+            }
+            CompareOpKind::In | CompareOpKind::NotIn => {
+                let InstKind::AllocBuiltin {
+                    kind: BuiltinKind::Tuple | BuiltinKind::List | BuiltinKind::Set,
+                    elems,
+                    ..
+                } = cx.def(*rhs)?
+                else {
+                    return None;
+                };
+                let literals = elems.iter().map(literal).collect::<Option<Vec<_>>>()?;
+                (*lhs, literals, *op == CompareOpKind::In)
+            }
+            _ => return None,
+        };
+        literals.sort();
+        literals.dedup();
+        Some((cx.entry_subject(value)?, GuardTest::Equals(literals), holds))
     }
 
     /// The atom of `future`, interned.

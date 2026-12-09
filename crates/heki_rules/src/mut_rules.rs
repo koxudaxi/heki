@@ -1587,12 +1587,12 @@ pub(crate) struct ClassMembers<'a> {
 }
 
 impl<'a> ClassMembers<'a> {
-    pub(crate) fn new(cx: &CheckContext<'a>) -> Self {
+    pub(crate) fn new(index: &'a ProjectIndex) -> Self {
         let mut out = Self {
             written: FxHashMap::default(),
             computed: FxHashSet::default(),
         };
-        for name in class_member_names(cx.index) {
+        for name in class_member_names(index) {
             match name {
                 MemberName::Written(class, attr) => {
                     (out.written.entry(class).or_default()).insert(attr);
@@ -1606,25 +1606,38 @@ impl<'a> ClassMembers<'a> {
     }
 
     /// The names the classes of `family` (fqn) have from project code.
-    pub(crate) fn of_family<'f>(
+    pub(crate) fn of_family<'d, 'f>(
         &self,
-        cx: &CheckContext<'a>,
+        decls: &'d ProjectDecls,
         family: impl Iterator<Item = &'f str>,
-    ) -> FamilyMembers<'a> {
+    ) -> FamilyMembers<'d>
+    where
+        'a: 'd,
+    {
         let mut names = FxHashSet::default();
         let mut any = false;
         let mut seen: FxHashSet<String> = FxHashSet::default();
         for class in family {
-            for c in std::iter::once(class.to_owned()).chain(cx.decls.ancestors_of(class)) {
+            for c in std::iter::once(class.to_owned()).chain(decls.ancestors_of(class)) {
                 if !seen.insert(c.clone()) {
                     continue;
                 }
-                any |= self.computed.contains(c.as_str()) || cx.decls.adds_unnamed_attrs(&c);
-                names.extend(cx.decls.declared_names(&c));
-                names.extend(self.written.get(c.as_str()).into_iter().flatten().copied());
+                any |= self.computed.contains(c.as_str()) || decls.adds_unnamed_attrs(&c);
+                names.extend(self.own_names(decls, &c));
             }
         }
         FamilyMembers { names, any }
+    }
+
+    /// The names the project class `class` (fqn) has itself, not from a base: those it declares
+    /// and those the code writes on objects typed with it.
+    pub(crate) fn own_names<'d>(&self, decls: &'d ProjectDecls, class: &str) -> Vec<&'d str>
+    where
+        'a: 'd,
+    {
+        let mut names = decls.declared_names(class);
+        names.extend(self.written.get(class).into_iter().flatten().copied());
+        names
     }
 }
 
@@ -1636,13 +1649,24 @@ pub(crate) struct FamilyMembers<'a> {
     any: bool,
 }
 
-impl FamilyMembers<'_> {
+impl<'a> FamilyMembers<'a> {
     /// Whether the family may have the member `attr`, as written in its class or as the class
     /// holds it (`_Parser__run`).
     pub(crate) fn has(&self, attr: &str) -> bool {
         self.any
             || self.names.contains(attr)
             || mangling::unmangled(attr).any(|(_, written)| self.names.contains(written))
+    }
+
+    /// Whether some class of the family may have any member: a glob target on it matches every
+    /// name of its form on an object of unknown class.
+    pub(crate) fn is_open(&self) -> bool {
+        self.any
+    }
+
+    /// The names the family has from project code, its classes' bases' included.
+    pub(crate) fn names(&self) -> impl Iterator<Item = &'a str> + '_ {
+        self.names.iter().copied()
     }
 }
 
@@ -4318,7 +4342,7 @@ fn write_of(site: &TypedFieldWriteSite) -> WriteOf<'_> {
     (
         &site.attr,
         site.kind,
-        site.span,
+        site.place.span,
         &site.via_chain,
         site.obj_params,
     )
@@ -4861,7 +4885,7 @@ fn universe_initializer_write<'c>(
         && initializes_itself(cx, owner, universe, site.obj_params)
         && !named.lists_attr(&site.class_qualname, &site.attr)
     {
-        let at = (unit.input.path.as_path(), owner, site.span);
+        let at = (unit.input.path.as_path(), owner, site.place.span);
         let how = "in its own initializer";
         add_universe_declaration(
             cx,
@@ -5327,7 +5351,7 @@ pub(crate) fn mut201(
                 FxHashMap::default()
             };
             for site in &s.typed_field_write_sites {
-                let span = site.via_chain.first().map_or(site.span, |h| h.span);
+                let span = site.via_chain.first().map_or(site.place.span, |h| h.span);
                 let owner = cx.index.owner_at(key, span);
                 let declared = universe_initializer_write(
                     cx,
@@ -5502,7 +5526,7 @@ pub(crate) fn mut201(
                             &judged,
                             span,
                             (r, name),
-                            (writer, site.span),
+                            (writer, site.place.span),
                             rule.note.as_deref().or(hold.as_deref()),
                             || {
                                 let via = site

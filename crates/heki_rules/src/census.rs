@@ -3,7 +3,8 @@
 //! initializers writing it, and the functions reading it; per project class, the modules using
 //! it; per project module, its functions, those reaching a blocking effect, and those reaching
 //! code heki does not see ([`ProjectIndex::reaching_blind_spots`]). Each module also lists its
-//! functions reaching a read of the environment.
+//! functions reaching a read of the environment, and the writers give each class's methods that
+//! change their object ([`Census::mutators`]).
 //!
 //! The sites are each function's own typed read and write sites, which every local summary keeps
 //! for every project class whatever the contracts, so the census is a pass over the index and
@@ -226,6 +227,40 @@ impl<'i> Census<'i> {
         }
     }
 
+    /// Per project class, fully qualified, the methods defined on it that change their object
+    /// once it is constructed, sorted: each writes an attribute of the class through its own
+    /// receiver (`self.items.append(x)`, `self.state = s`) outside the initialization of its
+    /// instance. A special method (`__setitem__`) runs without a call naming it, and a method a
+    /// decorator replaces (a property, a setter), a class method and a static method change no
+    /// object a call is made on: none of them is one. `decls` are the project's declarations.
+    pub fn mutators(&self, decls: &ProjectDecls) -> BTreeMap<&'i str, Vec<&'i FuncKey>> {
+        let mut out: BTreeMap<&str, Vec<&FuncKey>> = BTreeMap::new();
+        for a in &self.attributes {
+            for w in a
+                .writers
+                .iter()
+                .filter(|w| w.accesses.own_receiver && !w.fresh)
+            {
+                let method = w.accesses.function;
+                let (class, name) = method.qualname.rsplit_once('.').unwrap_or_default();
+                let defined_on = (a.class.strip_prefix(method.module.as_str()))
+                    .and_then(|rest| rest.strip_prefix('.'));
+                let special = name.starts_with("__") && name.ends_with("__");
+                let called = decls.function_decl(method).is_some_and(|d| {
+                    binds_receiver(d) && !d.is_classmethod && !d.is_property && d.called_as_defined
+                });
+                if defined_on == Some(class) && !special && called {
+                    out.entry(a.class).or_default().push(method);
+                }
+            }
+        }
+        for methods in out.values_mut() {
+            methods.sort_unstable();
+            methods.dedup();
+        }
+        out
+    }
+
     /// The counts over the whole project.
     pub fn totals(&self) -> CensusTotals {
         let sites = |a: &[Accesses<'_>]| a.iter().map(|a| a.sites).sum::<usize>();
@@ -275,9 +310,9 @@ fn gather<'i>(
         let gathered = attributes.entry((class, site.attr.as_str())).or_default();
         if initializes_own_instance(function, local, class, site.obj_params) {
             match gathered.initializers.get_mut(function) {
-                Some(a) => add(a, site.span, site.obj_params),
+                Some(a) => add(a, site.place.span, site.obj_params),
                 None => {
-                    let first = access(function, site.span, site.obj_params);
+                    let first = access(function, site.place.span, site.obj_params);
                     gathered.initializers.insert(function, first);
                 }
             }
@@ -286,10 +321,10 @@ fn gather<'i>(
         // A local summary holds no `IndirectHelper` site: propagation makes those.
         let rebinds = site.kind.rebinds();
         let in_place = !rebinds;
-        let owner = index.owner_at(function, site.span);
+        let owner = index.owner_at(function, site.place.span);
         match gathered.writers.get_mut(owner) {
             Some(w) => {
-                add(&mut w.accesses, site.span, site.obj_params);
+                add(&mut w.accesses, site.place.span, site.obj_params);
                 w.rebinds |= rebinds;
                 w.in_place |= in_place;
                 w.fresh &= site.fresh;
@@ -298,7 +333,7 @@ fn gather<'i>(
                 gathered.writers.insert(
                     owner,
                     Writes {
-                        accesses: access(owner, site.span, site.obj_params),
+                        accesses: access(owner, site.place.span, site.obj_params),
                         rebinds,
                         in_place,
                         fresh: site.fresh,

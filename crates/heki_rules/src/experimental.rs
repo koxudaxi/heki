@@ -186,16 +186,6 @@ pub const EXPERIMENTAL_FEATURES: &[ExperimentalFeature] = &[
         tracking: None,
     },
     ExperimentalFeature {
-        id: "rule.IMP301",
-        kind: ExperimentalKind::Rule,
-        target: "IMP301",
-        since: "0.3.0",
-        reason: "It is new: every report rests on established premises only, but its reports are \
-            heuristic until a review of its reports on real code bases certifies its claim, and \
-            which distributions provide a module can still change.",
-        tracking: None,
-    },
-    ExperimentalFeature {
         id: "rule.IMP302",
         kind: ExperimentalKind::Rule,
         target: "IMP302",

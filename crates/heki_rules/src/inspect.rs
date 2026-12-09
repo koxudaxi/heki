@@ -339,10 +339,10 @@ pub fn resolve_line(unit: &ModuleUnit<'_>, line: u32) -> FuncKey {
 
 /// The first and last line of a function's definition, decorators included.
 fn lines_of(unit: &ModuleUnit<'_>, f: &IrFunction) -> (u32, u32) {
+    let lines = unit.placing_lines();
     (
-        unit.lines.line(f.span.start),
-        unit.lines
-            .line(f.span.end.saturating_sub(1).max(f.span.start)),
+        lines.line(f.span.start),
+        lines.line(f.span.end.saturating_sub(1).max(f.span.start)),
     )
 }
 
@@ -676,13 +676,17 @@ pub struct GuardInfo {
     pub param: String,
     /// The attribute of the parameter the test is about; none for the parameter itself.
     pub attr: Option<String>,
-    /// `truthy`, `is_none`, `isinstance`, `hasattr`, or `catalog`.
-    #[schemars(extend("enum" = ["truthy", "is_none", "isinstance", "hasattr", "catalog"]))]
+    /// `truthy`, `is_none`, `isinstance`, `hasattr`, `equals`, or `catalog`.
+    #[schemars(extend("enum" = ["truthy", "is_none", "isinstance", "hasattr", "equals", "catalog"]))]
     pub test: &'static str,
     /// `isinstance`: the classes tested.
     pub classes: Vec<String>,
     /// `hasattr`: the attribute tested.
     pub has: Option<String>,
+    /// `equals`: the literals the value is compared with (`==`, or `in` a display of them).
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    #[schemars(extend("items" = {"type": ["boolean", "number", "string"]}))]
+    pub values: Vec<serde_json::Value>,
     /// Whether the effect happens when the test holds.
     pub holds: bool,
 }
@@ -1536,6 +1540,7 @@ fn effects(b: &Builder<'_, '_>, s: &EffectSummary, params: &[String]) -> Vec<Eff
                             GuardTest::IsNone => "is_none",
                             GuardTest::IsInstance(_) => "isinstance",
                             GuardTest::HasAttr(_) => "hasattr",
+                            GuardTest::Equals(_) => "equals",
                             GuardTest::Value(_) => "catalog",
                         },
                         classes: match &g.test {
@@ -1543,6 +1548,12 @@ fn effects(b: &Builder<'_, '_>, s: &EffectSummary, params: &[String]) -> Vec<Eff
                             _ => Vec::new(),
                         },
                         has: g.test.attr().map(str::to_owned),
+                        values: match &g.test {
+                            GuardTest::Equals(literals) => {
+                                literals.iter().map(literal_json).collect()
+                            }
+                            _ => Vec::new(),
+                        },
                         holds: g.holds,
                     })
                     .collect(),
@@ -1587,7 +1598,7 @@ fn effects(b: &Builder<'_, '_>, s: &EffectSummary, params: &[String]) -> Vec<Eff
 
 /// The write statement a typed write site stands for: its span in the function that writes.
 fn write_of(t: &TypedFieldWriteSite) -> (Span, Option<&str>) {
-    (t.span, t.via_chain.last().map(|h| h.callee.as_str()))
+    (t.place.span, t.via_chain.last().map(|h| h.callee.as_str()))
 }
 
 fn changes(
@@ -1908,6 +1919,16 @@ fn returns(b: &Builder<'_, '_>, s: &EffectSummary, params: &[String]) -> Returns
             .into_iter()
             .map(effect_name)
             .collect(),
+    }
+}
+
+/// A literal of an equality guard as the JSON value of the same kind.
+fn literal_json(literal: &heki_kb::LiteralValue) -> serde_json::Value {
+    match literal {
+        heki_kb::LiteralValue::Bool(b) => (*b).into(),
+        heki_kb::LiteralValue::Int(n) => (*n).into(),
+        heki_kb::LiteralValue::Float(f) => (*f).into(),
+        heki_kb::LiteralValue::Str(text) => text.as_str().into(),
     }
 }
 

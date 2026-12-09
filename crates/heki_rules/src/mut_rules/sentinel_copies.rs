@@ -529,7 +529,7 @@ fn sentinel_fix<'u>(
         .get(name)?;
     Some(vec![TextEdit {
         span,
-        replacement: format!("sentinel(\"{name}\")"),
+        replacement: format!("sentinel(\"{name}\")").into(),
     }])
 }
 

@@ -4659,7 +4659,7 @@
             "type": "array"
           },
           "default": {},
-          "description": "The distributions that may provide a module outside the project, by the module (it and\nthe modules below it): `IMP301` and `IMP302` take them instead of the catalog's and of\nthe distributions named like the module.",
+          "description": "The distributions that may provide a module outside the project, by the module (it and\nthe modules below it): `IMP302` takes them instead of the catalog's and of the\ndistributions named like the module.",
           "type": "object"
         }
       },

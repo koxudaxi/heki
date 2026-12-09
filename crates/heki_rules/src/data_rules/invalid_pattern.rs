@@ -30,7 +30,7 @@ pub(super) fn run(cx: &CheckContext<'_>, unit: &ModuleUnit<'_>, out: &mut Vec<Di
             .filter(|a| !a.target.contains('.') && !class_var(&a.target))
         {
             let start = a.span.start as usize;
-            let text = &unit.source[start..a.span.end as usize];
+            let text = &unit.analyzed_source()[start..a.span.end as usize];
             if !text.contains("pattern") {
                 continue;
             }

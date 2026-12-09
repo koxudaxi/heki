@@ -1,5 +1,5 @@
 //! `heki recommend` (experimental), contract candidates end to end: the `write-owners`,
-//! `read-owners`, and `effect-boundaries` entries it draws from the census, each kept only when
+//! `read-owners`, `call-owners`, and `effect-boundaries` entries it draws from the census, each kept only when
 //! a trial of its rules reports nothing, the blocks the kept ones merge into, the class patterns
 //! the pattern trial keeps or refuses, their confidence, the sites keeping them at
 //! `unresolved = "ignore"`, the candidates the trial rejects, what the configuration already
@@ -163,6 +163,50 @@ fn owners(name: &str) -> Project {
     p
 }
 
+/// A store owning the attributes of three classes, of which no other class has a name: `Cart`
+/// and `Base` (with a subclass) are dataclasses, which declare no `__init__`. `Order` has a
+/// writer outside the store, and `tags` is written on an object of unknown class.
+fn patterns(name: &str) -> Project {
+    let p = Project::new(name);
+    p.write("app/__init__.py", "")
+        .write(
+            "app/models.py",
+            "from dataclasses import dataclass, field\n\n\nclass Order:\n    \
+             def __init__(self, oid: int) -> None:\n        self.oid = oid\n        \
+             self.items: list[str] = []\n        self.status = \"new\"\n\n\n@dataclass\n\
+             class Cart:\n    tags: list[str] = field(default_factory=list)\n\n\n@dataclass\n\
+             class Base:\n    x: int = 0\n\n\nclass Sub(Base):\n    pass\n",
+        )
+        .write(
+            "app/store.py",
+            "from app.models import Base, Cart, Order, Sub\n\n\nclass Store:\n    \
+             def add_item(self, order: Order, item: str) -> None:\n        \
+             order.items.append(item)\n\n    \
+             def cart_tag(self, cart: Cart, tag: str) -> None:\n        \
+             cart.tags.append(tag)\n\n    def close(self, order: Order) -> None:\n        \
+             order.status = \"closed\"\n\n    def set_base(self, b: Base) -> None:\n        \
+             b.x = 1\n\n    def set_sub(self, s: Sub) -> None:\n        s.x = 2\n",
+        )
+        .write(
+            "app/views.py",
+            "from app.models import Base, Cart, Order, Sub\n\n\n\
+             def show(order: Order, cart: Cart, b: Base, s: Sub) -> str:\n    \
+             return f\"{order.oid} {order.items} {order.status} {cart.tags} {b.x} {s.x}\"\n",
+        )
+        .write(
+            "app/api.py",
+            "from app.models import Base, Cart, Order, Sub\n\n\n\
+             def summary(order: Order, cart: Cart, b: Base, s: Sub) -> list[object]:\n    \
+             return [order.oid, order.items, order.status, cart.tags, b.x, s.x]\n",
+        )
+        .write(
+            "app/admin.py",
+            "from app.models import Order\n\n\ndef force(order: Order) -> None:\n    \
+             order.status = \"forced\"\n\n\ndef retag(o) -> None:\n    o.tags = []\n",
+        );
+    p
+}
+
 /// A package with an `__init__.py`, a namespace package, a pure module, a module calling a
 /// library name the catalog lacks, one reaching `requests.get`, and tests.
 fn layers(name: &str) -> Project {
@@ -316,15 +360,16 @@ fn ownership_candidates_follow_the_census_and_the_trial() {
     let ignore_unresolved = json!("ignore");
     // Candidates with the same allowances are one block whatever their confidence, as medium as
     // the least of them; `Sub.x` is left out, the target on `Base` covers its subclasses. Every
-    // attribute of `Base` and `Cart` is the store's: the patterns name them.
+    // attribute of `Base` and `Cart` is the store's, but other classes have their names too
+    // (`__init__`, and `tags` of `Order`): no class pattern stands for their targets.
     assert_eq!(
         kept(&report),
         [
             (
                 s("write-owners"),
                 strings(&[
-                    "app.models:Base.*",
-                    "app.models:Cart.*",
+                    "app.models:Base.x",
+                    "app.models:Cart.tags",
                     "app.models:Order.items",
                     "app.models:Order.tags"
                 ]),
@@ -363,7 +408,7 @@ fn ownership_candidates_follow_the_census_and_the_trial() {
     assert_eq!(
         items["entry"],
         json!({"name": "attributes written by app.store:Store.*",
-               "targets": ["app.models:Base.*", "app.models:Cart.*", "app.models:Order.items",
+               "targets": ["app.models:Base.x", "app.models:Cart.tags", "app.models:Order.items",
                            "app.models:Order.tags"],
                "allowed-writers": ["app.store:Store.*"],
                "message": "only the functions of `app.store:Store.*` change these attributes \
@@ -372,6 +417,12 @@ fn ownership_candidates_follow_the_census_and_the_trial() {
                "unresolved": "ignore", "fail": true})
     );
     assert_eq!(items["candidates"], json!(4));
+    // `Order` and `Cart` both have `tags`: an access of it on an object of unknown class may be
+    // either's, so the block is medium whatever its trial.
+    assert_eq!(
+        (&items["shared_names"], &items["patterns"]),
+        (&json!(["tags"]), &json!([]))
+    );
     assert_eq!(
         items["evidence"],
         json!({
@@ -484,9 +535,11 @@ fn ownership_candidates_follow_the_census_and_the_trial() {
     let (_, out, _) = p.heki(&["recommend", "--ignore", "EFF201", "--all"]);
     let text = section(&out);
     for line in [
-        "  write-owners  app.models:Base.*, app.models:Cart.*, app.models:Order.items, ... (4 in \
-         all)  medium\n    written by 6 function(s), all in app.store (Store.add_item, \
-         Store.cart_tag, Store.clear, ...), changed in place; read in 2 other module(s)\n",
+        "  write-owners  app.models:Base.x, app.models:Cart.tags, app.models:Order.items, ... (4 \
+         in all)  medium\n    written by 6 function(s), all in app.store (Store.add_item, \
+         Store.cart_tag, Store.clear, ...), changed in place; read in 2 other module(s)\n    \
+         other classes of the project have tags too: heki cannot tell an access of it on an \
+         object of unknown class from one of theirs, so the entry sets unresolved = \"ignore\"\n",
         "    trial: MUT201 0, MUT205 1 (sites below), so unresolved = \"ignore\"\n",
         "  write-owners  app.models:Order.kind, app.models:Order.oid  high\n    written only \
          while their objects are constructed; read in 2 other module(s)\n",
@@ -514,7 +567,7 @@ fn ownership_candidates_follow_the_census_and_the_trial() {
     assert!(
         block.contains(
             "[[tool.heki.write-owners]]\nname = \"attributes written by app.store:Store.*\"\n\
-             targets = [\"app.models:Base.*\", \"app.models:Cart.*\", \"app.models:Order.items\", \
+             targets = [\"app.models:Base.x\", \"app.models:Cart.tags\", \"app.models:Order.items\", \
              \"app.models:Order.tags\"]\n\
              allowed-writers = [\"app.store:Store.*\"]\nmessage = \"only the functions of \
              `app.store:Store.*` change these attributes after their object is constructed: change \
@@ -527,18 +580,18 @@ fn ownership_candidates_follow_the_census_and_the_trial() {
 
 #[test]
 fn a_class_pattern_is_kept_only_after_its_trial() {
-    let p = owners("recommend_contract_patterns");
+    let p = patterns("recommend_contract_patterns");
     let report = recommend_json(&p, &["--ignore", "EFF201"]);
     assert_eq!(
         report["runs"],
         json!([{"label": "discovery"}, {"label": "contract-trial"},
                {"label": "pattern-trial"}, {"label": "verification"}])
     );
-    let patterns = |target: &str| candidate(&report, "write-owners", target)["patterns"].clone();
+    let tried = |target: &str| candidate(&report, "write-owners", target)["patterns"].clone();
     // The store writes every attribute of `Cart`: the pattern trial reports no write outside
     // it, and the block reports no access of unknown class, so the pattern replaces the target.
-    let tried = patterns("app.models:Cart.tags");
-    let cart = (tried.as_array().unwrap().iter())
+    let of_cart = tried("app.models:Cart.tags");
+    let cart = (of_cart.as_array().unwrap().iter())
         .find(|p| p["pattern"] == "app.models:Cart.*")
         .unwrap();
     assert_eq!(
@@ -557,7 +610,7 @@ fn a_class_pattern_is_kept_only_after_its_trial() {
     );
     // On an object of unknown class `Base.*` names only the names `Base` has: the untyped write
     // of `tags` is no write of it, so its trial reports nothing and the pattern is kept.
-    let base = &patterns("app.models:Base.x")[0];
+    let base = &tried("app.models:Base.x")[0];
     assert_eq!(
         (&base["pattern"], &base["kept"], &base["trial"]["reports"]),
         (
@@ -566,10 +619,22 @@ fn a_class_pattern_is_kept_only_after_its_trial() {
             &json!({"MUT201": 0, "MUT205": 0})
         )
     );
-    // `Order` has writers the store's block does not allow: no pattern is tried for it.
+    // `Order` has a writer the store's block does not allow (`force`): no pattern is tried for
+    // it, and the block keeps its target.
+    let block = candidate(&report, "write-owners", "app.models:Order.items");
+    let tried_patterns: Vec<&Value> = (block["patterns"].as_array().unwrap().iter())
+        .map(|p| &p["pattern"])
+        .collect();
     assert_eq!(
-        candidate(&report, "write-owners", "app.models:Order.kind")["patterns"],
-        json!([])
+        (&block["targets"], tried_patterns),
+        (
+            &json!([
+                "app.models:Base.*",
+                "app.models:Cart.*",
+                "app.models:Order.items"
+            ]),
+            vec![&json!("app.models:Base.*"), &json!("app.models:Cart.*")]
+        )
     );
     let (_, out, _) = p.heki(&["recommend", "--ignore", "EFF201"]);
     let text = section(&out);
@@ -610,7 +675,7 @@ fn a_class_pattern_is_kept_only_after_its_trial() {
 
 #[test]
 fn a_class_pattern_leaves_an_effect_boundary_its_scopes() {
-    let p = owners("recommend_contract_pattern_and_boundary");
+    let p = patterns("recommend_contract_pattern_and_boundary");
     p.write(
         "lib/a.py",
         "def one() -> int:\n    return 1\n\n\ndef two() -> int:\n    return 2\n",
@@ -643,6 +708,230 @@ fn a_class_pattern_leaves_an_effect_boundary_its_scopes() {
         "import time\n\n\nasync def three() -> None:\n    time.sleep(1)\n",
     );
     assert_eq!(forbidden(&p), ["lib/b.py"]);
+}
+
+#[test]
+fn a_private_pattern_leaves_dunder_names_out() {
+    let p = Project::new("recommend_private_pattern_dunders");
+    p.write("app/__init__.py", "")
+        .write(
+            "app/feed.py",
+            "class Feed:\n    def __init__(self) -> None:\n        self._items: list[str] = []\n        \
+             self._cursor = 0\n\n    def __iter__(self):\n        \
+             return iter(self._items[self._cursor :])\n\n    def __len__(self) -> int:\n        \
+             return len(self._items) - self._cursor\n",
+        )
+        .write(
+            "app/a.py",
+            "from app.feed import Feed\n\n\ndef first() -> list[str]:\n    return list(Feed())\n",
+        )
+        .write(
+            "app/b.py",
+            "from app.feed import Feed\n\n\ndef count() -> int:\n    return len(Feed())\n",
+        )
+        // A protocol method read on an object of unknown class.
+        .write(
+            "app/size.py",
+            "def size(o) -> int:\n    if hasattr(o, \"__len__\"):\n        return o.__len__()\n    \
+             return 0\n",
+        );
+    let report = recommend_json(&p, &["--ignore", "EFF201"]);
+    // The private names are an `_` and a character other than `_` first: `__len__` is no name
+    // the pattern names, so the read in `size` is no report of its trial.
+    let feed = candidate(&report, "read-owners", "app.feed:Feed._items");
+    assert_eq!(
+        (
+            &feed["targets"],
+            &feed["confidence"],
+            &feed["ready"],
+            &feed["patterns"][0]["trial"]["reports"]
+        ),
+        (
+            &json!(["app.feed:Feed._[!_]*"]),
+            &json!("high"),
+            &json!(true),
+            &json!({"MUT203": 0, "MUT206": 0})
+        )
+    );
+    // With the table, a read of a private name of `Feed` on an object of unknown class elsewhere
+    // is a report, and the protocol method is not.
+    p.write(
+        "pyproject.toml",
+        &applied(
+            "[project]\nname = \"t\"\n",
+            report["config_toml"].as_str().unwrap(),
+        ),
+    )
+    .write("app/peek.py", "def peek(o) -> int:\n    return o._cursor\n");
+    let reports: Vec<(String, String)> = (checked(&p, &[]).iter())
+        .filter(|d| ["MUT203", "MUT206"].contains(&d["rule_code"].as_str().unwrap()))
+        .map(|d| {
+            (
+                d["rule_code"].as_str().unwrap().to_owned(),
+                d["path"].as_str().unwrap().to_owned(),
+            )
+        })
+        .collect();
+    assert_eq!(reports, [(s("MUT206"), s("app/peek.py"))]);
+}
+
+#[test]
+fn a_class_that_may_have_any_member_gets_no_pattern() {
+    let p = Project::new("recommend_open_class_pattern");
+    let live = "class Live:\n    def __init__(self) -> None:\n        self._token = 1\n\n    \
+                def ping(self) -> int:\n        return self._token\n";
+    // `load` writes names computed at run time on the object: on an object of unknown class, a
+    // pattern on `Live` would name every private name, `_cookies` below included.
+    let load = "\n    def load(self, data: dict[str, int]) -> None:\n        \
+                for key, value in data.items():\n            setattr(self, key, value)\n";
+    p.write("app/__init__.py", "")
+        .write("app/live.py", &format!("{live}{load}"))
+        .write(
+            "app/a.py",
+            "from app.live import Live\n\n\ndef make() -> int:\n    return Live().ping()\n",
+        )
+        .write(
+            "app/b.py",
+            "from app.live import Live\n\n\ndef again() -> int:\n    return Live().ping()\n",
+        )
+        .write(
+            "app/c.py",
+            "def other(obj) -> object:\n    return obj._cookies\n",
+        );
+    let tried = |p: &Project| -> (Value, Value, Value) {
+        let report = recommend_json(p, &["--ignore", "EFF201"]);
+        let live = candidate(&report, "read-owners", "app.live:Live._token");
+        (
+            live["targets"].clone(),
+            live["ready"].clone(),
+            live["patterns"].clone(),
+        )
+    };
+    // The block lists the name, which does not depend on what else the class may have.
+    assert_eq!(
+        tried(&p),
+        (json!(["app.live:Live._token"]), json!(true), json!([]))
+    );
+    // Without `load`, the class has only the names its code gives it, and the pattern names them.
+    p.write("app/live.py", live);
+    let (targets, ready, patterns) = tried(&p);
+    assert_eq!(
+        (targets, ready, &patterns[0]["kept"]),
+        (json!(["app.live:Live._[!_]*"]), json!(true), &json!(true))
+    );
+}
+
+#[test]
+fn a_name_other_classes_have_makes_its_table_medium() {
+    let p = Project::new("recommend_shared_names");
+    let uses = "from app.cart import Cart\nfrom app.meter import Meter\nfrom app.order import Order\n\n\n\
+                def total() -> int:\n    return Cart().total() + Order().due() + Meter().ticks()\n";
+    p.write("app/__init__.py", "")
+        .write(
+            "app/cart.py",
+            "class Cart:\n    def __init__(self) -> None:\n        self._total = 0\n        \
+             self._lines: list[str] = []\n\n    def total(self) -> int:\n        \
+             return self._total + len(self._lines)\n",
+        )
+        .write(
+            "app/order.py",
+            "class Order:\n    def __init__(self) -> None:\n        self._total = 0\n\n    \
+             def due(self) -> int:\n        return self._total\n",
+        )
+        .write(
+            "app/meter.py",
+            "class Meter:\n    def __init__(self) -> None:\n        self._ticks = 0\n\n    \
+             def ticks(self) -> int:\n        return self._ticks\n",
+        )
+        .write("app/a.py", uses)
+        .write("app/b.py", uses);
+    let report = recommend_json(&p, &["--ignore", "EFF201"]);
+    let blocks: Vec<(Value, Value, Value, Value, Value)> = (report["contracts"].as_array())
+        .unwrap()
+        .iter()
+        .map(|c| {
+            (
+                c["targets"].clone(),
+                c["confidence"].clone(),
+                c["ready"].clone(),
+                c["entry"]["unresolved"].clone(),
+                c["shared_names"].clone(),
+            )
+        })
+        .collect();
+    // `Cart` and `Order` both have `_total`: a read of it on an object of unknown class may be
+    // either's, so their tables are medium, do not report such reads, and list their names. Only
+    // `Meter` gets a pattern.
+    assert_eq!(
+        blocks,
+        [
+            (
+                json!(["app.cart:Cart._lines", "app.cart:Cart._total"]),
+                json!("medium"),
+                json!(false),
+                json!("ignore"),
+                json!(["_total"])
+            ),
+            (
+                json!(["app.meter:Meter._[!_]*"]),
+                json!("high"),
+                json!(true),
+                json!("report"),
+                json!([])
+            ),
+            (
+                json!(["app.order:Order._total"]),
+                json!("medium"),
+                json!(false),
+                json!("ignore"),
+                json!(["_total"])
+            ),
+        ],
+        "{report:#}"
+    );
+    let (_, out, _) = p.heki(&["recommend", "--ignore", "EFF201"]);
+    let line = "  read-owners  app.order:Order._total  medium\n    read by 1 function(s), all in \
+                app.order (Order.due); the class is used in 2 other module(s)\n    other classes \
+                of the project have _total too: heki cannot tell an access of it on an object of \
+                unknown class from one of theirs, so the entry sets unresolved = \"ignore\"\n    \
+                trial: MUT203 0, MUT206 0 (unresolved = \"ignore\", as for every medium \
+                candidate)\n";
+    assert!(section(&out).contains(line), "{out}");
+    // With the tables, a read of `_total` on an object of unknown class is no report.
+    p.write(
+        "pyproject.toml",
+        &applied(
+            "[project]\nname = \"t\"\n",
+            report["config_toml"].as_str().unwrap(),
+        ),
+    )
+    .write("app/peek.py", "def peek(o) -> int:\n    return o._total\n");
+    let reports: Vec<Value> = (checked(&p, &[]).into_iter())
+        .filter(|d| ["MUT203", "MUT206"].contains(&d["rule_code"].as_str().unwrap()))
+        .collect();
+    assert_eq!(reports, Vec::<Value>::new());
+    // Past three names, the caveat counts the rest.
+    let q = Project::new("recommend_shared_names_counted");
+    let class = |name: &str, method: &str| {
+        format!(
+            "class {name}:\n    def __init__(self) -> None:\n        self._total = 0\n        \
+             self._lines = 0\n        self._tax = 0\n        self._fee = 0\n\n    \
+             def {method}(self) -> int:\n        \
+             return self._total + self._lines + self._tax + self._fee\n"
+        )
+    };
+    let uses = "from app.cart import Cart\nfrom app.order import Order\n\n\n\
+                def total() -> int:\n    return Cart().total() + Order().due()\n";
+    q.write("app/__init__.py", "")
+        .write("app/cart.py", &class("Cart", "total"))
+        .write("app/order.py", &class("Order", "due"))
+        .write("app/a.py", uses)
+        .write("app/b.py", uses);
+    let (_, out, _) = q.heki(&["recommend", "--ignore", "EFF201"]);
+    let line = "    other classes of the project have _fee, _lines, _tax and 1 more too: heki cannot \
+                tell an access of one of them on an object of unknown class from one of theirs, so \
+                the entry sets unresolved = \"ignore\"\n";
+    assert_eq!(section(&out).matches(line).count(), 2, "{out}");
 }
 
 #[test]
@@ -1139,7 +1428,9 @@ fn the_block_gives_the_reports_the_section_promised() {
             p.write(file, &merged);
             // No contract of the block reports.
             let after = checked(&p, &[]);
-            let contract_rules = ["MUT201", "MUT203", "MUT205", "MUT206", "EFF201"];
+            let contract_rules = [
+                "MUT201", "MUT203", "MUT204", "MUT205", "MUT206", "MUT207", "EFF201",
+            ];
             assert!(
                 after
                     .iter()
@@ -1727,7 +2018,10 @@ fn a_subclass_writing_through_its_own_receiver_is_of_the_class_family() {
     let private = candidate(&report, "read-owners", "app.base:Base._a");
     assert_eq!(
         (&private["targets"], &private["entry"]["allowed-readers"]),
-        (&json!(["app.base:Base._*"]), &json!(["app.base:Base.*"]))
+        (
+            &json!(["app.base:Base._[!_]*"]),
+            &json!(["app.base:Base.*"])
+        )
     );
     let (_, out, _) = p.heki(&["recommend"]);
     let text = section(&out);
@@ -1738,9 +2032,9 @@ fn a_subclass_writing_through_its_own_receiver_is_of_the_class_family() {
         "  write-owners  app.base:Base.marks  high\n    written by 2 function(s), only through \
          their own receiver (app.other.Other.mark, app.sub.Sub.add_twice), changed in place; \
          read in 2 other module(s)\n",
-        "  read-owners  app.base:Base._*  high\n",
-        "    app.base:Base._* names every private attribute of the class and its subclasses, also \
-         those added later, in place of app.base:Base._a, app.base:Base._b\n",
+        "  read-owners  app.base:Base._[!_]*  high\n",
+        "    app.base:Base._[!_]* names every private attribute of the class and its subclasses, \
+         also those added later, in place of app.base:Base._a, app.base:Base._b\n",
     ] {
         assert!(text.contains(line), "{line}\nin\n{text}");
     }
@@ -2134,26 +2428,291 @@ fn candidates_with_the_same_allowances_are_one_table_whatever_their_confidence()
         .collect();
     // The three entries allowing `shop.models:*` are one table, which reports accesses on objects
     // of unknown class only when every candidate would. `Ledger`, written from another module,
-    // keeps its own, under its class pattern: `level`, written on an object of unknown class, is
-    // no name `Ledger` has.
+    // keeps its own.
     assert_eq!(
         writes,
         [
             (
                 json!([
-                    "shop.models:Cart.*",
-                    "shop.models:Order.*",
-                    "shop.models:Stock.*"
+                    "shop.models:Cart.count",
+                    "shop.models:Order.total",
+                    "shop.models:Stock.level"
                 ]),
                 json!("ignore"),
                 json!("medium")
             ),
             (
-                json!(["shop.models:Ledger.*"]),
+                json!(["shop.models:Ledger.balance"]),
                 json!("report"),
                 json!("high")
             ),
         ],
         "{report:#}"
     );
+}
+
+/// A ledger and an index each changed by methods that only functions of their module call, a
+/// log changed by a method another module calls, and a visitor method only `getattr` runs.
+const LEDGER: &str = r#"class Ledger:
+    def __init__(self) -> None:
+        self.entries: list[str] = []
+        self.total = 0
+
+    def record(self, entry: str) -> None:
+        self.entries.append(entry)
+        self._recount()
+
+    def _recount(self) -> None:
+        self.total = len(self.entries)
+
+    def size(self) -> int:
+        return len(self.entries)
+
+
+class Index:
+    def __init__(self) -> None:
+        self.keys: list[str] = []
+
+    def put(self, key: str) -> None:
+        self.keys.append(key)
+
+
+class Log:
+    def __init__(self) -> None:
+        self.lines: list[str] = []
+
+    def write(self, line: str) -> None:
+        self.lines.append(line)
+
+
+class Visitor:
+    def __init__(self) -> None:
+        self.seen: list[str] = []
+
+    def visit_name(self, name: str) -> None:
+        self.seen.append(name)
+
+    def visit(self, kind: str, value: str) -> None:
+        getattr(self, "visit_" + kind)(value)
+
+
+def post(ledger: Ledger, index: Index, entry: str) -> None:
+    ledger.record(entry)
+    index.put(entry)
+"#;
+
+const LEDGER_VIEWS: &str = r#"from app.ledger import Index, Ledger, Log, Visitor
+
+
+def show(ledger: Ledger, index: Index, log: Log, visitor: Visitor) -> str:
+    log.write("shown")
+    return f"{ledger.entries} {ledger.total} {ledger.size()} {index.keys} {log.lines} {visitor.seen}"
+"#;
+
+fn ledger(name: &str) -> Project {
+    let p = Project::new(name);
+    p.write("pyproject.toml", "[project]\nname = \"t\"\n")
+        .write("app/__init__.py", "")
+        .write("app/ledger.py", LEDGER)
+        .write("app/views.py", LEDGER_VIEWS)
+        .write(
+            "app/tally.py",
+            "class Tally:\n    def __init__(self) -> None:\n        self.n = 0\n\n    \
+             def bump(self) -> None:\n        self.n += 1\n\n\n\
+             def count(xs: list[int]) -> int:\n    t = Tally()\n    for _ in xs:\n        \
+             t.bump()\n    return t.n\n",
+        );
+    p
+}
+
+/// The `call-owners` blocks of a report.
+fn call_blocks(report: &Value) -> Vec<&Value> {
+    (report["contracts"].as_array().unwrap().iter())
+        .filter(|c| c["kind"] == "call-owners")
+        .collect()
+}
+
+#[test]
+fn call_owners_candidates_are_the_methods_changing_their_object_their_module_calls() {
+    let p = ledger("recommend_call_owners");
+    let report = recommend_json(&p, &[]);
+    // `Ledger.record` and `Index.put` are called by `post`, `Ledger._recount` by `record`: one
+    // block allowing the functions of the module. `Log.write` is called in another module,
+    // nothing heki resolves calls `Visitor.visit_name`, and no other module uses `Tally`.
+    let blocks = call_blocks(&report);
+    assert_eq!(blocks.len(), 1, "{report:#}");
+    let message = "only the functions of `app.ledger:*` call these methods, which change their \
+                   object: call them from there, or ask a maintainer to change this contract";
+    assert_eq!(
+        (
+            &blocks[0]["targets"],
+            &blocks[0]["candidates"],
+            &blocks[0]["entry"],
+            &blocks[0]["confidence"],
+            &blocks[0]["trial"]["reports"],
+        ),
+        (
+            &json!([
+                "app.ledger:Index.put",
+                "app.ledger:Ledger._recount",
+                "app.ledger:Ledger.record"
+            ]),
+            &json!(3),
+            &json!({"name": "methods called by app.ledger:*",
+                    "targets": ["app.ledger:Index.put", "app.ledger:Ledger._recount",
+                                "app.ledger:Ledger.record"],
+                    "allowed-callers": ["app.ledger:*"], "message": message,
+                    "unresolved": "report", "fail": true}),
+            &json!("high"),
+            &json!({"MUT204": 0, "MUT207": 0}),
+        ),
+        "{report:#}"
+    );
+    assert_eq!(
+        (
+            &blocks[0]["evidence"]["functions"]["items"],
+            &blocks[0]["evidence"]["audience"]["items"]
+        ),
+        (
+            &json!(["app.ledger.Ledger.record", "app.ledger.post"]),
+            &json!(["app.views"])
+        )
+    );
+    let (_, out, _) = p.heki(&["recommend"]);
+    let section = section(&out);
+    for line in [
+        "  call-owners  app.ledger:Index.put, app.ledger:Ledger._recount, app.ledger:Ledger.record  \
+         high\n",
+        "    called by 2 function(s), all in app.ledger (Ledger.record, post); their classes are \
+         used in 1 other module(s)\n",
+        "    trial: MUT204 0, MUT207 0 (unresolved = \"report\")\n",
+    ] {
+        assert!(section.contains(line), "{line}{section}");
+    }
+    // With the block applied, a call from another module fails the run with the message.
+    let block = report["config_toml"].as_str().unwrap();
+    p.write(
+        "pyproject.toml",
+        &applied("[project]\nname = \"t\"\n", block),
+    )
+    .write(
+        "app/api.py",
+        "from app.ledger import Ledger\n\n\ndef undo(ledger: Ledger) -> None:\n    \
+         ledger.record(\"undo\")\n",
+    );
+    let (code, out, _) = p.heki(&["check", "--output-format", "json"]);
+    let reports: Vec<Value> = serde_json::from_str(&out).unwrap();
+    let calls: Vec<(&Value, &Value, &Value)> = (reports.iter())
+        .filter(|d| d["rule_code"] == "MUT204")
+        .map(|d| (&d["path"], &d["severity"], &d["help"]))
+        .collect();
+    assert_eq!(code, 1, "{out}");
+    assert_eq!(calls.len(), 1, "{out}");
+    assert_eq!(
+        (calls[0].0, calls[0].1),
+        (&json!("app/api.py"), &json!("error"))
+    );
+    assert!(calls[0].2.as_str().unwrap().starts_with(message), "{out}");
+}
+
+#[test]
+fn a_subclass_calling_through_its_own_receiver_allows_the_receiver() {
+    let p = Project::new("recommend_call_owners_receiver");
+    p.write("pyproject.toml", "[project]\nname = \"t\"\n")
+        .write("app/__init__.py", "")
+        .write(
+            "app/base.py",
+            "class Base:\n    def __init__(self) -> None:\n        self.marks: list[str] = []\n\n    \
+             def mark(self, m: str) -> None:\n        self.marks.append(m)\n\n    \
+             def run(self) -> None:\n        self.mark(\"run\")\n",
+        )
+        .write(
+            "app/sub.py",
+            "from app.base import Base\n\n\nclass Sub(Base):\n    def go(self) -> None:\n        \
+             self.mark(\"go\")\n",
+        )
+        .write(
+            "app/views.py",
+            "from app.base import Base\n\n\ndef marks(b: Base) -> list[str]:\n    return b.marks\n",
+        );
+    let report = recommend_json(&p, &[]);
+    let blocks = call_blocks(&report);
+    assert_eq!(blocks.len(), 1, "{report:#}");
+    assert_eq!(
+        (&blocks[0]["entry"], &blocks[0]["confidence"]),
+        (
+            &json!({"name": "Base.mark callers", "targets": ["app.base:Base.mark"],
+                    "allowed-callers": ["app.base:Base.*"],
+                    "message": "only the functions of `app.base:Base.*` and methods through \
+                                their own receiver call these methods, which change their \
+                                object: call them from there, or ask a maintainer to change \
+                                this contract",
+                    "unresolved": "report", "own-receiver": "allow", "fail": true}),
+            &json!("high")
+        ),
+        "{report:#}"
+    );
+    // A call on an object of unknown class may be a call of the method: the candidate is
+    // medium, and the entry ignores such calls.
+    p.write("app/misc.py", "def poke(x) -> None:\n    x.mark(\"?\")\n");
+    let report = recommend_json(&p, &[]);
+    let blocks = call_blocks(&report);
+    assert_eq!(
+        (
+            &blocks[0]["confidence"],
+            &blocks[0]["entry"]["unresolved"],
+            &blocks[0]["trial"]["reports"],
+        ),
+        (
+            &json!("medium"),
+            &json!("ignore"),
+            &json!({"MUT204": 0, "MUT207": 1})
+        ),
+        "{report:#}"
+    );
+    // A private helper's call through its own receiver is judged where the helper is called:
+    // here on another object, from a module that is not the class's. No candidate, and so no
+    // rejected one either.
+    p.write(
+        "app/sub.py",
+        "from app.base import Base\n\n\nclass Sub(Base):\n    def go(self) -> None:\n        \
+         self.mark(\"go\")\n\n    def _redo(self) -> None:\n        self.mark(\"redo\")\n",
+    )
+    .write(
+        "app/jobs.py",
+        "from app.sub import Sub\n\n\ndef redo(s: Sub) -> None:\n    s._redo()\n",
+    );
+    let report = recommend_json(&p, &[]);
+    assert!(call_blocks(&report).is_empty(), "{report:#}");
+    assert_eq!(report["rejected_contracts"], json!([]), "{report:#}");
+}
+
+#[test]
+fn a_method_a_call_owners_target_names_is_not_proposed() {
+    let p = ledger("recommend_call_owners_declared");
+    p.write(
+        "pyproject.toml",
+        "[project]\nname = \"t\"\n\n[[tool.heki.call-owners]]\nname = \"records\"\n\
+         targets = [\"app.ledger:Ledger.record\"]\nallowed-callers = [\"app.ledger:*\"]\n",
+    );
+    let report = recommend_json(&p, &[]);
+    let mut proposed: Vec<&Value> = (call_blocks(&report).into_iter())
+        .flat_map(|b| b["targets"].as_array().unwrap())
+        .collect();
+    proposed.sort_by_key(|t| t.as_str());
+    assert_eq!(
+        proposed,
+        [
+            &json!("app.ledger:Index.put"),
+            &json!("app.ledger:Ledger._recount")
+        ],
+        "{report:#}"
+    );
+    // A configuration ignoring `MUT204` gets no `call-owners` candidate.
+    p.write(
+        "pyproject.toml",
+        "[project]\nname = \"t\"\n\n[tool.heki.lint]\nignore = [\"MUT204\"]\n",
+    );
+    let report = recommend_json(&p, &[]);
+    assert!(call_blocks(&report).is_empty(), "{report:#}");
 }
