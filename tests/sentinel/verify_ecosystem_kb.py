@@ -43,8 +43,8 @@ interpreter there:
      Every patch version of each minor version is tried (`PATCH_VERSIONS`), so a marker on
      `python_full_version` is decided the way pip decides it for that interpreter.
  12. Every `[[provides]]` row: the distribution exists on PyPI, and a wheel of its newest final
-     release (not yanked) ships each module the row lists, as a package, a module or an
-     extension module.
+     release (not yanked), or else of one of the 29 before it, ships each module the row
+     lists, as a package, a module or an extension module.
 The constructors and the builders run with every network connection refused: they do no network
 I/O.
 
@@ -615,17 +615,42 @@ def check_provides(row: dict) -> list[str]:
             finals.append((parsed, files))
     if not finals:
         return [f"{name} has no final release"]
-    version, files = max(finals, key=lambda vf: vf[0])
-    url = wheel_url(files)
-    if url is None:
-        return [f"{name} {version} has no wheel to read the modules from"]
-    with tempfile.TemporaryDirectory(prefix="heki-sentinel-") as tmp:
-        wheel = Path(tmp) / "package.whl"
-        download = urllib.request.Request(url, headers={"User-Agent": "heki-sentinel"})
-        with urllib.request.urlopen(download) as response:
-            wheel.write_bytes(response.read())
-        names = shipped_names(wheel)
-    return [f"{m} is not shipped by {name} {version}" for m in row["modules"] if not ships_module(names, m)]
+    finals.sort(key=lambda vf: vf[0], reverse=True)
+
+    def names_of(files: list[dict]) -> list[str] | None:
+        url = wheel_url(files)
+        if url is None:
+            return None
+        with tempfile.TemporaryDirectory(prefix="heki-sentinel-") as tmp:
+            wheel = Path(tmp) / "package.whl"
+            download = urllib.request.Request(url, headers={"User-Agent": "heki-sentinel"})
+            with urllib.request.urlopen(download) as response:
+                wheel.write_bytes(response.read())
+            return shipped_names(wheel)
+
+    return missing_provided(name, [(str(v), f) for v, f in finals], row["modules"], names_of)
+
+
+PROVIDES_LOOKBACK = 30
+
+
+def missing_provided(name: str, finals: list, modules: list[str], names_of) -> list[str]:
+    """The `modules` that no wheel of the newest `PROVIDES_LOOKBACK` releases `finals` (newest
+    first, pairs of version and files) ships. The newest wheel is read first; a module it lacks
+    is looked for in earlier releases, newest first, stopping at the first wheel that has it
+    (a project importing `pkg_resources` gets it from an older setuptools)."""
+    newest, files = finals[0]
+    names = names_of(files)
+    if names is None:
+        return [f"{name} {newest} has no wheel to read the modules from"]
+    missing = [m for m in modules if not ships_module(names, m)]
+    for version, files in finals[1:PROVIDES_LOOKBACK]:
+        if not missing:
+            break
+        names = names_of(files)
+        if names is not None:
+            missing = [m for m in missing if not ships_module(names, m)]
+    return [f"{m} is not shipped by {name} {newest} or the {PROVIDES_LOOKBACK - 1} releases before it" for m in missing]
 
 
 def load_provides() -> list[dict]:

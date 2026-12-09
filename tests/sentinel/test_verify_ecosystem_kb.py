@@ -80,3 +80,42 @@ def test_wheel_url_prefers_pure_python() -> None:
     assert verify.wheel_url(files) == "pure"
     assert verify.wheel_url(files[:1]) == "win"
     assert verify.wheel_url(files[2:]) is None
+
+
+def test_missing_provided_looks_back_for_a_dropped_module() -> None:
+    wheels = {
+        "3": ["setuptools/__init__.py"],
+        "2": ["setuptools/__init__.py", "_distutils_hack/__init__.py"],
+        "1": ["pkg_resources/__init__.py", "setuptools/__init__.py"],
+    }
+    asked: list[str] = []
+
+    def names_of(files: list[dict]) -> list[str] | None:
+        asked.append(files[0]["v"])
+        return wheels[files[0]["v"]]
+
+    finals = [(v, [{"v": v}]) for v in ("3", "2", "1")]
+    modules = ["setuptools", "pkg_resources", "_distutils_hack"]
+    assert verify.missing_provided("setuptools", finals, modules, names_of) == []
+    assert asked == ["3", "2", "1"]
+    assert verify.missing_provided("setuptools", finals, [*modules, "gone"], names_of) == [
+        "gone is not shipped by setuptools 3 or the 29 releases before it"
+    ]
+    asked.clear()
+    assert verify.missing_provided("setuptools", finals, ["setuptools"], names_of) == []
+    assert asked == ["3"]
+    assert verify.missing_provided("s", finals[:1], ["x"], lambda files: None) == [
+        "s 3 has no wheel to read the modules from"
+    ]
+
+
+def test_missing_provided_stops_after_the_window() -> None:
+    finals = [(str(i), [{"v": i}]) for i in range(40)]
+    asked: list[int] = []
+
+    def names_of(files: list[dict]) -> list[str]:
+        asked.append(files[0]["v"])
+        return ["x.py"]
+
+    assert len(verify.missing_provided("p", finals, ["y"], names_of)) == 1
+    assert len(asked) == verify.PROVIDES_LOOKBACK
