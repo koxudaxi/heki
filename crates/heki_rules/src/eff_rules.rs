@@ -1415,13 +1415,15 @@ struct Boundary {
     /// With marks on, the contract with its allowing keys empty: what a search past an allowed
     /// callee would find ([`Self::refuses`]).
     bare: Option<Box<Self>>,
-    /// Whether the bare contract finds anything searching from a node ([`Self::finds`]).
-    bare_finds: RefCell<FxHashMap<(FuncKey, Facts, Place), bool>>,
-    /// The nodes and edges every bare search of the boundary may visit together, in proportion
-    /// to the project's call edges. Allowed helpers calling each other would otherwise start a
-    /// search each, over everything below them. Past it, a search cannot tell, and the entries
-    /// it would have judged count as used.
-    bare_budget: Budget,
+    /// What the bare contract finds searching from a node ([`Self::finds`]).
+    bare_finds: RefCell<FxHashMap<(FuncKey, Facts, Place), BareFound>>,
+    /// The steps the searches with this contract may take together, as they walk: a node, each
+    /// call site of it, and each project callee a site may call, followed or not (`None`: no
+    /// limit). The bare contract's searches share one, in proportion to the project's call
+    /// edges: allowed helpers calling each other, or each calling a function that calls many
+    /// scope functions, would otherwise start a search each over everything below them. Past
+    /// it, a search stops, and the entries it would have judged count as used.
+    search_budget: Option<Budget>,
 }
 
 impl std::ops::Deref for Boundary {
@@ -1686,8 +1688,14 @@ impl Boundary {
             marks: EffectMarks::default(),
             bare: None,
             bare_finds: RefCell::default(),
-            bare_budget: Budget::unmetered("effect_boundaries_unused_allowances"),
+            search_budget: None,
         }
+    }
+
+    /// Take `steps` of the budget of the searches with this contract ([`Self::search_budget`]):
+    /// `false` once it is spent.
+    fn takes(&self, steps: usize) -> bool {
+        (self.search_budget.as_ref()).is_none_or(|budget| budget.take(steps))
     }
 
     /// Mark the `allowed-callees` entries naming the project function `key` and the
@@ -1729,7 +1737,8 @@ impl Boundary {
     }
 
     /// Judge the callees the search refused ([`Reach::refused`]): when the bare contract finds
-    /// anything searching on from one, the entries refusing it are used.
+    /// anything searching on from one, a change of a parameter only through what the call
+    /// passes it of the scope function's ([`Refused::passed`]), the entries refusing it are used.
     fn judge_refused(
         &self,
         cx: &CheckContext<'_>,
@@ -1740,46 +1749,42 @@ impl Boundary {
             return;
         };
         for r in refused {
-            if self.finds(cx, (sites, bare), r.node.clone(), r.span) {
+            if (self.finds(cx, (sites, bare), r.node.clone(), r.span)).through(&r.passed) {
                 r.refusing.iter().for_each(|k| self.mark_callee(k));
             }
         }
     }
 
-    /// Whether the bare contract finds anything searching from `node`, once per node and within
-    /// the boundary's budget: a search it cannot afford answers that it does.
+    /// What the bare contract finds searching from `node`, once per node and within its budget.
     fn finds<'s>(
         &self,
         cx: &CheckContext<'_>,
         (sites, bare): ((&SitesByCaller<'s>, &SitesByCaller<'_>), &Self),
         node: (FuncKey, Facts, Place),
         span: Span,
-    ) -> bool {
+    ) -> BareFound {
         if let Some(&found) = self.bare_finds.borrow().get(&node) {
             return found;
         }
-        let found = self.bare_search(cx, bare, |bare| {
+        let found = Self::bare_search(cx, bare, |bare| {
             Reach::search_from(cx, sites, bare, (node.clone(), span), None)
         });
         self.bare_finds.borrow_mut().insert(node, found);
         found
     }
 
-    /// Whether the search `run` makes with the bare contract finds anything, taking its nodes
-    /// and edges from the budget of the bare searches (`true` once it is spent: the search
-    /// does not run).
+    /// What the search `run` makes with the bare contract finds, within the budget of its
+    /// searches ([`Self::search_budget`]): anything, once it is spent (the search does not run,
+    /// or stops where it spent it).
     fn bare_search<'a>(
-        &self,
         cx: &CheckContext<'_>,
         bare: &Self,
         run: impl FnOnce(&Self) -> Reach<'a>,
-    ) -> bool {
-        if self.bare_budget.spent() {
-            return true;
+    ) -> BareFound {
+        if !bare.takes(0) {
+            return BareFound::ANYTHING;
         }
-        let reach = run(bare);
-        self.bare_budget.take(reach.nodes.len() + reach.edges.len());
-        reach.finds_anything(cx, bare)
+        run(bare).bare_found(cx, bare)
     }
 
     /// Judge the scope function `key` (or the lambdas of it at `root_spans`) that an
@@ -1795,9 +1800,10 @@ impl Boundary {
         let Some(bare) = self.bare.as_deref() else {
             return;
         };
-        if self.bare_search(cx, bare, |bare| {
+        let found = Self::bare_search(cx, bare, |bare| {
             Reach::search(cx, sites, bare, root, root_spans)
-        }) {
+        });
+        if found.for_scope_function() {
             let exempting = self.allowances.exempt.exempting(root.0).into_iter();
             exempting.for_each(|position| self.marks.decorators.set(position));
         }
@@ -2329,20 +2335,20 @@ fn boundaries<'a>(
     let boundary = |(place, p): (usize, &ParsedBoundary)| {
         let held = || (Rc::clone(&scopes_held), place);
         let marks = EffectMarks::of(cx.allowance_uses, p.contract.index);
-        let bare =
-            (marks.is_on()).then(|| Box::new(Boundary::new(Arc::clone(&p.contract), held())));
-        let bare_budget = match bare {
-            Some(_) => Budget::of_graph(
+        let bare = (marks.is_on()).then(|| {
+            let budget = Budget::of_graph(
                 "effect_boundaries_unused_allowances",
                 *call_edges.get_or_init(|| project_call_edges(cx)),
-            ),
-            None => Budget::unmetered("effect_boundaries_unused_allowances"),
-        };
+            );
+            Box::new(Boundary {
+                search_budget: Some(budget),
+                ..Boundary::new(Arc::clone(&p.contract), held())
+            })
+        });
         Boundary {
             allowances: Arc::clone(&p.allowances),
             marks,
             bare,
-            bare_budget,
             ..Boundary::new(Arc::clone(&p.contract), held())
         }
     };
@@ -2465,7 +2471,7 @@ fn search_unit<'c>(
                 reach.report(cx, b, unit, f, &key, &mut judged.reports);
                 judged.later.push(Later::Refused {
                     place: bi,
-                    refused: reach.refused,
+                    refused: reach.into_refused(b, f.params.len()),
                 });
             }
         }
@@ -2526,7 +2532,7 @@ fn search_unit<'c>(
             reach.report(cx, b, unit, f, &key, &mut judged.reports);
             judged.later.push(Later::Refused {
                 place: bi,
-                refused: reach.refused,
+                refused: reach.into_refused(b, f.params.len()),
             });
         }
     }
@@ -2556,6 +2562,48 @@ fn changes_through_helper(
     })
 }
 
+/// What the parameters of a node's function hold of the parameters of the search's start, by
+/// parameter: the start parameters it holds or holds an object of (any change counts), and those
+/// it holds a shallow copy of (only a change below the copy's top level counts), as bits.
+type ParamHolds = JoinMap<usize, (Or, Or)>;
+
+/// What the parameters of node `i`'s function hold of start parameter `p` ([`ParamHolds`]).
+fn holds_of(found: &[Option<ParamHolds>], i: usize, p: u8) -> (u64, u64) {
+    let bits = (found.get(i).and_then(Option::as_ref)).and_then(|h| h.get(&usize::from(p)));
+    bits.map_or((0, 0), |(full, below)| (full.0, below.0))
+}
+
+/// Join into `held` what the call binding `bc` hands each parameter of the callee, when what
+/// the caller's parameter `p` holds is `of(p)` ([`ParamHolds`]).
+fn hand_params(bc: &BoundCallee, of: impl Fn(u8) -> (u64, u64), held: &mut ParamHolds) {
+    for (k, o) in bc.params.iter().enumerate() {
+        // The parameter itself keeps what counts. A part of it, or of a copy of it, is below the
+        // top level.
+        let mut bits = (0, 0);
+        if let Some((p, part)) = &o.param {
+            let (full, below) = of(*p);
+            bits.0 |= full;
+            if part.is_some() {
+                bits.0 |= below;
+            } else {
+                bits.1 |= below;
+            }
+        }
+        for (p, _) in &o.rare().param_elements {
+            let (full, below) = of(*p);
+            bits.0 |= full | below;
+        }
+        // A copy of it, or of a part of it, shares only what is below its own top level.
+        if let Some((p, _)) = &o.rare().param_copy {
+            let (full, below) = of(*p);
+            bits.1 |= full | below;
+        }
+        if bits != (0, 0) {
+            held.insert(k, (Or(bits.0), Or(bits.1)));
+        }
+    }
+}
+
 /// A project callee the search does not follow because the allowances refuse it, while the
 /// bare contract would follow it (`unused-allowances`): the node the bare search starts from,
 /// the call reaching it, and the functions an entry may name to refuse it
@@ -2564,6 +2612,46 @@ struct Refused {
     node: (FuncKey, Facts, Place),
     span: Span,
     refusing: Vec<FuncKey>,
+    /// With `mutates-params`, what the callee's parameters hold of the scope function's at the
+    /// call, by parameter: the scope parameters it holds an object of, and those it holds a
+    /// shallow copy of ([`Reach::into_refused`]).
+    passed: Vec<(usize, (u64, u64))>,
+}
+
+/// What a search with the bare contract of `unused-allowances` finds from a node.
+#[derive(Debug, Clone, Copy)]
+struct BareFound {
+    /// Anything [`Reach::report`] reports but a change of a parameter, or what a search cut short
+    /// by its budget cannot tell.
+    other: bool,
+    /// With `mutates-params`, the parameters of the node's function whose objects the reached
+    /// functions change: when each holds an object, and when each holds a shallow copy of one
+    /// (only a change below its top level counts) ([`Reach::param_holds`]).
+    changes: (u64, u64),
+}
+
+impl BareFound {
+    /// What a search past the budget answers: anything.
+    const ANYTHING: Self = Self {
+        other: true,
+        changes: (0, 0),
+    };
+
+    /// Whether it found anything for the scope function whose parameters the node's function's
+    /// hold as `passed` says ([`Refused::passed`]).
+    fn through(self, passed: &[(usize, (u64, u64))]) -> bool {
+        let changes = |mask: u64, k: usize| k < 64 && mask & (1u64 << k) != 0;
+        self.other
+            || (passed.iter()).any(|&(k, (held, copied))| {
+                held != 0 && changes(self.changes.0, k) || copied != 0 && changes(self.changes.1, k)
+            })
+    }
+
+    /// Whether it found anything searching a scope function: each of its parameters is one of
+    /// the scope's.
+    fn for_scope_function(self) -> bool {
+        self.other || self.changes.0 != 0
+    }
 }
 
 /// Reached nodes in breadth-first order (`0`: the scope function's body): a function, which of
@@ -2923,6 +3011,12 @@ struct Reach<'a> {
     unjudged: BTreeMap<Unjudged, Found>,
     /// The callees the allowances refuse, with marks on ([`Boundary::judge_refused`]).
     refused: Vec<Refused>,
+    /// By entry of `refused`: the node calling the callee, and the callee as the call binds it
+    /// ([`Self::into_refused`]).
+    refused_at: Vec<(usize, &'a BoundCallee)>,
+    /// Whether the search stopped where the budget of its contract's searches was spent
+    /// ([`Boundary::search_budget`]).
+    cut: bool,
     /// The scope function's definition.
     start_span: Span,
     /// The lambdas the search starts from, when they share their key with lambdas no scope
@@ -2998,6 +3092,8 @@ impl<'a> Reach<'a> {
             nondeterminism: None,
             unjudged: BTreeMap::new(),
             refused: Vec::new(),
+            refused_at: Vec::new(),
+            cut: false,
             start_span,
             root_spans,
         };
@@ -3023,6 +3119,13 @@ impl<'a> Reach<'a> {
             };
             bodies.push(runs_body);
             let own: &[(&'a Path, &'a CallSite)] = sites.get(&func).map_or(&[], Vec::as_slice);
+            // The node's steps: itself, its call sites, and each project callee they may call,
+            // checked whether the search follows it or not.
+            let callees: usize = own.iter().map(|(_, s)| s.project_callees().len()).sum();
+            if !b.takes(1 + own.len() + callees) {
+                reach.cut = true;
+                return reach;
+            }
             let held = reach.initialized_by(cx, i);
             if b.checks_reads() && runs_body {
                 reach.collect_reads(cx, b, i, &func);
@@ -3069,7 +3172,7 @@ impl<'a> Reach<'a> {
                         for bc in callees {
                             let place = reach.place[i].below(site);
                             let Some(d) = b.follows(cx, site, &bc.callee, into) else {
-                                reach.note_refused(cx, b, site, bc, (into, place));
+                                reach.note_refused(cx, b, (i, site), bc, (into, place));
                                 continue;
                             };
                             let initializing = held.and_then(|h| initializing_at(h, bc));
@@ -3090,11 +3193,14 @@ impl<'a> Reach<'a> {
             }
             if b.calls && runs_body {
                 let handed = references.get(&func).map_or(&[][..], Vec::as_slice);
-                let counted = handed
-                    .iter()
-                    .filter(|(_, site)| b.references.counts(site) && !b.stops_call(cx, site));
-                for &entry in counted {
-                    if reach.outside_root(i, entry.1.span) {
+                for &entry in handed {
+                    // A reference in a lambda the search does not start from stops nothing, so
+                    // its place comes first, as for a call: it marks no entry.
+                    let site = entry.1;
+                    if reach.outside_root(i, site.span)
+                        || !b.references.counts(site)
+                        || b.stops_call(cx, site)
+                    {
                         continue;
                     }
                     reach.note_calls(cx, b, (i, &func), entry, true);
@@ -4349,15 +4455,19 @@ impl<'a> Reach<'a> {
         }
     }
 
-    /// Parameters of the scope function that a reached function mutates, through followed
-    /// edges only (a forward flow of "callee parameter k is scope parameter p, or an object it
-    /// holds" bits, and of "callee parameter k is a shallow copy of scope parameter p" bits,
-    /// whose changes count only below the copy's top level), and the distinct sites of those
-    /// changes (each in the body making it).
+    /// Parameters of the scope function that a reached function mutates
+    /// ([`Self::param_holds`]), and the distinct sites of those changes (each in the body making
+    /// it).
     fn mutated_params(&self, cx: &CheckContext<'_>, params: usize) -> (u64, BTreeSet<SiteId>) {
-        // Per node, the scope parameters each of its parameters holds: `(any change counts, only
-        // changes below the top level count)`.
-        type Held = JoinMap<usize, (Or, Or)>;
+        self.changed_params(cx, &self.param_holds(params, false))
+    }
+
+    /// By node, what the parameters of its function hold of the first `params` parameters of
+    /// the start, through followed edges only (a forward flow of "callee parameter k is start
+    /// parameter p, or an object it holds" bits, and of "callee parameter k is a shallow copy of
+    /// start parameter p" bits, whose changes count only below the copy's top level). Each of
+    /// those parameters of the start holds itself, or, with `copies`, a shallow copy of itself.
+    fn param_holds(&self, params: usize, copies: bool) -> Vec<Option<ParamHolds>> {
         let mut into: Vec<Vec<(usize, &BoundCallee)>> = vec![Vec::new(); self.nodes.len()];
         let mut out_of: Vec<Vec<usize>> = vec![Vec::new(); self.nodes.len()];
         for e in &self.edges {
@@ -4365,11 +4475,13 @@ impl<'a> Reach<'a> {
             out_of[e.from].push(e.to);
         }
         let readers = |i: usize, out: &mut Vec<usize>| out.extend(&out_of[i]);
-        let transfer = |node: usize, known: &walk::Facts<Held>| -> Option<Held> {
-            let mut held = Held::new();
+        let transfer = |node: usize, known: &walk::Facts<ParamHolds>| -> Option<ParamHolds> {
+            let mut held = ParamHolds::new();
             if node == 0 {
                 for p in 0..params.min(64) {
-                    held.insert(p, (Or(1u64 << p), Or(0)));
+                    let bit = 1u64 << p;
+                    let bits = if copies { (0, bit) } else { (bit, 0) };
+                    held.insert(p, (Or(bits.0), Or(bits.1)));
                 }
             }
             for &(from, bc) in &into[node] {
@@ -4377,33 +4489,7 @@ impl<'a> Reach<'a> {
                     let bits = known.get(from).and_then(|h| h.get(&usize::from(p)));
                     bits.map_or((0, 0), |(full, below)| (full.0, below.0))
                 };
-                for (k, o) in bc.params.iter().enumerate() {
-                    // The parameter itself keeps what counts; a part of it, or of a copy of it,
-                    // is below the top level.
-                    let mut bits = (0, 0);
-                    if let Some((p, part)) = &o.param {
-                        let (full, below) = of(*p);
-                        bits.0 |= full;
-                        if part.is_some() {
-                            bits.0 |= below;
-                        } else {
-                            bits.1 |= below;
-                        }
-                    }
-                    for (p, _) in &o.rare().param_elements {
-                        let (full, below) = of(*p);
-                        bits.0 |= full | below;
-                    }
-                    // A copy of it, or of a part of it, shares only what is below its own top
-                    // level.
-                    if let Some((p, _)) = &o.rare().param_copy {
-                        let (full, below) = of(*p);
-                        bits.1 |= full | below;
-                    }
-                    if bits != (0, 0) {
-                        held.insert(k, (Or(bits.0), Or(bits.1)));
-                    }
-                }
+                hand_params(bc, of, &mut held);
             }
             // No bits are no fact: a node holding none gains nothing and requeues no callee.
             (!held.is_empty()).then_some(held)
@@ -4425,11 +4511,17 @@ impl<'a> Reach<'a> {
         // Never open: the budget is unmetered and the visits stay within the limit above. Open,
         // no change of a parameter would be known, and none reported.
         let found = fixpoint(&budget, spec, transfer).map(walk::Facts::into_vec);
-        let found = found.open_means(Vec::new());
-        let alias = |i: usize, k: u8| {
-            let bits = (found.get(i).and_then(Option::as_ref)).and_then(|h| h.get(&usize::from(k)));
-            bits.map_or((0, 0), |(full, below)| (full.0, below.0))
-        };
+        found.open_means(Vec::new())
+    }
+
+    /// The parameters of the start that a reached function mutates, by what each node's
+    /// parameters hold of them (`found`, [`Self::param_holds`]), and the distinct sites of those
+    /// changes (each in the body making it).
+    fn changed_params(
+        &self,
+        cx: &CheckContext<'_>,
+        found: &[Option<ParamHolds>],
+    ) -> (u64, BTreeSet<SiteId>) {
         let mut out = 0;
         let mut sites = BTreeSet::new();
         for (i, (func, facts, _)) in self.nodes.iter().enumerate() {
@@ -4450,7 +4542,7 @@ impl<'a> Reach<'a> {
                 if changes.is_empty() && i == 0 && self.root_spans.is_some() {
                     continue;
                 }
-                let (full, below) = alias(i, k);
+                let (full, below) = holds_of(found, i, k);
                 let below = below
                     & if local
                         .changed_param_attrs
@@ -4478,8 +4570,8 @@ impl<'a> Reach<'a> {
         &mut self,
         cx: &CheckContext<'_>,
         b: &Boundary,
-        site: &CallSite,
-        bc: &BoundCallee,
+        (i, site): (usize, &CallSite),
+        bc: &'a BoundCallee,
         (into, place): (Facts, Place),
     ) {
         let bare = b.bare.as_deref();
@@ -4491,22 +4583,48 @@ impl<'a> Reach<'a> {
                 node: (bc.callee.clone(), d.from, place),
                 span: site.span,
                 refusing: callee.into_iter().chain(d.via.cloned()).collect(),
+                passed: Vec::new(),
             });
+            self.refused_at.push((i, bc));
         }
     }
 
-    /// Whether the search found anything [`Self::report`] reports, every parameter of the start
-    /// counting for `mutates-params`.
-    fn finds_anything(&self, cx: &CheckContext<'_>, b: &Boundary) -> bool {
-        let found = !(self.exec.is_empty()
-            && self.writes.is_empty()
-            && self.reads.is_empty()
-            && self.calls.is_empty()
-            && self.unjudged.is_empty()
-            && self.environment.is_none()
-            && self.environment_writes.is_none()
-            && self.nondeterminism.is_none());
-        found || b.mutates_params.is_some() && self.mutated_params(cx, 64).0 != 0
+    /// The callees the allowances refused ([`Self::refused`]), each, with `mutates-params`, with
+    /// what its parameters hold of the first `params` parameters of the scope function at the
+    /// call ([`Refused::passed`]): the bare search past it counts a change of a parameter only
+    /// through them.
+    fn into_refused(mut self, b: &Boundary, params: usize) -> Vec<Refused> {
+        if b.mutates_params.is_some() && !self.refused.is_empty() {
+            let found = self.param_holds(params, false);
+            for (r, &(i, bc)) in self.refused.iter_mut().zip(&self.refused_at) {
+                let mut passed = ParamHolds::new();
+                hand_params(bc, |p| holds_of(&found, i, p), &mut passed);
+                r.passed = (passed.iter())
+                    .map(|(k, (held, copied))| (*k, (held.0, copied.0)))
+                    .collect();
+            }
+        }
+        self.refused
+    }
+
+    /// What the search with the bare contract `b` found ([`BareFound`]).
+    fn bare_found(&self, cx: &CheckContext<'_>, b: &Boundary) -> BareFound {
+        let other = self.cut
+            || !(self.exec.is_empty()
+                && self.writes.is_empty()
+                && self.reads.is_empty()
+                && self.calls.is_empty()
+                && self.unjudged.is_empty()
+                && self.environment.is_none()
+                && self.environment_writes.is_none()
+                && self.nondeterminism.is_none());
+        let changes = if other || b.mutates_params.is_none() {
+            (0, 0)
+        } else {
+            let changed = |copies| (self.changed_params(cx, &self.param_holds(64, copies))).0;
+            (changed(false), changed(true))
+        };
+        BareFound { other, changes }
     }
 
     fn report(

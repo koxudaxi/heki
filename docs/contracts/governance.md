@@ -153,7 +153,14 @@ error: `allowed-writers` entry `app.old.migrate` of write-owners `config-writes`
   when searched with its allowing keys empty. An `exempt-decorators` entry, the same for the
   functions it exempts, also a scope function it exempts. A function searched that way is
   judged without the arguments the scope passes it, so an entry can count as used for an
-  effect the scope's own calls never cause.
+  effect the scope's own calls never cause. A change of a parameter (`mutates-params`) is the
+  exception: it counts only where the call hands the function a parameter of the scope
+  function, an object one holds, or a copy of one (then only a change below the copy's top
+  level), as the report itself counts it. A reference in a lambda no scope selects marks no
+  entry, as a call there does not. These searches share one budget per boundary, in proportion
+  to the project's call edges: each function, call site, and callee a search checks takes a
+  step of it. Once it is spent, a search does not run, or stops where it is, and the entries it
+  would judge count as used.
 - A [function table](index.md#function-tables) is an entry as well, judged as a whole: it is
   reported when no function it selects allowed an access.
 - Each contract is judged by itself: a group several contracts use is judged in each that
