@@ -1066,4 +1066,20 @@ mod tests {
             assert_eq!(read(toks.clone()), None, "{toks:?}");
         }
     }
+
+    #[test]
+    fn span_tokens_compare_by_the_span_alone() {
+        let placed = |at, frame| {
+            Tok::Span(Placed {
+                span: span(at),
+                frame,
+            })
+        };
+        assert_eq!(placed(1, 0), placed(1, 2));
+        assert_eq!(
+            placed(1, 0).partial_cmp(&placed(1, 2)),
+            Some(Ordering::Equal)
+        );
+        assert!(placed(1, 2) < placed(2, 0));
+    }
 }
