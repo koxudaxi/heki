@@ -1051,6 +1051,7 @@ mod tests {
             Vec::new(),
             vec![Tok::Close],
             vec![Tok::Variant("Unit"), Tok::Uint(1)],
+            vec![Tok::Variant("Circle"), Tok::Unit],
             vec![Tok::Variant("Unit"), Tok::Unit, Tok::Unit],
             vec![Tok::Variant("Newtype"), Tok::Field("x")],
             vec![Tok::Variant("Struct"), Tok::Struct, Tok::Uint(1)],
