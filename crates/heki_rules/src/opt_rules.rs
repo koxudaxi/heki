@@ -62,8 +62,12 @@ fn fix_note(c: &OptCandidate) -> Text {
 /// (`crate::cap_environment_reports`): the rewrite is still proven safe, and is left to the author.
 pub(crate) fn withdraw_default_fix(d: &mut Diagnostic) {
     d.fix = None;
-    if let Some(help) = &mut d.help {
-        help.replace_suffix(DEFAULT_FIX_NOTE, BY_HAND_NOTE);
+    // The check renders its reports before it caps them, and the places of a help are in the
+    // report's own file: the rendered help stands for its pieces.
+    if let Some(help) = &mut d.help
+        && let Some(kept) = help.as_str().strip_suffix(DEFAULT_FIX_NOTE)
+    {
+        *help = format!("{kept}{BY_HAND_NOTE}").into();
     }
 }
 

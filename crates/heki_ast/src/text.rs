@@ -155,33 +155,6 @@ impl Text {
         }
     }
 
-    /// Replaces the literal `suffix` the text ends with by `with`; `false`, and the text kept,
-    /// when it does not end with it.
-    pub fn replace_suffix(&mut self, suffix: &str, with: &str) -> bool {
-        let last = match &mut self.0 {
-            Inner::Plain(plain) => plain,
-            Inner::Placed { pieces, .. } => match pieces.last_mut() {
-                Some(Piece::Lit(last)) => last,
-                _ => return false,
-            },
-        };
-        if !last.ends_with(suffix) {
-            return false;
-        }
-        last.truncate(last.len() - suffix.len());
-        last.push_str(with);
-        if let Inner::Placed { pieces, rendered } = &mut self.0 {
-            if matches!(pieces.last(), Some(Piece::Lit(last)) if last.is_empty()) {
-                pieces.pop();
-            }
-            if let Some(rendered) = rendered {
-                rendered.truncate(rendered.len() - suffix.len());
-                rendered.push_str(with);
-            }
-        }
-        true
-    }
-
     /// Renders the places of the text from `sources`.
     pub fn render(&mut self, sources: &dyn Sources) {
         if let Inner::Placed { pieces, rendered } = &mut self.0 {
@@ -208,15 +181,6 @@ impl Text {
         match &self.0 {
             Inner::Plain(plain) => Some(plain),
             Inner::Placed { rendered, .. } => rendered.as_deref(),
-        }
-    }
-
-    /// The pieces of the text: one literal for plain text, none when it is empty.
-    fn pieces(&self) -> Vec<Piece> {
-        match &self.0 {
-            Inner::Plain(plain) if plain.is_empty() => Vec::new(),
-            Inner::Plain(plain) => vec![Piece::Lit(plain.clone())],
-            Inner::Placed { pieces, .. } => pieces.clone(),
         }
     }
 }
@@ -256,23 +220,30 @@ impl std::ops::Deref for Text {
 }
 
 /// Rendered texts are equal when they read the same, as two strings are. A text not rendered
-/// yet is equal to another when their pieces are.
+/// yet is equal to another when their pieces are: never to a plain text, which names no place.
 impl PartialEq for Text {
     fn eq(&self, other: &Self) -> bool {
-        match (self.rendered(), other.rendered()) {
-            (Some(a), Some(b)) => a == b,
-            _ => self.pieces() == other.pieces(),
+        match (&self.0, &other.0) {
+            (
+                Inner::Placed {
+                    pieces: a,
+                    rendered: None,
+                },
+                Inner::Placed { pieces: b, .. },
+            )
+            | (
+                Inner::Placed { pieces: a, .. },
+                Inner::Placed {
+                    pieces: b,
+                    rendered: None,
+                },
+            ) => a == b,
+            _ => self.rendered() == other.rendered(),
         }
     }
 }
 
 impl Eq for Text {}
-
-impl PartialEq<str> for Text {
-    fn eq(&self, other: &str) -> bool {
-        self.as_str() == other
-    }
-}
 
 impl PartialEq<&str> for Text {
     fn eq(&self, other: &&str) -> bool {

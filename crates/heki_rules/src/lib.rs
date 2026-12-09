@@ -2241,10 +2241,6 @@ pub fn check_project(
     let sources = cx.sources();
     for d in &mut out {
         d.render(&sources);
-        // A report in a file that is not checked is placed by the check of its file.
-        if cx.unit(&d.path).is_none() {
-            (d.line, d.column) = (0, 0);
-        }
     }
     cap_environment_reports(&cx, &mut out);
     heki_diagnostics::sort_diagnostics(&mut out);
