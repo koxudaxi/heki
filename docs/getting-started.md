@@ -112,8 +112,10 @@ names what it analyzes when that takes more than a second), and writes:
   enabled instead, each with its `message` and `fail = true`: they report nothing on the code
   as it is, and `heki check` fails on a change that breaks one. These are the contracts
   `heki recommend` marks ready, all of them, while the commented keys hold the first three of
-  each kind. Without the option, `heki init` asks last whether to enable them, only when there
-  are some, and its default answer is No.
+  each kind. When `heki recommend` names them under source roots it proposes, `src` is enabled
+  with them, and the baseline holds what `heki check` reports with it. Without the option,
+  `heki init` asks last whether to enable them, only when there are some, and its default answer
+  is No.
 - `heki-baseline.toml` and the `baseline` key, when `heki check` reports something now, so that
   only new reports fail. A file that does not parse or decode is listed in the summary as one to
   repair and stays checked: `heki check` reports it (`invalid-syntax`), and the baseline records

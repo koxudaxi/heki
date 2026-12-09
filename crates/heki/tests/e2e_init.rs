@@ -1689,7 +1689,7 @@ fn the_option_needs_recommend_and_an_existing_configuration_needs_force() {
 }
 
 #[test]
-fn a_contract_short_of_high_confidence_or_under_a_proposed_src_stays_commented_out() {
+fn a_contract_short_of_high_confidence_stays_commented_out_beside_one_enabled() {
     // A report the trial finds under an inline suppression may be a crossing: the contract is of
     // medium confidence. It stays commented out above the contract of high confidence enabled
     // beside it, and the summary says where the other keys are.
@@ -1731,11 +1731,14 @@ fn a_contract_short_of_high_confidence_or_under_a_proposed_src_stays_commented_o
         "{stderr}"
     );
     assert_eq!(concise(&p), (0, String::new()));
+}
 
-    // The block proposes `src`, and names its contracts as under it: none is enabled while the
-    // configuration sets `src` commented out, and the summary says why.
-    let q = Project::new("init_contracts_src");
-    q.write(
+/// The files of a project whose modules below `backend` import each other as from a source root
+/// there: `heki recommend` proposes `src = ["backend"]` and names its contract of high confidence,
+/// on `pricing`, under it. `heki check` without `src` sees no import of `config.env`.
+fn backend_project(name: &str) -> Project {
+    let p = Project::new(name);
+    p.write(
         "backend/config/env.py",
         "import time\n\n\ndef load():\n    time.sleep(1)\n    return {}\n",
     )
@@ -1748,30 +1751,121 @@ fn a_contract_short_of_high_confidence_or_under_a_proposed_src_stays_commented_o
         "def price_0() -> int:\n    return 0\n\n\ndef price_1() -> int:\n    return 1\n\n\n\
          def price_2() -> int:\n    return 2\n\n\nasync def serve() -> int:\n    return price_0()\n",
     );
-    let (code, _, stderr) = q.heki(&["init", "--yes", "--contracts", "high"]);
+    p
+}
+
+/// The source roots `heki init` writes with the contract of [`backend_project`] enabled.
+const BACKEND_SRC: &str = "\n# The source roots `heki recommend` proposes: the modules below them are named as the imports\n\
+     # of the project name them, and the contracts enabled below use those names.\n\
+     src = [\"backend\"]\n";
+
+/// The contract of [`backend_project`] as `heki init` writes it enabled.
+const PRICING_BOUNDARY: &str = "[[effect-boundaries]]\nname = \"pricing without blocking calls\"\n\
+     scopes = [\"pricing:*\"]\nforbid = [\"blocking\"]\nmessage = \"no function here reaches a \
+     blocking call: await an async client or move the call out of these modules, or ask a \
+     maintainer to change this contract\"\nfail = true\n";
+
+#[test]
+fn high_enables_the_proposed_src_with_the_contracts_and_the_baseline_is_read_with_it() {
+    // A report `heki check` shows now, and one it shows only once `src` resolves `config.env`.
+    let p = backend_project("init_contracts_src");
+    p.write(
+        "backend/jobs.py",
+        "import time\n\n\nasync def wait() -> None:\n    time.sleep(1)\n",
+    );
+    assert_eq!(concise(&p).0, 1);
+    let (code, _, stderr) = p.heki(&["init", "--yes", "--contracts", "high"]);
     assert_eq!(code, 0, "{stderr}");
-    let text = q.read("heki.toml");
+    assert_eq!(
+        p.read("heki.toml"),
+        format!(
+            "{HEADER}baseline = \"heki-baseline.toml\"\n{BACKEND_SRC}\n{ENABLED}{PRICING_BOUNDARY}"
+        )
+    );
+    // The baseline holds both: it is of the configuration written, `src` included.
+    assert!(
+        stderr.starts_with(
+            "Created heki.toml\nCreated heki-baseline.toml (2 entries, 2 diagnostic(s))\n\n\
+             heki.toml enables the 1 contract(s) the code keeps with high confidence (1 \
+             effect-boundaries), with `fail = true`: heki check fails on a change that breaks \
+             one. It sets `src = [\"backend\"]` too, the source roots they are named under. Look \
+             over them before you commit heki.toml.\n"
+        ),
+        "{stderr}"
+    );
+    assert!(!stderr.contains("commented out"), "{stderr}");
+    assert_eq!(concise(&p), (0, String::new()));
+    // A function of `pricing` that reaches the blocking call through the import `src` resolves
+    // fails the run.
+    p.write(
+        "backend/pricing.py",
+        "from config.env import load\n\n\ndef price_3() -> dict:\n    return load()\n",
+    );
+    let (code, stdout) = concise(&p);
+    assert_eq!(code, 1, "{stdout}");
+    assert!(
+        stdout.contains("EFF201 [error, heuristic] `price_3` reaches sleep"),
+        "{stdout}"
+    );
+}
+
+#[test]
+fn src_stays_commented_out_with_the_contracts_unless_they_are_enabled() {
+    let p = backend_project("init_contracts_src_asked");
+    let others = ["--config", "heki.toml", "--agents-md"];
+    // The question shows `src`, and No leaves it commented out with the contract.
+    let (code, _, stderr) = answered(&p, &[&others[..], &["--no-baseline"]].concat(), "\n");
+    assert_eq!(code, 0, "{stderr}");
+    let question = "Enable the 1 contract(s) the code keeps with high confidence (1 effect-boundaries), with `src = [\"backend\"]`, the source roots they are named under, so that heki check fails on a change that breaks one? [y/N] ";
+    assert!(stderr.contains(question), "{stderr}");
+    let text = p.read("heki.toml");
     assert!(
         text.contains("\n# src = [\"backend\"]\n\n# [[effect-boundaries]]\n")
             && !text.contains(ENABLED),
         "{text}"
     );
     assert!(
-        stderr.contains("\n`--contracts high` enables no contract: heki recommend names them under the source roots it proposes (`src`), which heki.toml sets only commented out. Set `src` first: `heki recommend` then lists them with the keys to add.\n"),
+        stderr.contains("\nheki recommend found 1 contract(s) the code keeps with high confidence (1 effect-boundaries), with `src = [\"backend\"]`, the source roots they are named under. Keeping them is the maintainers' decision: `heki init --force --contracts high` writes them enabled.\n"),
         "{stderr}"
     );
-    // Without the option, nothing is asked.
-    let (code, _, stderr) = answered(
-        &q,
+    // Without `src`, `heki check` reports nothing, so the baseline question waits for the answer
+    // that sets it, and comes after it.
+    let force = [&["--force"][..], &others[..]].concat();
+    let (code, _, stderr) = answered(&p, &force, "y\n");
+    assert_eq!(code, 2, "{stderr}");
+    assert!(
+        stderr.ends_with(&format!(
+            "{question}heki check reports 1 diagnostic(s) now: record them in a Ratchet baseline, heki-baseline.toml? [Y/n] error: the input ended before an answer: nothing was written\n  = help: answer each question, or pass `--yes` to take the default answers\n  = docs: {DOCS}\n"
+        )),
+        "{stderr}"
+    );
+    // Without a terminal, it needs an answer like the others.
+    let (code, _, stderr) = p.heki(&[&["init"][..], &force, &["--contracts", "high"]].concat());
+    assert_eq!(code, 2, "{stderr}");
+    assert!(
+        stderr.contains("needs an answer, and the standard input is not a terminal: heki check reports 1 diagnostic(s) now: record them in a Ratchet baseline, heki-baseline.toml?\n"),
+        "{stderr}"
+    );
+    let (code, _, stderr) = answered(&p, &force, "y\n\n");
+    assert_eq!(code, 0, "{stderr}");
+    assert!(
+        stderr.contains("Created heki-baseline.toml (1 entries, 1 diagnostic(s))\n"),
+        "{stderr}"
+    );
+    assert_eq!(concise(&p), (0, String::new()));
+    // `--no-baseline` writes `src` with the contract and records nothing.
+    let (code, _, stderr) = p.heki(
         &[
-            "--force",
-            "--config",
-            "heki.toml",
-            "--no-baseline",
-            "--agents-md",
-        ],
-        "",
+            &["init"][..],
+            &force,
+            &["--contracts", "high", "--no-baseline"],
+        ]
+        .concat(),
     );
     assert_eq!(code, 0, "{stderr}");
-    assert!(!stderr.contains("Enable the"), "{stderr}");
+    assert_eq!(
+        p.read("heki.toml"),
+        format!("{HEADER}{BACKEND_SRC}\n{ENABLED}{PRICING_BOUNDARY}")
+    );
+    assert!(!p.dir.join("heki-baseline.toml").exists());
 }
