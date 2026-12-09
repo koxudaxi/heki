@@ -668,6 +668,87 @@ def test_unknown(obj, name):
     );
 }
 
+/// An effect boundary judges the writes of a module's names its write entries name as it
+/// judges attribute writes, in every form `MUT201` follows: a store through the module object,
+/// a change in place through it, an import of the name, or a function of the module the scope
+/// calls. A `write-universe` entry reports the name it names, a glob entry the name written,
+/// and `allow-writes` allows a name and counts as used only where the boundary forbids the
+/// write.
+#[test]
+fn boundary_judges_writes_of_module_names() {
+    let p = api_project(
+        "namespace_boundary_writes",
+        r#"[tool.heki.lint]
+select = ["EFF201"]
+
+[[tool.heki.effect-boundaries]]
+name = "pure"
+scopes = ["tests.test_g:*"]
+forbid = ["writes-targets"]
+write-targets = ["pkg.registry:HANDLERS"]
+write-universe = ["pkg.registry:*", "pkg.api:LIMIT"]
+allow-writes = ["pkg.registry:TABLE", "pkg.api:run"]
+unused-allowances = "warning"
+"#,
+    );
+    p.write("pkg/registry.py", REGISTRY).write(
+        "tests/test_g.py",
+        r#"import pkg.api
+import pkg.registry as r
+from pkg.registry import HANDLERS, TABLE
+
+
+def test_store(f):
+    r.HANDLERS = [f]
+
+
+def test_append(f):
+    r.HANDLERS.append(f)
+
+
+def test_import(f):
+    HANDLERS.append(f)
+
+
+def test_call(f):
+    r.register(f)
+
+
+def test_universe(f):
+    pkg.api.LIMIT = 1
+    r.install = f
+    TABLE["k"] = f
+    pkg.api.run = f
+
+
+def test_reads():
+    return len(r.HANDLERS), TABLE.get("k")
+"#,
+    );
+    let (diags, warnings) = found(&p);
+    let handlers = |line, func, how| at(line, "EFF201", func, "pkg.registry:HANDLERS", how);
+    let universe = |line, target| at(line, "EFF201", "test_universe", target, "by attribute");
+    assert_eq!(
+        diags,
+        vec![
+            handlers(7, "test_store", "by attribute"),
+            handlers(11, "test_append", "in place"),
+            handlers(15, "test_import", "in place"),
+            handlers(19, "test_call", "in place via `pkg.registry.register`"),
+            universe(23, "pkg.api:LIMIT"),
+            universe(24, "pkg.registry.install"),
+        ]
+    );
+    let unused: Vec<&str> = (warnings.lines())
+        .filter(|l| l.contains("allowed no access"))
+        .collect();
+    assert_eq!(unused.len(), 1, "{warnings}");
+    assert!(
+        unused[0].contains("`allow-writes` entry `pkg.api:run`"),
+        "{warnings}"
+    );
+}
+
 /// `delattr` with a constant name deletes the attribute, as `del obj.attr` does, for a class
 /// target too.
 #[test]

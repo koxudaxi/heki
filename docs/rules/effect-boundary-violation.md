@@ -112,7 +112,12 @@ count for a read.
 - A read entry can also name a name of a project module (`pkg.tables:REGISTRY`, the dotted
   `pkg.tables.REGISTRY` when `pkg.tables` is a project module binding it and no class, or
   `pkg.tables:*`): its reads through the module object or an import, and its loads in a
-  function or lambda of the module itself, are judged as attribute reads are.
+  function or lambda of the module itself, are judged as attribute reads are. A write entry
+  naming one (`pkg.tables:REGISTRY`, `pkg.tables:*`) judges its writes in every form `MUT201`
+  follows as attribute writes are judged: a store or deletion through the module object, one
+  under `global` in a function of the module, and a change in place of the container the name
+  holds, through the module object, an import of the name, or a function of the module
+  (`tables.REGISTRY.append(p)`, `REGISTRY[k] = v`).
 - An items entry (`Class[*]`, `Class["key"]`) is one in `write-targets`, `write-universe`, and
   `allow-writes` too. An attribute pattern (`Class.*`) never names the items. A write under a key
   heki cannot tell, where the boundary names an entry of the items, is reported as one of

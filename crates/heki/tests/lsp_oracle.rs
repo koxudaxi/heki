@@ -6400,7 +6400,9 @@ fn steps_module_members() -> Vec<Step> {
 /// write any of its names while the module is one of the project's. A write through a value of
 /// `sys.modules` is one of any module's name, no class's, while no module stores `modules` by
 /// name through a module value. A change in place through an import of the name writes it while
-/// the module imported from re-exports it.
+/// the module imported from re-exports it, for an effect boundary too. A change in place through
+/// a class imported from another module writes its class attribute while that module binds the
+/// name to a class.
 fn steps_namespace_targets() -> Vec<Step> {
     let config = format!(
         "{CONFIG}\n[[tool.heki.read-owners]]\nname = \"limit\"\ntargets = [\"pkg.ns_api:LIMIT\"]\nforbidden-readers = [\"pkg.ns_use:*\"]\n"
@@ -6418,6 +6420,10 @@ fn steps_namespace_targets() -> Vec<Step> {
     // A change in place through an import of the name writes the name at its definition.
     let grows = "\n[[tool.heki.write-owners]]\nname = \"limit-grows\"\ntargets = [\"pkg.ns_api:LIMIT\"]\nforbidden-writers = [\"pkg.ns_grow:*\"]\n";
     let grow = "from pkg.ns_reexp import LIMIT\n\n\ndef grow():\n    LIMIT.append(1)\n";
+    let pure = "\n[[tool.heki.effect-boundaries]]\nname = \"limit-pure\"\nscopes = [\"pkg.ns_grow:*\"]\nforbid = [\"writes-targets\"]\nwrite-targets = [\"pkg.ns_api:LIMIT\"]\n";
+    let held = "\n[[tool.heki.write-owners]]\nname = \"held-items\"\ntargets = [\"pkg.ns_cls.NsHolder.ITEMS\"]\nforbidden-writers = [\"pkg.ns_cls_use:*\"]\n";
+    let holder = "class NsHolder:\n    ITEMS: list[int] = []\n";
+    let holds = "from pkg.ns_cls import NsHolder\n\n\ndef hold():\n    NsHolder.ITEMS.append(1)\n";
     vec![
         Step::new(
             "a module imports the name through a re-export",
@@ -6504,8 +6510,44 @@ fn steps_namespace_targets() -> Vec<Step> {
         )
         .present(&[("pkg/ns_grow.py", "MUT201")]),
         Step::new(
+            "an effect boundary forbids writing the name",
+            vec![Action::Configure(format!("{config}{writes}{grows}{pure}"))],
+        )
+        .reported("pkg/ns_grow.py", &[(5, "EFF201"), (5, "MUT201")]),
+        Step::new(
+            "the re-exporting module binds a global of its own for the boundary",
+            vec![save("pkg/ns_reexp.py", "LIMIT = 2\n")],
+        )
+        .absent(&[("pkg/ns_grow.py", "EFF201")]),
+        Step::new(
+            "it re-exports the name for the boundary again",
+            vec![save("pkg/ns_reexp.py", reexport)],
+        )
+        .present(&[("pkg/ns_grow.py", "EFF201")]),
+        Step::new(
+            "a module changes a class attribute in place through an imported class",
+            vec![
+                Action::Configure(format!("{config}{held}")),
+                Action::Create("pkg/ns_cls.py", holder.to_owned()),
+                Action::Create("pkg/ns_cls_use.py", holds.to_owned()),
+            ],
+        )
+        .reported("pkg/ns_cls_use.py", &[(5, "MUT201")]),
+        Step::new(
+            "the module binds the name to a function instead",
+            vec![save("pkg/ns_cls.py", "def NsHolder():\n    return None\n")],
+        )
+        .absent(&[("pkg/ns_cls_use.py", "MUT201")]),
+        Step::new(
+            "it binds the name to the class again",
+            vec![save("pkg/ns_cls.py", holder)],
+        )
+        .present(&[("pkg/ns_cls_use.py", "MUT201")]),
+        Step::new(
             "the files and the contracts are restored",
             vec![
+                Action::Delete("pkg/ns_cls_use.py"),
+                Action::Delete("pkg/ns_cls.py"),
                 Action::Delete("pkg/ns_grow.py"),
                 Action::Delete("pkg/ns_wipe.py"),
                 Action::Delete("pkg/ns_use.py"),

@@ -2964,6 +2964,81 @@ enum ReadBucket {
     Undeclared(String),
 }
 
+/// The entries of a boundary for one kind of access ([`name_buckets`]).
+struct NameEntries<'b> {
+    allowances: &'b [ContractTarget],
+    /// The uses of `allowances`.
+    marks: &'b EntryMarks,
+    /// `None` when the boundary does not forbid accessing its targets.
+    targets: Option<&'b [ContractTarget]>,
+    /// The universe, with its key.
+    universe: (&'static str, &'b [ContractTarget]),
+}
+
+/// What a forbidden access of a name of a project module's namespace is reported as: a target
+/// entry (by index), or the text of the universe entry naming it.
+enum NameBucket {
+    Target(usize),
+    Undeclared(String),
+}
+
+impl From<NameBucket> for ReadBucket {
+    fn from(bucket: NameBucket) -> Self {
+        match bucket {
+            NameBucket::Target(ti) => Self::Target(ti),
+            NameBucket::Undeclared(text) => Self::Undeclared(text),
+        }
+    }
+}
+
+impl From<NameBucket> for WriteBucket {
+    fn from(bucket: NameBucket) -> Self {
+        match bucket {
+            NameBucket::Target(ti) => Self::Target(ti),
+            NameBucket::Undeclared(text) => Self::Undeclared(text),
+        }
+    }
+}
+
+/// What a boundary forbids the access of `name` (`module:name`), a name of a project module's
+/// namespace, by, as it forbids an attribute access: each target naming it, or else the first
+/// universe entry naming it, with that entry. Nothing when an allowance names it, which then
+/// counts as used if the access is forbidden.
+fn name_buckets(name: &str, e: &NameEntries<'_>) -> Vec<(NameBucket, Option<EntryPlace>)> {
+    let hits = |entries: &[ContractTarget]| -> Vec<usize> {
+        (entries.iter().enumerate())
+            .filter(|(_, t)| t.names_module_name(name))
+            .map(|(k, _)| k)
+            .collect()
+    };
+    let allowing = hits(e.allowances);
+    if !allowing.is_empty() && !e.marks.is_on() {
+        return Vec::new();
+    }
+    let mut buckets: Vec<(NameBucket, Option<EntryPlace>)> = (e.targets.into_iter())
+        .flat_map(&hits)
+        .map(|ti| (NameBucket::Target(ti), None))
+        .collect();
+    let (key, universe) = e.universe;
+    if buckets.is_empty()
+        && let Some(&ui) = hits(universe).first()
+    {
+        let entry = &universe[ui].text;
+        // A glob entry stands for the name accessed, written as a dotted name.
+        let text = match has_glob_syntax(entry) {
+            true => name.replacen(':', ".", 1),
+            false => entry.clone(),
+        };
+        buckets.push((NameBucket::Undeclared(text), Some((key, ui))));
+    }
+    if !allowing.is_empty() {
+        let exempts = !buckets.is_empty();
+        (allowing.into_iter().filter(|_| exempts)).for_each(|k| e.marks.set(k));
+        return Vec::new();
+    }
+    buckets
+}
+
 /// What a forbidden write is reported as: a `write-targets` entry (by index), or, for a
 /// `write-universe` write that `allow-writes` does not name, its `undeclared_text`.
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]
@@ -3233,6 +3308,7 @@ impl<'a> Reach<'a> {
             if b.checks_writes() && changes_here {
                 let own = sites.get(&func).map_or(&[][..], Vec::as_slice);
                 reach.collect_writes(cx, sites, b, i, &func, own);
+                reach.collect_name_writes(cx, b, i, &func);
             }
             if b.report_unresolved {
                 if changes_here {
@@ -3943,44 +4019,53 @@ impl<'a> Reach<'a> {
         ) {
             return;
         }
-        let hits = |entries: &[ContractTarget]| -> Vec<usize> {
-            (entries.iter().enumerate())
-                .filter(|(_, t)| t.names_module_name(&a.name))
-                .map(|(k, _)| k)
-                .collect()
+        let entries = NameEntries {
+            allowances: &b.allowances.allow_reads,
+            marks: &b.marks.reads,
+            targets: b.reads_targets.then_some(b.read_targets.as_slice()),
+            universe: ("read-universe", &b.read_universe),
         };
-        let allowing = hits(&b.allowances.allow_reads);
-        if !allowing.is_empty() && !b.marks.reads.is_on() {
-            return;
-        }
-        let mut buckets: Vec<(ReadBucket, Option<(&'static str, usize)>)> = Vec::new();
-        if b.reads_targets {
-            buckets.extend(
-                (hits(&b.read_targets).into_iter()).map(|ti| (ReadBucket::Target(ti), None)),
-            );
-        }
-        if buckets.is_empty()
-            && let Some(&ui) = hits(&b.read_universe).first()
-        {
-            let entry = &b.read_universe[ui].text;
-            // A glob entry stands for the name read, written as a dotted name.
-            let text = match has_glob_syntax(entry) {
-                true => a.name.replacen(':', ".", 1),
-                false => entry.clone(),
-            };
-            buckets.push((ReadBucket::Undeclared(text), Some(("read-universe", ui))));
-        }
-        if !allowing.is_empty() {
-            let exempts = !buckets.is_empty();
-            (allowing.into_iter().filter(|_| exempts)).for_each(|k| b.marks.reads.set(k));
-            return;
-        }
-        for (bucket, entry) in buckets {
+        for (bucket, entry) in name_buckets(&a.name, &entries) {
             let nodes = &self.nodes;
-            let found = note(&mut self.reads, bucket, site.clone(), || {
+            let found = note(&mut self.reads, bucket.into(), site.clone(), || {
                 (chain_to(nodes, i), a.span, a.kind.describe())
             });
             found.entry = found.entry.or(entry);
+        }
+    }
+
+    /// The writes of names of a project module's namespace in node `i`'s own body, through the
+    /// module object or an import, under `global` in a function of the module, or changing in
+    /// place the container a name holds, judged as [`Self::collect_name_read`] judges a read: by
+    /// `write-targets` (with `writes-targets`), or else by `write-universe`, unless
+    /// `allow-writes` names them.
+    fn collect_name_writes(
+        &mut self,
+        cx: &CheckContext<'_>,
+        b: &Boundary,
+        i: usize,
+        func: &FuncKey,
+    ) {
+        let entries = NameEntries {
+            allowances: &b.allowances.allow_writes,
+            marks: &b.marks.writes,
+            targets: b.writes_targets.then_some(b.write_targets.as_slice()),
+            universe: ("write-universe", &b.write_universe),
+        };
+        for (_, a) in cx.external_accesses(func) {
+            if !matches!(a.kind, AccessKind::NamespaceWrite(_)) || self.outside_root(i, a.span) {
+                continue;
+            }
+            for (bucket, entry) in name_buckets(&a.name, &entries) {
+                let nodes = &self.nodes;
+                let found = note(
+                    &mut self.writes,
+                    bucket.into(),
+                    (func.fqn(), a.span),
+                    || (chain_to(nodes, i), a.span, a.kind.describe()),
+                );
+                found.entry = found.entry.or(entry);
+            }
         }
     }
 

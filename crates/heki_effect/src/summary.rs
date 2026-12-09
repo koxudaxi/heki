@@ -1225,19 +1225,38 @@ struct CellAlias {
     attr: Option<ObjAttr>,
     item: Option<ItemOf>,
     dict: Option<Owner>,
-    /// The attribute of an object no project class holds whose container (or an entry of it)
-    /// every binding holds ([`Extractor::held_container`]).
+    /// The attribute of an object that is no instance of a project class whose container (or
+    /// an entry of it) every binding holds ([`Extractor::held_container`]).
     held: Option<HeldContainer>,
 }
 
-/// The attribute, of an object heki ties to no project class, whose container a value holds
-/// ([`Extractor::held_container`]): a change of the container in place writes the attribute.
+/// The attribute, of an object heki ties to no instance of a project class, whose container a
+/// value holds ([`Extractor::held_container`]): a change of the container in place writes the
+/// attribute.
 #[derive(Debug, Clone, PartialEq, Eq)]
 struct HeldContainer {
     holder: AttrHolder,
     attr: String,
-    /// The value is an entry of the container (`obj.attr["k"]`), not the container itself.
-    nested: bool,
+    /// The key of the entry of the container the value is in (`obj.attr["k"]`, also below it,
+    /// `obj.attr["k"][name]`), or `None` for the container itself.
+    entry: Option<(Option<String>, EntryKey)>,
+}
+
+impl HeldContainer {
+    /// The container that both `self` and `other` hold, or an entry of it under a key heki
+    /// cannot tell when their keys differ.
+    fn joined(mut self, other: &Self) -> Option<Self> {
+        if self.holder != other.holder
+            || self.attr != other.attr
+            || self.entry.is_some() != other.entry.is_some()
+        {
+            return None;
+        }
+        if self.entry != other.entry {
+            self.entry = Some((None, EntryKey::Unknown));
+        }
+        Some(self)
+    }
 }
 
 /// What holds the attribute of a [`HeldContainer`].
@@ -1245,6 +1264,9 @@ struct HeldContainer {
 enum AttrHolder {
     /// An object of unknown class.
     Untyped,
+    /// The class object of a project class by name (`Client`): the attribute is a class
+    /// attribute.
+    Class(String),
     /// A value that may be any module (`sys.modules[name]`): the attribute is a name of a module
     /// heki cannot name.
     AnyModule,
@@ -5645,7 +5667,15 @@ impl<'a> Extractor<'a> {
                 self.held_container(v).map(|(held, _)| held)
             });
             let first = held.next().flatten();
-            let held = first.filter(|f| held.all(|u| u.as_ref() == Some(f)));
+            let held = first.and_then(|first| held.try_fold(first, |f, u| f.joined(&u?)));
+            let held = held.map(|h| HeldContainer {
+                // A parameter of this function is none of the nested scope's.
+                entry: h.entry.map(|key| match key {
+                    (None, EntryKey::Param(_)) => (None, EntryKey::Unknown),
+                    key => key,
+                }),
+                ..h
+            });
             let attr = joined_obj_attr(vars.iter().map(|v| self.obj_attr_alias.get(v)));
             let attr = attr.map(|a| ObjAttr {
                 obj_params: 0,
@@ -6057,10 +6087,7 @@ impl<'a> Extractor<'a> {
     /// contract names the name. A module's own body binding its names defines them: it writes
     /// through no module object.
     fn named_write(&mut self, var: VarId, attr: &str, kind: WriteKind, span: Span) {
-        if let Some(Val::Ref(fqn)) = self.val(var)
-            && let resolver::Symbol::Class(_) = self.cx.project.symbol(fqn)
-        {
-            let class = self.cx.project.canonical(fqn);
+        if let Some(class) = self.named_class(var) {
             let key = (None, EntryKey::Written);
             return self.typed_site(class, attr, key, kind, span, Written::default());
         }
@@ -6075,6 +6102,16 @@ impl<'a> Extractor<'a> {
             }
             None => {}
         }
+    }
+
+    /// The project class `var` holds by name (`Client`, `pkg.api.Client`, a copy of either): a
+    /// write of an attribute through it writes the class attribute.
+    fn named_class(&self, var: VarId) -> Option<String> {
+        let Some(Val::Ref(fqn)) = self.val(var) else {
+            return None;
+        };
+        let class = matches!(self.cx.project.symbol(fqn), resolver::Symbol::Class(_));
+        class.then(|| self.cx.project.canonical(fqn))
     }
 
     /// Record a write of `kind` of `fqn`, a name outside the project (of the entry `key` under
@@ -9090,27 +9127,31 @@ impl<'a> Extractor<'a> {
     }
 
     /// The attribute whose container (or an entry of it) `var` holds, of an object of unknown
-    /// class, of a value that may be any module, or of a project module, and the object (`None`:
-    /// a module's global, or one of an enclosing function, reached from a closure cell):
-    /// `obj.attr`, `obj.attr["k"]`, `NAME`, through copies and closure cells.
+    /// class, of a value that may be any module, of a project class or module by name, and the
+    /// object (`None`: a module's global, or one of an enclosing function, reached from a closure
+    /// cell): `obj.attr`, `obj.attr["k"]`, `Client.attr`, `NAME`, through copies and closure
+    /// cells.
     fn held_container(&self, var: VarId) -> Option<(HeldContainer, Option<VarId>)> {
         let mut cur = var;
-        let mut nested = false;
+        // The key of the entry nearest the container, the last one walking out to it.
+        let mut entry = None;
         for _ in 0..16 {
             match &self.defs.get(&cur)?.kind {
                 InstKind::Copy { src, .. } => cur = *src,
                 InstKind::LoadDeref { name, .. } => {
                     let cell = self.cx.bound_cell(self.f, name)?;
                     let held = self.cell_aliases.get(cell)?.held.clone()?;
-                    let nested = nested || held.nested;
-                    return Some((HeldContainer { nested, ..held }, None));
+                    let entry = held.entry.clone().or(entry);
+                    return Some((HeldContainer { entry, ..held }, None));
                 }
                 InstKind::SubscriptLoad {
                     obj,
+                    index,
+                    key_const,
                     is_slice: false,
                     ..
                 } => {
-                    nested = true;
+                    entry = Some(self.entry_key(key_const.as_deref(), *index));
                     cur = *obj;
                 }
                 InstKind::AttrLoad { obj, attr, .. } if attr != "__dict__" => {
@@ -9120,7 +9161,7 @@ impl<'a> Extractor<'a> {
                         HeldContainer {
                             holder,
                             attr,
-                            nested,
+                            entry,
                         },
                         Some(*obj),
                     ));
@@ -9134,7 +9175,7 @@ impl<'a> Extractor<'a> {
                         HeldContainer {
                             holder,
                             attr,
-                            nested,
+                            entry,
                         },
                         None,
                     ));
@@ -9146,13 +9187,15 @@ impl<'a> Extractor<'a> {
     }
 
     /// What `obj` is as the holder of an attribute whose container changes in place, when heki
-    /// ties it to no project class: an object of unknown class, a value that may be any module,
-    /// or a project module by name.
+    /// ties it to no instance of a project class: an object of unknown class, a value that may
+    /// be any module, a project class by name, or a project module by name.
     fn attr_holder(&self, obj: VarId) -> Option<AttrHolder> {
         if self.unknown_class(obj) {
             Some(AttrHolder::Untyped)
         } else if self.any_module(obj) {
             Some(AttrHolder::AnyModule)
+        } else if let Some(class) = self.named_class(obj) {
+            Some(AttrHolder::Class(class))
         } else {
             let (module, project) = self.named_holder(obj)?;
             project.then(|| AttrHolder::Module(module.to_owned()))
@@ -9626,14 +9669,16 @@ impl<'a> Extractor<'a> {
                 }
             }
         } else if let Some((held, obj)) = self.held_container(var) {
-            let kind = if held.nested {
-                WriteKind::ItemMut
-            } else {
-                WriteKind::ContainerMut
+            let (kind, key) = match held.entry {
+                Some(first) => (WriteKind::ItemMut, first),
+                None => (WriteKind::ContainerMut, item_key.clone()),
             };
-            // A change of the container a module's name holds writes the name, as a store of
-            // it through the module object does.
+            // A change of the container a class attribute or a module's name holds writes it,
+            // as a store of it through the class or module object does.
             match held.holder {
+                AttrHolder::Class(class) => {
+                    self.typed_site(class, &held.attr, key, kind, span, Written::default());
+                }
                 AttrHolder::Untyped => {
                     self.unresolved(Unresolved::Receiver(held.attr), obj, kind, span);
                 }
@@ -9673,6 +9718,22 @@ impl<'a> Extractor<'a> {
         }
     }
 
+    /// Whether the key of the entry a change of the container `var` holds changes matters: for
+    /// a typed attribute's container (also a class attribute's through the class object), the
+    /// items of an instance, a parameter, which a caller may hand either, or a container outside
+    /// the project (`sys.modules["pkg.api"] = m`).
+    fn keys_entries(&self, var: VarId) -> bool {
+        let class_attr = || {
+            (self.held_container(var))
+                .is_some_and(|(h, _)| h.entry.is_none() && matches!(h.holder, AttrHolder::Class(_)))
+        };
+        self.obj_attr_alias.contains_key(&var)
+            || self.items_of(var).is_some()
+            || self.ownership && matches!(self.param_alias.get(&var), Some((_, None)))
+            || self.outside_holder(var).is_some()
+            || class_attr()
+    }
+
     fn subscript_write(
         &mut self,
         obj: VarId,
@@ -9691,14 +9752,7 @@ impl<'a> Extractor<'a> {
             self.write_named(owner, name, is_delete, WriteKind::DictDirect, span);
             return;
         }
-        // The changed entry's key matters only for a typed attribute's container, the items of
-        // an instance, a parameter, which a caller may hand either, or a container outside the
-        // project (`sys.modules["pkg.api"] = m`).
-        let item_key = if self.obj_attr_alias.contains_key(&obj)
-            || self.items_of(obj).is_some()
-            || self.ownership && matches!(self.param_alias.get(&obj), Some((_, None)))
-            || self.outside_holder(obj).is_some()
-        {
+        let item_key = if self.keys_entries(obj) {
             self.entry_key(key_const, index)
         } else {
             (None, EntryKey::Written)
@@ -9768,11 +9822,7 @@ impl<'a> Extractor<'a> {
         let item_key = match args.first() {
             Some(a)
                 if matches!(method, "pop" | "__delitem__" | "setdefault" | "__setitem__")
-                    && (self.obj_attr_alias.contains_key(&recv)
-                        || self.items_of(recv).is_some()
-                        || self.ownership
-                            && matches!(self.param_alias.get(&recv), Some((_, None)))
-                        || self.outside_holder(recv).is_some()) =>
+                    && self.keys_entries(recv) =>
             {
                 self.entry_key(None, *a)
             }
