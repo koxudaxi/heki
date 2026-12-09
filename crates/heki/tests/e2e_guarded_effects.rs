@@ -1776,14 +1776,18 @@ fn local_and_global_lazy_initialization() {
 }
 
 /// A lazy initialization whose test also takes a flag forcing it (`and not force`, `or
-/// refresh`, the flag first, a truthiness test, a local copy of the global) runs once while the
-/// flag is not set: a call leaving the flag at its default or passing `False` runs it once, one
-/// passing `True` or a value heki cannot tell on every call, and a parameter handed on as the
-/// flag is the caller's. A test of anything else (`or self._reload`) is assumed not to hold.
+/// refresh`, `or not use_cache`, `or url is not None`, the flag first, a truthiness test, a
+/// local copy of the global) runs once while the flag is not set: a call leaving the flag at its
+/// default or passing `False` runs it once, one passing `True` or a value heki cannot tell on
+/// every call, and a parameter handed on as the flag is the caller's. A test of anything else
+/// (`or self._reload`) is assumed not to hold, and one testing the attribute twice
+/// (`is None or not`) is a test of the attribute alone.
 const FORCED_LAZY: &str = r#"import requests
 
 _session = None
 _client = None
+_cache = None
+_conn = None
 
 
 def session(force=False):
@@ -1818,6 +1822,20 @@ def passed_on(force=False):
     return session(force)
 
 
+def cached(use_cache=True):
+    global _cache
+    if _cache is None or not use_cache:
+        _cache = requests.Session()
+    return _cache
+
+
+def connect(url=None):
+    global _conn
+    if _conn is None or url is not None:
+        _conn = requests.Session()
+    return _conn
+
+
 def own_loop(urls, force=False):
     global _session
     for u in urls:
@@ -1842,6 +1860,11 @@ class Api:
             self._reload = False
         return self._conn
 
+    def ready(self):
+        if self._conn is None or not self._conn:
+            self._conn = requests.Session()
+        return self._conn
+
 
 def run(urls, api: Api, flag):
     for u in urls:
@@ -1851,11 +1874,16 @@ def run(urls, api: Api, flag):
         passed_on()
         api.conn()
         api.reloading()
+        api.ready()
+        cached()
+        connect()
         session(force=True)  # EFF102
         session(flag)  # EFF102
         client(True)  # EFF102
         passed_on(True)  # EFF102
         api.conn(refresh=True)  # EFF102
+        cached(use_cache=False)  # EFF102
+        connect("https://example.com")  # EFF102
 "#;
 
 #[test]

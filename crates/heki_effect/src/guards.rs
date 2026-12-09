@@ -1306,18 +1306,6 @@ impl Found {
         matches!(self, Self::None | Self::Falsy)
     }
 
-    /// What a branch taken where the tests find `self` or `other` finds: the wider of two unset
-    /// or two set findings (`None` is falsy, a truthy value is not `None`), nothing for one of
-    /// each.
-    fn or(self, other: Self) -> Option<Self> {
-        match (self, other) {
-            (a, b) if a == b => Some(a),
-            (a, b) if a.unset() != b.unset() => None,
-            (Self::None | Self::Falsy, _) => Some(Self::Falsy),
-            _ => Some(Self::NotNone),
-        }
-    }
-
     /// Whether the constant `c` takes this branch of the test.
     fn takes(self, c: ConstArg) -> bool {
         match self {
@@ -1374,6 +1362,19 @@ pub(crate) fn unset_branches<S: Clone + PartialEq>(
 const MAX_CONDITION_TESTS: usize = 8;
 const MAX_CONDITION_STEPS: usize = 64;
 
+/// How [`condition_tests`] reads one value of a branch condition.
+enum Reading {
+    /// A test of one value.
+    Test(VarId, Found),
+    /// The values it takes its truthiness from, each with the truthiness it needs there.
+    Through(Vec<(VarId, bool)>),
+    /// A constant without the truthiness the branch needs.
+    Never,
+    /// A constant with it, or one of unknown truthiness: the branch is taken whatever the
+    /// other values are.
+    Always,
+}
+
 /// The tests of single values one of which holds wherever `cond` has truthiness `holds`: a
 /// `None` test of a value, or the truthiness of a value `whole` takes as tested itself or that is
 /// no `not`, copy, `None` comparison or phi. A phi has the value of the edge taken, and the
@@ -1386,6 +1387,7 @@ fn condition_tests(
     def: DefOf<'_, '_>,
     phis: &FxHashMap<VarId, (BlockId, &PhiNode)>,
     whole: &dyn Fn(&VarId) -> bool,
+    budget: &Budget,
     cond: VarId,
     holds: bool,
 ) -> Option<Vec<(VarId, Found)>> {
@@ -1398,27 +1400,17 @@ fn condition_tests(
             })
         )
     };
-    let mut out = Vec::new();
-    let mut steps = 0;
-    let mut seen: FxHashSet<(VarId, bool)> = FxHashSet::default();
-    let mut stack = vec![(cond, holds)];
-    while let Some((v, holds)) = stack.pop() {
-        steps += 1;
-        if steps > MAX_CONDITION_STEPS || out.len() > MAX_CONDITION_TESTS {
-            return None;
-        }
-        let truthiness = if holds { Found::Truthy } else { Found::Falsy };
+    let read = |(v, holds): (VarId, bool)| {
         if whole(&v) {
-            out.push((v, truthiness));
-            continue;
+            return Reading::Test(v, if holds { Found::Truthy } else { Found::Falsy });
         }
         match def(&v) {
-            Some(InstKind::Copy { src, .. }) => stack.push((*src, holds)),
+            Some(InstKind::Copy { src, .. }) => Reading::Through(vec![(*src, holds)]),
             Some(InstKind::UnaryOp {
                 op: UnaryOpKind::Not,
                 operand,
                 ..
-            }) => stack.push((*operand, !holds)),
+            }) => Reading::Through(vec![(*operand, !holds)]),
             Some(InstKind::Compare {
                 op:
                     op @ (CompareOpKind::Is
@@ -1431,19 +1423,18 @@ fn condition_tests(
             }) if is_none(lhs) || is_none(rhs) => {
                 let side = if is_none(rhs) { *lhs } else { *rhs };
                 let none = matches!(op, CompareOpKind::Is | CompareOpKind::Eq) == holds;
-                out.push((side, if none { Found::None } else { Found::NotNone }));
+                Reading::Test(side, if none { Found::None } else { Found::NotNone })
             }
             Some(InstKind::Const { literal, .. }) => {
                 match ConstArg::of_literal(literal).and_then(|c| c.truthy) {
-                    Some(t) if t != holds => {}
-                    _ => return None,
+                    Some(t) if t != holds => Reading::Never,
+                    _ => Reading::Always,
                 }
             }
             _ => match phis.get(&v) {
-                // A phi seen before adds nothing more, also on a cycle.
-                Some((block, phi)) if seen.insert((v, holds)) => {
-                    for (pred, w) in &phi.incoming {
-                        let fixed = match &shape.f.block(*pred).terminator {
+                Some((block, phi)) => Reading::Through(
+                    (phi.incoming.iter())
+                        .filter(|(pred, w)| match &shape.f.block(*pred).terminator {
                             Terminator::Branch {
                                 cond,
                                 then_bb,
@@ -1451,29 +1442,52 @@ fn condition_tests(
                             } if shape.copy_root(*cond) == shape.copy_root(*w)
                                 && (then_bb == block) != (else_bb == block) =>
                             {
-                                Some(then_bb == block)
+                                (then_bb == block) == holds
                             }
-                            _ => None,
-                        };
-                        if fixed.is_none_or(|t| t == holds) {
-                            stack.push((*w, holds));
-                        }
-                    }
-                }
-                Some(_) => {}
-                None => out.push((v, truthiness)),
+                            _ => true,
+                        })
+                        .map(|(_, w)| (*w, holds))
+                        .collect(),
+                ),
+                None => Reading::Test(v, if holds { Found::Truthy } else { Found::Falsy }),
             },
         }
-    }
-    Some(out)
+    };
+    let mut out = Vec::new();
+    let mut steps = 0;
+    let past_bounds = reach(
+        budget,
+        [(cond, holds)],
+        |at, next| {
+            if let Reading::Through(on) = read(at) {
+                next.extend(on);
+            }
+        },
+        |at| {
+            steps += 1;
+            if steps > MAX_CONDITION_STEPS || out.len() > MAX_CONDITION_TESTS {
+                return Visit::Stop(());
+            }
+            match read(at) {
+                Reading::Test(v, found) => {
+                    out.push((v, found));
+                    Visit::Prune
+                }
+                Reading::Through(_) => Visit::Expand,
+                Reading::Never => Visit::Prune,
+                Reading::Always => Visit::Stop(()),
+            }
+        },
+    );
+    past_bounds.open_means(Some(())).is_none().then_some(out)
 }
 
 /// The branches of the `None` and truthiness tests of what `subject` takes from the tested
 /// value, each with the block only it leads to: an `if` without `else` falls through to a
 /// block the other branch reaches too, which does not count. A condition testing other values
-/// as well (`and` / `or`, [`condition_tests`]) is a test of the subject on a branch when that
-/// branch is taken where the subject's tests find it unset, or all find it set, and the
-/// other tests are [`StateTest::also`].
+/// as well (`and` / `or`, [`condition_tests`]) is a test of the subject on a branch when it
+/// tests the subject once there, or more than once and every test finds it unset, and the other
+/// tests are [`StateTest::also`].
 fn state_tests<S: Clone + PartialEq>(
     shape: &FnShape<'_>,
     def: DefOf<'_, '_>,
@@ -1484,6 +1498,7 @@ fn state_tests<S: Clone + PartialEq>(
         .flat_map(|bb| bb.phis.iter().map(move |phi| (phi.dst, (bb.id, phi))))
         .collect();
     let whole = |v: &VarId| subject(v).is_some();
+    let budget = Budget::of_function("lazy tests", f);
     let mut found = Vec::new();
     for bb in &f.blocks {
         let Terminator::Branch {
@@ -1498,23 +1513,32 @@ fn state_tests<S: Clone + PartialEq>(
             if shape.preds(init) != [bb.id] {
                 continue;
             }
-            let Some(tests) = condition_tests(shape, def, &phis, &whole, *cond, holds) else {
+            let Some(tests) = condition_tests(shape, def, &phis, &whole, &budget, *cond, holds)
+            else {
                 continue;
             };
-            let mut subjects: Vec<(S, Option<Found>)> = Vec::new();
-            for (v, found_there) in &tests {
-                let Some(s) = subject(v) else {
-                    continue;
-                };
-                match subjects.iter_mut().find(|(t, _)| *t == s) {
-                    Some((_, at)) => *at = at.and_then(|f| f.or(*found_there)),
-                    None => subjects.push((s, Some(*found_there))),
+            let mut subjects: Vec<S> = Vec::new();
+            for s in tests.iter().filter_map(|(v, _)| subject(v)) {
+                if !subjects.contains(&s) {
+                    subjects.push(s);
                 }
             }
-            for (s, found_there) in subjects {
-                let Some(found_there) = found_there else {
-                    continue;
-                };
+            let found_on = |s: &S| {
+                let founds: Vec<Found> = (tests.iter())
+                    .filter(|(v, _)| subject(v).as_ref() == Some(s))
+                    .map(|&(_, found)| found)
+                    .collect();
+                match founds[..] {
+                    [one] => Some(one),
+                    // Tested more than once (`x is None or not x`): the branch is taken where
+                    // one of them finds it unset, so where it is falsy (`None` is falsy).
+                    _ => founds.iter().all(|f| f.unset()).then_some(Found::Falsy),
+                }
+            };
+            let tested = subjects
+                .into_iter()
+                .filter_map(|s| Some((found_on(&s)?, s)));
+            for (found_there, s) in tested {
                 let also = (tests.iter())
                     .filter(|(v, _)| subject(v).is_none_or(|t| t != s))
                     .copied()
@@ -2855,15 +2879,12 @@ fn sets_on_every_way<'f>(
 fn forced(cx: &GuardInputs<'_, '_>, also: &[(VarId, Found)]) -> MayGiven {
     let mut out = MayGiven::default();
     for &(v, found) in also {
-        let (test, holds) = match found {
-            Found::None => (GuardTest::IsNone, true),
-            Found::NotNone => (GuardTest::IsNone, false),
-            Found::Truthy => (GuardTest::Truthy, true),
-            Found::Falsy => (GuardTest::Truthy, false),
-        };
-        let subject = match test {
-            GuardTest::Truthy => cx.entry_subject(v),
-            _ => cx.subject_of(v, &test),
+        let none_test = matches!(found, Found::None | Found::NotNone);
+        let holds = matches!(found, Found::None | Found::Truthy);
+        let (test, subject) = if none_test {
+            (GuardTest::IsNone, cx.subject_of(v, &GuardTest::IsNone))
+        } else {
+            (GuardTest::Truthy, cx.entry_subject(v))
         };
         if let Some(subject) = subject.filter(|s| s.attr.is_none()) {
             out.add(vec![InputGuard {
