@@ -54,7 +54,7 @@ const FORMS: &str = r#"# pyright: basic
 # flake8: noqa
 """Forms of every tool."""
 import os  # noqa: F401
-import sys  # noqa because it is re-exported
+import sys  # noqa : F401 because it is re-exported
 import json  # ruff: ignore[F401]
 import re  # pylint: disable=unused-import
 import ast  # nosec B403
@@ -101,7 +101,7 @@ fn every_tool_s_comment_is_reported_and_an_allow_table_of_the_tool_allows_it() {
             module(2, "# mypy: allow-untyped-defs"),
             module(3, "# flake8: noqa"),
             module(5, "# noqa: F401"),
-            module(6, "# noqa"),
+            module(6, "# noqa: F401"),
             module(7, "# ruff: ignore[F401]"),
             module(8, "# pylint: disable=unused-import"),
             module(9, "# nosec B403"),
@@ -225,7 +225,7 @@ def load(
     def inner():
         return 2  # noqa: E501
     return value
-    # noqa because the end
+    # noqa: E501 at the end
 
 
 class Store:

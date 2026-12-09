@@ -3,6 +3,7 @@
 //! tools reading a spelling takes is a directive. heki's own reading of `# heki: ignore` and
 //! `# noqa` is [`super::InlineIgnores`].
 
+use super::NoqaTail;
 use super::tool_codes::{is_bandit_test, tool_code_keys};
 use heki_ast::{LineIndex, Span};
 use heki_env::SuppressionTool;
@@ -26,10 +27,6 @@ pub enum Reach {
 /// is written with other codes.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum DirectiveForm {
-    /// `# noqa` in a spelling heki's own reading does not take: a note after it (`# noqa
-    /// because ...`), which Ruff and flake8 read as a bare `# noqa`, or a blank before its colon
-    /// (`# noqa : F401`), which Ruff reads as a list of codes.
-    Noqa,
     RuffNoqa,
     RuffIgnore,
     RuffDisable,
@@ -61,7 +58,6 @@ pub enum DirectiveForm {
 impl DirectiveForm {
     pub const fn tool(self) -> SuppressionTool {
         match self {
-            Self::Noqa => SuppressionTool::Noqa,
             Self::RuffNoqa | Self::RuffIgnore | Self::RuffDisable | Self::RuffFileIgnore => {
                 SuppressionTool::Ruff
             }
@@ -92,8 +88,6 @@ impl DirectiveForm {
         let list = codes.join(", ");
         let bare = codes.is_empty();
         let text = match self {
-            Self::Noqa if bare => "# noqa".to_owned(),
-            Self::Noqa => format!("# noqa: {list}"),
             Self::RuffNoqa if bare => "# ruff: noqa".to_owned(),
             Self::RuffNoqa => format!("# ruff: noqa: {list}"),
             Self::RuffIgnore => format!("# ruff: ignore[{list}]"),
@@ -467,8 +461,8 @@ fn read_part(part: &str, place: Place, ends: &mut Vec<(usize, RangeEnd)>) -> Vec
 fn leading(part: &str, place: Place, ends: &mut Vec<(usize, RangeEnd)>) -> Vec<Found> {
     let text = part.trim_start();
     let one = |found: Option<Found>| found.into_iter().collect();
-    if let Some(rest) = text.strip_prefix("ruff:") {
-        return one(ruff(rest.trim_start(), place, ends));
+    if let Some(rest) = tool_colon(text, "ruff") {
+        return one(ruff(rest, place, ends));
     }
     if let Some(rest) = text.strip_prefix("mypy:") {
         // mypy reads `# mypy: ` written exactly so at the start of a line.
@@ -487,8 +481,7 @@ fn leading(part: &str, place: Place, ends: &mut Vec<(usize, RangeEnd)>) -> Vec<F
     if let Some(rest) = tool_colon(text, "ty") {
         return one(ignore_list(rest).map(|codes| Found::new(DirectiveForm::TyIgnore, codes)));
     }
-    one(noqa(text)
-        .or_else(|| flake8(text, place))
+    one(flake8(text, place)
         .or_else(|| nosec(text))
         .or_else(|| pragma(text)))
 }
@@ -526,24 +519,6 @@ fn words(text: &str, sep: impl Fn(char) -> bool) -> Vec<String> {
         .collect()
 }
 
-/// `# noqa`, blanks, and what heki's own reading does not take after them: a note that does
-/// not start with `:` (`# noqa because ...`), which Ruff and flake8 read as a bare `# noqa`, or
-/// a colon and the codes Ruff reads after it (`# noqa : F401`). heki's own reading takes the
-/// forms without the blanks.
-fn noqa(text: &str) -> Option<Found> {
-    let word = text.get(..4).filter(|w| w.eq_ignore_ascii_case("noqa"))?;
-    let rest = &text[word.len()..];
-    let note = rest.trim_start();
-    if rest.len() == note.len() || note.is_empty() {
-        return None;
-    }
-    let codes = match note.strip_prefix(':') {
-        Some(list) => Some(ruff_codes(list)).filter(|codes| !codes.is_empty())?,
-        None => Vec::new(),
-    };
-    Some(Found::new(DirectiveForm::Noqa, codes))
-}
-
 /// The codes of a `noqa:` list as Ruff reads them: up to the first word that is no code, each
 /// of several codes written together (`F401F841`) on its own.
 fn ruff_codes(list: &str) -> Vec<String> {
@@ -562,12 +537,15 @@ fn ruff(text: &str, place: Place, ends: &mut Vec<(usize, RangeEnd)>) -> Option<F
         ends.push((0, RangeEnd::Ruff(codes)));
         return None;
     }
-    if let Some(rest) = text.strip_prefix("noqa") {
+    if let Some(tail) = super::noqa_tail(text) {
         // A file-level `noqa` counts only on a line of its own.
         if !(place.own_line && place.starts_comment) {
             return None;
         }
-        let codes = noqa_codes(rest)?;
+        let codes = match tail {
+            NoqaTail::Bare => Vec::new(),
+            NoqaTail::List(list) => Some(ruff_codes(list)).filter(|codes| !codes.is_empty())?,
+        };
         return Some(Found::new(DirectiveForm::RuffNoqa, codes));
     }
     let (form, rest) = [
@@ -583,19 +561,6 @@ fn ruff(text: &str, place: Place, ends: &mut Vec<(usize, RangeEnd)>) -> Option<F
     }
     let codes = bracket_list(rest).filter(|codes| !codes.is_empty())?;
     Some(Found::new(form, codes))
-}
-
-/// The codes after `noqa` in a file-level `# ruff: noqa`: none when nothing or a note follows,
-/// the codes of a `:` list as Ruff reads them, and `None` for another word (`noqanote`) or a
-/// list without a code.
-fn noqa_codes(rest: &str) -> Option<Vec<String>> {
-    let after = rest.trim_start();
-    let Some(list) = after.strip_prefix(':') else {
-        let ends = after.is_empty() || rest.len() > after.len();
-        return ends.then(Vec::new);
-    };
-    let codes = ruff_codes(list);
-    (!codes.is_empty()).then_some(codes)
 }
 
 /// `# flake8: noqa` (or `flake8=noqa`, any case) on a line of its own: flake8 skips the file,
@@ -1035,10 +1000,6 @@ mod tests {
     fn each_tool_s_spellings_are_read_with_their_reach() {
         let cases: &[(&str, &[Read])] = &[
             (
-                "x = 1  # noqa because it is long\n",
-                &[(1, "# noqa", Line, 1)],
-            ),
-            (
                 "x = 1  # ruff: ignore[E501]\n",
                 &[(1, "# ruff: ignore[E501]", Line, 1)],
             ),
@@ -1052,6 +1013,15 @@ mod tests {
                 &[(1, "# ruff: noqa: F401, E501", File, 1)],
             ),
             ("# ruff: noqa because\n", &[(1, "# ruff: noqa", File, 1)]),
+            ("# ruff : NOQA\n", &[(1, "# ruff: noqa", File, 1)]),
+            (
+                "# ruff: Noqa  : F401 kept\n",
+                &[(1, "# ruff: noqa: F401", File, 1)],
+            ),
+            (
+                "# ruff :disable[E501]\n",
+                &[(1, "# ruff: disable[E501]", Range, 1)],
+            ),
             (
                 "# ruff: disable[E501]\n",
                 &[(1, "# ruff: disable[E501]", Range, 1)],
@@ -1117,21 +1087,13 @@ mod tests {
                 "# pylint: disable-next=ab\n\ndef f():\n    pass\n",
                 &[(1, "# pylint: disable-next=ab", NextLine, 2)],
             ),
-            ("x = 1  # noqa : E501\n", &[(1, "# noqa: E501", Line, 1)]),
-            (
-                "x = 1  #  NOQA  :F401F841, E501 because\n",
-                &[(1, "# noqa: F401, F841, E501", Line, 1)],
-            ),
             (
                 "# ruff: noqa: F401F841\n",
                 &[(1, "# ruff: noqa: F401, F841", File, 1)],
             ),
             (
                 "x = 1  # noqa pylint: disable=W0611\n",
-                &[
-                    (1, "# noqa", Line, 1),
-                    (1, "# pylint: disable=W0611", Line, 1),
-                ],
+                &[(1, "# pylint: disable=W0611", Line, 1)],
             ),
             (
                 "x = 1  # kept pylint: skip-file\n",
@@ -1319,6 +1281,8 @@ mod tests {
         for src in [
             "x = 1  # noqa\n",
             "x = 1  # noqa: E501\n",
+            "x = 1  # noqa because it is long\n",
+            "x = 1  #  NOQA  :F401F841, E501 because\n",
             "x = 1  # noqa:\n",
             "x = 1  # noqa :\n",
             "x = 1  # noqa : because\n",
@@ -1327,6 +1291,8 @@ mod tests {
             "x = 1  # ruff: noqa\n",
             "# ruff: noqanote\n",
             "# ruff: noqa: lower\n",
+            "# ruff: noqa;\n",
+            "# ruff : noqa :\n",
             "x = 1  # ruff: disable[E501]\n",
             "x = 1  # ruff: file-ignore[E501]\n",
             "# ruff: enable[E501]\n",

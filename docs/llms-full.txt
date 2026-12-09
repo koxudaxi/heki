@@ -8095,6 +8095,9 @@ w = load()            # noqa: EFF101
   the words after it are a note. `# noqa: F401 re-export` names `F401` only, and a rule named in
   the note (`# noqa: E501 see EFF101`) suppresses nothing.
 - A comment without codes (`# heki: ignore`, `# noqa`) silences every rule on that line.
+- What follows `# noqa` is read as in Ruff: a note without a colon leaves it without codes
+  (`# noqa because the loop is idle`), and blanks may come before the colon of a list
+  (`# noqa : EFF101`).
 - A bracketed list that is not closed or names no rule (`# heki: ignore[`, `# heki: ignore[]`)
   silences nothing.
 - To keep a rule away from whole files, use [`per-file-ignores`](https://heki.koxudaxi.dev/configuration/#rule-selection-toolhekilint).
