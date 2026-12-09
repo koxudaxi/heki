@@ -1725,6 +1725,32 @@ pub type TextOf<'a> = dyn Fn(&Path) -> Option<String> + Sync + 'a;
 /// `caller -> [(defining file, call site)]` (see [`CheckContext::sites_by_caller`]).
 pub(crate) type SitesByCaller<'a> = FxHashMap<&'a FuncKey, Vec<(&'a Path, &'a CallSite)>>;
 
+/// The call sites of every function `index` summarizes, with their file, keyed by caller, from
+/// its defining file and in source order (the IR-free call graph the contract rules walk).
+pub(crate) fn sites_by_caller(index: &ProjectIndex) -> SitesByCaller<'_> {
+    by_caller(index, |file| &file.call_sites)
+}
+
+fn by_caller<'a>(
+    index: &'a ProjectIndex,
+    sites: impl Fn(&'a FileSummary) -> &'a [CallSite],
+) -> SitesByCaller<'a> {
+    let mut out = SitesByCaller::default();
+    for (path, file) in &index.files {
+        for site in sites(file) {
+            if index.file_of(&site.caller) == Some(path.as_path()) {
+                out.entry(&site.caller)
+                    .or_default()
+                    .push((path.as_path(), site));
+            }
+        }
+    }
+    for sites in out.values_mut() {
+        sites.sort_by_key(|(_, s)| s.span);
+    }
+    out
+}
+
 /// The call sites of one module by caller qualname and span ([`CheckContext::sites_by_span`]):
 /// a function's sites and the sites at one of its instructions are looked up, never scanned.
 #[derive(Default)]
@@ -2653,10 +2679,9 @@ impl<'a> CheckContext<'a> {
         funcs
     }
 
-    /// Call sites of every summarized function with their file, keyed by caller, from its
-    /// defining file and in source order (the IR-free call graph the contract rules walk).
+    /// The call sites of the index by caller ([`sites_by_caller`]).
     pub fn sites_by_caller(&self) -> SitesByCaller<'a> {
-        self.by_caller(|file| &file.call_sites)
+        sites_by_caller(self.index)
     }
 
     /// The project functions some code hands on as values (a reference site of one that is no
@@ -2688,24 +2713,7 @@ impl<'a> CheckContext<'a> {
     /// The reference sites of every summarized function (`FileSummary::reference_sites`), as
     /// [`Self::sites_by_caller`] keeps the call sites.
     pub fn reference_sites_by_caller(&self) -> SitesByCaller<'a> {
-        self.by_caller(|file| &file.reference_sites)
-    }
-
-    fn by_caller(&self, sites: impl Fn(&'a FileSummary) -> &'a [CallSite]) -> SitesByCaller<'a> {
-        let mut out = SitesByCaller::default();
-        for (path, file) in &self.index.files {
-            for site in sites(file) {
-                if self.index.file_of(&site.caller) == Some(path.as_path()) {
-                    out.entry(&site.caller)
-                        .or_default()
-                        .push((path.as_path(), site));
-                }
-            }
-        }
-        for sites in out.values_mut() {
-            sites.sort_by_key(|(_, s)| s.span);
-        }
-        out
+        by_caller(self.index, |file| &file.reference_sites)
     }
 
     fn related(&self, chain: &[CallHop]) -> Vec<RelatedLocation> {

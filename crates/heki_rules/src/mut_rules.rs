@@ -3361,7 +3361,7 @@ fn runner_of<'q>(
 /// recursion call (`_walk` calling itself, exposed as a callback): going up through private
 /// callers never reaches a function that reports, so the access would be reported nowhere.
 fn delegates(
-    cx: &CheckContext<'_>,
+    index: &ProjectIndex,
     sites: &SitesByCaller<'_>,
     key: &FuncKey,
     handover: Handover,
@@ -3370,8 +3370,8 @@ fn delegates(
         return false;
     }
     let callers_running = |func: &FuncKey| {
-        cx.index.summary(func).map_or_else(Vec::new, |s| {
-            let mut callers = callers_of(cx, sites, func, s.body_facts());
+        index.summary(func).map_or_else(Vec::new, |s| {
+            let mut callers = callers_of(index, sites, func, s.body_facts());
             callers.retain(|c| handover.hands_over(c));
             callers
         })
@@ -3447,14 +3447,13 @@ struct Caller<'a> {
 /// The call sites running `facts` of `callee` ([`heki_effect::ProjectIndex::delivery`]), by
 /// caller and in source order. A generator caller's body is its iteration (`Facts::Result`).
 fn callers_of<'a>(
-    cx: &CheckContext<'a>,
+    index: &'a ProjectIndex,
     sites: &SitesByCaller<'a>,
     callee: &FuncKey,
     facts: Facts,
 ) -> Vec<Caller<'a>> {
-    let summary = cx.index.summary(callee);
-    let mut callers: Vec<&FuncKey> = cx
-        .index
+    let summary = index.summary(callee);
+    let mut callers: Vec<&FuncKey> = index
         .reverse_call_graph
         .get(callee)
         .into_iter()
@@ -3463,8 +3462,7 @@ fn callers_of<'a>(
     callers.sort();
     let mut out = Vec::new();
     for caller in callers {
-        let caller_body = cx
-            .index
+        let caller_body = index
             .summary(caller)
             .map_or(Facts::Body, EffectSummary::body_facts);
         for &(path, site) in sites.get(caller).into_iter().flatten() {
@@ -3474,7 +3472,7 @@ fn callers_of<'a>(
                 .filter(|bc| bc.callee == *callee)
             {
                 let Some(d) = summary
-                    .and_then(|s| cx.index.delivery(site, s))
+                    .and_then(|s| index.delivery(site, s))
                     .filter(|d| d.from == facts)
                 else {
                     continue;
@@ -3485,7 +3483,7 @@ fn callers_of<'a>(
                 };
                 out.push(Caller {
                     // A call in a class statement the module body runs is the class's.
-                    caller: cx.index.owner_at(&site.caller, site.span),
+                    caller: index.owner_at(&site.caller, site.span),
                     path,
 
                     site,
@@ -3612,7 +3610,7 @@ fn runs_inside_allowed_through(
     let mut allowed_on_paths: Vec<&FuncKey> = Vec::new();
     let mut first = Some(first);
     while let Some((callee, facts, obj)) = queue.pop_front() {
-        let mut callers = callers_of(cx, sites, &callee, facts);
+        let mut callers = callers_of(cx.index, sites, &callee, facts);
         if let Some(first) = first.take() {
             callers.retain(|c| first.follows(c));
         }
@@ -5406,6 +5404,65 @@ fn writer_of<'k>(
     }
 }
 
+/// The project functions by fqn, as the hops of a chain name them.
+pub(crate) fn function_keys(index: &ProjectIndex) -> FxHashMap<String, FuncKey> {
+    let mut keys = FxHashMap::default();
+    for file in index.files.values() {
+        for k in file.local_functions.keys() {
+            keys.insert(k.fqn(), k.clone());
+        }
+    }
+    keys
+}
+
+/// The function whose code makes the write `site` of `key`'s summary, and where: the call
+/// handing a callee's write up, or the write itself. A class statement the module body runs is
+/// the class's ([`ProjectIndex::owner_at`]).
+pub(crate) fn write_holder<'k>(
+    index: &'k ProjectIndex,
+    key: &'k FuncKey,
+    site: &TypedFieldWriteSite,
+) -> (&'k FuncKey, Span) {
+    let span = site.via_chain.first().map_or(site.place.span, |h| h.span);
+    (index.owner_at(key, span), span)
+}
+
+/// Whether `func` keeps the accesses its code makes (and those its private callees hand it): it
+/// is no private helper handing them to the callers running its body ([`delegates`]).
+pub(crate) fn keeps_accesses(
+    index: &ProjectIndex,
+    sites: &SitesByCaller<'_>,
+    func: &FuncKey,
+) -> bool {
+    !delegates(index, sites, func, Handover::Every)
+}
+
+/// Whether the contracts judging an access by the call graph judge the write `site` in `owner`,
+/// the function holding the code making it ([`write_holder`]), `keeps` telling the functions
+/// keeping their accesses ([`keeps_accesses`]). A write site only reaches callers through
+/// private helpers (and the functions iterating a generator they are handed, which run its
+/// writes without holding them), so `owner` judges it unless it hands it to its own callers, or
+/// a private helper on the way keeps its accesses (only its own recursion calls it) and judges
+/// it itself. A helper handed a typed object that never sees its class hands the change to the
+/// function calling it.
+pub(crate) fn judges_write_in(
+    keys_by_fqn: &FxHashMap<String, FuncKey>,
+    (owner, site): (&FuncKey, &TypedFieldWriteSite),
+    keeps: impl Fn(&FuncKey) -> bool,
+) -> bool {
+    let below: Vec<&FuncKey> = (site.via_chain.iter())
+        .filter_map(|h| keys_by_fqn.get(&h.callee))
+        .collect();
+    let on_the_way = match below.split_last() {
+        Some((_, before)) if site.kind.through_helper() => before,
+        _ => &below[..],
+    };
+    keeps(owner)
+        && !on_the_way
+            .iter()
+            .any(|k| is_private(&k.qualname) && keeps(k))
+}
+
 pub(crate) fn mut201(
     cx: &CheckContext<'_>,
     out: &mut Vec<Diagnostic>,
@@ -5416,15 +5473,7 @@ pub(crate) fn mut201(
     let rules = owner_rules(cx)?;
     let named_members = NamedMembers::new(&rules, cx.decls, cx.kb);
 
-    let keys_by_fqn = (cx.shared_tables().function_keys).get_or_init(|| {
-        let mut keys = FxHashMap::default();
-        for file in cx.index.files.values() {
-            for k in file.local_functions.keys() {
-                keys.insert(k.fqn(), k.clone());
-            }
-        }
-        keys
-    });
+    let keys_by_fqn = (cx.shared_tables().function_keys).get_or_init(|| function_keys(cx.index));
 
     let mut paths: Vec<_> = cx.index.files.keys().collect();
     paths.sort();
@@ -5459,8 +5508,7 @@ pub(crate) fn mut201(
                 FxHashMap::default()
             };
             for site in &s.typed_field_write_sites {
-                let span = site.via_chain.first().map_or(site.place.span, |h| h.span);
-                let owner = cx.index.owner_at(key, span);
+                let (owner, span) = write_holder(cx.index, key, site);
                 let declared = universe_initializer_write(
                     cx,
                     &rules,
@@ -5528,32 +5576,16 @@ pub(crate) fn mut201(
                         {
                             continue;
                         }
-                        let origin = if site.kind.through_helper() && chain.len() >= 2 {
-                            chain.len() - 2
-                        } else {
-                            chain.len() - 1
-                        };
-                        // Report at the outermost function: a write site only reaches callers
-                        // through private helpers (and the functions iterating a generator they
-                        // are handed, which run its writes without holding them). A private
-                        // helper on the way that keeps its accesses (only its own recursion
-                        // calls it, see `delegates`) reports the write itself, and a delegating
-                        // function leaves it to its callers.
                         // No initializer name is private, so on a reported chain only the
                         // outermost function can be the initializer of the written object.
                         let sites = sites.get_or_insert_with(|| cx.sites_by_caller());
                         // A function handed on as a value keeps its accesses, as a function
                         // without callers does (`Allowance::escapes`).
                         let keeps = |k: &FuncKey| {
-                            rule.allowance.escapes(k) || !delegates(cx, sites, k, Handover::Every)
-                        };
-                        let kept_below = || {
-                            chain[1..=origin]
-                                .iter()
-                                .any(|k| is_private(&k.qualname) && keeps(k))
+                            rule.allowance.escapes(k) || keeps_accesses(cx.index, sites, k)
                         };
                         let target = matches!(written, Written::Target(_));
-                        if !lexical && (kept_below() || !keeps(owner))
+                        if !lexical && !judges_write_in(keys_by_fqn, (owner, site), keeps)
                             || allowed
                                 && rule.allowance.owns(
                                     cx,
@@ -8035,7 +8067,7 @@ pub(crate) fn delegated_reports<'k>(
     // A function handed on as a value has callers heki does not see: it keeps the accesses it
     // runs, as a function without callers does.
     let escapes = allowance.escapes(func);
-    if escapes || !delegates(cx, sites, func, Handover::ByImplementation) {
+    if escapes || !delegates(cx.index, sites, func, Handover::ByImplementation) {
         if !in_scope
             || allowance.owns(cx, func, family, (obj, looked_up))
             || !escapes && judged_inside_allowed(cx, sites, allowance, family, (func, obj), inside)
@@ -8088,7 +8120,7 @@ pub(crate) fn delegated_reports<'k>(
             states[i].in_scope,
         );
         let (handing_over, keeping): (Vec<Caller<'_>>, Vec<Caller<'_>>) =
-            callers_of(cx, sites, &callee, facts)
+            callers_of(cx.index, sites, &callee, facts)
                 .into_iter()
                 .partition(|c| Handover::ByImplementation.hands_over(c));
 
@@ -8140,9 +8172,9 @@ pub(crate) fn delegated_reports<'k>(
                 || c.via.is_some_and(|p| allowance.in_scope(p));
             let escapes = allowance.escapes(c.caller);
             let delegating = !escapes
-                && *delegating
-                    .entry(c.caller)
-                    .or_insert_with(|| delegates(cx, sites, c.caller, Handover::ByImplementation));
+                && *delegating.entry(c.caller).or_insert_with(|| {
+                    delegates(cx.index, sites, c.caller, Handover::ByImplementation)
+                });
             if escapes {
                 if in_scope && !allowance.owns(cx, c.caller, family, caller_objs) {
                     out.push(report_at(&states, i, c.caller, hops));
