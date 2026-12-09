@@ -63,7 +63,7 @@ serde = { version = "1.0", features = ["derive", "rc"] }
 serde_json = "1.0"
 rmp-serde = "1"
 rmp = "0.8"
-lz4_flex = { version = "0.11", default-features = false, features = ["std", "safe-encode", "safe-decode", "frame"] }
+lz4_flex = { version = "0.14", default-features = false, features = ["std", "safe-encode", "safe-decode", "frame"] }
 serde-reflection = "0.7"
 smallvec = "1.13"
 # The names an error offers for a misspelled one, as similar as clap requires (clap already builds
@@ -87,7 +87,7 @@ cap = { version = "0.1.2", features = ["stats"] }
 # The global allocators of the `heki` binary: jemalloc where it builds, mimalloc on Windows. Both cut the
 # analysis time by 10 to 20 % against the system allocator.
 mimalloc = "0.1"
-tikv-jemallocator = "0.6"
+tikv-jemallocator = "0.7"
 
 [workspace.lints.rust]
 unsafe_code = "forbid"
