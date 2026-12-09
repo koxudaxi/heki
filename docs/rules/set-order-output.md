@@ -37,8 +37,10 @@ or picks an element of it (`set.pop()`, `next(iter(...))`, the first element a l
 follows the value through assignments, displays, formatting, string concatenation (text built
 element by element in a loop included), template strings (a template holds the values of its
 replacement fields in order, and `string.templatelib.convert` formats one as `repr()` does), the
-containers it is appended to or stored in, the iteration of such a value (a loop, a
-comprehension, a generator expression), returns, and the calls of the project.
+containers it is appended to or stored in, an item stored under a constant key of a dict or a list
+and read back under that key (`table["items"] = os.listdir(path)`, then `table["items"]` or
+`table.get("items")`), the iteration of such a value (a loop, a comprehension, a generator
+expression), returns, and the calls of the project.
 
 An attribute keeps the order of a value stored in it (`field.extra = {k: 1 for k in keys}`,
 `self.lines.append(name)` for each name of the set, or a constructor handed the value that stores
@@ -112,6 +114,10 @@ It does not report:
 - a mapping read back by key (`summary[path]` for each `path` of `sorted(summary)`), and a key
   read from the mapping before and stored again (`fields[k] = fields[k].strip()`), which keeps
   its place.
+- an item read back under another key than the one the order was stored under, under a key heki
+  cannot read (`table[key]`), past a store under such a key, or past a call that may change a
+  container the function did not make (a parameter), and an item of a nested container
+  (`table["a"]["b"]`).
 - a set filled with the elements (`seen.update(...)`): a set has an order of its own, and
   iterating it is a take of its own. `insert`, `update`, and `setdefault` on a value heki does
   not know as a list or a mapping.
