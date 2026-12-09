@@ -698,10 +698,19 @@ import pkg.registry as r
 from pkg.registry import HANDLERS, TABLE
 
 
-def test_targets(f):
+def test_store(f):
     r.HANDLERS = [f]
+
+
+def test_append(f):
     r.HANDLERS.append(f)
+
+
+def test_import(f):
     HANDLERS.append(f)
+
+
+def test_call(f):
     r.register(f)
 
 
@@ -717,28 +726,17 @@ def test_reads():
 "#,
     );
     let (diags, warnings) = found(&p);
-    let handlers = |line, how| at(line, "EFF201", "test_targets", "pkg.registry:HANDLERS", how);
+    let handlers = |line, func, how| at(line, "EFF201", func, "pkg.registry:HANDLERS", how);
+    let universe = |line, target| at(line, "EFF201", "test_universe", target, "by attribute");
     assert_eq!(
         diags,
         vec![
-            handlers(7, "by attribute"),
-            handlers(8, "in place"),
-            handlers(9, "in place"),
-            handlers(10, "in place via `pkg.registry.register`"),
-            at(
-                14,
-                "EFF201",
-                "test_universe",
-                "pkg.api:LIMIT",
-                "by attribute"
-            ),
-            at(
-                15,
-                "EFF201",
-                "test_universe",
-                "pkg.registry.install",
-                "by attribute"
-            ),
+            handlers(7, "test_store", "by attribute"),
+            handlers(11, "test_append", "in place"),
+            handlers(15, "test_import", "in place"),
+            handlers(19, "test_call", "in place via `pkg.registry.register`"),
+            universe(23, "pkg.api:LIMIT"),
+            universe(24, "pkg.registry.install"),
         ]
     );
     let unused: Vec<&str> = (warnings.lines())
