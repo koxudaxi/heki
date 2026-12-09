@@ -1057,6 +1057,12 @@ fn ir_control_flow_statements() {
             (Some("group"), Some(vec!["OSError"])),
         ]
     );
+    // Only the `except*` clause is marked as one.
+    let star: Vec<bool> = of_kind(t, "CatchException")
+        .iter()
+        .map(|c| c["is_star"] == true)
+        .collect();
+    assert_eq!(star, [false, false, false, false, true]);
     // Exceptions in the `try` body go to the handlers; in `else`, only to `finally`.
     let blocks = t["blocks"].as_array().unwrap();
     let body = call_block(t, "fn");
