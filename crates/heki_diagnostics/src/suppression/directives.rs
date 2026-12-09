@@ -611,13 +611,11 @@ fn words(text: &str, sep: impl Fn(char) -> bool) -> Vec<String> {
         .collect()
 }
 
-/// The codes of a `noqa:` list as Ruff reads them: up to the first word that is no code, each
-/// of several codes written together (`F401F841`) on its own.
+/// The codes of a `noqa:` list as Ruff reads them ([`super::noqa_list`]), each of several codes
+/// written together (`F401F841`) on its own: none when Ruff rejects the list.
 fn ruff_codes(list: &str) -> Vec<String> {
-    words(list, |c| c == ',' || c.is_whitespace())
-        .iter()
-        .take_while(|w| super::is_ruff_code(w))
-        .flat_map(|w| super::ruff_code_parts(w))
+    (super::noqa_list(list, |_| false).unwrap_or_default().into_iter())
+        .flat_map(super::ruff_code_parts)
         .map(str::to_owned)
         .collect()
 }
@@ -1180,6 +1178,10 @@ mod tests {
                 &[(1, "# pylint: disable-next=ab", NextLine, 2)],
             ),
             (
+                "# ruff: noqa: F401, Fx1\n",
+                &[(1, "# ruff: noqa: F401", File, 1)],
+            ),
+            (
                 "# ruff: noqa: F401F841\n",
                 &[(1, "# ruff: noqa: F401, F841", File, 1)],
             ),
@@ -1383,6 +1385,9 @@ mod tests {
             "x = 1  # ruff: noqa\n",
             "# ruff: noqanote\n",
             "# ruff: noqa: lower\n",
+            // Ruff rejects a list with a malformed code.
+            "# ruff: noqa: F401abc\n",
+            "# ruff: noqa: F401, E501x\n",
             "# ruff: noqa;\n",
             "# ruff : noqa :\n",
             "x = 1  # ruff: disable[E501]\n",

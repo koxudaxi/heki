@@ -69,7 +69,8 @@ pub fn parse_inline_ignores(
 /// `# noqa : F401` names `F401`. A `# noqa:` list ends at the first word that is not `*`, a code
 /// as Ruff reads one (uppercase letters, then digits, also several written together), or a rule
 /// name (`names_a_rule`, which Ruff does not read). The words after it are a note
-/// (`# noqa: F401 re-export`) and belong to no list.
+/// (`# noqa: F401 re-export`) and belong to no list. A malformed code makes no directive
+/// ([`noqa_list`]).
 fn parse_directive<'a>(
     part: &'a str,
     names_a_rule: &impl Fn(&str) -> bool,
@@ -89,10 +90,7 @@ fn parse_directive<'a>(
     let NoqaTail::List(list) = noqa_tail(trimmed)? else {
         return Some((SuppressionForm::Noqa, Vec::new(), 0..0));
     };
-    let items: Vec<&str> = codes_in(list, |c| c == ',' || c.is_whitespace())
-        .into_iter()
-        .take_while(|word| *word == "*" || is_ruff_code(word) || names_a_rule(word))
-        .collect();
+    let items = noqa_list(list, |word| word == "*" || names_a_rule(word))?;
     let list = offset(items.first()?)..offset(items.last()?) + items.last()?.len();
     Some((SuppressionForm::Noqa, items, list))
 }
@@ -116,6 +114,26 @@ pub(crate) fn noqa_tail(text: &str) -> Option<NoqaTail<'_>> {
         return Some(NoqaTail::List(list));
     }
     (after.len() < rest.len() || rest.is_empty()).then_some(NoqaTail::Bare)
+}
+
+/// The words of a `# noqa:` list after its colon, up to the first word that is neither a code as
+/// Ruff reads one nor one `also` takes: the words after it are a note. `None` when Ruff rejects
+/// the comment: the first word that is no code opens as one does (uppercase letters, then a digit:
+/// `F401abc`, `F401F`, `F401;`), and Ruff then applies none of the codes before it either.
+pub(crate) fn noqa_list(list: &str, also: impl Fn(&str) -> bool) -> Option<Vec<&str>> {
+    let words = codes_in(list, |c| c == ',' || c.is_whitespace());
+    let opens_as_code = |word: &str| {
+        let digits = word.trim_start_matches(|c: char| c.is_ascii_uppercase());
+        digits.len() < word.len() && digits.starts_with(|c: char| c.is_ascii_digit())
+    };
+    if (words.iter().find(|word| !is_ruff_code(word))).is_some_and(|word| opens_as_code(word)) {
+        return None;
+    }
+    Some(
+        (words.into_iter())
+            .take_while(|word| is_ruff_code(word) || also(word))
+            .collect(),
+    )
 }
 
 /// The codes of a list separated by `sep`: slices of `list`.
