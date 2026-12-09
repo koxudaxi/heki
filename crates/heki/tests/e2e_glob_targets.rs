@@ -626,16 +626,37 @@ def forward(obj) -> object:
 
 def loaded(raw) -> object:
     return peek_other(raw.options)
+
+
+def peek_default(obj=None):
+    return obj._other
+
+
+def run_default() -> object:
+    return peek_default()
+
+
+class Plain:
+    pass
+
+
+def run_plain() -> object:
+    return peek_other(Plain())
+
+
+def run_known(raw) -> object:
+    return untyped_known(raw.options)
 "#;
 
 /// A glob target on a class `__init__` gives names computed at run time matches on an object of
-/// unknown class only the names the class has: `_seen`, which `__init__` sets. Another name
-/// (`_debug`, `_other`) is one only data gives an instance, so a read of it is reported only where
-/// a path of project callers binds the object to an instance: the read in `peek`, which `run`
-/// hands an `Options`. A read in a function without such a caller (`peek_other`, also through
-/// `forward`), or handed an object of unknown class (`loaded`), is not. A write of such a name is
-/// `MUT201`'s at a caller binding an instance, and a name computed at run time written on an
-/// `Options` stays reported. With `unlisted-attributes = "report"`, a write of a name the class
+/// unknown class only the names the class has: `_seen`, which `__init__` sets, also handed an
+/// object of unknown class (`run_known`). Another name (`_debug`, `_other`) is one only data gives
+/// an instance, so a read of it is reported only where a path of project callers binds the object
+/// to an instance: the read in `peek`, which `run` hands an `Options`. No other path does: it ends
+/// in a function nothing calls (`forward`), or a caller passes an object of unknown class
+/// (`loaded`), an instance of another class (`run_plain`), or nothing (`run_default`). A write of
+/// such a name is `MUT201`'s at a caller binding an instance, and a name computed at run time
+/// written on an `Options` stays reported. With `unlisted-attributes = "report"`, a write of a name the class
 /// does not have is a new attribute, as on any class.
 #[test]
 fn a_name_only_data_gives_a_class_is_its_glob_targets_on_an_instance_a_caller_binds() {

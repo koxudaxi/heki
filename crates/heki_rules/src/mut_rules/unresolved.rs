@@ -421,10 +421,9 @@ pub(super) fn mut207(
             for (r, &(contract, rule)) in strict.iter().enumerate() {
                 let (hits, named) = matched.entry((r, a.name.as_str())).or_insert_with(|| {
                     let mut matching = (Vec::new(), Vec::new());
-                    for (i, p) in rule.targets.patterns.iter().enumerate() {
-                        if p.names_every_callee() || p.names_any_receiver() {
-                            continue;
-                        }
+                    let patterns = (rule.targets.patterns.iter().enumerate())
+                        .filter(|(_, p)| !p.names_every_callee() && !p.names_any_receiver());
+                    for (i, p) in patterns {
                         let membership = p.name.matches_on_unknown(&a.name, || {
                             // A text naming no class names members of any.
                             let family: Box<dyn Iterator<Item = &str>> = if p.name.names_any_class()
