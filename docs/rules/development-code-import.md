@@ -40,7 +40,8 @@ heki finds it without configuration, from the project's layout and `pyproject.to
   (`src/acme/io.py`). In a flat layout, below a top-level package named like the project
   (`[project] name`, normalized) or named by the build backend's settings
   (`[tool.setuptools] packages`, `[tool.hatch.build.targets.wheel] packages`,
-  `[tool.uv.build-backend] module-name`). Test modules, the files pytest collects tests or
+  `[tool.hatch.build] packages`, `[tool.uv.build-backend] module-name`,
+  `[tool.flit.module] name`). Test modules, the files pytest collects tests or
   fixtures from by default (under a `tests/` or `test/` directory, `test_*.py`, `*_test.py`,
   `conftest.py`), an app's `tests.py`, and the files the project's pytest `python_files` setting
   names, are not package code: those in the package's tree install with it, and are
@@ -61,11 +62,18 @@ import work.
 
 Its premises:
 
-- **Package code**: the module of the import is package code, as above. A workspace's members and
-  a flat layout whose packages are named nowhere heki reads are neither: their modules give no
-  report.
+- **Package code**: the module of the import is package code, as above, in a project whose
+  packaging metadata says it is a distribution: a `pyproject.toml` with a `[build-system]` or
+  `[project]` table, a `setup.py`, or a `setup.cfg` that configures setuptools. A workspace's
+  members and a flat layout whose packages are named nowhere heki reads are neither: their
+  modules give no report.
 - **Development code**: the module imported is development code, as above, in a project without
-  a root `setup.py`.
+  a root `setup.py`, built by a backend whose shipped files heki reads: setuptools (also when
+  `[build-system]` names no backend), Hatch, uv, or Flit. A setting of one of them that adds
+  files to the wheel or renames them is not read: Hatch's `include`, `only-include`,
+  `force-include`, `sources` and `artifacts` (in `pyproject.toml` or `hatch.toml`),
+  `[tool.setuptools] package-dir`, uv's `purelib` and `platlib` data, and a `setup.cfg` with an
+  `[options]` section beside a setuptools build.
 - **Module**: the import loads that module, its name resolved against the project's modules (for
   `from a import c`, the package `a`, which it loads in any case).
 - **Runs on load**: the import is in the module body, on every path through it, outside class
@@ -78,10 +86,15 @@ Its premises:
   that may leave without raising the error again. A clause whose body raises on every path
   (`raise`) takes nothing, and a clause that certainly matches hides the clauses after it.
 
-Every premise but **Runs on load** is established for every report. A report whose import is in
-a function, a lazy import, or on a branch or in a class body of the module body leaves **Runs on
-load** open (`not-run-on-load`): its message says the import runs "when it runs", "at its first
-use", or "in code that may run while" the module loads. The rule is experimental, and all its
+**Module** and **No handler** are established for every report. **Package code** is open in a
+project without packaging metadata (`no-distribution`), such as a `src/` or `python/` tree run
+from the checkout: nothing says that a distribution ships the package and leaves the rest out.
+**Development code** is open for a build heki does not read (`unread-build`): another backend
+(Poetry, PDM, maturin, scikit-build-core, meson-python, and the others), or one of the settings
+above, may ship the module imported. **Runs on load** is open for an import in a function, a lazy
+import, or one on a branch or in a class body of the module body (`not-run-on-load`): its message
+says the import runs "when it runs", "at its first use", or "in code that may run while" the
+module loads. The rule is experimental, and all its
 reports are heuristic until a review of its reports certifies the claim (see
 [precision](../precision.md)).
 
@@ -125,5 +138,6 @@ No automatic fix.
 
 ## Known limitations
 - Which files a build ships is read only from the settings listed above: a build that leaves
-  out part of the package's tree, or adds files from outside it, is not known.
+  out part of the package's tree is not known, and one that adds files from outside it leaves
+  the report heuristic. Build hooks (a Hatch build hook, a setuptools command) are not read.
 - Imports heki does not see (`exec`, `runpy`, a module loaded from a file path) are not judged.

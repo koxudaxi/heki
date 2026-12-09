@@ -1158,8 +1158,18 @@ pub const LAZY_NOT_HIDDEN: Premise = Premise {
 
 pub const PACKAGE_CODE: Premise = Premise {
     name: "Package code",
-    states: "the module of the import is code of a package the project distributes: in a package setuptools finds by `[tool.setuptools.packages.find]` or a module of its `py-modules`, else below a source root of a src layout, or in a top-level package named like the project (`[project] name`) or by the build backend's settings",
-    decided_in: &["heki_effect::code_kind::code_kind"],
+    states: "the module of the import is code of a package the project distributes: in a package setuptools finds by `[tool.setuptools.packages.find]` or a module of its `py-modules`, else below a source root of a src layout, or in a top-level package named like the project (`[project] name`) or by the build backend's settings, in a project whose packaging metadata says it is a distribution",
+    decided_in: &[
+        "heki_effect::resolver::ModuleLayout::detect_without",
+        "heki_effect::code_kind::code_kind",
+    ],
+};
+
+pub const NO_DISTRIBUTION: OpenCause = OpenCause {
+    id: "no-distribution",
+    premise: &PACKAGE_CODE,
+    states: "the project has no packaging metadata: no `pyproject.toml` with a `[build-system]` or `[project]` table, no `setup.py`, and no `setup.cfg` that configures setuptools, so nothing says that a distribution ships its package and leaves the rest out",
+    closer: Closer::Code,
 };
 
 pub const DEVELOPMENT_CODE: Premise = Premise {
@@ -1169,6 +1179,13 @@ pub const DEVELOPMENT_CODE: Premise = Premise {
         "heki_effect::resolver::ModuleLayout::detect_without",
         "heki_effect::code_kind::code_kind",
     ],
+};
+
+pub const UNREAD_BUILD: OpenCause = OpenCause {
+    id: "unread-build",
+    premise: &DEVELOPMENT_CODE,
+    states: "a build backend or a setting heki does not read decides the files the distribution ships, and may ship the module imported: a backend other than setuptools, Hatch, uv and Flit, Hatch's `include`, `only-include`, `force-include`, `sources` or `artifacts`, `[tool.setuptools] package-dir`, uv's `purelib` or `platlib` data, or a `setup.cfg` that configures setuptools",
+    closer: Closer::None,
 };
 
 pub const IMPORTED_MODULE: Premise = Premise {
@@ -1516,6 +1533,8 @@ pub const CAUSES: &[&OpenCause] = &[
     &CLASS_ENTER,
     &UNRESOLVED_CALL,
     &CONFIG_UNREAD,
+    &NO_DISTRIBUTION,
+    &UNREAD_BUILD,
     &NOT_RUN_ON_LOAD,
     &UNSEEN_MODULE,
     &NOT_INSTALLED_NAMES,

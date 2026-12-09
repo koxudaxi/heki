@@ -1360,3 +1360,220 @@ fn a_pyproject_that_is_not_toml_is_reported_beside_a_heki_toml() {
         "{stderr}"
     );
 }
+
+/// Which build ships the files decides the premises a report leaves open. heki reads
+/// setuptools (also when no backend is named), Hatch, uv and Flit: their reports leave none
+/// open. Another backend, or a setting of one of them that adds or renames files, may ship the
+/// module imported ("Development code": `unread-build`). Without packaging metadata nothing
+/// says that a distribution ships the package and leaves the rest out ("Package code":
+/// `no-distribution`).
+#[test]
+fn the_build_decides_the_premises_a_report_leaves_open() {
+    let files = [
+        ("src/acme/__init__.py", "from tests.helpers import helper\n"),
+        ("tests/__init__.py", ""),
+        ("tests/helpers.py", "def helper():\n    return 1\n"),
+    ];
+    let built = |backend: &str, extra: &str| {
+        format!(
+            "[project]\nname = \"acme\"\nversion = \"0\"\n\n[build-system]\nrequires = \
+             [\"backend\"]\nbuild-backend = \"{backend}\"\n{extra}"
+        )
+    };
+    let exact = "src/acme/__init__.py:1 []";
+    let unread = "src/acme/__init__.py:1 [Development code: unread-build]";
+    let cases: &[(&str, String, &[(&str, &str)], &str)] = &[
+        (
+            "no backend named",
+            "[project]\nname = \"acme\"\n".to_owned(),
+            &[],
+            exact,
+        ),
+        ("setuptools", built("setuptools.build_meta", ""), &[], exact),
+        ("Hatch", built("hatchling.build", ""), &[], exact),
+        ("uv", built("uv_build", ""), &[], exact),
+        ("Flit", built("flit_core.buildapi", ""), &[], exact),
+        ("Poetry", built("poetry.core.masonry.api", ""), &[], unread),
+        ("PDM", built("pdm.backend", ""), &[], unread),
+        (
+            "setuptools' package-dir",
+            built(
+                "setuptools.build_meta",
+                "[tool.setuptools.package-dir]\n\"\" = \"src\"\n",
+            ),
+            &[],
+            unread,
+        ),
+        (
+            "a setup.cfg that configures setuptools",
+            built("setuptools.build_meta", ""),
+            &[("setup.cfg", "[options]\npackages = find:\n")],
+            unread,
+        ),
+        (
+            "a setup.cfg of other tools",
+            built("setuptools.build_meta", ""),
+            &[("setup.cfg", "[flake8]\nmax-line-length = 100\n")],
+            exact,
+        ),
+        (
+            "a setup.cfg beside another backend",
+            built("hatchling.build", ""),
+            &[("setup.cfg", "[options]\npackages = find:\n")],
+            exact,
+        ),
+        (
+            "Hatch's force-include",
+            built(
+                "hatchling.build",
+                "[tool.hatch.build.targets.wheel.force-include]\n\"tests\" = \"tests\"\n",
+            ),
+            &[],
+            unread,
+        ),
+        (
+            "Hatch's only-include for every target",
+            built(
+                "hatchling.build",
+                "[tool.hatch.build]\nonly-include = [\"src/acme\", \"tests\"]\n",
+            ),
+            &[],
+            unread,
+        ),
+        (
+            "Hatch's build settings in hatch.toml",
+            built("hatchling.build", ""),
+            &[("hatch.toml", "[build.targets.wheel]\nsources = [\"src\"]\n")],
+            unread,
+        ),
+        (
+            "a hatch.toml of environments only",
+            built("hatchling.build", ""),
+            &[(
+                "hatch.toml",
+                "[envs.default]\ndependencies = [\"pytest\"]\n",
+            )],
+            exact,
+        ),
+        (
+            "uv's site-packages data",
+            built(
+                "uv_build",
+                "[tool.uv.build-backend.data]\npurelib = \"extra\"\n",
+            ),
+            &[],
+            unread,
+        ),
+        (
+            "uv's scripts data",
+            built(
+                "uv_build",
+                "[tool.uv.build-backend.data]\nscripts = \"bin\"\n",
+            ),
+            &[],
+            exact,
+        ),
+    ];
+    for (why, pyproject, extra, expected) in cases {
+        let p = project("import_dependencies_build", pyproject, &files);
+        for (path, text) in *extra {
+            p.write(path, text);
+        }
+        assert_eq!(imp104_open_premises(&p), [*expected], "{why}");
+    }
+    // The backend's premise and "Runs on load" are both open for an import in a function.
+    let p = project(
+        "import_dependencies_build_function",
+        &built("poetry.core.masonry.api", ""),
+        &files,
+    );
+    p.write(
+        "src/acme/__init__.py",
+        "def run():\n    from tests.helpers import helper\n\n    return helper()\n",
+    );
+    assert_eq!(
+        imp104_open_premises(&p),
+        ["src/acme/__init__.py:2 [Development code: unread-build, Runs on load: not-run-on-load]"]
+    );
+}
+
+/// A `src/` or `python/` tree without packaging metadata: no `pyproject.toml` (or one that only
+/// configures tools), `setup.py` or `setup.cfg` that configures setuptools. heki still names
+/// the modules below the source root, and the report leaves "Package code" open.
+#[test]
+fn a_tree_without_packaging_metadata_leaves_package_code_open() {
+    let undeclared =
+        |root: &str| format!("{root}/pkg/__init__.py:1 [Package code: no-distribution]");
+    for root in ["src", "python"] {
+        let p = Project::new("import_dependencies_undeclared");
+        std::fs::remove_file(p.dir.join("pyproject.toml")).unwrap();
+        p.write(
+            &format!("{root}/pkg/__init__.py"),
+            "from scripts.tool import run\n",
+        )
+        .write("scripts/__init__.py", "")
+        .write("scripts/tool.py", "def run():\n    return 1\n");
+        assert_eq!(imp104_open_premises(&p), [undeclared(root)], "{root}");
+        // A `pyproject.toml` of tool settings is no packaging metadata.
+        p.write("pyproject.toml", "[tool.ruff]\nline-length = 100\n");
+        assert_eq!(imp104_open_premises(&p), [undeclared(root)], "{root}");
+        // A `setup.cfg` that configures setuptools may ship the scripts.
+        p.write(
+            "setup.cfg",
+            "[metadata]\nname = acme\n\n[options.packages.find]\nwhere = .\n",
+        );
+        assert_eq!(
+            imp104_open_premises(&p),
+            [format!(
+                "{root}/pkg/__init__.py:1 [Development code: unread-build]"
+            )],
+            "{root}"
+        );
+    }
+}
+
+/// Hatch's `packages` for every target, and Flit's module name, name the package as the wheel's
+/// own `packages` and uv's `module-name` do.
+#[test]
+fn hatch_build_packages_and_flit_module_names_are_read() {
+    let files = [
+        ("acme_lib/__init__.py", "from tests.helpers import helper\n"),
+        ("tests/__init__.py", ""),
+        ("tests/helpers.py", "def helper():\n    return 1\n"),
+    ];
+    let built = |backend: &str, extra: &str| {
+        format!(
+            "[project]\nname = \"acme\"\nversion = \"0\"\n\n[build-system]\nrequires = \
+             [\"backend\"]\nbuild-backend = \"{backend}\"\n{extra}"
+        )
+    };
+    let reported = &["acme_lib/__init__.py:1 []"][..];
+    for (pyproject, expected) in [
+        (built("flit_core.buildapi", ""), &[][..]),
+        (
+            built(
+                "flit_core.buildapi",
+                "[tool.flit.module]\nname = \"acme_lib\"\n",
+            ),
+            reported,
+        ),
+        (
+            built(
+                "hatchling.build",
+                "[tool.hatch.build]\npackages = [\"acme_lib\"]\n",
+            ),
+            reported,
+        ),
+        // `tests` ships too.
+        (
+            built(
+                "hatchling.build",
+                "[tool.hatch.build]\npackages = [\"acme_lib\", \"tests\"]\n",
+            ),
+            &[],
+        ),
+    ] {
+        let p = project("import_dependencies_named", &pyproject, &files);
+        assert_eq!(imp104_open_premises(&p), expected, "{pyproject}");
+    }
+}

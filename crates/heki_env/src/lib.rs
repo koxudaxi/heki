@@ -19,7 +19,10 @@ mod selector;
 mod stdlib;
 
 pub use config_schema::config_schema;
-pub use declared::{Declared, EntryPoint, PackagesFind, normalize_distribution, requirement_name};
+pub use declared::{
+    Build, Declared, EntryPoint, PackagesFind, normalize_distribution, requirement_name,
+    setup_cfg_builds,
+};
 pub use defaults::with_defaults;
 pub use fold::{ConfigSources, DefinedAt, EntryPlace, FoldProblem, UnusedGroup, included_files};
 pub use inline_suppressions::{
@@ -1446,6 +1449,11 @@ pub struct HekiConfig {
     /// by the loaders, not a `[tool.heki]` key).
     #[serde(skip)]
     pub declared: Option<Declared>,
+    /// What the project's `pyproject.toml` (and the `hatch.toml` beside it) says about the build
+    /// of its distribution ([`Build`]; read by the loaders, not a `[tool.heki]` key). `None`
+    /// without a `pyproject.toml`.
+    #[serde(skip)]
+    pub build: Option<Build>,
     /// The test files the project's pytest settings name ([`TestFiles::read`]; read at the
     /// project root, not a `[tool.heki]` key).
     #[serde(skip)]
@@ -1719,6 +1727,7 @@ impl ConfigLayout {
                     project_name: wrapper.project_name(),
                     workspaces,
                     declared: Declared::of(&table),
+                    build: Some(Build::of(&table, hatch_toml(path).as_ref())),
                     ..wrapper.tool.heki.unwrap_or_default()
                 }
                 .with_source_roots(path)
@@ -1736,6 +1745,8 @@ impl ConfigLayout {
                     declared: project_metadata
                         .as_ref()
                         .and_then(|(_, table)| Declared::of(table)),
+                    build: (project_metadata.as_ref())
+                        .map(|(_, table)| Build::of(table, hatch_toml(&pyproject).as_ref())),
                     workspaces: (project_metadata
                         .map(|(wrapper, _)| wrapper)
                         .unwrap_or_default())
@@ -1810,10 +1821,7 @@ impl PyProjectWrapper {
     /// to it: uv's, every Hatch environment's (`[tool.hatch.envs.<env>]`, `[envs.<env>]` in
     /// `hatch.toml`), and PDM's. A malformed table only loses its members.
     fn workspaces(&self, path: &Path) -> Vec<WorkspaceMembers> {
-        let hatch_toml = path
-            .parent()
-            .and_then(|dir| std::fs::read_to_string(dir.join("hatch.toml")).ok())
-            .and_then(|text| toml::from_str::<toml::Value>(&text).ok());
+        let hatch_toml = hatch_toml(path);
         let hatch_envs = [self.tool.hatch.as_ref(), hatch_toml.as_ref()]
             .into_iter()
             .flatten()
@@ -1829,6 +1837,13 @@ impl PyProjectWrapper {
             .filter(|w| !w.members.is_empty())
             .collect()
     }
+}
+
+/// The `hatch.toml` beside the `pyproject.toml` at `path`, parsed: `None` when there is none or
+/// it does not parse.
+fn hatch_toml(path: &Path) -> Option<toml::Value> {
+    let text = std::fs::read_to_string(path.parent()?.join("hatch.toml")).ok()?;
+    toml::from_str(&text).ok()
 }
 
 impl WorkspaceMembers {
@@ -2754,6 +2769,7 @@ data-key = true
             project_name: None,
             workspaces: Vec::new(),
             declared: None,
+            build: None,
             test_files: TestFiles::default(),
         };
         let table = toml::Table::try_from(&all).unwrap();

@@ -248,6 +248,7 @@ mod tests {
             member_packages: members.iter().map(|r| (*r).to_owned()).collect(),
             root_is_package: false,
             build_script: false,
+            ..ModuleLayout::default()
         };
         let cfg = HekiConfig {
             project_name: Some("Acme-Core".to_owned()),
