@@ -962,7 +962,7 @@ or where the code is named. The old codes and names are not kept.
 - Write `EFF101` for `EFF111` (`async-possibly-blocking-call`) and `EFF103` for `EFF113`
   (`loop-possible-db-query`) in `select`, `extend-select`, `ignore`, `per-file-ignores`,
   `severity`, and suppression comments. In the configuration the old codes are unknown rules
-  (exit code 2). A comment naming one suppresses nothing.
+  (exit code 2), and the error names the code to write. A comment naming one suppresses nothing.
 - A baseline entry with `rule_code = "EFF111"` or `"EFF113"` no longer matches: its reports count
   as regressions. Change the code to `"EFF101"` or `"EFF103"` (adding up the counts of two entries
   that then have the same file, function, and target), or record the baseline anew.
@@ -978,6 +978,30 @@ or where the code is named. The old codes and names are not kept.
 - An exact `EFF101` or `EFF103` report is keyed by the last call of the shortest call chain, as a
   heuristic one is, in a file of version 3. A file of version 2 keeps the call the report names,
   so its entries still match, and `--update-baseline` rewrites them with the new key.
+
+### From heki 0.26 and earlier
+
+`IMP301` (`development-dependency-at-import-time`) was removed. ty's `missing-direct-dependency`
+rule reports package code that imports a distribution the project declares only in a dependency
+group, and imports of any other distribution the project does not declare as a direct
+dependency. It is a preview rule, off by default, that reads the project's dependencies from uv:
+set `project-manager.project = "uv"` in ty's configuration and turn the rule on.
+
+```toml
+# pyproject.toml
+[tool.ty.project-manager]
+project = "uv"
+
+[tool.ty.rules]
+missing-direct-dependency = "error"
+```
+
+- Remove `IMP301` and its name from `select`, `extend-select`, `ignore`, `per-file-ignores`, and
+  `severity`: in the configuration they are unknown rules (exit code 2), and the error names the ty
+  rule. A suppression comment naming `IMP301` suppresses nothing.
+- A baseline entry with `rule_code = "IMP301"` matches no report, and each run notes that it can
+  shrink. `heki baseline upgrade` removes it ([After upgrading heki](#after-upgrading-heki)).
+- `IMP302` still reports a distribution declared only in extras, which ty accepts.
 
 ## Effect snapshots (`MUT103`)
 

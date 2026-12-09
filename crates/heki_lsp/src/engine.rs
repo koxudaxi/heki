@@ -182,7 +182,7 @@ enum ShownAt {
 }
 
 /// The files the selected import rules that read every module's imports report in: `IMP101`'s,
-/// `IMP102`'s, `IMP301`'s, and `IMP302`'s, sorted.
+/// `IMP102`'s, and `IMP302`'s, sorted.
 fn import_report_files(
     env: &ProjectEnv,
     selection: &RuleSelection,
@@ -489,8 +489,8 @@ pub struct Workspace {
     /// lazy setup steps read whether any function removes them).
     kept_removals: FxHashMap<PathBuf, BTreeSet<String>>,
     /// The files the import rules reading every module's imports report in, as of the latest
-    /// analysis ([`import_report_files`]): kept while `IMP101`, `IMP102`, `IMP301`, or `IMP302`
-    /// is selected (`Workspace::note_import_reports`).
+    /// analysis ([`import_report_files`]): kept while `IMP101`, `IMP102`, or `IMP302` is selected
+    /// (`Workspace::note_import_reports`).
     import_report_files: Vec<PathBuf>,
     /// Whether the targets of the project's imports moved since the last `note_import_reports`
     /// ([`ProjectShared::import_targets_differ_from`]).
@@ -1822,7 +1822,7 @@ impl Workspace {
         deep_copy_files(&self.index)
     }
 
-    /// Record the files `IMP101`, `IMP102`, `IMP301`, and `IMP302` report in against the current
+    /// Record the files `IMP101`, `IMP102`, and `IMP302` report in against the current
     /// index. Their reports read the imports of every module: when some file's imports changed
     /// (`imports_changed`), or those files did, the files reporting before and after need a new
     /// check, and are returned.
