@@ -4564,6 +4564,9 @@ impl OwnerRule {
     }
 }
 
+/// A target with the place of its contract in the configuration and its place there.
+type PlacedTarget<'r> = ((usize, usize), &'r ContractTarget);
+
 /// The attributes and `__dict__` keys the `write-owners` contracts name, by class
 /// (`unlisted-attributes`, `unlisted-dict-keys`): a target names the members its attribute
 /// pattern matches (an entry target its container) on every class of its family, whichever
@@ -4571,9 +4574,8 @@ impl OwnerRule {
 /// other contract, whose own allowance does not cover it. A contract that only forbids writers
 /// (`forbidden-writers` without `allowed-writers`) judges no other writer, so it names no member.
 struct NamedMembers<'r> {
-    /// The targets covering each class (fqn), each with the place of its contract and its place
-    /// there. Empty when no contract reports unlisted members.
-    by_class: FxHashMap<&'r str, Vec<((usize, usize), &'r ContractTarget)>>,
+    /// The targets covering each class (fqn). Empty when no contract reports unlisted members.
+    by_class: FxHashMap<&'r str, Vec<PlacedTarget<'r>>>,
     decls: &'r ProjectDecls,
     kb: &'r EffectiveEcosystemKb,
 }
@@ -4601,11 +4603,8 @@ impl<'r> NamedMembers<'r> {
         }
     }
 
-    /// The targets covering `class`, each with the place of its contract and its place there.
-    fn targets_of(
-        &self,
-        class: &str,
-    ) -> impl Iterator<Item = &((usize, usize), &'r ContractTarget)> {
+    /// The targets covering `class`.
+    fn targets_of(&self, class: &str) -> impl Iterator<Item = &PlacedTarget<'r>> {
         self.by_class.get(class).into_iter().flatten()
     }
 
