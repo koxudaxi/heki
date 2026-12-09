@@ -1602,10 +1602,11 @@ fn star_reached_outside(project: &ProjectDecls, decls: &ModuleDecls, out: &mut F
     for name in names.into_iter().filter(|n| read_outside(module, n)) {
         let origins: Vec<String> = match project.star_binding(decls, name) {
             super::StarBinding::Bound { origin, .. } => vec![origin],
-            super::StarBinding::Open => (sources.iter())
-                .filter(|s| s.binds(name))
-                .map(|s| format!("{}.{name}", s.module_name))
-                .collect(),
+            super::StarBinding::BoundOrUnbound { .. } | super::StarBinding::Open => (sources
+                .iter())
+            .filter(|s| s.binds(name))
+            .map(|s| format!("{}.{name}", s.module_name))
+            .collect(),
             super::StarBinding::Unbound => Vec::new(),
         };
         for fqn in origins.iter().flat_map(|o| objects_named(project, o)) {
