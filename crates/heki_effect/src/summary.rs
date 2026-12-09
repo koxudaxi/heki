@@ -9723,7 +9723,10 @@ impl<'a> Extractor<'a> {
     /// items of an instance, a parameter, which a caller may hand either, or a container outside
     /// the project (`sys.modules["pkg.api"] = m`).
     fn keys_entries(&self, var: VarId) -> bool {
-        let class_attr = || matches!(self.held_container(var), Some((h, _)) if h.entry.is_none() && matches!(h.holder, AttrHolder::Class(_)));
+        let class_attr = || {
+            (self.held_container(var))
+                .is_some_and(|(h, _)| h.entry.is_none() && matches!(h.holder, AttrHolder::Class(_)))
+        };
         self.obj_attr_alias.contains_key(&var)
             || self.items_of(var).is_some()
             || self.ownership && matches!(self.param_alias.get(&var), Some((_, None)))
