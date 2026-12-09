@@ -1479,12 +1479,14 @@ def changed(name):
     assert_eq!(
         reports(&p, "MUT114"),
         vec![
-            at("node.py", 134, "changed"),
-            at("node.py", 135, "changed"),
-            at("node.py", 136, "changed"),
-            at("node.py", 137, "changed"),
-            at("node.py", 138, "changed"),
-            at("node.py", 139, "changed"),
+            at("node.py", 142, "changed"),
+            at("node.py", 143, "changed"),
+            at("node.py", 144, "changed"),
+            at("node.py", 145, "changed"),
+            at("node.py", 146, "changed"),
+            at("node.py", 147, "changed"),
+            at("node.py", 148, "changed"),
+            at("node.py", 149, "changed"),
         ]
     );
 }
