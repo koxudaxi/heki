@@ -1945,6 +1945,9 @@ pub enum GuardTest {
     IsInstance(InstanceTest),
     /// `hasattr(x, "name")` with a string literal.
     HasAttr(String),
+    /// `x == "name"` with a literal, or `x in ("a", "b")` with a display of literals: whether
+    /// the value equals one of the literals (sorted).
+    Equals(Vec<heki_kb::LiteralValue>),
     /// What the catalog says a call the function makes with the value does ([`ValueTest`]).
     Value(Box<ValueTest>),
 }
