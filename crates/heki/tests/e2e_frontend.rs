@@ -2131,8 +2131,8 @@ fn rule_and_explain_commands() {
     let (code, all, _) = heki(&["rule", "--all"]);
     assert_eq!(code, 0);
     let lines: Vec<&str> = all.lines().collect();
-    // The column titles, 65 rules, a blank line, and the legend of the activation column.
-    assert_eq!(lines.len(), 68, "{all}");
+    // The column titles, 64 rules, a blank line, and the legend of the activation column.
+    assert_eq!(lines.len(), 67, "{all}");
     let words = |line: &str| {
         line.split_whitespace()
             .take(6)
@@ -2144,14 +2144,14 @@ fn rule_and_explain_commands() {
         "Code Name Certainty Severity Activation Fix"
     );
     assert!(lines[0].ends_with("  Summary"), "{all}");
-    assert_eq!(lines[66], "", "{all}");
+    assert_eq!(lines[65], "", "{all}");
     assert_eq!(
-        lines[67],
+        lines[66],
         "default: runs by default and for a prefix or `ALL`. opt-in: runs only when its code or name is selected, for example with `--extend-select`. contract: runs when a declared contract selects it."
     );
     assert_eq!(
         words(lines[1]),
-        "MUT101 cached-property-stale-mutation exact error opt-in, experimental"
+        "MUT101 cached-property-stale-mutation exact error opt-in no"
     );
     // Every column starts where its title starts.
     let summary_at = lines[0].find("Summary").unwrap();
@@ -2170,6 +2170,7 @@ fn rule_and_explain_commands() {
         ("MUT201", "heuristic error contract no"),
         ("MUT202", "heuristic error contract no"),
         ("EFF124", "heuristic error opt-in no"),
+        ("MUT111", "exact error opt-in, experimental"),
     ] {
         assert!(
             lines.iter().any(|l| {
@@ -2205,7 +2206,7 @@ fn rule_and_explain_commands() {
     let (code, stdout, _) = heki(&["rule", "--all", "--output-format", "json"]);
     assert_eq!(code, 0);
     let rules: Vec<Value> = serde_json::from_str(&stdout).unwrap();
-    assert_eq!(rules.len(), 65);
+    assert_eq!(rules.len(), 64);
     for r in &rules {
         let doc = r["doc"].as_str().unwrap();
         // Every page has Ruff's sections, in order.

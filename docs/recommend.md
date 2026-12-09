@@ -235,6 +235,9 @@ other rules are listed with the reason they stay out:
 - slower code, and bugs that are rarely harmful, are worth reading but not worth failing a run
   for;
 - a bug rule whose harm is not assessed yet is listed "for review" and never enabled;
+- an exact rule that is opt-in for its share of real harm (`MUT101`) is listed "for review" too:
+  few of its exact reports, which fail a run once it is selected, were of real harm, and its
+  published measurement covers only its heuristic reports;
 - experimental rules are listed apart, under "Optional", and never enabled;
 - a rule the configuration ignores stays ignored;
 - `MUT103` compares with a summary snapshot you save with `heki snapshot --write`;
@@ -368,7 +371,8 @@ attributes the code adds later. The pattern trial declares each such pattern alo
 block's other keys and `unresolved = "report"`, and runs the rules of its kind: the block names
 the pattern in place of the class's targets only when the trial reports nothing for it that they
 did not, under the contract's rule, under the rule of accesses on objects of unknown class when
-the block reports them (a pattern names any attribute a write of unknown class may add), and by
+the block reports them (on an object of unknown class a pattern names the names the class or a
+project subclass has, [Globs on objects of unknown class](contracts/ownership.md#globs-on-objects-of-unknown-class)), and by
 hiding a report of the configuration's own contracts. A refused pattern is listed with its first
 report.
 
@@ -494,7 +498,7 @@ Rules to turn on
   MUT106        1      -  bug          87% (62-96%), n=15, 2026-12-04    27%        yes
   OPT110        1      0  slowdown     100% (93-100%), n=50, 2026-12-04  32%        no: slower code, not a bug
   see the 2 report(s): heki check app --extend-select MUT106,OPT110
-  No reports here: 38 rule(s); exact: EFF105, OPT103, OPT111, OPT120, OPT121, OPT130; experimental and exact: MUT101, MUT111; heki recommend --all names the 30 heuristic one(s)
+  No reports here: 37 rule(s); exact: EFF105, MUT101, OPT103, OPT111, OPT120, OPT121, OPT130; experimental and exact: MUT111; heki recommend --all names the 29 heuristic one(s)
 
 Rules the code already follows (contract candidates)
   None here.

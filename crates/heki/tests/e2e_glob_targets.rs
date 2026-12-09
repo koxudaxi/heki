@@ -557,3 +557,167 @@ fn a_setstate_restore_gives_its_class_no_member() {
     );
     assert_eq!(lines(&p), open);
 }
+
+const LIVE: &str = r#"from pkg.helpers import setup
+
+
+class Live:
+    def __init__(self) -> None:
+        self._token = 1
+        setup(self)
+
+    def _refresh(self) -> None:
+        self._token += 1
+"#;
+
+/// A helper the class hands `self` to: the name it writes is the class's.
+const HELPERS: &str = "def setup(obj) -> None:\n    obj._helper_set = 1\n";
+
+/// Writes outside the contracts: a name on an object of unknown class (`_zzz`, a mock's or a
+/// fake's field in real code), and one on an object typed `Live` (`_extra`).
+const FILL: &str = r#"from pkg.live import Live
+
+
+def mark(obj) -> None:
+    obj._zzz = 1
+
+
+def extend(live: Live) -> None:
+    live._extra = 1
+"#;
+
+const USE: &str = r#"def read_unknown_written(obj):
+    return obj._zzz
+
+
+def read_typed_written(obj):
+    return obj._extra
+
+
+def read_declared(obj):
+    return obj._token
+
+
+def call_unknown_written(obj):
+    return obj._zzz()
+
+
+def call_declared(obj):
+    obj._refresh()
+
+
+def write_unknown_written(obj):
+    obj._zzz = 2
+
+
+def write_declared(obj):
+    obj._token = 2
+
+
+def read_helper_set(obj):
+    return obj._helper_set
+"#;
+
+/// `(path, line, code)` of every diagnostic of a run that reports, in order.
+fn placed_codes(p: &Project) -> Vec<(String, u64, String)> {
+    let (code, stdout, stderr) = p.check(&["--output-format", "json"]);
+    assert_eq!(code, 1, "{stdout}{stderr}");
+    let diags: Vec<Value> = serde_json::from_str(&stdout).unwrap();
+    (diags.iter())
+        .map(|d| {
+            (
+                d["path"].as_str().unwrap().replace('\\', "/"),
+                d["line"].as_u64().unwrap(),
+                d["rule_code"].as_str().unwrap().to_owned(),
+            )
+        })
+        .collect()
+}
+
+fn placed(found: &[(&str, u64, &str)]) -> Vec<(String, u64, String)> {
+    (found.iter())
+        .map(|(path, line, code)| ((*path).to_owned(), *line, (*code).to_owned()))
+        .collect()
+}
+
+/// A glob target matches on an object of unknown class only the names its classes have from
+/// project code, in every contract kind: a name written on an object of unknown class gives no
+/// class a member, so `obj._zzz` is no access of `Live._*` anywhere, while `_extra`, written on an
+/// object typed `Live`, and `_helper_set`, written by a helper `Live` hands itself to, are names
+/// of it. A write of a name the class does not have is a new attribute: with
+/// `unlisted-attributes = "report"` it is reported as one.
+#[test]
+fn a_name_written_on_an_object_of_unknown_class_is_no_glob_member() {
+    let contract = |section: &str, who: &str, extra: &str| {
+        format!(
+            "[[tool.heki.{section}]]\nname = \"{section}\"\ntargets = [\"pkg.live:Live._*\"]\nallowed-{who} = [\"pkg.live:*\"]\nunresolved = \"report\"\n{extra}\n"
+        )
+    };
+    let config = |extra: &str| {
+        format!(
+            "[project]\nname = \"t\"\n\n[tool.heki.lint]\nselect = [\"MUT205\", \"MUT206\", \"MUT207\"]\n\n{}{}{}",
+            contract("write-owners", "writers", extra),
+            contract("read-owners", "readers", ""),
+            contract("call-owners", "callers", ""),
+        )
+    };
+    let p = Project::new("unknown_objects_written_names");
+    p.write("pyproject.toml", &config(""))
+        .write("pkg/__init__.py", "")
+        .write("pkg/helpers.py", HELPERS)
+        .write("pkg/live.py", LIVE)
+        .write("pkg/fill.py", FILL)
+        .write("pkg/use.py", USE);
+    assert_eq!(
+        placed_codes(&p),
+        placed(&[
+            ("pkg/use.py", 6, "MUT206"),
+            ("pkg/use.py", 10, "MUT206"),
+            ("pkg/use.py", 18, "MUT207"),
+            ("pkg/use.py", 26, "MUT205"),
+            ("pkg/use.py", 30, "MUT206"),
+        ])
+    );
+    p.write(
+        "pyproject.toml",
+        &config("unlisted-attributes = \"report\""),
+    );
+    assert_eq!(
+        placed_codes(&p),
+        placed(&[
+            ("pkg/fill.py", 5, "MUT205"),
+            ("pkg/use.py", 6, "MUT206"),
+            ("pkg/use.py", 10, "MUT206"),
+            ("pkg/use.py", 18, "MUT207"),
+            ("pkg/use.py", 22, "MUT205"),
+            ("pkg/use.py", 26, "MUT205"),
+            ("pkg/use.py", 30, "MUT206"),
+        ])
+    );
+}
+
+/// An effect boundary's glob read and write entries match on an object of unknown class only the
+/// names their classes have, as an ownership contract's targets do.
+#[test]
+fn a_boundary_glob_entry_matches_on_an_object_of_unknown_class_the_names_its_classes_have() {
+    let p = Project::new("unknown_objects_boundary_globs");
+    p.write(
+        "pyproject.toml",
+        "[project]\nname = \"t\"\n\n[tool.heki.lint]\nselect = [\"EFF201\"]\n\n[[tool.heki.effect-boundaries]]\nname = \"pure\"\nscopes = [\"pkg.scope:*\"]\nforbid = [\"reads-targets\", \"writes-targets\"]\nread-targets = [\"pkg.live:Live._*\"]\nwrite-targets = [\"pkg.live:Live._*\"]\nunresolved = \"report\"\n",
+    )
+    .write("pkg/__init__.py", "")
+    .write("pkg/helpers.py", HELPERS)
+    .write("pkg/live.py", LIVE)
+    .write("pkg/fill.py", FILL)
+    .write(
+        "pkg/scope.py",
+        "def read_unknown_written(obj):\n    return obj._zzz\n\n\ndef read_typed_written(obj):\n    return obj._extra\n\n\ndef write_unknown_written(obj):\n    obj._zzz = 2\n\n\ndef write_declared(obj):\n    obj._token = 2\n",
+    );
+    assert_eq!(
+        placed_codes(&p),
+        placed(&[
+            ("pkg/scope.py", 6, "EFF201"),
+            ("pkg/scope.py", 14, "EFF201")
+        ])
+    );
+}

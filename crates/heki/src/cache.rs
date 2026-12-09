@@ -39,7 +39,7 @@ pub(crate) mod restore;
 /// them: raised whenever the header or a stored type changes. [`FORMATS`] lists every version
 /// with the layout of the types it stores, and a test fails until a changed layout comes with a
 /// new version.
-const FORMAT_VERSION: u32 = 6;
+const FORMAT_VERSION: u32 = 8;
 
 /// Every format version with the fingerprint of the serialized layout of the types it stores, one
 /// `<version> <fingerprint>` line each, the current one last.
@@ -270,6 +270,7 @@ struct Loaded {
     project_name: Option<String>,
     workspaces: Vec<heki_env::WorkspaceMembers>,
     declared: Option<heki_env::Declared>,
+    build: Option<heki_env::Build>,
     test_files: heki_env::TestFiles,
 }
 
@@ -286,6 +287,7 @@ impl Loaded {
             project_name: cfg.project_name.take(),
             workspaces: take(&mut cfg.workspaces),
             declared: cfg.declared.take(),
+            build: cfg.build.take(),
             test_files: take(&mut cfg.test_files),
         }
     }
@@ -303,13 +305,14 @@ impl Loaded {
             project_name,
             workspaces,
             declared,
+            build,
             test_files,
         } = self;
         let mut key = Hashing::default();
         (src_places, sources).hash(&mut key);
         write!(
             key,
-            "{requires_python:?}|{project_name:?}|{workspaces:?}|{declared:?}|{:?}",
+            "{requires_python:?}|{project_name:?}|{workspaces:?}|{declared:?}|{build:?}|{:?}",
             test_files.settings()
         )
         .expect("hashing a text does not fail");
@@ -795,18 +798,32 @@ fn structure_digest(decls: &ModuleDecls) -> u64 {
     )
 }
 
-/// The files whose summaries read each module of `index` by name ([`Glance::readers`]).
+/// The files whose summaries read each module of `index` by name ([`Glance::readers`]), counted
+/// in one pass over what the summaries read.
 fn readers_of(index: &heki_effect::ProjectIndex) -> FxHashMap<&str, u32> {
-    let modules: FxHashSet<&str> = (index.files.values())
-        .map(|f| f.module_name.as_str())
-        .collect();
-    (modules.into_par_iter())
-        .map(|module| {
-            let read =
-                |f: &&heki_effect::FileSummary| f.decl_reads.contains(KeyKind::Module, module);
-            (module, index.files.values().filter(read).count() as u32)
+    let modules: FxHashMap<u64, &str> = (index.files.values())
+        .map(|f| {
+            let module = f.module_name.as_str();
+            (DeclKeys::hash_of(KeyKind::Module, module), module)
         })
-        .collect()
+        .collect();
+    (index.files.par_iter())
+        .fold(
+            FxHashMap::default,
+            |mut counts: FxHashMap<&str, u32>, (_, f)| {
+                let read = f.decl_reads.hashes().iter();
+                for module in read.filter_map(|hash| modules.get(hash)) {
+                    *counts.entry(*module).or_default() += 1;
+                }
+                counts
+            },
+        )
+        .reduce(FxHashMap::default, |mut all, counts| {
+            for (module, n) in counts {
+                *all.entry(module).or_default() += n;
+            }
+            all
+        })
 }
 
 #[derive(Serialize, Deserialize)]
@@ -1621,6 +1638,10 @@ mod tests {
         tracer
             .trace_simple_type::<heki_diagnostics::ReadAccess>()
             .unwrap();
+        tracer
+            .trace_simple_type::<heki_ast::text::stored::StoredText>()
+            .unwrap();
+        tracer.trace_simple_type::<heki_ast::text::Piece>().unwrap();
         let registry = tracer.registry().unwrap();
         serde_json::to_string(&registry).unwrap()
     }

@@ -155,6 +155,8 @@ python3.15 tests/difftest/ir_counterexamples.py
 python3.15 tests/library_types/differential.py --heki target/debug/heki
 # The checked-in typeshed tables against the generator at its pinned typeshed revision
 python3.15 scripts/build_typeshed_kb.py --check
+# The pylint and bandit names of inline suppressions against their pinned releases (needs uv and PyPI)
+python3.15 scripts/build_tool_codes.py --check
 # Generated documentation
 cargo build --release -p heki
 python3.15 scripts/build_docs.py --heki target/release/heki --check
@@ -227,6 +229,10 @@ read on the fixture's value), that each `[[patches]]` row names positional param
 callable in the roles it gives them, that each `async_safe` method is a coroutine function (or returns an
 awaitable) and each blocking one is not, and that each `return_type = "Self"` method returns an instance of
 the receiver's class, also on a subclass. The clients and builders run with the network refused.
+For each `[[requires]]` row (what installing a distribution installs with it), it reads the
+metadata of the same releases on PyPI, installing nothing, and checks that the release requires
+each distribution the row lists without an extra, on every platform and every Python version the
+release supports.
 It needs `uv` and PyPI, so it runs in its own workflow (`sentinel.yml`): when the catalog or the
 script changes, and weekly, so that a new release that breaks a row fails there first.
 
@@ -290,6 +296,23 @@ dump-open-premises`: each heuristic report of the claim has to name the stripped
 its open ones, since the causes come from the decision that made the report heuristic. A report that does not is an oracle finding of its own kind, written to
 `unrecorded/` beside the refutations and counted with them for `--fail-on-refutation`. A heki
 without the command (an older release) skips the check.
+
+The import rules `IMP102` and `IMP104` have programs of their own, made only when `--table-rules`
+names them (`import_runs.py`). Each is a whole project: a package whose modules import each other
+while they load, in a distribution or in an application without packaging metadata, or a distributed
+package that imports development code. The claims are the reports `heki dump-open-premises` prints
+with no premise open, also while the rule's tier is capped at heuristic. Each is checked by the
+import it is about, in a fresh interpreter (`python -I`). For `IMP102`, each module the report names
+is imported first from the directories heki derives the names from, and has to raise the
+`ImportError` of a partially initialized module at the reported statement. A `.pyx` file stands for
+a compiled extension: the run builds it to a module without source, which heki does not read. For
+`IMP104`, the project's wheel is built with its own backend (`uv build`, or `pip wheel` without
+`uv`: setuptools, Hatch, uv or Flit) and unpacked alone on `sys.path`, and importing the reported
+module has to raise `ModuleNotFoundError` for the development module at the reported import. The
+program's own import runs too, and the summary counts per premise the programs whose import raised:
+every base program, and with a premise stripped none, but for **Installed names** and **Spelled
+names**, which no run under heki's names shows. A run that does not end as the program was built is
+an oracle error.
 
 A refutation is a heki bug unless the program breaks one of the assumptions R1 to R10. The oracle
 reports such a case as a violation instead (for example a library call whose deciding argument is

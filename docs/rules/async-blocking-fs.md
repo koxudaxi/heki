@@ -24,7 +24,8 @@ in_thread(self.open) if isinstance(self._input, PathLike) else self.open()` is n
 when `open` only opens a file under `isinstance(self._input, PathLike)`, and neither is
 `save(text, io.StringIO())` when `save` opens its argument only where `hasattr(buf, "write")`
 is false, or `save(text)` when it opens it only where `isinstance(buf, str)` holds after
-`if buf is None: buf = io.StringIO()`.
+`if buf is None: buf = io.StringIO()`, or `get_engine("python")` when `get_engine` opens its
+file only past `if selection == "python": return`.
 
 This rule is opt-in: enable it with `--extend-select EFF105` or `extend-select = ["EFF105"]`.
 Selecting the `EFF` prefix does not enable it.

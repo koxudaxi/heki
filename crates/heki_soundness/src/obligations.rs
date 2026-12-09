@@ -9,13 +9,15 @@
 use crate::interpreter::{Allocs, Analysis, FnCtx};
 use crate::liveness::Liveness;
 use crate::{ExactTypeVal, FrameState, KindMask, ObligationStatus, SafetyTier};
-use heki_ast::{LineIndex, Span};
+use heki_ast::text::{Piece, Text};
+use heki_ast::{Place, Span, text};
 use heki_ir::walk::Def;
 use heki_ir::{BlockId, BuiltinKind, InstKind, NaturalLoop, VarId};
 use rustc_hash::{FxHashMap, FxHashSet};
 use serde::{Deserialize, Serialize};
 use std::cell::RefCell;
 use std::fmt;
+use std::path::Path;
 
 /// Why nothing is proven of a value the analysis holds no state for.
 const UNTRACKED: &str = "its value is not tracked here";
@@ -78,13 +80,13 @@ impl ProofObligation {
     }
 
     /// `Kind(subject): reason`.
-    pub fn describe(&self) -> String {
+    pub fn describe(&self) -> Text {
         let reason = match &self.status {
             ObligationStatus::Established { evidence } => evidence,
             ObligationStatus::Blocked { blocker } => blocker,
             ObligationStatus::Disproved { counterexample } => counterexample,
         };
-        format!("{}: {reason}", self.label())
+        text![format!("{}: ", self.label()), reason.clone()]
     }
 }
 
@@ -145,8 +147,8 @@ pub(crate) struct Checker<'a, 'c> {
     pub live: &'c Liveness,
     pub mutations: &'c FxHashMap<(BlockId, usize), Allocs>,
     pub disabled: &'c [ObligationKind],
-    /// Lines of the module, for the positions the messages name.
-    pub lines: &'c LineIndex,
+    /// The module's file, for the positions the messages name.
+    pub path: &'c Path,
     handler_names: RefCell<FxHashMap<BlockId, FxHashSet<String>>>,
 }
 
@@ -157,7 +159,7 @@ impl<'a, 'c> Checker<'a, 'c> {
         live: &'c Liveness,
         mutations: &'c FxHashMap<(BlockId, usize), Allocs>,
         disabled: &'c [ObligationKind],
-        lines: &'c LineIndex,
+        path: &'c Path,
     ) -> Self {
         Self {
             cx,
@@ -165,14 +167,20 @@ impl<'a, 'c> Checker<'a, 'c> {
             live,
             mutations,
             disabled,
-            lines,
+            path,
             handler_names: RefCell::new(FxHashMap::default()),
         }
     }
 
-    /// The 1-based line of a source offset.
-    pub fn line(&self, offset: u32) -> u32 {
-        self.lines.line(offset)
+    /// The line of a source offset, as a message names it.
+    pub fn line(&self, offset: u32) -> Piece {
+        Piece::Line(Place::new(
+            self.path,
+            Span {
+                start: offset,
+                end: offset,
+            },
+        ))
     }
 
     pub fn ob(
@@ -223,11 +231,11 @@ impl<'a, 'c> Checker<'a, 'c> {
     pub fn a1_hazard_free(&self) -> ProofObligation {
         let status = match self.cx.f.a1_hazards.first() {
             Some(h) => ObligationStatus::Blocked {
-                blocker: format!(
-                    "A1 hazard: `{}` (line {}) can read or rebind locals behind the analysis",
-                    h.kind,
-                    self.line(h.span.start)
-                ),
+                blocker: text![
+                    format!("A1 hazard: `{}` (line ", h.kind),
+                    self.line(h.span.start),
+                    ") can read or rebind locals behind the analysis"
+                ],
             },
             None => ObligationStatus::Established {
                 evidence: "no frame introspection in the function".into(),
@@ -262,20 +270,20 @@ impl<'a, 'c> Checker<'a, 'c> {
         let status = match st.var_type.get(&v).unwrap_or(&untracked) {
             ExactTypeVal::Exact { ty, origin } if allowed.contains(ty) => {
                 ObligationStatus::Established {
-                    evidence: format!(
-                        "exact builtin `{}` created at line {}",
-                        ty.name(),
+                    evidence: text![
+                        format!("exact builtin `{}` created at line ", ty.name()),
                         self.line(origin.start)
-                    ),
+                    ],
                 }
             }
             ExactTypeVal::Exact { ty, .. } => ObligationStatus::Blocked {
-                blocker: format!("it is a `{}`", ty.name()),
+                blocker: format!("it is a `{}`", ty.name()).into(),
             },
             ExactTypeVal::Unknown { reason } => ObligationStatus::Blocked {
                 blocker: format!(
                     "its exact type is unknown ({reason}); type annotations are not trusted"
-                ),
+                )
+                .into(),
             },
         };
         self.ob(ObligationKind::ExactType, subject, status)
@@ -288,8 +296,8 @@ impl<'a, 'c> Checker<'a, 'c> {
                 evidence: "only local, tracked references exist".into(),
             }
         } else {
-            let why = witness.map_or(UNTRACKED.to_owned(), |w| {
-                format!("it may be shared: {}", w.describe(self.lines))
+            let why = witness.map_or(UNTRACKED.into(), |w| {
+                text!["it may be shared: ", w.describe(self.path)]
             });
             ObligationStatus::Blocked { blocker: why }
         };
@@ -319,7 +327,8 @@ impl<'a, 'c> Checker<'a, 'c> {
                 counterexample: format!(
                     "the old value of {} is read after the write",
                     self.name(v)
-                ),
+                )
+                .into(),
             };
         }
         'outer: for a in st.allocs_of(v) {
@@ -329,7 +338,8 @@ impl<'a, 'c> Checker<'a, 'c> {
                         counterexample: format!(
                             "{} still refers to the same object and is used later",
                             self.name(m)
-                        ),
+                        )
+                        .into(),
                     };
                     break 'outer;
                 }
@@ -340,7 +350,7 @@ impl<'a, 'c> Checker<'a, 'c> {
                         counterexample: format!(
                             "{} (an iterator or view of it) is still live and would observe the in-place update",
                             self.name(d)
-                        ),
+                        ).into(),
                     };
                     break 'outer;
                 }
@@ -446,7 +456,8 @@ impl<'a, 'c> Checker<'a, 'c> {
                         status = ObligationStatus::Blocked {
                             blocker: format!(
                                 "an exception handler may still see `{n}` bound to the old object"
-                            ),
+                            )
+                            .into(),
                         };
                         break 'outer;
                     }
@@ -550,7 +561,7 @@ impl<'a, 'c> Checker<'a, 'c> {
                 kind,
                 subject,
                 ObligationStatus::Disproved {
-                    counterexample: format!("{} is rebound {wh}", self.name(v)),
+                    counterexample: format!("{} is rebound {wh}", self.name(v)).into(),
                 },
             );
         }
@@ -591,11 +602,11 @@ impl<'a, 'c> Checker<'a, 'c> {
                 kind,
                 subject,
                 ObligationStatus::Disproved {
-                    counterexample: format!(
-                        "{} is mutated inside the loop (line {})",
-                        self.name(v),
-                        self.line(off)
-                    ),
+                    counterexample: text![
+                        format!("{} is mutated inside the loop (line ", self.name(v)),
+                        self.line(off),
+                        ")"
+                    ],
                 },
             );
         }
@@ -607,14 +618,14 @@ impl<'a, 'c> Checker<'a, 'c> {
                 evidence: "bound outside the loop, unique, and never mutated in it".into(),
             }
         } else {
-            let why = st
-                .shared_witness(v)
-                .map_or("its contents are not tracked".to_owned(), |w| {
-                    w.describe(self.lines)
-                });
-            ObligationStatus::Blocked {
-                blocker: format!("it may change during the loop: {why}"),
-            }
+            let mut why = Text::from("it may change during the loop: ");
+            why.append(
+                st.shared_witness(v)
+                    .map_or("its contents are not tracked".into(), |w| {
+                        w.describe(self.path)
+                    }),
+            );
+            ObligationStatus::Blocked { blocker: why }
         };
         self.ob(kind, subject, status)
     }
@@ -630,7 +641,8 @@ impl<'a, 'c> Checker<'a, 'c> {
                     blocker: format!(
                         "{} may be unbound before the loop; hoisting would raise `NameError`",
                         self.name(v)
-                    ),
+                    )
+                    .into(),
                 },
             );
         }
@@ -642,7 +654,7 @@ impl<'a, 'c> Checker<'a, 'c> {
                 blocker: format!(
                     "elements may be unhashable ({}): hoisting `set(...)` raises `TypeError` even when the loop runs zero times",
                     describe_mask(m)
-                ),
+                ).into(),
             },
             None => ObligationStatus::Blocked {
                 blocker: "element types are unknown: hoisting `set(...)` could raise `TypeError` even when the loop runs zero times".into(),
@@ -664,14 +676,15 @@ impl<'a, 'c> Checker<'a, 'c> {
             },
             Some(m) if m.is_subset_of(KindMask::hash_consistent()) => {
                 ObligationStatus::Established {
-                    evidence: format!("the probe is a builtin {}", describe_mask(m)),
+                    evidence: format!("the probe is a builtin {}", describe_mask(m)).into(),
                 }
             }
             _ => ObligationStatus::Blocked {
                 blocker: format!(
                     "{} may have a custom `__eq__` / `__hash__` or be unhashable",
                     self.name(e)
-                ),
+                )
+                .into(),
             },
         };
         self.ob(ObligationKind::HashConsistentProbe, subject, status)

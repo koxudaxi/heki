@@ -2465,6 +2465,17 @@ def nap(seconds):
     import time
 
     time.sleep(seconds)
+
+
+def only_fast(mode):
+    if mode == "fast":
+        requests.get("u")
+
+
+def only_some(n):
+    if n not in (1.5, 0, True):
+        return
+    requests.get("u")
 "#;
 
 #[test]
@@ -2483,6 +2494,23 @@ fn more_facts_guards_slots_hand_offs_and_copies() {
     assert_eq!(
         (&has["test"], &has["has"]),
         (&Value::from("hasattr"), &Value::from("url"))
+    );
+    // A comparison with literals: the literals, sorted by kind.
+    let equals = |f: &str| {
+        let g = guard(f);
+        (g["test"].clone(), g["values"].clone(), g["holds"].clone())
+    };
+    assert_eq!(
+        equals("only_fast"),
+        ("equals".into(), serde_json::json!(["fast"]), true.into())
+    );
+    assert_eq!(
+        equals("only_some"),
+        (
+            "equals".into(),
+            serde_json::json!([true, 0, 1.5]),
+            true.into()
+        )
     );
     // `time.sleep(seconds)` waits unless the catalog's zero-sleep case holds.
     assert_eq!(
