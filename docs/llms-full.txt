@@ -108,13 +108,13 @@ A write through a helper in another file is then reported as `MUT201` ([the whol
 
 Install heki with `uv tool install heki`, `pipx install heki`, or `pip install heki`. The prebuilt
 wheels for Linux, macOS, and Windows need no Rust toolchain ([Installation](https://heki.koxudaxi.dev/installation/)).
-heki is pre-release, so pin the version in CI with `uvx heki==0.25.0 check` and in the pre-commit hook.
+heki is pre-release, so pin the version in CI with `uvx heki==0.26.0 check` and in the pre-commit hook.
 
 ```yaml
 # .pre-commit-config.yaml
 repos:
   - repo: https://github.com/koxudaxi/heki-pre-commit
-    rev: v0.25.0
+    rev: v0.26.0
     hooks:
       - id: heki
 ```
@@ -606,7 +606,7 @@ Record today's findings, so that only new ones fail, and commit `heki-baseline.t
 configuration, the hook, and the CI step:
 
 ```console
-$ uvx heki==0.25.0 check --baseline heki-baseline.toml --update-baseline
+$ uvx heki==0.26.0 check --baseline heki-baseline.toml --update-baseline
 ```
 
 ```toml
@@ -619,14 +619,14 @@ baseline = "heki-baseline.toml"
 # .pre-commit-config.yaml
 repos:
   - repo: https://github.com/koxudaxi/heki-pre-commit
-    rev: v0.25.0
+    rev: v0.26.0
     hooks:
       - id: heki   # heki check --touched on the staged files
 ```
 
 ```yaml
 # A step of the CI job, with uv installed
-- run: uvx heki==0.25.0 check
+- run: uvx heki==0.26.0 check
 ```
 
 The hook shows the reports in and through the staged files, and every regression of the
@@ -760,16 +760,18 @@ fail = true
 - `fail = true` makes the reports of that contract fail the run and leaves every other warning
   and heuristic report advisory. `fail-on = "warning"` would fail on all of them, which a project
   that wants that can still set. Record today's findings in the baseline first
-  (`uvx heki==0.25.0 check --update-baseline`), so that only new ones fail.
+  (`uvx heki==0.26.0 check --update-baseline`), so that only new ones fail.
 - The `message` is the help of every report of the contract: write it as an instruction.
 - A baseline does not stop a new `# heki: ignore[...]`, `# noqa`, or `# type: ignore` from hiding
   a report. The `lint.inline-suppressions` table makes a new suppression comment fail the run, a
   linter's, a type checker's, or coverage's as well as heki's, except where its `allow` tables
   allow it ([Denying inline suppressions](https://heki.koxudaxi.dev/configuration/#denying-inline-suppressions)). The
   baseline records the comments the code has today, by their text and scope, so a comment that
-  takes the place of a recorded one with the same text in the same function passes. To catch
-  what such a comment hides, compare the `--report-suppressed` files of the pull request and its
-  base ([Auditing inline suppressions](https://heki.koxudaxi.dev/adoption/#auditing-inline-suppressions)). `CODEOWNERS` covers the
+  takes the place of a recorded one with the same text in the same function passes. The
+  `--report-suppressed` files of the pull request and its base show the heki reports such a
+  comment hides ([Auditing inline suppressions](https://heki.koxudaxi.dev/adoption/#auditing-inline-suppressions)). What a linter's
+  or a type checker's comment hides is no heki report, so review such a comment that moved in the
+  diff. `CODEOWNERS` covers the
   contract and baseline files, and so the comments the walls allow.
 - For Claude Code, add the [Stop hook](https://heki.koxudaxi.dev/coding-agents/#a-stop-hook-for-claude-code): it runs
   `heki check`, with the baseline `heki.toml` names, when the agent is about to end its turn,
@@ -798,7 +800,7 @@ fail = true
 ```
 
 ```console
-$ uvx heki==0.25.0 check --update-baseline   # record the calls that exist today
+$ uvx heki==0.26.0 check --update-baseline   # record the calls that exist today
 ```
 
 - `allowed-callers = []` lets no function call the targets. A target can be a function of the project
@@ -1202,7 +1204,7 @@ file is left, and the run says how many were.
 # .pre-commit-config.yaml
 repos:
   - repo: https://github.com/koxudaxi/heki-pre-commit
-    rev: v0.25.0
+    rev: v0.26.0
     hooks:
       - id: heki
 ```
@@ -1223,7 +1225,7 @@ A local hook can run any version of the PyPI wheel, also without a compile or a 
         hooks:
           - id: heki
             name: heki
-            entry: uvx heki==0.25.0 check --touched
+            entry: uvx heki==0.26.0 check --touched
             language: system   # needs uv on PATH
             types_or: [python, pyi, toml]
             files: '\.(py|pyi|toml)$'
@@ -1243,7 +1245,7 @@ A local hook can run any version of the PyPI wheel, also without a compile or a 
             name: heki
             entry: heki check --touched
             language: python
-            additional_dependencies: [heki==0.25.0]
+            additional_dependencies: [heki==0.26.0]
             types_or: [python, pyi, toml]
             files: '\.(py|pyi|toml)$'
             pass_filenames: true
@@ -1289,14 +1291,14 @@ the run now.
 === "GitHub Actions annotations"
 
     ```yaml
-    - run: uvx heki==0.25.0 check --output-format github
+    - run: uvx heki==0.26.0 check --output-format github
     ```
 
 === "Code scanning (SARIF)"
 
     ```yaml
     # The job needs `permissions: security-events: write`.
-    - run: uvx heki==0.25.0 check --output-format sarif > heki.sarif
+    - run: uvx heki==0.26.0 check --output-format sarif > heki.sarif
     - uses: github/codeql-action/upload-sarif@v4
       if: always()
       with:
@@ -1331,7 +1333,7 @@ On a pull request, a project with old findings can report only what the change t
 pre-commit hook does (the checkout needs `fetch-depth: 0` for the base branch):
 
 ```yaml
-- run: git diff -z --name-only --diff-filter=d "origin/$BASE...HEAD" -- '*.py' '*.pyi' '*.toml' ':(glob)**/.hekiignore' ':(glob)**/.gitignore' ':(glob)**/.ignore' | xargs -0 -r uvx heki==0.25.0 check --touched
+- run: git diff -z --name-only --diff-filter=d "origin/$BASE...HEAD" -- '*.py' '*.pyi' '*.toml' ':(glob)**/.hekiignore' ':(glob)**/.gitignore' ':(glob)**/.ignore' | xargs -0 -r uvx heki==0.26.0 check --touched
   env:
     BASE: ${{ github.base_ref }}
 ```
@@ -1349,7 +1351,7 @@ excluded, or it has none) is named and stopped the same way.
 
 A deleted path has nothing to touch: `--touched` names it in a warning and shows nothing for it,
 though deleting a configuration file, a stub, or a module can change reports elsewhere. A pull
-request that deletes one should run the whole project (`uvx heki==0.25.0 check`). With
+request that deletes one should run the whole project (`uvx heki==0.26.0 check`). With
 `--no-renames`, a renamed file counts as the deletion of its old path, and the list is kept in a
 variable before it is tested, so the test holds under `set -o pipefail` too:
 
@@ -1357,9 +1359,9 @@ variable before it is tested, so the test holds under `set -o pipefail` too:
 - run: |
     deleted=$(git diff --name-only --no-renames --diff-filter=D "origin/$BASE...HEAD" -- '*.py' '*.pyi' '*.toml' ':(glob)**/.hekiignore' ':(glob)**/.gitignore' ':(glob)**/.ignore')
     if [ -n "$deleted" ]; then
-      uvx heki==0.25.0 check
+      uvx heki==0.26.0 check
     else
-      git diff -z --name-only --diff-filter=d "origin/$BASE...HEAD" -- '*.py' '*.pyi' '*.toml' ':(glob)**/.hekiignore' ':(glob)**/.gitignore' ':(glob)**/.ignore' | xargs -0 -r uvx heki==0.25.0 check --touched
+      git diff -z --name-only --diff-filter=d "origin/$BASE...HEAD" -- '*.py' '*.pyi' '*.toml' ':(glob)**/.hekiignore' ':(glob)**/.gitignore' ':(glob)**/.ignore' | xargs -0 -r uvx heki==0.26.0 check --touched
     fi
   env:
     BASE: ${{ github.base_ref }}
@@ -1394,7 +1396,9 @@ makes each such comment a report of its own, for a project that keeps every exce
 baseline. Its table form, with `deny`, makes a new suppression comment fail the run, other tools'
 comments included, where no `allow` table allows it. A baseline that records the comments keeps
 one entry per text and scope, so a comment that replaces a recorded one with the same text in the
-same function, on another call, does not fail: the reports the comments hide tell it.
+same function, on another call, does not fail: the heki reports the comments hide tell it. What
+another tool's comment hides is that tool's report, which no heki file lists, so such a comment
+that moved shows only in the diff.
 `--report-suppressed <PATH>` writes the reports that inline suppressions hid to a JSON file, next
 to any `--output-format`:
 
@@ -2215,9 +2219,11 @@ Before approving a pull request that adds or changes contracts:
    [`lint.inline-suppressions`](https://heki.koxudaxi.dev/configuration/#denying-inline-suppressions) denying them, a new
    comment fails the run, and a wider `allow` table in `heki.toml` is part of the change to review.
    A comment that replaces a recorded one with the same text in the same function still passes
-   the baseline, so compare the `heki check --report-suppressed <PATH>` file of the pull request
-   with the base branch's as well
-   ([Auditing inline suppressions](https://heki.koxudaxi.dev/adoption/#auditing-inline-suppressions)).
+   the baseline. Compare the `heki check --report-suppressed <PATH>` file of the pull request
+   with the base branch's for the heki reports such a comment hides
+   ([Auditing inline suppressions](https://heki.koxudaxi.dev/adoption/#auditing-inline-suppressions)), and read the diff
+   for another tool's comment that moved, such as a `# type: ignore[import-untyped]` on another
+   statement: what it hides is no heki report, so the file does not show it.
 
 ### A Stop hook for Claude Code
 
@@ -2324,7 +2330,7 @@ against them. Replace `app` with your package.
               fetch-depth: 0   # the base branch is compared below
           - uses: astral-sh/setup-uv@1db35dd8eee11c5894872e0b383ae6c406cf738d # v10.4.0
           - name: Walls
-            run: uvx heki==0.25.0 check
+            run: uvx heki==0.26.0 check
           - name: Compare with the base branch
             shell: bash
             env:
@@ -2333,12 +2339,12 @@ against them. Replace `app` with your package.
             run: |
               git worktree add ../base "origin/$BASE"
               keys() { jq -r '.suppressed[] | [.file, .function, .code, .target] | @tsv' "$1" | sort; }
-              uvx heki==0.25.0 check --report-suppressed "$RUNNER_TEMP/head.json" > /dev/null || test "$?" -eq 1
-              (cd ../base && uvx heki==0.25.0 check --report-suppressed "$RUNNER_TEMP/base.json" > /dev/null || test "$?" -eq 1)
+              uvx heki==0.26.0 check --report-suppressed "$RUNNER_TEMP/head.json" > /dev/null || test "$?" -eq 1
+              (cd ../base && uvx heki==0.26.0 check --report-suppressed "$RUNNER_TEMP/base.json" > /dev/null || test "$?" -eq 1)
               new=$(diff <(keys "$RUNNER_TEMP/base.json") <(keys "$RUNNER_TEMP/head.json") | grep '^>' || true)
               test -z "$new" || { echo "New inline suppressions:"; echo "$new"; exit 1; }
-              (cd ../base && uvx heki==0.25.0 snapshot --config "$GITHUB_WORKSPACE/heki.toml" --target-version "$TARGET" > "$RUNNER_TEMP/base-summary.json")
-              uvx heki==0.25.0 check --select MUT103 --fail-on warning --target-version "$TARGET" --snapshot "$RUNNER_TEMP/base-summary.json" \
+              (cd ../base && uvx heki==0.26.0 snapshot --config "$GITHUB_WORKSPACE/heki.toml" --target-version "$TARGET" > "$RUNNER_TEMP/base-summary.json")
+              uvx heki==0.26.0 check --select MUT103 --fail-on warning --target-version "$TARGET" --snapshot "$RUNNER_TEMP/base-summary.json" \
                 --report-suppressed "$RUNNER_TEMP/mut103.json"
               hidden=$(keys "$RUNNER_TEMP/mut103.json")
               test -z "$hidden" || { echo "Effect changes hidden by inline suppressions:"; echo "$hidden"; exit 1; }
@@ -8187,7 +8193,7 @@ An allow table takes:
 | --- | ------- | ------- |
 | `tools` | required | The tools and groups whose comments it allows. |
 | `scopes` | everywhere | Where it allows them: modules, classes, and functions, written as the [`allowed-*` entries of a contract](https://heki.koxudaxi.dev/contracts/) name places (below). |
-| `codes` | any codes, and none | The codes the comments may name, as each tool writes them (a heki rule by its code or its name), compared without case. |
+| `codes` | any codes, and none | The codes the comments may name, as each tool writes them, compared without case. A code is the same under each of its names: a heki rule by its code or its name, a pylint message by its id or its symbol, an old one included (`W0611` is `unused-import`), and a bandit test by its id or its name (`B101` is `assert_used`). A pylint name of several messages (`missing-docstring`, a category such as `W`, or a checker) is allowed when the tables allow each of them: `C0114`, `C0115`, and `C0116` allow `missing-docstring`. |
 
 The names `deny` and `tools` take:
 
@@ -8227,10 +8233,12 @@ How a comment is judged:
   part silences every code, which no list stands for, so only a table without `codes` allows it.
 - The codes are read as the comment's own tool reads them: codes written together are two, as
   Ruff reads `# noqa: F401F841`, and a bandit test ends at the punctuation after it
-  (`# nosec B101: reason` names `B101`). heki does not model a reader that widens them: pyright
-  drops every report on a `# type: ignore[...]` line whatever its codes, and ty reads only its
-  own rule names there. A project that runs them and wants comments to name their codes allows
-  their own forms (`# pyright: ignore[rule]`, `# ty: ignore[rule]`).
+  (`# nosec B101: reason` names `B101`). bandit drops the words that name no test, a note among
+  them: `# nosec B101 this is intentional` names `B101`, and `# nosec this is intentional` names
+  none, so it is bare. heki does not model a reader that widens them: pyright drops every report
+  on a `# type: ignore[...]` line whatever its codes, and ty reads only its own rule names there.
+  A project that runs them and wants comments to name their codes allows their own forms
+  (`# pyright: ignore[rule]`, `# ty: ignore[rule]`).
 - One comment may hold several directives (`# type: ignore[misc]  # noqa: E501`). Each is judged
   alone, and each denied one is a report at its own `#`. A mypy or pyright comment that sets
   several things holds one directive per setting that relaxes checking:
@@ -8249,10 +8257,10 @@ The spellings read, each as its tool documents it:
 | `noqa` | `# noqa`, `#noqa`, `# NOQA:E501,W291`, any case. `# noqa because ...` is bare, and `# noqa : E501` names its codes, as Ruff reads them | the line |
 | `ruff` | `# ruff: ignore[CODES]`. `# ruff: disable[CODES]` on its own line. `# ruff: noqa`, `# ruff: noqa: CODES`, and `# ruff: file-ignore[CODES]` on their own line | the line, the next line of code when the comment is on its own line, the lines up to the `# ruff: enable[CODES]` with the same codes at the same indentation, the file |
 | `flake8` | `# flake8: noqa`, `# flake8=noqa`, any case, on its own line | the file |
-| `pylint` | `disable=`, `disable-msg=`, `disable-next=`, `skip-file`, `disable-all`, each action of a pragma, after `pylint:` anywhere in the comment, a note after another tool's directive included. `=all` is bare, and `disable=all` skips the file | the line, the block when the comment is on its own line (up to an `enable` of its messages at the same indentation), the line below the comment, the file |
+| `pylint` | `disable=`, `disable-msg=`, `disable-next=`, `skip-file`, `disable-all`, each action of a pragma, after `pylint:` anywhere in the comment, a note after another tool's directive included. `=all` is bare, and `disable=all` skips the file | the line, the block when the comment is on its own line (up to an `enable` of its messages at the same indentation, by any name pylint takes for them: id, symbol, old name, category, or checker), the line below the comment, the file |
 | `bandit` | `# nosec`, `#nosec`, `# nosec B602, B607`, `# nosec: B101`, test names (`assert_used`) | the line |
 | `type-ignore` | `# type: ignore`, `#type:ignore[misc]`, also after another `#` in the comment. On its own line before any statement or docstring, the whole file | the line, the file |
-| `mypy` | `# mypy: ignore-errors`, `# mypy: disable-error-code="a, b"`, and the flags that relax checking (`allow-untyped-defs`, `allow-incomplete-defs`, `allow-untyped-calls`, `allow-untyped-decorators`, `allow-any-generics`, `allow-subclassing-any`, `implicit-optional`, `implicit-reexport`, `ignore-missing-imports`, `no-strict-optional`, `no-check-untyped-defs`, `no-warn-return-any`, `no-warn-unused-ignores`, `follow-imports=skip` or `silent`), at the start of a line exactly as `# mypy: `. A flag's name is its code | the file |
+| `mypy` | `# mypy: ignore-errors`, `# mypy: disable-error-code="a, b"`, and the flags that relax checking (`allow-untyped-defs`, `allow-incomplete-defs`, `allow-untyped-calls`, `allow-untyped-decorators`, `allow-any-generics`, `allow-subclassing-any`, `implicit-optional`, `implicit-reexport`, `ignore-missing-imports`, `no-strict-optional`, `no-check-untyped-defs`, `no-warn-return-any`, `no-warn-unused-ignores`, `follow-imports=skip` or `silent`), at the start of a line exactly as `# mypy: `. A flag's name is its code, and its value is read as mypy reads a boolean (`ignore-errors=yes`) | the file |
 | `pyright` | `# pyright: ignore`, `# pyright: ignore[rule]`. A comment that starts with `pyright:` and sets `basic`, `standard`, or a rule to anything but `true` or `error` (`reportPrivateUsage=false`). The rule's name is its code | the line, the file |
 | `ty` | `# ty: ignore[rule]`. On its own line before any code, the whole file | the line, the file |
 | `pyrefly` | `# pyrefly: ignore`, `# pyrefly: ignore[code]`. `# pyrefly: ignore-errors` before any code | the line, the next line of code when the comment is on its own line, the file |
@@ -8317,8 +8325,10 @@ since `scopes` names the function and not the module.
   and fail only on new ones. An entry whose comment an allow table now allows matches nothing.
   An entry is the comment's target in its scope, with a count: a comment that replaces a recorded
   one with the same text in the same function passes, whatever it now hides. The
-  `--report-suppressed` files of a change and its base show that
-  ([Auditing inline suppressions](https://heki.koxudaxi.dev/adoption/#auditing-inline-suppressions)).
+  `--report-suppressed` files of a change and its base show the heki reports it hides
+  ([Auditing inline suppressions](https://heki.koxudaxi.dev/adoption/#auditing-inline-suppressions)). What another
+  tool's comment hides is that tool's report, so such a comment that moved shows only in the
+  diff.
 - [`report-unused-suppressions`](https://heki.koxudaxi.dev/configuration/#unused-suppressions) and
   [`require-suppression-codes`](https://heki.koxudaxi.dev/configuration/#suppressions-that-name-no-rule) judge heki's codes only, as
   before. Whether another tool still needs its comment is that tool's own check.
