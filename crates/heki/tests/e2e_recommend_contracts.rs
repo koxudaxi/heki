@@ -1434,7 +1434,7 @@ fn a_scope_of_many_functions_lists_the_first_fifty() {
 }
 
 #[test]
-fn a_block_setting_src_leaves_contracts_to_a_run_with_it() {
+fn a_block_setting_src_names_its_contracts_as_under_it() {
     // `import config.env` names `backend/config/env.py` once `backend` is a source root, which
     // renames the modules below it.
     let p = Project::new("recommend_contract_src");
@@ -1456,41 +1456,91 @@ fn a_block_setting_src_leaves_contracts_to_a_run_with_it() {
     );
     let report = recommend_json(&p, &[]);
     assert_eq!(report["config"]["src"], json!(["backend"]));
+    // The candidates come from a discovery run with the source root, named as under it, and the
+    // trials and the verification run analyze the files with it.
+    let expected = [(
+        s("effect-boundaries"),
+        strings(&["pricing"]),
+        s("high"),
+        Value::Null,
+    )];
+    assert_eq!(kept(&report), expected);
     assert_eq!(
-        (&report["contracts"], &report["rejected_contracts"]),
-        (&json!([]), &json!([]))
+        report["config"]["effect-boundaries"][0]["scopes"],
+        json!(["pricing:*"])
     );
-    assert!(
-        report["runs"]
-            .as_array()
-            .unwrap()
-            .iter()
-            .all(|r| r["label"] != "contract-trial"),
-        "{report:#}"
+    assert_eq!(
+        report["runs"],
+        json!([{"label": "discovery"}, {"label": "source-roots"},
+               {"label": "source-root-discovery"}, {"label": "contract-trial"},
+               {"label": "verification"}])
     );
-    assert!(
-        report["notes"].as_array().unwrap().contains(&json!(
-            "the block sets src, which renames modules and resolves imports heki does not resolve \
-             now: run heki recommend again with it for contract candidates"
-        )),
-        "{report:#}"
-    );
-    // With `src` set, the module keeps its boundary under its new name.
-    let block = report["config_toml"].as_str().unwrap();
+    // With `src` set, a run proposes the same.
     p.write(
         "pyproject.toml",
-        &format!("[project]\nname = \"t\"\n\n{block}"),
+        "[project]\nname = \"t\"\n\n[tool.heki]\nsrc = [\"backend\"]\n",
     );
-    let again = recommend_json(&p, &[]);
+    assert_eq!(kept(&recommend_json(&p, &[])), expected);
+}
+
+#[test]
+fn a_block_setting_src_keeps_the_reports_of_configured_contracts_as_under_it() {
+    // `from app.models import Store` names `backend/app/models.py` once `backend` is a source
+    // root: only then does the configured contract tie the write of the `__dict__` key to `Store`.
+    let p = Project::new("recommend_contract_src_hides");
+    p.write(
+        "pyproject.toml",
+        "[project]\nname = \"t\"\n\n[[tool.heki.write-owners]]\nname = \"a owners\"\n\
+         targets = [\"Store.a\"]\nallowed-writers = [\"Store.*\"]\n\
+         unlisted-dict-keys = \"report\"\n",
+    )
+    .write("backend/app/__init__.py", "")
+    .write(
+        "backend/app/models.py",
+        "class Store:\n    def __init__(self) -> None:\n        self.a = 0\n        self.b = 0\n",
+    )
+    .write(
+        "backend/app/store.py",
+        "from app.models import Store\n\n\ndef bump(s: Store) -> None:\n    s.b = s.b + 1\n\n\n\
+         def reset(s: Store) -> None:\n    s.__dict__[\"b\"] = 0\n",
+    )
+    .write(
+        "backend/app/views.py",
+        "from app.models import Store\n\n\ndef show(s: Store) -> int:\n    return s.b\n",
+    )
+    .write(
+        "backend/app/api.py",
+        "from app.models import Store\n\n\ndef dump(s: Store) -> int:\n    return s.b + 1\n",
+    );
+    let reported = |p: &Project| checked(p, &["--select", "MUT201"]).len();
+    assert_eq!(reported(&p), 0);
+    // Naming `Store.b` would list the key for `a owners` too, which reports its write under the
+    // source root.
+    let report = recommend_json(&p, &[]);
+    assert_eq!(report["config"]["src"], json!(["backend"]));
+    let rejected = &report["rejected_contracts"];
     assert_eq!(
-        kept(&again),
-        [(
-            s("effect-boundaries"),
-            strings(&["pricing"]),
-            s("high"),
-            Value::Null
-        )]
+        (
+            &rejected[0]["target"],
+            &rejected[0]["run"],
+            &rejected[0]["trial"]["reports"]
+        ),
+        (
+            &json!("app.models:Store.b"),
+            &json!("contract-trial"),
+            &json!({"MUT201": 1, "MUT205": 0})
+        ),
+        "{report:#}"
     );
+    let existing = std::fs::read_to_string(p.dir.join("pyproject.toml")).unwrap();
+    p.write(
+        "pyproject.toml",
+        &existing.replace(
+            "[[tool.heki.write-owners]]",
+            "[tool.heki]\nsrc = [\"backend\"]\n\n[[tool.heki.write-owners]]",
+        ),
+    );
+    assert_eq!(reported(&p), 1);
 }
 
 #[test]

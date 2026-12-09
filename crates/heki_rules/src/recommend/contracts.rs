@@ -1278,9 +1278,6 @@ pub(super) struct Section {
     ignored: Vec<ContractKind>,
     /// [`Generated::off_loop`].
     off_loop: usize,
-    /// The block sets `src`: the candidates, which name modules as the files are named now, wait
-    /// for a run with it.
-    deferred: bool,
 }
 
 /// Where each report a run made belongs: the candidates `entries` (in the order they are
@@ -1330,10 +1327,15 @@ fn scope_patterns(scope: &str, members: &[&ModuleUse<'_>], holding_tests: bool) 
     patterns
 }
 
-/// What a block setting `src` changes, which a run on the files as they are named now does not
-/// see.
-pub(super) const SRC_RENAMES: &str =
-    "the block sets src, which renames modules and resolves imports heki does not resolve now";
+/// The rules reporting for the contracts `cfg` declares of the kinds candidates are drawn for,
+/// the rule of the accesses an ownership contract cannot tie to a class included: the rules of
+/// [`configured_reports`].
+pub(super) fn configured_rules(cfg: &HekiConfig) -> Vec<&'static str> {
+    (ContractKind::ALL.into_iter())
+        .filter(|k| k.declared_in(cfg) > 0)
+        .flat_map(|k| std::iter::once(k.rule()).chain(k.strict_rule()))
+        .collect()
+}
 
 /// The reports of `cfg`'s own contracts among `diags`: a candidate must leave each reported.
 pub(super) fn configured_reports(cfg: &HekiConfig, diags: &[Diagnostic]) -> Vec<Diagnostic> {
@@ -1896,17 +1898,6 @@ impl Section {
         }
     }
 
-    /// The section when the block sets `src`: a new source root renames modules and resolves
-    /// imports the discovery run did not, so the candidates of that run, which name modules as
-    /// the files are named now, are not tried.
-    pub(super) fn deferred(generated: Generated) -> Self {
-        Self {
-            deferred: !generated.is_empty() || !generated.not_tried.is_empty(),
-            ignored: generated.ignored,
-            ..Self::default()
-        }
-    }
-
     /// Each pattern to try, by its block and its place there, with the entry the pattern trial
     /// declares it in: the block's, naming the pattern alone, and named as a block of that one
     /// target would be.
@@ -2074,11 +2065,6 @@ impl Section {
     /// Notes on what the section left out.
     pub(super) fn notes(&self) -> Vec<String> {
         let mut notes = Vec::new();
-        if self.deferred {
-            notes.push(format!(
-                "{SRC_RENAMES}: run heki recommend again with it for contract candidates"
-            ));
-        }
         for kind in &self.ignored {
             notes.push(format!(
                 "the configuration ignores {}, so no {} contract is proposed",
