@@ -30,8 +30,9 @@ pub struct Declared {
     /// `[tool.poetry.scripts]`.
     pub entry_points: Vec<EntryPoint>,
     /// The import packages the build backend's settings name: `[tool.setuptools] packages`,
-    /// `[tool.hatch.build.targets.wheel] packages` (directories: the last component), and
-    /// `[tool.uv.build-backend] module-name`.
+    /// `[tool.hatch.build.targets.wheel] packages` and `[tool.hatch.build] packages`
+    /// (directories: the last component), `[tool.uv.build-backend] module-name`, and
+    /// `[tool.flit.module] name`.
     pub packages: BTreeSet<String>,
     /// `[tool.setuptools.packages.find]`: the packages setuptools finds and ships.
     pub packages_find: Option<PackagesFind>,
@@ -119,6 +120,93 @@ impl PackagesFind {
             _ => ".",
         }
     }
+}
+
+/// What a project's `pyproject.toml` says about the build of its distribution ([`Build::of`]):
+/// whether it describes one, and what decides the files the wheel ships that heki does not
+/// read.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Build {
+    /// The file has a `[build-system]` or a `[project]` table: it describes a distribution.
+    pub declares: bool,
+    /// The build backend is setuptools: `[build-system] build-backend` names it, or names no
+    /// backend, and pip builds with setuptools then. setuptools also reads a `setup.cfg`
+    /// ([`setup_cfg_builds`]).
+    pub setuptools: bool,
+    /// What decides the files the wheel ships that heki does not read: a backend other than
+    /// setuptools, Hatch, uv and Flit, or a setting of one of them that adds files or renames
+    /// them. `None` when heki reads all of it.
+    pub unread: Option<String>,
+}
+
+/// The `build-backend` entries of setuptools.
+const SETUPTOOLS_BACKENDS: &[&str] = &["setuptools.build_meta", "setuptools.build_meta:__legacy__"];
+
+/// The settings of a Hatch build that add files to the wheel or rename them, which heki does
+/// not read: `packages` is read ([`Declared::packages`]), and the others only take files out.
+const HATCH_UNREAD: &[&str] = &[
+    "include",
+    "only-include",
+    "force-include",
+    "sources",
+    "artifacts",
+];
+
+impl Build {
+    /// The build of the `pyproject.toml` parsed as `table`, with the `hatch.toml` beside it
+    /// (`hatch_toml`), whose `[build]` tables Hatch reads as well.
+    pub fn of(table: &Table, hatch_toml: Option<&Value>) -> Self {
+        let system = table.get("build-system").and_then(Value::as_table);
+        let declares = system.is_some() || table.get("project").is_some_and(Value::is_table);
+        let backend = system.and_then(|s| s.get("build-backend")?.as_str());
+        let tool = table.get("tool");
+        let setuptools = backend.is_none_or(|b| SETUPTOOLS_BACKENDS.contains(&b));
+        let unread = match backend {
+            Some("hatchling.build") => {
+                let file = hatch_toml
+                    .and_then(|h| h.get("build"))
+                    .map(|_| "`hatch.toml` `[build]`".to_owned());
+                let key = hatch_builds(tool.and_then(|t| t.get("hatch")))
+                    .find_map(|build| HATCH_UNREAD.iter().find(|key| build.contains_key(**key)));
+                (key.map(|key| format!("Hatch's `{key}`"))).or(file)
+            }
+            Some("uv_build") => {
+                let data = tool.and_then(|t| t.get("uv")?.get("build-backend")?.get("data"));
+                let site = ["purelib", "platlib"]
+                    .into_iter()
+                    .find(|key| data.is_some_and(|d| d.get(*key).is_some()));
+                site.map(|key| format!("`[tool.uv.build-backend] data` `{key}`"))
+            }
+            Some("flit_core.buildapi") => None,
+            Some(other) if !setuptools => Some(format!("the build backend `{other}`")),
+            _ => (tool.and_then(|t| t.get("setuptools")?.get("package-dir")))
+                .map(|_| "`[tool.setuptools] package-dir`".to_owned()),
+        };
+        Self {
+            declares,
+            setuptools,
+            unread,
+        }
+    }
+}
+
+/// Whether the text of a `setup.cfg` configures the files setuptools ships: an `[options]`
+/// section (`packages`, `py_modules`, `package_dir`) or one below it
+/// (`[options.packages.find]`). Other sections configure other tools.
+pub fn setup_cfg_builds(text: &str) -> bool {
+    (text.lines().map(str::trim_end))
+        .any(|line| line == "[options]" || line.starts_with("[options."))
+}
+
+/// The wheel's build tables of a `[tool.hatch]` table: `[tool.hatch.build]`, whose settings
+/// every target takes, and `[tool.hatch.build.targets.wheel]`.
+fn hatch_builds(hatch: Option<&Value>) -> impl Iterator<Item = &Table> {
+    let build = hatch.and_then(|h| h.get("build"));
+    let wheel = build.and_then(|b| b.get("targets")?.get("wheel"));
+    [build, wheel]
+        .into_iter()
+        .flatten()
+        .filter_map(Value::as_table)
 }
 
 /// One entry point the distribution installs.
@@ -225,19 +313,20 @@ impl Declared {
         declared.py_modules = strings(setuptools.and_then(|s| s.get("py-modules")))
             .map(str::to_owned)
             .collect();
-        let wheel = tool_table("hatch").and_then(|h| {
-            h.get("build")?
-                .get("targets")?
-                .get("wheel")?
-                .get("packages")
-        });
-        declared.packages.extend(strings(wheel).map(|dir| {
-            dir.trim_end_matches('/')
-                .rsplit('/')
-                .next()
-                .unwrap_or(dir)
-                .to_owned()
-        }));
+        let hatch = tool.and_then(|t| t.get("hatch"));
+        for build in hatch_builds(hatch) {
+            declared
+                .packages
+                .extend(strings(build.get("packages")).map(|dir| {
+                    dir.trim_end_matches('/')
+                        .rsplit('/')
+                        .next()
+                        .unwrap_or(dir)
+                        .to_owned()
+                }));
+        }
+        let flit = tool_table("flit").and_then(|f| f.get("module")?.get("name"));
+        declared.packages.extend(strings(flit).map(str::to_owned));
         Some(declared)
     }
 
