@@ -2381,6 +2381,41 @@ fn a_module_a_boundary_keeps_from_the_environment_gets_no_other_one() {
         candidate(&report, "effect-boundaries", "app.core.pricing")["entry"]["scopes"],
         json!(["app.core.pricing:*", "app.core.pricing:<module>"])
     );
+    // A boundary whose scopes also name lambdas, against blocking calls or the environment,
+    // leaves the same candidates: its lambdas are no module a wall is drawn around.
+    for forbid in [
+        "\"reads-environment\"",
+        "\"blocking\", \"reads-environment\"",
+    ] {
+        p.write(
+            "pyproject.toml",
+            &format!(
+                "[project]\nname = \"t\"\n\n[[tool.heki.effect-boundaries]]\nname = \"rules\"\n\
+                 scopes = [\"app.core.rules:*\", \"app.cli:<lambda>\"]\nforbid = [{forbid}]\n"
+            ),
+        );
+        let report = recommend_json(&p, &[]);
+        assert_eq!(
+            candidate(&report, "effect-boundaries", "app.core.pricing")["entry"]["scopes"],
+            json!(["app.core.pricing:*", "app.core.pricing:<module>"]),
+            "{forbid}"
+        );
+    }
+    // A body the wall holds that calls a library heki has no catalog entry for may read the
+    // environment there: the wall is of medium confidence, and the body is listed.
+    let pricing = std::fs::read_to_string(p.dir.join("app/core/pricing.py")).unwrap();
+    p.write(
+        "app/core/pricing.py",
+        &format!("import somelib\n\nTABLE = somelib.build_table()\n\n\n{pricing}"),
+    );
+    let report = recommend_json(&p, &[]);
+    let block = candidate(&report, "effect-boundaries", "app.core.pricing");
+    assert_eq!(block["entry"]["scopes"][1], "app.core.pricing:<module>");
+    assert_eq!(block["confidence"], "medium");
+    assert_eq!(
+        block["evidence"]["unseen"]["items"],
+        json!(["app.core.pricing.<module>"])
+    );
 }
 
 #[test]

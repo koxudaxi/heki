@@ -30,7 +30,7 @@ pub struct Declared {
     /// `[tool.poetry.scripts]`.
     pub entry_points: Vec<EntryPoint>,
     /// The import packages the build backend's settings name: `[tool.setuptools] packages`,
-    /// `[tool.hatch.build.targets.wheel] packages` and `[tool.hatch.build] packages`
+    /// `[tool.hatch.build.targets.wheel] packages` or else `[tool.hatch.build] packages`
     /// (directories: the last component), `[tool.uv.build-backend] module-name`, and
     /// `[tool.flit.module] name`.
     pub packages: BTreeSet<String>,
@@ -199,7 +199,8 @@ pub fn setup_cfg_builds(text: &str) -> bool {
 }
 
 /// The wheel's build tables of a `[tool.hatch]` table: `[tool.hatch.build]`, whose settings
-/// every target takes, and `[tool.hatch.build.targets.wheel]`.
+/// every target takes, then `[tool.hatch.build.targets.wheel]`, whose settings take the place of
+/// the global ones.
 fn hatch_builds(hatch: Option<&Value>) -> impl Iterator<Item = &Table> {
     let build = hatch.and_then(|h| h.get("build"));
     let wheel = build.and_then(|b| b.get("targets")?.get("wheel"));
@@ -313,18 +314,17 @@ impl Declared {
         declared.py_modules = strings(setuptools.and_then(|s| s.get("py-modules")))
             .map(str::to_owned)
             .collect();
-        let hatch = tool.and_then(|t| t.get("hatch"));
-        for build in hatch_builds(hatch) {
-            declared
-                .packages
-                .extend(strings(build.get("packages")).map(|dir| {
-                    dir.trim_end_matches('/')
-                        .rsplit('/')
-                        .next()
-                        .unwrap_or(dir)
-                        .to_owned()
-                }));
-        }
+        // Hatch takes the wheel target's `packages` in place of the global one.
+        let hatch_packages = (hatch_builds(tool.and_then(|t| t.get("hatch"))))
+            .filter_map(|build| build.get("packages"))
+            .last();
+        declared.packages.extend(strings(hatch_packages).map(|dir| {
+            dir.trim_end_matches('/')
+                .rsplit('/')
+                .next()
+                .unwrap_or(dir)
+                .to_owned()
+        }));
         let flit = tool_table("flit").and_then(|f| f.get("module")?.get("name"));
         declared.packages.extend(strings(flit).map(str::to_owned));
         Some(declared)

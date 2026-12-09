@@ -271,6 +271,66 @@ impl ParsedModule {
             .collect()
     }
 
+    /// The compound statements of the module body outside functions and classes, nested ones
+    /// included, and their clauses, sorted by their start: an `if`, `elif`, or `else` branch,
+    /// the body and the `else` of a loop, each clause of a `try`, a `with` body, and a `case`.
+    /// A clause runs from the start of the statement or clause opening it to the end of its last
+    /// statement. An `else` of a loop or a `try` and a `finally` have no node of their own and
+    /// start at the end of the clause before them. A comment between two clauses is in the
+    /// statement and in neither clause.
+    pub fn module_blocks(&self) -> Vec<Span> {
+        use ruff_python_ast::{ExceptHandler, Stmt};
+        let mut out = Vec::new();
+        let mut suites: Vec<&[Stmt]> = vec![self.suite()];
+        while let Some(suite) = suites.pop() {
+            for stmt in suite {
+                // Each clause of `stmt` with what opens it, in order: `None` for a clause that
+                // starts where the one before it ends.
+                let mut clauses: Vec<(Option<TextSize>, &[Stmt])> = Vec::new();
+                match stmt {
+                    Stmt::If(s) => {
+                        clauses.push((Some(s.start()), &s.body));
+                        let branches = s.elif_else_clauses.iter();
+                        clauses.extend(branches.map(|c| (Some(c.start()), &c.body[..])));
+                    }
+                    Stmt::For(s) => {
+                        clauses.extend([(Some(s.start()), &s.body[..]), (None, &s.orelse[..])])
+                    }
+                    Stmt::While(s) => {
+                        clauses.extend([(Some(s.start()), &s.body[..]), (None, &s.orelse[..])]);
+                    }
+                    Stmt::With(s) => clauses.push((Some(s.start()), &s.body)),
+                    Stmt::Try(s) => {
+                        clauses.push((Some(s.start()), &s.body));
+                        for ExceptHandler::ExceptHandler(h) in &s.handlers {
+                            clauses.push((Some(h.start()), &h.body));
+                        }
+                        clauses.extend([(None, &s.orelse[..]), (None, &s.finalbody[..])]);
+                    }
+                    Stmt::Match(s) => {
+                        clauses.extend(s.cases.iter().map(|c| (Some(c.start()), &c.body[..])));
+                    }
+                    _ => {}
+                }
+                if !clauses.is_empty() {
+                    out.push(Span::from(stmt.range()));
+                }
+                let mut before = stmt.start();
+                for (opens, body) in clauses {
+                    let Some(last) = body.last() else { continue };
+                    out.push(Span::from(TextRange::new(
+                        opens.unwrap_or(before),
+                        last.end(),
+                    )));
+                    before = last.end();
+                    suites.push(body);
+                }
+            }
+        }
+        out.sort_unstable_by_key(|b| (b.start, std::cmp::Reverse(b.end)));
+        out
+    }
+
     /// Whether a `#` comment inserted at byte `offset` of `source`, the end of a line before its
     /// line break, is a comment of that line and changes nothing else: the offset is inside no
     /// token (a string or f-string spanning lines would take the text in), and the line does not

@@ -15827,4 +15827,32 @@ fn inline_suppression_scopes_take_linear_time() {
         with < without * 3 + std::time::Duration::from_secs(1),
         "{without:?} {with:?}"
     );
+    // A pylint range in a block of the module body ends with the block: one sweep pairs the
+    // ranges with the blocks, and no range reaches the function below its block.
+    const PYLINT: &str = "\n[tool.heki.lint.inline-suppressions]\ndeny = [\"pylint\"]\n\n[[tool.heki.lint.inline-suppressions.allow]]\nscopes = [\"m:<module>\"]\ntools = [\"pylint\"]\n";
+    let in_blocks = |name: &str, table: &str| {
+        let mut source = String::new();
+        for i in 0..5_000 {
+            source.push_str(&format!(
+                "if {i}:\n    # pylint: disable=import-error\n    import os\n\n\ndef f{i}():\n    return {i}\n\n\n"
+            ));
+        }
+        let p = Project::new(name);
+        p.write(
+            "pyproject.toml",
+            &format!("[project]\nname = \"t\"\n\n[tool.heki.lint]\nselect = []\n{table}"),
+        )
+        .write("m.py", &source);
+        let started = std::time::Instant::now();
+        let (_, stdout, _) = p.heki(&["check", "--output-format", "json"]);
+        let diags: Vec<Value> = serde_json::from_str(&stdout).unwrap();
+        (diags.len(), started.elapsed())
+    };
+    let (_, without) = in_blocks("bounds_inline_blocks_without", "");
+    let (reports, with) = in_blocks("bounds_inline_blocks_with", PYLINT);
+    assert_eq!(reports, 0);
+    assert!(
+        with < without * 3 + std::time::Duration::from_secs(1),
+        "{without:?} {with:?}"
+    );
 }
