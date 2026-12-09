@@ -589,3 +589,53 @@ fn a_returned_sequence_or_opened_value_keeps_its_kind_in_the_caller() {
         sorted(marked("pkg/returns.py", RETURNS, &["DATA102", "DATA103"]))
     );
 }
+
+/// A parameter reaching a site that the function's own JSON value also reaches is reported
+/// there, once, and adds nothing for the callers, also when the own value reaches the site as
+/// an item of a sequence (`for value in load(...)`) and the parameter reaches it as passed.
+const REACHED_ALSO_BY_OWN: &str = r#"import json
+
+
+def load(path):
+    with open(path) as fh:
+        return json.load(fh)
+
+
+def find(message_id):
+    for value in load("a.json"):
+        if value == message_id:  # DATA102
+            return value
+    return None
+
+
+def last_or(default):
+    found = default
+    for value in load("a.json"):
+        found = value
+    if found:  # DATA103
+        return found
+    return None
+
+
+def caller(path):
+    with open(path) as fh:
+        message = json.load(fh)
+    find(message["id"])
+    return last_or(message["flag"])
+"#;
+
+#[test]
+fn a_parameter_reaching_a_site_of_an_own_item_adds_nothing_for_callers() {
+    let p = Project::new("data102_reached_by_own");
+    p.write("pyproject.toml", SELECTED)
+        .write("pkg/__init__.py", "")
+        .write("pkg/reached.py", REACHED_ALSO_BY_OWN);
+    assert_eq!(
+        found(&p, &[]),
+        sorted(marked(
+            "pkg/reached.py",
+            REACHED_ALSO_BY_OWN,
+            &["DATA102", "DATA103"]
+        ))
+    );
+}
