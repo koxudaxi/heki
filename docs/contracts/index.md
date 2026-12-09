@@ -418,6 +418,8 @@ references = "ignore"
 - `lambda-parameters` of `[tool.heki.effect-boundaries-defaults]` goes only to the effect
   boundaries whose `scopes` hold a lambda or call-argument entry: the others have no lambda to
   type ([Lambda scopes](effects.md#lambda-scopes)).
+  The types the key gives are facts about those lambdas: every contract kind reads them, not
+  only the boundary that sets the key.
 - A table you add to the file from `heki recommend` takes the defaults like any other, and the
   recommender tries it with them.
 - An error about a value of a defaults table is reported at the defaults table.

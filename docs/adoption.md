@@ -1051,8 +1051,11 @@ pull request, then check the whole project against it:
 $ git switch --detach origin/main
 $ heki snapshot > ../base.json
 $ git switch --detach "$PR_HEAD"
-$ heki check --select MUT103 --fail-on warning --snapshot ../base.json
+$ heki check --select MUT103 --fail-on warning --no-baseline --snapshot ../base.json
 ```
+
+`--no-baseline` keeps the comparison out of the Ratchet baseline: an entry it already holds for a
+`MUT103` report would hide the function that gained that effect, and the step would pass.
 
 `--snapshot PATH` replaces `.heki-summary-snapshot.json` at the project root. A path that does
 not exist, a file that is not a snapshot, a snapshot of an unsupported version, and a run in

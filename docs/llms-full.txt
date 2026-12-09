@@ -1692,8 +1692,11 @@ pull request, then check the whole project against it:
 $ git switch --detach origin/main
 $ heki snapshot > ../base.json
 $ git switch --detach "$PR_HEAD"
-$ heki check --select MUT103 --fail-on warning --snapshot ../base.json
+$ heki check --select MUT103 --fail-on warning --no-baseline --snapshot ../base.json
 ```
+
+`--no-baseline` keeps the comparison out of the Ratchet baseline: an entry it already holds for a
+`MUT103` report would hide the function that gained that effect, and the step would pass.
 
 `--snapshot PATH` replaces `.heki-summary-snapshot.json` at the project root. A path that does
 not exist, a file that is not a snapshot, a snapshot of an unsupported version, and a run in
@@ -2502,7 +2505,7 @@ against them. Replace `app` with your package.
               new=$(diff <(keys "$RUNNER_TEMP/base.json") <(keys "$RUNNER_TEMP/head.json") | grep '^>' || true)
               test -z "$new" || { echo "New inline suppressions:"; echo "$new"; exit 1; }
               (cd ../base && uvx heki==0.27.0 snapshot --config "$GITHUB_WORKSPACE/heki.toml" --target-version "$TARGET" > "$RUNNER_TEMP/base-summary.json")
-              uvx heki==0.27.0 check --select MUT103 --fail-on warning --target-version "$TARGET" --snapshot "$RUNNER_TEMP/base-summary.json" \
+              uvx heki==0.27.0 check --select MUT103 --fail-on warning --no-baseline --target-version "$TARGET" --snapshot "$RUNNER_TEMP/base-summary.json" \
                 --report-suppressed "$RUNNER_TEMP/mut103.json"
               hidden=$(keys "$RUNNER_TEMP/mut103.json")
               test -z "$hidden" || { echo "Effect changes hidden by inline suppressions:"; echo "$hidden"; exit 1; }
@@ -2514,7 +2517,8 @@ against them. Replace `app` with your package.
     (`--config`) and the same `--target-version` as the check, so a pull request that changes
     the settings does not make unchanged code look different. The settings change itself is a
     change to a protected file. `MUT103` is opt-in, so the first audit does not see a
-    `# heki: ignore[MUT103]`. The last run writes its own audit file, and any entry in it fails the
+    `# heki: ignore[MUT103]`. The last run ignores the baseline (`--no-baseline`): an entry the baseline already holds for
+    `MUT103` would otherwise hide a function that gained an effect, and the step would pass. It writes its own audit file, and any entry in it fails the
     step, since the base compared with its own snapshot has no `MUT103` report to hide.
     The base checkout sits next to the project (`../base`), not inside it, so that heki does not
     analyze it too.
@@ -3481,7 +3485,7 @@ message = "render from data the caller already loaded"
 fail = true
 ```
 
-A scope can name the functions passed to one parameter of a callable, `scopes = ["app.passes:PassSpec(run)"]`: the functions, methods, bound methods, and `functools.partial` objects a table of `PassSpec(...)` calls passes as `run=`, wherever they are defined, and with `<lambda>` (`PassSpec(when)<lambda>`) only the lambdas, so the `when=` gates are judged and the `run` lambdas beside them are not (heuristic, contract). A row filter keeps one row of such a table, `'app.passes:PassSpec(run, name="collect")'`: only the calls passing `name` a string constant the glob matches, a literal or a module name bound once to one, so each row can have its own boundary. Every parameter of such a lambda takes its class from the `Callable[[A, B], R]` annotation of the parameter it is passed to, in any module; each parameter keeps its class only where every use of the lambda gives it the same one, so a use that gives a position another class, or a use with no annotation (the lambda also called or returned), leaves that position without one. Where the annotation gives a position no class (the type variables of a generic class, `Callable[[P, S], bool]`), the boundary's `lambda-parameters` gives the classes by position, `lambda-parameters = ["app.host.Parser", "app.state.*"]` (a class, a protocol, or the classes of a module by a pattern), and the read, call, and write rules see through them as through an annotation. A read through a parameter of several classes is a read of those that may have the name: one of them, a base, or a subclass declares it or the code stores it, or a class gets names heki cannot list (`__getattr__`, a store under a computed name; a `__setstate__` restoring the namespace from its state is none). A name none of them can have is read as on an object of unknown class. A call through a subscripted class, `PassSpec[Parser, State](https://heki.koxudaxi.dev/...)`, is selected like `PassSpec(...)`, unless the project defines the subscript (a `__class_getitem__` of the class, or a metaclass). See [Configuration: effect-boundaries](https://heki.koxudaxi.dev/contracts/effects/#effect-boundaries).
+A scope can name the functions passed to one parameter of a callable, `scopes = ["app.passes:PassSpec(run)"]`: the functions, methods, bound methods, and `functools.partial` objects a table of `PassSpec(...)` calls passes as `run=`, wherever they are defined, and with `<lambda>` (`PassSpec(when)<lambda>`) only the lambdas, so the `when=` gates are judged and the `run` lambdas beside them are not (heuristic, contract). A row filter keeps one row of such a table, `'app.passes:PassSpec(run, name="collect")'`: only the calls passing `name` a string constant the glob matches, a literal or a module name bound once to one, so each row can have its own boundary. Every parameter of such a lambda takes its class from the `Callable[[A, B], R]` annotation of the parameter it is passed to, in any module; each parameter keeps its class only where every use of the lambda gives it the same one, so a use that gives a position another class, or a use with no annotation (the lambda also called or returned), leaves that position without one. Where the annotation gives a position no class (the type variables of a generic class, `Callable[[P, S], bool]`), the boundary's `lambda-parameters` gives the classes by position, `lambda-parameters = ["app.host.Parser", "app.state.*"]` (a class, a protocol, or the classes of a module by a pattern), and the read, call, and write rules see through them as through an annotation. The types belong to the lambdas, so every contract kind reads them, not only the boundary that sets the key ([Lambda scopes](https://heki.koxudaxi.dev/contracts/effects/#lambda-scopes)). A read through a parameter of several classes is a read of those that may have the name: one of them, a base, or a subclass declares it or the code stores it, or a class gets names heki cannot list (`__getattr__`, a store under a computed name; a `__setstate__` restoring the namespace from its state is none). A name none of them can have is read as on an object of unknown class. A call through a subscripted class, `PassSpec[Parser, State](https://heki.koxudaxi.dev/...)`, is selected like `PassSpec(...)`, unless the project defines the subscript (a `__class_getitem__` of the class, or a metaclass). See [Configuration: effect-boundaries](https://heki.koxudaxi.dev/contracts/effects/#effect-boundaries).
 
 A `effect-boundaries` contract that lists every allowed site itself can keep its reports out of a Ratchet baseline with [`baseline = "never"`](https://heki.koxudaxi.dev/contracts/governance/#keeping-a-contract-out-of-the-baseline).
 
@@ -4213,6 +4217,8 @@ references = "ignore"
 - `lambda-parameters` of `[tool.heki.effect-boundaries-defaults]` goes only to the effect
   boundaries whose `scopes` hold a lambda or call-argument entry: the others have no lambda to
   type ([Lambda scopes](https://heki.koxudaxi.dev/contracts/effects/#lambda-scopes)).
+  The types the key gives are facts about those lambdas: every contract kind reads them, not
+  only the boundary that sets the key.
 - A table you add to the file from `heki recommend` takes the defaults like any other, and the
   recommender tries it with them.
 - An error about a value of a defaults table is reported at the defaults table.
@@ -5562,7 +5568,7 @@ import-probes = "report"
 | `name` | `""` | The boundary's name in reports. |
 | `scopes` | `[]` | Modules, classes, or functions whose functions must stay inside the boundary. Nested functions are included. A module body is included only where a pattern names `<module>` (`pkg.gen:<module>`, below). Lambdas are named with `<lambda>` ([Lambda scopes](https://heki.koxudaxi.dev/contracts/effects/#lambda-scopes)), and the functions the calls of a module pass to a parameter with `MODULE:CALLABLE(PARAM)` ([Scopes a call passes](https://heki.koxudaxi.dev/contracts/effects/#scopes-a-call-passes)). |
 | `forbid` | `[]` | What the scope functions must not reach (tokens below). |
-| `lambda-parameters` | `[]` | The classes of the parameters of the lambdas the lambda scopes select, by position: a class or protocol as their module names it or by its full dotted name, or a pattern of the classes of a module (`pkg.state.*`). `_` or `""` leaves a position as it is. A defaults table gives it only to the boundaries with a lambda or call-argument scope ([Lambda scopes](https://heki.koxudaxi.dev/contracts/effects/#lambda-scopes)). |
+| `lambda-parameters` | `[]` | The classes of the parameters of the lambdas the lambda scopes select, by position: a class or protocol as their module names it or by its full dotted name, or a pattern of the classes of a module (`pkg.state.*`). `_` or `""` leaves a position as it is. The types belong to the lambdas, not to the boundary: every contract kind reads them ([below](https://heki.koxudaxi.dev/contracts/effects/#lambda-scopes)). A defaults table gives it only to the boundaries with a lambda or call-argument scope ([Lambda scopes](https://heki.koxudaxi.dev/contracts/effects/#lambda-scopes)). |
 | `write-targets` | `[]` | `Class.attr` targets of `writes-targets`, required with it. `Class.attr["key"]` names one entry, and `Class[*]` / `Class["key"]` the items of a container class, as in `write-owners`. |
 | `read-targets` | `[]` | `Class.attr` targets of `reads-targets`, required with it: reads as `read-owners` sees them, also inside property getters. A container entry or items target is a configuration error. An entry can also name an attribute of a module outside the project by its full name (`sys.platform`, `os.environ`, below), or a name of a project module ([below](https://heki.koxudaxi.dev/contracts/effects/#names-of-a-project-module-in-read-entries)). |
 | `call-targets` | `[]` | Functions, methods, or classes of `calls`, required with it, matched as the `targets` of `call-owners` (also with an argument list). An entry can also name a function or class outside the project by its full name (`os.getenv`, `platform.*`, below). |
@@ -5901,7 +5907,11 @@ the lambdas' module names it or by its full dotted name, or `MODULE.GLOB`, every
 leaves its position as it is. A parameter is typed as an annotation of that class, or of the union
 of the classes a pattern matches, would type it, so the read, call, and write rules see through it.
 A pattern of more than eight classes types nothing, as such a union does. The entries win over the
-annotation. The key on a boundary without a lambda or call-argument scope is a configuration
+annotation. The types are facts about the selected lambdas, so they are not limited to the table
+that sets them: `read-owners`, `call-owners`, `write-owners`, and every other effect boundary or
+contract kind see the lambdas with these types. A `read-owners` contract with `unresolved = "report"` reports a read through the lambda's
+parameter as `MUT206` (class unknown) until any boundary types it, then as `MUT203` on `Parser`.
+Running `heki check --update-baseline` once after adding the key is expected. The key on a boundary without a lambda or call-argument scope is a configuration
 error, as is an entry naming no class of the lambdas' module. Set in
 `[tool.heki.effect-boundaries-defaults]`, it goes only to the boundaries with such a scope, so one
 defaults table can type the lambdas of many boundaries next to boundaries over named functions.
