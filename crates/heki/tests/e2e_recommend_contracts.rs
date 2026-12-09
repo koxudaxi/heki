@@ -2223,7 +2223,14 @@ fn ledger(name: &str) -> Project {
     p.write("pyproject.toml", "[project]\nname = \"t\"\n")
         .write("app/__init__.py", "")
         .write("app/ledger.py", LEDGER)
-        .write("app/views.py", LEDGER_VIEWS);
+        .write("app/views.py", LEDGER_VIEWS)
+        .write(
+            "app/tally.py",
+            "class Tally:\n    def __init__(self) -> None:\n        self.n = 0\n\n    \
+             def bump(self) -> None:\n        self.n += 1\n\n\n\
+             def count(xs: list[int]) -> int:\n    t = Tally()\n    for _ in xs:\n        \
+             t.bump()\n    return t.n\n",
+        );
     p
 }
 
@@ -2239,8 +2246,8 @@ fn call_owners_candidates_are_the_methods_changing_their_object_their_module_cal
     let p = ledger("recommend_call_owners");
     let report = recommend_json(&p, &[]);
     // `Ledger.record` and `Index.put` are called by `post`, `Ledger._recount` by `record`: one
-    // block allowing the functions of the module. `Log.write` is called in another module, and
-    // nothing heki resolves calls `Visitor.visit_name`.
+    // block allowing the functions of the module. `Log.write` is called in another module,
+    // nothing heki resolves calls `Visitor.visit_name`, and no other module uses `Tally`.
     let blocks = call_blocks(&report);
     assert_eq!(blocks.len(), 1, "{report:#}");
     let message = "only the functions of `app.ledger:*` call these methods, which change their \
