@@ -7,6 +7,7 @@
 
 mod save;
 mod source;
+pub mod text;
 
 use serde::{Deserialize, Serialize};
 use thiserror::Error;

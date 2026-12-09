@@ -372,7 +372,10 @@ pub fn render_text(r: &InspectReport, styles: &Stylesheet) -> String {
             vec![
                 (Cell::Location, format!("{path}:{}", d.diagnostic.line)),
                 (Cell::RuleCode, d.diagnostic.rule_code.to_string()),
-                (Cell::Plain, format!("{}{baseline}", d.diagnostic.message)),
+                (
+                    Cell::Plain,
+                    format!("{}{baseline}", d.diagnostic.message.as_str()),
+                ),
             ]
         })
         .collect();

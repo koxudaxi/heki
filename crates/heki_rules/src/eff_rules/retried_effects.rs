@@ -26,6 +26,7 @@
 
 use crate::CheckContext;
 use heki_ast::Span;
+use heki_ast::text;
 use heki_diagnostics::Diagnostic;
 use heki_effect::attempts::{Attempt, AttemptKind, CallAt, Values, attempts};
 use heki_effect::handlers::{Takes, clause_takes};
@@ -303,18 +304,23 @@ fn report(
     let class = class
         .map(|c| c.rsplit('.').next().unwrap_or(c))
         .unwrap_or_default();
-    let (line, _) = unit.lines.line_col(a.first.span.start);
+    let line = cx.line(&unit.input.path, a.first.span);
     let targets = finding.repeated.join(", ");
     let message = match a.kind {
-        AttemptKind::Handler => format!(
-            "This second attempt of `{callee}` over the same input may repeat what the call at line {line} changed before it raised `{class}`: {targets}"
-        ),
+        AttemptKind::Handler => text![
+            format!("This second attempt of `{callee}` over the same input may repeat what the call at line "),
+            line,
+            format!(" changed before it raised `{class}`: {targets}")
+        ],
         AttemptKind::Loop => format!(
             "This retried call of `{callee}` may repeat in its next iteration what it changed before it raised `{class}`: {targets}"
-        ),
-        AttemptKind::Redo => format!(
-            "This second call of `{callee}` over the same input repeats what the call at line {line}, whose result it replaces, changed: {targets}"
-        ),
+        )
+        .into(),
+        AttemptKind::Redo => text![
+            format!("This second call of `{callee}` over the same input repeats what the call at line "),
+            line,
+            format!(", whose result it replaces, changed: {targets}")
+        ],
     };
     cx.emit(
         out,

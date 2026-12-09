@@ -291,7 +291,7 @@ pub(crate) fn eff101_105(cx: &CheckContext<'_>, out: &mut Vec<Diagnostic>) {
                 &chain,
             ) {
                 d.certainty = tier.at_most(d.certainty);
-                d.key_target = (d.target != r.root_cause).then_some(r.root_cause.clone());
+                d.key_target = (d.target != r.root_cause.as_str()).then_some(r.root_cause.clone());
                 d.fold_key = Some(fold_key);
                 d.open_records = open_premises.into_iter().map(OpenRecord::from).collect();
             }
@@ -331,22 +331,17 @@ pub fn fold_root_causes(diags: &mut Vec<Diagnostic>) {
     for (&i, &more) in &folded {
         let d = &mut diags[i];
         // An exact report's group shares the call each of its reports claims.
-        d.message = if d.rule_code == "EFF101" && d.certainty == Certainty::Exact {
+        let more = if d.rule_code == "EFF101" && d.certainty == Certainty::Exact {
             format!(
-                "{} (+{more} more async call sites that always run `{}`)",
-                d.message, d.target
+                " (+{more} more async call sites that always run `{}`)",
+                d.target.as_str()
             )
         } else if d.rule_code == "MUT111" {
-            format!(
-                "{} (+{more} more functions reading it after the same writes)",
-                d.message
-            )
+            format!(" (+{more} more functions reading it after the same writes)")
         } else {
-            format!(
-                "{} (+{more} more async call sites reaching the same blocking root cause)",
-                d.message
-            )
+            format!(" (+{more} more async call sites reaching the same blocking root cause)")
         };
+        d.message.push_str(&more);
     }
     *diags = std::mem::take(diags)
         .into_iter()
@@ -639,7 +634,7 @@ pub(crate) fn eff102_103(
                 )
                 .expect("the rule runs on the unit: it found no call otherwise");
             d.certainty = tier.at_most(d.certainty);
-            d.key_target = (d.target != root).then_some(root);
+            d.key_target = (d.target != root.as_str()).then_some(root);
             debug_assert!(
                 !cx.open_premises || tier == Certainty::Exact || !verdict.open.is_empty(),
                 "a heuristic {code} report records why it is not exact"
@@ -2705,8 +2700,7 @@ struct Found {
     listed: BTreeMap<SiteId, Listed>,
 }
 
-/// A site a report lists, at `span` of `path`: its line and column are found when the report
-/// is emitted, with the lines of each file read once ([`listed_sites`]).
+/// A site a report lists, at `span` of `path`: its line and column are rendered with the report.
 struct Listed {
     path: std::path::PathBuf,
     span: Span,
@@ -2731,11 +2725,12 @@ enum ListedWhat {
     },
 }
 
-/// The sites `found` lists, ordered by place ([`Diagnostic::unresolved_sites`]).
-fn listed_sites(cx: &CheckContext<'_>, found: &Found) -> Vec<UnresolvedSite> {
-    let mut out: Vec<UnresolvedSite> = (found.listed.values())
+/// The sites `found` lists ([`Diagnostic::unresolved_sites`]), placed and ordered by place when
+/// their report is rendered.
+fn listed_sites(found: &Found) -> Vec<UnresolvedSite> {
+    (found.listed.values())
         .map(|l| {
-            let (line, column) = cx.line_col(&l.path, l.span.start);
+            let (line, column) = (0, 0);
             let (path, function) = (l.path.clone(), l.function.clone());
             match &l.what {
                 ListedWhat::Call {
@@ -2773,9 +2768,7 @@ fn listed_sites(cx: &CheckContext<'_>, found: &Found) -> Vec<UnresolvedSite> {
                 }),
             }
         })
-        .collect();
-    out.sort();
-    out
+        .collect()
 }
 
 /// Record `site` under `key`, keeping the first violation `first` builds; the record.
@@ -4542,7 +4535,7 @@ impl<'a> Reach<'a> {
                 &found.chain,
             ) {
                 d.sites = u32::try_from(found.sites.len()).unwrap_or(u32::MAX);
-                d.unresolved_sites = listed_sites(cx, found);
+                d.unresolved_sites = listed_sites(found);
                 of_boundary(d, entry);
             }
         };

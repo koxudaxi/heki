@@ -39,7 +39,7 @@ pub(crate) mod restore;
 /// them: raised whenever the header or a stored type changes. [`FORMATS`] lists every version
 /// with the layout of the types it stores, and a test fails until a changed layout comes with a
 /// new version.
-const FORMAT_VERSION: u32 = 7;
+const FORMAT_VERSION: u32 = 8;
 
 /// Every format version with the fingerprint of the serialized layout of the types it stores, one
 /// `<version> <fingerprint>` line each, the current one last.
@@ -1638,6 +1638,10 @@ mod tests {
         tracer
             .trace_simple_type::<heki_diagnostics::ReadAccess>()
             .unwrap();
+        tracer
+            .trace_simple_type::<heki_ast::text::stored::StoredText>()
+            .unwrap();
+        tracer.trace_simple_type::<heki_ast::text::Piece>().unwrap();
         let registry = tracer.registry().unwrap();
         serde_json::to_string(&registry).unwrap()
     }

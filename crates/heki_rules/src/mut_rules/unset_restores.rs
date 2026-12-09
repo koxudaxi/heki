@@ -12,6 +12,8 @@
 
 use crate::{CheckContext, ModuleUnit};
 use heki_ast::Span;
+use heki_ast::text;
+use heki_ast::text::Text;
 use heki_diagnostics::Diagnostic;
 use heki_effect::{RestoredBy, UnsetPath};
 use heki_ir::walk::{Budget, FnShape, Visit, reach};
@@ -178,20 +180,22 @@ fn report(
                     short(c)
                 ),
             };
+            let why = Text::from(why);
             (
                 built,
                 why,
                 "set the attribute in `__setstate__` (or keep it in the state), or give the class a default",
             )
         }
-        UnsetPath::Site { function, span } => {
-            let line = unit.lines.line_col(span.start).0;
-            (
-                format!("a `{class}` made by `{function}`"),
-                format!("`{function}` makes it with `__new__` at line {line} and does not set it"),
-                "set the attribute on the new object before it is handed on, or build it through `__init__`",
-            )
-        }
+        UnsetPath::Site { function, span } => (
+            format!("a `{class}` made by `{function}`"),
+            text![
+                format!("`{function}` makes it with `__new__` at line "),
+                cx.line(&unit.input.path, *span),
+                " and does not set it"
+            ],
+            "set the attribute on the new object before it is handed on, or build it through `__init__`",
+        ),
     };
     cx.emit(
         out,
@@ -200,10 +204,14 @@ fn report(
         span,
         &method.qualname,
         format!("{class}.{attr}"),
-        format!(
-            "{built} has no `{attr}`: {why}, and nothing sets it later. `{}` reads it, which raises AttributeError on such an instance",
-            method.name
-        ),
+        text![
+            format!("{built} has no `{attr}`: "),
+            why,
+            format!(
+                ", and nothing sets it later. `{}` reads it, which raises AttributeError on such an instance",
+                method.name
+            )
+        ],
         Some(help.to_owned()),
         &[],
     );

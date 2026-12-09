@@ -14,7 +14,8 @@ use crate::interpreter::{Analysis, BuiltinScope, FnCtx, UseSite};
 use crate::liveness::Liveness;
 use crate::obligations::{Checker, ObligationKind, ProofObligation, SafetyVerdict};
 use crate::{ElemKinds, FrameState, KindMask, ObligationStatus, ProfitabilityTier, SafetyTier};
-use heki_ast::{LineIndex, Span};
+use heki_ast::text::{OneFile, Piece, Text};
+use heki_ast::{LineIndex, Place, Span, text};
 use heki_ir::walk::{Answer, Budget, Closure, Def, FnShape, JoinMap, KeySet, Memo, Min};
 use heki_ir::{
     BinOpKind, BlockId, BuiltinKind, CompareOpKind, DictEntry, FnIndex, FunctionId, Inst, InstKind,
@@ -23,9 +24,9 @@ use heki_ir::{
 use heki_kb::{EffectiveSoundnessKb, SoundnessParamEffect};
 use rustc_hash::{FxHashMap, FxHashSet};
 use serde::{Deserialize, Serialize};
-use std::borrow::Cow;
 use std::cell::{OnceCell, RefCell};
 use std::cmp::Reverse;
+use std::path::Path;
 use std::rc::Rc;
 
 use BuiltinKind::{Bytes, Dict, List, Set, Str, Tuple};
@@ -81,7 +82,7 @@ impl OptRule {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct TextEdit {
     pub span: Span,
-    pub replacement: String,
+    pub replacement: Text,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -131,6 +132,22 @@ impl OptCandidate {
     pub fn fix(&self) -> Option<&[TextEdit]> {
         (self.is_safe() && !self.edits.is_empty()).then_some(self.edits.as_slice())
     }
+
+    /// Renders the places its texts name from `sources`.
+    pub fn render(&mut self, sources: &dyn heki_ast::text::Sources) {
+        for o in &mut self.verdict.obligations {
+            match &mut o.status {
+                ObligationStatus::Established { evidence: text }
+                | ObligationStatus::Blocked { blocker: text }
+                | ObligationStatus::Disproved {
+                    counterexample: text,
+                } => text.render(sources),
+            }
+        }
+        for e in &mut self.edits {
+            e.replacement.render(sources);
+        }
+    }
 }
 
 /// Per-run options.
@@ -166,8 +183,8 @@ pub fn module_patches_builtins(ir: &ModuleIr) -> bool {
 
 /// Module-level facts for edits.
 struct ModuleCtx<'a> {
+    path: &'a Path,
     source: &'a str,
-    lines: LineIndex,
     builtins: BuiltinScope,
     used_names: FxHashSet<String>,
     /// Per function (by its span): the names it binds itself (parameters, assignments,
@@ -191,7 +208,7 @@ struct DequeRef {
 const DEQUE_ALIAS: &str = "_deque";
 
 impl<'a> ModuleCtx<'a> {
-    fn new(ir: &'a ModuleIr, source: &'a str, opts: &AnalysisOptions) -> Self {
+    fn new(ir: &'a ModuleIr, (path, source): (&'a Path, &'a str), opts: &AnalysisOptions) -> Self {
         let builtins = BuiltinScope::for_module(ir, opts.project_patches_builtins);
         let mut used_names = FxHashSet::default();
         for f in &ir.functions {
@@ -296,8 +313,8 @@ impl<'a> ModuleCtx<'a> {
         let deque = deque.filter(|_| !builtins.dynamic_globals());
 
         Self {
+            path,
             source,
-            lines: LineIndex::from_source(source),
             builtins,
             used_names,
             local_names,
@@ -344,6 +361,27 @@ impl<'a> ModuleCtx<'a> {
         slice(self.source, span.start, span.end)
     }
 
+    /// `part` as a text copies it: the excerpt of its place when it is a slice of the module's
+    /// source, which renders as the run reads the source, else the text itself (a name the IR
+    /// holds).
+    fn copied(&self, part: &str) -> Piece {
+        let start = (part.as_ptr() as usize).wrapping_sub(self.source.as_ptr() as usize);
+        if start
+            .checked_add(part.len())
+            .is_some_and(|end| end <= self.source.len())
+        {
+            Piece::Excerpt(Place::new(
+                self.path,
+                Span {
+                    start: start as u32,
+                    end: (start + part.len()) as u32,
+                },
+            ))
+        } else {
+            Piece::Lit(part.to_owned())
+        }
+    }
+
     /// A name not used anywhere in the module nor `taken` by another edit of the function.
     fn fresh_name(&self, base: &str, taken: &FxHashSet<String>) -> String {
         let base = if is_identifier(base) { base } else { "hoisted" };
@@ -382,11 +420,11 @@ fn state_fits(f: &IrFunction) -> bool {
 /// skipped: their namespaces are observable from outside the frame).
 pub fn analyze_module(
     ir: &ModuleIr,
-    source: &str,
+    (path, source): (&Path, &str),
     kb: &EffectiveSoundnessKb,
     opts: &AnalysisOptions,
 ) -> Vec<OptCandidate> {
-    let m = ModuleCtx::new(ir, source, opts);
+    let m = ModuleCtx::new(ir, (path, source), opts);
     let mut out = Vec::new();
     for f in &ir.functions {
         if f.is_module_body || f.is_class_body || !state_fits(f) {
@@ -409,7 +447,7 @@ pub fn analyze_module(
             &live,
             &mutations,
             &opts.disabled_obligations,
-            &m.lines,
+            path,
         );
         let rules = Rules {
             m: &m,
@@ -431,6 +469,17 @@ pub fn analyze_module(
     let strength = |c: &OptCandidate| (Reverse(c.verdict.tier), c.fix().is_some());
     out.sort_by_key(|a| (a.span.start, a.span.end, a.rule, strength(a)));
     out.dedup_by(|later, kept| later.rule == kept.rule && later.span == kept.span);
+    if !out.is_empty() {
+        let lines = LineIndex::from_source(source);
+        let file = OneFile {
+            path,
+            text: source,
+            lines: &lines,
+        };
+        for c in &mut out {
+            c.render(&file);
+        }
+    }
     out
 }
 
@@ -786,7 +835,7 @@ enum SetUse {
     /// operator.
     PassesOn(VarId),
     /// It may observe the order: how, and on which line.
-    Observes(String),
+    Observes(Text),
 }
 
 /// One value of a `SetOrderUnobserved` walk not yet decided: its depth-first index and
@@ -794,7 +843,7 @@ enum SetUse {
 struct SetOrderNode {
     index: usize,
     low: usize,
-    own: Option<Rc<str>>,
+    own: Option<Text>,
     next: Vec<VarId>,
 }
 
@@ -808,7 +857,7 @@ struct SetOrderWalk {
 }
 
 impl SetOrderWalk {
-    fn open(&mut self, v: VarId, (own, next): (Option<Rc<str>>, Vec<VarId>)) {
+    fn open(&mut self, v: VarId, (own, next): (Option<Text>, Vec<VarId>)) {
         let index = self.nodes.len();
         let low = index;
         self.nodes.insert(
@@ -868,7 +917,7 @@ struct BindingOrigins<'a> {
 /// visited (`None`: none), and the exact types of the values of the blocks it stepped through.
 #[derive(Default)]
 struct SetOrderFacts {
-    observers: FxHashMap<VarId, Option<Rc<str>>>,
+    observers: FxHashMap<VarId, Option<Text>>,
     types: FxHashMap<VarId, Option<BuiltinKind>>,
     typed_blocks: FxHashSet<BlockId>,
     /// The element kinds of the operands of the comparisons and operators of the blocks in
@@ -904,13 +953,13 @@ fn only_scalars(kinds: Option<KindMask>) -> bool {
     kinds.is_some_and(|m| m.is_subset_of(KindMask::scalar()))
 }
 
-fn blocked(blocker: impl Into<String>) -> ObligationStatus {
+fn blocked(blocker: impl Into<Text>) -> ObligationStatus {
     ObligationStatus::Blocked {
         blocker: blocker.into(),
     }
 }
 
-fn disproved(counterexample: impl Into<String>) -> ObligationStatus {
+fn disproved(counterexample: impl Into<Text>) -> ObligationStatus {
     ObligationStatus::Disproved {
         counterexample: counterexample.into(),
     }
@@ -935,9 +984,9 @@ fn loop_bound_note(lp: &NaturalLoop) -> Option<String> {
 }
 
 impl<'a, 'c> Rules<'a, 'c> {
-    /// The 1-based line of a source offset.
-    fn line(&self, offset: u32) -> u32 {
-        self.m.lines.line(offset)
+    /// The line of a source offset, as a message names it.
+    fn line(&self, offset: u32) -> Piece {
+        self.ck.line(offset)
     }
 
     fn f(&self) -> &'a IrFunction {
@@ -1118,10 +1167,11 @@ impl<'a, 'c> Rules<'a, 'c> {
                 if let Some(d) = inst.kind.dst()
                     && f.var_name(d) == Some(name)
                 {
-                    status = disproved(format!(
-                        "the right-hand side rebinds `{name}` (line {})",
-                        self.line(inst.span.start)
-                    ));
+                    status = disproved(text![
+                        format!("the right-hand side rebinds `{name}` (line "),
+                        self.line(inst.span.start),
+                        ")"
+                    ]);
                     break;
                 }
                 if self
@@ -1130,10 +1180,13 @@ impl<'a, 'c> Rules<'a, 'c> {
                     .get(&(bb.id, i))
                     .is_some_and(|m| m.iter().any(|a| allocs.contains(a)))
                 {
-                    status = disproved(format!(
-                        "the right-hand side changes `{name}` before the original reads it (line {})",
-                        self.line(inst.span.start)
-                    ));
+                    status = disproved(text![
+                        format!(
+                            "the right-hand side changes `{name}` before the original reads it (line "
+                        ),
+                        self.line(inst.span.start),
+                        ")"
+                    ]);
                     break;
                 }
             }
@@ -1210,8 +1263,10 @@ impl<'a, 'c> Rules<'a, 'c> {
                 .and_then(|d| d.strip_suffix(']'))
                 .map(trim_element);
             let replacement = match inner {
-                Some(e) if one_plain_element => format!("{name}.append({e})"),
-                _ => format!("{name}.extend({display})"),
+                Some(e) if one_plain_element => {
+                    text![format!("{name}.append("), self.m.copied(e), ")"]
+                }
+                _ => text![format!("{name}.extend("), self.m.copied(display), ")"],
             };
             edits.push(TextEdit {
                 span: stmt,
@@ -1317,7 +1372,7 @@ impl<'a, 'c> Rules<'a, 'c> {
         name: &str,
         entries: &[DictEntry],
         lit: Span,
-    ) -> Option<String> {
+    ) -> Option<Text> {
         let display = self.m.text(lit)?;
         let inner = display.strip_prefix('{')?.strip_suffix('}')?;
         let rest = strip_token(inner, "**")?;
@@ -1332,16 +1387,29 @@ impl<'a, 'c> Rules<'a, 'c> {
             let squashed = squash(rest_trim);
             let expect = squash(&format!("{k}:{v}"));
             if squashed == expect || squashed == format!("{expect},") {
-                return Some(format!("{name}[{k}] = {v}"));
+                return Some(text![
+                    format!("{name}["),
+                    self.m.copied(k),
+                    "] = ",
+                    self.m.copied(v)
+                ]);
             }
         }
         if let [_, DictEntry::Unpack { dict }] = entries
             && st.exact_type(*dict) == Some(Dict)
             && let Some(e) = rest.trim_start().strip_prefix("**")
         {
-            return Some(format!("{name}.update({})", trim_element(e)));
+            return Some(text![
+                format!("{name}.update("),
+                self.m.copied(trim_element(e)),
+                ")"
+            ]);
         }
-        Some(format!("{name}.update({{{rest}}})"))
+        Some(text![
+            format!("{name}.update({{"),
+            self.m.copied(rest),
+            "})"
+        ])
     }
 
     /// `EvalOrderPreserved(update)`: the display inserts each entry into the copy before it
@@ -1474,20 +1542,18 @@ impl<'a, 'c> Rules<'a, 'c> {
     }
 
     /// Source text of a side-effect-free, non-raising operand (constant or bound local).
-    fn simple_text(&self, v: VarId) -> Option<String> {
+    fn simple_text(&self, v: VarId) -> Option<&'a str> {
         match self.cx().shape.inst(v) {
-            Some(inst) if matches!(inst.kind, InstKind::Const { .. }) => {
-                self.m.text(inst.span).map(str::to_owned)
-            }
+            Some(inst) if matches!(inst.kind, InstKind::Const { .. }) => self.m.text(inst.span),
             // Any other value: a local name bound on every path (`definitely_bound` is false
             // for a variable without a definition).
             _ => self.bound_local_name(v),
         }
     }
 
-    fn bound_local_name(&self, v: VarId) -> Option<String> {
+    fn bound_local_name(&self, v: VarId) -> Option<&'a str> {
         let n = self.f().var_name(v)?;
-        (is_identifier(n) && self.ck.definitely_bound(v)).then(|| n.to_owned())
+        (is_identifier(n) && self.ck.definitely_bound(v)).then_some(n)
     }
 
     fn set_or(
@@ -1541,7 +1607,7 @@ impl<'a, 'c> Rules<'a, 'c> {
         {
             edits.push(TextEdit {
                 span: stmt,
-                replacement: format!("{name} |= {}", rhs_text.trim()),
+                replacement: text![format!("{name} |= "), self.m.copied(rhs_text.trim())],
             });
         }
         Some(self.candidate(
@@ -1572,9 +1638,12 @@ impl<'a, 'c> Rules<'a, 'c> {
     ) -> ProofObligation {
         let status = match kind {
             Some(Set) => match self.set_order_observer(dst) {
-                Some(why) => blocked(format!(
-                    "{why}: `{name} |= ...` grows the set in place where `{name} | ...` builds a new one, and the two can iterate in different orders"
-                )),
+                Some(why) => blocked(text![
+                    why,
+                    format!(
+                        ": `{name} |= ...` grows the set in place where `{name} | ...` builds a new one, and the two can iterate in different orders"
+                    )
+                ]),
                 None => established(
                     "the set is only tested (`in`, `len`, truthiness, `==`), never iterated or handed on",
                 ),
@@ -1591,7 +1660,7 @@ impl<'a, 'c> Rules<'a, 'c> {
     /// function, and the values a loop passes around in a cycle share one answer: a depth-first
     /// walk that closes each strongly connected component (Tarjan) before the values reaching
     /// it.
-    fn set_order_observer(&self, v: VarId) -> Option<Rc<str>> {
+    fn set_order_observer(&self, v: VarId) -> Option<Text> {
         let facts = &mut *self.set_order.borrow_mut();
         if let Some(answer) = facts.observers.get(&v) {
             return answer.clone();
@@ -1643,7 +1712,7 @@ impl<'a, 'c> Rules<'a, 'c> {
 
     /// The first use of `v` that may observe the order of a set it holds, and the values its
     /// uses pass the set on to; after an observing use the rest no longer matter.
-    fn set_value_uses(&self, v: VarId, facts: &mut SetOrderFacts) -> (Option<Rc<str>>, Vec<VarId>) {
+    fn set_value_uses(&self, v: VarId, facts: &mut SetOrderFacts) -> (Option<Text>, Vec<VarId>) {
         let f = self.f();
         let mut next = Vec::new();
         for &site in self.cx().uses(v) {
@@ -1659,8 +1728,12 @@ impl<'a, 'c> Rules<'a, 'c> {
                 UseSite::Term(b) => match &f.block(b).terminator {
                     Terminator::Return(_) => {
                         let line = self.line(crate::interpreter::term_span(f, b).start);
-                        let why = format!("{} is returned (line {line})", self.ck.name(v));
-                        return (Some(why.into()), next);
+                        let why = text![
+                            format!("{} is returned (line ", self.ck.name(v)),
+                            line.clone(),
+                            ")"
+                        ];
+                        return (Some(why), next);
                     }
                     // A branch tests the set's truthiness, and `raise` of a set raises
                     // `TypeError` whatever its order.
@@ -1671,7 +1744,7 @@ impl<'a, 'c> Rules<'a, 'c> {
             match self.set_use(v, at, facts) {
                 SetUse::OrderFree => {}
                 SetUse::PassesOn(to) => next.push(to),
-                SetUse::Observes(why) => return (Some(why.into()), next),
+                SetUse::Observes(why) => return (Some(why), next),
             }
         }
         (None, next)
@@ -1711,10 +1784,14 @@ impl<'a, 'c> Rules<'a, 'c> {
     /// Why an operation that steps through the set and looks each element up in a set of other
     /// kinds observes its order: those elements' `__eq__` runs in the order of the set's table,
     /// which `s |= t` and `s | t` lay out differently.
-    fn compared_in_table_order(&self, who: &str, line: u32) -> String {
-        format!(
-            "{who} is compared with a set whose elements are not known to be `int` / `str` / `bytes` / `bool` / `float` (line {line}): their `__eq__` runs in the order of the set's table"
-        )
+    fn compared_in_table_order(&self, who: &str, line: Piece) -> Text {
+        text![
+            format!(
+                "{who} is compared with a set whose elements are not known to be `int` / `str` / `bytes` / `bool` / `float` (line "
+            ),
+            line.clone(),
+            "): their `__eq__` runs in the order of the set's table"
+        ]
     }
 
     /// What the instruction at `at` does with the iteration order of `u`, a value holding the
@@ -1732,10 +1809,14 @@ impl<'a, 'c> Rules<'a, 'c> {
                 lhs,
                 in_place: true,
                 ..
-            } if *lhs != u => SetUse::Observes(format!(
-                "{} is updated in place from {who} (line {line})",
-                self.ck.name(*lhs)
-            )),
+            } if *lhs != u => SetUse::Observes(text![
+                format!(
+                    "{} is updated in place from {who} (line ",
+                    self.ck.name(*lhs)
+                ),
+                line.clone(),
+                ")"
+            ]),
             // A set operator's result takes the set's order; an operand that is not an exact
             // set would hand the set to its reflected operator. `s | t` and `s ^ t` copy `s` and
             // look the elements of `t` up in the copy, in the order of `t`; `t | s`, `s & t`,
@@ -1753,10 +1834,12 @@ impl<'a, 'c> Rules<'a, 'c> {
                 {
                     SetUse::PassesOn(*dst)
                 }
-                Some(Set) => SetUse::Observes(self.compared_in_table_order(&who, line)),
-                _ => SetUse::Observes(format!(
-                    "{who} is combined with an operand that may not be a set (line {line}), whose reflected operator would receive it"
-                )),
+                Some(Set) => SetUse::Observes(self.compared_in_table_order(&who, line.clone())),
+                _ => SetUse::Observes(text![
+                    format!("{who} is combined with an operand that may not be a set (line "),
+                    line.clone(),
+                    "), whose reflected operator would receive it"
+                ]),
             },
             InstKind::Delete { .. }
             | InstKind::UnaryOp {
@@ -1767,9 +1850,11 @@ impl<'a, 'c> Rules<'a, 'c> {
             // type.
             InstKind::Const { dst, .. } => match self.f().pattern_test(*dst) {
                 Some(PatternTest::Shape { .. }) => SetUse::OrderFree,
-                _ => SetUse::Observes(format!(
-                    "{who} is the subject of a class pattern (line {line}), whose `isinstance` hands it to the class's `__instancecheck__`"
-                )),
+                _ => SetUse::Observes(text![
+                    format!("{who} is the subject of a class pattern (line "),
+                    line.clone(),
+                    "), whose `isinstance` hands it to the class's `__instancecheck__`"
+                ]),
             },
             InstKind::Compare {
                 op: CompareOpKind::In | CompareOpKind::NotIn,
@@ -1786,12 +1871,14 @@ impl<'a, 'c> Rules<'a, 'c> {
                 ..
             } => match self.defined_type(other(*lhs, *rhs), facts) {
                 Some(Set) if !self.scalar_elements(at, other(*lhs, *rhs), facts) => {
-                    SetUse::Observes(self.compared_in_table_order(&who, line))
+                    SetUse::Observes(self.compared_in_table_order(&who, line.clone()))
                 }
                 Some(_) => SetUse::OrderFree,
-                None => SetUse::Observes(format!(
-                    "{who} is compared with a value of unknown type (line {line}), whose `__eq__` would receive it"
-                )),
+                None => SetUse::Observes(text![
+                    format!("{who} is compared with a value of unknown type (line "),
+                    line.clone(),
+                    "), whose `__eq__` would receive it"
+                ]),
             },
             InstKind::Call {
                 callee_var,
@@ -1813,24 +1900,40 @@ impl<'a, 'c> Rules<'a, 'c> {
                 .comprehension_operands()
                 .is_some_and(|(iterable, _)| iterable == u) =>
             {
-                SetUse::Observes(format!("{who} is iterated (line {line})"))
+                SetUse::Observes(text![
+                    format!("{who} is iterated (line "),
+                    line.clone(),
+                    ")"
+                ])
             }
-            InstKind::Call { callee, .. } => {
-                SetUse::Observes(format!("{who} is passed to `{callee}(...)` (line {line})"))
+            InstKind::Call { callee, .. } => SetUse::Observes(text![
+                format!("{who} is passed to `{callee}(...)` (line "),
+                line.clone(),
+                ")"
+            ]),
+            InstKind::MethodCall { recv, method, .. } if *recv == u => SetUse::Observes(text![
+                format!("`.{method}(...)` is called on {who} (line "),
+                line.clone(),
+                ")"
+            ]),
+            InstKind::MethodCall { method, .. } => SetUse::Observes(text![
+                format!("{who} is passed to `.{method}(...)` (line "),
+                line.clone(),
+                ")"
+            ]),
+            InstKind::MakeIter { .. } | InstKind::YieldFrom { .. } => SetUse::Observes(text![
+                format!("{who} is iterated (line "),
+                line.clone(),
+                ")"
+            ]),
+            InstKind::Yield { .. } => {
+                SetUse::Observes(text![format!("{who} is yielded (line "), line.clone(), ")"])
             }
-            InstKind::MethodCall { recv, method, .. } if *recv == u => {
-                SetUse::Observes(format!("`.{method}(...)` is called on {who} (line {line})"))
-            }
-            InstKind::MethodCall { method, .. } => {
-                SetUse::Observes(format!("{who} is passed to `.{method}(...)` (line {line})"))
-            }
-            InstKind::MakeIter { .. } | InstKind::YieldFrom { .. } => {
-                SetUse::Observes(format!("{who} is iterated (line {line})"))
-            }
-            InstKind::Yield { .. } => SetUse::Observes(format!("{who} is yielded (line {line})")),
-            InstKind::Convert { .. } | InstKind::Format { .. } => {
-                SetUse::Observes(format!("{who} is formatted (line {line})"))
-            }
+            InstKind::Convert { .. } | InstKind::Format { .. } => SetUse::Observes(text![
+                format!("{who} is formatted (line "),
+                line.clone(),
+                ")"
+            ]),
             InstKind::AllocBuiltin { .. }
             | InstKind::DictLiteral { .. }
             | InstKind::AttrStore { .. }
@@ -1839,11 +1942,13 @@ impl<'a, 'c> Rules<'a, 'c> {
             | InstKind::StoreDeref { .. }
             | InstKind::MakeGenExpr { .. }
             | InstKind::MakeClosure { .. } => {
-                SetUse::Observes(format!("{who} is stored (line {line})"))
+                SetUse::Observes(text![format!("{who} is stored (line "), line.clone(), ")"])
             }
-            _ => SetUse::Observes(format!(
-                "{who} is used beyond `in`, `len`, truthiness, and `==` (line {line})"
-            )),
+            _ => SetUse::Observes(text![
+                format!("{who} is used beyond `in`, `len`, truthiness, and `==` (line "),
+                line.clone(),
+                ")"
+            ]),
         }
     }
 
@@ -1926,7 +2031,11 @@ impl<'a, 'c> Rules<'a, 'c> {
             K::NoIntermediateReads,
             &name,
             match self.intermediate_read(&name, lp, &allowed) {
-                Some(off) => blocked(format!("`{name}` is read inside the loop (line {}); a buffer would have to be joined there", self.line(off))),
+                Some(off) => blocked(text![
+                    format!("`{name}` is read inside the loop (line "),
+                    self.line(off),
+                    "); a buffer would have to be joined there"
+                ]),
                 None => established("only the accumulation reads it inside the loop"),
             },
         ));
@@ -2184,7 +2293,7 @@ impl<'a, 'c> Rules<'a, 'c> {
     /// clause is not a statement: a generator expression, a lambda, and (before 3.12) a
     /// comprehension are scopes named `<...>`, and an inlined comprehension's iterable is
     /// followed by `if`, `for`, or a closing bracket where a statement's header ends with `:`.
-    fn for_stmt(&self, lp: &NaturalLoop) -> Option<(u32, String)> {
+    fn for_stmt(&self, lp: &NaturalLoop) -> Option<(u32, &'a str)> {
         if !is_identifier(&self.f().name) {
             return None;
         }
@@ -2202,7 +2311,7 @@ impl<'a, 'c> Rules<'a, 'c> {
         if words != ["for"] && words != ["async", "for"] {
             return None;
         }
-        Some((ls, indentation(self.m.source, ls).to_owned()))
+        Some((ls, indentation(self.m.source, ls)))
     }
 
     /// Hoist `<name> = <expr>` before the loop and replace `replace`, the source of
@@ -2226,14 +2335,16 @@ impl<'a, 'c> Rules<'a, 'c> {
         let edits = vec![
             TextEdit {
                 span: Span { start: ls, end: ls },
-                replacement: format!(
-                    "{indent}{name} = {expr}{}",
+                replacement: text![
+                    self.m.copied(indent),
+                    format!("{name} = "),
+                    self.m.copied(expr),
                     heki_ast::line_break(self.m.source)
-                ),
+                ],
             },
             TextEdit {
                 span: replace,
-                replacement: name.clone(),
+                replacement: name.as_str().into(),
             },
         ];
         Some((name, edits))
@@ -2479,9 +2590,9 @@ impl<'a, 'c> Rules<'a, 'c> {
         &self,
         call: &Inst,
         call_at: (BlockId, usize),
-    ) -> (Option<String>, Vec<VarId>) {
+    ) -> (Option<Text>, Vec<VarId>) {
         let f = self.f();
-        let mut impure: Option<String> = None;
+        let mut impure: Option<Text> = None;
         let mut free: Vec<VarId> = Vec::new();
         let mut inside: FxHashSet<VarId> = FxHashSet::default();
         for bb in &f.blocks {
@@ -2512,7 +2623,7 @@ impl<'a, 'c> Rules<'a, 'c> {
 
     /// Why one instruction of a hoisted expression is not a pure builtin step (`outer`: it is
     /// the rebuilding constructor call itself).
-    fn impure_step(&self, st: &FrameState, inst: &Inst, outer: bool) -> Option<String> {
+    fn impure_step(&self, st: &FrameState, inst: &Inst, outer: bool) -> Option<Text> {
         let cx = self.cx();
         match &inst.kind {
             InstKind::Const { .. } | InstKind::Copy { .. } => None,
@@ -2531,14 +2642,15 @@ impl<'a, 'c> Rules<'a, 'c> {
                     .builtin_callee(*callee_var, callee)
                     .and_then(|n| cx.kb.lookup(&format!("builtins.{n}")))
                     .is_some_and(|e| e.param_effects.iter().all(reads_only));
-                (!reads).then(|| format!("`{callee}(...)` may have side effects"))
+                (!reads).then(|| format!("`{callee}(...)` may have side effects").into())
             }
             // Even a builtin may raise for its argument (`int("x")`, `range(0.5)`) or run user
             // code through it (`map(repr, objs)`), which hoisting would do although the loop
             // runs zero times.
-            InstKind::Call { callee, .. } => Some(format!(
-                "`{callee}(...)` inside it may raise or run user code before the loop"
-            )),
+            InstKind::Call { callee, .. } => Some(
+                format!("`{callee}(...)` inside it may raise or run user code before the loop")
+                    .into(),
+            ),
             // A list or set method that only reads its receiver (`.copy()`, which takes no
             // argument); not a dict's (copying a dict may compare its keys, running their
             // `__eq__`, like `dict(d)`).
@@ -2554,12 +2666,13 @@ impl<'a, 'c> Rules<'a, 'c> {
                 .and_then(|k| cx.kb.lookup(&format!("builtins.{}.{method}", k.name())))
             {
                 Some(e) if e.param_effects.iter().all(reads_only) => None,
-                _ => Some(format!("`.{method}()` may have side effects")),
+                _ => Some(format!("`.{method}()` may have side effects").into()),
             },
-            _ => Some(format!(
-                "the expression evaluates more than builtin calls (line {})",
-                self.line(inst.span.start)
-            )),
+            _ => Some(text![
+                "the expression evaluates more than builtin calls (line ",
+                self.line(inst.span.start),
+                ")"
+            ]),
         }
     }
 
@@ -2596,10 +2709,11 @@ impl<'a, 'c> Rules<'a, 'c> {
             if let Some(wh) = rebound {
                 disproved(format!("`{name}` is rebound {wh}"))
             } else if let Some((_, _, s)) = other {
-                disproved(format!(
-                    "`{name}` is also changed at line {}: the auxiliary set would go stale",
-                    self.line(s.start)
-                ))
+                disproved(text![
+                    format!("`{name}` is also changed at line "),
+                    self.line(s.start),
+                    ": the auxiliary set would go stale"
+                ])
             } else {
                 established("the paired append is the only change inside the loop")
             },
@@ -2608,9 +2722,10 @@ impl<'a, 'c> Rules<'a, 'c> {
             .ck
             .exclusive_access(&name, &st, seen, append, &[], false);
         if let ObligationStatus::Disproved { counterexample } = &eaaw.status {
-            eaaw.status = blocked(format!(
-                "{counterexample}; it could change the list behind the auxiliary set"
-            ));
+            eaaw.status = blocked(text![
+                counterexample.clone(),
+                "; it could change the list behind the auxiliary set"
+            ]);
         }
         obs.push(eaaw);
         obs.push(self.ck.zero_trip_safe(&name, &st, seen));
@@ -2641,7 +2756,7 @@ impl<'a, 'c> Rules<'a, 'c> {
                     start: app.span.end,
                     end: app.span.end,
                 },
-                replacement: format!("; {h}.add({pn})"),
+                replacement: format!("; {h}.add({pn})").into(),
             });
             edits = e;
         }
@@ -2715,12 +2830,7 @@ impl<'a, 'c> Rules<'a, 'c> {
     }
 
     /// Why one use of an alias of `q` has no `deque` equivalent (`None`: it has one).
-    fn non_deque_use(
-        &self,
-        u: VarId,
-        site: UseSite,
-        rewritten: (BlockId, usize),
-    ) -> Option<String> {
+    fn non_deque_use(&self, u: VarId, site: UseSite, rewritten: (BlockId, usize)) -> Option<Text> {
         let f = self.f();
         let cx = self.cx();
         let idx_ok = |v: VarId| matches!(cx.shape.int_const(v), Some(0 | -1));
@@ -2746,10 +2856,11 @@ impl<'a, 'c> Rules<'a, 'c> {
                     // and neither is a mapping; `isinstance` tells the two apart.
                     InstKind::Const { dst, .. } => match f.pattern_test(*dst) {
                         Some(PatternTest::Shape { .. }) => None,
-                        _ => Some(format!(
-                            "it is the subject of a class pattern (line {}): `isinstance` tells a `deque` from a `list`",
-                            self.line(off)
-                        )),
+                        _ => Some(text![
+                            "it is the subject of a class pattern (line ",
+                            self.line(off),
+                            "): `isinstance` tells a `deque` from a `list`"
+                        ]),
                     },
                     InstKind::Compare {
                         op: CompareOpKind::In | CompareOpKind::NotIn,
@@ -2778,10 +2889,11 @@ impl<'a, 'c> Rules<'a, 'c> {
                             _ => false,
                         };
                         (!ok).then(|| {
-                            format!(
-                                "`.{method}(...)` has no `deque` equivalent here (line {})",
-                                self.line(off)
-                            )
+                            text![
+                                format!("`.{method}(...)` has no `deque` equivalent here (line "),
+                                self.line(off),
+                                ")"
+                            ]
                         })
                     }
                     InstKind::Call {
@@ -2817,7 +2929,11 @@ impl<'a, 'c> Rules<'a, 'c> {
                                 )
                         });
                         (!ok).then(|| {
-                            format!("it is passed to `{callee}(...)` (line {})", self.line(off))
+                            text![
+                                format!("it is passed to `{callee}(...)` (line "),
+                                self.line(off),
+                                ")"
+                            ]
                         })
                     }
                     InstKind::SubscriptLoad {
@@ -2839,14 +2955,16 @@ impl<'a, 'c> Rules<'a, 'c> {
                         in_place: true,
                         ..
                     } if *lhs == u && *rhs != u => self.length_request_observed((b, i), *rhs, "+="),
-                    InstKind::Convert { .. } | InstKind::Format { .. } => Some(format!(
-                        "it is formatted (line {}): a `deque`'s text differs",
-                        self.line(off)
-                    )),
-                    _ => Some(format!(
-                        "this use has no `deque` equivalent (line {})",
-                        self.line(off)
-                    )),
+                    InstKind::Convert { .. } | InstKind::Format { .. } => Some(text![
+                        "it is formatted (line ",
+                        self.line(off),
+                        "): a `deque`'s text differs"
+                    ]),
+                    _ => Some(text![
+                        "this use has no `deque` equivalent (line ",
+                        self.line(off),
+                        ")"
+                    ]),
                 }
             }
         }
@@ -2861,20 +2979,16 @@ impl<'a, 'c> Rules<'a, 'c> {
     }
 
     /// Why the length request `op` at `at` makes of `x` can be observed (`None`: it cannot).
-    fn length_request_observed(&self, at: (BlockId, usize), x: VarId, op: &str) -> Option<String> {
+    fn length_request_observed(&self, at: (BlockId, usize), x: VarId, op: &str) -> Option<Text> {
         (!self.asks_length_quietly(at, x)).then(|| {
-            format!(
-                "`{op}` asks {} for its length, which a `deque` does not: only a builtin container, string, or `range` answers without running code (line {})",
-                self.ck.name(x),
-                self.line(inst_at(self.f(), at).span.start)
-            )
+            text![format!("`{op}` asks {} for its length, which a `deque` does not: only a builtin container, string, or `range` answers without running code (line ", self.ck.name(x)), self.line(inst_at(self.f(), at).span.start), ")"]
         })
     }
 
     /// A derived reference (a `for` loop's iterator, `iter(q)`, ...) of `allocs` that is still
     /// live after one of their changes: a deque's iterators raise `RuntimeError` once it
     /// changes, a list's keep going.
-    fn iterated_while_changed(&self, allocs: &[crate::AllocId]) -> Option<String> {
+    fn iterated_while_changed(&self, allocs: &[crate::AllocId]) -> Option<Text> {
         let f = self.f();
         let mut changes: Vec<(BlockId, usize)> = self
             .ck
@@ -2893,21 +3007,20 @@ impl<'a, 'c> Rules<'a, 'c> {
                 .iter()
                 .flat_map(|a| st.derived_refs.get(a).into_iter().flatten())
                 .find(|d| live.contains(**d) || operands.contains(d))?;
-            Some(format!(
-                "{} still iterates it when it changes at line {} (a `deque` raises `RuntimeError` there)",
-                self.ck.name(*d),
-                self.line(f.block(b).insts[i].span.start)
-            ))
+            Some(text![
+                format!(
+                    "{} still iterates it when it changes at line ",
+                    self.ck.name(*d)
+                ),
+                self.line(f.block(b).insts[i].span.start),
+                " (a `deque` raises `RuntimeError` there)"
+            ])
         })
     }
 
     /// An iterator (or view) of `allocs` used for more than drawing its elements: a `deque`'s
     /// iterators have other types and `__reduce__` results than a list's.
-    fn iterator_used_otherwise(
-        &self,
-        st: &FrameState,
-        allocs: &[crate::AllocId],
-    ) -> Option<String> {
+    fn iterator_used_otherwise(&self, st: &FrameState, allocs: &[crate::AllocId]) -> Option<Text> {
         let f = self.f();
         let cx = self.cx();
         // Every state of the function: a derived reference made and used inside one block is
@@ -2963,11 +3076,11 @@ impl<'a, 'c> Rules<'a, 'c> {
         sorted.into_iter().find_map(|d| {
             cx.uses(d).iter().find(|u| !consumes(d, u))?;
             let made_at = cx.shape.inst(d).map_or(f.span, |i| i.span);
-            Some(format!(
-                "{} (line {}) is used for more than its elements: a `deque` iterator is another type",
-                self.ck.name(d),
-                self.line(made_at.start)
-            ))
+            Some(text![
+                format!("{} (line ", self.ck.name(d)),
+                self.line(made_at.start),
+                ") is used for more than its elements: a `deque` iterator is another type"
+            ])
         })
     }
 
@@ -3064,7 +3177,7 @@ impl<'a, 'c> Rules<'a, 'c> {
                         continue;
                     }
                     if let Some(why) = self.non_deque_use(u, site, at) {
-                        bad_use = Some(format!("{} : {why}", self.ck.name(u)));
+                        bad_use = Some(text![format!("{} : ", self.ck.name(u)), why]);
                         break 'outer;
                     }
                 }
@@ -3092,7 +3205,7 @@ impl<'a, 'c> Rules<'a, 'c> {
         {
             bad_use = Some(format!(
                 "`{name}[1:]` of an empty list is `[]`, but `{name}.popleft()` raises `IndexError`: only `while {name}:` right before it proves `{name}` non-empty"
-            ));
+            ).into());
         }
         obs.push(self.ck.ob(
             K::DequeEquivalentOps,
@@ -3178,7 +3291,7 @@ impl<'a, 'c> Rules<'a, 'c> {
         at: (BlockId, usize),
         lp: &NaturalLoop,
         form: Option<FrontForm>,
-    ) -> (Vec<(BlockId, usize)>, Option<String>) {
+    ) -> (Vec<(BlockId, usize)>, Option<Text>) {
         let f = self.f();
         let mut init_sites = Vec::new();
         let mut bad_alloc = None;
@@ -3210,20 +3323,22 @@ impl<'a, 'c> Rules<'a, 'c> {
                 init_sites.push(loc);
             } else if init && unpacks {
                 bad_alloc = Some(match ai.kind {
-                    InstKind::AllocBuiltin { .. } => format!(
-                        "the list is made by unpacking (line {}): there is no display to turn into a `deque`",
-                        self.line(ai.span.start)
-                    ),
-                    _ => format!(
-                        "`list(...)` with `*` / `**` arguments (line {}) has no `deque` equivalent: `deque` reads a second argument as `maxlen`",
-                        self.line(ai.span.start)
-                    ),
+                    InstKind::AllocBuiltin { .. } => text![
+                        "the list is made by unpacking (line ",
+                        self.line(ai.span.start),
+                        "): there is no display to turn into a `deque`"
+                    ],
+                    _ => text![
+                        "`list(...)` with `*` / `**` arguments (line ",
+                        self.line(ai.span.start),
+                        ") has no `deque` equivalent: `deque` reads a second argument as `maxlen`"
+                    ],
                 });
             } else if !rewritten_slice {
-                bad_alloc = Some(format!(
-                    "it is also created at line {}",
+                bad_alloc = Some(text![
+                    "it is also created at line ",
                     self.line(ai.span.start)
-                ));
+                ]);
             }
         }
         (init_sites, bad_alloc)
@@ -3239,7 +3354,7 @@ impl<'a, 'c> Rules<'a, 'c> {
         init_sites: &[(BlockId, usize)],
         slice: Option<(BlockId, usize)>,
         aliases: &FxHashSet<VarId>,
-    ) -> Result<Vec<TextEdit>, String> {
+    ) -> Result<Vec<TextEdit>, Text> {
         let f = self.f();
         let spelling = self
             .m
@@ -3282,11 +3397,15 @@ impl<'a, 'c> Rules<'a, 'c> {
             };
             let ann = inner.trim();
             let ann_start = target.end + between.find(ann).unwrap_or(0) as u32;
-            let Some(rewritten) = deque_annotation(ann, spelling) else {
-                return Err(format!(
-                    "its annotation `{ann}` (line {}) would not accept a `collections.deque`; rewrite it by hand",
-                    self.line(ann_start)
-                ));
+            let Some(rewritten) = deque_annotation(ann, spelling, &|part| self.m.copied(part))
+            else {
+                return Err(text![
+                    "its annotation `",
+                    self.m.copied(ann),
+                    "` (line ",
+                    self.line(ann_start),
+                    ") would not accept a `collections.deque`; rewrite it by hand"
+                ]);
             };
             handled.push(target.start);
             edits.push(TextEdit {
@@ -3310,10 +3429,11 @@ impl<'a, 'c> Rules<'a, 'c> {
                 .map(|o| f.span.start + o)
                 .find(|o| !handled.contains(o))
             {
-                return Err(format!(
-                    "`{name}` is declared with an annotation at line {}; rewrite it by hand",
-                    self.line(off)
-                ));
+                return Err(text![
+                    format!("`{name}` is declared with an annotation at line "),
+                    self.line(off),
+                    "; rewrite it by hand"
+                ]);
             }
         }
         match self.binding_to_other_object(&names, init_sites, slice) {
@@ -3334,33 +3454,33 @@ impl<'a, 'c> Rules<'a, 'c> {
         names: &[&'a str],
         init_sites: &[(BlockId, usize)],
         slice: Option<(BlockId, usize)>,
-    ) -> Option<String> {
+    ) -> Option<Text> {
         let deque = |o: &Origin| match *o {
             Origin::Made(b, i) => init_sites.contains(&(b, i)) || slice == Some((b, i)),
             Origin::Param(_) => false,
         };
-        names
-            .iter()
-            .find_map(|&name| {
-                self.origins_of_name(name)
-                    .map(|origins| {
-                        let (&origin, &Min(value)) = origins.iter().find(|(o, _)| !deque(o))?;
-                        Some(Cow::Owned(self.other_object(name, origin, value)))
-                    })
-                    // A walk past its budget establishes nothing.
-                    .open_means(Some(Cow::Borrowed(BINDINGS_PAST_BUDGET)))
-            })
-            .map(Cow::into_owned)
+        names.iter().find_map(|&name| {
+            self.origins_of_name(name)
+                .map(|origins| {
+                    let (&origin, &Min(value)) = origins.iter().find(|(o, _)| !deque(o))?;
+                    Some(self.other_object(name, origin, value))
+                })
+                // A walk past its budget establishes nothing.
+                .open_means(Some(BINDINGS_PAST_BUDGET.into()))
+        })
     }
 
     /// Why `name` may not hold the deque: its value `value` may hold an object `origin` makes.
-    fn other_object(&self, name: &str, origin: Origin, value: VarId) -> String {
+    fn other_object(&self, name: &str, origin: Origin, value: VarId) -> Text {
         let f = self.f();
         match origin {
-            Origin::Param(p) if f.var_name(p) == Some(name) => format!(
-                "`{name}` is a parameter (line {}): a type checker gives `{name}` its parameter type, which the `collections.deque` may not match; rewrite it by hand",
-                self.line(f.span.start)
-            ),
+            Origin::Param(p) if f.var_name(p) == Some(name) => text![
+                format!("`{name}` is a parameter (line "),
+                self.line(f.span.start),
+                format!(
+                    "): a type checker gives `{name}` its parameter type, which the `collections.deque` may not match; rewrite it by hand"
+                )
+            ],
             _ => {
                 // The statement binding `value`, or where the object is made when a phi binds it.
                 let made = match origin {
@@ -3368,10 +3488,13 @@ impl<'a, 'c> Rules<'a, 'c> {
                     Origin::Param(_) => f.span,
                 };
                 let at = self.cx().shape.inst(value).map_or(made, |i| i.span);
-                format!(
-                    "`{name}` is also bound to another object at line {}: a type checker gives `{name}` one type, which the `collections.deque` may not match; rewrite it by hand",
-                    self.line(at.start)
-                )
+                text![
+                    format!("`{name}` is also bound to another object at line "),
+                    self.line(at.start),
+                    format!(
+                        ": a type checker gives `{name}` one type, which the `collections.deque` may not match; rewrite it by hand"
+                    )
+                ]
             }
         }
     }
@@ -3456,7 +3579,7 @@ impl<'a, 'c> Rules<'a, 'c> {
         if let Some((span, text)) = &deque.import {
             edits.push(TextEdit {
                 span: *span,
-                replacement: text.clone(),
+                replacement: text.as_str().into(),
             });
         }
         for &s in init_sites {
@@ -3464,14 +3587,16 @@ impl<'a, 'c> Rules<'a, 'c> {
             let text = self.m.text(ii.span)?;
             // An argument whose length request can be observed keeps its `list(...)`.
             let wrapped = match &ii.kind {
-                InstKind::Call { args, .. } if args.is_empty() => format!("{}()", deque.spelling),
+                InstKind::Call { args, .. } if args.is_empty() => {
+                    format!("{}()", deque.spelling).into()
+                }
                 InstKind::Call { args, .. }
                     if args.iter().all(|a| self.asks_length_quietly(s, *a)) =>
                 {
                     let inner = text.trim_start().strip_prefix("list")?.trim_start();
-                    format!("{}{inner}", deque.spelling)
+                    text![&deque.spelling, self.m.copied(inner)]
                 }
-                _ => format!("{}({text})", deque.spelling),
+                _ => text![format!("{}(", deque.spelling), self.m.copied(text), ")"],
             };
             edits.push(TextEdit {
                 span: ii.span,
@@ -3483,7 +3608,7 @@ impl<'a, 'c> Rules<'a, 'c> {
             Some(FrontForm::PopCall) => {
                 (squash(text) == format!("{name}.pop(0)")).then(|| TextEdit {
                     span: inst.span,
-                    replacement: format!("{name}.popleft()"),
+                    replacement: format!("{name}.popleft()").into(),
                 })?
             }
             Some(FrontForm::DelIndex) => {
@@ -3500,14 +3625,14 @@ impl<'a, 'c> Rules<'a, 'c> {
                         start: del_at,
                         end: inst.span.end,
                     },
-                    replacement: format!("{name}.popleft()"),
+                    replacement: format!("{name}.popleft()").into(),
                 })?
             }
             Some(FrontForm::SliceRebind { copy }) => {
                 let stmt = self.assignment_span(copy, inst.span)?;
                 (squash(text) == format!("{name}[1:]")).then(|| TextEdit {
                     span: stmt,
-                    replacement: format!("{name}.popleft()"),
+                    replacement: format!("{name}.popleft()").into(),
                 })?
             }
             None => {
@@ -3521,7 +3646,11 @@ impl<'a, 'c> Rules<'a, 'c> {
                 let value = strip_token(strip_token(after_paren, "0")?, ",")?;
                 TextEdit {
                     span: inst.span,
-                    replacement: format!("{name}.appendleft({})", trim_element(value)),
+                    replacement: text![
+                        format!("{name}.appendleft("),
+                        self.m.copied(trim_element(value)),
+                        ")"
+                    ],
                 }
             }
         };
@@ -3609,12 +3738,19 @@ fn same_kind(mut kinds: impl Iterator<Item = Option<BuiltinKind>>) -> Option<Bui
 }
 
 /// `list[T]` / `list` / `List[T]` / `typing.List[T]` (also quoted) spelled with `spelling`
-/// (`collections.deque[T]`); `None` for any other annotation (a union, `Sequence[T]`, ...).
-fn deque_annotation(ann: &str, spelling: &str) -> Option<String> {
+/// (`collections.deque[T]`), the parts it keeps copied by `copied`; `None` for any other
+/// annotation (a union, `Sequence[T]`, ...).
+fn deque_annotation(ann: &str, spelling: &str, copied: &dyn Fn(&str) -> Piece) -> Option<Text> {
     let t = ann.trim();
     for q in ['"', '\''] {
         if let Some(inner) = t.strip_prefix(q).and_then(|i| i.strip_suffix(q)) {
-            return deque_annotation(inner, spelling).map(|d| format!("{q}{d}{q}"));
+            let (open, close) = (&t[..q.len_utf8()], &t[t.len() - q.len_utf8()..]);
+            return deque_annotation(inner, spelling, copied).map(|d| {
+                let mut text = Text::from(copied(open));
+                text.append(d);
+                text.push(copied(close));
+                text
+            });
         }
     }
     let (head, args) = match t.find('[') {
@@ -3626,8 +3762,8 @@ fn deque_annotation(ann: &str, spelling: &str) -> Option<String> {
         return None;
     }
     match args {
-        None => Some(spelling.to_owned()),
-        Some(a) if a.ends_with(']') && closes_at_end(a) => Some(format!("{spelling}{a}")),
+        None => Some(spelling.into()),
+        Some(a) if a.ends_with(']') && closes_at_end(a) => Some(text![spelling, copied(a)]),
         Some(_) => None,
     }
 }
