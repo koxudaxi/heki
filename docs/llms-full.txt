@@ -1532,7 +1532,7 @@ or where the code is named. The old codes and names are not kept.
 - Write `EFF101` for `EFF111` (`async-possibly-blocking-call`) and `EFF103` for `EFF113`
   (`loop-possible-db-query`) in `select`, `extend-select`, `ignore`, `per-file-ignores`,
   `severity`, and suppression comments. In the configuration the old codes are unknown rules
-  (exit code 2). A comment naming one suppresses nothing.
+  (exit code 2), and the error names the code to write. A comment naming one suppresses nothing.
 - A baseline entry with `rule_code = "EFF111"` or `"EFF113"` no longer matches: its reports count
   as regressions. Change the code to `"EFF101"` or `"EFF103"` (adding up the counts of two entries
   that then have the same file, function, and target), or record the baseline anew.
@@ -1567,8 +1567,8 @@ missing-direct-dependency = "error"
 ```
 
 - Remove `IMP301` and its name from `select`, `extend-select`, `ignore`, `per-file-ignores`, and
-  `severity`: in the configuration they are unknown rules (exit code 2). A suppression comment
-  naming `IMP301` suppresses nothing.
+  `severity`: in the configuration they are unknown rules (exit code 2), and the error names the ty
+  rule. A suppression comment naming `IMP301` suppresses nothing.
 - A baseline entry with `rule_code = "IMP301"` matches no report, and each run notes that it can
   shrink. `heki baseline upgrade` removes it ([After upgrading heki](https://heki.koxudaxi.dev/adoption/#after-upgrading-heki)).
 - `IMP302` still reports a distribution declared only in extras, which ty accepts.
@@ -7780,7 +7780,8 @@ of PATHS, prints that report byte for byte without analyzing the project. It loo
 | `baseline-reasons` | `"optional"` | `"required"`: a [baseline](https://heki.koxudaxi.dev/adoption/#ratchet-baselines) entry in no group fails `heki check` with exit code 1. Groups of version 4 baselines give entries a reason. See [Reasons for entries](https://heki.koxudaxi.dev/adoption/#reasons-for-entries). |
 
 - A rule is named by its code (`EFF101`), its name (`async-blocking-call`), a code prefix
-  (`EFF`, `MUT2`), or `ALL`. An unknown rule is a configuration error.
+  (`EFF`, `MUT2`), or `ALL`. An unknown rule is a configuration error. Its help offers the nearest
+  rule, or, for a code heki no longer has, says what became of the rule.
 - Every rule is exact or heuristic ([Rule Precision](https://heki.koxudaxi.dev/precision/)), and its activation is
   `default`, `opt-in`, or `contract` (`heki rule --all` lists it). The default rules are exact.
   A heuristic rule is opt-in or a contract rule.

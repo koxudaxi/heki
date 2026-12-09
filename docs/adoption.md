@@ -958,7 +958,7 @@ or where the code is named. The old codes and names are not kept.
 - Write `EFF101` for `EFF111` (`async-possibly-blocking-call`) and `EFF103` for `EFF113`
   (`loop-possible-db-query`) in `select`, `extend-select`, `ignore`, `per-file-ignores`,
   `severity`, and suppression comments. In the configuration the old codes are unknown rules
-  (exit code 2). A comment naming one suppresses nothing.
+  (exit code 2), and the error names the code to write. A comment naming one suppresses nothing.
 - A baseline entry with `rule_code = "EFF111"` or `"EFF113"` no longer matches: its reports count
   as regressions. Change the code to `"EFF101"` or `"EFF103"` (adding up the counts of two entries
   that then have the same file, function, and target), or record the baseline anew.
@@ -993,8 +993,8 @@ missing-direct-dependency = "error"
 ```
 
 - Remove `IMP301` and its name from `select`, `extend-select`, `ignore`, `per-file-ignores`, and
-  `severity`: in the configuration they are unknown rules (exit code 2). A suppression comment
-  naming `IMP301` suppresses nothing.
+  `severity`: in the configuration they are unknown rules (exit code 2), and the error names the ty
+  rule. A suppression comment naming `IMP301` suppresses nothing.
 - A baseline entry with `rule_code = "IMP301"` matches no report, and each run notes that it can
   shrink. `heki baseline upgrade` removes it ([After upgrading heki](#after-upgrading-heki)).
 - `IMP302` still reports a distribution declared only in extras, which ty accepts.

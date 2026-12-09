@@ -19,7 +19,7 @@
 //!   whose fixes `--fix` and `--diff` leave out: their reports are still shown.
 
 use crate::inline_policy::InlinePolicy;
-use crate::{Activation, CORE_RULES, Certainty, RuleMeta, find_rule};
+use crate::{Activation, CORE_RULES, Certainty, RuleMeta, find_rule, removed_rule};
 use heki_diagnostics::Diagnostic;
 use heki_env::glob::FileSelector;
 use heki_env::{Docs, Explain, LintConfig, Problem, Setting};
@@ -94,8 +94,32 @@ impl Explain for SelectionError {
 
 /// `problem` about `selector`, a word that names no rule, with the rules it might have meant;
 /// `prefixes`: whether a prefix (`EFF`, `ALL`) would do. A selector with digits is a misspelled
-/// code, so only codes are offered for it.
+/// code, so only codes are offered for it. A rule heki removed gets what became of it instead.
 pub fn unknown_rule(problem: Problem, selector: &str, prefixes: bool) -> Problem {
+    let (help, candidates) = match removed_rule(selector.trim()) {
+        Some(removed) => (
+            Some(removed.note()),
+            removed.now().into_iter().map(str::to_owned).collect(),
+        ),
+        None => nearest_rules(selector, prefixes),
+    };
+    let mut problem = problem;
+    if let Some(help) = help {
+        problem = problem.help(help);
+    }
+    let what = if prefixes {
+        "a selector is a rule code (`EFF101`), a rule name (`async-blocking-call`), or a code prefix (`EFF`, `ALL`)"
+    } else {
+        "a rule is named by its code (`EFF101`) or its name (`async-blocking-call`)"
+    };
+    problem.candidates = candidates;
+    problem
+        .help(what)
+        .help("`heki rule --all` lists every rule, with its code and name")
+}
+
+/// The "did you mean" line for `selector` and the rules it names, the closest first.
+fn nearest_rules(selector: &str, prefixes: bool) -> (Option<String>, Vec<String>) {
     let code_like = selector.chars().any(|c| c.is_ascii_digit());
     let families: BTreeSet<&str> = CORE_RULES
         .iter()
@@ -124,23 +148,14 @@ pub fn unknown_rule(problem: Problem, selector: &str, prefixes: bool) -> Problem
             candidates.push(code.to_owned());
         }
     }
-    let mut problem = problem;
-    if let Some(first) = candidates.first() {
+    let help = candidates.first().map(|first| {
         let named = find_rule(first).map_or_else(
             || format!("`{first}`"),
             |r| format!("`{}` ({})", r.code, r.slug),
         );
-        problem = problem.help(format!("did you mean {named}?"));
-    }
-    let what = if prefixes {
-        "a selector is a rule code (`EFF101`), a rule name (`async-blocking-call`), or a code prefix (`EFF`, `ALL`)"
-    } else {
-        "a rule is named by its code (`EFF101`) or its name (`async-blocking-call`)"
-    };
-    problem.candidates = candidates;
-    problem
-        .help(what)
-        .help("`heki rule --all` lists every rule, with its code and name")
+        format!("did you mean {named}?")
+    });
+    (help, candidates)
 }
 
 /// The selection options of the command line, over the configuration (`--select`,

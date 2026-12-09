@@ -339,7 +339,8 @@ of PATHS, prints that report byte for byte without analyzing the project. It loo
 | `baseline-reasons` | `"optional"` | `"required"`: a [baseline](adoption.md#ratchet-baselines) entry in no group fails `heki check` with exit code 1. Groups of version 4 baselines give entries a reason. See [Reasons for entries](adoption.md#reasons-for-entries). |
 
 - A rule is named by its code (`EFF101`), its name (`async-blocking-call`), a code prefix
-  (`EFF`, `MUT2`), or `ALL`. An unknown rule is a configuration error.
+  (`EFF`, `MUT2`), or `ALL`. An unknown rule is a configuration error. Its help offers the nearest
+  rule, or, for a code heki no longer has, says what became of the rule.
 - Every rule is exact or heuristic ([Rule Precision](precision.md)), and its activation is
   `default`, `opt-in`, or `contract` (`heki rule --all` lists it). The default rules are exact.
   A heuristic rule is opt-in or a contract rule.
