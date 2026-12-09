@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import importlib.util
+import zipfile
 from pathlib import Path
 
 import pytest
@@ -33,3 +34,49 @@ _spec.loader.exec_module(verify)
 )
 def test_always_required(requires_dist: list[str], requires_python: str | None, expected: set[str]) -> None:
     assert verify.always_required(requires_dist, requires_python) == expected
+
+
+NAMES = [
+    "yaml/__init__.py",
+    "_yaml/__init__.py",
+    "cv2.abi3.so",
+    "google/protobuf/message.py",
+    "six.py",
+    "pkg-1.0.data/purelib/extra/__init__.py",
+    "pkg-1.0.data/scripts/tool",
+    "pkg-1.0.dist-info/METADATA",
+]
+
+
+@pytest.mark.parametrize(
+    ("module", "expected"),
+    [
+        ("yaml", True),
+        ("_yaml", True),
+        ("cv2", True),
+        ("google.protobuf", True),
+        ("google.genai", False),
+        ("six", True),
+        ("extra", True),
+        ("tool", False),
+        ("ya", False),
+        ("pkg-1.0", False),
+    ],
+)
+def test_ships_module(tmp_path: Path, module: str, expected: bool) -> None:
+    wheel = tmp_path / "pkg.whl"
+    with zipfile.ZipFile(wheel, "w") as z:
+        for n in NAMES:
+            z.writestr(n, "")
+    assert verify.ships_module(verify.shipped_names(wheel), module) is expected
+
+
+def test_wheel_url_prefers_pure_python() -> None:
+    files = [
+        {"packagetype": "bdist_wheel", "filename": "a-1-cp312-cp312-win_amd64.whl", "url": "win"},
+        {"packagetype": "bdist_wheel", "filename": "a-1-py3-none-any.whl", "url": "pure"},
+        {"packagetype": "sdist", "filename": "a-1.tar.gz", "url": "sdist"},
+    ]
+    assert verify.wheel_url(files) == "pure"
+    assert verify.wheel_url(files[:1]) == "win"
+    assert verify.wheel_url(files[2:]) is None

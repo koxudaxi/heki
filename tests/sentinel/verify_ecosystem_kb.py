@@ -42,6 +42,9 @@ interpreter there:
      3.8 on that the release's `Requires-Python` admits (a requirement whose marker holds there).
      Every patch version of each minor version is tried (`PATCH_VERSIONS`), so a marker on
      `python_full_version` is decided the way pip decides it for that interpreter.
+ 12. Every `[[provides]]` row: the distribution exists on PyPI, and a wheel of its newest final
+     release (not yanked) ships each module the row lists, as a package, a module or an
+     extension module.
 The constructors and the builders run with every network connection refused: they do no network
 I/O.
 
@@ -58,6 +61,8 @@ import subprocess
 import sys
 import tempfile
 import tomllib
+import zipfile
+import urllib.error
 import urllib.request
 from datetime import datetime, timedelta
 from pathlib import Path
@@ -550,6 +555,86 @@ def check_requires(row: dict, version: str) -> list[str]:
     ]
 
 
+def shipped_names(wheel: Path) -> list[str]:
+    """The paths a wheel installs into site-packages (`.data/purelib` and `.data/platlib` as
+    their own roots)."""
+    names = []
+    for name in zipfile.ZipFile(wheel).namelist():
+        head, _, rest = name.partition("/")
+        if head.endswith(".data"):
+            kind, _, rest = rest.partition("/")
+            if kind not in ("purelib", "platlib"):
+                continue
+            name = rest
+        names.append(name)
+    return names
+
+
+def ships_module(names: list[str], module: str) -> bool:
+    """Whether the paths `names` of a wheel hold the module `module` (dotted): a package
+    directory, a `.py` file, or an extension module."""
+    path = module.replace(".", "/")
+    return any(
+        n.startswith(path + "/") or n == path + ".py" or (n.startswith(path + ".") and n.endswith((".so", ".pyd")))
+        for n in names
+    )
+
+
+def wheel_url(files: list[dict]) -> str | None:
+    """The wheel to read the modules from: a pure Python one, else a CPython 3.12 or ABI3 one,
+    else any."""
+    wheels = [f for f in files if f["packagetype"] == "bdist_wheel" and not f.get("yanked")]
+    for wanted in ("-none-any.whl", "-cp312-", "-abi3-", ""):
+        for f in wheels:
+            if wanted in f["filename"]:
+                return f["url"]
+    return None
+
+
+def check_provides(row: dict) -> list[str]:
+    """The modules of the `[[provides]]` row `row` that a wheel of the newest final release of
+    its distribution does not ship."""
+    from packaging.version import InvalidVersion, Version
+
+    name = row["distribution"]
+    request = urllib.request.Request(
+        f"https://pypi.org/pypi/{name}/json", headers={"User-Agent": "heki-sentinel"}
+    )
+    try:
+        with urllib.request.urlopen(request) as response:
+            data = json.load(response)
+    except urllib.error.HTTPError as e:
+        return [f"{name} is not on PyPI: {e}"]
+    finals = []
+    for version, files in data["releases"].items():
+        try:
+            parsed = Version(version)
+        except InvalidVersion:
+            continue
+        if files and not parsed.is_prerelease and not any(f.get("yanked") for f in files):
+            finals.append((parsed, files))
+    if not finals:
+        return [f"{name} has no final release"]
+    version, files = max(finals, key=lambda vf: vf[0])
+    url = wheel_url(files)
+    if url is None:
+        return [f"{name} {version} has no wheel to read the modules from"]
+    with tempfile.TemporaryDirectory(prefix="heki-sentinel-") as tmp:
+        wheel = Path(tmp) / "package.whl"
+        download = urllib.request.Request(url, headers={"User-Agent": "heki-sentinel"})
+        with urllib.request.urlopen(download) as response:
+            wheel.write_bytes(response.read())
+        names = shipped_names(wheel)
+    return [f"{m} is not shipped by {name} {version}" for m in row["modules"] if not ships_module(names, m)]
+
+
+def load_provides() -> list[dict]:
+    rows: list[dict] = []
+    for path in sorted(KB_DIR.glob("*.toml")):
+        rows += tomllib.loads(path.read_text()).get("provides", [])
+    return rows
+
+
 def under(symbol: str, packages: list[str]) -> bool:
     return any(symbol == p or symbol.startswith(p + ".") for p in packages)
 
@@ -704,6 +789,16 @@ def main() -> int:
             for f in failures:
                 print(f"  {f}")
             failed += len(failures)
+    for row in load_provides():
+        name = row["distribution"]
+        if args.only and name != args.only:
+            continue
+        failures = check_provides(row)
+        status = "ok" if not failures else f"{len(failures)} failure(s)"
+        print(f"{name}: {len(row['modules'])} provided modules: {status}")
+        for f in failures:
+            print(f"  {f}")
+        failed += len(failures)
     return 1 if failed else 0
 
 
