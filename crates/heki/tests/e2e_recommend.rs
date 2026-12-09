@@ -177,8 +177,8 @@ fn reports_now_are_what_heki_check_shows_and_withholds() {
          \x20 OPT110        1      0  slowdown     100% (93-100%), n=50, 2026-12-04  32%        \
          no: slower code, not a bug\n\
          \x20 see the 3 report(s): heki check --extend-select EFF101,OPT101,OPT110\n\
-         \x20 No reports here: 39 rule(s); exact: EFF105, OPT103, OPT111, OPT120, OPT121, OPT130; \
-         experimental and exact: MUT101, MUT111; heki recommend --all names the 31 heuristic \
+         \x20 No reports here: 38 rule(s); exact: EFF105, OPT103, OPT111, OPT120, OPT121, OPT130; \
+         experimental and exact: MUT101, MUT111; heki recommend --all names the 30 heuristic \
          one(s)\n\
          \n\
          Rules the code already follows (contract candidates)\n\
@@ -770,8 +770,8 @@ fn rules_worth_enabling_follow_the_policy() {
         \x20 Optional (experimental, never in the block)\n\
         \x20 EFF110        1      -  bug          not measured                      -          no: experimental\n\
         \x20 see the 7 report(s): heki check --extend-select EFF101,EFF107,MUT106,MUT107,OPT101,OPT110,EFF110\n\
-        \x20 No reports here: 35 rule(s); exact: EFF105, OPT103, OPT111, OPT120, OPT121, OPT130; \
-        experimental and exact: MUT101, MUT111; heki recommend --all names the 27 heuristic one(s)"
+        \x20 No reports here: 34 rule(s); exact: EFF105, OPT103, OPT111, OPT120, OPT121, OPT130; \
+        experimental and exact: MUT101, MUT111; heki recommend --all names the 26 heuristic one(s)"
     );
     assert!(
         out.contains(
@@ -3180,7 +3180,7 @@ fn the_text_report_is_colored_as_heki_check_colors() {
         format!("\n\n{BOLD}Rules to turn on{RESET}\n"),
         format!("\n  {RULE_CODE}EFF101{RESET}        1      0  bug"),
         format!("\n  see the 3 report(s): {COMMAND}{check}{RESET}\n"),
-        format!("; {COMMAND}heki recommend --all{RESET} names the 31 heuristic one(s)\n"),
+        format!("; {COMMAND}heki recommend --all{RESET} names the 30 heuristic one(s)\n"),
         format!("\n\n{BOLD}Notes{RESET}\n"),
         format!("\n\n{BOLD}pyproject.toml: keys to add or change{RESET}\n"),
     ] {
