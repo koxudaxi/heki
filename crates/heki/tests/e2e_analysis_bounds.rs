@@ -2264,10 +2264,12 @@ fn returns_grouped_by_parameter_tests_down_a_long_phi_chain_stay_linear() {
 /// all inside one test of a flag, and a value it keeps otherwise: a return under more than
 /// `heki_effect::MAX_GIVEN_TESTS` tests is grouped by the tests of the outermost branches around
 /// it, found once per block. A call leaving the flag false takes only the kept value, and a call
-/// passing an open flag takes the new lists too.
+/// passing an open flag takes the new lists too. Each `if` returning leaves the next one nested
+/// in its fall-through, and the path facts of so deep a nest spend their budget.
 #[test]
 fn returns_past_the_given_tests_keep_the_outermost_down_a_long_chain() {
-    let found = check_linear(1_000, |n| {
+    let path_facts = "heki_effect::summary::Extractor::path_facts";
+    let found = check_past_budgets(1_000, &[path_facts], |n| {
         let mut lines = vec![
             "CACHE = {}".to_owned(),
             String::new(),
