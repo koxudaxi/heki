@@ -2032,6 +2032,17 @@ struct Step {
     /// The edit changes a fact callers read, though no diagnostic shows it: the server
     /// re-analyzes a caller's file (the opposite of `cutoff`).
     propagates: bool,
+    /// Files the edit does not touch whose reports read what it changes, though no diagnostic
+    /// shows it yet: the server checks each again and publishes it.
+    checks_again: &'static [&'static str],
+    /// `(file, premises)`: every premise `heki dump-open-premises` leaves open for the reports in
+    /// the file after the step, as `premise: cause`. The server shows no open premise, but the
+    /// tier it gives a report follows them once the rule is certified.
+    leaves_open: Option<(&'static str, &'static [&'static str])>,
+    /// The edit only moves where the facts of the edited file are in its text: the server moves
+    /// the reports of the rules over the whole index with them and judges those rules again in
+    /// no round (`shared_judgments` stays).
+    relocates: bool,
     /// `(function, parameters)`: the container parameters `heki inspect` says the function
     /// only reads after the step.
     only_reads: Option<(&'static str, &'static [&'static str])>,
@@ -2068,6 +2079,9 @@ impl Step {
             cutoff: false,
             contained: false,
             propagates: false,
+            checks_again: &[],
+            leaves_open: None,
+            relocates: false,
             only_reads: None,
             reads: None,
             registered: None,
@@ -2120,6 +2134,10 @@ impl Step {
         self.cutoff = true;
         self
     }
+    fn relocates(mut self) -> Self {
+        self.relocates = true;
+        self
+    }
 
     fn contained(mut self) -> Self {
         self.contained = true;
@@ -2128,6 +2146,16 @@ impl Step {
 
     fn propagates(mut self) -> Self {
         self.propagates = true;
+        self
+    }
+
+    fn checks_again(mut self, files: &'static [&'static str]) -> Self {
+        self.checks_again = files;
+        self
+    }
+
+    fn leaves_open(mut self, file: &'static str, premises: &'static [&'static str]) -> Self {
+        self.leaves_open = Some((file, premises));
         self
     }
 
@@ -9217,7 +9245,7 @@ fn steps_mut115() -> Vec<Step> {
 }
 
 /// `MUT202` through the summaries' changes below a parameter's items (`ELEMENTS_PATH`), handed on
-/// through a copy of a parameter (`ArgOrigin::param_copy`) across modules.
+/// through a copy of a parameter (`RareOrigin::param_copy`) across modules.
 fn steps_item_changes() -> Vec<Step> {
     vec![
         Step::new(
@@ -11845,6 +11873,115 @@ fn steps_blocking_chain() -> Vec<Step> {
     ]
 }
 
+/// Edits that only move where the facts of a file are in its text (comments, blank lines, a
+/// suppression comment): the server moves the reports of the rules over the whole index with
+/// them instead of judging those rules again, and the files whose reports show places in the
+/// edited one show them where they are now. A dict built in a set's order in `order_src.py` and
+/// written in `order_use.py` (`EFF112`, judged over the whole index), and a blocking call two
+/// modules below an `async def` (`EFF101`, whose chain enters each module on the way).
+fn steps_relocations() -> Vec<Step> {
+    let noted_src = format!("# builders\n{ORDER_SRC}");
+    let noted_use = format!("# writers\n{ORDER_USE}");
+    let suppressed = noted_use.replace("table(d)))\n", "table(d)))  # heki: ignore[EFF112]\n");
+    let body_note = ORDER_SRC.replace("    return", "    # the set's order\n    return");
+    // As many blank lines as the comment had bytes: no fact moves, every line below does.
+    let blank_lines = format!("{}{ORDER_SRC}", "\n".repeat("# builders\n".len()));
+    vec![
+        Step::new(
+            "a comment above the builder of a dict in a set's order",
+            vec![save("pkg/order_src.py", &noted_src)],
+        )
+        .present(&[("pkg/order_use.py", "EFF112")])
+        .relocates(),
+        Step::new(
+            "a comment above the writer of the dict",
+            vec![save("pkg/order_use.py", &noted_use)],
+        )
+        .reported("pkg/order_use.py", &[(9, "EFF112")])
+        .relocates(),
+        Step::new(
+            "the comment above the builder turns into blank lines of its length",
+            vec![save("pkg/order_src.py", &blank_lines)],
+        )
+        .present(&[("pkg/order_use.py", "EFF112")])
+        .relocates(),
+        Step::new(
+            "a comment in the builder's body",
+            vec![save("pkg/order_src.py", &body_note)],
+        )
+        .present(&[("pkg/order_use.py", "EFF112")])
+        .relocates(),
+        Step::new(
+            "a comment after the builder",
+            vec![save("pkg/order_src.py", &format!("{body_note}# done\n"))],
+        )
+        .present(&[("pkg/order_use.py", "EFF112")])
+        .relocates(),
+        Step::new(
+            "a suppression comment on the moved line of the write",
+            vec![save("pkg/order_use.py", &suppressed)],
+        )
+        .absent(&[("pkg/order_use.py", "EFF112")])
+        .relocates(),
+        Step::new(
+            "the suppression comment goes",
+            vec![save("pkg/order_use.py", &noted_use)],
+        )
+        .present(&[("pkg/order_use.py", "EFF112")])
+        .relocates(),
+        Step::new(
+            "the writer sorts the keys after the moves",
+            vec![save(
+                "pkg/order_use.py",
+                &format!("# writers\n{ORDER_USE_SORTED}"),
+            )],
+        )
+        .absent(&[("pkg/order_use.py", "EFF112")]),
+        Step::new(
+            "the writer stops sorting them",
+            vec![save("pkg/order_use.py", &noted_use)],
+        )
+        .present(&[("pkg/order_use.py", "EFF112")]),
+        Step::new(
+            "the builder and the writer are as they were",
+            vec![
+                save("pkg/order_src.py", ORDER_SRC),
+                save("pkg/order_use.py", ORDER_USE),
+            ],
+        )
+        .reported("pkg/order_use.py", &[(8, "EFF112")]),
+        Step::new(
+            "the helper two modules below the async def starts blocking",
+            vec![save("pkg/low.py", LOW_BLOCKING)],
+        )
+        .present(&[("pkg/top.py", "EFF101")]),
+        Step::new(
+            "a comment above the helper in the middle of the chain",
+            vec![save("pkg/mid.py", &format!("# helpers\n{MID}"))],
+        )
+        .present(&[("pkg/top.py", "EFF101")]),
+        Step::new(
+            "a comment above the blocking call at the end of the chain",
+            vec![save(
+                "pkg/low.py",
+                &format!("# network helpers\n{LOW_BLOCKING}"),
+            )],
+        )
+        .present(&[("pkg/top.py", "EFF101")])
+        .relocates(),
+        Step::new(
+            "the middle helper is as it was",
+            vec![save("pkg/mid.py", MID)],
+        )
+        .present(&[("pkg/top.py", "EFF101")]),
+        Step::new(
+            "the blocking call stops blocking below the moved lines",
+            vec![save("pkg/low.py", &format!("# network helpers\n{LOW}"))],
+        )
+        .absent(&[("pkg/top.py", "EFF101")]),
+    ]
+}
+
 const READS_LOW: &str = "def tally(values):\n    return len(values)\n";
 
 const READS_TOP: &str = "from pkg.reads.low import tally\n\n\ndef total(items: list[int]) -> int:\n    return tally(items)\n";
@@ -14346,6 +14483,26 @@ impl Session {
                 step.name
             );
         }
+        if let Some((file, expected)) = step.leaves_open {
+            let (code, json, err) = self.p.heki(&["dump-open-premises", "."]);
+            assert_eq!(code, 0, "step `{}`: {err}", step.name);
+            let dump: Value = serde_json::from_str(&json).unwrap();
+            let reports = dump["reports"].as_array().unwrap().iter();
+            let mut open: Vec<String> = (reports.filter(|r| r["path"] == file))
+                .flat_map(|r| r["open_premises"].as_array().unwrap())
+                .map(|o| {
+                    let text = |key: &str| o[key].as_str().unwrap().to_owned();
+                    format!("{}: {}", text("premise"), text("cause"))
+                })
+                .collect();
+            open.sort();
+            open.dedup();
+            assert_eq!(
+                open, expected,
+                "step `{}`: the premises left open in {file}",
+                step.name
+            );
+        }
         let mut out: Vec<String> = differences(&published(&self.lsp, &self.root), &reference)
             .into_iter()
             .map(|d| format!("step `{}`: {d}", step.name))
@@ -14487,9 +14644,24 @@ impl Session {
                 ));
             }
         }
+        let published_now: BTreeSet<&String> = self.lsp.publications[first..].iter().collect();
+        for file in step.checks_again {
+            if !published_now.contains(&self.uri(file)) {
+                out.push(format!(
+                    "step `{}`: {file} was not checked again: published {published_now:?}",
+                    step.name
+                ));
+            }
+        }
         if step.propagates && after["dependent_reanalyses"] == before["dependent_reanalyses"] {
             out.push(format!(
                 "step `{}`: no caller's file was re-analyzed: stats before {before}, after {after}",
+                step.name
+            ));
+        }
+        if step.relocates && after["shared_judgments"] != before["shared_judgments"] {
+            out.push(format!(
+                "step `{}`: the rules over the whole index were judged again: stats before {before}, after {after}",
                 step.name
             ));
         }
@@ -14670,6 +14842,7 @@ sessions!(editing, Session::start, {
     baseline_code_families: steps_baseline_code_families,
     initial_index: steps_initial_index,
     blocking_chain: steps_blocking_chain,
+    relocations: steps_relocations,
     property_getters: steps_property_getters,
     kept_values: steps_kept_values,
     guarded_effects: steps_guarded_effects,
@@ -16697,7 +16870,9 @@ const FAILING_A: &str = "import pkg.b\n\n\ndef helper_a():\n    return 1\n";
 /// another module storing the name, and a function that may load the cycle called before the
 /// import each take the report away, and undoing them brings it back. A handler of a missing
 /// module takes nothing of it, and neither does a switch of every import to a lazy one, which
-/// leaves the report's premise "No dynamic loading" open.
+/// leaves the report's premise "No dynamic loading" open. An import by the package of a module
+/// the project's files lack leaves "Nothing else loads the cycle" open until the file appears,
+/// or until the package imports the cycle first: each edit checks the report's file again.
 #[test]
 fn lsp_diagnostics_equal_a_full_check_through_circular_imports() {
     let files = vec![
@@ -16822,6 +16997,102 @@ fn lsp_diagnostics_equal_a_full_check_through_circular_imports() {
         .present(&[("pkg/b.py", "IMP102")]),
         Step::new("the switch goes", vec![save("pkg/__init__.py", "")])
             .present(&[("pkg/b.py", "IMP102")]),
+        Step::new(
+            "the package imports a module the project's files lack",
+            vec![save("pkg/__init__.py", "from pkg import _speedups\n")],
+        )
+        .present(&[("pkg/b.py", "IMP102")])
+        .leaves_open("pkg/b.py", &[NOT_PACKAGE_CODE, UNSEEN_MODULE])
+        .checks_again(&["pkg/b.py"]),
+        Step::new(
+            "the module's file appears",
+            vec![Action::Create("pkg/_speedups.py", "FAST = 1\n".to_owned())],
+        )
+        .present(&[("pkg/b.py", "IMP102")])
+        .leaves_open("pkg/b.py", &[NOT_PACKAGE_CODE])
+        .checks_again(&["pkg/b.py"]),
+        Step::new(
+            "the module's file is deleted",
+            vec![Action::Delete("pkg/_speedups.py")],
+        )
+        .present(&[("pkg/b.py", "IMP102")])
+        .leaves_open("pkg/b.py", &[NOT_PACKAGE_CODE, UNSEEN_MODULE])
+        .checks_again(&["pkg/b.py"]),
+        Step::new(
+            "the package imports the cycle first, whose import fails before the other",
+            vec![save(
+                "pkg/__init__.py",
+                "import pkg.a\nfrom pkg import _speedups\n",
+            )],
+        )
+        .present(&[("pkg/b.py", "IMP102")])
+        .leaves_open("pkg/b.py", &[NOT_PACKAGE_CODE])
+        .checks_again(&["pkg/b.py"]),
+        Step::new(
+            "the package imports nothing again",
+            vec![save("pkg/__init__.py", "")],
+        )
+        .present(&[("pkg/b.py", "IMP102")])
+        .leaves_open("pkg/b.py", &[NOT_PACKAGE_CODE]),
+    ];
+    run_steps(s, &steps);
+}
+
+const NOT_PACKAGE_CODE: &str = "Installed names: not-package-code";
+const UNSEEN_MODULE: &str = "Nothing else loads the cycle: unseen-module";
+const NOT_SPELLED: &str = "Spelled names: not-spelled";
+
+/// In a project without packaging metadata, `IMP102` takes the names of the modules from the
+/// project's own imports: an absolute import of the package in another file fixes them, and an
+/// import of one of its modules by a shorter name gives the file a second one. Each edit checks
+/// the report's file again.
+#[test]
+fn lsp_diagnostics_equal_a_full_check_through_application_module_names() {
+    let files = vec![
+        ("pkg/__init__.py", String::new()),
+        (
+            "pkg/a.py",
+            "from .b import helper_b\n\n\ndef helper_a():\n    return 1\n".to_owned(),
+        ),
+        (
+            "pkg/b.py",
+            "def helper_b():\n    return 2\n\n\nfrom .a import helper_a\n".to_owned(),
+        ),
+    ];
+    let config = "[tool.heki.lint]\nselect = [\"IMP102\"]\n";
+    let s = Session::start_with("lsp_oracle_application_names", config, files, false);
+    let steps = [
+        Step::new(
+            "the package's modules import each other by relative names",
+            Vec::new(),
+        )
+        .present(&[("pkg/b.py", "IMP102")])
+        .leaves_open("pkg/b.py", &[NOT_SPELLED]),
+        Step::new(
+            "a script imports the package by its name",
+            vec![Action::Create("main.py", "from pkg import a\n".to_owned())],
+        )
+        .present(&[("pkg/b.py", "IMP102")])
+        .leaves_open("pkg/b.py", &[])
+        .checks_again(&["pkg/b.py"]),
+        Step::new(
+            "a script in the package imports a neighbour by its short name",
+            vec![Action::Create("pkg/run.py", "import b\n".to_owned())],
+        )
+        .present(&[("pkg/b.py", "IMP102")])
+        .leaves_open("pkg/b.py", &[NOT_SPELLED])
+        .checks_again(&["pkg/b.py"]),
+        Step::new("that script is deleted", vec![Action::Delete("pkg/run.py")])
+            .present(&[("pkg/b.py", "IMP102")])
+            .leaves_open("pkg/b.py", &[])
+            .checks_again(&["pkg/b.py"]),
+        Step::new(
+            "the script importing the package is deleted",
+            vec![Action::Delete("main.py")],
+        )
+        .present(&[("pkg/b.py", "IMP102")])
+        .leaves_open("pkg/b.py", &[NOT_SPELLED])
+        .checks_again(&["pkg/b.py"]),
     ];
     run_steps(s, &steps);
 }
@@ -16840,7 +17111,10 @@ const DEPENDENCIES_CONFIG: &str = "[project]\nname = \"pkg\"\ndependencies = [\"
 /// dependencies the build backend computes take every report away.
 /// `IMP104` follows the module an import names, which a deleted file no longer is, and keeps
 /// its report when the package switches every import to a lazy one, which leaves its premise
-/// "No dynamic loading" open.
+/// "No dynamic loading" open. That premise reads every module of the package: a switch in a
+/// module nothing imports checks the report's file again. The build decides which modules
+/// ship: with `namespaces = false`, setuptools finds `tests` only while it has an
+/// `__init__.py`, Hatch ships the `packages` it lists, and Flit the module it names.
 #[test]
 fn lsp_diagnostics_equal_a_full_check_through_dependencies_at_import_time() {
     let files = vec![
@@ -17003,8 +17277,94 @@ fn lsp_diagnostics_equal_a_full_check_through_dependencies_at_import_time() {
             vec![save("pkg/__init__.py", "from pkg import cache, clock\n")],
         )
         .present(&[("pkg/clock.py", "IMP104")]),
+        Step::new(
+            "a package module nothing imports appears",
+            vec![Action::Create("pkg/modes.py", "import sys\n".to_owned())],
+        )
+        .present(&[("pkg/clock.py", "IMP104")]),
+        Step::new(
+            "it switches every import to a lazy one",
+            vec![save(
+                "pkg/modes.py",
+                "import sys\n\nsys.set_lazy_imports(\"all\")\n",
+            )],
+        )
+        .present(&[("pkg/clock.py", "IMP104")])
+        .checks_again(&["pkg/clock.py"]),
+        Step::new(
+            "its switch goes",
+            vec![save("pkg/modes.py", "import sys\n")],
+        )
+        .present(&[("pkg/clock.py", "IMP104")])
+        .checks_again(&["pkg/clock.py"]),
+        Step::new(
+            "setuptools finds the packages, `tests` by its `__init__.py`",
+            vec![Action::Configure(format!(
+                "{DEPENDENCIES_CONFIG}\n[tool.setuptools.packages.find]\nnamespaces = false\n"
+            ))],
+        )
+        .absent(&[("pkg/clock.py", "IMP104")]),
+        Step::new(
+            "the `__init__.py` of `tests` is deleted",
+            vec![Action::Delete("tests/__init__.py")],
+        )
+        .present(&[("pkg/clock.py", "IMP104")]),
+        Step::new(
+            "it is back",
+            vec![Action::Create("tests/__init__.py", String::new())],
+        )
+        .absent(&[("pkg/clock.py", "IMP104")]),
+        Step::new(
+            "Hatch builds the package and `tests`",
+            vec![Action::Configure(dependencies_built_by(
+                "hatchling.build",
+                "[tool.hatch.build]\npackages = [\"pkg\", \"tests\"]\n",
+            ))],
+        )
+        .absent(&[("pkg/clock.py", "IMP104")]),
+        Step::new(
+            "Hatch's packages leave `tests` out",
+            vec![Action::Configure(dependencies_built_by(
+                "hatchling.build",
+                "[tool.hatch.build]\npackages = [\"pkg\"]\n",
+            ))],
+        )
+        .present(&[("pkg/clock.py", "IMP104")]),
+        Step::new(
+            "Flit builds a project named apart from its package",
+            vec![Action::Configure(
+                dependencies_built_by("flit_core.buildapi", "").replace(PKG_NAME, ACME_NAME),
+            )],
+        )
+        .absent(&[("pkg/clock.py", "IMP104")]),
+        Step::new(
+            "Flit's module names the package",
+            vec![Action::Configure(
+                dependencies_built_by(
+                    "flit_core.buildapi",
+                    "[tool.flit.module]\nname = \"pkg\"\n",
+                )
+                .replace(PKG_NAME, ACME_NAME),
+            )],
+        )
+        .present(&[("pkg/clock.py", "IMP104")]),
+        Step::new(
+            "the first configuration is back",
+            vec![Action::Configure(DEPENDENCIES_CONFIG.to_owned())],
+        )
+        .present(&[("pkg/clock.py", "IMP104")]),
     ];
     run_steps(s, &steps);
+}
+
+const PKG_NAME: &str = "name = \"pkg\"\ndependencies";
+const ACME_NAME: &str = "name = \"acme\"\ndependencies";
+
+/// [`DEPENDENCIES_CONFIG`] for the build backend `backend`, with its `settings`.
+fn dependencies_built_by(backend: &str, settings: &str) -> String {
+    format!(
+        "{DEPENDENCIES_CONFIG}\n[build-system]\nrequires = [\"backend\"]\nbuild-backend = \"{backend}\"\n{settings}"
+    )
 }
 
 // ---------------------------------------------- what contracts cannot attribute across modules

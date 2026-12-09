@@ -425,6 +425,51 @@ fn a_pylint_range_in_a_block_of_the_module_body_ends_with_the_block() {
     assert_eq!(shown, [("pkg/below.py".to_owned(), 3)]);
 }
 
+/// pylint ends a range of a message about lines, such as `line-too-long`, with the statement
+/// holding the comment, an `except` clause or a `case` (the innermost node of Python's `ast`),
+/// and one about nodes with the block. A pragma naming both reaches as far as either. A comment
+/// below the last statement of a block is not in it, and its range runs on. Each comment is
+/// what pylint 4.1.5 does with a long line or an unresolved import in the definition.
+#[test]
+fn a_pylint_range_of_a_message_about_lines_ends_with_its_statement() {
+    // `hidden` keeps `line-too-long` off: reported.
+    let statement = "import sys\n\nif sys.platform == \"win32\":\n    # pylint: disable=line-too-long\n    pass\nelse:\n\n    def hidden():\n        return 1\n";
+    // `load` reports a long line: not reported.
+    let handler = "try:\n    import fastjson as json\nexcept ImportError:\n    # pylint: disable=line-too-long\n    json = None\nelse:\n\n    def load(text):\n        return json.loads(text)\n";
+    // `read` reports both messages: not reported.
+    let mixed = "import sys\n\nif sys.platform == \"win32\":\n    # pylint: disable=line-too-long,import-error\n    import winreg\n    # pylint: enable=line-too-long\nelse:\n\n    def read():\n        import winreg\n        return winreg\n";
+    // `read` keeps `import-error` off: reported.
+    let trailing = "import sys\n\nif sys.platform == \"win32\":\n    import winreg\n    # pylint: disable=import-error\n\n\ndef read():\n    return winreg\n";
+    let lint = "[tool.heki.lint.inline-suppressions]\ndeny = [\"pylint\"]\n\n[[tool.heki.lint.inline-suppressions.allow]]\ntools = [\"pylint\"]\nscopes = [\"pkg.statement:<module>\", \"pkg.handler:<module>\", \"pkg.mixed:<module>\", \"pkg.trailing:<module>\"]\n";
+    let p = project(
+        "inline_pylint_line_messages",
+        lint,
+        &[
+            ("pkg/statement.py", statement),
+            ("pkg/handler.py", handler),
+            ("pkg/mixed.py", mixed),
+            ("pkg/trailing.py", trailing),
+        ],
+    );
+    let shown: Vec<(String, u64, String)> = (reports(&p).iter())
+        .map(|d| {
+            (
+                d["path"].as_str().unwrap().to_owned(),
+                d["line"].as_u64().unwrap(),
+                d["target"].as_str().unwrap().to_owned(),
+            )
+        })
+        .collect();
+    let at = |path: &str, line, target: &str| (format!("pkg/{path}.py"), line, target.to_owned());
+    assert_eq!(
+        shown,
+        [
+            at("statement", 4, "# pylint: disable=line-too-long"),
+            at("trailing", 5, "# pylint: disable=import-error"),
+        ]
+    );
+}
+
 /// pylint applies the actions of one pragma in order: `enable=all` before a `disable` closes
 /// nothing that is open after it, and after it closes the range it just opened.
 #[test]

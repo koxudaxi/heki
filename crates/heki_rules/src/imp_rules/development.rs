@@ -13,18 +13,72 @@
 //! switches its imports to lazy ones (premise "No dynamic loading").
 
 use super::when_text;
-use crate::{CheckContext, premises};
+use crate::{CheckContext, ProjectLayout, RuleSelection, premises};
 use heki_diagnostics::{Certainty, Diagnostic, OpenRecord};
+use heki_effect::ProjectIndex;
 use heki_effect::code_kind::{CodeKind, is_test_module};
-use heki_effect::imports::{ImportFailure, ImportGraph, ModuleRef, Timing};
-use heki_effect::resolver::Distribution;
+use heki_effect::imports::{ImportFailure, ImportGraph, ImportSite, ModuleRef, Target, Timing};
+use heki_effect::resolver::{Distribution, ProjectDecls};
+use heki_env::HekiConfig;
 use heki_ir::walk::Answer;
 use rustc_hash::FxHashSet;
 use std::cell::OnceCell;
+use std::path::PathBuf;
+
+const CODE: &str = "IMP104";
+
+/// The project module of development code that the import `site` of a package module loads,
+/// when the import runs and no handler gives the package a fallback; `kind` is the kind of code
+/// of a project module.
+fn development_import(
+    site: &ImportSite,
+    target: &Target,
+    kind: impl Fn(u32) -> CodeKind,
+) -> Option<u32> {
+    // An open timing is a module-level import heki cannot place between loading the module and
+    // the first use of its name, and runs at one of them.
+    let runs = site.timing != Answer::Known(Timing::TypeChecking);
+    // A handler taking the missing module gives the package a fallback.
+    let falls_back = site.handles(ImportFailure::MissingModule);
+    let d = (target.certain())
+        .and_then(ModuleRef::project)
+        .filter(|_| runs && !falls_back)?;
+    (kind(d) == CodeKind::Development).then_some(d)
+}
+
+/// The files `IMP104` may report in, read off the whole project's imports: the package modules
+/// importing development code ([`development_import`]). The tier of a report reads whether any
+/// module of the package loads modules dynamically, which every module's imports decide. An
+/// import only a script runs (`if __name__ == "__main__":`) counts too: the index does not tell
+/// it, and its file is checked again for no report.
+pub fn development_import_files(
+    selection: &RuleSelection,
+    config: &HekiConfig,
+    layout: ProjectLayout<'_>,
+    index: &ProjectIndex,
+    decls: &ProjectDecls,
+) -> Vec<PathBuf> {
+    if !selection.is_enabled(CODE) {
+        return Vec::new();
+    }
+    let graph = ImportGraph::build(index.files.values(), decls);
+    let kind = |m: u32| {
+        let module = graph.name(ModuleRef::Project(m));
+        layout.code_kind(graph.path(m), module, config, decls)
+    };
+    let imports_development = |m: u32| {
+        (graph.sites(m).into_iter().flatten())
+            .any(|(site, target)| development_import(site, target, kind).is_some())
+    };
+    (0..graph.module_count())
+        .filter(|&m| kind(m) == CodeKind::Package && imports_development(m))
+        .map(|m| graph.path(m).to_path_buf())
+        .collect()
+}
 
 /// `IMP104`: the imports of development code that the checked package modules make.
 pub(crate) fn imp104(cx: &CheckContext<'_>, out: &mut Vec<Diagnostic>) {
-    if !cx.selection.is_enabled("IMP104") || cx.units.is_empty() {
+    if !cx.selection.is_enabled(CODE) || cx.units.is_empty() {
         return;
     }
     let checked: FxHashSet<&str> = (cx.units.iter())
@@ -61,24 +115,18 @@ pub(crate) fn imp104(cx: &CheckContext<'_>, out: &mut Vec<Diagnostic>) {
     });
     for (unit, module, m) in packages {
         let mut reported: FxHashSet<(&str, u32)> = FxHashSet::default();
+        let kind = |d: u32| cx.code_kind(graph.path(d), graph.name(ModuleRef::Project(d)));
         for (site, target) in graph.sites(m).into_iter().flatten() {
-            // An open timing is a module-level import heki cannot place between loading the
-            // module and the first use of its name, and runs at one of them.
-            let runs = site.timing != Answer::Known(Timing::TypeChecking);
-            // A handler taking the missing module gives the package a fallback.
-            let falls_back = site.handles(ImportFailure::MissingModule);
-            let script_only = unit.input.semantic.in_main_guard(site.span.start);
-            let Some(ModuleRef::Project(d)) =
-                (target.certain()).filter(|_| runs && !falls_back && !script_only)
-            else {
-                continue;
-            };
-            let (imported, path) = (graph.name(ModuleRef::Project(d)), graph.path(d));
-            if cx.code_kind(path, imported) != CodeKind::Development
-                || !reported.insert((site.qualname.as_str(), d))
-            {
+            if unit.input.semantic.in_main_guard(site.span.start) {
                 continue;
             }
+            let Some(d) = development_import(site, target, kind) else {
+                continue;
+            };
+            if !reported.insert((site.qualname.as_str(), d)) {
+                continue;
+            }
+            let (imported, path) = (graph.name(ModuleRef::Project(d)), graph.path(d));
             let rel = cx.rel_path(path);
             let found = (cx.config.declared.as_ref()).is_some_and(|d| d.packages_find.is_some());
             let place = if is_test_module(&rel, &cx.config.test_files) {
@@ -98,7 +146,7 @@ pub(crate) fn imp104(cx: &CheckContext<'_>, out: &mut Vec<Diagnostic>) {
                 from tests and development scripts";
             if let Some(d) = cx.emit(
                 out,
-                "IMP104",
+                CODE,
                 unit,
                 site.span,
                 &site.qualname,
@@ -110,7 +158,7 @@ pub(crate) fn imp104(cx: &CheckContext<'_>, out: &mut Vec<Diagnostic>) {
                 let on_load = site.always_imports_leaving(ImportFailure::MissingModule);
                 let others_established = on_load && build.is_none();
                 let dynamic = (others_established || cx.open_premises) && loads_dynamically();
-                let tier = premises::tier("IMP104", others_established && !dynamic);
+                let tier = premises::tier(CODE, others_established && !dynamic);
                 d.certainty = tier.at_most(d.certainty);
                 if cx.open_premises && tier == Certainty::Heuristic {
                     let build =

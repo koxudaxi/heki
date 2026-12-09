@@ -16,6 +16,7 @@ pub use cycles::import_cycle_files;
 pub(crate) use cycles::{ClosedCycles, imp101};
 pub use dependencies::dependency_report_files;
 pub(crate) use dependencies::imp302;
+pub use development::development_import_files;
 pub(crate) use development::imp104;
 pub(crate) use lazy_listing::imp105_imp106;
 

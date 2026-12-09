@@ -170,6 +170,16 @@ pub struct ParsedModule {
     parsed: ruff_python_parser::Parsed<ruff_python_ast::ModModule>,
 }
 
+/// A compound statement or a clause of one ([`ParsedModule::module_blocks`]).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct ModuleBlock {
+    pub span: Span,
+    /// Python's `ast` has a node for the block: a statement, an `except` clause, or a `case`. The
+    /// other clauses are lists of statements in the node of their statement, and an `elif` opens
+    /// an `if` nested in it that ends where it ends.
+    pub node: bool,
+}
+
 /// Dropping a tree as it is recurses once per level, past a thread's stack for a chain of
 /// thousands of operators. The tree is taken apart instead: each statement, expression, and
 /// pattern is detached from its parent, and dropped once its own children are detached, so
@@ -278,56 +288,62 @@ impl ParsedModule {
     /// statement. An `else` of a loop or a `try` and a `finally` have no node of their own and
     /// start at the end of the clause before them. A comment between two clauses is in the
     /// statement and in neither clause.
-    pub fn module_blocks(&self) -> Vec<Span> {
+    pub fn module_blocks(&self) -> Vec<ModuleBlock> {
         use ruff_python_ast::{ExceptHandler, Stmt};
         let mut out = Vec::new();
         let mut suites: Vec<&[Stmt]> = vec![self.suite()];
         while let Some(suite) = suites.pop() {
             for stmt in suite {
-                // Each clause of `stmt` with what opens it, in order: `None` for a clause that
-                // starts where the one before it ends.
-                let mut clauses: Vec<(Option<TextSize>, &[Stmt])> = Vec::new();
+                // Each clause of `stmt` with what opens it, in order (`None` for a clause that
+                // starts where the one before it ends), and whether it is a node.
+                let mut clauses: Vec<(Option<TextSize>, &[Stmt], bool)> = Vec::new();
                 match stmt {
                     Stmt::If(s) => {
-                        clauses.push((Some(s.start()), &s.body));
+                        clauses.push((Some(s.start()), &s.body, false));
                         let branches = s.elif_else_clauses.iter();
-                        clauses.extend(branches.map(|c| (Some(c.start()), &c.body[..])));
+                        clauses.extend(branches.map(|c| (Some(c.start()), &c.body[..], false)));
                     }
-                    Stmt::For(s) => {
-                        clauses.extend([(Some(s.start()), &s.body[..]), (None, &s.orelse[..])])
-                    }
-                    Stmt::While(s) => {
-                        clauses.extend([(Some(s.start()), &s.body[..]), (None, &s.orelse[..])]);
-                    }
-                    Stmt::With(s) => clauses.push((Some(s.start()), &s.body)),
+                    Stmt::For(s) => clauses.extend([
+                        (Some(s.start()), &s.body[..], false),
+                        (None, &s.orelse[..], false),
+                    ]),
+                    Stmt::While(s) => clauses.extend([
+                        (Some(s.start()), &s.body[..], false),
+                        (None, &s.orelse[..], false),
+                    ]),
+                    Stmt::With(s) => clauses.push((Some(s.start()), &s.body, false)),
                     Stmt::Try(s) => {
-                        clauses.push((Some(s.start()), &s.body));
+                        clauses.push((Some(s.start()), &s.body, false));
                         for ExceptHandler::ExceptHandler(h) in &s.handlers {
-                            clauses.push((Some(h.start()), &h.body));
+                            clauses.push((Some(h.start()), &h.body, true));
                         }
-                        clauses.extend([(None, &s.orelse[..]), (None, &s.finalbody[..])]);
+                        clauses.extend([
+                            (None, &s.orelse[..], false),
+                            (None, &s.finalbody[..], false),
+                        ]);
                     }
                     Stmt::Match(s) => {
-                        clauses.extend(s.cases.iter().map(|c| (Some(c.start()), &c.body[..])));
+                        clauses
+                            .extend(s.cases.iter().map(|c| (Some(c.start()), &c.body[..], true)));
                     }
                     _ => {}
                 }
                 if !clauses.is_empty() {
-                    out.push(Span::from(stmt.range()));
+                    let span = Span::from(stmt.range());
+                    out.push(ModuleBlock { span, node: true });
                 }
                 let mut before = stmt.start();
-                for (opens, body) in clauses {
+                for (opens, body, node) in clauses {
                     let Some(last) = body.last() else { continue };
-                    out.push(Span::from(TextRange::new(
-                        opens.unwrap_or(before),
-                        last.end(),
-                    )));
+                    let span = Span::from(TextRange::new(opens.unwrap_or(before), last.end()));
+                    out.push(ModuleBlock { span, node });
                     before = last.end();
                     suites.push(body);
                 }
             }
         }
-        out.sort_unstable_by_key(|b| (b.start, std::cmp::Reverse(b.end)));
+        // A statement before a clause with the same span, which it holds.
+        out.sort_unstable_by_key(|b| (b.span.start, std::cmp::Reverse(b.span.end), !b.node));
         out
     }
 

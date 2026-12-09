@@ -1994,11 +1994,48 @@ def many(items, q=False, p0=False, p1=False, p2=False, p3=False, p4=False, p5=Fa
     if p8:
         x = []
     return x
+
+
+CONFIGS = {}
+
+
+def load(name):
+    return {"name": name}
+
+
+def config(name, fresh=False):
+    if fresh:
+        if name == "a":
+            return load(name)
+        elif name == "b":
+            return load(name)
+        elif name == "c":
+            return load(name)
+        elif name == "d":
+            return load(name)
+    if name not in CONFIGS:
+        CONFIGS[name] = load(name)
+    return CONFIGS[name]
+
+
+def config_or_empty(name, fresh=False):
+    if fresh:
+        if name == "a":
+            return load(name)
+        elif name == "b":
+            return load(name)
+        elif name == "c":
+            return load(name)
+        elif name == "d":
+            return load(name)
+        else:
+            return {}
+    return CONFIGS[name]
 "#;
 
 /// Calls of [`DECIDED_CALLEES`] in another module: arguments that rule out the borrowed return, and
 /// arguments that leave it.
-const DECIDED_CALLERS: &str = r#"from pkg.callees import Base, Objects, Plain, choose, deep, ensure, fill, lookup, many, normalized, pick, pick_mixed, reloaded
+const DECIDED_CALLERS: &str = r#"from pkg.callees import Base, Objects, Plain, choose, config, config_or_empty, deep, ensure, fill, lookup, many, normalized, pick, pick_mixed, reloaded
 
 
 def keyword(items):
@@ -2116,6 +2153,30 @@ def past_the_ways(items):
     out = many(items)
     out.append(1)
     return out
+
+
+def innermost_past_the_tests(items):
+    out = deep(items, a=True, b=True, c=True, d=True)
+    out.append(1)
+    return out
+
+
+def outer_test_decided():
+    opts = config("e")
+    opts["debug"] = True
+    return opts
+
+
+def outer_test_decided_past_a_chain():
+    opts = config_or_empty("e")
+    opts["debug"] = True
+    return opts
+
+
+def only_inner_tests_decided():
+    opts = config("e", fresh=True)
+    opts["debug"] = True
+    return opts
 "#;
 
 /// A test of a callee's parameter that the call's argument decides against rules out the return
@@ -2124,8 +2185,11 @@ def past_the_ways(items):
 /// returning such a call, every override of a method, and an `isinstance` test of an argument
 /// the caller types by a call's annotation. An argument heki cannot tell, one that
 /// leaves both kinds of return, a parameter the callee rebinds before testing it, a wrapper
-/// handing its own parameter on, and an override borrowing under the test are still reported, and
-/// so are returns behind more tests, or in more groups by their tests, than a summary keeps.
+/// handing its own parameter on, and an override borrowing under the test are still reported.
+/// A return behind more tests than a summary keeps is ruled out by the outermost ones (`if
+/// fresh:` around a chain of comparisons with literals, to its last `elif` or its `else`), and
+/// still reported where only the tests past them decide against it. So are returns in more
+/// groups by their tests than a summary keeps.
 #[test]
 fn mut112_drops_a_callee_return_that_the_arguments_rule_out() {
     let p = Project::new("mut112_call_arguments");
@@ -2143,8 +2207,9 @@ fn mut112_drops_a_callee_return_that_the_arguments_rule_out() {
             d(f, 83, "rebound_in_the_callee", "out"),
             d(f, 93, "wrapped_open", "out"),
             d(f, 99, "an_override_borrowing", "out"),
-            d(f, 111, "past_the_tests", "out"),
             d(f, 117, "past_the_ways", "out"),
+            d(f, 123, "innermost_past_the_tests", "out"),
+            d(f, 141, "only_inner_tests_decided", "opts"),
         ],
         "{diags:#?}"
     );

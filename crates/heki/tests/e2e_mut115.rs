@@ -1658,6 +1658,14 @@ class Bag:
         pass
 
 
+class Grid:
+    def __init__(self) -> None:
+        self.cells: dict[int, int] = {}
+
+    def __setitem__(self, key: int, value: int) -> None:
+        self.cells[key] = value
+
+
 class Holder:
     def __init__(self) -> None:
         self.options: dict[str, list[str]] = {}
@@ -1808,6 +1816,11 @@ def deleted(tree: dict[str, dict[str, int]]) -> None:
 def bagged(bags: dict[str, Bag]) -> None:
     copied = bags.copy()
     copied["a"].append(1)
+
+
+def gridded(grids: dict[str, Grid]) -> None:
+    copied = grids.copy()
+    copied["a"][0] = 1
 
 
 def undone(boxes: dict[str, Box]) -> None:
@@ -1968,6 +1981,8 @@ fn mut115_reads_every_form_of_copy_load_use_and_change() {
         ("untyped_items", false),
         ("deleted", true),
         // `bagged`: `Bag.append` is every implementation the call runs, and it changes nothing.
+        // An item store on an instance runs its class's `__setitem__`.
+        ("gridded", false),
         ("undone", true),
         ("nested_holder", true),
         ("augmented_attr", true),
