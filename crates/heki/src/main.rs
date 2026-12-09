@@ -188,8 +188,9 @@ enum Commands {
     #[command(after_long_help = help::RECOMMEND.render())]
     Recommend(RecommendArgs),
     /// Set up heki in a repository: a configuration file with the keys `heki recommend`
-    /// proposes commented out, a Ratchet baseline, and the coding agents' skill and instructions,
-    /// from a few questions or the options.
+    /// proposes commented out, or on request the contracts the code keeps with high confidence
+    /// enabled, a Ratchet baseline, and the coding agents' skill and instructions, from a few
+    /// questions or the options.
     #[command(after_long_help = help::INIT.render())]
     Init(InitArgs),
     /// The Python environment library types are read from (`[tool.heki.library-types]`).
@@ -642,8 +643,8 @@ struct RecommendArgs {
 #[derive(Debug, Args)]
 struct InitArgs {
     /// Take the default answer of every question the options leave open, without asking:
-    /// `heki.toml` and a baseline when `heki check` reports something; the coding agents only
-    /// as `--skill` and `--agents-md` say.
+    /// `heki.toml` and a baseline when `heki check` reports something, the contracts commented
+    /// out, and the coding agents only as `--skill` and `--agents-md` say.
     #[arg(short, long)]
     yes: bool,
     /// Where the configuration goes: `heki.toml`, or the `[tool.heki]` table of `pyproject.toml`
@@ -658,6 +659,19 @@ struct InitArgs {
     /// Do not run `heki recommend`, which takes longer than `heki check` on a large project.
     #[arg(long, overrides_with = "recommend")]
     no_recommend: bool,
+    /// Experimental: `high` writes the contracts `heki recommend` finds the code keeps with high
+    /// confidence enabled, with their `message` and `fail = true`, so that `heki check` fails on
+    /// a change that breaks one, and the other keys commented out. When `heki recommend` names
+    /// them under source roots it proposes, `src` is enabled with them, and the baseline is of
+    /// what `heki check` reports with it. `commented` (the default answer) comments them out too.
+    /// Without it, `heki init` asks when there are such contracts.
+    #[arg(
+        long,
+        value_enum,
+        value_name = "WHICH",
+        conflicts_with = "no_recommend"
+    )]
+    contracts: Option<InitContracts>,
     /// When `heki check` reports something now, record it in the Ratchet baseline
     /// `heki-baseline.toml` and set `baseline`, so that only new reports fail.
     #[arg(long, overrides_with = "no_baseline")]
@@ -938,6 +952,13 @@ struct SkillInstallArgs {
 enum SkillAgent {
     ClaudeCode,
     Codex,
+}
+
+/// How `heki init` writes the contracts `heki recommend` keeps with high confidence.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, ValueEnum)]
+enum InitContracts {
+    Commented,
+    High,
 }
 
 #[derive(Debug, Clone, Copy, ValueEnum)]

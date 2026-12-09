@@ -11,6 +11,7 @@ heki is pre-1.0, and any release can change what it reports, its options, and it
 | ID | Kind | Target | Since | Tracking |
 | -- | ---- | ------ | ----- | -------- |
 | `cli-option.generate-prompt` | cli-option | `heki check --generate-prompt` | 0.2.2 | - |
+| `cli-option.init-contracts` | cli-option | `heki init --contracts` | 0.27.0 | - |
 | `command.inspect` | command | `heki inspect` | 0.2.1 | - |
 | `command.recommend` | command | `heki recommend` | 0.2.2 | - |
 | `command.skill` | command | `heki skill` | 0.2.5 | - |
@@ -38,6 +39,14 @@ heki is pre-1.0, and any release can change what it reports, its options, and it
 - **Since:** 0.2.2
 
 What the prompt holds and how it says it can still change as it is tried with models, and so can its JSON object, whose schema `heki check --output-format-json-schema generate-prompt` prints; the object's `version` changes when a field is removed or changes meaning.
+
+## `cli-option.init-contracts`
+
+- **Kind:** cli-option
+- **Target:** `heki init --contracts`
+- **Since:** 0.27.0
+
+The contracts it enables are those `heki recommend`, which is experimental, keeps with high confidence: which contracts it proposes and when it is sure of one can still change.
 
 ## `command.inspect`
 
