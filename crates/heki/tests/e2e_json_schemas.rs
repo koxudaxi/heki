@@ -432,6 +432,11 @@ fn the_configuration_schema_names_the_default_of_every_key() {
     let lint = &schema["properties"]["lint"]["properties"];
     assert_eq!(lint["fail-on"]["default"], json!("error"));
     assert_eq!(lint["relax-async-in-tests"]["default"], json!(true));
+    let inline = &lint["inline-suppressions"];
+    assert_eq!(inline["default"], json!("allow"));
+    let table = &inline["anyOf"][1]["properties"];
+    assert_eq!(table["deny"]["default"], json!("all"));
+    assert_eq!(table["allow"]["default"], json!([]));
     assert!(lint.get("preview").is_none());
     assert_eq!(
         schema["properties"]["cache-dir"]["default"],
@@ -490,11 +495,50 @@ fn the_configuration_schema_accepts_what_heki_reads_and_rejects_what_it_refuses(
             "target-version = \"py399\"\n",
             "a version heki does not check",
         ),
+        (
+            "[lint.inline-suppressions]\ndeny = [\"linterz\"]\n",
+            "a tool that does not exist",
+        ),
+        (
+            "[lint.inline-suppressions]\ndeny = \"linters\"\n",
+            "a group as one word",
+        ),
+        (
+            "[[lint.inline-suppressions.allow]]\nscopes = [\"pkg\"]\n",
+            "an allow table without tools",
+        ),
+        (
+            "[[lint.inline-suppressions.allow]]\ntools = [\"ruff\"]\ncode = [\"E501\"]\n",
+            "a misspelled key of an allow table",
+        ),
+        (
+            "[lint]\ninline-suppressions = \"deny\"\n",
+            "a word the key does not take",
+        ),
+        (
+            "[lint]\ninline-suppressions = 1\n",
+            "a number for a word or a table",
+        ),
+        (
+            "[[lint.inline-suppressions.allow]]\ntools = []\n",
+            "an allow table that names no tool",
+        ),
+        (
+            "[[lint.inline-suppressions.allow]]\ntools = [\"ruff\"]\nscopes = []\n",
+            "an allow table that names no scope",
+        ),
+        (
+            "[[lint.inline-suppressions.allow]]\ntools = [\"ruff\"]\ncodes = []\n",
+            "an allow table that names no code",
+        ),
     ];
     for config in [
         "target-version = \"3.12\"\n",
         "[imports]\ncycle-edges = []\n",
         "[imports]\ncycle-edges = [\"function\", \"type-checking\"]\n",
+        "[lint]\ninline-suppressions = \"report\"\n",
+        "[lint.inline-suppressions]\ndeny = \"all\"\n",
+        "[lint.inline-suppressions]\ndeny = [\"linters\", \"type-ignore\"]\nmessage = \"fix the code\"\n\n[[lint.inline-suppressions.allow]]\nscopes = [\"pkg.m:store\"]\ntools = [\"type-checkers\"]\ncodes = [\"import-untyped\"]\n",
     ] {
         let p = heki_toml_project("schema_config_spelling", config, &files);
         assert_valid(&schema, &baseline_json(config));

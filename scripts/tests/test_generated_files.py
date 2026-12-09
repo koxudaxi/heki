@@ -6,6 +6,7 @@ from pathlib import Path
 
 import build_docs
 import build_llms_txt
+import build_tool_codes
 import build_typeshed_kb
 import generated_files
 import pytest
@@ -36,6 +37,7 @@ def test_the_writers_outputs_are_listed() -> None:
         build_typeshed_kb.OUTPUT,
         build_typeshed_kb.THIRD_PARTY_OUTPUT,
         build_typeshed_kb.SKELETONS_OUTPUT,
+        build_tool_codes.OUTPUT,
     ]
     generated_files.require_listed(ROOT, outputs)
 

@@ -24,6 +24,7 @@ pub mod experimental;
 mod gates;
 mod imp_rules;
 pub mod import_view;
+pub mod inline_policy;
 pub mod inspect;
 mod mut_rules;
 mod opt_rules;

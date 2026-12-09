@@ -18,6 +18,7 @@
 //! - `lint.unfixable` names rules (as `ignore` does, prefixes covering every matching rule)
 //!   whose fixes `--fix` and `--diff` leave out: their reports are still shown.
 
+use crate::inline_policy::InlinePolicy;
 use crate::{Activation, CORE_RULES, Certainty, RuleMeta, find_rule};
 use heki_diagnostics::Diagnostic;
 use heki_env::glob::FileSelector;
@@ -39,6 +40,9 @@ pub enum SelectionError {
         pattern: String,
         cause: heki_env::glob::Error,
     },
+    /// A `scopes` entry of an allow table of `lint.inline-suppressions` that does not compile.
+    #[error("{message}")]
+    InlineScope { pattern: String, message: String },
 }
 
 impl Explain for SelectionError {
@@ -73,6 +77,15 @@ impl Explain for SelectionError {
                 .setting(Setting {
                     table: "lint.per-file-ignores".to_owned(),
                     key: Some(pattern.clone()),
+                    ..Setting::default()
+                }),
+            Self::InlineScope { pattern, .. } => problem
+                .help("write a scope as a contract's `allowed-*` entries name places: a module (`\"app.legacy:*\"`), a class or a function (`\"app.io:load_untyped\"`)")
+                .docs(Docs::InlineSuppressions)
+                .setting(Setting {
+                    table: "lint.inline-suppressions.allow".to_owned(),
+                    key: Some("scopes".to_owned()),
+                    value: Some(pattern.clone()),
                     ..Setting::default()
                 }),
         }
@@ -160,6 +173,8 @@ pub struct RuleSelection {
     /// The prefixes and `ALL` of `select` / `extend-select` that leave out opt-in rules they
     /// match ([`unnamed_opt_in`]).
     leaves_out_opt_in: Vec<String>,
+    /// The inline suppression comments `lint.inline-suppressions` reports.
+    inline: InlinePolicy,
 }
 
 /// The selectors a run applies: the command line's `select` over the configuration's (`None`:
@@ -391,6 +406,7 @@ impl RuleSelection {
         let fail = codes(rules, (&lint.fail, "lint.fail"), Takes::Any)?;
         let unfixable = codes(rules, (&lint.unfixable, "lint.unfixable"), Takes::Any)?;
         Ok(Self {
+            inline: InlinePolicy::compile(lint)?,
             leaves_out_opt_in: unnamed_opt_in(rules, lint, cli),
             enabled,
             per_file,
@@ -400,6 +416,11 @@ impl RuleSelection {
             fail,
             unfixable,
         })
+    }
+
+    /// What `lint.inline-suppressions` reports.
+    pub fn inline_policy(&self) -> &InlinePolicy {
+        &self.inline
     }
 
     /// What the run warns about its selection: each `ALL` and prefix of `select` /
@@ -707,6 +728,7 @@ mod tests {
             fail: BTreeSet::new(),
             unfixable: BTreeSet::new(),
             leaves_out_opt_in: Vec::new(),
+            inline: InlinePolicy::default(),
         };
         let mut diags = vec![
             report("OPT110", Certainty::Exact),

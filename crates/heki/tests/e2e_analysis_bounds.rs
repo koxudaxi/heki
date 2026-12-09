@@ -15560,3 +15560,41 @@ fn a_restored_run_analyzes_the_whole_project_past_its_share_of_files() {
     let (_, way) = check_restoring(&p, &cache);
     assert_eq!(way, "heki cache: hit");
 }
+
+/// The inline suppression comments of a file are judged in one sweep over its functions, and
+/// the definitions a range reaches once per allow table: in a module of 5,000 functions, each
+/// below a module-level range and holding a linter comment, the table adds a fraction of the
+/// time of the run without it, where judging each comment against every function multiplied it
+/// by seven. The module stays well inside the lowering budget of a module body, past which its
+/// later functions would be left out.
+#[test]
+fn inline_suppression_scopes_take_linear_time() {
+    const TABLE: &str = "\n[tool.heki.lint.inline-suppressions]\ndeny = [\"linters\"]\n\n[[tool.heki.lint.inline-suppressions.allow]]\nscopes = [\"m:<module>\"]\ntools = [\"ruff\"]\n";
+    let timed = |name: &str, table: &str| {
+        let mut source = String::new();
+        for i in 0..5_000 {
+            source.push_str(&format!(
+                "# ruff: disable[E501]\n\n\ndef f{i}():\n    return {i}  # noqa: E501\n\n\n"
+            ));
+        }
+        let p = Project::new(name);
+        p.write(
+            "pyproject.toml",
+            &format!("[project]\nname = \"t\"\n\n[tool.heki.lint]\nselect = []\n{table}"),
+        )
+        .write("m.py", &source);
+        let started = std::time::Instant::now();
+        let (_, stdout, _) = p.heki(&["check", "--output-format", "json"]);
+        let diags: Vec<Value> = serde_json::from_str(&stdout).unwrap();
+        (diags.len(), started.elapsed())
+    };
+    let (_, without) = timed("bounds_inline_scopes_without", "");
+    let (reports, with) = timed("bounds_inline_scopes_with", TABLE);
+    // Each range reaches the function below it, which `<module>` does not hold, and each
+    // `# noqa` is denied.
+    assert_eq!(reports, 10_000);
+    assert!(
+        with < without * 3 + std::time::Duration::from_secs(1),
+        "{without:?} {with:?}"
+    );
+}

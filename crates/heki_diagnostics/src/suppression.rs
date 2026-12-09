@@ -1,6 +1,12 @@
 //! Inline suppressions (`# heki: ignore[...]`, `# noqa: ...`): the reports they suppress, and the
 //! edit that takes codes out of one.
 
+mod directives;
+mod tool_codes;
+
+pub use directives::{Directive, DirectiveForm, Reach, tool_directives};
+pub use tool_codes::tool_code_keys;
+
 use crate::TextEdit;
 use heki_ast::{LineIndex, Span};
 use std::collections::BTreeMap;
@@ -102,6 +108,27 @@ fn is_ruff_code(word: &str) -> bool {
         rest = after;
     }
     !word.is_empty()
+}
+
+/// The codes of `word` as Ruff reads them: each of several codes written together on its own
+/// (`F401F841` is `F401` and `F841`), and any other word as it is.
+pub fn ruff_code_parts(word: &str) -> impl Iterator<Item = &str> {
+    let joined = is_ruff_code(word);
+    let mut rest = if joined { word } else { "" };
+    let whole = (!joined).then_some(word);
+    whole.into_iter().chain(std::iter::from_fn(move || {
+        let letters = rest.len()
+            - rest
+                .trim_start_matches(|c: char| c.is_ascii_uppercase())
+                .len();
+        let digits = rest[letters..].len()
+            - rest[letters..]
+                .trim_start_matches(|c: char| c.is_ascii_digit())
+                .len();
+        let (code, tail) = rest.split_at(letters + digits);
+        rest = tail;
+        (!code.is_empty()).then_some(code)
+    }))
 }
 
 /// Whether a code of a suppression names the rule (`code` or `slug`, case-insensitive). `*`
@@ -437,6 +464,20 @@ mod tests {
                 &edit.replacement,
             );
             assert_eq!(out, fixed, "{src:?}");
+        }
+    }
+
+    #[test]
+    fn codes_written_together_are_read_one_by_one() {
+        for (word, parts) in [
+            ("F401", &["F401"][..]),
+            ("F401F841", &["F401", "F841"]),
+            ("PLR0913E501", &["PLR0913", "E501"]),
+            ("async-blocking-call", &["async-blocking-call"]),
+            ("F401f", &["F401f"]),
+            ("*", &["*"]),
+        ] {
+            assert_eq!(ruff_code_parts(word).collect::<Vec<_>>(), parts, "{word}");
         }
     }
 

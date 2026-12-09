@@ -59,6 +59,7 @@
         "https://heki.koxudaxi.dev/configuration/#requiring-a-heki-version",
         "https://heki.koxudaxi.dev/configuration/#which-files-are-checked",
         "https://heki.koxudaxi.dev/configuration/#rule-selection-toolhekilint",
+        "https://heki.koxudaxi.dev/configuration/#denying-inline-suppressions",
         "https://heki.koxudaxi.dev/configuration/#contracts",
         "https://heki.koxudaxi.dev/configuration/#write-owners",
         "https://heki.koxudaxi.dev/configuration/#read-owners",

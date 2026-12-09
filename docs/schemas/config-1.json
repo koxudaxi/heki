@@ -5832,22 +5832,131 @@
           "type": "boolean"
         },
         "inline-suppressions": {
-          "default": "allow",
-          "description": "`lint.inline-suppressions`: whether a comment may suppress heki rules on its line\n(`# heki: ignore[...]`, `# noqa`).",
-          "oneOf": [
+          "anyOf": [
             {
-              "default": "allow",
-              "enum": [
-                "allow"
-              ],
-              "type": "string"
+              "description": "The words `lint.inline-suppressions` takes.",
+              "oneOf": [
+                {
+                  "const": "allow",
+                  "description": "No comment is reported.",
+                  "type": "string"
+                },
+                {
+                  "const": "report",
+                  "description": "Every comment that suppresses heki rules is reported, as `deny = [\"heki\"]` does: the\nexceptions belong in the baseline.",
+                  "type": "string"
+                }
+              ]
             },
             {
-              "const": "report",
-              "description": "The comment still suppresses, and is a report of its own: the exceptions belong in the\nbaseline.",
-              "type": "string"
+              "additionalProperties": false,
+              "description": "`lint.inline-suppressions` written as a table: every comment of a tool `deny` covers is\nreported, unless an `allow` table allows it where it is.",
+              "properties": {
+                "allow": {
+                  "default": [],
+                  "description": "Where the comments of some tools are allowed, and with which codes.",
+                  "items": {
+                    "additionalProperties": false,
+                    "description": "`[[lint.inline-suppressions.allow]]`: the comments of `tools` allowed in `scopes`, with the\n`codes` it lists.",
+                    "properties": {
+                      "codes": {
+                        "description": "The codes the comments may name, as each tool writes them (a heki rule by its code or\nits name), compared without case. A comment is allowed when the tables that allow its\ntool there allow every code it names, and a comment that names no code only by a table\nwithout `codes`. Without it, any codes, and none.",
+                        "items": {
+                          "type": "string"
+                        },
+                        "minItems": 1,
+                        "type": "array"
+                      },
+                      "scopes": {
+                        "description": "Where the comments are allowed, written as the `allowed-*` entries of a contract name\nplaces: a module (with its body), a class, or a function, with what is nested in it.\nWithout it, everywhere.",
+                        "items": {
+                          "type": "string"
+                        },
+                        "minItems": 1,
+                        "type": "array"
+                      },
+                      "tools": {
+                        "description": "The tools and groups whose comments the table allows.",
+                        "items": {
+                          "description": "A name `deny` and `tools` take: a tool, or a group of tools.",
+                          "enum": [
+                            "heki",
+                            "noqa",
+                            "ruff",
+                            "flake8",
+                            "pylint",
+                            "bandit",
+                            "type-ignore",
+                            "mypy",
+                            "pyright",
+                            "ty",
+                            "pyrefly",
+                            "coverage",
+                            "linters",
+                            "type-checkers",
+                            "all"
+                          ],
+                          "type": "string"
+                        },
+                        "minItems": 1,
+                        "type": "array"
+                      }
+                    },
+                    "required": [
+                      "tools"
+                    ],
+                    "type": "object"
+                  },
+                  "type": "array"
+                },
+                "deny": {
+                  "anyOf": [
+                    {
+                      "default": "all",
+                      "description": "`\"all\"`.",
+                      "enum": [
+                        "all"
+                      ],
+                      "type": "string"
+                    },
+                    {
+                      "items": {
+                        "description": "A name `deny` and `tools` take: a tool, or a group of tools.",
+                        "enum": [
+                          "heki",
+                          "noqa",
+                          "ruff",
+                          "flake8",
+                          "pylint",
+                          "bandit",
+                          "type-ignore",
+                          "mypy",
+                          "pyright",
+                          "ty",
+                          "pyrefly",
+                          "coverage",
+                          "linters",
+                          "type-checkers",
+                          "all"
+                        ],
+                        "type": "string"
+                      },
+                      "type": "array"
+                    }
+                  ],
+                  "default": "all",
+                  "description": "`deny`: every tool, or the tools and groups a list names."
+                },
+                "message": {
+                  "description": "The help of every report, in place of the default one: what to do instead of the comment.",
+                  "type": "string"
+                }
+              },
+              "type": "object"
             }
-          ]
+          ],
+          "default": "allow",
+          "description": "`lint.inline-suppressions`: one word, or the table that denies the comments of the tools it\nnames."
         },
         "per-file-ignores": {
           "additionalProperties": {

@@ -330,7 +330,7 @@ of PATHS, prints that report byte for byte without analyzing the project. It loo
 | `unfixable` | `[]` | Rules whose fixes `heki check --fix`, `--diff`, and `--unsafe-fixes` do not apply, named as `ignore` names them (a prefix covers every rule it matches). Their reports are still shown, and the language server still offers their fixes as code actions. Selecting a [size-dependent](fixes.md#profitability) rule (`OPT110`) and listing it here shows its reports and leaves the code as it is. An unknown rule is a configuration error. |
 | `report-unused-suppressions` | `false` | Report the codes of suppression comments that suppressed no report, the baseline entries that matched none, and the exempting decorators that hid none. See [Unused suppressions](#unused-suppressions). |
 | `require-suppression-codes` | `false` | Report the `# heki: ignore` comments that name no rule. See [Suppressions that name no rule](#suppressions-that-name-no-rule). |
-| `inline-suppressions` | `"allow"` | `"report"`: every comment that suppresses heki rules is reported, so that the exceptions stay in the baseline. See [Reporting every inline suppression](#reporting-every-inline-suppression). |
+| `inline-suppressions` | `"allow"` | `"report"`: every comment that suppresses heki rules is reported, so that the exceptions stay in the baseline. A table denies the suppression comments of other tools too (`# noqa`, `# type: ignore`, `# pragma: no cover`), except where its `allow` tables allow them. See [Denying inline suppressions](#denying-inline-suppressions). |
 | `unmatched-paths` | `"warning"` | `"warning"` or `"error"`: what `heki check` does with a path it is given to report on, in [`--touched`](cli-reference.md#heki-check) or as a file among PATHS, that names no analyzed file: a missing file, a directory, a file that is not Python, one outside the directories given, or an excluded one. A directory among PATHS with no analyzed file below it (no Python file, or every one excluded) counts too, so a mistyped `extend-exclude` cannot turn a CI check into a run over nothing. A warning names the paths and the run goes on, and passes when nothing it shows fails it. An error stops the run with exit code 2 before it reports, prints a diff or a prompt, or rewrites a file, so that a CI job given a wrong path fails. A TOML file that is no configuration file is passed over either way, as the pre-commit hook passes every staged one. `--unmatched-paths` overrides it. |
 | `unmatched-contract-entries` | a warning, in a run over the whole project | `"warning"`, `"error"`, or `"ignore"`: what `heki check` does with a contract entry that matches nothing in the analyzed files. An error fails the run. See [Entries that match nothing](contracts/governance.md#entries-that-match-nothing). |
 | `inherited-contract-entries` | `false` | `true`: `heki check` also reports a `Class.attr` entry whose class declares nothing named `attr` itself while a project base class does, naming the base (`declared on Base`), with the entries that match nothing and at their severity. See [Entries that match nothing](contracts/governance.md#entries-that-match-nothing). |
@@ -703,7 +703,7 @@ Its help names the rules it suppressed in the run (`# heki: ignore[EFF101]`). It
 every rule on its line: the setting reports the comment and changes nothing else. A bare `# noqa`
 is not reported, since Ruff reads it too (its `PGH004` reports it).
 
-### Reporting every inline suppression
+### Denying inline suppressions
 
 ```toml
 [tool.heki.lint]
@@ -732,7 +732,7 @@ a.py:4:30: inline-suppression [error] `# noqa` suppresses heki rules inline
   heki rule by its code or its name are reported. A list that names only other tools' codes
   (`# noqa: E501`) is not, and the comment is read as the suppressions read it: a rule named in
   the note after the codes (`# noqa: E501 see OPT121`) suppresses nothing and is not reported.
-- A comment is one report, whatever rules it names and however many directives it holds.
+- Each directive of a comment is a report of its own: `# heki: ignore[OPT121]  # noqa` is two.
 - The comment still suppresses the reports it names: the setting reports the comment and changes
   nothing else. Its help says to move the exception to the baseline: remove the comment and run
   `heki check --update-baseline`.
@@ -740,5 +740,181 @@ a.py:4:30: inline-suppression [error] `# noqa` suppresses heki rules inline
   setting can record its comments and fail only on new ones. With
   [`report-unused-suppressions`](#unused-suppressions), an entry of a comment that is gone is an
   error, as other entries that match nothing are.
-- The language server does not offer the `# heki: ignore[CODE]` quick fix while the setting is
-  `"report"`, as the comment it writes would be a report.
+- `"report"` is the table `deny = ["heki"]` below, and `"allow"`, the default, reports nothing.
+
+Written as a table, the setting denies the suppression comments of other tools as well as heki's
+own: a linter's `# noqa`, a type checker's `# type: ignore`, coverage's `# pragma: no cover`. A
+project, or a team that lets a coding agent write code, decides where each kind of comment may
+stand, and every other one fails the run:
+
+```toml
+[tool.heki.lint.inline-suppressions]
+deny = "all"
+message = "fix the code, or ask a maintainer to allow the comment"
+
+[[tool.heki.lint.inline-suppressions.allow]]
+scopes = ["app.legacy:*", "app.io:load_untyped"]
+tools = ["type-checkers"]
+codes = ["import-untyped"]
+```
+
+| Key | Default | Meaning |
+| --- | ------- | ------- |
+| `deny` | `"all"` | The tools whose comments are reported: `"all"`, or a list of the tools and groups below. Writing the table turns the wall on, so a table of only `allow` entries denies every comment it does not allow. |
+| `message` | none | The help of every report, in place of the default one: what to do instead of the comment. |
+| `allow` | `[]` | `[[tool.heki.lint.inline-suppressions.allow]]` tables, each allowing some comments somewhere. |
+
+An allow table takes:
+
+| Key | Default | Meaning |
+| --- | ------- | ------- |
+| `tools` | required | The tools and groups whose comments it allows. |
+| `scopes` | everywhere | Where it allows them: modules, classes, and functions, written as the [`allowed-*` entries of a contract](contracts/index.md) name places (below). |
+| `codes` | any codes, and none | The codes the comments may name, as each tool writes them, compared without case. A code is the same under each of its names: a heki rule by its code or its name, a pylint message by its id or its symbol, an old one included (`W0611` is `unused-import`), and a bandit test by its id or its name (`B101` is `assert_used`). A pylint name of several messages (`missing-docstring`, a category such as `W`, or a checker) is allowed when the tables allow each of them: `C0114`, `C0115`, and `C0116` allow `missing-docstring`. |
+
+The names `deny` and `tools` take:
+
+| Name | Kind | Comments it covers |
+| --- | --- | --- |
+| `heki` | tool | `# heki: ignore[...]`, and the part of a `# noqa` that suppresses heki rules |
+| `noqa` | tool | `# noqa`, `# noqa: CODES` (read by Ruff and flake8) |
+| `ruff` | tool | `# ruff: noqa`, `# ruff: noqa: CODES`, `# ruff: ignore[...]`, `# ruff: disable[...]`, `# ruff: file-ignore[...]` |
+| `flake8` | tool | `# flake8: noqa` |
+| `pylint` | tool | `# pylint: disable=`, `disable-next=`, `disable-msg=`, `skip-file`, `disable-all` |
+| `bandit` | tool | `# nosec`, `# nosec B101` |
+| `type-ignore` | tool | `# type: ignore`, `# type: ignore[...]` (read by mypy, pyright, ty, and pyrefly) |
+| `mypy` | tool | `# mypy: ignore-errors`, `# mypy: disable-error-code=`, and the flags that relax checking |
+| `pyright` | tool | `# pyright: ignore[...]`, `# pyright: basic` and `standard`, a rule set below `error` |
+| `ty` | tool | `# ty: ignore[...]` |
+| `pyrefly` | tool | `# pyrefly: ignore[...]`, `# pyrefly: ignore-errors[...]` |
+| `coverage` | tool | `# pragma: no cover`, `# pragma: no branch` |
+| `linters` | group | `noqa`, `ruff`, `flake8`, `pylint`, `bandit` |
+| `type-checkers` | group | `type-ignore`, `mypy`, `pyright`, `ty`, `pyrefly` |
+| `all` | group | every tool above |
+
+`# type: ignore` and `# noqa` are tools of their own because several tools read them:
+`tools = ["mypy"]` allows the comments only mypy reads, not the `# type: ignore` that pyright
+reads too.
+
+How a comment is judged:
+
+- A directive speaks for one tool or more. `# noqa: E501, EFF101` is a `noqa` part naming `E501`
+  and a `heki` part naming `EFF101`. A bare `# noqa` is a bare part of each, and `*` in a
+  `# noqa:` list or in `# heki: ignore[*]` is bare for heki.
+- A part is denied when `deny` covers its tool and no allow table allows it. A directive with a
+  denied part is one report, which names the denied parts only.
+- An allow table allows a part when its `tools` cover the part's tool and its `scopes` hold the
+  place of the directive. A table without `codes` allows it whatever it names. With `codes`, a
+  part is allowed when every code it names is allowed, each by any table that holds the place:
+  two tables, one with `E501` and one with `F401`, together allow `# noqa: E501, F401`. A bare
+  part silences every code, which no list stands for, so only a table without `codes` allows it.
+- The codes are read as the comment's own tool reads them: codes written together are two, as
+  Ruff reads `# noqa: F401F841`, and a bandit test ends at the punctuation after it
+  (`# nosec B101: reason` names `B101`). bandit drops the words that name no test, a note among
+  them: `# nosec B101 this is intentional` names `B101`, and `# nosec this is intentional` names
+  none, so it is bare. heki does not model a reader that widens them: pyright drops every report
+  on a `# type: ignore[...]` line whatever its codes, and ty reads only its own rule names there.
+  A project that runs them and wants comments to name their codes allows their own forms
+  (`# pyright: ignore[rule]`, `# ty: ignore[rule]`).
+- One comment may hold several directives (`# type: ignore[misc]  # noqa: E501`). Each is judged
+  alone, and each denied one is a report at its own `#`. A mypy or pyright comment that sets
+  several things holds one directive per setting that relaxes checking:
+  `# mypy: allow-untyped-defs, ignore-missing-imports` is two, each with the flag's name as its
+  code. A pylint pragma holds one directive per action that turns messages off:
+  `# pylint: enable=unused-variable disable=unused-import` is one, for `unused-import`.
+- Only comments count: the same text in a string or a docstring never does. Formatter comments
+  (`# fmt: off`, `# isort: skip`) and PEP 484 type comments (`# type: int`) silence no check and
+  are not read. Nor are the comments that turn checking up (`# pyright: strict`, a mypy flag that
+  tightens, `# pylint: enable=`, `# ruff: enable[...]`), except that an `enable` ends a range.
+
+The spellings read, each as its tool documents it:
+
+| Tool | Spellings | Where they reach |
+| --- | --- | --- |
+| `noqa` | `# noqa`, `#noqa`, `# NOQA:E501,W291`, any case. `# noqa because ...` is bare, and `# noqa : E501` names its codes, as Ruff reads them | the line |
+| `ruff` | `# ruff: ignore[CODES]`. `# ruff: disable[CODES]` on its own line. `# ruff: noqa`, `# ruff: noqa: CODES`, and `# ruff: file-ignore[CODES]` on their own line | the line, the next line of code when the comment is on its own line, the lines up to the `# ruff: enable[CODES]` with the same codes at the same indentation, the file |
+| `flake8` | `# flake8: noqa`, `# flake8=noqa`, any case, on its own line | the file |
+| `pylint` | `disable=`, `disable-msg=`, `disable-next=`, `skip-file`, `disable-all`, each action of a pragma, after `pylint:` anywhere in the comment, a note after another tool's directive included. `=all` is bare, and `disable=all` skips the file | the line, the block when the comment is on its own line (up to an `enable` of its messages at the same indentation, by any name pylint takes for them: id, symbol, old name, category, or checker), the line below the comment, the file |
+| `bandit` | `# nosec`, `#nosec`, `# nosec B602, B607`, `# nosec: B101`, test names (`assert_used`) | the line |
+| `type-ignore` | `# type: ignore`, `#type:ignore[misc]`, also after another `#` in the comment. On its own line before any statement or docstring, the whole file | the line, the file |
+| `mypy` | `# mypy: ignore-errors`, `# mypy: disable-error-code="a, b"`, and the flags that relax checking (`allow-untyped-defs`, `allow-incomplete-defs`, `allow-untyped-calls`, `allow-untyped-decorators`, `allow-any-generics`, `allow-subclassing-any`, `implicit-optional`, `implicit-reexport`, `ignore-missing-imports`, `no-strict-optional`, `no-check-untyped-defs`, `no-warn-return-any`, `no-warn-unused-ignores`, `follow-imports=skip` or `silent`), at the start of a line exactly as `# mypy: `. A flag's name is its code, and its value is read as mypy reads a boolean (`ignore-errors=yes`) | the file |
+| `pyright` | `# pyright: ignore`, `# pyright: ignore[rule]`. A comment that starts with `pyright:` and sets `basic`, `standard`, or a rule to anything but `true` or `error` (`reportPrivateUsage=false`). The rule's name is its code | the line, the file |
+| `ty` | `# ty: ignore[rule]`. On its own line before any code, the whole file | the line, the file |
+| `pyrefly` | `# pyrefly: ignore`, `# pyrefly: ignore[code]`. `# pyrefly: ignore-errors` before any code | the line, the next line of code when the comment is on its own line, the file |
+| `coverage` | `# pragma: no cover`, `#pragma:nocover`, `# pragma no cover`, `# PRAGMA: NO COVER`, and the same with `branch`, as coverage's default patterns read them | the line |
+
+Where a comment is judged, which is its report's `qualname` and the place `scopes` must hold:
+
+| Directive | Judged at |
+| --- | --- |
+| a line directive | its line |
+| a next-line directive (`# pylint: disable-next=`, `# ruff: ignore[...]` or `# pyrefly: ignore` on its own line) | the next line of code, so one above a `def` is judged in the function. For pylint, which reads the line below the comment whatever it holds, that line |
+| a range (`# pylint: disable=` on its own line, `# ruff: disable[...]`) | its line. In a module body it reaches the functions and classes below it, up to the comment that ends it, so `scopes` must hold them too: `app.legacy:*` allows it, `app.legacy:<module>` does not when a definition is in reach |
+| a file-level directive | the module (`<module>`), wherever it is written |
+
+A line is in the innermost function, lambda, comprehension, class body, or module body that holds
+it. A decorator and the `def` line, a multi-line signature included, are in the function they
+define, so `# noqa: PLR0913` on a `def` line is judged in that function. `scopes` entries name
+places as a contract's `allowed-*` entries do:
+
+- `app.legacy:*`: the module `app.legacy`, its body included, and none of its submodules.
+- `app.legacy`, without a colon, is a dotted pattern that matches any dotted suffix, as in
+  contracts: it covers `app.legacy` and its submodules (`app.legacy.new`) too.
+- `app.io:load_untyped`: the function and everything nested in it.
+- `app.models:Store`: the class body and its methods. `app.models:Store.save`: that method.
+- `app.legacy:<module>`: the module body alone, outside every function and class.
+- Globs work as in contracts.
+
+The reports, with the table above, for this `app/io.py`:
+
+```python
+import yaml  # type: ignore[import-untyped]
+
+
+def load_untyped(path):  # noqa: PLR0913
+    if path is None:  # pragma: no cover
+        return None
+    import toml  # type: ignore[import-untyped]
+    return toml.load(path)
+```
+
+```console
+$ heki check --output-format concise
+app/io.py:1:14: inline-suppression [error] `# type: ignore[import-untyped]` suppresses type checker errors inline
+app/io.py:4:26: inline-suppression [error] `# noqa: PLR0913` suppresses linter reports inline
+app/io.py:5:23: inline-suppression [error] `# pragma: no cover` excludes code from coverage
+```
+
+The `# type: ignore[import-untyped]` in `load_untyped` is allowed. The one at module level is not,
+since `scopes` names the function and not the module.
+
+- Each is an `inline-suppression` report at the directive's `#`, an error and exact, with no fix.
+  A file-level directive says `in the whole file` in place of `inline`.
+- Its target is the directive in one spelling (`# type: ignore[attr-defined, misc]`,
+  `# pylint: disable=unused-import`), so reformatting the comment does not change its baseline
+  entry.
+- The help says what to do: fix what the linter reports, fix the type error, or test the code, or
+  ask a maintainer to allow the comment. `message` replaces it. When an allow table holds the
+  place and the tool but not the comment's codes, the help names what is allowed there, each
+  code written as its tool reads it (Ruff's codes in upper case):
+  ``here only `import-untyped` is allowed: `# type: ignore[import-untyped]` ``.
+- A baseline records the reports, so a project can turn the table on, record the comments it has,
+  and fail only on new ones. An entry whose comment an allow table now allows matches nothing.
+  An entry is the comment's target in its scope, with a count: a comment that replaces a recorded
+  one with the same text in the same function passes, whatever it now hides. The
+  `--report-suppressed` files of a change and its base show the heki reports it hides
+  ([Auditing inline suppressions](adoption.md#auditing-inline-suppressions)). What another
+  tool's comment hides is that tool's report, so such a comment that moved shows only in the
+  diff.
+- [`report-unused-suppressions`](#unused-suppressions) and
+  [`require-suppression-codes`](#suppressions-that-name-no-rule) judge heki's codes only, as
+  before. Whether another tool still needs its comment is that tool's own check.
+- `per-file-ignores` does not take the reports, which belong to no rule. `scopes` does that.
+- The language server offers the `# heki: ignore[CODE]` quick fix only where the comment it writes
+  cannot be a report: `heki` is not denied, or an allow table without `scopes` allows the comment
+  with that code.
+
+A configuration error stops `heki check` with exit code 2 and the position of the key: an unknown
+tool or group name (the error lists the names), an unknown key, an allow table without `tools`,
+`scopes = []` or `codes = []`, `codes` on a table whose tools name no code (`coverage`, `flake8`),
+an allow table none of whose tools `deny` covers, and a bad pattern in `scopes`.

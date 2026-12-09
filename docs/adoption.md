@@ -150,6 +150,10 @@ the file an owner, so that a wall moves only in a reviewed change:
 # heki.toml
 baseline = "heki-baseline.toml"
 
+[lint.inline-suppressions]
+deny = "all"   # every suppression comment, heki's and other tools', is a report
+message = "fix the code, or ask a maintainer to allow the comment"
+
 [[write-owners]]
 name = "order-store"
 targets = ["app.models.Order.items"]
@@ -184,10 +188,17 @@ fail = true
   that wants that can still set. Record today's findings in the baseline first
   (`uvx heki==0.26.0 check --update-baseline`), so that only new ones fail.
 - The `message` is the help of every report of the contract: write it as an instruction.
-- A baseline does not stop a new `# heki: ignore[...]` or `# noqa` from hiding a report. In
-  review and in CI, write `heki check --report-suppressed head.json` for the pull request and for
-  its base and compare them ([Auditing inline suppressions](#auditing-inline-suppressions)).
-  `CODEOWNERS` covers the contract and baseline files, and this comparison covers the comments.
+- A baseline does not stop a new `# heki: ignore[...]`, `# noqa`, or `# type: ignore` from hiding
+  a report. The `lint.inline-suppressions` table makes a new suppression comment fail the run, a
+  linter's, a type checker's, or coverage's as well as heki's, except where its `allow` tables
+  allow it ([Denying inline suppressions](configuration.md#denying-inline-suppressions)). The
+  baseline records the comments the code has today, by their text and scope, so a comment that
+  takes the place of a recorded one with the same text in the same function passes. The
+  `--report-suppressed` files of the pull request and its base show the heki reports such a
+  comment hides ([Auditing inline suppressions](#auditing-inline-suppressions)). What a linter's
+  or a type checker's comment hides is no heki report, so review such a comment that moved in the
+  diff. `CODEOWNERS` covers the
+  contract and baseline files, and so the comments the walls allow.
 - For Claude Code, add the [Stop hook](coding-agents.md#a-stop-hook-for-claude-code): it runs
   `heki check`, with the baseline `heki.toml` names, when the agent is about to end its turn,
   and sends a failing report back to it.
@@ -806,10 +817,16 @@ For custom tooling, `--output-format json` gives every field: see
 
 A baseline, `report-unused-suppressions`, and `require-suppression-codes` do not stop a new
 `# heki: ignore[EFF101]`, `# noqa: EFF101`, or bare `# noqa` from hiding a report, and the run
-still exits 0. [`inline-suppressions = "report"`](configuration.md#reporting-every-inline-suppression)
+still exits 0. [`inline-suppressions = "report"`](configuration.md#denying-inline-suppressions)
 makes each such comment a report of its own, for a project that keeps every exception in the
-baseline. `--report-suppressed <PATH>` writes the reports that inline suppressions hid to a
-JSON file, next to any `--output-format`:
+baseline. Its table form, with `deny`, makes a new suppression comment fail the run, other tools'
+comments included, where no `allow` table allows it. A baseline that records the comments keeps
+one entry per text and scope, so a comment that replaces a recorded one with the same text in the
+same function, on another call, does not fail: the heki reports the comments hide tell it. What
+another tool's comment hides is that tool's report, which no heki file lists, so such a comment
+that moved shows only in the diff.
+`--report-suppressed <PATH>` writes the reports that inline suppressions hid to a JSON file, next
+to any `--output-format`:
 
 ```json
 {

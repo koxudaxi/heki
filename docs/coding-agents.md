@@ -334,9 +334,11 @@ wall the team wants, and record what already crosses it in a [Ratchet baseline](
 so that the old violations can only shrink and a new one fails at once.
 
 The old violations go to the baseline file, which `CODEOWNERS` protects, not to inline comments.
-An agent copies the suppression comments it sees into new code.
-[`inline-suppressions = "report"`](configuration.md#reporting-every-inline-suppression) reports
-every such comment, and `heki check --report-suppressed <PATH>` lists the reports they hide
+An agent copies the suppression comments it sees into new code, and silences a linter or a type
+checker with a `# noqa` or a `# type: ignore` as readily as heki.
+[`lint.inline-suppressions`](configuration.md#denying-inline-suppressions) written as a table
+reports every such comment, heki's and other tools', except where an `allow` table in `heki.toml`
+allows it, and `heki check --report-suppressed <PATH>` lists the heki reports they hide
 ([Auditing inline suppressions](adoption.md#auditing-inline-suppressions)).
 
 To stop agents from copying a legacy API into new code, see
@@ -365,9 +367,15 @@ Before approving a pull request that adds or changes contracts:
    write, read, call, or import the target.
 2. Every `message` says what to write instead, so that an agent can act on it.
 3. `heki.toml`, the baseline, and the CI configuration are protected by `CODEOWNERS`.
-4. The baseline did not grow, and no new `# heki: ignore[...]` or `# noqa` hides a report: compare
-   the `heki check --report-suppressed <PATH>` file of the pull request with the base branch's
-   ([Auditing inline suppressions](adoption.md#auditing-inline-suppressions)).
+4. The baseline did not grow, and no new suppression comment hides a report. With
+   [`lint.inline-suppressions`](configuration.md#denying-inline-suppressions) denying them, a new
+   comment fails the run, and a wider `allow` table in `heki.toml` is part of the change to review.
+   A comment that replaces a recorded one with the same text in the same function still passes
+   the baseline. Compare the `heki check --report-suppressed <PATH>` file of the pull request
+   with the base branch's for the heki reports such a comment hides
+   ([Auditing inline suppressions](adoption.md#auditing-inline-suppressions)), and read the diff
+   for another tool's comment that moved, such as a `# type: ignore[import-untyped]` on another
+   statement: what it hides is no heki report, so the file does not show it.
 
 ### A Stop hook for Claude Code
 
@@ -419,6 +427,10 @@ against them. Replace `app` with your package.
     # heki.toml
     baseline = "heki-baseline.toml"
 
+    [lint.inline-suppressions]
+    deny = "all"   # every suppression comment, heki's and other tools', is a report
+    message = "fix the code, or ask a maintainer to allow the comment"
+
     [[write-owners]]
     name = "order-store"
     targets = ["app.models.Order.items"]
@@ -427,8 +439,8 @@ against them. Replace `app` with your package.
     fail = true   # contract reports are heuristic: this lets them fail the run
     ```
 
-2. Record today's findings, the old crossings of the walls among them, so that only new ones
-   fail:
+2. Record today's findings, the old crossings of the walls and the suppression comments there
+   are among them, so that only new ones fail:
 
     ```console
     $ uvx heki check --update-baseline

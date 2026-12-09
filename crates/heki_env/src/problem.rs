@@ -59,6 +59,7 @@ docs_pages! {
     RequiredVersion => "configuration/#requiring-a-heki-version",
     CheckedFiles => "configuration/#which-files-are-checked",
     Lint => "configuration/#rule-selection-toolhekilint",
+    InlineSuppressions => "configuration/#denying-inline-suppressions",
     Contracts => "configuration/#contracts",
     WriteOwners => "configuration/#write-owners",
     ReadOwners => "configuration/#read-owners",
@@ -102,6 +103,9 @@ impl Docs {
     /// The section of the configuration page that describes the table `table` (`lint`,
     /// `write-owners`; empty for the top level).
     pub fn of_table(table: &str) -> Self {
+        if table.starts_with("lint.inline-suppressions") {
+            return Self::InlineSuppressions;
+        }
         let table = table.split('.').next().unwrap_or_default();
         // A defaults table is described with its contract.
         match table.strip_suffix(crate::defaults::SUFFIX).unwrap_or(table) {
@@ -133,6 +137,7 @@ impl Docs {
             ("", "src") => Self::SourceRoots,
             ("", "baseline") => Self::Baselines,
             ("", table) => Self::of_table(table),
+            ("lint", "inline-suppressions") => Self::InlineSuppressions,
             (table, _) => Self::of_table(table),
         }
     }
@@ -542,7 +547,9 @@ fn value_span(item: &toml_edit::Item, value: &str) -> Option<Range<usize>> {
 /// The name a configuration file writes `table` with: `[tool.heki.lint]` in a `pyproject.toml`,
 /// `[lint]` in a `heki.toml`; `[tool.heki]` or "the top level" for the top level.
 pub fn table_name(layout: ConfigLayout, table: &str) -> String {
-    let array = HekiConfig::CONTRACT_KEYS.contains(&table) || table == "ecosystem";
+    let array = HekiConfig::CONTRACT_KEYS.contains(&table)
+        || table == "ecosystem"
+        || table == crate::inline_suppressions::ALLOW_TABLE;
     let (open, close) = if array { ("[[", "]]") } else { ("[", "]") };
     match (layout.table_prefix(), table) {
         (Some(prefix), "") => format!("[{prefix}]"),
