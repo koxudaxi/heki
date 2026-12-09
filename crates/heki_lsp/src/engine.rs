@@ -5,6 +5,7 @@
 //! time and dropped as soon as its summary and diagnostics are computed.
 
 use heki_diagnostics::{Diagnostic, RatchetBaseline};
+use heki_effect::positions::Relocation;
 use heki_effect::{
     CallSite, DeclKeys, DeclPasses, FileSummary, FuncKey, ProjectIndex, SiteRole, UnreadModule,
     summarize_project_with_reads,
@@ -1480,11 +1481,12 @@ impl Workspace {
     /// Judge the rules over the whole index for its current state, once, before the checks take
     /// their reports: the checks then record only what they read themselves. The places the
     /// reports show in the files of `units` take their lines from the text given there (an
-    /// edited document may not be saved).
-    fn judge_shared(&self, units: &[ModuleUnit<'_>], texts: &RunTexts<'_>) {
+    /// edited document may not be saved). Whether it judged: a state restored or moved
+    /// ([`Self::relocate_shared`]) is not judged again.
+    fn judge_shared(&self, units: &[ModuleUnit<'_>], texts: &RunTexts<'_>) -> bool {
         let extras = self.check_extras(texts);
         let (env, index) = (&self.env, &self.index);
-        (self.project_shared).judge(units, &env.cfg, &env.kb, index, &self.selection, &extras);
+        (self.project_shared).judge(units, &env.cfg, &env.kb, index, &self.selection, &extras)
     }
 
     /// Replace the judgments over the whole index after a change of the index, the declarations,
@@ -1501,7 +1503,38 @@ impl Workspace {
     /// the places the reports show, keeping the ones the latest checks of the files took until
     /// [`Self::judge_changes`] judges the state: the re-analyses of one round judge it once.
     fn unjudge_shared(&mut self) {
-        let judged = std::mem::take(&mut self.project_shared);
+        self.replace_shared(ProjectShared::default());
+    }
+
+    /// Move the judgments over the whole index to the new places of `path`, whose facts are the
+    /// ones the index held but for where they are in its text (`relocation`), instead of
+    /// judging them again: as [`Self::unjudge_shared`], the ones the latest checks took are kept
+    /// until [`Self::judge_changes`] tells the files whose reports moved. False when they cannot
+    /// move ([`ProjectShared::relocate`]).
+    fn relocate_shared(
+        &mut self,
+        path: &Path,
+        relocation: &Relocation,
+        texts: &RunTexts<'_>,
+    ) -> bool {
+        let extras = self.check_extras(texts);
+        let (env, index) = (&self.env, &self.index);
+        let moved = (self.project_shared).relocate(
+            path,
+            relocation,
+            &env.cfg,
+            &env.kb,
+            index,
+            &self.selection,
+            &extras,
+        );
+        moved.map(|moved| self.replace_shared(moved)).is_some()
+    }
+
+    /// Put `now` in place of the current judgments over the whole index, keeping the ones the
+    /// latest checks of the files took ([`Self::shared_before`]).
+    fn replace_shared(&mut self, now: ProjectShared) {
+        let judged = std::mem::replace(&mut self.project_shared, now);
         self.shared_before.get_or_insert(judged);
         self.rows_moved |= self.index.contract_rows_moved(self.decls.completed());
     }
@@ -1513,8 +1546,9 @@ impl Workspace {
         let Some(before) = self.shared_before.take() else {
             return Vec::new();
         };
-        self.judge_shared(units, texts);
-        self.stats.shared_judgments += 1;
+        if self.judge_shared(units, texts) {
+            self.stats.shared_judgments += 1;
+        }
         let mut changed = if self.project_shared.contracts_differ_from(&before) {
             self.files.keys().cloned().collect()
         } else {
@@ -1910,9 +1944,19 @@ impl Workspace {
             || !update.affected_callers.is_empty()
             || !out.1.is_empty()
             || self.index.files.get(&parsed.path) != summary_before.as_ref();
-        // Moved lines move the positions the reports of other files show in this one.
+        // Moved lines move the positions the reports of other files show in this one. When the
+        // file's facts only moved with its text, so do the reports over the whole index.
+        let relocation = (update.relocated.as_ref()).filter(|_| out.1.is_empty() && !out.2);
         let shared_changed = if !(index_changed || moved) {
             Vec::new()
+        } else if let Some(relocation) = relocation
+            && self.relocate_shared(&parsed.path, relocation, texts)
+        {
+            if in_round {
+                Vec::new()
+            } else {
+                self.judge_changes(std::slice::from_ref(&parsed.unit()), texts)
+            }
         } else if in_round {
             self.unjudge_shared();
             Vec::new()

@@ -70,6 +70,7 @@ use heki_ast::text::{Piece, Text};
 use heki_ast::{Place, Span};
 use heki_diagnostics::{Diagnostic, RelatedLocation};
 use heki_effect::code_kind::CodeKind;
+use heki_effect::positions::Relocation;
 use heki_effect::{
     Asker, CallHop, CallSite, ContractClass, DeclKeys, EffectSummary, FileSummary, FuncKey,
     ProjectDecls, ProjectIndex,
@@ -1803,9 +1804,10 @@ pub struct ProjectShared {
 }
 
 impl ProjectShared {
-    /// Judge the rules over the whole index of this state now, outside any check. The related
-    /// places of the reports in the files of `units` take their lines from their text there,
-    /// the others from the files' text.
+    /// Judge the rules over the whole index of this state now, outside any check, unless it
+    /// was judged or restored: whether it judged. The related places of the reports in the
+    /// files of `units` take their lines from their text there, the others from the files'
+    /// text.
     pub fn judge(
         &self,
         units: &[ModuleUnit<'_>],
@@ -1814,7 +1816,8 @@ impl ProjectShared {
         index: &ProjectIndex,
         selection: &RuleSelection,
         extras: &CheckExtras<'_>,
-    ) {
+    ) -> bool {
+        let judging = self.kept.get().is_none();
         let decls = extras
             .decls
             .expect("the engine judges with its declarations");
@@ -1823,6 +1826,7 @@ impl ProjectShared {
             extras.layout.root,
             true,
         );
+        judging
     }
 
     /// The files whose reports from the rules over the whole index differ between `before` and
@@ -1928,6 +1932,37 @@ impl ProjectShared {
         self.of_given(cx, root, kept, None)
     }
 
+    /// This state moved to the new places of the file at `path`, whose facts are the ones of
+    /// the index of this state but for where they are in its text (`relocation`): its reports
+    /// with their places in the file moved, the parsed contracts and the tables every check
+    /// reads made again over `index`, as [`Self::restored`] makes them. None when it was not
+    /// judged, a rule's configuration is invalid, or a report holds an offset of the file that
+    /// `relocation` does not.
+    #[allow(clippy::too_many_arguments)] // `Self::restored`'s, and what moves.
+    pub fn relocate(
+        &self,
+        path: &Path,
+        relocation: &Relocation,
+        config: &HekiConfig,
+        kb: &EffectiveEcosystemKb,
+        index: &ProjectIndex,
+        selection: &RuleSelection,
+        extras: &CheckExtras<'_>,
+    ) -> Option<Self> {
+        let to = |span| relocation.span(span);
+        let moved = |reports: &Result<FxHashMap<PathBuf, Vec<Diagnostic>>, RuleConfigError>| {
+            let mut by_file = reports.as_ref().ok()?.clone();
+            for d in by_file.values_mut().flatten() {
+                d.relocate(path, &to)?;
+            }
+            Some(by_file)
+        };
+        let reports = (self.kept.get()?.reports.iter())
+            .map(moved)
+            .collect::<Option<_>>()?;
+        Self::restored(reports, config, kb, index, selection, extras)
+    }
+
     /// [`Self::of`], with the reports of the rules over the whole index taken from `given`
     /// instead of judged when given.
     fn of_given(
@@ -1940,8 +1975,10 @@ impl ProjectShared {
         self.kept.get_or_init(|| {
             // What the judgments mark of the allowances is theirs, on every thread they run on
             // ([`par`]). A state judged again marks anew: the marks of the judgment it replaces
-            // are forgotten.
-            if let Some(uses) = cx.allowance_uses {
+            // are forgotten. Given reports are those of a judgment, whose marks stand.
+            if let Some(uses) = cx.allowance_uses
+                && given.is_none()
+            {
                 uses.forget(&allowance_uses::Judgment::Shared);
             }
             let _shared = Judging::shared();
