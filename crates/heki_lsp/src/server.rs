@@ -355,13 +355,14 @@ impl State {
         };
         let loaded = {
             let read = run_reader(&self.docs, &self.deleted);
-            Workspace::load(
-                &opts,
-                &self.selectors,
-                None,
-                Facts::Inspect,
-                &RunTexts::new(&read),
-            )
+            let texts = RunTexts::new(&read);
+            let loaded = Workspace::load(&opts, &self.selectors, None, Facts::Inspect, &texts);
+            // The checks may fail on a rule option in a file no one opened: the error is
+            // logged when the folder loads ([`Self::show_failures`]), as `heki check` fails.
+            loaded.map(|(mut ws, errors)| {
+                ws.check_option_modules(&texts);
+                (ws, errors)
+            })
         };
         let folder = &mut self.folders[i];
         folder.loaded_root = Some(loaded_root);

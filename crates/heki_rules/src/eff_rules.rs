@@ -14,7 +14,8 @@ use crate::mut_rules::{
 use crate::opt_rules::{Creators, Sizes};
 use crate::premises::{self, OpenCause};
 use crate::{
-    CheckContext, ModuleUnit, RuleConfigError, SitesByCaller, has_glob_syntax, split_last_dot,
+    CheckContext, ModuleUnit, RuleConfigError, RuleSelection, SitesByCaller, has_glob_syntax,
+    split_last_dot,
 };
 use heki_ast::Span;
 use heki_diagnostics::{
@@ -31,7 +32,7 @@ use heki_effect::{
     HopGap, MustGap, PerItem, ReadKind, Runner, SiteEffect, SiteMust, TypeCtx, TypedFieldWriteSite,
     Unresolved, UnresolvedWriteSite, anchors_call_site, boundary_reports_in, initializes_own_self,
 };
-use heki_env::{AttributeEntry, EffectBoundaryRule, LambdaScope};
+use heki_env::{AttributeEntry, EffectBoundaryRule, HekiConfig, LambdaScope};
 pub(crate) use heki_ir::ItemOrigins;
 use heki_ir::walk::ReadLog as _;
 use heki_ir::walk::{self, Answer, Budget, FnShape, JoinMap, Or, Sparse, fixpoint};
@@ -2310,14 +2311,33 @@ fn parsed_boundaries<'a>(cx: &CheckContext<'a>) -> &'a ParsedBoundaries {
 }
 
 /// Whether the check runs `EFF201`, which takes the parsed `effect-boundaries` contracts.
-fn judges_effect_boundaries(cx: &CheckContext<'_>) -> bool {
-    cx.selection.is_enabled("EFF201") && !cx.config.effect_boundaries.is_empty()
+fn judges_effect_boundaries(config: &HekiConfig, selection: &RuleSelection) -> bool {
+    selection.is_enabled("EFF201") && !config.effect_boundaries.is_empty()
+}
+
+/// The modules whose check can fail on a rule option where the check over no file passes: the
+/// modules of the lambdas a boundary types the parameters of (`lambda-parameters`), whose
+/// patterns must name a class there ([`search_unit`]). A run that checks only some files (the
+/// language server) checks these too, to fail on the options as `heki check` does.
+pub fn modules_checked_against_options(
+    config: &HekiConfig,
+    selection: &RuleSelection,
+) -> BTreeSet<String> {
+    if !judges_effect_boundaries(config, selection) {
+        return BTreeSet::new();
+    }
+    (config.effect_boundaries.iter())
+        .filter(|b| !b.lambda_parameters.is_empty())
+        .flat_map(|b| split_lambda_scopes(&b.scopes).0)
+        .filter_map(|t| LambdaScope::parse(&t).flatten())
+        .map(|scope| scope.module)
+        .collect()
 }
 
 /// Parse the `effect-boundaries` contracts before the rules run when `EFF201` will take them
 /// ([`crate::ProjectShared`]): no check then reads what parsing them reads.
 pub(crate) fn prepare_boundaries(cx: &CheckContext<'_>) {
-    if judges_effect_boundaries(cx) {
+    if judges_effect_boundaries(cx.config, cx.selection) {
         parsed_boundaries(cx);
     }
 }
@@ -2364,7 +2384,7 @@ pub(crate) fn eff201(
     cx: &CheckContext<'_>,
     out: &mut Vec<Diagnostic>,
 ) -> Result<(), RuleConfigError> {
-    if !judges_effect_boundaries(cx) {
+    if !judges_effect_boundaries(cx.config, cx.selection) {
         return Ok(());
     }
     let call_edges = OnceLock::new();
@@ -2518,6 +2538,8 @@ fn search_unit<'c>(
                 || module_decls.is_some_and(|m| {
                     !heki_effect::lambdas::parameter_classes(cx.decls, m, class).is_empty()
                 });
+            // A check of one file fails here alone: `modules_checked_against_options` names the
+            // modules it can fail in.
             if !names_class {
                 return Err(RuleConfigError::LambdaTypeNamesNoClass {
                     boundary: b.name.to_owned(),
