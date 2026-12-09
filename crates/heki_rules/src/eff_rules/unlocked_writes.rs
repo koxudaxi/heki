@@ -168,8 +168,10 @@ pub struct GuardedView {
     /// [`CALLER_DEPTH`] calls above; the constructors themselves are known by name
     /// ([`Self::is_setup_only`]) and not kept, as most functions of a project with classes.
     setup_only: BTreeSet<FuncKey>,
-    /// The functions running only while objects are built or after a fork that call a project
-    /// function starting a thread, each with those calls: what they write after one is shared.
+    /// The functions running only while objects are built or after a fork that call a method of
+    /// their `self` starting a thread, each with those calls: what they write after one is
+    /// shared. A thread another object's construction starts (`self.journal = Journal()`) is
+    /// not handed this object by that.
     start_calls: BTreeMap<FuncKey, BTreeSet<heki_ast::Span>>,
     /// The guarded attributes of instances by name, each with the classes writing it.
     by_attr: BTreeMap<String, Lineage>,
@@ -348,7 +350,8 @@ impl GuardedView {
         let built = |f: &FuncKey| is_constructor(f) || setup_only.contains(f);
         let mut start_calls: BTreeMap<FuncKey, BTreeSet<heki_ast::Span>> = BTreeMap::new();
         for site in index.files.values().flat_map(|file| &file.call_sites) {
-            if built(&site.caller)
+            if site.recv_is_self
+                && built(&site.caller)
                 && (site.project_callees().iter()).any(|bc| starts_thread(&bc.callee))
             {
                 (start_calls.entry(site.caller.clone()).or_default()).insert(site.span);
@@ -1316,8 +1319,8 @@ fn after_spans(f: &IrFunction, spans: &[heki_ast::Span]) -> Option<AfterStarts> 
 }
 
 /// The points of `f`, a function running only while objects are built or after a fork, after
-/// a thread it starts: after a start it or a scope nested in it makes, or a call of a project
-/// function starting one ([`GuardedView::start_calls`]), as for its calls on `self`
+/// a thread it starts: after a start it or a scope nested in it makes, or a call of a method of
+/// its `self` starting one ([`GuardedView::start_calls`]), as for its calls on `self`
 /// ([`CallOf::after_start`]). `None` when it starts none, or heki does not place one: what it
 /// writes is not shared then.
 fn built_starts(
