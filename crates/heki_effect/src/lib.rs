@@ -63,6 +63,7 @@ pub mod order_flow;
 pub mod ownership;
 mod partial;
 mod patches;
+pub mod positions;
 mod query;
 pub mod readonly;
 mod report;
@@ -4049,6 +4050,76 @@ impl FileSummary {
         self.opt_in_tables.as_ref()?.imports.as_deref()
     }
 
+    /// The places in the file its facts hold, sorted, each once: the facts of other files
+    /// copy them from these, and the reports of other files show them.
+    pub fn places(&self) -> Vec<Span> {
+        let mut places = positions::places(&self.local_view(), &self.path).unwrap_or_default();
+        places.sort_unstable();
+        places.dedup();
+        places
+    }
+
+    /// The facts of the file that propagation starts from: every field but the final facts
+    /// and the digest of its text.
+    fn local_view(&self) -> impl Serialize + '_ {
+        let FileSummary {
+            path,
+            module_name,
+            content_hash: _,
+            functions: _,
+            local_functions,
+            call_sites,
+            reference_sites,
+            decls,
+            decl_reads,
+            flows,
+            cache_flows,
+            external_accesses,
+            unbound_calls,
+            opt_in_tables,
+        } = self;
+        (
+            (path, module_name, local_functions, call_sites),
+            (reference_sites, decls, decl_reads, flows),
+            (cache_flows, external_accesses, unbound_calls, opt_in_tables),
+        )
+    }
+
+    /// How the places of the file's local facts ([`Self::local_view`]) went from those of
+    /// `old`, when the two are equal but for them ([`positions::relocation`]). They are compared
+    /// one call site and one function's facts at a time: a module whose call sites share what
+    /// they hold would write far more tokens at once than it holds.
+    fn relocation_from(&self, old: &Self) -> Option<positions::Relocation> {
+        let FileSummary {
+            path,
+            module_name,
+            content_hash: _,
+            functions: _,
+            local_functions,
+            call_sites,
+            reference_sites,
+            decls,
+            decl_reads,
+            flows,
+            cache_flows,
+            external_accesses,
+            unbound_calls,
+            opt_in_tables,
+        } = self;
+        let mut relocating = positions::Relocating::new(path);
+        relocating.part(&(&old.path, &old.module_name), &(path, module_name))?;
+        relocating.entries(&old.local_functions, local_functions)?;
+        relocating.items(&old.call_sites, call_sites)?;
+        relocating.items(&old.reference_sites, reference_sites)?;
+        relocating.part(&(&old.decls, &old.decl_reads), &(decls, decl_reads))?;
+        relocating.entries(&old.flows, flows)?;
+        relocating.entries(&old.cache_flows, cache_flows)?;
+        relocating.entries(&old.external_accesses, external_accesses)?;
+        relocating.entries(&old.unbound_calls, unbound_calls)?;
+        relocating.part(&old.opt_in_tables, opt_in_tables)?;
+        relocating.finish()
+    }
+
     /// The final facts as the local ones, where propagation starts.
     fn reset_final_facts(&mut self) {
         self.functions = self.local_functions.clone();
@@ -4128,6 +4199,10 @@ pub struct IncrementalUpdate {
     /// ([`imports::ModuleImports::same_facts`]), or it appeared or disappeared with some: the
     /// import graph changed.
     pub imports_changed: bool,
+    /// The file's facts are the ones the index held but for where they are in its text: where
+    /// each of their offsets went. The places other files' summaries copied from it moved with
+    /// them.
+    pub relocated: Option<positions::Relocation>,
 }
 
 /// A file of the project that heki could not read or parse, by the module it would define.
@@ -5114,7 +5189,9 @@ impl ProjectIndex {
     ///
     /// `new_file` carries local facts (`local_functions`, `call_sites`); its
     /// final summaries are recomputed here. Callers are re-propagated only when a final
-    /// summary of the file changed (location-insensitively) — **Early Cutoff**.
+    /// summary of the file changed (location-insensitively) — **Early Cutoff**. When the file's
+    /// facts only moved with its text ([`IncrementalUpdate::relocated`]), the callers holding
+    /// their places take the new ones instead ([`positions::relocated`]).
     ///
     /// A file whose local facts are those the index holds changes nothing: the index already
     /// holds what propagating them gives, and a re-analysis of a file for what another file
@@ -5122,6 +5199,7 @@ impl ProjectIndex {
     /// when the file shares a large call cycle that the propagation would walk again.
     pub fn update_file(&mut self, mut new_file: FileSummary) -> IncrementalUpdate {
         new_file.reset_final_facts();
+        let mut relocation = None;
         if let Some(old) = self.files.get(&new_file.path) {
             let mut local = old.clone();
             local.reset_final_facts();
@@ -5131,8 +5209,10 @@ impl ProjectIndex {
                     affected_callers: Vec::new(),
                     changed: Vec::new(),
                     imports_changed: false,
+                    relocated: None,
                 };
             }
+            relocation = new_file.relocation_from(&local);
         }
         let path = new_file.path.clone();
         let old_file = self.files.remove(&path);
@@ -5274,12 +5354,23 @@ impl ProjectIndex {
         let summary_changed = !changed.is_empty();
         changed.extend(own_only);
         let changed: Vec<FuncKey> = changed.into_iter().collect();
-        if affected.is_empty() && relocated.is_empty() {
+        // Facts that moved with the text and changed in nothing else.
+        let relocation = relocation.filter(|_| changed.is_empty() && !imports_changed);
+        // The callers that only copy moved places take them where they went, which is what
+        // propagating them again gives: the region recomputed above holds them already.
+        if affected.is_empty()
+            && (relocated.is_empty()
+                || relocation.as_ref().is_some_and(|relocation| {
+                    self.relocate_callers(&path, relocation, &relocated, &region)
+                        .is_some()
+                }))
+        {
             return IncrementalUpdate {
                 summary_changed,
                 affected_callers: Vec::new(),
                 changed,
                 imports_changed,
+                relocated: relocation,
             };
         }
         // Whole SCCs, as a full build computes them: an edited function sharing one with a caller
@@ -5314,7 +5405,36 @@ impl ProjectIndex {
             affected_callers: affected,
             changed,
             imports_changed,
+            relocated: relocation,
         }
+    }
+
+    /// Move the places in `file` that the final summaries of `callers` (except those of
+    /// `fresh`, propagated from the file's new facts) hold, as `relocation` says. Nothing moves
+    /// when one holds an offset of the file that `relocation` does not.
+    fn relocate_callers(
+        &mut self,
+        file: &Path,
+        relocation: &positions::Relocation,
+        callers: &[FuncKey],
+        fresh: &FxHashSet<FuncKey>,
+    ) -> Option<()> {
+        let held = (callers.iter().filter(|k| !fresh.contains(*k))).filter_map(|k| {
+            let holder = self.func_files.get(k)?;
+            Some((k, holder, self.files.get(holder)?.functions.get(k)?))
+        });
+        let mut moved = Vec::new();
+        for (k, holder, summary) in held {
+            if let Some(summary) = positions::relocated(&**summary, holder, file, relocation)? {
+                moved.push((holder.clone(), k.clone(), Arc::new(summary)));
+            }
+        }
+        for (holder, k, summary) in moved {
+            if let Some(f) = self.files.get_mut(&holder) {
+                f.functions.insert(k, summary);
+            }
+        }
+        Some(())
     }
 
     /// Transitive callers of `roots` on the reverse call graph, breadth first (sorted per

@@ -11595,13 +11595,15 @@ impl<'a> Extractor<'a> {
                 // `max(a, b, key=f)` passes one value at a time.
                 (ItemArgs::OnePerIterable, _) => Some(iterables.len().max(1)),
             },
-            // An item is not its iterable: neither a constant nor an input of the caller.
+            // An item is not its iterable: neither a constant, an input of the caller, nor an
+            // instance of the iterable's class.
             items: iterables
                 .iter()
                 .filter(|_| !open)
                 .map(|it| ArgBinding {
                     fact: None,
                     input: None,
+                    param_class: None,
                     ..self.arg_binding(*it, loops)
                 })
                 .collect(),
