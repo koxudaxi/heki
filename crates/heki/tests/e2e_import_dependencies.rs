@@ -1382,7 +1382,9 @@ fn the_build_decides_the_premises_a_report_leaves_open() {
     };
     let exact = "src/acme/__init__.py:1 []";
     let unread = "src/acme/__init__.py:1 [Development code: unread-build]";
-    let cases: &[(&str, String, &[(&str, &str)], &str)] = &[
+    // (case, pyproject.toml, other files, expected premises)
+    type Case<'a> = (&'a str, String, &'a [(&'a str, &'a str)], &'a str);
+    let cases: &[Case] = &[
         (
             "no backend named",
             "[project]\nname = \"acme\"\n".to_owned(),
