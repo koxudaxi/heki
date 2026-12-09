@@ -805,7 +805,9 @@ fail = true
 - `fail = true` makes the reports of that contract fail the run and leaves every other warning
   and heuristic report advisory. `fail-on = "warning"` would fail on all of them, which a project
   that wants that can still set. Record today's findings in the baseline first
-  (`uvx heki==0.26.0 check --update-baseline`), so that only new ones fail.
+  (`uvx heki==0.26.0 check --update-baseline`), so that only new ones fail. A baseline refuses
+  new findings once it exists, so delete the one `heki init` wrote, if any, before you record it
+  again.
 - The `message` is the help of every report of the contract: write it as an instruction.
 - A baseline does not stop a new `# heki: ignore[...]`, `# noqa`, or `# type: ignore` from hiding
   a report. The `lint.inline-suppressions` table makes a new suppression comment fail the run, a
@@ -7262,7 +7264,7 @@ takes none from the other. The configuration's own `write-owners` contracts take
 
 | Confidence | When |
 | ---------- | ---- |
-| high | the trial reports nothing for the contract, and no inline suppression drops a report of it, every Python file below the project root was read, parsed, and analyzed (when the paths given leave part of the root out, the count of the files there got to its end and found none), no function of a boundary's scopes reaches code heki does not see (a call it does not resolve, a library name without a catalog entry, a function it does not model), and no project class the targets do not cover has a name they name |
+| high | the trial reports nothing for the contract, and no inline suppression drops a report of it, every Python file below the project root was read, parsed, and analyzed (when the paths given leave part of the root out, the count of the files there got to its end and found none), no function of a boundary's scopes, a module body it holds included, reaches code heki does not see (a call it does not resolve, a library name without a catalog entry, a function it does not model), and no project class the targets do not cover has a name they name |
 | medium | the trial reports no violation, but `MUT205`, `MUT206`, or `MUT207` reports accesses on objects of unknown class (they are listed), an inline suppression drops a report of it (each may be a crossing of the contract), files were left out (or the count of them stopped before the end) or could not be parsed, a scope function reaches code heki does not see (it is listed), or a project class the targets do not cover has a name they name (it is listed): heki cannot tell an access of it on an object of unknown class from one of that class's |
 
 A class has a name when it declares it (in its body, set on its instances by its methods or its
@@ -8459,7 +8461,7 @@ Where a comment is judged, which is its report's `qualname` and the place `scope
 | --- | --- |
 | a line directive | its line |
 | a next-line directive (`# pylint: disable-next=`, `# ruff: ignore[...]` or `# pyrefly: ignore` on its own line) | the next line of code, so one above a `def` is judged in the function. For pylint, which reads the line below the comment whatever it holds, that line |
-| a range (`# pylint: disable=` on its own line, `# ruff: disable[...]`) | its line. In a module body it reaches the functions and classes below it, up to the comment that ends it, so `scopes` must hold them too: `app.legacy:*` allows it, `app.legacy:<module>` does not when a definition is in reach |
+| a range (`# pylint: disable=` on its own line, `# ruff: disable[...]`) | its line. In a module body it reaches the functions and classes below it, up to the comment that ends it, or for pylint the end of the block it is written in (an `if` branch, a loop, a `try` clause, a `with`, a `case`), so `scopes` must hold them too: `app.legacy:*` allows it, `app.legacy:<module>` does not when a definition is in reach |
 | a file-level directive | the module (`<module>`), wherever it is written |
 
 A line is in the innermost function, lambda, comprehension, class body, or module body that holds

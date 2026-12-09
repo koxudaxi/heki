@@ -2416,16 +2416,16 @@ impl CallTargetText {
         }
     }
 
-    /// The matcher of the functions the target names, `name` being its text without the
-    /// argument list: a pattern names what [`FunctionMatcher::new`] names, a selected function
-    /// itself only.
+    /// The matcher of the functions the target names, by its text without the argument list
+    /// ([`split_arguments`]): a pattern names what [`FunctionMatcher::new`] names, a selected
+    /// function itself only.
     pub(crate) fn matcher(
         &self,
         cx: &CheckContext<'_>,
         all_classes: &ContractClasses,
-        name: &str,
         context: &'static str,
     ) -> Result<FunctionMatcher, RuleConfigError> {
+        let (name, _) = split_arguments(&self.text, context)?;
         if self.selected {
             FunctionMatcher::named(name, context)
         } else {

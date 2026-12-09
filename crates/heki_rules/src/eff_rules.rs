@@ -1480,6 +1480,13 @@ impl PassedScopes {
     }
 }
 
+/// The entries of an `effect-boundaries` `scopes` list, split into the ones naming lambdas or
+/// what a call passes ([`LambdaScope`]) and the ones naming places ([`scope_entries`]), each
+/// in the order of the list.
+pub(crate) fn split_lambda_scopes(scopes: &[String]) -> (Vec<String>, Vec<String>) {
+    (scopes.iter().cloned()).partition(|t| LambdaScope::parse(t).is_some())
+}
+
 /// The matchers of the entries `texts` of a key covering the scopes nested in what it names
 /// (`scopes`, `allowed-callees`; [`FunctionMatcher::place`]).
 pub(crate) fn scope_entries(
@@ -2173,8 +2180,7 @@ fn parse_boundaries(cx: &CheckContext<'_>) -> Result<Vec<ParsedBoundary>, RuleCo
             parse_targets(cx, &all_classes, &entries, context, context)
         };
         let overrides = Overrides::of(b.include_overrides, cx, &all_classes);
-        let (lambda_texts, scope_texts): (Vec<String>, Vec<String>) =
-            (b.scopes.iter().cloned()).partition(|t| LambdaScope::parse(t).is_some());
+        let (lambda_texts, scope_texts) = split_lambda_scopes(&b.scopes);
         let lambda_scopes = (lambda_texts.iter())
             .filter_map(|t| LambdaScope::parse(t))
             .zip(&lambda_texts)
