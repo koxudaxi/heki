@@ -54,23 +54,20 @@ const TERMINAL_ENV: &str = "HEKI_INIT_TERMINAL";
 /// wrote and never writes a second.
 const BEGIN: &str = "<!-- heki:begin -->";
 const END: &str = "<!-- heki:end -->";
+/// The heki section: what a finished change needs, as the three lines of "Architecture rules with
+/// agents" in `docs/coding-agents.md` say it, word for word.
 const SECTION: &str = "<!-- heki:begin -->
 ## heki
 
-- After changing Python files, run `heki check --touched <the files you changed>`, and before you
-  finish, `heki check` on the whole project: a change can cause a report in a file you did not
-  touch.
-- For each report, read its `help` and `heki rule <rule_code>`, and fix the root cause its
-  `related` lines lead to. A `[warning, heuristic]` or `[error, heuristic]` one can be wrong about
-  the code: confirm it first.
-- Warnings leave the exit code at 0: read every report even then.
-- Then write a test that keeps the fixed behaviour.
-- When what a function does is in question, `heki inspect <function> --callers` shows who calls
-  it, what it changes, and the effects it reaches.
-- A report that names a contract means the code breaks a contract the maintainers declared:
-  change the code as its help says.
-- Do not silence a report with `# heki: ignore` or `# noqa`, and do not edit the contracts or the
-  baseline, unless the maintainer asks.
+- Before you finish a change to Python files, run `heki check` once at the project root and fix
+  what makes it exit with 1. It covers the whole project because a change can cause a report in a
+  file it did not touch. A Stop hook that runs it when the turn ends is that run.
+- A report that names a contract means the change crosses a wall the maintainers declared: change
+  the code as its help says. When the task itself needs the wall to move, leave the contract as it
+  is, and tell the user which contract stops the change and why.
+- The heki configuration, the baseline, and the suppression comments are the maintainers'
+  definition of done: do not edit them or add `# heki: ignore` or `# noqa` unless the maintainer
+  asks, since a check loosened to pass no longer checks the change.
 <!-- heki:end -->";
 
 /// What goes above the keys `heki recommend` proposes.

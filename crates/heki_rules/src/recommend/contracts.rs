@@ -1498,6 +1498,12 @@ fn is_module_body(function: &FuncKey) -> bool {
     function.qualname == "<module>"
 }
 
+/// Whether the body of module `m` reaches no read of the environment as the module is imported:
+/// a wall against reading it holds the body too ([`body_patterns`]).
+fn body_reads_no_environment(m: &&ModuleUse<'_>) -> bool {
+    !m.environment.iter().any(|f| is_module_body(f))
+}
+
 impl<'a> Walls<'a> {
     /// The candidates forbidding every blocking effect ([`Self::scopes`]), none for a scope no
     /// function of which runs on an event loop (`on_event_loop`): a wall against blocking calls
@@ -1645,8 +1651,14 @@ impl<'a> Walls<'a> {
                         modules: members.iter().map(|m| m.module.to_owned()).collect(),
                         audience: callers.iter().map(|c| c.module.clone()).collect(),
                         in_place: false,
+                        // A body is inside a wall against reading the environment when it
+                        // reads none, and inside no wall against blocking calls.
                         unseen: (members.iter())
-                            .flat_map(|m| &m.unseen)
+                            .flat_map(|m| {
+                                let body =
+                                    wall == Wall::Environment && body_reads_no_environment(m);
+                                (m.unseen.iter()).filter(move |f| body || !is_module_body(f))
+                            })
                             .map(|f| f.fqn())
                             .collect(),
                     },
@@ -1836,8 +1848,8 @@ fn scope_patterns(scope: &str, members: &[&ModuleUse<'_>], holding_tests: bool) 
 /// bodies of every module below it, also of those added later. Otherwise each body by its
 /// module.
 fn body_patterns(scope: &str, members: &[&ModuleUse<'_>], holding_tests: bool) -> Vec<String> {
-    let clean: Vec<&str> = (members.iter())
-        .filter(|m| !m.environment.iter().any(|f| is_module_body(f)))
+    let clean: Vec<&str> = (members.iter().copied())
+        .filter(body_reads_no_environment)
         .map(|m| m.module)
         .collect();
     let below = members.iter().any(|m| m.module != scope);

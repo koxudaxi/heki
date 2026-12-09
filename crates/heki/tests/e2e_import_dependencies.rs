@@ -1808,6 +1808,16 @@ fn hatch_build_packages_and_flit_module_names_are_read() {
             ),
             &[],
         ),
+        // The wheel's own `packages` takes the place of the global one: `tests` ships only in
+        // the other targets.
+        (
+            built(
+                "hatchling.build",
+                "[tool.hatch.build]\npackages = [\"acme_lib\", \"tests\"]\n\n\
+                 [tool.hatch.build.targets.wheel]\npackages = [\"acme_lib\"]\n",
+            ),
+            reported,
+        ),
     ] {
         let p = project("import_dependencies_named", &pyproject, &files);
         assert_eq!(imp104_open_premises(&p), expected, "{pyproject}");

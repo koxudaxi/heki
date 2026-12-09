@@ -689,10 +689,8 @@ fn withheld_report_matches_its_entry(p: &Project) {
     assert!(p.read("b.toml").contains("rule_code = \"OPT101\""));
     let (code, _, stderr) = p.heki(&["check", "--baseline", "b.toml"]);
     assert_eq!(code, 0, "{stderr}");
-    assert!(
-        stderr.contains("Not shown: 1 heuristic report(s), which may be wrong"),
-        "{stderr}"
-    );
+    // A run with a baseline says nothing of the reports it withholds.
+    assert!(!stderr.contains("Not shown:"), "{stderr}");
     assert!(!stderr.contains("matched no report"), "{stderr}");
     p.write("a.py", "def build(items, sink):\n    return list(items)\n");
     let (code, _, stderr) = p.heki(&["check", "--baseline", "b.toml"]);

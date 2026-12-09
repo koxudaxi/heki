@@ -143,6 +143,8 @@ pub struct ParsedModule {
     pub semantic: SemanticModel,
     pub ir: ModuleIr,
     pub comments: Vec<Span>,
+    /// [`heki_ast::ParsedModule::module_blocks`]: where a pylint range in the module body ends.
+    pub blocks: Vec<Span>,
 }
 
 pub type ParsedFile = ProjectFile<ParsedModule>;
@@ -1100,6 +1102,7 @@ impl ProjectFile<()> {
             semantic,
             ir,
             comments: parsed.comment_spans(),
+            blocks: parsed.module_blocks(),
         }))
     }
 }

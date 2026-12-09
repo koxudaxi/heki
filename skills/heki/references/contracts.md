@@ -34,13 +34,18 @@ heuristic, so without it `heki check` does not fail on them) and a `message` tha
 reader what to do instead. `fail-on = "warning"` would also make every other warning fail the
 run; use it only when you want that.
 
+Say in the `message` why the wall exists and where the code goes instead: heki adds up to three
+allowed functions that do the same to the report's help, and the reason lets an agent pick the
+fix the design intends. Leave advice on tests out of it, since an agent follows a report's help
+word for word.
+
 ```toml
 # heki.toml
 [[write-owners]]
 name = "generation-store"
 targets = ["pkg.model.DataModel.fields"]
 allowed-writers = ["Store.*"]
-message = "use GenerationStore.set_fields() instead"
+message = "fields change only through GenerationStore, which keeps the index in step: use GenerationStore.set_fields()"
 fail = true
 ```
 

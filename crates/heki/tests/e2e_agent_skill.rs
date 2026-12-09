@@ -67,11 +67,13 @@ fn the_skill_follows_the_agent_skills_format() {
         (1..=1024).contains(&description.chars().count()),
         "{description}"
     );
+    // heki is the check at the end of a change: one whole-project run, no step while editing.
     assert!(
-        description.contains("`heki check --touched <edited files>` and act on"),
+        description.contains("run `heki check` once at the project root and fix what makes it"),
         "{description}"
     );
-    // The routine reads the text output, which marks the heuristic reports.
+    assert!(!description.contains("--touched"), "{description}");
+    // The check reads the text output, which marks the heuristic reports.
     assert!(!description.contains("--output-format"), "{description}");
     // Every top-level key is one the format defines.
     for line in lines.iter().filter(|l| !l.starts_with(' ')) {
@@ -89,7 +91,7 @@ fn the_skill_follows_the_agent_skills_format() {
             "{line}"
         );
     }
-    // An agent reads the body each time the skill runs: it holds the routine after an edit, and
+    // An agent reads the body each time the skill runs: it holds what a finished change needs, and
     // the rest is in `references/`.
     assert!(body.len() <= 2_300, "{} bytes", body.len());
 }

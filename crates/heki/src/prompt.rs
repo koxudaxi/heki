@@ -137,9 +137,9 @@ struct Diagnostics {
     limit_bytes: usize,
     /// The heuristic reports of exact rules withheld because `lint.heuristic` is off.
     heuristic_reports_withheld: usize,
-    /// The same reports by rule, for the note.
+    /// The note on them ([`heuristic_hint`]), when the run has one.
     #[serde(skip)]
-    withheld: heki_rules::FoldedCount,
+    heuristic_note: Option<String>,
     files_not_analyzed: Vec<String>,
 }
 
@@ -178,6 +178,7 @@ pub(crate) fn run(args: &CheckArgs, question: &str) -> Result<ExitCode> {
     fold_root_causes(&mut diags);
     show_paths(&mut diags, &std::env::current_dir().unwrap_or_default());
     let selection = &indexed.selection;
+    let withheld = Touched::shown(touched.as_ref(), &withheld);
     let prompt = Prompt {
         version: PROMPT_VERSION,
         question: Some(question.trim())
@@ -198,7 +199,8 @@ pub(crate) fn run(args: &CheckArgs, question: &str) -> Result<ExitCode> {
         diagnostics: Diagnostics::of(
             &diags,
             project.files.len() + project.errors.iter().filter(|e| e.kind.is_report()).count(),
-            Touched::shown(touched.as_ref(), &withheld),
+            &withheld,
+            heuristic_hint(&withheld, &project.env.cfg, baseline.is_some()),
             shown_errors(&project.errors),
         ),
         guidance: GUIDANCE,
@@ -316,7 +318,8 @@ impl Diagnostics {
     fn of(
         diags: &[Diagnostic],
         files_checked: usize,
-        withheld: heki_rules::FoldedCount,
+        withheld: &heki_rules::FoldedCount,
+        heuristic_note: Option<String>,
         files_not_analyzed: Vec<String>,
     ) -> Self {
         let mut shown = Vec::new();
@@ -350,7 +353,7 @@ impl Diagnostics {
             shown,
             limit_bytes: MAX_DIAGNOSTIC_BYTES,
             heuristic_reports_withheld: withheld.shown(),
-            withheld,
+            heuristic_note,
             files_not_analyzed,
         }
     }
@@ -549,7 +552,7 @@ fn write_diagnostics(out: &mut String, d: &Diagnostics, c: &Configuration) {
             d.omitted, d.limit_bytes
         );
     }
-    if let Some(note) = heuristic_hint(&d.withheld) {
+    if let Some(note) = &d.heuristic_note {
         let _ = writeln!(out, "\n{note}");
     }
     if !d.files_not_analyzed.is_empty() {

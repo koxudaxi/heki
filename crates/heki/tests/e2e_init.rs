@@ -65,6 +65,25 @@ fn answered(p: &Project, args: &[&str], answers: &str) -> (i32, String, String) 
     )
 }
 
+/// Applies `patch`, the diff of a dry run, to the files of `p` with `git apply`.
+fn apply(p: &Project, patch: &str) {
+    // `core.autocrlf` is off so the patch's bytes are written as they are: the Windows runner's git
+    // turns it on, which wrote the preview's new files with CRLF where `heki init` writes LF.
+    let mut child = std::process::Command::new("git")
+        .args(["-c", "core.autocrlf=false", "apply", "-"])
+        .current_dir(&p.dir)
+        .stdin(Stdio::piped())
+        .spawn()
+        .unwrap();
+    child
+        .stdin
+        .take()
+        .unwrap()
+        .write_all(patch.as_bytes())
+        .unwrap();
+    assert!(child.wait().unwrap().success(), "{patch}");
+}
+
 /// The project of `tests/sample_service`, on which `heki recommend` proposes contracts and an
 /// exact type suggestion.
 fn sample_service(name: &str) -> Project {
@@ -119,6 +138,24 @@ fn yes_writes_the_configuration_and_a_baseline_of_the_reports_now() {
         )
     );
     assert_eq!(files(&p.dir), before);
+
+    // A wall added afterwards reports what already crosses it. The baseline `heki init` wrote
+    // refuses those new findings, so the adoption steps delete it before recording it again.
+    let config = p.read("heki.toml");
+    p.write(
+        "heki.toml",
+        &format!(
+            "{config}\n[[effect-boundaries]]\nname = \"core\"\nscopes = [\"app.*\"]\n\
+             forbid = [\"blocking\"]\nfail = true\n"
+        ),
+    );
+    let (code, _, stderr) = p.heki(&["check", "--update-baseline"]);
+    assert_eq!(code, 1, "{stderr}");
+    assert_eq!(p.read("heki-baseline.toml"), baseline);
+    std::fs::remove_file(p.dir.join("heki-baseline.toml")).unwrap();
+    assert_eq!(p.heki(&["check", "--update-baseline"]).0, 0);
+    let (code, _, stderr) = p.heki(&["check"]);
+    assert_eq!(code, 0, "{stderr}");
 }
 
 #[test]
@@ -152,8 +189,14 @@ fn the_proposed_keys_are_commented_out_and_hold_once_uncommented() {
     ] {
         assert!(stderr.contains(line), "{line}: {stderr}");
     }
-    // `heki check` reports what it reported before.
-    assert_eq!(p.heki(&["check"]), before);
+    // `heki check` reports what it reported before. heki is set up in the project now, so the
+    // run no longer points to `heki recommend`.
+    let recommend = "Next: `heki recommend` lists the rules worth turning on here and the \
+                     parameter types the code already keeps.\n";
+    let (code, stdout, stderr) = before;
+    assert!(stderr.ends_with(recommend), "{stderr}");
+    let stderr = stderr.replace(recommend, "");
+    assert_eq!(p.heki(&["check"]), (code, stdout, stderr));
     // Uncommented, the keys are contracts the code keeps.
     let (head, proposed) = text.split_once(PROPOSED_END).unwrap();
     let uncommented: String = proposed
@@ -279,19 +322,7 @@ fn a_dry_run_patch_applied_gives_a_project_that_checks_clean() {
     assert_eq!(code, 0, "{stderr}");
     assert!(patch.contains("+++ b/heki-baseline.toml\n"), "{patch}");
     assert!(!p.dir.join("heki-baseline.toml").exists());
-    let mut child = std::process::Command::new("git")
-        .args(["apply", "-"])
-        .current_dir(&p.dir)
-        .stdin(Stdio::piped())
-        .spawn()
-        .unwrap();
-    child
-        .stdin
-        .take()
-        .unwrap()
-        .write_all(patch.as_bytes())
-        .unwrap();
-    assert!(child.wait().unwrap().success(), "{patch}");
+    apply(&p, &patch);
     let (code, _, stderr) = p.heki(&["check"]);
     assert_eq!(code, 0, "{stderr}");
 }
@@ -565,7 +596,7 @@ fn the_agents_section_is_written_once() {
     assert_eq!(p.read("CLAUDE.md"), "@AGENTS.md\n");
     assert!(stderr.contains("\nUpdated AGENTS.md\n"), "{stderr}");
     // The maintainer edits the section and writes on after it: a run leaves it as it is.
-    let edited = written.replace("- Do not silence", "- Never silence") + "\n## After\n";
+    let edited = written.replace("- A report that names", "- A report naming") + "\n## After\n";
     p.write("AGENTS.md", &edited);
     std::fs::remove_file(p.dir.join("heki.toml")).unwrap();
     let (code, _, stderr) = init(&[]);
@@ -1073,18 +1104,40 @@ fn a_data_subpackage_of_the_real_package_stays_in_src() {
     assert!(text.contains("src = [\"lib\"]"), "{text}");
 }
 
+/// The section is the three lines "Architecture rules with agents" in `docs/coding-agents.md`
+/// gives, word for word: what a finished change needs, with no rule and no step of the work.
 #[test]
-fn the_instruction_section_names_no_rule() {
+fn the_instruction_section_is_the_policy_of_the_page() {
     let p = Project::new("init_section_general");
     p.write("app.py", BLOCKING);
     let (code, _, stderr) = p.heki(&["init", "--yes", "--no-recommend", "--agents-md"]);
     assert_eq!(code, 0, "{stderr}");
     let text = p.read("AGENTS.md");
-    assert!(
-        text.contains("- Then write a test that keeps the fixed behaviour.\n"),
-        "{text}"
-    );
-    assert!(!text.contains("batching"), "{text}");
+    let section = (text.split_once(&format!("{BEGIN}\n## heki\n")))
+        .and_then(|(_, rest)| rest.split_once(END))
+        .map(|(section, _)| section)
+        .unwrap_or_else(|| panic!("{text}"));
+    let page = repo_file("docs/coding-agents.md");
+    let (_, after) = (page.split_once("\n## Architecture rules with agents\n")).unwrap();
+    let policy: Vec<&str> = (after.lines())
+        .skip_while(|line| !line.starts_with('>'))
+        .take_while(|line| line.starts_with('>'))
+        .map(|line| line.trim_start_matches('>'))
+        .collect();
+    let words = |text: &str| text.split_whitespace().collect::<Vec<_>>().join(" ");
+    assert_eq!(words(section), words(&policy.join("\n")));
+    for absent in [
+        "--touched",
+        "batching",
+        "test",
+        "EFF",
+        "MUT",
+        "OPT",
+        "IMP",
+        "DATA",
+    ] {
+        assert!(!section.contains(absent), "{absent}: {section}");
+    }
 }
 
 #[test]
@@ -1466,6 +1519,18 @@ fn yes_takes_the_default_answer_and_leaves_the_contracts_commented_out() {
     assert_eq!(p.heki(&["check"]).0, 0);
     assert_eq!(p.heki(&["recommend"]).0, 0);
     assert_eq!(dry_run(&["--contracts", "high"]), high);
+    // The preview of `--contracts commented`, which the skill shows when the user wants no wall
+    // enabled, is what the command then writes.
+    let before = files(&p.dir);
+    apply(&p, &default);
+    let previewed = files(&p.dir);
+    assert_ne!(previewed, before);
+    for written in previewed.keys().filter(|f| !before.contains_key(*f)) {
+        std::fs::remove_file(p.dir.join(written)).unwrap();
+    }
+    let (code, _, stderr) = p.heki(&["init", "--yes", "--contracts", "commented"]);
+    assert_eq!(code, 0, "{stderr}");
+    assert_eq!(files(&p.dir), previewed);
 }
 
 #[test]
@@ -1627,19 +1692,7 @@ fn a_dry_run_with_the_contracts_enabled_applies_to_a_project_that_checks_clean()
         patch.contains("+++ b/heki-baseline.toml\n") && patch.contains("\n+[[write-owners]]\n"),
         "{patch}"
     );
-    let mut child = std::process::Command::new("git")
-        .args(["apply", "-"])
-        .current_dir(&p.dir)
-        .stdin(Stdio::piped())
-        .spawn()
-        .unwrap();
-    child
-        .stdin
-        .take()
-        .unwrap()
-        .write_all(patch.as_bytes())
-        .unwrap();
-    assert!(child.wait().unwrap().success(), "{patch}");
+    apply(&p, &patch);
     assert_eq!(concise(&p), (0, String::new()));
 }
 

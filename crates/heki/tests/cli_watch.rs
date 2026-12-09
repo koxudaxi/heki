@@ -916,6 +916,22 @@ fn watch_counts_withheld_reports_as_they_fold() {
         stderr.contains("Not shown: 2 heuristic report(s), which may be wrong"),
         "{stderr}"
     );
+    // Once heki is set up in the project, the watch says nothing of what it withholds.
+    p.write(
+        "pyproject.toml",
+        "[project]\nname = \"t\"\n\n[tool.heki]\ntarget-version = \"py312\"\n",
+    );
+    let out = common::heki_command()
+        .args(["check", "--watch", "--output-format", "concise"])
+        .current_dir(&p.dir)
+        .env("HEKI_WATCH_MAX_RUNS", "0")
+        .output()
+        .unwrap();
+    let stderr = String::from_utf8(out.stderr).unwrap();
+    assert!(
+        stderr.contains("[heki watch] 0 diagnostic(s)") && !stderr.contains("Not shown:"),
+        "{stderr}"
+    );
 }
 
 #[test]
