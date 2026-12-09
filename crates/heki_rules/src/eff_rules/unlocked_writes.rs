@@ -168,6 +168,9 @@ pub struct GuardedView {
     /// [`CALLER_DEPTH`] calls above; the constructors themselves are known by name
     /// ([`Self::is_setup_only`]) and not kept, as most functions of a project with classes.
     setup_only: BTreeSet<FuncKey>,
+    /// The functions running only while objects are built or after a fork that call a project
+    /// function starting a thread, each with those calls: what they write after one is shared.
+    start_calls: BTreeMap<FuncKey, BTreeSet<heki_ast::Span>>,
     /// The guarded attributes of instances by name, each with the classes writing it.
     by_attr: BTreeMap<String, Lineage>,
 }
@@ -336,6 +339,14 @@ impl GuardedView {
         }
         let functions = index.files.values().flat_map(|file| file.functions.keys());
         let built = |f: &FuncKey| is_constructor(f) || setup_only.contains(f);
+        let mut start_calls: BTreeMap<FuncKey, BTreeSet<heki_ast::Span>> = BTreeMap::new();
+        for site in index.files.values().flat_map(|file| &file.call_sites) {
+            if built(&site.caller)
+                && (site.project_callees().iter()).any(|bc| starts_thread(&bc.callee))
+            {
+                (start_calls.entry(site.caller.clone()).or_default()).insert(site.span);
+            }
+        }
         let (runs, started_in) =
             started_in(functions, (&starts, &children), &callers, &built, &steps);
         let single = (made.into_iter())
@@ -404,6 +415,7 @@ impl GuardedView {
             entry_held,
             held_on,
             setup_only,
+            start_calls,
             by_attr,
         }
     }
@@ -489,6 +501,11 @@ impl GuardedView {
                 .filter(|(f, classes)| b.held_on.get(*f) != Some(*classes))
                 .map(|(f, _)| f)
         };
+        let start_calls = |a: &'v Self, b: &'v Self| {
+            (a.start_calls.iter())
+                .filter(|(f, calls)| b.start_calls.get(*f) != Some(*calls))
+                .map(|(f, _)| f)
+        };
         // A write is judged against the scope a guarding writer's threads start in, in that
         // scope's module.
         let scopes = |a: &'v Self, b: &'v Self| {
@@ -506,6 +523,8 @@ impl GuardedView {
             .chain(diff(&self.setup_only, &other.setup_only))
             .chain(held_on(self, other))
             .chain(held_on(other, self))
+            .chain(start_calls(self, other))
+            .chain(start_calls(other, self))
     }
 
     /// Whether what a write in any file is reported against differs between `self` and `other`
@@ -1133,11 +1152,18 @@ pub(super) fn run(
             continue;
         }
         let key = CheckContext::key(unit, f);
-        if view.is_setup_only(&key)
-            || code_kind::is_test_module(&unit.input.rel_path, &cx.config.test_files)
-        {
+        if code_kind::is_test_module(&unit.input.rel_path, &cx.config.test_files) {
             continue;
         }
+        // Code running only while an object is built shares it only after it starts a thread.
+        let shared_after = if view.is_setup_only(&key) {
+            match built_starts(cx, view, unit, &key, f) {
+                Some(after) => Some(after),
+                None => continue,
+            }
+        } else {
+            None
+        };
         let defs: FxHashMap<VarId, &Inst> = (f.blocks.iter().flat_map(|b| &b.insts))
             .filter_map(|i| Some((i.kind.dst()?, i)))
             .collect();
@@ -1153,6 +1179,7 @@ pub(super) fn run(
                     (w, guards)
                 })
                 .filter(|(w, g)| !g.is_empty() && !contract_covers(&w.state, &w.written))
+                .filter(|(w, _)| (shared_after.as_ref()).is_none_or(|a| a.after(w.at.0, w.at.1)))
                 .collect();
         if writes.is_empty() {
             continue;
@@ -1249,37 +1276,68 @@ fn after_starts_of(
     f: &IrFunction,
 ) -> Option<AfterStarts> {
     let file = cx.index.files.get(&unit.input.path)?;
-    let handoffs: Vec<&UnawaitedHandoff> = (file.unawaited_handoffs())
+    after_spans(f, &thread_starts(file, key))
+}
+
+/// The spans of the thread starts `key` or a scope nested in it makes in `file`.
+fn thread_starts(file: &heki_effect::FileSummary, key: &FuncKey) -> Vec<heki_ast::Span> {
+    (file.unawaited_handoffs())
         .filter(|(scope, _)| encloses(key, scope))
         .flat_map(|(_, handoffs)| handoffs)
         .filter(|h| h.runs_on == Some(RunsOn::Thread))
-        .collect();
+        .map(|h| h.span)
+        .collect()
+}
+
+/// The points of `f` after an instruction holding one of `spans`. `None` when a span is in no
+/// instruction of `f`.
+fn after_spans(f: &IrFunction, spans: &[heki_ast::Span]) -> Option<AfterStarts> {
     let steps = Budget::unmetered("eff_rules::unlocked_writes::after_starts_of");
-    let holding = instructions_holding(f, &handoffs, &steps);
-    // The starts are unknown when a handoff is in no instruction.
+    let holding = instructions_holding(f, spans, &steps);
     if holding.iter().any(Vec::is_empty) {
         return None;
     }
     Some(AfterStarts::of(&FnShape::new(f), &holding.concat()))
 }
 
-/// The instructions of `f` holding each handoff, in the order of `handoffs`, each list in the
-/// order of the instructions: one pass over the instructions, which look up the handoffs that
-/// start inside them.
+/// The points of `f`, a function running only while objects are built or after a fork, after
+/// a thread it starts: after a start it or a scope nested in it makes, or a call of a project
+/// function starting one ([`GuardedView::start_calls`]), as for its calls on `self`
+/// ([`CallOf::after_start`]). `None` when it starts none, or heki does not place one: what it
+/// writes is not shared then.
+fn built_starts(
+    cx: &CheckContext<'_>,
+    view: &GuardedView,
+    unit: &ModuleUnit<'_>,
+    key: &FuncKey,
+    f: &IrFunction,
+) -> Option<AfterStarts> {
+    let file = cx.index.files.get(&unit.input.path)?;
+    let mut spans = thread_starts(file, key);
+    spans.extend(view.start_calls.get(key).into_iter().flatten());
+    if spans.is_empty() {
+        return None;
+    }
+    after_spans(f, &spans)
+}
+
+/// The instructions of `f` holding each span, in the order of `spans`, each list in the order
+/// of the instructions: one pass over the instructions, which look up the spans that start
+/// inside them.
 fn instructions_holding(
     f: &IrFunction,
-    handoffs: &[&UnawaitedHandoff],
+    spans: &[heki_ast::Span],
     steps: &Budget,
 ) -> Vec<Vec<(BlockId, usize)>> {
-    let mut by_start: Vec<usize> = (0..handoffs.len()).collect();
-    by_start.sort_by_key(|&h| handoffs[h].span.start);
-    let mut holding = vec![Vec::new(); handoffs.len()];
+    let mut by_start: Vec<usize> = (0..spans.len()).collect();
+    by_start.sort_by_key(|&h| spans[h].start);
+    let mut holding = vec![Vec::new(); spans.len()];
     for b in &f.blocks {
         for (i, inst) in b.insts.iter().enumerate() {
             steps.take(1);
-            let first = by_start.partition_point(|&h| handoffs[h].span.start < inst.span.start);
+            let first = by_start.partition_point(|&h| spans[h].start < inst.span.start);
             for &h in &by_start[first..] {
-                let span = handoffs[h].span;
+                let span = spans[h];
                 if inst.span.end < span.start {
                     break;
                 }

@@ -1342,6 +1342,89 @@ fn a_function_handed_to_a_process_meets_no_write_of_the_parent() {
     );
 }
 
+/// Constructors and a helper only a constructor calls, writing what a thread they start clears
+/// holding the lock: after their own start, after a call of a method starting it, before the
+/// start, and on a branch the start is not on.
+const BUILT: &str = r#"import threading
+
+
+class Cache:
+    def __init__(self) -> None:
+        self.lock = threading.Lock()
+        self.items: dict[str, int] = {}
+        self._t = threading.Thread(target=self._expire_loop, daemon=True)
+        self._t.start()
+        self.items["cache"] = 1
+
+    def _expire_loop(self) -> None:
+        with self.lock:
+            self.items.clear()
+
+
+class Started:
+    def __init__(self) -> None:
+        self.lock = threading.Lock()
+        self.items: dict[str, int] = {}
+        self._start()
+        self.items["started"] = 1
+
+    def _start(self) -> None:
+        threading.Thread(target=self._loop, daemon=True).start()
+
+    def _loop(self) -> None:
+        with self.lock:
+            self.items.clear()
+
+
+class Before:
+    def __init__(self, run: bool) -> None:
+        self.lock = threading.Lock()
+        self.items: dict[str, int] = {}
+        self.items["before"] = 1
+        if run:
+            threading.Thread(target=self._loop, daemon=True).start()
+        else:
+            self.items["branch"] = 1
+
+    def _loop(self) -> None:
+        with self.lock:
+            self.items.clear()
+
+
+class Helper:
+    def __init__(self) -> None:
+        self.lock = threading.Lock()
+        self.items: dict[str, int] = {}
+        self._setup()
+
+    def _setup(self) -> None:
+        threading.Thread(target=self._loop, daemon=True).start()
+        self.items["helper"] = 1
+
+    def _loop(self) -> None:
+        with self.lock:
+            self.items.clear()
+"#;
+
+#[test]
+fn a_write_while_an_object_is_built_after_it_starts_a_thread_is_shared() {
+    let p = Project::new("eff117_built_after_start");
+    p.write("pkg/__init__.py", "")
+        .write("pkg/built.py", BUILT);
+    let diags = diagnostics(&p, SELECT);
+    let reported: Vec<(u64, String)> = (found(&diags).into_iter()).map(|f| (f.1, f.2)).collect();
+    let at = |key: &str| line_of(BUILT, &format!(r#"self.items["{key}"] = 1"#));
+    assert_eq!(
+        reported,
+        vec![
+            (at("cache"), "Cache.__init__".to_owned()),
+            (at("started"), "Started.__init__".to_owned()),
+            (at("helper"), "Helper._setup".to_owned()),
+        ],
+        "{diags:#?}"
+    );
+}
+
 /// Two claims whose heartbeat thread runs the subclass's `command`, writing `held` holding its
 /// lock: `LockedClaim` replaces `release` without calling it, `SuperLease` calls it through
 /// `super()`.
