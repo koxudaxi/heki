@@ -24,7 +24,10 @@ value must be among the data that is combined. A list holding it counts (`pd.con
 parts)`), arithmetic on it does not (`x = np.concatenate((x - np.outer(u, v), [a]))`,
 `q = np.concatenate([[w * q[0]], w * q[1:]])`): every entry of the new value changed, so each
 iteration already works in proportion to the value's size, and there are no unchanged parts to
-collect and combine once. A loop whose trip count the code fixes is not reported either
+collect and combine once. Nor does a value some items of the previous one were removed from by a
+call the ecosystem catalog lists as one (`x = np.delete(x, i)`, then `x = np.append(x, v)`): the
+loop replaces items of its value rather than accumulating them. A loop whose trip count the code
+fixes is not reported either
 (`for is_p_wave in [False, True]`, `for _ in range(steps)` with `steps = 8`): it copies a fixed
 number of times, whatever the input. A list whose length constructing its instance checks at 16 or fewer (a pydantic
 `Field(max_length=3)`, also in `Annotated[...]`, or `conlist(str, max_length=3)`, a `__post_init__` raising above three items) may still grow afterwards, so a loop over it
