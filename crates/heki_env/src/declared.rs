@@ -318,15 +318,13 @@ impl Declared {
         let hatch_packages = (hatch_builds(tool.and_then(|t| t.get("hatch"))))
             .filter_map(|build| build.get("packages"))
             .last();
-        declared
-            .packages
-            .extend(strings(hatch_packages).map(|dir| {
-                dir.trim_end_matches('/')
-                    .rsplit('/')
-                    .next()
-                    .unwrap_or(dir)
-                    .to_owned()
-            }));
+        declared.packages.extend(strings(hatch_packages).map(|dir| {
+            dir.trim_end_matches('/')
+                .rsplit('/')
+                .next()
+                .unwrap_or(dir)
+                .to_owned()
+        }));
         let flit = tool_table("flit").and_then(|f| f.get("module")?.get("name"));
         declared.packages.extend(strings(flit).map(str::to_owned));
         Some(declared)

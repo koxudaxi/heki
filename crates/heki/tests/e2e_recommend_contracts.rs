@@ -2383,7 +2383,10 @@ fn a_module_a_boundary_keeps_from_the_environment_gets_no_other_one() {
     );
     // A boundary whose scopes also name lambdas, against blocking calls or the environment,
     // leaves the same candidates: its lambdas are no module a wall is drawn around.
-    for forbid in ["\"reads-environment\"", "\"blocking\", \"reads-environment\""] {
+    for forbid in [
+        "\"reads-environment\"",
+        "\"blocking\", \"reads-environment\"",
+    ] {
         p.write(
             "pyproject.toml",
             &format!(

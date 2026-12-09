@@ -1691,7 +1691,8 @@ impl<'a> Walls<'a> {
                         // reads none, and inside no wall against blocking calls.
                         unseen: (members.iter())
                             .flat_map(|m| {
-                                let body = wall == Wall::Environment && body_reads_no_environment(m);
+                                let body =
+                                    wall == Wall::Environment && body_reads_no_environment(m);
                                 (m.unseen.iter()).filter(move |f| body || !is_module_body(f))
                             })
                             .map(|f| f.fqn())
