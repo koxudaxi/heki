@@ -615,7 +615,7 @@ pub fn recommend(request: Request<'_>) -> Result<Advice, RecommendError> {
     notes.extend(blind_spots::notes(&blind_spots, &trial));
     notes.extend(section.notes());
     if section.has_candidates() {
-        notes.push(candidates_note(fail_on == Severity::Error));
+        notes.push(candidates_note());
     }
     let mut report = RecommendReport {
         schema: SCHEMA_URL.to_owned(),
@@ -656,7 +656,6 @@ pub fn recommend(request: Request<'_>) -> Result<Advice, RecommendError> {
         listing,
         focus,
         snapshot_saved,
-        ask_fail: fail_on == Severity::Error,
     };
     report.content = render_text(&report, text, &Stylesheet::plain());
     let edited = if diff {
@@ -819,13 +818,10 @@ fn additions(
     let mut heuristic_of: Vec<String> = on_now.into_iter().map(|r| r.code.clone()).collect();
     heuristic_of.sort();
     heuristic_of.dedup();
-    let (write_owners, read_owners, effect_boundaries) = section.block_entries();
     block::Additions {
         extend_select,
         heuristic_of,
-        write_owners,
-        read_owners,
-        effect_boundaries,
+        contracts: section.proposed(),
         ..block::Additions::default()
     }
 }
@@ -922,20 +918,14 @@ fn says_fail_on(now: &ReportsNow, fail_on: Severity) -> bool {
     fail_on == Severity::Error && judged(now).0 > now.failing
 }
 
-/// What the contract candidates are, and how to adopt them. `ask_fail` is false when
-/// `fail-on = "warning"` is set, which already makes every report fail the run.
-fn candidates_note(ask_fail: bool) -> String {
-    let fail = if ask_fail {
-        ", and set `fail = true` on each kept table so that its reports fail `heki check`"
-    } else {
-        ""
-    };
-    format!(
-        "the contract candidates are invariants the code keeps today, not architectural intent: \
-         adopt only the boundaries you intend to keep, give each an actionable `message`{fail}; \
-         consider a CODEOWNERS-protected heki.toml, and put the legacy violations of a stricter \
-         wall in a Ratchet baseline, not in an `allowed-*` list."
-    )
+/// What the contract candidates are, and how to adopt them.
+fn candidates_note() -> String {
+    "the contract candidates are invariants the code keeps today, not architectural intent: \
+     adopt only the boundaries you intend to keep. Each table sets a `message` that says what it \
+     keeps and how to fix a crossing, which you may reword, and `fail = true`, so that its reports \
+     fail `heki check`. Consider a CODEOWNERS-protected heki.toml, and put the legacy violations of \
+     a stricter wall in a Ratchet baseline, not in an `allowed-*` list."
+        .to_owned()
 }
 
 /// `word` as one word of a POSIX shell command: quoted unless it holds only characters no shell
@@ -1016,9 +1006,6 @@ pub struct TextOptions {
     pub focus: Option<Focus>,
     /// Whether the project root holds a saved summary snapshot, which `MUT103` compares with.
     pub snapshot_saved: bool,
-    /// Whether a contract's reports need `fail = true` to fail `heki check`: they do at
-    /// `fail-on = "error"`, not at `"warning"`.
-    pub ask_fail: bool,
 }
 
 /// `heki <subcommand>` with the paths and options that analyze and select as the run did.
@@ -1053,7 +1040,7 @@ pub fn render_text(report: &RecommendReport, text: TextOptions, styles: &Stylesh
         return out;
     }
     out.push('\n');
-    let takeaways = takeaways::lines(report, text, styles);
+    let takeaways = takeaways::lines(report, styles);
     for (n, line) in takeaways.iter().enumerate() {
         let _ = writeln!(out, "{} {line}", styles.number(format_args!("{}.", n + 1)));
     }

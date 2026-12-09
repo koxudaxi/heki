@@ -401,17 +401,17 @@ pub fn with_tiers<'r>(rules: &[&'r str]) -> Vec<&'r str> {
     out
 }
 
-/// The note on what the contract candidates are; `ask_fail` unless `fail-on = "warning"` is set.
-pub fn recommend_candidates_note(ask_fail: bool) -> String {
-    let fail = if ask_fail {
-        ", and set `fail = true` on each kept table so that its reports fail `heki check`"
-    } else {
-        ""
-    };
-    format!(
-        "the contract candidates are invariants the code keeps today, not architectural intent: \
-         adopt only the boundaries you intend to keep, give each an actionable `message`{fail}; \
-         consider a CODEOWNERS-protected heki.toml, and put the legacy violations of a stricter \
-         wall in a Ratchet baseline, not in an `allowed-*` list."
-    )
+/// The `message` of a wall against blocking calls that `heki recommend` proposes.
+pub const RECOMMEND_BLOCKING_MESSAGE: &str = "no function here reaches a blocking call: await an \
+     async client or move the call out of these modules, or ask a maintainer to change this \
+     contract";
+
+/// The note on what the contract candidates are.
+pub fn recommend_candidates_note() -> String {
+    "the contract candidates are invariants the code keeps today, not architectural intent: \
+     adopt only the boundaries you intend to keep. Each table sets a `message` that says what it \
+     keeps and how to fix a crossing, which you may reword, and `fail = true`, so that its reports \
+     fail `heki check`. Consider a CODEOWNERS-protected heki.toml, and put the legacy violations of \
+     a stricter wall in a Ratchet baseline, not in an `allowed-*` list."
+        .to_owned()
 }
