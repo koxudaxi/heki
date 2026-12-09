@@ -1072,18 +1072,40 @@ fn a_data_subpackage_of_the_real_package_stays_in_src() {
     assert!(text.contains("src = [\"lib\"]"), "{text}");
 }
 
+/// The section is the three lines "Architecture rules with agents" in `docs/coding-agents.md`
+/// gives, word for word: what a finished change needs, with no rule and no step of the work.
 #[test]
-fn the_instruction_section_names_no_rule() {
+fn the_instruction_section_is_the_policy_of_the_page() {
     let p = Project::new("init_section_general");
     p.write("app.py", BLOCKING);
     let (code, _, stderr) = p.heki(&["init", "--yes", "--no-recommend", "--agents-md"]);
     assert_eq!(code, 0, "{stderr}");
     let text = p.read("AGENTS.md");
-    assert!(
-        text.contains("- Then write a test that keeps the fixed behaviour.\n"),
-        "{text}"
-    );
-    assert!(!text.contains("batching"), "{text}");
+    let section = (text.split_once(&format!("{BEGIN}\n## heki\n")))
+        .and_then(|(_, rest)| rest.split_once(END))
+        .map(|(section, _)| section)
+        .unwrap_or_else(|| panic!("{text}"));
+    let page = repo_file("docs/coding-agents.md");
+    let (_, after) = (page.split_once("\n## Architecture rules with agents\n")).unwrap();
+    let policy: Vec<&str> = (after.lines())
+        .skip_while(|line| !line.starts_with('>'))
+        .take_while(|line| line.starts_with('>'))
+        .map(|line| line.trim_start_matches('>'))
+        .collect();
+    let words = |text: &str| text.split_whitespace().collect::<Vec<_>>().join(" ");
+    assert_eq!(words(section), words(&policy.join("\n")));
+    for absent in [
+        "--touched",
+        "batching",
+        "test",
+        "EFF",
+        "MUT",
+        "OPT",
+        "IMP",
+        "DATA",
+    ] {
+        assert!(!section.contains(absent), "{absent}: {section}");
+    }
 }
 
 #[test]

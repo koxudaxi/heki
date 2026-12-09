@@ -622,8 +622,8 @@ pre-commit passes only the files a commit leaves in place, so a commit that dele
 file, a stub, or a module does not run the hook for it: the whole-project run in continuous
 integration covers it.
 
-Use `--touched` while editing and in the hook, and run the whole project, with the baseline, before
-finishing a change and in continuous integration. A local hook may also pass the files as paths
+Use `--touched` in the hook, and run the whole project, with the baseline, before finishing a
+change and in continuous integration. A local hook may also pass the files as paths
 (`entry: heki check`): a file given to `heki check` is checked in its project, as with `--touched`.
 With `--fix`, the hook rewrites only the staged Python files: the fix of a shown report in another
 file is left, and the run says how many were.
@@ -813,7 +813,7 @@ With SARIF:
   the object it is about.
 
 For custom tooling, `--output-format json` gives every field: see
-[Coding Agents](coding-agents.md#after-an-edit-heki-check).
+[Coding Agents](coding-agents.md#before-finishing-heki-check).
 
 ### Auditing inline suppressions
 
