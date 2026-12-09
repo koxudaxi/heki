@@ -383,11 +383,13 @@ Missed findings close as heki learns more:
   `return self.items`) and every class the object may be runs it. A `cached_property` hands out
   nothing: what the instance keeps can be replaced.
 - A `write-owners` contract with `unresolved = "report"` reports the writes heki cannot tie to a
-  class ([`MUT205`](rules/unresolved-guarded-write.md)).
+  class ([`MUT205`](rules/unresolved-guarded-write.md)). With `"unique"` it leaves out a write of
+  a name a project class outside the targets' classes has too
+  ([Names other classes have](contracts/ownership.md#names-other-classes-have)).
 - A private helper hands its accesses to the callers heki sees. A helper some code also hands on
   as a value (a table, a class attribute, an argument) has callers heki does not see: an owner
-  contract with `unresolved = "report"` judges it as if it had no callers, and one without lets
-  its callers decide.
+  contract with `unresolved = "report"` or `"unique"` judges it as if it had no callers, and one
+  without lets its callers decide.
 - An effect boundary is silent where heki cannot see: a call it cannot resolve, or a write on an
   object of unknown class, in a scope's reach. With `unresolved = "report"` it reports them
   (`EFF201`).
@@ -398,7 +400,9 @@ Missed findings close as heki learns more:
   on that class do not see them. A contract with `unresolved = "report"` reports them by name:
   writes under [`MUT205`](rules/unresolved-guarded-write.md), reads under
   [`MUT206`](rules/unresolved-guarded-read.md), and method calls under
-  [`MUT207`](rules/unresolved-guarded-call.md).
+  [`MUT207`](rules/unresolved-guarded-call.md). With `"unique"`, a read or call of a name a
+  project class outside the targets' classes has too is reported only where a caller passes an
+  instance of a target's class, and a write of one by `MUT201` at that caller.
 - A write in an unannotated helper is still found where a caller passes it an object of a known
   class. A read is not.
 - Typed: builtin classes, the builtin exception and warning classes among them

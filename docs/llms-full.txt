@@ -2702,7 +2702,7 @@ Some rules belong to your project, not to Python: only `app.store` may append to
 | Nobody changes a shared value that a producer returns | `readonly-returns` | [`MUT202`](https://heki.koxudaxi.dev/rules/readonly-return-mutation/) | heuristic, contract |
 | Every change of an attribute is followed by a call that announces it | `invalidation` | [`MUT208`](https://heki.koxudaxi.dev/rules/write-without-invalidation/) | heuristic, contract |
 
-The second rule of each owner contract (`MUT205`, `MUT206`, `MUT207`) is its strict mode. It reports what heki cannot place: an attribute named like a target that is written on an object of unknown class. Set `unresolved = "report"` in the contract to get it.
+The second rule of each owner contract (`MUT205`, `MUT206`, `MUT207`) is its strict mode. It reports what heki cannot place: an attribute named like a target that is written on an object of unknown class. Set `unresolved = "report"` in the contract to get it, or `"unique"`, which `heki recommend` writes, to leave out the names other project classes have too ([Names other classes have](https://heki.koxudaxi.dev/contracts/ownership/#names-other-classes-have)).
 
 A contract rule is on as soon as a contract table exists. Its reports are warnings until you set `fail = true` in the table. Record today's findings in a [Ratchet baseline](https://heki.koxudaxi.dev/adoption/#ratchet-baselines) first, so only new breaks fail.
 A contract that lists every allowed site itself can keep its reports out of the baseline with [`baseline = "never"`](https://heki.koxudaxi.dev/contracts/governance/#keeping-a-contract-out-of-the-baseline).
@@ -11090,11 +11090,13 @@ Missed findings close as heki learns more:
   `return self.items`) and every class the object may be runs it. A `cached_property` hands out
   nothing: what the instance keeps can be replaced.
 - A `write-owners` contract with `unresolved = "report"` reports the writes heki cannot tie to a
-  class ([`MUT205`](https://heki.koxudaxi.dev/rules/unresolved-guarded-write/)).
+  class ([`MUT205`](https://heki.koxudaxi.dev/rules/unresolved-guarded-write/)). With `"unique"` it leaves out a write of
+  a name a project class outside the targets' classes has too
+  ([Names other classes have](https://heki.koxudaxi.dev/contracts/ownership/#names-other-classes-have)).
 - A private helper hands its accesses to the callers heki sees. A helper some code also hands on
   as a value (a table, a class attribute, an argument) has callers heki does not see: an owner
-  contract with `unresolved = "report"` judges it as if it had no callers, and one without lets
-  its callers decide.
+  contract with `unresolved = "report"` or `"unique"` judges it as if it had no callers, and one
+  without lets its callers decide.
 - An effect boundary is silent where heki cannot see: a call it cannot resolve, or a write on an
   object of unknown class, in a scope's reach. With `unresolved = "report"` it reports them
   (`EFF201`).
@@ -11105,7 +11107,9 @@ Missed findings close as heki learns more:
   on that class do not see them. A contract with `unresolved = "report"` reports them by name:
   writes under [`MUT205`](https://heki.koxudaxi.dev/rules/unresolved-guarded-write/), reads under
   [`MUT206`](https://heki.koxudaxi.dev/rules/unresolved-guarded-read/), and method calls under
-  [`MUT207`](https://heki.koxudaxi.dev/rules/unresolved-guarded-call/).
+  [`MUT207`](https://heki.koxudaxi.dev/rules/unresolved-guarded-call/). With `"unique"`, a read or call of a name a
+  project class outside the targets' classes has too is reported only where a caller passes an
+  instance of a target's class, and a write of one by `MUT201` at that caller.
 - A write in an unannotated helper is still found where a caller passes it an object of a known
   class. A read is not.
 - Typed: builtin classes, the builtin exception and warning classes among them
