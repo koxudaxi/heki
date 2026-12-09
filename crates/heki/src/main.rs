@@ -659,10 +659,10 @@ struct InitArgs {
     /// Do not run `heki recommend`, which takes longer than `heki check` on a large project.
     #[arg(long, overrides_with = "recommend")]
     no_recommend: bool,
-    /// `high`: write the contracts `heki recommend` finds the code keeps with high confidence
-    /// enabled, with their `message` and `fail = true`, so that `heki check` fails on a change
-    /// that breaks one, and the other keys commented out. `commented` (the default answer):
-    /// comment them out too. Without it, `heki init` asks when there are such contracts.
+    /// Experimental: `high` writes the contracts `heki recommend` finds the code keeps with high
+    /// confidence enabled, with their `message` and `fail = true`, so that `heki check` fails on
+    /// a change that breaks one, and the other keys commented out. `commented` (the default
+    /// answer) comments them out too. Without it, `heki init` asks when there are such contracts.
     #[arg(
         long,
         value_enum,

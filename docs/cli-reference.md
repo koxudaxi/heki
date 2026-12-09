@@ -23,7 +23,7 @@ Commands:
   assumptions    List Assumption A1 hazards (`eval`, `exec`, `locals()`, frame introspection, functions too large to model) in a project
   inspect        Experimental: what heki knows about one function (its effects, what it changes, keeps, and returns, whether it is pure, the functions it calls, its callers, reports, and contracts)
   recommend      Experimental: advice on the configuration of a project, with counts from its analysis, and the keys to add (it changes no file of the project)
-  init           Set up heki in a repository: a configuration file with the keys `heki recommend` proposes commented out, a Ratchet baseline, and the coding agents' skill and instructions, from a few questions or the options
+  init           Set up heki in a repository: a configuration file with the keys `heki recommend` proposes commented out, or on request the contracts the code keeps with high confidence enabled, a Ratchet baseline, and the coding agents' skill and instructions, from a few questions or the options
   library-types  The Python environment library types are read from (`[tool.heki.library-types]`)
   baseline       Work on the Ratchet baseline
   skill          Experimental: install heki's Agent Skill where a coding agent reads skills
@@ -681,13 +681,13 @@ Output for programs:
 ## `heki init`
 
 ```text
-Set up heki in a repository: a configuration file with the keys `heki recommend` proposes commented out, a Ratchet baseline, and the coding agents' skill and instructions, from a few questions or the options
+Set up heki in a repository: a configuration file with the keys `heki recommend` proposes commented out, or on request the contracts the code keeps with high confidence enabled, a Ratchet baseline, and the coding agents' skill and instructions, from a few questions or the options
 
 Usage: heki init [OPTIONS]
 
 Options:
   -y, --yes
-          Take the default answer of every question the options leave open, without asking: `heki.toml` and a baseline when `heki check` reports something; the coding agents only as `--skill` and `--agents-md` say
+          Take the default answer of every question the options leave open, without asking: `heki.toml` and a baseline when `heki check` reports something, the contracts commented out, and the coding agents only as `--skill` and `--agents-md` say
 
       --config <FILE>
           Where the configuration goes: `heki.toml`, or the `[tool.heki]` table of `pyproject.toml` (the default when the project has that table)
@@ -699,6 +699,11 @@ Options:
 
       --no-recommend
           Do not run `heki recommend`, which takes longer than `heki check` on a large project
+
+      --contracts <WHICH>
+          Experimental: `high` writes the contracts `heki recommend` finds the code keeps with high confidence enabled, with their `message` and `fail = true`, so that `heki check` fails on a change that breaks one, and the other keys commented out. `commented` (the default answer) comments them out too. Without it, `heki init` asks when there are such contracts
+          
+          [possible values: commented, high]
 
       --baseline
           When `heki check` reports something now, record it in the Ratchet baseline `heki-baseline.toml` and set `baseline`, so that only new reports fail
@@ -749,6 +754,8 @@ Exit codes:
 Examples:
   heki init
       answer a few questions, then write the configuration and what the answers chose
+  heki init --contracts high
+      the same, with the contracts the code keeps with high confidence enabled, so that `heki check` fails on a change that breaks one
   heki init --yes --dry-run
       show what the default answers would write, and write nothing
   heki init --yes --skill claude-code --agents-md
