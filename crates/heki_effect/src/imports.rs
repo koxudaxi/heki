@@ -14,7 +14,7 @@ mod loading;
 
 pub use circular::CircularFailure;
 pub use cuts::{ChainStep, path_cuts};
-pub use distributions::{DeclaredOnly, Distributions, Only};
+pub use distributions::{DeclaredOnly, Distributions};
 pub use handlers::ImportFailure;
 pub(crate) use handlers::ImportHandlers;
 use loading::{AnnotationLoads, LoadReads};

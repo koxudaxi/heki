@@ -137,6 +137,7 @@ checker cover most of what matters, and heki reports little.
 | ----- | ----------- |
 | Style, formatting, and syntax | a linter such as Ruff |
 | Type errors | a type checker such as mypy, Pyright, Pyrefly, or ty |
+| Package code importing a distribution the project does not declare as a direct dependency, such as one declared only in a dependency group | ty (`missing-direct-dependency`) |
 | Import order, required imports, import conventions, relative-import style, and the `lazy` policy of one file | a linter such as Ruff (`I`, `ICN`, `TID252`, `TID254`, `TID255`), or isort for the order |
 | Dead code and duplicated code | Ruff or [vulture](https://github.com/jendrikseipp/vulture) |
 | Constant-factor micro-optimizations, such as hoisting `re.compile` | no heki rule |

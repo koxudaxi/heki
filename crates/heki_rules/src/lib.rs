@@ -9,7 +9,7 @@
 //! - Family 3 (`OPT`): Complexity Rewrite (`OPT101`, `OPT102`, `OPT103`, `OPT110`, `OPT111`,
 //!   `OPT112`, `OPT113`, `OPT120`, `OPT121`, `OPT130`); `OPT112` / `OPT113` are Advisory-lane
 //!   reports without a rewrite.
-//! - Family 4 (`IMP`): Imports (`IMP101`, `IMP102`, `IMP104`, `IMP105`, `IMP106`, `IMP201`, `IMP202`, `IMP301`,
+//! - Family 4 (`IMP`): Imports (`IMP101`, `IMP102`, `IMP104`, `IMP105`, `IMP106`, `IMP201`, `IMP202`,
 //!   `IMP302`)
 
 pub mod allowance_uses;
@@ -985,20 +985,6 @@ pub const CORE_RULES: &[RuleMeta] = &[
         resolved_code: Some("IMP201"),
         summary: "Strict mode of an `import-boundaries` contract (`unresolved = \"report\"`): an import whose module heki cannot name, which may be one the contract does not allow.",
         doc: include_str!("../rule-docs/IMP202.md"),
-    },
-    RuleMeta {
-        code: "IMP301",
-        slug: "development-dependency-at-import-time",
-        family: RuleFamily::Imp,
-        certainty: Certainty::Heuristic,
-        activation: Activation::OptIn,
-        consequence: Consequence::Bug,
-        size_dependent_fix: false,
-        unsafe_fix: false,
-        auto_fix_default: false,
-        resolved_code: None,
-        summary: "Importing a top-level package or a script's module loads, while it loads, a module whose distribution the project declares only for development (a dependency group), not in its dependencies or extras.",
-        doc: include_str!("../rule-docs/IMP301.md"),
     },
     RuleMeta {
         code: "IMP302",
@@ -2075,7 +2061,7 @@ const PROJECT_RULES: &[ProjectRun] = &[
         Ok(())
     }),
     ProjectRun::PerCheck(|cx, out| {
-        imp_rules::imp301_imp302(cx, out);
+        imp_rules::imp302(cx, out);
         Ok(())
     }),
     ProjectRun::PerCheck(imp_rules::imp201_imp202),

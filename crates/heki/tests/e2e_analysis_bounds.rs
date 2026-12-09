@@ -10602,28 +10602,28 @@ fn dependency_groups_included_along_many_paths_are_read_once_each() {
 }
 
 /// The package `d`, named like the project, whose `__init__` starts a chain of modules each
-/// importing the next while it loads; the last imports a distribution of an extra and one of a
-/// development group. `IMP301` and `IMP302` selected.
+/// importing the next while it loads; the last imports a distribution of an extra. `IMP302`
+/// selected.
 fn dependency_chain(modules: usize) -> Project {
     let p = Project::new("bounds_dependency_chain");
     p.write(
         "pyproject.toml",
-        "[project]\nname = \"d\"\ndependencies = []\n\n[project.optional-dependencies]\nredis = [\"redis\"]\n\n[dependency-groups]\ntest = [\"pytest\"]\n\n[tool.heki.lint]\nselect = [\"IMP301\", \"IMP302\"]\n",
+        "[project]\nname = \"d\"\ndependencies = []\n\n[project.optional-dependencies]\nredis = [\"redis\"]\n\n[tool.heki.lint]\nselect = [\"IMP302\"]\n",
     );
     p.write("d/__init__.py", "import d.m0\n");
     for i in 0..modules {
         let next = if i + 1 < modules {
             format!("import d.m{}\n", i + 1)
         } else {
-            "import redis\nimport pytest\n".to_owned()
+            "import redis\n".to_owned()
         };
         p.write(&format!("d/m{i}.py"), &next);
     }
     p
 }
 
-/// What the base module loads is walked once for both rules: the import of the extra's
-/// distribution is reported with the whole chain from the package.
+/// What the base module loads is walked once: the import of the extra's distribution is
+/// reported with the whole chain from the package.
 #[test]
 fn what_a_long_chain_loads_from_the_package_is_walked_once() {
     let modules = 10_000;
@@ -10631,11 +10631,7 @@ fn what_a_long_chain_loads_from_the_package_is_walked_once() {
     let reports: Vec<String> = (diags.iter())
         .map(|d| format!("{} {}", d["path"].as_str().unwrap(), d["rule_code"]))
         .collect();
-    assert_eq!(
-        reports,
-        ["d/m9999.py \"IMP302\"", "d/m9999.py \"IMP301\""],
-        "{reports:#?}"
-    );
+    assert_eq!(reports, ["d/m9999.py \"IMP302\""], "{reports:#?}");
     let extra = (diags.iter()).find(|d| d["rule_code"] == "IMP302").unwrap();
     assert_eq!(extra["related"].as_array().unwrap().len(), modules);
     // One search over what the base module loads shows every import of the chain carries it.

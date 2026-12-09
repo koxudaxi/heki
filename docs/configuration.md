@@ -357,7 +357,7 @@ of PATHS, prints that report byte for byte without analyzing the project. It loo
 - A run of `full` or `concise` output that leaves heuristic reports out says how many.
 - A prefix or `ALL` never enables the opt-in rules (`DATA102`, `DATA103`, `DATA104`, `EFF105`, `EFF106`,
   `EFF107`, `EFF110`, `EFF112`, `EFF114`, `EFF115`, `EFF117`, `EFF118`, `EFF119`, `EFF121`, `EFF124`, `IMP101`, `IMP102`,
-  `IMP104`, `IMP105`, `IMP106`, `IMP301`, `IMP302`, `MUT101`, `MUT103`, `MUT106`, `MUT107`, `MUT108`,
+  `IMP104`, `IMP105`, `IMP106`, `IMP302`, `MUT101`, `MUT103`, `MUT106`, `MUT107`, `MUT108`,
   `MUT111`, `MUT112`, `MUT113`, `MUT115`, `MUT118`, `MUT120`, `MUT121`, `OPT103`, `OPT110`, `OPT111`, `OPT112`, `OPT120`,
   `OPT121`, `OPT130`): they need their exact code or name. In `ignore`, a prefix covers every rule it matches.
 - The command line wins: `--select` replaces `select`, `--extend-select` and `--ignore` add to the
@@ -415,7 +415,7 @@ Which imports the import rules count, and which distributions provide the module
 | Key | Default | Meaning |
 | --- | ------- | ------- |
 | `cycle-edges` | `["body"]` | The timing classes of the imports [`IMP101`](rules/import-cycle.md) follows when it looks for modules importing each other: `"body"`, `"lazy"`, `"function"`, and `"type-checking"`. |
-| `module-distributions` | `{}` | The distributions that may provide a module outside the project, by the module: [`IMP301`](rules/development-dependency-at-import-time.md) and [`IMP302`](rules/optional-dependency-at-import-time.md) take them for the module and the modules below it, instead of the catalog's and the distributions named like the module. |
+| `module-distributions` | `{}` | The distributions that may provide a module outside the project, by the module: [`IMP302`](rules/optional-dependency-at-import-time.md) takes them for the module and the modules below it, instead of the catalog's and the distributions named like the module. |
 
 ```toml
 [tool.heki.lint]
@@ -438,8 +438,8 @@ cycle-edges = ["body", "lazy"]   # also the lazy imports the module body does no
 - An import whose class heki cannot tell (a lazy import whose reads it cannot place, such as a
   read in a function the module body calls) counts for no class.
 
-`IMP301` and `IMP302` compare the modules a package loads with the distributions its
-`pyproject.toml` declares. A distribution provides the modules named like it (PEP 503 names:
+`IMP302` compares the modules a package loads with the distributions its `pyproject.toml`
+declares. A distribution provides the modules named like it (PEP 503 names:
 `ruamel.yaml` and `ruamel_yaml` are both `ruamel-yaml`), and the catalog knows the common ones
 named otherwise (`PyYAML` provides `yaml`, `Pillow` provides `PIL`). For any other,
 `module-distributions` says it, and it also settles a module several declared distributions may

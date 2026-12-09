@@ -1,9 +1,8 @@
 //! `IMP201` import boundaries (`[[tool.heki.import-boundaries]]`): which modules a module may import,
 //! and `IMP202`, its strict sibling for the imports whose module heki cannot name; `IMP101`,
 //! import cycles ([`cycles`]); `IMP102`, circular imports that fail ([`circular`]); `IMP104`,
-//! development code imported by package code ([`development`]); `IMP301` and `IMP302`,
-//! distributions declared only for development or in extras, loaded while the package loads
-//! ([`dependencies`]). Which module an import loads is decided by `heki_effect::imports` alone.
+//! development code imported by package code ([`development`]); `IMP302`, distributions
+//! declared only in extras, loaded while the package loads ([`dependencies`]). Which module an import loads is decided by `heki_effect::imports` alone.
 
 mod circular;
 mod cycles;
@@ -16,7 +15,7 @@ pub(crate) use circular::imp102;
 pub use cycles::import_cycle_files;
 pub(crate) use cycles::{ClosedCycles, imp101};
 pub use dependencies::dependency_report_files;
-pub(crate) use dependencies::imp301_imp302;
+pub(crate) use dependencies::imp302;
 pub(crate) use development::imp104;
 pub(crate) use lazy_listing::imp105_imp106;
 
@@ -1171,7 +1170,7 @@ fn import_targets<'a>(cx: &CheckContext<'a>) -> &'a KeptTargets {
 /// reads. `kept`: the checks of the state record what they read, and an `import-boundaries`
 /// contract walking imports takes what resolving them read as the check's own.
 pub(crate) fn prepare_import_targets(cx: &CheckContext<'_>, kept: bool) {
-    if ["IMP101", "IMP102", "IMP301", "IMP302"]
+    if ["IMP101", "IMP102", "IMP302"]
         .iter()
         .any(|code| cx.selection.is_enabled(code))
         || walks_imports(cx.config, cx.selection)

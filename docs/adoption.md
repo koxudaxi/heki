@@ -975,6 +975,30 @@ or where the code is named. The old codes and names are not kept.
   heuristic one is, in a file of version 3. A file of version 2 keeps the call the report names,
   so its entries still match, and `--update-baseline` rewrites them with the new key.
 
+### From heki 0.26 and earlier
+
+`IMP301` (`development-dependency-at-import-time`) was removed. ty's `missing-direct-dependency`
+rule reports package code that imports a distribution the project declares only in a dependency
+group, and imports of any other distribution the project does not declare as a direct
+dependency. It is a preview rule, off by default, that reads the project's dependencies from uv:
+set `project-manager.project = "uv"` in ty's configuration and turn the rule on.
+
+```toml
+# pyproject.toml
+[tool.ty.project-manager]
+project = "uv"
+
+[tool.ty.rules]
+missing-direct-dependency = "error"
+```
+
+- Remove `IMP301` and its name from `select`, `extend-select`, `ignore`, `per-file-ignores`, and
+  `severity`: in the configuration they are unknown rules (exit code 2). A suppression comment
+  naming `IMP301` suppresses nothing.
+- A baseline entry with `rule_code = "IMP301"` matches no report, and each run notes that it can
+  shrink. `heki baseline upgrade` removes it ([After upgrading heki](#after-upgrading-heki)).
+- `IMP302` still reports a distribution declared only in extras, which ty accepts.
+
 ## Effect snapshots (`MUT103`)
 
 For a library, a change in what a public function *does* is worth reviewing even when no rule

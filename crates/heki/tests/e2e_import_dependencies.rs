@@ -1,16 +1,15 @@
-//! `IMP104`, `IMP301`, and `IMP302` end to end: package code importing development code, and a
-//! distribution declared only for development or only in extras loaded while a base module
-//! loads. Each is reported once at its import, in a src and a flat layout, and each
-//! premise broken alone silences it.
+//! `IMP104` and `IMP302` end to end: package code importing development code, and a
+//! distribution declared only in extras loaded while a base module loads. Each is reported once
+//! at its import, in a src and a flat layout, and each premise broken alone silences it.
 
 mod common;
 
 use common::Project;
 use serde_json::Value;
 
-const RULES: &str = "IMP104,IMP301,IMP302";
+const RULES: &str = "IMP104,IMP302";
 
-/// The reports of the three rules, as JSON.
+/// The reports of the two rules, as JSON.
 fn diagnostics(p: &Project) -> Vec<Value> {
     let (code, out, err) = p.check(&["--select", RULES, "--output-format", "json"]);
     assert!((0..=1).contains(&code), "{code}: {out}\n{err}");
@@ -157,7 +156,6 @@ fn each_rule_reports_its_imports_in_a_src_layout() {
         reports(&p),
         [
             "src/acme/cache.py:1 IMP302 [redis]",
-            "src/acme/clock.py:1 IMP301 [freezegun]",
             "src/acme/report.py:1 IMP104 [tests.factories]",
             "src/acme/report.py:5 IMP104 [scripts.seed]",
             "src/acme/serve.py:1 IMP302 [pyyaml]",
@@ -185,13 +183,6 @@ fn each_rule_reports_its_imports_in_a_src_layout() {
          which provides it, only in the extra `yaml`: `import acme.serve` needs it"
     );
     assert!(related.is_empty(), "{related:?}");
-    let (message, _) = report_at(&p, "src/acme/clock.py");
-    assert_eq!(
-        message,
-        "`<module>` imports `freezegun` while `acme.clock` loads, which importing `acme` loads, \
-         and the project declares `freezegun`, which provides it, only in the development group \
-         `test`: `import acme` needs it"
-    );
     let report = (found.iter())
         .find(|d| d["target"] == "scripts.seed")
         .unwrap();
@@ -218,37 +209,96 @@ fn only_their_codes_select_them() {
         let (_, out, _) = p.check(&["--select", select, "--output-format", "json"]);
         let found: Vec<Value> = serde_json::from_str(&out).unwrap();
         assert!(
-            !found.iter().any(|d| {
-                ["IMP104", "IMP301", "IMP302"].contains(&d["rule_code"].as_str().unwrap())
-            }),
+            !found
+                .iter()
+                .any(|d| { ["IMP104", "IMP302"].contains(&d["rule_code"].as_str().unwrap()) }),
             "{select}: {found:#?}"
         );
     }
 }
 
+/// `IMP301` (`development-dependency-at-import-time`) is no rule: a selector naming it is read
+/// like any unknown code, a suppression naming it suppresses nothing, and a baseline entry of it
+/// matches no report.
+#[test]
+fn the_removed_development_dependency_rule_names_no_rule() {
+    let p = src_layout();
+    for selector in ["IMP301", "development-dependency-at-import-time"] {
+        let (code, _, stderr) = p.check(&["--select", selector]);
+        assert_eq!(code, 2, "{stderr}");
+        assert!(
+            stderr.contains(&format!("unknown rule selector `{selector}` in `--select`")),
+            "{stderr}"
+        );
+    }
+    p.write(
+        "src/acme/cache.py",
+        "import redis  # heki: ignore[IMP301]\n\n\nclass Cache:\n    pass\n",
+    );
+    let found = reports(&p);
+    assert!(
+        found.contains(&"src/acme/cache.py:1 IMP302 [redis]".to_owned()),
+        "{found:#?}"
+    );
+    let (code, _, stderr) = p.check(&[
+        "--select",
+        RULES,
+        "--baseline",
+        "b.toml",
+        "--update-baseline",
+    ]);
+    assert_eq!(code, 0, "{stderr}");
+    let recorded = p.read("b.toml");
+    p.write(
+        "b.toml",
+        &recorded.replace(
+            "entries = [\n",
+            "entries = [\n  { rule_code = \"IMP301\", path = \"src/acme/clock.py\", qualname = \"<module>\", target = \"freezegun\", heuristic = 1 },\n",
+        ),
+    );
+    let (code, _, stderr) = p.check(&["--select", RULES, "--baseline", "b.toml"]);
+    assert_eq!(code, 0, "{stderr}");
+    assert!(
+        stderr.contains(
+            "baseline entry src/acme/clock.py::<module> IMP301 `freezegun` can shrink 1 -> 0"
+        ),
+        "{stderr}"
+    );
+}
+
 /// `module-distributions` decides which distributions provide a module: `cv2` comes from the
-/// development group's `opencv-python` alone, and `freezegun` from a dependency.
+/// extra's `opencv-python` alone, not also from the dependency `opencv-python-headless`, and
+/// `yaml` from a dependency.
 #[test]
 fn the_users_map_decides_the_distribution() {
     let p = src_layout();
-    p.write(
-        "pyproject.toml",
-        &format!(
-            "{SRC_PYPROJECT}\n[tool.heki.imports]\nmodule-distributions = {{ cv2 = [\"opencv-python\"], freezegun = [\"httpx\"] }}\n"
-        ),
+    let pyproject = SRC_PYPROJECT.replace(
+        "yaml = [\"PyYAML\"]",
+        "yaml = [\"PyYAML\"]\ngui = [\"opencv-python\"]",
     );
+    p.write("pyproject.toml", &pyproject);
     p.write(
         "src/acme/__init__.py",
         "from acme.cache import Cache\nfrom acme import clock, guarded, installed, lazy, typed\n",
+    );
+    assert!(
+        !reports(&p).iter().any(|r| r.contains("installed.py")),
+        "{:#?}",
+        reports(&p)
+    );
+    p.write(
+        "pyproject.toml",
+        &format!(
+            "{pyproject}\n[tool.heki.imports]\nmodule-distributions = {{ cv2 = [\"opencv-python\"], yaml = [\"httpx\"] }}\n"
+        ),
     );
     assert_eq!(
         reports(&p),
         [
             "src/acme/cache.py:1 IMP302 [redis]",
-            "src/acme/installed.py:3 IMP301 [opencv-python]",
+            "src/acme/installed.py:3 IMP302 [opencv-python]",
             "src/acme/report.py:1 IMP104 [tests.factories]",
             "src/acme/report.py:5 IMP104 [scripts.seed]",
-            "src/acme/serve.py:1 IMP302 [pyyaml]",
         ]
     );
 }
@@ -268,7 +318,7 @@ fn unknown_dependencies_give_no_dependency_report() {
         p.write("pyproject.toml", &pyproject);
         let found = reports(&p);
         assert!(
-            !found.iter().any(|r| r.contains("IMP30")),
+            !found.iter().any(|r| r.contains("IMP302")),
             "{pyproject}: {found:#?}"
         );
     }
@@ -287,16 +337,12 @@ fn a_distribution_in_an_extra_and_a_group_is_an_extras() {
         found.contains(&"src/acme/clock.py:1 IMP302 [freezegun]".to_owned()),
         "{found:#?}"
     );
-    assert!(
-        !found.iter().any(|r| r.contains("IMP301 [freezegun]")),
-        "{found:#?}"
-    );
 }
 
 /// A distribution a dependency installs with it, as the catalog's `requires` rows list it
-/// (`pymatgen-core` requires `numpy` and `pandas`), is installed with the package: neither rule
-/// reports a module it provides, and both report it once the dependency is gone. heki reads no
-/// lock file, so every `IMP302` report leaves "Not installed otherwise" open.
+/// (`pymatgen-core` requires `numpy` and `pandas`), is installed with the package: `IMP302` does
+/// not report a module it provides, and reports it once the dependency is gone. heki reads no
+/// lock file, so every report leaves "Not installed otherwise" open.
 #[test]
 fn a_distribution_a_dependency_installs_is_no_failure() {
     let pyproject = r#"[project]
@@ -306,25 +352,13 @@ dependencies = ["pymatgen-core>=2026.9.23"]
 [project.optional-dependencies]
 numpy-v1 = ["numpy<2"]
 plot = ["seaborn"]
-
-[dependency-groups]
-dev = ["pandas", "pytest"]
 "#;
     let p = project(
         "import_dependencies_installed_with",
         pyproject,
-        &[(
-            "src/acme/__init__.py",
-            "import numpy\nimport seaborn\nimport pandas\nimport pytest\n",
-        )],
+        &[("src/acme/__init__.py", "import numpy\nimport seaborn\n")],
     );
-    assert_eq!(
-        reports(&p),
-        [
-            "src/acme/__init__.py:2 IMP302 [seaborn]",
-            "src/acme/__init__.py:4 IMP301 [pytest]",
-        ],
-    );
+    assert_eq!(reports(&p), ["src/acme/__init__.py:2 IMP302 [seaborn]"]);
     let (code, stdout, stderr) = p.heki(&["dump-open-premises", "--select", "IMP302", "."]);
     assert_eq!(code, 0, "{stderr}");
     let out: Value = serde_json::from_str(&stdout).unwrap();
@@ -348,8 +382,6 @@ dev = ["pandas", "pytest"]
         [
             "src/acme/__init__.py:1 IMP302 [numpy]",
             "src/acme/__init__.py:2 IMP302 [seaborn]",
-            "src/acme/__init__.py:3 IMP301 [pandas]",
-            "src/acme/__init__.py:4 IMP301 [pytest]",
         ],
     );
     // A rule `per-file-ignores` turns off in the file reports nothing there.
@@ -360,40 +392,27 @@ dev = ["pandas", "pytest"]
             pyproject.replace("pymatgen-core>=2026.9.23", "requests")
         ),
     );
-    assert_eq!(
-        reports(&p),
-        [
-            "src/acme/__init__.py:3 IMP301 [pandas]",
-            "src/acme/__init__.py:4 IMP301 [pytest]",
-        ],
-    );
+    assert_eq!(reports(&p), Vec::<String>::new());
 }
 
 /// A module that is not installed raises `ModuleNotFoundError`: a handler taking it gives the
-/// package a fallback, and none of the three rules reports the import. A handler of other
-/// classes, one of every exception that raises again, and a `finally` body leave every report;
-/// a handler of the `try` around a nested one takes what the nested one passes on. A handler
-/// of an import error that raises again, or raises an install hint of its own, means the
-/// failure: `IMP301` and `IMP302` leave it, and `IMP104` still reports test code.
+/// package a fallback, and neither rule reports the import. A handler of other classes, one of
+/// every exception that raises again, and a `finally` body leave every report; a handler of the
+/// `try` around a nested one takes what the nested one passes on. A handler of an import error
+/// that raises again, or raises an install hint of its own, means the failure: `IMP302` leaves
+/// it, and `IMP104` still reports test code.
 #[test]
 fn a_handler_taking_the_missing_module_silences_the_rules() {
     let p = src_layout();
     // `import acme.extras` loads the submodule; `from acme import extras` may take a name the
     // package binds instead.
-    p.write(
-        "src/acme/__init__.py",
-        "import acme.extras\nimport acme.guarded\n",
-    );
+    p.write("src/acme/__init__.py", "import acme.extras\n");
     let wrapped = |import: &str, handler: &str| format!("try:\n    {import}\n{handler}");
     let nested = |import: &str, inner: &str, outer: &str| {
         format!("try:\n    try:\n        {import}\n{inner}{outer}")
     };
     type Shape = Box<dyn Fn(&str) -> String>;
-    let reported = [
-        "IMP104 [tests.factories]",
-        "IMP301 [pytest]",
-        "IMP302 [redis]",
-    ];
+    let reported = ["IMP104 [tests.factories]", "IMP302 [redis]"];
     let meant = ["IMP104 [tests.factories]"];
     let cases: Vec<(&str, Shape, &[&str])> = vec![
         (
@@ -511,7 +530,6 @@ fn a_handler_taking_the_missing_module_silences_the_rules() {
         ),
     ];
     let modules = [
-        ("src/acme/guarded.py", "import pytest"),
         ("src/acme/extras.py", "import redis"),
         ("src/acme/optional_tests.py", "from tests import factories"),
     ];
@@ -617,20 +635,17 @@ fn flat_layout() -> Project {
                 "acme/store.py",
                 "import redis\nfrom tests import conftest\n",
             ),
-            ("helpers.py", "import pytest\n"),
-            (
-                "other/__init__.py",
-                "import pytest\nimport tests.conftest\n",
-            ),
+            ("helpers.py", "import redis\n"),
+            ("other/__init__.py", "import redis\nimport tests.conftest\n"),
             ("tests/__init__.py", ""),
-            ("tests/conftest.py", "import pytest\n"),
+            ("tests/conftest.py", "import redis\n"),
         ],
     )
 }
 
 /// A module of the project that is not package code is judged when a base module loads it:
 /// the report names that module, with the import leading there. Test code stops the chain: an
-/// installed package does not have `tests.conftest`, so its import of `pytest` never runs there.
+/// installed package does not have `tests.conftest`, so its import of `redis` never runs there.
 #[test]
 fn each_rule_reports_its_imports_in_a_flat_layout() {
     let p = flat_layout();
@@ -639,15 +654,15 @@ fn each_rule_reports_its_imports_in_a_flat_layout() {
         [
             "acme/store.py:1 IMP302 [redis]",
             "acme/store.py:2 IMP104 [tests.conftest]",
-            "helpers.py:1 IMP301 [pytest]",
+            "helpers.py:1 IMP302 [redis]",
         ]
     );
     let (message, related) = report_at(&p, "helpers.py");
     assert_eq!(
         message,
-        "`<module>` imports `pytest` while `helpers` loads, which importing `acme` loads, and \
-         the project declares `pytest`, which provides it, only in the development group `dev`: \
-         `import acme` needs it"
+        "`<module>` imports `redis` while `helpers` loads, which importing `acme` loads, and \
+         the project declares `redis`, which provides it, only in the extra `redis`: `import \
+         acme` needs it"
     );
     assert_eq!(
         related,
@@ -679,8 +694,6 @@ dependencies = []
 [project.optional-dependencies]
 cv = ["opencv-python"]
 headless = ["opencv-python-headless"]
-
-[dependency-groups]
 test = ["pytest", "ruamel", "ruamel.yaml"]
 lint = ["pytest"]
 "#,
@@ -699,11 +712,10 @@ lint = ["pytest"]
              `opencv-python` and `opencv-python-headless`, which may provide it, only in the \
              extras `cv` and `headless`: `import acme` needs one of them",
             "`<module>` imports `pytest` while `acme` loads, and the project declares `pytest`, \
-             which provides it, only in the development groups `lint` and `test`: `import acme` \
-             needs it",
+             which provides it, only in the extras `lint` and `test`: `import acme` needs it",
             "`<module>` imports `ruamel.yaml` while `acme` loads, and the project declares \
-             `ruamel` and `ruamel-yaml`, which may provide it, only in the development group \
-             `test`: `import acme` needs one of them",
+             `ruamel` and `ruamel-yaml`, which may provide it, only in the extra `test`: `import \
+             acme` needs one of them",
         ]
     );
 }
@@ -713,13 +725,17 @@ lint = ["pytest"]
 #[test]
 fn test_modules_in_the_package_install_with_it() {
     let p = src_layout();
-    p.write("src/acme/__init__.py", "from acme import runner\n");
+    p.write("src/acme/__init__.py", "from acme import runner\n")
+        .write(
+            "src/acme/test_runners.py",
+            "import redis\n\n\ndef discover():\n    pass\n",
+        );
     let (message, related) = report_at(&p, "src/acme/test_runners.py");
     assert_eq!(
         message,
-        "`<module>` imports `pytest` while `acme.test_runners` loads, which importing `acme` \
-         loads, and the project declares `pytest`, which provides it, only in the development \
-         group `test`: `import acme` needs it"
+        "`<module>` imports `redis` while `acme.test_runners` loads, which importing `acme` \
+         loads, and the project declares `redis`, which provides it, only in the extra `redis`: \
+         `import acme` needs it"
     );
     assert_eq!(
         related,
@@ -732,7 +748,7 @@ fn test_modules_in_the_package_install_with_it() {
     assert!(!found.iter().any(|r| r.contains("runner.py")), "{found:#?}");
 }
 
-/// The project's own name in a group adds that group's extras, no distribution, and a copy of a
+/// The project's own name in an extra adds the extras it names, no distribution, and a copy of a
 /// module the project holds in a directory that is no package (a vendored package the code may
 /// put on `sys.path`) may be the one an import finds: neither gives a report. `acme` is a
 /// namespace package whose `acme.plugins` another distribution provides.
@@ -746,12 +762,10 @@ dependencies = []
 
 [project.optional-dependencies]
 redis = ["redis"]
+test = ["acme[redis]", "packaging", "pytest"]
 
 [project.scripts]
 acme-core = "acme.core:main"
-
-[dependency-groups]
-dev = ["acme[redis]", "packaging", "pytest"]
 "#,
         &[
             (
@@ -761,10 +775,10 @@ dev = ["acme[redis]", "packaging", "pytest"]
             ("acme/_vendor/packaging/__init__.py", ""),
         ],
     );
-    assert_eq!(reports(&p), ["acme/core.py:3 IMP301 [pytest]"]);
+    assert_eq!(reports(&p), ["acme/core.py:3 IMP302 [pytest]"]);
 }
 
-/// Both rules judge only what the load of a base module runs: a package module that only a user
+/// The rule judges only what the load of a base module runs: a package module that only a user
 /// imports (an integration, a helper for pytest suites or property tests, a type checker's
 /// plugin) or that a function imports when it runs gives no report. A script's module is a base
 /// module, with the packages holding it.
@@ -776,11 +790,11 @@ fn only_what_a_base_module_loads_is_judged() {
 name = "acme"
 dependencies = []
 
+[project.optional-dependencies]
+dev = ["pytest", "mypy", "sqlalchemy", "jinja2", "hypothesis", "azure-storage-blob"]
+
 [project.scripts]
 acme-gen = "acme.tools.gen:main"
-
-[dependency-groups]
-dev = ["pytest", "mypy", "sqlalchemy", "jinja2", "hypothesis", "azure-storage-blob"]
 "#,
         &[
             ("acme/__init__.py", "from acme import scheduler\n"),
@@ -802,20 +816,20 @@ dev = ["pytest", "mypy", "sqlalchemy", "jinja2", "hypothesis", "azure-storage-bl
             ),
         ],
     );
-    assert_eq!(reports(&p), ["acme/tools/gen.py:1 IMP301 [jinja2]"]);
+    assert_eq!(reports(&p), ["acme/tools/gen.py:1 IMP302 [jinja2]"]);
     let (message, related) = report_at(&p, "acme/tools/gen.py");
     assert_eq!(
         message,
         "`<module>` imports `jinja2` while `acme.tools.gen` loads, and the project declares \
-         `jinja2`, which provides it, only in the development group `dev`: `import \
-         acme.tools.gen` needs it"
+         `jinja2`, which provides it, only in the extra `dev`: `import acme.tools.gen` needs it"
     );
     assert!(related.is_empty(), "{related:?}");
-    let help = help_at(&p, "IMP301", "acme/tools/gen.py", &[]);
+    let help = help_at(&p, "IMP302", "acme/tools/gen.py", &[]);
     assert_eq!(
         help,
-        "declare `jinja2` in `[project] dependencies`, import `jinja2` only inside the \
-         functions that use it, or give it a fallback under `except ModuleNotFoundError:`"
+        "import `jinja2` only inside the functions that use it, where a handler of its \
+         `ImportError` can name the extra to install, or declare `jinja2` in `[project] \
+         dependencies`"
     );
     // The package loads the helper module: `import acme` needs pytest.
     p.write(
@@ -825,8 +839,8 @@ dev = ["pytest", "mypy", "sqlalchemy", "jinja2", "hypothesis", "azure-storage-bl
     assert_eq!(
         reports(&p),
         [
-            "acme/testing/fixtures.py:1 IMP301 [pytest]",
-            "acme/tools/gen.py:1 IMP301 [jinja2]",
+            "acme/testing/fixtures.py:1 IMP302 [pytest]",
+            "acme/tools/gen.py:1 IMP302 [jinja2]",
         ]
     );
 }
@@ -950,7 +964,7 @@ fn help_at(p: &Project, code: &str, path: &str, args: &[&str]) -> String {
 fn the_import_every_chain_to_the_module_goes_through_is_named() {
     let p = flat_layout();
     assert_eq!(
-        help_at(&p, "IMP301", "helpers.py", &[]),
+        help_at(&p, "IMP302", "helpers.py", &[]),
         "every chain of imports from a top-level package or an entry point's module to \
          `helpers` goes through the import of `helpers` in `acme`: move it into the functions \
          of `acme` that use it"
@@ -1306,7 +1320,7 @@ fn a_per_file_ignore_silences_the_report_of_that_file_only() {
 }
 
 /// A runtime dependency whose environment marker is false on every Python `requires-python`
-/// admits installs nothing there, so the development copy is all that declares it. A marker
+/// admits installs nothing there, so the extra is all that declares it. A marker
 /// that holds on some supported Python, or that depends on anything but the Python version,
 /// keeps it declared.
 #[test]
@@ -1315,7 +1329,7 @@ fn a_dependency_whose_marker_never_holds_is_not_declared() {
         let p = project(
             "marker",
             &format!(
-                "[project]\nname = \"acme\"\nrequires-python = \">=3.12\"\ndependencies = [\"{dependency}\"]\n\n[dependency-groups]\ndev = [\"typing-extensions\"]\n"
+                "[project]\nname = \"acme\"\nrequires-python = \">=3.12\"\ndependencies = [\"{dependency}\"]\n\n[project.optional-dependencies]\ncompat = [\"typing-extensions\"]\n"
             ),
             &[("src/acme/__init__.py", "import typing_extensions\n")],
         );
@@ -1323,7 +1337,7 @@ fn a_dependency_whose_marker_never_holds_is_not_declared() {
     };
     assert_eq!(
         report("typing-extensions; python_version < '3.12'"),
-        ["src/acme/__init__.py:1 IMP301 [typing-extensions]"]
+        ["src/acme/__init__.py:1 IMP302 [typing-extensions]"]
     );
     for dropped in [
         "typing-extensions @ https://example.com/t.whl ; python_version < '3.12'",
@@ -1331,7 +1345,7 @@ fn a_dependency_whose_marker_never_holds_is_not_declared() {
     ] {
         assert_eq!(
             report(dropped),
-            ["src/acme/__init__.py:1 IMP301 [typing-extensions]"],
+            ["src/acme/__init__.py:1 IMP302 [typing-extensions]"],
             "{dropped}"
         );
     }
@@ -1355,7 +1369,7 @@ fn a_marker_is_dropped_only_when_no_supported_release_satisfies_it() {
         let p = project(
             "marker_range",
             &format!(
-                "[project]\nname = \"acme\"\nrequires-python = \"{requires_python}\"\ndependencies = [\"typing-extensions; {marker}\"]\n\n[dependency-groups]\ndev = [\"typing-extensions\"]\n"
+                "[project]\nname = \"acme\"\nrequires-python = \"{requires_python}\"\ndependencies = [\"typing-extensions; {marker}\"]\n\n[project.optional-dependencies]\ncompat = [\"typing-extensions\"]\n"
             ),
             &[("src/acme/__init__.py", "import typing_extensions\n")],
         );
@@ -1368,7 +1382,7 @@ fn a_marker_is_dropped_only_when_no_supported_release_satisfies_it() {
     ] {
         assert_eq!(
             report(requires_python, marker),
-            ["src/acme/__init__.py:1 IMP301 [typing-extensions]"],
+            ["src/acme/__init__.py:1 IMP302 [typing-extensions]"],
             "{requires_python} {marker}"
         );
     }
@@ -1393,17 +1407,17 @@ fn a_marker_is_dropped_only_when_no_supported_release_satisfies_it() {
 }
 
 /// The settings are in `heki.toml`: an unknown key in the unused `[tool.heki]` of the project's
-/// `pyproject.toml` does not remove its packaging metadata, so `IMP301` still reports.
+/// `pyproject.toml` does not remove its packaging metadata, so `IMP302` still reports.
 #[test]
 fn an_unused_tool_heki_table_never_removes_the_packaging_metadata() {
-    let pyproject = "[project]\nname = \"acme\"\ndependencies = []\n\n[dependency-groups]\ntest \
-                     = [\"freezegun\"]\n";
+    let pyproject = "[project]\nname = \"acme\"\ndependencies = []\n\n[project.optional-dependencies]\
+                     \ntest = [\"freezegun\"]\n";
     let files: &[(&str, &str)] = &[
-        ("heki.toml", "[lint]\nselect = [\"IMP301\"]\n"),
+        ("heki.toml", "[lint]\nselect = [\"IMP302\"]\n"),
         ("src/acme/__init__.py", "import freezegun\n"),
     ];
     let clean = project("import_dependencies_unused_clean", pyproject, files);
-    let expected = ["src/acme/__init__.py:1 IMP301 [freezegun]"];
+    let expected = ["src/acme/__init__.py:1 IMP302 [freezegun]"];
     assert_eq!(reports(&clean), expected);
     for (name, table) in [
         ("unknown", "[tool.heki.lint]\nno-such-key = 1\n"),
@@ -1425,7 +1439,7 @@ fn a_pyproject_that_is_not_toml_is_reported_beside_a_heki_toml() {
         "import_dependencies_broken_pyproject",
         "[project\nname = \"acme\"\n",
         &[
-            ("heki.toml", "[lint]\nselect = [\"IMP301\"]\n"),
+            ("heki.toml", "[lint]\nselect = [\"IMP302\"]\n"),
             ("src/acme/__init__.py", "import freezegun\n"),
         ],
     );
