@@ -14779,7 +14779,7 @@ macro_rules! sessions {
 /// of `mut110` from the one that re-exports a function: the files of the steps before are back
 /// to their initial text there.
 const HELD_FUNCTIONS_SPLIT: usize = 37;
-const MUT110_SPLIT: usize = 18;
+const MUT110_SPLIT: usize = 20;
 
 fn steps_held_functions_stores() -> Vec<Step> {
     steps_before(steps_held_functions(), HELD_FUNCTIONS_SPLIT)
