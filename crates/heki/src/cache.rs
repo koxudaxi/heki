@@ -859,6 +859,9 @@ enum Kept<T> {
     Written(String),
 }
 
+/// A file's path, glance, and entry, as a run keeps them.
+type KeptFile<'a> = (PathBuf, Glance, Kept<Box<FileEntryOf<'a>>>);
+
 /// The entries of the files of a run's index, written while its rules ran
 /// ([`Cache::write_entries`]).
 pub(crate) struct WrittenEntries {
@@ -894,10 +897,7 @@ impl Drop for NewEntries {
 
 /// The entry of each file of `indexed` ([`Indexed::build_kept`]), with its glance, in path
 /// order, made with the file digests of `key`. None for an index built otherwise.
-fn entries_of<'a>(
-    indexed: &'a Indexed,
-    key: &Key,
-) -> Option<Vec<(PathBuf, Glance, Kept<Box<FileEntryOf<'a>>>)>> {
+fn entries_of<'a>(indexed: &'a Indexed, key: &Key) -> Option<Vec<KeptFile<'a>>> {
     let kept = indexed.kept.as_ref()?;
     let digests: FxHashMap<&Path, &blake3::Hash> = (key.file_digests.iter())
         .map(|(path, digest)| (path.as_path(), digest))
@@ -967,7 +967,7 @@ fn entries_of<'a>(
 /// encoded or written, or when they would take more than `max_bytes`.
 fn write_entries(
     folder: &Path,
-    mut files: Vec<(PathBuf, Glance, Kept<Box<FileEntryOf<'_>>>)>,
+    mut files: Vec<KeptFile<'_>>,
     decls: Kept<Cow<'_, DerivedPasses>>,
     max_bytes: u64,
 ) -> Option<WrittenEntries> {
@@ -2063,7 +2063,7 @@ mod tests {
         } = &loaded;
         read_back.src_places = src_places.to_vec();
         read_back.sources = (*sources).clone();
-        read_back.requires_python = (*requires_python).clone();
+        read_back.requires_python = **requires_python;
         read_back.project_name = (*project_name).clone();
         read_back.workspaces = workspaces.to_vec();
         read_back.declared = (*declared).clone();
