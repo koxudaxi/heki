@@ -4773,8 +4773,7 @@ fn frame_keys(
     let types = cx.infer_types(f);
     let cells = insts(f).filter_map(|inst| match &inst.kind {
         InstKind::LoadDeref { dst, name } => {
-            matches!(cx.captured_param(f, name), Some((m, 0)) if m.id == method.id)
-                .then_some(*dst)
+            matches!(cx.captured_param(f, name), Some((m, 0)) if m.id == method.id).then_some(*dst)
         }
         _ => None,
     });

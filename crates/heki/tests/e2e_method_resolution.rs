@@ -5730,9 +5730,9 @@ class FilteredBeside:
 /// what an instance held, also when it leaves keys out (`dict(self.__dict__)` then `del` or
 /// `pop`, a comprehension or a loop filtering the namespace's items) or lists keys; one storing
 /// anything else, or popping a key heki cannot read, does not.
-/// More `__getstate__` forms: a branch on the state, two filtered loops, values and items heki
+/// More `__getstate__` forms (a branch on the state, two filtered loops, values and items heki
 /// does not read as the namespace's, a namespace copy with a keyword, a filter against an
-/// attribute; and `__setstate__` defaults on copies of the state and a store under one of two
+/// attribute), and `__setstate__` defaults on copies of the state and a store under one of two
 /// names.
 const RESTORED_KEYS_MORE: &str = r#"import httpx
 
