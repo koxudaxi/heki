@@ -1458,6 +1458,12 @@ pub struct HekiConfig {
     /// project root, not a `[tool.heki]` key).
     #[serde(skip)]
     pub test_files: TestFiles,
+    /// Whether heki was set up in the project: the configuration was read from a file that holds
+    /// heki settings, any file but a `pyproject.toml`, or the `[tool.heki]` table of one (read by
+    /// the loaders, not a `[tool.heki]` key). A `pyproject.toml` without the table leaves it
+    /// `false`, as no configuration file does.
+    #[serde(skip)]
+    pub configured: bool,
 }
 
 /// The members one workspace table lists (`[tool.uv.workspace]`, the `workspace` of a Hatch
@@ -1691,6 +1697,7 @@ impl ConfigLayout {
         Ok(HekiConfig {
             groups: written.groups,
             sources: folded.sources,
+            configured: written.configured,
             ..self.read(path, &text, root)?
         })
     }
@@ -1728,6 +1735,7 @@ impl ConfigLayout {
                     workspaces,
                     declared: Declared::of(&table),
                     build: Some(Build::of(&table, hatch_toml(path).as_ref())),
+                    configured: wrapper.tool.heki.is_some(),
                     ..wrapper.tool.heki.unwrap_or_default()
                 }
                 .with_source_roots(path)
@@ -1751,6 +1759,7 @@ impl ConfigLayout {
                         .map(|(wrapper, _)| wrapper)
                         .unwrap_or_default())
                     .workspaces(&pyproject),
+                    configured: true,
                     ..cfg
                 }
                 .with_source_roots(path)
@@ -2771,6 +2780,7 @@ data-key = true
             declared: None,
             build: None,
             test_files: TestFiles::default(),
+            configured: true,
         };
         let table = toml::Table::try_from(&all).unwrap();
         let mut keys: Vec<&str> = table.keys().map(String::as_str).collect();

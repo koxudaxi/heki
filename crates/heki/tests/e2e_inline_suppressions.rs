@@ -393,6 +393,38 @@ fn ranges_end_at_their_enable_and_pylint_reads_the_next_line_and_the_file() {
     );
 }
 
+/// pylint applies a `disable` on its own line to the rest of the block it is written in: in a
+/// `try` clause or an `if` branch of the module body, it reaches no definition below the
+/// statement. One below the statement reaches the function under it.
+#[test]
+fn a_pylint_range_in_a_block_of_the_module_body_ends_with_the_block() {
+    let guarded = "try:\n    # pylint: disable=import-error\n    import fastjson as json\nexcept ImportError:\n    import json\n\n\ndef load(text):\n    return json.loads(text)\n";
+    let branch = "import sys\n\nif sys.platform == \"win32\":\n    # pylint: disable=import-error\n    import winreg\nelse:\n    winreg = None\n\n\ndef read():\n    return winreg\n";
+    let below = "if True:\n    pass\n# pylint: disable=import-error\nimport json\n\n\ndef load(text):\n    return json.loads(text)\n";
+    // A loop's body and its `else`, a `with` body, and a `case`.
+    let blocks = "import contextlib\n\nwhile True:\n    # pylint: disable=import-error\n    import fastjson\n    break\nfor name in ():\n    pass\nelse:\n    # pylint: disable=import-error\n    import ujson\nwith contextlib.suppress(ImportError):\n    # pylint: disable=import-error\n    import orjson\nmatch name:\n    case \"a\":\n        # pylint: disable=import-error\n        import simplejson\n\n\ndef load():\n    return None\n";
+    let lint = "[tool.heki.lint.inline-suppressions]\ndeny = [\"pylint\"]\n\n[[tool.heki.lint.inline-suppressions.allow]]\ntools = [\"pylint\"]\nscopes = [\"pkg.guarded:<module>\", \"pkg.branch:<module>\", \"pkg.below:<module>\", \"pkg.blocks:<module>\"]\n";
+    let p = project(
+        "inline_pylint_blocks",
+        lint,
+        &[
+            ("pkg/guarded.py", guarded),
+            ("pkg/branch.py", branch),
+            ("pkg/below.py", below),
+            ("pkg/blocks.py", blocks),
+        ],
+    );
+    let shown: Vec<(String, u64)> = (reports(&p).iter())
+        .map(|d| {
+            (
+                d["path"].as_str().unwrap().to_owned(),
+                d["line"].as_u64().unwrap(),
+            )
+        })
+        .collect();
+    assert_eq!(shown, [("pkg/below.py".to_owned(), 3)]);
+}
+
 /// pylint applies the actions of one pragma in order: `enable=all` before a `disable` closes
 /// nothing that is open after it, and after it closes the range it just opened.
 #[test]
@@ -670,6 +702,21 @@ codes = [\"Import-Untyped\"]
     assert_eq!(
         left[0]["help"],
         "here only `B101` is allowed: `# nosec B101`"
+    );
+    // bandit names its tests in lower case and reads a comment naming a test it does not match
+    // as bare: the help writes a test the table names by its name and its id once, by its name
+    // in lower case.
+    let bandit = "[[tool.heki.lint.inline-suppressions.allow]]\ntools = [\"bandit\"]\ncodes = [\"ASSERT_USED\", \"B101\"]\n";
+    let p = project(
+        "inline_spellings_bandit_name",
+        &format!("{denied}deny = [\"bandit\"]\n\n{bandit}"),
+        &[("pkg/spell.py", source)],
+    );
+    let left = reports(&p);
+    assert_eq!(lines(&left), [6]);
+    assert_eq!(
+        left[0]["help"],
+        "here only `assert_used` is allowed: `# nosec assert_used`"
     );
 }
 

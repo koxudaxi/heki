@@ -91,7 +91,8 @@ pub struct ModuleUse<'i> {
     /// `reads-environment` reports, sorted, the module body (`<module>`) among them when it
     /// reaches one as the module is imported.
     pub environment: Vec<&'i FuncKey>,
-    /// The functions reaching code heki does not see, sorted.
+    /// The functions reaching code heki does not see, sorted, the module body among them when it
+    /// reaches some as the module is imported.
     pub unseen: Vec<&'i FuncKey>,
 }
 
@@ -174,6 +175,9 @@ impl<'i> Census<'i> {
                 if environment.contains(function) {
                     census.environment.push(function);
                 }
+                if unseen.contains(function) {
+                    census.unseen.push(function);
+                }
                 if function.qualname == "<module>" {
                     continue;
                 }
@@ -185,9 +189,6 @@ impl<'i> Census<'i> {
                 });
                 if reaches_blocking {
                     census.blocking.push(function);
-                }
-                if unseen.contains(function) {
-                    census.unseen.push(function);
                 }
             }
             for site in &file.call_sites {

@@ -718,7 +718,8 @@ def reader():
             // Defined in the implementation and its stub: one entry, each function counted once,
             // the one only the stub declares unseen.
             (s("app.twice"), 2, vec![], names(&["app.twice.two"])),
-            (s("lib"), 1, vec![], names(&["lib.helper"])),
+            // Known only from its stub: its body is unseen too.
+            (s("lib"), 1, vec![], names(&["lib.<module>", "lib.helper"])),
         ],
         "{census:#}"
     );

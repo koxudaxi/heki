@@ -945,7 +945,7 @@ pub(crate) fn parse_call_targets(
         let text = &target.text;
         let (name, arguments) = split_arguments(text, context)?;
         let any_receiver = any_receiver_member(name, context)?;
-        let mut functions = target.matcher(cx, all_classes, name, context)?;
+        let mut functions = target.matcher(cx, all_classes, context)?;
         if names_every_callee(text) || any_receiver.is_some() {
             functions = functions.naming_calls_only();
         }

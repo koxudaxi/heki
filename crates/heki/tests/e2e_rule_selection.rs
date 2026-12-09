@@ -232,9 +232,20 @@ fn the_former_codes_of_the_heuristic_tiers_name_no_rule() {
     );
 }
 
+/// A project nobody has set heki up in (no heki configuration): a heuristic `EFF101` report,
+/// which a run withholds, and an exact `OPT101` report, a warning.
+fn unconfigured_with_heuristic(name: &str) -> Project {
+    let p = Project::new(name);
+    p.write("app.py", POSSIBLY_BLOCKING).write(
+        "build.py",
+        "def build(items):\n    x = []\n    for i in items:\n        x = x + [i]\n    return x\n",
+    );
+    p
+}
+
 #[test]
 fn a_text_run_says_how_many_heuristic_reports_it_left_off() {
-    let p = heuristic_and_contract("heuristic_hint", "");
+    let p = unconfigured_with_heuristic("heuristic_hint");
     // The heuristic `EFF101` report is withheld: one line counts it and names the option that
     // shows it.
     let note = "Not shown: 1 heuristic report(s), which may be wrong about the code. Add \
@@ -243,29 +254,34 @@ fn a_text_run_says_how_many_heuristic_reports_it_left_off() {
     for (format, after) in [
         (
             "full",
-            "\nMUT201  write-owner-violation  heki rule MUT201  https://heki.koxudaxi.dev/rules/write-owner-violation/\n",
+            "\nOPT101  list-quadratic-concat  heki rule OPT101  https://heki.koxudaxi.dev/rules/list-quadratic-concat/\n",
         ),
         ("concise", ""),
     ] {
-        // The contract report is heuristic: it is a warning, and the run passes.
+        // The `OPT101` report is a warning, and the run passes.
         let (code, stdout, stderr) = p.heki(&["check", "--output-format", format]);
         assert_eq!(code, 0, "{stdout}{stderr}");
         let tail = format!("{note}{after}");
         assert!(stderr.ends_with(&tail), "{format}: {stderr}");
     }
-    // The heuristic rules that are off, which `--heuristic` also runs, are not counted.
+    // The heuristic rules that are off, which `--heuristic` also runs, are not counted. The run
+    // shows nothing, so it also points to `heki recommend`.
+    let next = format!(
+        "{note}Next: `heki recommend` lists the rules worth turning on here and the parameter \
+         types the code already keeps.\n"
+    );
     for args in [
         &["--select", "EFF"][..],
         &["--select", "EFF", "--ignore", "EFF117,EFF118"],
     ] {
         let (_, _, stderr) = p.heki(&[&["check"][..], args].concat());
-        assert!(stderr.ends_with(note), "{args:?}: {stderr}");
+        assert!(stderr.ends_with(&next), "{args:?}: {stderr}");
     }
     // Nothing withheld, nothing said: also when heuristic rules are off.
     for args in [
         &["--heuristic"][..],
         &["--select", "EFF101"],
-        &["--select", "MUT201"],
+        &["--select", "OPT101"],
         &["--ignore", "EFF101"],
     ] {
         let (_, _, stderr) = p.heki(&[&["check"][..], args].concat());
@@ -275,6 +291,22 @@ fn a_text_run_says_how_many_heuristic_reports_it_left_off() {
     for format in ["json", "github", "sarif"] {
         let (_, _, stderr) = p.heki(&["check", "--output-format", format]);
         assert!(!stderr.contains("heuristic"), "{format}: {stderr}");
+    }
+    // Once heki is set up in the project, what a run shows is the maintainers' choice: a run with
+    // a baseline, or of a project with a heki configuration, says nothing of what it withholds.
+    let (code, _, stderr) = p.heki(&["check", "--baseline", "b.toml", "--update-baseline"]);
+    assert_eq!(code, 0, "{stderr}");
+    let (code, _, stderr) = p.heki(&["check", "--baseline", "b.toml"]);
+    assert_eq!(code, 0, "{stderr}");
+    assert!(!stderr.contains("Not shown:"), "{stderr}");
+    let p = heuristic_and_contract("heuristic_hint_configured", "");
+    for args in [
+        &[][..],
+        &["--select", "EFF"],
+        &["--output-format", "concise"],
+    ] {
+        let (_, _, stderr) = p.heki(&[&["check"][..], args].concat());
+        assert!(!stderr.contains("Not shown:"), "{args:?}: {stderr}");
     }
 }
 
@@ -525,7 +557,7 @@ fn the_size_dependent_rewrites_are_opt_in_and_fix_applies_them_once_selected() {
 }
 
 #[test]
-fn a_clean_text_run_of_a_project_without_contracts_points_to_recommend() {
+fn a_clean_text_run_of_a_project_nobody_set_heki_up_in_points_to_recommend() {
     let families = "for changes to objects other code holds, blocking calls and other side \
                     effects, slow pandas and NumPy building, and slow code in loops";
     let checked = format!("Checked 2 file(s) (3 function(s)) with 12 rule(s) {families}");
@@ -568,6 +600,23 @@ fn a_clean_text_run_of_a_project_without_contracts_points_to_recommend() {
     let out = stderr(&[]);
     assert!(!out.contains("Next:") && !out.contains("Checked "), "{out}");
     std::fs::remove_file(p.dir.join("app/api.py")).unwrap();
+    // Not once heki is set up in the project: a `[tool.heki]` table or a `heki.toml`, also one
+    // that holds only `target-version`, as `heki init` writes it on a project with no report and
+    // no contract to enable. A heuristic report withheld there is not counted either.
+    p.write("app/wait.py", POSSIBLY_BLOCKING);
+    assert!(stderr(&[]).contains("\nNot shown: 1 heuristic report(s)"));
+    let only_target = "target-version = \"py312\"\n";
+    p.write(
+        "pyproject.toml",
+        &format!("[project]\nname = \"t\"\n\n[tool.heki]\n{only_target}"),
+    );
+    let checked_wait = format!("Checked 3 file(s) (5 function(s)) with 12 rule(s) {families}");
+    assert_eq!(stderr(&[]), format!("{checked_wait}: no reports.\n"));
+    p.write("pyproject.toml", "[project]\nname = \"t\"\n")
+        .write("heki.toml", only_target);
+    assert_eq!(stderr(&[]), format!("{checked_wait}: no reports.\n"));
+    std::fs::remove_file(p.dir.join("heki.toml")).unwrap();
+    std::fs::remove_file(p.dir.join("app/wait.py")).unwrap();
     // Not once a contract is declared.
     p.write(
         "pyproject.toml",

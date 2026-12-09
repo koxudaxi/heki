@@ -188,7 +188,9 @@ fail = true
 - `fail = true` makes the reports of that contract fail the run and leaves every other warning
   and heuristic report advisory. `fail-on = "warning"` would fail on all of them, which a project
   that wants that can still set. Record today's findings in the baseline first
-  (`uvx heki==0.26.0 check --update-baseline`), so that only new ones fail.
+  (`uvx heki==0.26.0 check --update-baseline`), so that only new ones fail. A baseline refuses
+  new findings once it exists, so delete the one `heki init` wrote, if any, before you record it
+  again.
 - The `message` is the help of every report of the contract: write it as an instruction.
 - A baseline does not stop a new `# heki: ignore[...]`, `# noqa`, or `# type: ignore` from hiding
   a report. The `lint.inline-suppressions` table makes a new suppression comment fail the run, a
@@ -622,8 +624,8 @@ pre-commit passes only the files a commit leaves in place, so a commit that dele
 file, a stub, or a module does not run the hook for it: the whole-project run in continuous
 integration covers it.
 
-Use `--touched` while editing and in the hook, and run the whole project, with the baseline, before
-finishing a change and in continuous integration. A local hook may also pass the files as paths
+Use `--touched` in the hook, and run the whole project, with the baseline, before finishing a
+change and in continuous integration. A local hook may also pass the files as paths
 (`entry: heki check`): a file given to `heki check` is checked in its project, as with `--touched`.
 With `--fix`, the hook rewrites only the staged Python files: the fix of a shown report in another
 file is left, and the run says how many were.
@@ -813,7 +815,7 @@ With SARIF:
   the object it is about.
 
 For custom tooling, `--output-format json` gives every field: see
-[Coding Agents](coding-agents.md#after-an-edit-heki-check).
+[Coding Agents](coding-agents.md#before-finishing-heki-check).
 
 ### Auditing inline suppressions
 
