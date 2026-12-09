@@ -376,13 +376,15 @@ only as `--skill` and `--agents-md` say:
 ```console
 $ heki init --yes --contracts high
 $ heki init --yes --dry-run
-$ heki init --yes --skill claude-code --agents-md
+$ heki init --yes --agents-md --skill claude-code
 $ heki init --config pyproject.toml --no-recommend --no-baseline
 ```
 
 When the standard input is not a terminal, as in CI or a coding agent's shell, a question no
-option answers stops the run at once with exit code 2. The [CLI reference](https://heki.koxudaxi.dev/cli-reference/#heki-init)
-lists the options.
+option answers stops the run at once with exit code 2. Its help names the command for a coding
+agent's shell, `heki init --yes --agents-md --skill claude-code` (`--skill codex` for Codex), as
+the default answers set up no agent. The [CLI reference](https://heki.koxudaxi.dev/cli-reference/#heki-init) lists the
+options.
 
 For completion and checking of `heki.toml` in an editor that reads JSON Schema, put
 `#:schema https://heki.koxudaxi.dev/schemas/config-1.json` on the first line of the file (Taplo and
@@ -1939,8 +1941,11 @@ agent, heki is the check at the end of a change: one `heki check` before it fini
 what one function does, so an agent does not read its callees to find out. The
 [Agent Skill](https://heki.koxudaxi.dev/coding-agents/#agent-skill-experimental) tells an agent what that check asks of a finished change.
 `uvx heki check` runs the default rules with no configuration, and `uvx heki init --contracts high`
-then writes the walls the code already keeps into `heki.toml`. To make the walls binding for
-agents, with CI, a Stop hook, and the skill, follow
+then writes the walls the code already keeps into `heki.toml`. In a coding agent's shell, which
+has no terminal for its questions, the command is
+`uvx heki init --yes --contracts high --agents-md --skill claude-code` (`--skill codex` for
+Codex): it also writes the heki section of `AGENTS.md` and installs the skill. To make the walls
+binding for agents, with CI, a Stop hook, and the skill, follow
 [the whole setup, end to end](https://heki.koxudaxi.dev/coding-agents/#the-whole-setup-end-to-end).
 
 ## Analyze the project, not one file
@@ -2504,7 +2509,8 @@ against them. Replace `app` with your package.
 7. Install the [skill](https://heki.koxudaxi.dev/coding-agents/#install-the-skill) (experimental) and commit it, so that every clone has it, and put the
    three lines of [Architecture rules with agents](https://heki.koxudaxi.dev/coding-agents/#architecture-rules-with-agents) in `AGENTS.md`
    or `CLAUDE.md`. `heki init` in step 1 does both when you answer `y` to its question on coding
-   agents. Without it:
+   agents, and so does `uvx heki init --yes --contracts high --agents-md --skill claude-code`
+   (`--skill codex` for Codex) in a shell without a terminal. Without it:
 
     ```console
     $ heki skill install --agent claude-code
@@ -10180,7 +10186,7 @@ def fetch(url, refresh):
 ```console
 $ heki check .
 Checked 1 file(s) (3 function(s)) with 12 rule(s) for changes to objects other code holds, blocking calls and other side effects, slow pandas and NumPy building, and slow code in loops: no reports.
-Not shown: 1 heuristic report(s), which may be wrong about the code.
+Not shown: 1 heuristic report(s), which may be wrong about the code (`--heuristic` lists them).
 ...
 $ heki check --heuristic .
 app.py:11:12: EFF101 (async-blocking-call) [warning, heuristic] `handler` reaches the blocking call `requests.get` on the event loop
