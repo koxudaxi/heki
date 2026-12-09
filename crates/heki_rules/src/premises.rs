@@ -1196,7 +1196,7 @@ pub const IMPORTED_MODULE: Premise = Premise {
 
 pub const RUNS_ON_LOAD: Premise = Premise {
     name: "Runs on load",
-    states: "the import is in the module body, on every path through it, outside class bodies, and not lazy: importing the module runs it",
+    states: "the import is in the module body, on every path through it, outside class bodies, and not lazy: importing the module runs it (assuming the interpreter runs without `-X lazy_imports=all` or `PYTHON_LAZY_IMPORTS=all`)",
     decided_in: &["heki_effect::imports::ImportSite::always_imports_leaving"],
 };
 
@@ -1215,7 +1215,7 @@ pub const NO_MISSING_MODULE_HANDLER: Premise = Premise {
 
 pub const CHAIN: Premise = Premise {
     name: "Chain",
-    states: "each import of the chain, and the reported statement, is in a module body (or a class body it runs, or a constant by-name import there), runs on every path through it, is no lazy import, and loads the module shown, its parent packages first",
+    states: "each import of the chain, and the reported statement, is in a module body (or a class body it runs, or a constant by-name import there), runs on every path through it, is no lazy import (assuming the interpreter runs without `-X lazy_imports=all` or `PYTHON_LAZY_IMPORTS=all`), and loads the module shown, its parent packages first",
     decided_in: &["heki_effect::imports::ImportGraph::circular_failures"],
 };
 
@@ -1277,14 +1277,14 @@ pub const NOT_INSTALLED_NAMES: OpenCause = OpenCause {
 
 pub const NO_DYNAMIC_LOADING: Premise = Premise {
     name: "No dynamic loading",
-    states: "no code of the package, nor of a project module it may import, uses the import system's tables (`sys.modules`, `sys.meta_path`, `sys.path_hooks`, `sys.path`, `sys.path_importer_cache`) but to read them, changes a package's `__path__`, replaces or hands on its import functions, calls or hands on `importlib`'s loaders (`importlib.reload`, `importlib.util`, `importlib.machinery`, an entry point's `load`), `runpy` or `pkgutil`'s importers, or `site.addsitedir`, runs code by `exec` or `eval`, or gives an object another class: an import then finds the module heki names",
+    states: "no code of the package, nor of a project module it may import, uses the import system's tables (`sys.modules`, `sys.meta_path`, `sys.path_hooks`, `sys.path`, `sys.path_importer_cache`) but to read them, changes a package's `__path__`, replaces or hands on its import functions, calls or hands on `importlib`'s loaders (`importlib.reload`, `importlib.util`, `importlib.machinery`, an entry point's `load`), `runpy` or `pkgutil`'s importers, or `site.addsitedir`, switches lazy imports on or filters them (`sys.set_lazy_imports`, `sys.set_lazy_imports_filter`), runs code by `exec` or `eval`, or gives an object another class: an import then finds the module heki names, and runs where heki places it",
     decided_in: &["heki_effect::imports::ImportGraph::may_load_dynamically"],
 };
 
 pub const MAY_LOAD_DYNAMICALLY: OpenCause = OpenCause {
     id: "dynamic-loading",
     premise: &NO_DYNAMIC_LOADING,
-    states: "code of the package, or of a project module it may import, changes a table of the import system or hands it on, replaces or hands on an import function, calls or hands on a loader of `importlib`, `runpy`, `pkgutil` or `site`, runs code by `exec` or `eval`, or stores an object's `__class__` or a package's `__path__`",
+    states: "code of the package, or of a project module it may import, changes a table of the import system or hands it on, replaces or hands on an import function, calls or hands on a loader of `importlib`, `runpy`, `pkgutil` or `site`, switches lazy imports on or filters them, runs code by `exec` or `eval`, or stores an object's `__class__` or a package's `__path__`",
     closer: Closer::Code,
 };
 
@@ -1296,7 +1296,7 @@ pub const BASE_MODULE: Premise = Premise {
 
 pub const LOAD_CHAIN: Premise = Premise {
     name: "Load chain",
-    states: "the reported import, and each import leading to it from the base module, is in a module body (or a class body it runs, or a constant by-name import there), runs on every path through it, is no lazy import, and loads the module shown, its parent packages first",
+    states: "the reported import, and each import leading to it from the base module, is in a module body (or a class body it runs, or a constant by-name import there), runs on every path through it, is no lazy import (assuming the interpreter runs without `-X lazy_imports=all` or `PYTHON_LAZY_IMPORTS=all`), and loads the module shown, its parent packages first",
     decided_in: &["heki_effect::imports::ImportGraph::loaded_from"],
 };
 
@@ -1823,6 +1823,7 @@ pub fn of_rule(code: &str) -> &'static [&'static Premise] {
             &IMPORTED_MODULE,
             &RUNS_ON_LOAD,
             &NO_MISSING_MODULE_HANDLER,
+            &NO_DYNAMIC_LOADING,
         ],
         "IMP302" => &[
             &BASE_MODULE,

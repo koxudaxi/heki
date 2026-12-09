@@ -155,6 +155,8 @@ python3.15 tests/difftest/ir_counterexamples.py
 python3.15 tests/library_types/differential.py --heki target/debug/heki
 # The checked-in typeshed tables against the generator at its pinned typeshed revision
 python3.15 scripts/build_typeshed_kb.py --check
+# The pylint and bandit names of inline suppressions against their pinned releases (needs uv and PyPI)
+python3.15 scripts/build_tool_codes.py --check
 # Generated documentation
 cargo build --release -p heki
 python3.15 scripts/build_docs.py --heki target/release/heki --check
