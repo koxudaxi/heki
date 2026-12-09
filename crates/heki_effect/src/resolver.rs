@@ -4367,10 +4367,6 @@ impl DeclKeys {
         }
     }
 
-    pub fn contains(&self, kind: KeyKind, key: &str) -> bool {
-        self.hashes.binary_search(&key_hash(kind, key)).is_ok()
-    }
-
     pub fn is_empty(&self) -> bool {
         self.hashes.is_empty()
     }
