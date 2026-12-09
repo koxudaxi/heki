@@ -263,30 +263,28 @@ fn canonical_config(cfg: &HekiConfig) -> Vec<u8> {
 /// The fields of the configuration that serde skips: what the load reads besides the keys (the
 /// project's `pyproject.toml` and pytest settings, the included files, the places entries are
 /// defined at). [`canonical_config`] leaves them out, so the key takes them from here.
-struct Loaded {
-    src_places: Vec<heki_env::EntryPlace>,
-    sources: heki_env::ConfigSources,
-    requires_python: Option<heki_env::RequiresPython>,
-    project_name: Option<String>,
-    workspaces: Vec<heki_env::WorkspaceMembers>,
-    declared: Option<heki_env::Declared>,
-    test_files: heki_env::TestFiles,
+struct Loaded<'a> {
+    src_places: &'a [heki_env::EntryPlace],
+    sources: &'a heki_env::ConfigSources,
+    requires_python: &'a Option<heki_env::RequiresPython>,
+    project_name: &'a Option<String>,
+    workspaces: &'a [heki_env::WorkspaceMembers],
+    declared: &'a Option<heki_env::Declared>,
+    test_files: &'a heki_env::TestFiles,
 }
 
-impl Loaded {
-    /// Moves the fields serde skips out of `cfg`, leaving their defaults. What is left of `cfg`
-    /// is what its serialized form holds, which a test checks, so a field the load fills that
-    /// this misses fails it.
-    fn take(cfg: &mut HekiConfig) -> Self {
-        use std::mem::take;
+impl<'a> Loaded<'a> {
+    /// The fields serde skips of `cfg`. They and its serialized form give `cfg` back, which a
+    /// test checks, so a field the load fills that this misses fails it.
+    fn of(cfg: &'a HekiConfig) -> Self {
         Self {
-            src_places: take(&mut cfg.src_places),
-            sources: take(&mut cfg.sources),
-            requires_python: cfg.requires_python.take(),
-            project_name: cfg.project_name.take(),
-            workspaces: take(&mut cfg.workspaces),
-            declared: cfg.declared.take(),
-            test_files: take(&mut cfg.test_files),
+            src_places: &cfg.src_places,
+            sources: &cfg.sources,
+            requires_python: &cfg.requires_python,
+            project_name: &cfg.project_name,
+            workspaces: &cfg.workspaces,
+            declared: &cfg.declared,
+            test_files: &cfg.test_files,
         }
     }
 
@@ -362,10 +360,7 @@ impl std::fmt::Write for Hashing {
 /// The whole configuration as two parts of a key: its keys ([`canonical_config`]) and what the
 /// load read besides them ([`Loaded`]).
 fn config_inputs(cfg: &HekiConfig) -> [Vec<u8>; 2] {
-    // Serde skips what the load reads besides the keys, so the keys of `cfg` are those it holds
-    // without the fields `Loaded` takes.
-    let loaded = || Loaded::take(&mut cfg.clone()).key();
-    let (keys, loaded) = rayon::join(|| canonical_config(cfg), loaded);
+    let (keys, loaded) = rayon::join(|| canonical_config(cfg), || Loaded::of(cfg).key());
     [keys, loaded]
 }
 
@@ -2052,14 +2047,30 @@ mod tests {
             &folder.0,
             "[pytest]\npython_files = check_*.py\ntestpaths = tests\n",
         );
-        let mut keys = cfg.clone();
-        let loaded = Loaded::take(&mut keys);
-        assert_ne!(cfg, keys, "the project fills no field serde skips");
-        let read_back: HekiConfig =
-            serde_json::from_value(serde_json::to_value(&keys).unwrap()).unwrap();
+        let loaded = Loaded::of(&cfg);
+        let mut read_back: HekiConfig =
+            serde_json::from_value(serde_json::to_value(&cfg).unwrap()).unwrap();
+        assert_ne!(read_back, cfg, "the project fills no field serde skips");
+        // The fields `Loaded` holds, put back into what the serialized form gave.
+        let Loaded {
+            src_places,
+            sources,
+            requires_python,
+            project_name,
+            workspaces,
+            declared,
+            test_files,
+        } = &loaded;
+        read_back.src_places = src_places.to_vec();
+        read_back.sources = (*sources).clone();
+        read_back.requires_python = (*requires_python).clone();
+        read_back.project_name = (*project_name).clone();
+        read_back.workspaces = workspaces.to_vec();
+        read_back.declared = (*declared).clone();
+        read_back.test_files = (*test_files).clone();
         assert_eq!(
-            read_back, keys,
-            "the load fills a field serde skips that `Loaded` does not take"
+            read_back, cfg,
+            "the load fills a field serde skips that `Loaded` does not hold"
         );
         assert_eq!(config_inputs(&cfg), config_inputs(&cfg.clone()));
         let other = [
