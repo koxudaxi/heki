@@ -1281,6 +1281,19 @@ impl ContractTarget {
         })
     }
 
+    /// What the class family has of the names the target's glob may name on an object of
+    /// unknown class ([`GlobNames`]); none when its member is no glob, whose matches there take
+    /// nothing of the family ([`Self::matches_on_unknown`]).
+    pub(crate) fn glob_names(
+        &self,
+        members: &ClassMembers<'_>,
+        decls: &ProjectDecls,
+    ) -> Option<GlobNames> {
+        let pattern = self.attr.as_ref().filter(|p| p.is_glob())?;
+        let family = members.of_family(decls, self.classes.iter().map(String::as_str));
+        Some(family.named_by(pattern))
+    }
+
     /// Whether a namespace target names names of the project module `module` (fqn).
     fn names_names_of(&self, module: &str) -> bool {
         (self.namespace.as_ref())
@@ -1466,11 +1479,16 @@ impl MemberPattern {
     ) -> Membership {
         if !self.matches(attr) {
             Membership::Lacks
-        } else if self.pattern.name().glob().is_none() {
+        } else if !self.is_glob() {
             Membership::Has
         } else {
             family()
         }
+    }
+
+    /// Whether the pattern names members by a glob (`_*`, `[!_]*`).
+    pub(crate) fn is_glob(&self) -> bool {
+        self.pattern.name().glob().is_some()
     }
 
     /// Whether the text names no class holding the member (`reset`, `*_helper`): the member
@@ -1484,109 +1502,6 @@ impl MemberPattern {
     pub(crate) fn names_every_member(&self) -> bool {
         self.pattern.module().is_none() && self.pattern.name().text() == "*"
     }
-}
-
-/// One fact of the code that [`ClassMembers`] reads: a member name written on an instance of a
-/// class, or a class given names computed at run time.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
-pub enum MemberName<S> {
-    /// An attribute or constant `__dict__` key written on an object typed with the class (fqn).
-    Written(S, S),
-    /// A class (fqn) the code writes names computed at run time on.
-    Computed(S),
-}
-
-impl MemberName<&str> {
-    pub fn into_owned(self) -> MemberName<String> {
-        match self {
-            Self::Written(class, attr) => MemberName::Written(class.to_owned(), attr.to_owned()),
-            Self::Computed(class) => MemberName::Computed(class.to_owned()),
-        }
-    }
-}
-
-impl MemberName<String> {
-    pub fn as_str(&self) -> MemberName<&str> {
-        match self {
-            Self::Written(class, attr) => MemberName::Written(class, attr),
-            Self::Computed(class) => MemberName::Computed(class),
-        }
-    }
-}
-
-/// The facts of the functions of `index` (each from its defining file) that [`ClassMembers`]
-/// reads. They come from every file: an edit changing them may change whether a glob target
-/// matches an access on an object of unknown class anywhere.
-pub fn class_member_names(index: &ProjectIndex) -> BTreeSet<MemberName<&str>> {
-    let mut out = BTreeSet::new();
-    for (path, file) in &index.files {
-        let defined = (file.functions.iter())
-            .filter(|(k, _)| index.file_of(k) == Some(path.as_path()))
-            .map(|(_, s)| &**s);
-        for s in defined {
-            for w in &s.typed_field_write_sites {
-                out.insert(MemberName::Written(
-                    w.class_qualname.as_str(),
-                    w.attr.as_str(),
-                ));
-            }
-            for w in &s.unresolved_write_sites {
-                match &w.what {
-                    Unresolved::Name(class) => {
-                        out.insert(MemberName::Computed(class.as_str()));
-                    }
-                    // A name written on an object of unknown class is no class's
-                    // ([`ClassMembers`]), a name the instance has already adds none, and an item
-                    // and a module's name are no member.
-                    Unresolved::Receiver(_)
-                    | Unresolved::Existing(_)
-                    | Unresolved::Anything
-                    | Unresolved::Items(_)
-                    | Unresolved::Module(_)
-                    | Unresolved::AnyModule(_) => {}
-                }
-            }
-        }
-    }
-    out
-}
-
-/// Whether a contract of `config` reports what it cannot judge (`unresolved = "report"`) and has
-/// a glob target or entry: its matches on objects of unknown class read [`ClassMembers`].
-pub fn reads_class_members(config: &HekiConfig) -> bool {
-    fn strict_glob<'t>(unresolved: Option<&str>, mut texts: impl Iterator<Item = &'t str>) -> bool {
-        unresolved == Some("report") && texts.any(has_glob_syntax)
-    }
-    let writes = |r: &'_ heki_env::WriteOwnerRule| {
-        let texts = r.targets.iter().map(AttributeEntry::member_text);
-        strict_glob(r.unresolved.as_deref(), texts)
-    };
-    let reads = |r: &'_ heki_env::ReadOwnerRule| {
-        let texts = r.targets.iter().map(AttributeEntry::member_text);
-        strict_glob(r.unresolved.as_deref(), texts)
-    };
-    let calls = |r: &'_ heki_env::CallOwnerRule| {
-        strict_glob(
-            r.unresolved.as_deref(),
-            r.targets.iter().map(summary_call_target),
-        )
-    };
-    let boundaries = |b: &'_ heki_env::EffectBoundaryRule| {
-        let entries = [
-            &b.read_targets,
-            &b.read_universe,
-            &b.write_targets,
-            &b.write_universe,
-        ];
-        strict_glob(
-            b.unresolved.as_deref(),
-            entries.into_iter().flatten().map(String::as_str),
-        )
-    };
-    config.write_owners.iter().any(writes)
-        || config.read_owners.iter().any(reads)
-        || config.call_owners.iter().any(calls)
-        || config.effect_boundaries.iter().any(boundaries)
 }
 
 /// The member names project code gives the instances of project classes, which a glob target
@@ -1606,18 +1521,36 @@ pub(crate) struct ClassMembers<'a> {
 }
 
 impl<'a> ClassMembers<'a> {
+    /// The facts of the functions of `index` (each from its defining file).
     pub(crate) fn new(index: &'a ProjectIndex) -> Self {
         let mut out = Self {
             written: FxHashMap::default(),
             computed: FxHashSet::default(),
         };
-        for name in class_member_names(index) {
-            match name {
-                MemberName::Written(class, attr) => {
-                    (out.written.entry(class).or_default()).insert(attr);
+        for (path, file) in &index.files {
+            let defined = (file.functions.iter())
+                .filter(|(k, _)| index.file_of(k) == Some(path.as_path()))
+                .map(|(_, s)| &**s);
+            for s in defined {
+                for w in &s.typed_field_write_sites {
+                    let class = w.class_qualname.as_str();
+                    (out.written.entry(class).or_default()).insert(w.attr.as_str());
                 }
-                MemberName::Computed(class) => {
-                    out.computed.insert(class);
+                for w in &s.unresolved_write_sites {
+                    match &w.what {
+                        Unresolved::Name(class) => {
+                            out.computed.insert(class.as_str());
+                        }
+                        // A name written on an object of unknown class is no class's, a name the
+                        // instance has already adds none, and an item and a module's name are no
+                        // member.
+                        Unresolved::Receiver(_)
+                        | Unresolved::Existing(_)
+                        | Unresolved::Anything
+                        | Unresolved::Items(_)
+                        | Unresolved::Module(_)
+                        | Unresolved::AnyModule(_) => {}
+                    }
                 }
             }
         }
@@ -1685,18 +1618,39 @@ pub(crate) enum Membership {
     Lacks,
 }
 
+/// What a family whose names `has` takes, and of whose classes one may have any member when
+/// `any`, has of the member `attr`, as written in its class or as the class holds it
+/// (`_Parser__run`).
+fn membership_of(has: impl Fn(&str) -> bool, any: bool, attr: &str) -> Membership {
+    if has(attr) || mangling::unmangled(attr).any(|(_, written)| has(written)) {
+        Membership::Has
+    } else if any {
+        Membership::May
+    } else {
+        Membership::Lacks
+    }
+}
+
 impl<'a> FamilyMembers<'a> {
-    /// What the family has of the member `attr`, as written in its class or as the class holds
-    /// it (`_Parser__run`).
+    /// What the family has of the member `attr` ([`membership_of`]).
     pub(crate) fn membership(&self, attr: &str) -> Membership {
-        if self.names.contains(attr)
-            || mangling::unmangled(attr).any(|(_, written)| self.names.contains(written))
-        {
-            Membership::Has
-        } else if self.any {
-            Membership::May
-        } else {
-            Membership::Lacks
+        membership_of(|name| self.names.contains(name), self.any, attr)
+    }
+
+    /// What the family has of the names `pattern` may name on an object of unknown class
+    /// ([`GlobNames`]): those it matches, and those written `__name`, which a class holds
+    /// mangled (`_Parser__run` of `__run`) under a name it may match.
+    pub(crate) fn named_by(&self, pattern: &MemberPattern) -> GlobNames {
+        let named = |name: &&str| pattern.matches(name) || mangling::is_private(name);
+        GlobNames {
+            names: self
+                .names
+                .iter()
+                .copied()
+                .filter(named)
+                .map(str::to_owned)
+                .collect(),
+            any: self.any,
         }
     }
 
@@ -1708,6 +1662,24 @@ impl<'a> FamilyMembers<'a> {
     /// The names the family has from project code, its classes' bases' included.
     pub(crate) fn names(&self) -> impl Iterator<Item = &'a str> + '_ {
         self.names.iter().copied()
+    }
+}
+
+/// What the class family of a target naming its members by a glob has of the names the glob may
+/// name on an object of unknown class ([`FamilyMembers::named_by`]), kept with a contract parsed
+/// once per state of the index: its judgment of such accesses reads nothing else of the code,
+/// so two states giving each glob target the same names judge them alike.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct GlobNames {
+    names: BTreeSet<String>,
+    /// Some class of the family may have any member.
+    any: bool,
+}
+
+impl GlobNames {
+    /// What the family has of the member `attr` ([`FamilyMembers::membership`]).
+    pub(crate) fn membership(&self, attr: &str) -> Membership {
+        membership_of(|name| self.names.contains(name), self.any, attr)
     }
 }
 
@@ -5755,7 +5727,6 @@ pub(crate) fn mut201(
 // ==================================================================================== MUT205
 
 mod unresolved;
-pub(crate) use unresolved::GlobFamilies;
 
 // ==================================================================================== MUT202
 

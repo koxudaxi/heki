@@ -566,30 +566,21 @@ pub(super) fn mut207(
 
 /// The member names of the class families of the glob targets of strict rules
 /// ([`ClassMembers::of_family`]), found the first time an access on an object of unknown class
-/// needs a target's, by target (`K`: the rule and the target's place in it).
-pub(crate) struct GlobFamilies<'a, K = (usize, usize)> {
+/// needs a target's, by target (the rule and the target's place in it).
+#[derive(Default)]
+pub(crate) struct GlobFamilies<'a> {
     members: Option<ClassMembers<'a>>,
-    families: FxHashMap<K, FamilyMembers<'a>>,
+    families: FxHashMap<(usize, usize), FamilyMembers<'a>>,
     /// The classes having each member name, found the first time a rule with
     /// `unresolved = "unique"` asks ([`Self::others_have`]).
     names: Option<MemberNames<'a>>,
 }
 
-impl<K> Default for GlobFamilies<'_, K> {
-    fn default() -> Self {
-        Self {
-            members: None,
-            families: FxHashMap::default(),
-            names: None,
-        }
-    }
-}
-
-impl<'a, K: std::hash::Hash + Eq> GlobFamilies<'a, K> {
+impl<'a> GlobFamilies<'a> {
     pub(crate) fn of<'f>(
         &mut self,
         cx: &CheckContext<'a>,
-        target: K,
+        target: (usize, usize),
         family: impl Iterator<Item = &'f str>,
     ) -> &FamilyMembers<'a> {
         let members = self
@@ -622,9 +613,9 @@ impl<'a, K: std::hash::Hash + Eq> GlobFamilies<'a, K> {
 /// project class outside them has the name too. Else the object may be an instance of that
 /// class, and only a path of callers binding it to an instance of a target's class makes the
 /// access one of a target.
-fn unique_to<'a, K: std::hash::Hash + Eq>(
+fn unique_to<'a>(
     mode: UnresolvedMode,
-    globs: &mut GlobFamilies<'a, K>,
+    globs: &mut GlobFamilies<'a>,
     cx: &CheckContext<'a>,
     name: &str,
     in_family: impl Fn(&str) -> bool,
