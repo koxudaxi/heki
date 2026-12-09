@@ -12,7 +12,8 @@
 //! contract entries that match nothing, the mappings a call unpacks, the walk to the uses handing a
 //! reference to a call target on, the locks `EFF109` follows, the thread locks and guarded writes
 //! `EFF117` follows, the shields and re-delivered cancellations `EFF118` follows, the values class statements pass as bases, the bindings the deque rewrite's
-//! candidates check, the star imports a name is bound through, many or nested deep, the sizes of a
+//! candidates check, the star imports a name is bound through, many or nested deep, the names a
+//! long `__all__` lists, the sizes of a
 //! thousand lists each extending the next or of one list extending many deep chains, the walks over
 //! the import graph (`heki inspect --imports`), the import cycle groups a baseline matches, the ends of the handler bodies around imports, the `except*` groups of many sibling `try` statements, the
 //! tests of their arguments that helpers hand on to their callers, through a long chain of helpers,
@@ -11173,6 +11174,45 @@ fn a_long_chain_of_star_imports_is_followed_a_bounded_depth() {
         blocking_callers(&check(&star_import_chain(4000))),
         ["use_near"]
     );
+}
+
+/// A package star-importing a module whose `__all__`, a list or else a tuple, lists `n` names it
+/// binds, the last a blocking function, which a function calls through the package.
+fn star_import_of_a_long_all(n: usize, list: bool) -> Project {
+    let p = Project::new(&format!("bounds_star_all_{n}_{list}"));
+    p.write("pkg/__init__.py", "from pkg._names import *\n");
+    let mut names: Vec<String> = (1..n).map(|k| format!("\"name{k}\"")).collect();
+    names.push("\"fetch\"".to_owned());
+    let (open, close) = if list { ("[", "]") } else { ("(", ")") };
+    let bound: String = (1..n).map(|k| format!("name{k} = {k}\n")).collect();
+    p.write(
+        "pkg/_names.py",
+        &format!(
+            "import time\n\n__all__ = {open}{}{close}\n\n{bound}\n\ndef fetch(url):\n    time.sleep(1)\n",
+            names.join(", ")
+        ),
+    );
+    p.write(
+        "pkg/users.py",
+        "from pkg import fetch\n\n\nasync def use(url):\n    fetch(url)\n",
+    );
+    p
+}
+
+/// A star import binds the names of an `__all__` of at most 4,096 names
+/// (`resolver::stores::MAX_EXPORTS`), each name it binds looked up in the list: past them the
+/// names it binds are open.
+#[test]
+fn an_all_past_its_name_bound_leaves_a_star_import_open() {
+    for list in [true, false] {
+        let shape = |n: usize| star_import_of_a_long_all(n, list);
+        assert_eq!(blocking_callers(&check(&shape(4096))), ["use"], "{list}");
+        assert_eq!(
+            blocking_callers(&check_linear(8192, shape)),
+            Vec::<String>::new(),
+            "{list}"
+        );
+    }
 }
 
 /// A module of `n` functions, the first of which blocks, a table binding a key to each, and an

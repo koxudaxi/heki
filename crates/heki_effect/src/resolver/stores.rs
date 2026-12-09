@@ -4360,16 +4360,20 @@ struct StoredValue<'t> {
     may_be_none: bool,
 }
 
+/// Most names [`exported_names`] reads from an `__all__`: each name a star import of the module
+/// binds is looked up in the list. Literal `__all__` lists of real packages hold up to about 900.
+const MAX_EXPORTS: usize = 4096;
+
 /// [`ModuleDecls::exports`]: the module's `__all__`, when the module body binds it once, on
 /// every path that finishes it ([`LastBindings::always_runs`]: where it stays unbound, a star
 /// import binds every public name), to a tuple of string literals
 /// ([`heki_ir::ModuleConstants::str_tuples`]), or to a list of them nothing changes: the module
-/// body uses the list only to bind `__all__` ([`binds_only`]), and no function of the module
-/// grows it ([`heki_ir::ModuleConstants::displays`]).
+/// body uses the list only to bind `__all__` ([`binds_only`]), and no code of the module changes
+/// it ([`heki_ir::ModuleConstants::tables`]). Past [`MAX_EXPORTS`] names the star import is open.
 pub(crate) fn exported_names(input: &ModuleInput<'_>) -> Option<Box<[String]>> {
     let constants = &input.ir.constants;
     let tuple = constants.str_tuples.get("__all__");
-    if tuple.is_none() && !constants.displays.contains_key("__all__") {
+    if tuple.is_none() && !constants.tables.contains("__all__") {
         return None;
     }
     let body = input.ir.functions.iter().find(|f| f.is_module_body)?;
@@ -4384,7 +4388,7 @@ pub(crate) fn exported_names(input: &ModuleInput<'_>) -> Option<Box<[String]>> {
         return None;
     }
     if let Some(names) = tuple {
-        return Some(names.iter().map(|n| n.to_string()).collect());
+        return (names.len() <= MAX_EXPORTS).then(|| names.iter().map(|n| n.to_string()).collect());
     }
     let list = shape.copy_root(value);
     let Some(InstKind::AllocBuiltin {
@@ -4395,7 +4399,9 @@ pub(crate) fn exported_names(input: &ModuleInput<'_>) -> Option<Box<[String]>> {
     else {
         return None;
     };
-    if !binds_only(body, list, "__all__") {
+    // A starred item (`[*base.__all__, "name"]`) lists what it unpacks.
+    let unpacks = (0..elems.len()).any(|i| body.is_starred(list, i));
+    if elems.len() > MAX_EXPORTS || unpacks || !binds_only(body, list, "__all__") {
         return None;
     }
     elems

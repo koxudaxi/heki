@@ -648,20 +648,24 @@ async def inside(url):
 "#;
 
 /// The names a star import binds read through the package: those of the module's `__all__`,
-/// without one its public names, also down a chain of star imports, as the package's name over a
-/// submodule, and a submodule an `__all__` lists. A name the module's `__all__` does not list, a
-/// private name, a name read through an `__all__` heki cannot read (also through a module
-/// star-importing that package), one two star imports bind to different objects, and one a
-/// star import of a module outside the project may bind are not the module's function, nor is a
-/// star-imported name over a submodule it is not read through.
+/// also a list of many names, without one its public names, also down a chain of star imports,
+/// as the package's name over a submodule, and a submodule an `__all__` lists. A name the
+/// module's `__all__` does not list, a private name, a name read through an `__all__` heki
+/// cannot read (built by a comprehension, unpacking another list, grown by a function, also
+/// through a module star-importing that package), one two star imports bind to different
+/// objects, and one a star import of a module outside the project may bind are not the module's
+/// function, nor is a star-imported name over a submodule it is not read through.
 const STAR_USERS: &str = r#"from pkg import listed
 from pkg import public
 from pkg.chain import deep
 from pkg.coreparse import core
 from pkg.coreparse import parse as core_parse
 from pkg.dynamic import fetch as dynamic_fetch
+from pkg.extended import fetch as extended_fetch
 from pkg.fallback import fetch as fallback_fetch
+from pkg.grown import fetch as grown_fetch
 from pkg.listed import fetch, unlisted
+from pkg.long_listed import fetch as long_fetch
 from pkg.parsepkg import parse
 from pkg.public import fetch as public_fetch
 from pkg.rewrap import fetch as rewrapped_fetch
@@ -699,6 +703,18 @@ async def through_an_unreadable_all(url):
 
 async def through_a_package_with_an_unreadable_all(url):
     return rewrapped_fetch(url)
+
+
+async def through_a_long_all(url):
+    return long_fetch(url)  # EFF101
+
+
+async def through_an_all_unpacking_another(url):
+    return extended_fetch(url)
+
+
+async def through_an_all_a_function_grows(url):
+    return grown_fetch(url)
 
 
 async def bound_by_two_star_imports(url):
@@ -755,11 +771,27 @@ async def bound_twice():
     time.sleep(TWICE)  # EFF101
 "#;
 
+/// `LISTED_IMPL` with an `__all__` of many more names, which the module binds too.
+fn long_listed_impl() -> String {
+    let names: String = (0..40).map(|i| format!("    \"name{i}\",\n")).collect();
+    let bound: String = (0..40).map(|i| format!("name{i} = {i}\n")).collect();
+    LISTED_IMPL.replace(
+        "__all__ = [\"fetch\"]\n",
+        &format!("__all__ = [\n    \"fetch\",\n{names}]\n\n{bound}"),
+    )
+}
+
 #[test]
 fn a_star_import_binds_the_names_of_the_module_it_imports() {
     let dynamic_impl = format!(
         "{STAR_IMPL}\n\n__all__ = [name for name in dir() if not name.startswith(\"_\")]\n"
     );
+    let long_impl = long_listed_impl();
+    let extended_impl = format!(
+        "from pkg.chain import second\n\n{}",
+        LISTED_IMPL.replace("[\"fetch\"]", "[*second.__all__, \"fetch\"]")
+    );
+    let grown_impl = format!("{long_impl}\n\ndef register(name):\n    __all__.append(name)\n");
     check_marks(
         "star_imports",
         &[
@@ -780,6 +812,12 @@ fn a_star_import_binds_the_names_of_the_module_it_imports() {
             ),
             ("pkg/dynamic/_impl.py", &dynamic_impl),
             ("pkg/rewrap.py", "from pkg.dynamic import *\n"),
+            ("pkg/long_listed/__init__.py", "from ._impl import *\n"),
+            ("pkg/long_listed/_impl.py", &long_impl),
+            ("pkg/extended/__init__.py", "from ._impl import *\n"),
+            ("pkg/extended/_impl.py", &extended_impl),
+            ("pkg/grown/__init__.py", "from ._impl import *\n"),
+            ("pkg/grown/_impl.py", &grown_impl),
             (
                 "pkg/fallback/__init__.py",
                 "try:\n    from ._fast import *\nexcept ImportError:\n    from ._slow import *\n",
