@@ -1544,6 +1544,10 @@ pub(crate) struct GuardInputs<'f, 'a> {
 #[derive(Default)]
 pub(crate) struct LocalGuards {
     facts: OnceCell<LocalFacts>,
+    /// Per block, the nearest block dominating it (itself included) at whose entry at most
+    /// [`crate::MAX_GIVEN_TESTS`] tests of parameters themselves hold
+    /// ([`Self::outer_param_facts_at`]).
+    within_given_tests: OnceCell<Vec<Option<BlockId>>>,
     regions: OnceCell<Vec<LazyRegion>>,
     /// The drops of what a cache or a lazy initialization may keep ([`Self::function_drops`]).
     dropping: OnceCell<Vec<(BlockId, SlotDrop)>>,
@@ -1633,6 +1637,52 @@ impl LocalGuards {
         };
         entry
             .iter()
+            .map(|&(i, holds)| {
+                let (subject, test) = facts.tests[i as usize].clone();
+                InputGuard {
+                    subject,
+                    test,
+                    holds,
+                }
+            })
+            .collect()
+    }
+
+    /// The tests of parameters themselves ([`Self::facts_at`] without tests of attributes)
+    /// holding at the entry of `bb`, at most [`crate::MAX_GIVEN_TESTS`] of them: past that many,
+    /// the ones holding at the nearest dominator of `bb` where no more do, which are the tests of
+    /// the outermost branches around it. Every path to `bb` runs through that dominator, and no
+    /// fact is killed, so they hold at `bb` too. A fact arising only where all the tests at `bb`
+    /// pass arises where these pass, so leaving out the inner ones only widens where it may.
+    pub(crate) fn outer_param_facts_at(
+        &self,
+        cx: &GuardInputs<'_, '_>,
+        bb: BlockId,
+    ) -> Vec<InputGuard> {
+        let facts = self.facts.get_or_init(|| Facts::run(cx, self.classes(cx)));
+        let of_params = |b: BlockId| {
+            (facts.entry.get(b.0 as usize).into_iter().flatten())
+                .filter(|(i, _)| facts.tests[*i as usize].0.attr.is_none())
+        };
+        let within = if of_params(bb).count() <= crate::MAX_GIVEN_TESTS {
+            Some(bb)
+        } else {
+            self.within_given_tests.get_or_init(|| {
+                let tree = cx.shape.dominators();
+                let mut within = vec![None; cx.f.blocks.len()];
+                // A dominator comes before the blocks it dominates in reverse postorder.
+                for &b in cx.shape.rpo() {
+                    within[b.0 as usize] = if of_params(b).count() <= crate::MAX_GIVEN_TESTS {
+                        Some(b)
+                    } else {
+                        tree.strict_dominator(b).and_then(|d| within[d.0 as usize])
+                    };
+                }
+                within
+            })[bb.0 as usize]
+        };
+        (within.into_iter())
+            .flat_map(of_params)
             .map(|&(i, holds)| {
                 let (subject, test) = facts.tests[i as usize].clone();
                 InputGuard {

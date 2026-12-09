@@ -2260,6 +2260,54 @@ fn returns_grouped_by_parameter_tests_down_a_long_phi_chain_stay_linear() {
     assert_eq!(reported, vec!["open_flags"]);
 }
 
+/// A function returning a new list under each of many comparisons of a parameter with literals,
+/// all inside one test of a flag, and a value it keeps otherwise: a return under more than
+/// `heki_effect::MAX_GIVEN_TESTS` tests is grouped by the tests of the outermost branches around
+/// it, found once per block. A call leaving the flag false takes only the kept value, and a call
+/// passing an open flag takes the new lists too.
+#[test]
+fn returns_past_the_given_tests_keep_the_outermost_down_a_long_chain() {
+    let found = check_linear(1_000, |n| {
+        let mut lines = vec![
+            "CACHE = {}".to_owned(),
+            String::new(),
+            String::new(),
+            "def pick(kind, fresh=False):".to_owned(),
+            "    if fresh:".to_owned(),
+        ];
+        for i in 0..n {
+            lines.push(format!("        if kind == \"k{i}\":"));
+            lines.push("            return [kind]".to_owned());
+        }
+        lines.extend(
+            [
+                "    return CACHE[kind]",
+                "",
+                "",
+                "def decided():",
+                "    out = pick(\"z\")",
+                "    out.append(1)",
+                "",
+                "",
+                "def open_flag(flag):",
+                "    out = pick(\"z\", flag)",
+                "    out.append(1)",
+            ]
+            .map(str::to_owned),
+        );
+        let p = Project::new(&format!("bounds_return_ways_past_the_tests_{n}"));
+        p.write("pyproject.toml", MUT112_CONFIG)
+            .write("m.py", &(lines.join("\n") + "\n"));
+        p
+    });
+    let reported: Vec<&str> = found
+        .iter()
+        .filter(|d| d["rule_code"] == "MUT112")
+        .map(|d| d["qualname"].as_str().unwrap())
+        .collect();
+    assert_eq!(reported, vec!["open_flag"]);
+}
+
 /// A function storing a value new on one path and the caller's on another at each of the 64 keys
 /// of one dict it follows, over and over in branches, and changing the key after each store: the
 /// keys are a data flow over the blocks whose fact is a word per key. Each key is reported once.
