@@ -156,7 +156,7 @@ Even Better TOML read it). The schema lists every key with its default.
 each. It analyzes the project as `heki check` does and says which parameter types
 and contracts the code already keeps, which rules would report here, and what heki could not
 see, with the keys to add to `[tool.heki]`. It writes no file. A run of `heki check` that shows nothing
-starts with what it checked (the files, and the kinds of bugs its rules look for), and on a project without contracts or a baseline it ends with a line that points to
+starts with what it checked (the files, and the kinds of bugs its rules look for), and on a project without a heki configuration or a baseline it ends with a line that points to
 `heki recommend`. On the
 [sample service](https://github.com/koxudaxi/heki/tree/main/tests/sample_service) in heki's
 tests:

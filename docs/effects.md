@@ -102,7 +102,7 @@ helper, a function the helper hands the value on to, or the function handed over
 
 A `with` statement in an `async def` runs the `__enter__` and `__exit__` of the project class it opens,
 so a blocking call in one of them is reported at the `with` statement, as a heuristic report. A default
-`heki check` withholds it (it says how many heuristic reports it did not show); `--heuristic`, `lint.heuristic = true`,
+`heki check` withholds it (on a project with no heki configuration, it says how many heuristic reports it did not show); `--heuristic`, `lint.heuristic = true`,
 or selecting `EFF101` (`--select EFF101`) shows it. The same call written out as `scope.__enter__()` can be exact, when
 `__enter__` makes the waiting call on every path (a wait under a flag stays heuristic) and the other premises of an exact report (listed on the rule page) hold.
 The rule that fits the call reports it: `EFF101` for a wait, `EFF105`
