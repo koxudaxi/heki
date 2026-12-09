@@ -1421,6 +1421,15 @@ impl<'i> ImportGraph<'i> {
                     // submodule and takes it, as it does while the package is still loading.
                     FromImport::Open if held => either(),
                     FromImport::Attribute => either(),
+                    // The package binds the name again after importing the submodule under it
+                    // (`try: from . import _speedups`, then `_speedups = None`): until the
+                    // import has run, a `from` import of the name looks for the submodule.
+                    FromImport::Open
+                        if (decls.module(&package_name))
+                            .is_some_and(|d| d.imports.get(name) == Some(&full)) =>
+                    {
+                        either()
+                    }
                     FromImport::Open => package,
                 }
             }
