@@ -4422,7 +4422,17 @@ impl<'a> Extractor<'a> {
                     recv: c.recv,
                 })
                 .collect();
-            self.summary.set_order = order_flow::local_facts(
+            let slots = || {
+                let callees = self.callees_by_result();
+                let class_of = |v: VarId| match self.types.get(&v) {
+                    Some(Val::Inst(c, _)) => Some(c.as_str()),
+                    _ => None,
+                };
+                ownership::Slots::in_function(f, self.shape, &self.live, &class_of, &|v| {
+                    self.made_here(v, &callees)
+                })
+            };
+            let set_order = order_flow::local_facts(
                 order_flow::LocalInput {
                     f,
                     shape: self.shape,
@@ -4430,9 +4440,11 @@ impl<'a> Extractor<'a> {
                     types: &self.types,
                     inferred: &self.inferred,
                     callees: &self.callees,
+                    slots: &slots,
                 },
                 &calls,
             );
+            self.summary.set_order = set_order;
         }
         if self.opt_in.data_values {
             let calls: Vec<data_values::DataCall<'_>> = (self.project_calls.iter())
