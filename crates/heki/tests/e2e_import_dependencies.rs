@@ -646,17 +646,20 @@ fn flat_layout() -> Project {
 /// A module of the project that is not package code is judged when a base module loads it:
 /// the report names that module, with the import leading there. Test code stops the chain: an
 /// installed package does not have `tests.conftest`, so its import of `redis` never runs there.
+/// Without its `__init__.py`, `tests` is a namespace package, whose test module `from tests
+/// import conftest` loads all the same.
 #[test]
 fn each_rule_reports_its_imports_in_a_flat_layout() {
     let p = flat_layout();
-    assert_eq!(
-        reports(&p),
-        [
-            "acme/store.py:1 IMP302 [redis]",
-            "acme/store.py:2 IMP104 [tests.conftest]",
-            "helpers.py:1 IMP302 [redis]",
-        ]
-    );
+    let expected = [
+        "acme/store.py:1 IMP302 [redis]",
+        "acme/store.py:2 IMP104 [tests.conftest]",
+        "helpers.py:1 IMP302 [redis]",
+    ];
+    assert_eq!(reports(&p), expected);
+    std::fs::remove_file(p.dir.join("tests/__init__.py")).unwrap();
+    assert_eq!(reports(&p), expected);
+    p.write("tests/__init__.py", "");
     let (message, related) = report_at(&p, "helpers.py");
     assert_eq!(
         message,
