@@ -1264,3 +1264,140 @@ fn searches_past_allowed_helpers_share_a_budget_past_which_their_entries_are_use
     assert!(unused(&stderr).is_empty(), "{stderr}");
     assert_eq!(code, 0, "{stderr}");
 }
+
+#[test]
+fn a_reference_in_a_lambda_no_scope_selects_allowed_nothing() {
+    // The lambdas of the module body share one key. `GATES`'s hands `hook` on, a call of it with
+    // `references = "calls"`; `OTHER`'s hands `sink` on, but no scope selects it.
+    let p = Project::new("unused_allowances_lambda_references");
+    p.write(
+        "pyproject.toml",
+        "[project]\nname = \"t\"\n\n[tool.heki.lint]\nselect = [\"EFF201\"]\n\n\
+         [[tool.heki.effect-boundaries]]\nname = \"gates\"\nscopes = [\"pkg.gates:GATES:<lambda>\"]\n\
+         forbid = [\"calls\"]\ncall-targets = [\"pkg.helpers.hook\", \"pkg.helpers.sink\"]\nreferences = \"calls\"\n\
+         allowed-callees = [\"pkg.helpers:hook\", \"pkg.helpers:sink\"]\nunused-allowances = \"warning\"\n",
+    )
+    .write("pkg/__init__.py", "")
+    .write(
+        "pkg/helpers.py",
+        "def hook() -> None:\n    pass\n\n\ndef sink() -> None:\n    pass\n\n\ndef keep(f) -> None:\n    pass\n",
+    )
+    .write(
+        "pkg/gates.py",
+        "from pkg.helpers import hook, keep, sink\n\nGATES = (lambda: keep(hook),)\nOTHER = (lambda: keep(sink),)\n",
+    );
+    let (code, stdout, stderr) = p.heki(&["check"]);
+    assert_eq!(
+        unused(&stderr),
+        [
+            "warning: `allowed-callees` entry `pkg.helpers:sink` of effect-boundaries `gates` allowed no access"
+        ],
+        "{stderr}"
+    );
+    assert_eq!(code, 0, "{stderr}");
+    assert!(!stdout.contains("EFF201 ("), "{stdout}");
+    // Without the entries, only the reference in the selected lambda is reported.
+    let config = (p.read("pyproject.toml").lines())
+        .filter(|l| !l.starts_with("allowed-callees"))
+        .collect::<Vec<_>>()
+        .join("\n");
+    p.write("pyproject.toml", &config);
+    let (_, stdout, _) = p.heki(&["check"]);
+    let reports: Vec<&str> = stdout.lines().filter(|l| l.contains("EFF201 (")).collect();
+    assert_eq!(reports.len(), 1, "{stdout}");
+    assert!(reports[0].contains("`pkg.helpers.hook`"), "{stdout}");
+}
+
+const PARAMETER_HELPERS: &str = "\
+class Item:
+    def __init__(self) -> None:
+        self.n = 0
+
+
+def fresh(xs: list[Item]) -> None:
+    xs.append(Item())
+
+
+def passed(xs: list[Item]) -> None:
+    xs.append(Item())
+
+
+def touch(items: list[Item]) -> None:
+    items[0].n = 1
+
+
+def grow(items: list[Item]) -> None:
+    items.append(Item())
+
+
+def deeper(xs: list[Item]) -> None:
+    xs.append(Item())
+
+
+def mid(ys: list[Item]) -> None:
+    deeper(ys)
+";
+
+/// `root` hands `fresh` a new list, `other` its own, `deep` and `flat` a copy of theirs (`touch`
+/// changes an item of it, `grow` only the copy), and `via` hands its own to `mid`, which hands it
+/// to `deeper`.
+const PARAMETER_SCOPES: &str = "\
+from pkg.helpers import Item, fresh, grow, mid, passed, touch
+
+
+def root() -> None:
+    fresh([])
+
+
+def other(xs: list[Item]) -> None:
+    passed(xs)
+
+
+def deep(xs: list[Item]) -> None:
+    touch(xs.copy())
+
+
+def flat(xs: list[Item]) -> None:
+    grow(xs.copy())
+
+
+def via(xs: list[Item]) -> None:
+    mid(xs)
+";
+
+#[test]
+fn an_allowed_callee_changing_a_parameter_is_used_where_the_scope_hands_it_its_own() {
+    let p = Project::new("unused_allowances_mutates_params");
+    let config = "[project]\nname = \"t\"\n\n[tool.heki.lint]\nselect = [\"EFF201\"]\n\n\
+                  [[tool.heki.effect-boundaries]]\nname = \"pure\"\nscopes = [\"pkg.scope:*\"]\n\
+                  forbid = [\"mutates-params\"]\nunused-allowances = \"warning\"\n";
+    p.write(
+        "pyproject.toml",
+        &format!(
+            "{config}allowed-callees = [\"pkg.helpers:fresh\", \"pkg.helpers:passed\", \
+             \"pkg.helpers:touch\", \"pkg.helpers:grow\", \"pkg.helpers:deeper\"]\n"
+        ),
+    )
+    .write("pkg/__init__.py", "")
+    .write("pkg/helpers.py", PARAMETER_HELPERS)
+    .write("pkg/scope.py", PARAMETER_SCOPES);
+    let (code, stdout, stderr) = p.heki(&["check"]);
+    assert_eq!(
+        unused(&stderr),
+        [
+            "warning: `allowed-callees` entry `pkg.helpers:fresh` of effect-boundaries `pure` allowed no access",
+            "warning: `allowed-callees` entry `pkg.helpers:grow` of effect-boundaries `pure` allowed no access",
+        ],
+        "{stderr}"
+    );
+    assert_eq!(code, 0, "{stderr}");
+    assert!(!stdout.contains("EFF201 ("), "{stdout}");
+    // Without the entries, the scopes that hand their own are reported, the others are not.
+    p.write("pyproject.toml", config);
+    let (_, stdout, _) = p.heki(&["check"]);
+    let reported: Vec<&str> = (stdout.lines())
+        .filter(|l| l.contains("EFF201 ("))
+        .filter_map(|l| l.split('`').nth(1))
+        .collect();
+    assert_eq!(reported, ["other", "deep", "via"], "{stdout}");
+}

@@ -14218,6 +14218,51 @@ fn allowed_helpers_calling_each_other_share_one_budget_for_the_searches_past_the
     );
 }
 
+/// `helpers` scope functions, each calling an allowed helper of its own, each helper calling
+/// `shared`, which calls every scope function back. The search past each helper checks every
+/// callee of `shared` and follows none (each is a scope function): the checks count against the
+/// budget the searches share, not only the nodes and edges they keep.
+fn allowed_helpers_calling_every_scope_back(helpers: usize) -> Project {
+    let p = Project::new(&format!("bounds_allowed_helpers_back_{helpers}"));
+    let names: Vec<String> = (0..helpers).map(|i| format!("h{i}")).collect();
+    let back: String = (0..helpers)
+        .map(|i| format!("    scope.e{i}()\n"))
+        .collect();
+    let helpers_py: String = (names.iter())
+        .map(|h| format!("\n\ndef {h}() -> None:\n    shared()\n"))
+        .collect();
+    let scopes: String = (names.iter().enumerate())
+        .map(|(i, h)| format!("\n\ndef e{i}() -> None:\n    {h}()\n"))
+        .collect();
+    p.write(
+        "pyproject.toml",
+        "[project]\nname = \"t\"\n\n[tool.heki.lint]\nselect = [\"EFF201\"]\n\n[[tool.heki.effect-boundaries]]\nname = \"quiet\"\nscopes = [\"pkg.scope:*\"]\nforbid = [\"sleep\"]\nallowed-callees = [\"pkg.helpers:h*\"]\nunused-allowances = \"warning\"\n",
+    )
+    .write("pkg/__init__.py", "")
+    .write(
+        "pkg/helpers.py",
+        &format!("from pkg import scope\n\n\ndef shared() -> None:\n{back}{helpers_py}"),
+    )
+    .write(
+        "pkg/scope.py",
+        &format!("from pkg.helpers import {}\n{scopes}", names.join(", ")),
+    );
+    p
+}
+
+#[test]
+fn searches_past_allowed_helpers_pay_for_the_callees_they_check() {
+    let found = check_past_budgets(
+        2_000,
+        &["effect_boundaries_unused_allowances"],
+        allowed_helpers_calling_every_scope_back,
+    );
+    assert!(
+        found.iter().all(|d| d["rule_code"] != "EFF201"),
+        "{found:?}"
+    );
+}
+
 /// A standard-library stub tree of `builtins` and `modules`, and the rows the declaration
 /// reader gives for it (`heki dump-library-types --stdlib`).
 fn library_rows(name: &str, modules: &[(String, String)]) -> Vec<String> {
