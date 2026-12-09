@@ -1145,7 +1145,9 @@ fn write_ops<'f>(
         } if method == "get" && args.len() == 1 => Some((*alias.get(recv)?, args[0])),
         _ => None,
     };
-    for t in guards::unset_branches(shape, &def, looked_up) {
+    // A store another test also leads to (`or force`) may replace an item already there.
+    let alone = guards::unset_branches(shape, &def, looked_up).into_iter();
+    for t in alone.filter(guards::StateTest::alone) {
         let (held, key) = t.subject;
         membership
             .entry(t.init)

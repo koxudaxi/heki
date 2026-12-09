@@ -12848,6 +12848,33 @@ fn steps_guarded_effects() -> Vec<Step> {
             vec![save("pkg/guard_global.py", GUARD_GLOBAL)],
         )
         .present(&[("pkg/guard_global_use.py", "EFF102")]),
+        Step::new(
+            "the helper keeps its connection unless a flag the loop leaves at its default forces it",
+            vec![save(
+                "pkg/guard_global.py",
+                &GUARD_GLOBAL.replace(
+                    "def conn():\n    global _conn\n    _conn = urlopen",
+                    "def conn(force=False):\n    global _conn\n    if _conn is None or force:\n        _conn = urlopen",
+                ),
+            )],
+        )
+        .absent(&[("pkg/guard_global_use.py", "EFF102")]),
+        Step::new(
+            "the loop passes the flag set",
+            vec![save(
+                "pkg/guard_global_use.py",
+                &GUARD_GLOBAL_USE.replace("conn()", "conn(force=True)"),
+            )],
+        )
+        .present(&[("pkg/guard_global_use.py", "EFF102")]),
+        Step::new(
+            "the loop and the helper are as they were",
+            vec![
+                save("pkg/guard_global.py", GUARD_GLOBAL),
+                save("pkg/guard_global_use.py", GUARD_GLOBAL_USE),
+            ],
+        )
+        .present(&[("pkg/guard_global_use.py", "EFF102")]),
     ]
 }
 

@@ -1318,7 +1318,8 @@ def render_logged(width):
 /// falsy `.get(k)`, the `else` of a `k in` test, a key computed twice by the same expression
 /// (a call, a method, a tuple, an attribute), and a container a helper has as its default. A
 /// store under `except AttributeError` whose `try` body also calls a method of the attribute is
-/// none: the call may raise into the clause after the attribute is set.
+/// none: the call may raise into the clause after the attribute is set. Neither is a store that a
+/// flag also leads to (`or force`): it may replace what is there.
 #[test]
 fn memo_fills_written_by_hand_leave_a_shared_object_alone() {
     let p = project("shared_memo_shapes", "");
@@ -1418,6 +1419,14 @@ class Node:
             if self.name:
                 self._closed = False
 
+    def forced_get(self, key, force=False):
+        if self._index.get(key) is None or force:
+            self._index[key] = 1
+
+    def forced_width(self, force=False):
+        if not hasattr(self, "_width") or force:
+            self._width = len(self.name)
+
 
 KEY = "probe"
 
@@ -1462,6 +1471,8 @@ def changed(name):
     n.bare_except()
     n.other_key()
     n.closes()
+    n.forced_get("k")
+    n.forced_width()
     drain("k", table(name))
 "#,
     );

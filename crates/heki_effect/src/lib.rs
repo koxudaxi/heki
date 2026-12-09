@@ -2031,6 +2031,11 @@ pub struct EffectGuards {
     /// from the parameters in this mask (`0`: from none, such as a pooled connection or a module
     /// global). `None`: some occurrence runs on every call.
     pub once_per: Option<u64>,
+    /// Where the lazy initialization behind `once_per` runs on every call all the same: the
+    /// tests of the function's parameters that force it (`if _client is None or force:`). A
+    /// call that decides every alternative against it keeps `once_per`.
+    #[serde(default, skip_serializing_if = "MayGiven::never")]
+    pub forced: MayGiven,
     /// Every occurrence waits on the queue the function's parameter `p` holds, which it does
     /// only when the queue is bounded: each call decides by what it binds there ([`capacity`]).
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -3330,6 +3335,9 @@ pub struct CallSite {
     pub guards: Vec<InputGuard>,
     /// The call runs inside a lazy initialization of the caller (`EffectGuards::once_per`).
     pub once_per: Option<u64>,
+    /// Where that lazy initialization runs on every call all the same (`EffectGuards::forced`).
+    #[serde(default, skip_serializing_if = "MayGiven::never")]
+    pub forced: MayGiven,
     /// The loops around the call (bit `d - 1`: the one at depth `d`) across whose iterations it
     /// runs at most once (`EFF102` / `EFF103`): every way on from it leaves the loop, or a lazy
     /// initialization of the caller around it is tested in each iteration, on an object the loop

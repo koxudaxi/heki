@@ -319,6 +319,7 @@ pub(crate) fn through_call(
     let mapped = lock.through(bc)?;
     let mut through = guards::through_call(site, bc, Some(&acq.guards), None, capacities)?;
     through.guards.once_per = None;
+    through.guards.forced = crate::MayGiven::default();
     through.guards.inputs.retain(|g| !assigned(g, own_writes));
     Some((
         mapped,
@@ -1049,6 +1050,7 @@ pub(crate) fn own_acquisition(
         chain: vec![Arc::new(hop)],
         guards: EffectGuards {
             once_per: None,
+            forced: crate::MayGiven::default(),
             kept: Vec::new(),
             ..guards
         },

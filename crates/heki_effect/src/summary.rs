@@ -5862,6 +5862,7 @@ impl<'a> Extractor<'a> {
             flow: None,
             guards: Vec::new(),
             once_per: None,
+            forced: crate::MayGiven::default(),
             once_loops: 0,
             kept: Vec::new(),
             kept_drops: Vec::new(),
@@ -10487,6 +10488,7 @@ impl<'a> Extractor<'a> {
                         flow: None,
                         guards: Vec::new(),
                         once_per: None,
+                        forced: crate::MayGiven::default(),
                         once_loops: 0,
                         kept: Vec::new(),
                         kept_drops: Vec::new(),
@@ -11873,6 +11875,7 @@ impl<'a> Extractor<'a> {
 
     fn site(&self, bb: BlockId, target: CallTarget, is_awaited: bool, span: Span) -> CallSite {
         let cx = self.guard_inputs();
+        let lazy = self.guards.once_per_at(&cx, bb);
         let (complete, unlocked, on_every_return) = if self.opt_in.site_paths() {
             // A site made at an instruction that is no call (a `with` entering a catalogued
             // manager, the creation of a generator expression) has only its reachability.
@@ -11903,7 +11906,8 @@ impl<'a> Extractor<'a> {
             returned_flows: None,
             flow: None,
             guards: self.guards.facts_at(&cx, bb),
-            once_per: self.guards.once_per_at(&cx, bb),
+            once_per: lazy.as_ref().map(|(m, _)| *m),
+            forced: lazy.map(|(_, forced)| forced).unwrap_or_default(),
             once_loops: self.guards.once_loops_at(&cx, bb, self.loops_around(bb)),
             kept: self.guards.kept_at(&cx, bb),
             kept_drops: self.guards.kept_drops(&cx, self.loops_around(bb)),
@@ -13999,6 +14003,7 @@ fn role_site(
         // iteration of a loop around the other use.
         guards: site.guards.clone(),
         once_per: site.once_per,
+        forced: site.forced.clone(),
         once_loops: 0,
         kept: Vec::new(),
         // The call's own: `guards::rebase_drops` moves them to the position where the bodies
