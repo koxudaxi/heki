@@ -294,12 +294,6 @@ impl From<&str> for KeyText {
     }
 }
 
-impl From<&String> for KeyText {
-    fn from(text: &String) -> Self {
-        Self(text.into())
-    }
-}
-
 impl From<KeyText> for Text {
     fn from(text: KeyText) -> Self {
         text.0
