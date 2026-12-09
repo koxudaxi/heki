@@ -4222,7 +4222,8 @@ impl<'a> Extractor<'a> {
         if self.opt_in.site_paths() {
             self.path_facts();
         }
-        let reads_external = self.contracts.is_some_and(|c| c.reads_external());
+        let reads_external =
+            self.contracts.is_some_and(|c| c.reads_external()) || self.opt_in.environment;
         let names_namespaces = self.contracts.is_some_and(|c| c.names_namespaces());
         let reads_modules = self.contracts.is_some_and(|c| c.reads_modules());
         let computed_reads = self.contracts.is_some_and(|c| c.computed_reads());
@@ -5765,6 +5766,16 @@ impl<'a> Extractor<'a> {
         }
     }
 
+    /// Whether the summary keeps the calls (`read` false) or the reads (`read` true) of `symbol`
+    /// without a contract naming it: the catalog tags it as a read of the environment of that
+    /// form, and [`OptInFacts::environment`] keeps those (`heki recommend`).
+    fn keeps_environment(&self, symbol: &str, read: bool) -> bool {
+        self.opt_in.environment
+            && (self.cx.kb.lookup(symbol))
+                .and_then(EcosystemEntry::environment_access)
+                .is_some_and(|access| (access == EnvironmentAccess::Read) == read)
+    }
+
     /// Record `inst` when it reads an attribute of a module outside the project that a contract
     /// names (`sys.platform`, or `platform` bound by `from sys import platform`). The value
     /// read must be that object by name: a value of unknown origin reads nothing, nor does a
@@ -5795,7 +5806,8 @@ impl<'a> Extractor<'a> {
             },
             _ => return,
         };
-        if self.contracts.is_some_and(|c| c.external_read(&read))
+        if (self.contracts.is_some_and(|c| c.external_read(&read))
+            || self.keeps_environment(&read, true))
             && matches!(self.cx.project.symbol(&read), resolver::Symbol::External)
         {
             let read = ExternalAccess::new(AccessKind::Read, read.into_owned(), span);
@@ -10142,18 +10154,20 @@ impl<'a> Extractor<'a> {
                     self.import_by_name(bb, symbol, call);
                     self.loads_dynamically |= imports::loads_dynamically(symbol);
                 }
+                if self.contracts.is_some_and(|c| c.external_call(symbol))
+                    || self.keeps_environment(symbol, false)
+                {
+                    let imports = self.cx.catalog(symbol).and_then(|e| e.environment_access())
+                        == Some(EnvironmentAccess::Import);
+                    self.external.push(ExternalAccess {
+                        imports_project_module: imports
+                            && !environment::guarded_against_import_errors(self.shape, bb)
+                            && self.imports_project_module(&call.passed()),
+                        arguments: self.library_marks(call, symbol),
+                        ..ExternalAccess::new(AccessKind::Call, symbol.clone(), call.span)
+                    });
+                }
                 if let Some(c) = self.contracts {
-                    if c.external_call(symbol) {
-                        let imports = self.cx.catalog(symbol).and_then(|e| e.environment_access())
-                            == Some(EnvironmentAccess::Import);
-                        self.external.push(ExternalAccess {
-                            imports_project_module: imports
-                                && !environment::guarded_against_import_errors(self.shape, bb)
-                                && self.imports_project_module(&call.passed()),
-                            arguments: self.library_marks(call, symbol),
-                            ..ExternalAccess::new(AccessKind::Call, symbol.clone(), call.span)
-                        });
-                    }
                     if let Some(dst) = call.dst.filter(|d| self.may_return(*d))
                         && let Some(produced) = c.readonly_producer(symbol, symbol)
                     {
