@@ -890,7 +890,13 @@
         },
         "values": {
           "description": "`equals`: the literals the value is compared with (`==`, or `in` a display of them).",
-          "items": true,
+          "items": {
+            "type": [
+              "boolean",
+              "number",
+              "string"
+            ]
+          },
           "type": "array"
         }
       },

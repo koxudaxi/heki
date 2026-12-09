@@ -685,6 +685,7 @@ pub struct GuardInfo {
     pub has: Option<String>,
     /// `equals`: the literals the value is compared with (`==`, or `in` a display of them).
     #[serde(skip_serializing_if = "Vec::is_empty")]
+    #[schemars(extend("items" = {"type": ["boolean", "number", "string"]}))]
     pub values: Vec<serde_json::Value>,
     /// Whether the effect happens when the test holds.
     pub holds: bool,
