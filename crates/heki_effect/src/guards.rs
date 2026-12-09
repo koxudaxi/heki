@@ -17,8 +17,10 @@
 //!   attribute, runs at most once per object. `EffectGuards::once_per` records where the objects
 //!   come from; a loop calling it on objects it does not construct does not run it per
 //!   iteration. The recognition of the branch is shared with `MUT107`
-//!   ([`lazy_init_branches`]). A `functools.cached_property` getter is one as a whole
-//!   ([`kept_per`]), a module global set the same way is set once per process, and a
+//!   ([`lazy_init_branches`]), and with it whether every way out sets the attribute
+//!   ([`initializes`]) with the lazy fills of `MUT114`, `MUT202`, and `MUT115`
+//!   (`cache_flow::SelfAttrWrite::in_lazy_init`). A `functools.cached_property` getter is one
+//!   as a whole ([`kept_per`]), a module global set the same way is set once per process, and a
 //!   local variable a loop carries (`if conn is None: conn = connect()`, or a first-iteration
 //!   flag) once per run of the loop, also one a nested function sets (`nonlocal`) where that
 //!   function is only called outside the loop. The keyed form is an item of a container held by an
@@ -1005,6 +1007,20 @@ pub struct LazyInitBranch {
     pub init: BlockId,
     pub obj: VarId,
     pub attr: String,
+    pub unset: Unset,
+}
+
+/// What a test finding an attribute unset found it to be, which decides the stores that end
+/// the test ([`initializes`]).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Unset {
+    /// Not there (`hasattr`, `except AttributeError:`): any store sets it.
+    Missing,
+    /// `None`: a store of the constant `None` leaves it so.
+    None,
+    /// Falsy: a store of a falsy constant (`None`, `False`, `0`, `""`, an empty display) leaves
+    /// it so.
+    Falsy,
 }
 
 /// The lazy initialization branches of `f` (`MUT107` and the effect guards). Only a block the
@@ -1026,21 +1042,31 @@ pub(crate) type DefOf<'d, 'a> = &'d dyn Fn(&VarId) -> Option<&'a InstKind>;
 fn branches(shape: &FnShape<'_>, def: DefOf<'_, '_>) -> Vec<LazyInitBranch> {
     attr_tests(shape, def)
         .into_iter()
-        .map(|t| LazyInitBranch {
-            test: t.test,
-            init: t.init,
-            obj: t.subject.0,
-            attr: t.subject.1,
+        .map(|t| {
+            let ((obj, attr), by_presence) = t.subject;
+            let unset = match t.found {
+                _ if by_presence => Unset::Missing,
+                Found::None => Unset::None,
+                _ => Unset::Falsy,
+            };
+            LazyInitBranch {
+                test: t.test,
+                init: t.init,
+                obj,
+                attr,
+                unset,
+            }
         })
         .collect()
 }
 
-/// The branches that find an attribute unset (`obj`, `attr`): a `None` or falsy test of
-/// `obj.attr`, of `getattr(obj, "attr", ...)`, or of `hasattr(obj, "attr")`, and the
-/// `except AttributeError:` clause of a `try` whose body reads `obj.attr`.
-fn attr_tests(shape: &FnShape<'_>, def: DefOf<'_, '_>) -> Vec<StateTest<(VarId, String)>> {
+/// The branches that find an attribute unset (`obj`, `attr`), with whether the test was of its
+/// presence: a `None` or falsy test of `obj.attr`, of `getattr(obj, "attr", ...)`, or of
+/// `hasattr(obj, "attr")`, and the `except AttributeError:` clause of a `try` whose body reads
+/// `obj.attr`.
+fn attr_tests(shape: &FnShape<'_>, def: DefOf<'_, '_>) -> Vec<StateTest<((VarId, String), bool)>> {
     let tested_attr = |v: &VarId| match def(&shape.copy_root(*v))? {
-        InstKind::AttrLoad { obj, attr, .. } => Some((*obj, attr.clone())),
+        InstKind::AttrLoad { obj, attr, .. } => Some(((*obj, attr.clone()), false)),
         InstKind::Call {
             callee,
             args,
@@ -1053,7 +1079,8 @@ fn attr_tests(shape: &FnShape<'_>, def: DefOf<'_, '_>) -> Vec<StateTest<(VarId, 
                 ("hasattr", 2) | ("getattr", 2 | 3)
             ) =>
         {
-            Some((args[0], shape.str_const(args[1])?.to_owned()))
+            let named = (args[0], shape.str_const(args[1])?.to_owned());
+            Some((named, callee == "hasattr"))
         }
         _ => None,
     };
@@ -1067,7 +1094,7 @@ fn attr_tests(shape: &FnShape<'_>, def: DefOf<'_, '_>) -> Vec<StateTest<(VarId, 
 /// `obj.attr` unset (`try: return self._x`). A call, another attribute read or a subscript in the
 /// body may raise one on every call, also after the attribute is set
 /// (`try: self._x.ping(); return self._x`).
-fn attribute_error_clauses(shape: &FnShape<'_>) -> Vec<StateTest<(VarId, String)>> {
+fn attribute_error_clauses(shape: &FnShape<'_>) -> Vec<StateTest<((VarId, String), bool)>> {
     let read = |kind: &InstKind| match kind {
         InstKind::AttrLoad { obj, attr, .. } => Some((*obj, attr.clone())),
         _ => None,
@@ -1084,7 +1111,7 @@ fn attribute_error_clauses(shape: &FnShape<'_>) -> Vec<StateTest<(VarId, String)
         .map(|(test, init, subject)| StateTest {
             test,
             init,
-            subject,
+            subject: (subject, true),
             found: Found::None,
         })
         .collect()
@@ -1195,16 +1222,21 @@ fn catching_clause<'f>(
 /// The attribute an instruction binds by a constant name: `obj.attr = v`,
 /// `setattr(obj, "attr", v)`, `object.__setattr__(obj, "attr", v)`, or
 /// `obj.__setattr__("attr", v)`.
-pub(crate) fn stored_attr<'f>(shape: &FnShape<'f>, kind: &'f InstKind) -> Option<(VarId, &'f str)> {
-    let (obj, name) = match kind {
-        InstKind::AttrStore { obj, attr, .. } => return Some((*obj, attr.as_str())),
+pub(crate) fn stored_attr<'f>(
+    shape: &FnShape<'f>,
+    kind: &'f InstKind,
+) -> Option<(VarId, &'f str, VarId)> {
+    let (obj, name, value) = match kind {
+        InstKind::AttrStore { obj, attr, value } => return Some((*obj, attr.as_str(), *value)),
         InstKind::Call {
             callee,
             args,
             kwargs,
             star_from: None,
             ..
-        } if kwargs.is_empty() && callee == "setattr" && args.len() == 3 => (args[0], args[1]),
+        } if kwargs.is_empty() && callee == "setattr" && args.len() == 3 => {
+            (args[0], args[1], args[2])
+        }
         InstKind::MethodCall {
             recv,
             method,
@@ -1218,11 +1250,12 @@ pub(crate) fn stored_attr<'f>(shape: &FnShape<'f>, kind: &'f InstKind) -> Option
             (
                 if bound { *recv } else { args[0] },
                 args[usize::from(!bound)],
+                args[args.len() - 1],
             )
         }
         _ => return None,
     };
-    Some((obj, shape.str_const(name)?))
+    Some((obj, shape.str_const(name)?, value))
 }
 
 /// What a branch of a `None` or truthiness test finds the tested value to be.
@@ -2050,24 +2083,24 @@ impl LocalGuards {
             .map(|fresh| *fresh)
     }
 
-    /// The lazy initializations of attributes: [`attr_tests`] branches that [`initializes`].
+    /// The lazy initializations of attributes: [`lazy_init_branches`] that [`initializes`].
     fn attr_regions(&self, cx: &GuardInputs<'_, '_>, cells: &mut Cells) -> Vec<LazyRegion> {
         let def = |v: &VarId| cx.def(*v);
         let mut values: FxHashMap<VarId, FxHashSet<VarId>> = FxHashMap::default();
         let mut out = Vec::new();
-        for t in attr_tests(cx.shape, &def) {
-            if !initializes(cx, &mut values, &t, cells) {
+        for b in branches(cx.shape, &def) {
+            if !initializes(cx.shape, &def, &mut values, &b, cells) {
                 continue;
             }
             // An object whose origin the walks did not decide may be one the function
             // constructs, initialized on every call: no `once_per`, as EFF102 and EFF103 count a
             // call as running on every iteration unless heki shows that it runs once.
-            let d = self.derived(cx, t.subject.0).open_means(Derived::ANY);
+            let d = self.derived(cx, b.obj).open_means(Derived::ANY);
             out.push(LazyRegion {
-                test: t.test,
-                initialized: Initialized::Attr(t.subject.0, t.subject.1.clone()),
+                test: b.test,
+                initialized: Initialized::Attr(b.obj, b.attr),
                 root: (!d.fresh).then_some(d.params),
-                blocks: dominated(cx.shape, t.init, cells),
+                blocks: dominated(cx.shape, b.init, cells),
             });
         }
         out
@@ -2545,17 +2578,18 @@ pub fn per_item_bit(depth: u16) -> u64 {
     1u64 << depth.min(63)
 }
 
-/// Every path from `t.init` to a normal return, or back to the test, assigns `obj.attr`
-/// (stores in a block end the path; exceptions leave without a return).
-fn initializes(
-    cx: &GuardInputs<'_, '_>,
+/// Every path from the block `branch` leads to (`init`) to a normal return, or back to its test,
+/// assigns `obj.attr`: a store in a block ends the path, and an exception leaves without a
+/// return.
+pub(crate) fn initializes(
+    shape: &FnShape<'_>,
+    def: DefOf<'_, '_>,
     values: &mut FxHashMap<VarId, FxHashSet<VarId>>,
-    t: &StateTest<(VarId, String)>,
+    branch: &LazyInitBranch,
     cells: &mut Cells,
 ) -> bool {
-    let f = cx.f;
-    let def = |v: &VarId| cx.def(*v);
-    let (tested, attr) = (t.subject.0, t.subject.1.as_str());
+    let f = shape.f;
+    let (tested, attr) = (branch.obj, branch.attr.as_str());
     // The same object: an alias, or the same attribute of an alias of the same base
     // (`self.conn._sock` tested and assigned through two loads of `self.conn`).
     let base_of = |v: &VarId| match def(v) {
@@ -2577,12 +2611,39 @@ fn initializes(
                 (Some((base, a)), Some((o, b))) if a == b && values[&base].contains(&o)
             )
     };
+    // A store of a constant the test finds unset (`self._ready = False` under
+    // `if not self._ready:`) leaves the test to run the branch again.
+    let ends = |value: VarId| {
+        let (none, truthy) = match def(&shape.copy_root(value)) {
+            Some(InstKind::Const { literal, .. }) => {
+                let c = ConstArg::of_literal(literal);
+                let none = c.is_some_and(|c| c.class == ConstClass::None);
+                (none, c.and_then(|c| c.truthy))
+            }
+            Some(InstKind::AllocBuiltin { elems, .. }) => (false, display_truthiness(f, elems)),
+            Some(InstKind::DictLiteral { entries, .. }) => {
+                let written = |e: &DictEntry| matches!(e, DictEntry::KeyValue { .. });
+                let truthy = (entries.iter().any(written).then_some(true))
+                    .or(entries.is_empty().then_some(false));
+                (false, truthy)
+            }
+            _ => return true,
+        };
+        match branch.unset {
+            Unset::Missing => true,
+            Unset::None => !none,
+            Unset::Falsy => truthy != Some(false),
+        }
+    };
     sets_on_every_way(
         f,
-        t.test,
-        t.init,
+        branch.test,
+        branch.init,
         true,
-        |i| matches!(stored_attr(cx.shape, &i.kind), Some((obj, a)) if a == attr && same(&obj)),
+        |i| {
+            matches!(stored_attr(shape, &i.kind), Some((obj, a, value))
+                if a == attr && same(&obj) && ends(value))
+        },
         cells,
     )
 }

@@ -6983,7 +6983,7 @@ impl<'a> Mut202Fn<'a> {
             .collect();
         let memo_fills: FxHashSet<(BlockId, u32)> = attr_writes(&self.ix.shape, &objects)
             .into_iter()
-            .filter(|(attr, w)| w.fills_memo(attr) || w.lazy_init)
+            .filter(|(attr, w)| w.fills_lazily(attr))
             .map(|(_, w)| (w.block, w.index))
             .collect();
         let mut reported: BTreeSet<Span> = BTreeSet::new();

@@ -50,6 +50,13 @@ pub struct SelfAttrWrite {
     /// (`if self.<attr> is None:`, `if not self.<attr>:`): a lazy initialization.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub lazy_init: bool,
+    /// The write runs only inside a lazy initialization of its object: where such a test of
+    /// one of the object's attributes found it unset, on a branch every way out of which sets
+    /// that attribute ([`guards::initializes`]): `if self._analyzed: return`, then
+    /// `self.tags = ...` and `self._analyzed = True`. It runs once per object, as the stores
+    /// of `__init__` do.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub in_lazy_init: bool,
     /// What `MUT101`'s exact claim reads of the write ([`KeptWrite`]), boxed as `cache_flow`
     /// computes it only while an enabled rule reads it (`OptInFacts::kept_values`).
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -164,6 +171,13 @@ impl SelfAttrWrite {
     /// such an attribute is no memo operation (`self.cache_size = n`).
     pub fn fills_memo(&self, attr: &str) -> bool {
         self.memo_shaped || !self.rebinds && is_memo_name(attr)
+    }
+
+    /// Whether the write leaves what the object computes as it was: it fills a memo
+    /// ([`Self::fills_memo`]) or initializes the object lazily ([`Self::lazy_init`],
+    /// [`Self::in_lazy_init`]).
+    pub fn fills_lazily(&self, attr: &str) -> bool {
+        self.fills_memo(attr) || self.lazy_init || self.in_lazy_init
     }
 
     /// Whether the write cannot change what a cached value read of `attr`: a memo fill
@@ -1157,7 +1171,7 @@ fn write_ops<'f>(
         for (index, inst) in bb.insts.iter().enumerate() {
             let rebound = match &inst.kind {
                 InstKind::AttrDelete { obj, attr } => Some((*obj, attr.as_str())),
-                kind => guards::stored_attr(shape, kind),
+                kind => guards::stored_attr(shape, kind).map(|(obj, attr, _)| (obj, attr)),
             }
             .filter(|(_, attr)| *attr != "__dict__");
             let w = match &inst.kind {
@@ -1202,10 +1216,11 @@ fn write_ops<'f>(
     for (_, _, _, (o, attr), _, _, _) in &found {
         written.entry(attr).or_default().insert(*o);
     }
-    let lazy = lazy_init_blocks(shape, objects, &written);
+    let lazy = lazy_init_blocks(shape, &def, objects, &written);
     let mut out: Vec<WriteOp<'f>> = found
         .into_iter()
         .map(|(block, index, span, held, memo_shaped, in_place, key)| {
+            let inside = |r: &&LazyInitBlocks<'_>| r.blocks[block.0 as usize];
             let write = SelfAttrWrite {
                 attr: 0,
                 span,
@@ -1213,9 +1228,9 @@ fn write_ops<'f>(
                 index: u32::try_from(index).unwrap_or(u32::MAX),
                 memo_shaped,
                 rebinds: in_place.is_none(),
-                lazy_init: lazy
-                    .iter()
-                    .any(|(h, blocks)| *h == held && blocks[block.0 as usize]),
+                lazy_init: lazy.iter().filter(inside).any(|r| r.held == held),
+                in_lazy_init: (lazy.iter().filter(inside))
+                    .any(|r| r.initializes && r.held.0 == held.0),
                 kept: None,
             };
             (held, write, in_place, key)
@@ -1382,27 +1397,43 @@ fn same_head(x: &InstKind, y: &InstKind) -> bool {
     }
 }
 
+/// One branch [`lazy_init_blocks`] finds: the attribute it tests, the blocks (by id) only its
+/// "unset" outcome leads to, and whether every way out of it sets the attribute.
+struct LazyInitBlocks<'f> {
+    held: Held<'f>,
+    blocks: Vec<bool>,
+    initializes: bool,
+}
+
 /// The attributes of the objects `objects` holds that `f` initializes lazily, among the
 /// `written` ones, each with the blocks (by id) that only the "unset" outcome of one of its
 /// `None` / falsy tests leads to ([`guards::lazy_init_branches`], [`guards::dominated`]): every
 /// path from the entry to such a block runs through the branch (normal and exception edges).
-/// The walks share the function's budget ([`guards::Cells`]); past it none is kept.
+/// The walks, and those finding whether every way out of the branch sets the attribute
+/// ([`guards::initializes`]), share the function's budget ([`guards::Cells`]). Past it, none is
+/// kept.
 fn lazy_init_blocks<'f>(
     shape: &FnShape<'_>,
+    def: guards::DefOf<'_, '_>,
     objects: &FxHashMap<VarId, u32>,
     written: &FxHashMap<&'f str, FxHashSet<u32>>,
-) -> Vec<((u32, &'f str), Vec<bool>)> {
+) -> Vec<LazyInitBlocks<'f>> {
     let mut cells = guards::Cells::of(shape.f);
+    let mut values = FxHashMap::default();
     let mut found = Vec::new();
     let branches = guards::lazy_init_branches(shape)
         .into_iter()
         .filter_map(|b| {
             let o = *objects.get(&b.obj)?;
             let (attr, by) = written.get_key_value(b.attr.as_str())?;
-            by.contains(&o).then_some(((o, *attr), b.init))
+            by.contains(&o).then_some(((o, *attr), b))
         });
-    for (held, init) in branches {
-        found.push((held, guards::dominated(shape, init, &mut cells)));
+    for (held, b) in branches {
+        found.push(LazyInitBlocks {
+            held,
+            blocks: guards::dominated(shape, b.init, &mut cells),
+            initializes: guards::initializes(shape, def, &mut values, &b, &mut cells),
+        });
         if cells.spent() {
             return Vec::new();
         }

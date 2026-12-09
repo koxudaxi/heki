@@ -1504,9 +1504,10 @@ pub struct EffectSummary {
     /// ([`cache_flow::SelfAttrWrite::fills_memo`], `lazy_init`): an in-place change of an
     /// attribute named as a memo or cache (`p._cache[k] = v`, also by a call changing the object
     /// it holds: `p._cache.set(k, v)`), a memo-shaped store
-    /// (`setdefault`, a store under `if k not in p.<attr>:`), or a store of `p.<attr>` where a
-    /// `None` / falsy test of it found it unset. What the object computes stays the same
-    /// (`MUT202`).
+    /// (`setdefault`, a store under `if k not in p.<attr>:`), a store of `p.<attr>` where a
+    /// `None` / falsy test of it found it unset, or a change of `p` inside a lazy
+    /// initialization of it ([`cache_flow::SelfAttrWrite::in_lazy_init`]). What the object
+    /// computes stays the same (`MUT202`).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub memo_param_paths: Option<Box<BTreeMap<u8, BTreeSet<String>>>>,
     /// `param index -> keys`: how the function changes the argument itself (path `""` of

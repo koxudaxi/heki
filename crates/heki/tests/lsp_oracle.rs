@@ -671,6 +671,10 @@ const LOOKUP_SHARED_ITEM: &str = "from pkg.catalog import Catalog, defaults\n\n\
 // changes its state instead.
 const GLYPHS: &str = "from functools import lru_cache\n\n\nclass Glyphs:\n    def __init__(self):\n        self._width_cache = {}\n        self.seen = []\n\n    def width(self, ch):\n        if ch not in self._width_cache:\n            self._width_cache[ch] = len(ch)\n        return self._width_cache[ch]\n\n\n@lru_cache\ndef shared_glyphs() -> Glyphs:\n    return Glyphs()\n";
 const GLYPHS_RECORDING: &str = "from functools import lru_cache\n\n\nclass Glyphs:\n    def __init__(self):\n        self._width_cache = {}\n        self.seen = []\n\n    def width(self, ch):\n        self.seen.append(ch)\n        return len(ch)\n\n\n@lru_cache\ndef shared_glyphs() -> Glyphs:\n    return Glyphs()\n";
+// It records the first character only, in a lazy initialization that sets a flag on every way
+// out of it, then on one path only.
+const GLYPHS_RECORDING_ONCE: &str = "from functools import lru_cache\n\n\nclass Glyphs:\n    def __init__(self):\n        self._width_cache = {}\n        self.seen = []\n        self._started = False\n\n    def width(self, ch):\n        if not self._started:\n            self.seen.append(ch)\n            self._started = True\n        return len(ch)\n\n\n@lru_cache\ndef shared_glyphs() -> Glyphs:\n    return Glyphs()\n";
+const GLYPHS_RECORDING_UNTIL_SET: &str = "from functools import lru_cache\n\n\nclass Glyphs:\n    def __init__(self):\n        self._width_cache = {}\n        self.seen = []\n        self._started = False\n\n    def width(self, ch):\n        if not self._started:\n            self.seen.append(ch)\n            if ch:\n                self._started = True\n        return len(ch)\n\n\n@lru_cache\ndef shared_glyphs() -> Glyphs:\n    return Glyphs()\n";
 // `MUT114`: a method of that name the cached object's class in another module defines runs on
 // `reverse()`, in place of the builtin `list.reverse`.
 const GLYPHS_REVERSING: &str = "from functools import lru_cache\n\n\nclass Glyphs:\n    def __init__(self):\n        self._width_cache = {}\n        self.seen = []\n\n    def width(self, ch):\n        if ch not in self._width_cache:\n            self._width_cache[ch] = len(ch)\n        return self._width_cache[ch]\n\n    def reverse(self):\n        return list(reversed(self.seen))\n\n\n@lru_cache\ndef shared_glyphs() -> Glyphs:\n    return Glyphs()\n";
@@ -9290,6 +9294,21 @@ fn steps_mut114_mut202_mut208() -> Vec<Step> {
         .present(&[("pkg/glyph_user.py", "MUT114")]),
         Step::new(
             "the method fills its memo again",
+            vec![save("pkg/glyphs.py", GLYPHS)],
+        )
+        .absent(&[("pkg/glyph_user.py", "MUT114")]),
+        Step::new(
+            "the method records once, in a lazy initialization setting a flag on every way out",
+            vec![save("pkg/glyphs.py", GLYPHS_RECORDING_ONCE)],
+        )
+        .absent(&[("pkg/glyph_user.py", "MUT114")]),
+        Step::new(
+            "the lazy initialization sets its flag on one path only",
+            vec![save("pkg/glyphs.py", GLYPHS_RECORDING_UNTIL_SET)],
+        )
+        .present(&[("pkg/glyph_user.py", "MUT114")]),
+        Step::new(
+            "the method fills its memo once more",
             vec![save("pkg/glyphs.py", GLYPHS)],
         )
         .absent(&[("pkg/glyph_user.py", "MUT114")]),

@@ -3356,37 +3356,46 @@ fn many_shared_values_read_their_memo_writes_in_one_walk() {
 }
 
 /// A helper initializing thousands of attributes of its argument lazily, each under its own
-/// test (`if p.a0 is None: p.a0 = 0`): the walks that find what each test guards share the
-/// function's budget, past which no lazy initialization is recognized and the changes count.
+/// test (`if p.a0 is None: p.a0 = 0`), also filling another attribute there (`p.b0 = 0`): the
+/// walks that find what each test guards and whether every way out of it sets the attribute
+/// share the function's budget, past which no lazy initialization is recognized and the changes
+/// count.
 #[test]
 fn lazy_initializations_past_the_budget_count_as_changes() {
-    let found = check_linear(3000, |attributes| {
-        let mut lines = vec![
-            "from functools import lru_cache".to_owned(),
-            String::new(),
-            String::new(),
-            "@lru_cache(maxsize=None)".to_owned(),
-            "def config(name):".to_owned(),
-            "    return object()".to_owned(),
-            String::new(),
-            String::new(),
-            "def fill(p):".to_owned(),
-        ];
-        for i in 0..attributes {
-            lines.push(format!("    if p.a{i} is None:"));
-            lines.push(format!("        p.a{i} = {i}"));
-        }
-        lines.extend(["", "", "def use(name):", "    fill(config(name))"].map(str::to_owned));
-        let p = Project::new(&format!("bounds_many_lazy_initializations_{attributes}"));
-        p.write("m.py", &(lines.join("\n") + "\n"));
-        p
-    });
-    let reported: Vec<&str> = found
-        .iter()
-        .filter(|d| d["rule_code"] == "MUT114")
-        .map(|d| d["qualname"].as_str().unwrap())
-        .collect();
-    assert_eq!(reported, vec!["use"], "{found:#?}");
+    for fills in [false, true] {
+        let found = check_linear(3000, |attributes| {
+            let mut lines = vec![
+                "from functools import lru_cache".to_owned(),
+                String::new(),
+                String::new(),
+                "@lru_cache(maxsize=None)".to_owned(),
+                "def config(name):".to_owned(),
+                "    return object()".to_owned(),
+                String::new(),
+                String::new(),
+                "def fill(p):".to_owned(),
+            ];
+            for i in 0..attributes {
+                lines.push(format!("    if p.a{i} is None:"));
+                if fills {
+                    lines.push(format!("        p.b{i} = {i}"));
+                }
+                lines.push(format!("        p.a{i} = {i}"));
+            }
+            lines.extend(["", "", "def use(name):", "    fill(config(name))"].map(str::to_owned));
+            let p = Project::new(&format!(
+                "bounds_many_lazy_initializations_{fills}_{attributes}"
+            ));
+            p.write("m.py", &(lines.join("\n") + "\n"));
+            p
+        });
+        let reported: Vec<&str> = found
+            .iter()
+            .filter(|d| d["rule_code"] == "MUT114")
+            .map(|d| d["qualname"].as_str().unwrap())
+            .collect();
+        assert_eq!(reported, vec!["use"], "{fills}: {found:#?}");
+    }
 }
 
 /// Each list copies the one before (`x1 = list(x0)`): the size of the last is not followed
