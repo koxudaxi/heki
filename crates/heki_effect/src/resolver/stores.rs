@@ -4636,17 +4636,7 @@ fn state_keys_from(cx: &TypeCtx<'_>, f: &IrFunction, this: VarId) -> StateKeys {
     let budget = Budget::of_function("store targets", f);
     let flow = std::cell::OnceCell::new();
     let builtin = |v: VarId, name: &str| matches!(types.ty(v), Some(Ty::Ref(s)) if s == name);
-    // A value read from the instance, or a constant.
-    let own_value = |v: VarId| match shape.inst(shape.copy_root(v)).map(|i| &i.kind) {
-        Some(InstKind::AttrLoad { obj, .. }) => selfs.contains(obj),
-        Some(InstKind::Const { .. }) => true,
-        Some(InstKind::Call {
-            callee_var: Some(c),
-            args,
-            ..
-        }) => builtin(*c, "builtins.getattr") && args.first().is_some_and(|a| selfs.contains(a)),
-        _ => false,
-    };
+    let own_value = |v: VarId| own_value(&shape, &types, &selfs, v);
     let namespace = |v: VarId| match shape.inst(v).map(|i| &i.kind) {
         Some(InstKind::AttrLoad { obj, attr, .. }) => attr == "__dict__" && selfs.contains(obj),
         Some(InstKind::Call {
@@ -4716,7 +4706,8 @@ fn state_keys_from(cx: &TypeCtx<'_>, f: &IrFunction, this: VarId) -> StateKeys {
             }) => {
                 let id = heki_ir::comprehension_id(None, callee)
                     .expect("the builder names comprehension frame calls `__comp_<id>`");
-                frame_keys(cx.ir().function(FunctionId(id)), &budget, items(args[0]))
+                let frame = cx.ir().function(FunctionId(id));
+                frame_keys(cx, f, frame, &budget, items(args[0]))
             }
             _ => StateKeys::Open,
         }
@@ -4731,13 +4722,47 @@ fn state_keys_from(cx: &TypeCtx<'_>, f: &IrFunction, this: VarId) -> StateKeys {
         .unwrap_or(StateKeys::Namespace)
 }
 
-/// The keys of the dict the comprehension frame `f` builds and returns, as [`dict_keys`] reads
-/// a comprehension written in the method (Python 3.12 inlines it there); `over_items` when the
-/// iterator its first `for` clause takes (`.0`) is one of the items of the instance's namespace.
-/// The frame reads the instance only through a closure, so no value it stores is the
-/// instance's but an entry of those items. A list or set comprehension gives no dict.
-fn frame_keys(f: &IrFunction, budget: &Budget, over_items: bool) -> StateKeys {
+/// Whether `v` holds a value read from the instance `selfs` holds (an attribute of it,
+/// `getattr(self, name)`) or a constant, `types` typing the function of `shape`.
+fn own_value(shape: &FnShape<'_>, types: &Inferred, selfs: &FxHashSet<VarId>, v: VarId) -> bool {
+    match shape.inst(shape.copy_root(v)).map(|i| &i.kind) {
+        Some(InstKind::AttrLoad { obj, .. }) => selfs.contains(obj),
+        Some(InstKind::Const { .. }) => true,
+        Some(InstKind::Call {
+            callee_var: Some(c),
+            args,
+            ..
+        }) => {
+            matches!(types.ty(*c), Some(Ty::Ref(s)) if s == "builtins.getattr")
+                && args.first().is_some_and(|a| selfs.contains(a))
+        }
+        _ => false,
+    }
+}
+
+/// The keys of the dict the comprehension frame `f` of the `__getstate__` method `method` builds
+/// and returns, as [`dict_keys`] reads a comprehension written in the method (Python 3.12
+/// inlines it there, which changes the frame and not the dict); `over_items` when the iterator
+/// its first `for` clause takes (`.0`) is one of the items of the instance's namespace. The
+/// frame reads the instance through the closure cell of the method's first parameter. A list or
+/// set comprehension gives no dict.
+fn frame_keys(
+    cx: &TypeCtx<'_>,
+    method: &IrFunction,
+    f: &IrFunction,
+    budget: &Budget,
+    over_items: bool,
+) -> StateKeys {
     let shape = FnShape::new(f);
+    let types = cx.infer_types(f);
+    let cells = insts(f).filter_map(|inst| match &inst.kind {
+        InstKind::LoadDeref { dst, name } => {
+            matches!(cx.captured_param(f, name), Some((m, 0)) if m.id == method.id)
+                .then_some(*dst)
+        }
+        _ => None,
+    });
+    let selfs = aliases_of(f, cells);
     let flow = std::cell::OnceCell::new();
     let items = |v: VarId| over_items && f.var_name(v) == Some(".0");
     let built = f.blocks.iter().find_map(|b| match b.terminator {
@@ -4755,7 +4780,7 @@ fn frame_keys(f: &IrFunction, budget: &Budget, over_items: bool) -> StateKeys {
             &flow,
             *dst,
             DictBase::Only(BTreeSet::new()),
-            &|_| false,
+            &|v| own_value(&shape, &types, &selfs, v),
             &items,
         )
         .unwrap_or(StateKeys::Open),
