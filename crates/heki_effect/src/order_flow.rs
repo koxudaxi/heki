@@ -489,8 +489,7 @@ pub(crate) fn local_facts(
         elements: FxHashSet::default(),
         item_reads: std::cell::OnceCell::new(),
         slot_input: slots,
-        slots: std::cell::OnceCell::new(),
-        read_backs: std::cell::OnceCell::new(),
+        slot_reads: std::cell::OnceCell::new(),
         keyed_stores: std::cell::OnceCell::new(),
         lengths: std::cell::OnceCell::new(),
         sorts: std::cell::OnceCell::new(),
@@ -638,13 +637,11 @@ struct LocalFlow<'f, 'c> {
     elements: FxHashSet<VarId>,
     /// Where the function reads an item, by the mapping's copy root and the key.
     item_reads: std::cell::OnceCell<ItemReads>,
-    /// Builds [`Self::slots`].
+    /// What the function's loads of a constant key of a builtin container read ([`Slots`]).
     slot_input: &'c dyn Fn() -> Slots,
-    /// What the function's loads of a constant key of a builtin container read
-    /// ([`Self::slots`]).
-    slots: std::cell::OnceCell<Slots>,
-    /// The loads reading back each value stored at such a key ([`Self::read_back`]).
-    read_backs: std::cell::OnceCell<FxHashMap<VarId, Vec<VarId>>>,
+    /// The loads of a slot and the values stored there each reads, both ways, built when an
+    /// order reaches such a store or such a load is sorted ([`Self::read_back`]).
+    slot_reads: std::cell::OnceCell<SlotReads>,
     /// The copy roots of the containers the function stores an item into at a key that is no
     /// position ([`Self::keyed_by_stores`]).
     keyed_stores: std::cell::OnceCell<FxHashSet<VarId>>,
@@ -681,6 +678,14 @@ const PATH_KEEPING: &[&str] = &[
     "builtins.str",
     "os.fspath",
 ];
+
+/// The loads reading a slot ([`Slots`]): by load, the copy roots of the values it may read, and
+/// by stored value, the loads reading it.
+#[derive(Default)]
+struct SlotReads {
+    stored: FxHashMap<VarId, Vec<VarId>>,
+    loads: FxHashMap<VarId, Vec<VarId>>,
+}
 
 /// The lists a function sorts in place ([`LocalFlow::sorts`]).
 #[derive(Default)]
@@ -778,9 +783,8 @@ impl<'f, 'c> LocalFlow<'f, 'c> {
                     }
                     let root = self.shape.copy_root(*recv);
                     // A list read back from a slot is the object stored there.
-                    let lists: Vec<VarId> = std::iter::once(root)
-                        .chain(self.read_from_slot(root))
-                        .collect();
+                    let mut lists = self.read_from_slot(root);
+                    lists.push(root);
                     if let Some(ties) = self.key_ties(*recv, kwargs, false) {
                         let named = self.name_keyed(kwargs);
                         for list in lists {
@@ -811,10 +815,7 @@ impl<'f, 'c> LocalFlow<'f, 'c> {
         ) {
             return Vec::new();
         }
-        (self.slots().read(v).into_iter())
-            .flat_map(|read| &read.stored)
-            .map(|stored| self.shape.copy_root(*stored))
-            .collect()
+        (self.slot_reads().stored.get(&v)).map_or_else(Vec::new, Vec::clone)
     }
 
     /// Whether the function sorts the list `v` is in place: it then holds no order, wherever
@@ -1703,26 +1704,27 @@ impl<'f, 'c> LocalFlow<'f, 'c> {
         }
     }
 
-    /// What the function's loads of a constant key of a builtin container read.
-    fn slots(&self) -> &Slots {
-        self.slots.get_or_init(self.slot_input)
+    fn slot_reads(&self) -> &SlotReads {
+        self.slot_reads.get_or_init(|| {
+            let mut reads = SlotReads::default();
+            for (load, read) in (self.slot_input)().slot_loads() {
+                for value in &read.stored {
+                    let root = self.shape.copy_root(*value);
+                    reads.stored.entry(load).or_default().push(root);
+                    reads.loads.entry(*value).or_default().push(load);
+                }
+            }
+            reads.loads.values_mut().for_each(|l| l.sort_unstable());
+            reads
+        })
     }
 
     /// The loads reading back `v`, a value stored at a constant key of a builtin mapping or
     /// list, on some path from the store, as a variable's value is read where it was bound
     /// ([`Slots`]). A load at another key, or past a store at an unknown one, reads none.
     fn read_back(&self, v: VarId) -> impl Iterator<Item = Step> + '_ {
-        let loads = self.read_backs.get_or_init(|| {
-            let mut loads: FxHashMap<VarId, Vec<VarId>> = FxHashMap::default();
-            for (load, read) in self.slots().reads() {
-                for value in &read.stored {
-                    loads.entry(*value).or_default().push(load);
-                }
-            }
-            loads.values_mut().for_each(|l| l.sort_unstable());
-            loads
-        });
-        (loads.get(&v).into_iter().flatten()).map(|load| Step::Same(*load))
+        let loads = self.slot_reads().loads.get(&v);
+        (loads.into_iter().flatten()).map(|load| Step::Same(*load))
     }
 
     /// Whether the function reads `obj[index]` on every path to the instruction at `at`: a read

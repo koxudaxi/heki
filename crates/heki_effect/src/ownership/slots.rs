@@ -66,7 +66,7 @@ impl Slots {
     }
 
     /// The loads that read a slot some store reaches, with what each reads.
-    pub fn reads(&self) -> impl Iterator<Item = (VarId, &SlotRead)> {
+    pub fn slot_loads(&self) -> impl Iterator<Item = (VarId, &SlotRead)> {
         self.reads.iter().map(|(load, read)| (*load, read))
     }
 

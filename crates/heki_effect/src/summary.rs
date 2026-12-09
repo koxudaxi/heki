@@ -4422,16 +4422,6 @@ impl<'a> Extractor<'a> {
                     recv: c.recv,
                 })
                 .collect();
-            let slots = || {
-                let callees = self.callees_by_result();
-                let class_of = |v: VarId| match self.types.get(&v) {
-                    Some(Val::Inst(c, _)) => Some(c.as_str()),
-                    _ => None,
-                };
-                ownership::Slots::in_function(f, self.shape, &self.live, &class_of, &|v| {
-                    self.made_here(v, &callees)
-                })
-            };
             let set_order = order_flow::local_facts(
                 order_flow::LocalInput {
                     f,
@@ -4440,7 +4430,7 @@ impl<'a> Extractor<'a> {
                     types: &self.types,
                     inferred: &self.inferred,
                     callees: &self.callees,
-                    slots: &slots,
+                    slots: &|| self.item_slots(),
                 },
                 &calls,
             );
@@ -6924,6 +6914,19 @@ impl<'a> Extractor<'a> {
     /// their results (`callees`).
     fn ownership_source(&self, inst: &'a Inst, callees: &FxHashMap<VarId, &Callee>) -> Source<'a> {
         self.ownership_source_given(inst, callees, &|v| self.made_here(v, callees))
+    }
+
+    /// What the function's loads of a constant key of a builtin container read
+    /// ([`ownership::Slots`]).
+    fn item_slots(&self) -> ownership::Slots {
+        let callees = self.callees_by_result();
+        let class_of = |v: VarId| match self.types.get(&v) {
+            Some(Val::Inst(c, _)) => Some(c.as_str()),
+            _ => None,
+        };
+        ownership::Slots::in_function(self.f, self.shape, &self.live, &class_of, &|v| {
+            self.made_here(v, &callees)
+        })
     }
 
     /// [`ownership::made_here`] of the object `var` holds.
