@@ -561,10 +561,11 @@ impl Diagnostic {
         self.unresolved_sites.sort();
         self.target.render(sources);
         self.message.render(sources);
-        for text in [&mut self.help, &mut self.evidence, &mut self.blocker] {
-            if let Some(text) = text {
-                text.render(sources);
-            }
+        for text in [&mut self.help, &mut self.evidence, &mut self.blocker]
+            .into_iter()
+            .flatten()
+        {
+            text.render(sources);
         }
         for edit in self.fix.iter_mut().flatten() {
             edit.replacement.render(sources);
