@@ -370,8 +370,7 @@ struct Claim<'a> {
 /// How a directive is written, for the comment the help offers in its place.
 #[derive(Debug, Clone, Copy)]
 enum Spelling {
-    HekiIgnore,
-    Noqa,
+    Heki(SuppressionForm),
     Tool(DirectiveForm),
 }
 
@@ -379,8 +378,7 @@ impl Spelling {
     /// The directive written this way with `codes`.
     fn with(self, codes: &[&str]) -> Option<String> {
         match self {
-            Self::HekiIgnore => Some(format!("# heki: ignore[{}]", codes.join(", "))),
-            Self::Noqa => DirectiveForm::Noqa.spelled(codes),
+            Self::Heki(form) => Some(form.spelled(codes)),
             Self::Tool(form) => form.spelled(codes),
         }
     }
@@ -392,19 +390,16 @@ impl Spelling {
 fn heki_read(s: &Suppression) -> Judged<'_> {
     let codes = || s.codes.iter().map(|c| Cow::Borrowed(c.as_str()));
     let names_heki_rule = |c: &str| c == "*" || find_rule(c).is_some();
-    let (spelling, claims) = match s.form {
+    let claims = match s.form {
         // `*` names every rule: the claim is bare.
-        SuppressionForm::Heki => (
-            Spelling::HekiIgnore,
-            vec![Claim {
-                tool: SuppressionTool::Heki,
-                codes: if s.codes.iter().any(|c| c == "*") {
-                    Vec::new()
-                } else {
-                    codes().collect()
-                },
-            }],
-        ),
+        SuppressionForm::Heki => vec![Claim {
+            tool: SuppressionTool::Heki,
+            codes: if s.codes.iter().any(|c| c == "*") {
+                Vec::new()
+            } else {
+                codes().collect()
+            },
+        }],
         SuppressionForm::Noqa => {
             let mut claims = Vec::new();
             if s.codes.iter().any(|c| names_heki_rule(c)) || s.codes.is_empty() {
@@ -430,7 +425,7 @@ fn heki_read(s: &Suppression) -> Judged<'_> {
                     codes: others,
                 });
             }
-            (Spelling::Noqa, claims)
+            claims
         }
     };
     Judged {
@@ -439,7 +434,7 @@ fn heki_read(s: &Suppression) -> Judged<'_> {
         judged_line: s.line,
         end: None,
         reach: Reach::Line,
-        spelling,
+        spelling: Spelling::Heki(s.form),
         claims,
         target: s.directive(),
     }
