@@ -140,6 +140,8 @@ enum Way {
     /// As `Warm`, with no judgment over the whole index: the restored judgments and their
     /// allowance marks hold.
     Unjudged(&'static [&'static str]),
+    /// As `Warm`, with no other file analyzed or checked again.
+    Only(&'static [&'static str]),
     /// The analysis of the whole project.
     Cold,
 }
@@ -198,6 +200,10 @@ fn run_steps(p: &Project, steps: &[Step]) {
         let name = step.name;
         match step.way {
             Way::Hit => assert_eq!(way, "hit", "step `{name}`"),
+            Way::Only(files) => {
+                let again = analyzed_again(&way);
+                assert_eq!(again, Some(files.len()), "step `{name}`: {way}");
+            }
             Way::Cold => assert!(way.starts_with("cold"), "step `{name}`: {way}"),
             Way::Warm(files) | Way::Unjudged(files) => {
                 let again = analyzed_again(&way);
@@ -247,6 +253,16 @@ fn steps() -> Vec<Step> {
     );
     let subclassed = format!("{CONFIG_CLASS}\n\nclass Verbose(Config):\n    pass\n");
     let config_off = CONFIG.replace("unused-allowances = \"warning\"\n", "");
+    let rules = "extend-select = [\"MUT201\", \"MUT203\", \"MUT204\", \"MUT206\", \"EFF201\"]";
+    let globs = format!(
+        "{}\n{GLOB_CONTRACTS}",
+        CONFIG.replace(
+            "extend-select = [\"MUT101\", \"MUT111\", \"MUT201\", \"MUT203\", \"MUT204\"]",
+            rules
+        )
+    );
+    let other = |body: &str| format!("{OTHER}{body}");
+    let fill = |body: &str| format!("{FILL}    {body}\n");
     vec![
         step("nothing changed", Vec::new(), Way::Hit),
         step(
@@ -383,8 +399,88 @@ fn steps() -> Vec<Step> {
             vec![write("pyproject.toml", CONFIG), write("pkg/hub.py", HUB)],
             Way::Warm(&["pkg/hub.py"]),
         ),
+        // What the classes have of the names a glob names on objects of unknown class reaches
+        // the files reading such names only when the names of a target change. The names
+        // written are names some project class has already. Without `MUT111`, whose stale
+        // writes a method's edit may change, nothing else reaches other files.
+        step(
+            "contracts naming a class's members by globs, reporting what they cannot judge",
+            vec![
+                write("pyproject.toml", globs),
+                write("pkg/store.py", STORE),
+                write("pkg/peek.py", PEEK),
+                write("pkg/other.py", other("")),
+                write("pkg/fill.py", fill("return None")),
+            ],
+            Way::Cold,
+        ),
+        step(
+            "the writer prints the store",
+            vec![write("pkg/fill.py", fill("print(store)"))],
+            Way::Warm(&["pkg/fill.py"]),
+        ),
+        step(
+            "a public name written on a store",
+            vec![write("pkg/fill.py", fill("store.size = 1"))],
+            Way::Only(&["pkg/fill.py"]),
+        ),
+        // The boundary's glob names one name more, which the scope function reads: every file
+        // is checked again.
+        step(
+            "a private name written on a store",
+            vec![write("pkg/fill.py", fill("store._size = 1"))],
+            Way::Warm(&["pkg/fill.py"]),
+        ),
+        step(
+            "another class gains the name read on an object of unknown class",
+            vec![write("pkg/other.py", other("        self._rows = None\n"))],
+            Way::Only(&["pkg/other.py", "pkg/peek.py"]),
+        ),
+        step(
+            "it loses it again",
+            vec![write("pkg/other.py", other(""))],
+            Way::Only(&["pkg/other.py", "pkg/peek.py"]),
+        ),
     ]
 }
+
+/// A `read-owners` contract with `unresolved = "unique"` and an effect boundary reporting what
+/// it cannot judge, both naming the private members of `Store` by a glob.
+const GLOB_CONTRACTS: &str = "[[tool.heki.read-owners]]
+name = \"store-reads\"
+targets = [\"pkg.store.Store._*\"]
+allowed-readers = [\"pkg.store:*\"]
+unresolved = \"unique\"
+
+[[tool.heki.effect-boundaries]]
+name = \"peek-pure\"
+scopes = [\"pkg.peek:*\"]
+forbid = [\"reads-targets\"]
+read-targets = [\"pkg.store.Store._[!_]*\"]
+unresolved = \"report\"
+";
+
+const STORE: &str = "class Store:
+    def __init__(self) -> None:
+        self._rows = 1
+";
+
+/// Reads on an object of unknown class of a name only `Store` has and of one only `Other` has.
+const PEEK: &str = "def peek(store):
+    return store._rows, store._size
+";
+
+const OTHER: &str = "class Other:
+    def __init__(self) -> None:
+        self._size = 0
+        self.size = 0
+";
+
+const FILL: &str = "from pkg.store import Store
+
+
+def fill(store: Store) -> None:
+";
 
 #[test]
 fn a_cached_run_after_each_edit_prints_what_a_run_with_no_cache_prints() {

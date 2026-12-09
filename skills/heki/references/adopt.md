@@ -28,10 +28,17 @@ $ heki init --yes --contracts high --agents-md --skill claude-code --dry-run
 `message` and `fail = true`, and enables `src` with them when one of them names a module by the
 source roots `heki recommend` proposes. The other keys stay commented out. Show the user the
 enabled tables and say that each is a decision once it is kept: a change that breaks one fails
-`heki check`, and moving it is a reviewed change. Wait for the user's answer. Then run the
-command without `--dry-run`, with `--contracts commented` instead of `--contracts high` when the
-user wants no wall enabled. Leave out `--skill` when the project has the skill already, and
-`--agents-md` when the user wants no heki section.
+`heki check`, and moving it is a reviewed change. Wait for the user's answer. When the user wants
+no wall enabled, show the preview of the command that keeps the contracts commented out, and `src`
+with them, and wait for the user's answer again:
+
+```console
+$ heki init --yes --contracts commented --agents-md --skill claude-code --dry-run
+```
+
+Leave out `--skill` when the project has the skill already, and `--agents-md` when the user wants
+no heki section, in the preview as well. Then run the command the user approved, without
+`--dry-run`.
 
 A test that needs the state a contract keeps reads it through the functions the contract allows.
 Adding a test module to a contract's allowed list is the user's decision, not yours.

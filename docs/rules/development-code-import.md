@@ -39,7 +39,7 @@ heki finds it without configuration, from the project's layout and `pyproject.to
   nor development code. Without `packages.find`: in a src layout, below a source root
   (`src/acme/io.py`). In a flat layout, below a top-level package named like the project
   (`[project] name`, normalized) or named by the build backend's settings
-  (`[tool.setuptools] packages`, `[tool.hatch.build.targets.wheel] packages`,
+  (`[tool.setuptools] packages`, `[tool.hatch.build.targets.wheel] packages` or else
   `[tool.hatch.build] packages`, `[tool.uv.build-backend] module-name`,
   `[tool.flit.module] name`). Test modules, the files pytest collects tests or
   fixtures from by default (under a `tests/` or `test/` directory, `test_*.py`, `*_test.py`,

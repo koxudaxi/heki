@@ -74,6 +74,25 @@ fn answered(p: &Project, args: &[&str], answers: &str) -> (i32, String, String) 
     )
 }
 
+/// Applies `patch`, the diff of a dry run, to the files of `p` with `git apply`.
+fn apply(p: &Project, patch: &str) {
+    // `core.autocrlf` is off so the patch's bytes are written as they are: the Windows runner's git
+    // turns it on, which wrote the preview's new files with CRLF where `heki init` writes LF.
+    let mut child = std::process::Command::new("git")
+        .args(["-c", "core.autocrlf=false", "apply", "-"])
+        .current_dir(&p.dir)
+        .stdin(Stdio::piped())
+        .spawn()
+        .unwrap();
+    child
+        .stdin
+        .take()
+        .unwrap()
+        .write_all(patch.as_bytes())
+        .unwrap();
+    assert!(child.wait().unwrap().success(), "{patch}");
+}
+
 /// The project of `tests/sample_service`, on which `heki recommend` proposes contracts and an
 /// exact type suggestion.
 fn sample_service(name: &str) -> Project {
@@ -128,6 +147,24 @@ fn yes_writes_the_configuration_and_a_baseline_of_the_reports_now() {
         )
     );
     assert_eq!(files(&p.dir), before);
+
+    // A wall added afterwards reports what already crosses it. The baseline `heki init` wrote
+    // refuses those new findings, so the adoption steps delete it before recording it again.
+    let config = p.read("heki.toml");
+    p.write(
+        "heki.toml",
+        &format!(
+            "{config}\n[[effect-boundaries]]\nname = \"core\"\nscopes = [\"app.*\"]\n\
+             forbid = [\"blocking\"]\nfail = true\n"
+        ),
+    );
+    let (code, _, stderr) = p.heki(&["check", "--update-baseline"]);
+    assert_eq!(code, 1, "{stderr}");
+    assert_eq!(p.read("heki-baseline.toml"), baseline);
+    std::fs::remove_file(p.dir.join("heki-baseline.toml")).unwrap();
+    assert_eq!(p.heki(&["check", "--update-baseline"]).0, 0);
+    let (code, _, stderr) = p.heki(&["check"]);
+    assert_eq!(code, 0, "{stderr}");
 }
 
 /// A coding agent's shell has no terminal: `heki init` stops at its first question and names
@@ -271,9 +308,9 @@ fn the_proposed_keys_are_commented_out_and_hold_once_uncommented() {
         text.ends_with(
             "\n# [[write-owners]]\n# name = \"Order.* writers\"\n# targets = [\"app.models:Order.*\"]\n\
              # allowed-writers = [\"app.store:*\"]\n# message = \"only the functions of \
-             `app.store:*` change these attributes after their object is constructed: change them \
-             there, or ask a maintainer to change this contract\"\n# unresolved = \"report\"\n\
-             # fail = true\n"
+             `app.store:*` and methods through their own receiver change these attributes after \
+             their object is constructed: change them there, or ask a maintainer to change this \
+             contract\"\n# unresolved = \"unique\"\n# own-receiver = \"allow\"\n# fail = true\n"
         ),
         "{text}"
     );
@@ -321,9 +358,10 @@ fn the_proposed_keys_are_commented_out_and_hold_once_uncommented() {
         [(
             &serde_json::json!("MUT201"),
             &serde_json::json!("error"),
-            "only the functions of `app.store:*` change these attributes after their object is \
-             constructed: change them there, or ask a maintainer to change this contract; allowed \
-             writers of `app.models.Order.items`: `app.store.add_item`"
+            "only the functions of `app.store:*` and methods through their own receiver change \
+             these attributes after their object is constructed: change them there, or ask a \
+             maintainer to change this contract; allowed writers of `app.models.Order.items`: \
+             `app.store.add_item`"
         )],
         "{stdout}"
     );
@@ -428,19 +466,7 @@ fn a_dry_run_patch_applied_gives_a_project_that_checks_clean() {
     assert_eq!(code, 0, "{stderr}");
     assert!(patch.contains("+++ b/heki-baseline.toml\n"), "{patch}");
     assert!(!p.dir.join("heki-baseline.toml").exists());
-    let mut child = std::process::Command::new("git")
-        .args(["apply", "-"])
-        .current_dir(&p.dir)
-        .stdin(Stdio::piped())
-        .spawn()
-        .unwrap();
-    child
-        .stdin
-        .take()
-        .unwrap()
-        .write_all(patch.as_bytes())
-        .unwrap();
-    assert!(child.wait().unwrap().success(), "{patch}");
+    apply(&p, &patch);
     let (code, _, stderr) = p.heki(&["check"]);
     assert_eq!(code, 0, "{stderr}");
 }
@@ -1566,8 +1592,9 @@ fn order_writers(prefix: &str) -> String {
     format!(
         "[[{prefix}write-owners]]\nname = \"Order.* writers\"\ntargets = [\"app.models:Order.*\"]\n\
          allowed-writers = [\"app.store:*\"]\nmessage = \"only the functions of `app.store:*` \
-         change these attributes after their object is constructed: change them there, or ask a \
-         maintainer to change this contract\"\nunresolved = \"report\"\nfail = true\n"
+         and methods through their own receiver change these attributes after their object is \
+         constructed: change them there, or ask a maintainer to change this contract\"\n\
+         unresolved = \"unique\"\nown-receiver = \"allow\"\nfail = true\n"
     )
 }
 
@@ -1617,8 +1644,9 @@ fn high_writes_the_ready_contracts_enabled_and_heki_check_keeps_them() {
     let reports: Vec<serde_json::Value> = serde_json::from_str(&stdout).unwrap();
     assert!(
         reports[0]["help"].as_str().unwrap().starts_with(
-            "only the functions of `app.store:*` change these attributes after their object is \
-             constructed: change them there, or ask a maintainer to change this contract; "
+            "only the functions of `app.store:*` and methods through their own receiver change \
+             these attributes after their object is constructed: change them there, or ask a \
+             maintainer to change this contract; "
         ),
         "{stdout}"
     );
@@ -1650,6 +1678,18 @@ fn yes_takes_the_default_answer_and_leaves_the_contracts_commented_out() {
     assert_eq!(p.heki(&["check"]).0, 0);
     assert_eq!(p.heki(&["recommend"]).0, 0);
     assert_eq!(dry_run(&["--contracts", "high"]), high);
+    // The preview of `--contracts commented`, which the skill shows when the user wants no wall
+    // enabled, is what the command then writes.
+    let before = files(&p.dir);
+    apply(&p, &default);
+    let previewed = files(&p.dir);
+    assert_ne!(previewed, before);
+    for written in previewed.keys().filter(|f| !before.contains_key(*f)) {
+        std::fs::remove_file(p.dir.join(written)).unwrap();
+    }
+    let (code, _, stderr) = p.heki(&["init", "--yes", "--contracts", "commented"]);
+    assert_eq!(code, 0, "{stderr}");
+    assert_eq!(files(&p.dir), previewed);
 }
 
 #[test]
@@ -1811,19 +1851,7 @@ fn a_dry_run_with_the_contracts_enabled_applies_to_a_project_that_checks_clean()
         patch.contains("+++ b/heki-baseline.toml\n") && patch.contains("\n+[[write-owners]]\n"),
         "{patch}"
     );
-    let mut child = std::process::Command::new("git")
-        .args(["apply", "-"])
-        .current_dir(&p.dir)
-        .stdin(Stdio::piped())
-        .spawn()
-        .unwrap();
-    child
-        .stdin
-        .take()
-        .unwrap()
-        .write_all(patch.as_bytes())
-        .unwrap();
-    assert!(child.wait().unwrap().success(), "{patch}");
+    apply(&p, &patch);
     assert_eq!(concise(&p), (0, String::new()));
 }
 
@@ -1906,7 +1934,7 @@ fn a_contract_short_of_high_confidence_stays_commented_out_beside_one_enabled() 
     let text = p.read("heki.toml");
     let (commented, enabled) = text.split_once(ENABLED).expect(&text);
     assert!(
-        commented.contains("\n# [[write-owners]]\n# name = \"Order.items writers\"\n"),
+        commented.contains("\n# [[write-owners]]\n# name = \"Order.* writers\"\n"),
         "{text}"
     );
     assert!(

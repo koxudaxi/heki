@@ -4,14 +4,15 @@
 
 Family: Mutation & State (MUT) · Heuristic · Contract · Severity `error` (a bug) · No automatic fix
 
-Strict mode of a `write-owners` contract (`unresolved = "report"`): writing an attribute named like a target on an object of unknown class, or a computed attribute name on a guarded class.
+Strict mode of a `write-owners` contract (`unresolved = "report"` or `"unique"`): writing an attribute named like a target on an object of unknown class, or a computed attribute name on a guarded class.
 
 !!! note "Heuristic"
 
     This rule is heuristic: a premise of its claim can be open ("What a report states" lists them), so a report can be wrong about the code. It runs when its contract is declared. It has not been measured yet. See [Rule Precision](../precision.md).
 
 ## What it does
-The strict mode of a `[[tool.heki.write-owners]]` contract that sets `unresolved = "report"`:
+The strict mode of a `[[tool.heki.write-owners]]` contract that sets `unresolved = "report"` or
+`"unique"`:
 reports the writes outside the write owners that `MUT201` cannot tie to a target class, so a clean
 `MUT201` run says how much it did not check. These writes are reported, each once, at the
 write:
@@ -88,6 +89,12 @@ own initialization runs on its own `self` (`self._assign(name)` in `__init__`) s
 With `own-receiver = "allow"`, a computed name written on the receiver of the method judging it
 (`setattr(self, name, v)`) is allowed.
 
+With `unresolved = "unique"`, a write of an attribute named like a target on an object of unknown
+class is reported only when no project class outside the targets' classes has the name
+([configuration](../contracts/ownership.md#names-other-classes-have)). A name another class has
+too (`count` on a `Cart` and on a `Counter`) may be that class's: `MUT201` reports a caller
+handing the write an instance of a target's class.
+
 The help names up to three allowed writers that write a target of the attribute's name
 themselves, as for `MUT201`, after the contract's `message`:
 ``allowed writers of `fields`: ...``.
@@ -144,6 +151,22 @@ def read_only(model: Model) -> int:
     return len(model.fields)  # not reported: a read
 ```
 
+With `unresolved = "unique"`, and another class having `fields` too:
+
+```python
+class Form:
+    def __init__(self) -> None:
+        self.fields: list[str] = []
+
+
+def touch(model) -> None:
+    model.fields = []  # not reported: `Form` has `fields`
+
+
+def reset(model: Model) -> None:
+    touch(model)  # MUT201: hands `touch` a `Model`
+```
+
 With `unlisted-dict-keys = "report"` as well:
 
 ```python
@@ -162,7 +185,7 @@ No automatic fix.
 
 ## Options
 - `[[tool.heki.write-owners]]`:
-  - `unresolved`: `"ignore"` (default) or `"report"`.
+  - `unresolved`: `"ignore"` (default), `"report"`, or `"unique"`.
   - `unlisted-dict-keys`: `"ignore"` (default) or `"report"`: also report a constant `__dict__`
     key no `write-owners` target names, written on an object of unknown class.
   - `unlisted-attributes`: `"ignore"` (default), `"report"`, or `"inventory"` (as `"report"` here): also report an attribute no

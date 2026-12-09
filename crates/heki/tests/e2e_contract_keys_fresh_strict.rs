@@ -1120,7 +1120,7 @@ fn fresh_objects_and_unresolved_take_known_values_only() {
     assert_eq!(code, 2);
     assert!(
         stderr.contains(
-            "unknown `unresolved` value `yes` in write-owners `s` (expected `ignore` or `report`)"
+            "unknown `unresolved` value `yes` in write-owners `s` (expected `ignore`, `report`, or `unique`)"
         ),
         "{stderr}"
     );
@@ -1256,6 +1256,17 @@ fn strict_mode_reports_the_writes_heki_cannot_tie_to_a_class() {
         message_at(&diags, u, 25),
         "`anything` writes an attribute named at run time (with `setattr`) on an object of unknown class outside the write owners of `store`: heki cannot tell whether it writes `DataModel.fields` or `DataModel.name`"
     );
+    // `unique`: `fields`, which `Other` has too, may be an `Other`'s on an object of unknown
+    // class. `name` is only `DataModel`'s, and the names computed at run time stay reported.
+    let config = p.read("pyproject.toml");
+    p.write(
+        "pyproject.toml",
+        &config.replace("unresolved = \"report\"", "unresolved = \"unique\""),
+    );
+    let unique: Vec<_> = (found(&diags).into_iter())
+        .filter(|x| x.4 != "fields")
+        .collect();
+    assert_eq!(found(&diagnostics(&p, &[])), unique);
 }
 
 const RUN_TIME_NAMES: &str = r#"from typing import Any
@@ -2669,6 +2680,193 @@ fn strict_modes_report_the_reads_and_calls_heki_cannot_tie_to_a_class() {
         found(&diagnostics(&p, &["--ignore", "MUT203,MUT204"])),
         strict
     );
+    // `unique`: `Other` has `children` and `replace_reference` too, so an object of unknown
+    // class may be an `Other`. Only the read whose caller binds a `Reference` stays reported.
+    let p = strict_access_project("strict_access_unique", "unresolved = \"unique\"\n");
+    assert_eq!(
+        found(&diagnostics(&p, &[])),
+        vec![
+            typed[0].clone(),
+            d(u, 31, "MUT206", "kids_handed", "children"),
+            typed[1].clone(),
+            typed[2].clone(),
+        ]
+    );
+}
+
+const UNIQUE_MODEL: &str = r#"from typing import Protocol, TypedDict
+
+
+class Store:
+    def __init__(self) -> None:
+        self._cache: dict = {}
+        self._size = 0
+        self._mark = 0
+
+    def save(self) -> None:
+        pass
+
+    def _flush(self) -> None:
+        pass
+
+
+class Other:
+    def __init__(self) -> None:
+        self._cache: dict = {}
+
+    def save(self) -> None:
+        pass
+
+
+class Sized(Protocol):
+    _size: int
+
+
+class Row(TypedDict):
+    _size: int
+"#;
+
+const UNIQUE_TAG: &str = r#"from pkg.model import Other
+
+
+def tag(other: Other) -> None:
+    other._mark = 1
+"#;
+
+const UNIQUE_USE: &str = r#"from pkg.model import Store
+
+
+def poke(obj) -> None:
+    obj._cache = None
+    obj._size = 1
+    obj._mark = 2
+
+
+def peek(obj):
+    return obj._cache, obj._size, obj._mark
+
+
+def run(obj) -> None:
+    obj.save()
+    obj._flush()
+
+
+def peek_bound(obj):
+    return obj._cache
+
+
+def run_bound(obj) -> None:
+    obj.save()
+
+
+def bind(store: Store) -> None:
+    peek_bound(store)
+    run_bound(store)
+
+
+def rename(obj, name: str) -> None:
+    setattr(obj, name, 1)
+"#;
+
+fn unique_project(name: &str, mode: &str, (read_targets, call_targets): (&str, &str)) -> Project {
+    let p = Project::new(name);
+    p.write(
+        "pyproject.toml",
+        &format!(
+            r#"[project]
+name = "t"
+
+[tool.heki.lint]
+select = ["MUT201", "MUT203", "MUT204", "MUT205", "MUT206", "MUT207"]
+
+[[tool.heki.write-owners]]
+name = "store-writes"
+targets = ["pkg.model.Store._*"]
+allowed-writers = ["pkg.model.Store.*"]
+unresolved = "{mode}"
+
+[[tool.heki.read-owners]]
+name = "store-reads"
+targets = {read_targets}
+allowed-readers = ["pkg.model.Store.*"]
+unresolved = "{mode}"
+
+[[tool.heki.call-owners]]
+name = "store-calls"
+targets = {call_targets}
+allowed-callers = ["pkg.model.Store.*"]
+unresolved = "{mode}"
+"#
+        ),
+    )
+    .write("pkg/__init__.py", "")
+    .write("pkg/model.py", UNIQUE_MODEL)
+    .write("pkg/tag.py", UNIQUE_TAG)
+    .write("pkg/use.py", UNIQUE_USE);
+    p
+}
+
+/// `unresolved = "unique"` reports an access on an object of unknown class only of a name no
+/// project class outside the targets' families has: `_size`, which a protocol and a `TypedDict`
+/// declare too (they have no objects of their own), and `_flush`. `Other` has `_cache` and
+/// `save` as it declares them, and `_mark` as `tag` writes it on an `Other`: those accesses are
+/// reported only where a caller binds the object to a `Store`, a read and a call here, a write
+/// by `MUT201` at the caller. The targets of one contract are judged together: with
+/// `Other._*` among them, no class outside has `_cache` or `_mark`. A name computed at run time
+/// stays reported, as under `"report"`.
+#[test]
+fn unique_reports_only_the_names_no_class_outside_the_targets_has() {
+    let u = "pkg/use.py";
+    let own = (
+        "[\"pkg.model.Store._*\"]",
+        "[\"pkg.model.Store.save\", \"pkg.model.Store._flush\"]",
+    );
+    let p = unique_project("unique_report", "report", own);
+    let report = vec![
+        d(u, 5, "MUT205", "poke", "_cache"),
+        d(u, 6, "MUT205", "poke", "_size"),
+        d(u, 7, "MUT205", "poke", "_mark"),
+        d(u, 11, "MUT206", "peek", "_cache"),
+        d(u, 11, "MUT206", "peek", "_size"),
+        d(u, 11, "MUT206", "peek", "_mark"),
+        d(u, 15, "MUT207", "run", "save"),
+        d(u, 16, "MUT207", "run", "_flush"),
+        d(u, 20, "MUT206", "peek_bound", "_cache"),
+        d(u, 24, "MUT207", "run_bound", "save"),
+        d(u, 33, "MUT205", "rename", "*"),
+    ];
+    assert_eq!(found(&diagnostics(&p, &[])), report);
+    let p = unique_project("unique_own", "unique", own);
+    let unique = vec![
+        d(u, 6, "MUT205", "poke", "_size"),
+        d(u, 11, "MUT206", "peek", "_size"),
+        d(u, 16, "MUT207", "run", "_flush"),
+        d(u, 20, "MUT206", "peek_bound", "_cache"),
+        d(u, 24, "MUT207", "run_bound", "save"),
+        d(u, 33, "MUT205", "rename", "*"),
+    ];
+    assert_eq!(found(&diagnostics(&p, &[])), unique);
+    // `Other`'s names in the targets: `_cache` and `_mark` are no other class's then, and a
+    // call target naming no class covers every class.
+    let both = (
+        "[\"pkg.model.Store._*\", \"pkg.model.Other._*\"]",
+        "[\"save\", \"pkg.model.Store._flush\"]",
+    );
+    let p = unique_project("unique_together", "unique", both);
+    assert_eq!(
+        found(&diagnostics(&p, &[])),
+        vec![
+            d(u, 6, "MUT205", "poke", "_size"),
+            d(u, 11, "MUT206", "peek", "_cache"),
+            d(u, 11, "MUT206", "peek", "_size"),
+            d(u, 11, "MUT206", "peek", "_mark"),
+            d(u, 15, "MUT207", "run", "save"),
+            d(u, 16, "MUT207", "run", "_flush"),
+            d(u, 20, "MUT206", "peek_bound", "_cache"),
+            d(u, 24, "MUT207", "run_bound", "save"),
+            d(u, 33, "MUT205", "rename", "*"),
+        ]
+    );
 }
 
 #[test]
@@ -2706,7 +2904,7 @@ fn strict_reads_and_calls_honor_the_contract_scopes_and_values() {
         assert_eq!(code, 2, "{stdout}{stderr}");
         assert!(
             stderr.contains(&format!(
-                "unknown `unresolved` value `maybe` in {section} `{contract}` (expected `ignore` or `report`)"
+                "unknown `unresolved` value `maybe` in {section} `{contract}` (expected `ignore`, `report`, or `unique`)"
             )),
             "{stderr}"
         );

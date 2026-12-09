@@ -7,15 +7,15 @@
 //! `heki check` and the LSP engine hand them to the analysis, so a wrapper of a producer and an
 //! invalidator reached through calls are known across files without IR.
 
-use crate::eff_rules::{forbidden_effects, names_function, scope_entries};
+use crate::eff_rules::{forbidden_effects, names_function, scope_entries, split_lambda_scopes};
 use crate::exempt_scopes::ExemptScopes;
 use crate::inspect::ContractRole;
 use crate::mut_rules::{
     Allowance, AllowanceKeys, ContractClasses, ContractTarget, EXTERNAL, FunctionMatcher,
-    FunctionMatchers, MemberPattern, Overrides, ReadOnlyProducers, References, any_receiver_member,
-    call_owner_targets, module_name_form, named_part, names_every_callee, names_namespace,
-    overrides_in, parse_read_targets, parse_targets, patterns, places, project_classes,
-    split_arguments, split_item, summary_call_target,
+    FunctionMatchers, MemberPattern, Overrides, ReadOnlyProducers, References, UnresolvedMode,
+    any_receiver_member, call_owner_targets, module_name_form, named_part, names_every_callee,
+    names_namespace, overrides_in, parse_read_targets, parse_targets, patterns, places,
+    project_classes, split_arguments, split_item, summary_call_target,
 };
 use crate::{
     CheckContext, DottedPattern, RuleConfigError, RuleSelection, last_name, split_last_dot,
@@ -407,13 +407,13 @@ impl ConfigContracts {
             includes(r.include_overrides)
                 || tables(&[&r.allowed_writers, &r.forbidden_writers, &r.exempt_methods])
         });
-        let strict = |mode: &Option<String>| mode.as_deref() == Some("report");
+        let strict = |mode: &Option<String>| UnresolvedMode::named(mode.as_deref()).is_strict();
         let reads = config.read_owners.iter().filter(|r| strict(&r.unresolved));
         let calls = config.call_owners.iter().filter(|r| strict(&r.unresolved));
         // A bad pattern is the boundary's configuration error (`EFF201` parses its entries),
         // left out here.
         let boundary_reads: Vec<MemberPattern> = (config.effect_boundaries.iter())
-            .filter(|b| strict(&b.unresolved))
+            .filter(|b| b.unresolved.as_deref() == Some("report"))
             .flat_map(|b| {
                 let targets = b.forbid.iter().any(|f| f == "reads-targets");
                 (b.read_targets.iter().filter(move |_| targets)).chain(&b.read_universe)
@@ -868,7 +868,8 @@ fn counts_references(config: &HekiConfig) -> References {
         .map(|b| counted(&b.references));
     // A strict owner contract judges a function handed on as a value in that function
     // (`CheckContext::escaping_functions`), which the references handing it on tell.
-    let strict = |unresolved: &Option<String>| unresolved.as_deref() == Some("report");
+    let strict =
+        |unresolved: &Option<String>| UnresolvedMode::named(unresolved.as_deref()).is_strict();
     let handed = config.write_owners.iter().any(|r| strict(&r.unresolved))
         || config.read_owners.iter().any(|r| strict(&r.unresolved))
         || config.call_owners.iter().any(|r| strict(&r.unresolved));
@@ -1117,7 +1118,7 @@ impl Declared {
         for rule in &config.call_owners {
             let context = "call-owners.targets";
             for target in call_owner_targets(cx, &rule.targets, context)? {
-                call_targets.push(target.matcher(cx, &all_classes, &target.text, context)?);
+                call_targets.push(target.matcher(cx, &all_classes, context)?);
             }
         }
         let (mut blocking_scopes, mut environment_scopes) = (Vec::new(), Vec::new());
@@ -1128,7 +1129,10 @@ impl Declared {
             if blocking || environment {
                 let overrides = Overrides::of(boundary.include_overrides, cx, &all_classes);
                 let context = "effect-boundaries.scopes";
-                let scopes = scope_entries(&boundary.scopes, context, overrides)?;
+                // A candidate's wall is drawn around modules, and is compared with the entries
+                // naming places only: the ones naming lambdas or what a call passes are left out.
+                let (_, places) = split_lambda_scopes(&boundary.scopes);
+                let scopes = scope_entries(&places, context, overrides)?;
                 if blocking {
                     blocking_scopes.extend(scopes.iter().cloned());
                 }
@@ -1404,7 +1408,7 @@ impl<'c> ContractRoles<'c> {
                 );
                 let targets = call_owner_targets(cx, &rule.targets, "call-owners.targets")?
                     .iter()
-                    .map(|t| t.matcher(cx, &all_classes, &t.text, "call-owners.targets"))
+                    .map(|t| t.matcher(cx, &all_classes, "call-owners.targets"))
                     .collect::<Result<_, _>>()?;
                 Ok((targets, callers))
             })

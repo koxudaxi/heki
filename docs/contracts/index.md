@@ -23,7 +23,7 @@ These three settings change what a contract reports more than their names sugges
 | ------- | ------- | --------------- |
 | [`attribution = "lexical"`](ownership.md#how-contracts-report) | `"call-graph"` | An access is judged in the function whose code holds it, whoever calls that function. A helper that only allowed functions call is no longer allowed through them, and a private helper reports its own accesses, not at its callers. |
 | [`pkg.passes` in `pkg.passes:PassSpec(when)`](effects.md#scopes-a-call-passes) | none | The module part of a scope a call passes is the module whose code holds the calls. `PassSpec` itself, and the functions passed, may be defined in other modules, and without `<lambda>` the scope takes every function passed there, not only lambdas. A row filter (`PassSpec(run, name="collect")`) keeps only the calls passing that constant. |
-| [`unresolved = "report"`](#how-contracts-apply) | `"ignore"` | The contract also reports what it cannot tie to a class or a module, such as an access on an object of unknown class, under the rule the table above names. With the default these accesses are not reported. |
+| [`unresolved = "report"`](#how-contracts-apply) | `"ignore"` | The contract also reports what it cannot tie to a class or a module, such as an access on an object of unknown class, under the rule the table above names. With the default these accesses are not reported. An ownership contract also takes `"unique"`, which leaves out an access of a name another project class has too unless a caller binds the object to an instance of a target's class. |
 
 ## Keys the kinds share
 
@@ -128,6 +128,10 @@ table](#defaults-for-the-tables-of-a-kind) sets keys once for every table of its
   attribute, an argument, a return: `HANDLERS = [helper]`, `REQUIRE = staticmethod(helper)`)
   in that function, as if it had no callers: such a function has callers heki does not see, so
   its allowed callers do not allow what it does.
+- With `unresolved = "unique"`, a `write-owners`, `read-owners`, or `call-owners` contract
+  reports such an access only when no project class outside the targets' classes has the name,
+  or where a caller binds the object to an instance of a target's class: see [Names other
+  classes have](ownership.md#names-other-classes-have).
 - An attribute named through a string (`setattr`, `getattr`, `__dict__`, `vars`) is followed
   when the string is a constant: see [Dynamic names](../scope.md#dynamic-names).
 
