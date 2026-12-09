@@ -676,13 +676,16 @@ pub struct GuardInfo {
     pub param: String,
     /// The attribute of the parameter the test is about; none for the parameter itself.
     pub attr: Option<String>,
-    /// `truthy`, `is_none`, `isinstance`, `hasattr`, or `catalog`.
-    #[schemars(extend("enum" = ["truthy", "is_none", "isinstance", "hasattr", "catalog"]))]
+    /// `truthy`, `is_none`, `isinstance`, `hasattr`, `equals`, or `catalog`.
+    #[schemars(extend("enum" = ["truthy", "is_none", "isinstance", "hasattr", "equals", "catalog"]))]
     pub test: &'static str,
     /// `isinstance`: the classes tested.
     pub classes: Vec<String>,
     /// `hasattr`: the attribute tested.
     pub has: Option<String>,
+    /// `equals`: the literals the value is compared with (`==`, or `in` a display of them).
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub values: Vec<serde_json::Value>,
     /// Whether the effect happens when the test holds.
     pub holds: bool,
 }
@@ -1536,6 +1539,7 @@ fn effects(b: &Builder<'_, '_>, s: &EffectSummary, params: &[String]) -> Vec<Eff
                             GuardTest::IsNone => "is_none",
                             GuardTest::IsInstance(_) => "isinstance",
                             GuardTest::HasAttr(_) => "hasattr",
+                            GuardTest::Equals(_) => "equals",
                             GuardTest::Value(_) => "catalog",
                         },
                         classes: match &g.test {
@@ -1543,6 +1547,12 @@ fn effects(b: &Builder<'_, '_>, s: &EffectSummary, params: &[String]) -> Vec<Eff
                             _ => Vec::new(),
                         },
                         has: g.test.attr().map(str::to_owned),
+                        values: match &g.test {
+                            GuardTest::Equals(literals) => {
+                                literals.iter().map(literal_json).collect()
+                            }
+                            _ => Vec::new(),
+                        },
                         holds: g.holds,
                     })
                     .collect(),
@@ -1908,6 +1918,16 @@ fn returns(b: &Builder<'_, '_>, s: &EffectSummary, params: &[String]) -> Returns
             .into_iter()
             .map(effect_name)
             .collect(),
+    }
+}
+
+/// A literal of an equality guard as the JSON value of the same kind.
+fn literal_json(literal: &heki_kb::LiteralValue) -> serde_json::Value {
+    match literal {
+        heki_kb::LiteralValue::Bool(b) => (*b).into(),
+        heki_kb::LiteralValue::Int(n) => (*n).into(),
+        heki_kb::LiteralValue::Float(f) => (*f).into(),
+        heki_kb::LiteralValue::Str(text) => text.as_str().into(),
     }
 }
 

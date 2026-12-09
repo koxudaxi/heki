@@ -2317,6 +2317,51 @@ fn phi_inputs_after_many_is_tests_find_their_sides_once_per_edge() {
     assert_eq!(lines, vec![2 + tests as u64 + 3 * tests as u64 + 1]);
 }
 
+/// A helper comparing its parameter with many literals (`if kind == "k1": n = 1`, then `"k2"`,
+/// and on) that waits only under the first comparison (`time.sleep`) and under the last
+/// (`urlopen`), called with a literal none of them equals: the comparisons past the atoms the
+/// guard facts track (`heki_effect::guards::ATOMS`) are no facts, so the call reaches a wait on a
+/// heuristic report. With fewer comparisons both are ruled out.
+#[test]
+fn comparisons_with_literals_past_the_tracked_atoms_decide_nothing() {
+    let source = |n: usize| {
+        let mut text =
+            "import time\nfrom urllib.request import urlopen\n\n\ndef pick(kind):\n    n = -1\n"
+                .to_owned();
+        text += "    if kind == \"k0\":\n        time.sleep(1)\n";
+        for i in 1..n - 1 {
+            text += &format!("    if kind == \"k{i}\":\n        n = {i}\n");
+        }
+        text += &format!("    if kind == \"k{}\":\n        urlopen(\"u\")\n", n - 1);
+        text + "    return n\n\n\nasync def other():\n    pick(\"z\")\n"
+    };
+    let shape = |n: usize| {
+        let p = Project::new(&format!("bounds_literal_comparisons_{n}"));
+        p.write("m.py", &source(n));
+        p
+    };
+    let reported = |found: Vec<Value>| -> Vec<(u64, String)> {
+        let mut out: Vec<(u64, String)> = (found.iter())
+            .filter(|d| d["rule_code"] == "EFF101")
+            .map(|d| {
+                (
+                    d["line"].as_u64().unwrap(),
+                    common::tiered_code(d).to_owned(),
+                )
+            })
+            .collect();
+        out.dedup();
+        out
+    };
+    assert_eq!(reported(check(&shape(8))), Vec::<(u64, String)>::new());
+    let n = 800;
+    let call = source(n).lines().count() as u64;
+    assert_eq!(
+        reported(check_linear(n, shape)),
+        [(call, "EFF101 [heuristic]".to_owned())]
+    );
+}
+
 /// A function returning the last of a long chain of conditional expressions, each choosing
 /// between a call of the previous value and the previous value itself
 /// (`x1000 = identity(x999) if flag else x999`): each phi is walked once and referred to by the

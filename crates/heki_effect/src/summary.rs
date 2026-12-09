@@ -1399,6 +1399,9 @@ struct Extractor<'a> {
     /// The inputs (`GuardSubject` as `(param, attr)`) whose object the function changes in
     /// place somewhere, so its state at a later test is not the caller's ([`Self::changed_inputs`]).
     changed_inputs: FxHashSet<(u8, Option<String>)>,
+    /// The variables a nested scope stores in only through calls of functions the function
+    /// makes, with the values holding those functions ([`Self::cell_stores`]).
+    cell_stores: FxHashMap<&'a str, Vec<VarId>>,
     /// The block and phi defining each phi variable (`GuardInputs::phis`).
     phis: OnceCell<FxHashMap<VarId, (BlockId, &'a PhiNode)>>,
     /// The function's integer constants (`capacity`), built on first use.
@@ -2013,6 +2016,7 @@ impl<'a> Extractor<'a> {
             fresh: FxHashSet::default(),
             stored_attrs,
             changed_inputs: FxHashSet::default(),
+            cell_stores: FxHashMap::default(),
             phis: OnceCell::new(),
             ints: OnceCell::new(),
             capacity_walks: RefCell::default(),
@@ -2114,6 +2118,7 @@ impl<'a> Extractor<'a> {
         }
         ex.build_aliases();
         ex.changed_inputs = ex.changed_inputs();
+        ex.cell_stores = ex.cell_stores();
         ex.find_new_cells();
         ex.memo_fills = ex.memo_fills();
         let class_of = |v: VarId| match ex.types.get(&v) {
@@ -2188,12 +2193,53 @@ impl<'a> Extractor<'a> {
             param_slot_alias: &self.param_slot_alias,
             stored_attrs: &self.stored_attrs,
             changed_inputs: &self.changed_inputs,
+            cell_stores: &self.cell_stores,
             fresh: &self.fresh,
             phis: &self.phis,
             kb: self.cx.kb,
             project: self.cx.project,
             call_classes: &self.call_classes,
         }
+    }
+
+    /// The variables of the function a nested scope stores in (`nonlocal`) that it reads from
+    /// their cell, when only functions it makes store them and every one is made here
+    /// ([`crate::TypeCtx::cell_stored_by_calls`]): the values holding those functions, which run
+    /// the stores where they are called.
+    fn cell_stores(&self) -> FxHashMap<&'a str, Vec<VarId>> {
+        let f = self.f;
+        let mut out = FxHashMap::default();
+        if f.captured_vars.is_empty() {
+            return out;
+        }
+        let mut made = FxHashMap::default();
+        let mut names = BTreeSet::new();
+        for inst in f.blocks.iter().flat_map(|b| &b.insts) {
+            match &inst.kind {
+                InstKind::MakeClosure {
+                    dst,
+                    func_id: Some(id),
+                    ..
+                } => {
+                    made.insert(*id, *dst);
+                }
+                InstKind::LoadCell { name, .. } => {
+                    names.insert(name.as_str());
+                }
+                _ => {}
+            }
+        }
+        for name in names {
+            let Some(functions) = self.cx.cell_stored_by_calls(f, name) else {
+                continue;
+            };
+            let values: Option<Vec<VarId>> =
+                functions.iter().map(|id| made.get(id).copied()).collect();
+            if let Some(values) = values {
+                out.insert(name, values);
+            }
+        }
+        out
     }
 
     /// The inputs whose items the function changes in place: an item store or delete, an
@@ -8078,7 +8124,8 @@ impl<'a> Extractor<'a> {
     /// enters it). A project class's `__enter__` and `__exit__` are calls of them
     /// ([`Self::special_method_calls_at`]); its iteration and asynchronous protocols are not
     /// followed. `own` as for
-    /// [`Self::external_call`].
+    /// [`Self::external_call`]. An open value ([`Val::Open`]) is read as the value it holds, which
+    /// it may not be, so the call through it is not complete.
     fn protocol_call(
         &mut self,
         bb: BlockId,
@@ -8088,7 +8135,11 @@ impl<'a> Extractor<'a> {
         span: Span,
         own: bool,
     ) {
-        let Some(Val::Inst(class, _)) = self.val(value) else {
+        let Some(val) = self.val(value) else {
+            return;
+        };
+        let open = matches!(val, Val::Open(_));
+        let Val::Inst(class, _) = val.closed() else {
             return;
         };
         if class.starts_with("builtins.") || self.cx.project.is_project_class(class) {
@@ -8096,7 +8147,7 @@ impl<'a> Extractor<'a> {
         }
         let symbol = format!("{class}.{protocol}");
         if self.cx.catalog(&symbol).is_some() {
-            self.external_call(bb, symbol, Passed::NOTHING, is_awaited, span, own);
+            self.external_call(bb, symbol, Passed::NOTHING, is_awaited, span, own && !open);
         }
     }
 

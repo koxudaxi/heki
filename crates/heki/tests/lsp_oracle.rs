@@ -1324,6 +1324,13 @@ const LC_REBIND: &str = "def configure():\n    return None\n";
 const LC_REBIND_STORES: &str =
     "import pkg.lc_settings\n\n\ndef configure():\n    pkg.lc_settings.PAUSE = 5\n";
 
+// A helper of another module returns before its wait when its parameter equals the literal
+// the `async def` passes (`GuardTest::Equals`). The helper stops comparing, and compares again.
+const EQ_ENGINES: &str = "import time\n\n\ndef get_engine(selection=\"python\"):\n    if selection == \"python\":\n        return None\n    time.sleep(1)\n    return selection\n";
+const EQ_ENGINES_ALWAYS: &str = "import time\n\n\ndef get_engine(selection=\"python\"):\n    time.sleep(1)\n    return selection\n";
+const EQ_USE: &str =
+    "from pkg.eq_engines import get_engine\n\n\nasync def start():\n    get_engine(\"python\")\n";
+
 // Witnesses through a helper (`MustExec::alternatives`): a helper calls a method whose two
 // implementations wait in different calls, the one in another module through a longer chain, so
 // the helper's shortest chain is the other's. An `async def` reaches the helper through a module
@@ -1942,6 +1949,8 @@ fn initial_files() -> Vec<(&'static str, String)> {
         ("pkg/ml_base.py", ML_BASE),
         ("pkg/ml_use.py", ML_USE),
         ("pkg/lc_rebind.py", LC_REBIND),
+        ("pkg/eq_engines.py", EQ_ENGINES),
+        ("pkg/eq_use.py", EQ_USE),
         ("pkg/wit_repo.py", WIT_REPO),
         ("pkg/wit_local.py", WIT_LOCAL),
         ("pkg/wit_fetch.py", WIT_FETCH),
@@ -4377,6 +4386,23 @@ fn steps_imported_constants() -> Vec<Step> {
             vec![save("pkg/lc_rebind.py", LC_REBIND)],
         )
         .absent(&[("pkg/lc_use.py", "EFF101")]),
+    ]
+}
+
+/// A helper of another module stops comparing its parameter with the literal the `async def`
+/// passes before its wait, and compares it again (`GuardTest::Equals`).
+fn steps_equality_guards() -> Vec<Step> {
+    vec![
+        Step::new(
+            "the helper waits for every literal",
+            vec![save("pkg/eq_engines.py", EQ_ENGINES_ALWAYS)],
+        )
+        .present(&[("pkg/eq_use.py", "EFF101")]),
+        Step::new(
+            "it returns early for the literal passed again",
+            vec![save("pkg/eq_engines.py", EQ_ENGINES)],
+        )
+        .absent(&[("pkg/eq_use.py", "EFF101")]),
     ]
 }
 
@@ -14336,6 +14362,7 @@ sessions!(editing, Session::start, {
     helper_witnesses: steps_helper_witnesses,
     witness_ways: steps_witness_ways,
     imported_constants: steps_imported_constants,
+    equality_guards: steps_equality_guards,
     path_constants: steps_path_constants,
     method_lookups: steps_method_lookups,
     exact_instances: steps_exact_instances,
