@@ -353,8 +353,18 @@ def f40(name: str, plugin: object) -> None:
 def f41(name: str, more: list[object]) -> None:
     module = sys.modules[name]
     module.REGISTRY += more
+
+
+def f42(name: str, plugin: object) -> None:
+    registry = sys.modules[name].REGISTRY
+    registry.append(plugin)
+    sys.modules[name].TABLE["k"] = plugin
+    sys.modules[name].TABLE["k"].append(plugin)
 "#;
 
+/// A change in place of the container a name holds, through a value that may be any module,
+/// writes that name of any module, as a store does: no class attribute, and a namespace target
+/// naming the name (`EFF201`, `MUT205`).
 #[test]
 fn module_values_change_in_place_no_class_attribute() {
     let p = project(
@@ -363,13 +373,65 @@ fn module_values_change_in_place_no_class_attribute() {
         &[("pkg/m.py", IN_PLACE)],
         "",
     );
-    // Today such a change through a module of unknown module writes no namespace target: the
-    // call is reported unresolved, the augmented form nothing.
+    let unresolved_call = |line, f: &str| {
+        eff(
+            line,
+            &format!("`{f}` reaches a call heki cannot resolve (`append`), {CANNOT}"),
+        )
+    };
     assert_eq!(
         found(&p),
-        vec![eff(
-            10,
-            &format!("`f40` reaches a call heki cannot resolve (`append`), {CANNOT}")
-        )]
+        vec![
+            unresolved_call(10, "f40"),
+            unresolved_call(20, "f42"),
+            unresolved_call(22, "f42"),
+        ]
+    );
+    let owners = "\n[[tool.heki.write-owners]]\nname = \"registry\"\ntargets = [\"pkg.m:REGISTRY\", \"pkg.m:TABLE\"]\nforbidden-writers = [\"pkg.m:f*\"]\nunresolved = \"report\"\n";
+    let p = project(
+        "sysmod_in_place_names",
+        "pkg.m:REGISTRY",
+        &[("pkg/m.py", IN_PLACE)],
+        owners,
+    );
+    let writes = |line, f: &str, how: &str| {
+        eff(
+            line,
+            &format!("`{f}` writes `REGISTRY` in a module heki cannot name ({how}), {CANNOT}"),
+        )
+    };
+    let table = |line, how: &str| {
+        (
+            line,
+            "MUT205".to_owned(),
+            format!(
+                "`f42` writes `TABLE` ({how}) in a module heki cannot name outside the write owners of `registry`: heki cannot tell whether it writes `pkg.m:TABLE`"
+            ),
+        )
+    };
+    let registry = |line, f: &str, how: &str| {
+        (
+            line,
+            "MUT205".to_owned(),
+            format!(
+                "`{f}` writes `REGISTRY` ({how}) in a module heki cannot name outside the write owners of `registry`: heki cannot tell whether it writes `pkg.m:REGISTRY`"
+            ),
+        )
+    };
+    assert_eq!(
+        found(&p),
+        vec![
+            unresolved_call(10, "f40"),
+            writes(10, "f40", "in place"),
+            registry(10, "f40", "in place"),
+            writes(15, "f41", "by attribute"),
+            registry(15, "f41", "by attribute"),
+            unresolved_call(20, "f42"),
+            writes(20, "f42", "in place"),
+            registry(20, "f42", "in place"),
+            table(21, "in place"),
+            unresolved_call(22, "f42"),
+            table(22, "in place inside an item"),
+        ]
     );
 }

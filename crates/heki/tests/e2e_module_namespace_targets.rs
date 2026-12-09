@@ -248,6 +248,83 @@ def test_through_helper(f):
     );
 }
 
+const REGISTRY: &str = r#"HANDLERS = []
+TABLE = {}
+HANDLERS.append(print)
+
+
+def register(f):
+    HANDLERS.append(f)
+
+
+def install(f):
+    HANDLERS.append(f)
+"#;
+
+/// A change in place of the container a name holds writes the name, as a `Class.attr` target
+/// counts the changes of the container the attribute holds: through the module object or an
+/// alias of the container, through a name an import binds, and in a function of the module. The
+/// module body changing its own name's container defines it, a read changes nothing, and the
+/// contract allows its writer.
+#[test]
+fn module_names_are_written_in_place() {
+    let p = api_project(
+        "namespace_in_place",
+        r#"[tool.heki.lint]
+select = ["MUT201"]
+
+[[tool.heki.write-owners]]
+name = "registry"
+targets = ["pkg.registry:HANDLERS", "pkg.registry:TABLE"]
+allowed-writers = ["pkg.registry.install"]
+"#,
+    );
+    p.write("pkg/registry.py", REGISTRY).write(
+        "tests/test_c.py",
+        r#"import pkg.registry
+import pkg.registry as r
+from pkg.registry import HANDLERS, TABLE
+
+
+def test_changes(f):
+    pkg.registry.HANDLERS.append(f)
+    r.TABLE["k"] = f
+    del r.TABLE["k"]
+    alias = r.HANDLERS
+    alias.append(f)
+    HANDLERS.append(f)
+    TABLE["k"].append(f)
+
+
+def test_reads(f):
+    return len(r.HANDLERS), HANDLERS[0], TABLE.get("k")
+
+
+def test_closure(f):
+    def add():
+        HANDLERS.append(f)
+
+    add()
+"#,
+    );
+    let (diags, _) = found(&p);
+    let handlers = |line, func, how| at(line, "MUT201", func, "pkg.registry:HANDLERS", how);
+    let table = |line, func, how| at(line, "MUT201", func, "pkg.registry:TABLE", how);
+    assert_eq!(
+        diags,
+        vec![
+            handlers(7, "register", "in place"),
+            handlers(7, "test_changes", "in place"),
+            table(8, "test_changes", "in place"),
+            table(9, "test_changes", "in place"),
+            handlers(11, "test_changes", "in place"),
+            handlers(12, "test_changes", "in place"),
+            table(13, "test_changes", "in place inside an item"),
+            handlers(22, "test_closure", "in place"),
+        ]
+    );
+}
+
 /// Writes of names outside the project by full name: a module attribute, the entries of
 /// `sys.modules` under a key glob, and a class attribute outside the project; another key, an
 /// instance of the class, and a name no target names are none.

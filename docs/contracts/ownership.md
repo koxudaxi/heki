@@ -742,9 +742,12 @@ forbidden-writers = ["tests.*"]
   an imported name. A name loaded only to be called there (`run()`, `pkg.api.run()`) is a call,
   not a read, and the module's own code using its names reads none.
 - A write is an assignment, `del`, `setattr`, `delattr`, or a store or deletion through the
-  module's namespace (`vars(module)["run"] = f`) through such a value, and a store or `del` in a
-  function that declares the name `global`. The module body binding its own names defines them
-  and writes none, as a class's own initialization does.
+  module's namespace (`vars(module)["run"] = f`) through such a value, a change in place of the
+  container the name holds through it (`pkg.api.HANDLERS.append(f)`, `api.TABLE["k"] = v`,
+  `api.TABLE["k"].append(v)`, also through an alias), as a `Class.attr` target counts the
+  changes of the container the attribute holds, and a store or `del` in a function that declares
+  the name `global`. The module body binding its own names defines them and writes none, as a
+  class's own initialization does.
 - A change of the module's namespace as a whole writes the names it names: `update` with
   keywords or a constant mapping (`vars(module).update(LIMIT=1)`,
   `module.__dict__.update({"LIMIT": 1})`) and `|=` with a constant mapping. `clear()`,
@@ -755,6 +758,10 @@ forbidden-writers = ["tests.*"]
 - A store through an object heki cannot type (`def patch(m): m.run = g`) is `MUT205` with
   `unresolved = "report"`, and a read `MUT206`, as for attributes: a written-out name (`run`)
   counts there, and a glob (`pkg.api:*`) names no member of an object of unknown class.
+- A write through a value that may be any module (`sys.modules[name]`, a value typed
+  `types.ModuleType`), a store or a change in place of the container a name holds
+  (`sys.modules[name].HANDLERS.append(f)`), may write that name of any module: `MUT205` with
+  `unresolved = "report"` for each namespace target naming the name, never a `Class.attr` target.
 - A report names the target as configured (`pkg.api:run`), or for a glob the name accessed
   (`pkg.api.run`). The rest of the contract applies as for attributes: the allowed and
   forbidden functions, the exempt methods, `attribution`, and the reports of private helpers at

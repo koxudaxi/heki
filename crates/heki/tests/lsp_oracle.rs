@@ -6251,7 +6251,8 @@ fn steps_module_members() -> Vec<Step> {
 /// module binds a global of its own instead. A function clearing the module's namespace may
 /// write any of its names while the module is one of the project's. A write through a value of
 /// `sys.modules` is one of any module's name, no class's, while no module stores `modules` by
-/// name through a module value.
+/// name through a module value. A change in place through an import of the name writes it while
+/// the module imported from re-exports it.
 fn steps_namespace_targets() -> Vec<Step> {
     let config = format!(
         "{CONFIG}\n[[tool.heki.read-owners]]\nname = \"limit\"\ntargets = [\"pkg.ns_api:LIMIT\"]\nforbidden-readers = [\"pkg.ns_use:*\"]\n"
@@ -6266,6 +6267,9 @@ fn steps_namespace_targets() -> Vec<Step> {
     let node = "class Node:\n    def __init__(self) -> None:\n        self.flag = False\n";
     let mods = "import sys\n\n\ndef mark(name: str) -> None:\n    sys.modules[name].flag = True\n";
     let rebind = "import types\n\n\ndef rebind(m: types.ModuleType) -> None:\n    m.modules = {}\n";
+    // A change in place through an import of the name writes the name at its definition.
+    let grows = "\n[[tool.heki.write-owners]]\nname = \"limit-grows\"\ntargets = [\"pkg.ns_api:LIMIT\"]\nforbidden-writers = [\"pkg.ns_grow:*\"]\n";
+    let grow = "from pkg.ns_reexp import LIMIT\n\n\ndef grow():\n    LIMIT.append(1)\n";
     vec![
         Step::new(
             "a module imports the name through a re-export",
@@ -6334,8 +6338,27 @@ fn steps_namespace_targets() -> Vec<Step> {
         )
         .absent(&[("pkg/ns_mods.py", "MUT205")]),
         Step::new(
+            "a module changes the name in place through an import of the re-export",
+            vec![
+                Action::Configure(format!("{config}{writes}{grows}")),
+                Action::Create("pkg/ns_grow.py", grow.to_owned()),
+            ],
+        )
+        .reported("pkg/ns_grow.py", &[(5, "MUT201")]),
+        Step::new(
+            "the re-exporting module binds a global of its own again",
+            vec![save("pkg/ns_reexp.py", "LIMIT = 2\n")],
+        )
+        .absent(&[("pkg/ns_grow.py", "MUT201")]),
+        Step::new(
+            "it re-exports the name once more",
+            vec![save("pkg/ns_reexp.py", reexport)],
+        )
+        .present(&[("pkg/ns_grow.py", "MUT201")]),
+        Step::new(
             "the files and the contracts are restored",
             vec![
+                Action::Delete("pkg/ns_grow.py"),
                 Action::Delete("pkg/ns_wipe.py"),
                 Action::Delete("pkg/ns_use.py"),
                 Action::Delete("pkg/ns_reexp.py"),
