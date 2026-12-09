@@ -386,6 +386,7 @@ Claude Code is already continuing because of a stop hook. The script stops block
 
 ```sh
 #!/bin/sh
+cd "${CLAUDE_PROJECT_DIR}" || exit 0
 input=$(cat)
 case $input in
   *'"stop_hook_active":true'* | *'"stop_hook_active": true'*) exit 0 ;;
@@ -398,12 +399,15 @@ exit 2
 ```
 
 Save it as `.claude/hooks/heki-stop.sh`, make it executable with `chmod +x .claude/hooks/heki-stop.sh`, and
-register it in `.claude/settings.json`:
+register it in `.claude/settings.json`.
+Claude Code runs a hook in the session's current directory, which is a subdirectory after the agent has run
+`cd`. The registration and the script therefore both go through `CLAUDE_PROJECT_DIR`, the project root, so that
+the hook is found and `heki check` runs on the whole project:
 
 ```json
 {
   "hooks": {
-    "Stop": [{ "hooks": [{ "type": "command", "command": ".claude/hooks/heki-stop.sh" }] }]
+    "Stop": [{ "hooks": [{ "type": "command", "command": "\"${CLAUDE_PROJECT_DIR}\"/.claude/hooks/heki-stop.sh" }] }]
   }
 }
 ```
