@@ -9773,6 +9773,41 @@ fn the_source_root_trial_tries_a_bounded_number_of_directories() {
     assert_eq!(report["config"]["src"].as_array().unwrap().len(), 8);
 }
 
+/// Thousands of dataclasses, each with attributes of names no other class has, written in one
+/// module and read in two others: a class pattern names no other class's names, so the pattern
+/// trial can try one for each class.
+fn dataclasses_written_in_one_module(classes: usize) -> [(String, String); 3] {
+    let mut models = vec!["from dataclasses import dataclass, field".to_owned()];
+    let mut store = vec!["import app.models as m".to_owned()];
+    let mut views = vec!["import app.models as m".to_owned()];
+    for i in 0..classes {
+        models.extend([
+            String::new(),
+            "@dataclass".to_owned(),
+            format!("class C{i}:"),
+            format!("    items{i}: list = field(default_factory=list)"),
+            format!("    state{i}: int = 0"),
+            format!("    name{i}: str = ''"),
+        ]);
+        store.extend([
+            String::new(),
+            format!("def put{i}(c: m.C{i}, x):"),
+            format!("    c.items{i}.append(x)"),
+            format!("    c.state{i} = x"),
+        ]);
+        views.extend([
+            String::new(),
+            format!("def show{i}(c: m.C{i}):"),
+            format!("    return c.items{i}, c.state{i}, c.name{i}"),
+        ]);
+    }
+    [
+        ("app/models.py".to_owned(), models.join("\n") + "\n"),
+        ("app/store.py".to_owned(), store.join("\n") + "\n"),
+        ("app/views.py".to_owned(), views.join("\n") + "\n"),
+    ]
+}
+
 /// The `write-owners` candidates of thousands of classes, each attribute written in one module
 /// and read in two others, are ranked and capped before the contract trial: the trial declares
 /// the first 32, which are one block, and the pattern trial one pattern per class of it.
@@ -9780,16 +9815,16 @@ fn the_source_root_trial_tries_a_bounded_number_of_directories() {
 fn contract_candidates_of_thousands_of_classes_are_capped_before_the_trial() {
     let classes = 3_000;
     let p = Project::new("bounds_recommend_classes");
-    let [models, store, views] = classes_written_in_one_module(classes);
+    let [models, store, views] = dataclasses_written_in_one_module(classes);
     let api = views.1.replace("def show", "def dump");
     for (path, text) in [models, store, views, ("app/api.py".to_owned(), api)] {
         p.write(&path, &text);
     }
     let report = recommend(&p);
-    // `items` and `state` written by the store, `name` only while constructed.
+    // The two attributes of each class the store writes.
     assert_eq!(
         report["contracts_not_tried"],
-        json!([{"kind": "write-owners", "tried": 32, "candidates": 3 * classes - 32}])
+        json!([{"kind": "write-owners", "tried": 32, "candidates": 2 * classes - 32}])
     );
     let blocks: Vec<&Value> = report["contracts"]
         .as_array()
