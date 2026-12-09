@@ -6665,10 +6665,10 @@ impl<'a> Extractor<'a> {
     /// in the edge's source block, through any number of phis, each value from each block once.
     /// A phi the function stores somewhere (`kept`) is one value, as the origin walk takes it:
     /// held state whichever value it is, which a way from an incoming parameter would not say.
-    /// Empty unless the values fall into more than one group and one group has a test; a value
+    /// Empty unless the values fall into more than one group and one group has a test. A value
     /// returned under more than [`crate::MAX_GIVEN_TESTS`] tests is grouped by the outermost
-    /// ones ([`LocalGuards::outer_param_facts_at`]), and past [`MAX_RETURN_WAYS`] groups,
-    /// or past the walk's budget, there are no ways.
+    /// ones ([`LocalGuards::outer_param_facts_at`]). Past [`MAX_RETURN_WAYS`] groups, or past
+    /// the walk's budget, there are no ways.
     fn returned_by_tests(
         &self,
         returned: &[(VarId, BlockId)],
