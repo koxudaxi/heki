@@ -21,9 +21,8 @@ use heki_rules::{
     ProjectLayout, ProjectShared, RuleSelection, RunTexts, SNAPSHOT_FILE, SelectionError,
     SentinelTestKey, SnapshotError, StaleWriteKey, SummarySnapshot, chain_facts, check_project,
     circular_failure_files, deep_copy_files, dependency_report_files, development_import_files,
-    example_digest,
-    example_digests, family_readers, import_cycle_files, kept_removals_in, lazy_setup_files,
-    sentinel_tests_in, stale_writes_by_file,
+    example_digest, example_digests, family_readers, import_cycle_files, kept_removals_in,
+    lazy_setup_files, sentinel_tests_in, stale_writes_by_file,
 };
 use rayon::prelude::*;
 use rustc_hash::{FxHashMap, FxHashSet};

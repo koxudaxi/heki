@@ -16918,9 +16918,12 @@ fn lsp_diagnostics_equal_a_full_check_through_application_module_names() {
     let config = "[tool.heki.lint]\nselect = [\"IMP102\"]\n";
     let s = Session::start_with("lsp_oracle_application_names", config, files, false);
     let steps = [
-        Step::new("the package's modules import each other by relative names", Vec::new())
-            .present(&[("pkg/b.py", "IMP102")])
-            .leaves_open("pkg/b.py", &[NOT_SPELLED]),
+        Step::new(
+            "the package's modules import each other by relative names",
+            Vec::new(),
+        )
+        .present(&[("pkg/b.py", "IMP102")])
+        .leaves_open("pkg/b.py", &[NOT_SPELLED]),
         Step::new(
             "a script imports the package by its name",
             vec![Action::Create("main.py", "from pkg import a\n".to_owned())],
@@ -16935,13 +16938,10 @@ fn lsp_diagnostics_equal_a_full_check_through_application_module_names() {
         .present(&[("pkg/b.py", "IMP102")])
         .leaves_open("pkg/b.py", &[NOT_SPELLED])
         .checks_again(&["pkg/b.py"]),
-        Step::new(
-            "that script is deleted",
-            vec![Action::Delete("pkg/run.py")],
-        )
-        .present(&[("pkg/b.py", "IMP102")])
-        .leaves_open("pkg/b.py", &[])
-        .checks_again(&["pkg/b.py"]),
+        Step::new("that script is deleted", vec![Action::Delete("pkg/run.py")])
+            .present(&[("pkg/b.py", "IMP102")])
+            .leaves_open("pkg/b.py", &[])
+            .checks_again(&["pkg/b.py"]),
         Step::new(
             "the script importing the package is deleted",
             vec![Action::Delete("main.py")],
