@@ -2914,13 +2914,14 @@ heki reports: `Subscriptions._cycle` suspends at a `yield` while iterating `self
 | [`MUT107`](https://heki.koxudaxi.dev/rules/hash-attr-mutation/) | a method other than an initializer that changes an attribute the class's `__hash__` reads | heuristic, opt-in |
 | [`MUT120`](https://heki.koxudaxi.dev/rules/readonly-view-mutation/) | a change of a value held through a read-only view (a protocol of properties without setters) that a type checker does not see | heuristic, experimental, opt-in |
 | [`MUT112`](https://heki.koxudaxi.dev/rules/conditional-ownership-mutation/) | an in-place change of a value that is new on one path and borrowed state on another, and `raise X from Y` where `X` is a new object on one path and the exception an `except ... as e` clause caught on another: there the raise replaces the cause of the caught exception | heuristic, experimental, opt-in |
-| [`MUT101`](https://heki.koxudaxi.dev/rules/cached-property-stale-mutation/), [`MUT111`](https://heki.koxudaxi.dev/rules/cached-property-stale-read/) | an attribute that a `@cached_property` reads, changed without invalidating the cache, and a read of such a stale property | exact, experimental, opt-in |
+| [`MUT101`](https://heki.koxudaxi.dev/rules/cached-property-stale-mutation/) | an attribute that a `@cached_property` reads, changed without invalidating the cache | exact, opt-in |
+| [`MUT111`](https://heki.koxudaxi.dev/rules/cached-property-stale-read/) | a read of a `@cached_property` that such a change leaves stale | exact, experimental, opt-in |
 
 `MUT112` takes a parameter the caller hands on as itself to be of the class its annotation names, unless the annotation allows `None` (also through a nullable type alias or a renamed `Optional`), and an `isinstance` test of a container ABC to hold for a container of its family (`isinstance(x, Mapping)` for a `dict`): a callee that copies a `Mapping` and returns anything else as it is returns a new object for a `dict` parameter. It does not report a value whose only borrowed state is a parameter the function has already changed in place itself on every path to the change, as the function changes the caller's object on purpose. `MUT120` reports a change of the container a property returns only when the property is annotated with a read-only container type (`Sequence`, `Mapping`, `AbstractSet`) and a helper that does not see the view's type makes the change: a property annotated with a mutable container type hands out a container meant to be changed. Tier: heuristic, experimental, opt-in.
 
 A write is a plain store, one premise of an exact `MUT101` or `MUT111` report, only when every base of the class is a project class, a plain one, or a library base the ecosystem catalog lists as keeping what its subclasses' code stores in the instance. Django's `models.Model` is one: neither it nor its metaclass defines attribute hooks, so a write of an attribute a model's code sets (in `__init__` or a method) is a plain store, and a stale `@cached_property` over it is an exact report once the rules are switched on. A class-body field (`expires = models.DateTimeField()`, which Django replaces with a descriptor) and `pk` (a property of `Model`) keep the report heuristic.
 
-A `__setattr__` or `__delattr__` bound on a class after its body drops the writes of that class and its subclasses only, in `MUT101` and `MUT111`: a store through the class object (`Parser.__setattr__ = hook`, `setattr(Parser, name, hook)`, `cls` in a class method or an `__init_subclass__`), or through a parameter of a function that a class decorator of the class names or that a call of the project hands the class (`install(Parser)`). Every such store keeps the reports of the other classes, heuristic, as code outside the project may hand the parameter any class. A store in a test module, or through a parameter only test modules hand a class, counts only for the writes of test modules. `heki check` prints a note for each store that drops reports, naming the classes and the place, one for the classes whose writes every module sees hooked and one for those only test modules see hooked, and `heki assumptions` lists every such store. Tier: exact, experimental, opt-in; the reports such a store keeps are heuristic.
+A `__setattr__` or `__delattr__` bound on a class after its body drops the writes of that class and its subclasses only, in `MUT101` and `MUT111`: a store through the class object (`Parser.__setattr__ = hook`, `setattr(Parser, name, hook)`, `cls` in a class method or an `__init_subclass__`), or through a parameter of a function that a class decorator of the class names or that a call of the project hands the class (`install(Parser)`). Every such store keeps the reports of the other classes, heuristic, as code outside the project may hand the parameter any class. A store in a test module, or through a parameter only test modules hand a class, counts only for the writes of test modules. `heki check` prints a note for each store that drops reports, naming the classes and the place, one for the classes whose writes every module sees hooked and one for those only test modules see hooked, and `heki assumptions` lists every such store. Tier: exact and opt-in, and `MUT111` is experimental. The reports such a store keeps are heuristic.
 
 A cached value that holds the attribute's object itself sees the changes made to it in place, so `MUT101` and `MUT111` do not report them: the getter returns the object, puts it into a display or container it returns, or hands it to the construction of a project class whose own `__init__` only stores it (`AdjView(self._adj)`). More than ten `MUT111` readers of one property after the same writes are shown as one report with a count.
 
@@ -7026,6 +7027,9 @@ other rules are listed with the reason they stay out:
 - slower code, and bugs that are rarely harmful, are worth reading but not worth failing a run
   for;
 - a bug rule whose harm is not assessed yet is listed "for review" and never enabled;
+- an exact rule that is opt-in for its share of real harm (`MUT101`) is listed "for review" too:
+  few of its exact reports, which fail a run once it is selected, were of real harm, and its
+  published measurement covers only its heuristic reports;
 - experimental rules are listed apart, under "Optional", and never enabled;
 - a rule the configuration ignores stays ignored;
 - `MUT103` compares with a summary snapshot you save with `heki snapshot --write`;
@@ -7245,7 +7249,7 @@ Rules to turn on
   MUT106        1      -  bug          87% (62-96%), n=15, 2026-12-04    27%        yes
   OPT110        1      0  slowdown     100% (93-100%), n=50, 2026-12-04  32%        no: slower code, not a bug
   see the 2 report(s): heki check app --extend-select MUT106,OPT110
-  No reports here: 38 rule(s); exact: EFF105, OPT103, OPT111, OPT120, OPT121, OPT130; experimental and exact: MUT101, MUT111; heki recommend --all names the 30 heuristic one(s)
+  No reports here: 38 rule(s); exact: EFF105, MUT101, OPT103, OPT111, OPT120, OPT121, OPT130; experimental and exact: MUT111; heki recommend --all names the 30 heuristic one(s)
 
 Rules the code already follows (contract candidates)
   None here.
@@ -8358,7 +8362,7 @@ Shared state written behind its owner's back: stale caches, write-ownership cont
 
 | Code | Name | Message | |
 | ---- | ---- | ------- | ------: |
-| MUT101 | [cached-property-stale-mutation](https://heki.koxudaxi.dev/rules/cached-property-stale-mutation/) | Mutating an attribute read by `@cached_property` without invalidating the cache. | 🔌 🧪 |
+| MUT101 | [cached-property-stale-mutation](https://heki.koxudaxi.dev/rules/cached-property-stale-mutation/) | Mutating an attribute read by `@cached_property` without invalidating the cache. | 🔌 |
 | MUT103 | [summary-effect-regression](https://heki.koxudaxi.dev/rules/summary-effect-regression/) | Interprocedural mutation/escape/effect regression against saved summary snapshot. | ≈ 🔌 |
 | MUT106 | [iterator-double-consumption](https://heki.koxudaxi.dev/rules/iterator-double-consumption/) | Consuming a single-pass iterator or generator a second time (the second pass sees no items). | ≈ 🔌 |
 | MUT107 | [hash-attr-mutation](https://heki.koxudaxi.dev/rules/hash-attr-mutation/) | A method other than the initializers rebinds or changes in place an attribute that the `__hash__` of its instances reads. | ≈ 🔌 |
@@ -9570,7 +9574,6 @@ heki is pre-1.0, and any release can change what it reports, its options, and it
 | `rule.IMP202` | rule | [`IMP202`](https://heki.koxudaxi.dev/rules/unresolved-guarded-import/) | 0.2.7 | - |
 | `rule.IMP301` | rule | [`IMP301`](https://heki.koxudaxi.dev/rules/development-dependency-at-import-time/) | 0.3.0 | - |
 | `rule.IMP302` | rule | [`IMP302`](https://heki.koxudaxi.dev/rules/optional-dependency-at-import-time/) | 0.3.0 | - |
-| `rule.MUT101` | rule | [`MUT101`](https://heki.koxudaxi.dev/rules/cached-property-stale-mutation/) | 0.1.0 | - |
 | `rule.MUT111` | rule | [`MUT111`](https://heki.koxudaxi.dev/rules/cached-property-stale-read/) | 0.1.1 | - |
 | `rule.MUT112` | rule | [`MUT112`](https://heki.koxudaxi.dev/rules/conditional-ownership-mutation/) | 0.2.0 | - |
 | `rule.MUT113` | rule | [`MUT113`](https://heki.koxudaxi.dev/rules/iterated-container-mutation/) | 0.2.0 | - |
@@ -9705,21 +9708,13 @@ It is new: every report rests on established premises only, but its reports are 
 
 It is new: every report rests on established premises only, but its reports are heuristic until a review of its reports on real code bases certifies its claim, and which distributions provide a module and which modules are base modules can still change.
 
-## `rule.MUT101`
-
-- **Kind:** rule
-- **Target:** [`MUT101`](https://heki.koxudaxi.dev/rules/cached-property-stale-mutation/)
-- **Since:** 0.1.0
-
-Its precision outside a few code bases is still low.
-
 ## `rule.MUT111`
 
 - **Kind:** rule
 - **Target:** [`MUT111`](https://heki.koxudaxi.dev/rules/cached-property-stale-read/)
 - **Since:** 0.1.1
 
-It reports the readers of the stale writes `MUT101` finds, so it shares `MUT101`'s precision.
+Its heuristic reports, which it shows as warnings once selected, are right about the code in only about half of a measured sample.
 
 ## `rule.MUT112`
 
@@ -10310,7 +10305,7 @@ before reports reaching one waiting call are folded together.
 | `DATA101` | 0.2.0 | 6 / 0 | 0 / 0 | - |
 | `MUT110` | 0.2.0 | 5 / 0 | 2 / 0 | - |
 | `MUT114` | 0.2.0 | 5 / 0 | 5 / 0 | - |
-| `MUT101` | 0.2.4 (experimental) | 26 / 0 | 1 / 0 | - |
+| `MUT101` | 0.2.4 | 26 / 0 | 1 / 0 | - |
 | `MUT111` | 0.2.4 (experimental) | 60 / 0 | 2 / 0 | - |
 | `MUT119` | 0.2.5 | 23 / 0 | 2 / 0 | - |
 | `EFF109` | 0.10.0 | 6 / 0 | 1 / 0 | 7 |
@@ -10425,7 +10420,7 @@ they were not judged.
 | `EFF117` | heuristic | round 5, 2026-12-04 | 36 | 9 / 9 / 3 / 15 | 58% | 42-73% | 50% |
 | `EFF118` | heuristic | round 5, 2026-12-04 | 11 | 3 / 5 / 2 / 1 | 91% | 62-98% | 73% |
 | `IMP101` | heuristic, experimental | round 5, 2026-12-04 | 50 | 14 / 4 / 31 / 1 | 98% | 90-100% | 36% |
-| `MUT101` | exact, experimental | round 5, 2026-12-04 | 50 | 7 / 3 / 35 / 5 | 90% | 79-96% | 20% |
+| `MUT101` | exact | round 5, 2026-12-04 | 50 | 7 / 3 / 35 / 5 | 90% | 79-96% | 20% |
 | `MUT106` | heuristic | round 5, 2026-12-04 | 15 | 4 / 0 / 9 / 2 | 87% | 62-96% | 27% |
 | `MUT107` | heuristic | round 5, 2026-12-04 | 50 | 10 / 8 / 31 / 1 | 98% | 90-100% | 36% |
 | `MUT108` | heuristic | round 5, 2026-12-04 | 50 | 1 / 0 / 48 / 1 | 98% | 90-100% | 2% |
