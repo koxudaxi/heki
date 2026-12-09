@@ -573,6 +573,64 @@ fn a_setstate_restore_gives_its_class_no_member() {
     assert_eq!(lines(&p), open);
 }
 
+/// A `__getstate__` returning a dict comprehension of the instance's own values under names heki
+/// cannot list, and a `__setstate__` storing each name of the state.
+const LISTED_ATTRS: &str = r#"class Live:
+    __attrs__ = ["_token"]
+
+    def __init__(self) -> None:
+        self._token = 1
+
+    def ping(self) -> int:
+        return self._token
+
+    def __getstate__(self):
+        return {attr: getattr(self, attr, None) for attr in self.__attrs__}
+
+    def __setstate__(self, state):
+        for attr, value in state.items():
+            setattr(self, attr, value)
+"#;
+
+const LISTED_ATTRS_USE: &str = r#"from pkg.live import Live
+
+
+def peek(obj) -> object:
+    return obj._cookies
+
+
+def run() -> object:
+    return peek(Live())
+"#;
+
+/// A comprehension in `__getstate__` reads the instance through a closure cell before Python 3.12
+/// and inline from 3.12 on (PEP 709): the state holds the instance's own values at both targets,
+/// so the restore gives `Live` no member and `_cookies` is no name of it. One storing values
+/// computed otherwise (`getattr` of another object) may give any member at both targets.
+#[test]
+fn a_getstate_comprehension_gives_the_same_state_at_every_target() {
+    let p = Project::new("getstate_comprehension_targets");
+    let config = |version: &str| {
+        format!(
+            "[project]\nname = \"t\"\nrequires-python = \">={version}\"\n\n[tool.heki.lint]\nselect = [\"MUT206\"]\n\n[[tool.heki.read-owners]]\nname = \"live\"\ntargets = [\"pkg.live.Live._*\"]\nforbidden-readers = [\"pkg.c:*\"]\nattribution = \"lexical\"\nunresolved = \"report\"\n"
+        )
+    };
+    p.write("pkg/__init__.py", "")
+        .write("pkg/live.py", LISTED_ATTRS)
+        .write("pkg/c.py", LISTED_ATTRS_USE);
+    for version in ["3.11", "3.12"] {
+        p.write("pyproject.toml", &config(version));
+        let (code, stdout, stderr) = p.check(&["--no-cache"]);
+        assert_eq!(code, 0, "{version}: {stdout}{stderr}");
+    }
+    let foreign = LISTED_ATTRS.replace("getattr(self, attr", "getattr(object(), attr");
+    p.write("pkg/live.py", &foreign);
+    for version in ["3.11", "3.12"] {
+        p.write("pyproject.toml", &config(version));
+        assert_eq!(lines(&p), owned(&[(5, "MUT206")]), "{version}");
+    }
+}
+
 /// A class `__init__` gives every keyword it is passed, also `_debug` and `_other`, through
 /// `setattr(self, name, value)`.
 const OPTIONS: &str = r#"class Options:

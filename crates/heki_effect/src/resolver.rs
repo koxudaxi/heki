@@ -709,15 +709,6 @@ pub enum MergedSetting<'a> {
 }
 
 impl ClassDecl {
-    /// Mark a class whose methods restore its whole state ([`ClassDecl::restores_state`]), and
-    /// its own `__setstate__`, the only method with a state to restore, as restoring it.
-    pub(crate) fn mark_restoring(&mut self) {
-        self.restores_state = true;
-        if let Some(restore) = self.restore_stores.as_mut() {
-            restore.whole_state = true;
-        }
-    }
-
     /// Whether the body binds `model_config` or `Config`: a model's configuration, which may ask
     /// it to validate its fields' defaults (`validate_default`) or the values written to them
     /// (`validate_assignment`).
@@ -1659,10 +1650,11 @@ pub struct RestoreStores {
     /// The attributes the method may store by name in its instance, sorted: `self.x = v`,
     /// `setattr(self, "x", v)`, `self.__dict__["x"] = v`, `self.__dict__.update(x=v)`.
     pub named: Box<[Box<str>]>,
-    /// The method restores names from its state that heki does not list
-    /// ([`ClassDecl::restores_state`]): `self.__dict__.update(state)`, `self.__dict__ = state`,
-    /// `setattr` of each item, or `super().__setstate__(state)`, also through `dict(state)` and
-    /// the state's items.
+    /// The method restores names from its state that heki does not list:
+    /// `self.__dict__.update(state)`, `self.__dict__ = state`, `setattr` of each item, or
+    /// `super().__setstate__(state)`, also through `dict(state)` and the state's items. It holds
+    /// also where the class's code stores other names heki cannot read, which leaves
+    /// [`ClassDecl::restores_state`] false.
     pub whole_state: bool,
     /// The method may run an `__init__` on its instance: `self.__init__(...)`,
     /// `super().__init__(...)`, `Cls.__init__(self, ...)`.
