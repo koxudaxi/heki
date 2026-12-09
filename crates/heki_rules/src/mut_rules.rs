@@ -959,6 +959,7 @@ pub use allowed_examples::{EXAMPLE_RULES, ExampleOwners, example_digest, example
 use guarded_by::{HeldLocks, LockSpec};
 pub(crate) use guarded_by::{guards_reads, guards_writes};
 pub(crate) use held_by_callers::{CALLER_DEPTH, HeldLock, LockedCall, every_call_holds};
+pub(crate) use stale_reads::MethodsRun;
 pub use kept_values::{kept_removals_in, lazy_setup_files};
 pub(crate) use lost_changes::mut119;
 pub(crate) use sentinel_copies::mut118;

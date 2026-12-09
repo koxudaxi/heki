@@ -26,7 +26,7 @@
 //! has at most one live thread for the state ([`GuardedView::single`]), and only where one can
 //! lose the other's update ([`guarded::may_lose_update`]).
 
-use crate::mut_rules::{CALLER_DEPTH, HeldLock, LockedCall, every_call_holds};
+use crate::mut_rules::{CALLER_DEPTH, HeldLock, LockedCall, MethodsRun, every_call_holds};
 use crate::{CheckContext, ModuleUnit, SitesBySpan, project};
 use heki_diagnostics::Diagnostic;
 use heki_effect::Runner;
@@ -1182,7 +1182,11 @@ pub(super) fn run(
                             .is_none_or(|after| after.after(w.at.0, w.at.1))
                 };
                 let guards: Vec<_> = (guards.into_iter())
-                    .filter(|g| on_thread(g) && !before_start(g))
+                    .filter(|g| {
+                        on_thread(g)
+                            && one_instance_runs_both(cx, (&key, &w.state), (&g.1.writer, g.0))
+                            && !before_start(g)
+                    })
                     .collect();
                 (!guards.is_empty()).then_some((w, guards))
             })
@@ -1211,6 +1215,28 @@ pub(super) fn run(
             }
         }
     }
+}
+
+/// Whether the writes of `f` (of `a`) and of `g` (of `b`) can meet on one object: always for a
+/// global or a piece of process state, and for attributes of instances of a class and a class
+/// derived from it, where an instance of the derived class or of a project subclass of it runs
+/// both functions ([`MethodsRun::may_run`]). A method a subclass replaces without calling it
+/// through `super()` does not run on that subclass's instances.
+fn one_instance_runs_both(
+    cx: &CheckContext<'_>,
+    (f, a): (&FuncKey, &StateKey),
+    (g, b): (&FuncKey, &StateKey),
+) -> bool {
+    let (StateKey::Attr { class: a, .. }, StateKey::Attr { class: b, .. }) = (a, b) else {
+        return true;
+    };
+    let derived = if cx.decls.mro_of(b).contains(a) { b } else { a };
+    std::iter::once(derived.clone())
+        .chain(cx.decls.subclasses_of(derived, Asker::Production))
+        .any(|c| {
+            let runs = MethodsRun::of(cx.decls, &c);
+            runs.may_run(cx.index, f) && runs.may_run(cx.index, g)
+        })
 }
 
 /// The points of `f` after a thread it or a scope nested in it starts: after an instruction

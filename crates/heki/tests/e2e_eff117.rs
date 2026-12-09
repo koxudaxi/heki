@@ -1250,7 +1250,7 @@ fn a_process_pool_runs_no_thread_entry() {
 
 /// Functions handed to a process (a `multiprocessing.Process` target, a process pool's `submit`,
 /// `map` and `run_in_executor`), a helper only one of them calls, and one also called here, beside
-/// a thread writing the same state holding the lock; a child writing holding it beside a thread
+/// a thread writing the same state holding the lock. A child writes holding it beside a thread
 /// writing without it.
 const CHILDREN: &str = r#"import asyncio
 import multiprocessing
@@ -1340,6 +1340,85 @@ fn a_function_handed_to_a_process_meets_no_write_of_the_parent() {
         )],
         "{diags:#?}"
     );
+}
+
+/// Two claims whose heartbeat thread runs the subclass's `command`, writing `held` holding its
+/// lock: `LockedClaim` replaces `release` without calling it, `SuperLease` calls it through
+/// `super()`.
+const CLAIMS: &str = r#"import threading
+
+
+class Claim:
+    def __init__(self) -> None:
+        self.held = False
+
+    def start(self) -> None:
+        def renew() -> None:
+            self.command()
+
+        threading.Thread(target=renew, daemon=True).start()
+
+    def command(self) -> int:
+        return 0
+
+    def release(self) -> None:
+        self.held = False
+
+
+class LockedClaim(Claim):
+    def __init__(self) -> None:
+        super().__init__()
+        self._lock = threading.Lock()
+
+    def command(self) -> int:
+        with self._lock:
+            self.held = True
+        return 0
+
+    def release(self) -> None:
+        with self._lock:
+            self.held = False
+
+
+class Lease:
+    def __init__(self) -> None:
+        self.held = False
+
+    def start(self) -> None:
+        def renew() -> None:
+            self.command()
+
+        threading.Thread(target=renew, daemon=True).start()
+
+    def command(self) -> int:
+        return 0
+
+    def release(self) -> None:
+        self.held = False
+
+
+class SuperLease(Lease):
+    def __init__(self) -> None:
+        super().__init__()
+        self._lock = threading.Lock()
+
+    def command(self) -> int:
+        with self._lock:
+            self.held = True
+        return 0
+
+    def release(self) -> None:
+        super().release()
+"#;
+
+#[test]
+fn a_base_method_a_subclass_replaces_meets_no_write_of_that_subclass() {
+    let p = Project::new("eff117_replaced_methods");
+    p.write("pkg/__init__.py", "")
+        .write("pkg/claims.py", CLAIMS);
+    let diags = diagnostics(&p, SELECT);
+    let reported: Vec<(u64, String)> = (found(&diags).into_iter()).map(|f| (f.1, f.2)).collect();
+    assert_eq!(reported, vec![(50, "Lease.release".to_owned())], "{diags:#?}");
 }
 
 /// A base class whose methods write a timer, a subclass calling them holding its lock and

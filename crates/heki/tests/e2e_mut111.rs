@@ -260,6 +260,60 @@ fn mut111_follows_the_writers_an_instance_runs() {
     );
 }
 
+/// `Chain` replaces `Signature.apply` without calling it and reaches `Signature.freeze` through
+/// `super()`, and rebinds what `type` reads.
+const SIGNATURES: &str = r#"from functools import cached_property
+
+
+class Signature:
+    def __init__(self, tasks: list[int]) -> None:
+        self.tasks = tasks
+
+    @cached_property
+    def type(self) -> int:
+        return len(self.tasks)
+
+    def apply(self) -> int:
+        return self.type
+
+    def freeze(self) -> int:
+        return self.type
+
+
+class Chain(Signature):
+    def apply(self) -> int:
+        return 0
+
+    def freeze(self) -> int:
+        return super().freeze()
+
+    def unroll(self) -> None:
+        self.tasks = list(reversed(self.tasks))
+
+
+def describe(sig: Signature) -> int:
+    return sig.type
+"#;
+
+#[test]
+fn a_read_of_self_in_a_method_is_one_of_the_instances_running_it() {
+    let p = Project::new("mut111_replaced_readers");
+    p.write("pkg/__init__.py", "")
+        .write("pkg/canvas.py", SIGNATURES);
+    let diags = diagnostics(&p, &["--extend-select", "MUT111"]);
+    let m = "pkg/canvas.py";
+    // A `Chain` never runs `Signature.apply`, and runs `Signature.freeze` through `super()`. A
+    // `Signature` parameter may be a `Chain`.
+    assert_eq!(
+        reads(&diags),
+        vec![
+            d(m, 16, "Signature.freeze", "Signature.type"),
+            d(m, 31, "describe", "Signature.type"),
+        ],
+        "{diags:#?}"
+    );
+}
+
 /// Production classes: `Model`'s writers run on a test subclass with a cached property and on a
 /// production one, `Keyed.bump` on a test subclass whose `__hash__` reads `key`.
 const PRODUCTION_FAMILY: &str = r#"from functools import cached_property
