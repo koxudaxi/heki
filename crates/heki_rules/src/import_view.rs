@@ -171,7 +171,7 @@ pub fn imports_report(indexed: &Indexed, query: &str) -> Result<ImportsReport, I
             };
             ModuleReport {
                 module: file.module_name.clone(),
-                kind: code_kind(&rel, &file.module_name, &env.layout, &env.cfg),
+                kind: code_kind(&rel, &file.module_name, &env.layout, &env.cfg, &decls),
                 path: rel,
                 imports,
                 loads,

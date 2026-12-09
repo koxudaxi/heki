@@ -32,7 +32,7 @@ Record today's findings, so that only new ones fail, and commit `heki-baseline.t
 configuration, the hook, and the CI step:
 
 ```console
-$ uvx heki==0.25.0 check --baseline heki-baseline.toml --update-baseline
+$ uvx heki==0.26.0 check --baseline heki-baseline.toml --update-baseline
 ```
 
 ```toml
@@ -45,14 +45,14 @@ baseline = "heki-baseline.toml"
 # .pre-commit-config.yaml
 repos:
   - repo: https://github.com/koxudaxi/heki-pre-commit
-    rev: v0.25.0
+    rev: v0.26.0
     hooks:
       - id: heki   # heki check --touched on the staged files
 ```
 
 ```yaml
 # A step of the CI job, with uv installed
-- run: uvx heki==0.25.0 check
+- run: uvx heki==0.26.0 check
 ```
 
 The hook shows the reports in and through the staged files, and every regression of the
@@ -186,16 +186,18 @@ fail = true
 - `fail = true` makes the reports of that contract fail the run and leaves every other warning
   and heuristic report advisory. `fail-on = "warning"` would fail on all of them, which a project
   that wants that can still set. Record today's findings in the baseline first
-  (`uvx heki==0.25.0 check --update-baseline`), so that only new ones fail.
+  (`uvx heki==0.26.0 check --update-baseline`), so that only new ones fail.
 - The `message` is the help of every report of the contract: write it as an instruction.
 - A baseline does not stop a new `# heki: ignore[...]`, `# noqa`, or `# type: ignore` from hiding
   a report. The `lint.inline-suppressions` table makes a new suppression comment fail the run, a
   linter's, a type checker's, or coverage's as well as heki's, except where its `allow` tables
   allow it ([Denying inline suppressions](configuration.md#denying-inline-suppressions)). The
   baseline records the comments the code has today, by their text and scope, so a comment that
-  takes the place of a recorded one with the same text in the same function passes. To catch
-  what such a comment hides, compare the `--report-suppressed` files of the pull request and its
-  base ([Auditing inline suppressions](#auditing-inline-suppressions)). `CODEOWNERS` covers the
+  takes the place of a recorded one with the same text in the same function passes. The
+  `--report-suppressed` files of the pull request and its base show the heki reports such a
+  comment hides ([Auditing inline suppressions](#auditing-inline-suppressions)). What a linter's
+  or a type checker's comment hides is no heki report, so review such a comment that moved in the
+  diff. `CODEOWNERS` covers the
   contract and baseline files, and so the comments the walls allow.
 - For Claude Code, add the [Stop hook](coding-agents.md#a-stop-hook-for-claude-code): it runs
   `heki check`, with the baseline `heki.toml` names, when the agent is about to end its turn,
@@ -224,7 +226,7 @@ fail = true
 ```
 
 ```console
-$ uvx heki==0.25.0 check --update-baseline   # record the calls that exist today
+$ uvx heki==0.26.0 check --update-baseline   # record the calls that exist today
 ```
 
 - `allowed-callers = []` lets no function call the targets. A target can be a function of the project
@@ -628,7 +630,7 @@ file is left, and the run says how many were.
 # .pre-commit-config.yaml
 repos:
   - repo: https://github.com/koxudaxi/heki-pre-commit
-    rev: v0.25.0
+    rev: v0.26.0
     hooks:
       - id: heki
 ```
@@ -649,7 +651,7 @@ A local hook can run any version of the PyPI wheel, also without a compile or a 
         hooks:
           - id: heki
             name: heki
-            entry: uvx heki==0.25.0 check --touched
+            entry: uvx heki==0.26.0 check --touched
             language: system   # needs uv on PATH
             types_or: [python, pyi, toml]
             files: '\.(py|pyi|toml)$'
@@ -669,7 +671,7 @@ A local hook can run any version of the PyPI wheel, also without a compile or a 
             name: heki
             entry: heki check --touched
             language: python
-            additional_dependencies: [heki==0.25.0]
+            additional_dependencies: [heki==0.26.0]
             types_or: [python, pyi, toml]
             files: '\.(py|pyi|toml)$'
             pass_filenames: true
@@ -715,14 +717,14 @@ the run now.
 === "GitHub Actions annotations"
 
     ```yaml
-    - run: uvx heki==0.25.0 check --output-format github
+    - run: uvx heki==0.26.0 check --output-format github
     ```
 
 === "Code scanning (SARIF)"
 
     ```yaml
     # The job needs `permissions: security-events: write`.
-    - run: uvx heki==0.25.0 check --output-format sarif > heki.sarif
+    - run: uvx heki==0.26.0 check --output-format sarif > heki.sarif
     - uses: github/codeql-action/upload-sarif@v4
       if: always()
       with:
@@ -757,7 +759,7 @@ On a pull request, a project with old findings can report only what the change t
 pre-commit hook does (the checkout needs `fetch-depth: 0` for the base branch):
 
 ```yaml
-- run: git diff -z --name-only --diff-filter=d "origin/$BASE...HEAD" -- '*.py' '*.pyi' '*.toml' ':(glob)**/.hekiignore' ':(glob)**/.gitignore' ':(glob)**/.ignore' | xargs -0 -r uvx heki==0.25.0 check --touched
+- run: git diff -z --name-only --diff-filter=d "origin/$BASE...HEAD" -- '*.py' '*.pyi' '*.toml' ':(glob)**/.hekiignore' ':(glob)**/.gitignore' ':(glob)**/.ignore' | xargs -0 -r uvx heki==0.26.0 check --touched
   env:
     BASE: ${{ github.base_ref }}
 ```
@@ -775,7 +777,7 @@ excluded, or it has none) is named and stopped the same way.
 
 A deleted path has nothing to touch: `--touched` names it in a warning and shows nothing for it,
 though deleting a configuration file, a stub, or a module can change reports elsewhere. A pull
-request that deletes one should run the whole project (`uvx heki==0.25.0 check`). With
+request that deletes one should run the whole project (`uvx heki==0.26.0 check`). With
 `--no-renames`, a renamed file counts as the deletion of its old path, and the list is kept in a
 variable before it is tested, so the test holds under `set -o pipefail` too:
 
@@ -783,9 +785,9 @@ variable before it is tested, so the test holds under `set -o pipefail` too:
 - run: |
     deleted=$(git diff --name-only --no-renames --diff-filter=D "origin/$BASE...HEAD" -- '*.py' '*.pyi' '*.toml' ':(glob)**/.hekiignore' ':(glob)**/.gitignore' ':(glob)**/.ignore')
     if [ -n "$deleted" ]; then
-      uvx heki==0.25.0 check
+      uvx heki==0.26.0 check
     else
-      git diff -z --name-only --diff-filter=d "origin/$BASE...HEAD" -- '*.py' '*.pyi' '*.toml' ':(glob)**/.hekiignore' ':(glob)**/.gitignore' ':(glob)**/.ignore' | xargs -0 -r uvx heki==0.25.0 check --touched
+      git diff -z --name-only --diff-filter=d "origin/$BASE...HEAD" -- '*.py' '*.pyi' '*.toml' ':(glob)**/.hekiignore' ':(glob)**/.gitignore' ':(glob)**/.ignore' | xargs -0 -r uvx heki==0.26.0 check --touched
     fi
   env:
     BASE: ${{ github.base_ref }}
@@ -820,7 +822,9 @@ makes each such comment a report of its own, for a project that keeps every exce
 baseline. Its table form, with `deny`, makes a new suppression comment fail the run, other tools'
 comments included, where no `allow` table allows it. A baseline that records the comments keeps
 one entry per text and scope, so a comment that replaces a recorded one with the same text in the
-same function, on another call, does not fail: the reports the comments hide tell it.
+same function, on another call, does not fail: the heki reports the comments hide tell it. What
+another tool's comment hides is that tool's report, which no heki file lists, so such a comment
+that moved shows only in the diff.
 `--report-suppressed <PATH>` writes the reports that inline suppressions hid to a JSON file, next
 to any `--output-format`:
 

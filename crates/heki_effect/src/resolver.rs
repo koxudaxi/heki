@@ -388,6 +388,53 @@ pub struct ModuleLayout {
     /// files the distribution ships besides the packages heki knows
     /// ([`crate::code_kind::code_kind`]).
     pub build_script: bool,
+    /// What decides the files the project's distribution ships, as far as heki reads it.
+    pub distribution: Distribution,
+}
+
+/// What decides the files the project's distribution ships, as far as heki reads it
+/// ([`ModuleLayout::distribution`]).
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub enum Distribution {
+    /// A build heki reads: setuptools (also when no backend is named), Hatch, uv or Flit,
+    /// without a setting heki does not read.
+    #[default]
+    Read,
+    /// No packaging metadata: no `pyproject.toml` with a `[build-system]` or `[project]` table,
+    /// no `setup.py`, and no `setup.cfg` that configures setuptools. Nothing says the project
+    /// is a distribution that ships its files.
+    Undeclared,
+    /// What heki does not read decides them, named here: a backend other than those, a setting
+    /// of one that adds or renames files, a `setup.cfg` setuptools reads, or a `setup.py`.
+    Unread(String),
+}
+
+impl Distribution {
+    /// The distribution of the project at `root`, as its `pyproject.toml` describes the build
+    /// (`build`), with the build files at the root (`is_file`): a `setup.py`, and a `setup.cfg`
+    /// that configures setuptools ([`heki_env::setup_cfg_builds`]).
+    fn detect(
+        root: &Path,
+        build: Option<&heki_env::Build>,
+        is_file: &dyn Fn(&Path) -> bool,
+    ) -> Self {
+        let setup_cfg = root.join("setup.cfg");
+        let configures = || {
+            is_file(&setup_cfg)
+                && std::fs::read_to_string(&setup_cfg)
+                    .is_ok_and(|text| heki_env::setup_cfg_builds(&text))
+        };
+        match build.filter(|b| b.declares) {
+            Some(heki_env::Build {
+                unread: Some(what), ..
+            }) => Self::Unread(what.clone()),
+            _ if is_file(&root.join("setup.py")) => Self::Unread("`setup.py`".to_owned()),
+            Some(b) if b.setuptools && configures() => Self::Unread("`setup.cfg`".to_owned()),
+            Some(_) => Self::Read,
+            None if configures() => Self::Unread("`setup.cfg`".to_owned()),
+            None => Self::Undeclared,
+        }
+    }
 }
 
 impl ModuleLayout {
@@ -429,6 +476,7 @@ impl ModuleLayout {
                 && member_packages.is_empty()
                 && is_file(&root.join("__init__.py")),
             build_script: is_file(&root.join("setup.py")),
+            distribution: Distribution::detect(root, cfg.build.as_ref(), &is_file),
             source_roots,
             member_packages,
         }
