@@ -910,7 +910,13 @@ is that base's API, which any object may have: with `targets = ["Context._*"]` a
 `ctx._secret()` is when `Context` defines `_secret`.
 
 - A class whose module stores attributes heki cannot name (`setattr(self, name, v)`), or on
-  whose instances the code writes names computed at run time, may have any name.
+  whose instances the code writes names computed at run time, also has there only the names it
+  has from project code. Another name of the glob's form, one only data gives an instance, is
+  matched for a read or a call (`MUT206`, `MUT207`) only where a path of project callers binds
+  the object to an instance of the class: with `targets = ["Options._[!_]*"]`, `peek(make())`
+  with `make() -> Options` makes the untyped `obj._debug` in `peek` a read of the target. A write
+  of such a name is `MUT201`'s at that caller, and a write of a name computed at run time on an
+  `Options` (`setattr(options, name, v)`) is reported where it is written.
 - `_*` matches the dunder names a class has too (`__iter__`, `__len__`), which any object may
   have. `_[!_]*` names only the private ones, an `_` and a character other than `_` first: a name
   written `__name` in a class body is held as `_Class__name`, which it matches.

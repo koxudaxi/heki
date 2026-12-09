@@ -1188,18 +1188,21 @@ impl ContractTarget {
 
     /// Whether a write heki cannot tie to a class may write the target (`MUT205`, an effect
     /// boundary's `unresolved-writes`): an attribute named like it on an object of unknown
-    /// class ([`Self::matches_on_unknown`], `family_has` telling whether the target's class
-    /// family has a member), an attribute named at run time on an instance of its class family
-    /// or on any object, or, for an items target, an item changed on an object of unknown
-    /// class. Writing an attribute never stores an item, and changing an item writes no
-    /// attribute.
+    /// class ([`Self::matches_on_unknown`], `family` telling what the target's class family has
+    /// of a name), an attribute named at run time on an instance of its class family or on any
+    /// object, or, for an items target, an item changed on an object of unknown class. Writing
+    /// an attribute never stores an item, and changing an item writes no attribute. A name the
+    /// family only may hold ([`Membership::May`]) is a new attribute of an object of unknown
+    /// class, and `MUT201` reports a caller handing the write an instance of the family.
     pub(crate) fn may_write_unresolved(
         &self,
         what: &Unresolved,
-        family_has: impl FnOnce(&str) -> bool,
+        family: impl FnOnce(&str) -> Membership,
     ) -> bool {
         match what {
-            Unresolved::Receiver(attr) => self.matches_on_unknown(attr, || family_has(attr)),
+            Unresolved::Receiver(attr) => {
+                self.matches_on_unknown(attr, || family(attr)) == Membership::Has
+            }
             Unresolved::Name(class) | Unresolved::Existing(class) => {
                 !self.names_items() && self.classes.contains(class)
             }
@@ -1265,11 +1268,17 @@ impl ContractTarget {
         }
     }
 
-    /// Whether an access of `attr` on an object of unknown class may be one of the target
-    /// ([`MemberPattern::matches_on_unknown`], the target's class family having the names
-    /// `family` gives).
-    pub(crate) fn matches_on_unknown(&self, attr: &str, family: impl FnOnce() -> bool) -> bool {
-        (self.attr.as_ref()).is_some_and(|pattern| pattern.matches_on_unknown(attr, family))
+    /// What an access of `attr` on an object of unknown class is of the target
+    /// ([`MemberPattern::matches_on_unknown`], `family` telling what the target's class family
+    /// has of `attr`).
+    pub(crate) fn matches_on_unknown(
+        &self,
+        attr: &str,
+        family: impl FnOnce() -> Membership,
+    ) -> Membership {
+        (self.attr.as_ref()).map_or(Membership::Lacks, |pattern| {
+            pattern.matches_on_unknown(attr, family)
+        })
     }
 
     /// Whether a namespace target names names of the project module `module` (fqn).
@@ -1445,13 +1454,21 @@ impl MemberPattern {
             })
     }
 
-    /// Whether an access of `attr` on an object of unknown class may be one of the member: the
-    /// pattern matches it, and a glob also needs some class it is a member of to have `attr`
+    /// What an access of `attr` on an object of unknown class is of the member: none unless the
+    /// pattern matches it, and for a glob, what the classes it is a member of have of `attr`
     /// from project code (`family`, [`ClassMembers`]). A glob is a rule about the members the
     /// project gives its classes: a name only a base outside the project gives them (`_replace`
     /// of a `NamedTuple`) is that base's API, which any object may have too.
-    pub(crate) fn matches_on_unknown(&self, attr: &str, family: impl FnOnce() -> bool) -> bool {
-        self.matches(attr) && (self.pattern.name().glob().is_none() || family())
+    pub(crate) fn matches_on_unknown(
+        &self,
+        attr: &str,
+        family: impl FnOnce() -> Membership,
+    ) -> Membership {
+        match (self.matches(attr), self.pattern.name().glob()) {
+            (false, _) => Membership::Lacks,
+            (true, None) => Membership::Has,
+            (true, Some(_)) => family(),
+        }
     }
 
     /// Whether the text names no class holding the member (`reset`, `*_helper`): the member
@@ -1574,10 +1591,10 @@ pub fn reads_class_members(config: &HekiConfig) -> bool {
 /// matches on an object of unknown class ([`MemberPattern::matches_on_unknown`]): the names a
 /// class declares ([`ProjectDecls::declared_names`]) and those the code writes on objects typed
 /// with it, its project bases' too. A class whose module stores names heki cannot tell, or on
-/// whose instances the code writes names computed at run time, may have any member. A name
-/// written on an object of unknown class, named or computed at run time, gives no class a
-/// member: the object may be one no project class makes (a mock, a fake, another library's
-/// object).
+/// whose instances the code writes names computed at run time, may have any member, which only
+/// an object known to be its instance holds ([`Membership::May`]). A name written on an object
+/// of unknown class, named or computed at run time, gives no class a member: the object may be
+/// one no project class makes (a mock, a fake, another library's object).
 pub(crate) struct ClassMembers<'a> {
     /// The attributes and constant `__dict__` keys the code writes on objects typed with each
     /// class (fqn).
@@ -1649,17 +1666,39 @@ pub(crate) struct FamilyMembers<'a> {
     any: bool,
 }
 
+/// What a family of project classes has of a member name ([`FamilyMembers::membership`]), and
+/// so what an access of the name on an object of unknown class is of a target naming the
+/// family's members ([`ContractTarget::matches_on_unknown`]).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Membership {
+    /// A class of the family has the name from project code: the access may be one of the
+    /// target.
+    Has,
+    /// No class of the family has the name from project code, but one may have any member (it
+    /// is given names computed at run time): only an object a path of project callers binds to
+    /// an instance of the family may hold it. Any other object of unknown class is no more the
+    /// family's than a mock or another library's object is.
+    May,
+    /// The family does not have the name.
+    Lacks,
+}
+
 impl<'a> FamilyMembers<'a> {
-    /// Whether the family may have the member `attr`, as written in its class or as the class
-    /// holds it (`_Parser__run`).
-    pub(crate) fn has(&self, attr: &str) -> bool {
-        self.any
-            || self.names.contains(attr)
+    /// What the family has of the member `attr`, as written in its class or as the class holds
+    /// it (`_Parser__run`).
+    pub(crate) fn membership(&self, attr: &str) -> Membership {
+        if self.names.contains(attr)
             || mangling::unmangled(attr).any(|(_, written)| self.names.contains(written))
+        {
+            Membership::Has
+        } else if self.any {
+            Membership::May
+        } else {
+            Membership::Lacks
+        }
     }
 
-    /// Whether some class of the family may have any member: a glob target on it matches every
-    /// name of its form on an object of unknown class.
+    /// Whether some class of the family may have any member, names heki cannot tell among them.
     pub(crate) fn is_open(&self) -> bool {
         self.any
     }
@@ -4657,17 +4696,17 @@ impl<'r> NamedMembers<'r> {
 
     /// [`Self::lists`] for a write on an object of unknown class, which may be of `class`: a
     /// glob target names there only the members its class family has
-    /// ([`ContractTarget::matches_on_unknown`]; `family_has`, by the place of the target's
-    /// contract and its place there), as it does for the write itself.
+    /// ([`ContractTarget::matches_on_unknown`]; `family`, by the place of the target's contract
+    /// and its place there), as it does for the write itself.
     fn lists_on_unknown(
         &self,
         kind: WriteKind,
         class: &str,
         member: &str,
-        family_has: &mut impl FnMut((usize, usize), &ContractTarget) -> bool,
+        family: &mut impl FnMut((usize, usize), &ContractTarget) -> Membership,
     ) -> bool {
         let named = (self.targets_of(class))
-            .any(|&(at, t)| t.matches_on_unknown(member, || family_has(at, t)));
+            .any(|&(at, t)| t.matches_on_unknown(member, || family(at, t)) == Membership::Has);
         named || kind != WriteKind::DictDirect && self.decls.base_declares(class, member, self.kb)
     }
 }

@@ -5,7 +5,7 @@ use crate::allowance_uses::par;
 use crate::allowance_uses::{AllowanceUses, EntryMarks};
 use crate::mut_rules::{
     CallTargetText, CallTargets, ContractTarget, FunctionMatcher, FunctionMatchers, GlobFamilies,
-    MemberHolder, Overrides, References, SiteId, Subclasses, allows_fresh, call_verb,
+    MemberHolder, Membership, Overrides, References, SiteId, Subclasses, allows_fresh, call_verb,
     contract_places, counts_references, decorated_for, group_texts, helper_changes_field,
     initializes_itself, module_name_entry, parse_call_targets, parse_read_targets, parse_targets,
     project_classes, reports_import_probes, reports_unresolved, site_callee, split_item,
@@ -1887,18 +1887,18 @@ impl<'r> Boundary<'r> {
         targets.chain(universe)
     }
 
-    /// Whether the class family of the entry `t` at `place` has the member `attr` from project
+    /// What the class family of the entry `t` at `place` has of the member `attr` from project
     /// code ([`GlobFamilies`]).
-    fn family_has(
+    fn membership(
         &self,
         cx: &CheckContext<'r>,
         (place, t): ((&'static str, usize), &ContractTarget),
         attr: &str,
-    ) -> bool {
+    ) -> Membership {
         let family = t.classes.iter().map(String::as_str);
         (self.globs.borrow_mut())
             .of(cx, (self.index, place), family)
-            .has(attr)
+            .membership(attr)
     }
 
     /// The read entries a read of `attr` on an object of unknown class may be one of: a glob
@@ -1907,9 +1907,8 @@ impl<'r> Boundary<'r> {
     fn reads_on_unknown(&self, cx: &CheckContext<'r>, attr: &str) -> Vec<&ContractTarget> {
         (self.read_entries())
             .filter(|&entry| {
-                entry
-                    .1
-                    .matches_on_unknown(attr, || self.family_has(cx, entry, attr))
+                let membership = || self.membership(cx, entry, attr);
+                entry.1.matches_on_unknown(attr, membership) == Membership::Has
             })
             .map(|(_, t)| t)
             .collect()
@@ -1921,7 +1920,7 @@ impl<'r> Boundary<'r> {
     fn writes_unresolved(&self, cx: &CheckContext<'r>, what: &Unresolved) -> Vec<&ContractTarget> {
         (self.write_entries())
             .filter(|&entry| {
-                (entry.1).may_write_unresolved(what, |attr| self.family_has(cx, entry, attr))
+                (entry.1).may_write_unresolved(what, |attr| self.membership(cx, entry, attr))
             })
             .map(|(_, t)| t)
             .collect()

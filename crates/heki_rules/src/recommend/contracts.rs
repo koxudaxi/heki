@@ -693,8 +693,8 @@ struct ClassFacts {
     writers: Vec<Access>,
     /// The functions reading a private attribute of the family.
     private_readers: Vec<Access>,
-    /// A class of the family may have any member ([`ClassMembers`]): on an object of unknown
-    /// class, a pattern names every name of its form.
+    /// A class of the family may have any member ([`ClassMembers`]): a pattern would also name
+    /// the members heki cannot list.
     open: bool,
     /// The names the family has from project code, its project bases' included, that a class
     /// outside it has too ([`MemberNames::shared`]), sorted.
@@ -714,8 +714,8 @@ impl ClassFacts {
 
     /// Whether the pattern of a `kind` block can name the family's attributes: the family's
     /// member names are known, and no name of the pattern's form is one a class outside it has
-    /// too. Else the pattern would name, on an object of unknown class, names of other classes:
-    /// the block lists its targets, each judged by its own name.
+    /// too, which the pattern would name on an object of unknown class. Else the block lists its
+    /// targets, each judged by its own name.
     fn names_own_members(&self, kind: ContractKind) -> bool {
         !self.open
             && !(self.shared.iter())

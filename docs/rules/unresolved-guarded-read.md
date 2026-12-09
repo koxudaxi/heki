@@ -35,6 +35,10 @@ attribute annotated so), or an instance of a protocol whose implementations heki
 decide for such a parameter: the read is reported unless every caller path binds an instance of
 a project class outside the targets' classes to it. A parameter some caller binds to an instance
 of a target class is reported here: that read is a read of the target that no other rule sees.
+A glob target on a class whose instances the code gives names computed at run time also names
+there a name of its form that only data gives them (`obj._debug` with `Options._[!_]*`), but
+only on such a parameter: on any other object of unknown class, only the names the class has
+from project code count.
 With `attribution = "lexical"`, a function that only runs inside allowed readers is not allowed,
 and a caller path through an allowed reader counts like any other: the read is the function's
 own, and its callers only tell the object's class.
