@@ -829,10 +829,7 @@ pub(crate) fn through_call(
         }
     }
     for g in &callee.inputs {
-        let Some(arg) = bc.params.get(usize::from(g.subject.param)) else {
-            continue;
-        };
-        let Some(b) = arg.binding.as_ref() else {
+        let Some(b) = binding(usize::from(g.subject.param)) else {
             continue;
         };
         let of_param = matches!(b.input, Some(GuardSubject { attr: None, .. }));

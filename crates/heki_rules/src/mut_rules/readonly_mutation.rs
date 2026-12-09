@@ -347,9 +347,9 @@ impl Rule<'_, '_> {
                 let shared = (self.fields || self.views) && !o.fresh;
                 if itself
                     && shared
-                    && let Some((class, attr)) = &o.typed_field
+                    && let Some((class, attr)) = &o.rare().typed_field
                 {
-                    let holder = o.typed_field_holder;
+                    let holder = o.rare().typed_field_holder;
                     self.handed_attr(&call, k, class, attr, ParamChange::Itself, holder, out);
                 }
                 // `helper(obj)`: the slots of the object the callee changes (keys of a

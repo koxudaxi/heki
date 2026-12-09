@@ -3,7 +3,7 @@
 //! reads ([`Sources`]), so no report keeps a position or a piece of source text that an edit
 //! could leave behind.
 
-use crate::{LineIndex, Place};
+use crate::{LineIndex, Place, Span};
 use serde::{Deserialize, Serialize};
 use std::path::Path;
 
@@ -164,6 +164,26 @@ impl Text {
             }
             *rendered = Some(out);
         }
+    }
+
+    /// Moves the places the text names in the file at `path` to where `to` puts them, and drops
+    /// its rendering when one moves. None when `to` gives no place for one.
+    pub fn relocate(&mut self, path: &Path, to: &dyn Fn(Span) -> Option<Span>) -> Option<()> {
+        let Inner::Placed { pieces, rendered } = &mut self.0 else {
+            return Some(());
+        };
+        for piece in pieces {
+            if let Piece::Line(p) | Piece::Excerpt(p) | Piece::OneLine(p) = piece
+                && p.path == path
+            {
+                let span = to(p.span)?;
+                if span != p.span {
+                    p.span = span;
+                    *rendered = None;
+                }
+            }
+        }
+        Some(())
     }
 
     /// The text as last rendered.

@@ -265,8 +265,8 @@ impl Pair<'_, '_, '_> {
             let (o1, o2) = (&self.bound.0.params[k], self.bound.1.params.get(k));
             let by_origin = o2.is_some_and(|o2| {
                 o1.may_params & o2.may_params != 0
-                    || (o1.self_attr.as_deref())
-                        .is_some_and(|a| o2.self_attr.as_deref() == Some(a) && kept(a))
+                    || (o1.rare().self_attr.as_deref())
+                        .is_some_and(|a| o2.rare().self_attr.as_deref() == Some(a) && kept(a))
             });
             let i = k - offset;
             let (arg1, arg2) = (first.args.get(i).copied(), second.args.get(i).copied());
