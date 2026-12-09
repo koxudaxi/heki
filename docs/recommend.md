@@ -262,10 +262,13 @@ Candidates are drawn from what the code does, never from names:
 - A write is counted where the contract judges it. A private helper (`_name`) hands its writes
   to the functions calling it, on the objects they hand it: `resolver._register(x)` in another
   module is a write of that module's function, not one through the helper's own receiver. A
-  private helper that only its own recursion calls keeps its writes.
+  private helper that only its own recursion calls keeps its writes. The contract allows such a
+  write when the caller or a helper on the way is an allowed writer, so the writers' module is
+  the one holding a function on the way of every write: when every caller in other modules
+  writes through `Resolver._register`, the entry allows `app.models:Resolver.*`.
 - Test code never defines an owner: an attribute a test function writes (or a private one it
-  reads) other than through its own receiver gets no candidate, since that access would be a
-  report of the contract.
+  reads) other than through its own receiver or a helper of the program gets no candidate, since
+  that access would be a report of the contract.
 - `call-owners`: a method that changes its object, called only by functions of its class's module,
   whose class is used in at least two modules. Such a method writes an attribute of its class
   through its own receiver (`self.items.append(x)`), itself or through a private helper it calls

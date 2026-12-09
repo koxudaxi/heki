@@ -2156,6 +2156,48 @@ fn a_private_helpers_write_is_counted_where_its_callers_call_it() {
         ),
         "{report:#}"
     );
+    // Every write passes through the private methods of `Resolver`, called in two modules:
+    // `MUT201` allows a write when any function on its chain is an allowed writer, so the
+    // table allows those methods, and the class pattern allows the same writes.
+    p.write(
+        "app/models.py",
+        "class Resolver:\n    def __init__(self) -> None:\n        \
+         self.refs: dict[str, str] = {}\n\n    \
+         def _register(self, name: str) -> None:\n        self.refs[name] = name\n\n    \
+         def _forget(self) -> None:\n        self.refs.clear()\n",
+    )
+    .write(
+        "app/parser.py",
+        "from app.models import Resolver\n\n\nclass Parser:\n    \
+         def feed(self, resolver: Resolver) -> None:\n        resolver._register(\"y\")\n",
+    )
+    .write(
+        "app/plan.py",
+        "from app.models import Resolver\n\n\ndef plan(resolver: Resolver) -> None:\n    \
+         resolver._forget()\n    resolver._register(\"x\")\n",
+    );
+    let report = recommend_json(&p, &[]);
+    let refs = candidate(&report, "write-owners", "app.models:Resolver.refs");
+    assert_eq!(
+        (
+            &refs["entry"]["allowed-writers"],
+            &refs["trial"]["reports"],
+            &refs["evidence"]["functions"]["items"],
+            &refs["patterns"][0]["pattern"],
+            &refs["patterns"][0]["kept"],
+        ),
+        (
+            &json!(["app.models:Resolver.*"]),
+            &json!({"MUT201": 0, "MUT205": 0}),
+            &json!([
+                "app.models.Resolver._forget",
+                "app.models.Resolver._register"
+            ]),
+            &json!("app.models:Resolver.*"),
+            &json!(true),
+        ),
+        "{report:#}"
+    );
 }
 
 #[test]

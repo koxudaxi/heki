@@ -18,7 +18,7 @@
 
 use crate::eff_rules::reads_environment;
 use crate::mut_rules::{
-    binds_receiver, function_keys, judges_write_in, keeps_accesses, write_holder,
+    below_on_chain, binds_receiver, function_keys, judges_write_in, keeps_accesses, write_holder,
 };
 use crate::{SitesByCaller, sites_by_caller};
 use heki_ast::Span;
@@ -46,8 +46,12 @@ pub struct Accesses<'i> {
     pub own_receiver: bool,
 }
 
+/// The functions below the one a write is judged in on its chain, outermost first, each with its
+/// file: the private helpers handing it the write. Empty for a write its own code makes.
+pub type Chain<'i> = Vec<(&'i FuncKey, &'i Path)>;
+
 /// One function's writes of one attribute outside the initialization of its own instance.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Writes<'i> {
     pub accesses: Accesses<'i>,
     /// Some write rebinds or deletes the attribute (`obj.attr = v`, `setattr`, `__dict__`).
@@ -58,6 +62,9 @@ pub struct Writes<'i> {
     /// Every write is of an object the function constructs itself and fills before anyone else
     /// holds it (a factory).
     pub fresh: bool,
+    /// The chains of its writes, each once: the contracts allow a write when any function on
+    /// its chain (the function, then its chain) is an allowed writer.
+    pub chains: Vec<Chain<'i>>,
 }
 
 /// What the project does with one attribute of one class.
@@ -336,6 +343,22 @@ impl<'i> Judging<'i> {
         };
         judges_write_in(&self.keys_by_fqn, (owner, site), keeps).then_some((owner, span))
     }
+
+    /// The chain of the write `site` below the function holding it ([`below_on_chain`]).
+    fn chain(&self, site: &TypedFieldWriteSite) -> Chain<'i> {
+        (below_on_chain(&self.keys_by_fqn, site))
+            .filter_map(|k| {
+                let path = self.index.file_of(k)?;
+                let (key, _) = self
+                    .index
+                    .files
+                    .get(path)?
+                    .local_functions
+                    .get_key_value(k)?;
+                Some((key, path))
+            })
+            .collect()
+    }
 }
 
 /// Add the typed accesses of `function` (in `module`, file `path`; `binds_receiver`: it is a
@@ -404,12 +427,16 @@ fn gather<'i>(
         }
         let rebinds = site.kind.rebinds();
         let in_place = !rebinds;
+        let chain = judging.chain(site);
         match gathered.writers.get_mut(owner) {
             Some(w) => {
                 add(&mut w.accesses, span, site.obj_params);
                 w.rebinds |= rebinds;
                 w.in_place |= in_place;
                 w.fresh &= site.fresh;
+                if !w.chains.contains(&chain) {
+                    w.chains.push(chain);
+                }
             }
             None => {
                 gathered.writers.insert(
@@ -419,6 +446,7 @@ fn gather<'i>(
                         rebinds,
                         in_place,
                         fresh: site.fresh,
+                        chains: vec![chain],
                     },
                 );
             }

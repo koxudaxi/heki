@@ -5437,6 +5437,17 @@ pub(crate) fn keeps_accesses(
     !delegates(index, sites, func, Handover::Every)
 }
 
+/// The functions below the one holding the write `site` ([`write_holder`]) on its chain, outermost
+/// first: the private helpers (and generators) handing it up, `keys_by_fqn` naming them
+/// ([`function_keys`]). The contracts allow the write when any function on the chain is an
+/// allowed writer.
+pub(crate) fn below_on_chain<'k>(
+    keys_by_fqn: &'k FxHashMap<String, FuncKey>,
+    site: &'k TypedFieldWriteSite,
+) -> impl Iterator<Item = &'k FuncKey> {
+    (site.via_chain.iter()).filter_map(|h| keys_by_fqn.get(&h.callee))
+}
+
 /// Whether the contracts judging an access by the call graph judge the write `site` in `owner`,
 /// the function holding the code making it ([`write_holder`]), `keeps` telling the functions
 /// keeping their accesses ([`keeps_accesses`]). A write site only reaches callers through
@@ -5450,9 +5461,7 @@ pub(crate) fn judges_write_in(
     (owner, site): (&FuncKey, &TypedFieldWriteSite),
     keeps: impl Fn(&FuncKey) -> bool,
 ) -> bool {
-    let below: Vec<&FuncKey> = (site.via_chain.iter())
-        .filter_map(|h| keys_by_fqn.get(&h.callee))
-        .collect();
+    let below: Vec<&FuncKey> = below_on_chain(keys_by_fqn, site).collect();
     let on_the_way = match below.split_last() {
         Some((_, before)) if site.kind.through_helper() => before,
         _ => &below[..],
@@ -5564,11 +5573,7 @@ pub(crate) fn mut201(
                             (family, ti)
                         };
                         let mut chain: Vec<FuncKey> = vec![judged.clone().into_owned()];
-                        chain.extend(
-                            site.via_chain
-                                .iter()
-                                .filter_map(|h| keys_by_fqn.get(&h.callee).cloned()),
-                        );
+                        chain.extend(below_on_chain(keys_by_fqn, site).cloned());
                         // Allowed writers and exempt methods anywhere on the chain; with
                         // `forbidden-writers`, a forbidden function must be on it.
                         if allowed && chain.iter().any(|k| rule.allowance.allows(k))
