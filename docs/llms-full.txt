@@ -13,36 +13,23 @@ Source: https://heki.koxudaxi.dev/
   <img src="assets/heki-banner.png" alt="The heki banner, a snake in front of a brick wall" width="480">
 </p>
 
-heki (壁, Japanese for "wall") is a static checker for Python, written in Rust. It follows calls
-across files to find shared state changed in place, database queries in loops, and blocking calls
-in `async` code, and it enforces the boundaries your project declares. It runs alongside Ruff and
-your type checker (mypy, Pyright, Pyrefly, or ty), and never runs your code. heki does not check types or style.
+heki (壁, Japanese for "wall") is a static checker for Python, written in Rust. It runs after
+Ruff and a type checker and checks what a change does across files, without repeating their checks
+of style and types. It follows calls through helpers to find shared state changed in place,
+database queries and new clients in loops, blocking calls in `async` code, and locks taken again
+while held. It also enforces the walls your project sets on who may change, read, or call what.
+heki never runs your code.
 
 <p><a class="md-button md-button--primary" href="getting-started/">Quickstart</a> <a class="md-button" href="rules/">Rules</a> <a class="md-button" href="configuration/#contracts">Contracts</a> <a class="md-button" href="coding-agents/">Coding Agents</a></p>
 
-## Highlights
-
-- [Bugs found with no configuration](https://heki.koxudaxi.dev/rules/)
-  - heki reports cached results changed in place, database queries and new clients in loops, blocking calls in `async` code, and locks taken again while held.
-- [Default rules report only what they prove](https://heki.koxudaxi.dev/precision/#certifications)
-  - Every report of the default rules on 378 packages and a holdout of 100 more was checked by hand, and none was false.
-- [Fixes that keep behavior](https://heki.koxudaxi.dev/fixes/)
-  - `heki check --fix` rewrites code only when it proves that the results, the calls into other code, and the changes to shared objects stay the same.
-- [A single fast binary](https://heki.koxudaxi.dev/installation/)
-  - It has no Python dependencies and checks a 100,000-line project in a few seconds. A run over unchanged files prints its [cached result](https://heki.koxudaxi.dev/configuration/#the-cache).
-- [CI, editors, and coding agents](https://heki.koxudaxi.dev/coding-agents/)
-  - It runs in CI, in editors through its LSP server, and for coding agents as JSON. In [our agent runs](https://heki.koxudaxi.dev/coding-agents/#what-agents-did-with-heki-measurements), it found an N+1 query that had passed the tests, Ruff, and strict mypy.
-- [Optional contracts](https://heki.koxudaxi.dev/configuration/#contracts)
-  - Contracts in `heki.toml` say who may change, read, or call what, where I/O may happen, and which imports are allowed.
-
 ## Quick start
 
-```console
-$ uvx heki check     # check the project in its root, with no install and no configuration
-$ uvx heki init      # write heki.toml and a Ratchet baseline, and set up coding agents if you ask
-```
+Run both steps in the root of a project. `uvx` runs heki with no install.
 
-The baseline holds today's reports, so only new ones fail. A first run on mature code often reports nothing. `heki recommend` then lists the rules, types, and contracts that fit the project. [Getting started](https://heki.koxudaxi.dev/getting-started/) reads a diagnostic and applies a fix.
+1. `uvx heki check` finds bugs that cross files, with no configuration. Its default rules report only [what heki proves](https://heki.koxudaxi.dev/precision/#certifications), so a report can fail CI, a commit, or a coding agent's turn.
+2. `uvx heki init` writes `heki.toml` with [walls](https://heki.koxudaxi.dev/#walls-from-the-code) the code already keeps, for you to review and turn on, and a Ratchet baseline of today's reports, so that only new ones fail.
+
+A first run on mature code often reports nothing. `heki recommend` (experimental) then lists the rules, types, and contracts that fit the project, with the evidence for each. [Getting started](https://heki.koxudaxi.dev/getting-started/) reads a diagnostic and applies a fix, and `heki check --fix` rewrites code only when it proves that the results, the calls into other code, and the changes to shared objects stay the same ([Fixes](https://heki.koxudaxi.dev/fixes/)).
 
 ## Example
 
@@ -74,6 +61,54 @@ reports `MUT114`.
 
 ![heki check in a terminal reports MUT114, with no configuration, for a dict that an lru_cache function returned and another file changes in place](https://heki.koxudaxi.dev/assets/example-check.svg)
 
+## Walls from the code
+
+Walls are contracts in `heki.toml` on who may change, read, or call what, where I/O may happen,
+and which imports are allowed. heki enforces them through helpers and aliases. This one lets only
+the functions in `app.store` change `Order.items`.
+
+```toml
+[[write-owners]]
+name = "order-store"
+targets = ["app.models.Order.items"]
+allowed-writers = ["app.store.*"]
+message = "change Order.items through app.store"
+fail = true
+```
+
+A write through a helper in another file then fails `heki check` with `MUT201`, and the `message`
+is the help of the report ([the whole example](https://heki.koxudaxi.dev/ownership/#only-the-store-changes-the-order)).
+[Contracts](https://heki.koxudaxi.dev/configuration/#contracts) describes all eight contract tables.
+
+`heki recommend` (experimental) finds walls the code keeps today and shows the evidence for each,
+and `heki init` writes them into `heki.toml`.
+Each stays commented out until you choose to keep it, give it a `message` and `fail = true`, and remove the `#` of its lines.
+Give `heki.toml` an owner in `CODEOWNERS`, so that a maintainer reviews every change to a wall.
+
+## In CI, pre-commit, and coding agents
+
+Install heki with `uv tool install heki`, `pipx install heki`, or `pip install heki`. It has no
+Python dependencies, and the prebuilt wheels for Linux, macOS, and Windows need no Rust toolchain
+([Installation](https://heki.koxudaxi.dev/installation/)). It checks a 100,000-line project in a few
+seconds, and a run over unchanged files prints its [cached result](https://heki.koxudaxi.dev/configuration/#the-cache).
+heki is pre-release, so pin the version in CI with `uvx heki==0.25.0 check` and in the pre-commit hook.
+
+```yaml
+# .pre-commit-config.yaml
+repos:
+  - repo: https://github.com/koxudaxi/heki-pre-commit
+    rev: v0.25.0
+    hooks:
+      - id: heki
+```
+
+- The [pre-commit hook](https://heki.koxudaxi.dev/adoption/#pre-commit) fails a commit on the reports in the staged files and on those whose call chain reaches them, so a project can run it without a baseline.
+- In [CI](https://heki.koxudaxi.dev/adoption/#continuous-integration), a run fails on an exact error and on a wall with `fail = true`, and a Ratchet baseline lets only new reports fail.
+- For coding agents, `heki init` installs the [Agent Skill](https://heki.koxudaxi.dev/coding-agents/#agent-skill-experimental) (experimental) and a heki section in `AGENTS.md` if you ask, and a [Stop hook](https://heki.koxudaxi.dev/coding-agents/#a-stop-hook-for-claude-code) hands the reports that fail the run to Claude Code before it ends its turn. In [our agent runs](https://heki.koxudaxi.dev/coding-agents/#what-agents-did-with-heki-measurements), heki found an N+1 query that had passed the tests, Ruff, and strict mypy.
+- Editors show the reports through heki's [language server](https://heki.koxudaxi.dev/lsp/), and agents read them as JSON (`--output-format json`).
+
+heki is pre-1.0 and can change in any release. The release notes say how to upgrade, and `heki baseline upgrade` moves a Ratchet baseline to the new release. [Adopting heki](https://heki.koxudaxi.dev/adoption/) covers baselines and CI.
+
 ## Why heki
 
 Every Python project has unwritten rules that have nothing to do with its logic, and linters and
@@ -88,39 +123,6 @@ place. An LLM does not always follow rules written in natural language, and the 
 are, the more context they take up. I built heki to catch these problems before a commit
 ([Why heki exists](https://heki.koxudaxi.dev/philosophy/#why-heki-exists)).
 
-## Contracts (optional)
-
-Contracts are rules only your project knows, and heki enforces them through helpers and aliases.
-This one lets only the functions in `app.store` change `Order.items`.
-
-```toml
-[[write-owners]]
-name = "order-store"
-targets = ["app.models.Order.items"]
-allowed-writers = ["app.store.*"]
-message = "change Order.items through app.store"
-fail = true
-```
-
-A write through a helper in another file is then reported as `MUT201` ([the whole example](https://heki.koxudaxi.dev/ownership/#only-the-store-changes-the-order)). [Contracts](https://heki.koxudaxi.dev/configuration/#contracts) describes all eight contract tables.
-
-## Installation and CI
-
-Install heki with `uv tool install heki`, `pipx install heki`, or `pip install heki`. The prebuilt
-wheels for Linux, macOS, and Windows need no Rust toolchain ([Installation](https://heki.koxudaxi.dev/installation/)).
-heki is pre-release, so pin the version in CI with `uvx heki==0.25.0 check` and in the pre-commit hook.
-
-```yaml
-# .pre-commit-config.yaml
-repos:
-  - repo: https://github.com/koxudaxi/heki-pre-commit
-    rev: v0.25.0
-    hooks:
-      - id: heki
-```
-
-heki is pre-1.0 and can change in any release. The release notes say how to upgrade, and `heki baseline upgrade` moves a Ratchet baseline to the new release. [Adopting heki](https://heki.koxudaxi.dev/adoption/) covers baselines and CI.
-
 ## Where heki fits
 
 ### With no configuration
@@ -134,7 +136,7 @@ heki is pre-1.0 and can change in any release. The release notes say how to upgr
 
 ### With heki.toml
 
-Each of these takes a contract. `heki init` writes the contracts it can propose from the code, commented out.
+Each of these takes a contract, which `heki init` can propose from the code.
 
 | If you know | It gives you | heki adds, with `heki.toml` |
 | --- | --- | --- |
