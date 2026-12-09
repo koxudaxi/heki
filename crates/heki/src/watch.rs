@@ -4,8 +4,9 @@
 //!
 //! Files are polled (no platform watcher dependency). A change to the configuration, the
 //! summary snapshot, or the Ratchet baseline, a switch of the module layout, or an edit that moves
-//! the rows of a source a contract judged in the summaries reads, reloads the whole workspace. A reload that fails, and a path that disappears, are reported while the watch goes
-//! on.
+//! the rows of a source a contract judged in the summaries reads, reloads the whole workspace. A
+//! reload that fails, a path that disappears, and a check that fails on a rule option are
+//! reported while the watch goes on.
 
 use crate::{CheckArgs, OutputFormat};
 use anyhow::Result;
@@ -259,6 +260,22 @@ impl Watcher<'_> {
         }
         crate::check::any_failing(&all, fail_on)
     }
+
+    /// Print `report` of `ws` and return the exit code the watch ends with after it. While a
+    /// check fails on a rule option ([`Workspace::check_failure`]), the error is printed alone,
+    /// as a configuration that fails to load is: `heki check` fails with it and reports nothing.
+    fn show(&self, report: &Report, ws: Option<&Workspace>) -> ExitCode {
+        match ws.and_then(Workspace::check_failure) {
+            Some(failure) => {
+                let failed = Report {
+                    failure: Some(failure),
+                    ..Report::default()
+                };
+                failed.exit_code(self.print(&failed, None))
+            }
+            None => report.exit_code(self.print(report, ws)),
+        }
+    }
 }
 
 /// The error of each file that could not be read, parsed, or checked when it was last looked at:
@@ -401,7 +418,7 @@ pub(crate) fn run(args: &CheckArgs, styles: &Stylesheet) -> Result<ExitCode> {
         (loaded.files, loaded.config_files, loaded.config);
     let mut ws = Some(loaded.ws);
     let mut report = Report::of(ws.as_mut().expect("just loaded"), loaded.errors);
-    let mut failing = w.print(&report, ws.as_ref());
+    let mut code = w.show(&report, ws.as_ref());
     let mut runs = 0;
     while max_runs.is_none_or(|m| runs < m) {
         std::thread::sleep(POLL);
@@ -449,7 +466,7 @@ pub(crate) fn run(args: &CheckArgs, styles: &Stylesheet) -> Result<ExitCode> {
                     if report.failure != failure {
                         report.failure = failure;
                         runs += 1;
-                        failing = w.print(&report, Some(&*ws));
+                        code = w.show(&report, Some(&*ws));
                     }
                     continue;
                 }
@@ -478,9 +495,9 @@ pub(crate) fn run(args: &CheckArgs, styles: &Stylesheet) -> Result<ExitCode> {
             continue;
         }
         runs += 1;
-        failing = w.print(&report, ws.as_ref());
+        code = w.show(&report, ws.as_ref());
     }
-    Ok(report.exit_code(failing))
+    Ok(code)
 }
 
 #[cfg(test)]
