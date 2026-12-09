@@ -1506,7 +1506,7 @@ impl<'a, 'u> FnCheck<'a, 'u> {
             .map(|w| {
                 cx.related_at(
                     m.path,
-                    w.span,
+                    w.place.span,
                     format!("`{}` changes `self.{attr}` in place", m.key.qualname),
                 )
             });

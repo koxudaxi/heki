@@ -5,8 +5,9 @@
 //! As a `with` module, it serializes and deserializes a `Vec<Diagnostic>`.
 
 use super::{
-    AllowedExample, Certainty, Consequence, ContractEntry, ContractLocation, Diagnostic,
-    OpenRecord, RelatedLocation, Severity, Span, TextEdit, UnresolvedSite,
+    AllowedExample, Certainty, Consequence, ContractEntry, ContractLocation, Diagnostic, FoldKey,
+    OpenRecord, ReadAccess, RelatedLocation, Severity, Span, TextEdit, UnresolvedCall,
+    UnresolvedRead, UnresolvedSite, UnresolvedWrite,
 };
 use serde::{Deserialize, Deserializer, Serialize, Serializer};
 use std::path::PathBuf;
@@ -36,7 +37,7 @@ struct Whole {
     sites: u32,
     #[serde(with = "tagged_sites")]
     unresolved_sites: Vec<UnresolvedSite>,
-    fold_key: Option<String>,
+    fold_key: Option<FoldKey>,
     // What the rules record while they run (the open premises of a heuristic report, the entries
     // an access matched): read by the rules and by `heki recommend`, never after `heki check`'s
     // analysis.
@@ -86,13 +87,55 @@ mod tagged_sites {
     }
 }
 
-/// An unresolved site as the cache keeps it: tagged by its kind. The output writes sites
-/// untagged, which a trace of the cache's layout cannot follow (`deserialize_any`).
+/// An unresolved site as the cache keeps it: tagged by its kind, with its span, which the
+/// output leaves out. The output writes sites untagged, which a trace of the cache's layout
+/// cannot follow (`deserialize_any`).
 #[derive(Serialize, Deserialize)]
 pub enum StoredSite {
-    Call(super::UnresolvedCall),
-    Read(super::UnresolvedRead),
-    Write(super::UnresolvedWrite),
+    Call(#[serde(with = "StoredCall")] UnresolvedCall),
+    Read(#[serde(with = "StoredRead")] UnresolvedRead),
+    Write(#[serde(with = "StoredWrite")] UnresolvedWrite),
+}
+
+/// Every field of [`UnresolvedCall`].
+#[derive(Serialize, Deserialize)]
+#[serde(remote = "UnresolvedCall")]
+struct StoredCall {
+    path: PathBuf,
+    line: u32,
+    column: u32,
+    function: String,
+    callee: Option<String>,
+    reason: String,
+    parameter: Option<String>,
+    span: Span,
+}
+
+/// Every field of [`UnresolvedRead`].
+#[derive(Serialize, Deserialize)]
+#[serde(remote = "UnresolvedRead")]
+struct StoredRead {
+    path: PathBuf,
+    line: u32,
+    column: u32,
+    function: String,
+    attribute: Option<String>,
+    kind: String,
+    access: ReadAccess,
+    span: Span,
+}
+
+/// Every field of [`UnresolvedWrite`].
+#[derive(Serialize, Deserialize)]
+#[serde(remote = "UnresolvedWrite")]
+struct StoredWrite {
+    path: PathBuf,
+    line: u32,
+    column: u32,
+    function: String,
+    attribute: Option<String>,
+    kind: String,
+    span: Span,
 }
 
 struct Kept<'d>(&'d Diagnostic);
