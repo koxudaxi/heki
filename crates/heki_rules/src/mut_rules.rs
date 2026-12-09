@@ -1653,16 +1653,6 @@ impl<'a> FamilyMembers<'a> {
             any: self.any,
         }
     }
-
-    /// Whether some class of the family may have any member, names heki cannot tell among them.
-    pub(crate) fn is_open(&self) -> bool {
-        self.any
-    }
-
-    /// The names the family has from project code, its classes' bases' included.
-    pub(crate) fn names(&self) -> impl Iterator<Item = &'a str> + '_ {
-        self.names.iter().copied()
-    }
 }
 
 /// What the class family of a target naming its members by a glob has of the names the glob may

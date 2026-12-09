@@ -776,16 +776,18 @@ fn a_private_pattern_leaves_dunder_names_out() {
 }
 
 #[test]
-fn a_class_that_may_have_any_member_gets_no_pattern() {
+fn a_class_that_may_have_any_member_gets_a_pattern() {
     let p = Project::new("recommend_open_class_pattern");
-    let live = "class Live:\n    def __init__(self) -> None:\n        self._token = 1\n\n    \
-                def ping(self) -> int:\n        return self._token\n";
-    // `load` writes names computed at run time on the object: on an object of unknown class, a
-    // pattern on `Live` would name every private name, `_cookies` below included.
-    let load = "\n    def load(self, data: dict[str, int]) -> None:\n        \
-                for key, value in data.items():\n            setattr(self, key, value)\n";
+    // `load` writes names computed at run time on the object: an instance of `Live` may have
+    // any private name, `_cookies` below included.
     p.write("app/__init__.py", "")
-        .write("app/live.py", &format!("{live}{load}"))
+        .write(
+            "app/live.py",
+            "class Live:\n    def __init__(self) -> None:\n        self._token = 1\n\n    \
+             def ping(self) -> int:\n        return self._token\n\n    \
+             def load(self, data: dict[str, int]) -> None:\n        \
+             for key, value in data.items():\n            setattr(self, key, value)\n",
+        )
         .write(
             "app/a.py",
             "from app.live import Live\n\n\ndef make() -> int:\n    return Live().ping()\n",
@@ -798,31 +800,45 @@ fn a_class_that_may_have_any_member_gets_no_pattern() {
             "app/c.py",
             "def other(obj) -> object:\n    return obj._cookies\n",
         );
-    let tried = |p: &Project| -> (Value, Value, Value) {
-        let report = recommend_json(p, &["--ignore", "EFF201"]);
-        let live = candidate(&report, "read-owners", "app.live:Live._token");
-        (
-            live["targets"].clone(),
-            live["ready"].clone(),
-            live["patterns"].clone(),
-        )
+    let report = recommend_json(&p, &["--ignore", "EFF201"]);
+    let live = candidate(&report, "read-owners", "app.live:Live._token");
+    assert_eq!(
+        (&live["targets"], &live["ready"], &live["patterns"][0]["kept"]),
+        (&json!(["app.live:Live._[!_]*"]), &json!(true), &json!(true)),
+        "{report:#}"
+    );
+    // With the table, the read of `_cookies` on an object of unknown class is no report: the
+    // class does not have the name, it may only hold it. A caller handing `other` an instance
+    // of `Live` makes it one.
+    p.write(
+        "pyproject.toml",
+        &applied(
+            "[project]\nname = \"t\"\n",
+            report["config_toml"].as_str().unwrap(),
+        ),
+    );
+    let unresolved = |p: &Project| -> Vec<(String, String)> {
+        (checked(p, &[]).iter())
+            .filter(|d| ["MUT203", "MUT206"].contains(&d["rule_code"].as_str().unwrap()))
+            .map(|d| {
+                (
+                    d["rule_code"].as_str().unwrap().to_owned(),
+                    d["path"].as_str().unwrap().to_owned(),
+                )
+            })
+            .collect()
     };
-    // The block lists the name, which does not depend on what else the class may have.
-    assert_eq!(
-        tried(&p),
-        (json!(["app.live:Live._token"]), json!(true), json!([]))
+    assert_eq!(unresolved(&p), []);
+    p.write(
+        "app/d.py",
+        "from app.c import other\nfrom app.live import Live\n\n\n\
+         def run() -> object:\n    return other(Live())\n",
     );
-    // Without `load`, the class has only the names its code gives it, and the pattern names them.
-    p.write("app/live.py", live);
-    let (targets, ready, patterns) = tried(&p);
-    assert_eq!(
-        (targets, ready, &patterns[0]["kept"]),
-        (json!(["app.live:Live._[!_]*"]), json!(true), &json!(true))
-    );
+    assert_eq!(unresolved(&p), [(s("MUT206"), s("app/c.py"))]);
 }
 
 #[test]
-fn a_name_other_classes_have_makes_its_table_medium() {
+fn a_private_name_other_classes_have_leaves_its_table_ready() {
     let p = Project::new("recommend_shared_names");
     let uses = "from app.cart import Cart\nfrom app.meter import Meter\nfrom app.order import Order\n\n\n\
                 def total() -> int:\n    return Cart().total() + Order().due() + Meter().ticks()\n";
@@ -860,44 +876,43 @@ fn a_name_other_classes_have_makes_its_table_medium() {
         })
         .collect();
     // `Cart` and `Order` both have `_total`: a read of it on an object of unknown class may be
-    // either's, so their tables are medium, do not report such reads, and list their names. Only
-    // `Meter` gets a pattern.
+    // either's, which `unresolved = "unique"` leaves to the callers. A private name is the state
+    // of each class, so their tables stay ready and list the name. Each class gets a pattern.
     assert_eq!(
         blocks,
         [
             (
-                json!(["app.cart:Cart._lines", "app.cart:Cart._total"]),
-                json!("medium"),
-                json!(false),
-                json!("ignore"),
+                json!(["app.cart:Cart._[!_]*"]),
+                json!("high"),
+                json!(true),
+                json!("unique"),
                 json!(["_total"])
             ),
             (
                 json!(["app.meter:Meter._[!_]*"]),
                 json!("high"),
                 json!(true),
-                json!("report"),
+                json!("unique"),
                 json!([])
             ),
             (
-                json!(["app.order:Order._total"]),
-                json!("medium"),
-                json!(false),
-                json!("ignore"),
+                json!(["app.order:Order._[!_]*"]),
+                json!("high"),
+                json!(true),
+                json!("unique"),
                 json!(["_total"])
             ),
         ],
         "{report:#}"
     );
     let (_, out, _) = p.heki(&["recommend", "--ignore", "EFF201"]);
-    let line = "  read-owners  app.order:Order._total  medium\n    read by 1 function(s), all in \
+    let line = "  read-owners  app.order:Order._[!_]*  high\n    read by 1 function(s), all in \
                 app.order (Order.due); the class is used in 2 other module(s)\n    other classes \
-                of the project have _total too: heki cannot tell an access of it on an object of \
-                unknown class from one of theirs, so the entry sets unresolved = \"ignore\"\n    \
-                trial: MUT203 0, MUT206 0 (unresolved = \"ignore\", as for every medium \
-                candidate)\n";
+                of the project have _total too: an access of it on an object of unknown class is \
+                reported only where a caller passes an instance of the targets' classes\n";
     assert!(section(&out).contains(line), "{out}");
-    // With the tables, a read of `_total` on an object of unknown class is no report.
+    // With the tables, a read of `_total` on an object of unknown class is no report, but for a
+    // caller handing it an instance of `Cart`.
     p.write(
         "pyproject.toml",
         &applied(
@@ -906,10 +921,24 @@ fn a_name_other_classes_have_makes_its_table_medium() {
         ),
     )
     .write("app/peek.py", "def peek(o) -> int:\n    return o._total\n");
-    let reports: Vec<Value> = (checked(&p, &[]).into_iter())
-        .filter(|d| ["MUT203", "MUT206"].contains(&d["rule_code"].as_str().unwrap()))
-        .collect();
-    assert_eq!(reports, Vec::<Value>::new());
+    let reports = |p: &Project| -> Vec<(String, String)> {
+        (checked(p, &[]).iter())
+            .filter(|d| ["MUT203", "MUT206"].contains(&d["rule_code"].as_str().unwrap()))
+            .map(|d| {
+                (
+                    d["rule_code"].as_str().unwrap().to_owned(),
+                    d["path"].as_str().unwrap().to_owned(),
+                )
+            })
+            .collect()
+    };
+    assert_eq!(reports(&p), []);
+    p.write(
+        "app/look.py",
+        "from app.cart import Cart\nfrom app.peek import peek\n\n\n\
+         def look() -> int:\n    return peek(Cart())\n",
+    );
+    assert_eq!(reports(&p), [(s("MUT206"), s("app/peek.py"))]);
     // Past three names, the caveat counts the rest.
     let q = Project::new("recommend_shared_names_counted");
     let class = |name: &str, method: &str| {
@@ -928,9 +957,9 @@ fn a_name_other_classes_have_makes_its_table_medium() {
         .write("app/a.py", uses)
         .write("app/b.py", uses);
     let (_, out, _) = q.heki(&["recommend", "--ignore", "EFF201"]);
-    let line = "    other classes of the project have _fee, _lines, _tax and 1 more too: heki cannot \
-                tell an access of one of them on an object of unknown class from one of theirs, so \
-                the entry sets unresolved = \"ignore\"\n";
+    let line = "    other classes of the project have _fee, _lines, _tax and 1 more too: an access of \
+                one of them on an object of unknown class is reported only where a caller passes an \
+                instance of the targets' classes\n";
     assert_eq!(section(&out).matches(line).count(), 2, "{out}");
 }
 
@@ -2072,6 +2101,49 @@ fn a_subclass_writing_through_its_own_receiver_is_of_the_class_family() {
 }
 
 #[test]
+fn a_table_whose_targets_a_class_pattern_of_another_names_is_left_out() {
+    let p = Project::new("recommend_contract_covered");
+    p.write("app/__init__.py", "")
+        .write(
+            "app/req.py",
+            "class Request:\n    def __init__(self) -> None:\n        self._body = b\"\"\n        \
+             self._form: dict[str, str] = {}\n\n    def body(self) -> bytes:\n        \
+             return self._body\n\n    def form(self) -> dict[str, str]:\n        \
+             return self._form\n",
+        )
+        .write(
+            "app/sub.py",
+            "from app.req import Request\n\n\nclass Sub(Request):\n    \
+             def peek(self) -> bytes:\n        return self._body\n",
+        )
+        .write(
+            "app/a.py",
+            "from app.req import Request\n\n\ndef a() -> bytes:\n    return Request().body()\n",
+        )
+        .write(
+            "app/b.py",
+            "from app.req import Request\n\n\ndef b() -> dict[str, str]:\n    \
+             return Request().form()\n",
+        );
+    let report = recommend_json(&p, &["--ignore", "EFF201"]);
+    // `Sub` reads `_body` through its own receiver, and only `Request` reads `_form`: two
+    // tables allowing the functions of `Request`, the first also the receiver. Its class
+    // pattern names `_form` too, so the second table is left out.
+    let tables: Vec<(&Value, &Value, &Value)> = (report["contracts"].as_array().unwrap().iter())
+        .map(|c| (&c["targets"], &c["entry"]["allowed-readers"], &c["entry"]["own-receiver"]))
+        .collect();
+    assert_eq!(
+        tables,
+        [(
+            &json!(["app.req:Request._[!_]*"]),
+            &json!(["app.req:Request.*"]),
+            &json!("allow")
+        )],
+        "{report:#}"
+    );
+}
+
+#[test]
 fn a_class_pattern_hiding_a_report_of_a_configured_contract_is_refused() {
     let p = Project::new("recommend_contract_pattern_hides");
     p.write(
@@ -2613,6 +2685,52 @@ fn call_owners_candidates_are_the_methods_changing_their_object_their_module_cal
         (&json!("app/api.py"), &json!("error"))
     );
     assert!(calls[0].2.as_str().unwrap().starts_with(message), "{out}");
+}
+
+#[test]
+fn a_shared_name_keeps_a_table_medium_when_it_or_a_method_beside_it_is_public() {
+    let blocks = |extra: &str| -> Value {
+        let p = ledger("recommend_call_owners_shared");
+        p.write("app/cache.py", extra);
+        let report = recommend_json(&p, &[]);
+        let blocks = call_blocks(&report);
+        assert_eq!(blocks.len(), 1, "{report:#}");
+        let block = blocks[0];
+        json!([
+            block["confidence"],
+            block["ready"],
+            block["entry"]["unresolved"],
+            block["shared_names"],
+            block["caveats"][0]
+        ])
+    };
+    // Another class has the private `_recount`, beside the public `record` and `put`: a public
+    // method is often one other code is meant to call, so the table wants a review. It still
+    // reports the calls of `_recount` where a caller passes a `Ledger`.
+    assert_eq!(
+        blocks("class Cache:\n    def _recount(self) -> None:\n        pass\n"),
+        json!([
+            "medium",
+            false,
+            "unique",
+            ["_recount"],
+            "other classes of the project have _recount too, and the table names public methods \
+             (put, record): such a method is often one other code is meant to call, so the table \
+             wants a review"
+        ])
+    );
+    // Another class has the public `put`: a name of a protocol or of an API other code uses.
+    assert_eq!(
+        blocks("class Cache:\n    def put(self, key: str) -> None:\n        pass\n"),
+        json!([
+            "medium",
+            false,
+            "unique",
+            ["put"],
+            "put is public, and other classes of the project have it too: such a name is often \
+             one of a protocol or of an API other code uses, so the table wants a review"
+        ])
+    );
 }
 
 #[test]

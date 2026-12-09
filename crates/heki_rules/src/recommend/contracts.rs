@@ -4,7 +4,7 @@
 //! on the code as it is, and the kept ones merged into a few blocks.
 //!
 //! Generation may propose too much; the trial decides. It declares every candidate at once, the
-//! ownership contracts with `unresolved = "report"`, and runs their rules as `heki check` would
+//! ownership contracts with `unresolved = "unique"`, and runs their rules as `heki check` would
 //! (inline suppressions and `per-file-ignores` apply); each report counts for the contracts it is
 //! of ([`Diagnostic::contracts`]). A candidate the rule of its contract reports is rejected, and
 //! so is one that hides a report of the configuration's own contracts ([`judge`]); reports of
@@ -23,7 +23,9 @@ use super::{LeftOut, MAX_EXAMPLES, MAX_LISTED, RunLabel};
 use crate::census::{Accesses, AttributeUse, Census, ModuleUse};
 use crate::contracts::{Declared, Wall};
 use crate::eff_rules::names_function;
-use crate::mut_rules::{ClassMembers, FunctionMatcher, MemberNames, Overrides, binds_receiver};
+use crate::mut_rules::{
+    ClassMembers, FunctionMatcher, MemberNames, Overrides, UnresolvedMode, binds_receiver,
+};
 use crate::names_module_literally;
 use crate::selection::RuleSelection;
 use heki_diagnostics::{Diagnostic, Stylesheet};
@@ -114,7 +116,7 @@ impl ContractKind {
     }
 
     /// The rule reporting the accesses the contract cannot tie to a class, with
-    /// `unresolved = "report"`.
+    /// `unresolved = "report"` or `"unique"`.
     pub fn strict_rule(self) -> Option<&'static str> {
         match self {
             Self::WriteOwners => Some("MUT205"),
@@ -272,9 +274,11 @@ pub struct ContractAdvice {
     /// `write-owners` table allowing no writer after construction, whose targets want a review
     /// first.
     pub ready: bool,
-    /// The names its targets name that project classes they do not cover have too, sorted:
-    /// heki cannot tell an access of one on an object of unknown class from one of theirs, so
-    /// the block is of medium confidence and sets `unresolved = "ignore"`.
+    /// The names its targets name that project classes they do not cover have too, sorted: an
+    /// access of one on an object of unknown class may be one of theirs, which
+    /// `unresolved = "unique"` reports only where a caller binds the object to an instance of a
+    /// target's class. A public one keeps the block at medium confidence, and so does one in a
+    /// `call-owners` block naming a public method ([`shared_review`]).
     pub shared_names: Vec<String>,
     /// Its candidates' together.
     pub evidence: Evidence,
@@ -465,9 +469,11 @@ impl Entry {
         }
     }
 
-    /// `unresolved = "report"` or `"ignore"` (an ownership contract).
+    /// `unresolved = "unique"` or `"ignore"` (an ownership contract): with `"unique"`, an access
+    /// on an object of unknown class is reported only of a name no project class outside the
+    /// targets has, or where a caller binds the object to an instance of a target's class.
     fn set_unresolved(&mut self, report: bool) {
-        let mode = Some(if report { "report" } else { "ignore" }.to_owned());
+        let mode = Some(if report { "unique" } else { "ignore" }.to_owned());
         match self {
             Self::Write(e) => e.unresolved = mode,
             Self::Read(e) => e.unresolved = mode,
@@ -477,7 +483,7 @@ impl Entry {
     }
 
     fn reports_unresolved(&self) -> bool {
-        let report = |mode: &Option<String>| mode.as_deref() == Some("report");
+        let report = |mode: &Option<String>| UnresolvedMode::named(mode.as_deref()).reports();
         match self {
             Self::Write(e) => report(&e.unresolved),
             Self::Read(e) => report(&e.unresolved),
@@ -548,6 +554,31 @@ impl Entry {
             keys.remove(key);
         }
         serde_json::Value::Object(keys).to_string()
+    }
+
+    /// Allow the accesses through a method's own receiver (`own-receiver = "allow"`), and say so
+    /// in the message: an entry on attributes whose targets a class pattern names. The pattern
+    /// also names the attributes the project's subclasses have, and those added later, which
+    /// their own methods use through `self`.
+    fn allow_own_receiver(&mut self) {
+        let own_receiver = match self {
+            Self::Write(e) => &mut e.own_receiver,
+            Self::Read(e) => &mut e.own_receiver,
+            Self::Call(_) | Self::Boundary(_) => return,
+        };
+        *own_receiver = Some("allow".to_owned());
+        self.set_stance();
+    }
+
+    /// The functions an ownership entry allows to access or call its targets, `None` for a
+    /// boundary.
+    fn allowed(&self) -> Option<&[heki_env::FunctionEntry]> {
+        match self {
+            Self::Write(e) => Some(&e.allowed_writers),
+            Self::Read(e) => Some(&e.allowed_readers),
+            Self::Call(e) => Some(&e.allowed_callers),
+            Self::Boundary(_) => None,
+        }
     }
 
     /// What an entry on attributes allows besides construction: its allowed functions, and
@@ -689,16 +720,12 @@ struct ClassFacts {
     /// The qualified names of the class and of its project subclasses, which a report of a
     /// `__dict__` key no target names gives (`Class.attr`).
     family: Vec<String>,
+    /// The same classes, fully qualified.
+    classes: Vec<String>,
     /// The functions writing an attribute of the family after its object is constructed.
     writers: Vec<Access>,
     /// The functions reading a private attribute of the family.
     private_readers: Vec<Access>,
-    /// A class of the family may have any member ([`ClassMembers`]): a pattern would also name
-    /// the members heki cannot list.
-    open: bool,
-    /// The names the family has from project code, its project bases' included, that a class
-    /// outside it has too ([`MemberNames::others_have`]), sorted.
-    shared: Vec<String>,
 }
 
 impl ClassFacts {
@@ -710,16 +737,6 @@ impl ClassFacts {
             "*"
         };
         format!("{}:{}.{last}", self.module, self.qualname)
-    }
-
-    /// Whether the pattern of a `kind` block can name the family's attributes: the family's
-    /// member names are known, and no name of the pattern's form is one a class outside it has
-    /// too, which the pattern would name on an object of unknown class. Else the block lists its
-    /// targets, each judged by its own name.
-    fn names_own_members(&self, kind: ContractKind) -> bool {
-        !self.open
-            && !(self.shared.iter())
-                .any(|name| kind != ContractKind::ReadOwners || is_private_attribute(name))
     }
 
     /// The accesses the pattern of a `kind` block judges.
@@ -760,10 +777,10 @@ impl Generated {
     }
 
     /// Read the member names of the project's classes in `index`, the index of the contract
-    /// trial: which candidates name a name a class their target does not cover has too, and
-    /// which class families have names a pattern could not name alone. The trial declares the
-    /// candidates, so its index has the facts of their contracts, the names code computes at run
-    /// time and writes on an object among them, which `heki check` reads with them.
+    /// trial: which candidates name a name a class their target does not cover has too. The
+    /// trial declares the candidates, so its index has the facts of their contracts, the names
+    /// code computes at run time and writes on an object among them, which `heki check` reads
+    /// with them.
     pub(super) fn read_members(&mut self, index: &ProjectIndex) {
         let decls = index.project_decls();
         let members = ClassMembers::new(index);
@@ -782,17 +799,6 @@ impl Generated {
             let family = family(class);
             candidate.shared =
                 (names.others_have(name, |c| family.iter().any(|f| f == c))).then(|| name.clone());
-        }
-        for (class, facts) in &mut self.classes {
-            let family = family(class);
-            let of_family = members.of_family(&decls, family.iter().map(String::as_str));
-            facts.open = of_family.is_open();
-            let in_family = |c: &str| family.iter().any(|f| f == c);
-            facts.shared = (of_family.names())
-                .filter(|name| names.others_have(name, in_family))
-                .map(str::to_owned)
-                .collect();
-            facts.shared.sort_unstable();
         }
     }
 }
@@ -1084,10 +1090,9 @@ fn class_facts(
             .filter_map(|c| decls.class_qualname(c))
             .map(str::to_owned)
             .collect(),
+        classes: family.to_vec(),
         writers: by_function(writers),
         private_readers: by_function(private_readers),
-        open: false,
-        shared: Vec::new(),
     }
 }
 
@@ -1668,7 +1673,7 @@ impl<'a> Walls<'a> {
 }
 
 /// `cfg` with every candidate declared after its own contracts, the ownership contracts with
-/// `unresolved = "report"`: the configuration of the contract trial.
+/// `unresolved = "unique"`: the configuration of the contract trial.
 pub(super) fn trial_config(cfg: &HekiConfig, generated: &Generated) -> HekiConfig {
     let mut trial = cfg.clone();
     for candidate in &generated.candidates {
@@ -1733,6 +1738,8 @@ struct Pattern {
     replaces: Vec<String>,
     /// The qualified names of the class and its project subclasses.
     family: Vec<String>,
+    /// The same classes, fully qualified.
+    classes: Vec<String>,
     kept: bool,
     trial: Trial,
 }
@@ -1741,15 +1748,28 @@ impl Pattern {
     /// Whether the pattern of a `kind` block names the attribute `member` (`Class.attr`, as a
     /// report of a `__dict__` key no target names gives it).
     fn names_member(&self, kind: ContractKind, member: &str) -> bool {
-        self.family.iter().any(|class| {
-            (member.strip_prefix(class.as_str()))
-                .and_then(|rest| rest.strip_prefix('.'))
-                .is_some_and(|attr| {
-                    !attr.contains('.')
-                        && (kind != ContractKind::ReadOwners || is_private_attribute(attr))
-                })
-        })
+        names_attribute_of(kind, &self.family, member)
     }
+
+    /// Whether the pattern of a `kind` block names what the ownership target `target`
+    /// (`module:Class.attr`) names.
+    fn names_target(&self, kind: ContractKind, target: &str) -> bool {
+        names_attribute_of(kind, &self.classes, &target.replacen(':', ".", 1))
+    }
+}
+
+/// Whether a class pattern of a `kind` block on the classes `classes` names `member`, an
+/// attribute of one of them named as they are (`Class.attr`): any for `write-owners`, a private
+/// one for `read-owners`.
+fn names_attribute_of(kind: ContractKind, classes: &[String], member: &str) -> bool {
+    classes.iter().any(|class| {
+        (member.strip_prefix(class.as_str()))
+            .and_then(|rest| rest.strip_prefix('.'))
+            .is_some_and(|attr| {
+                !attr.contains('.')
+                    && (kind != ContractKind::ReadOwners || is_private_attribute(attr))
+            })
+    })
 }
 
 /// Section 3: the blocks the report shows, the candidates the trial rejected, and what was not
@@ -1959,23 +1979,65 @@ fn doubts(
     doubts
 }
 
-/// The caveat of a block whose targets name `names` (sorted), which classes the targets do not
-/// cover have too ([`MemberNames::others_have`]).
-fn shared_caveat(names: &[String]) -> String {
+/// `names` as a line lists them: the first [`MAX_SHARED_SHOWN`], then how many more.
+fn listed_names(names: &[&str]) -> String {
     let listed = &names[..names.len().min(MAX_SHARED_SHOWN)];
     let mut text = listed.join(", ");
     if names.len() > listed.len() {
         write!(text, " and {} more", names.len() - listed.len()).expect("writing to a string");
     }
+    text
+}
+
+/// What the text says of a block reporting the accesses on objects of unknown class whose
+/// targets name `names` (sorted), which classes the targets do not cover have too
+/// ([`MemberNames::others_have`]).
+fn shared_line(names: &[String]) -> String {
+    let names: Vec<&str> = names.iter().map(String::as_str).collect();
     let what = if names.len() == 1 {
         "it"
     } else {
         "one of them"
     };
     format!(
-        "other classes of the project have {text} too: heki cannot tell an access of {what} on \
-         an object of unknown class from one of theirs, so the entry sets unresolved = \"ignore\""
+        "other classes of the project have {} too: an access of {what} on an object of unknown \
+         class is reported only where a caller passes an instance of the targets' classes",
+        listed_names(&names)
     )
+}
+
+/// Why a block of `kind` whose targets (`targets`) name `shared` (sorted), names classes the
+/// targets do not cover have too, wants a review before it is enabled, if it does: a public one
+/// of them, or for `call-owners` a public method beside one, is often a name of a protocol or
+/// of an API other code is meant to use, which a table on it would close.
+fn shared_review(kind: ContractKind, shared: &[String], targets: &[String]) -> Option<String> {
+    let public = |name: &&str| !name.starts_with('_');
+    let names: Vec<&str> = shared.iter().map(String::as_str).filter(public).collect();
+    if !names.is_empty() {
+        let (are, it) = if names.len() == 1 {
+            ("is", "it")
+        } else {
+            ("are", "them")
+        };
+        return Some(format!(
+            "{} {are} public, and other classes of the project have {it} too: such a name is \
+             often one of a protocol or of an API other code uses, so the table wants a review",
+            listed_names(&names)
+        ));
+    }
+    let methods: Vec<&str> = (targets.iter())
+        .filter_map(|t| t.rsplit('.').next())
+        .filter(public)
+        .collect();
+    (kind == ContractKind::CallOwners && !shared.is_empty() && !methods.is_empty()).then(|| {
+        let shared: Vec<&str> = shared.iter().map(String::as_str).collect();
+        format!(
+            "other classes of the project have {} too, and the table names public methods ({}): \
+             such a method is often one other code is meant to call, so the table wants a review",
+            listed_names(&shared),
+            listed_names(&methods)
+        )
+    })
 }
 
 /// Whether `trial`, what a run reported for `entry` as the block would declare it, rejects it: a
@@ -2220,19 +2282,17 @@ fn name_blocks(blocks: &mut [Block], cfg: &HekiConfig) {
 }
 
 impl Kept<'_> {
-    /// The confidence of a candidate the trial kept, and its entry's `unresolved`: `"report"`
+    /// The confidence of a candidate the trial kept, and its entry's `unresolved`: `"unique"`
     /// only when the confidence is high and the configuration does not ignore the rule of such
     /// accesses (`strict_ignored`). A medium one may leave accesses of unknown class unseen (in
     /// the files left out or not parsed), which that rule would report once `heki check` sees
-    /// them, or names a name other classes have too ([`MemberNames::others_have`]), whose accesses on
-    /// objects of unknown class that rule cannot tell from theirs.
+    /// them.
     fn weigh(&mut self, unanalyzed: (&LeftOut, usize), strict_ignored: bool) {
         let kind = self.candidate.entry.kind();
         let unresolved = self.trial.reports_of(kind.strict_rule());
         let unseen = self.candidate.seen.unseen.len();
         let reports = (unresolved, self.trial.suppressed);
-        let doubted = !doubts(kind, reports, unseen, unanalyzed).is_empty();
-        if doubted || self.candidate.shared.is_some() {
+        if !doubts(kind, reports, unseen, unanalyzed).is_empty() {
             self.confidence = Confidence::Medium;
         }
         self.candidate
@@ -2298,9 +2358,7 @@ impl Block {
             .filter_map(|m| m.candidate.shared.as_deref())
             .collect();
         let shared: Vec<String> = shared.into_iter().map(str::to_owned).collect();
-        if !shared.is_empty() {
-            caveats.push(shared_caveat(&shared));
-        }
+        caveats.extend(shared_review(kind, &shared, &entry.subjects()));
         let confidence =
             if caveats.is_empty() && members.iter().all(|m| m.confidence == Confidence::High) {
                 Confidence::High
@@ -2388,13 +2446,13 @@ impl Block {
         for (class, targets) in &self.classes {
             // Generation describes the class of every candidate it tries.
             let facts = &classes[class];
-            let allowed = || facts.accesses(kind).iter().all(|a| allowance.allows(a));
-            if facts.names_own_members(kind) && allowed() {
+            if facts.accesses(kind).iter().all(|a| allowance.allows(a)) {
                 self.patterns.push(Pattern {
                     class: class.clone(),
                     text: facts.pattern(kind),
                     replaces: targets.clone(),
                     family: facts.family.clone(),
+                    classes: facts.classes.clone(),
                     kept: false,
                     trial: Trial::of(kind),
                 });
@@ -2402,11 +2460,16 @@ impl Block {
         }
     }
 
-    /// The entry with the kept patterns in place of the targets they stand for. A block without
-    /// patterns, an effect boundary among them, keeps its subjects: they are no classes.
+    /// The entry with the kept patterns in place of the targets they stand for, allowing the
+    /// accesses through a method's own receiver when it names one ([`Entry::allow_own_receiver`]).
+    /// A block without patterns, an effect boundary among them, keeps its subjects: they are no
+    /// classes.
     fn apply_patterns(&mut self) {
         if self.patterns.is_empty() {
             return;
+        }
+        if self.patterns.iter().any(|p| p.kept) {
+            self.entry.allow_own_receiver();
         }
         let mut subjects: Vec<String> = Vec::new();
         for (class, targets) in &self.classes {
@@ -2417,6 +2480,14 @@ impl Block {
         }
         subjects.sort();
         self.entry.set_subjects(subjects);
+    }
+
+    /// Whether the block names the ownership target `target` (`module:Class.attr`): one of its
+    /// targets, or a member of a family a pattern it keeps names.
+    fn names_target(&self, target: &str) -> bool {
+        let kind = self.entry.kind();
+        self.entry.subjects().iter().any(|t| t == target)
+            || (self.patterns.iter()).any(|p| p.kept && p.names_target(kind, target))
     }
 
     /// What the block is about, as the report lists it: an ownership block's targets, a
@@ -2473,14 +2544,16 @@ impl Section {
     }
 
     /// Each pattern to try, by its block and its place there, with the entry the pattern trial
-    /// declares it in: the block's, naming the pattern alone, and named as a block of that one
-    /// target would be.
+    /// declares it in: the block's, naming the pattern alone, allowing the accesses through a
+    /// method's own receiver as the block will ([`Block::apply_patterns`]), and named as a block
+    /// of that one target would be.
     fn pattern_entries(&self) -> Vec<((usize, usize), Entry)> {
         let mut out = Vec::new();
         for (b, block) in self.blocks.iter().enumerate() {
             for (p, pattern) in block.patterns.iter().enumerate() {
                 let mut alone = block.clone();
                 alone.entry.set_subjects(vec![pattern.text.clone()]);
+                alone.entry.allow_own_receiver();
                 let (name, _) = alone.names();
                 alone.entry.set_name(name);
                 out.push(((b, p), alone.entry));
@@ -2490,7 +2563,7 @@ impl Section {
     }
 
     /// `cfg` with every pattern to try declared alone after its own contracts, with
-    /// `unresolved = "report"`: the configuration of the pattern trial, or `None` without a
+    /// `unresolved = "unique"`: the configuration of the pattern trial, or `None` without a
     /// pattern to try.
     pub(super) fn pattern_config(&self, cfg: &HekiConfig) -> Option<HekiConfig> {
         let entries = self.pattern_entries();
@@ -2551,7 +2624,29 @@ impl Section {
         for block in &mut self.blocks {
             block.apply_patterns();
         }
+        self.leave_out_duplicates();
         name_blocks(&mut self.blocks, cfg);
+    }
+
+    /// Leave out a ready block whose targets another ready block of its kind, allowing the same
+    /// functions, names too: by its targets, or by a class pattern it keeps. Two blocks naming
+    /// the same keep the first. Only a kept pattern can name the targets of another block, as
+    /// each candidate is in one block, so this runs after the pattern trial.
+    fn leave_out_duplicates(&mut self) {
+        let mut stays: Vec<bool> = self.blocks.iter().map(|_| true).collect();
+        for (i, block) in self.blocks.iter().enumerate() {
+            let covers = |(j, other): (usize, &Block)| {
+                j != i
+                    && stays[j]
+                    && other.ready()
+                    && other.entry.kind() == block.entry.kind()
+                    && other.entry.allowed() == block.entry.allowed()
+                    && (block.entry.subjects().iter()).all(|t| other.names_target(t))
+            };
+            stays[i] = !(block.ready() && self.blocks.iter().enumerate().any(covers));
+        }
+        let mut stays = stays.into_iter();
+        self.blocks.retain(|_| stays.next().expect("one flag per block"));
     }
 
     /// The entries the block declares, in its order.
@@ -2568,7 +2663,7 @@ impl Section {
 
     /// The rules the block's contracts need that `current` does not run: the rule of each kind
     /// it declares, and the rule of the accesses an ownership contract cannot tie to a class
-    /// where one sets `unresolved = "report"`.
+    /// where one sets `unresolved = "unique"`.
     pub(super) fn rules_to_select(&self, current: &RuleSelection) -> Vec<String> {
         self.rules()
             .filter(|r| !current.is_enabled(r))
@@ -2780,7 +2875,8 @@ fn first_rejecting(
     entry: &serde_json::Map<String, serde_json::Value>,
     trial: &Trial,
 ) -> String {
-    let reports_unresolved = entry.get("unresolved").and_then(|v| v.as_str()) == Some("report");
+    let mode = entry.get("unresolved").and_then(|v| v.as_str());
+    let reports_unresolved = UnresolvedMode::named(mode).reports();
     (trial.examples.iter())
         .find(|e| e.rule == kind.rule() || reports_unresolved)
         .map(|e| format!(": {} at {}:{}", e.rule, e.path, e.line))
@@ -2800,8 +2896,13 @@ fn render_block(out: &mut String, c: &ContractAdvice) {
         first_of(&c.targets)
     );
     let _ = writeln!(out, "    {}", evidence_line(c));
-    if !c.shared_names.is_empty() {
-        let _ = writeln!(out, "    {}", shared_caveat(&c.shared_names));
+    let mode = c.entry.get("unresolved").and_then(|v| v.as_str());
+    let reports_unresolved = UnresolvedMode::named(mode).reports();
+    if reports_unresolved && !c.shared_names.is_empty() {
+        let _ = writeln!(out, "    {}", shared_line(&c.shared_names));
+    }
+    if let Some(review) = shared_review(c.kind, &c.shared_names, &c.targets) {
+        let _ = writeln!(out, "    {review}");
     }
     for p in &c.patterns {
         let what = match c.kind {
@@ -2833,8 +2934,8 @@ fn render_block(out: &mut String, c: &ContractAdvice) {
         if unresolved > 0 {
             // The sites are listed once, after the blocks.
             trial.push_str(" (sites below), so unresolved = \"ignore\"");
-        } else if c.entry.get("unresolved").and_then(|v| v.as_str()) == Some("report") {
-            trial.push_str(" (unresolved = \"report\")");
+        } else if let Some(mode) = mode.filter(|_| reports_unresolved) {
+            let _ = write!(trial, " (unresolved = \"{mode}\")");
         } else if c.confidence == Confidence::Medium {
             let _ = write!(
                 trial,
@@ -2897,9 +2998,10 @@ fn evidence_line(c: &ContractAdvice) -> String {
         truncated: e.functions.truncated,
     });
     // Where the functions are: one module, or the owner's and methods through their own
-    // receiver elsewhere.
+    // receiver elsewhere. A class pattern allows the methods through their own receiver
+    // whatever the census saw, so the owner's module alone is still one module.
     let place = |key: &str| match (module, allowed(key)) {
-        (Some(m), _) if !own_receiver => format!("all in {m}"),
+        (Some(m), owner) if !own_receiver || owner.as_deref() == Some(m) => format!("all in {m}"),
         (_, Some(owner)) => format!("outside {owner} only through their own receiver"),
         (_, None) => "only through their own receiver".to_owned(),
     };
