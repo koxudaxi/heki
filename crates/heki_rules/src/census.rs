@@ -6,23 +6,30 @@
 //! functions reaching a read of the environment, and the writers give each class's methods that
 //! change their object ([`Census::mutators`]).
 //!
-//! The sites are each function's own typed read and write sites, which every local summary keeps
-//! for every project class whatever the contracts, so the census is a pass over the index and
-//! computes no fact of its own. It is keyed by the class heki types the accessed object with,
-//! not the class defining the attribute: a write on an instance of a subclass is the subclass's.
+//! The sites are each function's own typed read sites and the typed write sites of its summary,
+//! which every summary keeps for every project class whatever the contracts, so the census is a
+//! pass over the index and computes no fact of its own. A write is counted in the function the
+//! contracts judge it in: a private helper's writes are its callers', on the objects they hand it.
+//! It is keyed by the class heki types the accessed object with, not the class defining the
+//! attribute: a write on an instance of a subclass is the subclass's.
 //! Without an ownership contract the summaries keep no write into an entry of an attribute's
 //! container (`obj.attr["k"].append(v)`) and do not answer whether a write constructs its
 //! object; a contract trial, which declares the contracts, sees those.
 
 use crate::eff_rules::reads_environment;
-use crate::mut_rules::binds_receiver;
+use crate::mut_rules::{
+    below_on_chain, binds_receiver, function_keys, judges_write_in, keeps_accesses, write_holder,
+};
+use crate::{SitesByCaller, sites_by_caller};
 use heki_ast::Span;
 use heki_effect::{
-    BLOCKING_EFFECTS, EffectSummary, FuncKey, ProjectDecls, ProjectIndex, initializes_own_self,
+    BLOCKING_EFFECTS, EffectSummary, FuncKey, ProjectDecls, ProjectIndex, TypedFieldWriteSite,
+    initializes_own_self,
 };
 use heki_kb::EffectiveEcosystemKb;
-use rustc_hash::FxHashSet;
+use rustc_hash::{FxHashMap, FxHashSet};
 use serde::Serialize;
+use std::cell::RefCell;
 use std::collections::BTreeMap;
 use std::path::Path;
 
@@ -39,8 +46,12 @@ pub struct Accesses<'i> {
     pub own_receiver: bool,
 }
 
+/// The functions below the one a write is judged in on its chain, outermost first, each with its
+/// file: the private helpers handing it the write. Empty for a write its own code makes.
+pub type Chain<'i> = Vec<(&'i FuncKey, &'i Path)>;
+
 /// One function's writes of one attribute outside the initialization of its own instance.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Writes<'i> {
     pub accesses: Accesses<'i>,
     /// Some write rebinds or deletes the attribute (`obj.attr = v`, `setattr`, `__dict__`).
@@ -51,6 +62,9 @@ pub struct Writes<'i> {
     /// Every write is of an object the function constructs itself and fills before anyone else
     /// holds it (a factory).
     pub fresh: bool,
+    /// The chains of its writes, each once: the contracts allow a write when any function on
+    /// its chain (the function, then its chain) is an allowed writer.
+    pub chains: Vec<Chain<'i>>,
 }
 
 /// What the project does with one attribute of one class.
@@ -67,6 +81,10 @@ pub struct AttributeUse<'i> {
     /// The functions reading it, sorted. A read through a protocol declaring the attribute is
     /// the protocol's, as the contracts judge it.
     pub readers: Vec<Accesses<'i>>,
+    /// The methods whose code, or a private helper it runs, writes it only through their own
+    /// receiver outside the initialization of their instance, not only on objects they construct,
+    /// sorted: each changes the object it is called on, wherever the contracts judge the write.
+    pub receiver_writers: Vec<&'i FuncKey>,
 }
 
 /// The modules using one project class: constructing it, or reading or writing an attribute of
@@ -122,14 +140,22 @@ struct Gathered<'i> {
     writers: BTreeMap<&'i FuncKey, Writes<'i>>,
     initializers: BTreeMap<&'i FuncKey, Accesses<'i>>,
     readers: BTreeMap<&'i FuncKey, Accesses<'i>>,
+    /// Per method, whether its code's writes are all through its own receiver, and all of
+    /// objects it constructs.
+    receiver_writes: BTreeMap<&'i FuncKey, (bool, bool)>,
 }
 
 impl<'i> Census<'i> {
     /// The census of `index`, whose blind spots and reads of the environment
     /// (`heki_rules::recommend_facts`) count for [`ModuleUse::unseen`] and
     /// [`ModuleUse::environment`] when it has them, judged by the catalog `kb`; `decls` are its
-    /// declarations.
+    /// declarations. Its typed writes propagate (`Facts::Recommend`).
     pub fn of(index: &'i ProjectIndex, decls: &ProjectDecls, kb: &EffectiveEcosystemKb) -> Self {
+        assert!(
+            index.propagates_typed_writes(),
+            "the census reads the writes private helpers hand their callers"
+        );
+        let judging = Judging::of(index);
         let mut attributes: BTreeMap<(&str, &str), Gathered<'_>> = BTreeMap::new();
         let mut classes: BTreeMap<&str, FxHashSet<&str>> = BTreeMap::new();
         let mut modules: BTreeMap<&str, ModuleUse<'_>> = BTreeMap::new();
@@ -171,7 +197,7 @@ impl<'i> Census<'i> {
             for &(function, local) in &functions {
                 let binds = decls.function_decl(function).is_some_and(binds_receiver);
                 let at = (module, path, function, binds);
-                gather(index, &mut attributes, &mut classes, at, local);
+                gather(&judging, &mut attributes, &mut classes, at, local);
                 if environment.contains(function) {
                     census.environment.push(function);
                 }
@@ -206,6 +232,10 @@ impl<'i> Census<'i> {
                     writers: g.writers.into_values().collect(),
                     initializers: g.initializers.into_values().collect(),
                     readers: g.readers.into_values().collect(),
+                    receiver_writers: (g.receiver_writes.into_iter())
+                        .filter(|&(_, (own, fresh))| own && !fresh)
+                        .map(|(method, _)| method)
+                        .collect(),
                 })
                 .collect(),
             classes: classes
@@ -230,19 +260,14 @@ impl<'i> Census<'i> {
 
     /// Per project class, fully qualified, the methods defined on it that change their object
     /// once it is constructed, sorted: each writes an attribute of the class through its own
-    /// receiver (`self.items.append(x)`, `self.state = s`) outside the initialization of its
-    /// instance. A special method (`__setitem__`) runs without a call naming it, and a method a
+    /// receiver (`self.items.append(x)`, `self.state = s`), itself or through the private helpers
+    /// that hand it their writes, outside the initialization of its instance. A special method (`__setitem__`) runs without a call naming it, and a method a
     /// decorator replaces (a property, a setter), a class method and a static method change no
     /// object a call is made on: none of them is one. `decls` are the project's declarations.
     pub fn mutators(&self, decls: &ProjectDecls) -> BTreeMap<&'i str, Vec<&'i FuncKey>> {
         let mut out: BTreeMap<&str, Vec<&FuncKey>> = BTreeMap::new();
         for a in &self.attributes {
-            for w in a
-                .writers
-                .iter()
-                .filter(|w| w.accesses.own_receiver && !w.fresh)
-            {
-                let method = w.accesses.function;
+            for &method in &a.receiver_writers {
                 let (class, name) = method.qualname.rsplit_once('.').unwrap_or_default();
                 let defined_on = (a.class.strip_prefix(method.module.as_str()))
                     .and_then(|rest| rest.strip_prefix('.'));
@@ -280,16 +305,75 @@ impl<'i> Census<'i> {
     }
 }
 
-/// Add the typed accesses of `function` (in `module`, file `path`; `binds_receiver`: it is a
-/// method binding a receiver; `local` its own summary). An access in a class statement the
-/// module body runs is the class's ([`ProjectIndex::owner_at`]), as the contracts judge it.
-fn gather<'i>(
+/// What tells the function a write is judged in, as the contracts judging accesses by the call
+/// graph judge it ([`judges_write_in`]): a private helper hands its writes to its callers.
+struct Judging<'i> {
     index: &'i ProjectIndex,
+    sites: SitesByCaller<'i>,
+    keys_by_fqn: FxHashMap<String, FuncKey>,
+    /// [`keeps_accesses`] by function, asked once each.
+    keeps: RefCell<FxHashMap<FuncKey, bool>>,
+}
+
+impl<'i> Judging<'i> {
+    fn of(index: &'i ProjectIndex) -> Self {
+        Self {
+            index,
+            sites: sites_by_caller(index),
+            keys_by_fqn: function_keys(index),
+            keeps: RefCell::default(),
+        }
+    }
+
+    /// The function judging the write `site` of the summary of `function`, with the span of the
+    /// code making it there; `None` when another function judges it.
+    fn judge(
+        &self,
+        function: &'i FuncKey,
+        site: &TypedFieldWriteSite,
+    ) -> Option<(&'i FuncKey, Span)> {
+        let (owner, span) = write_holder(self.index, function, site);
+        let keeps = |k: &FuncKey| {
+            if let Some(&keeps) = self.keeps.borrow().get(k) {
+                return keeps;
+            }
+            let keeps = keeps_accesses(self.index, &self.sites, k);
+            self.keeps.borrow_mut().insert(k.clone(), keeps);
+            keeps
+        };
+        judges_write_in(&self.keys_by_fqn, (owner, site), keeps).then_some((owner, span))
+    }
+
+    /// The chain of the write `site` below the function holding it ([`below_on_chain`]).
+    fn chain(&self, site: &TypedFieldWriteSite) -> Chain<'i> {
+        (below_on_chain(&self.keys_by_fqn, site))
+            .filter_map(|k| {
+                let path = self.index.file_of(k)?;
+                let (key, _) = self
+                    .index
+                    .files
+                    .get(path)?
+                    .local_functions
+                    .get_key_value(k)?;
+                Some((key, path))
+            })
+            .collect()
+    }
+}
+
+/// Add the typed accesses of `function` (in `module`, file `path`; `binds_receiver`: it is a
+/// method binding a receiver; `local` its own summary). A write is the function's that the
+/// contracts judge it in: a private helper's writes are its callers', on the objects they hand
+/// it ([`Judging`]). An access in a class statement the module body runs is the class's
+/// ([`ProjectIndex::owner_at`]), as the contracts judge it.
+fn gather<'i>(
+    judging: &Judging<'i>,
     attributes: &mut BTreeMap<(&'i str, &'i str), Gathered<'i>>,
     classes: &mut BTreeMap<&'i str, FxHashSet<&'i str>>,
     (module, path, function, binds_receiver): (&'i str, &'i Path, &'i FuncKey, bool),
     local: &'i EffectSummary,
 ) {
+    let index = judging.index;
     // As the owner contracts judge `own-receiver`: an object that may be the receiver gets the
     // benefit of the doubt.
     let through_receiver = |obj_params: u64| binds_receiver && obj_params & 1 != 0;
@@ -305,39 +389,64 @@ fn gather<'i>(
         into.sites += 1;
         into.own_receiver &= through_receiver(obj_params);
     };
-    for site in &local.typed_field_write_sites {
+    // The writes its code makes, and those its private callees hand it.
+    let summary = index.summary(function);
+    for site in summary.iter().flat_map(|s| &s.typed_field_write_sites) {
         let class = site.class_qualname.as_str();
-        classes.entry(class).or_default().insert(module);
+        if site.via_chain.is_empty() {
+            classes.entry(class).or_default().insert(module);
+        }
+        // A copy of a callee's write keyed by its parameter stands for the entry targets the
+        // call may hit: a target naming the attribute matches the callee's own write. A change
+        // made by a helper that never sees the class is left to the contract trial.
+        if site.passed || site.kind.through_helper() {
+            continue;
+        }
         let gathered = attributes.entry((class, site.attr.as_str())).or_default();
-        if initializes_own_instance(function, local, class, site.obj_params) {
+        let initializes = initializes_own_instance(function, local, class, site.obj_params);
+        if binds_receiver && !initializes {
+            let (own, fresh) = gathered
+                .receiver_writes
+                .entry(function)
+                .or_insert((true, true));
+            *own &= through_receiver(site.obj_params);
+            *fresh &= site.fresh;
+        }
+        let Some((owner, span)) = judging.judge(function, site) else {
+            continue;
+        };
+        if initializes {
             match gathered.initializers.get_mut(function) {
-                Some(a) => add(a, site.place.span, site.obj_params),
+                Some(a) => add(a, span, site.obj_params),
                 None => {
-                    let first = access(function, site.place.span, site.obj_params);
+                    let first = access(function, span, site.obj_params);
                     gathered.initializers.insert(function, first);
                 }
             }
             continue;
         }
-        // A local summary holds no `IndirectHelper` site: propagation makes those.
         let rebinds = site.kind.rebinds();
         let in_place = !rebinds;
-        let owner = index.owner_at(function, site.place.span);
+        let chain = judging.chain(site);
         match gathered.writers.get_mut(owner) {
             Some(w) => {
-                add(&mut w.accesses, site.place.span, site.obj_params);
+                add(&mut w.accesses, span, site.obj_params);
                 w.rebinds |= rebinds;
                 w.in_place |= in_place;
                 w.fresh &= site.fresh;
+                if !w.chains.contains(&chain) {
+                    w.chains.push(chain);
+                }
             }
             None => {
                 gathered.writers.insert(
                     owner,
                     Writes {
-                        accesses: access(owner, site.place.span, site.obj_params),
+                        accesses: access(owner, span, site.obj_params),
                         rebinds,
                         in_place,
                         fresh: site.fresh,
+                        chains: vec![chain],
                     },
                 );
             }

@@ -22,7 +22,7 @@
 
 use super::block::{ProposedContract, set_keys};
 use super::{LeftOut, MAX_EXAMPLES, MAX_LISTED, RunLabel};
-use crate::census::{Accesses, AttributeUse, Census, ModuleUse};
+use crate::census::{Accesses, AttributeUse, Census, Chain, ModuleUse};
 use crate::contracts::{Declared, Wall};
 use crate::eff_rules::names_function;
 use crate::mut_rules::{
@@ -618,9 +618,14 @@ struct Allowance {
 }
 
 impl Allowance {
+    /// Whether the entry allows every access of `access`: one through its own receiver, or one
+    /// with a function it names on its chain.
     fn allows(&self, access: &Access) -> bool {
-        names_function(&self.functions, &access.function)
-            || self.own_receiver && access.own_receiver
+        self.own_receiver && access.own_receiver
+            || (access.chains.iter()).all(|chain| {
+                (std::iter::once(&access.function).chain(chain))
+                    .any(|f| names_function(&self.functions, f))
+            })
     }
 }
 
@@ -704,6 +709,8 @@ struct Access {
     function: FuncKey,
     /// Every access is through the receiver of the method making it.
     own_receiver: bool,
+    /// The functions below `function` on the chain of each access ([`Chain`]), each once.
+    chains: Vec<Vec<FuncKey>>,
 }
 
 /// What a class pattern of a block names: every attribute of a project class and of its
@@ -1076,10 +1083,11 @@ fn class_facts(
     let writers = (uses.iter())
         .flat_map(|a| &a.writers)
         .filter(|w| !w.fresh)
-        .map(|w| &w.accesses);
+        .map(|w| (&w.accesses, &w.chains[..]));
     let private_readers = (uses.iter())
         .filter(|a| is_private_attribute(a.attr))
-        .flat_map(|a| &a.readers);
+        .flat_map(|a| &a.readers)
+        .map(|a| (a, ITSELF));
     ClassFacts {
         module: class[..class.len() - qualname.len() - 1].to_owned(),
         qualname: qualname.to_owned(),
@@ -1094,14 +1102,21 @@ fn class_facts(
 }
 
 /// `accesses` by function, each through its own receiver only when all of them are.
-fn by_function<'a, 'i: 'a>(accesses: impl Iterator<Item = &'a Accesses<'i>>) -> Vec<Access> {
+fn by_function<'a, 'i: 'a>(accesses: impl Iterator<Item = Judged<'a, 'i>>) -> Vec<Access> {
     let mut by_function: BTreeMap<&FuncKey, Access> = BTreeMap::new();
-    for a in accesses {
+    for (a, chains) in accesses {
         let access = by_function.entry(a.function).or_insert_with(|| Access {
             function: a.function.clone(),
             own_receiver: true,
+            chains: Vec::new(),
         });
         access.own_receiver &= a.own_receiver;
+        for chain in chains {
+            let chain: Vec<FuncKey> = chain.iter().map(|&(f, _)| f.clone()).collect();
+            if !access.chains.contains(&chain) {
+                access.chains.push(chain);
+            }
+        }
     }
     by_function.into_values().collect()
 }
@@ -1139,6 +1154,9 @@ struct Owners<'i> {
     /// A method accessing it only through its own receiver lies outside `module`: the entry
     /// sets `own-receiver = "allow"`.
     own_receiver: bool,
+    /// The function standing for each access, sorted: the outermost on its chain that `module`
+    /// holds, else the accessing function.
+    functions: BTreeSet<&'i FuncKey>,
 }
 
 impl Owners<'_> {
@@ -1157,54 +1175,86 @@ impl Owners<'_> {
     }
 }
 
+/// One function's accesses of an attribute's family, with the chain of each ([`Chain`]): the
+/// contracts allow an access when any function on its chain is allowed.
+type Judged<'a, 'i> = (&'a Accesses<'i>, &'a [Chain<'i>]);
+
+/// The chains of accesses the function makes itself (reads, calls).
+const ITSELF: &[Chain<'static>] = &[Vec::new()];
+
 /// The owners of `accesses` (each function's accesses of an attribute's family), `home` the
-/// module of its class: the one module of the functions not accessing it only through their own
-/// receiver, or without such functions `home` when another accesses it there, else the one module
-/// of the others. `None` when no entry allows them: such functions in two modules or in test
-/// code, which never defines an owner (its access would be a report of the contract), or an
-/// owner module a pattern cannot spell.
+/// module of its class: a module with a function on the chain of every access not only through
+/// its own receiver ([`Judged`]), `home` when it is one, else the module of the outermost such
+/// function, or without such accesses `home` when another accesses it there, else the one module
+/// of the others.
+/// `None` when no entry allows them: such accesses with no module on all their chains, or only
+/// test code on a chain, which never defines an owner (its access would be a report of the
+/// contract), or an owner module a pattern cannot spell.
 fn owners_of<'i>(
-    accesses: &[&Accesses<'i>],
+    accesses: &[Judged<'_, 'i>],
     home: &'i str,
     tests: &FxHashSet<&Path>,
 ) -> Option<Owners<'i>> {
-    let in_tests = |a: &Accesses<'_>| tests.contains(a.path);
-    let direct: Vec<&Accesses<'i>> = (accesses.iter().copied())
-        .filter(|a| !a.own_receiver)
-        .collect();
-    if direct.iter().any(|a| in_tests(a)) {
-        return None;
-    }
-    let program: Vec<&Accesses<'i>> = (accesses.iter().copied())
-        .filter(|a| !in_tests(a))
-        .collect();
-    let one_module = |of: &[&Accesses<'i>]| -> Option<&'i str> {
-        let first = of.first()?.function.module.as_str();
-        of.iter()
-            .all(|a| a.function.module == first)
-            .then_some(first)
+    // The functions on the chain of each access that an entry can allow, outermost first.
+    let allowable = |&(a, chains): &Judged<'_, 'i>| -> Vec<Vec<&'i FuncKey>> {
+        (chains.iter())
+            .map(|chain| {
+                (std::iter::once((a.function, a.path)).chain(chain.iter().copied()))
+                    .filter(|(_, path)| !tests.contains(path))
+                    .map(|(f, _)| f)
+                    .collect()
+            })
+            .collect()
     };
+    fn in_module<'i>(chain: &[&'i FuncKey], m: &str) -> Option<&'i FuncKey> {
+        chain.iter().find(|f| f.module == m).copied()
+    }
+    let direct: Vec<Vec<&'i FuncKey>> = (accesses.iter())
+        .filter(|(a, _)| !a.own_receiver)
+        .flat_map(allowable)
+        .collect();
+    let program: Vec<&Accesses<'i>> = (accesses.iter())
+        .map(|&(a, _)| a)
+        .filter(|a| !tests.contains(a.path))
+        .collect();
     let module = if !direct.is_empty() {
-        Some(one_module(&direct)?)
+        let covers = |m: &str| direct.iter().all(|c| in_module(c, m).is_some());
+        let outermost = || {
+            (direct.iter().flatten())
+                .map(|f| f.module.as_str())
+                .find(|m| covers(m))
+        };
+        Some(if covers(home) { home } else { outermost()? })
     } else if program.iter().any(|a| a.function.module == home) {
         Some(home)
     } else {
-        one_module(&program)
+        let first = program.first().map(|a| a.function.module.as_str());
+        first.filter(|&m| program.iter().all(|a| a.function.module == m))
     };
     if module.is_some_and(|m| !names_module_literally(m)) {
         return None;
     }
-    let own_receiver = (accesses.iter()).any(|a| Some(a.function.module.as_str()) != module);
-    let module = module.map(|m| {
-        let qualnames = (program.iter())
-            .filter(|a| a.function.module == m)
-            .map(|a| a.function.qualname.as_str())
-            .collect();
-        (m, qualnames)
-    });
+    let mut own_receiver = false;
+    let mut functions = BTreeSet::new();
+    let mut qualnames = Vec::new();
+    for access in accesses {
+        for chain in allowable(access) {
+            match module.and_then(|m| in_module(&chain, m)) {
+                Some(f) => {
+                    qualnames.push(f.qualname.as_str());
+                    functions.insert(f);
+                }
+                None => {
+                    own_receiver = true;
+                    functions.insert(access.0.function);
+                }
+            }
+        }
+    }
     Some(Owners {
-        module,
+        module: module.map(|m| (m, qualnames)),
         own_receiver,
+        functions,
     })
 }
 
@@ -1223,12 +1273,12 @@ fn write_owner(
     }
     // A factory filling the object it constructs writes it while it is constructed: the
     // contracts allow it (`fresh-objects = "allow"`).
-    let writers: Vec<&Accesses<'_>> = (family.iter())
+    let judged: Vec<Judged<'_, '_>> = (family.iter())
         .flat_map(|a| &a.writers)
         .filter(|w| !w.fresh)
-        .map(|w| &w.accesses)
+        .map(|w| (&w.accesses, &w.chains[..]))
         .collect();
-    let owners = owners_of(&writers, module, tests)?;
+    let owners = owners_of(&judged, module, tests)?;
     let owner: &str = owners.module.as_ref().map_or(module, |(m, _)| *m);
     let audience: BTreeSet<&str> = (family.iter())
         .flat_map(|a| &a.readers)
@@ -1243,8 +1293,8 @@ fn write_owner(
     let in_place = (family.iter())
         .flat_map(|a| &a.writers)
         .any(|w| !w.fresh && w.in_place);
-    let mut modules: BTreeSet<String> = (writers.iter())
-        .map(|w| w.function.module.clone())
+    let mut modules: BTreeSet<String> = (owners.functions.iter())
+        .map(|f| f.module.clone())
         .collect();
     if modules.is_empty() {
         modules.insert(module.to_owned());
@@ -1259,7 +1309,7 @@ fn write_owner(
         name: format!("{qualname}.{attr} writers"),
         full_name: format!("{target} writers"),
         seen: Seen {
-            functions: writers.iter().map(|w| w.function.fqn()).collect(),
+            functions: owners.functions.iter().map(|f| f.fqn()).collect(),
             modules,
             audience: audience.iter().map(|m| (*m).to_owned()).collect(),
             in_place,
@@ -1285,7 +1335,10 @@ fn read_owner(
     class_modules: &FxHashMap<&str, &[&str]>,
     tests: &FxHashSet<&Path>,
 ) -> Option<Candidate> {
-    let readers: Vec<&Accesses<'_>> = family.iter().flat_map(|a| &a.readers).collect();
+    let readers: Vec<Judged<'_, '_>> = (family.iter())
+        .flat_map(|a| &a.readers)
+        .map(|a| (a, ITSELF))
+        .collect();
     if readers.is_empty() {
         return None;
     }
@@ -1310,8 +1363,10 @@ fn read_owner(
         name: format!("{qualname}.{attr} readers"),
         full_name: format!("{target} readers"),
         seen: Seen {
-            functions: readers.iter().map(|r| r.function.fqn()).collect(),
-            modules: readers.iter().map(|r| r.function.module.clone()).collect(),
+            functions: readers.iter().map(|(r, _)| r.function.fqn()).collect(),
+            modules: (readers.iter())
+                .map(|(r, _)| r.function.module.clone())
+                .collect(),
             audience: audience.iter().map(|m| (*m).to_owned()).collect(),
             in_place: false,
             unseen: BTreeSet::new(),
@@ -1412,7 +1467,8 @@ impl<'a> Calls<'a> {
             let every_call: Vec<&Accesses<'_>> = methods.iter().flat_map(|(_, c)| c).collect();
             // Methods only calling them through their own receiver from one other module would
             // make that module the owner.
-            let owners = owners_of(&every_call, module, self.tests)
+            let judged: Vec<Judged<'_, '_>> = every_call.iter().map(|&c| (c, ITSELF)).collect();
+            let owners = owners_of(&judged, module, self.tests)
                 .filter(|o| o.module.as_ref().is_some_and(|(m, _)| *m == module));
             let Some(owners) = owners else { continue };
             let allowed: Vec<FunctionEntry> = (owners.allowed(self.decls).into_iter())

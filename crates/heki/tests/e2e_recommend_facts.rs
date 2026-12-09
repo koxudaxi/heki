@@ -613,6 +613,61 @@ def shown(n: Named):
 }
 
 #[test]
+fn the_census_counts_a_private_helpers_writes_at_its_callers() {
+    let p = Project::new("recommend_census_private_helpers");
+    p.write(
+        "app/models.py",
+        r#"class Order:
+    def __init__(self):
+        self.items = []
+        self._fill()
+
+    def _fill(self):
+        self.items.append(0)
+
+    def _add(self, x):
+        self.items.append(x)
+
+    def add(self, x):
+        self._add(x)
+
+    def merge(self, other: "Order"):
+        other._add(1)
+
+    def _walk(self, n):
+        self.items.append(n)
+        if n:
+            self._walk(n - 1)
+"#,
+    );
+    p.write(
+        "app/store.py",
+        "from app.models import Order\n\n\ndef put(order: Order):\n    \
+         order._add(2)\n    order._add(3)\n",
+    );
+    let census = census(&p);
+    let items = attribute(&census, "app.models.Order", "items");
+    // `_add` and `_fill` hand their writes to their callers, on the objects the callers hand
+    // them, one site for each write whatever the calls making it; `_walk`, which only its own
+    // recursion calls, keeps its writes.
+    assert_eq!(
+        accesses(items, "writers"),
+        [
+            (s("app.models.Order._walk"), 19, 1),
+            (s("app.models.Order.add"), 13, 1),
+            (s("app.models.Order.merge"), 16, 1),
+            (s("app.store.put"), 5, 1),
+        ],
+        "{items:#}"
+    );
+    // The initializer's helper writes its own instance: its initialization.
+    assert_eq!(
+        accesses(items, "initializers"),
+        [(s("app.models.Order.__init__"), 3, 2)]
+    );
+}
+
+#[test]
 fn the_census_lists_each_modules_functions_and_what_they_reach() {
     let p = Project::new("recommend_census_modules");
     p.write(

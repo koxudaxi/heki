@@ -259,12 +259,21 @@ Candidates are drawn from what the code does, never from names:
   reading the attribute on objects of any of them. A method accessing the attribute only
   through its own receiver (`self.items.append(x)` in a subclass) may be in any module: when one
   is outside the owner's module, the entry sets `own-receiver = "allow"`.
+- A write is counted where the contract judges it. A private helper (`_name`) hands its writes
+  to the functions calling it, on the objects they hand it: `resolver._register(x)` in another
+  module is a write of that module's function, not one through the helper's own receiver. A
+  private helper that only its own recursion calls keeps its writes. The contract allows such a
+  write when the caller or a helper on the way is an allowed writer, so the writers' module is
+  one holding a function on the way of every write, the class's own module first: when every
+  caller in other modules writes through `Resolver._register`, the entry allows
+  `app.models:Resolver.*`.
 - Test code never defines an owner: an attribute a test function writes (or a private one it
-  reads) other than through its own receiver gets no candidate, since that access would be a
-  report of the contract.
+  reads) other than through its own receiver or a helper of the program gets no candidate, since
+  that access would be a report of the contract.
 - `call-owners`: a method that changes its object, called only by functions of its class's module,
   whose class is used in at least two modules. Such a method writes an attribute of its class
-  through its own receiver (`self.items.append(x)`) after the object is constructed. Special
+  through its own receiver (`self.items.append(x)`), itself or through a private helper it calls
+  on it, after the object is constructed. Special
   methods, properties and other methods a decorator replaces, class methods, and static methods
   are left out. A method no call heki resolves reaches (one only `getattr` or a table of handlers
   runs) is not proposed. The candidates of one class allow the same callers: the smallest of

@@ -2046,6 +2046,160 @@ fn test_code_never_defines_an_owner() {
     assert_eq!(report["rejected_contracts"], json!([]), "{report:#}");
 }
 
+/// A `Resolver` whose private `_register` writes `refs` through its own receiver, `Parser.reset`
+/// clearing it, two modules reading it, and `caller` calling the method (in `app/plan.py`).
+fn resolver(name: &str, caller: &str) -> Project {
+    let p = Project::new(name);
+    p.write("pyproject.toml", "[project]\nname = \"t\"\n")
+        .write("app/__init__.py", "")
+        .write(
+            "app/models.py",
+            "class Resolver:\n    def __init__(self) -> None:\n        \
+             self.refs: dict[str, str] = {}\n\n    \
+             def _register(self, name: str) -> None:\n        self.refs[name] = name\n\n    \
+             def register(self, name: str) -> None:\n        self._register(name)\n",
+        )
+        .write(
+            "app/parser.py",
+            "from app.models import Resolver\n\n\nclass Parser:\n    \
+             def reset(self, resolver: Resolver) -> None:\n        resolver.refs.clear()\n",
+        )
+        .write(
+            "app/plan.py",
+            &format!(
+                "from app.models import Resolver\n\n\ndef plan(resolver: Resolver) -> None:\n    \
+                 {caller}\n"
+            ),
+        )
+        .write(
+            "app/views.py",
+            "from app.models import Resolver\n\n\ndef show(resolver: Resolver) -> str:\n    \
+             return str(resolver.refs)\n",
+        )
+        .write(
+            "app/api.py",
+            "from app.models import Resolver\n\n\ndef count(resolver: Resolver) -> int:\n    \
+             return len(resolver.refs)\n",
+        );
+    p
+}
+
+#[test]
+fn a_private_helpers_write_is_counted_where_its_callers_call_it() {
+    // `plan` writes `refs` through `_register` on an object it is handed: the write is `plan`'s,
+    // as `MUT201` judges it, so `refs` is written in two modules and has no owner.
+    let p = resolver(
+        "recommend_private_helper_writes",
+        "resolver._register(\"x\")",
+    );
+    let report = recommend_json(&p, &[]);
+    assert!(
+        !targets(&report).contains(&s("app.models:Resolver.refs")),
+        "{report:#}"
+    );
+    assert_eq!(report["rejected_contracts"], json!([]), "{report:#}");
+    // Through the public `register`, which calls `_register` on its own receiver, the write is
+    // the method's own: the table allows the parser and the methods' own receivers.
+    p.write(
+        "app/plan.py",
+        "from app.models import Resolver\n\n\ndef plan(resolver: Resolver) -> None:\n    \
+         resolver.register(\"x\")\n",
+    );
+    let report = recommend_json(&p, &[]);
+    let refs = candidate(&report, "write-owners", "app.models:Resolver.refs");
+    assert_eq!(
+        (
+            &refs["entry"]["allowed-writers"],
+            &refs["entry"]["own-receiver"],
+            &refs["trial"]["reports"],
+            &refs["evidence"]["functions"]["items"],
+        ),
+        (
+            &json!(["app.parser:Parser.*"]),
+            &json!("allow"),
+            &json!({"MUT201": 0, "MUT205": 0}),
+            &json!(["app.models.Resolver.register", "app.parser.Parser.reset"]),
+        ),
+        "{report:#}"
+    );
+    // Without `register`, the parser calling `_register` on the resolver it is handed writes
+    // from its own module: the writers are the parser's methods alone.
+    p.write(
+        "app/models.py",
+        "class Resolver:\n    def __init__(self) -> None:\n        \
+         self.refs: dict[str, str] = {}\n\n    \
+         def _register(self, name: str) -> None:\n        self.refs[name] = name\n",
+    )
+    .write(
+        "app/parser.py",
+        "from app.models import Resolver\n\n\nclass Parser:\n    \
+         def reset(self, resolver: Resolver) -> None:\n        resolver.refs.clear()\n\n    \
+         def feed(self, resolver: Resolver) -> None:\n        resolver._register(\"y\")\n",
+    )
+    .write(
+        "app/plan.py",
+        "from app.models import Resolver\n\n\ndef plan(resolver: Resolver) -> int:\n    \
+         return len(resolver.refs)\n",
+    );
+    let report = recommend_json(&p, &[]);
+    let refs = candidate(&report, "write-owners", "app.models:Resolver.refs");
+    assert_eq!(
+        (
+            &refs["entry"]["allowed-writers"],
+            &refs["trial"]["reports"],
+            &refs["evidence"]["functions"]["items"],
+        ),
+        (
+            &json!(["app.parser:Parser.*"]),
+            &json!({"MUT201": 0, "MUT205": 0}),
+            &json!(["app.parser.Parser.feed", "app.parser.Parser.reset"]),
+        ),
+        "{report:#}"
+    );
+    // Every write passes through the private methods of `Resolver`, called in two modules:
+    // `MUT201` allows a write when any function on its chain is an allowed writer, so the
+    // table allows those methods, and the class pattern allows the same writes.
+    p.write(
+        "app/models.py",
+        "class Resolver:\n    def __init__(self) -> None:\n        \
+         self.refs: dict[str, str] = {}\n\n    \
+         def _register(self, name: str) -> None:\n        self.refs[name] = name\n\n    \
+         def _forget(self) -> None:\n        self.refs.clear()\n",
+    )
+    .write(
+        "app/parser.py",
+        "from app.models import Resolver\n\n\nclass Parser:\n    \
+         def feed(self, resolver: Resolver) -> None:\n        resolver._register(\"y\")\n",
+    )
+    .write(
+        "app/plan.py",
+        "from app.models import Resolver\n\n\ndef plan(resolver: Resolver) -> None:\n    \
+         resolver._forget()\n    resolver._register(\"x\")\n",
+    );
+    let report = recommend_json(&p, &[]);
+    let refs = candidate(&report, "write-owners", "app.models:Resolver.refs");
+    assert_eq!(
+        (
+            &refs["entry"]["allowed-writers"],
+            &refs["trial"]["reports"],
+            &refs["evidence"]["functions"]["items"],
+            &refs["patterns"][0]["pattern"],
+            &refs["patterns"][0]["kept"],
+        ),
+        (
+            &json!(["app.models:Resolver.*"]),
+            &json!({"MUT201": 0, "MUT205": 0}),
+            &json!([
+                "app.models.Resolver._forget",
+                "app.models.Resolver._register"
+            ]),
+            &json!("app.models:Resolver.*"),
+            &json!(true),
+        ),
+        "{report:#}"
+    );
+}
+
 #[test]
 fn a_subclass_writing_through_its_own_receiver_is_of_the_class_family() {
     let p = Project::new("recommend_contract_own_receiver");

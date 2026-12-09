@@ -1984,9 +1984,14 @@ impl IndexFacts {
         // The contracts naming owners judge the code of a class statement in its class.
         opt_in.class_owners |= crate::declares_ownership(config) || !config.call_owners.is_empty();
 
+        // The census of `heki recommend` reads the writes private helpers hand their callers.
+        let typed_writes = match facts {
+            Facts::Recommend => TypedWrites::Propagated,
+            _ => crate::typed_writes(config, selection),
+        };
         Ok(Self {
             contracts: crate::summary_contracts(config, kb)?,
-            typed_writes: crate::typed_writes(config, selection),
+            typed_writes,
             opt_in,
         })
     }
