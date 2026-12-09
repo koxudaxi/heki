@@ -9718,6 +9718,19 @@ impl<'a> Extractor<'a> {
         }
     }
 
+    /// Whether the key of the entry a change of the container `var` holds changes matters: for
+    /// a typed attribute's container (also a class attribute's through the class object), the
+    /// items of an instance, a parameter, which a caller may hand either, or a container outside
+    /// the project (`sys.modules["pkg.api"] = m`).
+    fn keys_entries(&self, var: VarId) -> bool {
+        let class_attr = || matches!(self.held_container(var), Some((h, _)) if h.entry.is_none() && matches!(h.holder, AttrHolder::Class(_)));
+        self.obj_attr_alias.contains_key(&var)
+            || self.items_of(var).is_some()
+            || self.ownership && matches!(self.param_alias.get(&var), Some((_, None)))
+            || self.outside_holder(var).is_some()
+            || class_attr()
+    }
+
     fn subscript_write(
         &mut self,
         obj: VarId,
@@ -9736,14 +9749,7 @@ impl<'a> Extractor<'a> {
             self.write_named(owner, name, is_delete, WriteKind::DictDirect, span);
             return;
         }
-        // The changed entry's key matters only for a typed attribute's container, the items of
-        // an instance, a parameter, which a caller may hand either, or a container outside the
-        // project (`sys.modules["pkg.api"] = m`).
-        let item_key = if self.obj_attr_alias.contains_key(&obj)
-            || self.items_of(obj).is_some()
-            || self.ownership && matches!(self.param_alias.get(&obj), Some((_, None)))
-            || self.outside_holder(obj).is_some()
-        {
+        let item_key = if self.keys_entries(obj) {
             self.entry_key(key_const, index)
         } else {
             (None, EntryKey::Written)
@@ -9813,11 +9819,7 @@ impl<'a> Extractor<'a> {
         let item_key = match args.first() {
             Some(a)
                 if matches!(method, "pop" | "__delitem__" | "setdefault" | "__setitem__")
-                    && (self.obj_attr_alias.contains_key(&recv)
-                        || self.items_of(recv).is_some()
-                        || self.ownership
-                            && matches!(self.param_alias.get(&recv), Some((_, None)))
-                        || self.outside_holder(recv).is_some()) =>
+                    && self.keys_entries(recv) =>
             {
                 self.entry_key(None, *a)
             }

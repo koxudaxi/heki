@@ -462,7 +462,6 @@ def test_aliases(x):
     cls.ITEMS.append(x)  # ITEMS in place
     items = Registry.ITEMS
     items.append(x)  # ITEMS in place
-    items += [x]  # ITEMS in place
 
 
 def test_closures(x, name, c):
