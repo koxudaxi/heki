@@ -1215,9 +1215,10 @@ fn application_names_a_run_may_change_leave_their_premise_open() {
 /// loading nothing, in each form that may
 /// import one: from the package or a module the run loads, handled or not, by a name built
 /// under a package, and from a function called before the cycle's import. The same import of
-/// a module the package has, one after the failing statement, and one in a module the run
-/// never loads leave the claim exact. A stub of the module stops the run, as for any module
-/// heki has no import facts of.
+/// a module the package has, one after the failing statement, one after the import that fails
+/// (in the package, or in a module it imports first), and one in a module the run never loads
+/// leave the claim exact. A stub of the module stops the run, as for any module heki has no
+/// import facts of.
 #[test]
 fn a_module_the_project_files_lack_leaves_its_premise_open() {
     const OPEN: &str = "pkg/b.py:5 [Nothing else loads the cycle: unseen-module]";
@@ -1280,10 +1281,34 @@ fn a_module_the_project_files_lack_leaves_its_premise_open() {
             OPEN,
         ),
         (
+            "the package importing it before the cycle's import",
+            &[(
+                "pkg/__init__.py",
+                "from pkg import _speedups\nimport pkg.a\n",
+            )],
+            OPEN,
+        ),
+        (
             "a module the package has",
             &[
                 ("pkg/__init__.py", "from pkg import _speedups\n"),
                 ("pkg/_speedups.py", "FAST = 1\n"),
+            ],
+            EXACT,
+        ),
+        (
+            "the package importing it after the cycle's import, which fails first",
+            &[(
+                "pkg/__init__.py",
+                "import pkg.a\nfrom pkg import _speedups\n",
+            )],
+            EXACT,
+        ),
+        (
+            "a module the package imports first importing it after the cycle's import",
+            &[
+                ("pkg/__init__.py", "import pkg.api\n"),
+                ("pkg/api.py", "import pkg.a\nfrom pkg import _speedups\n"),
             ],
             EXACT,
         ),

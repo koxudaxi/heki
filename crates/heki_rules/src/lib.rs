@@ -48,8 +48,8 @@ pub use eff_rules::{FoldedCount, GuardedView, ROOT_CAUSE_GROUP_THRESHOLD, fold_r
 pub use gates::entry_contracts;
 pub use heki_diagnostics::{Certainty, Consequence};
 pub use imp_rules::{
-    circular_failure_files, dependency_report_files, import_cycle_files, judges_imports,
-    walking_importers, walks_imports,
+    circular_failure_files, dependency_report_files, development_import_files, import_cycle_files,
+    judges_imports, walking_importers, walks_imports,
 };
 pub use mut_rules::{
     AttrHookNote, CHAIN_RULES, ChainFacts, EXAMPLE_RULES, ExampleOwners, SentinelTestKey,
