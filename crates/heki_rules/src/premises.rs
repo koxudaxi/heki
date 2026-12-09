@@ -1091,7 +1091,7 @@ pub const PATTERN_ARGUMENT: Premise = Premise {
 
 pub const DEFAULT_ENGINE: Premise = Premise {
     name: "Default engine",
-    states: "the class is a pydantic model whose merged configuration leaves `regex_engine` unset or sets it to `\"rust-regex\"`: every class along its MRO before the first model base (`pydantic.BaseModel`, `pydantic.RootModel`) is a project class whose class keywords and `model_config` heki reads whole, the nearest one that sets the key deciding",
+    states: "the class is a pydantic model whose merged configuration leaves `regex_engine` unset or sets it to `\"rust-regex\"`: every base it inherits a configuration from, short of the model bases (`pydantic.BaseModel`, `pydantic.RootModel`) and the standard library, is a project class whose class keywords and `model_config` heki reads whole, merged as pydantic merges them: a class's own setting first, then its direct bases with the later base winning",
     decided_in: &[
         "heki_effect::resolver::model_setting",
         "heki_effect::ProjectDecls::model_regex_engine",
@@ -1101,7 +1101,7 @@ pub const DEFAULT_ENGINE: Premise = Premise {
 pub const CONFIG_UNREAD: OpenCause = OpenCause {
     id: "config-unread",
     premise: &DEFAULT_ENGINE,
-    states: "a class along the MRO is a library class other than the model bases, has a `Config` class, unpacks keywords, or binds `model_config` to a value heki does not read whole: it may choose `python-re`",
+    states: "a base is a library class outside the model bases and the standard library, or a class the merge reads has a `Config` class, unpacks keywords, or binds `model_config` to a value heki does not read whole: it may choose `python-re`",
     closer: Closer::Code,
 };
 

@@ -8,9 +8,10 @@ pattern such as `^(?!draft-)` or `^(\w)\1$` makes the model raise `SchemaError` 
 built, which is usually when its module is imported.
 
 The configuration is read along the model's bases: the class keywords and the `model_config` of
-each project class (a dict display or a `ConfigDict(...)` call), the nearest class that sets
-`regex_engine` deciding, as pydantic merges it. A model whose configuration chooses
-`"python-re"` is not checked here.
+each project class (a dict display or a `ConfigDict(...)` call), merged as pydantic merges it. A
+class's own setting decides, else its direct bases' merged configurations in the order the class
+statement names them, a later base overriding an earlier one. A model whose configuration
+chooses `"python-re"` is not checked here.
 
 This rule is opt-in: select it by its code.
 
@@ -24,9 +25,10 @@ Its premises:
 - **Pattern argument**: the literal is the `pattern` argument of a call of a library callable
   the catalog lists as taking a regular expression, named through an import of the module.
 - **Default engine**: the model's merged configuration leaves `regex_engine` unset or sets it to
-  `"rust-regex"`, and heki reads every class along its MRO before `pydantic.BaseModel`. Open in
-  a heuristic report: a library base other than `BaseModel` or `RootModel`, a `Config` class,
-  unpacked keywords, or a `model_config` heki does not read whole.
+  `"rust-regex"`, and heki reads every base the merge reaches short of `pydantic.BaseModel`.
+  Open in a heuristic report: a library base other than `BaseModel`, `RootModel` or a class of
+  the standard library, a `Config` class, unpacked keywords, or a `model_config` heki does not
+  read whole.
 - **Engine refuses**: the parser of the `regex` crate refuses it. Every pydantic-core since
   2.14.1 (pydantic 2.5) builds with `regex` 1.10 or later, which gives the same verdict;
   older ones refuse more.
