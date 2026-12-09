@@ -446,34 +446,63 @@ unresolved = "report"
     );
 }
 
-/// A class whose instances the code gives a name computed at run time may have any member, so
-/// its glob target matches any name on an object of unknown class: also the `NamedTuple` API
-/// and `_nobody_has_this`. A computed name the instance has already (a key of another
-/// instance's namespace), or one written on an object of unknown class, gives it no member.
-#[test]
-fn a_class_given_names_computed_at_run_time_may_have_any_member() {
-    let codes = |p: &Project| -> Vec<(u64, String)> {
-        reports(p)
-            .into_iter()
-            .map(|(line, code, _)| (line, code))
-            .collect()
-    };
-    let owned = |found: &[(u64, &str)]| -> Vec<(u64, String)> {
-        found.iter().map(|(l, c)| (*l, (*c).to_owned())).collect()
-    };
+/// Hands `untyped_unknown_name` (`pkg/parser/_render.py`) a `Parser`.
+const BIND: &str = "from pkg.parser._render import untyped_unknown_name\nfrom pkg.parser.base import Parser\n\n\ndef bind(parser: Parser) -> None:\n    untyped_unknown_name(parser)\n";
+
+/// [`unknown_objects_project`] on `Parser._*`, with a strict `write-owners` contract on the same
+/// target forbidding the writes of `pkg/parser/names.py`, and a caller handing
+/// `untyped_unknown_name` a `Parser` ([`BIND`]).
+fn bound_parser_project(name: &str) -> Project {
     let globs = "[\"pkg.parser.base.Parser._*\"]";
-    let p = unknown_objects_project("unknown_objects_existing_names", (globs, globs));
+    let p = unknown_objects_project(name, (globs, globs));
+    let config = (p.read("pyproject.toml")).replace("\"MUT204\", ", "\"MUT204\", \"MUT205\", ");
+    p.write(
+        "pyproject.toml",
+        &format!(
+            "{config}[[tool.heki.write-owners]]\nname = \"write-owners\"\ntargets = {globs}\nforbidden-writers = [\"pkg.parser.names:*\"]\nunresolved = \"report\"\n"
+        ),
+    )
+    .write("pkg/parser/bind.py", BIND);
+    p
+}
+
+/// `(line, code)` of every diagnostic, in order.
+fn lines(p: &Project) -> Vec<(u64, String)> {
+    (reports(p).into_iter())
+        .map(|(line, code, _)| (line, code))
+        .collect()
+}
+
+fn owned(found: &[(u64, &str)]) -> Vec<(u64, String)> {
+    (found.iter())
+        .map(|(line, code)| (*line, (*code).to_owned()))
+        .collect()
+}
+
+/// A class whose instances the code gives a name computed at run time may have any member, but
+/// on an object of unknown class its glob target matches only the names it has, as for any class:
+/// not the `NamedTuple` API, nor `_nobody_has_this`. Only an object a caller binds to an instance
+/// of the class (the `Parser` that `bind` hands `untyped_unknown_name`) may hold another name.
+/// The writes of names computed at run time stay reported where they are written, on a `Parser`
+/// and on an object of unknown class. A computed name the instance has already (a key of another
+/// instance's namespace), or one written on an object of unknown class, gives the class no
+/// member.
+#[test]
+fn a_class_given_names_computed_at_run_time_has_other_names_only_on_its_instances() {
+    let p = bound_parser_project("unknown_objects_existing_names");
     p.write(
         "pkg/parser/names.py",
         "from pkg.parser.base import Parser\n\n\ndef copy_from(parser: Parser, other: Parser) -> None:\n    for key in vars(other):\n        setattr(parser, key, getattr(other, key))\n\n\ndef attach_anything(obj, name: str) -> None:\n    setattr(obj, name, None)\n",
     );
     assert_eq!(
-        codes(&p),
+        lines(&p),
         owned(&[
             (17, "MUT204"),
             (21, "MUT207"),
             (25, "MUT207"),
-            (29, "MUT206")
+            (29, "MUT206"),
+            (6, "MUT205"),
+            (10, "MUT205"),
         ])
     );
     p.write(
@@ -481,27 +510,26 @@ fn a_class_given_names_computed_at_run_time_may_have_any_member() {
         "from pkg.parser.base import Parser\n\n\ndef attach_named(parser: Parser, name: str) -> None:\n    setattr(parser, name, None)\n",
     );
     assert_eq!(
-        codes(&p),
+        lines(&p),
         owned(&[
-            (9, "MUT207"),
-            (13, "MUT207"),
-            (13, "MUT206"),
             (17, "MUT204"),
             (21, "MUT207"),
             (25, "MUT207"),
             (29, "MUT206"),
             (33, "MUT207"),
+            (5, "MUT205"),
         ])
     );
 }
 
 /// A `__setstate__` restoring the namespace from its state puts back the attributes an instance
-/// had, so it gives its class no member: the glob target matches on an object of unknown class
-/// what it does without it. One storing under names computed otherwise gives any member.
+/// had, so it gives its class no member: `_nobody_has_this` is no name of the `Parser` a caller
+/// binds. One storing under names computed otherwise may give any member, which that `Parser` may
+/// hold. On an object of unknown class the glob target matches the names the class has either way.
+/// The restore's own writes are the class's initialization, which `MUT205` does not report.
 #[test]
 fn a_setstate_restore_gives_its_class_no_member() {
-    let globs = "[\"pkg.parser.base.Parser._*\"]";
-    let p = unknown_objects_project("unknown_objects_setstate_restore", (globs, globs));
+    let p = bound_parser_project("unknown_objects_setstate_restore");
     let with_setstate = |body: &str| {
         CONTEXTS.replace(
             "        return 1\n",
@@ -510,35 +538,22 @@ fn a_setstate_restore_gives_its_class_no_member() {
             ),
         )
     };
-    let lines = |p: &Project| -> Vec<(u64, String)> {
-        (reports(p).into_iter())
-            .map(|(line, code, _)| (line, code))
-            .collect()
-    };
-    let owned = |found: &[(u64, &str)]| -> Vec<(u64, String)> {
-        found.iter().map(|(l, c)| (*l, (*c).to_owned())).collect()
-    };
+    let closed = owned(&[
+        (17, "MUT204"),
+        (21, "MUT207"),
+        (25, "MUT207"),
+        (29, "MUT206"),
+    ]);
     p.write(
         "pkg/parser/base.py",
         &with_setstate("        self.__dict__.update(state)\n"),
     );
-    assert_eq!(
-        lines(&p),
-        owned(&[
-            (17, "MUT204"),
-            (21, "MUT207"),
-            (25, "MUT207"),
-            (29, "MUT206")
-        ])
-    );
+    assert_eq!(lines(&p), closed);
     p.write(
         "pkg/parser/base.py",
         &with_setstate("        for name in state:\n            setattr(self, name, None)\n"),
     );
     let open = owned(&[
-        (9, "MUT207"),
-        (13, "MUT207"),
-        (13, "MUT206"),
         (17, "MUT204"),
         (21, "MUT207"),
         (25, "MUT207"),
@@ -556,6 +571,110 @@ fn a_setstate_restore_gives_its_class_no_member() {
         "from pkg.parser.base import Parser\n\n\ndef fresh() -> Parser:\n    p = Parser()\n    p.__setstate__({\"_new\": 1})\n    return p\n",
     );
     assert_eq!(lines(&p), open);
+}
+
+/// A class `__init__` gives every keyword it is passed, also `_debug` and `_other`, through
+/// `setattr(self, name, value)`.
+const OPTIONS: &str = r#"class Options:
+    def __init__(self, **values) -> None:
+        self._seen = 0
+        self.load(values)
+
+    def load(self, values) -> None:
+        for name, value in values.items():
+            setattr(self, name, value)
+"#;
+
+const OPTIONS_USE: &str = r#"from pkg.options import Options
+
+
+def make() -> Options:
+    return Options(_debug=True)
+
+
+def peek(obj):
+    return obj._debug
+
+
+def run() -> object:
+    return peek(make())
+
+
+def untyped_known(obj):
+    return obj._seen
+
+
+def poke(opts: Options, name: str) -> None:
+    setattr(opts, name, 1)
+
+
+def poke_untyped(obj) -> None:
+    obj._debug = False
+
+
+def poke_other(obj) -> None:
+    obj._other = False
+
+
+def peek_other(obj):
+    return obj._other
+
+
+def forward(obj) -> object:
+    return peek_other(obj)
+
+
+def loaded(raw) -> object:
+    return peek_other(raw.options)
+"#;
+
+/// A glob target on a class `__init__` gives names computed at run time matches on an object of
+/// unknown class only the names the class has: `_seen`, which `__init__` sets. Another name
+/// (`_debug`, `_other`) is one only data gives an instance, so a read of it is reported only where
+/// a path of project callers binds the object to an instance: the read in `peek`, which `run`
+/// hands an `Options`. A read in a function without such a caller (`peek_other`, also through
+/// `forward`), or handed an object of unknown class (`loaded`), is not. A write of such a name is
+/// `MUT201`'s at a caller binding an instance, and a name computed at run time written on an
+/// `Options` stays reported. With `unlisted-attributes = "report"`, a write of a name the class
+/// does not have is a new attribute, as on any class.
+#[test]
+fn a_name_only_data_gives_a_class_is_its_glob_targets_on_an_instance_a_caller_binds() {
+    let config = |unlisted: &str| {
+        format!(
+            "[project]\nname = \"t\"\n\n[tool.heki.lint]\nselect = [\"MUT205\", \"MUT206\"]\n\n[[tool.heki.read-owners]]\nname = \"readers\"\ntargets = [\"pkg.options:Options._[!_]*\"]\nallowed-readers = [\"pkg.options:Options.*\"]\nunresolved = \"report\"\n\n[[tool.heki.write-owners]]\nname = \"writers\"\ntargets = [\"pkg.options:Options.*\"]\nallowed-writers = [\"pkg.options:Options.*\"]\nunresolved = \"report\"\n{unlisted}"
+        )
+    };
+    let p = Project::new("unknown_objects_data_names");
+    p.write("pyproject.toml", &config(""))
+        .write("pkg/__init__.py", "")
+        .write("pkg/options.py", OPTIONS)
+        .write("pkg/use.py", OPTIONS_USE);
+    assert_eq!(
+        reports(&p),
+        vec![
+            (
+                9,
+                "MUT206".to_owned(),
+                "`peek` reads `_debug` (by attribute) on an object of unknown class outside the read owners of `readers`: heki cannot tell whether it reads `pkg.options:Options._[!_]*`".to_owned()
+            ),
+            (17, "MUT206".to_owned(), "`untyped_known` reads `_seen` (by attribute) on an object of unknown class outside the read owners of `readers`: heki cannot tell whether it reads `pkg.options:Options._[!_]*`".to_owned()),
+            (21, "MUT205".to_owned(), "`poke` writes an attribute named at run time (with `setattr`) on `Options` outside the write owners of `writers`: heki cannot tell whether it writes `pkg.options:Options.*`".to_owned()),
+        ]
+    );
+    p.write(
+        "pyproject.toml",
+        &config("unlisted-attributes = \"report\"\n"),
+    );
+    assert_eq!(
+        lines(&p),
+        owned(&[
+            (9, "MUT206"),
+            (17, "MUT206"),
+            (21, "MUT205"),
+            (25, "MUT205"),
+            (29, "MUT205")
+        ])
+    );
 }
 
 const LIVE: &str = r#"from pkg.helpers import setup
@@ -697,7 +816,8 @@ fn a_name_written_on_an_object_of_unknown_class_is_no_glob_member() {
 }
 
 /// An effect boundary's glob read and write entries match on an object of unknown class only the
-/// names their classes have, as an ownership contract's targets do.
+/// names their classes have, as an ownership contract's targets do, also once the code gives
+/// `Live` names computed at run time.
 #[test]
 fn a_boundary_glob_entry_matches_on_an_object_of_unknown_class_the_names_its_classes_have() {
     let p = Project::new("unknown_objects_boundary_globs");
@@ -713,11 +833,16 @@ fn a_boundary_glob_entry_matches_on_an_object_of_unknown_class_the_names_its_cla
         "pkg/scope.py",
         "def read_unknown_written(obj):\n    return obj._zzz\n\n\ndef read_typed_written(obj):\n    return obj._extra\n\n\ndef write_unknown_written(obj):\n    obj._zzz = 2\n\n\ndef write_declared(obj):\n    obj._token = 2\n",
     );
-    assert_eq!(
-        placed_codes(&p),
-        placed(&[
-            ("pkg/scope.py", 6, "EFF201"),
-            ("pkg/scope.py", 14, "EFF201")
-        ])
+    let found = placed(&[
+        ("pkg/scope.py", 6, "EFF201"),
+        ("pkg/scope.py", 14, "EFF201"),
+    ]);
+    assert_eq!(placed_codes(&p), found);
+    p.write(
+        "pkg/fill.py",
+        &format!(
+            "{FILL}\n\ndef load(live: Live, values: dict) -> None:\n    for name, value in values.items():\n        setattr(live, name, value)\n"
+        ),
     );
+    assert_eq!(placed_codes(&p), found);
 }
