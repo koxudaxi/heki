@@ -3,7 +3,8 @@
 //! initializers writing it, and the functions reading it; per project class, the modules using
 //! it; per project module, its functions, those reaching a blocking effect, and those reaching
 //! code heki does not see ([`ProjectIndex::reaching_blind_spots`]). Each module also lists its
-//! functions reaching a read of the environment.
+//! functions reaching a read of the environment, and the writers give each class's methods that
+//! change their object ([`Census::mutators`]).
 //!
 //! The sites are each function's own typed read and write sites, which every local summary keeps
 //! for every project class whatever the contracts, so the census is a pass over the index and
@@ -224,6 +225,40 @@ impl<'i> Census<'i> {
                 })
                 .collect(),
         }
+    }
+
+    /// Per project class, fully qualified, the methods defined on it that change their object
+    /// once it is constructed, sorted: each writes an attribute of the class through its own
+    /// receiver (`self.items.append(x)`, `self.state = s`) outside the initialization of its
+    /// instance. A special method (`__setitem__`) runs without a call naming it, and a method a
+    /// decorator replaces (a property, a setter), a class method and a static method change no
+    /// object a call is made on: none of them is one. `decls` are the project's declarations.
+    pub fn mutators(&self, decls: &ProjectDecls) -> BTreeMap<&'i str, Vec<&'i FuncKey>> {
+        let mut out: BTreeMap<&str, Vec<&FuncKey>> = BTreeMap::new();
+        for a in &self.attributes {
+            for w in a
+                .writers
+                .iter()
+                .filter(|w| w.accesses.own_receiver && !w.fresh)
+            {
+                let method = w.accesses.function;
+                let (class, name) = method.qualname.rsplit_once('.').unwrap_or_default();
+                let defined_on = (a.class.strip_prefix(method.module.as_str()))
+                    .and_then(|rest| rest.strip_prefix('.'));
+                let special = name.starts_with("__") && name.ends_with("__");
+                let called = decls.function_decl(method).is_some_and(|d| {
+                    binds_receiver(d) && !d.is_classmethod && !d.is_property && d.called_as_defined
+                });
+                if defined_on == Some(class) && !special && called {
+                    out.entry(a.class).or_default().push(method);
+                }
+            }
+        }
+        for methods in out.values_mut() {
+            methods.sort_unstable();
+            methods.dedup();
+        }
+        out
     }
 
     /// The counts over the whole project.

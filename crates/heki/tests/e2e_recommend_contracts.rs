@@ -1,5 +1,5 @@
 //! `heki recommend` (experimental), contract candidates end to end: the `write-owners`,
-//! `read-owners`, and `effect-boundaries` entries it draws from the census, each kept only when
+//! `read-owners`, `call-owners`, and `effect-boundaries` entries it draws from the census, each kept only when
 //! a trial of its rules reports nothing, the blocks the kept ones merge into, the class patterns
 //! the pattern trial keeps or refuses, their confidence, the sites keeping them at
 //! `unresolved = "ignore"`, the candidates the trial rejects, what the configuration already
@@ -1139,7 +1139,9 @@ fn the_block_gives_the_reports_the_section_promised() {
             p.write(file, &merged);
             // No contract of the block reports.
             let after = checked(&p, &[]);
-            let contract_rules = ["MUT201", "MUT203", "MUT205", "MUT206", "EFF201"];
+            let contract_rules = [
+                "MUT201", "MUT203", "MUT204", "MUT205", "MUT206", "MUT207", "EFF201",
+            ];
             assert!(
                 after
                     .iter()
@@ -2156,4 +2158,263 @@ fn candidates_with_the_same_allowances_are_one_table_whatever_their_confidence()
         ],
         "{report:#}"
     );
+}
+
+/// A ledger and an index each changed by methods that only functions of their module call, a
+/// log changed by a method another module calls, and a visitor method only `getattr` runs.
+const LEDGER: &str = r#"class Ledger:
+    def __init__(self) -> None:
+        self.entries: list[str] = []
+        self.total = 0
+
+    def record(self, entry: str) -> None:
+        self.entries.append(entry)
+        self._recount()
+
+    def _recount(self) -> None:
+        self.total = len(self.entries)
+
+    def size(self) -> int:
+        return len(self.entries)
+
+
+class Index:
+    def __init__(self) -> None:
+        self.keys: list[str] = []
+
+    def put(self, key: str) -> None:
+        self.keys.append(key)
+
+
+class Log:
+    def __init__(self) -> None:
+        self.lines: list[str] = []
+
+    def write(self, line: str) -> None:
+        self.lines.append(line)
+
+
+class Visitor:
+    def __init__(self) -> None:
+        self.seen: list[str] = []
+
+    def visit_name(self, name: str) -> None:
+        self.seen.append(name)
+
+    def visit(self, kind: str, value: str) -> None:
+        getattr(self, "visit_" + kind)(value)
+
+
+def post(ledger: Ledger, index: Index, entry: str) -> None:
+    ledger.record(entry)
+    index.put(entry)
+"#;
+
+const LEDGER_VIEWS: &str = r#"from app.ledger import Index, Ledger, Log, Visitor
+
+
+def show(ledger: Ledger, index: Index, log: Log, visitor: Visitor) -> str:
+    log.write("shown")
+    return f"{ledger.entries} {ledger.total} {ledger.size()} {index.keys} {log.lines} {visitor.seen}"
+"#;
+
+fn ledger(name: &str) -> Project {
+    let p = Project::new(name);
+    p.write("pyproject.toml", "[project]\nname = \"t\"\n")
+        .write("app/__init__.py", "")
+        .write("app/ledger.py", LEDGER)
+        .write("app/views.py", LEDGER_VIEWS);
+    p
+}
+
+/// The `call-owners` blocks of a report.
+fn call_blocks(report: &Value) -> Vec<&Value> {
+    (report["contracts"].as_array().unwrap().iter())
+        .filter(|c| c["kind"] == "call-owners")
+        .collect()
+}
+
+#[test]
+fn call_owners_candidates_are_the_methods_changing_their_object_their_module_calls() {
+    let p = ledger("recommend_call_owners");
+    let report = recommend_json(&p, &[]);
+    // `Ledger.record` and `Index.put` are called by `post`, `Ledger._recount` by `record`: one
+    // block allowing the functions of the module. `Log.write` is called in another module, and
+    // nothing heki resolves calls `Visitor.visit_name`.
+    let blocks = call_blocks(&report);
+    assert_eq!(blocks.len(), 1, "{report:#}");
+    let message = "only the functions of `app.ledger:*` call these methods, which change their \
+                   object: call them from there, or ask a maintainer to change this contract";
+    assert_eq!(
+        (
+            &blocks[0]["targets"],
+            &blocks[0]["candidates"],
+            &blocks[0]["entry"],
+            &blocks[0]["confidence"],
+            &blocks[0]["trial"]["reports"],
+        ),
+        (
+            &json!([
+                "app.ledger:Index.put",
+                "app.ledger:Ledger._recount",
+                "app.ledger:Ledger.record"
+            ]),
+            &json!(3),
+            &json!({"name": "methods called by app.ledger:*",
+                    "targets": ["app.ledger:Index.put", "app.ledger:Ledger._recount",
+                                "app.ledger:Ledger.record"],
+                    "allowed-callers": ["app.ledger:*"], "message": message,
+                    "unresolved": "report", "fail": true}),
+            &json!("high"),
+            &json!({"MUT204": 0, "MUT207": 0}),
+        ),
+        "{report:#}"
+    );
+    assert_eq!(
+        (
+            &blocks[0]["evidence"]["functions"]["items"],
+            &blocks[0]["evidence"]["audience"]["items"]
+        ),
+        (
+            &json!(["app.ledger.Ledger.record", "app.ledger.post"]),
+            &json!(["app.views"])
+        )
+    );
+    let (_, out, _) = p.heki(&["recommend"]);
+    let section = section(&out);
+    for line in [
+        "  call-owners  app.ledger:Index.put, app.ledger:Ledger._recount, app.ledger:Ledger.record  \
+         high\n",
+        "    called by 2 function(s), all in app.ledger (Ledger.record, post); their classes are \
+         used in 1 other module(s)\n",
+        "    trial: MUT204 0, MUT207 0 (unresolved = \"report\")\n",
+    ] {
+        assert!(section.contains(line), "{line}{section}");
+    }
+    // With the block applied, a call from another module fails the run with the message.
+    let block = report["config_toml"].as_str().unwrap();
+    p.write(
+        "pyproject.toml",
+        &applied("[project]\nname = \"t\"\n", block),
+    )
+    .write(
+        "app/api.py",
+        "from app.ledger import Ledger\n\n\ndef undo(ledger: Ledger) -> None:\n    \
+         ledger.record(\"undo\")\n",
+    );
+    let (code, out, _) = p.heki(&["check", "--output-format", "json"]);
+    let reports: Vec<Value> = serde_json::from_str(&out).unwrap();
+    let calls: Vec<(&Value, &Value, &Value)> = (reports.iter())
+        .filter(|d| d["rule_code"] == "MUT204")
+        .map(|d| (&d["path"], &d["severity"], &d["help"]))
+        .collect();
+    assert_eq!(code, 1, "{out}");
+    assert_eq!(calls.len(), 1, "{out}");
+    assert_eq!(
+        (calls[0].0, calls[0].1),
+        (&json!("app/api.py"), &json!("error"))
+    );
+    assert!(calls[0].2.as_str().unwrap().starts_with(message), "{out}");
+}
+
+#[test]
+fn a_subclass_calling_through_its_own_receiver_allows_the_receiver() {
+    let p = Project::new("recommend_call_owners_receiver");
+    p.write("pyproject.toml", "[project]\nname = \"t\"\n")
+        .write("app/__init__.py", "")
+        .write(
+            "app/base.py",
+            "class Base:\n    def __init__(self) -> None:\n        self.marks: list[str] = []\n\n    \
+             def mark(self, m: str) -> None:\n        self.marks.append(m)\n\n    \
+             def run(self) -> None:\n        self.mark(\"run\")\n",
+        )
+        .write(
+            "app/sub.py",
+            "from app.base import Base\n\n\nclass Sub(Base):\n    def go(self) -> None:\n        \
+             self.mark(\"go\")\n",
+        )
+        .write(
+            "app/views.py",
+            "from app.base import Base\n\n\ndef marks(b: Base) -> list[str]:\n    return b.marks\n",
+        );
+    let report = recommend_json(&p, &[]);
+    let blocks = call_blocks(&report);
+    assert_eq!(blocks.len(), 1, "{report:#}");
+    assert_eq!(
+        (&blocks[0]["entry"], &blocks[0]["confidence"]),
+        (
+            &json!({"name": "Base.mark callers", "targets": ["app.base:Base.mark"],
+                    "allowed-callers": ["app.base:Base.*"],
+                    "message": "only the functions of `app.base:Base.*` and methods through \
+                                their own receiver call these methods, which change their \
+                                object: call them from there, or ask a maintainer to change \
+                                this contract",
+                    "unresolved": "report", "own-receiver": "allow", "fail": true}),
+            &json!("high")
+        ),
+        "{report:#}"
+    );
+    // A call on an object of unknown class may be a call of the method: the candidate is
+    // medium, and the entry ignores such calls.
+    p.write("app/misc.py", "def poke(x) -> None:\n    x.mark(\"?\")\n");
+    let report = recommend_json(&p, &[]);
+    let blocks = call_blocks(&report);
+    assert_eq!(
+        (
+            &blocks[0]["confidence"],
+            &blocks[0]["entry"]["unresolved"],
+            &blocks[0]["trial"]["reports"],
+        ),
+        (
+            &json!("medium"),
+            &json!("ignore"),
+            &json!({"MUT204": 0, "MUT207": 1})
+        ),
+        "{report:#}"
+    );
+    // A private helper's call through its own receiver is judged where the helper is called:
+    // here on another object, from a module that is not the class's. No candidate, and so no
+    // rejected one either.
+    p.write(
+        "app/sub.py",
+        "from app.base import Base\n\n\nclass Sub(Base):\n    def go(self) -> None:\n        \
+         self.mark(\"go\")\n\n    def _redo(self) -> None:\n        self.mark(\"redo\")\n",
+    )
+    .write(
+        "app/jobs.py",
+        "from app.sub import Sub\n\n\ndef redo(s: Sub) -> None:\n    s._redo()\n",
+    );
+    let report = recommend_json(&p, &[]);
+    assert!(call_blocks(&report).is_empty(), "{report:#}");
+    assert_eq!(report["rejected_contracts"], json!([]), "{report:#}");
+}
+
+#[test]
+fn a_method_a_call_owners_target_names_is_not_proposed() {
+    let p = ledger("recommend_call_owners_declared");
+    p.write(
+        "pyproject.toml",
+        "[project]\nname = \"t\"\n\n[[tool.heki.call-owners]]\nname = \"records\"\n\
+         targets = [\"app.ledger:Ledger.record\"]\nallowed-callers = [\"app.ledger:*\"]\n",
+    );
+    let report = recommend_json(&p, &[]);
+    let mut proposed: Vec<&Value> = (call_blocks(&report).into_iter())
+        .flat_map(|b| b["targets"].as_array().unwrap())
+        .collect();
+    proposed.sort_by_key(|t| t.as_str());
+    assert_eq!(
+        proposed,
+        [
+            &json!("app.ledger:Index.put"),
+            &json!("app.ledger:Ledger._recount")
+        ],
+        "{report:#}"
+    );
+    // A configuration ignoring `MUT204` gets no `call-owners` candidate.
+    p.write(
+        "pyproject.toml",
+        "[project]\nname = \"t\"\n\n[tool.heki.lint]\nignore = [\"MUT204\"]\n",
+    );
+    let report = recommend_json(&p, &[]);
+    assert!(call_blocks(&report).is_empty(), "{report:#}");
 }
