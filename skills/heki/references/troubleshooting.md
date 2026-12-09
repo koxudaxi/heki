@@ -64,10 +64,12 @@ diagnostic instead (exit code 1), and nothing it does is known either.
 
 ## A diagnostic seems wrong
 
-- `certainty: "heuristic"`: a premise of its claim can be open. Confirm what its message says
-  from the code; if it does not hold, leave the code and tell the user why.
-- `certainty: "exact"`: it is proven under heki's assumptions (`heki rule <CODE>` lists the
-  premises). If the code shows that it is wrong, it is a bug in heki: tell the user.
+- A heuristic report (`[warning, heuristic]` or `[error, heuristic]` in the text output,
+  `certainty: "heuristic"` in JSON): a premise of its claim can be open. Confirm what its message
+  says from the code. If it does not hold, leave the code and tell the user why.
+- An exact report (`[error]` or `[warning]`, `certainty: "exact"`): it is proven under heki's
+  assumptions (`heki rule <CODE>` lists the premises). If the code shows that it is wrong, it is
+  a bug in heki: tell the user.
 - Do not silence it with `# heki: ignore[...]`, `# noqa`, `ignore`, `per-file-ignores`, or a
   baseline unless the rule's documentation describes the case as intended or the user asks.
 

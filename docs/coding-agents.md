@@ -30,7 +30,7 @@ ends with a note on stderr counting the reports that would fail it and are not s
 before finishing.
 
 ```console
-$ heki check --touched app/users.py --output-format json
+$ heki check --touched app/users.py
 ```
 
 Or compare with the run before the edit: record the findings once in a baseline outside the
@@ -38,31 +38,39 @@ project, and each check with it reports only the new ones.
 
 ```console
 $ heki check --baseline /tmp/heki-before.toml --update-baseline   # before the first edit
-$ heki check --baseline /tmp/heki-before.toml --output-format json   # after each edit
+$ heki check --baseline /tmp/heki-before.toml                       # after each edit
 ```
 
 ## After an edit: `heki check`
 
 A typical instruction for the agent:
 
-> After changing Python files, run `heki check --touched <the files you changed> --output-format
-> json` in the project: it shows the diagnostics whose `path` or a `related[].path` is a file you
-> changed. For each, read its `help` and `heki rule <rule_code>`, follow `related` to the root
-> cause, and fix it there. A diagnostic whose `certainty` is `heuristic` can be wrong about the
-> code: confirm what its message says before changing anything. Apply `heki check --fix` for the
-> safe rewrites. Never silence a diagnostic with `# heki: ignore` unless the rule's documentation
-> describes the case as intended. When unsure, run `heki check --generate-prompt "<question>"`.
-> Before you finish, run `heki check` on the whole project (with `--baseline` when it has one):
-> `--touched` is for the loop while editing, and a change can cause a report in a file you did
-> not touch.
+> After changing Python files, run `heki check --touched <the files you changed>` in the
+> project: it shows the diagnostics in a file you changed or with a `related` line in one. For
+> each, follow its `related` lines to the root cause, and fix it there as its `help` line says
+> (`heki rule <CODE>` explains the rule). A diagnostic marked heuristic
+> (`[warning, heuristic]` or `[error, heuristic]`) can be wrong about the code: confirm what its
+> message says before changing anything. Apply `heki check --fix` for the safe rewrites. Never
+> silence a diagnostic with `# heki: ignore` unless the rule's documentation describes the case
+> as intended. When unsure, run `heki check --generate-prompt "<question>"`. Before you finish,
+> run `heki check` on the whole project (with `--baseline` when it has one): `--touched` is for
+> the loop while editing, and a change can cause a report in a file you did not touch.
 
 ```console
-$ heki check --touched app/users.py app/api.py --output-format json
+$ heki check --touched app/users.py app/api.py
 ```
 
 The configuration decides which rules run. `--heuristic` also shows the heuristic reports of the
 default rules, which can be wrong about the code.
 
+The text output is the one to read after an edit. Each report shows its severity and tier: an
+exact one `[error]` or `[warning]`, a heuristic one `[error, heuristic]` or
+`[warning, heuristic]`, and the summary line counts the heuristic ones. Below it are the `related`
+lines of the call chain and the `help` line ([Read a diagnostic](getting-started.md#read-a-diagnostic)).
+In GitHub Actions the default format is `github`, without the help: pass `--output-format full`.
+
+Use `--output-format json` when the agent needs a field the text leaves out (`sites`,
+`unresolved_sites`, `evidence`, `blocker`, a `fix`'s byte spans) or a program reads the output.
 Each diagnostic has:
 
 | Field | Content |
@@ -574,13 +582,16 @@ $ heki check --output-format-json-schema generate-prompt
 The repository publishes an [Agent Skill](https://agentskills.io/specification) at
 [`skills/heki/`](https://github.com/koxudaxi/heki/tree/main/skills/heki) for skills-compatible
 coding agents. It is the routine of this page after an edit, short enough to read each time it
-runs: `heki check --output-format json` on the project, the diagnostics the edit caused,
-`related` and `heki rule <CODE>` to find the root cause, `heuristic` reports confirmed before
-acting on them, and only the fixes heki proves safe. `heki inspect` and
-`heki check --generate-prompt` are for when a function or a diagnostic is in question. Its
-`SKILL.md` links this page, and its `references/` hold the output fields, what to do when a
-command does not behave as expected, a playbook for adopting heki in a repository, and the
-protocol for drafting and changing contracts.
+runs: `heki check --touched` with the edited files in the text output, the `related` lines and
+the `help` to find the root cause, heuristic reports confirmed before acting on them, only the
+fixes heki proves safe, and `heki check` on the whole project before finishing.
+`--output-format json`, `heki rule <CODE>`, and `heki inspect` are for when structured fields
+are needed, and `heki check --generate-prompt` for when a diagnostic is unclear. Its `SKILL.md`
+links this page, and its `references/` hold the output fields, what to do when a command does
+not behave as expected, a playbook for adopting heki in a repository, the protocol for drafting
+and changing contracts, and an upkeep pass of the walls. The pass runs only when a person asks
+for it. It removes contract entries and baseline entries that are proved unused, edits no Python
+file, and ends `clean`, `changed`, or `blocked`.
 
 The skill is experimental: its wording, when agents load it, and the install commands can change
 as the agents evolve.

@@ -22,6 +22,11 @@ Run `heki recommend`, `heki inspect <function>`, and `heki inspect --imports <mo
 contract candidates are invariants the code keeps today, not architectural intent. Propose only
 the walls the maintainer wants enforced, and say why each one matters.
 
+Also read the architecture rules the project's `AGENTS.md` or `CLAUDE.md` already states, such as
+which packages may import each other or which layer may call an API or the network. Once
+`heki.toml` enforces one, propose deleting its sentence there, and let the contract's `message`
+say what to write instead.
+
 ## 3. Declare the ideal wall, and put the old violations in a baseline
 
 Write the wall as the team wants it to hold: `fail = true` on the table (contract reports are

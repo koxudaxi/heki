@@ -50,12 +50,13 @@ const END: &str = "<!-- heki:end -->";
 const SECTION: &str = "<!-- heki:begin -->
 ## heki
 
-- After changing Python files, run `heki check --touched <the files you changed> --output-format json`,
-  and before you finish, `heki check` on the whole project: a change can cause a report in a file
-  you did not touch.
-- For each diagnostic, read its `help` and `heki rule <rule_code>`, and fix the root cause its
-  `related` entries lead to. A `heuristic` one can be wrong about the code: confirm it first.
-- Warnings are in the JSON at exit code 0: read a non-empty JSON even then.
+- After changing Python files, run `heki check --touched <the files you changed>`, and before you
+  finish, `heki check` on the whole project: a change can cause a report in a file you did not
+  touch.
+- For each report, read its `help` and `heki rule <rule_code>`, and fix the root cause its
+  `related` lines lead to. A `[warning, heuristic]` or `[error, heuristic]` one can be wrong about
+  the code: confirm it first.
+- Warnings leave the exit code at 0: read every report even then.
 - Then write a test that keeps the fixed behaviour.
 - When what a function does is in question, `heki inspect <function> --callers` shows who calls
   it, what it changes, and the effects it reaches.

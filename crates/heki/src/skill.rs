@@ -24,6 +24,10 @@ pub(crate) const FILES: &[(&str, &str)] = &[
         include_str!("../../../skills/heki/references/contracts.md"),
     ),
     (
+        "references/maintain.md",
+        include_str!("../../../skills/heki/references/maintain.md"),
+    ),
+    (
         "references/output.md",
         include_str!("../../../skills/heki/references/output.md"),
     ),
