@@ -407,7 +407,7 @@ impl ConfigContracts {
             includes(r.include_overrides)
                 || tables(&[&r.allowed_writers, &r.forbidden_writers, &r.exempt_methods])
         });
-        let strict = |mode: &Option<String>| UnresolvedMode::named(mode.as_deref()).reports();
+        let strict = |mode: &Option<String>| UnresolvedMode::named(mode.as_deref()).is_strict();
         let reads = config.read_owners.iter().filter(|r| strict(&r.unresolved));
         let calls = config.call_owners.iter().filter(|r| strict(&r.unresolved));
         // A bad pattern is the boundary's configuration error (`EFF201` parses its entries),
@@ -869,7 +869,7 @@ fn counts_references(config: &HekiConfig) -> References {
     // A strict owner contract judges a function handed on as a value in that function
     // (`CheckContext::escaping_functions`), which the references handing it on tell.
     let strict =
-        |unresolved: &Option<String>| UnresolvedMode::named(unresolved.as_deref()).reports();
+        |unresolved: &Option<String>| UnresolvedMode::named(unresolved.as_deref()).is_strict();
     let handed = config.write_owners.iter().any(|r| strict(&r.unresolved))
         || config.read_owners.iter().any(|r| strict(&r.unresolved))
         || config.call_owners.iter().any(|r| strict(&r.unresolved));

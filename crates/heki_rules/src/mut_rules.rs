@@ -4302,8 +4302,8 @@ impl UnresolvedMode {
         }
     }
 
-    /// Whether the contract reports the accesses heki cannot tie to a class.
-    pub(crate) fn reports(self) -> bool {
+    /// Whether the contract reports the accesses heki cannot tie to a class, its strict mode.
+    pub(crate) fn is_strict(self) -> bool {
         self != Self::Ignore
     }
 }
@@ -5239,7 +5239,7 @@ fn parse_owner_rules(cx: &CheckContext<'_>) -> Result<Vec<OwnerRule>, RuleConfig
                 (&rule.allowed_protocols, rule.protocol_subclasses),
                 "write-owners.allowed-protocols",
             )?)
-            .with_escaping(escaping_for(cx, unresolved.reports(), &escaping))
+            .with_escaping(escaping_for(cx, unresolved.is_strict(), &escaping))
             .with_exempt_decorators(
                 &rule.exempt_decorators,
                 decorated_for(cx, &rule.exempt_decorators, &decorated),
@@ -7700,7 +7700,7 @@ pub(crate) fn mut203<'c>(
                 (&rule.allowed_protocols, rule.protocol_subclasses),
                 "read-owners.allowed-protocols",
             )?)
-            .with_escaping(escaping_for(cx, unresolved.reports(), &escaping))
+            .with_escaping(escaping_for(cx, unresolved.is_strict(), &escaping))
             .with_exempt_decorators(
                 &rule.exempt_decorators,
                 decorated_for(cx, &rule.exempt_decorators, &decorated),

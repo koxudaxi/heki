@@ -1239,7 +1239,7 @@ pub(crate) fn mut204<'c>(
                 (&rule.allowed_protocols, rule.protocol_subclasses),
                 "call-owners.allowed-protocols",
             )?)
-            .with_escaping(escaping_for(cx, unresolved.reports(), &escaping))
+            .with_escaping(escaping_for(cx, unresolved.is_strict(), &escaping))
             .with_exempt_decorators(
                 &rule.exempt_decorators,
                 decorated_for(cx, &rule.exempt_decorators, &decorated),

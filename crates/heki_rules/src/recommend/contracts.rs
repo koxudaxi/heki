@@ -483,7 +483,7 @@ impl Entry {
     }
 
     fn reports_unresolved(&self) -> bool {
-        let report = |mode: &Option<String>| UnresolvedMode::named(mode.as_deref()).reports();
+        let report = |mode: &Option<String>| UnresolvedMode::named(mode.as_deref()).is_strict();
         match self {
             Self::Write(e) => report(&e.unresolved),
             Self::Read(e) => report(&e.unresolved),
@@ -2877,7 +2877,7 @@ fn first_rejecting(
     trial: &Trial,
 ) -> String {
     let mode = entry.get("unresolved").and_then(|v| v.as_str());
-    let reports_unresolved = UnresolvedMode::named(mode).reports();
+    let reports_unresolved = UnresolvedMode::named(mode).is_strict();
     (trial.examples.iter())
         .find(|e| e.rule == kind.rule() || reports_unresolved)
         .map(|e| format!(": {} at {}:{}", e.rule, e.path, e.line))
@@ -2898,7 +2898,7 @@ fn render_block(out: &mut String, c: &ContractAdvice) {
     );
     let _ = writeln!(out, "    {}", evidence_line(c));
     let mode = c.entry.get("unresolved").and_then(|v| v.as_str());
-    let reports_unresolved = UnresolvedMode::named(mode).reports();
+    let reports_unresolved = UnresolvedMode::named(mode).is_strict();
     if reports_unresolved && !c.shared_names.is_empty() {
         let _ = writeln!(out, "    {}", shared_line(&c.shared_names));
     }
