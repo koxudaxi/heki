@@ -189,8 +189,14 @@ fn the_proposed_keys_are_commented_out_and_hold_once_uncommented() {
     ] {
         assert!(stderr.contains(line), "{line}: {stderr}");
     }
-    // `heki check` reports what it reported before.
-    assert_eq!(p.heki(&["check"]), before);
+    // `heki check` reports what it reported before. heki is set up in the project now, so the
+    // run no longer points to `heki recommend`.
+    let recommend = "Next: `heki recommend` lists the rules worth turning on here and the \
+                     parameter types the code already keeps.\n";
+    let (code, stdout, stderr) = before;
+    assert!(stderr.ends_with(recommend), "{stderr}");
+    let stderr = stderr.replace(recommend, "");
+    assert_eq!(p.heki(&["check"]), (code, stdout, stderr));
     // Uncommented, the keys are contracts the code keeps.
     let (head, proposed) = text.split_once(PROPOSED_END).unwrap();
     let uncommented: String = proposed
@@ -589,7 +595,7 @@ fn the_agents_section_is_written_once() {
     assert_eq!(p.read("CLAUDE.md"), "@AGENTS.md\n");
     assert!(stderr.contains("\nUpdated AGENTS.md\n"), "{stderr}");
     // The maintainer edits the section and writes on after it: a run leaves it as it is.
-    let edited = written.replace("- Do not silence", "- Never silence") + "\n## After\n";
+    let edited = written.replace("- A report that names", "- A report naming") + "\n## After\n";
     p.write("AGENTS.md", &edited);
     std::fs::remove_file(p.dir.join("heki.toml")).unwrap();
     let (code, _, stderr) = init(&[]);
@@ -1097,18 +1103,40 @@ fn a_data_subpackage_of_the_real_package_stays_in_src() {
     assert!(text.contains("src = [\"lib\"]"), "{text}");
 }
 
+/// The section is the three lines "Architecture rules with agents" in `docs/coding-agents.md`
+/// gives, word for word: what a finished change needs, with no rule and no step of the work.
 #[test]
-fn the_instruction_section_names_no_rule() {
+fn the_instruction_section_is_the_policy_of_the_page() {
     let p = Project::new("init_section_general");
     p.write("app.py", BLOCKING);
     let (code, _, stderr) = p.heki(&["init", "--yes", "--no-recommend", "--agents-md"]);
     assert_eq!(code, 0, "{stderr}");
     let text = p.read("AGENTS.md");
-    assert!(
-        text.contains("- Then write a test that keeps the fixed behaviour.\n"),
-        "{text}"
-    );
-    assert!(!text.contains("batching"), "{text}");
+    let section = (text.split_once(&format!("{BEGIN}\n## heki\n")))
+        .and_then(|(_, rest)| rest.split_once(END))
+        .map(|(section, _)| section)
+        .unwrap_or_else(|| panic!("{text}"));
+    let page = repo_file("docs/coding-agents.md");
+    let (_, after) = (page.split_once("\n## Architecture rules with agents\n")).unwrap();
+    let policy: Vec<&str> = (after.lines())
+        .skip_while(|line| !line.starts_with('>'))
+        .take_while(|line| line.starts_with('>'))
+        .map(|line| line.trim_start_matches('>'))
+        .collect();
+    let words = |text: &str| text.split_whitespace().collect::<Vec<_>>().join(" ");
+    assert_eq!(words(section), words(&policy.join("\n")));
+    for absent in [
+        "--touched",
+        "batching",
+        "test",
+        "EFF",
+        "MUT",
+        "OPT",
+        "IMP",
+        "DATA",
+    ] {
+        assert!(!section.contains(absent), "{absent}: {section}");
+    }
 }
 
 #[test]

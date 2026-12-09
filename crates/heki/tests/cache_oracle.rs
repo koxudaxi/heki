@@ -181,16 +181,15 @@ fn run_steps(p: &Project, steps: &[Step]) {
     let cache = p.dir.join(".heki_cache");
     let check = ["check", "--heuristic", "--fail-on", "warning"];
     let json = [&check[..], &["--output-format", "json"]].concat();
-    // Without `--heuristic`, the heuristic reports of exact rules are withheld and counted.
+    // Without `--heuristic`, the heuristic reports of exact rules are withheld. The project
+    // configures heki, so the run does not count them
+    // (`a_cached_run_counts_the_withheld_reports_of_each_edit` checks the count).
     let exact = ["check", "--fail-on", "warning"];
     let (first, way) = p.heki_incrementally(&cache, &check);
     assert!(way.starts_with("cold"), "{way}");
     assert!(first.1.contains("EFF101"), "{first:?}");
     let (first, _) = p.heki_incrementally(&cache, &exact);
-    assert!(
-        first.2.contains("Not shown: 1 heuristic report(s)"),
-        "{first:?}"
-    );
+    assert!(!first.2.contains("Not shown:"), "{first:?}");
     for step in steps {
         for edit in &step.edits {
             apply(p, edit);
@@ -567,6 +566,32 @@ allow-reads = [\"pkg.tables.LocalParser.config\"]
     p.write("pkg/tables.py", TABLES);
     let (_, way) = p.heki_incrementally(&cache, &check);
     assert_eq!(way, "hit");
+}
+
+/// On a project with no heki configuration, a run counts the heuristic reports it withholds:
+/// after each edit, the cached run prints the count a run with no cache prints.
+#[test]
+fn a_cached_run_counts_the_withheld_reports_of_each_edit() {
+    // A wait whose length the caller passes, which may be zero: a heuristic `EFF101` report.
+    const MAYBE: &str = "import time\n\n\nasync def handler(delay):\n    time.sleep(delay)\n";
+    let p = Project::new("cache_oracle_withheld");
+    p.write("a.py", MAYBE);
+    let cache = p.dir.join(".heki_cache");
+    let count = |p: &Project| {
+        let ((code, out, err), _) = p.heki_incrementally(&cache, &["check"]);
+        assert_eq!((code, out.as_str()), (0, ""), "{err}");
+        err.lines()
+            .find_map(|l| l.strip_prefix("Not shown: "))
+            .and_then(|rest| rest.split(' ').next())
+            .map(str::to_owned)
+    };
+    assert_eq!(count(&p).as_deref(), Some("1"));
+    p.write("b.py", MAYBE);
+    assert_eq!(count(&p).as_deref(), Some("2"));
+    p.write("a.py", "async def handler(delay):\n    return delay\n");
+    assert_eq!(count(&p).as_deref(), Some("1"));
+    std::fs::remove_file(p.dir.join("b.py")).unwrap();
+    assert_eq!(count(&p), None);
 }
 
 /// The entry of each file of a module name holds pass 1 of the module. When the implementation

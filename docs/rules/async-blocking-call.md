@@ -226,7 +226,7 @@ Each step of the chain is established, not assumed:
 
 A `with` statement in an `async def` runs the `__enter__` and `__exit__` of the project class it opens,
 so a blocking call in one of them is reported at the `with` statement, as a heuristic report. A default
-`heki check` withholds it (it says how many heuristic reports it did not show). `--heuristic`, `lint.heuristic = true`,
+`heki check` withholds it (on a project with no heki configuration, it says how many heuristic reports it did not show). `--heuristic`, `lint.heuristic = true`,
 or selecting `EFF101` (`--select EFF101`) shows it. The same call written out as `scope.__enter__()` can be exact, when
 `__enter__` makes the waiting call on every path (a wait under a flag stays heuristic) and the other premises below hold.
 `async with` is not followed: its `__aenter__` and `__aexit__` run on the loop.

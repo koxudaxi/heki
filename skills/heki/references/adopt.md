@@ -79,13 +79,15 @@ nobody reads. Wait for the user's answer before writing either.
 4. Add the pre-commit hook and the CI job from
    [Adopting heki](https://heki.koxudaxi.dev/adoption/#pre-commit). The hook passes the staged
    files to `--touched`; CI runs the whole project.
+5. For Claude Code, offer the
+   [Stop hook](https://heki.koxudaxi.dev/coding-agents/#a-stop-hook-for-claude-code): it runs
+   `heki check` once when the agent ends its turn and hands a failing run back to it. Add it when
+   the user agrees.
 
 Do not add or upgrade heki as a dependency without the user's approval.
 
-## 5. Run the whole project before finishing
+## 5. Before you finish
 
-`--touched` is for the loop while editing: a change can add a report in a file it left alone
-without a call chain through it, and a run over touched files only counts such reports in a note.
-Before you say the work is done, run `heki check` on the whole project (with the baseline, when
-there is one) and report its exit code. Then run the project's own tests and linters, and say if
-any of them fails.
+Before you say the work is done, run `heki check` at the project root, which reads the baseline
+the configuration names, and report its exit code. Then run the project's own tests and linters,
+and say if any of them fails.

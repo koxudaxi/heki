@@ -1,12 +1,12 @@
 ---
 name: heki
 description: >
-  Use after editing Python code in a project that uses heki (a `[tool.heki]` table in
-  pyproject.toml, a heki.toml, or heki among its development dependencies or pre-commit hooks),
-  or when the user asks to check Python code for side effects, changes to shared state, blocking
-  calls in async code, queries in loops, or quadratic patterns. After the edit, run
-  `heki check --touched <edited files>` and act on the reports the edit caused. Before
-  finishing, run `heki check` on the whole project.
+  Use in a project that uses heki (a `[tool.heki]` table in pyproject.toml, a heki.toml, or heki
+  among its development dependencies or pre-commit hooks) before you finish a change to Python
+  code or when a heki report is to be fixed, or when the user asks to check Python code for side
+  effects, changes to shared state, blocking calls in async code, queries in loops, or quadratic
+  patterns. Before finishing, run `heki check` once at the project root and fix what makes it
+  exit with 1.
 license: MIT
 metadata:
   status: experimental
@@ -14,39 +14,36 @@ metadata:
 
 # heki
 
-heki is a static checker for Python that follows calls across files. This is the routine of
-[Coding Agents](https://heki.koxudaxi.dev/coding-agents/).
+heki is a static checker that follows calls across Python files
+([Coding Agents](https://heki.koxudaxi.dev/coding-agents/)). Run `heki`, `uv run heki`, or
+`uvx heki`. Adding or upgrading heki is the user's decision.
 
-Run `heki`, `uv run heki` (a development dependency), or `uvx heki`, and in GitHub Actions add
-`--output-format full` to `heki check`. Do not add or upgrade heki without the user's approval.
+## Before you finish
 
-## After an edit
+Run `heki check` once at the project root and fix what makes it exit with 1. It covers the whole
+project because a change can cause a report in a file it did not touch. A Stop hook that runs it
+when the turn ends is that run, so no call is needed while you work. Exit code 2 means heki could
+not check (its error says why).
 
-1. Run `heki check --touched <edited files>` in the project, and act on the reports in an
-   edited file or with a `related` line in one (often a caller).
-2. With old findings, first record them with
-   `heki check --baseline <file outside the project> --update-baseline`, and add
-   `--baseline <file>` to each check.
-3. Follow the `related` lines to the root cause, and fix it there as `help` says.
-4. A `heuristic` report (`[warning, heuristic]`, `[error, heuristic]`) can be wrong: confirm its
-   message from the code before changing anything, and tell the user when it does not hold. A
-   wrong exact one (`[error]`, `[warning]`) is a bug in heki.
-5. Never suppress a report (`# heki: ignore[...]`, `# noqa`, `ignore`, a baseline) or weaken a
-   contract unless the rule's documentation describes the case as intended or the user asks.
-6. Apply rewrites only with `heki check --fix` (`--diff` previews them).
-7. Before you finish, run `heki check` without `--touched` (with step 2's `--baseline`), act on
-   it, and tell the user its exit code: an edit can add a report that touches no edited file.
+- A report can sit in a caller you did not edit. Follow its `related` lines to the root cause and
+  fix it there as `help` says. Apply rewrites only with `heki check --fix`: they are proved.
+- `[error]` and `[warning]` are proved. `[error, heuristic]` and `[warning, heuristic]` on a
+  report that names no contract rest on a premise heki could not prove: check it in the code, and
+  tell the user when it does not hold. Run `--heuristic` only when a person asks: it adds reports
+  the maintainers did not turn on.
+- The heki configuration (`heki.toml` or `[tool.heki]`, and the files its `include` lists) and the
+  baseline are the maintainers' definition of done. Do not loosen them or add `# heki: ignore` or
+  `# noqa`. When the task needs a declared contract to change (a design change, or a wall too
+  narrow), do not work around it with unnatural code or a suppression: leave the configuration as
+  it is, tell the user which contract stops the change and why, and stop.
 
 ## On demand
 
-- `--output-format json`, `heki rule <CODE>`, and `heki inspect <function>` (experimental), for
-  structured fields (`sites`, `unresolved_sites`, `evidence`, `blocker`, a `fix`'s byte spans)
-  or a program: [references/output.md](references/output.md).
-- `heki check --generate-prompt "<question>"` (experimental), when a report or its fix is
-  unclear.
-- [references/contracts.md](references/contracts.md), before you draft or change a contract: thin
-  walls, old violations in a baseline, never in `allowed-*`.
-- [references/maintain.md](references/maintain.md), only when a person asks for an upkeep pass
-  of the walls.
+- `heki check --touched <files>`: only the reports a change reaches, when many findings have no
+  baseline entry, or to check part of a change.
+- `heki inspect <function>` (experimental), `heki rule <CODE>`, and `--output-format json`:
+  [references/output.md](references/output.md).
+- [references/contracts.md](references/contracts.md), before you draft or change a contract.
+- [references/maintain.md](references/maintain.md), only when a person asks for an upkeep pass.
 - [references/troubleshooting.md](references/troubleshooting.md), when a command fails or a
   report seems wrong, and [references/adopt.md](references/adopt.md), to adopt heki.

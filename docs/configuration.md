@@ -355,7 +355,9 @@ of PATHS, prints that report byte for byte without analyzing the project. It loo
 - A default rule's report that did not establish every premise of its claim (an `OPT` report
   whose rewrite is not proven) is heuristic, and is shown with `heuristic = true` or when the
   rule's code or name is selected.
-- A run of `full` or `concise` output that leaves heuristic reports out says how many.
+- On a project with no heki configuration, run without a baseline, a run of `full` or `concise`
+  output that leaves heuristic reports out says how many. `heki recommend` counts them on any
+  project.
 - A prefix or `ALL` never enables the opt-in rules (`DATA102`, `DATA103`, `DATA104`, `EFF105`, `EFF106`,
   `EFF107`, `EFF110`, `EFF112`, `EFF114`, `EFF115`, `EFF117`, `EFF118`, `EFF119`, `EFF121`, `EFF124`, `IMP101`, `IMP102`,
   `IMP104`, `IMP105`, `IMP106`, `IMP302`, `MUT101`, `MUT103`, `MUT106`, `MUT107`, `MUT108`,
