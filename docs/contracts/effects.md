@@ -40,7 +40,7 @@ import-probes = "report"
 | `name` | `""` | The boundary's name in reports. |
 | `scopes` | `[]` | Modules, classes, or functions whose functions must stay inside the boundary. Nested functions are included. A module body is included only where a pattern names `<module>` (`pkg.gen:<module>`, below). Lambdas are named with `<lambda>` ([Lambda scopes](#lambda-scopes)), and the functions the calls of a module pass to a parameter with `MODULE:CALLABLE(PARAM)` ([Scopes a call passes](#scopes-a-call-passes)). |
 | `forbid` | `[]` | What the scope functions must not reach (tokens below). |
-| `lambda-parameters` | `[]` | The classes of the parameters of the lambdas the lambda scopes select, by position: a class or protocol as their module names it or by its full dotted name, or a pattern of the classes of a module (`pkg.state.*`). `_` or `""` leaves a position as it is. A defaults table gives it only to the boundaries with a lambda or call-argument scope ([Lambda scopes](#lambda-scopes)). |
+| `lambda-parameters` | `[]` | The classes of the parameters of the lambdas the lambda scopes select, by position: a class or protocol as their module names it or by its full dotted name, or a pattern of the classes of a module (`pkg.state.*`). `_` or `""` leaves a position as it is. The types belong to the lambdas, not to the boundary: every contract kind reads them ([below](#lambda-scopes)). A defaults table gives it only to the boundaries with a lambda or call-argument scope ([Lambda scopes](#lambda-scopes)). |
 | `write-targets` | `[]` | `Class.attr` targets of `writes-targets`, required with it. `Class.attr["key"]` names one entry, and `Class[*]` / `Class["key"]` the items of a container class, as in `write-owners`. |
 | `read-targets` | `[]` | `Class.attr` targets of `reads-targets`, required with it: reads as `read-owners` sees them, also inside property getters. A container entry or items target is a configuration error. An entry can also name an attribute of a module outside the project by its full name (`sys.platform`, `os.environ`, below), or a name of a project module ([below](#names-of-a-project-module-in-read-entries)). |
 | `call-targets` | `[]` | Functions, methods, or classes of `calls`, required with it, matched as the `targets` of `call-owners` (also with an argument list). An entry can also name a function or class outside the project by its full name (`os.getenv`, `platform.*`, below). |
@@ -379,7 +379,11 @@ the lambdas' module names it or by its full dotted name, or `MODULE.GLOB`, every
 leaves its position as it is. A parameter is typed as an annotation of that class, or of the union
 of the classes a pattern matches, would type it, so the read, call, and write rules see through it.
 A pattern of more than eight classes types nothing, as such a union does. The entries win over the
-annotation. The key on a boundary without a lambda or call-argument scope is a configuration
+annotation. The types are facts about the selected lambdas, so they are not limited to the table
+that sets them: `read-owners`, `call-owners`, `write-owners`, and every other effect boundary or
+contract kind see the lambdas with these types. A `read-owners` contract with `unresolved = "report"` reports a read through the lambda's
+parameter as `MUT206` (class unknown) until any boundary types it, then as `MUT203` on `Parser`.
+Running `heki check --update-baseline` once after adding the key is expected. The key on a boundary without a lambda or call-argument scope is a configuration
 error, as is an entry naming no class of the lambdas' module. Set in
 `[tool.heki.effect-boundaries-defaults]`, it goes only to the boundaries with such a scope, so one
 defaults table can type the lambdas of many boundaries next to boundaries over named functions.
