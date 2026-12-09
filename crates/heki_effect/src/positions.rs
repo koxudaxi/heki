@@ -1069,11 +1069,9 @@ mod tests {
 
     #[test]
     fn span_tokens_compare_by_the_span_alone() {
-        let placed = |at, frame| {
-            Tok::Span(Placed {
-                span: span(at),
-                frame,
-            })
+        let placed = |at, frame| Placed {
+            span: span(at),
+            frame,
         };
         assert_eq!(placed(1, 0), placed(1, 2));
         assert_eq!(
