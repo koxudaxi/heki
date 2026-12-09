@@ -1543,6 +1543,12 @@ pub struct EffectSummary {
     /// report (`MUT110`). A local fact, never propagated.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub retyped_param_changes: Option<Box<BTreeMap<u8, BTreeSet<Span>>>>,
+    /// The `param_inplace_sites` of parameters annotated read-only where a type test narrowed
+    /// the changed value (`if isinstance(items, list): items.sort()`): a type checker narrows it
+    /// too, to the mutable class tested, and reports nothing, so a call handing such a function a
+    /// read-only argument is `MUT110`'s report. A local fact, never propagated.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub narrowed_param_changes: Option<Box<BTreeMap<u8, BTreeSet<Span>>>>,
     /// `param index -> slots`: the containers held in these slots of the argument itself
     /// (`p.a`, `p["k"]`) are changed in place (`p.a.append(...)`, `p["k"][i] = v`), also through
     /// local copies and calls. Rebinding a slot, `setattr`, and `__dict__` writes do not count,
@@ -2509,6 +2515,12 @@ impl EffectSummary {
         out.data_values = (out.data_values).map(|d| Box::new(d.without_locations()));
         out.set_order = (out.set_order).map(|o| Box::new(o.without_locations()));
         out.retyped_param_changes = None;
+        // Which parameters a caller's report may enter is a fact, the lines are positions.
+        if let Some(changes) = &mut out.narrowed_param_changes {
+            for spans in changes.values_mut() {
+                *spans = BTreeSet::from([Span { start: 0, end: 0 }]);
+            }
+        }
         out.guarded = out.guarded.map(|g| Box::new(g.without_locations()));
         if let Some(t) = &mut out.task_scopes {
             t.needs
@@ -2601,6 +2613,7 @@ impl EffectSummary {
             }),
             param_inplace_sites: BTreeMap::new(),
             retyped_param_changes: None,
+            narrowed_param_changes: None,
             iterations: s.iterations.as_ref().and_then(|f| f.propagated()),
             unresolved_write_sites: BTreeSet::new(),
             unresolved_access_sites: BTreeSet::new(),

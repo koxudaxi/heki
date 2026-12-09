@@ -338,7 +338,7 @@ impl Rule<'_, '_> {
             let annotated = cx
                 .decls
                 .function_decl(&bc.callee)
-                .map_or((0, 0), |d| (d.readonly_params, d.mutable_params));
+                .map_or((0, 0), |d| checked_params(cx.index, &bc.callee, d));
             for (k, o) in bc.params.iter().enumerate().take(64) {
                 let k = u8::try_from(k).expect("at most 64 parameters");
                 let itself = callee.changes_param(k, &ParamChange::Itself);
@@ -392,11 +392,11 @@ impl Rule<'_, '_> {
                 {
                     let name = &decl.param_names[usize::from(*p)];
                     // A helper whose parameter is annotated, read-only or mutable, is checked on
-                    // its own: a change reached only through one is not this call's report.
+                    // its own: a change reached only through one is not this call's report. A
+                    // change under a type test is checked by neither ([`checked_params`]).
                     let unannotated = |f: &FuncKey, j: u8| {
                         cx.decls.function_decl(f).is_none_or(|d| {
-                            checked_elsewhere((d.readonly_params, d.mutable_params)) & (1u64 << j)
-                                == 0
+                            checked_elsewhere(checked_params(cx.index, f, d)) & (1u64 << j) == 0
                         })
                     };
                     let itself = ParamChange::Itself;
@@ -576,12 +576,17 @@ impl Rule<'_, '_> {
     }
 
     /// The first of the function's own in-place changes of its parameter `j` itself
-    /// (`EffectSummary::param_inplace_sites`), with the function's file.
+    /// (`EffectSummary::param_inplace_sites`), with the function's file: of a parameter annotated
+    /// read-only, the first a type test narrowed, which a type checker does not report.
     fn inplace_site(&self, func: &FuncKey, j: u8) -> Option<(&Path, Span)> {
         let index = self.cx.index;
         let path = index.file_of(func)?;
         let local = index.files.get(path)?.local_functions.get(func)?;
-        let first = local.param_inplace_sites.get(&j)?.first()?;
+        let narrowed = local.narrowed_param_changes.as_deref();
+        let sites = narrowed.and_then(|n| n.get(&j));
+        let first = sites
+            .or_else(|| local.param_inplace_sites.get(&j))?
+            .first()?;
         Some((path, *first))
     }
 
@@ -647,6 +652,20 @@ impl Rule<'_, '_> {
             })
             .flatten()
     }
+}
+
+/// The parameters of `func` annotated read-only and those annotated with a mutable type
+/// (`decl`), as a type checker checks its body and its callers: a read-only parameter `func`
+/// changes in place where a type test narrowed it (`EffectSummary::narrowed_param_changes`) is
+/// changed there unchecked, so it counts as neither.
+fn checked_params(index: &ProjectIndex, func: &FuncKey, decl: &FunctionDecl) -> (u64, u64) {
+    let narrowed = (index.file_of(func))
+        .and_then(|path| index.files.get(path)?.local_functions.get(func))
+        .and_then(|local| local.narrowed_param_changes.as_deref())
+        .map_or(0, |changes| {
+            changes.keys().fold(0u64, |bits, &i| bits | 1u64 << i)
+        });
+    (decl.readonly_params & !narrowed, decl.mutable_params)
 }
 
 /// The code and the help of a report of an in-place change of the read-only attribute `ro`.
