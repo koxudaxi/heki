@@ -2028,6 +2028,9 @@ struct Step {
     /// The edit changes a fact callers read, though no diagnostic shows it: the server
     /// re-analyzes a caller's file (the opposite of `cutoff`).
     propagates: bool,
+    /// Files the edit does not touch whose reports read what it changes, though no diagnostic
+    /// shows it yet: the server checks each again and publishes it.
+    checks_again: &'static [&'static str],
     /// `(function, parameters)`: the container parameters `heki inspect` says the function
     /// only reads after the step.
     only_reads: Option<(&'static str, &'static [&'static str])>,
@@ -2064,6 +2067,7 @@ impl Step {
             cutoff: false,
             contained: false,
             propagates: false,
+            checks_again: &[],
             only_reads: None,
             reads: None,
             registered: None,
@@ -2124,6 +2128,11 @@ impl Step {
 
     fn propagates(mut self) -> Self {
         self.propagates = true;
+        self
+    }
+
+    fn checks_again(mut self, files: &'static [&'static str]) -> Self {
+        self.checks_again = files;
         self
     }
 
@@ -14468,6 +14477,15 @@ impl Session {
                 ));
             }
         }
+        let published_now: BTreeSet<&String> = self.lsp.publications[first..].iter().collect();
+        for file in step.checks_again {
+            if !published_now.contains(&self.uri(file)) {
+                out.push(format!(
+                    "step `{}`: {file} was not checked again: published {published_now:?}",
+                    step.name
+                ));
+            }
+        }
         if step.propagates && after["dependent_reanalyses"] == before["dependent_reanalyses"] {
             out.push(format!(
                 "step `{}`: no caller's file was re-analyzed: stats before {before}, after {after}",
@@ -16821,7 +16839,8 @@ const DEPENDENCIES_CONFIG: &str = "[project]\nname = \"pkg\"\ndependencies = [\"
 /// dependencies the build backend computes take every report away.
 /// `IMP104` follows the module an import names, which a deleted file no longer is, and keeps
 /// its report when the package switches every import to a lazy one, which leaves its premise
-/// "No dynamic loading" open.
+/// "No dynamic loading" open. That premise reads every module of the package: a switch in a
+/// module nothing imports checks the report's file again.
 #[test]
 fn lsp_diagnostics_equal_a_full_check_through_dependencies_at_import_time() {
     let files = vec![
@@ -16984,6 +17003,26 @@ fn lsp_diagnostics_equal_a_full_check_through_dependencies_at_import_time() {
             vec![save("pkg/__init__.py", "from pkg import cache, clock\n")],
         )
         .present(&[("pkg/clock.py", "IMP104")]),
+        Step::new(
+            "a package module nothing imports appears",
+            vec![Action::Create("pkg/modes.py", "import sys\n".to_owned())],
+        )
+        .present(&[("pkg/clock.py", "IMP104")]),
+        Step::new(
+            "it switches every import to a lazy one",
+            vec![save(
+                "pkg/modes.py",
+                "import sys\n\nsys.set_lazy_imports(\"all\")\n",
+            )],
+        )
+        .present(&[("pkg/clock.py", "IMP104")])
+        .checks_again(&["pkg/clock.py"]),
+        Step::new(
+            "its switch goes",
+            vec![save("pkg/modes.py", "import sys\n")],
+        )
+        .present(&[("pkg/clock.py", "IMP104")])
+        .checks_again(&["pkg/clock.py"]),
     ];
     run_steps(s, &steps);
 }
