@@ -9688,8 +9688,9 @@ fn the_census_of_many_classes_is_one_pass_over_their_sites() {
     );
 }
 
-/// A public function calling the head of a chain of `helpers` private helpers, each calling the
-/// next with the object it is handed, the last rebinding an attribute of it.
+/// A public function and a private one no call runs, each calling the head of a chain of
+/// `helpers` private helpers that call the next with the object they are handed. The last helper
+/// rebinds an attribute of it and calls itself.
 fn private_helper_chain(helpers: usize) -> String {
     let mut lines = [
         "class Node:",
@@ -9699,21 +9700,24 @@ fn private_helper_chain(helpers: usize) -> String {
         "",
         "def entry(n: Node):",
         "    _h0(n)",
+        "",
+        "",
+        "def _unused(n: Node):",
+        "    _h0(n)",
     ]
     .map(str::to_owned)
     .to_vec();
     for h in 0..helpers {
-        let call = if h + 1 < helpers {
-            format!("    _h{}(n)", h + 1)
+        lines.extend([String::new(), String::new(), format!("def _h{h}(n: Node):")]);
+        if h + 1 < helpers {
+            lines.push(format!("    _h{}(n)", h + 1));
         } else {
-            "    n.items = []".to_owned()
-        };
-        lines.extend([
-            String::new(),
-            String::new(),
-            format!("def _h{h}(n: Node):"),
-            call,
-        ]);
+            lines.extend([
+                "    n.items = []".to_owned(),
+                "    if n.items:".to_owned(),
+                format!("        _h{h}(n)"),
+            ]);
+        }
     }
     lines.join("\n") + "\n"
 }
@@ -9721,7 +9725,8 @@ fn private_helper_chain(helpers: usize) -> String {
 /// The census asks each helper of a long chain of private helpers whether it keeps the write the
 /// chain hands up: the walks up the callers stop at the helpers an earlier walk answered, so
 /// together they pass each helper once, where a walk per helper would take steps quadratic in the
-/// chain. The write is counted once, in the public function the helpers hand it to.
+/// chain. The write is counted once in each function the helpers hand it to: the public one, and
+/// the private one no call runs, which keeps it.
 #[test]
 fn the_census_walks_up_a_chain_of_private_helpers_once() {
     let helpers = 4_000;
@@ -9729,11 +9734,19 @@ fn the_census_walks_up_a_chain_of_private_helpers_once() {
     p.write("app.py", &private_helper_chain(helpers));
     let facts = recommend_facts(&p);
     let census = &facts["census"];
-    assert_eq!(census["totals"]["write_sites"], 1, "{:#}", census["totals"]);
-    assert_eq!(census["totals"]["functions"], helpers + 2);
-    let writers = &census["attributes"][0]["writers"];
-    assert_eq!(writers.as_array().unwrap().len(), 1, "{writers:#}");
-    assert_eq!(writers[0]["function"], "app.entry");
+    assert_eq!(census["totals"]["write_sites"], 2, "{:#}", census["totals"]);
+    assert_eq!(census["totals"]["functions"], helpers + 3);
+    let writers: Vec<(&Value, &Value)> = (census["attributes"][0]["writers"].as_array().unwrap())
+        .iter()
+        .map(|w| (&w["function"], &w["sites"]))
+        .collect();
+    assert_eq!(
+        writers,
+        [
+            (&json!("app._unused"), &json!(1)),
+            (&json!("app.entry"), &json!(1))
+        ]
+    );
 }
 
 /// `heki recommend --output-format json` of the project, which counts no walk steps: its shapes
