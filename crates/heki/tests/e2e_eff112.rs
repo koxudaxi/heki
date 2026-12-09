@@ -1023,245 +1023,205 @@ fn expected() -> Vec<(String, u64, String, String)> {
             "pkg/flow.py",
             23,
             "write_components",
-            "components:19->json.dumps",
+            "components->json.dumps",
         ),
         d(
             "pkg/flow.py",
             44,
             "write_model",
-            "tag_field:36->pathlib.Path.write_text",
+            "tag_field->pathlib.Path.write_text",
         ),
         d(
             "pkg/flow.py",
             44,
             "write_model",
-            "sibling_extras:28->pathlib.Path.write_text",
+            "sibling_extras->pathlib.Path.write_text",
         ),
         d(
             "pkg/more.py",
             17,
             "write_described",
-            "described:13->pathlib.Path.write_text",
+            "described->pathlib.Path.write_text",
         ),
         d(
             "pkg/more.py",
             25,
             "write_popped",
-            "popped:21->pathlib.Path.write_text",
+            "popped->pathlib.Path.write_text",
         ),
-        d("pkg/more.py", 34, "write_tagged", "tagged:30->json.dumps"),
-        d("pkg/more.py", 38, "keyed", "keyed:38->json.dumps"),
-        d("pkg/more.py", 43, "either", "either:43->json.dumps"),
-        d("pkg/more.py", 47, "paired", "paired:47->json.dumps"),
-        d("pkg/more.py", 51, "tabled", "tabled:51->json.dumps"),
-        d("pkg/more.py", 65, "lines_out", "listed:17->open().write"),
-        d("pkg/more.py", 69, "raw_out", "listed:17->open().write"),
-        d("pkg/more.py", 73, "chained", "chained:73->json.dumps"),
-        d(
-            "pkg/more.py",
-            77,
-            "literal_set",
-            "literal_set:77->json.dumps",
-        ),
-        d("pkg/more.py", 81, "modes", "modes:81->json.dumps"),
-        d("pkg/more.py", 85, "other", "other:85->json.dumps"),
+        d("pkg/more.py", 34, "write_tagged", "tagged->json.dumps"),
+        d("pkg/more.py", 38, "keyed", "keyed->json.dumps"),
+        d("pkg/more.py", 43, "either", "either->json.dumps"),
+        d("pkg/more.py", 47, "paired", "paired->json.dumps"),
+        d("pkg/more.py", 51, "tabled", "tabled->json.dumps"),
+        d("pkg/more.py", 65, "lines_out", "listed->open().write"),
+        d("pkg/more.py", 69, "raw_out", "listed->open().write"),
+        d("pkg/more.py", 73, "chained", "chained->json.dumps"),
+        d("pkg/more.py", 77, "literal_set", "literal_set->json.dumps"),
+        d("pkg/more.py", 81, "modes", "modes->json.dumps"),
+        d("pkg/more.py", 85, "other", "other->json.dumps"),
         d(
             "pkg/more.py",
             117,
             "unbounded_out",
-            "same_sets:108->pathlib.Path.write_text",
+            "same_sets->pathlib.Path.write_text",
         ),
-        d(
-            "pkg/more.py",
-            126,
-            "maybe_out",
-            "maybe_names:122->json.dumps",
-        ),
+        d("pkg/more.py", 126, "maybe_out", "maybe_names->json.dumps"),
         d(
             "pkg/more.py",
             170,
             "picks_out",
-            "popped_after:136->pathlib.Path.write_text",
+            "popped_after->pathlib.Path.write_text",
         ),
         d(
             "pkg/more.py",
             175,
             "above_five_out",
-            "above_five:154->pathlib.Path.write_text",
+            "above_five->pathlib.Path.write_text",
         ),
-        d("pkg/more.py", 185, "variadic", "variadic:185->json.dumps"),
+        d("pkg/more.py", 185, "variadic", "variadic->json.dumps"),
         d(
             "pkg/more.py",
             207,
             "bounds_out",
-            "limited:191->pathlib.Path.write_text",
+            "limited->pathlib.Path.write_text",
         ),
         d(
             "pkg/more.py",
             208,
             "bounds_out",
-            "at_most_two:202->pathlib.Path.write_text",
+            "at_most_two->pathlib.Path.write_text",
         ),
-        d(
-            "pkg/more.py",
-            217,
-            "tags_either",
-            "tags_either:217->json.dumps",
-        ),
-        d("pkg/more.py", 222, "tags_kept", "tags_kept:222->json.dumps"),
+        d("pkg/more.py", 217, "tags_either", "tags_either->json.dumps"),
+        d("pkg/more.py", 222, "tags_kept", "tags_kept->json.dumps"),
         d(
             "pkg/narrowed.py",
             48,
             "show_all_counts",
-            "counts:36->json.dumps",
+            "counts->json.dumps",
         ),
         d(
             "pkg/narrowed.py",
             80,
             "show_gathered",
-            "gather:74->builtins.print",
+            "gather->builtins.print",
         ),
         d(
             "pkg/narrowed.py",
             100,
             "show_first",
-            "first:95->builtins.print",
+            "first->builtins.print",
         ),
-        d(
-            "pkg/narrowed.py",
-            111,
-            "show_column",
-            "column:104->json.dumps",
-        ),
+        d("pkg/narrowed.py", 111, "show_column", "column->json.dumps"),
         d(
             "pkg/narrowed.py",
             153,
             "show_into_listed",
-            "into_listed:147->builtins.print",
+            "into_listed->builtins.print",
         ),
         d(
             "pkg/narrowed.py",
             163,
             "show_into_typed",
-            "into_typed:157->builtins.print",
+            "into_typed->builtins.print",
         ),
         d(
             "pkg/narrowed.py",
             174,
             "show_into_mapping",
-            "into_mapping:168->builtins.print",
+            "into_mapping->builtins.print",
         ),
         d(
             "pkg/narrowed.py",
             196,
             "show_stored_after_other_read",
-            "stored_after_other_read:190->json.dumps",
+            "stored_after_other_read->json.dumps",
         ),
         d(
             "pkg/narrowed.py",
             200,
             "read_on_one_side",
-            "read_on_one_side:200->builtins.print",
+            "read_on_one_side->builtins.print",
         ),
         d(
             "pkg/narrowed.py",
             208,
             "show_read_on_one_side",
-            "read_on_one_side:200->json.dumps",
+            "read_on_one_side->json.dumps",
         ),
         d(
             "pkg/narrowed.py",
             224,
             "show_joined_by_hand",
-            "joined_by_hand:218->builtins.print",
+            "joined_by_hand->builtins.print",
         ),
         d(
             "pkg/narrowed.py",
             235,
             "show_formatted_by_hand",
-            "formatted_by_hand:229->builtins.print",
+            "formatted_by_hand->builtins.print",
         ),
         d(
             "pkg/narrowed.py",
             243,
             "show_each",
-            "show_each:243->builtins.print",
+            "show_each->builtins.print",
         ),
         d(
             "pkg/narrowed.py",
             260,
             "show_added",
-            "added:256->builtins.print",
+            "added->builtins.print",
         ),
         d(
             "pkg/narrowed.py",
             283,
             "show_single",
-            "either_side:277->json.dumps",
+            "either_side->json.dumps",
         ),
-        d("pkg/shapes.py", 47, "handed", "handed:47->json.dumps"),
+        d("pkg/shapes.py", 47, "handed", "handed->json.dumps"),
         d(
             "pkg/shapes.py",
             63,
             "handed_yaml_unsorted",
-            "handed_yaml_unsorted:63->yaml.safe_dump",
+            "handed_yaml_unsorted->yaml.safe_dump",
         ),
-        d("pkg/shapes.py", 67, "printed", "listed:17->builtins.print"),
+        d("pkg/shapes.py", 67, "printed", "listed->builtins.print"),
         d(
             "pkg/shapes.py",
             75,
             "pretty_unsorted",
-            "pretty_unsorted:75->pprint.pp",
+            "pretty_unsorted->pprint.pp",
         ),
-        d(
-            "pkg/shapes.py",
-            83,
-            "raised",
-            "listed:17->builtins.ValueError",
-        ),
-        d(
-            "pkg/shapes.py",
-            87,
-            "emitted",
-            "emitted:87->sys.stdout.write",
-        ),
+        d("pkg/shapes.py", 83, "raised", "listed->builtins.ValueError"),
+        d("pkg/shapes.py", 87, "emitted", "emitted->sys.stdout.write"),
         d(
             "pkg/shapes.py",
             91,
             "picked",
-            "first:21->pathlib.Path.write_text",
+            "first->pathlib.Path.write_text",
         ),
         d(
             "pkg/shapes.py",
             95,
             "joined",
-            "generated:27->pathlib.Path.write_text",
+            "generated->pathlib.Path.write_text",
         ),
         d(
             "pkg/shapes.py",
             99,
             "formatted",
-            "listed:17->pathlib.Path.write_text",
+            "listed->pathlib.Path.write_text",
         ),
-        d("pkg/shapes.py", 103, "kinds", "kinds:103->json.dumps"),
+        d("pkg/shapes.py", 103, "kinds", "kinds->json.dumps"),
         d(
             "pkg/shapes.py",
             127,
             "local_only",
-            "local_only:127->pathlib.Path.write_text",
+            "local_only->pathlib.Path.write_text",
         ),
-        d(
-            "pkg/shapes.py",
-            136,
-            "per_line",
-            "per_line:136->builtins.print",
-        ),
-        d(
-            "pkg/shapes.py",
-            147,
-            "streamed",
-            "streamed:147->open().write",
-        ),
+        d("pkg/shapes.py", 136, "per_line", "per_line->builtins.print"),
+        d("pkg/shapes.py", 147, "streamed", "streamed->open().write"),
     ]
 }
 
@@ -1293,25 +1253,25 @@ fn a_template_carries_the_order_of_its_values() {
                 "pkg/templates.py",
                 9,
                 "show_listed",
-                "listed:5->builtins.print"
+                "listed->builtins.print"
             ),
             d(
                 "pkg/templates.py",
                 17,
                 "show_handed",
-                "show_handed:17->builtins.print"
+                "show_handed->builtins.print"
             ),
             d(
                 "pkg/templates.py",
                 25,
                 "show_converted",
-                "converted:21->builtins.print"
+                "converted->builtins.print"
             ),
             d(
                 "pkg/templates.py",
                 33,
                 "show_nested",
-                "nested:29->builtins.print"
+                "nested->builtins.print"
             ),
         ]
     );
@@ -1489,35 +1449,35 @@ fn orders_kept_on_objects_and_written_where_taken_are_reported() {
                     "pkg/kept.py",
                     32,
                     "Registry.dump",
-                    "Registry.__init__:29->json.dumps"
+                    "Registry.__init__->json.dumps"
                 ),
                 d(
                     "pkg/kept.py",
                     63,
                     "Derived.show",
-                    "Base.__init__:58->builtins.print"
+                    "Base.__init__->builtins.print"
                 ),
-                d("pkg/kept.py", 79, "Index.dump", "Index.fill:75->json.dumps"),
+                d("pkg/kept.py", 79, "Index.dump", "Index.fill->json.dumps"),
                 d(
                     "pkg/kept_use.py",
                     8,
                     "write",
-                    "collect:19->pathlib.Path.write_text"
+                    "collect->pathlib.Path.write_text"
                 ),
-                d("pkg/kept_use.py", 24, "show", "build:44->builtins.print"),
+                d("pkg/kept_use.py", 24, "show", "build->builtins.print"),
                 d(
                     "pkg/kept_use.py",
                     28,
                     "emit",
-                    "Lines.fill:52->pathlib.Path.write_text"
+                    "Lines.fill->pathlib.Path.write_text"
                 ),
                 d(
                     "pkg/local.py",
                     6,
                     "same_function",
-                    "same_function:6->pathlib.Path.write_text"
+                    "same_function->pathlib.Path.write_text"
                 ),
-                d("pkg/local.py", 11, "dict_dump", "dict_dump:11->json.dumps"),
+                d("pkg/local.py", 11, "dict_dump", "dict_dump->json.dumps"),
             ],
             "{version}"
         );
@@ -1802,80 +1762,70 @@ fn directory_listings_reaching_an_output_are_reported() {
                     "pkg/listing.py",
                     11,
                     "merge",
-                    "schema_files:7->pathlib.Path.write_text"
+                    "schema_files->pathlib.Path.write_text"
                 ),
-                d(
-                    "pkg/listing.py",
-                    23,
-                    "show_names",
-                    "names:19->builtins.print"
-                ),
+                d("pkg/listing.py", 23, "show_names", "names->builtins.print"),
                 d(
                     "pkg/listing.py",
                     27,
                     "listed_here",
-                    "listed_here:27->pathlib.Path.write_text"
+                    "listed_here->pathlib.Path.write_text"
                 ),
-                d(
-                    "pkg/listing.py",
-                    31,
-                    "globbed",
-                    "globbed:31->builtins.print"
-                ),
+                d("pkg/listing.py", 31, "globbed", "globbed->builtins.print"),
                 d(
                     "pkg/listing.py",
                     40,
                     "show_lazily",
-                    "lazily:36->builtins.print"
+                    "lazily->builtins.print"
                 ),
                 d(
                     "pkg/listing.py",
                     48,
                     "show_scanned",
-                    "scanned:44->builtins.print"
+                    "scanned->builtins.print"
                 ),
                 d(
                     "pkg/listing.py",
                     60,
                     "show_walked",
-                    "walked:53->builtins.print"
+                    "walked->builtins.print"
                 ),
                 d(
                     "pkg/listing.py",
                     64,
                     "path_walked",
-                    "path_walked:64->pathlib.Path.write_text"
+                    "path_walked->pathlib.Path.write_text"
                 ),
                 d(
                     "pkg/listing.py",
                     68,
                     "globbed_path",
-                    "globbed_path:68->pathlib.Path.write_text"
+                    "globbed_path->pathlib.Path.write_text"
                 ),
                 d(
                     "pkg/listing.py",
                     101,
                     "filtered_listing",
-                    "filtered_listing:101->builtins.print"
+                    "filtered_listing->builtins.print"
                 ),
                 d(
                     "pkg/listing.py",
                     149,
                     "imported_names",
-                    "imported_names:149->builtins.print"
+                    "imported_names->builtins.print"
                 ),
-                d("pkg/listing.py", 159, "here", "here:159->builtins.print"),
+                d("pkg/listing.py", 159, "here", "here->builtins.print"),
                 d(
                     "pkg/listing.py",
                     195,
                     "files_only",
-                    "files_only:195->builtins.print"
+                    "files_only->builtins.print"
                 ),
                 d(
                     "pkg/listing.py",
                     220,
                     "renaming_text",
-                    "renaming_text:220->builtins.print"
+                    "renaming_text->builtins.print"
                 ),
             ],
             "{version}"
@@ -2038,31 +1988,31 @@ fn sorted_in_place_single_elements_and_keyed_reads_are_not_reported() {
                     "pkg/narrow.py",
                     46,
                     "picked_printed",
-                    "picked_printed:46->builtins.print"
+                    "picked_printed->builtins.print"
                 ),
                 d(
                     "pkg/narrow.py",
                     50,
                     "sliced_printed",
-                    "sliced_printed:50->builtins.print"
+                    "sliced_printed->builtins.print"
                 ),
                 d(
                     "pkg/narrow.py",
                     71,
                     "Table.listed",
-                    "Table.__init__:66->builtins.print"
+                    "Table.__init__->builtins.print"
                 ),
                 d(
                     "pkg/narrow.py",
                     85,
                     "Lookup.show_all",
-                    "make_lookup:89->builtins.print"
+                    "make_lookup->builtins.print"
                 ),
                 d(
                     "pkg/narrow.py",
                     110,
                     "Stores.show",
-                    "Stores.__init__:107->builtins.print"
+                    "Stores.__init__->builtins.print"
                 ),
             ],
             "{version}"
@@ -2174,27 +2124,27 @@ fn a_sort_key_that_ties_two_elements_keeps_the_order() {
         assert_eq!(
             found(&diags),
             vec![
-                d("pkg/ties.py", 75, "main", "import_line:7->sys.stdout.write"),
-                d("pkg/ties.py", 77, "main", "inputs:19->sys.stdout.write"),
-                d("pkg/ties.py", 81, "main", "first_name:29->sys.stdout.write"),
-                d("pkg/ties.py", 82, "main", "last_input:37->sys.stdout.write"),
+                d("pkg/ties.py", 75, "main", "import_line->sys.stdout.write"),
+                d("pkg/ties.py", 77, "main", "inputs->sys.stdout.write"),
+                d("pkg/ties.py", 81, "main", "first_name->sys.stdout.write"),
+                d("pkg/ties.py", 82, "main", "last_input->sys.stdout.write"),
                 d(
                     "pkg/ties.py",
                     83,
                     "main",
-                    "listed_in_place:45->sys.stdout.write"
+                    "listed_in_place->sys.stdout.write"
                 ),
                 d(
                     "pkg/ties.py",
                     84,
                     "main",
-                    "nested_directories:57->sys.stdout.write"
+                    "nested_directories->sys.stdout.write"
                 ),
                 d(
                     "pkg/ties.py",
                     85,
                     "main",
-                    "items_by_value:70->sys.stdout.write"
+                    "items_by_value->sys.stdout.write"
                 ),
             ],
             "{version}"
@@ -2295,16 +2245,16 @@ fn a_key_whose_every_value_holds_the_element_ends_the_order() {
                     "pkg/keys.py",
                     27,
                     "one_branch_without",
-                    "one_branch_without:27->json.dumps"
+                    "one_branch_without->json.dumps"
                 ),
                 d(
                     "pkg/keys.py",
                     31,
                     "one_branch_call",
-                    "one_branch_call:31->json.dumps"
+                    "one_branch_call->json.dumps"
                 ),
-                d("pkg/keys.py", 35, "unpacked", "unpacked:35->json.dumps"),
-                d("pkg/keys.py", 43, "no_value", "no_value:43->json.dumps"),
+                d("pkg/keys.py", 35, "unpacked", "unpacked->json.dumps"),
+                d("pkg/keys.py", 43, "no_value", "no_value->json.dumps"),
             ],
             "{version}"
         );
@@ -2404,30 +2354,30 @@ fn a_container_filled_at_keys_and_read_by_key_is_not_reported() {
         assert_eq!(
             found(&diags),
             vec![
-                d("pkg/keyed.py", 46, "whole", "whole:46->builtins.print"),
+                d("pkg/keyed.py", 46, "whole", "whole->builtins.print"),
                 d(
                     "pkg/keyed.py",
                     52,
                     "keys_listed",
-                    "keys_listed:52->builtins.print"
+                    "keys_listed->builtins.print"
                 ),
                 d(
                     "pkg/keyed.py",
                     58,
                     "keys_iterated",
-                    "keys_iterated:58->builtins.print"
+                    "keys_iterated->builtins.print"
                 ),
                 d(
                     "pkg/keyed.py",
                     65,
                     "keys_method",
-                    "keys_method:65->builtins.print"
+                    "keys_method->builtins.print"
                 ),
                 d(
                     "pkg/keyed.py",
                     71,
                     "by_position",
-                    "by_position:71->builtins.print"
+                    "by_position->builtins.print"
                 ),
             ],
             "{version}"
@@ -2481,21 +2431,21 @@ fn a_choice_of_listings_sorted_by_name_is_decided_per_branch() {
         assert_eq!(
             found(&diags),
             vec![
-                d("pkg/chosen.py", 5, "chosen", "chosen:5->builtins.print"),
+                d("pkg/chosen.py", 5, "chosen", "chosen->builtins.print"),
                 d(
                     "pkg/chosen.py",
                     12,
                     "chosen_by_branch",
-                    "chosen_by_branch:12->builtins.print"
+                    "chosen_by_branch->builtins.print"
                 ),
                 d(
                     "pkg/chosen.py",
                     19,
                     "chosen_in_place",
-                    "chosen_in_place:19->builtins.print"
+                    "chosen_in_place->builtins.print"
                 ),
-                d("pkg/chosen.py", 25, "joined", "joined:25->builtins.print"),
-                d("pkg/chosen.py", 25, "joined", "joined:25->builtins.print"),
+                d("pkg/chosen.py", 25, "joined", "joined->builtins.print"),
+                d("pkg/chosen.py", 25, "joined", "joined->builtins.print"),
             ],
             "{version}"
         );
@@ -2576,18 +2526,18 @@ fn the_key_a_report_names_and_the_keys_not_proven_to_tell_apart() {
                     "pkg/keys.py",
                     8,
                     "printer.<locals>.show",
-                    "printer.<locals>.show:8->sys.stdout.write"
+                    "printer.<locals>.show->sys.stdout.write"
                 ),
-                d("pkg/keys.py", 14, "unbound", "unbound:14->sys.stdout.write"),
+                d("pkg/keys.py", 14, "unbound", "unbound->sys.stdout.write"),
                 d(
                     "pkg/keys.py",
                     23,
                     "by_suffix",
-                    "by_suffix:23->sys.stdout.write"
+                    "by_suffix->sys.stdout.write"
                 ),
-                d("pkg/keys.py", 28, "either", "either:28->sys.stdout.write"),
-                d("pkg/keys.py", 42, "main", "main:42->sys.stdout.write"),
-                d("pkg/keys.py", 43, "main", "main:43->sys.stdout.write"),
+                d("pkg/keys.py", 28, "either", "either->sys.stdout.write"),
+                d("pkg/keys.py", 42, "main", "main->sys.stdout.write"),
+                d("pkg/keys.py", 43, "main", "main->sys.stdout.write"),
             ],
             "{version}"
         );
@@ -2661,19 +2611,19 @@ fn project_exceptions_and_warnings_under_the_setting_are_outputs() {
             "pkg/order.py",
             22,
             "builtin_sink",
-            "_listed:18->builtins.ValueError",
+            "_listed->builtins.ValueError",
         ),
         d(
             "pkg/order.py",
             26,
             "project_sink",
-            "_listed:18->pkg.order.Error",
+            "_listed->pkg.order.Error",
         ),
         d(
             "pkg/order.py",
             30,
             "derived_sink",
-            "_listed:18->pkg.order.SubError",
+            "_listed->pkg.order.SubError",
         ),
     ];
     for version in ["py311", "py312"] {
@@ -2704,7 +2654,7 @@ fn project_exceptions_and_warnings_under_the_setting_are_outputs() {
         "pkg/order.py",
         38,
         "warning_sink",
-        "_listed:18->warnings.warn",
+        "_listed->warnings.warn",
     ));
     assert_eq!(found(&diags), with);
     p.write(
@@ -2726,7 +2676,7 @@ fn a_report_names_where_the_order_is_taken_and_the_calls_to_the_output() {
             .find(|d| d["path"] == path && d["line"] == line && d["target"] == target)
             .unwrap_or_else(|| panic!("no EFF112 at {path}:{line}: {diags:#?}"))
     };
-    let components = at("pkg/flow.py", 23, "components:19->json.dumps");
+    let components = at("pkg/flow.py", 23, "components->json.dumps");
     assert_eq!(
         components["message"],
         "the order of a set of strings, taken by iterating a set at line 19 in `components`, reaches `json.dumps` (line 23): it changes between runs, as string hashes are randomized per process"
@@ -2757,7 +2707,7 @@ fn a_report_names_where_the_order_is_taken_and_the_calls_to_the_output() {
             .contains("sorted(names, key=lambda n: (n.lower(), n))")
     );
     // Handed down to a writer: through the call, with the writer's own call.
-    let handed = at("pkg/shapes.py", 47, "handed:47->json.dumps");
+    let handed = at("pkg/shapes.py", 47, "handed->json.dumps");
     assert!(
         handed["message"]
             .as_str()
@@ -2770,18 +2720,76 @@ fn a_report_names_where_the_order_is_taken_and_the_calls_to_the_output() {
     );
     // A raised exception's message.
     assert!(
-        at("pkg/shapes.py", 83, "listed:17->builtins.ValueError")["message"]
+        at("pkg/shapes.py", 83, "listed->builtins.ValueError")["message"]
             .as_str()
             .unwrap()
             .contains("reaches the message of a raised `ValueError` (line 51)")
     );
     // A pick.
     assert!(
-        at("pkg/shapes.py", 91, "first:21->pathlib.Path.write_text")["message"]
+        at("pkg/shapes.py", 91, "first->pathlib.Path.write_text")["message"]
             .as_str()
             .unwrap()
             .contains("taken by iterating a set at line 21 in `first`")
     );
+}
+
+/// A baseline entry keys a report by the function taking the order and the output, never by a
+/// line: a comment above the place the order is taken leaves the entry matching. An entry that
+/// names the line, as earlier releases keyed it, takes the new key in `heki baseline upgrade`.
+#[test]
+fn a_baseline_entry_stays_matched_when_its_lines_move() {
+    let p = Project::new("eff112_baseline_lines");
+    p.write(
+        "pyproject.toml",
+        "[project]\nname = \"t\"\n\n[tool.heki]\nbaseline = \"base.toml\"\n\n\
+         [tool.heki.lint]\nselect = [\"EFF112\"]\n",
+    )
+    .write("pkg/__init__.py", "")
+    .write("pkg/flow.py", FLOW);
+    let (code, stdout, stderr) = p.check(&["--update-baseline"]);
+    assert_eq!(code, 0, "{stdout}{stderr}");
+    let recorded = p.read("base.toml");
+    assert!(
+        recorded.contains(
+            "{ rule_code = \"EFF112\", path = \"pkg/flow.py\", qualname = \"write_components\", target = \"components->json.dumps\", heuristic = 1 }"
+        ),
+        "{recorded}"
+    );
+    let moved = FLOW.replacen(
+        "def components(",
+        "# The schemas a schema refers to.\ndef components(",
+        1,
+    );
+    p.write("pkg/flow.py", &moved);
+    let (code, stdout, stderr) = p.check(&[]);
+    assert_eq!(code, 0, "the entries still match:\n{stdout}{stderr}");
+
+    let running = format!("written-by = \"{}\"", env!("CARGO_PKG_VERSION"));
+    let earlier = (recorded.replace(&running, "written-by = \"0.1.0\"")).replace(
+        "\"components->json.dumps\"",
+        "\"components:20->json.dumps\"",
+    );
+    p.write("base.toml", &earlier);
+    let (code, _, stderr) = p.check(&[]);
+    assert_eq!(code, 1, "{stderr}");
+    let (code, stdout, stderr) = p.heki(&["baseline", "upgrade", "--heuristic"]);
+    assert_eq!(code, 0, "{stdout}{stderr}");
+    let changes = (stderr.lines())
+        .map(|line| line.split_whitespace().collect::<Vec<_>>().join(" "))
+        .collect::<Vec<_>>();
+    assert!(
+        changes.contains(&"re-keyed, target changed: EFF112 1".to_owned()),
+        "{stderr}"
+    );
+    assert!(
+        p.read("base.toml")
+            .contains("target = \"components->json.dumps\""),
+        "{}",
+        p.read("base.toml")
+    );
+    let (code, stdout, stderr) = p.check(&[]);
+    assert_eq!(code, 0, "{stdout}{stderr}");
 }
 
 /// A writer the configuration adds: a project's own sorting switch of a library call, and a
@@ -2864,13 +2872,13 @@ fn an_exception_from_a_factory_ignoring_its_argument_is_not_reported() {
                 "pkg/factory.py",
                 18,
                 "constructed",
-                "_listed:6->pkg.errs.Failure"
+                "_listed->pkg.errs.Failure"
             ),
             d(
                 "pkg/factory.py",
                 22,
                 "through_module",
-                "_listed:6->pkg.errs.Failure"
+                "_listed->pkg.errs.Failure"
             ),
         ]
     );
@@ -2923,27 +2931,22 @@ fn listings_named_through_other_calls_and_filters_in_locals_are_reported() {
                 "pkg/paths.py",
                 6,
                 "parent_of_proc",
-                "parent_of_proc:6->builtins.print"
+                "parent_of_proc->builtins.print"
             ),
-            d("pkg/paths.py", 10, "cwd_of", "cwd_of:10->builtins.print"),
+            d("pkg/paths.py", 10, "cwd_of", "cwd_of->builtins.print"),
             d(
                 "pkg/paths.py",
                 14,
                 "joined_absolute",
-                "joined_absolute:14->builtins.print"
+                "joined_absolute->builtins.print"
             ),
             d(
                 "pkg/paths.py",
                 18,
                 "divided_absolute",
-                "divided_absolute:18->builtins.print"
+                "divided_absolute->builtins.print"
             ),
-            d(
-                "pkg/paths.py",
-                26,
-                "filtered",
-                "filtered:26->builtins.print"
-            ),
+            d("pkg/paths.py", 26, "filtered", "filtered->builtins.print"),
         ]
     );
 }
@@ -2982,7 +2985,7 @@ fn a_pick_handed_to_a_project_writer_is_reported() {
             "pkg/picked.py",
             13,
             "first",
-            "first:13->pathlib.Path.write_text"
+            "first->pathlib.Path.write_text"
         )]
     );
 }

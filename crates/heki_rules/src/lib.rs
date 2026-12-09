@@ -65,7 +65,7 @@ pub use snapshot::{SNAPSHOT_FILE, SnapshotError, SummarySnapshot};
 pub use unit::ModuleUnit;
 
 use allowance_uses::{AllowanceUses, Judging, par};
-use heki_ast::text::{Piece, Text};
+use heki_ast::text::{KeyText, Piece, Text};
 use heki_ast::{Place, Span};
 use heki_diagnostics::{Diagnostic, RelatedLocation};
 use heki_effect::code_kind::CodeKind;
@@ -2744,9 +2744,9 @@ impl<'a> CheckContext<'a> {
         Piece::Line(Place::new(path, span))
     }
 
-    /// The source text of `span` of `path` on one line, as a report's text quotes it.
-    pub fn excerpt(&self, path: &Path, span: Span) -> Piece {
-        Piece::OneLine(Place::new(path, span))
+    /// The source text of `span` of `path` on one line, as a report's text or target quotes it.
+    pub fn excerpt(&self, path: &Path, span: Span) -> KeyText {
+        KeyText::one_line(Place::new(path, span))
     }
 
     /// A related location at `span` of `path`, placed when its report is rendered.
@@ -2771,7 +2771,7 @@ impl<'a> CheckContext<'a> {
         unit: &ModuleUnit<'_>,
         span: Span,
         qualname: &str,
-        target: impl Into<Text>,
+        target: impl Into<KeyText>,
         message: impl Into<Text>,
         help: Option<String>,
         chain: &[CallHop],
@@ -2800,7 +2800,7 @@ impl<'a> CheckContext<'a> {
         path: &Path,
         span: Span,
         qualname: &str,
-        target: impl Into<Text>,
+        target: impl Into<KeyText>,
         message: impl Into<Text>,
         help: Option<String>,
         chain: &[CallHop],
@@ -2819,7 +2819,7 @@ impl<'a> CheckContext<'a> {
         enabled: bool,
         span: Span,
         qualname: &str,
-        (target, message, help): (Text, Text, Option<Text>),
+        (target, message, help): (KeyText, Text, Option<Text>),
         chain: &[CallHop],
     ) -> Option<&'o mut Diagnostic> {
         if !enabled {

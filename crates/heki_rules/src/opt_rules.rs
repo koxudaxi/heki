@@ -17,8 +17,8 @@ use crate::eff_rules::DataOrigins;
 use crate::mut_rules::{CallInst, site_call};
 use crate::premises::{self, OpenCause, Told};
 use crate::{CheckContext, ModuleUnit, SitesBySpan};
-use heki_ast::text::{Piece, Text};
-use heki_ast::{Place, Span, text};
+use heki_ast::text::{KeyText, Text};
+use heki_ast::{Place, Span, key_text, text};
 use heki_diagnostics::{Certainty, Diagnostic, OpenRecord, TextEdit};
 use heki_effect::{Items, ProjectDecls, TypeCtx, Val, container_mutator};
 use heki_ir::walk::{self, Answer, Budget, Def, FnShape, Use};
@@ -766,7 +766,7 @@ pub(crate) fn opt112(
             if !is_list || hot.is_empty() || sizes.small_container(recv, LIST) {
                 continue;
             }
-            let target: Text = match defs.receiver_name(recv) {
+            let target: KeyText = match defs.receiver_name(recv) {
                 Some(name) => name.into(),
                 None => {
                     let call = slice(unit.analyzed_source(), span);
@@ -775,7 +775,7 @@ pub(crate) fn opt112(
                         start: span.start,
                         end: span.start + head.len() as u32,
                     };
-                    Piece::Excerpt(Place::new(&unit.input.path, head)).into()
+                    KeyText::excerpt(Place::new(&unit.input.path, head))
                 }
             };
             // The advice holds for what the loop does with the list: removals can wait for
@@ -1366,22 +1366,22 @@ impl<'a> Defs<'a> {
     }
 
     /// Source form of a loop-element value: `order.customer_id`, `row["id"]`, `pair[0]`, `k`.
-    fn element_text(&self, path: &Path, var: VarId) -> Text {
+    fn element_text(&self, path: &Path, var: VarId) -> KeyText {
         let named = self.f.var_name(var).filter(|n| !n.starts_with('.'));
         let (_, inst) = self.insts[&var];
         match (named, &inst.kind) {
             (Some(n), _) => n.into(),
             (None, InstKind::AttrLoad { obj, attr, .. }) => {
-                text![self.element_text(path, *obj), format!(".{attr}")]
+                key_text![self.element_text(path, *obj), format!(".{attr}")]
             }
             // A constant subscript, not an unpacked component (whose index spans the target).
             (None, InstKind::SubscriptLoad { obj, index, .. })
                 if self.insts[index].1.span != inst.span =>
             {
-                let index = Piece::Excerpt(Place::new(path, self.insts[index].1.span));
-                text![self.element_text(path, *obj), "[", index, "]"]
+                let index = KeyText::excerpt(Place::new(path, self.insts[index].1.span));
+                key_text![self.element_text(path, *obj), "[", index, "]"]
             }
-            _ => Piece::OneLine(Place::new(path, inst.span)).into(),
+            _ => KeyText::one_line(Place::new(path, inst.span)),
         }
     }
 }
@@ -1703,7 +1703,7 @@ pub(crate) fn opt113(
                         unit,
                         j.span,
                         heki_effect::func_qualname(f),
-                        text![lhs, target_op, rhs],
+                        key_text![lhs, target_op, rhs],
                         message,
                         None,
                         &[],

@@ -25,7 +25,7 @@ use crate::eff_rules::recursion_handlers::EarlierClauses;
 use crate::{CheckContext, FnSites, ModuleUnit, SitesBySpan};
 use heki_ast::Span;
 use heki_ast::text;
-use heki_ast::text::Text;
+use heki_ast::text::{KeyText, Text};
 use heki_diagnostics::Diagnostic;
 use heki_effect::Asker;
 use heki_effect::cache_flow::is_memo_name;
@@ -1309,12 +1309,12 @@ impl<'a, 'u> FnCheck<'a, 'u> {
                 continue;
             }
             let (what, shown) = match self.f.var_name(change.var) {
-                Some(n) if !n.starts_with('.') => (Text::from(n), text!["`", n, "`"]),
+                Some(n) if !n.starts_with('.') => (KeyText::from(n), text!["`", n, "`"]),
                 _ if self.slots.read(change.var).is_some() => {
                     let what = self.text_at(self.defs[&change.var].span);
                     (what.clone(), text!["`", what, "`"])
                 }
-                _ => (Text::from("a value"), Text::from("a value")),
+                _ => (KeyText::from("a value"), Text::from("a value")),
             };
             self.u.cx.emit(
                 out,
@@ -1365,12 +1365,12 @@ impl<'a, 'u> FnCheck<'a, 'u> {
     }
 
     /// The source text at `span`, on one line.
-    fn text_at(&self, span: Span) -> Text {
-        self.u.cx.excerpt(&self.u.unit.input.path, span).into()
+    fn text_at(&self, span: Span) -> KeyText {
+        self.u.cx.excerpt(&self.u.unit.input.path, span)
     }
 
     /// The text of the value `v`: its name, or the expression defining it.
-    fn text_of(&self, v: VarId) -> Text {
+    fn text_of(&self, v: VarId) -> KeyText {
         match self.f.var_name(v) {
             Some(n) if !n.starts_with('.') => n.into(),
             _ => (self.defs.get(&v)).map_or_else(|| "a value".into(), |d| self.text_at(d.span)),

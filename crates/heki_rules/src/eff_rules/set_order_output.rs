@@ -259,11 +259,7 @@ fn report(cx: &CheckContext<'_>, found: &Found<'_>, out: &mut Vec<Diagnostic>) {
             path,
             at,
             &key.qualname,
-            text![
-                format!("{}:", origin.function.qualname),
-                origin_line.clone(),
-                format!("->{}", output.callee)
-            ],
+            format!("{}->{}", origin.function.qualname, output.callee),
             text![
                 format!(
                     "the order of {}, taken by {} at line ",

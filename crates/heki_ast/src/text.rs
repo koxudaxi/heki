@@ -239,6 +239,93 @@ impl std::ops::Deref for Text {
     }
 }
 
+/// [`Text`] that names places only by their source text, never by their lines: what a report is
+/// about, which keys its baseline entry and its fingerprint. An edit elsewhere in the file moves
+/// its places and leaves it reading the same.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct KeyText(Text);
+
+/// [`KeyText`] of the parts given, one after another, each a [`KeyText`] or a string.
+#[macro_export]
+macro_rules! key_text {
+    ($($part:expr),* $(,)?) => {{
+        let mut text = $crate::text::KeyText::default();
+        $(text.append($crate::text::KeyText::from($part));)*
+        text
+    }};
+}
+
+impl KeyText {
+    /// The source text of `place`.
+    pub fn excerpt(place: Place) -> Self {
+        Self(Piece::Excerpt(place).into())
+    }
+
+    /// The source text of `place` on one line, as [`Piece::OneLine`] gives it.
+    pub fn one_line(place: Place) -> Self {
+        Self(Piece::OneLine(place).into())
+    }
+
+    /// [`Text::append`].
+    pub fn append(&mut self, text: Self) {
+        self.0.append(text.0);
+    }
+
+    /// [`Text::render`].
+    pub fn render(&mut self, sources: &dyn Sources) {
+        self.0.render(sources);
+    }
+
+    /// [`Text::relocate`].
+    pub fn relocate(&mut self, path: &Path, to: &dyn Fn(Span) -> Option<Span>) -> Option<()> {
+        self.0.relocate(path, to)
+    }
+}
+
+impl From<String> for KeyText {
+    fn from(text: String) -> Self {
+        Self(text.into())
+    }
+}
+
+impl From<&str> for KeyText {
+    fn from(text: &str) -> Self {
+        Self(text.into())
+    }
+}
+
+impl From<KeyText> for Text {
+    fn from(text: KeyText) -> Self {
+        text.0
+    }
+}
+
+impl std::ops::Deref for KeyText {
+    type Target = Text;
+
+    fn deref(&self) -> &Text {
+        &self.0
+    }
+}
+
+impl PartialEq<&str> for KeyText {
+    fn eq(&self, other: &&str) -> bool {
+        self.0 == *other
+    }
+}
+
+impl Serialize for KeyText {
+    fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        self.0.serialize(serializer)
+    }
+}
+
+impl<'de> Deserialize<'de> for KeyText {
+    fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        Text::deserialize(deserializer).map(Self)
+    }
+}
+
 /// Rendered texts are equal when they read the same, as two strings are. A text not rendered
 /// yet is equal to another when their pieces are: never to a plain text, which names no place.
 impl PartialEq for Text {
@@ -322,6 +409,28 @@ pub mod stored {
     /// The deserializer's.
     pub fn deserialize<'de, D: Deserializer<'de>>(deserializer: D) -> Result<Text, D::Error> {
         StoredText::deserialize(deserializer).map(restored)
+    }
+
+    /// A [`KeyText`](super::KeyText), as the cache keeps it.
+    pub mod key {
+        use super::super::KeyText;
+        use serde::{Deserializer, Serializer};
+
+        /// # Errors
+        ///
+        /// The serializer's.
+        pub fn serialize<S: Serializer>(text: &KeyText, serializer: S) -> Result<S::Ok, S::Error> {
+            super::serialize(&text.0, serializer)
+        }
+
+        /// # Errors
+        ///
+        /// The deserializer's.
+        pub fn deserialize<'de, D: Deserializer<'de>>(
+            deserializer: D,
+        ) -> Result<KeyText, D::Error> {
+            super::deserialize(deserializer).map(KeyText)
+        }
     }
 
     /// An `Option` of [`Text`], as the cache keeps it.

@@ -204,7 +204,7 @@
           "description": "The byte span of the reported code in `path`."
         },
         "target": {
-          "description": "What the report is about: the call, name, or module it names.",
+          "description": "What the report is about: the call, name, or module it names. It names no line, so its\nbaseline key stays when an edit moves the code.",
           "type": "string"
         },
         "unresolved_sites": {
