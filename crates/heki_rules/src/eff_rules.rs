@@ -1396,10 +1396,11 @@ pub(crate) type ParsedBoundaries = Result<Arc<[ParsedBoundary]>, RuleConfigError
 struct Boundary<'r> {
     contract: Arc<BoundaryContract>,
     allowances: Arc<BoundaryAllowances>,
-    /// The names the class families of the glob read entries have, for reads on objects of
-    /// unknown class (`unresolved = "report"`), found once per entry, by boundary and entry
-    /// ([`Self::read_entries`]): one table for every boundary of the check.
-    globs: Rc<RefCell<GlobFamilies<'r>>>,
+    /// The names the class families of the glob read and write entries have, for accesses on
+    /// objects of unknown class (`unresolved = "report"`), found once per entry, by boundary,
+    /// list, and place ([`Self::read_entries`], [`Self::write_entries`]): one table for every
+    /// boundary of the check.
+    globs: Rc<RefCell<GlobFamilies<'r, EntryAt>>>,
     /// The boundaries holding each function, for every boundary of the check, and this one's
     /// place among them.
     scopes_held: Rc<ScopeIndex>,
@@ -1634,7 +1635,7 @@ impl<'r> Boundary<'r> {
     /// The contract with its allowing keys empty, marking nothing.
     fn new(
         contract: Arc<BoundaryContract>,
-        globs: Rc<RefCell<GlobFamilies<'r>>>,
+        globs: Rc<RefCell<GlobFamilies<'r, EntryAt>>>,
         (scopes_held, place): (Rc<ScopeIndex>, usize),
     ) -> Self {
         Self {
@@ -1875,19 +1876,54 @@ impl<'r> Boundary<'r> {
         targets.chain(universe)
     }
 
+    /// The entries the boundary judges writes by: the `write-targets` with `writes-targets`,
+    /// then the `write-universe`; each with its list and place.
+    fn write_entries(&self) -> impl Iterator<Item = ((&'static str, usize), &ContractTarget)> {
+        let targets = (self.write_targets.iter().enumerate())
+            .filter(|_| self.writes_targets)
+            .map(|(k, t)| (("write-targets", k), t));
+        let universe =
+            (self.write_universe.iter().enumerate()).map(|(k, t)| (("write-universe", k), t));
+        targets.chain(universe)
+    }
+
+    /// Whether the class family of the entry `t` at `place` has the member `attr` from project
+    /// code ([`GlobFamilies`]).
+    fn family_has(
+        &self,
+        cx: &CheckContext<'r>,
+        (place, t): ((&'static str, usize), &ContractTarget),
+        attr: &str,
+    ) -> bool {
+        let family = t.classes.iter().map(String::as_str);
+        (self.globs.borrow_mut())
+            .of(cx, (self.index, place), family)
+            .has(attr)
+    }
+
     /// The read entries a read of `attr` on an object of unknown class may be one of: a glob
     /// names only the names its class family has from project code
     /// ([`ContractTarget::matches_on_unknown`]).
     fn reads_on_unknown(&self, cx: &CheckContext<'r>, attr: &str) -> Vec<&ContractTarget> {
-        let mut globs = self.globs.borrow_mut();
-        (self.read_entries().enumerate())
-            .filter(|(k, (_, t))| {
-                t.matches_on_unknown(attr, || {
-                    let family = t.classes.iter().map(String::as_str);
-                    globs.of(cx, (self.index, *k), family).has(attr)
-                })
+        (self.read_entries())
+            .filter(|&entry| {
+                entry
+                    .1
+                    .matches_on_unknown(attr, || self.family_has(cx, entry, attr))
             })
-            .map(|(_, (_, t))| t)
+            .map(|(_, t)| t)
+            .collect()
+    }
+
+    /// The write entries a write heki cannot tie to a class may write
+    /// ([`ContractTarget::may_write_unresolved`]): on an object of unknown class, a glob names
+    /// only the names its class family has from project code.
+    fn writes_unresolved(&self, cx: &CheckContext<'r>, what: &Unresolved) -> Vec<&ContractTarget> {
+        (self.write_entries())
+            .filter(|&entry| {
+                (entry.1).may_write_unresolved(what, |attr| self.family_has(cx, entry, attr))
+            })
+            .map(|(_, t)| t)
             .collect()
     }
 
@@ -2022,6 +2058,10 @@ impl<'r> Boundary<'r> {
 /// An allowance list, an entry's text, and a member (`None`: any member) of
 /// [`Boundary::covered`].
 type CoverKey = (AllowList, String, Option<String>);
+
+/// An entry of a boundary by the boundary's place in the configuration, the entry's list, and
+/// its place there ([`Boundary::read_entries`], [`Boundary::write_entries`]).
+type EntryAt = (usize, (&'static str, usize));
 
 /// The allowances of a boundary ([`Boundary::allows_unresolved`]).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -3503,7 +3543,7 @@ impl<'a> Reach<'a> {
 
     /// Judge the item writes keyed by a parameter ([`Self::keyed_writes`]) under each key the
     /// followed calls pass ([`Self::passed_keys`]), each reached through a route passing it.
-    fn judge_keyed_writes(&mut self, cx: &CheckContext<'_>, b: &Boundary<'_>) {
+    fn judge_keyed_writes<'c>(&mut self, cx: &CheckContext<'c>, b: &Boundary<'c>) {
         if self.keyed_writes.is_empty() && self.keyed_names.is_empty() {
             return;
         }
@@ -3535,10 +3575,10 @@ impl<'a> Reach<'a> {
     /// Judge the write `w` of node `i` under the name `name` a route `chain` passes it: a write
     /// of that attribute of the instance's class, or on an object of unknown class; one heki
     /// cannot tell stays a write under a name computed at run time.
-    fn judge_keyed_name(
+    fn judge_keyed_name<'c>(
         &mut self,
-        cx: &CheckContext<'_>,
-        b: &Boundary<'_>,
+        cx: &CheckContext<'c>,
+        b: &Boundary<'c>,
         i: usize,
         w: &UnresolvedWriteSite,
         name: Option<&str>,
@@ -4080,10 +4120,10 @@ impl<'a> Reach<'a> {
     /// The writes the boundary cannot judge in node `i`'s own body (`unresolved = "report"`):
     /// those heki cannot tie to a class, of an attribute `write-targets` or `write-universe`
     /// names (`EffectSummary::unresolved_write_sites`, as `MUT205` reads them).
-    fn collect_unjudged_writes(
+    fn collect_unjudged_writes<'c>(
         &mut self,
-        cx: &CheckContext<'_>,
-        b: &Boundary<'_>,
+        cx: &CheckContext<'c>,
+        b: &Boundary<'c>,
         i: usize,
         func: &FuncKey,
     ) {
@@ -4113,13 +4153,13 @@ impl<'a> Reach<'a> {
 
     /// Judge the write `w` of node `i` heki cannot tie to a class ([`Self::unjudged`]), reached
     /// through `chain` when a route passing its name is known.
-    fn judge_unjudged_write(
+    fn judge_unjudged_write<'c>(
         &mut self,
-        cx: &CheckContext<'_>,
+        cx: &CheckContext<'c>,
         i: usize,
         func: &FuncKey,
         w: &UnresolvedWriteSite,
-        b: &Boundary<'_>,
+        b: &Boundary<'c>,
         chain: Option<&[CallHop]>,
     ) {
         let route = match self.handed(i, &w.construction) {
@@ -4130,11 +4170,7 @@ impl<'a> Reach<'a> {
         if b.allow_fresh && w.construction == Construction::Yes {
             return;
         }
-        let named: Vec<&ContractTarget> = (b.write_targets.iter())
-            .filter(|_| b.writes_targets)
-            .chain(&b.write_universe)
-            .filter(|t| t.may_write_unresolved(&w.what))
-            .collect();
+        let named = b.writes_unresolved(cx, &w.what);
         // A class's own initialization (constructing a fresh object) is not a write, as in
         // `collect_writes`, also through the helpers it hands `self` to. Which target the
         // write hits is not known, so the initialization of a class of any target it may hit

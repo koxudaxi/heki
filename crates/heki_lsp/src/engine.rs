@@ -811,9 +811,10 @@ struct ContractReach {
     /// selected rule: an importer's report reads the imports of every module its walk reaches,
     /// and the walks share a budget.
     import_walks: bool,
-    /// A strict `read-owners` or `call-owners` contract with a glob target: whether it matches
-    /// an access on an object of unknown class depends on the member names the code of every
-    /// file writes ([`heki_rules::class_member_names`]).
+    /// A strict contract with a glob target or entry (`write-owners`, `read-owners`,
+    /// `call-owners`, an effect boundary): whether it matches an access on an object of unknown
+    /// class depends on the member names the code of every file writes
+    /// ([`heki_rules::class_member_names`]).
     class_members: bool,
 }
 
