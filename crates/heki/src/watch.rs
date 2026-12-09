@@ -10,7 +10,6 @@
 use crate::{CheckArgs, OutputFormat};
 use anyhow::Result;
 use heki_diagnostics::{Diagnostic, Stylesheet, render, sort_diagnostics};
-use heki_effect::ModuleLayout;
 use heki_env::{LintConfig, Problem};
 use heki_lsp::{EditOutcome, Source, Workspace};
 use heki_rules::RunTexts;
@@ -410,15 +409,10 @@ pub(crate) fn run(args: &CheckArgs, styles: &Stylesheet) -> Result<ExitCode> {
         let reconfigured = !unchanged(&config, &now_config);
         // The racy files' content hashes of this poll are what the next one compares.
         config = now_config;
-        // `src/__init__.py` or a root `__init__.py` appearing or disappearing switches the module
-        // layout (`ModuleLayout`): every module name under `src/`, or every relative import that
-        // climbs to the root, changes with it.
-        // So does an edit that moved the rows of a source a summary-side function table read
-        // (`Workspace::rows_moved`), as in the language server: the summaries of the files left
-        // unchanged keep the old rows.
-        let relayout = ws.as_ref().is_some_and(|ws| {
-            ModuleLayout::detect(&ws.env.root, &ws.env.cfg) != ws.env.layout || ws.rows_moved()
-        });
+        // A switch of the module layout, or an edit that moved the rows of a source a
+        // summary-side function table read: the workspace no longer stands for the project
+        // (`Workspace::reload_cause`, which a `heki check` restoring its cache asks too).
+        let relayout = ws.as_ref().is_some_and(|ws| ws.reload_cause().is_some());
         if reconfigured || relayout {
             match w.load((&files, &config)) {
                 Ok(loaded) => {

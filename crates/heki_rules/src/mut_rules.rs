@@ -2444,6 +2444,13 @@ impl FunctionMatcher {
         matches!(&self.table, Some(TableMatch::ByDecls(s)) if s.rows_moved(project))
     }
 
+    /// [`FunctionSelector::read_rows`] of a table judged by the declarations.
+    pub(crate) fn read_rows(&self, project: &ProjectDecls) {
+        if let Some(TableMatch::ByDecls(s)) = &self.table {
+            s.read_rows(project);
+        }
+    }
+
     pub(crate) fn new(
         cx: &CheckContext<'_>,
         all_classes: &ContractClasses,
@@ -2820,6 +2827,14 @@ impl Allowance {
             .chain(self.forbidden.iter())
             .chain(self.exempt_patterns.iter())
             .any(|m| m.rows_moved(project))
+    }
+
+    /// [`FunctionMatcher::read_rows`] of every entry of the allowance.
+    pub(crate) fn read_rows(&self, project: &ProjectDecls) {
+        (self.allowed.iter())
+            .chain(self.forbidden.iter())
+            .chain(self.exempt_patterns.iter())
+            .for_each(|m| m.read_rows(project));
     }
 
     /// `overrides`: where `include-overrides` takes the overrides of the methods the entries

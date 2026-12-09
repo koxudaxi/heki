@@ -291,6 +291,7 @@ fn analyze(
                 .iter()
                 .any(|d| applicable(d, args, &selection)))
     {
+        crate::cache::restore::trace(|| "hit".to_owned());
         let found = pack.restore(&mut sources);
         let touched = Touched::of_run(args, paths, &sources)?;
         return Ok(Analyzed {
@@ -304,6 +305,53 @@ fn analyze(
             whole_project,
         });
     }
+    // A run that leaves files out reads the by-name imports of the import facts: the modules
+    // they load may be among the files left out ([`note_imports_left_out`]).
+    let facts = if whole_project {
+        Facts::Check
+    } else {
+        Facts::Imports
+    };
+    // A run of the same settings that kept its analysis: what changed since is analyzed again
+    // from it. `--fix` and `--diff` passes, and runs judging exempting decorators (which
+    // analyze a second index the kept one has not), analyze the project.
+    if let Some((cache, key)) = &cache {
+        let cause = if args.fix || args.diff {
+            "fixes are asked for".to_owned()
+        } else if judges_decorators(&sources.env.cfg) {
+            "the run judges exempting decorators".to_owned()
+        } else {
+            let run = crate::cache::restore::WarmRun {
+                cache,
+                key,
+                selection: &selection,
+                snapshot: snapshot.as_ref(),
+                facts,
+                judges_unmatched,
+                format: args.output_format,
+            };
+            let warming = heki_ir::walk::phase("warm");
+            let warm = crate::cache::restore::warm(&run, &mut sources);
+            drop(warming);
+            match warm {
+                Ok(found) => {
+                    let touched = Touched::of_run(args, paths, &sources)?;
+                    return Ok(Analyzed {
+                        project: sources.without_catalogs(),
+                        analysis: None,
+                        found,
+                        hidden: Vec::new(),
+                        selection,
+                        snapshot: snapshot_used,
+                        touched,
+                        whole_project,
+                    });
+                }
+                Err(cause) => cause,
+            }
+        };
+        crate::cache::restore::trace(|| format!("cold ({cause})"));
+    }
     let spinner = Spinner::start(format!(
         "Analyzing {}",
         counted(sources.files.len(), "file")
@@ -312,13 +360,6 @@ fn analyze(
     let project = sources.parse()?;
     drop(parsing);
     let touched = Touched::of_run(args, paths, &project)?;
-    // A run that leaves files out reads the by-name imports of the import facts: the modules
-    // they load may be among the files left out ([`note_imports_left_out`]).
-    let facts = if whole_project {
-        Facts::Check
-    } else {
-        Facts::Imports
-    };
     // A run that writes its cache builds the index as the language server's engine loads one,
     // and keeps what it holds for a later run to take. Runs judging exempting decorators analyze
     // a second index, which the engine has not.
@@ -329,17 +370,28 @@ fn analyze(
         Indexed::build(project, selection, snapshot, facts)?
     };
     let rules = heki_ir::walk::phase("rules");
-    let (found, hidden) = find(args, &indexed, judges_unmatched)?;
+    // A run that keeps its analysis writes the entries of its files while the rules run: they
+    // hold the analysis alone, and what the checks found goes into the state after them.
+    let keeps = cache.as_ref().filter(|_| writes);
+    let mut entries = None;
+    let judged = rayon::in_place_scope(|scope| {
+        if let Some((cache, key)) = keeps {
+            scope.spawn(|_| entries = cache.write_entries(&indexed, key));
+        }
+        find(args, &indexed, judges_unmatched)
+    });
+    let (found, hidden) = judged?;
     drop(rules);
     drop(spinner);
-    if let Some((cache, key)) = &cache
-        && writes
-    {
-        let captured = Captured::of(&indexed, &found, key);
+    if let Some((cache, key)) = keeps {
+        let capturing = heki_ir::walk::phase("capture");
+        let captured = entries.and_then(|entries| Captured::of(&indexed, &found, entries));
+        drop(capturing);
+        let _writing = heki_ir::walk::phase("write");
         cache.write(
             key,
             &indexed.project.errors,
-            indexed.project.env.kb.environment.as_deref(),
+            crate::cache::library_reads(indexed.project.env.kb.environment.as_deref()),
             (&found, captured),
             args.output_format,
         );
@@ -348,8 +400,12 @@ fn analyze(
         project,
         index,
         selection,
+        kept,
         ..
     } = indexed;
+    // The process ends after the report: freeing what the run kept for the cache one allocation
+    // at a time would only cost time, as freeing the analysis would.
+    std::mem::forget(kept);
     let (project, parsed) = project.into_sources();
     Ok(Analyzed {
         project,
@@ -2602,25 +2658,58 @@ pub(crate) struct HookPlace {
 /// The places of [`heki_rules::attr_hook_notes`] in the files of `indexed`, from the line and
 /// function indexes of each file built once for all its notes.
 pub(crate) fn hook_places(indexed: &Indexed) -> Vec<HookPlace> {
-    let notes = heki_rules::attr_hook_notes(&indexed.index);
     let files: FxHashMap<_, _> = (indexed.project.files.iter())
         .map(|f| (f.path.as_path(), f))
         .collect();
-    let mut indexes = FxHashMap::default();
+    hook_places_in(&indexed.index, &|path, place| {
+        files.get(path).map(|f| place(&f.source, &f.ir))
+    })
+}
+
+/// The line, column, and innermost function of each note of a file, in the order of the notes.
+type Places = Vec<(u32, u32, String)>;
+
+/// What a note's place takes of the file it is in: its text and IR.
+pub(crate) type PlaceOf<'p> = dyn FnMut(&str, &heki_ir::ModuleIr) -> Places + 'p;
+
+/// [`hook_places`] over `index`, whose files `with_file` gives: it calls the function it is
+/// given with the text and IR of the file at a path, and `None` for a file it does not have.
+pub(crate) fn hook_places_in(
+    index: &heki_effect::ProjectIndex,
+    with_file: &dyn Fn(&Path, &mut PlaceOf<'_>) -> Option<Places>,
+) -> Vec<HookPlace> {
+    let notes = heki_rules::attr_hook_notes(index);
+    let mut starts_by_path: FxHashMap<&Path, Vec<u32>> = FxHashMap::default();
+    for note in &notes {
+        (starts_by_path.entry(note.path.as_path()).or_default()).push(note.start);
+    }
+    // The line, column, and innermost function of each note of a file, in the order of the
+    // notes.
+    let mut places: FxHashMap<PathBuf, std::vec::IntoIter<(u32, u32, String)>> =
+        FxHashMap::default();
+    for (path, starts) in starts_by_path {
+        let mut place = |source: &str, ir: &heki_ir::ModuleIr| {
+            let lines = LineIndex::from_source(source);
+            let functions = heki_rules::project::FunctionLines::of(ir, &lines);
+            (starts.iter())
+                .map(|&start| {
+                    let (line, column) = lines.line_col(start);
+                    (line, column, functions.innermost(line).to_owned())
+                })
+                .collect()
+        };
+        if let Some(found) = with_file(path, &mut place) {
+            places.insert(path.to_path_buf(), found.into_iter());
+        }
+    }
     (notes.into_iter())
         .filter_map(|note| {
-            let file = *files.get(note.path.as_path())?;
-            let (lines, functions) = indexes.entry(note.path.clone()).or_insert_with(|| {
-                let lines = LineIndex::from_source(&file.source);
-                let functions = heki_rules::project::FunctionLines::of(&file.ir, &lines);
-                (lines, functions)
-            });
-            let (line, column) = lines.line_col(note.start);
+            let (line, column, qualname) = places.get_mut(&note.path)?.next()?;
             Some(HookPlace {
                 path: shown_text(&note.path),
                 line,
                 column,
-                qualname: functions.innermost(line).to_owned(),
+                qualname,
                 note,
             })
         })
@@ -2632,8 +2721,16 @@ pub(crate) fn hook_places(indexed: &Indexed) -> Vec<HookPlace> {
 /// sees hooked and one for those only test modules see hooked, each naming the rules, the hook,
 /// the classes, and the place.
 fn attr_hook_notes(indexed: &Indexed) -> Vec<String> {
+    attr_hook_notes_of(&indexed.selection, || hook_places(indexed))
+}
+
+/// [`attr_hook_notes`] of the rules of `selection` at the places `places` gives.
+pub(crate) fn attr_hook_notes_of(
+    selection: &RuleSelection,
+    places: impl FnOnce() -> Vec<HookPlace>,
+) -> Vec<String> {
     let rules: Vec<&str> = (["MUT101", "MUT111"].into_iter())
-        .filter(|r| indexed.selection.is_enabled(r))
+        .filter(|r| selection.is_enabled(r))
         .collect();
     if rules.is_empty() {
         return Vec::new();
@@ -2649,7 +2746,7 @@ fn attr_hook_notes(indexed: &Indexed) -> Vec<String> {
         names.join(", ")
     };
     let mut notes = Vec::new();
-    for p in hook_places(indexed) {
+    for p in places() {
         let n = &p.note;
         let test_scope = if n.in_tests {
             " (a test module: for the writes of test modules)"

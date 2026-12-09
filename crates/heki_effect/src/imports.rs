@@ -1230,7 +1230,7 @@ impl Target {
 
 /// The import graph of a project: its modules, those outside it that its imports name, and
 /// what each import site loads. Built per check from the summaries' import facts and the
-/// declarations (`ProjectDecls`, whose reads go into `DeclKeys::modules`).
+/// declarations (`ProjectDecls`, whose reads go into `KeyKind::Module` keys).
 pub struct ImportGraph<'i> {
     /// The project modules, sorted.
     modules: Vec<String>,

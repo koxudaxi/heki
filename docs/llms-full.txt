@@ -7671,6 +7671,14 @@ files. heki compares what the files hold, not their modification times: an edit 
 file's size and time is analyzed. In a run over part of the project, the note naming the
 imported modules the paths leave out is made from the files on disk at each run.
 
+The cache also keeps the analysis of each file. A run whose files changed since a run of the same
+settings restores that analysis and analyzes again only the changed, added, and removed files and
+the files whose facts they reach, as the language server does after an edit, and prints what the
+analysis of the whole project prints. A run analyzes the whole project instead when the kept
+analysis is missing or damaged, when the change reaches more than a quarter of the files, when the
+module layout or the rows of a contract's `source` moved, and with `--fix`, `--diff`, or
+`exempt-decorators` judged by `lint.report-unused-suppressions`.
+
 - `heki check -n` (`--no-cache`, or `HEKI_NO_CACHE=true`) reads and writes no cache.
 - `heki clean` removes the cache folder a run in the current directory uses (`--cache-dir`,
   `HEKI_CACHE_DIR`, `cache-dir` of the configuration or `--config`, else `.heki_cache` in the

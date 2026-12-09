@@ -637,6 +637,124 @@ fn runs_writing_one_cache_at_once_leave_files_that_read() {
     }
 }
 
+/// `(exit code, stdout, stderr)` of a run with the cache that names the way it took
+/// (`HEKI_CACHE_TRACE`), without that line, and the way.
+fn traced(dir: &Path, args: &[&str]) -> ((i32, String, String), String) {
+    let (code, out, err) = check(dir, args, &[("HEKI_CACHE_TRACE", "1")]);
+    let (way, err): (Vec<&str>, Vec<&str>) =
+        (err.split_inclusive('\n')).partition(|l| l.starts_with("heki cache: "));
+    let way = way.concat().trim_end().to_owned();
+    ((code, out, err.concat()), way)
+}
+
+/// A run whose files changed since a run of its settings restores that run's analysis. A
+/// damaged manifest, state, or file entry, or an entry of another format version, reads as
+/// missing, and so does the manifest of another run in the place of this run's: the run
+/// analyzes the whole project, prints what a run with no cache prints, and writes what it keeps
+/// again, which the next run restores.
+#[test]
+fn a_damaged_kept_analysis_reads_as_missing_and_is_written_again() {
+    let edited = "import time\n\n\ndef handler():\n    time.sleep(1)\n";
+    for damage in ["manifest", "state", "entry", "version", "another run"] {
+        let p = project();
+        p.write("pkg/other.py", BLOCKS);
+        check(&p.dir, &[], &[]);
+        let pack = packs(&p.dir.join(".heki_cache")).remove(0);
+        if damage == "another run" {
+            check(&p.dir, &["--select", "EFF"], &[]);
+            let other = (packs(&p.dir.join(".heki_cache")).into_iter())
+                .find(|other| *other != pack)
+                .unwrap();
+            std::fs::copy(other, &pack).unwrap();
+        } else {
+            let kept = named(&pack);
+            let (file, at) = match damage {
+                "manifest" => (pack, None),
+                "state" => (kept[1].clone(), None),
+                "entry" => (kept[2].clone(), None),
+                _ => (kept[3].clone(), Some(b"HEKICACHE".len())),
+            };
+            let mut bytes = std::fs::read(&file).unwrap();
+            let at = at.unwrap_or(bytes.len() - 1);
+            bytes[at] ^= 1;
+            std::fs::write(&file, &bytes).unwrap();
+        }
+        p.write("pkg/mod.py", edited);
+        let (found, way) = traced(&p.dir, &[]);
+        assert!(way.starts_with("heki cache: cold ("), "{damage}: {way}");
+        assert_eq!(found, check(&p.dir, &["--no-cache"], &[]), "{damage}");
+        p.write("pkg/mod.py", BLOCKS);
+        let (found, way) = traced(&p.dir, &[]);
+        assert!(way.starts_with("heki cache: warm ("), "{damage}: {way}");
+        assert_eq!(found, check(&p.dir, &["--no-cache"], &[]), "{damage}");
+    }
+}
+
+/// Two runs restoring and writing one cache at once, one of them over a copy of the project
+/// whose file changed otherwise: each restores its run's analysis and prints what a run with no
+/// cache prints, every file of the cache reads whole, and the next runs over either tree print
+/// what runs with no cache print.
+#[test]
+fn runs_restoring_one_cache_at_once_leave_files_that_read() {
+    let p = project();
+    p.write("pkg/other.py", BLOCKS);
+    let copy = Project::new("cache_copy");
+    copy.write("pkg/__init__.py", "")
+        .write("pkg/mod.py", BLOCKS)
+        .write("pkg/other.py", BLOCKS);
+    let cache = p.dir.join("shared_cache");
+    let cache_dir = cache.to_str().unwrap().to_owned();
+    let args = ["--cache-dir", cache_dir.as_str()];
+    for dir in [&p.dir, &copy.dir] {
+        check(dir, &args, &[]);
+    }
+    p.write(
+        "pkg/mod.py",
+        "import time\n\n\ndef handler():\n    time.sleep(1)\n",
+    );
+    copy.write("pkg/other.py", "def handler():\n    return 1\n");
+    let spawn = |dir: &Path| {
+        let mut command = heki_command();
+        command
+            .arg("check")
+            .args(args)
+            .current_dir(dir)
+            .env_remove("HEKI_NO_CACHE")
+            .env("HEKI_CACHE_TRACE", "1")
+            .stdout(std::process::Stdio::piped())
+            .stderr(std::process::Stdio::piped());
+        command.spawn().unwrap()
+    };
+    let runs = [spawn(&p.dir), spawn(&copy.dir)];
+    let outputs = runs.map(|run| run.wait_with_output().unwrap());
+    for (dir, out) in [&p.dir, &copy.dir].into_iter().zip(outputs) {
+        let err = String::from_utf8(out.stderr).unwrap();
+        let (way, err): (Vec<&str>, Vec<&str>) =
+            (err.split_inclusive('\n')).partition(|l| l.starts_with("heki cache: "));
+        let way = way.concat();
+        assert!(way.starts_with("heki cache: warm ("), "{way}");
+        let stdout = String::from_utf8(out.stdout).unwrap();
+        let found = (out.status.code().unwrap(), stdout, err.concat());
+        assert_eq!(found, check(dir, &["--no-cache"], &[]), "{way}");
+    }
+    for file in packs(&cache).into_iter().chain(entries(&cache)) {
+        let bytes = std::fs::read(&file).unwrap();
+        let header = b"HEKICACHE".len() + 4 + 1;
+        let len = u64::from_le_bytes(bytes[header..header + 8].try_into().unwrap());
+        assert_eq!(
+            bytes.len() as u64,
+            header as u64 + 8 + 32 + len,
+            "{}",
+            file.display()
+        );
+    }
+    for dir in [&p.dir, &copy.dir] {
+        let no_cache = check(dir, &["--no-cache"], &[]);
+        let (found, way) = traced(dir, &args);
+        assert_eq!(found, no_cache, "{way}");
+    }
+}
+
 #[test]
 fn a_cache_that_cannot_be_written_leaves_the_output_as_it_is() {
     let p = project();

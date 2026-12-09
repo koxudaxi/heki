@@ -19,7 +19,12 @@ the budget of the module body bounds the functions it defines.
 Each shape is checked with every rule selected and one contract of each kind naming the classes
 and functions the shapes define (a family may add contracts of its own, such as thousands of
 argument lists), through `heki check` and through the `--watch` engine; a family of the facts only
-`heki recommend` reads also runs through `heki dump-recommend-facts`. The cost
+`heki recommend` reads also runs through `heki dump-recommend-facts`. `heki check` runs with
+`--no-cache`: the shapes take turns in one project folder, and a run with the cache would restore
+the analysis of the shape before it (a run of the same settings) and analyze the new one from
+there. A `cached` run is the same check writing into a cache folder of its own, as the first run
+of a project with the cache on does: the analysis, what it records of its reads, and the cache it
+writes. It has the limits of `heki check`. The cost
 is the wall time and the peak (the heap of the memory gate's counting build, or what the system
 reports, see `check_memory.py`) minus those of an empty module; the time limit is scaled to the
 machine by fixed linear shapes of calls and of loops (and, for a project shape, of a module of
@@ -1300,6 +1305,7 @@ class Runner:
     def __init__(self, heki: str, root: Path) -> None:
         self.heki = heki
         self.root = root
+        self.caches = 0
         codes = json.loads(self.run_text(["rule", "--all", "--output-format", "json"]))
         self.select = ",".join(rule["code"] for rule in codes)
         (root / "pyproject.toml").write_text('[project]\nname = "shapes"\n')
@@ -1384,17 +1390,27 @@ class Runner:
         return args, env
 
     def check(
-        self, text: str, watch: bool, timeout: float = TIMEOUT_SECONDS
+        self, text: str, watch: bool, timeout: float = TIMEOUT_SECONDS, cached: bool = False
     ) -> tuple[float, float, int]:
+        """A `heki check` run of `text` (through the `--watch` engine when `watch`), with no cache,
+        or into a cache folder no run wrote before when `cached`."""
         args, env = self.check_args(watch)
+        if not watch:
+            args[1:1] = ["--cache-dir", str(self.fresh_cache())] if cached else ["--no-cache"]
         return self.measure(text, args, env, timeout)
 
+    def fresh_cache(self) -> Path:
+        """A cache folder no run wrote before, outside the shapes' project."""
+        self.caches += 1
+        return self.root.parent / "caches" / str(self.caches)
+
     def run(self, text: str, mode: str, timeout: float = TIMEOUT_SECONDS) -> tuple[float, float, int]:
-        """A run of `mode`: `check`, `watch` (the `--watch` engine), `facts` (`heki
-        dump-recommend-facts`), or `open-premises` (`heki dump-open-premises`)."""
+        """A run of `mode`: `check` (with no cache), `cached` (`heki check` into a cache of its
+        own), `watch` (the `--watch` engine), `facts` (`heki dump-recommend-facts`), or
+        `open-premises` (`heki dump-open-premises`)."""
         dumps = {"facts": "dump-recommend-facts", "open-premises": "dump-open-premises"}
         if mode not in dumps:
-            return self.check(text, mode == "watch", timeout=timeout)
+            return self.check(text, mode == "watch", timeout=timeout, cached=mode == "cached")
         args = [dumps[mode], "--select", self.select, "--config", "shapes.toml", "m.py"]
         return self.measure(text, args, {}, timeout)
 
@@ -1555,7 +1571,7 @@ def main() -> int:
             if family.open_premises:
                 modes: tuple[str, ...] = ("open-premises",)
             else:
-                modes = ("check",) if listed else ("check", "watch")
+                modes = ("check",) if listed else ("check", "cached", "watch")
                 modes += ("facts",) * family.facts
             for mode in () if failed is not None else modes:
                 timed_as = mode if mode in TIMED_MODES else "check"

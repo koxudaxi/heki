@@ -3665,40 +3665,41 @@ pub(crate) fn recompute_sync_driven_for(
     index: &mut ProjectIndex,
     candidates: &FxHashSet<FuncKey>,
 ) -> Vec<FuncKey> {
+    // The files defining a caller of a candidate, each read once: a function called from
+    // thousands of functions of one module would otherwise have that module's sites read once
+    // per caller.
+    let files: FxHashSet<&PathBuf> = (candidates.iter())
+        .filter_map(|func| index.reverse_call_graph.get(func))
+        .flatten()
+        .filter_map(|caller| index.func_files.get(caller))
+        .collect();
+    // Per candidate a call reaches: whether every such call is one a sync function makes
+    // driving the coroutine by hand. The calls a caller makes are those of the file defining it.
+    let mut incoming: FxHashMap<&FuncKey, bool> = FxHashMap::default();
+    for path in files {
+        // Only calls drive a coroutine: the other sites of a call's result are no calls.
+        let calls = (index.files.get(path).into_iter())
+            .flat_map(|file| &file.call_sites)
+            .filter(|site| site.role == SiteRole::Call)
+            .filter(|site| index.func_files.get(&site.caller) == Some(path));
+        for site in calls {
+            let caller_async = index.summary(&site.caller).is_some_and(|c| c.is_async);
+            let ok = !caller_async && !site.is_awaited && site.drives_coroutine_manually;
+            let called = site.project_callees().iter().map(|bc| &bc.callee);
+            for callee in called.filter(|callee| candidates.contains(*callee)) {
+                *incoming.entry(callee).or_insert(true) &= ok;
+            }
+        }
+    }
     let mut wanted: Vec<(FuncKey, bool)> = Vec::new();
     for func in candidates {
         let Some(s) = index.summary(func) else {
             continue;
         };
-        let callers = index.reverse_call_graph.get(func);
-        let mut any = false;
-        let mut all_ok = true;
-        for caller in callers.into_iter().flatten() {
-            let caller_async = index.summary(caller).is_some_and(|c| c.is_async);
-            let Some(file) = index
-                .func_files
-                .get(caller)
-                .and_then(|p| index.files.get(p))
-            else {
-                continue;
-            };
-            // Only calls drive a coroutine: the other sites of a call's result are no calls.
-            for site in file
-                .call_sites
-                .iter()
-                .filter(|site| &site.caller == caller && site.role == SiteRole::Call)
-            {
-                if site.project_callees().iter().any(|bc| &bc.callee == func) {
-                    any = true;
-                    all_ok &= !caller_async && !site.is_awaited && site.drives_coroutine_manually;
-                }
-            }
-        }
         let want = s.is_async
             && is_private_name(&func.qualname)
             && !has_route_decorator(&s.decorators)
-            && any
-            && all_ok;
+            && incoming.get(func).copied().unwrap_or(false);
         wanted.push((func.clone(), want));
     }
     let mut changed = Vec::new();

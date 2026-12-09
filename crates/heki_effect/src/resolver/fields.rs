@@ -12,8 +12,8 @@ use super::sentinels::{init_left_on, module_read, named_value};
 use super::stores::{AttrName, AttrOp, attr_op};
 use super::{
     Asker, CHA_CANDIDATE_LIMIT, CallableAnnotation, CallableSite, ClassBinding, FunctionDecl,
-    ModuleDecls, NAMED_TUPLE_BASES, PLAIN_BASES, PassedFlag, ProjectDecls, ReadOnlyKind, Symbol,
-    TypeCtx, dataclass_decorator, decorator_parts, note, qualifiers, unquote,
+    KeyKind, ModuleDecls, NAMED_TUPLE_BASES, PLAIN_BASES, PassedFlag, ProjectDecls, ReadOnlyKind,
+    Symbol, TypeCtx, dataclass_decorator, decorator_parts, qualifiers, unquote,
 };
 use crate::ModuleInput;
 use crate::infer::Inferred;
@@ -528,7 +528,7 @@ impl ProjectDecls {
     /// and for a protocol, which makes no instances.
     pub(crate) fn constructor_fields(&self, class: &str) -> Option<Vec<Cow<'_, InitField>>> {
         let class = self.canonical(class);
-        self.read(|k| note(&mut k.class_facts, &class));
+        self.read(|k| k.note(KeyKind::ClassFact, &class));
         let decl = self.class(&class)?;
         let own = decl.init_fields.as_deref()?;
         let unbuilt = own.by == Generated::Transform && !self.built.contains_key(&class);
@@ -547,7 +547,7 @@ impl ProjectDecls {
             if PLAIN_BASES.contains(&c.as_str()) && !NAMED_TUPLE_BASES.contains(&c.as_str()) {
                 continue;
             }
-            self.read(|k| note(&mut k.class_facts, c));
+            self.read(|k| k.note(KeyKind::ClassFact, c));
             let d = self.class(c)?;
             let fields = d.init_fields.as_deref()?;
             let joins = match (own.by, fields.by) {
@@ -694,7 +694,7 @@ impl ProjectDecls {
             return false;
         }
         self.mro(&class).iter().all(|c| {
-            self.read(|k| note(&mut k.class_facts, c));
+            self.read(|k| k.note(KeyKind::ClassFact, c));
             let Some(d) = self.class(c) else {
                 return true;
             };
@@ -743,7 +743,7 @@ impl ProjectDecls {
         self.attr_stored_untyped(attr)
             || deleted_untyped()
             || self.mro(class).iter().any(|c| {
-                self.read(|k| note(&mut k.class_facts, c));
+                self.read(|k| k.note(KeyKind::ClassFact, c));
                 self.attr_stored_elsewhere(c, attr)
                     || (self.class(c)).is_some_and(|d| {
                         (d.annotated_stores.binary_search_by(|a| (**a).cmp(attr))).is_ok()
@@ -2556,7 +2556,7 @@ impl ProjectDecls {
             return false;
         }
         let bound = |c: &str| {
-            self.read(|k| note(&mut k.class_facts, &field_key(c, attr)));
+            self.read(|k| k.note(KeyKind::ClassFact, &field_key(c, attr)));
             self.field_values
                 .get(&(c.to_owned(), attr.to_owned()))
                 .copied()
@@ -2571,8 +2571,8 @@ impl ProjectDecls {
         }
         let bases = self.ancestors_of(&class);
         let any = || {
-            self.read(|k| note(&mut k.class_facts, &field_key(ANY_CLASS, attr)));
-            self.read(|k| note(&mut k.class_facts, &field_key(ANY_CLASS, ANY_FIELD)));
+            self.read(|k| k.note(KeyKind::ClassFact, &field_key(ANY_CLASS, attr)));
+            self.read(|k| k.note(KeyKind::ClassFact, &field_key(ANY_CLASS, ANY_FIELD)));
             let by = |field: &str| {
                 (self.field_values).contains_key(&(ANY_CLASS.to_owned(), field.to_owned()))
             };
@@ -2788,7 +2788,7 @@ impl ProjectDecls {
             let unnamed = family.iter().map(|c| (c.as_str(), ANY_FIELD));
             let unknown = [(ANY_CLASS, attr), (ANY_CLASS, ANY_FIELD)];
             for (i, (c, a)) in classes.chain(unnamed).chain(unknown).enumerate() {
-                self.read(|k| note(&mut k.class_facts, &held_key(c, a)));
+                self.read(|k| k.note(KeyKind::ClassFact, &held_key(c, a)));
                 match self.held_values.get(&(c.to_owned(), a.to_owned())) {
                     Some(BoundObjects::Open) => return None,
                     Some(BoundObjects::Named { names, .. }) => {
@@ -2880,7 +2880,7 @@ impl ProjectDecls {
         let makes = |d: &super::ClassDecl| d.custom_metaclass || d.members.contains("__new__");
         let mro = self.mro(class);
         let decls = mro.iter().map(|c| {
-            self.read(|k| note(&mut k.class_facts, c));
+            self.read(|k| k.note(KeyKind::ClassFact, c));
             (c, self.class(c))
         });
         let mut init = None;
@@ -2907,7 +2907,7 @@ impl ProjectDecls {
     /// `super().__init__(...)` with arguments no construction shows); and no store of it, or of
     /// a name heki cannot read, goes through a receiver of no class heki knows.
     fn only_seen_stores(&self, class: &str, owner: &str, attr: &str) -> bool {
-        self.read(|k| note(&mut k.property_names, attr));
+        self.read(|k| k.note(KeyKind::PropertyName, attr));
         if self.property_names.contains(attr)
             || self.attr_stored_untyped(attr)
             || self.attr_read(class, attr).runs_hook(false)
@@ -2915,7 +2915,7 @@ impl ProjectDecls {
             return false;
         }
         self.instance_family(class).iter().all(|c| {
-            self.read(|k| note(&mut k.class_facts, c));
+            self.read(|k| k.note(KeyKind::ClassFact, c));
             // A base outside the project may store the attribute itself.
             self.class(c).is_some_and(|d| {
                 let base_init = c != owner && d.init_params.iter().any(|(a, _)| &**a == attr);
@@ -2994,7 +2994,7 @@ const ANY_CLASS: &str = "*";
 /// The field such a copy binds when it unpacks a mapping of them or passes positions: any.
 const ANY_FIELD: &str = "*";
 
-/// The key of the declarations' read log ([`super::DeclKeys::class_facts`]) an answer of
+/// The key of the declarations' read log ([`super::KeyKind::ClassFact`]) an answer of
 /// [`ProjectDecls::field_rejects_changes`] notes for what the modules bind to the field `attr`
 /// of the class `class`.
 pub(super) fn field_key(class: &str, attr: &str) -> String {

@@ -1887,13 +1887,66 @@ impl ProjectShared {
             .flatten()
     }
 
+    /// The state a kept judgment of the index of `extras` left, restored: the reports of the
+    /// rules judged over the whole index are `reports` (in the table's order, as
+    /// [`Self::reports_by_file`] gave them, placed by [`by_file`]), and the parsed contracts
+    /// and the tables every check reads are made again over the index, as a judgment makes
+    /// them. None when `reports` has not one list per such rule.
+    pub fn restored(
+        reports: Vec<FxHashMap<PathBuf, Vec<Diagnostic>>>,
+        config: &HekiConfig,
+        kb: &EffectiveEcosystemKb,
+        index: &ProjectIndex,
+        selection: &RuleSelection,
+        extras: &CheckExtras<'_>,
+    ) -> Option<Self> {
+        let rules = PROJECT_RULES.iter();
+        let shared_rules = rules.filter(|r| matches!(r, ProjectRun::Shared(_))).count();
+        if reports.len() != shared_rules {
+            return None;
+        }
+        let decls = extras
+            .decls
+            .expect("the engine judges with its declarations");
+        let restored = Self::default();
+        let cx = check_context(
+            &[],
+            config,
+            kb,
+            index,
+            selection,
+            extras,
+            (decls, &restored),
+        );
+        let reports = reports.into_iter().map(Ok).collect();
+        restored.of_given(&cx, extras.layout.root, true, Some(reports));
+        drop(cx);
+        Some(restored)
+    }
+
     /// Judge this state for the project at `root` ([`GuardedView::of`]), once. `kept`: a caller
     /// keeps the state for checks that record what they read (the LSP engine's), so what
     /// building the view and `MUT202`'s table reads is recorded for them.
     fn of(&self, cx: &CheckContext<'_>, root: &Path, kept: bool) -> &Judged {
+        self.of_given(cx, root, kept, None)
+    }
+
+    /// [`Self::of`], with the reports of the rules over the whole index taken from `given`
+    /// instead of judged when given.
+    fn of_given(
+        &self,
+        cx: &CheckContext<'_>,
+        root: &Path,
+        kept: bool,
+        given: Option<SharedReports>,
+    ) -> &Judged {
         self.kept.get_or_init(|| {
             // What the judgments mark of the allowances is theirs, on every thread they run on
-            // ([`par`]).
+            // ([`par`]). A state judged again marks anew: the marks of the judgment it replaces
+            // are forgotten.
+            if let Some(uses) = cx.allowance_uses {
+                uses.forget(&allowance_uses::Judgment::Shared);
+            }
             let _shared = Judging::shared();
             let (owners, boundaries, imports) = (
                 || mut_rules::prepare_owner_rules(cx),
@@ -1916,10 +1969,13 @@ impl ProjectShared {
                 })
             });
             let readonly = recorded(cx.decls, kept, || mut_rules::ReadOnlyReturns::new(cx));
-            let reports = par::each(PROJECT_RULES, judge)
-                .into_iter()
-                .flatten()
-                .collect();
+            let reports = match given {
+                Some(reports) => reports,
+                None => par::each(PROJECT_RULES, judge)
+                    .into_iter()
+                    .flatten()
+                    .collect(),
+            };
             Judged {
                 reports,
                 guarded,
@@ -2084,6 +2140,12 @@ pub fn check_project(
         }
     };
     let cx = check_context(units, config, kb, index, selection, extras, (decls, shared));
+    // A file checked again marks anew: the marks of its check before are forgotten.
+    if let Some(uses) = extras.allowance_uses {
+        for u in units {
+            uses.forget(&allowance_uses::Judgment::File(u.input.path.clone()));
+        }
+    }
     let judged = shared.of(&cx, extras.layout.root, extras.project_shared.is_some());
     // Each rule reports into a list of its own, and the lists are joined in the table's order:
     // the reports, and the configuration error returned, are those of the rules run one after
