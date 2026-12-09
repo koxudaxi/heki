@@ -454,14 +454,15 @@ impl Entry {
         }
     }
 
-    /// The table the block declares the entry in, `ready` when it can be enabled as it is.
-    fn proposed(&self, ready: bool) -> ProposedContract {
+    /// The table the block declares the entry in, `ready` when it can be enabled as it is, and
+    /// `needs_src` when it names its definitions as only the `src` of the block names them.
+    fn proposed(&self, ready: bool, needs_src: bool) -> ProposedContract {
         let kind = self.kind().key();
         match self {
-            Self::Write(e) => ProposedContract::of(kind, e, ready),
-            Self::Read(e) => ProposedContract::of(kind, e, ready),
-            Self::Call(e) => ProposedContract::of(kind, e, ready),
-            Self::Boundary(e) => ProposedContract::of(kind, e, ready),
+            Self::Write(e) => ProposedContract::of(kind, e, ready, needs_src),
+            Self::Read(e) => ProposedContract::of(kind, e, ready, needs_src),
+            Self::Call(e) => ProposedContract::of(kind, e, ready, needs_src),
+            Self::Boundary(e) => ProposedContract::of(kind, e, ready, needs_src),
         }
     }
 
@@ -2624,10 +2625,18 @@ impl Section {
     }
 
     /// The block's contract tables, in its order, each marked when it is ready to enable
-    /// ([`Block::ready`]).
-    pub(super) fn proposed(&self) -> Vec<ProposedContract> {
+    /// ([`Block::ready`]), and when `needs_src` says that a configuration declaring it alone
+    /// needs the `src` of the block to name what it names.
+    pub(super) fn proposed(
+        &self,
+        needs_src: &dyn Fn(&HekiConfig) -> bool,
+    ) -> Vec<ProposedContract> {
         (self.blocks.iter())
-            .map(|b| b.entry.proposed(b.ready()))
+            .map(|b| {
+                let mut alone = HekiConfig::default();
+                b.entry.declare_in(&mut alone);
+                b.entry.proposed(b.ready(), needs_src(&alone))
+            })
             .collect()
     }
 

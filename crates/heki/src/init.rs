@@ -22,7 +22,9 @@ use anyhow::Result;
 use heki_diagnostics::{
     BaselineVersion, Diagnostic, RatchetBaseline, Stylesheet, baseline_contracts, baseline_counts,
 };
-use heki_env::{ConfigLayout, Docs, HekiConfig, Problem, RequiresPython, RequiresPythonFit};
+use heki_env::{
+    ConfigLayout, Docs, HekiConfig, Problem, RequiresPython, RequiresPythonFit, Severity,
+};
 use heki_rules::project::{
     Facts, FileError, Indexed, Project, ProjectOptions, find_root, rel_posix,
 };
@@ -41,6 +43,9 @@ use std::process::ExitCode;
 pub(crate) const CONFIG_FILE: &str = "heki.toml";
 pub(crate) const PYPROJECT: &str = "pyproject.toml";
 const BASELINE_FILE: &str = "heki-baseline.toml";
+/// How many of the reports a new baseline records the summary lists, those that fail a run
+/// first: as many as a reader takes in at once. `heki check --no-baseline` shows them all.
+const LISTED_REPORTS: usize = 10;
 const AGENTS_MD: &str = "AGENTS.md";
 const CLAUDE_MD: &str = "CLAUDE.md";
 /// Where GitHub reads the code owners from, in its order.
@@ -238,10 +243,11 @@ fn plan(args: &InitArgs) -> Result<Plan> {
         None => false,
     };
     let proposed = advice.as_ref().map(|advice| Proposed { advice, enabled });
-    // `src` enabled names the modules below the source roots from them and resolves the imports
-    // into them: the baseline holds what `heki check` reports with the configuration written,
-    // and the question is asked now when the analysis without it found nothing to record.
-    if proposed.is_some_and(Proposed::sets_src) && wanted != Some(false) {
+    // The contracts were tried with the source roots `heki recommend` proposes, which name the
+    // modules below them from them and resolve the imports into them: the baseline holds what
+    // `heki check` reports with the configuration written, `src` enabled or not, and the question
+    // is asked now when the analysis without the contracts found nothing to record.
+    if proposed.is_some_and(Proposed::tried_under_src) && wanted != Some(false) {
         let config = Config {
             excluded: &excluded,
             proposed,
@@ -475,13 +481,16 @@ fn summarize(plan: &Plan, args: &InitArgs, styles: &Stylesheet) {
     }
     lines.push(codeowners_line(&plan.root, &owned));
     let notes = lines.iter().map(|line| styles.code_spans(line)).collect();
+    let recorded = plan.baseline.as_ref().map_or_else(Vec::new, |baseline| {
+        recorded_lines(baseline, &verbs, styles)
+    });
     let next = format!(
         "{} {}",
         styles.heading("Next:"),
         styles.code_spans("`heki check`, and `heki recommend` for what else fits the project.")
     );
-    let parts: [Vec<String>; 3] = [files, notes, vec![next]];
-    for (i, part) in parts.iter().enumerate() {
+    let parts: [Vec<String>; 4] = [files, recorded, notes, vec![next]];
+    for (i, part) in parts.iter().filter(|part| !part.is_empty()).enumerate() {
         if i > 0 {
             eprintln!();
         }
@@ -491,11 +500,40 @@ fn summarize(plan: &Plan, args: &InitArgs, styles: &Stylesheet) {
     }
 }
 
+/// The reports `baseline` records, which `heki check` no longer shows, listed once: a run that
+/// passes says only how many there are, and a person or an agent that takes the default answers
+/// would not see them otherwise. Then the command that shows them.
+fn recorded_lines(baseline: &NewBaseline, verbs: &Verbs, styles: &Stylesheet) -> Vec<String> {
+    let mut lines = vec![format!(
+        "{} {} {} report(s), which heki check {}:",
+        shown_text(&baseline.path),
+        verbs.record,
+        baseline.reports,
+        verbs.no_longer_shows
+    )];
+    let listed = heki_diagnostics::render(
+        &baseline.listed,
+        &[],
+        heki_diagnostics::OutputFormat::Concise,
+        styles,
+        &|_, _| None,
+    );
+    lines.extend(listed.lines().map(str::to_owned));
+    let more = baseline.reports - baseline.listed.len();
+    if more > 0 {
+        lines.push(format!("and {more} more."));
+    }
+    lines.push(styles.code_spans("`heki check --no-baseline` shows them."));
+    lines
+}
+
 /// How the summary says what was done, or with `--dry-run` what would be.
 struct Verbs {
     create: &'static str,
     update: &'static str,
     install: &'static str,
+    record: &'static str,
+    no_longer_shows: &'static str,
 }
 
 impl Verbs {
@@ -505,12 +543,16 @@ impl Verbs {
                 create: "Would create",
                 update: "Would update",
                 install: "Would install",
+                record: "would record",
+                no_longer_shows: "would no longer show",
             }
         } else {
             Self {
                 create: "Created",
                 update: "Updated",
                 install: "Installed",
+                record: "records",
+                no_longer_shows: "no longer shows",
             }
         }
     }
@@ -804,8 +846,14 @@ struct Proposed<'a> {
 
 impl<'a> Proposed<'a> {
     /// Whether the configuration sets the source roots the block proposes (`src`): with the
-    /// contracts enabled, which the block names under them.
+    /// contracts enabled, when one of them names what it names only under them ([`needed_src`]).
     fn sets_src(self) -> bool {
+        self.enabled && needed_src(self.advice).is_some()
+    }
+
+    /// Whether the contracts enabled were tried with source roots the block proposes, which the
+    /// configuration sets only when one of them needs them ([`Self::sets_src`]).
+    fn tried_under_src(self) -> bool {
         self.enabled && proposed_src(self.advice).is_some()
     }
 
@@ -836,7 +884,7 @@ fn contract_tables(advice: &Advice) -> impl Iterator<Item = (ContractKind, &Cont
 
 /// The contract tables `--contracts high` writes enabled: those `heki recommend` marks ready.
 /// When its block sets `src`, it names its contracts under the source roots it proposes, which
-/// are written enabled with them ([`Proposed::sets_src`]).
+/// are written enabled with them when one of them needs them ([`Proposed::sets_src`]).
 fn enableable(advice: &Advice) -> Vec<(ContractKind, &ContractTable)> {
     contract_tables(advice).filter(|(_, t)| t.ready).collect()
 }
@@ -878,11 +926,11 @@ fn enable_contracts(advice: &Advice, choice: Option<InitContracts>, asker: &Aske
     }
 }
 
-/// What the question and the summary of the contracts that can be enabled add when the block
-/// sets `src`, which is enabled with the contracts named under it:
+/// What the question and the summary of the contracts that can be enabled add when one of them
+/// needs the `src` of the block, which is enabled with them ([`needed_src`]):
 /// `, with `src = ["backend"]`, the source roots they are named under`.
 fn with_src(advice: &Advice) -> String {
-    proposed_src(advice).map_or_else(String::new, |src| {
+    needed_src(advice).map_or_else(String::new, |src| {
         format!(", with `{src}`, the source roots they are named under")
     })
 }
@@ -891,6 +939,13 @@ fn with_src(advice: &Advice) -> String {
 /// (`src = ["backend"]`), when it sets some.
 fn proposed_src(advice: &Advice) -> Option<&str> {
     Some(advice.block.settings.trim_end()).filter(|src| !src.is_empty())
+}
+
+/// [`proposed_src`], when a contract that can be enabled ([`enableable`]) names a definition as
+/// only those source roots name it: a file below one of them.
+fn needed_src(advice: &Advice) -> Option<&str> {
+    let needed = enableable(advice).iter().any(|(_, table)| table.needs_src);
+    proposed_src(advice).filter(|_| needed)
 }
 
 /// `toml` with each line commented out.
@@ -952,6 +1007,9 @@ struct NewBaseline {
     text: String,
     entries: usize,
     reports: usize,
+    /// The first [`LISTED_REPORTS`] of the reports, those that fail a run at the default
+    /// `fail-on` first, each at its path as the summary shows it.
+    listed: Vec<Diagnostic>,
 }
 
 fn new_baseline(root: &Path, analysis: &Analysis) -> NewBaseline {
@@ -962,12 +1020,21 @@ fn new_baseline(root: &Path, analysis: &Analysis) -> NewBaseline {
     let contracts_of = heki_rules::entry_contracts(&project.env.cfg);
     let contracts = baseline_contracts(diags, &key_path, &contracts_of);
     let baseline = RatchetBaseline::from_counts(counts, contracts);
+    let mut listed: Vec<&Diagnostic> = diags.iter().collect();
+    listed.sort_by_key(|d| !d.fails_run(Severity::Error));
+    let listed = (listed.into_iter().take(LISTED_REPORTS))
+        .map(|d| Diagnostic {
+            path: shown_path(&d.path),
+            ..d.clone()
+        })
+        .collect();
     NewBaseline {
         replaces: path.exists(),
         path,
         text: baseline.to_toml_string(),
         entries: baseline.counts.len(),
         reports: diags.len(),
+        listed,
     }
 }
 
@@ -1146,7 +1213,7 @@ fn advice_lines(shown_config: &str, proposed: Proposed<'_>, args: &InitArgs) -> 
         lines.push("heki recommend proposed no keys.".to_owned());
     }
     if proposed.enabled {
-        let src = proposed_src(advice).map_or_else(String::new, |src| {
+        let src = needed_src(advice).map_or_else(String::new, |src| {
             format!(" It sets `{src}` too, the source roots they are named under.")
         });
         lines.push(format!(

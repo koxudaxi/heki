@@ -258,7 +258,8 @@ $ heki check --baseline heki-baseline.toml                     # fail on regress
 Set `baseline = "heki-baseline.toml"` in the [configuration](configuration.md#top-level-settings)
 to use it without the flag, also in `--watch` and the language server. A run without regressions
 counts the reports the baseline holds back: its first line, which says what the run checked,
-ends with `no reports besides the 3 recorded in heki-baseline.toml.`
+ends with `no reports besides the 3 recorded in heki-baseline.toml.` `heki check --no-baseline`
+leaves every baseline out and shows those reports too.
 
 Entries are keyed by file, function, rule, and target, not by line number, so unrelated edits and
 reformatting do not break the baseline ([import cycle groups](#import-cycle-groups) are keyed by
