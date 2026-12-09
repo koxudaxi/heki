@@ -979,6 +979,63 @@ fn a_private_name_other_classes_have_leaves_its_table_ready() {
 }
 
 #[test]
+fn targets_whose_names_no_other_class_has_together_keep_their_table_medium() {
+    let p = Project::new("recommend_shared_names_together");
+    let uses = "from app.caches import Bar, Foo, bar_size, foo_size\n\n\n\
+                def size() -> int:\n    return foo_size(Foo()) + bar_size(Bar())\n";
+    p.write("app/__init__.py", "")
+        .write(
+            "app/caches.py",
+            "class Foo:\n    def __init__(self) -> None:\n        self._cache: list[int] = []\n\n\n\
+             class Bar:\n    def __init__(self) -> None:\n        self._cache: list[int] = []\n\n\n\
+             def foo_size(f: Foo) -> int:\n    return len(f._cache)\n\n\n\
+             def bar_size(b: Bar) -> int:\n    return len(b._cache)\n",
+        )
+        .write("app/a.py", uses)
+        .write("app/b.py", uses)
+        .write(
+            "app/peek.py",
+            "def peek(o) -> int:\n    return len(o._cache)\n",
+        );
+    // Alone, each table leaves the read in `peek` to the callers, as the other class has
+    // `_cache` too. In one table no class outside the targets has it, so the table reports the
+    // read: the block is of medium confidence and sets `unresolved = "ignore"`.
+    let report = recommend_json(&p, &["--ignore", "EFF201"]);
+    let blocks: Vec<&Value> = (report["contracts"].as_array().unwrap().iter())
+        .filter(|c| c["kind"] == "read-owners")
+        .collect();
+    assert_eq!(blocks.len(), 1, "{report:#}");
+    assert_eq!(
+        json!([
+            blocks[0]["targets"],
+            blocks[0]["confidence"],
+            blocks[0]["ready"],
+            blocks[0]["entry"]["unresolved"],
+            blocks[0]["caveats"][0]
+        ]),
+        json!([
+            ["app.caches:Bar._[!_]*", "app.caches:Foo._[!_]*"],
+            "medium",
+            false,
+            "ignore",
+            "in one table its targets make MUT206 report 1 access(es) on objects of unknown \
+             class, first at app/peek.py:2: no class outside the targets has the name, so the \
+             entry sets unresolved = \"ignore\""
+        ]),
+        "{report:#}"
+    );
+    // The block as recommend writes it reports nothing on the code as it is.
+    p.write(
+        "pyproject.toml",
+        &applied(
+            "[project]\nname = \"t\"\n",
+            report["config_toml"].as_str().unwrap(),
+        ),
+    );
+    assert_eq!(checked(&p, &[]), Vec::<Value>::new());
+}
+
+#[test]
 fn blocks_past_the_first_three_of_a_kind_are_counted() {
     let p = owners("recommend_contract_blocks_shown");
     // A class used in two modules, its private attribute read by its own method: a fourth block,

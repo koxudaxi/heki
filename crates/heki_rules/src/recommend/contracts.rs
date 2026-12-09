@@ -16,7 +16,9 @@
 //! (`module:Class.*`) where the census sees no access the block would not allow; the pattern
 //! trial declares each such pattern alone, and the block keeps it only when that reports nothing
 //! the targets it stands for did not. The first [`MAX_BLOCKS_SHOWN`] blocks of each kind are
-//! shown, and the verification run applies them.
+//! shown, and the verification run applies them. Under `unresolved = "unique"` the targets of a
+//! block judge the accesses on objects of unknown class together, so the verification run also
+//! judges each block as one table ([`Section::judge_verified`]).
 
 use super::block::{ProposedContract, set_keys};
 use super::{LeftOut, MAX_EXAMPLES, MAX_LISTED, RunLabel};
@@ -2630,6 +2632,53 @@ impl Section {
         for block in &mut self.blocks {
             block.apply_patterns();
         }
+        name_blocks(&mut self.blocks, cfg);
+    }
+
+    /// Judge each block by the verification run, a run of `cfg` with the blocks declared
+    /// ([`Self::declare_in`]) that reported `kept`. Under `unresolved = "unique"` an access on an
+    /// object of unknown class counts for the classes of every target its name matches, so
+    /// targets the trials kept one by one, and the class patterns tried one by one, may report
+    /// together: a name each class shares with the other is one no class outside the table has.
+    /// Such a block is of medium confidence and sets `unresolved = "ignore"`, as a candidate
+    /// whose trial reports such accesses. Then leave out the blocks other ready blocks cover,
+    /// and name the blocks again.
+    pub(super) fn judge_verified(
+        &mut self,
+        cfg: &HekiConfig,
+        kept: &[Diagnostic],
+        shown: &dyn Fn(&Path) -> String,
+    ) {
+        let entries: Vec<&Entry> = self.entries().collect();
+        let reports = attribute_reports(cfg, &entries, kept, &[]);
+        for (block, mut reports) in self.blocks.iter_mut().zip(reports) {
+            let kind = block.entry.kind();
+            reports.sort_by(|(a, _), (b, _)| {
+                (&a.path, a.line, a.column).cmp(&(&b.path, b.line, b.column))
+            });
+            let Some(strict) = kind.strict_rule() else {
+                continue;
+            };
+            let trial = tally(kind, &reports, shown);
+            let unresolved = trial.reports_of(Some(strict));
+            if unresolved == 0 {
+                continue;
+            }
+            let first = (trial.examples.iter())
+                .find(|e| e.rule == strict)
+                .map(|e| format!(", first at {}:{}", e.path, e.line))
+                .unwrap_or_default();
+            block.caveats.insert(
+                0,
+                format!(
+                    "in one table its targets make {strict} report {unresolved} access(es) on \
+                     objects of unknown class{first}: no class outside the targets has the name, \
+                     so the entry sets unresolved = \"ignore\""
+                ),
+            );
+            block.confidence = Confidence::Medium;
+            block.entry.set_unresolved(false);
+        }
         self.leave_out_duplicates();
         name_blocks(&mut self.blocks, cfg);
     }
@@ -2638,7 +2687,8 @@ impl Section {
     /// functions, names too: by its targets, or by a class pattern it keeps. Two blocks naming
     /// the same keep the first. Only a kept pattern can name the targets of another block, as
     /// each candidate is in one block, so this runs after the pattern trial, on the entries on
-    /// attributes, which alone have patterns.
+    /// attributes, which alone have patterns, and after the verification run, which decides
+    /// which blocks are ready.
     fn leave_out_duplicates(&mut self) {
         fn functions(b: &Block) -> Option<&[FunctionEntry]> {
             b.entry.attribute_owners().map(|(functions, _)| functions)
