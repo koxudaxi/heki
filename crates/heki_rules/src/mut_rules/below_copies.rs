@@ -1352,9 +1352,7 @@ impl<'a> Mut202Fn<'a> {
             | InstKind::AttrDelete { obj, .. }
             | InstKind::SubscriptStore { obj, .. }
             | InstKind::SubscriptDelete { obj, .. } => Some(*obj),
-            InstKind::MethodCall { recv, method, .. } if heki_effect::container_mutator(method) => {
-                Some(*recv)
-            }
+            InstKind::MethodCall { .. } => self.container_method_receiver(inst),
             InstKind::BinOp {
                 lhs,
                 in_place: true,

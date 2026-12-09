@@ -1431,3 +1431,102 @@ class Fresh(Base):
         "{diags:#?}"
     );
 }
+
+/// A method a class defines itself runs on a call of its name, even when the name is one of a
+/// builtin container's changing methods: `resolver(key).reverse()` runs `Resolver.reverse`, which
+/// changes nothing, while `Recorder.append` changes the recorder the cache keeps. The builtin
+/// `list.reverse` of a cached list stays a change of that list.
+#[test]
+fn mut114_reads_a_project_method_named_as_a_container_change_through_its_summary() {
+    let p = Project::new("mut114_project_method_names");
+    p.write(
+        "m.py",
+        r#"from functools import cache
+
+
+class Resolver:
+    def __init__(self, names):
+        self.names = names
+
+    def reverse(self):
+        return self.names[::-1]
+
+
+class Recorder:
+    def __init__(self):
+        self.seen = []
+
+    def append(self, name):
+        self.seen.append(name)
+
+
+@cache
+def resolver(key):
+    return Resolver([key])
+
+
+@cache
+def recorder(key):
+    return Recorder()
+
+
+@cache
+def names(key) -> list[str]:
+    return [key, "id"]
+
+
+def use(key):
+    resolver(key).reverse()
+    recorder(key).append(key)
+    names(key).reverse()
+"#,
+    );
+    let diags = diagnostics(&p, &["--select", "MUT114"]);
+    assert_eq!(claims(&diags), vec![(37, false), (38, true)], "{diags:#?}");
+}
+
+/// A cached value of a class heki does not know changes as a builtin container only through a
+/// call the builtin's method takes: `list.reverse()` takes no argument, `pop` at most two,
+/// `append` one, and no changing method takes a keyword but `list.sort` and `dict.update`. Any
+/// other call raises `TypeError` on a builtin before it changes anything.
+#[test]
+fn mut114_reads_a_call_no_builtin_container_takes_as_no_container_change() {
+    let p = Project::new("mut114_container_call_arguments");
+    p.write(
+        "m.py",
+        r#"from functools import cache
+
+from vendor import load
+
+
+@cache
+def found(key):
+    return load(key)
+
+
+def taken(key, more):
+    found(key).reverse()
+    found(key).pop(key, None)
+    found(key).append(key)
+    found(key).update(key, more)
+    found(key).sort(key=len)
+    found(key).update(name=key)
+    found(key).reverse(*more)
+    found(key).add(key, **more)
+
+
+def refused(key, more):
+    found(key).reverse(key, *more)
+    found(key).pop(key, None, 0)
+    found(key).append(key, more)
+    found(key).pop(timeout=1)
+    found(key).clear(key)
+"#,
+    );
+    let diags = diagnostics(&p, &["--select", "MUT114"]);
+    assert_eq!(
+        claims(&diags),
+        (12..=19).map(|line| (line, false)).collect::<Vec<_>>(),
+        "{diags:#?}"
+    );
+}

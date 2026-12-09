@@ -1945,7 +1945,7 @@ fn mut115_reads_every_form_of_copy_load_use_and_change() {
         ("holder_list", false),
         ("untyped_items", false),
         ("deleted", true),
-        ("bagged", false),
+        // `bagged`: `Bag.append` is every implementation the call runs, and it changes nothing.
         ("undone", true),
         ("nested_holder", true),
         ("augmented_attr", true),
@@ -2445,6 +2445,49 @@ fn mut115_never_prints_the_name_of_a_temporary_the_builder_names_itself() {
             (20, "`rows`".to_owned()),
             (25, "`a`".to_owned()),
         ],
+        "{diags:#?}"
+    );
+}
+
+/// A method a class defines itself runs on a call of its name, even when the name is one of a
+/// builtin container's changing methods: `Ring.reverse` changes nothing below the copy, while
+/// `Ring.append` changes the ring the copy shares. The builtin `list.reverse` of a shared list
+/// stays a change below the copy.
+#[test]
+fn mut115_reads_a_project_method_named_as_a_container_change_through_its_summary() {
+    let p = Project::new("mut115_project_method_names");
+    p.write(
+        "rings.py",
+        r#"class Ring:
+    def __init__(self) -> None:
+        self.items: list[int] = []
+
+    def reverse(self) -> list[int]:
+        return self.items[::-1]
+
+    def append(self, x: int) -> None:
+        self.items.append(x)
+
+
+def view(rings: dict[str, Ring]) -> list[int]:
+    copied = dict(rings)
+    return copied["a"].reverse()
+
+
+def push(rings: dict[str, Ring]) -> None:
+    copied = dict(rings)
+    copied["a"].append(1)
+
+
+def flip(rows: dict[str, list[int]]) -> None:
+    copied = dict(rows)
+    copied["a"].reverse()
+"#,
+    );
+    let diags = diagnostics(&p);
+    assert_eq!(
+        claims(&diags, "rings.py"),
+        vec![(19, false), (24, true)],
         "{diags:#?}"
     );
 }

@@ -97,11 +97,11 @@ pub use locks::{LockAcquire, LockFacts, ObjRef, SiteLock, StateTests};
 pub use one_at_a_time::ExclusiveUse;
 pub use ownership::{LocalOrigins, Origins, ResultOf, ReturnOrigins};
 pub use query::{CallerSite, Callers, CallsByCaller, ChangeChain, HandedChange, ParamChange};
-pub use readonly::container_mutator;
 pub use readonly::{
     CachedResult, ContainerFamily, ContainerKind, ContractSharing, FamilyLevel, FamilyRole, Keeper,
     ProtectedReturn, ResultCache, ReturnStep, Shared,
 };
+pub use readonly::{container_method_call, container_mutator};
 pub use report::{BoundaryReport, boundary_reports, boundary_reports_in};
 pub use resolver::{
     ATTR_HOOKS, Asker, Callee, CapturedParams, ClassDecl, CopyMade, DeclKeys, DeclPasses,

@@ -22,7 +22,7 @@ use heki_effect::{
     ELEMENTS_PATH, EffectSummary, ExternalAccess, Facts, FuncKey, ITEMS_ATTR, ProjectDecls,
     ProjectIndex, ResultCache, ReturnStep, SelfAttrWrite, Shared, SiteRole, TypeCtx,
     TypedFieldReadSite, TypedFieldWriteSite, Unresolved, Val, WriteHook, WriteKind, attr_writes,
-    container_mutator, initializes_own_self, is_initializer, self_attr_writes,
+    container_method_call, initializes_own_self, is_initializer, self_attr_writes,
 };
 use heki_env::flags;
 use heki_env::modes::{
@@ -6309,6 +6309,27 @@ impl<'a> Mut202Fn<'a> {
         })
     }
 
+    /// The receiver the method call `inst` changes in place as a builtin container: a call of
+    /// one of a container's changing methods with arguments it takes ([`container_method_call`]:
+    /// `rows.append(x)`), unless the project methods it resolves to are every implementation it
+    /// can run. A class that defines
+    /// a method of that name runs its own (`resolver.reverse(name)`), and what that method
+    /// changes is in its summary. A value that may be a builtin `list` as well as an instance of
+    /// a project subclass of it may run the builtin's method.
+    fn container_method_receiver(&self, inst: &Inst) -> Option<VarId> {
+        let InstKind::MethodCall { recv, .. } = &inst.kind else {
+            return None;
+        };
+        if !container_method_call(&inst.kind) {
+            return None;
+        }
+        let shape = self.shape();
+        let runs_only_project = site_call(&|v| shape.inst(v), self.sites, inst, false).is_some()
+            && (self.tcx)
+                .inst_targets_complete(&inst.kind, (shape, &self.types), |v| self.types.get(&v));
+        (!runs_only_project).then_some(*recv)
+    }
+
     /// What the call instruction `inst` is the result of: the one project function it resolves
     /// to, or other when it resolves to several or to one with no summary. Whether the targets
     /// are every implementation the call can run is decided once for every project call
@@ -6998,7 +7019,7 @@ impl<'a> Mut202Fn<'a> {
             | InstKind::AttrDelete { obj, .. }
             | InstKind::SubscriptStore { obj, .. }
             | InstKind::SubscriptDelete { obj, .. } => Some(*obj),
-            InstKind::MethodCall { recv, method, .. } if container_mutator(method) => Some(*recv),
+            InstKind::MethodCall { .. } => self.container_method_receiver(inst),
             InstKind::BinOp {
                 lhs,
                 in_place: true,
