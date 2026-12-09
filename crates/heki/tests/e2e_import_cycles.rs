@@ -459,6 +459,30 @@ fn a_star_import_of_the_submodule_import_closes_no_cycle_through_it() {
     assert_eq!(reports(&p, &[]), Vec::<String>::new());
     p.write("ext/b.py", &format!("_speedups = None\n{unread_all}"));
     assert_eq!(reports(&p, &[]), ["ext/a.py:1 <module> [ext, ext.a]"]);
+    // Another module star-imported that lists the name it binds to another object.
+    p.write("ext/__init__.py", "from .a import *\nfrom .b import *\n");
+    p.write("ext/a.py", &imports_it);
+    p.write("ext/b.py", "_speedups = None\n__all__ = [\"_speedups\"]\n");
+    assert_eq!(reports(&p, &[]), ["ext/a.py:1 <module> [ext, ext.a]"]);
+    // A module outside the project star-imported may bind any name.
+    p.write(
+        "ext/__init__.py",
+        "from os.path import *\nfrom .b import *\n",
+    );
+    p.write("ext/b.py", &imports_it);
+    assert_eq!(reports(&p, &[]), ["ext/b.py:1 <module> [ext, ext.b]"]);
+    // A module listing the name its own star import may leave unbound holds it or the
+    // submodule of its own name.
+    p.write("ext/__init__.py", "from .b import *\n");
+    p.write("ext/b.py", "from .a import *\n\n__all__ = [\"speedups\"]\n");
+    p.write(
+        "ext/a.py",
+        &format!("from . import speedups\n\n{unread_all}"),
+    );
+    assert_eq!(
+        reports(&p, &[]),
+        ["ext/a.py:1 <module> [ext, ext.a, ext.b]"]
+    );
 }
 
 /// `cycle-edges` takes the timing classes by name.

@@ -16549,9 +16549,37 @@ fn lsp_diagnostics_equal_a_full_check_through_import_cycles() {
             vec![save("rel/__init__.py", "b = 1\n")],
         )
         .absent(&[("rel/b.py", "IMP101")]),
+        Step::new(
+            "a package star-imports a module importing a compiled submodule, an import of which \
+             another module makes while the package loads",
+            vec![
+                Action::Create(
+                    "ext/__init__.py",
+                    "from .a import VALUE\nfrom .b import *\n".to_owned(),
+                ),
+                Action::Create("ext/a.py", "from . import _speedups\n\nVALUE = 1\n".to_owned()),
+                Action::Create("ext/b.py", STAR_IMPORTED_SPEEDUPS.to_owned()),
+            ],
+        )
+        .absent(&[("ext/a.py", "IMP101")]),
+        Step::new(
+            "the star-imported module binds the name to another object: the import reads the package",
+            vec![save("ext/b.py", &STAR_IMPORTED_SPEEDUPS.replace("from . import _speedups", "_speedups = None"))],
+        )
+        .present(&[("ext/a.py", "IMP101")]),
+        Step::new(
+            "the star-imported module imports the submodule again",
+            vec![save("ext/b.py", STAR_IMPORTED_SPEEDUPS)],
+        )
+        .absent(&[("ext/a.py", "IMP101")]),
     ];
     run_steps(s, &steps);
 }
+
+/// A module whose `__all__` heki cannot read, binding `_speedups` by an import of the compiled
+/// submodule of its package.
+const STAR_IMPORTED_SPEEDUPS: &str =
+    "from . import _speedups\n\n_names = []\n__all__ = _names + []\n";
 
 const LAZY_LISTING_CONFIG: &str = "[project]\nname = \"t\"\nrequires-python = \">=3.12\"\n\n[tool.heki.lint]\nselect = [\"IMP105\", \"IMP106\"]\n";
 const LAZY_HOOKS: &str = "def make_getattr(table):\n    def __getattr__(name):\n        if name in table:\n            return table[name]\n        raise AttributeError(name)\n\n    return __getattr__\n";

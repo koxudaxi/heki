@@ -43,7 +43,9 @@ module are the exception: Python loaded them before the module ran, so `import p
 a name it binds (`from pkg import name` in `pkg/a.py`), is a step: it reads the package while it
 may still be loading. A name the package binds nowhere, with no module of that name among the
 project's files, is a submodule Python finds elsewhere (a compiled extension module), and no
-step.
+step. So is a name the package binds only through star imports of modules that import that
+submodule under it, whether or not their `__all__` lists it: importing the submodule binds it
+on the package.
 
 ## What a report states
 
