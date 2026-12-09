@@ -377,7 +377,7 @@ impl ProjectIndex {
                         // of it, or the argument itself when it is that slot (`helper(p.a)`).
                         let next = match &what {
                             _ if as_itself && cs.changes_param(j2, &what) => Some(what.clone()),
-                            ParamChange::InSlot(slot) => (o.param_slot.as_ref()
+                            ParamChange::InSlot(slot) => (o.rare().param_slot.as_ref()
                                 == Some(&(j, slot.clone()))
                                 && cs.changes_param(j2, &ParamChange::Itself))
                             .then_some(ParamChange::Itself),
@@ -561,7 +561,7 @@ impl ProjectIndex {
             bc.params.iter().enumerate().take(64).find_map(|(j, o)| {
                 let j = u8::try_from(j).expect("at most 64 parameters");
                 let paths = callee.mutated_param_paths.get(&j)?;
-                if o.self_attr.as_deref() != Some(attr.attr.as_str()) {
+                if o.rare().self_attr.as_deref() != Some(attr.attr.as_str()) {
                     return None;
                 }
                 // The argument is the attribute's object: changed itself, or a slot of it.

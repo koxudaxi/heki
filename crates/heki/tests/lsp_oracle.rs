@@ -9222,7 +9222,7 @@ fn steps_mut115() -> Vec<Step> {
 }
 
 /// `MUT202` through the summaries' changes below a parameter's items (`ELEMENTS_PATH`), handed on
-/// through a copy of a parameter (`ArgOrigin::param_copy`) across modules.
+/// through a copy of a parameter (`RareOrigin::param_copy`) across modules.
 fn steps_item_changes() -> Vec<Step> {
     vec![
         Step::new(

@@ -49,8 +49,8 @@ use crate::{
     ContractClass, Contracts, Dispatch, EffectSummary, EntryKey, ExitTests, FileSummary, FuncKey,
     GuardSubject, HandedBy, HandedOn, HandedState, HeldClasses, Implementers, InputGuard, Items,
     KeptFacts, ListedCache, MayGiven, ModuleInput, MustExec, NewArg, NewCond, NewFrom, NewKind,
-    OnEveryReturn, OptInFacts, OverrideRoles, ParamCall, PerItem, ProjectDecls, ReadKind,
-    ReturnsNew, Runner, SharedLine, SharedState, SharedStateFacts, SiteRole, Slot,
+    OnEveryReturn, OptInFacts, OverrideRoles, ParamCall, PerItem, ProjectDecls, RareOrigin,
+    ReadKind, ReturnsNew, Runner, SharedLine, SharedState, SharedStateFacts, SiteRole, Slot,
     TypedFieldReadSite, TypedFieldWriteSite, UnawaitedHandoff, Unresolved, UnresolvedAccessSite,
     UnresolvedWriteSite, WriteKind,
 };
@@ -918,9 +918,13 @@ fn rebase_origin_nodes(summary: &mut EffectSummary, sites: &mut [CallSite], offs
         .filter_map(CallSite::project_callees_mut)
         .flatten()
         .flat_map(|bc| &mut bc.params)
-        .filter_map(|p| p.origins.as_deref_mut());
-    for o in args {
-        shift(&mut o.nodes);
+        .filter(|p| p.rare().origins.is_some());
+    for arg in args {
+        arg.change_rare(|rare| {
+            if let Some(o) = rare.origins.as_deref_mut() {
+                shift(&mut o.nodes);
+            }
+        });
     }
 }
 
@@ -3985,7 +3989,7 @@ impl<'a> Extractor<'a> {
         self.inferred.holds_guess(var) && self.val(var) == self.types.get(&var)
     }
 
-    /// [`ArgOrigin::held`] of `var`: of an instance of one class whose type carries what its
+    /// [`RareOrigin::held`] of `var`: of an instance of one class whose type carries what its
     /// construction bound (`Args::Fields`), the attributes holding instances of project
     /// classes, where no other store changes the attribute ([`ProjectDecls::field_holds_given`]).
     fn held_classes(&self, var: VarId) -> Vec<HeldClasses> {
@@ -4041,36 +4045,41 @@ impl<'a> Extractor<'a> {
         let param_entries = self.entry_params(var, &param_elements);
         let mut origin = ArgOrigin {
             param: self.param_alias.get(&var).cloned(),
+            typed_instance,
+            may_params: self.may_params.get(&var).copied().unwrap_or(0),
+            retyped: self.retyped.contains(&var),
+            fresh: self.is_fresh(var) || field.or(items.as_ref()).is_some_and(|a| a.fresh),
+            class,
+            exact,
+            binding: None,
+            new_object: NewArg::Old,
+            handed: false,
+            members_handed: false,
+            ..ArgOrigin::default()
+        };
+        origin.set_rare(RareOrigin {
             param_slot: self.param_slot_alias.get(&var).cloned(),
             param_elements,
             param_entries,
             param_copy: self.param_copy_alias.get(&var).cloned(),
             self_attr: self.self_attr_alias.get(&var).cloned(),
-            targets: None,
             typed_field,
             typed_field_holder: typed.map_or(0, |a| a.obj_params),
             typed_items,
-            typed_instance,
             implementers,
-            may_params: self.may_params.get(&var).copied().unwrap_or(0),
-            retyped: self.retyped.contains(&var),
-            fresh: self.is_fresh(var) || field.or(items.as_ref()).is_some_and(|a| a.fresh),
-            class,
             held: self.held_classes(var),
-            exact,
             reach: self.reach_of(var),
-            binding: None,
-            new_object: NewArg::Old,
+            targets: None,
             origins: None,
-            handed: false,
-            members_handed: false,
-        };
+        });
         let instances: Vec<&String> = origin.instance_classes().collect();
-        origin.targets = self.arg_targets(origin.typed_field.as_ref(), &instances);
+        if let Some(targets) = self.arg_targets(origin.rare().typed_field.as_ref(), &instances) {
+            origin.change_rare(|rare| rare.targets = Some(targets));
+        }
         origin
     }
 
-    /// [`ArgOrigin::targets`] of an argument that is the field `field` and an instance of one
+    /// [`RareOrigin::targets`] of an argument that is the field `field` and an instance of one
     /// of `instances` (`None` without an `invalidation` contract naming either).
     fn arg_targets(
         &self,
@@ -6726,7 +6735,7 @@ impl<'a> Extractor<'a> {
 
     /// `MUT112`: what the object the function returns may be and the project calls whose results
     /// it may be ([`EffectSummary::return_origins`]), and what each argument of those calls may
-    /// be, in turn through the calls whose results the arguments may be ([`ArgOrigin::origins`]:
+    /// be, in turn through the calls whose results the arguments may be ([`RareOrigin::origins`]:
     /// a callee returning its parameter returns the argument). A memoizing decorator returns
     /// state it keeps; another decorator may return anything.
     fn returned_origins(&mut self) {
@@ -6900,7 +6909,7 @@ impl<'a> Extractor<'a> {
                 .project_callees_mut()
                 .expect("a project call's site has project callees");
             // Every bound slot carries its binding, so the binder kept it in `params`.
-            callees[ci].params[slot].origins = Some(Box::new(o));
+            callees[ci].params[slot].change_rare(|rare| rare.origins = Some(Box::new(o)));
         }
     }
 
@@ -8312,9 +8321,11 @@ impl<'a> Extractor<'a> {
         if is_super {
             origin.param = Some((0, None));
             origin.may_params = 1;
-            origin.reach = origin.reach.join(Reach {
-                params: 1,
-                globals: false,
+            origin.change_rare(|rare| {
+                rare.reach = rare.reach.join(Reach {
+                    params: 1,
+                    globals: false,
+                });
             });
             binding.input = Some(GuardSubject {
                 param: 0,
