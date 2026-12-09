@@ -2568,6 +2568,29 @@ fn call_blocks(report: &Value) -> Vec<&Value> {
 }
 
 #[test]
+fn a_call_target_naming_every_callee_by_its_arguments_declares_no_function() {
+    let p = ledger("recommend_call_owners_every_callee");
+    p.write(
+        "pyproject.toml",
+        "[project]\nname = \"t\"\n\n\
+         [[tool.heki.call-owners]]\nname = \"vendor\"\n\
+         targets = ['*(module=\"vendor.*\")']\nallowed-callers = [\"app.views:*\"]\n",
+    );
+    let report = recommend_json(&p, &[]);
+    let blocks = call_blocks(&report);
+    assert_eq!(blocks.len(), 1, "{report:#}");
+    assert_eq!(
+        blocks[0]["targets"],
+        json!([
+            "app.ledger:Index.put",
+            "app.ledger:Ledger._recount",
+            "app.ledger:Ledger.record"
+        ]),
+        "{report:#}"
+    );
+}
+
+#[test]
 fn call_owners_candidates_are_the_methods_changing_their_object_their_module_calls() {
     let p = ledger("recommend_call_owners");
     let report = recommend_json(&p, &[]);

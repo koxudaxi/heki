@@ -2434,6 +2434,23 @@ impl CallTargetText {
     }
 }
 
+impl CallTargetText {
+    /// The matcher of the functions the target defines, for the definitions a contract holds
+    /// and the roles they play. A target naming every callee by its arguments
+    /// (`*(module="pkg.*")`) names no definition, so it has none.
+    pub(crate) fn definition_matcher(
+        &self,
+        cx: &CheckContext<'_>,
+        all_classes: &ContractClasses,
+        context: &'static str,
+    ) -> Result<Option<FunctionMatcher>, RuleConfigError> {
+        if names_every_callee(&self.text) {
+            return Ok(None);
+        }
+        self.matcher(cx, all_classes, context).map(Some)
+    }
+}
+
 /// The targets of `call-owners` entries: a pattern as written, and for a selector table each
 /// function it selects, which names that function and nothing else ([`CallTargetText`]). The
 /// rules and the contract roles read targets from here alone.
