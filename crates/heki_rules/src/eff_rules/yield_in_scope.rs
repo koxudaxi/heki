@@ -24,6 +24,7 @@
 use crate::premises::{self, OpenCause};
 use crate::{CheckContext, ModuleUnit, SitesBySpan};
 use heki_ast::Span;
+use heki_ast::text;
 use heki_diagnostics::{Diagnostic, OpenRecord, RelatedLocation};
 use heki_effect::task_scopes::{
     GeneratorDecorators, HandedOn, HeldScope, HoldsScope, ScopeHeld, ScopeSource,
@@ -319,7 +320,7 @@ fn report(
     out: &mut Vec<Diagnostic>,
 ) {
     let path = unit.input.path.as_path();
-    let line = unit.lines.line_col(found.held.entered_at.start).0;
+    let line = cx.line(path, found.held.entered_at);
     let (scope, target) = match &found.holder {
         Holder::Catalog | Holder::Elsewhere => {
             let name = (names.get(&found.held.entered_at).cloned().flatten())
@@ -335,11 +336,12 @@ fn report(
             class.clone(),
         ),
     };
-    let message = format!(
-        "`{}` yields while {scope}, entered at line {line}, is open: a cancellation of the scope \
-         while the generator is suspended lands in the code iterating it",
-        key.qualname
-    );
+    let message = text![
+        format!("`{}` yields while {scope}, entered at line ", key.qualname),
+        line,
+        ", is open: a cancellation of the scope while the generator is suspended lands in the \
+         code iterating it"
+    ];
     let help = "move the yield out of the scope (bound only the wait for the next item), or make \
                 the function a context manager";
     let mut related: Vec<RelatedLocation> = vec![cx.related_at(

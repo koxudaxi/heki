@@ -9,6 +9,7 @@
 
 use super::{CallParts, Mut202Fn, attr_writes, mutable_builtin, site_call};
 use crate::CallHop;
+use heki_ast::text;
 use heki_diagnostics::{Diagnostic, RelatedLocation};
 use heki_effect::readonly::{self, ContainerKind, Derivation, ReturnStep};
 use heki_effect::{Callee, FuncKey, Val};
@@ -1465,17 +1466,25 @@ impl<'a> Mut202Fn<'a> {
             Some(init) => (init.original.clone(), &init.maker, init.span),
             None => (self.value_text(copy.copied), &self.key, copy.inst.span),
         };
-        let line = self.unit.lines.line_col(span.start).0;
+        let line = self.cx.line(path, span);
         let form = copy.form.text();
         let message = match copy.init {
-            Some(init) => format!(
-                "`{}` changes in place an object that the shallow copy of {original} that `{}` stores in `self.{}` ({form}, line {line}) {shares} with {original}",
-                self.key.qualname, maker.qualname, init.attr,
-            ),
-            None => format!(
-                "`{}` changes in place an object that its shallow copy of {original} ({form}, line {line}) {shares} with {original}",
-                self.key.qualname,
-            ),
+            Some(init) => text![
+                format!(
+                    "`{}` changes in place an object that the shallow copy of {original} that `{}` stores in `self.{}` ({form}, line ",
+                    self.key.qualname, maker.qualname, init.attr,
+                ),
+                line,
+                format!(") {shares} with {original}")
+            ],
+            None => text![
+                format!(
+                    "`{}` changes in place an object that its shallow copy of {original} ({form}, line ",
+                    self.key.qualname,
+                ),
+                line,
+                format!(") {shares} with {original}")
+            ],
         };
         let mut related =
             vec![

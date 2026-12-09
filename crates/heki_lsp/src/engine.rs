@@ -182,7 +182,7 @@ enum ShownAt {
 }
 
 /// The files the selected import rules that read every module's imports report in: `IMP101`'s,
-/// `IMP102`'s, `IMP301`'s, and `IMP302`'s, sorted.
+/// `IMP102`'s, and `IMP302`'s, sorted.
 fn import_report_files(
     env: &ProjectEnv,
     selection: &RuleSelection,
@@ -335,6 +335,8 @@ struct Checked {
     withheld: Vec<Diagnostic>,
     /// The other files the reports point into.
     shown: FxHashSet<PathBuf>,
+    /// The rule option error the check failed on, which left it no diagnostics.
+    failure: Option<heki_rules::RuleConfigError>,
 }
 
 /// What [`Workspace::speculate`] computed for one file against the state before its wave.
@@ -487,8 +489,8 @@ pub struct Workspace {
     /// lazy setup steps read whether any function removes them).
     kept_removals: FxHashMap<PathBuf, BTreeSet<String>>,
     /// The files the import rules reading every module's imports report in, as of the latest
-    /// analysis ([`import_report_files`]): kept while `IMP101`, `IMP102`, `IMP301`, or `IMP302`
-    /// is selected (`Workspace::note_import_reports`).
+    /// analysis ([`import_report_files`]): kept while `IMP101`, `IMP102`, or `IMP302` is selected
+    /// (`Workspace::note_import_reports`).
     import_report_files: Vec<PathBuf>,
     /// Whether the targets of the project's imports moved since the last `note_import_reports`
     /// ([`ProjectShared::import_targets_differ_from`]).
@@ -513,8 +515,8 @@ pub struct Workspace {
     /// ([`Self::refresh_exceeded`]).
     refresh_limit: Option<RefreshLimit>,
     refresh_exceeded: bool,
-    /// The rule option error the first failed check met ([`Self::check_failure`]).
-    check_failure: std::sync::OnceLock<heki_rules::RuleConfigError>,
+    /// The rule option error the latest check of each file failed on ([`Self::check_failure`]).
+    check_failures: BTreeMap<PathBuf, heki_rules::RuleConfigError>,
     stats: EngineStats,
 }
 
@@ -811,9 +813,10 @@ struct ContractReach {
     /// selected rule: an importer's report reads the imports of every module its walk reaches,
     /// and the walks share a budget.
     import_walks: bool,
-    /// A strict `read-owners` or `call-owners` contract with a glob target: whether it matches
-    /// an access on an object of unknown class depends on the member names the code of every
-    /// file writes ([`heki_rules::class_member_names`]).
+    /// A strict contract with a glob target or entry (`write-owners`, `read-owners`,
+    /// `call-owners`, an effect boundary): whether it matches an access on an object of unknown
+    /// class depends on the member names the code of every file writes
+    /// ([`heki_rules::class_member_names`]).
     class_members: bool,
 }
 
@@ -1008,7 +1011,7 @@ impl Workspace {
                 allowance_uses: None,
                 refresh_limit: None,
                 refresh_exceeded: false,
-                check_failure: std::sync::OnceLock::new(),
+                check_failures: BTreeMap::new(),
                 stats,
             },
             errors,
@@ -1114,7 +1117,7 @@ impl Workspace {
             allowance_uses,
             refresh_limit: None,
             refresh_exceeded: false,
-            check_failure: std::sync::OnceLock::new(),
+            check_failures: BTreeMap::new(),
             stats: EngineStats::default(),
         };
         ws.stats.indexed_files = ws.index.files.len();
@@ -1162,6 +1165,7 @@ impl Workspace {
             examples,
             withheld,
             shown,
+            failure: None,
         }
     }
 
@@ -1176,12 +1180,16 @@ impl Workspace {
         self.refresh_exceeded
     }
 
-    /// The rule option error a check failed on since the workspace was loaded: an option that
-    /// names what the project no longer holds (a `lambda-parameters` pattern whose classes are
-    /// gone) fails the checks of the files it reads, which then find nothing, where `heki check`
-    /// reports the error.
-    pub fn check_failure(&self) -> Option<&heki_rules::RuleConfigError> {
-        self.check_failure.get()
+    /// Why the checks fail: the rule option error the latest check of a file failed on (of the
+    /// first such file by path), located in the configuration as `heki check` locates it. An
+    /// option that names what the project no longer holds (a `lambda-parameters` pattern whose
+    /// classes are gone) fails the checks of the files it reads, which then find nothing, where
+    /// `heki check` fails with the error. The error lasts until the checks of those files pass
+    /// again or the files leave the project.
+    pub fn check_failure(&self) -> Option<heki_env::Problem> {
+        let error = self.check_failures.values().next()?;
+        let problem = heki_env::Explain::explain(error);
+        Some(problem.locate(self.env.config_file.as_deref()))
     }
 
     /// The summary of the file at `path` in the index.
@@ -1376,27 +1384,27 @@ impl Workspace {
         let unit = parsed.unit();
         self.judge_shared(std::slice::from_ref(&unit), texts);
         let extras = self.check_extras(texts);
-        let (mut diags, reads) = self.decls.completed().record(|| {
-            let checked = check_project(
+        let (checked, reads) = self.decls.completed().record(|| {
+            let mut diags = check_project(
                 std::slice::from_ref(&unit),
                 &self.env.cfg,
                 &self.env.kb,
                 &self.index,
                 &self.selection,
                 &extras,
-            );
-            let mut diags = checked.unwrap_or_else(|e| {
-                let _ = self.check_failure.set(e);
-                Vec::new()
-            });
+            )?;
             let run = RulesRun {
                 selection: &self.selection,
                 snapshot: self.snapshot.is_some(),
                 lint: &self.env.cfg.lint,
             };
             retain_unsuppressed(&mut diags, [parsed], &run);
-            diags
+            Ok(diags)
         });
+        let (mut diags, failure) = match checked {
+            Ok(diags) => (diags, None),
+            Err(e) => (Vec::new(), Some(e)),
+        };
         // A withheld report counts: an edit to its call chain can make it exact.
         let chains = diags
             .iter()
@@ -1422,6 +1430,7 @@ impl Workspace {
             examples,
             withheld,
             shown,
+            failure,
         }
     }
 
@@ -1435,6 +1444,7 @@ impl Workspace {
             examples,
             withheld,
             shown,
+            failure,
         } = checked;
         if chains {
             self.chain_reports.insert(path.to_path_buf());
@@ -1455,6 +1465,11 @@ impl Workspace {
         }
         self.shown.insert(path.to_path_buf(), shown);
         self.check_reads.insert(path.to_path_buf(), reads);
+        if let Some(e) = failure {
+            self.check_failures.insert(path.to_path_buf(), e);
+        } else {
+            self.check_failures.remove(path);
+        }
         (diags, withheld)
     }
 
@@ -1807,7 +1822,7 @@ impl Workspace {
         deep_copy_files(&self.index)
     }
 
-    /// Record the files `IMP101`, `IMP102`, `IMP301`, and `IMP302` report in against the current
+    /// Record the files `IMP101`, `IMP102`, and `IMP302` report in against the current
     /// index. Their reports read the imports of every module: when some file's imports changed
     /// (`imports_changed`), or those files did, the files reporting before and after need a new
     /// check, and are returned.
@@ -2527,6 +2542,7 @@ impl Workspace {
         self.example_reports.remove(path);
         self.withheld.remove(path);
         self.check_reads.remove(path);
+        self.check_failures.remove(path);
         self.unknown_reads.remove(path);
         let named_examples = self.files.get(path).is_some_and(|m| m.example_digest != 0);
         let module_name = match &unread {
@@ -2928,7 +2944,7 @@ mod tests {
         });
         Diagnostic {
             path: path.to_path_buf(),
-            message: "planted in the stored check".to_owned(),
+            message: "planted in the stored check".into(),
             ..template.clone()
         }
     }

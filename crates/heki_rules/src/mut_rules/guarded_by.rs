@@ -167,7 +167,7 @@ impl<'k> HeldLocks<'k> {
         let class = writer.and_then(guarded::defining_class);
         let named = |l: &LockKey| self.conditions.lock_of(cx.decls, class.as_deref(), l);
         let facts = writer.and_then(|w| cx.index.summary(w)?.guarded.as_deref());
-        let locked = facts.and_then(|g| g.locked_writes.iter().find(|w| w.span == site.span));
+        let locked = facts.and_then(|g| g.locked_writes.iter().find(|w| w.span == site.place.span));
         // A write of the method's own state goes through its `self`; a write through another
         // object (a typed parameter) holds the locks held there, and the change a helper makes
         // to an object it is handed holds the locks of the call handing it.
@@ -179,10 +179,10 @@ impl<'k> HeldLocks<'k> {
             None => {
                 let at_write = (facts.into_iter())
                     .flat_map(|g| &g.locked_field_writes)
-                    .filter(|w| w.span == site.span)
+                    .filter(|w| w.span == site.place.span)
                     .flat_map(|w| w.locks.iter().map(named));
                 let at_call = (writer.into_iter())
-                    .flat_map(|w| self.at(w, site.span))
+                    .flat_map(|w| self.at(w, site.place.span))
                     .flat_map(|c| c.locks.iter().cloned());
                 (false, at_write.chain(at_call).collect())
             }

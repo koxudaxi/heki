@@ -339,10 +339,10 @@ pub fn resolve_line(unit: &ModuleUnit<'_>, line: u32) -> FuncKey {
 
 /// The first and last line of a function's definition, decorators included.
 fn lines_of(unit: &ModuleUnit<'_>, f: &IrFunction) -> (u32, u32) {
+    let lines = unit.placing_lines();
     (
-        unit.lines.line(f.span.start),
-        unit.lines
-            .line(f.span.end.saturating_sub(1).max(f.span.start)),
+        lines.line(f.span.start),
+        lines.line(f.span.end.saturating_sub(1).max(f.span.start)),
     )
 }
 
@@ -1598,7 +1598,7 @@ fn effects(b: &Builder<'_, '_>, s: &EffectSummary, params: &[String]) -> Vec<Eff
 
 /// The write statement a typed write site stands for: its span in the function that writes.
 fn write_of(t: &TypedFieldWriteSite) -> (Span, Option<&str>) {
-    (t.span, t.via_chain.last().map(|h| h.callee.as_str()))
+    (t.place.span, t.via_chain.last().map(|h| h.callee.as_str()))
 }
 
 fn changes(

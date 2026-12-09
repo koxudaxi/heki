@@ -186,6 +186,9 @@ struct Folder {
     included: Vec<PathBuf>,
     /// Files to re-analyze on the next save.
     pending: BTreeSet<PathBuf>,
+    /// The error the checks of the loaded workspace fail on, as last logged
+    /// ([`State::show_failures`]): while they fail, the folder shows no diagnostics.
+    failed: Option<heki_env::Problem>,
 }
 
 impl Folder {
@@ -198,6 +201,7 @@ impl Folder {
             baseline: None,
             included: Vec::new(),
             pending: BTreeSet::new(),
+            failed: None,
         }
     }
 
@@ -295,6 +299,14 @@ impl State {
         self.docs.keys().chain(self.diags.keys())
     }
 
+    /// The files of [`Self::shown_files`] that show the diagnostics of folder `i` ([`owner`]).
+    fn shown_in(&self, i: usize) -> BTreeSet<PathBuf> {
+        (self.shown_files())
+            .filter(|p| owner(&self.folders, p) == Some(i))
+            .cloned()
+            .collect()
+    }
+
     /// Index every folder.
     fn load_all(&mut self) -> (Vec<Publish>, Vec<String>, Option<usize>) {
         let (mut pubs, mut errors, mut indexed) = (Vec::new(), Vec::new(), None);
@@ -313,10 +325,7 @@ impl State {
     /// that entered its project (as a created file's are). Returns the number of indexed files
     /// (`None`: the configuration is invalid; nothing in the folder is analyzed).
     fn load(&mut self, i: usize) -> (Vec<Publish>, Vec<String>, Option<usize>) {
-        let shown_before: BTreeSet<PathBuf> = (self.shown_files())
-            .filter(|p| owner(&self.folders, p) == Some(i))
-            .cloned()
-            .collect();
+        let shown_before = self.shown_in(i);
         let indexed_before: Option<BTreeSet<PathBuf>> =
             (self.folders[i].workspace.as_ref()).map(|ws| ws.indexed().cloned().collect());
         let overrides: FxHashMap<PathBuf, String> = self
@@ -378,14 +387,8 @@ impl State {
             }
             Err(e) => {
                 folder.baseline = e.baseline_path();
-                // What `heki check` prints for the same configuration.
                 let problem = e.explain().locate(opts.config_file().as_deref());
-                let text = heki_diagnostics::render_problem(
-                    &problem,
-                    &heki_diagnostics::Stylesheet::plain(),
-                    &heki_diagnostics::file_line,
-                );
-                (None, vec![text.trim_end().to_owned()], Vec::new())
+                (None, vec![logged(&problem)], Vec::new())
             }
         };
         let indexed = workspace.as_ref().map(|ws| ws.stats().indexed_files);
@@ -397,6 +400,8 @@ impl State {
             _ => Vec::new(),
         };
         self.folders[i].workspace = workspace;
+        // A reload logs the error its checks fail on again, as a failed load logs its own.
+        self.folders[i].failed = None;
         let mut files = shown_before;
         files.extend(entered);
         let reported: Vec<PathBuf> = (reported.into_iter())
@@ -428,6 +433,53 @@ impl State {
             pubs.extend(publish(&mut self.diags, &self.docs, &texts, &p, diags));
         }
         pubs
+    }
+
+    /// `pubs` and `errors` of an analysis, with what the checks that fail on a rule option change
+    /// in them ([`Workspace::check_failure`]). A folder whose checks fail shows no diagnostics,
+    /// and logs the error when it starts or changes, as a configuration that fails to load does:
+    /// `heki check` fails with the error and reports nothing. A folder whose checks pass again
+    /// publishes what its files show.
+    fn show_failures(
+        &mut self,
+        (mut pubs, mut errors): (Vec<Publish>, Vec<String>),
+    ) -> (Vec<Publish>, Vec<String>) {
+        for i in 0..self.folders.len() {
+            let failure = (self.folders[i].workspace.as_ref()).and_then(Workspace::check_failure);
+            let before = std::mem::replace(&mut self.folders[i].failed, failure.clone());
+            let Some(failure) = failure else {
+                if before.is_some() {
+                    let files = self.shown_in(i);
+                    pubs.extend(self.republish(files));
+                }
+                continue;
+            };
+            if before.as_ref() != Some(&failure) {
+                errors.push(logged(&failure));
+            }
+            // What the analysis publishes in the folder shows nothing, and once the checks start
+            // failing, neither does what its files showed before.
+            for p in (pubs.iter_mut()).filter(|p| owner(&self.folders, &p.path) == Some(i)) {
+                p.diagnostics.clear();
+                if let Some(published) = self.diags.get_mut(&p.path) {
+                    published.diags.clear();
+                }
+            }
+            if before.is_none() {
+                let read = run_reader(&self.docs, &self.deleted);
+                let texts = RunTexts::new(&read);
+                for path in self.shown_in(i) {
+                    pubs.extend(publish(
+                        &mut self.diags,
+                        &self.docs,
+                        &texts,
+                        &path,
+                        Vec::new(),
+                    ));
+                }
+            }
+        }
+        (pubs, errors)
     }
 
     /// Re-analyze one document (or saved file) in every folder whose project has it, and queue
@@ -779,6 +831,16 @@ fn source_of(docs: &FxHashMap<PathBuf, Doc>, deleted: &FxHashSet<PathBuf>, path:
     }
 }
 
+/// What the server logs for `problem`: what `heki check` prints for it.
+fn logged(problem: &heki_env::Problem) -> String {
+    let text = heki_diagnostics::render_problem(
+        problem,
+        &heki_diagnostics::Stylesheet::plain(),
+        &heki_diagnostics::file_line,
+    );
+    text.trim_end().to_owned()
+}
+
 /// The report of `path` that `ws` shows when `source` is not text in its encoding
 /// ([`Workspace::file_report`]); none for a file with a text, one that cannot be read, or one
 /// that is gone.
@@ -1036,6 +1098,20 @@ impl Backend {
         (out, gate)
     }
 
+    /// [`Self::blocking`] for an analysis `f` that publishes, with what the checks that fail on
+    /// a rule option change in it ([`State::show_failures`]).
+    async fn publishing<'w>(
+        work: &'w Work,
+        state: &Arc<Mutex<State>>,
+        f: impl FnOnce(&mut State) -> (Vec<Publish>, Vec<String>) + Send + 'static,
+    ) -> ((Vec<Publish>, Vec<String>), tokio::sync::MutexGuard<'w, ()>) {
+        Self::blocking(work, state, move |st| {
+            let out = f(st);
+            st.show_failures(out)
+        })
+        .await
+    }
+
     /// `heki/stats`: engine counters plus whether the index is ready, how many documents are
     /// open (a client can tell when an earlier `didOpen` has been applied), and the work in
     /// flight (see [`Activity`]).
@@ -1144,8 +1220,12 @@ impl LanguageServer for Backend {
             });
         }
         let started = Instant::now();
-        let ((pubs, errors, indexed), gate) =
-            Self::blocking(&work, &self.state, State::load_all).await;
+        let ((pubs, errors, indexed), gate) = Self::blocking(&work, &self.state, |st| {
+            let (pubs, errors, indexed) = st.load_all();
+            let (pubs, errors) = st.show_failures((pubs, errors));
+            (pubs, errors, indexed)
+        })
+        .await;
         if let Some(n) = indexed {
             self.client
                 .log_message(
@@ -1181,7 +1261,7 @@ impl LanguageServer for Backend {
                 version: params.text_document.version,
             },
         );
-        let ((pubs, errors), gate) = Self::blocking(&work, &self.state, move |st| {
+        let ((pubs, errors), gate) = Self::publishing(&work, &self.state, move |st| {
             let text = st.docs.get(&path).map(|d| d.text.clone());
             let p = text.and_then(|text| st.reanalyze(&path, &text));
             (p.into_iter().collect(), Vec::new())
@@ -1215,7 +1295,7 @@ impl LanguageServer for Backend {
         let client = self.client.clone();
         tokio::spawn(async move {
             tokio::time::sleep(DEBOUNCE).await;
-            let ((pubs, errors), gate) = Self::blocking(&work, &state, move |st| {
+            let ((pubs, errors), gate) = Self::publishing(&work, &state, move |st| {
                 if st.generation.get(&path) != Some(&generation) {
                     return (Vec::new(), Vec::new());
                 }
@@ -1244,13 +1324,13 @@ impl LanguageServer for Backend {
             }
         }
         let ((pubs, errors), gate) =
-            Self::blocking(&work, &self.state, move |st| st.saved(&path)).await;
+            Self::publishing(&work, &self.state, move |st| st.saved(&path)).await;
         Self::send(&work, &self.client, gate, pubs, errors).await;
     }
 
     async fn did_change_watched_files(&self, params: DidChangeWatchedFilesParams) {
         let work = Work::start(&self.activity);
-        let ((pubs, errors), gate) = Self::blocking(&work, &self.state, move |st| {
+        let ((pubs, errors), gate) = Self::publishing(&work, &self.state, move |st| {
             st.files_changed(params.changes)
         })
         .await;
@@ -1262,7 +1342,7 @@ impl LanguageServer for Backend {
         let work = Work::start(&self.activity);
         let added = folder_paths(params.event.added);
         let removed = folder_paths(params.event.removed);
-        let ((pubs, errors), gate) = Self::blocking(&work, &self.state, move |st| {
+        let ((pubs, errors), gate) = Self::publishing(&work, &self.state, move |st| {
             st.folders_changed(added, &removed)
         })
         .await;
@@ -1277,7 +1357,7 @@ impl LanguageServer for Backend {
         };
         let was_open = lock(&self.state).docs.remove(&path).is_some();
         let uri = params.text_document.uri;
-        let ((pubs, errors), gate) = Self::blocking(&work, &self.state, move |st| {
+        let ((pubs, errors), gate) = Self::publishing(&work, &self.state, move |st| {
             st.closed(&path, uri, was_open)
         })
         .await;

@@ -25,7 +25,7 @@ fn analyze_with(src: &str, disabled: &[ObligationKind]) -> Vec<OptCandidate> {
     let ir = ir_of(src);
     analyze_module(
         &ir,
-        src,
+        (Path::new("m.py"), src),
         &kb,
         &AnalysisOptions {
             project_patches_builtins: false,
@@ -198,7 +198,7 @@ fn seven_counterexamples_are_blocked_or_disproved() {
     let ObligationStatus::Blocked { blocker } = status(s9b, K::ExactType) else {
         unreachable!()
     };
-    assert!(blocker.contains("WeirdList"), "{blocker}");
+    assert!(blocker.contains("WeirdList"), "{}", blocker.as_str());
     // Neither the further unsafe shapes nor the naive rewrites get a safe candidate.
     for c in &cands {
         if c.function.starts_with("neg_") || c.function.starts_with("naive_") {
@@ -230,11 +230,11 @@ fn stripping_each_obligation_lets_its_counterexample_through() {
                     .counterexample()
                     .or_else(|| c.verdict.blocker())
                     .unwrap_or_else(|| panic!("{f}: {c:#?}"));
-                assert_eq!(failing.kind, kind, "{f}: {}", failing.describe());
+                assert_eq!(failing.kind, kind, "{f}: {}", failing.describe().as_str());
                 assert!(
                     failing.describe().starts_with(&format!("{kind}(")),
                     "{}",
-                    failing.describe()
+                    failing.describe().as_str()
                 );
             }
             let cs = of(&stripped, f);
@@ -251,7 +251,7 @@ fn stripping_each_obligation_lets_its_counterexample_through() {
                     ob.describe()
                         .ends_with(": disabled for an obligation-stripping test"),
                     "{}",
-                    ob.describe()
+                    ob.describe().as_str()
                 );
             }
         }
@@ -277,7 +277,7 @@ fn stripping_set_order_unobserved_lets_the_reordering_fix_through() {
             failing.kind,
             K::SetOrderUnobserved,
             "{}",
-            failing.describe()
+            failing.describe().as_str()
         );
     }
     let stripped = analyze_with(FOUND, &[K::SetOrderUnobserved]);
@@ -710,7 +710,7 @@ fn a_live_old_value_of_the_accumulator_disproves_exclusive_access() {
     let src = "def f(items):\n    x = []\n    for i in items:\n        x = x + [i]\n    return x\n";
     let kb = EffectiveSoundnessKb::load_builtin(PythonVersion::PY315).unwrap();
     let opts = AnalysisOptions::default();
-    assert!(analyze_module(&ir_of(src), src, &kb, &opts)[0].is_safe());
+    assert!(analyze_module(&ir_of(src), (Path::new("m.py"), src), &kb, &opts)[0].is_safe());
     let mut ir = ir_of(src);
     let f = ir.functions.iter_mut().find(|f| f.name == "f").unwrap();
     let (b, i, old) = f
@@ -743,7 +743,7 @@ fn a_live_old_value_of_the_accumulator_disproves_exclusive_access() {
             span: Span { start: 0, end: 0 },
         },
     );
-    let c = &analyze_module(&ir, src, &kb, &opts)[0];
+    let c = &analyze_module(&ir, (Path::new("m.py"), src), &kb, &opts)[0];
     assert_eq!(c.verdict.tier, SafetyTier::Disproved, "{:#?}", c.verdict);
     assert_eq!(
         status(c, K::ExclusiveAccessAtWrite),

@@ -976,7 +976,7 @@ pub fn opt_in_facts(selection: &RuleSelection) -> OptInFacts {
         // `EFF124` reads the module globals among the effects around raises.
         shared_state: selection.is_enabled("EFF124"),
         blind_spots: false,
-        imports: ["IMP101", "IMP102", "IMP104", "IMP301", "IMP302"]
+        imports: ["IMP101", "IMP102", "IMP104", "IMP302"]
             .iter()
             .any(|code| selection.is_enabled(code)),
         only_read: false,
@@ -986,6 +986,7 @@ pub fn opt_in_facts(selection: &RuleSelection) -> OptInFacts {
         raises: selection.is_enabled("EFF121") || selection.is_enabled("EFF124"),
         raise_effects: selection.is_enabled("EFF124"),
         slot_classes: false,
+        environment: false,
     }
 }
 
@@ -1018,10 +1019,11 @@ pub fn import_facts(selection: &RuleSelection) -> OptInFacts {
 
 /// [`opt_in_facts`] with the facts `heki recommend` reads besides the rules: the calls heki is
 /// blind to ([`crate::blind_spots`]), the parameters functions only read with what their
-/// read-only annotation needs ([`crate::recommend::types`]), and the classes owning the code of
-/// their `class` statements, which the trials of the contract candidates judge accesses in.
-/// Neither `heki check` nor the language server computes the blind spots and the annotation
-/// facts.
+/// read-only annotation needs ([`crate::recommend::types`]), the classes owning the code of
+/// their `class` statements, which the trials of the contract candidates judge accesses in, and
+/// the reads of the environment, which the boundaries forbidding them are drawn from
+/// ([`crate::census::ModuleUse::environment`]). Neither `heki check` nor the language server
+/// computes the blind spots, the annotation facts, and the environment reads no contract names.
 pub fn recommend_facts(selection: &RuleSelection) -> OptInFacts {
     OptInFacts {
         blind_spots: true,
@@ -1029,6 +1031,7 @@ pub fn recommend_facts(selection: &RuleSelection) -> OptInFacts {
         suggestions: true,
         class_owners: true,
         slot_classes: true,
+        environment: true,
         ..opt_in_facts(selection)
     }
 }
@@ -1040,6 +1043,30 @@ pub(crate) struct Declared {
     read_targets: TargetsByClass,
     /// The scopes of the effect boundaries forbidding every blocking effect.
     blocking_scopes: Vec<FunctionMatcher>,
+    /// The scopes of the effect boundaries forbidding `reads-environment`.
+    environment_scopes: Vec<FunctionMatcher>,
+}
+
+/// The effects an `effect-boundaries` candidate of `heki recommend` forbids: each family is
+/// proposed apart from the other, around the code that has none of them.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub(crate) enum Wall {
+    /// Every blocking effect (`blocking`).
+    Blocking,
+    /// Reading the environment (`reads-environment`).
+    Environment,
+}
+
+impl Wall {
+    pub(crate) const ALL: [Self; 2] = [Self::Blocking, Self::Environment];
+
+    /// The `forbid` token of the family.
+    pub(crate) fn forbid(self) -> &'static str {
+        match self {
+            Self::Blocking => "blocking",
+            Self::Environment => "reads-environment",
+        }
+    }
 }
 
 /// `Class.attr` targets, looked up by the classes they cover.
@@ -1084,19 +1111,28 @@ impl Declared {
                 parse_read_targets(cx, &all_classes, &rule.targets, "read-owners", context)?;
             read_targets.extend(targets);
         }
-        let mut blocking_scopes = Vec::new();
+        let (mut blocking_scopes, mut environment_scopes) = (Vec::new(), Vec::new());
         for boundary in &config.effect_boundaries {
             let forbidden = forbidden_effects(boundary)?;
-            if BLOCKING_EFFECTS.iter().all(|e| forbidden.contains_key(e)) {
+            let blocking = BLOCKING_EFFECTS.iter().all(|e| forbidden.contains_key(e));
+            let environment = (boundary.forbid.iter()).any(|t| t == Wall::Environment.forbid());
+            if blocking || environment {
                 let overrides = Overrides::of(boundary.include_overrides, cx, &all_classes);
                 let context = "effect-boundaries.scopes";
-                blocking_scopes.extend(scope_entries(&boundary.scopes, context, overrides)?);
+                let scopes = scope_entries(&boundary.scopes, context, overrides)?;
+                if blocking {
+                    blocking_scopes.extend(scopes.iter().cloned());
+                }
+                if environment {
+                    environment_scopes.extend(scopes);
+                }
             }
         }
         Ok(Self {
             write_targets: TargetsByClass::new(write_targets),
             read_targets: TargetsByClass::new(read_targets),
             blocking_scopes,
+            environment_scopes,
         })
     }
 
@@ -1110,9 +1146,14 @@ impl Declared {
         self.read_targets.name(class, attr)
     }
 
-    /// Whether an effect boundary forbidding every blocking effect has `function` in its scopes.
-    pub(crate) fn bounds(&self, function: &FuncKey) -> bool {
-        names_function(&self.blocking_scopes, function)
+    /// Whether an effect boundary forbidding the effects of `wall` (every blocking effect, or
+    /// `reads-environment`) has `function` in its scopes.
+    pub(crate) fn bounds(&self, wall: Wall, function: &FuncKey) -> bool {
+        let scopes = match wall {
+            Wall::Blocking => &self.blocking_scopes,
+            Wall::Environment => &self.environment_scopes,
+        };
+        names_function(scopes, function)
     }
 }
 

@@ -9,6 +9,7 @@
 
 use crate::{CheckContext, ModuleUnit, SitesBySpan};
 use heki_ast::Span;
+use heki_ast::text;
 use heki_diagnostics::Diagnostic;
 use heki_effect::consumption::{IterFlow, Roots};
 use heki_effect::{Callee, EffectSummary, Facts, SiteRole};
@@ -176,17 +177,17 @@ fn report(
             let Some(name) = name_of(f, flow, *s).filter(|_| !inner) else {
                 continue;
             };
-            let line = |span: Span| unit.lines.line_col(span.start).0;
+            let line = |span: Span| cx.line(&unit.input.path, span);
             let how = match why {
-                Prior::Before(span) => format!("already consumed at line {}", line(*span)),
+                Prior::Before(span) => text!["already consumed at line ", line(*span)],
                 // The header evaluates the loop's target or condition on the loop's own line;
                 // `while flag:` over a local evaluates nothing there.
                 Prior::Loop(header) => match f.block(*header).insts.first() {
-                    Some(i) => format!(
-                        "consumed by the previous iteration of the loop at line {}",
+                    Some(i) => text![
+                        "consumed by the previous iteration of the loop at line ",
                         line(i.span)
-                    ),
-                    None => "consumed by the previous iteration of its loop".to_owned(),
+                    ],
+                    None => "consumed by the previous iteration of its loop".into(),
                 },
             };
             cx.emit(
@@ -196,7 +197,11 @@ fn report(
                 c2.span,
                 &qualname,
                 name.clone(),
-                format!("`{name}` is a single-pass iterator {how}, so this pass sees no items"),
+                text![
+                    format!("`{name}` is a single-pass iterator "),
+                    how,
+                    ", so this pass sees no items"
+                ],
                 Some(
                     "build a `list` once to iterate it more than once, or create a new iterator for each pass"
                         .to_owned(),
