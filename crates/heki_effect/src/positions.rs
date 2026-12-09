@@ -132,11 +132,8 @@ impl<'f> Relocating<'f> {
 pub fn places<T: Serialize + ?Sized>(value: &T, root: &Path) -> Option<Vec<Span>> {
     let mut writer = Writer::new(None, Some(root));
     value.serialize(&mut writer).ok()?;
-    let own = (writer.toks.into_iter()).filter_map(|tok| match tok {
-        Tok::Span(p) => Some(p.span),
-        _ => None,
-    });
-    Some(own.collect())
+    let own = writer.toks.iter().filter_map(Tok::place);
+    Some(own.map(|place| place.span).collect())
 }
 
 /// `value`, a fact of the file at `root`, with the places it holds in `file` moved as
@@ -192,6 +189,16 @@ pub(crate) enum Tok {
     Str(Box<str>),
     Bytes(Box<[u8]>),
     Span(Placed),
+}
+
+impl Tok {
+    /// The place the token is, when it is a span.
+    fn place(&self) -> Option<Placed> {
+        match self {
+            Tok::Span(place) => Some(*place),
+            _ => None,
+        }
+    }
 }
 
 /// A [`Span`] token, with the struct it was written in (which tells its file). Tokens compare
@@ -343,7 +350,7 @@ impl<'m> Writer<'m> {
         });
         let mut kept = from;
         for i in from..self.toks.len() {
-            let Tok::Span(mut place) = self.toks[i] else {
+            let Some(mut place) = self.toks[i].place() else {
                 continue;
             };
             if let Some((frame, to)) = settled
