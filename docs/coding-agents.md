@@ -371,9 +371,11 @@ Before approving a pull request that adds or changes contracts:
    [`lint.inline-suppressions`](configuration.md#denying-inline-suppressions) denying them, a new
    comment fails the run, and a wider `allow` table in `heki.toml` is part of the change to review.
    A comment that replaces a recorded one with the same text in the same function still passes
-   the baseline, so compare the `heki check --report-suppressed <PATH>` file of the pull request
-   with the base branch's as well
-   ([Auditing inline suppressions](adoption.md#auditing-inline-suppressions)).
+   the baseline. Compare the `heki check --report-suppressed <PATH>` file of the pull request
+   with the base branch's for the heki reports such a comment hides
+   ([Auditing inline suppressions](adoption.md#auditing-inline-suppressions)), and read the diff
+   for another tool's comment that moved, such as a `# type: ignore[import-untyped]` on another
+   statement: what it hides is no heki report, so the file does not show it.
 
 ### A Stop hook for Claude Code
 
@@ -386,6 +388,7 @@ Claude Code is already continuing because of a stop hook. The script stops block
 
 ```sh
 #!/bin/sh
+cd "${CLAUDE_PROJECT_DIR}" || exit 0
 input=$(cat)
 case $input in
   *'"stop_hook_active":true'* | *'"stop_hook_active": true'*) exit 0 ;;
@@ -398,12 +401,15 @@ exit 2
 ```
 
 Save it as `.claude/hooks/heki-stop.sh`, make it executable with `chmod +x .claude/hooks/heki-stop.sh`, and
-register it in `.claude/settings.json`:
+register it in `.claude/settings.json`.
+Claude Code runs a hook in the session's current directory, which is a subdirectory after the agent has run
+`cd`. The registration and the script therefore both go through `CLAUDE_PROJECT_DIR`, the project root, so that
+the hook is found and `heki check` runs on the whole project:
 
 ```json
 {
   "hooks": {
-    "Stop": [{ "hooks": [{ "type": "command", "command": ".claude/hooks/heki-stop.sh" }] }]
+    "Stop": [{ "hooks": [{ "type": "command", "command": "\"${CLAUDE_PROJECT_DIR}\"/.claude/hooks/heki-stop.sh" }] }]
   }
 }
 ```
