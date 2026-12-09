@@ -630,11 +630,11 @@ def loaded(raw) -> object:
 
 /// A glob target on a class `__init__` gives names computed at run time matches on an object of
 /// unknown class only the names the class has: `_seen`, which `__init__` sets. Another name
-/// (`_debug`, `_other`) is one only data gives an instance, so an access of it is reported only
-/// where a path of project callers binds the object to an instance: the read in `peek`, which
-/// `run` hands a `Options`, and no access in a function without such a caller (`peek_other`, also
-/// through `forward`), or one handed an object of unknown class (`loaded`). Writes of such a name
-/// are `MUT201`'s at a caller binding an instance; the class's own computed name written on an
+/// (`_debug`, `_other`) is one only data gives an instance, so a read of it is reported only where
+/// a path of project callers binds the object to an instance: the read in `peek`, which `run`
+/// hands an `Options`. A read in a function without such a caller (`peek_other`, also through
+/// `forward`), or handed an object of unknown class (`loaded`), is not. A write of such a name is
+/// `MUT201`'s at a caller binding an instance, and a name computed at run time written on an
 /// `Options` stays reported. With `unlisted-attributes = "report"`, a write of a name the class
 /// does not have is a new attribute, as on any class.
 #[test]
