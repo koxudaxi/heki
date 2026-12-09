@@ -1036,6 +1036,10 @@ fn merge_duplicate(into: &mut EffectSummary, other: EffectSummary, func: &FuncKe
         let into = into.retyped_param_changes.get_or_insert_with(Box::default);
         into.entry(i).or_default().extend(spans);
     }
+    for (i, spans) in other.narrowed_param_changes.into_iter().flat_map(|c| *c) {
+        let into = into.narrowed_param_changes.get_or_insert_with(Box::default);
+        into.entry(i).or_default().extend(spans);
+    }
     for (i, slots) in other.inplace_param_slots {
         into.inplace_param_slots.entry(i).or_default().extend(slots);
     }
@@ -9508,6 +9512,23 @@ impl<'a> Extractor<'a> {
         runs
     }
 
+    /// Whether `method` changes in place the value `var` holds in the block being read: a builtin
+    /// container's own method or item store does, and so does one of every class a type test of
+    /// several leaves (`isinstance(items, (list, deque))`). Another class's may not (a `Sequence`
+    /// whose `append` returns a new one, or, under R2, a project subclass of the builtin whose
+    /// `reverse` does nothing).
+    fn builtin_change(&mut self, var: VarId, method: &str, by_name: bool) -> bool {
+        let classes: Vec<String> = match self.val(var) {
+            Some(Val::Inst(class, _)) => vec![class.clone()],
+            Some(Val::Union(members)) => members.to_vec(),
+            _ => return false,
+        };
+        classes.into_iter().all(|class| {
+            BUILTIN_CONTAINERS.contains(&class.as_str())
+                && self.builtin_method_runs(class, method, by_name)
+        })
+    }
+
     /// In-place mutation of the container held in `var` (mutator method or subscript write) by
     /// `method` (`append`, `__setitem__`, `__iadd__`, ...), looked up `by_name` (a method call)
     /// or called implicitly (an item store, an augmented assignment): `const_key` is a literal
@@ -9537,25 +9558,26 @@ impl<'a> Extractor<'a> {
         }
         match self.param_alias.get(&var).cloned() {
             Some((i, None)) => {
-                // A builtin container's own method or item store changes it in place; another
-                // class's may not (a `Sequence` whose `append` returns a new one, or, under R2, a
-                // project subclass of the builtin whose `reverse` does nothing).
-                let class = match self.val(var) {
-                    Some(Val::Inst(class, _)) if BUILTIN_CONTAINERS.contains(&class.as_str()) => {
-                        Some(class.clone())
-                    }
-                    _ => None,
-                };
-                let builtin =
-                    class.is_some_and(|class| self.builtin_method_runs(class, method, by_name));
-                if builtin {
+                if self.builtin_change(var, method, by_name) {
                     self.summary
                         .param_inplace_sites
                         .entry(i)
                         .or_default()
                         .insert(span);
-                    if self.retyped.contains(&var) && self.readonly_param(i) {
-                        let changes = self.summary.retyped_param_changes.get_or_insert_default();
+                    // A type checker sees no read-only type at the change when a call handed the
+                    // value back retyped, or when a type test narrowed it: the type checker
+                    // narrows it as well, to the mutable class tested.
+                    let unchecked = if !self.readonly_param(i) {
+                        None
+                    } else if self.retyped.contains(&var) {
+                        Some(&mut self.summary.retyped_param_changes)
+                    } else if matches!(self.narrowed.get(self.pos.0, var), Some(Some(_))) {
+                        Some(&mut self.summary.narrowed_param_changes)
+                    } else {
+                        None
+                    };
+                    if let Some(changes) = unchecked {
+                        let changes = changes.get_or_insert_default();
                         changes.entry(i).or_default().insert(span);
                     }
                 }

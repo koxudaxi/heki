@@ -8953,6 +8953,27 @@ fn steps_mut110() -> Vec<Step> {
             "def put(table, key):",
             "def put(table: dict[str, int], key: str) -> None:",
         );
+    let helpers_readonly = format!(
+        "from collections.abc import Mapping, Sequence\n\n\n{}",
+        RO_HELPERS_MUTATING
+            .replace(
+                "def push(items, x):",
+                "def push(items: Sequence[int], x: int) -> None:",
+            )
+            .replace(
+                "def put(table, key):",
+                "def put(table: Mapping[str, int], key: str) -> None:",
+            )
+    );
+    let helpers_narrowed = helpers_readonly
+        .replace(
+            "    items.append(x)\n",
+            "    if isinstance(items, list):\n        items.append(x)\n",
+        )
+        .replace(
+            "    table[key] = 1\n",
+            "    if isinstance(table, dict):\n        table[key] = 1\n",
+        );
     let low = |body: &str| RO_LOW.replace("    return sorted(values)\n", body);
     let low_resetting = low("    _reset(values)\n    values[-1] = 0\n");
     let mid_readonly = format!(
@@ -8987,6 +9008,18 @@ fn steps_mut110() -> Vec<Step> {
             vec![Action::Save("pkg/ro/helpers.py", helpers_mutable)],
         )
         .absent(&[("pkg/ro/callers.py", "MUT110")]),
+        Step::new(
+            "the helper's parameters are annotated read-only: the type checker reports the changes",
+            vec![Action::Save("pkg/ro/helpers.py", helpers_readonly)],
+        )
+        .absent(&[("pkg/ro/callers.py", "MUT110")]),
+        // The helper's annotations stay: its summary says the changes are narrowed
+        // (`EffectSummary::narrowed_param_changes`).
+        Step::new(
+            "the read-only helper changes its parameters only under a type test, unchecked",
+            vec![Action::Save("pkg/ro/helpers.py", helpers_narrowed)],
+        )
+        .present(&[("pkg/ro/callers.py", "MUT110")]),
         Step::new(
             "the helper's parameters are unannotated again",
             vec![save("pkg/ro/helpers.py", RO_HELPERS_MUTATING)],
@@ -14746,7 +14779,7 @@ macro_rules! sessions {
 /// of `mut110` from the one that re-exports a function: the files of the steps before are back
 /// to their initial text there.
 const HELD_FUNCTIONS_SPLIT: usize = 37;
-const MUT110_SPLIT: usize = 18;
+const MUT110_SPLIT: usize = 20;
 
 fn steps_held_functions_stores() -> Vec<Step> {
     steps_before(steps_held_functions(), HELD_FUNCTIONS_SPLIT)

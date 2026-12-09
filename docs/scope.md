@@ -583,7 +583,8 @@ either, which heki does not tell from its `Meta`.
 
 - `MUT110` follows `Sequence` / `Mapping` / `AbstractSet` / `ReadOnly` parameters into the
   helpers they are handed to, any number of calls deep. A helper parameter annotated with a mutable type is left
-  to the type checker, and a container inside the argument does not count.
+  to the type checker, and so is one annotated read-only, except for a change under a type test
+  (`isinstance`), which the type checker narrows. A container inside the argument does not count.
 - `MUT108` (opt-in) follows frozen dataclasses, `NamedTuple`s, classes that a
   `dataclass_transform(frozen_default=True)` in the checked files builds, `Final` / `ReadOnly`
   attributes, and `ReadOnly` `TypedDict` keys. A subclass that declares a `ReadOnly` key or
