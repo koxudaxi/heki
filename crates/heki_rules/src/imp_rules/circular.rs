@@ -13,7 +13,7 @@ use super::{chosen_cut, cut_help, hop_text};
 use crate::{CheckContext, premises};
 use heki_diagnostics::{Certainty, Diagnostic, OpenRecord};
 use heki_effect::ProjectIndex;
-use heki_effect::code_kind::{CodeKind, is_test_module};
+use heki_effect::code_kind::is_test_module;
 use heki_effect::imports::{CircularFailure, ImportGraph, ModuleRef, Timing};
 use heki_effect::resolver::{Distribution, ProjectDecls};
 use rustc_hash::FxHashSet;
@@ -86,19 +86,14 @@ impl<'t, 'c, 'i> Tier<'t, 'c, 'i> {
                 .cx
                 .layout
                 .expect("the rules run with the project's layout");
-            let modules = 0..graph.module_count();
             if layout.modules.distribution != Distribution::Undeclared {
-                return modules
-                    .map(|m| {
-                        let name = graph.name(ModuleRef::Project(m));
-                        (self.cx.code_kind(graph.path(m), name) != CodeKind::Package)
-                            .then_some(&premises::NOT_INSTALLED_NAMES)
-                    })
+                return (super::package_modules(self.cx, graph).into_iter())
+                    .map(|packaged| (!packaged).then_some(&premises::NOT_INSTALLED_NAMES))
                     .collect();
             }
             let rel = |m: u32| self.cx.rel_path(graph.path(m));
             let spelled = graph.spelled_names(rel);
-            modules
+            (0..graph.module_count())
                 .map(|m| {
                     if is_test_module(&rel(m), &self.cx.config.test_files) {
                         Some(&premises::TEST_MODULE)
@@ -135,11 +130,9 @@ impl<'t, 'c, 'i> Tier<'t, 'c, 'i> {
                 open.push(cause);
             }
         }
-        let dynamic = *self.dynamic.get_or_init(|| {
-            let fixed = (0..self.graph.module_count()).filter(|&m| names[m as usize].is_none());
-            let budget = self.graph.budget("import_dynamic_loading");
-            // Past the budget, code of those modules may load modules dynamically.
-            (self.graph.may_load_dynamically(fixed, &budget)).open_means(true)
+        let dynamic = *(self.dynamic).get_or_init(|| {
+            let fixed: Vec<bool> = names.iter().map(Option::is_none).collect();
+            super::package_loads_dynamically(self.graph, &fixed)
         });
         if dynamic {
             open.push(&premises::MAY_LOAD_DYNAMICALLY);

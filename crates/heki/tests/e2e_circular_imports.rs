@@ -1839,6 +1839,81 @@ fn dynamic_loading_the_package_may_run_leaves_its_premise_open() {
 const OPEN_DYNAMIC: &str = "pkg/b.py:5 [No dynamic loading: dynamic-loading]";
 const EXACT_TIER: &str = "pkg/b.py:5 []";
 
+/// PEP 810 lazy imports in each form the code can take, checked on CPython 3.15. The import
+/// `pkg.a` pauses at made `lazy`, or listed in its `__lazy_modules__` for a target of 3.15, is no
+/// import of the chain, and the report goes. So does one listed for an older target: Python
+/// before 3.15 ignores the list, but the code may also run on 3.15. Every import of the package switched to a lazy one
+/// (`sys.set_lazy_imports("all")`) or a filter deciding which are, called or handed on by the
+/// package in any spelling, leaves "No dynamic loading" open: importing `pkg.a` first then
+/// works. Reading the mode leaves the claim exact, and so does a switch in a test module the
+/// package never imports, which counts as the interpreter's setting.
+#[test]
+fn lazy_imports_in_every_form_leave_no_exact_claim() {
+    let py315 = (
+        "pyproject.toml",
+        "[project]\nname = \"pkg\"\nversion = \"0\"\nrequires-python = \">=3.15\"\n",
+    );
+    let lazy_a = format!("lazy {TIER_A}");
+    let listed_a = format!("__lazy_modules__ = [\"pkg.b\"]\n{TIER_A}");
+    for (form, a) in [
+        ("the lazy keyword", &lazy_a),
+        ("__lazy_modules__", &listed_a),
+    ] {
+        let found = open_premises(&tier_project(&[py315, ("pkg/a.py", a.as_str())]));
+        assert!(found.is_empty(), "{form}: {found:?}");
+    }
+    let py310 = (
+        "pyproject.toml",
+        "[project]\nname = \"pkg\"\nversion = \"0\"\nrequires-python = \">=3.10\"\n",
+    );
+    let older = open_premises(&tier_project(&[py310, ("pkg/a.py", listed_a.as_str())]));
+    assert!(older.is_empty(), "{older:?}");
+    assert_import_system_forms(
+        &[py315],
+        &[
+            (
+                "every import switched to a lazy one",
+                "import sys\n\nsys.set_lazy_imports(\"all\")\n",
+                OPEN_DYNAMIC,
+            ),
+            (
+                "a filter of lazy imports set",
+                "import sys\n\n\ndef keep(importer, name, fromlist):\n    return True\n\n\nsys.set_lazy_imports_filter(keep)\n",
+                OPEN_DYNAMIC,
+            ),
+            (
+                "the switch imported from `sys`",
+                "from sys import set_lazy_imports\n\nset_lazy_imports(\"all\")\n",
+                OPEN_DYNAMIC,
+            ),
+            (
+                "the filter imported from `sys`, in a function",
+                "from sys import set_lazy_imports_filter\n\n\ndef install(keep):\n    set_lazy_imports_filter(keep)\n",
+                OPEN_DYNAMIC,
+            ),
+            (
+                "the switch handed on",
+                "import sys\n\n\ndef modes(register):\n    register(sys.set_lazy_imports)\n",
+                OPEN_DYNAMIC,
+            ),
+            (
+                "the mode and the filter read",
+                "import sys\n\n\ndef mode():\n    return sys.get_lazy_imports(), sys.get_lazy_imports_filter()\n",
+                EXACT_TIER,
+            ),
+        ],
+    );
+    let outside = tier_project(&[
+        py315,
+        ("tests/__init__.py", ""),
+        (
+            "tests/conftest.py",
+            "import sys\n\nsys.set_lazy_imports(\"all\")\n",
+        ),
+    ]);
+    assert_eq!(open_premises(&outside), [EXACT_TIER]);
+}
+
 /// The forms a use of the import system takes, each in a module beside the failing cycle: the
 /// ones that only read or leave imports finding the same modules keep the claim exact, the ones
 /// that hand the value on or change what imports find open the premise. `files` adds to the
