@@ -79,6 +79,15 @@ fn may_run_while_loading(timing: Answer<Timing>) -> bool {
     matches!(timing, Answer::Known(Timing::Body) | Answer::Open)
 }
 
+/// Whether the site loads the module its target certainly loads ([`Target::certain`]) whenever
+/// the module body passes it: in the body, on every path through it, not lazy.
+fn always_loads(site: &super::ImportSite, target: &Target) -> bool {
+    site.timing == Answer::Known(Timing::Body)
+        && site.unconditional
+        && !site.lazy
+        && target.certain().is_some()
+}
+
 /// Whether the site may run after the module body has passed it: in a function, or a lazy
 /// import, which loads at a read of its name, maybe in a function.
 fn may_run_later(site: &super::ImportSite) -> bool {
@@ -427,11 +436,7 @@ impl Reach<'_, '_> {
             },
             |m, out| {
                 for (j, (site, target)) in graph.sites(m).into_iter().flatten().enumerate() {
-                    if site.timing == Answer::Known(Timing::Body)
-                        && site.unconditional
-                        && !site.lazy
-                        && target.certain().is_some()
-                    {
+                    if always_loads(site, target) {
                         out.extend(graph.hops(m, j).iter().map(|hop| hop.to));
                     }
                 }
@@ -469,6 +474,12 @@ impl Reach<'_, '_> {
     }
 
     fn own(&self, m: u32) -> BitSet {
+        self.own_before(m, usize::MAX)
+    }
+
+    /// [`Self::own`] of the part of the body of `m` before its site `end`: its group, and what
+    /// that code and the sites before `end` may load.
+    fn own_before(&self, m: u32, end: usize) -> BitSet {
         let mut bits = BitSet::new();
         if let Some(g) = self.group_of[m as usize] {
             bits.insert(g as usize);
@@ -479,11 +490,12 @@ impl Reach<'_, '_> {
             bits.insert(self.code);
             return bits;
         };
-        if facts.code_before.is_some() {
+        if facts.runs_code_before(end) {
             bits.insert(self.code);
         }
         let mut loads = Vec::new();
-        for (j, (site, target)) in self.graph.sites(m).into_iter().flatten().enumerate() {
+        let sites = self.graph.sites(m).into_iter().flatten().enumerate();
+        for (j, (site, target)) in sites.take(end) {
             if !may_run_while_loading(site.timing) {
                 continue;
             }
@@ -604,6 +616,8 @@ struct GroupRun<'r, 'i> {
     late_loads: bool,
     /// [`ImportGraph::failing_imports`] of the group.
     failing: &'r FxHashMap<(u32, usize), (u32, &'r str)>,
+    /// [`Self::before_group`]'s.
+    before: Closure<u32, BitSet>,
 }
 
 impl<'r, 'i> GroupRun<'r, 'i> {
@@ -621,6 +635,7 @@ impl<'r, 'i> GroupRun<'r, 'i> {
             members,
             late_loads: reach.late_loads(group),
             failing,
+            before: Closure::new(),
         }
     }
 
@@ -660,9 +675,10 @@ impl<'r, 'i> GroupRun<'r, 'i> {
     /// Whether `w`, a module outside the group, has not loaded when the entry is imported,
     /// whatever ran before: its load imports a module of the group whenever it runs, so it has
     /// not run whole (no module of the group is imported before the entry), and it cannot be
-    /// paused at an import that leads to the entry, since every way from its imports to the
-    /// group is an import of a module body ([`Reach::of`]: none `uncounted`, none `any`, and no
-    /// function or lazy import may load the group), which would put it in the group.
+    /// paused at an import that leads to the entry, since every way from the imports it may run
+    /// before it loads a module of the group ([`Self::before_group`]) to the group is an import
+    /// of a module body (none `uncounted`, none `any`, and no function or lazy import may load
+    /// the group), which would put it in the group.
     fn not_loaded_yet(&self, w: u32) -> bool {
         let unloaded = |(may, must): (Rc<BitSet>, Rc<BitSet>)| {
             !self.late_loads
@@ -670,9 +686,58 @@ impl<'r, 'i> GroupRun<'r, 'i> {
                 && !may.contains(self.reach.uncounted)
                 && must.contains(self.group as usize)
         };
-        (self.reach.of(w).zip(self.reach.certainly(w)))
+        (self.before_group(w).zip(self.reach.certainly(w)))
             .map(unloaded)
             .open_means(false)
+    }
+
+    /// What loading `w`, a module outside the group, may load before it loads a module of the
+    /// group, as [`Reach::of`] says: what its body may load before [`Self::group_entry`], then
+    /// the parent packages that site loads before the module of the group, and the same of each
+    /// module outside the group they may load. A module paused at a later site has loaded one.
+    fn before_group(&self, w: u32) -> Answer<Rc<BitSet>> {
+        let reach = self.reach;
+        let group = self.group as usize;
+        let end = |entry: &Option<(usize, Vec<u32>)>| entry.as_ref().map_or(usize::MAX, |e| e.0);
+        // What a module that loads no module of the group may load, it may load before one.
+        let loads_group = |m| reach.of(m).map(|all| all.contains(group)).open_means(true);
+        let own = |m| match reach.of(m) {
+            Answer::Known(all) if !all.contains(group) => BitSet::clone(&all),
+            _ => reach.own_before(m, end(&self.group_entry(m))),
+        };
+        let next = |m, out: &mut Vec<u32>| {
+            if !loads_group(m) {
+                return;
+            }
+            let entry = self.group_entry(m);
+            let mut loads = Vec::new();
+            let sites = self.graph.sites(m).into_iter().flatten().enumerate();
+            for (j, (site, _)) in sites.take(end(&entry)) {
+                if may_run_while_loading(site.timing) {
+                    self.graph.may_load(m, j, reach.unseen, &mut loads);
+                }
+            }
+            out.extend(loads.into_iter().filter_map(|load| match load {
+                Load::Module(w) if !self.is_member(w) => Some(w),
+                _ => None,
+            }));
+            out.extend(entry.into_iter().flat_map(|(_, parents)| parents));
+        };
+        self.before.ask(self.budget, w, own, next)
+    }
+
+    /// The first site of the body of the module `m`, outside the group, that loads a module of
+    /// the group whenever the body passes it ([`always_loads`]), and the modules its hops enter
+    /// before that one: the parent packages Python loads first.
+    fn group_entry(&self, m: u32) -> Option<(usize, Vec<u32>)> {
+        let sites = self.graph.sites(m).into_iter().flatten().enumerate();
+        sites
+            .filter(|(_, (site, target))| always_loads(site, target))
+            .find_map(|(j, _)| {
+                let hops = self.graph.hops(m, j);
+                let enters = hops.iter().position(|hop| self.is_member(hop.to))?;
+                Some((j, hops[..enters].iter().map(|hop| hop.to).collect()))
+            })
     }
 
     /// What an import that runs here does with the module `w` it enters, in `state`.
