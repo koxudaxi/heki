@@ -631,6 +631,74 @@ fn unknown_facts_give_no_report() {
     assert_eq!(reports(&p), expected);
 }
 
+/// Arguments passed by keyword: a report names the value the caller passes, and one object
+/// passed by keyword to both calls is a shared target, as it is by position.
+const KEYWORDS: &str = r#"class ParseError(Exception):
+    pass
+
+
+def parse(text, *, into):
+    into.append(text)
+    if not text.strip():
+        raise ParseError(text)
+
+
+def load_kwonly(text, buf):
+    try:
+        parse(text, into=buf)
+    except ParseError:
+        parse(text.strip() or "empty", into=buf)
+
+
+def load_local(text):
+    buf = []
+    try:
+        parse(text, into=buf)
+    except ParseError:
+        parse(text.strip(), into=buf)
+    return buf
+
+
+class Reader:
+    def read(self, text, into=None):
+        into.append(text)
+        if not text.strip():
+            raise ParseError(text)
+
+
+def load_method(text, buf):
+    reader = Reader()
+    try:
+        reader.read(text, into=buf)
+    except ParseError:
+        reader.read(text.strip(), into=buf)
+
+
+def load_apart(text):
+    first = []
+    second = []
+    try:
+        parse(text, into=first)
+    except ParseError:
+        parse(text.strip(), into=second)
+    return second
+"#;
+
+#[test]
+fn a_shared_argument_passed_by_keyword_is_named() {
+    let p = Project::new("eff124_keywords");
+    p.write("pyproject.toml", PYPROJECT);
+    p.write("pkg/__init__.py", "");
+    p.write("pkg/kwonly.py", KEYWORDS);
+    // No report: `load_apart` (each call gets a list of its own).
+    let expected = [
+        "pkg/kwonly.py:15: This second attempt of `parse` over the same input may repeat what the call at line 13 changed before it raised `ParseError`: `buf`",
+        "pkg/kwonly.py:23: This second attempt of `parse` over the same input may repeat what the call at line 21 changed before it raised `ParseError`: `buf`",
+        "pkg/kwonly.py:39: This second attempt of `read` over the same input may repeat what the call at line 37 changed before it raised `ParseError`: `buf`",
+    ];
+    assert_eq!(reports(&p), expected);
+}
+
 #[test]
 fn the_rule_is_opt_in() {
     let p = Project::new("eff124_opt_in");

@@ -70,6 +70,22 @@ pub struct CallAt<'f> {
     pub recv: Option<VarId>,
     /// The positional arguments.
     pub args: &'f [VarId],
+    /// The keyword arguments.
+    pub kwargs: &'f [(Option<String>, VarId)],
+}
+
+impl CallAt<'_> {
+    /// The argument the call binds to the parameter at `position` of the callee (past a bound
+    /// receiver): the positional argument there, else a keyword argument for which `names_param`
+    /// holds. The calls of an attempt unpack no argument.
+    pub fn bound_argument(
+        &self,
+        position: usize,
+        names_param: impl Fn(&str) -> bool,
+    ) -> Option<VarId> {
+        crate::infer::Passed::new(self.args, self.kwargs, None)
+            .bound_argument(position, names_param)
+    }
 }
 
 /// A second attempt of a call.
@@ -714,6 +730,7 @@ fn find<'f, K: Eq + std::hash::Hash>(
                     span: inst.span,
                     recv: args.recv,
                     args: args.args,
+                    kwargs: args.kwargs,
                 };
                 calls.push((place, args, key));
             }

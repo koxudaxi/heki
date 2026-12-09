@@ -258,6 +258,15 @@ impl Pair<'_, '_, '_> {
                 );
             }
         }
+        // The argument each call binds to the callee's parameter `k`, by position or by a
+        // keyword naming it.
+        let decls = self.judge.cx.decls;
+        let bound = |call: CallAt<'_>, callee: &FuncKey, k: usize| {
+            let decl = decls.function_decl(callee);
+            call.bound_argument(k - offset, |name| {
+                decl.is_some_and(|d| d.keyword_param(name) == Some(k))
+            })
+        };
         for k in offset..64usize.min(self.bound.0.params.len()) {
             if t.params & (1u64 << k) == 0 {
                 continue;
@@ -268,12 +277,15 @@ impl Pair<'_, '_, '_> {
                     || (o1.rare().self_attr.as_deref())
                         .is_some_and(|a| o2.rare().self_attr.as_deref() == Some(a) && kept(a))
             });
-            let i = k - offset;
-            let (arg1, arg2) = (first.args.get(i).copied(), second.args.get(i).copied());
+            let arg1 = bound(first, &self.bound.0.callee, k);
+            let arg2 = bound(second, &self.bound.1.callee, k);
             let by_value = (arg1.zip(arg2)).is_some_and(|(a, b)| same(a, b));
             if by_origin || by_value {
                 let named = arg1.and_then(name);
-                out.push(named.map_or_else(|| format!("argument {}", i + 1), |n| format!("`{n}`")));
+                out.push(named.map_or_else(
+                    || format!("argument {}", k - offset + 1),
+                    |n| format!("`{n}`"),
+                ));
             }
         }
         out
