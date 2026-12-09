@@ -2385,6 +2385,166 @@ fn a_container_filled_at_keys_and_read_by_key_is_not_reported() {
     }
 }
 
+/// A value stored under a constant key of a dict or a list keeps its order when the item is read
+/// back under that key on a path from the store: a store, a display, `dict()` with a call between,
+/// `get`, a position, one branch, a tying sort in place, a return, a loop element. Silent: another
+/// key, a store at an unknown key before the read, a read at an unknown key, the item replaced by a
+/// sorted copy or sorted in place, a container handed in with a call between, a deleted item.
+const ITEMS: &str = r#"import json
+import os
+
+
+def log(msg):
+    pass
+
+
+def stored(path):
+    table = {}
+    table["items"] = os.listdir(path)
+    print(table["items"])
+
+
+def displayed(path):
+    table = {"items": os.listdir(path), "count": 0}
+    print(table["items"])
+
+
+def made_by_dict(path):
+    table = dict()
+    table["items"] = os.listdir(path)
+    log("stored")
+    print(table.get("items", []))
+
+
+def at_a_position(path):
+    slots = [None, None]
+    slots[1] = os.listdir(path)
+    print(slots[1])
+
+
+def on_one_branch(path, fresh: bool):
+    table = {"items": []}
+    if fresh:
+        table["items"] = os.listdir(path)
+    json.dump(table["items"], open("out.json", "w"))
+
+
+def tied(path):
+    table = {}
+    table["items"] = os.listdir(path)
+    table["items"].sort(key=len)
+    print(table["items"])
+
+
+def returned(path):
+    table = {"items": os.listdir(path)}
+    return table["items"]
+
+
+def shows_returned(path):
+    print(returned(path))
+
+
+def element(names: list[str]):
+    last = {}
+    for name in {n.lower() for n in names}:
+        last["name"] = name
+        print(last["name"])
+
+
+def another_key(path):
+    table = {}
+    table["items"] = os.listdir(path)
+    print(table["count"])
+
+
+def unknown_key_stored(path, key):
+    table = {}
+    table["items"] = os.listdir(path)
+    table[key] = []
+    print(table["items"])
+
+
+def unknown_key_read(path, key):
+    table = {}
+    table["items"] = os.listdir(path)
+    print(table[key])
+
+
+def replaced(path):
+    table = {}
+    table["items"] = os.listdir(path)
+    table["items"] = sorted(table["items"])
+    print(table["items"])
+
+
+def sorted_in_place(path):
+    table = {}
+    table["items"] = os.listdir(path)
+    table["items"].sort()
+    print(table["items"])
+
+
+def handed_in(table, path):
+    table["items"] = os.listdir(path)
+    log("stored")
+    print(table["items"])
+
+
+def deleted(path):
+    table = {}
+    table["items"] = os.listdir(path)
+    del table["items"]
+    table["items"] = []
+    print(table["items"])
+"#;
+
+#[test]
+fn an_order_stored_under_a_key_is_read_back_under_it() {
+    let p = Project::new("eff112_items");
+    p.write("pkg/__init__.py", "").write("pkg/items.py", ITEMS);
+    for version in ["py311", "py312"] {
+        let diags = diagnostics(
+            &p,
+            &["--extend-select", "EFF112", "--target-version", version],
+        );
+        assert_eq!(
+            found(&diags),
+            vec![
+                d("pkg/items.py", 11, "stored", "stored->builtins.print"),
+                d("pkg/items.py", 16, "displayed", "displayed->builtins.print"),
+                d(
+                    "pkg/items.py",
+                    22,
+                    "made_by_dict",
+                    "made_by_dict->builtins.print"
+                ),
+                d(
+                    "pkg/items.py",
+                    29,
+                    "at_a_position",
+                    "at_a_position->builtins.print"
+                ),
+                d(
+                    "pkg/items.py",
+                    36,
+                    "on_one_branch",
+                    "on_one_branch->json.dump"
+                ),
+                d("pkg/items.py", 42, "tied", "tied->builtins.print"),
+                d(
+                    "pkg/items.py",
+                    53,
+                    "shows_returned",
+                    "returned->builtins.print"
+                ),
+                d("pkg/items.py", 58, "element", "element->builtins.print"),
+            ],
+            "{version}"
+        );
+    }
+}
+
 /// A choice between a listing of one directory and a deeper one, sorted by the entry's name, is
 /// decided per branch: names differ among the entries of one directory, so that branch's order
 /// ends at the sort, while names may tie across the directories of `rglob` or `**`, whose order

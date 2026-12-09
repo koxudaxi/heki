@@ -17,7 +17,9 @@
 //!   the other builtins of [`KEEPING_BUILTINS`], `.items()` / `.keys()` / `.values()`, items read
 //!   by position from a sequence that may hold two, and the containers that keep the order it is
 //!   appended to or stored in (a list, a deque, a mapping, a stream; a set has an order of its
-//!   own, and a key read from a mapping before keeps its place when stored again); an element of
+//!   own, and a key read from a mapping before keeps its place when stored again), and an item
+//!   stored under a constant key of a builtin mapping or list and read back under it on a path
+//!   from the store ([`Slots`], [`LocalFlow::read_back`]). An element of
 //!   the set also passes on to what is computed from it (an attribute, an item looked up by it,
 //!   text made from it, a call's result), and text added onto what a loop has built so far holds
 //!   the elements in order. `sorted()`, `min()`, `max()` and `list.sort()` with a key telling
@@ -44,6 +46,7 @@
 //! output ([`SetOrderFacts::writes_params`]); `EFF112` reads the same resolution
 //! ([`Resolver`]).
 
+use crate::ownership::Slots;
 use crate::resolver::Callee;
 use crate::types::{Args, Elem, Ty};
 use crate::{CallHop, EffectSummary, FuncKey, SharedChain, TypeCtx, Val};
@@ -416,6 +419,8 @@ pub(crate) struct LocalInput<'f, 'c> {
     /// The types of its values with their arguments.
     pub inferred: &'c crate::infer::Inferred,
     pub callees: &'c FxHashMap<(BlockId, usize), Callee>,
+    /// What its loads of a constant key of a builtin container read, built when asked.
+    pub slots: &'c dyn Fn() -> Slots,
 }
 
 /// The kind of order a value carries in the flow: an element of the set (or a value computed
@@ -450,6 +455,9 @@ enum Step {
     To(VarId, Kind),
     /// Sorted or picked by a key that may tie two elements (the key as a report names it).
     Tie(VarId, Kind, String),
+    /// The same object, read back under another name: it keeps the order it carries and the
+    /// entries it holds.
+    Same(VarId),
     End(OrderEnd),
 }
 
@@ -466,6 +474,7 @@ pub(crate) fn local_facts(
         types,
         inferred,
         callees,
+        slots,
     } = input;
     let budget = Budget::of_function("EFF112 order flow", f);
     let mut flow = LocalFlow {
@@ -479,6 +488,8 @@ pub(crate) fn local_facts(
         sets: Closure::new(),
         elements: FxHashSet::default(),
         item_reads: std::cell::OnceCell::new(),
+        slot_input: slots,
+        slot_reads: std::cell::OnceCell::new(),
         keyed_stores: std::cell::OnceCell::new(),
         lengths: std::cell::OnceCell::new(),
         sorts: std::cell::OnceCell::new(),
@@ -626,6 +637,11 @@ struct LocalFlow<'f, 'c> {
     elements: FxHashSet<VarId>,
     /// Where the function reads an item, by the mapping's copy root and the key.
     item_reads: std::cell::OnceCell<ItemReads>,
+    /// What the function's loads of a constant key of a builtin container read ([`Slots`]).
+    slot_input: &'c dyn Fn() -> Slots,
+    /// The loads of a slot and the values stored there each reads, both ways, built when an
+    /// order reaches such a store or such a load is sorted ([`Self::read_back`]).
+    slot_reads: std::cell::OnceCell<SlotReads>,
     /// The copy roots of the containers the function stores an item into at a key that is no
     /// position ([`Self::keyed_by_stores`]).
     keyed_stores: std::cell::OnceCell<FxHashSet<VarId>>,
@@ -662,6 +678,14 @@ const PATH_KEEPING: &[&str] = &[
     "builtins.str",
     "os.fspath",
 ];
+
+/// The loads reading a slot ([`Slots`]): by load, the copy roots of the values it may read, and
+/// by stored value, the loads reading it.
+#[derive(Default)]
+struct SlotReads {
+    stored: FxHashMap<VarId, Vec<VarId>>,
+    loads: FxHashMap<VarId, Vec<VarId>>,
+}
 
 /// The lists a function sorts in place ([`LocalFlow::sorts`]).
 #[derive(Default)]
@@ -758,14 +782,20 @@ impl<'f, 'c> LocalFlow<'f, 'c> {
                         continue;
                     }
                     let root = self.shape.copy_root(*recv);
+                    // A list read back from a slot is the object stored there.
+                    let mut lists = self.read_from_slot(root);
+                    lists.push(root);
                     if let Some(ties) = self.key_ties(*recv, kwargs, false) {
-                        if self.name_keyed(kwargs) {
-                            sorts.named.insert(root);
+                        let named = self.name_keyed(kwargs);
+                        for list in lists {
+                            if named {
+                                sorts.named.insert(list);
+                            }
+                            sorts.tied.entry(list).or_insert_with(|| ties.clone());
                         }
-                        sorts.tied.entry(root).or_insert(ties);
                         continue;
                     }
-                    sorts.roots.insert(root);
+                    sorts.roots.extend(lists);
                     if let Some((obj, attr)) = self.attribute_read(root) {
                         sorts
                             .attrs
@@ -775,6 +805,17 @@ impl<'f, 'c> LocalFlow<'f, 'c> {
             }
             sorts
         })
+    }
+
+    /// The copy roots of the values the load `v` may read back from a slot ([`Self::read_back`]).
+    fn read_from_slot(&self, v: VarId) -> Vec<VarId> {
+        if !matches!(
+            self.shape.inst(v).map(|i| &i.kind),
+            Some(InstKind::SubscriptLoad { .. } | InstKind::MethodCall { .. })
+        ) {
+            return Vec::new();
+        }
+        (self.slot_reads().stored.get(&v)).map_or_else(Vec::new, Vec::clone)
     }
 
     /// Whether the function sorts the list `v` is in place: it then holds no order, wherever
@@ -1663,6 +1704,29 @@ impl<'f, 'c> LocalFlow<'f, 'c> {
         }
     }
 
+    fn slot_reads(&self) -> &SlotReads {
+        self.slot_reads.get_or_init(|| {
+            let mut reads = SlotReads::default();
+            for (load, read) in (self.slot_input)().slot_loads() {
+                for value in &read.stored {
+                    let root = self.shape.copy_root(*value);
+                    reads.stored.entry(load).or_default().push(root);
+                    reads.loads.entry(*value).or_default().push(load);
+                }
+            }
+            reads.loads.values_mut().for_each(|l| l.sort_unstable());
+            reads
+        })
+    }
+
+    /// The loads reading back `v`, a value stored at a constant key of a builtin mapping or
+    /// list, on some path from the store, as a variable's value is read where it was bound
+    /// ([`Slots`]). A load at another key, or past a store at an unknown one, reads none.
+    fn read_back(&self, v: VarId) -> impl Iterator<Item = Step> + '_ {
+        let loads = self.slot_reads().loads.get(&v);
+        (loads.into_iter().flatten()).map(|load| Step::Same(*load))
+    }
+
     /// Whether the function reads `obj[index]` on every path to the instruction at `at`: a read
     /// earlier in its block, or in a block dominating it.
     fn read_before(&self, obj: VarId, index: VarId, at: (BlockId, usize)) -> bool {
@@ -1902,6 +1966,7 @@ impl<'f, 'c> LocalFlow<'f, 'c> {
                     Step::Tie(w, k, key) => {
                         next.push((w, k, tie.or(Some(self.tie_id(&key))), false));
                     }
+                    Step::Same(w) => next.push((w, kind, tie, entries)),
                     Step::End(end) => {
                         let id = *end_ids.entry((end.clone(), tie)).or_insert_with(|| {
                             ends_of.push((end, tie));
@@ -1954,6 +2019,9 @@ impl<'f, 'c> LocalFlow<'f, 'c> {
                 // and `repr` show them in that order.
                 if let Some(template) = self.f.template_holding(*dst) {
                     out.push(Step::To(template, held));
+                }
+                if matches!(inst.kind, InstKind::DictLiteral { .. }) {
+                    out.extend(self.read_back(v));
                 }
             }
             InstKind::Format { dst, .. } | InstKind::Convert { dst, .. } => out.push(derived(*dst)),
@@ -2017,6 +2085,9 @@ impl<'f, 'c> LocalFlow<'f, 'c> {
                 key_const,
                 ..
             } if *obj != v => {
+                if *value == v {
+                    out.extend(self.read_back(v));
+                }
                 // A key read from the mapping before is in it: storing at it again keeps the
                 // mapping's order, and a value computed from the element that is the key is that
                 // key's alone.

@@ -65,6 +65,11 @@ impl Slots {
         self.reads.get(&load)
     }
 
+    /// The loads that read a slot some store reaches, with what each reads.
+    pub fn slot_loads(&self) -> impl Iterator<Item = (VarId, &SlotRead)> {
+        self.reads.iter().map(|(load, read)| (*load, read))
+    }
+
     /// The slot reads of `f`. `class_of_value` is the inferred class of a value,
     /// `made_by_function` whether the object it holds is one the function makes itself. Past the
     /// function's budget, no load reads a slot.
