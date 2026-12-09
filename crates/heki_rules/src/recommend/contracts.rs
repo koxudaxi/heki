@@ -18,7 +18,7 @@
 //! the targets it stands for did not. The first [`MAX_BLOCKS_SHOWN`] blocks of each kind are
 //! shown, and the verification run applies them.
 
-use super::block::set_keys;
+use super::block::{ProposedContract, set_keys};
 use super::{LeftOut, MAX_EXAMPLES, MAX_LISTED, RunLabel};
 use crate::census::{Accesses, AttributeUse, Census, ModuleUse};
 use crate::contracts::{Declared, Wall};
@@ -142,13 +142,15 @@ impl ContractKind {
 #[serde(rename_all = "kebab-case")]
 pub enum Confidence {
     /// The trial found nothing the contract cannot see: no access it cannot tie to a class (an
-    /// effect boundary: no scope function reaching code heki does not see), and every Python file
-    /// below the project root was analyzed.
+    /// effect boundary: no scope function reaching code heki does not see), no report of it an
+    /// inline suppression dropped, and every Python file below the project root was analyzed.
+    /// Such a contract is ready to enable as the block writes it, but a `write-owners` one
+    /// allowing no writer after construction, whose targets want a review first.
     High,
     /// The trial reports no violation, but heki may not see all the contract is about: accesses
-    /// on objects of unknown class, Python files below the project root left out, or scope
-    /// functions reaching code heki does not see. The caveats say which. An ownership entry then
-    /// sets `unresolved = "ignore"`.
+    /// on objects of unknown class, reports an inline suppression dropped, Python files below the
+    /// project root left out, or scope functions reaching code heki does not see. The caveats
+    /// say which. An ownership entry then sets `unresolved = "ignore"`.
     Medium,
 }
 
@@ -251,6 +253,10 @@ pub struct ContractAdvice {
     pub entry: serde_json::Map<String, serde_json::Value>,
     /// The lowest of its candidates'.
     pub confidence: Confidence,
+    /// The table can be enabled as the block writes it: its confidence is high, and it is not a
+    /// `write-owners` table allowing no writer after construction, whose targets want a review
+    /// first.
+    pub ready: bool,
     /// Its candidates' together.
     pub evidence: Evidence,
     /// What the contract trial reported for its candidates, each report once.
@@ -374,6 +380,63 @@ impl Entry {
         }
     }
 
+    /// The help of every report of the entry: what its contract keeps, and how a change crossing
+    /// it goes through the functions it allows instead. Coding agents follow it word for word, so
+    /// it names no way around the contract. It follows from the keys entries merge by
+    /// ([`Self::merge_key`]), so the candidates of a block have the same one.
+    fn message(&self) -> String {
+        let what = match self {
+            Self::Write(e) if e.allowed_writers.is_empty() && e.own_receiver.is_none() => {
+                "these attributes are set only while their object is constructed: pass the value \
+                 when it is constructed"
+                    .to_owned()
+            }
+            Self::Write(e) => format!(
+                "only {} change these attributes after their object is constructed: change them \
+                 there",
+                owners_named(&e.allowed_writers, e.own_receiver.as_deref())
+            ),
+            Self::Read(e) => format!(
+                "only {} read these attributes: read them there",
+                owners_named(&e.allowed_readers, e.own_receiver.as_deref())
+            ),
+            Self::Boundary(e) => Wall::of(e)
+                .map(Wall::message)
+                .unwrap_or_default()
+                .to_owned(),
+        };
+        format!("{what}, or ask a maintainer to change this contract")
+    }
+
+    /// Whether the entry can be enabled as it is once its candidates are of high confidence: all
+    /// but a `write-owners` entry allowing no writer after construction. Such an entry gathers
+    /// the attributes no code changes today, public names other code may set by design among
+    /// them, so its targets want a review first.
+    fn ready_when_high(&self) -> bool {
+        !matches!(self, Self::Write(e) if e.allowed_writers.is_empty() && e.own_receiver.is_none())
+    }
+
+    /// Set what the entry says when it is kept: its `message`, and `fail = true`, so that a
+    /// report of its contract fails `heki check` whatever the rule's tier.
+    fn set_stance(&mut self) {
+        let message = Some(self.message());
+        match self {
+            Self::Write(e) => (e.message, e.fail) = (message, Some(true)),
+            Self::Read(e) => (e.message, e.fail) = (message, Some(true)),
+            Self::Boundary(e) => (e.message, e.fail) = (message, Some(true)),
+        }
+    }
+
+    /// The table the block declares the entry in, `ready` when it can be enabled as it is.
+    fn proposed(&self, ready: bool) -> ProposedContract {
+        let kind = self.kind().key();
+        match self {
+            Self::Write(e) => ProposedContract::of(kind, e, ready),
+            Self::Read(e) => ProposedContract::of(kind, e, ready),
+            Self::Boundary(e) => ProposedContract::of(kind, e, ready),
+        }
+    }
+
     /// `unresolved = "report"` or `"ignore"` (an ownership contract).
     fn set_unresolved(&mut self, report: bool) {
         let mode = Some(if report { "report" } else { "ignore" }.to_owned());
@@ -467,6 +530,18 @@ impl Entry {
             own_receiver: own_receiver.as_deref() == Some("allow"),
         })
     }
+}
+
+/// Who an ownership entry lets access its targets after construction, as its message names
+/// them: the functions its `allowed` entries name, and methods through their own receiver.
+fn owners_named(allowed: &[heki_env::FunctionEntry], own_receiver: Option<&str>) -> String {
+    let mut who: Vec<String> = (allowed.iter())
+        .map(|a| format!("the functions of `{}`", a.text()))
+        .collect();
+    if own_receiver == Some("allow") {
+        who.push("methods through their own receiver".to_owned());
+    }
+    who.join(" and ")
 }
 
 /// The functions an ownership entry allows to access its targets after construction.
@@ -802,6 +877,7 @@ pub(super) fn generate(
         for mut candidate in candidates {
             let name = unique_name(taken, &candidate.name, &candidate.full_name);
             candidate.entry.set_name(name);
+            candidate.entry.set_stance();
             if let Some((class, attr, ancestors)) = &mut candidate.attribute {
                 *ancestors = decls.ancestors_of(class);
                 candidate.members = std::iter::once(class.clone())
@@ -1113,14 +1189,18 @@ impl Wall {
         }
     }
 
-    /// The help of every report of a proposed boundary of the family (`message`).
-    fn message(self) -> Option<&'static str> {
+    /// What a boundary of the family keeps, and how a change crossing it keeps it instead, as
+    /// the start of its `message`.
+    fn message(self) -> &'static str {
         match self {
-            Self::Blocking => None,
-            Self::Environment => Some(
-                "No function here reads the environment it runs in today: pass the value in as \
-                 an argument, or ask a maintainer to change this contract.",
-            ),
+            Self::Blocking => {
+                "no function here reaches a blocking call: await an async client or move the call \
+                 out of these modules"
+            }
+            Self::Environment => {
+                "no function here reads the environment it runs in: pass the value in as an \
+                 argument"
+            }
         }
     }
 }
@@ -1268,7 +1348,6 @@ impl<'a> Walls<'a> {
                     entry: Entry::Boundary(EffectBoundaryRule {
                         scopes: patterns,
                         forbid: vec![wall.forbid().to_owned()],
-                        message: wall.message().map(str::to_owned),
                         ..EffectBoundaryRule::default()
                     }),
                     name: name(scope),
@@ -1538,12 +1617,13 @@ fn tally(
 }
 
 /// Why a candidate or a block of `kind` may not see all it is about, each a reason it is
-/// medium: `unresolved` accesses on objects of unknown class its trial reported, `unseen` scope
-/// functions reaching code heki does not see, and the Python files below the project root left
-/// out, and how many heki could not read or parse (`unanalyzed`).
+/// medium: `unresolved` accesses on objects of unknown class its trial reported, reports of its
+/// trial an inline suppression dropped (`suppressed`), `unseen` scope functions reaching code
+/// heki does not see, and the Python files below the project root left out, and how many heki
+/// could not read or parse (`unanalyzed`).
 fn doubts(
     kind: ContractKind,
-    unresolved: usize,
+    (unresolved, suppressed): (usize, usize),
     unseen: usize,
     (left_out, unparsed): (&LeftOut, usize),
 ) -> Vec<String> {
@@ -1553,6 +1633,12 @@ fn doubts(
             "{} reports {unresolved} access(es) on objects of unknown class: heki cannot tell \
              whether they are of a target, so the entry sets unresolved = \"ignore\"",
             kind.strict_rule().unwrap_or_default()
+        ));
+    }
+    if suppressed > 0 {
+        doubts.push(format!(
+            "{suppressed} report(s) of the trial are suppressed inline, and each may be a \
+             crossing of the contract"
         ));
     }
     if unseen > 0 {
@@ -1831,7 +1917,8 @@ impl Kept<'_> {
         let kind = self.candidate.entry.kind();
         let unresolved = self.trial.reports_of(kind.strict_rule());
         let unseen = self.candidate.seen.unseen.len();
-        if !doubts(kind, unresolved, unseen, unanalyzed).is_empty() {
+        let reports = (unresolved, self.trial.suppressed);
+        if !doubts(kind, reports, unseen, unanalyzed).is_empty() {
             self.confidence = Confidence::Medium;
         }
         self.candidate
@@ -1891,8 +1978,8 @@ impl Block {
         let trial = tally(kind, &reports, shown);
         let modules = seen.modules.clone();
         seen.audience.retain(|m| !modules.contains(m));
-        let unresolved = trial.reports_of(kind.strict_rule());
-        let mut caveats = doubts(kind, unresolved, seen.unseen.len(), unanalyzed);
+        let reports = (trial.reports_of(kind.strict_rule()), trial.suppressed);
+        let mut caveats = doubts(kind, reports, seen.unseen.len(), unanalyzed);
         let confidence =
             if caveats.is_empty() && members.iter().all(|m| m.confidence == Confidence::High) {
                 Confidence::High
@@ -1919,6 +2006,12 @@ impl Block {
             classes,
             patterns: Vec::new(),
         }
+    }
+
+    /// Whether the block's table can be enabled as it is: its confidence is high, and its entry
+    /// can be ([`Entry::ready_when_high`]).
+    fn ready(&self) -> bool {
+        self.confidence == Confidence::High && self.entry.ready_when_high()
     }
 
     /// The block's name, and the name to fall back on when the configuration has a contract of
@@ -2155,23 +2248,12 @@ impl Section {
         rules.into_iter()
     }
 
-    /// The block's entries, as the block writes them.
-    pub(super) fn block_entries(
-        &self,
-    ) -> (
-        Vec<WriteOwnerRule>,
-        Vec<ReadOwnerRule>,
-        Vec<EffectBoundaryRule>,
-    ) {
-        let (mut writes, mut reads, mut boundaries) = (Vec::new(), Vec::new(), Vec::new());
-        for entry in self.entries() {
-            match entry {
-                Entry::Write(e) => writes.push(e.clone()),
-                Entry::Read(e) => reads.push(e.clone()),
-                Entry::Boundary(e) => boundaries.push(e.clone()),
-            }
-        }
-        (writes, reads, boundaries)
+    /// The block's contract tables, in its order, each marked when it is ready to enable
+    /// ([`Block::ready`]).
+    pub(super) fn proposed(&self) -> Vec<ProposedContract> {
+        (self.blocks.iter())
+            .map(|b| b.entry.proposed(b.ready()))
+            .collect()
     }
 
     /// Whether the report shows a block.
@@ -2188,6 +2270,7 @@ impl Section {
                 candidates: b.shown.len(),
                 entry: b.entry.keys(),
                 confidence: b.confidence,
+                ready: b.ready(),
                 evidence: b.seen.evidence(),
                 trial: b.trial.clone(),
                 patterns: (b.patterns.iter())

@@ -6,7 +6,7 @@
 use super::blind_spots;
 use super::contracts::{Confidence, ContractAdvice, ContractKind, MAX_BLOCKS_SHOWN};
 use super::rules;
-use super::{ISSUES_URL, RecommendReport, TextOptions};
+use super::{ISSUES_URL, RecommendReport};
 use crate::Consequence;
 use heki_diagnostics::Stylesheet;
 use std::fmt::Write as _;
@@ -17,15 +17,11 @@ const ANNOTATION_REASONS: [&str; 2] = ["unannotated-parameter", "any-value"];
 /// The takeaways, in the order the text prints them, unnumbered: what is found in the code of the
 /// project first (a bug to fix or a rule to turn on, the types to apply, the reports of more
 /// rules, a rule the code follows), then what heki cannot see, on one line.
-pub(super) fn lines(
-    report: &RecommendReport,
-    text: TextOptions,
-    styles: &Stylesheet,
-) -> Vec<String> {
+pub(super) fn lines(report: &RecommendReport, styles: &Stylesheet) -> Vec<String> {
     (safety_win(report, styles).into_iter())
         .chain(types(report, styles))
         .chain(more_rules(report, styles))
-        .chain(wall(&report.contracts, text.ask_fail))
+        .chain(wall(&report.contracts))
         .chain(blind_spot(report))
         .collect()
 }
@@ -100,10 +96,11 @@ fn safety_win(report: &RecommendReport, styles: &Stylesheet) -> Option<String> {
 }
 
 /// The block that, failing the run, guards the most code an edit can cross it from: of the
-/// blocks the report shows by default, a high one before a medium one, then the most other
+/// blocks the report shows by default, one ready to enable as it is before the others
+/// ([`ContractAdvice::ready`]), then the most other
 /// modules reading its targets, using their classes, or calling into its scopes, then the fewest
 /// targets.
-fn wall(contracts: &[ContractAdvice], ask_fail: bool) -> Option<String> {
+fn wall(contracts: &[ContractAdvice]) -> Option<String> {
     let mut shown_by_default = Vec::new();
     for kind in [
         ContractKind::WriteOwners,
@@ -116,7 +113,7 @@ fn wall(contracts: &[ContractAdvice], ask_fail: bool) -> Option<String> {
     let block = (shown_by_default.into_iter().enumerate())
         .min_by_key(|(i, c)| {
             (
-                c.confidence != Confidence::High,
+                !c.ready,
                 std::cmp::Reverse(c.evidence.audience.count),
                 c.targets.len(),
                 *i,
@@ -163,15 +160,10 @@ fn wall(contracts: &[ContractAdvice], ask_fail: bool) -> Option<String> {
         Confidence::High => "high",
         Confidence::Medium => "medium",
     };
-    let fail = if ask_fail {
-        "with fail = true makes heki check fail on"
-    } else {
-        "makes heki check fail at fail-on = \"warning\" on"
-    };
     Some(format!(
         "Keep a rule the code follows today: {crossing}. The contract \"{name}\" \
-         ({confidence} confidence, in the keys at the end) {fail} {failure} (Rules the code \
-         already follows)"
+         ({confidence} confidence, in the keys at the end) makes heki check fail on {failure} \
+         (Rules the code already follows)"
     ))
 }
 

@@ -156,8 +156,8 @@ fn reports_now_are_what_heki_check_shows_and_withholds() {
          OPT110 1). heki check --extend-select EFF101,OPT101,OPT110 shows them (Rules to turn on)\n\
          3. Keep a rule the code follows today: 3 function(s) of app.lists reach no blocking call \
          heki sees, called from 1 other module(s). The contract \"app.lists without blocking \
-         calls\" (medium confidence, in the keys at the end) with fail = true makes heki check \
-         fail on an edit that makes one reach a blocking call (Rules the code already follows)\n\
+         calls\" (medium confidence, in the keys at the end) makes heki check fail on an edit \
+         that makes one reach a blocking call (Rules the code already follows)\n\
          4. Annotate the parameters behind 1 call(s) heki cannot follow: they have no \
          annotation, or say `Any` or `object`. Naming the class lets heki check what the calls \
          do (Code heki cannot see into)\n\
@@ -198,10 +198,11 @@ fn reports_now_are_what_heki_check_shows_and_withholds() {
          \x20 - heki check does not fail on 1 report(s) shown now: warnings. `fail-on = \
          \"warning\"` in the lint settings makes them fail it.\n\
          \x20 - the contract candidates are invariants the code keeps today, not architectural \
-         intent: adopt only the boundaries you intend to keep, give each an actionable \
-         `message`, and set `fail = true` on each kept table so that its reports fail `heki \
-         check`; consider a CODEOWNERS-protected heki.toml, and put the legacy violations of \
-         a stricter wall in a Ratchet baseline, not in an `allowed-*` list.\n\
+         intent: adopt only the boundaries you intend to keep. Each table sets a `message` that \
+         says what it keeps and how to fix a crossing, which you may reword, and `fail = true`, \
+         so that its reports fail `heki check`. Consider a CODEOWNERS-protected heki.toml, and \
+         put the legacy violations of a stricter wall in a Ratchet baseline, not in an \
+         `allowed-*` list.\n\
          \n\
          pyproject.toml: keys to add or change\n\
          \x20 [tool.heki.lint]\n\
@@ -210,7 +211,10 @@ fn reports_now_are_what_heki_check_shows_and_withholds() {
          \x20 [[tool.heki.effect-boundaries]]\n\
          \x20 name = \"app.lists without blocking calls\"\n\
          \x20 scopes = [\"app.lists:*\"]\n\
-         \x20 forbid = [\"blocking\"]\n"
+         \x20 forbid = [\"blocking\"]\n\
+         \x20 message = \"no function here reaches a blocking call: await an async client or move \
+         the call out of these modules, or ask a maintainer to change this contract\"\n\
+         \x20 fail = true\n"
     );
     let (_, _, note) = p.heki(&["check"]);
     assert!(
@@ -319,21 +323,18 @@ fn the_json_object_names_the_project_and_its_run() {
     assert_eq!(
         (&report["notes"], &report["config"], &report["config_toml"]),
         (
-            &json!(
-                [
-                    exit_notes(1, 1),
-                    vec![common::recommend_candidates_note(true)]
-                ]
-                .concat()
-            ),
+            &json!([exit_notes(1, 1), vec![common::recommend_candidates_note()]].concat()),
             &json!({"lint": {"extend-select": ["EFF101"]},
                     "effect-boundaries": [{"name": "app.lists without blocking calls",
-                                           "scopes": ["app.lists:*"], "forbid": ["blocking"]}]}),
-            &json!(
+                                           "scopes": ["app.lists:*"], "forbid": ["blocking"],
+                                           "message": common::RECOMMEND_BLOCKING_MESSAGE, "fail": true}]}),
+            &json!(format!(
                 "[tool.heki.lint]\nextend-select = [\"EFF101\"]  # adds the heuristic reports of EFF101 (on already)\n\n\
                  [[tool.heki.effect-boundaries]]\nname = \"app.lists without blocking calls\"\n\
-                 scopes = [\"app.lists:*\"]\nforbid = [\"blocking\"]\n"
-            )
+                 scopes = [\"app.lists:*\"]\nforbid = [\"blocking\"]\nmessage = \"{}\"\n\
+                 fail = true\n",
+                common::RECOMMEND_BLOCKING_MESSAGE
+            ))
         )
     );
     let (_, text, _) = p.heki(&["recommend"]);
@@ -351,9 +352,10 @@ fn the_json_object_names_the_project_and_its_run() {
     );
 }
 
-/// With `fail-on = "warning"` set, the note on the contract candidates does not ask for it.
+/// With `fail-on = "warning"` set, the tables still set `fail = true`, which keeps their reports
+/// failing the run if the setting changes, and the note on the contract candidates says the same.
 #[test]
-fn the_candidates_note_does_not_ask_for_a_fail_on_that_is_set() {
+fn the_candidates_note_and_the_tables_are_the_same_at_any_fail_on() {
     let p = shop("recommend_candidates_note_fail_on");
     p.write("heki.toml", "[lint]\nfail-on = \"warning\"\n");
     let (_, report, _) = recommend_json(&p, &[]);
@@ -362,9 +364,13 @@ fn the_candidates_note_does_not_ask_for_a_fail_on_that_is_set() {
         Some(1),
         "{report:#}"
     );
+    assert_eq!(
+        report["config"]["effect-boundaries"][0]["fail"],
+        json!(true)
+    );
     let notes = report["notes"].as_array().unwrap();
     assert!(
-        notes.contains(&json!(common::recommend_candidates_note(false))),
+        notes.contains(&json!(common::recommend_candidates_note())),
         "{notes:?}"
     );
     assert_eq!(notes.len(), 2, "{notes:?}");
@@ -505,10 +511,12 @@ fn the_configuration_file_decides_where_the_keys_go() {
     );
     let (_, out, _) = p.heki(&["recommend"]);
     assert!(
-        out.ends_with(
+        out.ends_with(&format!(
             "\nheki.toml: keys to add or change\n  [[effect-boundaries]]\n  name = \"app.lists \
-             without blocking calls\"\n  scopes = [\"app.lists:*\"]\n  forbid = [\"blocking\"]\n"
-        ),
+             without blocking calls\"\n  scopes = [\"app.lists:*\"]\n  forbid = [\"blocking\"]\n  \
+             message = \"{}\"\n  fail = true\n",
+            common::RECOMMEND_BLOCKING_MESSAGE
+        )),
         "{out}"
     );
     p.write("other.toml", "[lint]\n");
@@ -1154,8 +1162,8 @@ fn the_takeaways_come_first_one_of_each_kind() {
             "Keep a rule the code follows today: 11 function(s) of app.lists and 1 more reach no \
              blocking call heki sees, called from 1 other module(s). The contract \
              \"scopes of app without blocking calls\" (medium confidence, in the keys at the \
-             end) with fail = true makes heki check fail on an edit that makes one reach a \
-             blocking call (Rules the code already follows)",
+             end) makes heki check fail on an edit that makes one reach a blocking call (Rules \
+             the code already follows)",
             "Annotate the parameters behind 1 call(s) heki cannot follow: they have no \
              annotation, or say `Any` or `object`. Naming the class lets heki check what the \
              calls do (Code heki cannot see into)",
@@ -1180,12 +1188,9 @@ fn the_takeaways_come_first_one_of_each_kind() {
     );
     // `--all` lists more, and starts with the same takeaways.
     assert_eq!(takeaways(&p, &["--all"]), lines);
-    // At `fail-on = "warning"`, a contract's reports fail the run without `fail = true`.
+    // The table sets `fail = true`, so the line is the same at `fail-on = "warning"`.
     p.write("heki.toml", "[lint]\nfail-on = \"warning\"\n");
-    assert!(takeaways(&p, &[])[2].ends_with(
-        " makes heki check fail at fail-on = \"warning\" on an edit that makes one reach a \
-             blocking call (Rules the code already follows)"
-    ));
+    assert_eq!(takeaways(&p, &[]), lines);
 }
 
 #[test]
