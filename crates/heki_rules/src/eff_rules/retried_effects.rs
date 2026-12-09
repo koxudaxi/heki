@@ -263,7 +263,7 @@ impl Pair<'_, '_, '_> {
         let decls = self.judge.cx.decls;
         let bound = |call: CallAt<'_>, callee: &FuncKey, k: usize| {
             let decl = decls.function_decl(callee);
-            call.bound_argument(k - offset, |name| {
+            call.argument_for(k - offset, |name| {
                 decl.is_some_and(|d| d.keyword_param(name) == Some(k))
             })
         };

@@ -79,7 +79,7 @@ impl CallAt<'_> {
     /// The argument the call binds to the parameter at `position` of the callee (past a bound
     /// receiver): the positional argument there, else a keyword argument for which `names_param`
     /// holds. The calls of an attempt unpack no argument.
-    pub fn bound_argument(
+    pub fn argument_for(
         &self,
         position: usize,
         names_param: impl Fn(&str) -> bool,
