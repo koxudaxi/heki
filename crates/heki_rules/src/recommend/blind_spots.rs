@@ -23,6 +23,7 @@ use heki_effect::{
     module_name_for_path, module_precedence, module_prefix, resolve_relative_module,
 };
 use heki_env::EcosystemOverride;
+use heki_env::HekiConfig;
 use heki_env::TestFiles;
 use heki_semantic::ModuleImport;
 use rustc_hash::{FxHashMap, FxHashSet};
@@ -686,6 +687,8 @@ pub(super) struct SourceRoots {
     /// The dotted paths of the project's files below the candidate directories that imports
     /// name (`config.env` of `backend/config/env.py`).
     below: FxHashSet<String>,
+    /// The files `src` names otherwise than heki names them now.
+    pub(super) renamed: Renamed,
 }
 
 impl SourceRoots {
@@ -694,6 +697,94 @@ impl SourceRoots {
     pub fn names_project_file(&self, name: &str) -> bool {
         !self.below.is_empty() && module_prefix(name, |p| self.below.contains(p)).is_some()
     }
+}
+
+/// The files a module layout names otherwise than the layout now, each with its module name now
+/// and then, and the qualnames of what it defines ([`TreeFile::definitions`]).
+#[derive(Debug, Default)]
+pub(super) struct Renamed(Vec<RenamedFile<String>>);
+
+impl Renamed {
+    /// Whether a name the contracts of `cfg` give definitions by would name a definition of one
+    /// of the files otherwise ([`name_change`]): the contracts name it under the new layout, so
+    /// they need it.
+    pub(super) fn changes_names_of(&self, cfg: &HekiConfig) -> bool {
+        name_change(&configured_names(cfg), &self.0).is_some()
+    }
+}
+
+/// A file a module layout names otherwise: its module name now and then, and the qualnames of
+/// what it defines.
+#[derive(Debug)]
+struct RenamedFile<S> {
+    now: S,
+    then: S,
+    definitions: Vec<S>,
+}
+
+/// The files of `tree` that `prev` and `next` name apart, each with its name under `now` and
+/// under `next`.
+fn renamed_files<'n>(
+    tree: &'n [TreeFile<'_>],
+    now: &'n Names,
+    prev: &Names,
+    next: &'n Names,
+) -> Vec<RenamedFile<&'n str>> {
+    (tree.iter().enumerate())
+        .filter(|&(i, _)| prev.files[i].0 != next.files[i].0)
+        .map(|(i, f)| RenamedFile {
+            now: now.files[i].0.as_str(),
+            then: next.files[i].0.as_str(),
+            definitions: f.definitions(),
+        })
+        .collect()
+}
+
+/// A name a contract gives definitions by that names a definition of a renamed file otherwise
+/// under its new name.
+struct NameChange<'a> {
+    name: &'a ConfiguredName<'a>,
+    now: &'a str,
+    then: &'a str,
+    definition: &'a str,
+    /// It names the definition now, and would not then: else it would name one it does not name
+    /// now.
+    named_now: bool,
+}
+
+/// The first name of `configured` whose rule would name a definition of a file of `renamed`
+/// otherwise once the file is named as it is then: the rules' matchers ([`DottedPattern`]) judge
+/// its name now and its name then, the whole name and the name before what holds its last part.
+fn name_change<'a, S: AsRef<str>>(
+    configured: &'a [ConfiguredName<'a>],
+    renamed: &'a [RenamedFile<S>],
+) -> Option<NameChange<'a>> {
+    let named = |p: &DottedPattern, module: &str, q: &str| {
+        let fqn = format!("{module}.{q}");
+        (p.matches_def(&fqn, q), p.names_within(&fqn, q))
+    };
+    for c in configured {
+        for p in &c.patterns {
+            for file in renamed {
+                let (now, then) = (file.now.as_ref(), file.then.as_ref());
+                let Some((q, was)) = (file.definitions.iter())
+                    .map(|q| (q.as_ref(), named(p, now, q.as_ref())))
+                    .find(|(q, was)| *was != named(p, then, q))
+                else {
+                    continue;
+                };
+                let will = named(p, then, q);
+                return Some(NameChange {
+                    name: c,
+                    now,
+                    then,
+                    definition: q,
+                    named_now: if was.0 == will.0 { was.1 } else { was.0 },
+                });
+            }
+        }
+    }
+    None
 }
 
 /// A Python file below the project root, as the source-root trial reads it.
@@ -1100,6 +1191,18 @@ pub(super) fn source_roots(
             }),
         });
     }
+    if let Some(names) = &block.names {
+        let renamed = renamed_files(&tree, &current, &current, names).into_iter();
+        out.renamed = Renamed(
+            renamed
+                .map(|f| RenamedFile {
+                    now: f.now.to_owned(),
+                    then: f.then.to_owned(),
+                    definitions: f.definitions.into_iter().map(str::to_owned).collect(),
+                })
+                .collect(),
+        );
+    }
     out.src = block.src;
     out
 }
@@ -1247,46 +1350,23 @@ impl SourceRootTrial<'_> {
         if self.configured.is_empty() {
             return None;
         }
-        let renamed: Vec<(&str, &str, Vec<&str>)> = (self.tree.iter().enumerate())
-            .filter(|&(i, _)| prev.files[i].0 != next.files[i].0)
-            .map(|(i, f)| {
-                let (now, then) = (&self.current.files[i].0, &next.files[i].0);
-                (now.as_str(), then.as_str(), f.definitions())
-            })
-            .collect();
-        let named = |p: &DottedPattern, module: &str, q: &str| {
-            let fqn = format!("{module}.{q}");
-            (p.matches_def(&fqn, q), p.names_within(&fqn, q))
+        let renamed = renamed_files(self.tree, self.current, prev, next);
+        let change = name_change(self.configured, &renamed)?;
+        let (c, q) = (change.name, change.definition);
+        let describe = |module: &str| match q {
+            "<module>" => format!("module `{module}`"),
+            _ => format!("`{module}.{q}`"),
         };
-        for c in self.configured {
-            for p in &c.patterns {
-                for (now, then, definitions) in &renamed {
-                    let Some((q, was)) = (definitions.iter())
-                        .map(|q| (*q, named(p, now, q)))
-                        .find(|(q, was)| *was != named(p, then, q))
-                    else {
-                        continue;
-                    };
-                    let will = named(p, then, q);
-                    let named_now = if was.0 == will.0 { was.1 } else { was.0 };
-                    let describe = |module: &str| match q {
-                        "<module>" => format!("module `{module}`"),
-                        _ => format!("`{module}.{q}`"),
-                    };
-                    let (from, to) = (describe(now), describe(then));
-                    let whose = format!(
-                        "`{}` ({}) of the {} contract `{}`",
-                        c.text, c.key, c.kind, c.contract
-                    );
-                    return Some(if named_now {
-                        format!("{whose} names {from}, and would not name it as {to}")
-                    } else {
-                        format!("{whose} would name {from} as {to}, which it does not name now")
-                    });
-                }
-            }
-        }
-        None
+        let (from, to) = (describe(change.now), describe(change.then));
+        let whose = format!(
+            "`{}` ({}) of the {} contract `{}`",
+            c.text, c.key, c.kind, c.contract
+        );
+        Some(if change.named_now {
+            format!("{whose} names {from}, and would not name it as {to}")
+        } else {
+            format!("{whose} would name {from} as {to}, which it does not name now")
+        })
     }
 
     /// The first dotted name in an entry of the baseline that names a module `next` names

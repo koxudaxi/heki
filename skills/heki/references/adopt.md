@@ -16,26 +16,30 @@ When the repository has no heki configuration yet, `heki init --contracts high` 
 with the walls the code already keeps that are ready to turn on, and a Ratchet baseline of
 today's findings, so that only new ones fail. It asks its questions on a terminal. In a shell
 without one, pass `--yes`, which takes the default answers, with the options that change them.
-First show the user what it would write, without writing anything:
+The default answers set up no coding agent: `--agents-md` writes the heki section of `AGENTS.md`,
+and `--skill claude-code` (`--skill codex` for Codex) installs this skill in the project. First
+show the user what it would write, without writing anything:
 
 ```console
-$ heki init --yes --contracts high --dry-run
+$ heki init --yes --contracts high --agents-md --skill claude-code --dry-run
 ```
 
 `--contracts high` enables the contracts the code keeps with high confidence, each with a
-`message` and `fail = true`, and enables `src` with them when `heki recommend` proposes source
-roots. The other keys stay commented out. Show the user the enabled tables and say that each is a
-decision once it is kept: a change that breaks one fails `heki check`, and moving it is a reviewed
-change. Wait for the user's answer. When the user wants no wall enabled, show the preview of the
-command that keeps the contracts commented out, and `src` with them, and wait for the user's answer
-again:
+`message` and `fail = true`, and enables `src` with them when one of them names a module by the
+source roots `heki recommend` proposes. The other keys stay commented out. Show the user the
+enabled tables and say that each is a decision once it is kept: a change that breaks one fails
+`heki check`, and moving it is a reviewed change. Wait for the user's answer. When the user wants
+no wall enabled, show the preview of the command that keeps the contracts commented out, and `src`
+with them, and wait for the user's answer again:
 
 ```console
-$ heki init --yes --contracts commented --dry-run
+$ heki init --yes --contracts commented --agents-md --skill claude-code --dry-run
 ```
 
-Add `--skill <agent>` and `--agents-md` only when the user asks for them, to the preview as well.
-Then run the command the user approved, without `--dry-run`.
+Leave out `--skill` when the project has the skill of the agent it names already
+(`.claude/skills/heki/` for Claude Code, `.agents/skills/heki/` for Codex), and `--agents-md` when
+the user wants no heki section, in the preview as well. Then run the command the user approved,
+without `--dry-run`.
 
 A test that needs the state a contract keeps reads it through the functions the contract allows.
 Adding a test module to a contract's allowed list is the user's decision, not yours.

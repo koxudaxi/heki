@@ -1683,7 +1683,9 @@ impl ReadBaseline {
 
 impl RunBaseline {
     pub(crate) fn load<C>(args: &CheckArgs, env: &ProjectEnv<C>) -> Result<Self> {
-        let path = baseline_path(&args.analysis, env);
+        let path = (!args.no_baseline)
+            .then(|| baseline_path(&args.analysis, env))
+            .flatten();
         if args.update_baseline && path.is_none() {
             return Err(
                 Problem::new(format!("{} needs a baseline file", recording(args)))

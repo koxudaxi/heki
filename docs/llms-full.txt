@@ -299,10 +299,14 @@ now, so that only new reports fail. Run it in the project root after `heki check
 $ uvx heki init --contracts high
 heki init in .: Enter takes the answer in capitals.
 Write the configuration to heki.toml (n: the [tool.heki] table of pyproject.toml)? [Y/n]
-heki check reports 3 diagnostic(s) now: record them in a Ratchet baseline, heki-baseline.toml? [Y/n]
+heki check reports 1 diagnostic(s) now: record them in a Ratchet baseline, heki-baseline.toml? [Y/n]
 Set up coding agents (the Agent Skill, AGENTS.md)? [y/N]
 Created heki.toml
-Created heki-baseline.toml (3 entries, 3 diagnostic(s))
+Created heki-baseline.toml (1 entries, 1 diagnostic(s))
+
+heki-baseline.toml records 1 report(s), which heki check no longer shows:
+handler.py:4:5: EFF101 [error] `handler` runs the waiting call `time.sleep` on the event loop
+`heki check --no-baseline` shows them.
 
 heki.toml enables the 1 contract(s) the code keeps with high confidence (1 write-owners), with `fail = true`: heki check fails on a change that breaks one. Look over them before you commit heki.toml.
 heki recommend found 1 exact type suggestion group(s): `heki recommend --focus types --diff | git apply` adds the annotations (heki init changes no Python file).
@@ -326,16 +330,19 @@ when that takes more than a second), and writes:
   from `requires-python`.
 - With `--contracts high` (experimental), every contract `heki recommend` marks ready, enabled
   with its `message` and `fail = true`. These are the contracts the code keeps with high
-  confidence. When `heki recommend` names them under source roots it proposes, `src` is enabled
-  with them, and the baseline holds what `heki check` reports with it.
+  confidence. When one of them names a module by the name the source roots `heki recommend`
+  proposes give it, `src` is enabled with them. Otherwise `src` stays commented out with the
+  other keys. The baseline holds what `heki check` reports with the configuration written.
 - The other keys `heki recommend` proposes (experimental), commented out, with the first three
   contracts of each kind: `heki check` reports what it reported before until you remove the `#`
   of a key. `--no-recommend` leaves them out, and skips `heki recommend`, the slower analysis.
 - `heki-baseline.toml` and the `baseline` key, when `heki check` reports something now, so that
-  only new reports fail. A file that does not parse or decode is listed in the summary as one to
-  repair and stays checked: `heki check` reports it (`invalid-syntax`), and the baseline records
-  that report. With `--exclude-unparseable` (or `y` at the question), `heki init` names these
-  files in `extend-exclude` instead, for data that is broken on purpose. It finds them with
+  only new reports fail. The summary lists the reports it records once, those that fail a run
+  first, up to ten and a count of the rest. `heki check --no-baseline` shows them all. A file
+  that does not parse or decode is listed in the summary as one to repair and stays checked:
+  `heki check` reports it (`invalid-syntax`), and the baseline records that report. With
+  `--exclude-unparseable` (or `y` at the question), `heki init` names these files in
+  `extend-exclude` instead, for data that is broken on purpose. It finds them with
   `--no-recommend --no-baseline` too, and lists them by their paths.
 - When you set up the coding agents, the [Agent Skill](https://heki.koxudaxi.dev/coding-agents/#agent-skill-experimental)
   (experimental) for Claude Code or Codex, and a short heki section in `AGENTS.md` and
@@ -350,8 +357,8 @@ them commented out:
 Enable the 1 contract(s) the code keeps with high confidence (1 write-owners), so that heki check fails on a change that breaks one? [y/N]
 ```
 
-It is asked only when `heki recommend` found such a contract. When it proposes `src` too, the
-question names it, as `src` is enabled with them. `--contracts high` answers it with yes, and
+It is asked only when `heki recommend` found such a contract. When one of them needs the `src`
+it proposes, the question names it, as `src` is enabled with them. `--contracts high` answers it with yes, and
 `--contracts commented` with no. After a no, the summary names `heki init --force --contracts high`,
 which writes them enabled. When there is none, `--contracts high` enables nothing, and the summary
 says so.
@@ -369,13 +376,15 @@ only as `--skill` and `--agents-md` say:
 ```console
 $ heki init --yes --contracts high
 $ heki init --yes --dry-run
-$ heki init --yes --skill claude-code --agents-md
+$ heki init --yes --agents-md --skill claude-code
 $ heki init --config pyproject.toml --no-recommend --no-baseline
 ```
 
 When the standard input is not a terminal, as in CI or a coding agent's shell, a question no
-option answers stops the run at once with exit code 2. The [CLI reference](https://heki.koxudaxi.dev/cli-reference/#heki-init)
-lists the options.
+option answers stops the run at once with exit code 2. Its help names the command for a coding
+agent's shell, `heki init --yes --agents-md --skill claude-code` (`--skill codex` for Codex), as
+the default answers set up no agent. The [CLI reference](https://heki.koxudaxi.dev/cli-reference/#heki-init) lists the
+options.
 
 For completion and checking of `heki.toml` in an editor that reads JSON Schema, put
 `#:schema https://heki.koxudaxi.dev/schemas/config-1.json` on the first line of the file (Taplo and
@@ -858,10 +867,11 @@ $ uvx heki==0.26.0 check --update-baseline   # record the calls that exist today
   instead.
 - `fail = true` makes a new call fail the run. Contract reports are heuristic and do not fail it
   otherwise.
-- The baseline records each function that calls a target today. A new call fails `heki check`, also
-  one more call in a function the baseline holds. Removing an old call passes, and the next
-  `--update-baseline` shrinks the entry. Set [`baseline-exact`](https://heki.koxudaxi.dev/adoption/#exact-baselines) to make that
-  update required.
+- The baseline records each function that calls a target today. A baseline refuses new findings
+  once it exists, so delete the one `heki init` wrote, if any, before you record it again. A new
+  call fails `heki check`, also one more call in a function the baseline holds. Removing an old
+  call passes, and the next `--update-baseline` shrinks the entry. Set
+  [`baseline-exact`](https://heki.koxudaxi.dev/adoption/#exact-baselines) to make that update required.
 - A call in a module body counts. A function handed on without a call (`{"user": fetch_user}`)
   counts only with `references = "calls"`.
 
@@ -877,7 +887,8 @@ $ heki check --baseline heki-baseline.toml                     # fail on regress
 Set `baseline = "heki-baseline.toml"` in the [configuration](https://heki.koxudaxi.dev/configuration/#top-level-settings)
 to use it without the flag, also in `--watch` and the language server. A run without regressions
 counts the reports the baseline holds back: its first line, which says what the run checked,
-ends with `no reports besides the 3 recorded in heki-baseline.toml.`
+ends with `no reports besides the 3 recorded in heki-baseline.toml.` `heki check --no-baseline`
+leaves every baseline out and shows those reports too.
 
 Entries are keyed by file, function, rule, and target, not by line number, so unrelated edits and
 reformatting do not break the baseline ([import cycle groups](https://heki.koxudaxi.dev/adoption/#import-cycle-groups) are keyed by
@@ -1932,8 +1943,11 @@ agent, heki is the check at the end of a change: one `heki check` before it fini
 what one function does, so an agent does not read its callees to find out. The
 [Agent Skill](https://heki.koxudaxi.dev/coding-agents/#agent-skill-experimental) tells an agent what that check asks of a finished change.
 `uvx heki check` runs the default rules with no configuration, and `uvx heki init --contracts high`
-then writes the walls the code already keeps into `heki.toml`. To make the walls binding for
-agents, with CI, a Stop hook, and the skill, follow
+then writes the walls the code already keeps into `heki.toml`. In a coding agent's shell, which
+has no terminal for its questions, the command is
+`uvx heki init --yes --contracts high --agents-md --skill claude-code` (`--skill codex` for
+Codex): it also writes the heki section of `AGENTS.md` and installs the skill. To make the walls
+binding for agents, with CI, a Stop hook, and the skill, follow
 [the whole setup, end to end](https://heki.koxudaxi.dev/coding-agents/#the-whole-setup-end-to-end).
 
 ## Analyze the project, not one file
@@ -2309,7 +2323,9 @@ To stop agents from copying a legacy API into new code, see
    out of `allowed-*`.
 3. The maintainer approves the change to `heki.toml`, which is protected by `CODEOWNERS`.
 4. The violations that exist today go to the baseline:
-   `heki check --baseline heki-baseline.toml --update-baseline`.
+   `heki check --baseline heki-baseline.toml --update-baseline`. A baseline refuses new findings
+   once it exists, so the maintainer deletes the one `heki init` wrote, if any, before it is
+   recorded again.
 
 The agent presents the change as a small diff: what each wall protects, why, and how many old
 violations enter the baseline. It never widens an `allowed-*` list, loosens `forbid`, grows the
@@ -2495,7 +2511,8 @@ against them. Replace `app` with your package.
 7. Install the [skill](https://heki.koxudaxi.dev/coding-agents/#install-the-skill) (experimental) and commit it, so that every clone has it, and put the
    three lines of [Architecture rules with agents](https://heki.koxudaxi.dev/coding-agents/#architecture-rules-with-agents) in `AGENTS.md`
    or `CLAUDE.md`. `heki init` in step 1 does both when you answer `y` to its question on coding
-   agents. Without it:
+   agents, and so does `uvx heki init --yes --contracts high --agents-md --skill claude-code`
+   (`--skill codex` for Codex) in a shell without a terminal. Without it:
 
     ```console
     $ heki skill install --agent claude-code
@@ -8899,6 +8916,9 @@ Options:
       --update-baseline
           Generate or shrink-update the Ratchet baseline file, from directories: the entries of files the paths leave out stay as they are
 
+      --no-baseline
+          Compare with no Ratchet baseline, not the one the configuration names either: the run shows and judges every report, those the baseline records among them
+
   -n, --no-cache
           Read and write no cache: analyze the project again, and keep nothing of the run
           
@@ -9439,7 +9459,7 @@ Options:
           Do not run `heki recommend`, which takes longer than `heki check` on a large project
 
       --contracts <WHICH>
-          Experimental: `high` writes the contracts `heki recommend` finds the code keeps with high confidence enabled, with their `message` and `fail = true`, so that `heki check` fails on a change that breaks one, and the other keys commented out. When `heki recommend` names them under source roots it proposes, `src` is enabled with them, and the baseline is of what `heki check` reports with it. `commented` (the default answer) comments them out too. Without it, `heki init` asks when there are such contracts
+          Experimental: `high` writes the contracts `heki recommend` finds the code keeps with high confidence enabled, with their `message` and `fail = true`, so that `heki check` fails on a change that breaks one, and the other keys commented out. When one of them names a module by the name the source roots `heki recommend` proposes give it, `src` is enabled with them, and the baseline is of what `heki check` reports with the configuration written. `commented` (the default answer) comments them out too. Without it, `heki init` asks when there are such contracts
           
           [possible values: commented, high]
 
@@ -10230,7 +10250,7 @@ def fetch(url, refresh):
 ```console
 $ heki check .
 Checked 1 file(s) (3 function(s)) with 12 rule(s) for changes to objects other code holds, blocking calls and other side effects, slow pandas and NumPy building, and slow code in loops: no reports.
-Not shown: 1 heuristic report(s), which may be wrong about the code. Add `--heuristic` to see them.
+Not shown: 1 heuristic report(s), which may be wrong about the code (`--heuristic` lists them).
 ...
 $ heki check --heuristic .
 app.py:11:12: EFF101 (async-blocking-call) [warning, heuristic] `handler` reaches the blocking call `requests.get` on the event loop

@@ -26,7 +26,7 @@ pub struct Additions {
 }
 
 /// A contract table the advice adds: the key of its kind, its keys as TOML lines and as JSON,
-/// and whether it is ready to enable.
+/// whether it is ready to enable, and whether it needs the source roots the advice sets.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ProposedContract {
     /// The key of the contract's kind (`write-owners`), the name of its array of tables.
@@ -34,17 +34,25 @@ pub struct ProposedContract {
     lines: String,
     keys: serde_json::Map<String, serde_json::Value>,
     ready: bool,
+    needs_src: bool,
 }
 
 impl ProposedContract {
     /// The table declaring `entry`, a contract of the kind `kind` keys. `ready`: the trial kept it
-    /// with high confidence, so that it can be enabled as it is.
-    pub fn of<T: Serialize + Default>(kind: &'static str, entry: &T, ready: bool) -> Self {
+    /// with high confidence, so that it can be enabled as it is. `needs_src`: it names its
+    /// definitions as only the `src` of the advice names them.
+    pub fn of<T: Serialize + Default>(
+        kind: &'static str,
+        entry: &T,
+        ready: bool,
+        needs_src: bool,
+    ) -> Self {
         Self {
             kind,
             lines: set_lines(entry),
             keys: set_keys(entry),
             ready,
+            needs_src,
         }
     }
 }
@@ -71,6 +79,9 @@ pub struct ContractTable {
     /// Whether the trial kept the contract with high confidence: it reports nothing on the code
     /// as it is, and heki saw all it is about, so it can be enabled as it is.
     pub ready: bool,
+    /// Whether it names a definition as only the `src` of the block names it, a file below a
+    /// source root the block adds: the table enabled needs `src` enabled too.
+    pub needs_src: bool,
 }
 
 /// The lines of the keys of `entry` whose values differ from the type's default, those a user
@@ -157,6 +168,7 @@ pub fn render(additions: &Additions, current: &HekiConfig, layout: ConfigLayout)
         contracts.push(ContractTable {
             toml: format!("[{}]\n{}", header(proposed.kind), proposed.lines),
             ready: proposed.ready,
+            needs_src: proposed.needs_src,
         });
         (arrays.entry(proposed.kind).or_default())
             .push(serde_json::Value::Object(proposed.keys.clone()));
@@ -243,9 +255,9 @@ mod tests {
             extend_select: vec!["EFF105".into(), "EFF106".into()],
             heuristic_of: Vec::new(),
             contracts: vec![
-                ProposedContract::of("write-owners", &write_owner(), true),
-                ProposedContract::of("read-owners", &read_owner(), false),
-                ProposedContract::of("effect-boundaries", &boundary(), false),
+                ProposedContract::of("write-owners", &write_owner(), true, false),
+                ProposedContract::of("read-owners", &read_owner(), false, false),
+                ProposedContract::of("effect-boundaries", &boundary(), false, false),
             ],
         }
     }
