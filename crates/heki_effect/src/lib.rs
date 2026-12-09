@@ -3980,6 +3980,41 @@ impl FileSummary {
         )
     }
 
+    /// How the places of the file's local facts ([`Self::local_view`]) went from those of
+    /// `old`, when the two are equal but for them ([`positions::relocation`]). They are compared
+    /// one call site and one function's facts at a time: a module whose call sites share what
+    /// they hold would write far more tokens at once than it holds.
+    fn relocation_from(&self, old: &Self) -> Option<positions::Relocation> {
+        let FileSummary {
+            path,
+            module_name,
+            content_hash: _,
+            functions: _,
+            local_functions,
+            call_sites,
+            reference_sites,
+            decls,
+            decl_reads,
+            flows,
+            cache_flows,
+            external_accesses,
+            unbound_calls,
+            opt_in_tables,
+        } = self;
+        let mut relocating = positions::Relocating::new(path);
+        relocating.part(&(&old.path, &old.module_name), &(path, module_name))?;
+        relocating.entries(&old.local_functions, local_functions)?;
+        relocating.items(&old.call_sites, call_sites)?;
+        relocating.items(&old.reference_sites, reference_sites)?;
+        relocating.part(&(&old.decls, &old.decl_reads), &(decls, decl_reads))?;
+        relocating.entries(&old.flows, flows)?;
+        relocating.entries(&old.cache_flows, cache_flows)?;
+        relocating.entries(&old.external_accesses, external_accesses)?;
+        relocating.entries(&old.unbound_calls, unbound_calls)?;
+        relocating.part(&old.opt_in_tables, opt_in_tables)?;
+        relocating.finish()
+    }
+
     /// The final facts as the local ones, where propagation starts.
     fn reset_final_facts(&mut self) {
         self.functions = self.local_functions.clone();
@@ -5056,8 +5091,7 @@ impl ProjectIndex {
                     relocated: None,
                 };
             }
-            relocation =
-                positions::relocation(&new_file.path, &local.local_view(), &new_file.local_view());
+            relocation = new_file.relocation_from(&local);
         }
         let path = new_file.path.clone();
         let old_file = self.files.remove(&path);

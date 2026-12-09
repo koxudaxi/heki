@@ -12,6 +12,8 @@ use heki_ast::Span;
 use serde::de::{self, DeserializeOwned, IntoDeserializer, Visitor};
 use serde::ser::{self, Serialize};
 use std::cmp::Ordering;
+use std::collections::HashMap;
+use std::hash::{BuildHasher, Hash};
 use std::path::Path;
 
 /// Where the offsets of a file's facts went in an edit that changed nothing else: each old
@@ -51,25 +53,77 @@ impl Relocation {
 /// for them: every other token equal, every place in another file at the same offsets. Both are
 /// facts of `file`.
 pub fn relocation<T: Serialize + ?Sized>(file: &Path, old: &T, new: &T) -> Option<Relocation> {
-    let (old, new) = (Tokens::of(old, None)?, Tokens::of(new, None)?);
-    let (old_files, new_files) = (old.files(), new.files());
-    let mut pairs = Vec::new();
-    let same = (old.toks.iter().zip(&new.toks)).all(|pair| match pair {
-        (Tok::Span(a), Tok::Span(b)) => {
-            let in_file = old_files[a.frame].unwrap_or(file);
-            if in_file != new_files[b.frame].unwrap_or(file) {
-                false
-            } else if in_file == file {
-                pairs.extend([(a.span.start, b.span.start), (a.span.end, b.span.end)]);
-                true
-            } else {
-                a.span == b.span
-            }
+    let mut relocating = Relocating::new(file);
+    relocating.part(old, new)?;
+    relocating.finish()
+}
+
+/// A [`relocation`] of two values made part by part. The tokens of a value can take far more
+/// memory than the value, whose parts may share what they hold: only those of one part are
+/// written at a time.
+pub struct Relocating<'f> {
+    file: &'f Path,
+    pairs: Vec<(u32, u32)>,
+}
+
+impl<'f> Relocating<'f> {
+    pub fn new(file: &'f Path) -> Self {
+        Self {
+            file,
+            pairs: Vec::new(),
         }
-        (a, b) => a == b,
-    });
-    (same && old.toks.len() == new.toks.len()).then_some(())?;
-    Relocation::pairing(pairs)
+    }
+
+    /// `old` and `new`, parts of facts of the file, equal but for the places they hold in it:
+    /// where those went. `None` when they differ in anything else.
+    pub fn part<T: Serialize + ?Sized>(&mut self, old: &T, new: &T) -> Option<()> {
+        let (old, new) = (Tokens::of(old, None)?, Tokens::of(new, None)?);
+        let (old_files, new_files) = (old.files(), new.files());
+        let file = self.file;
+        let pairs = &mut self.pairs;
+        let same = (old.toks.iter().zip(&new.toks)).all(|pair| match pair {
+            (Tok::Span(a), Tok::Span(b)) => {
+                let in_file = old_files[a.frame].unwrap_or(file);
+                if in_file != new_files[b.frame].unwrap_or(file) {
+                    false
+                } else if in_file == file {
+                    pairs.extend([(a.span.start, b.span.start), (a.span.end, b.span.end)]);
+                    true
+                } else {
+                    a.span == b.span
+                }
+            }
+            (a, b) => a == b,
+        });
+        (same && old.toks.len() == new.toks.len()).then_some(())
+    }
+
+    /// Each item of `old` and `new` as a [`Self::part`]: they hold as many.
+    pub fn items<T: Serialize>(&mut self, old: &[T], new: &[T]) -> Option<()> {
+        (old.len() == new.len()).then_some(())?;
+        (old.iter().zip(new)).try_for_each(|(old, new)| self.part(old, new))
+    }
+
+    /// Each entry of `old` and `new`, with its key, as a [`Self::part`], in the order of the
+    /// keys: they have the same keys.
+    pub fn entries<K, V, S>(&mut self, old: &HashMap<K, V, S>, new: &HashMap<K, V, S>) -> Option<()>
+    where
+        K: Ord + Hash + Serialize,
+        V: Serialize,
+        S: BuildHasher,
+    {
+        (old.len() == new.len()).then_some(())?;
+        let mut keys: Vec<&K> = new.keys().collect();
+        keys.sort_unstable();
+        keys.into_iter()
+            .try_for_each(|k| self.part(&(k, old.get(k)?), &(k, &new[k])))
+    }
+
+    /// Where the places went in all the parts: none when an old offset went to two new ones,
+    /// or the new ones are not in the order of the old ones.
+    pub fn finish(self) -> Option<Relocation> {
+        Relocation::pairing(self.pairs)
+    }
 }
 
 /// The places `value`, a fact of the file at `root`, holds in that file, in the order it holds
@@ -1080,6 +1134,26 @@ mod tests {
         assert_eq!(relocated(&elsewhere, other, file, &moved), Some(None));
         let unplaced = every(10, vec![hop(FILE, 21)]);
         assert_eq!(relocated(&unplaced, other, file, &moved), None);
+    }
+
+    #[test]
+    fn parts_pair_the_places_of_items_and_of_entries_by_key() {
+        let file = Path::new(FILE);
+        let map = |entries: &[(u8, u32)]| -> FxHashMap<u8, Span> {
+            entries.iter().map(|&(k, at)| (k, span(at))).collect()
+        };
+        let mut relocating = Relocating::new(file);
+        relocating.items(&[span(10)], &[span(13)]).unwrap();
+        let (old, new) = (map(&[(1, 20), (2, 30)]), map(&[(2, 33), (1, 23)]));
+        relocating.entries(&old, &new).unwrap();
+        let whole = (span(10), span(20), span(30));
+        let moved = (span(13), span(23), span(33));
+        assert_eq!(relocating.finish(), relocation(file, &whole, &moved));
+        let mut relocating = Relocating::new(file);
+        assert_eq!(relocating.items(&[span(10)], &[span(10), span(20)]), None);
+        let one = map(&[(1, 20)]);
+        assert_eq!(relocating.entries(&one, &map(&[(1, 20), (2, 30)])), None);
+        assert_eq!(relocating.entries(&one, &map(&[(2, 20)])), None);
     }
 
     #[test]
