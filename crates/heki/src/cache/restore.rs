@@ -5,8 +5,8 @@
 
 use super::{
     Cache, Captured, CapturedFile, FileAt, FileEntry, Findings, Glance, Kept, Key, Kind, Manifest,
-    NewEntries, Reads, RunState, SharedReports, StoredCheck, StoredDiags, StoredSummary, decode,
-    library_reads, read_entry, readers_of, structure_digest, unframe,
+    Reads, RunState, SharedReports, StoredCheck, StoredDiags, StoredSummary, decode, library_reads,
+    read_entry, readers_of, structure_digest, unframe,
 };
 use crate::OutputFormat;
 use heki_diagnostics::Diagnostic;
@@ -658,7 +658,6 @@ pub(crate) fn warm(run: &WarmRun<'_>, sources: &mut ProjectSources) -> Result<Fi
                 unmatched: found.unmatched_entries.as_deref().map(Cow::Borrowed),
                 library: library.clone(),
             },
-            new: NewEntries::default(),
         }
     });
     let mut errors = sources.errors.clone();

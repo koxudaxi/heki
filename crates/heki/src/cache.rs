@@ -848,8 +848,6 @@ pub(crate) struct Captured<'a> {
     /// The indexes the declarations derive from their modules ([`RunState::decls`]).
     decls: Kept<Cow<'a, DerivedPasses>>,
     state: RunState<'a>,
-    /// The entries the run wrote while its rules ran ([`Cache::write_entries`]).
-    new: NewEntries,
 }
 
 /// A file of [`Captured`]: its glance, its entry, and what its check found.
@@ -876,30 +874,6 @@ pub(crate) struct WrittenEntries {
     files: Vec<(PathBuf, Glance, String)>,
     /// The name of the entry holding the indexes the declarations derive from their modules.
     decls: String,
-    new: NewEntries,
-}
-
-/// The entries a run wrote that no state names yet: removed when dropped, unless a state that
-/// names them was written ([`Self::keep`]).
-#[derive(Default)]
-struct NewEntries {
-    folder: PathBuf,
-    names: Vec<String>,
-}
-
-impl NewEntries {
-    /// A state names the entries: they stay.
-    fn keep(mut self) {
-        self.names.clear();
-    }
-}
-
-impl Drop for NewEntries {
-    fn drop(&mut self) {
-        for name in std::mem::take(&mut self.names) {
-            let _ = std::fs::remove_file(entry_path(&self.folder, &name));
-        }
-    }
 }
 
 /// The entry of each file of `indexed` ([`Indexed::build_kept`]), with its glance, in path
@@ -970,8 +944,9 @@ fn entries_of<'a>(indexed: &'a Indexed, key: &Key) -> Option<Vec<KeptFile<'a>>> 
 }
 
 /// Write the entries of `files` and `decls` that are not in `folder` yet, each body dropped
-/// once written. None, with the entries this call wrote removed, when an entry cannot be
-/// encoded or written, or when they would take more than `max_bytes`.
+/// once written. None when an entry cannot be encoded or written, or when they would take more
+/// than `max_bytes`. The entries written stay then: another run may have found them in `folder`
+/// and named them in its state, and [`prune`] removes them once no pack names them.
 fn write_entries(
     folder: &Path,
     mut files: Vec<KeptFile<'_>>,
@@ -980,17 +955,12 @@ fn write_entries(
 ) -> Option<WrittenEntries> {
     use std::sync::atomic::{AtomicU64, Ordering};
     let total = AtomicU64::new(0);
-    let written = std::sync::Mutex::new(Vec::new());
     let write = |body: Vec<u8>| {
         let len = body.len() as u64;
         if total.fetch_add(len, Ordering::Relaxed) + len > max_bytes {
             return None;
         }
-        let (name, new) = write_entry_noting(folder, &body).ok()?;
-        if new {
-            (written.lock().ok()?).push(name.clone());
-        }
-        Some(name)
+        write_entry(folder, &body).ok()
     };
     // The largest entries first, so that none of them starts last: one file can take as long
     // to encode as many others.
@@ -1019,30 +989,24 @@ fn write_entries(
                 .collect::<Option<Vec<_>>>()
         },
     );
-    let new = NewEntries {
-        folder: folder.to_path_buf(),
-        names: written.into_inner().unwrap_or_default(),
-    };
     let mut files = named?;
     files.sort_unstable_by(|a, b| a.0.cmp(&b.0));
     Some(WrittenEntries {
         files,
         decls: decls?,
-        new,
     })
 }
 
 impl<'a> Captured<'a> {
     /// What the run of `indexed` keeps besides the entries it wrote while its rules ran
-    /// (`written`): what its checks `found` in each file. None, with the entries it wrote
-    /// removed, when its judgments failed, an allowance was marked in no judgment, or a report
-    /// is in no file of the index.
+    /// (`written`): what its checks `found` in each file. None when its judgments failed, an
+    /// allowance was marked in no judgment, or a report is in no file of the index.
     pub(crate) fn of(
         indexed: &'a Indexed,
         found: &'a Findings,
         written: WrittenEntries,
     ) -> Option<Self> {
-        let WrittenEntries { files, decls, new } = written;
+        let WrittenEntries { files, decls } = written;
         let kept = indexed.kept.as_ref()?;
         let shared = kept.shared.reports_by_file()?;
         // Marks made in no judgment belong to no file, so the run keeps no state.
@@ -1103,20 +1067,18 @@ impl<'a> Captured<'a> {
             files,
             decls: Kept::Written(decls),
             state,
-            new,
         })
     }
 
     /// Write the entries of the files that are not in `folder` yet, then the state naming them
     /// with what each file's check found. The state's entry and the files' entries, or none
     /// when an entry cannot be encoded or written, or when they would take more than
-    /// `max_bytes`: the entries the run wrote are removed then.
+    /// `max_bytes`.
     fn write(self, folder: &Path, max_bytes: u64) -> Option<(String, Vec<String>)> {
         let Self {
             files,
             decls,
             state,
-            new: before,
         } = self;
         let mut checks: FxHashMap<PathBuf, StoredCheck<'a>> = FxHashMap::default();
         let mut entries = Vec::with_capacity(files.len());
@@ -1124,8 +1086,7 @@ impl<'a> Captured<'a> {
             checks.insert(file.path.clone(), file.check);
             entries.push((file.path, file.glance, file.entry));
         }
-        let WrittenEntries { files, decls, new } =
-            write_entries(folder, entries, decls, max_bytes)?;
+        let WrittenEntries { files, decls } = write_entries(folder, entries, decls, max_bytes)?;
         let names = (files.iter().map(|(_, _, name)| name.clone()))
             .chain([decls.clone()])
             .collect();
@@ -1146,8 +1107,6 @@ impl<'a> Captured<'a> {
             ..state
         };
         let state = write_entry(folder, &encode(&state)?).ok()?;
-        before.keep();
-        new.keep();
         Some((state, names))
     }
 }
@@ -1323,20 +1282,15 @@ fn read_entry(folder: &Path, name: &str) -> Option<Vec<u8>> {
 /// Write `body` as an entry of the version folder `folder`, named by its digest, unless an entry
 /// of that name and length is there: two runs writing one entry write the same bytes.
 fn write_entry(folder: &Path, body: &[u8]) -> std::io::Result<String> {
-    write_entry_noting(folder, body).map(|(name, _)| name)
-}
-
-/// [`write_entry`], and whether this call wrote the entry.
-fn write_entry_noting(folder: &Path, body: &[u8]) -> std::io::Result<(String, bool)> {
     let name = blake3::hash(body).to_hex().to_string();
     let path = entry_path(folder, &name);
     let len = (HEADER_LEN + body.len()) as u64;
     if std::fs::metadata(&path).is_ok_and(|m| m.len() == len) {
-        return Ok((name, false));
+        return Ok(name);
     }
     std::fs::create_dir_all(path.parent().expect("an entry is in a subfolder"))?;
     write_aside_then_rename(&path, &frame(Kind::Entry, body))?;
-    Ok((name, true))
+    Ok(name)
 }
 
 /// Write `bytes` to a new file beside `path`, then rename it to `path`, so that a reader finds
@@ -2404,8 +2358,8 @@ def run(points: list[Point], *args: int, **kwargs: str) -> dict[str, int]:
     }
 
     /// An entry gives back the summary it was written of, a local summary that propagation
-    /// left as the final one included. A run whose entries would take more than the cap keeps
-    /// none of them, and one within it writes each entry and the state naming them.
+    /// left as the final one included. A run whose entries would take more than the cap writes
+    /// no state, and one within it writes each entry and the state naming them.
     #[test]
     fn an_entry_gives_back_its_summary_and_entries_over_the_cap_are_not_kept() {
         let key = |qualname: &str| FuncKey {
@@ -2481,7 +2435,6 @@ def run(points: list[Point], *args: int, **kwargs: str) -> dict[str, int]:
                 unmatched: None,
                 library: EnvironmentReads::default(),
             },
-            new: NewEntries::default(),
         };
         let bodies = summaries.each_ref().map(|s| encode(&entry(s)).unwrap());
         let names = bodies
@@ -2490,10 +2443,15 @@ def run(points: list[Point], *args: int, **kwargs: str) -> dict[str, int]:
         let folder = Folder::new("captured");
         let cap = bodies.iter().map(|b| b.len() as u64).max().unwrap();
         assert!(captured().write(&folder.0, cap).is_none());
-        for name in &names {
-            assert!(!entry_path(&folder.0, name).exists(), "{name}");
-        }
+        // Two runs write the same entries at once. The second finds them on the disk and writes
+        // a state naming them, then the first fails before it writes its own: they stay.
+        let first = {
+            let Captured { files, decls, .. } = captured();
+            let files = (files.into_iter()).map(|f| (f.path, f.glance, f.entry));
+            write_entries(&folder.0, files.collect(), decls, MAX_BYTES).unwrap()
+        };
         let (state, files) = captured().write(&folder.0, MAX_BYTES).unwrap();
+        drop(first);
         assert_eq!(files.len(), 3);
         for name in &names {
             assert!(entry_path(&folder.0, name).exists(), "{name}");
