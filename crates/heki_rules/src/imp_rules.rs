@@ -1171,9 +1171,10 @@ pub(crate) fn package_modules(cx: &CheckContext<'_>, graph: &ImportGraph<'_>) ->
         .collect()
 }
 
-/// Whether code of the package (`packaged`, [`package_modules`]), or of a project module it may
-/// import, may load modules in ways `graph` does not follow, or switch its imports to lazy ones:
-/// premise "No dynamic loading" open. Past the budget of the walk, it may.
+/// Whether code of the package (`packaged`, [`package_modules`], or for `IMP102` in an
+/// application the modules whose names the project's imports fix), or of a project module it
+/// may import, may load modules in ways `graph` does not follow, or switch its imports to lazy
+/// ones: premise "No dynamic loading" open. Past the budget of the walk, it may.
 pub(crate) fn package_loads_dynamically(graph: &ImportGraph<'_>, packaged: &[bool]) -> bool {
     let package = (0..graph.module_count()).filter(|&m| packaged[m as usize]);
     let budget = graph.budget("import_dynamic_loading");

@@ -55,7 +55,7 @@ use crate::{
     UnresolvedWriteSite, WriteKind,
 };
 use crate::{ArgumentValues, ClassOwner, PassedFunctions, UnboundCall};
-use heki_ast::Span;
+use heki_ast::{Place, Span};
 use heki_ir::walk::{Answer, Budget, Closure, Def, FnShape, Join, KeySet, Or, Use, Visit, reach};
 use heki_ir::{
     BasicBlock, BinOpKind, BlockId, BuiltinKind, CompareOpKind, ConstLiteral, DictEntry,
@@ -8558,7 +8558,7 @@ impl<'a> Extractor<'a> {
             class_qualname: class,
             attr: attr.to_owned(),
             kind,
-            span,
+            place: Place::new(self.path, span),
             via_chain: Vec::new(),
             obj_params: obj.params,
             fresh: obj.fresh,

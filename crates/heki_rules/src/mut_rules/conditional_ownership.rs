@@ -24,6 +24,8 @@ use super::{CallInst, CallParts, ClassMethods, facts_run_at, mutable_builtin, si
 use crate::eff_rules::recursion_handlers::EarlierClauses;
 use crate::{CheckContext, FnSites, ModuleUnit, SitesBySpan};
 use heki_ast::Span;
+use heki_ast::text;
+use heki_ast::text::Text;
 use heki_diagnostics::Diagnostic;
 use heki_effect::Asker;
 use heki_effect::cache_flow::is_memo_name;
@@ -1306,12 +1308,13 @@ impl<'a, 'u> FnCheck<'a, 'u> {
             {
                 continue;
             }
-            let what = match self.f.var_name(change.var) {
-                Some(n) if !n.starts_with('.') => format!("`{n}`"),
+            let (what, shown) = match self.f.var_name(change.var) {
+                Some(n) if !n.starts_with('.') => (Text::from(n), text!["`", n, "`"]),
                 _ if self.slots.read(change.var).is_some() => {
-                    format!("`{}`", self.text_at(self.defs[&change.var].span))
+                    let what = self.text_at(self.defs[&change.var].span);
+                    (what.clone(), text!["`", what, "`"])
                 }
-                _ => "a value".to_owned(),
+                _ => (Text::from("a value"), Text::from("a value")),
             };
             self.u.cx.emit(
                 out,
@@ -1319,12 +1322,15 @@ impl<'a, 'u> FnCheck<'a, 'u> {
                 self.u.unit,
                 change.span,
                 &self.key.qualname,
-                what.trim_matches('`').to_owned(),
-                format!(
-                    "`{}` changes {what} in place, which is a new object on one path and {} on another",
-                    self.key.qualname,
-                    o.borrow().describe()
-                ),
+                what,
+                text![
+                    format!("`{}` changes ", self.key.qualname),
+                    shown,
+                    format!(
+                        " in place, which is a new object on one path and {} on another",
+                        o.borrow().describe()
+                    )
+                ],
                 Some(COPY_FIRST.to_owned()),
                 &change.via,
             );
@@ -1359,16 +1365,15 @@ impl<'a, 'u> FnCheck<'a, 'u> {
     }
 
     /// The source text at `span`, on one line.
-    fn text_at(&self, span: Span) -> String {
-        let text = &self.u.unit.source[span.start as usize..span.end as usize];
-        text.split_whitespace().collect::<Vec<_>>().join(" ")
+    fn text_at(&self, span: Span) -> Text {
+        self.u.cx.excerpt(&self.u.unit.input.path, span).into()
     }
 
     /// The text of the value `v`: its name, or the expression defining it.
-    fn text_of(&self, v: VarId) -> String {
+    fn text_of(&self, v: VarId) -> Text {
         match self.f.var_name(v) {
-            Some(n) if !n.starts_with('.') => n.to_owned(),
-            _ => (self.defs.get(&v)).map_or_else(|| "a value".to_owned(), |d| self.text_at(d.span)),
+            Some(n) if !n.starts_with('.') => n.into(),
+            _ => (self.defs.get(&v)).map_or_else(|| "a value".into(), |d| self.text_at(d.span)),
         }
     }
 
@@ -1450,12 +1455,16 @@ impl<'a, 'u> FnCheck<'a, 'u> {
                 span,
                 &self.key.qualname,
                 what.clone(),
-                format!(
-                    "`{}` raises `{what}` from `{}`, which is a new object on one path and {} on another: there the raise replaces the cause of `{caught}` and hides its context",
-                    self.key.qualname,
+                text![
+                    format!("`{}` raises `", self.key.qualname),
+                    what,
+                    "` from `",
                     self.text_of(cause),
-                    borrow.describe(),
-                ),
+                    format!(
+                        "`, which is a new object on one path and {} on another: there the raise replaces the cause of `{caught}` and hides its context",
+                        borrow.describe(),
+                    )
+                ],
                 Some(KEEP_THE_CAUSE.to_owned()),
                 &[],
             );
@@ -1506,7 +1515,7 @@ impl<'a, 'u> FnCheck<'a, 'u> {
             .map(|w| {
                 cx.related_at(
                     m.path,
-                    w.span,
+                    w.place.span,
                     format!("`{}` changes `self.{attr}` in place", m.key.qualname),
                 )
             });

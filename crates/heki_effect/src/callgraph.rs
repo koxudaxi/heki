@@ -22,7 +22,7 @@ use crate::{
     SharedState, SiteRole, Slot, TypedFieldWrite, TypedFieldWriteSite, UnresolvedWriteSite,
     WayFact, WriteKind, cache_flow, readonly,
 };
-use heki_ast::Span;
+use heki_ast::{Place, Span};
 use heki_ir::walk::{Answer, Budget, Join, Sparse, fixpoint};
 use heki_kb::ExecEffectKind;
 use rayon::prelude::*;
@@ -2235,7 +2235,17 @@ fn apply_edge(
                 .fold(0, |acc, k| acc | c.writer_contexts(k) | overriding(k))
         });
         transfer_typed_writes(
-            index, target, caller, site, bc, callee, facts, &lead, rewrite, here, contexts,
+            index,
+            target,
+            caller,
+            (site, path),
+            bc,
+            callee,
+            facts,
+            &lead,
+            rewrite,
+            here,
+            contexts,
         );
     }
     consumed
@@ -2690,7 +2700,7 @@ fn transfer_typed_writes(
     index: &ProjectIndex,
     t: &mut EffectSummary,
     caller: &FuncKey,
-    site: &CallSite,
+    (site, path): (&CallSite, &Path),
     bc: &BoundCallee,
     callee: &EffectSummary,
     facts: &EffectSummary,
@@ -2716,7 +2726,7 @@ fn transfer_typed_writes(
             class_qualname: w.class.to_owned(),
             attr: w.attr.to_owned(),
             kind: w.kind,
-            span: site.span,
+            place: Place::new(path, site.span),
             obj_params: w.obj_params,
             fresh: w.origin.fresh,
             key: None,
@@ -3575,13 +3585,13 @@ fn insert_site(s: &mut EffectSummary, owner: &FuncKey, site: TypedFieldWriteSite
         // The owner's own write coming back around a cycle.
         return;
     }
-    // Sites order by `(class, attr, kind, span, via_chain, ...)`: the ones sharing
+    // Sites order by `(class, attr, kind, place, via_chain, ...)`: the ones sharing
     // the first four fields form one range, starting at the empty chain.
     let first = TypedFieldWriteSite {
         class_qualname: site.class_qualname.clone(),
         attr: site.attr.clone(),
         kind: site.kind,
-        span: site.span,
+        place: site.place.clone(),
         via_chain: Vec::new(),
         obj_params: 0,
         fresh: false,
@@ -3599,7 +3609,7 @@ fn insert_site(s: &mut EffectSummary, owner: &FuncKey, site: TypedFieldWriteSite
             t.class_qualname == site.class_qualname
                 && t.attr == site.attr
                 && t.kind == site.kind
-                && t.span == site.span
+                && t.place == site.place
         })
         .find(|t| {
             t.obj_params == site.obj_params

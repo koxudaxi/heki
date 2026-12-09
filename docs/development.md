@@ -297,6 +297,23 @@ its open ones, since the causes come from the decision that made the report heur
 `unrecorded/` beside the refutations and counted with them for `--fail-on-refutation`. A heki
 without the command (an older release) skips the check.
 
+The import rules `IMP102` and `IMP104` have programs of their own, made only when `--table-rules`
+names them (`import_runs.py`). Each is a whole project: a package whose modules import each other
+while they load, in a distribution or in an application without packaging metadata, or a distributed
+package that imports development code. The claims are the reports `heki dump-open-premises` prints
+with no premise open, also while the rule's tier is capped at heuristic. Each is checked by the
+import it is about, in a fresh interpreter (`python -I`). For `IMP102`, each module the report names
+is imported first from the directories heki derives the names from, and has to raise the
+`ImportError` of a partially initialized module at the reported statement. A `.pyx` file stands for
+a compiled extension: the run builds it to a module without source, which heki does not read. For
+`IMP104`, the project's wheel is built with its own backend (`uv build`, or `pip wheel` without
+`uv`: setuptools, Hatch, uv or Flit) and unpacked alone on `sys.path`, and importing the reported
+module has to raise `ModuleNotFoundError` for the development module at the reported import. The
+program's own import runs too, and the summary counts per premise the programs whose import raised:
+every base program, and with a premise stripped none, but for **Installed names** and **Spelled
+names**, which no run under heki's names shows. A run that does not end as the program was built is
+an oracle error.
+
 A refutation is a heki bug unless the program breaks one of the assumptions R1 to R10. The oracle
 reports such a case as a violation instead (for example a library call whose deciding argument is
 computed, R6), and the generator keeps its programs inside them. The output directory holds

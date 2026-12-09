@@ -85,11 +85,25 @@ Its premises:
   `_speedups.so`) or a module the build generates, which may load a module of the cycle first.
   When code that runs before the statement may import one, heki takes it to load nothing, and
   the report is heuristic unless the failure holds when it may load any module.
-- **Installed names**: every module of the chain, the module of the statement, `M`, and every
-  module the report names is package code: below a source root of a src layout, or in a
+- **Installed names**: in a project whose packaging metadata (a `pyproject.toml` with a
+  `[build-system]` or `[project]` table, a `setup.py`, or a `setup.cfg` configuring setuptools)
+  says it is a distribution, every module of the chain, the module of the statement, `M`, and
+  every module the report names is package code: below a source root of a src layout, or in a
   top-level package named like the project (`[project] name`) or by the build backend's
   settings. Only there are heki's module names the ones an installation gives them. Test data,
   examples, and scripts get names heki derives from their directories.
+- **Spelled names**: in a project without packaging metadata (an application), every module of
+  the chain, the module of the statement, `M`, and every module the report names is no test
+  module, and the project's own imports fix its name. An absolute import somewhere in the
+  project's files (`from app.modules.x import y`, also in a script, a test or a function) loads
+  a module of its top-level package from the directory heki derives the name from: that import
+  works only when that directory is on `sys.path`, and the module's name is then heki's. Relative
+  imports in the package keep the names. No absolute import whose first name is no top-level
+  name of the project starts with the name of another directory of the module's path or of its
+  file (`import utils` in a script inside `app/`, beside `app/utils.py`, or `src.app.utils`
+  while heki names `src/app/utils.py` `app.utils`): the run it works in gives the file a second
+  name. Standard-library names are no such import. A test runner may import a test module under a
+  name of its own.
 - **No dynamic loading**: no code of the package, nor of a project module the package may import
   (at any time, in a function too), does anything but read the import system's tables
   (`sys.modules`, `sys.meta_path`, `sys.path_hooks`, `sys.path`, `sys.path_importer_cache`):
@@ -105,7 +119,9 @@ Its premises:
   So does calling or handing on `sys.set_lazy_imports` or `sys.set_lazy_imports_filter`
   (Python 3.15, PEP 810): `sys.set_lazy_imports("all")` makes every import lazy, and a filter
   decides which imports are, so an import of the chain may not run where it is written.
-  Past the budget of the walk through what the package may import, the premise stays open.
+  Past the budget of the walk through what the package may import, the premise stays open. In
+  an application, the walk starts from the modules whose names the project's imports fix: a
+  script nothing imports runs only when it is run itself.
 
 The interpreter runs without `-X lazy_imports=all` or `PYTHON_LAZY_IMPORTS=all`. Code outside
 the package that calls `sys.set_lazy_imports("all")` before the package loads, such as an
@@ -115,11 +131,13 @@ import of the chain (**Chain**), and neither is an import a module's `__lazy_mod
 for any target version: Python before 3.15 ignores the list, but code for an older target may
 also run on 3.15, where the import is lazy.
 
-Every premise but **Nothing else loads the cycle**, **Installed names** and **No dynamic
-loading** is established for every report. A report that rests on a module the project's files
-lack loading nothing leaves **Nothing else loads the cycle** open (`unseen-module`), a report in
-code heki cannot tell is package code leaves **Installed names** open (`not-package-code`), and
-one in a project whose package may load modules dynamically leaves **No dynamic loading** open
+Every premise but **Nothing else loads the cycle**, **Installed names**, **Spelled names** and
+**No dynamic loading** is established for every report. A report that rests on a module the
+project's files lack loading nothing leaves **Nothing else loads the cycle** open
+(`unseen-module`), a report in code heki cannot tell is package code leaves **Installed names**
+open (`not-package-code`), a report in an application whose imports do not fix a module's name
+leaves **Spelled names** open (`not-spelled`, or `test-module` for a test module), and one in a
+project whose package may load modules dynamically leaves **No dynamic loading** open
 (`dynamic-loading`). The rule is experimental, and all its reports are
 heuristic until a review of its reports certifies the claim (see [precision](../precision.md)).
 

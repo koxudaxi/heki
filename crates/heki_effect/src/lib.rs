@@ -113,7 +113,7 @@ pub use resolver::{
 };
 pub use summary::BLOCKING_EFFECTS;
 
-use heki_ast::Span;
+use heki_ast::{Place, Span};
 use heki_ir::ModuleIr;
 use heki_kb::{EffectiveEcosystemKb, EffectiveSoundnessKb, ExecEffectKind};
 use heki_semantic::SemanticModel;
@@ -708,10 +708,9 @@ pub struct TypedFieldWriteSite {
     pub class_qualname: String,
     pub attr: String,
     pub kind: WriteKind,
-    /// Span of the write (or of the helper call for `IndirectHelper`) in the file of the
-    /// function that performs it: the summary owner when `via_chain` is empty, else the
-    /// last hop's callee.
-    pub span: Span,
+    /// The write, or for `IndirectHelper` the call of the helper, in the file of the function
+    /// that makes it.
+    pub place: Place,
     pub via_chain: SharedChain,
     /// Parameters of the summary owner the written object may be, as itself (bit 0: a
     /// method's own `self`), mapped through every hop. Empty for an object that is no
@@ -2435,7 +2434,7 @@ impl EffectSummary {
             .typed_field_write_sites
             .into_iter()
             .map(|mut site| {
-                site.span = Span { start: 0, end: 0 };
+                site.place.span = Span { start: 0, end: 0 };
                 zero_hop_spans(&mut site.via_chain);
                 site
             })
@@ -2536,7 +2535,7 @@ impl EffectSummary {
             .into_iter()
             .map(|mut w| {
                 w.span = Span { start: 0, end: 0 };
-                w.origin = Span { start: 0, end: 0 };
+                w.origin.span = Span { start: 0, end: 0 };
                 zero_hop_spans(&mut w.via_chain);
                 w
             })

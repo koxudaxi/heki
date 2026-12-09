@@ -110,7 +110,7 @@ pub(crate) fn exempted(
             path,
             d.line,
             d.column,
-            d.target.clone(),
+            d.target.as_str().to_owned(),
             d.qualname.clone(),
         )
     };

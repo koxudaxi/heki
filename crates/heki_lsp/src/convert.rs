@@ -120,7 +120,7 @@ pub fn diagnostic(
                 uri: Url::from_file_path(&d.path).ok()?,
                 range: own_range,
             },
-            message: format!("help: {help}"),
+            message: format!("help: {}", help.as_str()),
         })
     });
     let related: Vec<DiagnosticRelatedInformation> = d
@@ -134,7 +134,7 @@ pub fn diagnostic(
                     uri,
                     range: range(&other.text, &other.lines, r.span),
                 },
-                message: r.message.clone(),
+                message: r.message.as_str().to_owned(),
             })
         })
         .chain(d.contract_locations.iter().filter_map(|c| {
@@ -159,8 +159,8 @@ pub fn diagnostic(
         code_description: page.map(|href| CodeDescription { href }),
         source: Some("heki".into()),
         message: match d.certainty.label() {
-            Some(label) => format!("{} [{label}]", d.message),
-            None => d.message.clone(),
+            Some(label) => format!("{} [{label}]", d.message.as_str()),
+            None => d.message.as_str().to_owned(),
         },
         related_information: (!related.is_empty()).then_some(related),
         data: Some(serde_json::json!({ "certainty": d.certainty })),
@@ -284,7 +284,7 @@ pub fn code_actions(
                 .iter()
                 .map(|e| TextEdit {
                     range: range(text, lines, e.span),
-                    new_text: e.replacement.clone(),
+                    new_text: e.replacement.as_str().to_owned(),
                 })
                 .collect();
             out.push(CodeAction {

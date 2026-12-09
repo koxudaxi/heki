@@ -4318,7 +4318,7 @@ fn write_of(site: &TypedFieldWriteSite) -> WriteOf<'_> {
     (
         &site.attr,
         site.kind,
-        site.span,
+        site.place.span,
         &site.via_chain,
         site.obj_params,
     )
@@ -4861,7 +4861,7 @@ fn universe_initializer_write<'c>(
         && initializes_itself(cx, owner, universe, site.obj_params)
         && !named.lists_attr(&site.class_qualname, &site.attr)
     {
-        let at = (unit.input.path.as_path(), owner, site.span);
+        let at = (unit.input.path.as_path(), owner, site.place.span);
         let how = "in its own initializer";
         add_universe_declaration(
             cx,
@@ -5327,7 +5327,7 @@ pub(crate) fn mut201(
                 FxHashMap::default()
             };
             for site in &s.typed_field_write_sites {
-                let span = site.via_chain.first().map_or(site.span, |h| h.span);
+                let span = site.via_chain.first().map_or(site.place.span, |h| h.span);
                 let owner = cx.index.owner_at(key, span);
                 let declared = universe_initializer_write(
                     cx,
@@ -5502,7 +5502,7 @@ pub(crate) fn mut201(
                             &judged,
                             span,
                             (r, name),
-                            (writer, site.span),
+                            (writer, site.place.span),
                             rule.note.as_deref().or(hold.as_deref()),
                             || {
                                 let via = site

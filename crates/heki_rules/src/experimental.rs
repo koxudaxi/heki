@@ -226,6 +226,16 @@ pub const EXPERIMENTAL_FEATURES: &[ExperimentalFeature] = &[
         tracking: Some("https://github.com/koxudaxi/heki/issues/738"),
     },
     ExperimentalFeature {
+        id: "cli-option.init-contracts",
+        kind: ExperimentalKind::CliOption,
+        target: "heki init --contracts",
+        since: "0.27.0",
+        reason: "The contracts it enables are those `heki recommend`, which is experimental, keeps \
+            with high confidence: which contracts it proposes and when it is sure of one can still \
+            change.",
+        tracking: None,
+    },
+    ExperimentalFeature {
         id: "cli-option.generate-prompt",
         kind: ExperimentalKind::CliOption,
         target: "heki check --generate-prompt",
