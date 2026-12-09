@@ -447,10 +447,9 @@ pub(super) fn mut207(
             for (r, &(contract, rule)) in strict.iter().enumerate() {
                 let (hits, named) = matched.entry((r, a.name.as_str())).or_insert_with(|| {
                     let mut matching = (Vec::new(), Vec::new());
-                    for (i, p) in rule.targets.patterns.iter().enumerate() {
-                        if p.names_every_callee() || p.names_any_receiver() {
-                            continue;
-                        }
+                    let patterns = (rule.targets.patterns.iter().enumerate())
+                        .filter(|(_, p)| !p.names_every_callee() && !p.names_any_receiver());
+                    for (i, p) in patterns {
                         let membership = p.name.matches_on_unknown(&a.name, || {
                             // A text naming no class names members of any.
                             let family: Box<dyn Iterator<Item = &str>> = if p.name.names_any_class()
@@ -838,34 +837,29 @@ fn unknown_above(
                         continue;
                     }
                     for k in (0..64).filter(|k| obj & (1u64 << k) != 0) {
-                        // The caller's own parameter the argument is, or `None` for an object of
-                        // unknown class: no origin (trailing empty origins are dropped, a
-                        // parameter may be left to its default), a value typed with a protocol
-                        // whose implementations heki cannot list, or any other value.
-                        let param = match bc.params.get(k) {
-                            Some(o) if o.of_unlisted_protocol() => None,
-                            Some(o) if o.typed_instance.is_some() => {
-                                let leave = ends.leave;
-                                if leave.is_some_and(|l| o.instance_classes().any(|c| l(c))) {
-                                    return true;
-                                }
-                                continue;
+                        // No origin (trailing empty origins are dropped, a parameter may be left
+                        // to its default), or a value typed with a protocol whose implementations
+                        // heki cannot list: an object of unknown class.
+                        let origin = bc.params.get(k).filter(|o| !o.of_unlisted_protocol());
+                        if let Some(o) = origin.filter(|o| o.typed_instance.is_some()) {
+                            if ends
+                                .leave
+                                .is_some_and(|l| o.instance_classes().any(|c| l(c)))
+                            {
+                                return true;
                             }
-                            Some(o) => match o.param {
-                                Some((p, None)) => Some(p),
-                                _ => None,
-                            },
-                            None => None,
-                        };
-                        match param {
-                            Some(p) => {
+                            continue;
+                        }
+                        match origin.and_then(|o| o.param.as_ref()) {
+                            Some(&(p, None)) => {
                                 let up = 1u64 << p;
                                 if visited.insert((caller.clone(), up)) {
                                     queue.push_back((caller.clone(), up));
                                 }
                             }
-                            None if ends.unknown => return true,
-                            None => {}
+                            // Any other value is an object of unknown class too.
+                            _ if ends.unknown => return true,
+                            _ => {}
                         }
                     }
                 }

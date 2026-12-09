@@ -1477,12 +1477,10 @@ impl MemberPattern {
         attr: &str,
         family: impl FnOnce() -> Membership,
     ) -> Membership {
-        if !self.matches(attr) {
-            Membership::Lacks
-        } else if !self.is_glob() {
-            Membership::Has
-        } else {
-            family()
+        match (self.matches(attr), self.pattern.name().glob()) {
+            (false, _) => Membership::Lacks,
+            (true, None) => Membership::Has,
+            (true, Some(_)) => family(),
         }
     }
 

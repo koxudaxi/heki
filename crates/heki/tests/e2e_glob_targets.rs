@@ -626,26 +626,48 @@ def forward(obj) -> object:
 
 def loaded(raw) -> object:
     return peek_other(raw.options)
+
+
+def peek_default(obj=None):
+    return obj._other
+
+
+def run_default() -> object:
+    return peek_default()
+
+
+class Plain:
+    pass
+
+
+def run_plain() -> object:
+    return peek_other(Plain())
+
+
+def run_known(raw) -> object:
+    return untyped_known(raw.options)
 "#;
 
 /// A glob target on a class `__init__` gives names computed at run time matches on an object of
-/// unknown class only the names the class has: `_seen`, which `__init__` sets. Another name
-/// (`_debug`, `_other`) is one only data gives an instance, so a read of it is reported only where
-/// a path of project callers binds the object to an instance: the read in `peek`, which `run`
-/// hands an `Options`. A read in a function without such a caller (`peek_other`, also through
-/// `forward`), or handed an object of unknown class (`loaded`), is not. A write of such a name is
-/// `MUT201`'s at a caller binding an instance, and a name computed at run time written on an
-/// `Options` stays reported. With `unlisted-attributes = "report"`, a write of a name the class
-/// does not have is a new attribute, as on any class.
+/// unknown class only the names the class has: `_seen`, which `__init__` sets, also handed an
+/// object of unknown class (`run_known`). Another name (`_debug`, `_other`) is one only data gives
+/// an instance, so a read of it is reported only where a path of project callers binds the object
+/// to an instance: the read in `peek`, which `run` hands an `Options`. No other path does: it ends
+/// in a function nothing calls (`forward`), or a caller passes an object of unknown class
+/// (`loaded`), an instance of another class (`run_plain`), or nothing (`run_default`). A write of
+/// such a name is `MUT201`'s at a caller binding an instance, and a name computed at run time
+/// written on an `Options` stays reported. With `unlisted-attributes = "report"`, a write of a
+/// name the class does not have is a new attribute, as on any class. A written-out `_other`
+/// matches by name on any object.
 #[test]
 fn a_name_only_data_gives_a_class_is_its_glob_targets_on_an_instance_a_caller_binds() {
-    let config = |unlisted: &str| {
+    let config = |read: &str, unlisted: &str| {
         format!(
-            "[project]\nname = \"t\"\n\n[tool.heki.lint]\nselect = [\"MUT205\", \"MUT206\"]\n\n[[tool.heki.read-owners]]\nname = \"readers\"\ntargets = [\"pkg.options:Options._[!_]*\"]\nallowed-readers = [\"pkg.options:Options.*\"]\nunresolved = \"report\"\n\n[[tool.heki.write-owners]]\nname = \"writers\"\ntargets = [\"pkg.options:Options.*\"]\nallowed-writers = [\"pkg.options:Options.*\"]\nunresolved = \"report\"\n{unlisted}"
+            "[project]\nname = \"t\"\n\n[tool.heki.lint]\nselect = [\"MUT205\", \"MUT206\"]\n\n[[tool.heki.read-owners]]\nname = \"readers\"\ntargets = [\"pkg.options:Options._[!_]*\"{read}]\nallowed-readers = [\"pkg.options:Options.*\"]\nunresolved = \"report\"\n\n[[tool.heki.write-owners]]\nname = \"writers\"\ntargets = [\"pkg.options:Options.*\"]\nallowed-writers = [\"pkg.options:Options.*\"]\nunresolved = \"report\"\n{unlisted}"
         )
     };
     let p = Project::new("unknown_objects_data_names");
-    p.write("pyproject.toml", &config(""))
+    p.write("pyproject.toml", &config("", ""))
         .write("pkg/__init__.py", "")
         .write("pkg/options.py", OPTIONS)
         .write("pkg/use.py", OPTIONS_USE);
@@ -663,7 +685,10 @@ fn a_name_only_data_gives_a_class_is_its_glob_targets_on_an_instance_a_caller_bi
     );
     p.write(
         "pyproject.toml",
-        &config("unlisted-attributes = \"report\"\n"),
+        &config(
+            ", \"pkg.options:Options._other\"",
+            "unlisted-attributes = \"report\"\n",
+        ),
     );
     assert_eq!(
         lines(&p),
@@ -672,7 +697,9 @@ fn a_name_only_data_gives_a_class_is_its_glob_targets_on_an_instance_a_caller_bi
             (17, "MUT206"),
             (21, "MUT205"),
             (25, "MUT205"),
-            (29, "MUT205")
+            (29, "MUT205"),
+            (33, "MUT206"),
+            (45, "MUT206"),
         ])
     );
 }
