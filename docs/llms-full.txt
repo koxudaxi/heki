@@ -1549,6 +1549,30 @@ or where the code is named. The old codes and names are not kept.
   heuristic one is, in a file of version 3. A file of version 2 keeps the call the report names,
   so its entries still match, and `--update-baseline` rewrites them with the new key.
 
+### From heki 0.26 and earlier
+
+`IMP301` (`development-dependency-at-import-time`) was removed. ty's `missing-direct-dependency`
+rule reports package code that imports a distribution the project declares only in a dependency
+group, and imports of any other distribution the project does not declare as a direct
+dependency. It is a preview rule, off by default, that reads the project's dependencies from uv:
+set `project-manager.project = "uv"` in ty's configuration and turn the rule on.
+
+```toml
+# pyproject.toml
+[tool.ty.project-manager]
+project = "uv"
+
+[tool.ty.rules]
+missing-direct-dependency = "error"
+```
+
+- Remove `IMP301` and its name from `select`, `extend-select`, `ignore`, `per-file-ignores`, and
+  `severity`: in the configuration they are unknown rules (exit code 2). A suppression comment
+  naming `IMP301` suppresses nothing.
+- A baseline entry with `rule_code = "IMP301"` matches no report, and each run notes that it can
+  shrink. `heki baseline upgrade` removes it ([After upgrading heki](https://heki.koxudaxi.dev/adoption/#after-upgrading-heki)).
+- `IMP302` still reports a distribution declared only in extras, which ty accepts.
+
 ## Effect snapshots (`MUT103`)
 
 For a library, a change in what a public function *does* is worth reviewing even when no rule
@@ -1773,7 +1797,7 @@ On a save, the edit reaches other files only through what it changes:
 | a function's own in-place changes, attribute rebindings, or calls, while its effects stay the same | the files with `MUT108` / `MUT110` / `MUT120` reports above it: a report's call chain ends at the first function whose body makes the change |
 | the position of a call site, also when its bytes stay where they were | the files whose call chains show that call site |
 | the position of a method's own change of a container | the files whose `MUT113` reports show it |
-| the position of an import | the files whose `import-boundaries` chains, `IMP101` cycles, or `IMP102`, `IMP301`, or `IMP302` chains show it |
+| the position of an import | the files whose `import-boundaries` chains, `IMP101` cycles, or `IMP102` or `IMP302` chains show it |
 
 Contracts reach further when a function changes its calls:
 
@@ -1785,7 +1809,7 @@ Contracts reach further when a function changes its calls:
 | an `import-boundaries` contract with `reach`, when a file's imports change | every module the contract judges | an importer's report follows the imports of every module its walk reaches, and the walks share one budget |
 | `IMP101` selected, when a file's imports change | the files reporting a cycle before and after the change | which modules import each other, and which import closes a group's cycle, depend on the imports of every module |
 | `IMP102` selected, when a file's imports, or what its body binds and runs between them, change | the files reporting a failing import before and after the change | which import fails, and for which modules imported first, depends on the imports and the order of the module bodies of every module of the cycle |
-| `IMP301` or `IMP302` selected, when a file's imports change | the files reporting an import of such a distribution before and after the change | whether a base module loads the import depends on the imports of every module on the way |
+| `IMP302` selected, when a file's imports change | the files reporting an import of a distribution declared only in extras before and after the change | whether a base module loads the import depends on the imports of every module on the way |
 
 Edits that change none of these, such as most comments, stop at the edited file.
 
@@ -3486,16 +3510,16 @@ This output is from heki 0.9.0. The full format adds the source line and a `help
   = help: every import cycle of these modules goes through this import: move it into the functions that use it, or make it `lazy`
 ```
 
-heki names an import only after one search of the import graph without it finds the cycle gone, and only a change that takes it out of what the rule counts: `lazy` from Python 3.15 on, where Python allows the keyword, and neither change for a class of imports `cycle-edges` counts. It names no import whose name code running while its module loads may read: the module body with its class bodies, decorators, defaults, bases, and the annotations the target version evaluates in place or a decorator or base class reads as it defines the class or function (`@dataclass`, `NamedTuple` as a base the class names itself, `TypedDict`, the `register` of a `singledispatch` function: one its `def` makes, not one an assignment binds, such as `show = singledispatch(f)`), the module's functions these call or apply as decorators, and its `__all__`. Moved into a function, such an import leaves that read unbound, and made `lazy`, it loads at the read, still while the module loads. Nor does it name one whose name another project module takes while that module loads: by `from m import name`, a star import of the module (for a public name), an attribute read off the module object (`import m`, then `m.name`), or the module object passed anywhere else (for any name, private ones too), also through a package that re-exports the name. A later statement of the module rebinding the name takes the import out of this only when no code runs between them (no other import, no call), so that no other module can see the import's binding. Moved, the import leaves the module without the name, so the move is offered only while no other module reads it at all. A read in a function leaves `lazy`, which loads at that read. Otherwise the help names the general ways out: import the name inside the function that uses it, import the module and read the name where it is used, or bind the name before the import of the cycle. `IMP301` and `IMP302` name the one import every chain from the package to the reported module goes through, and `IMP201` with `reach = "import-time"` the one every chain to the forbidden module goes through, each checked the same way.
+heki names an import only after one search of the import graph without it finds the cycle gone, and only a change that takes it out of what the rule counts: `lazy` from Python 3.15 on, where Python allows the keyword, and neither change for a class of imports `cycle-edges` counts. It names no import whose name code running while its module loads may read: the module body with its class bodies, decorators, defaults, bases, and the annotations the target version evaluates in place or a decorator or base class reads as it defines the class or function (`@dataclass`, `NamedTuple` as a base the class names itself, `TypedDict`, the `register` of a `singledispatch` function: one its `def` makes, not one an assignment binds, such as `show = singledispatch(f)`), the module's functions these call or apply as decorators, and its `__all__`. Moved into a function, such an import leaves that read unbound, and made `lazy`, it loads at the read, still while the module loads. Nor does it name one whose name another project module takes while that module loads: by `from m import name`, a star import of the module (for a public name), an attribute read off the module object (`import m`, then `m.name`), or the module object passed anywhere else (for any name, private ones too), also through a package that re-exports the name. A later statement of the module rebinding the name takes the import out of this only when no code runs between them (no other import, no call), so that no other module can see the import's binding. Moved, the import leaves the module without the name, so the move is offered only while no other module reads it at all. A read in a function leaves `lazy`, which loads at that read. Otherwise the help names the general ways out: import the name inside the function that uses it, import the module and read the name where it is used, or bind the name before the import of the cycle. `IMP302` names the one import every chain from the package to the reported module goes through, and `IMP201` with `reach = "import-time"` the one every chain to the forbidden module goes through, each checked the same way.
 
 ## 📦 What package code loads while it loads
 
-A package that works in the repository can fail after `pip install`: it imports a test helper, a development dependency, or a module that only an extra provides. These rules compare the imports that run while a module loads with the files of the project and the dependencies in `pyproject.toml`.
+A package that works in the repository can fail after `pip install`: it imports a test helper, a development dependency, or a module that only an extra provides. `IMP104` and `IMP302` compare the imports that run while a module loads with the files of the project and the dependencies in `pyproject.toml`. ty's `missing-direct-dependency` rule reports the development dependency: package code that imports a distribution the project declares only in a dependency group.
 
 ```toml
 # heki.toml
 [lint]
-extend-select = ["IMP104", "IMP301"]
+extend-select = ["IMP104", "IMP302"]
 ```
 
 ```python
@@ -3513,12 +3537,12 @@ from pkg import fixtures
 from faker import Faker
 ```
 
-With `faker` declared only in the `dev` dependency group:
+With `faker` declared only in the `fixtures` extra:
 
 ```console
 $ heki check --output-format concise
 pkg/core.py:1:27: IMP104 [warning, heuristic] `<module>` imports `tests.helpers` while `pkg.core` loads, test code outside the package (`tests/helpers.py`) that the installed package does not include
-pkg/fixtures.py:1:19: IMP301 [warning, heuristic] `<module>` imports `faker` while `pkg.fixtures` loads, which importing `pkg` loads, and the project declares `faker`, which provides it, only in the development group `dev`: `import pkg` needs it
+pkg/fixtures.py:1:19: IMP302 [warning, heuristic] `<module>` imports `faker` while `pkg.fixtures` loads, which importing `pkg` loads, and the project declares `faker`, which provides it, only in the extra `fixtures`: `import pkg` needs it
 
 Checked 5 file(s) (6 function(s)) with 14 rule(s) for changes to objects other code holds, blocking calls and other side effects, slow pandas and NumPy building, slow code in loops, and imports: no errors, 2 warning(s) (2 heuristic).
 ```
@@ -3529,11 +3553,11 @@ heki matches a module to its distribution by name (`PyYAML` provides `yaml`, `Pi
 
 A distribution that a runtime dependency installs with it, as the catalog lists it (`pymatgen-core` installs `numpy`), is installed too: a module it provides gives no report. heki reads no lock file, so it knows only that part of what the dependencies install. `IMP302` leaves its premise "Not installed otherwise" open for that reason, and its reports stay heuristic.
 
-A runtime dependency whose `python_version` or `python_full_version` marker is false on every Python `requires-python` admits installs nothing there, so it does not count as declared. Other markers, and markers heki cannot decide, still count. With `requires-python = ">=3.12"`, `dependencies = ["typing-extensions; python_version < '3.12'"]` and `typing-extensions` in the `dev` group, `import typing_extensions` in `pkg/__init__.py` is reported:
+A runtime dependency whose `python_version` or `python_full_version` marker is false on every Python `requires-python` admits installs nothing there, so it does not count as declared. Other markers, and markers heki cannot decide, still count. With `requires-python = ">=3.12"`, `dependencies = ["typing-extensions; python_version < '3.12'"]` and `typing-extensions` in the `compat` extra, `import typing_extensions` in `pkg/__init__.py` is reported:
 
 ```console
 $ heki check --output-format concise
-pkg/__init__.py:1:8: IMP301 [warning, heuristic] `<module>` imports `typing_extensions` while `pkg` loads, and the project declares `typing-extensions`, which provides it, only in the development group `dev`: `import pkg` needs it
+pkg/__init__.py:1:8: IMP302 [warning, heuristic] `<module>` imports `typing_extensions` while `pkg` loads, and the project declares `typing-extensions`, which provides it, only in the extra `compat`: `import pkg` needs it
 
 Checked 1 file(s) (1 function(s)) with 14 rule(s) for changes to objects other code holds, blocking calls and other side effects, slow pandas and NumPy building, slow code in loops, and imports: no errors, 1 warning(s) (1 heuristic).
 ```
@@ -3606,7 +3630,6 @@ The import is in `total`, so it runs when `total` runs, and loading `app.domain.
 | [`IMP101`](https://heki.koxudaxi.dev/rules/import-cycle/) | project modules that import each other while they load, once per group | heuristic, experimental, opt-in |
 | [`IMP102`](https://heki.koxudaxi.dev/rules/circular-import-failure/) | a `from M import name` that raises `ImportError` when a module of its cycle is imported first | heuristic, experimental, opt-in |
 | [`IMP104`](https://heki.koxudaxi.dev/rules/development-code-import/) | a module of the distributed package that imports test code, or a module outside the source roots of a `src` layout | heuristic, experimental, opt-in |
-| [`IMP301`](https://heki.koxudaxi.dev/rules/development-dependency-at-import-time/) | an import of a top-level package or a script's module that loads a module provided only by a development dependency | heuristic, experimental, opt-in |
 | [`IMP302`](https://heki.koxudaxi.dev/rules/optional-dependency-at-import-time/) | an import of a top-level package or a script's module that loads a module provided only by an extra | heuristic, experimental, opt-in |
 | [`IMP201`](https://heki.koxudaxi.dev/rules/import-boundary-violation/) | an import that an `import-boundaries` contract forbids or does not allow | heuristic, experimental, contract |
 | [`IMP202`](https://heki.koxudaxi.dev/rules/unresolved-guarded-import/) | strict mode of `import-boundaries`: an import whose module heki cannot name | heuristic, experimental, contract |
@@ -7247,7 +7270,7 @@ Rules to turn on
   MUT106        1      -  bug          87% (62-96%), n=15, 2026-12-04    27%        yes
   OPT110        1      0  slowdown     100% (93-100%), n=50, 2026-12-04  32%        no: slower code, not a bug
   see the 2 report(s): heki check app --extend-select MUT106,OPT110
-  No reports here: 38 rule(s); exact: EFF105, OPT103, OPT111, OPT120, OPT121, OPT130; experimental and exact: MUT101, MUT111; heki recommend --all names the 30 heuristic one(s)
+  No reports here: 37 rule(s); exact: EFF105, OPT103, OPT111, OPT120, OPT121, OPT130; experimental and exact: MUT101, MUT111; heki recommend --all names the 29 heuristic one(s)
 
 Rules the code already follows (contract candidates)
   None here.
@@ -7775,7 +7798,7 @@ of PATHS, prints that report byte for byte without analyzing the project. It loo
 - A run of `full` or `concise` output that leaves heuristic reports out says how many.
 - A prefix or `ALL` never enables the opt-in rules (`DATA102`, `DATA103`, `DATA104`, `EFF105`, `EFF106`,
   `EFF107`, `EFF110`, `EFF112`, `EFF114`, `EFF115`, `EFF117`, `EFF118`, `EFF119`, `EFF121`, `EFF124`, `IMP101`, `IMP102`,
-  `IMP104`, `IMP105`, `IMP106`, `IMP301`, `IMP302`, `MUT101`, `MUT103`, `MUT106`, `MUT107`, `MUT108`,
+  `IMP104`, `IMP105`, `IMP106`, `IMP302`, `MUT101`, `MUT103`, `MUT106`, `MUT107`, `MUT108`,
   `MUT111`, `MUT112`, `MUT113`, `MUT115`, `MUT118`, `MUT120`, `MUT121`, `OPT103`, `OPT110`, `OPT111`, `OPT112`, `OPT120`,
   `OPT121`, `OPT130`): they need their exact code or name. In `ignore`, a prefix covers every rule it matches.
 - The command line wins: `--select` replaces `select`, `--extend-select` and `--ignore` add to the
@@ -7833,7 +7856,7 @@ Which imports the import rules count, and which distributions provide the module
 | Key | Default | Meaning |
 | --- | ------- | ------- |
 | `cycle-edges` | `["body"]` | The timing classes of the imports [`IMP101`](https://heki.koxudaxi.dev/rules/import-cycle/) follows when it looks for modules importing each other: `"body"`, `"lazy"`, `"function"`, and `"type-checking"`. |
-| `module-distributions` | `{}` | The distributions that may provide a module outside the project, by the module: [`IMP301`](https://heki.koxudaxi.dev/rules/development-dependency-at-import-time/) and [`IMP302`](https://heki.koxudaxi.dev/rules/optional-dependency-at-import-time/) take them for the module and the modules below it, instead of the catalog's and the distributions named like the module. |
+| `module-distributions` | `{}` | The distributions that may provide a module outside the project, by the module: [`IMP302`](https://heki.koxudaxi.dev/rules/optional-dependency-at-import-time/) takes them for the module and the modules below it, instead of the catalog's and the distributions named like the module. |
 
 ```toml
 [tool.heki.lint]
@@ -7856,8 +7879,8 @@ cycle-edges = ["body", "lazy"]   # also the lazy imports the module body does no
 - An import whose class heki cannot tell (a lazy import whose reads it cannot place, such as a
   read in a function the module body calls) counts for no class.
 
-`IMP301` and `IMP302` compare the modules a package loads with the distributions its
-`pyproject.toml` declares. A distribution provides the modules named like it (PEP 503 names:
+`IMP302` compares the modules a package loads with the distributions its `pyproject.toml`
+declares. A distribution provides the modules named like it (PEP 503 names:
 `ruamel.yaml` and `ruamel_yaml` are both `ruamel-yaml`), and the catalog knows the common ones
 named otherwise (`PyYAML` provides `yaml`, `Pillow` provides `PIL`). For any other,
 `module-distributions` says it, and it also settles a module several declared distributions may
@@ -8340,7 +8363,7 @@ Source: https://heki.koxudaxi.dev/rules/
 
 # Rules
 
-heki has 65 rules in four families. A rule is exact when it reports only what it established and was certified on the corpus, and heuristic (≈) when a report can be wrong about the code: [Rule Precision](https://heki.koxudaxi.dev/precision/) says how a rule is certified and what each one measured. Each rule's page says what a report states.
+heki has 64 rules in four families. A rule is exact when it reports only what it established and was certified on the corpus, and heuristic (≈) when a report can be wrong about the code: [Rule Precision](https://heki.koxudaxi.dev/precision/) says how a rule is certified and what each one measured. Each rule's page says what a report states.
 
 - The default rules are exact. They run by default, and for a prefix such as `EFF` or `ALL`. A report of a default rule that did not establish every premise (an `OPT` report whose rewrite is not proven) is shown with `lint.heuristic = true` (`--heuristic`) or when `select` / `extend-select` names the rule's code or name.
 - The opt-in rules marked 🔌 run only when `select` / `extend-select` names their exact code or name, and then show every report. A prefix or `ALL` never selects them.
@@ -8451,7 +8474,6 @@ Imports a contract does not allow, modules importing each other, and code or dep
 | IMP106 | [lazy-name-missing-from-dir](https://heki.koxudaxi.dev/rules/lazy-name-missing-from-dir/) | A literal `__all__` listing a name that only the module's `__getattr__` (PEP 562) serves, in a module with no `__dir__`: `dir()` of the module leaves the name out. | ≈ 🔌 |
 | IMP201 | [import-boundary-violation](https://heki.koxudaxi.dev/rules/import-boundary-violation/) | An import that an `import-boundaries` contract does not allow: a forbidden module, or one outside the allowed imports. | ≈ 📜 🧪 |
 | IMP202 | [unresolved-guarded-import](https://heki.koxudaxi.dev/rules/unresolved-guarded-import/) | Strict mode of an `import-boundaries` contract (`unresolved = "report"`): an import whose module heki cannot name, which may be one the contract does not allow. | ≈ 📜 🧪 |
-| IMP301 | [development-dependency-at-import-time](https://heki.koxudaxi.dev/rules/development-dependency-at-import-time/) | Importing a top-level package or a script's module loads, while it loads, a module whose distribution the project declares only for development (a dependency group), not in its dependencies or extras. | ≈ 🔌 🧪 |
 | IMP302 | [optional-dependency-at-import-time](https://heki.koxudaxi.dev/rules/optional-dependency-at-import-time/) | Importing a top-level package or a script's module loads, while it loads, a module whose distribution the project declares only in extras, so the import fails without them. | ≈ 🔌 🧪 |
 
 
@@ -9570,7 +9592,6 @@ heki is pre-1.0, and any release can change what it reports, its options, and it
 | `rule.IMP104` | rule | [`IMP104`](https://heki.koxudaxi.dev/rules/development-code-import/) | 0.3.0 | - |
 | `rule.IMP201` | rule | [`IMP201`](https://heki.koxudaxi.dev/rules/import-boundary-violation/) | 0.2.7 | - |
 | `rule.IMP202` | rule | [`IMP202`](https://heki.koxudaxi.dev/rules/unresolved-guarded-import/) | 0.2.7 | - |
-| `rule.IMP301` | rule | [`IMP301`](https://heki.koxudaxi.dev/rules/development-dependency-at-import-time/) | 0.3.0 | - |
 | `rule.IMP302` | rule | [`IMP302`](https://heki.koxudaxi.dev/rules/optional-dependency-at-import-time/) | 0.3.0 | - |
 | `rule.MUT101` | rule | [`MUT101`](https://heki.koxudaxi.dev/rules/cached-property-stale-mutation/) | 0.1.0 | - |
 | `rule.MUT111` | rule | [`MUT111`](https://heki.koxudaxi.dev/rules/cached-property-stale-read/) | 0.1.1 | - |
@@ -9690,14 +9711,6 @@ It is new: its reports are heuristic until a review of its reports on real code 
 - **Since:** 0.2.7
 
 It is the strict mode of `IMP201`, which is experimental.
-
-## `rule.IMP301`
-
-- **Kind:** rule
-- **Target:** [`IMP301`](https://heki.koxudaxi.dev/rules/development-dependency-at-import-time/)
-- **Since:** 0.3.0
-
-It is new: every report rests on established premises only, but its reports are heuristic until a review of its reports on real code bases certifies its claim, and which distributions provide a module can still change.
 
 ## `rule.IMP302`
 
@@ -10594,6 +10607,7 @@ checker cover most of what matters, and heki reports little.
 | ----- | ----------- |
 | Style, formatting, and syntax | a linter such as Ruff |
 | Type errors | a type checker such as mypy, Pyright, Pyrefly, or ty |
+| Package code importing a distribution the project does not declare as a direct dependency, such as one declared only in a dependency group | ty (`missing-direct-dependency`) |
 | Import order, required imports, import conventions, relative-import style, and the `lazy` policy of one file | a linter such as Ruff (`I`, `ICN`, `TID252`, `TID254`, `TID255`), or isort for the order |
 | Dead code and duplicated code | Ruff or [vulture](https://github.com/jendrikseipp/vulture) |
 | Constant-factor micro-optimizations, such as hoisting `re.compile` | no heki rule |

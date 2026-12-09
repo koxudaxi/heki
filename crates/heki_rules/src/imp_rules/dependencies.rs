@@ -65,7 +65,7 @@ impl<'k> Kinds<'k> {
 /// The imports in `graph` the rule judges: each import that runs whenever its module loads,
 /// whose failure leaves the module unannounced
 /// ([`heki_effect::imports::ImportSite::fails_unannounced`]), of a module outside the project
-/// whose distributions `declared` says are declared only in extras; reported once the load of a
+/// whose distributions `declared` says are declared only in extras, reported once the load of a
 /// base module ([`starts`]) runs the import. Development code stops the walk: an installed
 /// package does not have it, so its imports never run there (`IMP104` reports the import of it).
 fn findings(

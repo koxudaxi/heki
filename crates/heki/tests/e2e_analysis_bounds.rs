@@ -10602,7 +10602,7 @@ fn dependency_groups_included_along_many_paths_are_read_once_each() {
 }
 
 /// The package `d`, named like the project, whose `__init__` starts a chain of modules each
-/// importing the next while it loads; the last imports a distribution of an extra. `IMP302`
+/// importing the next while it loads. The last imports a distribution of an extra. `IMP302`
 /// selected.
 fn dependency_chain(modules: usize) -> Project {
     let p = Project::new("bounds_dependency_chain");

@@ -397,7 +397,7 @@ plot = ["seaborn"]
 
 /// A module that is not installed raises `ModuleNotFoundError`: a handler taking it gives the
 /// package a fallback, and neither rule reports the import. A handler of other classes, one of
-/// every exception that raises again, and a `finally` body leave every report; a handler of the
+/// every exception that raises again, and a `finally` body leave every report. A handler of the
 /// `try` around a nested one takes what the nested one passes on. A handler of an import error
 /// that raises again, or raises an install hint of its own, means the failure: `IMP302` leaves
 /// it, and `IMP104` still reports test code.
