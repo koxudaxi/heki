@@ -23,7 +23,7 @@ use super::{LeftOut, MAX_EXAMPLES, MAX_LISTED, RunLabel};
 use crate::census::{Accesses, AttributeUse, Census, ModuleUse};
 use crate::contracts::{Declared, Wall};
 use crate::eff_rules::names_function;
-use crate::mut_rules::{ClassMembers, FunctionMatcher, Overrides, binds_receiver};
+use crate::mut_rules::{ClassMembers, FunctionMatcher, MemberNames, Overrides, binds_receiver};
 use crate::names_module_literally;
 use crate::selection::RuleSelection;
 use heki_diagnostics::{Diagnostic, Stylesheet};
@@ -646,7 +646,7 @@ struct Candidate {
     /// A `call-owners` candidate's class (fully qualified) and the name of its method.
     method: Option<(String, String)>,
     /// The name an ownership or `call-owners` target names when a project class its target does
-    /// not cover has it too ([`MemberNames::shared`], read after the contract trial).
+    /// not cover has it too ([`MemberNames::others_have`], read after the contract trial).
     shared: Option<String>,
     /// The order within the kind: the least first.
     rank: (bool, Reverse<usize>, Reverse<usize>),
@@ -697,7 +697,7 @@ struct ClassFacts {
     /// the members heki cannot list.
     open: bool,
     /// The names the family has from project code, its project bases' included, that a class
-    /// outside it has too ([`MemberNames::shared`]), sorted.
+    /// outside it has too ([`MemberNames::others_have`]), sorted.
     shared: Vec<String>,
 }
 
@@ -779,14 +779,18 @@ impl Generated {
                 (Some((class, attr, _)), _) | (None, Some((class, attr))) => (class, attr),
                 (None, None) => continue,
             };
-            candidate.shared = names.shared(name, &family(class));
+            let family = family(class);
+            candidate.shared =
+                (names.others_have(name, |c| family.iter().any(|f| f == c))).then(|| name.clone());
         }
         for (class, facts) in &mut self.classes {
             let family = family(class);
             let of_family = members.of_family(&decls, family.iter().map(String::as_str));
             facts.open = of_family.is_open();
+            let in_family = |c: &str| family.iter().any(|f| f == c);
             facts.shared = (of_family.names())
-                .filter_map(|name| names.shared(name, &family))
+                .filter(|name| names.others_have(name, in_family))
+                .map(str::to_owned)
                 .collect();
             facts.shared.sort_unstable();
         }
@@ -1084,45 +1088,6 @@ fn class_facts(
         private_readers: by_function(private_readers),
         open: false,
         shared: Vec::new(),
-    }
-}
-
-/// The member names of the project's classes, each with the classes having it as they declare
-/// it or the code writes it on their objects ([`ClassMembers::own_names`]): whether a name a
-/// contract names is one objects of classes it does not cover carry too. A protocol has no
-/// objects of its own and a `TypedDict`'s keys are items, so neither has any.
-struct MemberNames<'d> {
-    classes: FxHashMap<&'d str, Vec<String>>,
-}
-
-impl<'d> MemberNames<'d> {
-    fn new(index: &ProjectIndex, decls: &'d ProjectDecls, members: &ClassMembers<'d>) -> Self {
-        // A module with a stub and an implementation declares its classes in both.
-        let all: BTreeSet<String> = (index.files.values())
-            .flat_map(|f| (f.decls.classes.keys()).map(move |q| format!("{}.{q}", f.module_name)))
-            .collect();
-        let mut classes: FxHashMap<&'d str, Vec<String>> = FxHashMap::default();
-        for class in all {
-            if decls.is_protocol(&class) || decls.is_typed_dict(&class) {
-                continue;
-            }
-            let mut names = members.own_names(decls, &class);
-            names.sort_unstable();
-            names.dedup();
-            for name in names {
-                classes.entry(name).or_default().push(class.clone());
-            }
-        }
-        Self { classes }
-    }
-
-    /// `name` when a project class outside `family` (fqns) has it too: on an object of unknown
-    /// class, an access of the name may be one of that class's.
-    fn shared(&self, name: &str, family: &[String]) -> Option<String> {
-        let classes = self.classes.get(name)?;
-        (classes.iter())
-            .any(|c| !family.contains(c))
-            .then(|| name.to_owned())
     }
 }
 
@@ -1995,7 +1960,7 @@ fn doubts(
 }
 
 /// The caveat of a block whose targets name `names` (sorted), which classes the targets do not
-/// cover have too ([`MemberNames::shared`]).
+/// cover have too ([`MemberNames::others_have`]).
 fn shared_caveat(names: &[String]) -> String {
     let listed = &names[..names.len().min(MAX_SHARED_SHOWN)];
     let mut text = listed.join(", ");
@@ -2259,7 +2224,7 @@ impl Kept<'_> {
     /// only when the confidence is high and the configuration does not ignore the rule of such
     /// accesses (`strict_ignored`). A medium one may leave accesses of unknown class unseen (in
     /// the files left out or not parsed), which that rule would report once `heki check` sees
-    /// them, or names a name other classes have too ([`MemberNames::shared`]), whose accesses on
+    /// them, or names a name other classes have too ([`MemberNames::others_have`]), whose accesses on
     /// objects of unknown class that rule cannot tell from theirs.
     fn weigh(&mut self, unanalyzed: (&LeftOut, usize), strict_ignored: bool) {
         let kind = self.candidate.entry.kind();

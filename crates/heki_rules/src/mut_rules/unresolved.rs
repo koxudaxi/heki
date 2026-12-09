@@ -12,9 +12,9 @@
 
 use super::call_owners::CallOwnerRule;
 use super::{
-    Allowance, AllowedExamples, ClassMembers, ContractTarget, FamilyMembers, Membership,
-    MergedReports, Named, NamedMembers, OwnerRule, ReadOwnerRule, placed_functions,
-    project_classes, runs_inside_allowed, write_hits,
+    Allowance, AllowedExamples, ClassMembers, ContractTarget, FamilyMembers, MemberNames,
+    Membership, MergedReports, Named, NamedMembers, OwnerRule, ReadOwnerRule, UnresolvedMode,
+    placed_functions, project_classes, runs_inside_allowed, write_hits,
 };
 use crate::{CheckContext, SitesByCaller};
 use heki_ast::Span;
@@ -46,11 +46,14 @@ pub(super) fn mut205(
     let mut unlisted_by_key: FxHashMap<(usize, bool, &str), Option<FxHashSet<String>>> =
         FxHashMap::default();
     // By the place of a target's contract in `rules` and its place there, as `named` keeps them.
-    let mut globs = GlobFamilies::default();
-    let mut membership = |at: (usize, usize), t: &ContractTarget, member: &str| {
+    let globs = std::cell::RefCell::new(GlobFamilies::default());
+    let membership = |at: (usize, usize), t: &ContractTarget, member: &str| {
         let family = t.classes.iter().map(String::as_str);
-        globs.of(cx, at, family).membership(member)
+        globs.borrow_mut().of(cx, at, family).membership(member)
     };
+    // Whether a write of an attribute name on an object of unknown class may be one of the
+    // targets it hits ([`unique_to`]), by rule and name.
+    let mut unique: FxHashMap<(usize, &str), bool> = FxHashMap::default();
     let mut reports = MergedReports::default();
     for (key, s) in cx.defined_functions() {
         for w in &s.unresolved_write_sites {
@@ -61,6 +64,23 @@ pub(super) fn mut205(
                     })
                     .map(|(_, t)| t)
                     .collect();
+                // Of a name a project class outside the targets' families has too, `MUT201`
+                // reports a caller handing the write an instance of a target's class.
+                if let Unresolved::Receiver(attr) = &w.what
+                    && !hits.is_empty()
+                    && !*unique.entry((r, attr.as_str())).or_insert_with(|| {
+                        let in_family = |c: &str| hits.iter().any(|t| t.classes.contains(c));
+                        unique_to(
+                            rule.unresolved,
+                            &mut globs.borrow_mut(),
+                            cx,
+                            attr,
+                            in_family,
+                        )
+                    })
+                {
+                    continue;
+                }
                 let unlisted = match &w.what {
                     Unresolved::Receiver(attr) if hits.is_empty() => unlisted_by_key
                         .entry((r, w.kind == WriteKind::DictDirect, attr.as_str()))
@@ -268,13 +288,15 @@ fn families(targets: &[&ContractTarget]) -> FxHashSet<String> {
 }
 
 /// The targets of a rule an access of an attribute name on an object of unknown class may be
-/// one of ([`ContractTarget::matches_on_unknown`]), the classes they cover, and whether one has
-/// the name ([`Membership::Has`]) rather than only an instance of its classes holding it.
+/// one of ([`ContractTarget::matches_on_unknown`]), the classes they cover, and whether an object
+/// of unknown class may be one of them: one has the name ([`Membership::Has`]) rather than only
+/// an instance of its classes holding it, and under `"unique"` no project class outside them has
+/// it too ([`unique_to`]).
 type MatchedTargets<'r> = (Vec<&'r ContractTarget>, FxHashSet<&'r str>, bool);
 
 /// The places of the targets of a `call-owners` rule a call of a method name on an object of
 /// unknown class may be one of, and the places of those of them having the name
-/// ([`Membership::Has`]).
+/// ([`Membership::Has`]) when an object of unknown class may be one of them ([`unique_to`]).
 type MatchedPatterns = (Vec<usize>, Vec<usize>);
 
 /// Whether an access is a finding of a strict rule ([`Unseen::counts`]), by the rule, the
@@ -323,10 +345,14 @@ pub(super) fn mut206(
                             })
                             .map(|(_, t)| t)
                             .collect();
-                        let family = hits
+                        let family: FxHashSet<&str> = hits
                             .iter()
                             .flat_map(|t| t.classes.iter().map(String::as_str))
                             .collect();
+                        let named = named
+                            && unique_to(rule.unresolved, &mut globs, cx, &a.name, |c| {
+                                family.contains(c)
+                            });
                         (hits, family, named)
                     });
                 let reads_target = |class: &str| family.contains(class);
@@ -445,6 +471,16 @@ pub(super) fn mut207(
                             matching.1.push(i);
                         }
                     }
+                    let patterns = || matching.0.iter().map(|&i| &rule.targets.patterns[i]);
+                    // A text naming no class names members of any: no class is outside it.
+                    let in_family = |c: &str| {
+                        patterns().any(|p| p.name.names_any_class() || p.family().contains(c))
+                    };
+                    if !matching.1.is_empty()
+                        && !unique_to(rule.unresolved, &mut globs, cx, &a.name, in_family)
+                    {
+                        matching.1.clear();
+                    }
                     matching
                 });
                 // Asked for a call of a target only: it marks the protocol's entries.
@@ -534,6 +570,9 @@ pub(super) fn mut207(
 pub(crate) struct GlobFamilies<'a, K = (usize, usize)> {
     members: Option<ClassMembers<'a>>,
     families: FxHashMap<K, FamilyMembers<'a>>,
+    /// The classes having each member name, found the first time a rule with
+    /// `unresolved = "unique"` asks ([`Self::others_have`]).
+    names: Option<MemberNames<'a>>,
 }
 
 impl<K> Default for GlobFamilies<'_, K> {
@@ -541,6 +580,7 @@ impl<K> Default for GlobFamilies<'_, K> {
         Self {
             members: None,
             families: FxHashMap::default(),
+            names: None,
         }
     }
 }
@@ -559,6 +599,37 @@ impl<'a, K: std::hash::Hash + Eq> GlobFamilies<'a, K> {
             .entry(target)
             .or_insert_with(|| members.of_family(cx.decls, family))
     }
+
+    /// Whether a project class that `in_family` does not take has the member `name` too
+    /// ([`MemberNames::others_have`]).
+    pub(crate) fn others_have(
+        &mut self,
+        cx: &CheckContext<'a>,
+        name: &str,
+        in_family: impl Fn(&str) -> bool,
+    ) -> bool {
+        let members = self
+            .members
+            .get_or_insert_with(|| ClassMembers::new(cx.index));
+        let names =
+            (self.names).get_or_insert_with(|| MemberNames::new(cx.index, cx.decls, members));
+        names.others_have(name, in_family)
+    }
+}
+
+/// Whether an access of `name` on an object of unknown class may be one of the targets whose
+/// families `in_family` takes, under a rule's `unresolved` mode: under `"unique"`, only when no
+/// project class outside them has the name too. Else the object may be an instance of that
+/// class, and only a path of callers binding it to an instance of a target's class makes the
+/// access one of a target.
+fn unique_to<'a, K: std::hash::Hash + Eq>(
+    mode: UnresolvedMode,
+    globs: &mut GlobFamilies<'a, K>,
+    cx: &CheckContext<'a>,
+    name: &str,
+    in_family: impl Fn(&str) -> bool,
+) -> bool {
+    mode != UnresolvedMode::Unique || !globs.others_have(cx, name, in_family)
 }
 
 /// Whether `allowance` allows an access of `member` through an object typed with `protocol`

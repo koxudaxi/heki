@@ -1711,6 +1711,47 @@ impl<'a> FamilyMembers<'a> {
     }
 }
 
+/// The member names of the project's classes, each with the classes having it as they declare
+/// it or the code writes it on their objects ([`ClassMembers::own_names`]): whether a name a
+/// contract names is one objects of classes it does not cover carry too, so that an access of
+/// the name on an object of unknown class may be one of theirs (`unresolved = "unique"`, and the
+/// contracts `heki recommend` proposes). A protocol has no objects of its own and a
+/// `TypedDict`'s keys are items, so neither has any.
+pub(crate) struct MemberNames<'d> {
+    classes: FxHashMap<&'d str, Vec<String>>,
+}
+
+impl<'d> MemberNames<'d> {
+    pub(crate) fn new(
+        index: &ProjectIndex,
+        decls: &'d ProjectDecls,
+        members: &ClassMembers<'d>,
+    ) -> Self {
+        // A module with a stub and an implementation declares its classes in both.
+        let all: BTreeSet<String> = (index.files.values())
+            .flat_map(|f| (f.decls.classes.keys()).map(move |q| format!("{}.{q}", f.module_name)))
+            .collect();
+        let mut classes: FxHashMap<&'d str, Vec<String>> = FxHashMap::default();
+        for class in all {
+            if decls.is_protocol(&class) || decls.is_typed_dict(&class) {
+                continue;
+            }
+            let mut names = members.own_names(decls, &class);
+            names.sort_unstable();
+            names.dedup();
+            for name in names {
+                classes.entry(name).or_default().push(class.clone());
+            }
+        }
+        Self { classes }
+    }
+
+    /// Whether a project class that `in_family` does not take (by fqn) has `name` too.
+    pub(crate) fn others_have(&self, name: &str, in_family: impl Fn(&str) -> bool) -> bool {
+        (self.classes.get(name)).is_some_and(|classes| classes.iter().any(|c| !in_family(c)))
+    }
+}
+
 /// The targets of one contract `site` writes (by index): the item targets naming the entry it
 /// changes when there are any, else the attribute targets, so a write of one entry is reported
 /// once, under its most specific target. A copy of a callee's write with the key a call passes

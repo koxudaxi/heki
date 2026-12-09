@@ -12,10 +12,10 @@ use crate::exempt_scopes::ExemptScopes;
 use crate::inspect::ContractRole;
 use crate::mut_rules::{
     Allowance, AllowanceKeys, ContractClasses, ContractTarget, EXTERNAL, FunctionMatcher,
-    FunctionMatchers, MemberPattern, Overrides, ReadOnlyProducers, References, any_receiver_member,
-    call_owner_targets, module_name_form, named_part, names_every_callee, names_namespace,
-    overrides_in, parse_read_targets, parse_targets, patterns, places, project_classes,
-    UnresolvedMode, split_arguments, split_item, summary_call_target,
+    FunctionMatchers, MemberPattern, Overrides, ReadOnlyProducers, References, UnresolvedMode,
+    any_receiver_member, call_owner_targets, module_name_form, named_part, names_every_callee,
+    names_namespace, overrides_in, parse_read_targets, parse_targets, patterns, places,
+    project_classes, split_arguments, split_item, summary_call_target,
 };
 use crate::{
     CheckContext, DottedPattern, RuleConfigError, RuleSelection, last_name, split_last_dot,
@@ -868,7 +868,8 @@ fn counts_references(config: &HekiConfig) -> References {
         .map(|b| counted(&b.references));
     // A strict owner contract judges a function handed on as a value in that function
     // (`CheckContext::escaping_functions`), which the references handing it on tell.
-    let strict = |unresolved: &Option<String>| UnresolvedMode::named(unresolved.as_deref()).reports();
+    let strict =
+        |unresolved: &Option<String>| UnresolvedMode::named(unresolved.as_deref()).reports();
     let handed = config.write_owners.iter().any(|r| strict(&r.unresolved))
         || config.read_owners.iter().any(|r| strict(&r.unresolved))
         || config.call_owners.iter().any(|r| strict(&r.unresolved));
