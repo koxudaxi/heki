@@ -7,7 +7,7 @@ checks each claim (`checkers.py`). For the `OPT` reports with a rewrite it also 
 rewritten program do on the same inputs; a difference is attributed to the report whose rewrite
 alone reproduces it. For a program from the premise table with a premise stripped, a heuristic
 report of the claim has to record that premise among those it leaves open
-(`heki dump-open-premises`).
+(`heki dump-open-premises`). A program of an import rule is checked by `import_runs.py`.
 """
 
 from __future__ import annotations
@@ -41,8 +41,8 @@ class Tools:
         self.open_premises = open_premises
 
 
-def run_heki(tools, root, *extra):
-    command = [tools.heki, "check", "--output-format", "json", "--config", "heki.toml", *extra, "app"]
+def run_heki(tools, root, *extra, path="app"):
+    command = [tools.heki, "check", "--output-format", "json", "--config", "heki.toml", *extra, path]
     proc = subprocess.run(
         command, cwd=root, capture_output=True, text=True, timeout=tools.heki_timeout, env=_env()
     )
@@ -61,10 +61,10 @@ def supports_open_premises(heki):
     return proc.returncode == 0
 
 
-def run_open_premises(tools, root, code):
+def run_open_premises(tools, root, code, path="app"):
     """The reports `heki dump-open-premises` prints for the project, with the rule `code` named
     besides the configuration's rules, so that its heuristic reports are printed."""
-    command = [tools.heki, "dump-open-premises", "--config", "heki.toml", "--extend-select", code, "app"]
+    command = [tools.heki, "dump-open-premises", "--config", "heki.toml", "--extend-select", code, path]
     proc = subprocess.run(
         command, cwd=root, capture_output=True, text=True, timeout=tools.heki_timeout, env=_env()
     )
@@ -118,6 +118,11 @@ def load_entries(root):
 
 def check_project(root, tools, entries=None):
     """Everything the oracle finds in one project, as a JSON-ready dict."""
+    meta = load_meta(root)
+    if "imports" in meta:
+        import import_runs
+
+        return import_runs.check_project(root, tools, meta)
     entries = entries if entries is not None else load_entries(root)
     out = {
         "reports": {},
@@ -226,12 +231,14 @@ def _check_open_premises(premise, reports, entry_points, out):
     the program's `entry_points`, the functions the claim is built in, names that premise among the
     premises it leaves open: one that does not is a finding of its own kind (`unrecorded`), as
     the causes it records come from the decision that made it heuristic. A report in a helper is
-    about another claim (a loop that a way of stripping "Every return" adds is one)."""
+    about another claim (a loop that a way of stripping "Every return" adds is one). With
+    `entry_points` None (a program of an import rule, which has one claim), every report
+    counts."""
     rule, stripped = premise["rule"], premise["stripped"]
     for report in reports:
         if report["rule"] != rule or report["certainty"] != "heuristic":
             continue
-        if report["qualname"] not in entry_points:
+        if entry_points is not None and report["qualname"] not in entry_points:
             continue
         out["recorded_checked"] += 1
         recorded = sorted({o["premise"] for o in report["open_premises"]})
