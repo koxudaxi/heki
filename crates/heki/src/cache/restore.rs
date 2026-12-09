@@ -10,10 +10,10 @@ use super::{
 };
 use crate::OutputFormat;
 use heki_diagnostics::Diagnostic;
-use heki_effect::resolver::ModuleDecls;
+use heki_effect::resolver::{DerivedPasses, ModuleDecls};
 use heki_lsp::engine::{RefreshLimit, Restored, RestoredCheck, RestoredFile, Source, Workspace};
 use heki_rules::allowance_uses::AllowanceUses;
-use heki_rules::project::{Facts, FileError, ProjectEnv, ProjectSources, parse_source};
+use heki_rules::project::{Facts, FileError, IndexFacts, ProjectEnv, ProjectSources, parse_source};
 use heki_rules::selection::RuleSelection;
 use heki_rules::{RunTexts, SummarySnapshot};
 use rayon::prelude::*;
@@ -41,6 +41,9 @@ type ReadEntry = super::FileEntryOf<'static>;
 
 /// The reason a kept run that cannot be read gives.
 const DAMAGED: &str = "the kept analysis is missing or damaged";
+
+/// The reason a kept run whose analysis the settings of this run cannot take gives.
+const DOES_NOT_FIT: &str = "the kept analysis does not fit this run";
 
 impl Cache {
     /// The state of the run of `key`'s settings kept, whatever its files were. `Err` with the
@@ -75,6 +78,12 @@ impl Cache {
             })
             .collect();
         entries.ok_or(DAMAGED)
+    }
+
+    /// The indexes the declarations of a kept run derive from their modules, in the entry
+    /// `name`. `Err` when it is missing or damaged.
+    fn read_derived(&self, name: &str) -> Result<DerivedPasses, &'static str> {
+        (read_entry(&self.folder(), name).and_then(|body| decode(&body))).ok_or(DAMAGED)
     }
 }
 
@@ -225,10 +234,23 @@ pub(crate) fn warm(run: &WarmRun<'_>, sources: &mut ProjectSources) -> Result<Fi
     {
         return Err("the change reaches too many files".into());
     }
-    let entries = run.cache.read_entries(&state.files)?;
+    // The facts the index reads depend on the settings alone, so they are made while the
+    // entries are read.
+    let ((entries, derived), facts) = rayon::join(
+        || {
+            rayon::join(
+                || run.cache.read_entries(&state.files),
+                || run.cache.read_derived(&state.decls),
+            )
+        },
+        || IndexFacts::of(run.facts, &env.cfg, &env.kb, run.selection),
+    );
+    let (entries, derived) = (entries?, derived?);
+    let facts = facts.map_err(|_| DOES_NOT_FIT)?;
     drop(reading);
     let RunState {
         files: kept,
+        decls: _,
         shared,
         shared_marks,
         unmatched,
@@ -331,18 +353,19 @@ pub(crate) fn warm(run: &WarmRun<'_>, sources: &mut ProjectSources) -> Result<Fi
         files,
         pass1,
         shared,
+        derived,
     };
     let mut ws = Workspace::restore(
         env,
         &sources.paths,
         run.selection.clone(),
         run.snapshot.cloned(),
-        run.facts,
+        facts,
         restored,
         uses,
         &run_texts,
     )
-    .map_err(|_| "the kept analysis does not fit this run")?;
+    .map_err(|_| DOES_NOT_FIT)?;
 
     // Analyze again what changed, and what that reaches, unless that costs about what the
     // analysis of the whole project does.
@@ -626,8 +649,10 @@ pub(crate) fn warm(run: &WarmRun<'_>, sources: &mut ProjectSources) -> Result<Fi
         };
         Captured {
             files: kept_files,
+            decls: Kept::New(Cow::Owned(ws.derived_decls())),
             state: RunState {
                 files: Vec::new(),
+                decls: String::new(),
                 shared,
                 shared_marks,
                 unmatched: found.unmatched_entries.as_deref().map(Cow::Borrowed),
