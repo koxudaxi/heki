@@ -59,8 +59,9 @@ const IMPORT_MODULES: &[&str] = &[
 ];
 
 /// The functions that load, run, or reload a module without an import statement or a by-name
-/// import the import graph follows, change a table themselves, or run code heki does not see,
-/// and the modules all of whose functions may
+/// import the import graph follows, change a table themselves, run code heki does not see, or
+/// change when the imports of every module run (PEP 810: `sys.set_lazy_imports("all")` makes
+/// each import lazy, and a filter decides which are), and the modules all of whose functions may
 /// ([`crate::imports::ModuleImports::loads_dynamically`]).
 const DYNAMIC_LOADERS: &[&str] = &[
     "builtins.exec",
@@ -74,6 +75,8 @@ const DYNAMIC_LOADERS: &[&str] = &[
     "runpy.run_module",
     "runpy.run_path",
     "site.addsitedir",
+    "sys.set_lazy_imports",
+    "sys.set_lazy_imports_filter",
 ];
 const DYNAMIC_LOADER_MODULES: &[&str] = &["importlib.util.", "importlib.machinery.", "imp."];
 

@@ -3,7 +3,9 @@
 //! distributions that may provide it is the user's (`[tool.heki.imports] module-distributions`)
 //! when it names the module, else the catalog's `provides` rows together with the distributions
 //! named like the module or a package holding it (PEP 503 names: `ruamel.yaml` is
-//! `ruamel-yaml`). Nothing else may decide it, and an answer it cannot give is no report.
+//! `ruamel-yaml`). Nothing else may decide it, and an answer it cannot give is no report. What
+//! installing the package installs is its dependencies and, as the catalog's `requires` rows say,
+//! what installing each of them installs with it.
 
 use heki_env::{Declared, HekiConfig, normalize_distribution};
 use heki_kb::EffectiveEcosystemKb;
@@ -41,6 +43,8 @@ pub struct Distributions<'d> {
     names: BTreeSet<&'d str>,
     /// The top-level names of the project's own copies of modules.
     copies: FxHashSet<&'d str>,
+    /// What installing the package without extras installs ([`installed_with`]), normalized.
+    installed: BTreeSet<String>,
 }
 
 impl<'d> Distributions<'d> {
@@ -74,6 +78,7 @@ impl<'d> Distributions<'d> {
             user: &cfg.imports.module_distributions,
             names,
             copies,
+            installed: installed_with(&declared.dependencies, kb),
         })
     }
 
@@ -107,8 +112,9 @@ impl<'d> Distributions<'d> {
     }
 
     /// Where the project declares the distributions that may provide `module`, when it declares
-    /// at least one and each of them [`Only`] in one kind of place: in none of its dependencies,
-    /// and all in development groups alone, or all in extras.
+    /// at least one and each of them [`Only`] in one kind of place: none of them installed with the
+    /// package (a dependency, or a distribution one of them installs with it), and all in
+    /// development groups alone, or all in extras.
     pub fn declared_only(&self, module: &str) -> Option<DeclaredOnly> {
         let providing = self.providing(module);
         let declared = self.declared;
@@ -120,7 +126,7 @@ impl<'d> Distributions<'d> {
         };
         let mut kinds: Vec<(Only, String, Vec<String>)> = Vec::new();
         for d in providing {
-            if declared.dependencies.contains(d) {
+            if self.installed.contains(d) {
                 return None;
             }
             let extras = in_tables(&declared.extras, d);
@@ -141,6 +147,24 @@ impl<'d> Distributions<'d> {
     }
 }
 
+/// The distributions installing `dependencies` installs, normalized: themselves and, through the
+/// catalog's `requires` rows, what each of them installs with it.
+fn installed_with(dependencies: &BTreeSet<String>, kb: &EffectiveEcosystemKb) -> BTreeSet<String> {
+    let mut installed = dependencies.clone();
+    let mut next: Vec<String> = dependencies.iter().cloned().collect();
+    while let Some(d) = next.pop() {
+        let rows =
+            (kb.requires.iter()).filter(|row| normalize_distribution(&row.distribution) == d);
+        for required in rows.flat_map(|row| &row.distributions) {
+            let required = normalize_distribution(required);
+            if installed.insert(required.clone()) {
+                next.push(required);
+            }
+        }
+    }
+    installed
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -156,11 +180,17 @@ mod tests {
                 .collect()
         };
         let declared = Declared {
-            dependencies: set(&["requests", "psycopg2-binary", "zope.interface"]),
+            dependencies: set(&[
+                "requests",
+                "psycopg2-binary",
+                "zope.interface",
+                "openinference-instrumentation-litellm",
+            ]),
             extras: tables(&[
                 ("redis", &["redis", "hiredis", "acme"]),
                 ("yaml", &["PyYAML"]),
                 ("both", &["orjson"]),
+                ("tracing", &["opentelemetry-sdk", "msgpack"]),
             ]),
             groups: tables(&[
                 ("test", &["pytest", "orjson", "zope", "opencv-python"]),
@@ -215,6 +245,10 @@ mod tests {
             // `attrs` installs `attr`; the project declares the unrelated `attr` only.
             ("attr", dev(&[("attr", &["docs"])])),
             ("numpy", None),
+            // The catalog: the dependency `openinference-instrumentation-litellm` installs
+            // `opentelemetry-sdk` with it.
+            ("opentelemetry.sdk.trace", None),
+            ("msgpack", extras(&[("msgpack", &["tracing"])])),
             ("json", None),
             ("os.path", None),
             // The project's own name in an extra adds that extra, no distribution.

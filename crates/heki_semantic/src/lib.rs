@@ -750,12 +750,11 @@ impl<'a> Analyzer<'a> {
     /// needs the module's [`ModuleIdentity`]). The list may also be a `frozenset`, `set`,
     /// `tuple` or `list` call on such a display, and its strings f-strings and `+` of
     /// literals and the module's `__name__`, `__package__` and `__spec__.parent`. Whatever
-    /// heki cannot read leaves the import's laziness open.
+    /// heki cannot read leaves the import's laziness open. So does a listing for a target
+    /// below 3.15: Python ignores the list before 3.15, and the code may still run on 3.15,
+    /// which is what the list is for.
     fn mark_lazy_modules(&mut self, suite: &[Stmt], identity: Option<ModuleIdentity<'_>>) {
         const NAME: &str = LAZY_MODULES;
-        if !self.profile.pep810_lazy_imports {
-            return;
-        }
         let bindings = self.scopes[0].lazy_modules_bindings;
         let mentioned = (self.scopes.iter())
             .any(|sc| sc.raw_read_set.contains(NAME) || sc.global_decls.contains(NAME));
@@ -835,7 +834,7 @@ impl<'a> Analyzer<'a> {
             };
             let listed = resolved.is_some_and(|m| listed_names.contains(&m));
             match listing {
-                LazyListing::Applies => imp.is_lazy |= listed,
+                LazyListing::Applies if self.profile.pep810_lazy_imports => imp.is_lazy |= listed,
                 _ => imp.lazy_open |= listed,
             }
         }
@@ -2412,8 +2411,9 @@ def make(x, count):
     }
 
     /// Each import's `(is_lazy, lazy_open)` under `__lazy_modules__`, by its bound name, on
-    /// CPython 3.15 (as `tests/import_verify/` checks on the interpreter) and on 3.14, where
-    /// the list does nothing.
+    /// CPython 3.15 (as `tests/import_verify/` checks on the interpreter), and for a target of
+    /// 3.14, where the list makes an import lazy only when the code runs on 3.15: whatever the
+    /// list makes lazy or open on 3.15 is open there.
     #[test]
     fn lazy_modules_lists_make_later_module_body_imports_lazy() {
         let listed = "__lazy_modules__ = [\"a.b\", \"c\", \"d\", \"e\", \"f\", \"g\"]\n";
@@ -2501,11 +2501,15 @@ def make(x, count):
                 .collect();
             assert_eq!(got, expected, "{src}");
             let older = analyze_module(&parsed, &src, RuntimeProfile::from(PythonVersion::PY314));
-            assert!(
-                (older.imports.iter()).all(|i| !i.lazy_open
-                    && i.is_lazy == (i.bound_name == "d" && src.contains("lazy import d"))),
-                "{src}"
-            );
+            for (now, old) in model.imports.iter().zip(&older.imports) {
+                let keyword = old.bound_name == "d" && src.contains("lazy import d");
+                assert_eq!(old.is_lazy, keyword, "{src}");
+                assert_eq!(
+                    old.lazy_open,
+                    (now.is_lazy && !keyword) || now.lazy_open,
+                    "{src}"
+                );
+            }
         }
     }
 

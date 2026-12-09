@@ -1473,12 +1473,12 @@ mod tests {
             activation,
             ..*find_rule(code).unwrap()
         };
-        // `EFF102` is stable and `MUT101` experimental.
+        // `EFF102` is stable and `MUT111` experimental.
         for (code, activation, word) in [
             ("EFF102", Activation::Default, "default"),
             ("EFF102", Activation::OptIn, "opt-in"),
             ("EFF102", Activation::Contract, "contract"),
-            ("MUT101", Activation::OptIn, "opt-in, experimental"),
+            ("MUT111", Activation::OptIn, "opt-in, experimental"),
         ] {
             assert_eq!(activation_word(&rule(code, activation)), word);
         }

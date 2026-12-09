@@ -4,11 +4,13 @@
 //! of imports from the module whose load runs it. What loading a
 //! module loads comes from `heki_effect::imports` ([`ImportGraph::loaded_from`]), and which
 //! distributions provide a module and how the project declares them from
-//! [`Distributions::declared_only`].
+//! [`Distributions::declared_only`]. A rule with premise rows ([`premises::of_rule`]) reports
+//! heuristic while "Not installed otherwise" is open: heki reads no lock file, so it knows only
+//! the part of what installing the dependencies installs that the catalog lists.
 
 use super::{chosen_cut, cut_help, hop_text, when_text};
-use crate::{CheckContext, ProjectLayout, RuleSelection};
-use heki_diagnostics::Diagnostic;
+use crate::{CheckContext, ProjectLayout, RuleSelection, premises};
+use heki_diagnostics::{Certainty, Diagnostic, OpenRecord};
 use heki_effect::ProjectIndex;
 use heki_effect::code_kind::{CodeKind, names_import_package};
 use heki_effect::imports::{
@@ -381,6 +383,13 @@ fn report(
         &[],
     ) {
         d.related = related;
+        if !premises::of_rule(rule.code()).is_empty() {
+            let tier = premises::tier(rule.code(), false);
+            d.certainty = tier.at_most(d.certainty);
+            if cx.open_premises && tier == Certainty::Heuristic {
+                d.open_records = vec![OpenRecord::from(premises::NO_LOCK.open_at(None, None))];
+            }
+        }
     }
 }
 
@@ -403,7 +412,10 @@ pub fn dependency_report_files(
     let Some(declared) = Distributions::of(config, kb, graph.loose_names()) else {
         return Vec::new();
     };
-    let kind = |m: u32| layout.code_kind(graph.path(m), graph.name(ModuleRef::Project(m)), config);
+    let kind = |m: u32| {
+        let module = graph.name(ModuleRef::Project(m));
+        layout.code_kind(graph.path(m), module, config, decls)
+    };
     let kinds = Kinds::new(&graph, &kind);
     let mut files: Vec<PathBuf> = (rules.into_iter())
         .flat_map(|rule| findings(&graph, config, &declared, rule, &kinds))
