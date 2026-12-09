@@ -15069,8 +15069,8 @@ fn constructor_starts_through_a_chain(n: usize) -> Project {
 
 /// Whether a thread start can run before a call walks the blocks once from each call and
 /// start of the constructor, and none from a function with more calls than it orders; whether
-/// a helper starts a thread walks each helper of the chain once. The write after the start runs
-/// on the constructing thread beside the thread.
+/// a helper starts a thread walks each helper of the chain once. The writes after the start, the
+/// constructor's own and the helper's, run on the constructing thread beside the thread.
 #[test]
 fn constructor_starts_through_a_chain_order_its_calls_in_linear_steps() {
     let found = check_linear(2_000, constructor_starts_through_a_chain);
@@ -15078,7 +15078,7 @@ fn constructor_starts_through_a_chain_order_its_calls_in_linear_steps() {
         .filter(|d| d["rule_code"] == "EFF117")
         .map(|d| d["qualname"].as_str().unwrap())
         .collect();
-    assert_eq!(reported, ["Cache._fill"]);
+    assert_eq!(reported, ["Cache.__init__", "Cache._fill"]);
 }
 
 /// A project whose Python environment holds `n` packages, each declaring a function whose result
