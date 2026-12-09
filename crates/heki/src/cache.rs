@@ -479,9 +479,6 @@ enum Kind {
     Entry = 2,
 }
 
-/// The length of the header [`frame`] writes before a body.
-const HEADER_LEN: usize = MAGIC.len() + 4 + 1 + 8 + 32;
-
 /// `body` with its header: the magic, the format version, the kind, the body's length, and its
 /// digest.
 fn frame(kind: Kind, body: &[u8]) -> Vec<u8> {
@@ -1263,33 +1260,31 @@ fn entry_path(folder: &Path, name: &str) -> PathBuf {
 }
 
 /// The body of the entry named `name`, when it is whole and its digest is its name. A damaged
-/// entry is removed, so that the run that misses it writes it again.
+/// entry stays where it is: another run that read it may have written it again since. The run
+/// that misses it writes it again ([`write_entry`]).
 fn read_entry(folder: &Path, name: &str) -> Option<Vec<u8>> {
     if !is_entry(name) {
         return None;
     }
-    let path = entry_path(folder, name);
-    let bytes = std::fs::read(&path).ok()?;
-    match unframe(Kind::Entry, &bytes) {
-        Some((body, digest)) if digest.to_hex().as_str() == name => Some(body.to_vec()),
-        _ => {
-            let _ = std::fs::remove_file(&path);
-            None
-        }
-    }
+    let bytes = std::fs::read(entry_path(folder, name)).ok()?;
+    let (body, digest) = unframe(Kind::Entry, &bytes)?;
+    (digest.to_hex().as_str() == name).then(|| body.to_vec())
 }
 
-/// Write `body` as an entry of the version folder `folder`, named by its digest, unless an entry
-/// of that name and length is there: two runs writing one entry write the same bytes.
+/// Write `body` as an entry of the version folder `folder`, named by its digest, unless the
+/// entry is there with these bytes: two runs writing one entry write the same bytes. An entry
+/// found there is marked used now: [`prune`] then keeps it for the pack that will name it, however
+/// long ago it was written (an edit undone).
 fn write_entry(folder: &Path, body: &[u8]) -> std::io::Result<String> {
     let name = blake3::hash(body).to_hex().to_string();
     let path = entry_path(folder, &name);
-    let len = (HEADER_LEN + body.len()) as u64;
-    if std::fs::metadata(&path).is_ok_and(|m| m.len() == len) {
+    let framed = frame(Kind::Entry, body);
+    if std::fs::read(&path).is_ok_and(|held| held == framed) {
+        used_now(&path);
         return Ok(name);
     }
     std::fs::create_dir_all(path.parent().expect("an entry is in a subfolder"))?;
-    write_aside_then_rename(&path, &frame(Kind::Entry, body))?;
+    write_aside_then_rename(&path, &framed)?;
     Ok(name)
 }
 
@@ -1316,7 +1311,8 @@ fn write_aside_then_rename(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
     written
 }
 
-/// Mark the pack at `path` used now: [`prune`] removes the least recently used first. A cache
+/// Mark the pack or the entry at `path` used now: [`prune`] removes the least recently used packs
+/// first, and an entry no pack names once it was last used longer ago than [`GRACE`]. A cache
 /// that cannot be written keeps its times.
 fn used_now(path: &Path) {
     if let Ok(file) = std::fs::File::options().write(true).open(path) {
@@ -2111,6 +2107,8 @@ mod tests {
 
     #[test]
     fn a_file_of_the_cache_reads_only_whole_and_of_its_kind_and_version() {
+        // The magic, the format version, the kind, the body's length, and its digest.
+        const HEADER_LEN: usize = MAGIC.len() + 4 + 1 + 8 + 32;
         let body = b"a body";
         let good = frame(Kind::Entry, body);
         assert_eq!(good.len(), HEADER_LEN + body.len());
@@ -2470,6 +2468,13 @@ def run(points: list[Point], *args: int, **kwargs: str) -> dict[str, int]:
     fn prune_keeps_young_entries_no_pack_names_yet_and_removes_damaged_packs() {
         let folder = Folder::new("young");
         let young = write_entry(&folder.0, b"written by a run still writing its pack").unwrap();
+        // An old entry a run writes again counts from then: its pack will name it.
+        let body = b"written again by a run still writing its pack";
+        let again = write_entry(&folder.0, body).unwrap();
+        aged(&entry_path(&folder.0, &again));
+        assert_eq!(write_entry(&folder.0, body).unwrap(), again);
+        let old = write_entry(&folder.0, b"named by a pack pruned before").unwrap();
+        aged(&entry_path(&folder.0, &old));
         let damaged = folder.0.join(format!("{}.pack", "5".repeat(64)));
         std::fs::write(&damaged, b"HEKICACHE").unwrap();
         let aside = folder.0.join(".heki-1-1.tmp");
@@ -2477,11 +2482,16 @@ def run(points: list[Point], *args: int, **kwargs: str) -> dict[str, int]:
         aged(&aside);
         prune(&folder.0, 8, MAX_BYTES);
         assert!(entry_path(&folder.0, &young).exists());
+        assert!(entry_path(&folder.0, &again).exists());
+        assert!(!entry_path(&folder.0, &old).exists());
         assert!(!damaged.exists() && !aside.exists());
     }
 
+    /// A damaged entry reads as missing and stays where it is: another run reading it may have
+    /// written it again since. The next write of its name replaces it, a damage that keeps its
+    /// length included.
     #[test]
-    fn a_damaged_entry_reads_as_missing_and_is_removed() {
+    fn a_damaged_entry_reads_as_missing_and_a_write_replaces_it() {
         let folder = Folder::new("entry");
         let name = write_entry(&folder.0, b"body").unwrap();
         assert_eq!(read_entry(&folder.0, &name).as_deref(), Some(&b"body"[..]));
@@ -2492,7 +2502,9 @@ def run(points: list[Point], *args: int, **kwargs: str) -> dict[str, int]:
         *bytes.last_mut().unwrap() ^= 1;
         std::fs::write(&path, &bytes).unwrap();
         assert_eq!(read_entry(&folder.0, &name), None);
-        assert!(!path.exists());
+        assert!(path.exists());
+        assert_eq!(write_entry(&folder.0, b"body").unwrap(), name);
+        assert_eq!(read_entry(&folder.0, &name).as_deref(), Some(&b"body"[..]));
         // Another entry's bytes under this name do not read either.
         let other = write_entry(&folder.0, b"other").unwrap();
         std::fs::create_dir_all(path.parent().unwrap()).unwrap();

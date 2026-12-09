@@ -7,6 +7,7 @@ mod common;
 use common::{Project, heki_command, keep, output, packs, taken};
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
+use std::time::{Duration, SystemTime};
 
 /// A waiting call on the event loop: one `EFF101` report, which fails the run.
 const BLOCKS: &str = "import time\n\n\nasync def handler():\n    time.sleep(1)\n";
@@ -1337,10 +1338,14 @@ fn recommend_with_no_cache_reads_and_writes_none() {
     }
     let cold = recommend(&p.dir, &[], &[]);
     let written = packs(&cache);
-    let kept = keep(&written);
+    // A run that reads the pack marks it used, which moves its time.
+    let known = SystemTime::UNIX_EPOCH + Duration::from_secs(1 << 30);
+    let file = std::fs::File::options().write(true).open(&written[0]);
+    file.unwrap().set_modified(known).unwrap();
     assert_eq!(recommend(&p.dir, &["-n"], &[]), cold);
     assert_eq!(packs(&cache), written);
-    assert!(taken(&kept[0]));
+    let modified = std::fs::metadata(&written[0]).unwrap().modified().unwrap();
+    assert_eq!(modified, known);
 }
 
 #[test]
