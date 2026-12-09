@@ -479,9 +479,6 @@ enum Kind {
     Entry = 2,
 }
 
-/// The length of the header [`frame`] writes before a body.
-const HEADER_LEN: usize = MAGIC.len() + 4 + 1 + 8 + 32;
-
 /// `body` with its header: the magic, the format version, the kind, the body's length, and its
 /// digest.
 fn frame(kind: Kind, body: &[u8]) -> Vec<u8> {
@@ -848,8 +845,6 @@ pub(crate) struct Captured<'a> {
     /// The indexes the declarations derive from their modules ([`RunState::decls`]).
     decls: Kept<Cow<'a, DerivedPasses>>,
     state: RunState<'a>,
-    /// The entries the run wrote while its rules ran ([`Cache::write_entries`]).
-    new: NewEntries,
 }
 
 /// A file of [`Captured`]: its glance, its entry, and what its check found.
@@ -876,30 +871,6 @@ pub(crate) struct WrittenEntries {
     files: Vec<(PathBuf, Glance, String)>,
     /// The name of the entry holding the indexes the declarations derive from their modules.
     decls: String,
-    new: NewEntries,
-}
-
-/// The entries a run wrote that no state names yet: removed when dropped, unless a state that
-/// names them was written ([`Self::keep`]).
-#[derive(Default)]
-struct NewEntries {
-    folder: PathBuf,
-    names: Vec<String>,
-}
-
-impl NewEntries {
-    /// A state names the entries: they stay.
-    fn keep(mut self) {
-        self.names.clear();
-    }
-}
-
-impl Drop for NewEntries {
-    fn drop(&mut self) {
-        for name in std::mem::take(&mut self.names) {
-            let _ = std::fs::remove_file(entry_path(&self.folder, &name));
-        }
-    }
 }
 
 /// The entry of each file of `indexed` ([`Indexed::build_kept`]), with its glance, in path
@@ -970,8 +941,9 @@ fn entries_of<'a>(indexed: &'a Indexed, key: &Key) -> Option<Vec<KeptFile<'a>>> 
 }
 
 /// Write the entries of `files` and `decls` that are not in `folder` yet, each body dropped
-/// once written. None, with the entries this call wrote removed, when an entry cannot be
-/// encoded or written, or when they would take more than `max_bytes`.
+/// once written. None when an entry cannot be encoded or written, or when they would take more
+/// than `max_bytes`. The entries written stay then: another run may have found them in `folder`
+/// and named them in its state, and [`prune`] removes them once no pack names them.
 fn write_entries(
     folder: &Path,
     mut files: Vec<KeptFile<'_>>,
@@ -980,17 +952,12 @@ fn write_entries(
 ) -> Option<WrittenEntries> {
     use std::sync::atomic::{AtomicU64, Ordering};
     let total = AtomicU64::new(0);
-    let written = std::sync::Mutex::new(Vec::new());
     let write = |body: Vec<u8>| {
         let len = body.len() as u64;
         if total.fetch_add(len, Ordering::Relaxed) + len > max_bytes {
             return None;
         }
-        let (name, new) = write_entry_noting(folder, &body).ok()?;
-        if new {
-            (written.lock().ok()?).push(name.clone());
-        }
-        Some(name)
+        write_entry(folder, &body).ok()
     };
     // The largest entries first, so that none of them starts last: one file can take as long
     // to encode as many others.
@@ -1019,30 +986,24 @@ fn write_entries(
                 .collect::<Option<Vec<_>>>()
         },
     );
-    let new = NewEntries {
-        folder: folder.to_path_buf(),
-        names: written.into_inner().unwrap_or_default(),
-    };
     let mut files = named?;
     files.sort_unstable_by(|a, b| a.0.cmp(&b.0));
     Some(WrittenEntries {
         files,
         decls: decls?,
-        new,
     })
 }
 
 impl<'a> Captured<'a> {
     /// What the run of `indexed` keeps besides the entries it wrote while its rules ran
-    /// (`written`): what its checks `found` in each file. None, with the entries it wrote
-    /// removed, when its judgments failed, an allowance was marked in no judgment, or a report
-    /// is in no file of the index.
+    /// (`written`): what its checks `found` in each file. None when its judgments failed, an
+    /// allowance was marked in no judgment, or a report is in no file of the index.
     pub(crate) fn of(
         indexed: &'a Indexed,
         found: &'a Findings,
         written: WrittenEntries,
     ) -> Option<Self> {
-        let WrittenEntries { files, decls, new } = written;
+        let WrittenEntries { files, decls } = written;
         let kept = indexed.kept.as_ref()?;
         let shared = kept.shared.reports_by_file()?;
         // Marks made in no judgment belong to no file, so the run keeps no state.
@@ -1103,20 +1064,18 @@ impl<'a> Captured<'a> {
             files,
             decls: Kept::Written(decls),
             state,
-            new,
         })
     }
 
     /// Write the entries of the files that are not in `folder` yet, then the state naming them
     /// with what each file's check found. The state's entry and the files' entries, or none
     /// when an entry cannot be encoded or written, or when they would take more than
-    /// `max_bytes`: the entries the run wrote are removed then.
+    /// `max_bytes`.
     fn write(self, folder: &Path, max_bytes: u64) -> Option<(String, Vec<String>)> {
         let Self {
             files,
             decls,
             state,
-            new: before,
         } = self;
         let mut checks: FxHashMap<PathBuf, StoredCheck<'a>> = FxHashMap::default();
         let mut entries = Vec::with_capacity(files.len());
@@ -1124,8 +1083,7 @@ impl<'a> Captured<'a> {
             checks.insert(file.path.clone(), file.check);
             entries.push((file.path, file.glance, file.entry));
         }
-        let WrittenEntries { files, decls, new } =
-            write_entries(folder, entries, decls, max_bytes)?;
+        let WrittenEntries { files, decls } = write_entries(folder, entries, decls, max_bytes)?;
         let names = (files.iter().map(|(_, _, name)| name.clone()))
             .chain([decls.clone()])
             .collect();
@@ -1146,8 +1104,6 @@ impl<'a> Captured<'a> {
             ..state
         };
         let state = write_entry(folder, &encode(&state)?).ok()?;
-        before.keep();
-        new.keep();
         Some((state, names))
     }
 }
@@ -1304,39 +1260,32 @@ fn entry_path(folder: &Path, name: &str) -> PathBuf {
 }
 
 /// The body of the entry named `name`, when it is whole and its digest is its name. A damaged
-/// entry is removed, so that the run that misses it writes it again.
+/// entry stays where it is: another run that read it may have written it again since. The run
+/// that misses it writes it again ([`write_entry`]).
 fn read_entry(folder: &Path, name: &str) -> Option<Vec<u8>> {
     if !is_entry(name) {
         return None;
     }
-    let path = entry_path(folder, name);
-    let bytes = std::fs::read(&path).ok()?;
-    match unframe(Kind::Entry, &bytes) {
-        Some((body, digest)) if digest.to_hex().as_str() == name => Some(body.to_vec()),
-        _ => {
-            let _ = std::fs::remove_file(&path);
-            None
-        }
-    }
+    let bytes = std::fs::read(entry_path(folder, name)).ok()?;
+    let (body, digest) = unframe(Kind::Entry, &bytes)?;
+    (digest.to_hex().as_str() == name).then(|| body.to_vec())
 }
 
-/// Write `body` as an entry of the version folder `folder`, named by its digest, unless an entry
-/// of that name and length is there: two runs writing one entry write the same bytes.
+/// Write `body` as an entry of the version folder `folder`, named by its digest, unless the
+/// entry is there with these bytes: two runs writing one entry write the same bytes. An entry
+/// found there is marked used now: [`prune`] then keeps it for the pack that will name it, however
+/// long ago it was written (an edit undone).
 fn write_entry(folder: &Path, body: &[u8]) -> std::io::Result<String> {
-    write_entry_noting(folder, body).map(|(name, _)| name)
-}
-
-/// [`write_entry`], and whether this call wrote the entry.
-fn write_entry_noting(folder: &Path, body: &[u8]) -> std::io::Result<(String, bool)> {
     let name = blake3::hash(body).to_hex().to_string();
     let path = entry_path(folder, &name);
-    let len = (HEADER_LEN + body.len()) as u64;
-    if std::fs::metadata(&path).is_ok_and(|m| m.len() == len) {
-        return Ok((name, false));
+    let framed = frame(Kind::Entry, body);
+    if std::fs::read(&path).is_ok_and(|held| held == framed) {
+        used_now(&path);
+        return Ok(name);
     }
     std::fs::create_dir_all(path.parent().expect("an entry is in a subfolder"))?;
-    write_aside_then_rename(&path, &frame(Kind::Entry, body))?;
-    Ok((name, true))
+    write_aside_then_rename(&path, &framed)?;
+    Ok(name)
 }
 
 /// Write `bytes` to a new file beside `path`, then rename it to `path`, so that a reader finds
@@ -1362,7 +1311,8 @@ fn write_aside_then_rename(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
     written
 }
 
-/// Mark the pack at `path` used now: [`prune`] removes the least recently used first. A cache
+/// Mark the pack or the entry at `path` used now: [`prune`] removes the least recently used packs
+/// first, and an entry no pack names once it was last used longer ago than [`GRACE`]. A cache
 /// that cannot be written keeps its times.
 fn used_now(path: &Path) {
     if let Ok(file) = std::fs::File::options().write(true).open(path) {
@@ -2157,6 +2107,8 @@ mod tests {
 
     #[test]
     fn a_file_of_the_cache_reads_only_whole_and_of_its_kind_and_version() {
+        // The magic, the format version, the kind, the body's length, and its digest.
+        const HEADER_LEN: usize = MAGIC.len() + 4 + 1 + 8 + 32;
         let body = b"a body";
         let good = frame(Kind::Entry, body);
         assert_eq!(good.len(), HEADER_LEN + body.len());
@@ -2404,8 +2356,8 @@ def run(points: list[Point], *args: int, **kwargs: str) -> dict[str, int]:
     }
 
     /// An entry gives back the summary it was written of, a local summary that propagation
-    /// left as the final one included. A run whose entries would take more than the cap keeps
-    /// none of them, and one within it writes each entry and the state naming them.
+    /// left as the final one included. A run whose entries would take more than the cap writes
+    /// no state, and one within it writes each entry and the state naming them.
     #[test]
     fn an_entry_gives_back_its_summary_and_entries_over_the_cap_are_not_kept() {
         let key = |qualname: &str| FuncKey {
@@ -2481,7 +2433,6 @@ def run(points: list[Point], *args: int, **kwargs: str) -> dict[str, int]:
                 unmatched: None,
                 library: EnvironmentReads::default(),
             },
-            new: NewEntries::default(),
         };
         let bodies = summaries.each_ref().map(|s| encode(&entry(s)).unwrap());
         let names = bodies
@@ -2490,10 +2441,15 @@ def run(points: list[Point], *args: int, **kwargs: str) -> dict[str, int]:
         let folder = Folder::new("captured");
         let cap = bodies.iter().map(|b| b.len() as u64).max().unwrap();
         assert!(captured().write(&folder.0, cap).is_none());
-        for name in &names {
-            assert!(!entry_path(&folder.0, name).exists(), "{name}");
-        }
+        // Two runs write the same entries at once. The second finds them on the disk and writes
+        // a state naming them, then the first fails before it writes its own: they stay.
+        let first = {
+            let Captured { files, decls, .. } = captured();
+            let files = (files.into_iter()).map(|f| (f.path, f.glance, f.entry));
+            write_entries(&folder.0, files.collect(), decls, MAX_BYTES).unwrap()
+        };
         let (state, files) = captured().write(&folder.0, MAX_BYTES).unwrap();
+        drop(first);
         assert_eq!(files.len(), 3);
         for name in &names {
             assert!(entry_path(&folder.0, name).exists(), "{name}");
@@ -2512,6 +2468,13 @@ def run(points: list[Point], *args: int, **kwargs: str) -> dict[str, int]:
     fn prune_keeps_young_entries_no_pack_names_yet_and_removes_damaged_packs() {
         let folder = Folder::new("young");
         let young = write_entry(&folder.0, b"written by a run still writing its pack").unwrap();
+        // An old entry a run writes again counts from then: its pack will name it.
+        let body = b"written again by a run still writing its pack";
+        let again = write_entry(&folder.0, body).unwrap();
+        aged(&entry_path(&folder.0, &again));
+        assert_eq!(write_entry(&folder.0, body).unwrap(), again);
+        let old = write_entry(&folder.0, b"named by a pack pruned before").unwrap();
+        aged(&entry_path(&folder.0, &old));
         let damaged = folder.0.join(format!("{}.pack", "5".repeat(64)));
         std::fs::write(&damaged, b"HEKICACHE").unwrap();
         let aside = folder.0.join(".heki-1-1.tmp");
@@ -2519,11 +2482,16 @@ def run(points: list[Point], *args: int, **kwargs: str) -> dict[str, int]:
         aged(&aside);
         prune(&folder.0, 8, MAX_BYTES);
         assert!(entry_path(&folder.0, &young).exists());
+        assert!(entry_path(&folder.0, &again).exists());
+        assert!(!entry_path(&folder.0, &old).exists());
         assert!(!damaged.exists() && !aside.exists());
     }
 
+    /// A damaged entry reads as missing and stays where it is: another run reading it may have
+    /// written it again since. The next write of its name replaces it, a damage that keeps its
+    /// length included.
     #[test]
-    fn a_damaged_entry_reads_as_missing_and_is_removed() {
+    fn a_damaged_entry_reads_as_missing_and_a_write_replaces_it() {
         let folder = Folder::new("entry");
         let name = write_entry(&folder.0, b"body").unwrap();
         assert_eq!(read_entry(&folder.0, &name).as_deref(), Some(&b"body"[..]));
@@ -2534,7 +2502,9 @@ def run(points: list[Point], *args: int, **kwargs: str) -> dict[str, int]:
         *bytes.last_mut().unwrap() ^= 1;
         std::fs::write(&path, &bytes).unwrap();
         assert_eq!(read_entry(&folder.0, &name), None);
-        assert!(!path.exists());
+        assert!(path.exists());
+        assert_eq!(write_entry(&folder.0, b"body").unwrap(), name);
+        assert_eq!(read_entry(&folder.0, &name).as_deref(), Some(&b"body"[..]));
         // Another entry's bytes under this name do not read either.
         let other = write_entry(&folder.0, b"other").unwrap();
         std::fs::create_dir_all(path.parent().unwrap()).unwrap();
