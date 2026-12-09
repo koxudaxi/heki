@@ -4662,12 +4662,16 @@ fn state_keys_from(cx: &TypeCtx<'_>, f: &IrFunction, this: VarId) -> StateKeys {
             }) if method == "copy" && args.is_empty() && namespace(shape.copy_root(*recv)) => {
                 keys(DictBase::Namespace).unwrap_or(StateKeys::Open)
             }
+            // A keyword (`dict(self.__dict__, k=v)`) or an unpacking may add a key with any value.
             Some(InstKind::Call {
                 callee_var: Some(c),
                 args,
+                kwargs,
+                star_from: None,
                 ..
             }) if builtin(*c, "builtins.dict")
                 && args.len() == 1
+                && kwargs.is_empty()
                 && namespace(shape.copy_root(args[0])) =>
             {
                 keys(DictBase::Namespace).unwrap_or(StateKeys::Open)

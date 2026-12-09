@@ -5731,8 +5731,9 @@ class FilteredBeside:
 /// `pop`, a comprehension or a loop filtering the namespace's items) or lists keys; one storing
 /// anything else, or popping a key heki cannot read, does not.
 /// More `__getstate__` forms: a branch on the state, two filtered loops, values and items heki
-/// does not read as the namespace's, a filter against an attribute; and `__setstate__` defaults
-/// on copies of the state and a store under one of two names.
+/// does not read as the namespace's, a namespace copy with a keyword, a filter against an
+/// attribute; and `__setstate__` defaults on copies of the state and a store under one of two
+/// names.
 const RESTORED_KEYS_MORE: &str = r#"import httpx
 
 
@@ -5915,6 +5916,20 @@ class ItemsWithArgument:
         for k, v in self.__dict__.items(1):
             state[k] = v
         return state
+
+    def __setstate__(self, state) -> None:
+        self.__dict__.update(state)
+
+    async def handle(self) -> None:
+        self.client.get("https://example.com")
+
+
+class DictWithKeyword:
+    def __init__(self) -> None:
+        self.client = httpx.Client()
+
+    def __getstate__(self):
+        return dict(self.__dict__, client=httpx.AsyncClient())
 
     def __setstate__(self, state) -> None:
         self.__dict__.update(state)
