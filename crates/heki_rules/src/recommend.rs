@@ -574,8 +574,10 @@ pub fn recommend(request: Request<'_>) -> Result<Advice, RecommendError> {
     // The verification run: `heki check` with the block's rules and contracts applied, which
     // gives the counts the block promises. One run suffices: discovery ran every rule, so it has
     // every fact this run has, and the contracts come from its census, so a kept contract never
-    // reports here. With `src` in the block, it runs with it, and counts the reports through the
-    // imports the new source roots resolve.
+    // reports under its rule here. Its targets in one table may report an access on an object of
+    // unknown class their trials left to the callers: that block becomes medium. With `src` in
+    // the block, it runs with it, and counts the reports through the imports the new source
+    // roots resolve.
     // The verification run reads no table's mark.
     let verification = additions(&rules, &section, &current, &|_| false);
     let verified = verification != block::Additions::default();
@@ -594,6 +596,7 @@ pub fn recommend(request: Request<'_>) -> Result<Advice, RecommendError> {
         }
         let (analyzed, kept, _) = analyze(project, applied, &rules_run, &decls)?;
         project = analyzed;
+        section.judge_verified(&tried, &kept, shown);
         rules::recount(
             &mut rules,
             &rules::Inputs {
