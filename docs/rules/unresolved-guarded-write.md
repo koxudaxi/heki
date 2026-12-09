@@ -47,6 +47,12 @@ write:
   `vars(api).clear()`, `api.__dict__.popitem()`, `api.__dict__.update(other)` or `ns |= other`
   on `ns = vars(api)` with a mapping whose keys heki cannot read. `update` with keywords or a
   constant mapping, and `|=` with a constant mapping, write the names they give (`MUT201`).
+- a name written in the namespace of a module heki cannot name, through a value that may be any
+  module (`sys.modules[name]`, a value typed `types.ModuleType`): a name a namespace target names
+  (`LIMIT` for `pkg.api:LIMIT`) stored, deleted, set with `setattr` under a constant name, or
+  whose container is changed in place (`sys.modules[name].REGISTRY.append(p)`,
+  `module.TABLE["k"] = v`, also through an alias), and any name for `setattr` under a name
+  computed at run time.
 - an item stored or deleted with the subscript syntax on an object of unknown class (`box["k"] =
   v`, `del box["k"]`, `box["k"] += v`, `holder.imports["k"] = v`), which may be an item of a
   target naming the items of a class (`Class[*]`, `Class["key"]`). A method named like a
