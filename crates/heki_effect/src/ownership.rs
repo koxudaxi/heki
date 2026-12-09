@@ -100,7 +100,7 @@ pub struct ReturnOrigins {
     /// may be (local).
     pub returned: LocalOrigins,
     /// What each phi the origin walks of the function meet may be, at the positions that
-    /// [`LocalOrigins::nodes`] and the arguments' [`crate::ArgOrigin::origins`] name, each walked
+    /// [`LocalOrigins::nodes`] and the arguments' [`crate::RareOrigin::origins`] name, each walked
     /// once (local).
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub nodes: Vec<LocalOrigins>,

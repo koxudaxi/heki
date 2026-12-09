@@ -268,14 +268,14 @@ pub struct Need {
     /// The attribute of the parameter the call is on (`self.loader.load()`: `loader`), when the
     /// call is on what the parameter holds there rather than on the parameter itself: a call
     /// passing an instance whose construction in view bound the attribute
-    /// ([`ArgOrigin::held`]) decides the way.
+    /// ([`RareOrigin::held`]) decides the way.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub field: Option<Box<str>>,
     pub provider: SharedLine,
 }
 
 /// What the construction of an argument in view bound to one of its attributes
-/// ([`ArgOrigin::held`]): an instance of one of `classes` (or of a subclass).
+/// ([`RareOrigin::held`]): an instance of one of `classes` (or of a subclass).
 #[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub struct HeldClasses {
     pub attr: Box<str>,
@@ -1703,7 +1703,7 @@ pub struct EffectSummary {
     /// `MUT112`: what the object the function returns may be, path by path: a new one, state
     /// that outlives the call, one of its parameters, or an element of one, propagated from the
     /// project callees whose result it returns, through the calls whose results their arguments
-    /// may be ([`ArgOrigin::origins`]). `None` when the function returns nothing `MUT112` knows
+    /// may be ([`RareOrigin::origins`]). `None` when the function returns nothing `MUT112` knows
     /// of, as every function while `MUT112` does not run; read through
     /// [`Self::return_origin_facts`].
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -2972,6 +2972,52 @@ pub struct Delivery<'a> {
 pub struct ArgOrigin {
     /// Caller parameter `i` itself (`None`) or its attribute `a` (`Some(a)`).
     pub param: Option<(u8, Option<String>)>,
+    /// An instance of project class `class_fqn`.
+    pub typed_instance: Option<String>,
+    /// Caller parameters the argument may be, as itself (through copies and phis).
+    pub may_params: u64,
+    /// The argument is a value a call handed back as itself (`typing.cast(T, p)`, a project
+    /// function returning its parameter): a type checker types it by that call, so it reports
+    /// no mismatch of the original's annotation at this call.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub retyped: bool,
+    /// The argument is an instance the caller constructs (`Model(...)`), or an attribute of one.
+    pub fresh: bool,
+    /// The class the caller types the argument with (`resolver::Val::Inst`: a construction, a
+    /// call's annotated result, a copy), with its MRO: the argument is an instance of it or of a
+    /// subclass. `None` for the caller's parameter passed as itself, whose callers decide.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub class: Option<SharedLine>,
+    /// The argument is an instance of exactly [`Self::class`], never a subclass's: the caller
+    /// constructs it by calling the class by name, or it is the object a construction of the
+    /// class named so binds to its `__init__`.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub exact: bool,
+    /// What the caller knows about the parameter's value (`None`: not bound exactly).
+    pub binding: Option<ArgBinding>,
+    /// The argument (for `typed_field`, the object holding the attribute) is a new object of the
+    /// caller, or its parameter, that nothing kept before this call (`fresh-objects`).
+    pub new_object: NewArg,
+    /// The argument is a function the callee calls through this parameter
+    /// ([`resolver::FunctionDecl::calls_params`]), every function it can be known: the call's
+    /// sites of handed callables run them.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub handed: bool,
+    /// The argument is a module whose members the callee calls through this parameter
+    /// ([`resolver::FunctionDecl::calls_members`]), each a function all known: the call's sites
+    /// of handed callables run them.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub members_handed: bool,
+    /// [`Self::rare`], boxed: every argument of every project call keeps an origin, and most
+    /// arguments are a constant, a parameter, or a new instance, which have none of these facts.
+    /// `None` while each is empty ([`Self::set_rare`]), so that equal origins compare equal.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    rare: Option<Box<RareOrigin>>,
+}
+
+/// The facts of an [`ArgOrigin`] that few arguments have.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub struct RareOrigin {
     /// A slot of caller parameter `i` itself, one level deep (`p.a`, `p["k"]`).
     pub param_slot: Option<(u8, Slot)>,
     /// The caller parameters `i` whose items or elements the argument may be, or be below,
@@ -3002,38 +3048,17 @@ pub struct ArgOrigin {
     /// argument is the attribute [`Self::typed_field`] (`fill(model.imports)`).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub typed_items: Option<String>,
-    /// An instance of project class `class_fqn`.
-    pub typed_instance: Option<String>,
-    /// When `typed_instance` is a project protocol: the classes implementing it, which the
-    /// argument is an instance of too ([`ArgOrigin::instance_classes`]). Only computed when a
-    /// contract is declared.
+    /// When [`ArgOrigin::typed_instance`] is a project protocol: the classes implementing it,
+    /// which the argument is an instance of too ([`ArgOrigin::instance_classes`]). Only computed
+    /// when a contract is declared.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub implementers: Option<Implementers>,
-    /// Caller parameters the argument may be, as itself (through copies and phis).
-    pub may_params: u64,
-    /// The argument is a value a call handed back as itself (`typing.cast(T, p)`, a project
-    /// function returning its parameter): a type checker types it by that call, so it reports
-    /// no mismatch of the original's annotation at this call.
-    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
-    pub retyped: bool,
-    /// The argument is an instance the caller constructs (`Model(...)`), or an attribute of one.
-    pub fresh: bool,
-    /// The class the caller types the argument with (`resolver::Val::Inst`: a construction, a
-    /// call's annotated result, a copy), with its MRO: the argument is an instance of it or of a
-    /// subclass. `None` for the caller's parameter passed as itself, whose callers decide.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub class: Option<SharedLine>,
     /// The attributes holding instances of project classes that the construction of the
     /// argument in view bound (`crate::types::Args::Fields`), sorted by attribute: a way of the
     /// callee that needs a subclass of another class there does not run
     /// ([`callgraph::arrival`]).
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub held: Vec<HeldClasses>,
-    /// The argument is an instance of exactly [`Self::class`], never a subclass's: the caller
-    /// constructs it by calling the class by name, or it is the object a construction of the
-    /// class named so binds to its `__init__`.
-    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
-    pub exact: bool,
     /// Where the argument comes from among the objects that existed before the call (`MUT208`;
     /// only computed when an `invalidation` contract is configured).
     pub reach: Reach,
@@ -3041,30 +3066,35 @@ pub struct ArgOrigin {
     /// (`MUT208`; `None` unless a contract names `typed_field`, or an attribute of
     /// `typed_instance`'s class).
     pub targets: Option<Box<ArgTargets>>,
-    /// What the caller knows about the parameter's value (`None`: not bound exactly).
-    pub binding: Option<ArgBinding>,
-    /// The argument (for `typed_field`, the object holding the attribute) is a new object of the
-    /// caller, or its parameter, that nothing kept before this call (`fresh-objects`).
-    pub new_object: NewArg,
     /// What the argument may be, path by path, when the caller may return the call's result as
     /// itself (`MUT112`: a callee returning its parameter returns the argument), also as the
     /// result of another project call of the caller; `None` for any other call (boxed: few
     /// arguments have one).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub origins: Option<Box<LocalOrigins>>,
-    /// The argument is a function the callee calls through this parameter
-    /// ([`resolver::FunctionDecl::calls_params`]), every function it can be known: the call's
-    /// sites of handed callables run them.
-    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
-    pub handed: bool,
-    /// The argument is a module whose members the callee calls through this parameter
-    /// ([`resolver::FunctionDecl::calls_members`]), each a function all known: the call's sites
-    /// of handed callables run them.
-    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
-    pub members_handed: bool,
 }
 
-/// [`ArgOrigin::targets`]: what the argument's class and field are to the `invalidation`
+/// The facts of an argument that has none of them.
+static NO_RARE_ORIGIN: RareOrigin = RareOrigin {
+    param_slot: None,
+    param_elements: Vec::new(),
+    param_entries: 0,
+    param_copy: None,
+    self_attr: None,
+    typed_field: None,
+    typed_field_holder: 0,
+    typed_items: None,
+    implementers: None,
+    held: Vec::new(),
+    reach: Reach {
+        params: 0,
+        globals: false,
+    },
+    targets: None,
+    origins: None,
+};
+
+/// [`RareOrigin::targets`]: what the argument's class and field are to the `invalidation`
 /// contracts, which propagation cannot look up (it has no class hierarchy).
 #[derive(Debug, Clone, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub struct ArgTargets {
@@ -3082,14 +3112,35 @@ impl ArgOrigin {
         *self == Self::default()
     }
 
+    /// The facts few arguments have ([`RareOrigin`]).
+    pub fn rare(&self) -> &RareOrigin {
+        self.rare.as_deref().unwrap_or(&NO_RARE_ORIGIN)
+    }
+
+    /// Set [`Self::rare`] to `rare`, boxed only when it holds a fact.
+    pub fn set_rare(&mut self, rare: RareOrigin) {
+        self.rare = (rare != NO_RARE_ORIGIN).then(|| Box::new(rare));
+    }
+
+    /// Change [`Self::rare`] with `change`.
+    pub fn change_rare(&mut self, change: impl FnOnce(&mut RareOrigin)) {
+        let mut rare = self
+            .rare
+            .take()
+            .map_or_else(RareOrigin::default, |rare| *rare);
+        change(&mut rare);
+        self.set_rare(rare);
+    }
+
     /// The fields the argument is, as `(class_fqn, attr, holder)` with the caller parameters the
-    /// object holding the field may be, as itself: the attribute [`Self::typed_field`], held by
-    /// [`Self::typed_field_holder`], and the items of [`Self::typed_items`], which the argument
-    /// holds itself, as it holds the attributes of [`Self::typed_instance`].
+    /// object holding the field may be, as itself: the attribute [`RareOrigin::typed_field`],
+    /// held by [`RareOrigin::typed_field_holder`], and the items of [`RareOrigin::typed_items`],
+    /// which the argument holds itself, as it holds the attributes of [`Self::typed_instance`].
     pub fn fields(&self) -> impl Iterator<Item = (&str, &str, u64)> {
-        let attr = (self.typed_field.as_ref())
-            .map(|(class, attr)| (class.as_str(), attr.as_str(), self.typed_field_holder));
-        let items = (self.typed_items.as_deref()).map(|class| (class, ITEMS_ATTR, self.may_params));
+        let rare = self.rare();
+        let attr = (rare.typed_field.as_ref())
+            .map(|(class, attr)| (class.as_str(), attr.as_str(), rare.typed_field_holder));
+        let items = (rare.typed_items.as_deref()).map(|class| (class, ITEMS_ATTR, self.may_params));
         attr.into_iter().chain(items)
     }
 
@@ -3104,9 +3155,8 @@ impl ArgOrigin {
     /// argument's class and value, that nothing else holds. Nothing ties it to an object of the
     /// caller.
     pub fn pickled(&self) -> Self {
-        Self {
+        let mut pickled = Self {
             typed_instance: self.typed_instance.clone(),
-            implementers: self.implementers.clone(),
             class: self.class.clone(),
             exact: self.exact,
             binding: self.binding.clone(),
@@ -3116,14 +3166,19 @@ impl ArgOrigin {
                 cond: NewCond::default(),
             },
             ..Self::default()
-        }
+        };
+        pickled.set_rare(RareOrigin {
+            implementers: self.rare().implementers.clone(),
+            ..RareOrigin::default()
+        });
+        pickled
     }
 
     /// The project classes the ownership rules tie the argument to: `typed_instance`, and the
     /// implementations of the protocol it is typed with, as for a write through the object
     /// itself (a target on the protocol and one on an implementation both cover it).
     pub fn instance_classes(&self) -> impl Iterator<Item = &String> {
-        let implementers = match &self.implementers {
+        let implementers = match &self.rare().implementers {
             Some(Implementers::Listed(classes)) => classes.as_slice(),
             _ => &[],
         };
@@ -3133,11 +3188,11 @@ impl ArgOrigin {
     /// Whether the argument is typed with a protocol whose implementations heki cannot list:
     /// its class is unknown.
     pub fn of_unlisted_protocol(&self) -> bool {
-        self.implementers == Some(Implementers::Unlisted)
+        self.rare().implementers == Some(Implementers::Unlisted)
     }
 }
 
-/// The classes a protocol-typed argument is an instance of ([`ArgOrigin::implementers`]).
+/// The classes a protocol-typed argument is an instance of ([`RareOrigin::implementers`]).
 #[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub enum Implementers {
     /// The project classes implementing the protocol structurally (none: no project class does).
@@ -4411,7 +4466,7 @@ pub enum TypedWrites {
 
 /// The facts that summaries and propagation compute only when something reads them: the
 /// opt-in rules' facts, `MUT112`'s return origins (`EffectSummary::return_origins`,
-/// `ArgOrigin::origins`), `MUT113`'s iteration facts (`EffectSummary::iterations`,
+/// `RareOrigin::origins`), `MUT113`'s iteration facts (`EffectSummary::iterations`,
 /// `CallSite::result_held`), `EFF109`'s lock facts (`EffectSummary::locks`,
 /// `CallSite::state_tests`), and `EFF110`'s one-at-a-time uses (`EffectSummary::exclusive`,
 /// `CallSite::locks`), `EFF112`'s set-order flows (`EffectSummary::set_order`), `EFF114`'s

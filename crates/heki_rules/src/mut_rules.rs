@@ -3840,12 +3840,13 @@ fn handed_changes<'a>(
         // its own entries so changed, or an attribute of it written that neither the callee nor
         // the caller ties to a project class.
         (None, ParamChange::Entries) => {
-            if o.param_copy
+            if o.rare()
+                .param_copy
                 .as_ref()
                 .is_some_and(|(p, a)| is_k(p) && a.is_none())
             {
                 vec![want]
-            } else if k < 64 && o.param_entries & (1u64 << k) != 0 {
+            } else if k < 64 && o.rare().param_entries & (1u64 << k) != 0 {
                 let mut wants = vec![ParamChange::Itself, ParamChange::Entries];
                 if !typed && o.instance_classes().next().is_none() {
                     wants.push(ParamChange::Attrs);

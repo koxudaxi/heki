@@ -915,13 +915,13 @@ fn targets_at_call(
         }
         let below = t.params_below & (1u64 << k) != 0;
         let whole = o.may_params | bits(&mut o.param.iter().map(|(p, _)| *p));
-        let held = o.typed_field_holder
+        let held = o.rare().typed_field_holder
             | bits(&mut (o.param.iter().filter(|(_, a)| a.is_some()).map(|(p, _)| *p)))
-            | bits(&mut o.param_elements.iter().map(|(p, _)| *p))
+            | bits(&mut o.rare().param_elements.iter().map(|(p, _)| *p))
             | bits(&mut copy_shares(o, below).map(|(p, _)| *p).into_iter());
         out.params |= whole | held;
         out.params_below |= held | if below { whole } else { 0 };
-        if let Some(attr) = &o.self_attr {
+        if let Some(attr) = &o.rare().self_attr {
             out.add_self_attr(attr);
         }
     }
@@ -942,7 +942,7 @@ fn targets_at_call(
 /// The caller's parameter and the path a shallow copy `o` of it hands a callee: it shares a
 /// change of the callee's parameter only below the copied top level (`below`).
 fn copy_shares(o: &ArgOrigin, below: bool) -> Option<&(u8, Option<String>)> {
-    o.param_copy.as_ref().filter(|_| below)
+    o.rare().param_copy.as_ref().filter(|_| below)
 }
 
 /// Join into `may` what each call of `sites` running a callee's body there lets through its
@@ -1756,7 +1756,7 @@ fn keep_attrs_constructions_hold(
                     let own = (init.owner_class_qualname.as_deref())
                         .is_some_and(|o| format!("{}.{o}", bc.callee.module) == *class);
                     let mut bound = (bc.params.iter().enumerate())
-                        .filter(|(_, arg)| arg.self_attr.as_deref() == Some(attr))
+                        .filter(|(_, arg)| arg.rare().self_attr.as_deref() == Some(attr))
                         .map(|(p, _)| p)
                         .peekable();
                     own && bc.callee.qualname.ends_with(".__init__")
@@ -2082,7 +2082,8 @@ fn returned_results(index: &ProjectIndex, sites: &[(PathBuf, usize)], s: &mut Ef
                             returned.params & (1u64 << j) != 0,
                             returned.elements & (1u64 << j) != 0,
                         );
-                        let Some(local) = arg.origins.as_deref().filter(|_| itself || element)
+                        let Some(local) =
+                            arg.rare().origins.as_deref().filter(|_| itself || element)
                         else {
                             continue;
                         };
@@ -2567,7 +2568,7 @@ fn add_param_changes(
 ) {
     // A callee changing its argument in place changes the slot `p.a` / `p["k"]` it is.
     if paths.contains("")
-        && let Some((p, slot)) = &o.param_slot
+        && let Some((p, slot)) = &o.rare().param_slot
     {
         t.inplace_param_slots
             .entry(*p)
@@ -2592,7 +2593,7 @@ fn add_param_changes(
         // object that attribute holds, which fills a memo when the callee only fills one or
         // when the attribute itself is named as a memo (`self._cache.set(k, v)`).
         Some((p, Some(attr))) => {
-            let into_memo = matches!(&o.param_slot, Some((q, Slot::Attr(a)))
+            let into_memo = matches!(&o.rare().param_slot, Some((q, Slot::Attr(a)))
                 if q == p && a == attr && cache_flow::is_memo_name(a));
             t.note_param_change(*p, attr.clone(), into_memo || paths.iter().all(memo));
             t.changed_param_attrs
@@ -2605,7 +2606,7 @@ fn add_param_changes(
     t.entry_change_params |= entry_changes_at_call(o, i, paths, callee, facts);
     // The callee's parameter is an object the caller's parameter holds as an item or an
     // element, or one below it: any change of it is a change below that parameter.
-    for (p, path) in &o.param_elements {
+    for (p, path) in &o.rare().param_elements {
         t.note_param_change(*p, path.clone(), paths.iter().all(memo));
         t.changed_param_attrs
             .entry(*p)
@@ -2622,7 +2623,7 @@ fn add_param_changes(
             t.changed_param_attrs.entry(*p).or_default().insert(path);
         }
     }
-    if let Some(attr) = &o.self_attr {
+    if let Some(attr) = &o.rare().self_attr {
         t.mutates_self_attrs.insert(AttrKeyPath {
             attr: attr.clone(),
             const_key: None,
@@ -3065,7 +3066,7 @@ pub(crate) fn needs_at_call(
             // What the argument's construction bound there decides; a parameter of the caller as
             // itself leaves it to the caller's callers. A field of a field is not followed: the
             // way runs.
-            let held = arg.and_then(|a| a.held.iter().find(|h| &*h.attr == field));
+            let held = arg.and_then(|a| a.rare().held.iter().find(|h| &*h.attr == field));
             if let Some(held) = held {
                 if !held.classes.iter().any(|c| need.provider.related(c)) {
                     return None;
@@ -3309,7 +3310,7 @@ pub(crate) fn indirect_writes<'a>(
 /// ([`EffectSummary::entry_change_params`]) through its parameter `i`, bound to the argument
 /// `o` and changed at `paths`: the caller's parameter, or a shallow copy of it, whose entries
 /// the callee so changes; and the parameters an entry of which the argument is
-/// ([`ArgOrigin::param_entries`]), when the callee changes the argument in place, so changes an
+/// ([`RareOrigin::param_entries`]), when the callee changes the argument in place, so changes an
 /// entry of it, or writes an attribute of it that neither the callee nor the caller ties to a
 /// project class. `callee` types the parameters; `facts` run at the call.
 pub(crate) fn entry_changes_at_call(
@@ -3323,20 +3324,20 @@ pub(crate) fn entry_changes_at_call(
     let changes_entries = facts.entry_change_params & bit(i) != 0;
     let mut mask = 0;
     if changes_entries {
-        for (p, attr) in [&o.param, &o.param_copy].into_iter().flatten() {
+        for (p, attr) in [&o.param, &o.rare().param_copy].into_iter().flatten() {
             if attr.is_none() {
                 mask |= bit(*p);
             }
         }
     }
-    if o.param_entries != 0 {
+    if o.rare().param_entries != 0 {
         let untied_attr = callee.typed_params & bit(i) == 0
             && o.instance_classes().next().is_none()
             && paths
                 .iter()
                 .any(|path| !path.is_empty() && path != crate::ELEMENTS_PATH);
         if changes_entries || paths.contains("") || untied_attr {
-            mask |= o.param_entries;
+            mask |= o.rare().param_entries;
         }
     }
     mask
