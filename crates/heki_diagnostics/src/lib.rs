@@ -10,7 +10,7 @@ pub use fix::{PythonFixPass, apply_fixes, fix_python_source, unified_diff};
 pub use style::{Cell, HelpPalette, Stylesheet};
 pub use suppression::{
     Directive, DirectiveForm, InlineIgnores, Reach, Suppression, SuppressionForm,
-    parse_inline_ignores, ruff_code_parts, tool_directives,
+    parse_inline_ignores, ruff_code_parts, tool_code_keys, tool_directives,
 };
 
 use heki_ast::text::{Sources, Text};
@@ -3271,6 +3271,35 @@ mod tests {
             ("# noqa: kept for side effects", None),
             ("# noqa: re-export", None),
             ("# noqa:", None),
+        ] {
+            assert_eq!(parse(comment), expected, "{comment}");
+        }
+    }
+
+    /// What follows `noqa` is read as Ruff reads it: a note after a blank leaves it bare, a colon
+    /// after blanks starts the list, and another character right after the word makes no
+    /// suppression.
+    #[test]
+    fn what_follows_noqa_is_read_as_in_ruff() {
+        let parse =
+            |comment: &str| parse_inline_ignores(comment, |word| word == "async-blocking-call");
+        let codes = |list: &[&str]| Some(list.iter().map(|c| (*c).to_owned()).collect::<Vec<_>>());
+        for (comment, expected) in [
+            ("# noqa because the loop is idle here", codes(&[])),
+            ("#NOQA\tkept", codes(&[])),
+            ("# noqa   ", codes(&[])),
+            ("# noqa - EFF101", codes(&[])),
+            ("# noqa : EFF101", codes(&["EFF101"])),
+            ("# NoQA\t:F401, EFF101 kept", codes(&["F401", "EFF101"])),
+            (
+                "# noqa  :async-blocking-call",
+                codes(&["async-blocking-call"]),
+            ),
+            ("# noqa :", None),
+            ("# noqa : because", None),
+            ("# noqanote", None),
+            ("# noqa; F401", None),
+            ("# noqa[F401]", None),
         ] {
             assert_eq!(parse(comment), expected, "{comment}");
         }

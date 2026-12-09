@@ -18,7 +18,7 @@
 //!   them (`crate::recommend::premises`); no output format of `heki check` writes them. The
 //!   list grows with what the homes tell apart: a cause stands for the cases its facts cannot
 //!   separate yet, and says so, rather than guessing one of them. The rules recording causes so
-//!   far are `EFF101`, `EFF105`, `EFF102`, `EFF103`, `IMP102`, `IMP104`, the eight `OPT` rewrites (a cause of
+//!   far are `EFF101`, `EFF105`, `EFF102`, `EFF103`, `IMP102`, `IMP104`, `IMP302`, the eight `OPT` rewrites (a cause of
 //!   "Rewrite proven safe" per proof obligation, [`OBLIGATION_CAUSES`]), `OPT113`, `DATA101`,
 //!   `MUT110`, and `MUT114`.
 //! - The exact tier of a size-dependent `OPT` rewrite and of `OPT113` also asks for a
@@ -1158,17 +1158,34 @@ pub const LAZY_NOT_HIDDEN: Premise = Premise {
 
 pub const PACKAGE_CODE: Premise = Premise {
     name: "Package code",
-    states: "the module of the import is code of a package the project distributes: below a source root of a src layout, or in a top-level package named like the project (`[project] name`) or by the build backend's settings",
-    decided_in: &["heki_effect::code_kind::code_kind"],
-};
-
-pub const DEVELOPMENT_CODE: Premise = Premise {
-    name: "Development code",
-    states: "the module imported is development code that the installed package does not hold: a test module outside the package's tree, or a module outside the source roots of a src layout, in a project without a `setup.py` at its root (heki does not read one, and it may ship any file)",
+    states: "the module of the import is code of a package the project distributes: in a package setuptools finds by `[tool.setuptools.packages.find]` or a module of its `py-modules`, else below a source root of a src layout, or in a top-level package named like the project (`[project] name`) or by the build backend's settings, in a project whose packaging metadata says it is a distribution",
     decided_in: &[
         "heki_effect::resolver::ModuleLayout::detect_without",
         "heki_effect::code_kind::code_kind",
     ],
+};
+
+pub const NO_DISTRIBUTION: OpenCause = OpenCause {
+    id: "no-distribution",
+    premise: &PACKAGE_CODE,
+    states: "the project has no packaging metadata: no `pyproject.toml` with a `[build-system]` or `[project]` table, no `setup.py`, and no `setup.cfg` that configures setuptools, so nothing says that a distribution ships its package and leaves the rest out",
+    closer: Closer::Code,
+};
+
+pub const DEVELOPMENT_CODE: Premise = Premise {
+    name: "Development code",
+    states: "the module imported is development code that the installed package does not hold: a test module outside the package's tree, a module outside the source roots of a src layout, or one setuptools does not find by `packages.find`, in a project without a `setup.py` at its root (heki does not read one, and it may ship any file)",
+    decided_in: &[
+        "heki_effect::resolver::ModuleLayout::detect_without",
+        "heki_effect::code_kind::code_kind",
+    ],
+};
+
+pub const UNREAD_BUILD: OpenCause = OpenCause {
+    id: "unread-build",
+    premise: &DEVELOPMENT_CODE,
+    states: "a build backend or a setting heki does not read decides the files the distribution ships, and may ship the module imported: a backend other than setuptools, Hatch, uv and Flit, Hatch's `include`, `only-include`, `force-include`, `sources` or `artifacts`, `[tool.setuptools] package-dir`, uv's `purelib` or `platlib` data, or a `setup.cfg` that configures setuptools",
+    closer: Closer::None,
 };
 
 pub const IMPORTED_MODULE: Premise = Premise {
@@ -1179,7 +1196,7 @@ pub const IMPORTED_MODULE: Premise = Premise {
 
 pub const RUNS_ON_LOAD: Premise = Premise {
     name: "Runs on load",
-    states: "the import is in the module body, on every path through it, outside class bodies, and not lazy: importing the module runs it",
+    states: "the import is in the module body, on every path through it, outside class bodies, and not lazy: importing the module runs it (assuming the interpreter runs without `-X lazy_imports=all` or `PYTHON_LAZY_IMPORTS=all`)",
     decided_in: &["heki_effect::imports::ImportSite::always_imports_leaving"],
 };
 
@@ -1198,7 +1215,7 @@ pub const NO_MISSING_MODULE_HANDLER: Premise = Premise {
 
 pub const CHAIN: Premise = Premise {
     name: "Chain",
-    states: "each import of the chain, and the reported statement, is in a module body (or a class body it runs, or a constant by-name import there), runs on every path through it, is no lazy import, and loads the module shown, its parent packages first",
+    states: "each import of the chain, and the reported statement, is in a module body (or a class body it runs, or a constant by-name import there), runs on every path through it, is no lazy import (assuming the interpreter runs without `-X lazy_imports=all` or `PYTHON_LAZY_IMPORTS=all`), and loads the module shown, its parent packages first",
     decided_in: &["heki_effect::imports::ImportGraph::circular_failures"],
 };
 
@@ -1238,9 +1255,39 @@ pub const NOTHING_ELSE_LOADS_THE_CYCLE: Premise = Premise {
     decided_in: &["heki_effect::imports::ImportGraph::circular_failures"],
 };
 
+pub const UNSEEN_MODULE: OpenCause = OpenCause {
+    id: "unseen-module",
+    premise: &NOTHING_ELSE_LOADS_THE_CYCLE,
+    states: "code that runs before the statement may import a module below a project package that the project's files lack: a compiled extension or a module the build generates, whose code heki does not read, may load a module of the cycle first, and the report takes it to load nothing",
+    closer: Closer::None,
+};
+
+pub const SPELLED_NAMES: Premise = Premise {
+    name: "Spelled names",
+    states: "in a project without packaging metadata (an application), every module of the chain and every module the report names is no test module, an absolute import in the project's files loads a module of its top-level package from the directory heki derives its name from, and no absolute import whose first name is no top-level name of the project starts with the name of another directory of its path or of its file, so every run in which the project's own imports work gives it heki's name",
+    decided_in: &[
+        "heki_effect::imports::ImportGraph::spelled_names",
+        "heki_effect::code_kind::is_test_module",
+    ],
+};
+
+pub const NOT_SPELLED: OpenCause = OpenCause {
+    id: "not-spelled",
+    premise: &SPELLED_NAMES,
+    states: "the project's absolute imports load no module of the top-level package of a module of the chain or one the report names (the package imports itself by relative names only, or nothing imports it), or an absolute import whose first name is no top-level name of the project starts with the name of another directory of its path (a script run from inside the package importing its neighbours by their short names): a run may give the module another name",
+    closer: Closer::Code,
+};
+
+pub const TEST_MODULE: OpenCause = OpenCause {
+    id: "test-module",
+    premise: &SPELLED_NAMES,
+    states: "a module of the chain or one the report names is a test module, which a test runner may import under a name of its own choosing",
+    closer: Closer::None,
+};
+
 pub const INSTALLED_NAMES: Premise = Premise {
     name: "Installed names",
-    states: "every module of the chain and every module the report names is code of a package the project distributes, so heki's module names are the names an installation gives them: below a source root of a src layout, or in a top-level package named like the project (`[project] name`) or by the build backend's settings",
+    states: "in a project whose packaging metadata says it is a distribution, every module of the chain and every module the report names is code of a package the project distributes, so heki's module names are the names an installation gives them: below a source root of a src layout, or in a top-level package named like the project (`[project] name`) or by the build backend's settings",
     decided_in: &["heki_effect::code_kind::code_kind"],
 };
 
@@ -1253,15 +1300,70 @@ pub const NOT_INSTALLED_NAMES: OpenCause = OpenCause {
 
 pub const NO_DYNAMIC_LOADING: Premise = Premise {
     name: "No dynamic loading",
-    states: "no code of the package, nor of a project module it may import, uses the import system's tables (`sys.modules`, `sys.meta_path`, `sys.path_hooks`, `sys.path`, `sys.path_importer_cache`) but to read them, changes a package's `__path__`, replaces or hands on its import functions, calls or hands on `importlib`'s loaders (`importlib.reload`, `importlib.util`, `importlib.machinery`, an entry point's `load`), `runpy` or `pkgutil`'s importers, or `site.addsitedir`, runs code by `exec` or `eval`, or gives an object another class: an import then finds the module heki names",
+    states: "no code of the package, nor of a project module it may import, uses the import system's tables (`sys.modules`, `sys.meta_path`, `sys.path_hooks`, `sys.path`, `sys.path_importer_cache`) but to read them, changes a package's `__path__`, replaces or hands on its import functions, calls or hands on `importlib`'s loaders (`importlib.reload`, `importlib.util`, `importlib.machinery`, an entry point's `load`), `runpy` or `pkgutil`'s importers, or `site.addsitedir`, switches lazy imports on or filters them (`sys.set_lazy_imports`, `sys.set_lazy_imports_filter`), runs code by `exec` or `eval`, or gives an object another class: an import then finds the module heki names, and runs where heki places it",
     decided_in: &["heki_effect::imports::ImportGraph::may_load_dynamically"],
 };
 
 pub const MAY_LOAD_DYNAMICALLY: OpenCause = OpenCause {
     id: "dynamic-loading",
     premise: &NO_DYNAMIC_LOADING,
-    states: "code of the package, or of a project module it may import, changes a table of the import system or hands it on, replaces or hands on an import function, calls or hands on a loader of `importlib`, `runpy`, `pkgutil` or `site`, runs code by `exec` or `eval`, or stores an object's `__class__` or a package's `__path__`",
+    states: "code of the package, or of a project module it may import, changes a table of the import system or hands it on, replaces or hands on an import function, calls or hands on a loader of `importlib`, `runpy`, `pkgutil` or `site`, switches lazy imports on or filters them, runs code by `exec` or `eval`, or stores an object's `__class__` or a package's `__path__`",
     closer: Closer::Code,
+};
+
+pub const BASE_MODULE: Premise = Premise {
+    name: "Base module",
+    states: "the module whose load runs the import is a base module: a top-level package module of the package code, unless a plugin entry point names it and it is not the project's own import package, or a module a script entry point names, or a package holding one",
+    decided_in: &["heki_rules::imp_rules::dependencies::starts"],
+};
+
+pub const LOAD_CHAIN: Premise = Premise {
+    name: "Load chain",
+    states: "the reported import, and each import leading to it from the base module, is in a module body (or a class body it runs, or a constant by-name import there), runs on every path through it, is no lazy import (assuming the interpreter runs without `-X lazy_imports=all` or `PYTHON_LAZY_IMPORTS=all`), and loads the module shown, its parent packages first",
+    decided_in: &["heki_effect::imports::ImportGraph::loaded_from"],
+};
+
+pub const UNHANDLED_FAILURE: Premise = Premise {
+    name: "Unhandled failure",
+    states: "no handler may take the `ModuleNotFoundError` of the reported import or of an import leading to it, which a module that is not installed raises, and no handler raises it again as the project's own failure (an install hint)",
+    decided_in: &["heki_effect::imports::ImportSite::fails_unannounced"],
+};
+
+pub const EXTRA_DISTRIBUTION: Premise = Premise {
+    name: "Distribution",
+    states: "the project declares at least one of the distributions that may provide the imported module, and each of them in an extra: those `[tool.heki.imports] module-distributions` lists for it or a package holding it, else the catalog's and those named like it or a package holding it",
+    decided_in: &[
+        "heki_effect::imports::Distributions::providing",
+        "heki_effect::imports::Distributions::declared_only",
+    ],
+};
+
+pub const NO_COPY: Premise = Premise {
+    name: "No copy",
+    states: "without `module-distributions`, the project holds no module or package of the imported module's top-level name in a directory without `__init__.py`, which a `sys.path` entry may name",
+    decided_in: &[
+        "heki_effect::imports::ImportGraph::loose_names",
+        "heki_effect::imports::Distributions::providing",
+    ],
+};
+
+pub const KNOWN_DEPENDENCIES: Premise = Premise {
+    name: "Known dependencies",
+    states: "the project's `pyproject.toml` has a `[project]` or `[tool.poetry]` table, and `[project] dynamic` lists neither `dependencies` nor `optional-dependencies`",
+    decided_in: &["heki_effect::imports::Distributions::of"],
+};
+
+pub const NOT_INSTALLED_OTHERWISE: Premise = Premise {
+    name: "Not installed otherwise",
+    states: "installing the package without its extras installs no distribution that provides the imported module: none of its dependencies provides it, nor a distribution one of them installs with it (a requirement whose marker is false on every Python `requires-python` admits installs nothing)",
+    decided_in: &["heki_effect::imports::Distributions::declared_only"],
+};
+
+pub const NO_LOCK: OpenCause = OpenCause {
+    id: "no-lock",
+    premise: &NOT_INSTALLED_OTHERWISE,
+    states: "heki reads no lock file, so it knows only some of what installing the dependencies installs (the catalog's `requires` rows): a distribution one of them installs with it may provide the imported module",
+    closer: Closer::None,
 };
 
 /// Every premise of the table, once.
@@ -1430,7 +1532,15 @@ pub const ALL: &[&Premise] = &[
     &NOT_BOUND_ELSEWHERE,
     &NOTHING_ELSE_LOADS_THE_CYCLE,
     &INSTALLED_NAMES,
+    &SPELLED_NAMES,
     &NO_DYNAMIC_LOADING,
+    &BASE_MODULE,
+    &LOAD_CHAIN,
+    &UNHANDLED_FAILURE,
+    &EXTRA_DISTRIBUTION,
+    &NO_COPY,
+    &KNOWN_DEPENDENCIES,
+    &NOT_INSTALLED_OTHERWISE,
 ];
 
 const MUT101_CLAIM: &[&Premise] = &[
@@ -1509,9 +1619,15 @@ pub const CAUSES: &[&OpenCause] = &[
     &CLASS_ENTER,
     &UNRESOLVED_CALL,
     &CONFIG_UNREAD,
+    &NO_DISTRIBUTION,
+    &UNREAD_BUILD,
     &NOT_RUN_ON_LOAD,
+    &UNSEEN_MODULE,
     &NOT_INSTALLED_NAMES,
+    &NOT_SPELLED,
+    &TEST_MODULE,
     &MAY_LOAD_DYNAMICALLY,
+    &NO_LOCK,
 ];
 
 /// The cause `id` of the premise named `premise`.
@@ -1723,6 +1839,7 @@ pub fn of_rule(code: &str) -> &'static [&'static Premise] {
             &NOT_BOUND_ELSEWHERE,
             &NOTHING_ELSE_LOADS_THE_CYCLE,
             &INSTALLED_NAMES,
+            &SPELLED_NAMES,
             &NO_DYNAMIC_LOADING,
         ],
         "IMP105" => &[&LAZY_SERVED, &LAZY_BOUND_ON_READ, &LAZY_JOINED_AS_LIST],
@@ -1733,6 +1850,16 @@ pub fn of_rule(code: &str) -> &'static [&'static Premise] {
             &IMPORTED_MODULE,
             &RUNS_ON_LOAD,
             &NO_MISSING_MODULE_HANDLER,
+            &NO_DYNAMIC_LOADING,
+        ],
+        "IMP302" => &[
+            &BASE_MODULE,
+            &LOAD_CHAIN,
+            &UNHANDLED_FAILURE,
+            &EXTRA_DISTRIBUTION,
+            &NO_COPY,
+            &KNOWN_DEPENDENCIES,
+            &NOT_INSTALLED_OTHERWISE,
         ],
         "MUT114" => &[
             &CACHED,

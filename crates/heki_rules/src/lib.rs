@@ -1638,10 +1638,17 @@ pub struct ProjectLayout<'a> {
 }
 
 impl ProjectLayout<'_> {
-    /// The kind of code of the project module `module` in the file `path`, under `config`.
-    pub fn code_kind(&self, path: &Path, module: &str, config: &HekiConfig) -> CodeKind {
+    /// The kind of code of the project module `module` in the file `path`, under `config`, in
+    /// the project `decls` declares.
+    pub fn code_kind(
+        &self,
+        path: &Path,
+        module: &str,
+        config: &HekiConfig,
+        decls: &ProjectDecls,
+    ) -> CodeKind {
         let rel = project::rel_posix(path, self.root);
-        heki_effect::code_kind::code_kind(&rel, module, self.modules, config)
+        heki_effect::code_kind::code_kind(&rel, module, self.modules, config, decls)
     }
 }
 
@@ -2449,8 +2456,9 @@ impl<'a> CheckContext<'a> {
                 module,
                 layout.modules,
                 self.config,
+                self.decls,
             ),
-            None => layout.code_kind(path, module, self.config),
+            None => layout.code_kind(path, module, self.config, self.decls),
         }
     }
 

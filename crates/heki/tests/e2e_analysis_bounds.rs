@@ -9844,7 +9844,8 @@ fn boundary_candidates_of_thousands_of_modules_are_one_pass_over_their_names() {
     let report = recommend(&p);
     assert_eq!(
         report["contracts_not_tried"],
-        json!([{"kind": "effect-boundaries", "tried": 32, "candidates": packages - 32}])
+        json!([{"kind": "effect-boundaries", "forbid": ["blocking"], "tried": 32,
+                "candidates": packages - 32}])
     );
     let first = &report["contracts"][0];
     assert_eq!(
@@ -9858,6 +9859,96 @@ fn boundary_candidates_of_thousands_of_modules_are_one_pass_over_their_names() {
             &json!(32),
             &json!(32 * (modules / packages + 1))
         )
+    );
+}
+
+/// A chain of `links` modules, each function calling the next module's, the last reading the
+/// environment: every function reaches the read.
+fn environment_read_below_a_module_chain(p: &Project, links: usize) {
+    p.write("app/__init__.py", "");
+    for i in 0..links {
+        let body = if i + 1 < links {
+            format!(
+                "from app.m{next} import f{next}\n\n\ndef f{i}(x):\n    return f{next}(x)\n",
+                next = i + 1
+            )
+        } else {
+            format!("import os\n\n\ndef f{i}(x):\n    return os.environ.get(x)\n")
+        };
+        p.write(&format!("app/m{i}.py"), &body);
+    }
+}
+
+/// Which functions reach a read of the environment is one walk over the calls, whatever the
+/// length of the chain to it: a boundary tried around each module would search the chain below
+/// it once per module. No module of the chain is proposed a wall.
+#[test]
+fn the_reach_of_environment_reads_is_one_walk_over_the_calls() {
+    let links = 2_000;
+    let p = Project::new("bounds_environment_read_below_a_chain");
+    environment_read_below_a_module_chain(&p, links);
+    let facts = recommend_facts(&p);
+    let modules = facts["census"]["modules"].as_array().unwrap();
+    let reading = (modules.iter())
+        .filter(|m| m["environment"].as_array().unwrap().len() == 1)
+        .count();
+    assert_eq!(reading, links);
+    let report = recommend(&p);
+    assert_eq!(report["contracts"], json!([]));
+    let note = format!(
+        "{links} function(s) in {links} module(s) read the environment, so no effect-boundaries \
+         contract forbidding reads-environment covers them: a wall over the whole package with a \
+         baseline would hold them"
+    );
+    assert!(
+        report["notes"].as_array().unwrap().contains(&json!(note)),
+        "{:#}",
+        report["notes"]
+    );
+}
+
+/// Thousands of synchronous modules in packages of fifty, whose functions call a long chain of
+/// helpers and read nothing of the environment, next to one module that does: the trial declares
+/// the first 32 scopes, each searching the chain, and they are one block. The walls against
+/// blocking calls take none of the places: no event loop runs this code.
+#[test]
+fn environment_walls_of_thousands_of_modules_are_one_pass_over_their_names() {
+    let (modules, packages, helpers) = (2_000, 40, 500);
+    let p = Project::new("bounds_recommend_environment_modules");
+    p.write("app/__init__.py", "").write(
+        "app/env.py",
+        "import os\n\n\ndef rate():\n    return os.environ.get(\"RATE\")\n",
+    );
+    let chain: String = (0..helpers)
+        .map(|i| {
+            let next = if i + 1 < helpers {
+                format!("h{}(x)", i + 1)
+            } else {
+                "x".to_owned()
+            };
+            format!("def h{i}(x):\n    return {next}\n\n\n")
+        })
+        .collect();
+    p.write("app/chain.py", &chain);
+    let body: String = (0..3)
+        .map(|j| format!("def f{j}(x):\n    return h0(x) + {j}\n\n\n"))
+        .collect();
+    let body = format!("from app.chain import h0\n\n\n{body}");
+    for i in 0..modules {
+        p.write(&format!("app/p{}/__init__.py", i % packages), "")
+            .write(&format!("app/p{}/m{i}.py", i % packages), &body);
+    }
+    let report = recommend(&p);
+    assert_eq!(
+        report["contracts_not_tried"],
+        json!([{"kind": "effect-boundaries", "forbid": ["reads-environment"], "tried": 32,
+                "candidates": packages + 1 - 32}])
+    );
+    let blocks = report["contracts"].as_array().unwrap();
+    assert_eq!(blocks.len(), 1, "{report:#}");
+    assert_eq!(
+        (&blocks[0]["candidates"], &blocks[0]["entry"]["forbid"]),
+        (&json!(32), &json!(["reads-environment"]))
     );
 }
 

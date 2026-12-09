@@ -27,6 +27,13 @@ say, and show the user the lines you would add, with the reason. Do not propose 
 contract the team has not agreed on becomes a report nobody reads. Wait for the user's answer
 before writing either.
 
+When the user wants every wall the code keeps with high confidence at once,
+`heki init --contracts high` writes them enabled, with the rest of the setup (`--force` replaces a
+heki configuration that is there already). Run it only when the user asks for it. Then show the
+user the enabled tables in `heki.toml` before the commit: each is a decision from then on. A test
+that needs the state a contract keeps reads it through the functions the contract allows. Adding
+a test module to a contract's allowed list is the user's decision, not yours.
+
 ## 3. Write the files
 
 1. Put the contracts, each with `fail = true` so that a crossed wall fails the run, and the baseline
