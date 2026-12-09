@@ -1,11 +1,12 @@
 //! `heki init`: sets heki up in the project `heki check` finds from the working
 //! directory, from a few questions or the options: the configuration (`heki.toml`, or the
 //! `[tool.heki]` table of `pyproject.toml`) with `target-version` from `requires-python` and the
-//! keys `heki recommend` proposes commented out, a Ratchet baseline of what `heki check` reports
-//! now, the Agent Skill, and a heki section in the agents' instructions. It changes no Python
-//! file, writes nothing before every question is answered and every file it would replace may be
-//! replaced, and replaces a heki file only with `--force`. Exit codes: 0 written (or shown with
-//! `--dry-run`), 2 refused, or a file that cannot be read, analyzed, or written.
+//! keys `heki recommend` proposes commented out, or on request the contracts it keeps with high
+//! confidence enabled, a Ratchet baseline of what `heki check` reports now, the Agent Skill, and
+//! a heki section in the agents' instructions. It changes no Python file, writes nothing before
+//! every question is answered and every file it would replace may be replaced, and replaces a
+//! heki file only with `--force`. Exit codes: 0 written (or shown with `--dry-run`), 2 refused,
+//! or a file that cannot be read, analyzed, or written.
 
 use crate::check::{
     add_file_reports, finish, not_written, print_diff, selection, shown_bytes, shown_dir,
@@ -13,7 +14,9 @@ use crate::check::{
 };
 use crate::color::{stderr_styles, stdout_styles};
 use crate::progress::{Spinner, counted};
-use crate::{ColorChoice, InitArgs, OutputFormat, SkillAgent, failure, on_off, skill};
+use crate::{
+    ColorChoice, InitArgs, InitContracts, OutputFormat, SkillAgent, failure, on_off, skill,
+};
 use anyhow::Result;
 use heki_diagnostics::{
     BaselineVersion, Diagnostic, RatchetBaseline, Stylesheet, baseline_contracts, baseline_counts,
@@ -22,10 +25,13 @@ use heki_env::{ConfigLayout, Docs, HekiConfig, Problem, RequiresPython, Requires
 use heki_rules::project::{
     Facts, FileError, Indexed, Project, ProjectOptions, find_root, rel_posix,
 };
+use heki_rules::recommend::block::ContractTable;
+use heki_rules::recommend::contracts::{ContractKind, MAX_BLOCKS_SHOWN};
 use heki_rules::recommend::types::Narrowing;
-use heki_rules::recommend::{Advice, Request, Surroundings, block::Block, recommend};
+use heki_rules::recommend::{Advice, Request, Surroundings, recommend};
 use heki_rules::{RuleSelection, Selectors};
 use std::cell::Cell;
+use std::collections::BTreeMap;
 use std::fmt::Write as _;
 use std::io::{BufRead as _, IsTerminal as _};
 use std::path::{Path, PathBuf};
@@ -74,10 +80,20 @@ const PROPOSED: &str = "\
 # it fails heki check. `heki recommend` shows the evidence of each.
 ";
 
+/// What goes above the contracts written enabled: for the people who keep them, never in a
+/// report's help, which an agent follows word for word.
+const ENABLED: &str = "\
+# The contracts the code keeps with high confidence, enabled with `fail = true`: a change that
+# breaks one fails heki check, and the report's help is the contract's `message`. Each is a
+# decision once you keep it, so move it in a reviewed change. A test that needs the state a
+# contract keeps to its owners reads it through their functions, or a person adds the test module
+# to the contract's allowed list. `heki recommend` shows the evidence of each.
+";
+
 pub(crate) fn run(args: &InitArgs) -> Result<ExitCode> {
     let plan = plan(args)?;
     write(&plan, args.dry_run, args.color)?;
-    summarize(&plan, args.dry_run, &stderr_styles(args.color));
+    summarize(&plan, args, &stderr_styles(args.color));
     finish(OutputFormat::Full, &plan.problems, ExitCode::SUCCESS)
 }
 
@@ -94,6 +110,8 @@ struct Plan {
     /// Where the skill is installed.
     skills: Vec<PathBuf>,
     advice: Option<Advice>,
+    /// Whether the contracts of the advice that can be enabled are ([`enableable`]).
+    enabled: bool,
     /// The instruction files that keep the section they have.
     kept: Vec<PathBuf>,
     /// The paths of the files that do not parse or decode, which the configuration excludes
@@ -205,10 +223,14 @@ fn plan(args: &InitArgs) -> Result<Plan> {
     let advice = (analysis.filter(|_| run_recommend))
         .map(|analysis| advise(&root, analysis))
         .transpose()?;
+    let enabled = match &advice {
+        Some(advice) => enable_contracts(advice, args.contracts, &asker)?,
+        None => false,
+    };
     let text = Config {
         baseline: baseline.is_some(),
         excluded: &excluded,
-        proposed: advice.as_ref().map(|a| &a.block),
+        proposed: advice.as_ref().map(|advice| Proposed { advice, enabled }),
         ..base
     }
     .text();
@@ -234,6 +256,7 @@ fn plan(args: &InitArgs) -> Result<Plan> {
         baseline,
         skills,
         advice,
+        enabled,
         kept,
         excluded,
         to_repair,
@@ -347,8 +370,8 @@ fn write(plan: &Plan, dry_run: bool, color: ColorChoice) -> Result<()> {
 
 /// What was written (or would be), then the notes, then what the project should do next, on
 /// stderr: three parts with a blank line between them.
-fn summarize(plan: &Plan, dry_run: bool, styles: &Stylesheet) {
-    let verbs = Verbs::of(dry_run);
+fn summarize(plan: &Plan, args: &InitArgs, styles: &Stylesheet) {
+    let verbs = Verbs::of(args.dry_run);
     let path = |path: &Path| styles.path_text(shown_text(path)).to_string();
     let mut files = Vec::new();
     for f in &plan.texts {
@@ -409,7 +432,11 @@ fn summarize(plan: &Plan, dry_run: bool, styles: &Stylesheet) {
         ));
     }
     if let Some(advice) = &plan.advice {
-        lines.extend(advice_lines(&shown_config, advice));
+        let proposed = Proposed {
+            advice,
+            enabled: plan.enabled,
+        };
+        lines.extend(advice_lines(&shown_config, proposed, args));
     }
     let mut owned = vec![plan.file];
     if plan.baseline.is_some() {
@@ -659,8 +686,8 @@ struct Config<'a> {
     /// The paths of the files that cannot be analyzed, which `extend-exclude` names as glob
     /// patterns ([`exclusion_pattern`]).
     excluded: &'a [String],
-    /// The keys `heki recommend` proposes, written commented out.
-    proposed: Option<&'a Block>,
+    /// The keys `heki recommend` proposes.
+    proposed: Option<Proposed<'a>>,
 }
 
 impl Config<'_> {
@@ -705,18 +732,108 @@ impl Config<'_> {
                 names.join(", ")
             );
         }
-        if let Some(block) = self.proposed.filter(|b| !b.toml.is_empty()) {
-            // The keys of the settings table itself go below this file's header of it.
-            let contracts = block.contracts.iter().map(|table| &table.toml);
-            let parts: Vec<String> = [&block.settings, &block.tables]
+        if let Some(proposed) = self.proposed {
+            let block = &proposed.advice.block;
+            let (enabled, others): (Vec<_>, Vec<_>) =
+                proposed.contracts().into_iter().partition(|(_, on)| *on);
+            // The keys of the settings table itself go below this file's header of it, and the
+            // enabled tables after every commented key, so that a key uncommented later never
+            // lands in one of them.
+            let parts: Vec<String> = [block.settings.as_str(), block.tables.as_str()]
                 .into_iter()
-                .chain(contracts)
+                .chain(others.into_iter().map(|(table, _)| table))
                 .filter(|part| !part.is_empty())
-                .map(|part| commented(part))
+                .map(commented)
                 .collect();
-            let _ = write!(out, "\n{PROPOSED}{}", parts.join("\n"));
+            if !parts.is_empty() {
+                let _ = write!(out, "\n{PROPOSED}{}", parts.join("\n"));
+            }
+            if !enabled.is_empty() {
+                let tables: Vec<&str> = enabled.into_iter().map(|(table, _)| table).collect();
+                let _ = write!(out, "\n{ENABLED}{}", tables.join("\n"));
+            }
         }
         out
+    }
+}
+
+/// The advice whose keys the configuration holds, and whether the contracts of it that can be
+/// enabled are ([`enableable`]).
+#[derive(Clone, Copy)]
+struct Proposed<'a> {
+    advice: &'a Advice,
+    enabled: bool,
+}
+
+impl<'a> Proposed<'a> {
+    /// The contract tables written, in the block's order, each with whether it is enabled: the
+    /// first [`MAX_BLOCKS_SHOWN`] of each kind, as `heki recommend` shows them, and when enabled
+    /// every ready one after them too.
+    fn contracts(self) -> Vec<(&'a str, bool)> {
+        let mut of_kind: BTreeMap<ContractKind, usize> = BTreeMap::new();
+        contract_tables(self.advice)
+            .filter_map(|(kind, table)| {
+                let shown = of_kind.entry(kind).or_default();
+                *shown += 1;
+                let enabled = self.enabled && table.ready;
+                (enabled || *shown <= MAX_BLOCKS_SHOWN).then_some((table.toml.as_str(), enabled))
+            })
+            .collect()
+    }
+}
+
+/// The contract tables of the block of `advice`, in its order, each with its kind.
+fn contract_tables(advice: &Advice) -> impl Iterator<Item = (ContractKind, &ContractTable)> {
+    // The report lists the block's contracts in the order the block writes their tables.
+    assert_eq!(advice.report.contracts.len(), advice.block.contracts.len());
+    (advice.report.contracts.iter())
+        .map(|contract| contract.kind)
+        .zip(&advice.block.contracts)
+}
+
+/// The contract tables `--contracts high` writes enabled: those `heki recommend` marks ready,
+/// unless its block sets `src`. It names its contracts under the source roots it proposes then,
+/// which the configuration sets only commented out.
+fn enableable(advice: &Advice) -> Vec<(ContractKind, &ContractTable)> {
+    if !advice.block.settings.is_empty() {
+        return Vec::new();
+    }
+    contract_tables(advice).filter(|(_, t)| t.ready).collect()
+}
+
+/// How many of `tables` there are of each kind, in their order: `2 write-owners, 1 read-owners`.
+fn by_kind(tables: &[(ContractKind, &ContractTable)]) -> String {
+    let mut counts: Vec<(ContractKind, usize)> = Vec::new();
+    for (kind, _) in tables {
+        match counts.iter_mut().find(|(k, _)| k == kind) {
+            Some((_, n)) => *n += 1,
+            None => counts.push((*kind, 1)),
+        }
+    }
+    let counts: Vec<String> = (counts.iter())
+        .map(|(kind, n)| format!("{n} {}", kind.key()))
+        .collect();
+    counts.join(", ")
+}
+
+/// Whether the contracts of `advice` that can be enabled ([`enableable`]) are: as `choice`
+/// (`--contracts`) says, else the answer to the last question, asked only when there are some.
+fn enable_contracts(advice: &Advice, choice: Option<InitContracts>, asker: &Asker) -> Result<bool> {
+    let ready = enableable(advice);
+    if ready.is_empty() {
+        return Ok(false);
+    }
+    match choice {
+        Some(choice) => Ok(choice == InitContracts::High),
+        None => asker.ask(
+            &format!(
+                "Enable the {} contract(s) the code keeps with high confidence ({}), so that heki check fails on a change that breaks one?",
+                ready.len(),
+                by_kind(&ready)
+            ),
+            false,
+            "`--contracts high` or `--contracts commented`",
+        ),
     }
 }
 
@@ -948,7 +1065,9 @@ fn advise(root: &Path, analysis: Analysis) -> Result<Advice> {
         check_options: Vec::new(),
         shown: &shown_text,
         errors,
-        all: false,
+        // Every block, not the first of each kind the text shows: `--contracts high` enables
+        // every ready one.
+        all: true,
         focus: None,
         diff: false,
         narrowing: Narrowing::default(),
@@ -958,17 +1077,67 @@ fn advise(root: &Path, analysis: Analysis) -> Result<Advice> {
     .map_err(Into::into)
 }
 
-/// What the summary says of the advice: where its keys are, and the exact type suggestions,
-/// which only `heki recommend` applies.
-fn advice_lines(shown_config: &str, advice: &Advice) -> Vec<String> {
-    let mut lines = vec![if advice.block.toml.is_empty() {
-        "heki recommend proposed no keys.".to_owned()
-    } else {
-        format!(
-            "{shown_config} holds the keys heki recommend proposes, commented out: review them \
+/// What the summary says of the advice: the contracts enabled, where the other keys are, the
+/// contracts that could be enabled, and the exact type suggestions, which only `heki recommend`
+/// applies.
+fn advice_lines(shown_config: &str, proposed: Proposed<'_>, args: &InitArgs) -> Vec<String> {
+    let advice = proposed.advice;
+    let ready = enableable(advice);
+    let mut lines = Vec::new();
+    if advice.block.toml.is_empty() {
+        lines.push("heki recommend proposed no keys.".to_owned());
+    }
+    if proposed.enabled {
+        lines.push(format!(
+            "{shown_config} enables the {} contract(s) the code keeps with high confidence ({}), \
+             with `fail = true`: heki check fails on a change that breaks one. Look over them \
+             before you commit {shown_config}.",
+            ready.len(),
+            by_kind(&ready)
+        ));
+    }
+    let tables = proposed.contracts();
+    let commented = !advice.block.settings.is_empty()
+        || !advice.block.tables.is_empty()
+        || tables.iter().any(|(_, enabled)| !enabled);
+    if commented {
+        let keys = if proposed.enabled {
+            "the other keys"
+        } else {
+            "the keys"
+        };
+        lines.push(format!(
+            "{shown_config} holds {keys} heki recommend proposes, commented out: review them \
              (`heki recommend` shows the evidence of each) and remove the `#` of those you keep."
-        )
-    }];
+        ));
+    }
+    if !proposed.enabled && !ready.is_empty() {
+        let command = if args.dry_run {
+            "heki init --contracts high"
+        } else {
+            "heki init --force --contracts high"
+        };
+        lines.push(format!(
+            "heki recommend found {} contract(s) the code keeps with high confidence ({}). \
+             Keeping them is the maintainers' decision: `{command}` writes them enabled.",
+            ready.len(),
+            by_kind(&ready)
+        ));
+    }
+    if args.contracts == Some(InitContracts::High) && ready.is_empty() {
+        let under_src = contract_tables(advice).any(|(_, t)| t.ready);
+        lines.push(if under_src {
+            format!(
+                "`--contracts high` enables no contract: heki recommend names them under the \
+                 source roots it proposes (`src`), which {shown_config} sets only commented out. \
+                 Set `src` first: `heki recommend` then lists them with the keys to add."
+            )
+        } else {
+            "`--contracts high` enables no contract: heki recommend found none the code keeps \
+             with high confidence."
+                .to_owned()
+        });
+    }
     let (exact, _) = advice.report.suggestions.totals();
     if exact > 0 {
         lines.push(format!(
