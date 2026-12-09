@@ -9688,6 +9688,54 @@ fn the_census_of_many_classes_is_one_pass_over_their_sites() {
     );
 }
 
+/// A public function calling the head of a chain of `helpers` private helpers, each calling the
+/// next with the object it is handed, the last rebinding an attribute of it.
+fn private_helper_chain(helpers: usize) -> String {
+    let mut lines = [
+        "class Node:",
+        "    def __init__(self):",
+        "        self.items = []",
+        "",
+        "",
+        "def entry(n: Node):",
+        "    _h0(n)",
+    ]
+    .map(str::to_owned)
+    .to_vec();
+    for h in 0..helpers {
+        let call = if h + 1 < helpers {
+            format!("    _h{}(n)", h + 1)
+        } else {
+            "    n.items = []".to_owned()
+        };
+        lines.extend([
+            String::new(),
+            String::new(),
+            format!("def _h{h}(n: Node):"),
+            call,
+        ]);
+    }
+    lines.join("\n") + "\n"
+}
+
+/// The census asks each helper of a long chain of private helpers whether it keeps the write the
+/// chain hands up: the walks up the callers stop at the helpers an earlier walk answered, so
+/// together they pass each helper once, where a walk per helper would take steps quadratic in the
+/// chain. The write is counted once, in the public function the helpers hand it to.
+#[test]
+fn the_census_walks_up_a_chain_of_private_helpers_once() {
+    let helpers = 4_000;
+    let p = Project::new("bounds_census_private_helper_chain");
+    p.write("app.py", &private_helper_chain(helpers));
+    let facts = recommend_facts(&p);
+    let census = &facts["census"];
+    assert_eq!(census["totals"]["write_sites"], 1, "{:#}", census["totals"]);
+    assert_eq!(census["totals"]["functions"], helpers + 2);
+    let writers = &census["attributes"][0]["writers"];
+    assert_eq!(writers.as_array().unwrap().len(), 1, "{writers:#}");
+    assert_eq!(writers[0]["function"], "app.entry");
+}
+
 /// `heki recommend --output-format json` of the project, which counts no walk steps: its shapes
 /// bound how many trials it runs.
 fn recommend(p: &Project) -> Value {

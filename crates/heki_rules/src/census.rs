@@ -18,7 +18,8 @@
 
 use crate::eff_rules::reads_environment;
 use crate::mut_rules::{
-    below_on_chain, binds_receiver, function_keys, judges_write_in, keeps_accesses, write_holder,
+    Delegations, below_on_chain, binds_receiver, function_keys, judges_write_in, keeps_accesses,
+    write_holder,
 };
 use crate::{SitesByCaller, sites_by_caller};
 use heki_ast::Span;
@@ -29,7 +30,6 @@ use heki_effect::{
 use heki_kb::EffectiveEcosystemKb;
 use rustc_hash::{FxHashMap, FxHashSet};
 use serde::Serialize;
-use std::cell::RefCell;
 use std::collections::BTreeMap;
 use std::path::Path;
 
@@ -311,8 +311,7 @@ struct Judging<'i> {
     index: &'i ProjectIndex,
     sites: SitesByCaller<'i>,
     keys_by_fqn: FxHashMap<String, FuncKey>,
-    /// [`keeps_accesses`] by function, asked once each.
-    keeps: RefCell<FxHashMap<FuncKey, bool>>,
+    delegations: Delegations,
 }
 
 impl<'i> Judging<'i> {
@@ -321,7 +320,7 @@ impl<'i> Judging<'i> {
             index,
             sites: sites_by_caller(index),
             keys_by_fqn: function_keys(index),
-            keeps: RefCell::default(),
+            delegations: Delegations::default(),
         }
     }
 
@@ -333,14 +332,7 @@ impl<'i> Judging<'i> {
         site: &TypedFieldWriteSite,
     ) -> Option<(&'i FuncKey, Span)> {
         let (owner, span) = write_holder(self.index, function, site);
-        let keeps = |k: &FuncKey| {
-            if let Some(&keeps) = self.keeps.borrow().get(k) {
-                return keeps;
-            }
-            let keeps = keeps_accesses(self.index, &self.sites, k);
-            self.keeps.borrow_mut().insert(k.clone(), keeps);
-            keeps
-        };
+        let keeps = |k: &FuncKey| keeps_accesses(self.index, &self.sites, k, &self.delegations);
         judges_write_in(&self.keys_by_fqn, (owner, site), keeps).then_some((owner, span))
     }
 
