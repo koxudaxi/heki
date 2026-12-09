@@ -9,42 +9,62 @@ user what each one found, and stop where a step says to ask.
    `[tool.heki]` table or `heki.toml`.
 2. Run `heki check` from the project root and read the reports and the closing note. An error
    fails the run, and warnings do not. Heuristic reports are warnings by default, unless the configuration sets their severity or makes them fail.
-3. Run `heki recommend` (experimental). It writes no file. It says which parameter types and
-   contracts the code already keeps, which rules would report on the project, and what heki could
-   not see, with the keys to add. When it lists no contract candidates (for example because the
-   `[tool.heki]` block sets `src` and heki sees nothing under it), write that block first, then run
-   `heki recommend` again.
 
-## 2. Propose the types, then one or two contracts
+## 2. Set heki up with `heki init`
+
+When the repository has no heki configuration yet, `heki init --contracts high` writes `heki.toml`
+with the walls the code already keeps that are ready to turn on, and a Ratchet baseline of
+today's findings, so that only new ones fail. It asks its questions on a terminal. In a shell
+without one, pass `--yes`, which takes the default answers, with the options that change them.
+First show the user what it would write, without writing anything:
+
+```console
+$ heki init --yes --contracts high --dry-run
+```
+
+`--contracts high` enables the contracts the code keeps with high confidence, each with a
+`message` and `fail = true`, and enables `src` with them when `heki recommend` proposes source
+roots. The other keys stay commented out. Show the user the enabled tables and say that each is a
+decision once it is kept: a change that breaks one fails `heki check`, and moving it is a reviewed
+change. Wait for the user's answer. Then run the command without `--dry-run`, with
+`--contracts commented` instead of `--contracts high` when the user wants no wall enabled. Add
+`--skill <agent>` and `--agents-md` only when the user asks for them.
+
+A test that needs the state a contract keeps reads it through the functions the contract allows.
+Adding a test module to a contract's allowed list is the user's decision, not yours.
+
+When the repository configures heki already, `heki init` stops, and `--force` would replace the
+whole configuration. Leave it, and take the contracts from `heki recommend` in step 3.
+
+## 3. Propose the types, then one or two more contracts
+
+Run `heki recommend` (experimental). It writes no file. It says which parameter types and
+contracts the code already keeps, which rules would report on the project, and what heki could
+not see, with the evidence of each and the keys to add. When it lists no contract candidates (for
+example because the `[tool.heki]` block sets `src` and heki sees nothing under it), write that
+block first, then run `heki recommend` again.
 
 First propose the exact types under "Types the code already keeps": each is an annotation edit
 (`Sequence`, `Mapping`, `AbstractSet`) for a parameter the code never changes, which the type
 checker and `MUT110` then guard. The edits of a group go together (`--output-format json` has
 them, and `heki recommend --focus types --diff` prints every exact group as a patch for
-`git apply`); leave the heuristic groups unless the user asks for them. Then pick the first one or two
-contracts from what `heki recommend` lists as kept by the code today, for what no annotation can
-say, and show the user the lines you would add, with the reason. Do not propose the whole list: a
-contract the team has not agreed on becomes a report nobody reads. Wait for the user's answer
-before writing either.
+`git apply`). Leave the heuristic groups unless the user asks for them. Then pick the first one or
+two contracts that `heki recommend` lists as kept by the code today and `heki.toml` does not
+enable, for what no annotation can say, and show the user the lines you would add, with the
+reason. Do not propose the whole list: a contract the team has not agreed on becomes a report
+nobody reads. Wait for the user's answer before writing either.
 
-When the user wants every wall the code keeps with high confidence at once,
-`heki init --contracts high` writes them enabled, with the rest of the setup (`--force` replaces a
-heki configuration that is there already). Run it only when the user asks for it. Then show the
-user the enabled tables in `heki.toml` before the commit: each is a decision from then on. A test
-that needs the state a contract keeps reads it through the functions the contract allows. Adding
-a test module to a contract's allowed list is the user's decision, not yours.
+## 4. Write the rest
 
-## 3. Write the files
-
-1. Put the contracts, each with `fail = true` so that a crossed wall fails the run, and the baseline
-   path in `heki.toml`, not in code the agent edits as part of its task. heki reads only the first of `heki.toml`, `.heki.toml` and `[tool.heki]` in
+1. Put each contract you add in `heki.toml`, with `fail = true` so that a crossed wall fails the
+   run, not in code the agent edits as part of its task. heki reads only the first of `heki.toml`, `.heki.toml` and `[tool.heki]` in
    `pyproject.toml` that exists, without merging them. If the repository already configures heki in
    `.heki.toml` or `pyproject.toml`, add to that file, or move all of its settings into the new
    `heki.toml` in the same change.
 2. Add a `CODEOWNERS` line for `heki.toml` and for the baseline file (a hand edit to a count hides a
    new finding), or the host's rule for protected files, so that a
    change to a contract is a reviewed change and a report cannot be removed by moving the wall.
-3. When `heki check` reports old findings, record them once:
+3. When `heki check` reports old findings that no baseline records, record them once:
    `heki check --baseline heki-baseline.toml --update-baseline`. Commit the file and set
    `baseline = "heki-baseline.toml"` in `heki.toml`. The job then fails only on new findings. When `heki-baseline.toml`
    already exists and a finding has no entry, `--update-baseline` refuses: fix the finding, or
@@ -55,7 +75,7 @@ a test module to a contract's allowed list is the user's decision, not yours.
 
 Do not add or upgrade heki as a dependency without the user's approval.
 
-## 4. Run the whole project before finishing
+## 5. Run the whole project before finishing
 
 `--touched` is for the loop while editing: a change can add a report in a file it left alone
 without a call chain through it, and a run over touched files only counts such reports in a note.
