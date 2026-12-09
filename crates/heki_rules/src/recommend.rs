@@ -28,7 +28,7 @@ use crate::{
     CORE_RULES, Certainty, Consequence, RuleConfigError, SummarySnapshot, fold_root_causes,
 };
 use heki_diagnostics::{Diagnostic, RatchetBaseline, Stylesheet};
-use heki_effect::ProjectDeclarations;
+use heki_effect::{ProjectDeclarations, ProjectIndex};
 use heki_env::{ConfigLayout, HekiConfig, LintConfig, Severity};
 use rustc_hash::FxHashSet;
 use schemars::JsonSchema;
@@ -539,7 +539,10 @@ pub fn recommend(request: Request<'_>) -> Result<Advice, RecommendError> {
         phase("Checking contract candidates");
         let trial = contracts::trial_config(&tried, &generated);
         let rules_run = contracts::trial_rules(&generated);
-        let (analyzed, kept, suppressed) = analyze(project, trial, &rules_run, &decls)?;
+        let mut generated = generated;
+        let read = |index: &ProjectIndex| generated.read_members(index);
+        let (analyzed, kept, suppressed) =
+            analyze_reading(project, trial, &rules_run, &decls, read)?;
         project = analyzed;
         runs.push(Run {
             label: RunLabel::ContractTrial,
@@ -710,10 +713,21 @@ fn selection_of(lint: &LintConfig, codes: Vec<String>) -> Result<RuleSelection, 
 /// ([`Project::declarations`]): the analysis is summarized against them when `cfg` keeps the
 /// catalog they were made under.
 fn analyze(
+    project: Project,
+    cfg: HekiConfig,
+    codes: &[&str],
+    declarations: &ProjectDeclarations,
+) -> Result<(Project, Vec<Diagnostic>, Vec<Diagnostic>), RecommendError> {
+    analyze_reading(project, cfg, codes, declarations, |_| ())
+}
+
+/// [`analyze`], with `read` given the index of the run before it is dropped.
+fn analyze_reading(
     mut project: Project,
     cfg: HekiConfig,
     codes: &[&str],
     declarations: &ProjectDeclarations,
+    read: impl FnOnce(&ProjectIndex),
 ) -> Result<(Project, Vec<Diagnostic>, Vec<Diagnostic>), RecommendError> {
     let own = project.set_config(cfg)?;
     let codes = codes.iter().map(|c| (*c).to_owned()).collect();
@@ -723,6 +737,7 @@ fn analyze(
     let Indexed {
         mut project, index, ..
     } = indexed;
+    read(&index);
     drop(index);
     project.set_config(own)?;
     Ok((project, kept, suppressed))

@@ -537,10 +537,12 @@ impl<'a, K: std::hash::Hash + Eq> GlobFamilies<'a, K> {
         target: K,
         family: impl Iterator<Item = &'f str>,
     ) -> &FamilyMembers<'a> {
-        let members = self.members.get_or_insert_with(|| ClassMembers::new(cx));
+        let members = self
+            .members
+            .get_or_insert_with(|| ClassMembers::new(cx.index));
         self.families
             .entry(target)
-            .or_insert_with(|| members.of_family(cx, family))
+            .or_insert_with(|| members.of_family(cx.decls, family))
     }
 }
 
