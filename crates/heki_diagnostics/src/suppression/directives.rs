@@ -4,8 +4,8 @@
 //! `# noqa` is [`super::InlineIgnores`].
 
 use super::NoqaTail;
-use super::tool_codes::{is_bandit_test, tool_code_keys};
-use heki_ast::{LineIndex, Span};
+use super::tool_codes::{is_bandit_test, is_pylint_line_message, tool_code_keys};
+use heki_ast::{LineIndex, ModuleBlock, Span};
 use heki_env::SuppressionTool;
 use std::borrow::Cow;
 use std::collections::HashMap;
@@ -177,12 +177,14 @@ pub struct Directive {
     /// which reads the line after the comment whatever it holds, and the next line that holds
     /// code for the other tools. Its own line for the other reaches.
     pub judged_line: u32,
-    /// For a [`Reach::Range`], the line it ends before: the line of the comment that ends it,
-    /// Ruff's `enable` with the same codes and indentation, or the pylint `enable` at its
-    /// indentation that turns its last message back on, and for pylint, which applies it to the
-    /// rest of the block it is written in, the line after that block when it is a block of the
-    /// module body (an `if` branch, a loop, a `try` clause, a `with`, a `case`) and ends first.
-    /// `None` when nothing ends it before the end of the file.
+    /// For a [`Reach::Range`], the line it ends before (`None`: the end of the file). A Ruff
+    /// range ends at the `enable` with the same codes and indentation. A pylint range ends where
+    /// its last message ends: at the `enable` at its indentation that turns the message back on,
+    /// or earlier at the end of the block of the module body holding the comment. That block is
+    /// the innermost clause or statement (an `if` branch, a loop, a `try` clause, a `with`, a
+    /// `case`) for a message about a node, and the innermost node of Python's `ast` (a statement,
+    /// an `except` clause, a `case`) for a message about lines, so `line-too-long` in an `if`
+    /// branch reaches the `else`. A comment below the last statement of a block is not in it.
     pub end_line: Option<u32>,
     /// The directive in a normal spelling, the same whatever the blanks and case it is written
     /// with.
@@ -232,7 +234,7 @@ impl Found {
 /// docstring is never read. A comment is split at each `#`, and each part is read alone, as
 /// [`super::InlineIgnores::from_comments`] reads heki's. `blocks` are the blocks of the module
 /// body (`heki_ast::ParsedModule::module_blocks`), where pylint's ranges end.
-pub fn tool_directives(source: &str, comments: &[Span], blocks: &[Span]) -> Vec<Directive> {
+pub fn tool_directives(source: &str, comments: &[Span], blocks: &[ModuleBlock]) -> Vec<Directive> {
     let index = LineIndex::from_source(source);
     let code = CodeLines::of(source, &index, comments);
     let mut out = Vec::new();
@@ -311,37 +313,61 @@ pub fn tool_directives(source: &str, comments: &[Span], blocks: &[Span]) -> Vec<
             );
         }
     }
-    close_ranges(&mut out, events);
-    end_pylint_ranges_at_blocks(&mut out, &index, blocks);
+    let back_on = close_ranges(&mut out, events);
+    end_pylint_ranges_at_blocks(&mut out, &back_on, &index, blocks);
     out
 }
 
-/// End each pylint range of `out` that is in one of `blocks` (sorted by their start, each
-/// nested in another or apart from it) no later than the line after the innermost one holding
-/// its line. A block holds the lines after the one it starts on, up to the one it ends on. `out`
-/// is in the order of the file, so one sweep pairs the ranges with the blocks.
-fn end_pylint_ranges_at_blocks(out: &mut [Directive], index: &LineIndex, blocks: &[Span]) {
+/// End each pylint range of `out` where its last message ends ([`Directive::end_line`]): its
+/// messages of each scope at the line they are back on at (`back_on`, from [`close_ranges`]), or
+/// after the innermost of `blocks` holding the comment when it ends first, the innermost node
+/// among them for the messages about lines. `blocks` are sorted by their start, each nested in
+/// another or apart from it. A block holds the lines after the one it starts on, up to the one it
+/// ends on. `out` is in the order of the file, so one sweep pairs the ranges with the blocks.
+fn end_pylint_ranges_at_blocks(
+    out: &mut [Directive],
+    back_on: &[[u32; 2]],
+    index: &LineIndex,
+    blocks: &[ModuleBlock],
+) {
     let mut blocks = (blocks.iter())
-        .map(|b| (index.line(b.start), index.line(b.end)))
+        .map(|b| (index.line(b.span.start), index.line(b.span.end), b.node))
         .peekable();
     // The blocks that may hold the line of the range at hand, each holding the next.
-    let mut open: Vec<(u32, u32)> = Vec::new();
-    let ranges =
-        (out.iter_mut()).filter(|d| d.reach == Reach::Range && d.tool() == SuppressionTool::Pylint);
-    for d in ranges {
-        while let Some((from, to)) = blocks.next_if(|(from, _)| *from < d.line) {
-            while open.last().is_some_and(|(_, end)| *end <= from) {
+    let mut open: Vec<(u32, u32, bool)> = Vec::new();
+    let ranges = (out.iter_mut().zip(back_on))
+        .filter(|(d, _)| d.reach == Reach::Range && d.tool() == SuppressionTool::Pylint);
+    for (d, back_on) in ranges {
+        while let Some((from, to, node)) = blocks.next_if(|(from, ..)| *from < d.line) {
+            while open.last().is_some_and(|(_, end, _)| *end <= from) {
                 open.pop();
             }
-            open.push((from, to));
+            open.push((from, to, node));
         }
-        while open.last().is_some_and(|(_, end)| *end < d.line) {
+        while open.last().is_some_and(|(_, end, _)| *end < d.line) {
             open.pop();
         }
-        if let Some((_, end)) = open.last() {
-            let after = end + 1;
-            d.end_line = Some(d.end_line.map_or(after, |line| line.min(after)));
-        }
+        let after =
+            |block: Option<&(u32, u32, bool)>| block.map_or(u32::MAX, |(_, end, _)| end + 1);
+        // Each clause is right above its statement, a node, so the search looks at two blocks
+        // at most.
+        let node = after(open.iter().rev().find(|(.., node)| *node));
+        let block = after(open.last());
+        let end = (back_on[LINES].min(node)).max(back_on[NODES].min(block));
+        d.end_line = (end != u32::MAX).then_some(end);
+    }
+}
+
+/// The scopes of pylint's messages, as indexes: the messages about lines
+/// ([`is_pylint_line_message`]), and those about nodes.
+const LINES: usize = 0;
+const NODES: usize = 1;
+
+fn scope_of(key: &str) -> usize {
+    if is_pylint_line_message(key) {
+        LINES
+    } else {
+        NODES
     }
 }
 
@@ -375,18 +401,21 @@ enum RangeEvent<'s> {
     End(u32, &'s str, RangeEnd),
 }
 
-/// The end of each range of `out` ([`Directive::end_line`]), from `events` in the order of the
-/// file. Ruff pairs a `disable` with the next `enable` that has the same indentation and the
-/// same codes, the inner pair first. A pylint range ends at the `enable` at its indentation that
-/// turns its last message (or, with `all`, every message) back on, by any name pylint takes for
-/// it ([`tool_code_keys`]). Each opened message is looked at once, so the work grows with
-/// the comments.
-fn close_ranges(out: &mut [Directive], events: Vec<RangeEvent<'_>>) {
+/// The end of each Ruff range of `out` ([`Directive::end_line`]), from `events` in the order of
+/// the file, and for each pylint range, the line its messages of each scope ([`LINES`],
+/// [`NODES`]) are all back on at: `u32::MAX` while one stays off to the end of the file, `0` for
+/// a scope it names no message of. Ruff pairs a `disable` with the next `enable` that has the
+/// same indentation and the same codes, the inner pair first. pylint turns a message of a range
+/// back on with an `enable` at its indentation (or, with `all`, every message), by any name it
+/// takes for it ([`tool_code_keys`]). Each opened message is looked at once, so the work grows
+/// with the comments.
+fn close_ranges(out: &mut [Directive], events: Vec<RangeEvent<'_>>) -> Vec<[u32; 2]> {
     let mut ruff: HashMap<(&str, Vec<String>), Vec<usize>> = HashMap::new();
     let mut by_indent: HashMap<&str, Vec<usize>> = HashMap::new();
     let mut by_message: HashMap<(&str, Cow<'static, str>), Vec<usize>> = HashMap::new();
-    // The messages of each pylint range still turned off.
-    let mut left = vec![0_usize; out.len()];
+    // The messages of each pylint range still turned off, by scope.
+    let mut left = vec![[0_usize; 2]; out.len()];
+    let mut back_on = vec![[0_u32; 2]; out.len()];
     for event in events {
         match event {
             RangeEvent::Open(i, indent) if out[i].form == DirectiveForm::RuffDisable => {
@@ -400,7 +429,15 @@ fn close_ranges(out: &mut [Directive], events: Vec<RangeEvent<'_>>) {
                     .collect();
                 codes.sort_unstable();
                 codes.dedup();
-                left[i] = codes.len();
+                for code in &codes {
+                    left[i][scope_of(code)] += 1;
+                }
+                // A range naming no message turns every message off, of both scopes.
+                for scope in [LINES, NODES] {
+                    if codes.is_empty() || left[i][scope] > 0 {
+                        back_on[i][scope] = u32::MAX;
+                    }
+                }
                 by_indent.entry(indent).or_default().push(i);
                 for code in codes {
                     by_message.entry((indent, code)).or_default().push(i);
@@ -412,25 +449,33 @@ fn close_ranges(out: &mut [Directive], events: Vec<RangeEvent<'_>>) {
                 }
             }
             RangeEvent::End(line, indent, RangeEnd::Pylint(messages)) => {
-                let every = messages.iter().any(|m| m.eq_ignore_ascii_case("all"));
-                let closed: Vec<usize> = if every {
-                    by_indent.remove(indent).unwrap_or_default()
-                } else {
-                    (messages.iter())
-                        .flat_map(|m| tool_code_keys(SuppressionTool::Pylint, m))
-                        .flat_map(|key| by_message.remove(&(indent, key)).unwrap_or_default())
-                        .filter(|&i| {
-                            left[i] = left[i].saturating_sub(1);
-                            left[i] == 0
-                        })
-                        .collect()
+                // Only the first `enable` that turns a scope's last message back on ends it.
+                let mut end = |at: &mut u32| {
+                    if *at == u32::MAX {
+                        *at = line;
+                    }
                 };
-                for i in closed {
-                    out[i].end_line.get_or_insert(line);
+                if messages.iter().any(|m| m.eq_ignore_ascii_case("all")) {
+                    for i in by_indent.remove(indent).unwrap_or_default() {
+                        back_on[i].iter_mut().for_each(&mut end);
+                    }
+                    continue;
+                }
+                let keys =
+                    (messages.iter()).flat_map(|m| tool_code_keys(SuppressionTool::Pylint, m));
+                for key in keys {
+                    let scope = scope_of(&key);
+                    for i in by_message.remove(&(indent, key)).unwrap_or_default() {
+                        left[i][scope] -= 1;
+                        if left[i][scope] == 0 {
+                            end(&mut back_on[i][scope]);
+                        }
+                    }
                 }
             }
         }
     }
+    back_on
 }
 
 /// The normal spelling of a form that names no code.
@@ -1489,6 +1534,62 @@ mod tests {
             (
                 "if x:\n    # pylint: disable=ab\n    # pylint: enable=ab\n    y = 1\n# pylint: disable=ab\n# ruff: disable[E501]\nif z:\n    pass\n",
                 &[(2, Some(3)), (5, None), (6, None)],
+            ),
+            // A comment below the last statement of a block is in the statement or the module
+            // body holding the block.
+            (
+                "if x:\n    y = 1\n    # pylint: disable=ab\n\n\ndef f():\n    pass\n",
+                &[(3, None)],
+            ),
+            (
+                "if x:\n    if y:\n        z = 1\n        # pylint: disable=ab\nelse:\n    z = 2\nw = 3\n",
+                &[(4, Some(7))],
+            ),
+        ];
+        for (src, expected) in cases {
+            assert_eq!(ranges(src), *expected, "{src:?}");
+        }
+    }
+
+    #[test]
+    fn a_pylint_message_about_lines_ends_with_the_node_holding_the_comment() {
+        let cases: &[(&str, &[Ended])] = &[
+            // The statement, its `else` included, for a message about lines. A name stands for
+            // the messages it names: a category, a checker, an old name.
+            (
+                "if x:\n    # pylint: disable=line-too-long\n    y = 1\nelse:\n    y = 2\nz = 3\n",
+                &[(2, Some(6))],
+            ),
+            (
+                "if x:\n    # pylint: disable=C\n    y = 1\nelif z:\n    # pylint: disable=format\n    y = 2\nelse:\n    # pylint: disable=C0301\n    y = 3\nz = 3\n",
+                &[(2, Some(10)), (5, Some(10)), (8, Some(10))],
+            ),
+            // An `except` clause and a `case` are nodes, a `try` body and a loop body are not.
+            (
+                "try:\n    # pylint: disable=line-too-long\n    a = 1\nexcept A:\n    # pylint: disable=line-too-long\n    a = 2\nexcept B:\n    a = 3\nfinally:\n    a = 4\nb = 1\n",
+                &[(2, Some(11)), (5, Some(7))],
+            ),
+            (
+                "match a:\n    case 1:\n        # pylint: disable=line-too-long\n        b = 1\n    case _:\n        b = 2\nfor c in d:\n    if c:\n        # pylint: disable=line-too-long\n        pass\n    e = 1\nelse:\n    e = 2\n",
+                &[(3, Some(5)), (9, Some(11))],
+            ),
+            // With a message about nodes, the one reaching further ends it: an `enable` of the
+            // message about lines in the branch leaves the other's end.
+            (
+                "if x:\n    # pylint: disable=line-too-long,import-error\n    y = 1\nelse:\n    y = 2\nz = 3\n",
+                &[(2, Some(6))],
+            ),
+            (
+                "if x:\n    # pylint: disable=line-too-long,import-error\n    # pylint: enable=line-too-long\n    y = 1\nelse:\n    y = 2\n",
+                &[(2, Some(5))],
+            ),
+            (
+                "if x:\n    # pylint: disable=line-too-long,import-error\n    # pylint: enable=import-error\n    y = 1\nelse:\n    y = 2\nz = 3\n",
+                &[(2, Some(7))],
+            ),
+            (
+                "if x:\n    # pylint: disable=line-too-long,import-error\n    # pylint: enable=all\n    y = 1\nelse:\n    y = 2\n",
+                &[(2, Some(3))],
             ),
         ];
         for (src, expected) in cases {
