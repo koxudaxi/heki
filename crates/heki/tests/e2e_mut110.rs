@@ -586,6 +586,40 @@ fn mut110_joins_the_changes_of_each_definition() {
     assert_eq!(chain(&diags[0]).last(), Some(&(a.into(), 8)));
 }
 
+/// The same helper annotated read-only on each platform: the changes under the type test join
+/// as well.
+const PER_PLATFORM_TYPED: &str = r#"import sys
+from collections.abc import Sequence
+
+if sys.platform == "win32":
+
+    def fill(values: Sequence[int]):
+        if isinstance(values, list):
+            values.append(1)
+
+else:
+
+    def fill(values: Sequence[int]):
+        if isinstance(values, list):
+            values.append(2)
+
+
+def use(values: Sequence[int]) -> None:
+    fill(values)
+"#;
+
+#[test]
+fn mut110_joins_the_type_tested_changes_of_each_definition() {
+    let p = Project::new("mut110_per_platform_typed");
+    p.write("pkg/__init__.py", "")
+        .write("pkg/platform.py", PER_PLATFORM_TYPED);
+    let diags = diagnostics(&p, &[]);
+    let a = "pkg/platform.py";
+    assert_eq!(found(&diags), vec![d(a, 18, "use", "values")]);
+    assert_eq!(diags[0]["certainty"], "exact", "{diags:#?}");
+    assert_eq!(chain(&diags[0]).last(), Some(&(a.into(), 8)));
+}
+
 /// Under R2 a value that passes `isinstance(xs, list)` may be an instance of a project subclass
 /// of `list`; when one overrides the changing method (`reverse`), the line may change nothing,
 /// so the report names no line and is heuristic.
@@ -712,6 +746,11 @@ def sort_unless_tuple(items: Sequence[int]):
 
 def sort_unchecked(items: Sequence[int]):
     items.sort()
+
+
+def typed_copy(items: Sequence[int]):
+    copy: list[int] = items
+    copy.append(0)
 "#;
 
 const NARROWED_CALLERS: &str = r#"from collections.abc import Mapping, Sequence, Set
@@ -729,6 +768,7 @@ from pkg.narrowed import (
     sort_unchecked,
     sort_unless_tuple,
     tag,
+    typed_copy,
 )
 
 
@@ -763,6 +803,7 @@ def not_reported(values: Sequence[int]):
     rank_mutable(values)
     sort_unless_tuple(values)
     sort_unchecked(values)
+    typed_copy(values)
     rank(list(values))
 "#;
 
@@ -781,20 +822,20 @@ fn mut110_reports_a_read_only_helper_changing_its_parameter_under_a_type_test() 
     assert_eq!(
         found(&diags),
         vec![
-            d(c, 20, "top", "values"),
+            d(c, 21, "top", "values"),
             // After an early return when the test fails.
-            d(c, 24, "top_late", "values"),
+            d(c, 25, "top_late", "values"),
             // A test of several builtin containers, each changed in place by `append`.
-            d(c, 28, "push_both", "values"),
             d(c, 29, "push_both", "values"),
-            d(c, 33, "fill_table", "table"),
-            d(c, 34, "fill_table", "tags"),
+            d(c, 30, "push_both", "values"),
+            d(c, 34, "fill_table", "table"),
+            d(c, 35, "fill_table", "tags"),
             // Through an unannotated helper.
-            d(c, 38, "through", "values"),
+            d(c, 39, "through", "values"),
             // A value a call handed back is typed by that call, and the helper's change of it
             // under the test is still unchecked.
-            d(c, 42, "retyped", "values"),
             d(c, 43, "retyped", "values"),
+            d(c, 44, "retyped", "values"),
             // The helper's own change of a value a call handed back.
             d(n, 45, "reverse_twice", "items"),
         ]
@@ -805,22 +846,22 @@ fn mut110_reports_a_read_only_helper_changing_its_parameter_under_a_type_test() 
         "{diags:#?}"
     );
     assert_eq!(
-        message(at(&diags, c, 20)),
+        message(at(&diags, c, 21)),
         "`top` passes its read-only parameter `values` to `pkg.narrowed.rank`, and line 8 of `rank` changes it in place through its parameter `items`"
     );
     assert_eq!(
-        chain(at(&diags, c, 20)),
-        vec![(c.into(), 20), (n.into(), 8)]
+        chain(at(&diags, c, 21)),
+        vec![(c.into(), 21), (n.into(), 8)]
     );
     assert_eq!(
-        chain(at(&diags, c, 38)),
-        vec![(c.into(), 38), (n.into(), 41), (n.into(), 8)]
+        chain(at(&diags, c, 39)),
+        vec![(c.into(), 39), (n.into(), 41), (n.into(), 8)]
     );
     // The line a type checker does not see: the test's, not the one through `cast`, which is
     // reported where it is.
     assert_eq!(
-        chain(at(&diags, c, 43)),
-        vec![(c.into(), 43), (n.into(), 47)]
+        chain(at(&diags, c, 44)),
+        vec![(c.into(), 44), (n.into(), 47)]
     );
 }
 
