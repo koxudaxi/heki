@@ -984,6 +984,15 @@ fn a_failure_in_package_code_leaves_no_premise_open() {
     assert!(open_premises(&suppressed).is_empty());
 }
 
+/// An application: a project without packaging metadata, its root marked by an empty
+/// `heki.toml`, with `files`.
+fn application(name: &str, files: &[(&str, &str)]) -> Project {
+    let p = project(name, files);
+    std::fs::remove_file(p.dir.join("pyproject.toml")).unwrap();
+    p.write("heki.toml", "");
+    p
+}
+
 /// In an application (no packaging metadata), heki's names are the ones a run gives the modules
 /// when the project's own absolute imports name them: an absolute import of a module of the
 /// package, from the directory heki names it from, anywhere in the project (relative imports in
@@ -992,7 +1001,8 @@ fn a_failure_in_package_code_leaves_no_premise_open() {
 /// directory of its path (a script inside the package importing a neighbour by its short
 /// name, or the package under the directory holding it), when a test module takes part, and,
 /// as in a distribution, when code of the named modules may load modules dynamically. A
-/// standard-library name, and dynamic loading in a script nothing imports, leave it exact.
+/// standard-library name, by-name imports of names no module path has, and dynamic loading in
+/// a script nothing imports leave it exact.
 #[test]
 fn a_failure_in_an_application_is_exact_when_its_own_imports_name_the_modules() {
     const EXACT: &str = "pkg/b.py:5 []";
@@ -1040,6 +1050,18 @@ fn a_failure_in_an_application_is_exact_when_its_own_imports_name_the_modules() 
             "pkg/b.py:6 []",
         ),
         (
+            "by-name imports in a script the run does not load",
+            &[
+                ("pkg/a.py", TIER_A),
+                ("pkg/b.py", TIER_B),
+                (
+                    "tools/load.py",
+                    "import importlib\nimport sys\n\nimportlib.import_module(sys.argv[1])\nimportlib.import_module(f\"plugins.{sys.argv[2]}\")\n",
+                ),
+            ],
+            EXACT,
+        ),
+        (
             "dynamic loading in a module of the package",
             &[
                 ("pkg/a.py", TIER_A),
@@ -1063,7 +1085,7 @@ fn a_failure_in_an_application_is_exact_when_its_own_imports_name_the_modules() 
     ];
     let mut wrong = Vec::new();
     for (shape, files, expected) in shapes {
-        let p = project("circular_imports_application", &[("pkg/__init__.py", "")]);
+        let p = application("circular_imports_application", &[("pkg/__init__.py", "")]);
         for (path, text) in *files {
             p.write(path, text);
         }
@@ -1084,7 +1106,7 @@ fn a_failure_in_an_application_is_exact_when_its_own_imports_name_the_modules() 
 /// (either package imported first fails).
 #[test]
 fn application_names_a_run_may_change_leave_their_premise_open() {
-    let nested = project(
+    let nested = application(
         "circular_imports_application_nested",
         &[
             ("lib/__init__.py", ""),
@@ -1105,7 +1127,7 @@ fn application_names_a_run_may_change_leave_their_premise_open() {
         open_premises(&nested),
         ["lib/pkg/b.py:5 [Spelled names: not-spelled]"]
     );
-    let tests = project(
+    let tests = application(
         "circular_imports_application_tests",
         &[
             ("tests/__init__.py", ""),
@@ -1126,7 +1148,7 @@ fn application_names_a_run_may_change_leave_their_premise_open() {
     // The package's `__init__` imports every router, a router imports a use case, and the use
     // case imports a repository below the package: importing the use case first enters the
     // package's `__init__` while the use case has bound nothing.
-    let routers = project(
+    let routers = application(
         "circular_imports_application_routers",
         &[
             ("app/__init__.py", ""),
@@ -1155,7 +1177,7 @@ fn application_names_a_run_may_change_leave_their_premise_open() {
         open_premises(&routers),
         ["app/modules/category/router.py:1 []"]
     );
-    let models = project(
+    let models = application(
         "circular_imports_application_models",
         &[
             ("src/__init__.py", ""),
