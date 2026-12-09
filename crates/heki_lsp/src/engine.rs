@@ -2928,7 +2928,7 @@ mod tests {
         });
         Diagnostic {
             path: path.to_path_buf(),
-            message: "planted in the stored check".to_owned(),
+            message: "planted in the stored check".into(),
             ..template.clone()
         }
     }

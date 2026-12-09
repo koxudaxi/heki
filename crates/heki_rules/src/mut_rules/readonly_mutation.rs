@@ -17,6 +17,8 @@ use super::{Allowance, facts_run_at, initializes_itself, runs_inside_allowed};
 use crate::premises;
 use crate::{CheckContext, ModuleUnit, SitesByCaller};
 use heki_ast::Span;
+use heki_ast::text;
+use heki_ast::text::Text;
 use heki_diagnostics::{Diagnostic, OpenPremise, OpenRecord, RelatedLocation};
 use heki_effect::Asker;
 use heki_effect::{
@@ -123,7 +125,7 @@ pub(crate) fn run(cx: &CheckContext<'_>, out: &mut Vec<Diagnostic>) {
 /// A `MUT110` report of one call, emitted once every callee of the call is read.
 struct HandedParam {
     name: String,
-    message: String,
+    message: Text,
     help: String,
     chain: Vec<CallHop>,
     /// The line that changes the caller's object, which makes the report exact.
@@ -433,13 +435,15 @@ impl Rule<'_, '_> {
                     }
                     let (caller, callee) = (&site.caller.qualname, bc.callee.fqn());
                     let message = match &witness {
-                        Some(w) => format!(
-                            "`{caller}` passes its read-only parameter `{name}` to `{callee}`; whenever line {} of `{}` runs, it changes the caller's object in place",
-                            w.line, changer.qualname,
-                        ),
+                        Some(w) => text![
+                            format!("`{caller}` passes its read-only parameter `{name}` to `{callee}`; whenever line "),
+                            cx.line(&w.path, w.span),
+                            format!(" of `{}` runs, it changes the caller's object in place", changer.qualname)
+                        ],
                         None => format!(
                             "`{caller}` passes its read-only parameter `{name}` to `{callee}`, which changes it in place"
-                        ),
+                        )
+                        .into(),
                     };
                     let help = format!(
                         "pass a copy (`list({name})` / `dict({name})` / `set({name})`), or annotate the helper's parameter with a mutable type"
@@ -618,7 +622,7 @@ impl Rule<'_, '_> {
         func: &FuncKey,
         span: Span,
         target: String,
-        message: String,
+        message: impl Into<Text>,
         help: &str,
         chain: &[CallHop],
     ) -> Option<&'o mut Diagnostic> {

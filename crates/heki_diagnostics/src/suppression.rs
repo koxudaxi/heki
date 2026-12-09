@@ -244,7 +244,7 @@ impl Suppression {
         if !kept.is_empty() {
             return TextEdit {
                 span: self.list,
-                replacement: kept.join(", "),
+                replacement: kept.join(", ").into(),
             };
         }
         let bytes = source.as_bytes();
@@ -280,7 +280,7 @@ impl Suppression {
         };
         TextEdit {
             span: span(removed),
-            replacement: replacement.to_owned(),
+            replacement: replacement.into(),
         }
     }
 

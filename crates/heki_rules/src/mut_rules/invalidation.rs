@@ -187,7 +187,7 @@ pub(crate) fn run(cx: &CheckContext<'_>, out: &mut Vec<Diagnostic>) -> Result<()
             }
         });
         for d in &mut out[emitted..] {
-            let entry = entries[c].get(&d.target);
+            let entry = entries[c].get(d.target.as_str());
             d.contract_entries = (entry.into_iter())
                 .map(|&position| ContractEntry::new(c, "targets", position))
                 .collect();

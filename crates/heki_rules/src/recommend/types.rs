@@ -2626,7 +2626,7 @@ impl ReportKey {
             rule: d.rule_code.clone(),
             certainty: format!("{:?}", d.certainty),
             severity: format!("{:?}", d.severity),
-            target: d.target.clone(),
+            target: d.target.as_str().to_owned(),
             span: place(&d.path, d.span),
             message: numbers_aside(&d.message),
             related: (d.related.iter())

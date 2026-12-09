@@ -1390,7 +1390,7 @@ fn tally(
                 rule: d.rule_code.clone(),
                 path: shown(&d.path),
                 line: d.line,
-                message: d.message.clone(),
+                message: d.message.as_str().to_owned(),
             });
         }
     }
@@ -1622,7 +1622,7 @@ impl<'d> Blockers<'d> {
                     path,
                     line,
                     function: d.qualname.clone(),
-                    message: d.message.clone(),
+                    message: d.message.as_str().to_owned(),
                     candidates,
                     blocks,
                 })

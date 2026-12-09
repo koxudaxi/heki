@@ -12,6 +12,7 @@
 
 use crate::{CheckContext, RuleConfigError};
 use heki_ast::Span;
+use heki_ast::text;
 use heki_diagnostics::Diagnostic;
 use heki_effect::order_flow::{
     AttrRef, Carried, OrderEnd, OrderOrigin, OrderSource, Resolver, TakeKind, is_builtin_exception,
@@ -219,10 +220,8 @@ fn report(cx: &CheckContext<'_>, found: &Found<'_>, out: &mut Vec<Diagnostic>) {
     let output = chain
         .last()
         .expect("an output chain ends at the output call");
-    let origin_line = cx
-        .related_at(&origin.at.path, origin.at.span, String::new())
-        .line;
-    let output_line = cx.related_at(&output.path, output.span, String::new()).line;
+    let origin_line = cx.line(&origin.at.path, origin.at.span);
+    let output_line = cx.line(&output.path, output.span);
     let written = match output.callee.strip_prefix("builtins.") {
         Some(class) if is_builtin_exception(&output.callee) => {
             format!("the message of a raised `{class}`")
@@ -260,16 +259,25 @@ fn report(cx: &CheckContext<'_>, found: &Found<'_>, out: &mut Vec<Diagnostic>) {
             path,
             at,
             &key.qualname,
-            format!(
-                "{}:{}->{}",
-                origin.function.qualname, origin_line, output.callee
-            ),
-            format!(
-                "the order of {}, taken by {} at line {origin_line} in `{}`{kept} reaches {written} (line {output_line}){through}: {why}",
-                origin.how.subject(),
-                origin.how.describe(),
-                origin.function.qualname,
-            ),
+            text![
+                format!("{}:", origin.function.qualname),
+                origin_line.clone(),
+                format!("->{}", output.callee)
+            ],
+            text![
+                format!(
+                    "the order of {}, taken by {} at line ",
+                    origin.how.subject(),
+                    origin.how.describe()
+                ),
+                origin_line,
+                format!(
+                    " in `{}`{kept} reaches {written} (line ",
+                    origin.function.qualname
+                ),
+                output_line,
+                format!("){through}: {why}")
+            ],
             Some(
                 "sort the elements before they reach the output, with no key or a key that tells every pair apart (`sorted(names, key=lambda n: (n.lower(), n))`), or have the writer sort them (`sort_keys=True`)".to_owned(),
             ),

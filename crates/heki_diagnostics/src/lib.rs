@@ -13,6 +13,7 @@ pub use suppression::{
     parse_inline_ignores, ruff_code_parts, tool_directives,
 };
 
+use heki_ast::text::{Sources, Text};
 use heki_ast::{Place, Span};
 use heki_env::Severity;
 use serde::{Deserialize, Serialize};
@@ -43,7 +44,8 @@ pub struct RelatedLocation {
     /// Byte span in `path` (the LSP server converts it with the file's own text).
     pub span: Span,
     /// What the location is: the call of a hop, for instance.
-    pub message: String,
+    #[schemars(with = "String")]
+    pub message: Text,
 }
 
 /// Where the configuration defines a contract a report is of, or the entry of it the report
@@ -228,6 +230,24 @@ impl UnresolvedSite {
             Self::Write(w) => &mut w.path,
         }
     }
+
+    /// Renders the line and column of the site from `sources`.
+    fn render(&mut self, sources: &dyn Sources) {
+        let (path, line, column, span) = match self {
+            Self::Call(c) => (&c.path, &mut c.line, &mut c.column, c.span),
+            Self::Read(r) => (&r.path, &mut r.line, &mut r.column, r.span),
+            Self::Write(w) => (&w.path, &mut w.line, &mut w.column, w.span),
+        };
+        (*line, *column) = sources.position(path, span.start);
+    }
+}
+
+impl RelatedLocation {
+    /// Renders the line and column of the location, and its message, from `sources`.
+    pub fn render(&mut self, sources: &dyn Sources) {
+        (self.line, self.column) = sources.position(&self.path, self.span.start);
+        self.message.render(sources);
+    }
 }
 
 /// What reports share that output may fold into one ([`Diagnostic::fold_key`]): a text naming
@@ -246,7 +266,8 @@ pub struct TextEdit {
     /// The bytes to replace.
     pub span: Span,
     /// The text that takes their place.
-    pub replacement: String,
+    #[schemars(with = "String")]
+    pub replacement: Text,
 }
 
 /// What happens in the code a rule reports, which sets its default severity.
@@ -335,7 +356,8 @@ pub struct Diagnostic {
     /// The name of the rule (`async-blocking-call`).
     pub rule_slug: String,
     /// What the report is about: the call, name, or module it names.
-    pub target: String,
+    #[schemars(with = "String")]
+    pub target: Text,
     /// The severity of the report, from its rule or the configuration.
     pub severity: Severity,
     /// The certainty of the report, written by every output format: its rule's, or heuristic
@@ -348,15 +370,19 @@ pub struct Diagnostic {
     #[serde(default)]
     pub consequence: Option<Consequence>,
     /// One sentence saying what happens, without advice.
-    pub message: String,
+    #[schemars(with = "String")]
+    pub message: Text,
     /// What to do about it (`= help:` in the full output); `None` when the rule has no advice
     /// for the report.
     #[serde(default)]
-    pub help: Option<String>,
+    #[schemars(with = "Option<String>")]
+    pub help: Option<Text>,
     /// What shows the claim holds, when the rule keeps it.
-    pub evidence: Option<String>,
+    #[schemars(with = "Option<String>")]
+    pub evidence: Option<Text>,
     /// What keeps the rewrite of an `OPT` report from being safe; none otherwise.
-    pub blocker: Option<String>,
+    #[schemars(with = "Option<String>")]
+    pub blocker: Option<Text>,
     /// The other places the report is about: the hops of a call chain, a definition.
     pub related: Vec<RelatedLocation>,
     /// Where the configuration defines the contracts a contract report is of: each contract,
@@ -513,8 +539,36 @@ impl Diagnostic {
             self.line,
             self.column,
             &self.rule_code,
-            &self.target,
+            self.target.as_str(),
         )
+    }
+
+    /// Renders what the report shows of its places from `sources`: its line and column, those of
+    /// its related locations and of its unresolved sites (which then order by place), and the
+    /// places its texts name.
+    pub fn render(&mut self, sources: &dyn Sources) {
+        (self.line, self.column) = sources.position(&self.path, self.span.start);
+        let open_at = (self.open_records.iter_mut()).filter_map(|r| match r {
+            OpenRecord::Premise(p) => p.at.as_mut(),
+            OpenRecord::Condition(c) => c.at.as_mut(),
+        });
+        for r in self.related.iter_mut().chain(open_at) {
+            r.render(sources);
+        }
+        for s in &mut self.unresolved_sites {
+            s.render(sources);
+        }
+        self.unresolved_sites.sort();
+        self.target.render(sources);
+        self.message.render(sources);
+        for text in [&mut self.help, &mut self.evidence, &mut self.blocker] {
+            if let Some(text) = text {
+                text.render(sources);
+            }
+        }
+        for edit in self.fix.iter_mut().flatten() {
+            edit.replacement.render(sources);
+        }
     }
 
     /// Whether the report makes a run fail (exit code 1) when `fail_on` is the least severity
@@ -696,7 +750,7 @@ fn render_full(
             paint(styles.rule_code, &d.rule_code),
             slug.unwrap_or_default(),
             severity_label(d, styles),
-            d.message
+            d.message.as_str()
         );
         if let Some(text) = source_line(&d.path, d.line) {
             write_excerpt(&mut out, styles, severity, &text, d.line, d.column);
@@ -707,11 +761,16 @@ fn render_full(
                 "  {equals} {}: {} {}",
                 paint(styles.related, "related"),
                 styles.location(&path_text(&r.path), r.line, r.column),
-                r.message
+                r.message.as_str()
             );
         }
         if let Some(help) = &d.help {
-            let _ = writeln!(out, "  {equals} {}: {help}", paint(styles.help, "help"));
+            let _ = writeln!(
+                out,
+                "  {equals} {}: {}",
+                paint(styles.help, "help"),
+                help.as_str()
+            );
         }
         out.push('\n');
     }
@@ -903,7 +962,7 @@ fn render_concise(diags: &[Diagnostic], styles: &Stylesheet) -> String {
             styles.location(&path_text(&d.path), d.line, d.column),
             paint(styles.rule_code, &d.rule_code),
             severity_label(d, styles),
-            d.message
+            d.message.as_str()
         );
     }
     out
@@ -935,7 +994,7 @@ fn render_github(diags: &[Diagnostic], notices: &[RunNotice]) -> String {
     for d in diags {
         let level = d.severity;
         let label = d.certainty.label().map(|l| format!(" ({l})"));
-        let mut body = d.message.clone();
+        let mut body = d.message.to_string();
         for r in &d.related {
             let _ = write!(
                 body,
@@ -943,7 +1002,7 @@ fn render_github(diags: &[Diagnostic], notices: &[RunNotice]) -> String {
                 path_text(&r.path),
                 r.line,
                 r.column,
-                r.message
+                r.message.as_str()
             );
         }
         let _ = writeln!(
@@ -1020,9 +1079,10 @@ pub fn sarif(
         .iter()
         .map(|d| {
             let places = (d.related.iter())
-                .map(|r| (&r.path, r.line, r.column, &r.message))
+                .map(|r| (&r.path, r.line, r.column, r.message.as_str()))
                 .chain(
-                    (d.contract_locations.iter()).map(|c| (&c.path, c.line, c.column, &c.message)),
+                    (d.contract_locations.iter())
+                        .map(|c| (&c.path, c.line, c.column, c.message.as_str())),
                 );
             let related: Vec<serde_json::Value> = places
                 .enumerate()
@@ -1040,7 +1100,7 @@ pub fn sarif(
                 "locations": [location(&d.path, d.line, d.column)],
                 "relatedLocations": related,
                 "partialFingerprints": {
-                    "hekiBaselineKey/v1": format!("{}|{}|{}|{}", path_text(&d.path), d.qualname, d.rule_code, d.target)
+                    "hekiBaselineKey/v1": format!("{}|{}|{}|{}", path_text(&d.path), d.qualname, d.rule_code, d.target.as_str())
                 }
             });
             if let Some(help) = &d.help {
@@ -2825,12 +2885,10 @@ pub fn baseline_key(d: &Diagnostic, path: String, version: BaselineVersion) -> B
         path,
         qualname,
         rule_code: d.rule_code.clone(),
-        target: d
-            .key_target
-            .as_ref()
+        target: (d.key_target.as_deref())
             .filter(|_| version.keys_by_chain_call())
             .unwrap_or(&d.target)
-            .clone(),
+            .to_owned(),
     }
 }
 
