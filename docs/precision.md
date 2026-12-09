@@ -407,7 +407,7 @@ before reports reaching one waiting call are folded together.
 | `DATA101` | 0.2.0 | 6 / 0 | 0 / 0 | - |
 | `MUT110` | 0.2.0 | 5 / 0 | 2 / 0 | - |
 | `MUT114` | 0.2.0 | 5 / 0 | 5 / 0 | - |
-| `MUT101` | 0.2.4 (experimental) | 26 / 0 | 1 / 0 | - |
+| `MUT101` | 0.2.4 | 26 / 0 | 1 / 0 | - |
 | `MUT111` | 0.2.4 (experimental) | 60 / 0 | 2 / 0 | - |
 | `MUT119` | 0.2.5 | 23 / 0 | 2 / 0 | - |
 | `EFF109` | 0.10.0 | 6 / 0 | 1 / 0 | 7 |
@@ -530,7 +530,7 @@ they were not judged.
 | `EFF117` | heuristic | round 5, 2026-12-04 | 36 | 9 / 9 / 3 / 15 | 58% | 42-73% | 50% |
 | `EFF118` | heuristic | round 5, 2026-12-04 | 11 | 3 / 5 / 2 / 1 | 91% | 62-98% | 73% |
 | `IMP101` | heuristic, experimental | round 5, 2026-12-04 | 50 | 14 / 4 / 31 / 1 | 98% | 90-100% | 36% |
-| `MUT101` | exact, experimental | round 5, 2026-12-04 | 50 | 7 / 3 / 35 / 5 | 90% | 79-96% | 20% |
+| `MUT101` | exact | round 5, 2026-12-04 | 50 | 7 / 3 / 35 / 5 | 90% | 79-96% | 20% |
 | `MUT106` | heuristic | round 5, 2026-12-04 | 15 | 4 / 0 / 9 / 2 | 87% | 62-96% | 27% |
 | `MUT107` | heuristic | round 5, 2026-12-04 | 50 | 10 / 8 / 31 / 1 | 98% | 90-100% | 36% |
 | `MUT108` | heuristic | round 5, 2026-12-04 | 50 | 1 / 0 / 48 / 1 | 98% | 90-100% | 2% |

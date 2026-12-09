@@ -1,10 +1,9 @@
 //! Module and name patterns shared by the contracts: the indexes that find the patterns a name
-//! satisfies from the name itself (its literal parts, then one glob set), never by trying the
+//! satisfies from the name itself (its literal parts, then one glob index), never by trying the
 //! patterns one by one.
 
 use crate::{NamePart, RuleConfigError};
-use globset::{GlobSet, GlobSetBuilder};
-use heki_env::glob::AnyGlob;
+use heki_env::glob::{AnyGlob, GlobIndex};
 use rustc_hash::FxHashMap;
 
 /// Parts of the matchers' texts ([`NamePart`]): the literal ones, with the matchers of each, and
@@ -12,7 +11,7 @@ use rustc_hash::FxHashMap;
 #[derive(Debug)]
 pub(crate) struct PartIndex {
     literal: FxHashMap<String, Vec<usize>>,
-    globs: GlobSet,
+    globs: GlobIndex,
     glob_matchers: Vec<usize>,
 }
 
@@ -24,20 +23,18 @@ impl PartIndex {
         context: &'static str,
     ) -> Result<Self, RuleConfigError> {
         let mut literal: FxHashMap<String, Vec<usize>> = FxHashMap::default();
-        let mut globs = GlobSetBuilder::new();
+        let mut globs = Vec::new();
         let mut glob_matchers = Vec::new();
         for (i, part) in parts {
             match part.glob() {
                 Some(any) => {
-                    for glob in any.globs() {
-                        globs.add(glob.clone());
-                        glob_matchers.push(i);
-                    }
+                    globs.push(any);
+                    glob_matchers.extend(any.globs().map(|_| i));
                 }
                 None => literal.entry(part.text().to_owned()).or_default().push(i),
             }
         }
-        let globs = globs.build();
+        let globs = GlobIndex::new(globs);
         Ok(Self {
             literal,
             globs: globs.map_err(|cause| RuleConfigError::GlobSet { context, cause })?,
@@ -66,7 +63,7 @@ impl PartIndex {
 #[derive(Debug)]
 pub(crate) struct ModuleIndex {
     literal: FxHashMap<String, PartIndex>,
-    globs: GlobSet,
+    globs: GlobIndex,
     /// The qualname parts of the texts under each glob of `globs`.
     glob_parts: Vec<PartIndex>,
 }
@@ -95,11 +92,9 @@ impl ModuleIndex {
                     .push((i, qualname)),
             }
         }
-        let mut globs = GlobSetBuilder::new();
         let mut glob_parts = Vec::new();
-        for (any, qualnames) in globbed {
-            for glob in any.globs() {
-                globs.add(glob.clone());
+        for (any, qualnames) in &globbed {
+            for _ in any.globs() {
                 glob_parts.push(PartIndex::new(qualnames.iter().copied(), context)?);
             }
         }
@@ -112,7 +107,7 @@ impl ModuleIndex {
                 ))
             })
             .collect::<Result<_, RuleConfigError>>()?;
-        let globs = globs.build();
+        let globs = GlobIndex::new(globbed.iter().map(|(any, _)| *any));
         Ok(Self {
             literal,
             globs: globs.map_err(|cause| RuleConfigError::GlobSet { context, cause })?,

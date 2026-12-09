@@ -43,24 +43,25 @@ fn check_with(files: &[(&str, &str)], config: &HekiConfig, select: &[&str]) -> V
     let kb = EffectiveEcosystemKb::load_builtin(&[]).unwrap();
     let units: Vec<ModuleUnit<'_>> = built
         .iter()
-        .map(|b| ModuleUnit {
-            input: ModuleInput {
-                path: PathBuf::from(&b.rel),
-                rel_path: b.rel.clone(),
-                module_name: b.module_name.clone(),
-                source: "",
-                is_package: b.is_package,
-                root_is_package: false,
-                test_module: heki_effect::code_kind::is_test_module(
-                    &b.rel,
-                    &heki_env::TestFiles::default(),
-                ),
-                content_hash: String::new(),
-                semantic: &b.semantic,
-                ir: &b.ir,
-            },
-            source: &b.src,
-            lines: LineIndex::from_source(&b.src),
+        .map(|b| {
+            ModuleUnit::new(
+                ModuleInput {
+                    path: PathBuf::from(&b.rel),
+                    rel_path: b.rel.clone(),
+                    module_name: b.module_name.clone(),
+                    source: "",
+                    is_package: b.is_package,
+                    root_is_package: false,
+                    test_module: heki_effect::code_kind::is_test_module(
+                        &b.rel,
+                        &heki_env::TestFiles::default(),
+                    ),
+                    content_hash: String::new(),
+                    semantic: &b.semantic,
+                    ir: &b.ir,
+                },
+                &b.src,
+            )
         })
         .collect();
     let inputs: Vec<ModuleInput<'_>> = units
@@ -304,7 +305,7 @@ fn mut101_filters() {
     let targets: BTreeSet<(String, String)> = diags
         .iter()
         .filter(|d| d.rule_code == "MUT101")
-        .map(|d| (d.qualname.clone(), d.target.clone()))
+        .map(|d| (d.qualname.clone(), d.target.as_str().to_owned()))
         .collect();
     let expected: BTreeSet<(String, String)> = [
         ("Conf.overwrite", "Conf.raw->view"),
@@ -436,7 +437,7 @@ fn mut201_owners_helpers_and_initializers() {
     assert!(
         shared.message.contains("via `app._shared_helper`"),
         "{}",
-        shared.message
+        shared.message.as_str()
     );
     assert_eq!(
         shared.related[0].message,
@@ -450,8 +451,8 @@ fn mut201_glob_writers_and_bad_targets() {
     assert!(!codes(&diags).contains(&"MUT201"));
     let built = build("app.py", "x = 1\n");
     let kb = EffectiveEcosystemKb::load_builtin(&[]).unwrap();
-    let unit = ModuleUnit {
-        input: ModuleInput {
+    let unit = ModuleUnit::new(
+        ModuleInput {
             path: PathBuf::from("app.py"),
             rel_path: "app.py".into(),
             module_name: built.module_name.clone(),
@@ -463,9 +464,8 @@ fn mut201_glob_writers_and_bad_targets() {
             semantic: &built.semantic,
             ir: &built.ir,
         },
-        source: &built.src,
-        lines: LineIndex::from_source(&built.src),
-    };
+        &built.src,
+    );
     let index = analyze_project(
         &[ModuleInput {
             path: PathBuf::from("app.py"),
@@ -740,7 +740,7 @@ fn eff101_root_cause_grouping() {
             .message
             .ends_with("(+10 more async call sites that always run `time.sleep`)"),
         "{}",
-        diags[0].message
+        diags[0].message.as_str()
     );
     // Exactly at the threshold nothing is folded.
     let mut ten = check(
@@ -937,8 +937,8 @@ fn per_file_ignores_and_severity() {
 // ============================================================================ stale indexes
 
 fn unit_of(b: &Built) -> ModuleUnit<'_> {
-    ModuleUnit {
-        input: ModuleInput {
+    ModuleUnit::new(
+        ModuleInput {
             path: PathBuf::from(&b.rel),
             rel_path: b.rel.clone(),
             module_name: b.module_name.clone(),
@@ -953,9 +953,8 @@ fn unit_of(b: &Built) -> ModuleUnit<'_> {
             semantic: &b.semantic,
             ir: &b.ir,
         },
-        source: &b.src,
-        lines: LineIndex::from_source(&b.src),
-    }
+        &b.src,
+    )
 }
 
 /// Check `checked` against an index of `indexed` while resolving names with the

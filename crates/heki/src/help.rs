@@ -249,6 +249,10 @@ pub(crate) const INIT: LongHelp = LongHelp {
             "answer a few questions, then write the configuration and what the answers chose",
         ),
         (
+            "heki init --contracts high",
+            "the same, with the contracts the code keeps with high confidence enabled, so that `heki check` fails on a change that breaks one",
+        ),
+        (
             "heki init --yes --dry-run",
             "show what the default answers would write, and write nothing",
         ),

@@ -17,7 +17,7 @@ pub const EXPERIMENTAL_POLICY: &str = "Experimental features can still change in
 )]
 #[serde(rename_all = "kebab-case")]
 pub enum ExperimentalKind {
-    /// A rule code (`MUT101`).
+    /// A rule code (`MUT111`).
     Rule,
     /// A command (`heki inspect`), its options and output included.
     Command,
@@ -34,7 +34,7 @@ pub enum ExperimentalKind {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, schemars::JsonSchema)]
 #[schemars(deny_unknown_fields)]
 pub struct ExperimentalFeature {
-    /// `<kind>.<name>`, stable while the feature is experimental (`rule.MUT101`).
+    /// `<kind>.<name>`, stable while the feature is experimental (`rule.MUT111`).
     pub id: &'static str,
     pub kind: ExperimentalKind,
     /// What the feature is: a rule code, a command, an option, a key, or a behavior.
@@ -50,20 +50,12 @@ pub struct ExperimentalFeature {
 /// An entry leaves the registry once its feature is stable.
 pub const EXPERIMENTAL_FEATURES: &[ExperimentalFeature] = &[
     ExperimentalFeature {
-        id: "rule.MUT101",
-        kind: ExperimentalKind::Rule,
-        target: "MUT101",
-        since: "0.1.0",
-        reason: "Its precision outside a few code bases is still low.",
-        tracking: None,
-    },
-    ExperimentalFeature {
         id: "rule.MUT111",
         kind: ExperimentalKind::Rule,
         target: "MUT111",
         since: "0.1.1",
-        reason: "It reports the readers of the stale writes `MUT101` finds, so it shares \
-            `MUT101`'s precision.",
+        reason: "Its heuristic reports, which it shows as warnings once selected, are right \
+            about the code in only about half of a measured sample.",
         tracking: None,
     },
     ExperimentalFeature {
@@ -194,16 +186,6 @@ pub const EXPERIMENTAL_FEATURES: &[ExperimentalFeature] = &[
         tracking: None,
     },
     ExperimentalFeature {
-        id: "rule.IMP301",
-        kind: ExperimentalKind::Rule,
-        target: "IMP301",
-        since: "0.3.0",
-        reason: "It is new: every report rests on established premises only, but its reports are \
-            heuristic until a review of its reports on real code bases certifies its claim, and \
-            which distributions provide a module can still change.",
-        tracking: None,
-    },
-    ExperimentalFeature {
         id: "rule.IMP302",
         kind: ExperimentalKind::Rule,
         target: "IMP302",
@@ -232,6 +214,16 @@ pub const EXPERIMENTAL_FEATURES: &[ExperimentalFeature] = &[
             places, and the calls it counts as reading, copying, or listing can still change as \
             projects try it.",
         tracking: Some("https://github.com/koxudaxi/heki/issues/738"),
+    },
+    ExperimentalFeature {
+        id: "cli-option.init-contracts",
+        kind: ExperimentalKind::CliOption,
+        target: "heki init --contracts",
+        since: "0.27.0",
+        reason: "The contracts it enables are those `heki recommend`, which is experimental, keeps \
+            with high confidence: which contracts it proposes and when it is sure of one can still \
+            change.",
+        tracking: None,
     },
     ExperimentalFeature {
         id: "cli-option.generate-prompt",

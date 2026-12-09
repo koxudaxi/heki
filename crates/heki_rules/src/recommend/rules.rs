@@ -41,7 +41,7 @@ pub const MIN_REAL_HARM_PERCENT: u32 = 10;
 
 /// Every rule, with how `heki recommend` treats it.
 pub const RULE_POLICY: &[(&str, RulePolicy)] = &[
-    ("MUT101", RulePolicy::Enable),
+    ("MUT101", RulePolicy::List),
     ("MUT103", RulePolicy::Snapshot),
     ("MUT106", RulePolicy::Enable),
     ("MUT107", RulePolicy::Enable),
@@ -70,7 +70,6 @@ pub const RULE_POLICY: &[(&str, RulePolicy)] = &[
     ("IMP104", RulePolicy::Enable),
     ("IMP201", RulePolicy::Contract),
     ("IMP202", RulePolicy::Contract),
-    ("IMP301", RulePolicy::Enable),
     ("IMP302", RulePolicy::Enable),
     ("EFF101", RulePolicy::Enable),
     ("EFF112", RulePolicy::List),

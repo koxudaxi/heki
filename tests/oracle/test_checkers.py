@@ -1200,6 +1200,115 @@ class PremiseTable(unittest.TestCase):
             self.assertIn(rule, premise_generator.STRIPS, rule)
 
 
+class ImportPrograms(unittest.TestCase):
+    """The programs of the import rules: every way of stripping each premise builds a project
+    whose modules parse, and the run says where its import raises."""
+
+    def programs(self, rule):
+        import random
+
+        import premise_generator
+
+        ways = {"IMP102": premise_generator.IMP102_WAYS, "IMP104": premise_generator.IMP104_WAYS}[rule]
+        built = {}
+        for strip in [None, *ways]:
+            for seed in range(300):
+                way = random.Random(seed).choice(ways[strip]) if strip else None
+                if (strip, way) not in built:
+                    built[(strip, way)] = premise_generator.IMPORT_BUILDERS[rule](random.Random(seed), strip)
+        self.assertEqual(len(built), 1 + sum(len(w) for w in ways.values()))
+        return built
+
+    def test_every_way_builds_a_project_that_parses(self):
+        import ast
+
+        for rule in ("IMP102", "IMP104"):
+            for (strip, way), program in self.programs(rule).items():
+                for path, text in program.files.items():
+                    if path.endswith((".py", ".pyx")):
+                        ast.parse(text, path)
+                run = program.run()
+                # The base program fails at an import of its own files. A stripped one completes,
+                # unless its premise is no property of the run.
+                if strip in (None, "Installed names", "Spelled names"):
+                    self.assertTrue(run["fails_at"], (rule, way))
+                else:
+                    self.assertIsNone(run["fails_at"], (rule, strip, way))
+
+    def test_the_import_rules_join_a_run_only_when_named(self):
+        import premise_generator
+
+        table = {"EFF101": ["Every return", "Every implementation", "Waits"], "IMP102": premise_generator.STRIPS["IMP102"]}
+        self.assertEqual(premise_generator.check_table(table), ["EFF101", "IMP102"])
+        self.assertEqual(premise_generator.ON_REQUEST, {"IMP102", "IMP104"})
+        project = premise_generator.generate(3, {"IMP104": premise_generator.STRIPS["IMP104"]})
+        self.assertEqual((project.entries, project.imports["entry"]), ([], "app.report"))
+        self.assertIn("IMP104", project.files["heki.toml"])
+
+    def test_the_modules_an_imp102_message_names(self):
+        import import_runs
+
+        message = (
+            "`app.b` imports `helper_a` from `app.a` while `app.a` is still loading, at its import of "
+            "`app.b`, and has not bound it: importing `app.a` or `app` while no module of the import "
+            "cycle has loaded raises `ImportError` here"
+        )
+        self.assertEqual(import_runs.named_entries(message), ["app.a", "app"])
+
+    def test_an_imp104_claim_runs_the_module_the_wheel_installs(self):
+        import import_runs
+
+        report = {"path": "src/app/report.py", "line": 3, "target": "tests.helpers", "message": ""}
+        claim = import_runs._claim("IMP104", report, {"source_root": "src"})
+        self.assertEqual((claim["module"], claim["at"]), ("app.report", ["app/report.py", 3]))
+        report = {"path": "app/__init__.py", "line": 1, "target": "tests.helpers", "message": ""}
+        claim = import_runs._claim("IMP104", report, {"source_root": ""})
+        self.assertEqual((claim["module"], claim["at"]), ("app", ["app/__init__.py", 1]))
+
+    def run_of(self, entry, error=None, where=None, message="", name=None):
+        return {"entry": entry, "error": error, "where": where, "message": message, "name": name}
+
+    def test_imp102_confirmed_by_the_failure_at_the_statement(self):
+        claim = {"id": "c", "rule": "IMP102", "path": "app/b.py", "line": 5, "entries": ["app.a"]}
+        partial = "cannot import name 'helper_a' from partially initialized module 'app.a'"
+        result = checkers.check(claim, [self.run_of("app.a", "ImportError", ["app/b.py", 5], partial), self.run_of("app.b")])
+        self.assertEqual((result["checked"], result["refutations"]), (1, []))
+
+    def test_imp102_refuted_by_an_import_that_completes_or_fails_elsewhere(self):
+        claim = {"id": "c", "rule": "IMP102", "path": "app/b.py", "line": 5, "entries": ["app.a", "app"]}
+        partial = "cannot import name 'helper_a' from partially initialized module 'app.a'"
+        runs = [self.run_of("app.a"), self.run_of("app", "ImportError", ["app/c.py", 2], partial)]
+        result = checkers.check(claim, runs)
+        self.assertEqual([f["kind"] for f in result["refutations"]], ["import-completes", "fails-elsewhere"])
+        self.assertTrue(result["refutations"][0]["premise"].startswith("Claim: importing `app.a` first completed"))
+
+    def test_imp104_confirmed_by_the_missing_development_module(self):
+        claim = {"id": "c", "rule": "IMP104", "module": "app.report", "target": "tests.helpers", "at": ["app/report.py", 1]}
+        for name in ("tests", "tests.helpers"):
+            run = self.run_of("app.report", "ModuleNotFoundError", ["app/report.py", 1], name=name)
+            self.assertEqual(checkers.check(claim, [run])["refutations"], [], name)
+
+    def test_imp104_refuted_by_an_import_that_completes_or_misses_another_module(self):
+        claim = {"id": "c", "rule": "IMP104", "module": "app.report", "target": "tests.helpers", "at": ["app/report.py", 1]}
+        for run, kind in [
+            (self.run_of("app.report"), "import-completes"),
+            (self.run_of("app.report", "ModuleNotFoundError", ["app/report.py", 1], name="test"), "fails-elsewhere"),
+            (self.run_of("app.report", "ModuleNotFoundError", ["app/other.py", 1], name="tests"), "fails-elsewhere"),
+        ]:
+            result = checkers.check(claim, [run, self.run_of("app")])
+            self.assertEqual((result["checked"], [f["kind"] for f in result["refutations"]]), (1, [kind]))
+
+    def test_every_report_of_an_import_rule_records_the_stripped_premise(self):
+        import driver
+
+        out = {"unrecorded": [], "recorded_checked": 0}
+        reports = [
+            {"rule": "IMP102", "certainty": "heuristic", "path": "app/b.py", "line": 5, "column": 1, "qualname": "<module>", "open_premises": []},
+        ]
+        driver._check_open_premises({"rule": "IMP102", "stripped": "Installed names"}, reports, None, out)
+        self.assertEqual((out["recorded_checked"], len(out["unrecorded"])), (1, 1))
+
+
 class Minimizing(unittest.TestCase):
     """A refutation that stands on how the program was built keeps its program text."""
 

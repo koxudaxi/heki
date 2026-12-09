@@ -36,6 +36,10 @@ interpreter there:
      context only (`context_token_rows.py`).
  10. Every `data_value` row: the loader builds a JSON value from a document of its format,
      `true` and `1` kept apart as a `bool` and an `int` (`data_value_rows.py`).
+ 11. Every `[[requires]]` row, on the releases its `verified` range selects as above, from
+     their metadata on PyPI with nothing installed: each distribution the row lists is
+     required without an extra on every platform of `PLATFORMS` and every Python version from
+     3.8 on that the release's `Requires-Python` admits (a requirement whose marker holds there).
 The constructors and the builders run with every network connection refused: they do no network
 I/O.
 
@@ -445,6 +449,96 @@ def load_catalog() -> tuple[
     return distributions, entries, attributes, held_classes, fixtures, getattr_objects, patches
 
 
+def load_requires() -> list[dict]:
+    rows: list[dict] = []
+    for path in sorted(KB_DIR.glob("*.toml")):
+        rows += tomllib.loads(path.read_text()).get("requires", [])
+    return rows
+
+
+# The platforms a `[[requires]]` row holds on, as environment markers see them.
+PLATFORMS = [
+    {
+        "sys_platform": "linux",
+        "platform_system": "Linux",
+        "os_name": "posix",
+        "platform_machine": "x86_64",
+    },
+    {
+        "sys_platform": "linux",
+        "platform_system": "Linux",
+        "os_name": "posix",
+        "platform_machine": "aarch64",
+    },
+    {
+        "sys_platform": "darwin",
+        "platform_system": "Darwin",
+        "os_name": "posix",
+        "platform_machine": "arm64",
+    },
+    {
+        "sys_platform": "win32",
+        "platform_system": "Windows",
+        "os_name": "nt",
+        "platform_machine": "AMD64",
+    },
+    {
+        "sys_platform": "emscripten",
+        "platform_system": "Emscripten",
+        "os_name": "posix",
+        "platform_machine": "wasm32",
+    },
+]
+
+
+def always_required(requires_dist: list[str] | None, requires_python: str | None) -> set[str]:
+    """The distributions (normalized) that requirements `requires_dist` require without an extra
+    on every platform of `PLATFORMS` and every Python version from 3.8 on that
+    `requires_python` admits."""
+    from packaging.requirements import Requirement
+    from packaging.specifiers import SpecifierSet
+    from packaging.utils import canonicalize_name
+
+    admitted = SpecifierSet(requires_python or "")
+    pythons = [f"3.{minor}" for minor in range(8, 16) if admitted.contains(f"3.{minor}.0", True)]
+    requirements = [Requirement(r) for r in requires_dist or []]
+    required: set[str] | None = None
+    for python in pythons:
+        for platform in PLATFORMS:
+            environment = {
+                **platform,
+                "python_version": python,
+                "python_full_version": f"{python}.0",
+                "extra": "",
+            }
+            held = {
+                canonicalize_name(r.name)
+                for r in requirements
+                if r.marker is None or r.marker.evaluate(environment)
+            }
+            required = held if required is None else required & held
+    return required or set()
+
+
+def check_requires(row: dict, version: str) -> list[str]:
+    """The distributions of the `[[requires]]` row `row` that its release `version` does not
+    always require."""
+    from packaging.utils import canonicalize_name
+
+    request = urllib.request.Request(
+        f"https://pypi.org/pypi/{row['distribution']}/{version}/json",
+        headers={"User-Agent": "heki-sentinel"},
+    )
+    with urllib.request.urlopen(request) as response:
+        info = json.load(response)["info"]
+    required = always_required(info["requires_dist"], info["requires_python"])
+    return [
+        f"{d} is not required without an extra on every platform and Python version"
+        for d in row["distributions"]
+        if canonicalize_name(d) not in required
+    ]
+
+
 def under(symbol: str, packages: list[str]) -> bool:
     return any(symbol == p or symbol.startswith(p + ".") for p in packages)
 
@@ -577,6 +671,25 @@ def main() -> int:
                 f"{len(rows['patches'])} patch rows, "
                 f"{len(rows['entries'])} entries: {status}"
             )
+            for f in failures:
+                print(f"  {f}")
+            failed += len(failures)
+    for row in load_requires():
+        name = row["distribution"]
+        if args.only and name != args.only:
+            continue
+        if name in pinned:
+            versions = {v: datetime.min for v in pinned[name]}
+        else:
+            versions = checked_versions(name, row["verified"])
+        if not versions:
+            print(f"{name}: `verified = {row['verified']!r}` selects no published release")
+            failed += 1
+            continue
+        for version in versions:
+            failures = check_requires(row, version)
+            status = "ok" if not failures else f"{len(failures)} failure(s)"
+            print(f"{name} {version}: {len(row['distributions'])} required distributions: {status}")
             for f in failures:
                 print(f"  {f}")
             failed += len(failures)

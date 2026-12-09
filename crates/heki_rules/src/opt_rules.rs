@@ -17,7 +17,8 @@ use crate::eff_rules::DataOrigins;
 use crate::mut_rules::{CallInst, site_call};
 use crate::premises::{self, OpenCause, Told};
 use crate::{CheckContext, ModuleUnit, SitesBySpan};
-use heki_ast::Span;
+use heki_ast::text::{Piece, Text};
+use heki_ast::{Place, Span, text};
 use heki_diagnostics::{Certainty, Diagnostic, OpenRecord, TextEdit};
 use heki_effect::{Items, ProjectDecls, TypeCtx, Val, container_mutator};
 use heki_ir::walk::{self, Answer, Budget, Def, FnShape, Use};
@@ -33,6 +34,7 @@ use rustc_hash::{FxHashMap, FxHashSet};
 use std::cell::{OnceCell, RefCell};
 use std::collections::BTreeSet;
 use std::ops::ControlFlow;
+use std::path::Path;
 
 /// The [`fix_note`] of a rewrite `heki check --fix` applies without options.
 const DEFAULT_FIX_NOTE: &str = " [safe fix: `heki check --fix`]";
@@ -40,7 +42,7 @@ const DEFAULT_FIX_NOTE: &str = " [safe fix: `heki check --fix`]";
 const BY_HAND_NOTE: &str = " [proven safe; rewrite it by hand]";
 
 /// Suffix of the help saying what `--fix` does with one candidate.
-fn fix_note(c: &OptCandidate) -> String {
+fn fix_note(c: &OptCandidate) -> Text {
     match (c.verdict.tier, c.fix().is_some(), c.profitability) {
         (SafetyTier::Safe, true, ProfitabilityTier::Unconditional) => DEFAULT_FIX_NOTE.into(),
         (SafetyTier::Safe, true, ProfitabilityTier::SizeDependent) => {
@@ -51,7 +53,7 @@ fn fix_note(c: &OptCandidate) -> String {
         _ => c
             .verdict
             .blocker()
-            .map(|b| format!(" [not auto-fixable: {}]", b.describe()))
+            .map(|b| text![" [not auto-fixable: ", b.describe(), "]"])
             .unwrap_or_default(),
     }
 }
@@ -60,11 +62,12 @@ fn fix_note(c: &OptCandidate) -> String {
 /// (`crate::cap_environment_reports`): the rewrite is still proven safe, and is left to the author.
 pub(crate) fn withdraw_default_fix(d: &mut Diagnostic) {
     d.fix = None;
+    // The check renders its reports before it caps them, and the places of a help are in the
+    // report's own file: the rendered help stands for its pieces.
     if let Some(help) = &mut d.help
-        && help.ends_with(DEFAULT_FIX_NOTE)
+        && let Some(kept) = help.as_str().strip_suffix(DEFAULT_FIX_NOTE)
     {
-        help.truncate(help.len() - DEFAULT_FIX_NOTE.len());
-        help.push_str(BY_HAND_NOTE);
+        *help = format!("{kept}{BY_HAND_NOTE}").into();
     }
 }
 
@@ -82,20 +85,23 @@ pub(crate) fn opt(
     }
     let mut trip_counts = TripCounts::new(cx, unit);
     let mut elements = ElementHashes::new(cx, unit);
-    for c in analyze_module(unit.input.ir, unit.source, cx.soundness, opts) {
+    let module = (unit.input.path.as_path(), unit.analyzed_source());
+    for c in analyze_module(unit.input.ir, module, cx.soundness, opts) {
         if !c.is_reportable() {
             continue;
         }
-        let help = match c.unhashed_elements.and_then(|(f, v)| elements.of(f, v)) {
+        let help: Text = match c.unhashed_elements.and_then(|(f, v)| elements.of(f, v)) {
             Some(ElementHash::Hash(class)) if fix_note(&c).contains(UNKNOWN_ELEMENTS) => format!(
                 "{} [not auto-fixable: the elements of `{}` are `{class}` instances by the annotations, which hash, but the proof that building the `set` cannot raise does not take annotations as given]",
                 c.help, c.target
-            ),
+            )
+            .into(),
             Some(ElementHash::NoHash(class, why)) => format!(
                 "no `set` can hold the elements of `{}`: they are `{class}` instances, which do not hash ({why}); keep a `set` of a hashable key of each element instead",
                 c.target
-            ),
-            Some(ElementHash::Hash(_)) | None => format!("{}{}", c.help, fix_note(&c)),
+            )
+            .into(),
+            Some(ElementHash::Hash(_)) | None => text![&c.help, fix_note(&c)],
         };
         let Some(d) = cx.emit(
             out,
@@ -105,12 +111,13 @@ pub(crate) fn opt(
             &c.function,
             c.target.clone(),
             c.message.clone(),
-            Some(help),
+            None,
             &[],
         ) else {
             // This `OPT` rule is not selected for the file.
             continue;
         };
+        d.help = Some(help);
         // Asked only where it can change the tier or the records.
         let trips = (c.is_safe() || cx.open_premises)
             .then(|| trip_counts.open_record(&c))
@@ -121,8 +128,8 @@ pub(crate) fn opt(
             d.open_records = rewrite_open_records(&c, trips);
         }
         d.evidence = c.cost_evidence.clone().map(|cost| match c.verdict.tier {
-            SafetyTier::Safe => format!("{cost}; established: {}", c.verdict.evidence()),
-            _ => cost,
+            SafetyTier::Safe => format!("{cost}; established: {}", c.verdict.evidence()).into(),
+            _ => cost.into(),
         });
         d.blocker = c.verdict.blocker().map(|b| b.describe());
         d.fix = c.fix().map(|edits| {
@@ -290,7 +297,7 @@ fn rewrite_open_records(c: &OptCandidate, trips: Option<OpenRecord>) -> Vec<Open
         .filter(|o| !o.is_established())
         .map(|o| {
             premises::obligation_cause(o.kind)
-                .open_at(None, Some(o.describe()))
+                .open_at(None, Some(o.describe().as_str().to_owned()))
                 .into()
         });
     obligations.chain(trips).collect()
@@ -755,19 +762,25 @@ pub(crate) fn opt112(
             if !is_list || hot.is_empty() || sizes.small_container(recv, LIST) {
                 continue;
             }
-            let call = slice(unit.source, span);
-            let target = defs.receiver_name(recv).unwrap_or_else(|| {
-                call.split_once(&format!(".{method}("))
-                    .map_or(call, |(head, _)| head)
-                    .to_owned()
-            });
+            let target: Text = match defs.receiver_name(recv) {
+                Some(name) => name.into(),
+                None => {
+                    let call = slice(unit.analyzed_source(), span);
+                    let head = (call.split_once(&format!(".{method}("))).map_or(call, |(h, _)| h);
+                    let head = Span {
+                        start: span.start,
+                        end: span.start + head.len() as u32,
+                    };
+                    Piece::Excerpt(Place::new(&unit.input.path, head)).into()
+                }
+            };
             // The advice holds for what the loop does with the list: removals can wait for
             // the end of the loop only when it reads the list nowhere else, and an index or a
             // count built before the loop stays right only while the loop does not change it.
             let use_of = ListUse::new(&defs, &hot, recv);
             let changed = use_of.changed()
                 || use_of.handed_to_mutator(cx, sites.get_or_init(|| cx.sites_by_span(unit)), f);
-            let advice = match method {
+            let advice: Text = match method {
                 "index" if changed => {
                     "the loop changes the list, so keep a `dict` (value → index) up to date with each change".into()
                 }
@@ -778,22 +791,35 @@ pub(crate) fn opt112(
                 "remove" => {
                     "collect the values to drop in a `set` and rebuild the list once with a comprehension".into()
                 }
-                _ if changed => format!(
-                    "the loop changes the list, so keep a `collections.Counter({target})` up to date with each change"
-                ),
-                _ => format!("count once before the loop with `collections.Counter({target})`"),
+                _ if changed => text![
+                    "the loop changes the list, so keep a `collections.Counter(",
+                    target.clone(),
+                    ")` up to date with each change"
+                ],
+                _ => text![
+                    "count once before the loop with `collections.Counter(",
+                    target.clone(),
+                    ")`"
+                ],
             };
-            cx.emit(
+            let message = text![
+                "`",
+                target.clone(),
+                format!(".{method}()` scans the list each time it runs in the loop")
+            ];
+            if let Some(d) = cx.emit(
                 out,
                 "OPT112",
                 unit,
                 span,
                 heki_effect::func_qualname(f),
-                target.clone(),
-                format!("`{target}.{method}()` scans the list each time it runs in the loop"),
-                Some(advice),
+                target,
+                message,
+                None,
                 &[],
-            );
+            ) {
+                d.help = Some(advice);
+            }
         }
     }
 }
@@ -971,11 +997,6 @@ fn slice(source: &str, span: Span) -> &str {
     source
         .get(span.start as usize..span.end as usize)
         .unwrap_or_default()
-}
-
-/// `text` on one line, runs of whitespace collapsed.
-fn squash(text: &str) -> String {
-    text.split_whitespace().collect::<Vec<_>>().join(" ")
 }
 
 /// Defining instruction or phi of every variable of one function, with its block.
@@ -1271,13 +1292,9 @@ impl<'a> Defs<'a> {
     /// The mapping the inner loop steps through by its keys, when the inner key is that key:
     /// `for k, v in d.items()` with the key `k`, or `for k in d.keys()` (`d`, from the
     /// iterable's text `inner_iter`).
-    fn keyed_mapping<'t>(
-        &self,
-        inner: &ForLoop<'_>,
-        key: VarId,
-        inner_iter: &'t str,
-    ) -> Option<&'t str> {
+    fn keyed_mapping(&self, inner: &ForLoop<'_>, key: VarId, source: &str) -> Option<Span> {
         let (element, _) = self.next_of(inner.lp)?;
+        let inner_iter = slice(source, inner.iter_span);
         let (method, mapping) = [".items()", ".keys()"]
             .into_iter()
             .find_map(|m| Some((m, inner_iter.strip_suffix(m)?)))?;
@@ -1301,7 +1318,10 @@ impl<'a> Defs<'a> {
             }
             _ => false,
         };
-        is_key.then_some(mapping)
+        is_key.then_some(Span {
+            start: inner.iter_span.start,
+            end: inner.iter_span.start + mapping.len() as u32,
+        })
     }
 
     /// Whether `var` is a loop element itself (through `Copy`), not a part of it.
@@ -1342,25 +1362,22 @@ impl<'a> Defs<'a> {
     }
 
     /// Source form of a loop-element value: `order.customer_id`, `row["id"]`, `pair[0]`, `k`.
-    fn element_text(&self, source: &str, var: VarId) -> String {
+    fn element_text(&self, path: &Path, var: VarId) -> Text {
         let named = self.f.var_name(var).filter(|n| !n.starts_with('.'));
         let (_, inst) = self.insts[&var];
         match (named, &inst.kind) {
-            (Some(n), _) => n.to_owned(),
+            (Some(n), _) => n.into(),
             (None, InstKind::AttrLoad { obj, attr, .. }) => {
-                format!("{}.{attr}", self.element_text(source, *obj))
+                text![self.element_text(path, *obj), format!(".{attr}")]
             }
             // A constant subscript, not an unpacked component (whose index spans the target).
             (None, InstKind::SubscriptLoad { obj, index, .. })
                 if self.insts[index].1.span != inst.span =>
             {
-                format!(
-                    "{}[{}]",
-                    self.element_text(source, *obj),
-                    slice(source, self.insts[index].1.span)
-                )
+                let index = Piece::Excerpt(Place::new(path, self.insts[index].1.span));
+                text![self.element_text(path, *obj), "[", index, "]"]
             }
-            _ => squash(slice(source, inst.span)),
+            _ => Piece::OneLine(Place::new(path, inst.span)).into(),
         }
     }
 }
@@ -1470,16 +1487,17 @@ pub(crate) fn opt113(
                 }
             }
             if let Some(j) = hit {
-                let lhs = defs.element_text(unit.source, j.lhs);
-                let rhs = defs.element_text(unit.source, j.rhs);
+                let path = unit.input.path.as_path();
+                let lhs = defs.element_text(path, j.lhs);
+                let rhs = defs.element_text(path, j.rhs);
                 let (op, verb, target_op) = if j.membership {
                     (" in ", "tests", " in ")
                 } else {
                     (" == ", "compares", "==")
                 };
                 let outer_side = if j.inner_side == j.lhs { j.rhs } else { j.lhs };
-                let outer_iter = squash(slice(unit.source, j.outer.iter_span));
-                let inner_iter = squash(slice(unit.source, inner.iter_span));
+                let outer_iter = Text::from(cx.excerpt(path, j.outer.iter_span));
+                let inner_iter = Text::from(cx.excerpt(path, inner.iter_span));
                 let types = types.get_or_insert_with(|| tcx.infer(f));
                 // In a `str` or `bytes`, `in` finds a substring (in `bytes`, also an integer), which
                 // no index of the items an iteration gives finds.
@@ -1523,11 +1541,13 @@ pub(crate) fn opt113(
                 // The advice names a `set` or a `dict` only for keys known to be hashable, and
                 // an index built before the outer loop only for an inner collection that is the
                 // same on every outer iteration.
-                let mut conditions = Vec::new();
+                let mut conditions: Vec<Text> = Vec::new();
                 if !same_collection {
-                    conditions.push(format!(
-                        "`{inner_iter}` is the same collection, with the same keys, on every iteration of the outer loop"
-                    ));
+                    conditions.push(text![
+                        "`",
+                        inner_iter.clone(),
+                        "` is the same collection, with the same keys, on every iteration of the outer loop"
+                    ]);
                 }
                 // The index holds the inner keys (for a membership test, keys equal to the outer
                 // key: the outer key's type tells).
@@ -1537,7 +1557,7 @@ pub(crate) fn opt113(
                     j.inner_side
                 };
                 if unhashable.is_none() && !defs.hashable(key, types) {
-                    conditions.push("the keys are hashable".to_owned());
+                    conditions.push("the keys are hashable".into());
                 }
                 // The index of a membership test holds the inner item's items: it finds what `in`
                 // finds when `in` compares the items by equality, as in a builtin collection, and
@@ -1545,74 +1565,132 @@ pub(crate) fn opt113(
                 // do.
                 if j.membership {
                     if !known_instance(types, j.inner_side, ITEM_COLLECTIONS) {
-                        conditions.push(format!(
-                            "each element of `{inner_iter}` is a `list`, `tuple`, `set`, `frozenset` or `dict`"
-                        ));
+                        conditions.push(text![
+                            "each element of `",
+                            inner_iter.clone(),
+                            "` is a `list`, `tuple`, `set`, `frozenset` or `dict`"
+                        ]);
                     }
                     if !known_instance(types, j.inner_side, HASHED_COLLECTIONS) {
-                        conditions.push(format!(
-                            "the items of each element of `{inner_iter}` are hashable"
-                        ));
+                        conditions.push(text![
+                            "the items of each element of `",
+                            inner_iter.clone(),
+                            "` are hashable"
+                        ]);
                     }
                 }
                 let advice = if let Some((k, kind)) = unhashable {
-                    let key = defs.element_text(unit.source, k);
-                    format!(
-                        "`{key}` is an unhashable `{kind}`, so index `{inner_iter}` by a hashable form of it (a `tuple` or `frozenset` of its items) before the outer loop"
-                    )
+                    text![
+                        "`",
+                        defs.element_text(path, k),
+                        format!("` is an unhashable `{kind}`, so index `"),
+                        inner_iter.clone(),
+                        "` by a hashable form of it (a `tuple` or `frozenset` of its items) before the outer loop"
+                    ]
                 } else if j.membership {
                     let item = if defs.stops_at_first_match(j.cmp, inner.lp) {
                         "the first element holding it"
                     } else {
                         "the list of elements holding it"
                     };
-                    format!(
-                        "index the items of each element of `{inner_iter}` in a `dict` from each item to {item} before the outer loop, then look each outer key up in it"
-                    )
+                    text![
+                        "index the items of each element of `",
+                        inner_iter.clone(),
+                        format!(
+                            "` in a `dict` from each item to {item} before the outer loop, then look each outer key up in it"
+                        )
+                    ]
                 } else if !defs.stops_at_first_match(j.cmp, inner.lp) {
                     // Every match is used: an index must keep each key's elements, duplicates
                     // included, and an outer key that matches nothing still gets its empty
                     // list (a lookup with a default, not a loop over the index).
                     let empty_groups = "then read each outer key with `.get(key, [])` so that a key with no element keeps its empty list";
                     if defs.whole_element(j.inner_side) {
-                        format!(
-                            "group the elements of `{inner_iter}` by value in a `dict` (value → list of equal elements) before the outer loop, {empty_groups}"
-                        )
+                        text![
+                            "group the elements of `",
+                            inner_iter.clone(),
+                            format!(
+                                "` by value in a `dict` (value → list of equal elements) before the outer loop, {empty_groups}"
+                            )
+                        ]
                     } else {
-                        let key = defs.element_text(unit.source, j.inner_side);
-                        format!(
-                            "index `{inner_iter}` in a `dict` from `{key}` to the list of elements with that key before the outer loop, {empty_groups}"
-                        )
+                        text![
+                            "index `",
+                            inner_iter.clone(),
+                            "` in a `dict` from `",
+                            defs.element_text(path, j.inner_side),
+                            format!(
+                                "` to the list of elements with that key before the outer loop, {empty_groups}"
+                            )
+                        ]
                     }
                 } else if defs.whole_element(j.inner_side) {
-                    format!("build a `set` of `{inner_iter}` before the outer loop")
+                    text![
+                        "build a `set` of `",
+                        inner_iter.clone(),
+                        "` before the outer loop"
+                    ]
                 } else {
-                    let key = defs.element_text(unit.source, j.inner_side);
-                    format!("index `{inner_iter}` by `{key}` in a `dict` before the outer loop")
+                    text![
+                        "index `",
+                        inner_iter.clone(),
+                        "` by `",
+                        defs.element_text(path, j.inner_side),
+                        "` in a `dict` before the outer loop"
+                    ]
                 };
                 let help = if let Some(mapping) = (!j.membership)
-                    .then(|| defs.keyed_mapping(inner, j.inner_side, &inner_iter))
+                    .then(|| defs.keyed_mapping(inner, j.inner_side, unit.analyzed_source()))
                     .flatten()
                 {
                     // Its keys are hashable, and a lookup reads the mapping as it is then.
-                    format!(
-                        "`{mapping}` is already keyed by `{}`: look each outer key up in it (`{mapping}.get(...)`) instead of looping over it",
-                        defs.element_text(unit.source, j.inner_side)
-                    )
+                    let mapping = cx.excerpt(path, mapping);
+                    text![
+                        "`",
+                        mapping.clone(),
+                        "` is already keyed by `",
+                        defs.element_text(path, j.inner_side),
+                        "`: look each outer key up in it (`",
+                        mapping,
+                        ".get(...)`) instead of looping over it"
+                    ]
                 } else if conditions.is_empty() {
                     advice
                 } else {
-                    format!("if {}, {advice}", conditions.join(" and "))
+                    let mut help = Text::from("if ");
+                    for (i, condition) in conditions.into_iter().enumerate() {
+                        if i > 0 {
+                            help.push_str(" and ");
+                        }
+                        help.append(condition);
+                    }
+                    text![help, ", ", advice]
                 };
                 // An exact report states its claim: what a pair that does not match runs.
                 let message = if exact {
-                    format!(
-                        "each time the loop over `{inner_iter}` runs inside the loop over `{outer_iter}`, it {verb} `{lhs}{op}{rhs}` and does nothing else for an item that does not match"
-                    )
+                    text![
+                        "each time the loop over `",
+                        inner_iter.clone(),
+                        "` runs inside the loop over `",
+                        outer_iter,
+                        format!("`, it {verb} `"),
+                        lhs.clone(),
+                        op,
+                        rhs.clone(),
+                        "` and does nothing else for an item that does not match"
+                    ]
                 } else {
-                    format!(
-                        "nested loops join `{outer_iter}` and `{inner_iter}` on `{lhs}{op}{rhs}`"
-                    )
+                    text![
+                        "nested loops join `",
+                        outer_iter,
+                        "` and `",
+                        inner_iter.clone(),
+                        "` on `",
+                        lhs.clone(),
+                        op,
+                        rhs.clone(),
+                        "`"
+                    ]
                 };
                 let d = cx
                     .emit(
@@ -1621,12 +1699,13 @@ pub(crate) fn opt113(
                         unit,
                         j.span,
                         heki_effect::func_qualname(f),
-                        format!("{lhs}{target_op}{rhs}"),
+                        text![lhs, target_op, rhs],
                         message,
-                        Some(help),
+                        None,
                         &[],
                     )
                     .expect("the rule runs on the unit: it returned at its start otherwise");
+                d.help = Some(help);
                 d.certainty = premises::tier("OPT113", exact).at_most(d.certainty);
                 if cx.open_premises && !exact {
                     let explaining = JoinPremises {
@@ -1664,9 +1743,11 @@ pub(crate) fn opt113(
                     d.open_records = open;
                 }
                 if exact {
-                    d.evidence = Some(format!(
-                        "established: both loops step through inputs, a pair that does not match runs only the comparison, and `{inner_iter}` is the same collection, with the same keys, on every outer iteration"
-                    ));
+                    d.evidence = Some(text![
+                        "established: both loops step through inputs, a pair that does not match runs only the comparison, and `",
+                        inner_iter,
+                        "` is the same collection, with the same keys, on every outer iteration"
+                    ]);
                 }
             }
         }

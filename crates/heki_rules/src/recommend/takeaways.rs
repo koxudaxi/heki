@@ -6,7 +6,7 @@
 use super::blind_spots;
 use super::contracts::{Confidence, ContractAdvice, ContractKind, MAX_BLOCKS_SHOWN};
 use super::rules;
-use super::{ISSUES_URL, RecommendReport, TextOptions};
+use super::{ISSUES_URL, RecommendReport};
 use crate::Consequence;
 use heki_diagnostics::Stylesheet;
 use std::fmt::Write as _;
@@ -17,15 +17,11 @@ const ANNOTATION_REASONS: [&str; 2] = ["unannotated-parameter", "any-value"];
 /// The takeaways, in the order the text prints them, unnumbered: what is found in the code of the
 /// project first (a bug to fix or a rule to turn on, the types to apply, the reports of more
 /// rules, a rule the code follows), then what heki cannot see, on one line.
-pub(super) fn lines(
-    report: &RecommendReport,
-    text: TextOptions,
-    styles: &Stylesheet,
-) -> Vec<String> {
+pub(super) fn lines(report: &RecommendReport, styles: &Stylesheet) -> Vec<String> {
     (safety_win(report, styles).into_iter())
         .chain(types(report, styles))
         .chain(more_rules(report, styles))
-        .chain(wall(&report.contracts, text.ask_fail))
+        .chain(wall(&report.contracts))
         .chain(blind_spot(report))
         .collect()
 }
@@ -100,14 +96,16 @@ fn safety_win(report: &RecommendReport, styles: &Stylesheet) -> Option<String> {
 }
 
 /// The block that, failing the run, guards the most code an edit can cross it from: of the
-/// blocks the report shows by default, a high one before a medium one, then the most other
+/// blocks the report shows by default, one ready to enable as it is before the others
+/// ([`ContractAdvice::ready`]), then the most other
 /// modules reading its targets, using their classes, or calling into its scopes, then the fewest
 /// targets.
-fn wall(contracts: &[ContractAdvice], ask_fail: bool) -> Option<String> {
+fn wall(contracts: &[ContractAdvice]) -> Option<String> {
     let mut shown_by_default = Vec::new();
     for kind in [
         ContractKind::WriteOwners,
         ContractKind::ReadOwners,
+        ContractKind::CallOwners,
         ContractKind::EffectBoundaries,
     ] {
         let of_kind = contracts.iter().filter(|c| c.kind == kind);
@@ -116,7 +114,7 @@ fn wall(contracts: &[ContractAdvice], ask_fail: bool) -> Option<String> {
     let block = (shown_by_default.into_iter().enumerate())
         .min_by_key(|(i, c)| {
             (
-                c.confidence != Confidence::High,
+                !c.ready,
                 std::cmp::Reverse(c.evidence.audience.count),
                 c.targets.len(),
                 *i,
@@ -137,24 +135,32 @@ fn wall(contracts: &[ContractAdvice], ask_fail: bool) -> Option<String> {
     let (crossing, failure) = match block.kind {
         ContractKind::WriteOwners => (
             format!("{audience} other module(s) read {target}, where an edit could write {them}"),
-            "such a write",
+            "such a write".to_owned(),
         ),
         ContractKind::ReadOwners => (
             format!(
                 "{audience} other module(s) use the class of {target}, where an edit could read \
                  {them}"
             ),
-            "such a read",
+            "such a read".to_owned(),
+        ),
+        ContractKind::CallOwners => (
+            format!(
+                "{audience} other module(s) use the class of {target}, where an edit could call \
+                 {them}"
+            ),
+            "such a call".to_owned(),
         ),
         ContractKind::EffectBoundaries => {
+            let (what, one) = super::contracts::kept_out(&block.entry);
             let mut scopes = format!(
-                "{} function(s) of {target} reach no blocking call heki sees",
+                "{} function(s) of {target} reach no {what} heki sees",
                 block.evidence.functions.count
             );
             if audience > 0 {
                 let _ = write!(scopes, ", called from {audience} other module(s)");
             }
-            (scopes, "an edit that makes one reach a blocking call")
+            (scopes, format!("an edit that makes one reach {one}"))
         }
     };
     let name = (block.entry.get("name").and_then(|v| v.as_str())).unwrap_or_default();
@@ -162,15 +168,10 @@ fn wall(contracts: &[ContractAdvice], ask_fail: bool) -> Option<String> {
         Confidence::High => "high",
         Confidence::Medium => "medium",
     };
-    let fail = if ask_fail {
-        "with fail = true makes heki check fail on"
-    } else {
-        "makes heki check fail at fail-on = \"warning\" on"
-    };
     Some(format!(
         "Keep a rule the code follows today: {crossing}. The contract \"{name}\" \
-         ({confidence} confidence, in the keys at the end) {fail} {failure} (Rules the code \
-         already follows)"
+         ({confidence} confidence, in the keys at the end) makes heki check fail on {failure} \
+         (Rules the code already follows)"
     ))
 }
 

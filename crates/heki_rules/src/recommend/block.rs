@@ -2,10 +2,13 @@
 //! types the configuration loader reads, for the file the project reads its configuration from.
 //!
 //! The block only adds. An array the configuration already sets (`lint.extend-select`) is
-//! written whole, since TOML cannot append to it, with the additions named in a comment.
+//! written whole, since TOML cannot append to it, with the additions named in a comment. Its
+//! contract tables are the one text of each proposed contract: `heki init` writes them as they
+//! are.
 
-use heki_env::{ConfigLayout, EffectBoundaryRule, HekiConfig, ReadOwnerRule, WriteOwnerRule};
+use heki_env::{ConfigLayout, HekiConfig};
 use serde::Serialize;
+use std::collections::BTreeMap;
 use std::fmt::Write as _;
 
 /// What the advice adds to the configuration.
@@ -18,9 +21,32 @@ pub struct Additions {
     /// Rules that run already, to add to `lint.extend-select` for their heuristic reports, which
     /// a run withholds unless the rule is named.
     pub heuristic_of: Vec<String>,
-    pub write_owners: Vec<WriteOwnerRule>,
-    pub read_owners: Vec<ReadOwnerRule>,
-    pub effect_boundaries: Vec<EffectBoundaryRule>,
+    /// The contract tables to declare, in the order the block writes them.
+    pub contracts: Vec<ProposedContract>,
+}
+
+/// A contract table the advice adds: the key of its kind, its keys as TOML lines and as JSON,
+/// and whether it is ready to enable.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ProposedContract {
+    /// The key of the contract's kind (`write-owners`), the name of its array of tables.
+    pub kind: &'static str,
+    lines: String,
+    keys: serde_json::Map<String, serde_json::Value>,
+    ready: bool,
+}
+
+impl ProposedContract {
+    /// The table declaring `entry`, a contract of the kind `kind` keys. `ready`: the trial kept it
+    /// with high confidence, so that it can be enabled as it is.
+    pub fn of<T: Serialize + Default>(kind: &'static str, entry: &T, ready: bool) -> Self {
+        Self {
+            kind,
+            lines: set_lines(entry),
+            keys: set_keys(entry),
+            ready,
+        }
+    }
 }
 
 /// The block as TOML, and as the keys and values it sets.
@@ -30,9 +56,21 @@ pub struct Block {
     /// The keys `toml` sets in the settings table itself (`src`), without the table's header:
     /// a file that holds the table already takes them below its own header.
     pub settings: String,
-    /// The tables of `toml` after those keys, each with its header.
+    /// The tables of `toml` after those keys that select rules, each with its header.
     pub tables: String,
+    /// The contract tables of `toml`, after the others, in its order.
+    pub contracts: Vec<ContractTable>,
     pub config: serde_json::Map<String, serde_json::Value>,
+}
+
+/// A contract table of the block, as it is written in the configuration.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ContractTable {
+    /// The table with its header.
+    pub toml: String,
+    /// Whether the trial kept the contract with high confidence: it reports nothing on the code
+    /// as it is, and heki saw all it is about, so it can be enabled as it is.
+    pub ready: bool,
 }
 
 /// The lines of the keys of `entry` whose values differ from the type's default, those a user
@@ -113,20 +151,19 @@ pub fn render(additions: &Additions, current: &HekiConfig, layout: ConfigLayout)
         lint.insert("extend-select".to_owned(), json(&whole));
         config.insert("lint".to_owned(), lint.into());
     }
-    let mut entries = |name: &str, entries: Vec<(String, serde_json::Value)>| {
-        if entries.is_empty() {
-            return;
-        }
-        for (lines, _) in &entries {
-            separate(&mut tables);
-            let _ = write!(tables, "[{}]\n{lines}", header(name));
-        }
-        let values = entries.into_iter().map(|(_, value)| value).collect();
-        config.insert(name.to_owned(), serde_json::Value::Array(values));
-    };
-    entries("write-owners", written(&additions.write_owners));
-    entries("read-owners", written(&additions.read_owners));
-    entries("effect-boundaries", written(&additions.effect_boundaries));
+    let mut contracts = Vec::new();
+    let mut arrays: BTreeMap<&str, Vec<serde_json::Value>> = BTreeMap::new();
+    for proposed in &additions.contracts {
+        contracts.push(ContractTable {
+            toml: format!("[{}]\n{}", header(proposed.kind), proposed.lines),
+            ready: proposed.ready,
+        });
+        (arrays.entry(proposed.kind).or_default())
+            .push(serde_json::Value::Object(proposed.keys.clone()));
+    }
+    for (kind, values) in arrays {
+        config.insert(kind.to_owned(), serde_json::Value::Array(values));
+    }
     let mut toml = String::new();
     if !settings.is_empty() {
         if prefix.is_some() {
@@ -134,24 +171,19 @@ pub fn render(additions: &Additions, current: &HekiConfig, layout: ConfigLayout)
         }
         toml.push_str(&settings);
     }
-    if !tables.is_empty() {
-        separate(&mut toml);
-        toml.push_str(&tables);
+    for table in std::iter::once(&tables).chain(contracts.iter().map(|c| &c.toml)) {
+        if !table.is_empty() {
+            separate(&mut toml);
+            toml.push_str(table);
+        }
     }
     Block {
         toml,
         settings,
         tables,
+        contracts,
         config,
     }
-}
-
-/// Each entry of a list of tables as its TOML lines and its JSON object.
-fn written<T: Serialize + Default>(entries: &[T]) -> Vec<(String, serde_json::Value)> {
-    entries
-        .iter()
-        .map(|e| (set_lines(e), serde_json::Value::Object(set_keys(e))))
-        .collect()
 }
 
 /// An array of strings as TOML writes it inline.
@@ -174,31 +206,47 @@ fn separate(toml: &mut String) {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use heki_env::{EffectBoundaryRule, ReadOwnerRule, WriteOwnerRule};
+
+    fn write_owner() -> WriteOwnerRule {
+        WriteOwnerRule {
+            name: "Order.items writers".into(),
+            targets: vec!["app.models:Order.items".into()],
+            allowed_writers: vec!["app.store:*".into()],
+            unresolved: Some("report".into()),
+            fail: Some(true),
+            ..WriteOwnerRule::default()
+        }
+    }
+
+    fn read_owner() -> ReadOwnerRule {
+        ReadOwnerRule {
+            name: "Cache._entries readers".into(),
+            targets: vec!["app.cache:Cache._entries".into()],
+            allowed_readers: vec!["app.cache:*".into()],
+            ..ReadOwnerRule::default()
+        }
+    }
+
+    fn boundary() -> EffectBoundaryRule {
+        EffectBoundaryRule {
+            name: "app.domain without I/O".into(),
+            scopes: vec!["app.domain:*".into(), "app.domain.*:*".into()],
+            forbid: vec!["blocking".into()],
+            ..EffectBoundaryRule::default()
+        }
+    }
 
     fn additions() -> Additions {
         Additions {
             src: Some(vec!["backend".into(), String::new()]),
             extend_select: vec!["EFF105".into(), "EFF106".into()],
             heuristic_of: Vec::new(),
-            write_owners: vec![WriteOwnerRule {
-                name: "Order.items writers".into(),
-                targets: vec!["app.models:Order.items".into()],
-                allowed_writers: vec!["app.store:*".into()],
-                unresolved: Some("report".into()),
-                ..WriteOwnerRule::default()
-            }],
-            read_owners: vec![ReadOwnerRule {
-                name: "Cache._entries readers".into(),
-                targets: vec!["app.cache:Cache._entries".into()],
-                allowed_readers: vec!["app.cache:*".into()],
-                ..ReadOwnerRule::default()
-            }],
-            effect_boundaries: vec![EffectBoundaryRule {
-                name: "app.domain without I/O".into(),
-                scopes: vec!["app.domain:*".into(), "app.domain.*:*".into()],
-                forbid: vec!["blocking".into()],
-                ..EffectBoundaryRule::default()
-            }],
+            contracts: vec![
+                ProposedContract::of("write-owners", &write_owner(), true),
+                ProposedContract::of("read-owners", &read_owner(), false),
+                ProposedContract::of("effect-boundaries", &boundary(), false),
+            ],
         }
     }
 
@@ -278,10 +326,21 @@ mod tests {
             assert_eq!(parsed.src, additions.src);
             assert_eq!(
                 parsed.write_owners[current.write_owners.len()..],
-                additions.write_owners
+                [write_owner()]
             );
-            assert_eq!(parsed.read_owners, additions.read_owners);
-            assert_eq!(parsed.effect_boundaries, additions.effect_boundaries);
+            assert_eq!(parsed.read_owners, [read_owner()]);
+            assert_eq!(parsed.effect_boundaries, [boundary()]);
+            // Each contract table parses back alone, and keeps its mark.
+            let alone: Vec<(HekiConfig, bool)> = (block.contracts.iter())
+                .map(|t| (parse(file, &t.toml), t.ready))
+                .collect();
+            assert_eq!(
+                (alone.iter())
+                    .map(|(c, ready)| (c.write_owners.len(), c.read_owners.len(), *ready))
+                    .collect::<Vec<_>>(),
+                [(1, 0, true), (0, 1, false), (0, 0, false)]
+            );
+            assert_eq!(alone[2].0.effect_boundaries, [boundary()]);
             // The JSON form holds the same keys and values.
             let config = serde_json::Value::Object(block.config.clone());
             assert_eq!(
@@ -296,6 +355,7 @@ mod tests {
                     "targets": ["app.models:Order.items"],
                     "allowed-writers": ["app.store:*"],
                     "unresolved": "report",
+                    "fail": true,
                 })
             );
             assert_eq!(
@@ -366,9 +426,15 @@ mod tests {
             "{}",
             split.tables
         );
+        let contracts: String = (split.contracts.iter())
+            .map(|c| format!("\n{}", c.toml))
+            .collect();
         assert_eq!(
             split.toml,
-            format!("[tool.heki]\n{}\n{}", split.settings, split.tables)
+            format!(
+                "[tool.heki]\n{}\n{}{contracts}",
+                split.settings, split.tables
+            )
         );
         let nothing = render(&Additions::default(), &current, ConfigLayout::PyProject);
         assert_eq!((nothing.toml.as_str(), nothing.config.len()), ("", 0));

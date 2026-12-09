@@ -26,12 +26,14 @@ pub use opt_rules::{
     AnalysisOptions, OptCandidate, OptRule, TextEdit, analyze_module, module_patches_builtins,
 };
 
-use heki_ast::{LineIndex, Span};
+use heki_ast::text::{Piece, Text};
+use heki_ast::{Place, Span};
 use heki_ir::{BuiltinKind, VarId};
 use rustc_hash::{FxHashMap, FxHashSet};
 use serde::{Deserialize, Serialize};
 use smallvec::SmallVec;
 use std::ops::{Deref, DerefMut};
+use std::path::Path;
 use std::rc::Rc;
 
 pub const MAX_JOIN_ALLOC_IDS: usize = 4;
@@ -63,38 +65,35 @@ pub enum EscapeWitness {
 }
 
 impl EscapeWitness {
-    /// Human-readable reason, with the line of the escaping operation when known.
-    pub fn describe(&self, lines: &LineIndex) -> String {
+    /// Human-readable reason, with the line of the escaping operation in the module at `path`
+    /// when known.
+    pub fn describe(&self, path: &Path) -> Text {
+        let line = |s: &Span| Piece::Line(Place::new(path, *s));
         match self {
             Self::PassedToUnknownCall(s) => {
-                format!(
-                    "passed to code heki cannot see (line {})",
-                    lines.line(s.start)
-                )
+                heki_ast::text!["passed to code heki cannot see (line ", line(s), ")"]
             }
-            Self::StoredInContainerOrAttr(s) => {
-                format!(
-                    "stored in a container, attribute, or global (line {})",
-                    lines.line(s.start)
-                )
-            }
+            Self::StoredInContainerOrAttr(s) => heki_ast::text![
+                "stored in a container, attribute, or global (line ",
+                line(s),
+                ")"
+            ],
             Self::DerivedRefEscapedAt(s) => {
-                format!(
-                    "an iterator or view of it escapes (line {})",
-                    lines.line(s.start)
-                )
+                heki_ast::text!["an iterator or view of it escapes (line ", line(s), ")"]
             }
             Self::JoinAllocOverflow => {
                 format!("it may hold objects from more than {MAX_JOIN_ALLOC_IDS} allocation sites")
+                    .into()
             }
             Self::ParameterInput => "it is a parameter: the caller may hold a reference".into(),
             Self::CapturedByClosure => "its name is captured by a nested function".into(),
-            Self::ExternalValue(s) => format!(
-                "it comes from outside the function (global, attribute, element, or call result; line {})",
-                lines.line(s.start)
-            ),
+            Self::ExternalValue(s) => heki_ast::text![
+                "it comes from outside the function (global, attribute, element, or call result; line ",
+                line(s),
+                ")"
+            ],
             Self::ReturnedOrRaised(s) => {
-                format!("it is returned or raised (line {})", lines.line(s.start))
+                heki_ast::text!["it is returned or raised (line ", line(s), ")"]
             }
         }
     }
@@ -264,9 +263,9 @@ impl<T: Eq> PartialEq for CopyOnWrite<T> {
 /// Three-valued Proof Obligation status.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub enum ObligationStatus {
-    Established { evidence: String },
-    Blocked { blocker: String },
-    Disproved { counterexample: String },
+    Established { evidence: Text },
+    Blocked { blocker: Text },
+    Disproved { counterexample: Text },
 }
 
 /// Ordered from the safest verdict to the least safe one.

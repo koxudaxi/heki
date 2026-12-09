@@ -45,17 +45,29 @@ pub(super) fn mut205(
     // members of, by rule, whether a key, and name, found once rather than once per write.
     let mut unlisted_by_key: FxHashMap<(usize, bool, &str), Option<FxHashSet<String>>> =
         FxHashMap::default();
+    // By the place of a target's contract in `rules` and its place there, as `named` keeps them.
+    let mut globs = GlobFamilies::default();
+    let mut family_has = |at: (usize, usize), t: &ContractTarget, member: &str| {
+        let family = t.classes.iter().map(String::as_str);
+        globs.of(cx, at, family).has(member)
+    };
     let mut reports = MergedReports::default();
     for (key, s) in cx.defined_functions() {
         for w in &s.unresolved_write_sites {
             for (r, &(contract, rule)) in strict.iter().enumerate() {
-                let hits: Vec<_> = (rule.targets.iter())
-                    .filter(|t| t.may_write_unresolved(&w.what))
+                let hits: Vec<_> = (rule.targets.iter().enumerate())
+                    .filter(|(k, t)| {
+                        t.may_write_unresolved(&w.what, |attr| family_has((contract, *k), t, attr))
+                    })
+                    .map(|(_, t)| t)
                     .collect();
                 let unlisted = match &w.what {
                     Unresolved::Receiver(attr) if hits.is_empty() => unlisted_by_key
                         .entry((r, w.kind == WriteKind::DictDirect, attr.as_str()))
-                        .or_insert_with(|| unlisted_key_classes(rule, named, w.kind, attr))
+                        .or_insert_with(|| {
+                            let mut has = |at, t: &ContractTarget| family_has(at, t, attr);
+                            unlisted_key_classes(rule, named, w.kind, attr, &mut has)
+                        })
                         .as_ref(),
                     _ => None,
                 };
@@ -217,17 +229,21 @@ pub(super) fn mut205(
 /// The classes of `rule`'s targets that the attribute or constant `__dict__` key `key`, written
 /// on an object of unknown class by a write of `kind`, would be a new member of
 /// (`unlisted-attributes`, `unlisted-dict-keys`): those the rule reports such a write on that do
-/// not list it ([`NamedMembers::lists`]), as `MUT201` judges a typed object. `None` when there
-/// is no such class.
+/// not list it ([`NamedMembers::lists_on_unknown`], `family_has` telling whether a target's
+/// class family has the key), as `MUT201` judges a typed object. `None` when there is no such
+/// class.
 fn unlisted_key_classes(
     rule: &OwnerRule,
     named: &NamedMembers<'_>,
     kind: WriteKind,
     key: &str,
+    family_has: &mut impl FnMut((usize, usize), &ContractTarget) -> bool,
 ) -> Option<FxHashSet<String>> {
     let classes: FxHashSet<String> = (rule.targets.iter())
         .flat_map(|t| &t.classes)
-        .filter(|c| rule.reports_unlisted(kind, c) && !named.lists(kind, c, key))
+        .filter(|c| {
+            rule.reports_unlisted(kind, c) && !named.lists_on_unknown(kind, c, key, family_has)
+        })
         .cloned()
         .collect();
     (!classes.is_empty()).then_some(classes)
@@ -499,24 +515,34 @@ pub(super) fn mut207(
 
 /// The member names of the class families of the glob targets of strict rules
 /// ([`ClassMembers::of_family`]), found the first time an access on an object of unknown class
-/// needs a target's, by rule and target.
-#[derive(Default)]
-pub(crate) struct GlobFamilies<'a> {
+/// needs a target's, by target (`K`: the rule and the target's place in it).
+pub(crate) struct GlobFamilies<'a, K = (usize, usize)> {
     members: Option<ClassMembers<'a>>,
-    families: FxHashMap<(usize, usize), FamilyMembers<'a>>,
+    families: FxHashMap<K, FamilyMembers<'a>>,
 }
 
-impl<'a> GlobFamilies<'a> {
+impl<K> Default for GlobFamilies<'_, K> {
+    fn default() -> Self {
+        Self {
+            members: None,
+            families: FxHashMap::default(),
+        }
+    }
+}
+
+impl<'a, K: std::hash::Hash + Eq> GlobFamilies<'a, K> {
     pub(crate) fn of<'f>(
         &mut self,
         cx: &CheckContext<'a>,
-        target: (usize, usize),
+        target: K,
         family: impl Iterator<Item = &'f str>,
     ) -> &FamilyMembers<'a> {
-        let members = self.members.get_or_insert_with(|| ClassMembers::new(cx));
+        let members = self
+            .members
+            .get_or_insert_with(|| ClassMembers::new(cx.index));
         self.families
             .entry(target)
-            .or_insert_with(|| members.of_family(cx, family))
+            .or_insert_with(|| members.of_family(cx.decls, family))
     }
 }
 

@@ -18,8 +18,8 @@ use crate::{
 };
 use heki_ast::Span;
 use heki_diagnostics::{
-    Certainty, ContractEntry, Diagnostic, OpenPremise, OpenRecord, ReadAccess, UnresolvedCall,
-    UnresolvedRead, UnresolvedSite, UnresolvedWrite,
+    Certainty, ContractEntry, Diagnostic, FoldKey, OpenPremise, OpenRecord, ReadAccess,
+    UnresolvedCall, UnresolvedRead, UnresolvedSite, UnresolvedWrite,
 };
 use heki_effect::guards::{loop_bit, per_item_bit};
 use heki_effect::resolver::{NoItems, PassedArgument};
@@ -36,7 +36,8 @@ use heki_ir::walk::ReadLog as _;
 use heki_ir::walk::{self, Answer, Budget, FnShape, JoinMap, Or, Sparse, fixpoint};
 use heki_ir::{BlockId, Carries, InstKind, IrFunction, ItemOrigin, ItemSource, Must, Progress};
 use heki_kb::{
-    EcosystemEntry, EnvironmentAccess, EnvironmentWrite, ExecEffectKind, Nondeterminism, WaitKind,
+    EcosystemEntry, EffectiveEcosystemKb, EnvironmentAccess, EnvironmentWrite, ExecEffectKind,
+    Nondeterminism, WaitKind,
 };
 use rustc_hash::{FxHashMap, FxHashSet};
 use std::borrow::Cow;
@@ -267,15 +268,12 @@ pub(crate) fn eff101_105(cx: &CheckContext<'_>, out: &mut Vec<Diagnostic>) {
                 }
                 _ => chain.last().into_iter().collect(),
             };
-            let fold_key = format!(
-                "{target}|{}|{}",
-                effect_name(r.effect),
-                blocking
-                    .iter()
-                    .map(|h| format!("{}:{}", h.path.display(), h.span.start))
-                    .collect::<Vec<_>>()
-                    .join(",")
-            );
+            let fold_key = FoldKey {
+                text: format!("{target}|{}", effect_name(r.effect)),
+                places: (blocking.iter())
+                    .map(|h| heki_ast::Place::new(&h.path, h.span))
+                    .collect(),
+            };
             let open_premises = if cx.open_premises && tier == Certainty::Heuristic {
                 boundary_open_premises(cx, r)
             } else {
@@ -293,7 +291,7 @@ pub(crate) fn eff101_105(cx: &CheckContext<'_>, out: &mut Vec<Diagnostic>) {
                 &chain,
             ) {
                 d.certainty = tier.at_most(d.certainty);
-                d.key_target = (d.target != r.root_cause).then_some(r.root_cause.clone());
+                d.key_target = (d.target != r.root_cause.as_str()).then_some(r.root_cause.clone());
                 d.fold_key = Some(fold_key);
                 d.open_records = open_premises.into_iter().map(OpenRecord::from).collect();
             }
@@ -311,7 +309,7 @@ pub const ROOT_CAUSE_GROUP_THRESHOLD: usize = 10;
 /// exact and the heuristic reports of a rule state different claims, so they never share a
 /// group.
 pub fn fold_root_causes(diags: &mut Vec<Diagnostic>) {
-    let mut groups: BTreeMap<(&str, &str, &str), Vec<usize>> = BTreeMap::new();
+    let mut groups: BTreeMap<(&str, &str, &FoldKey), Vec<usize>> = BTreeMap::new();
     for (i, d) in diags.iter().enumerate() {
         if let Some(group) = fold_group(d) {
             groups.entry(group).or_default().push(i);
@@ -333,22 +331,17 @@ pub fn fold_root_causes(diags: &mut Vec<Diagnostic>) {
     for (&i, &more) in &folded {
         let d = &mut diags[i];
         // An exact report's group shares the call each of its reports claims.
-        d.message = if d.rule_code == "EFF101" && d.certainty == Certainty::Exact {
+        let more = if d.rule_code == "EFF101" && d.certainty == Certainty::Exact {
             format!(
-                "{} (+{more} more async call sites that always run `{}`)",
-                d.message, d.target
+                " (+{more} more async call sites that always run `{}`)",
+                d.target.as_str()
             )
         } else if d.rule_code == "MUT111" {
-            format!(
-                "{} (+{more} more functions reading it after the same writes)",
-                d.message
-            )
+            format!(" (+{more} more functions reading it after the same writes)")
         } else {
-            format!(
-                "{} (+{more} more async call sites reaching the same blocking root cause)",
-                d.message
-            )
+            format!(" (+{more} more async call sites reaching the same blocking root cause)")
         };
+        d.message.push_str(&more);
     }
     *diags = std::mem::take(diags)
         .into_iter()
@@ -360,8 +353,8 @@ pub fn fold_root_causes(diags: &mut Vec<Diagnostic>) {
 
 /// The group output may fold `d` into ([`fold_root_causes`]): its rule, its certainty, and its
 /// [`Diagnostic::fold_key`].
-fn fold_group(d: &Diagnostic) -> Option<(&str, &'static str, &str)> {
-    let key = d.fold_key.as_deref()?;
+fn fold_group(d: &Diagnostic) -> Option<(&str, &'static str, &FoldKey)> {
+    let key = d.fold_key.as_ref()?;
     Some((&d.rule_code, d.certainty.word(), key))
 }
 
@@ -372,7 +365,7 @@ fn fold_group(d: &Diagnostic) -> Option<(&str, &'static str, &str)> {
 pub struct FoldedCount {
     /// The reports of no group, by rule code.
     single: BTreeMap<String, usize>,
-    groups: BTreeMap<(String, &'static str, String), usize>,
+    groups: BTreeMap<(String, &'static str, FoldKey), usize>,
 }
 
 impl FoldedCount {
@@ -381,7 +374,7 @@ impl FoldedCount {
         for d in reports {
             match fold_group(d) {
                 Some((rule, certainty, key)) => {
-                    let group = (rule.to_owned(), certainty, key.to_owned());
+                    let group = (rule.to_owned(), certainty, key.clone());
                     *count.groups.entry(group).or_default() += 1;
                 }
                 None => *count.single.entry(d.rule_code.clone()).or_default() += 1,
@@ -641,7 +634,7 @@ pub(crate) fn eff102_103(
                 )
                 .expect("the rule runs on the unit: it found no call otherwise");
             d.certainty = tier.at_most(d.certainty);
-            d.key_target = (d.target != root).then_some(root);
+            d.key_target = (d.target != root.as_str()).then_some(root);
             debug_assert!(
                 !cx.open_premises || tier == Certainty::Exact || !verdict.open.is_empty(),
                 "a heuristic {code} report records why it is not exact"
@@ -1396,10 +1389,11 @@ pub(crate) type ParsedBoundaries = Result<Arc<[ParsedBoundary]>, RuleConfigError
 struct Boundary<'r> {
     contract: Arc<BoundaryContract>,
     allowances: Arc<BoundaryAllowances>,
-    /// The names the class families of the glob read entries have, for reads on objects of
-    /// unknown class (`unresolved = "report"`), found once per entry, by boundary and entry
-    /// ([`Self::read_entries`]): one table for every boundary of the check.
-    globs: Rc<RefCell<GlobFamilies<'r>>>,
+    /// The names the class families of the glob read and write entries have, for accesses on
+    /// objects of unknown class (`unresolved = "report"`), found once per entry, by boundary,
+    /// list, and place ([`Self::read_entries`], [`Self::write_entries`]): one table for every
+    /// boundary of the check.
+    globs: Rc<RefCell<GlobFamilies<'r, EntryAt>>>,
     /// The boundaries holding each function, for every boundary of the check, and this one's
     /// place among them.
     scopes_held: Rc<ScopeIndex>,
@@ -1634,7 +1628,7 @@ impl<'r> Boundary<'r> {
     /// The contract with its allowing keys empty, marking nothing.
     fn new(
         contract: Arc<BoundaryContract>,
-        globs: Rc<RefCell<GlobFamilies<'r>>>,
+        globs: Rc<RefCell<GlobFamilies<'r, EntryAt>>>,
         (scopes_held, place): (Rc<ScopeIndex>, usize),
     ) -> Self {
         Self {
@@ -1875,19 +1869,54 @@ impl<'r> Boundary<'r> {
         targets.chain(universe)
     }
 
+    /// The entries the boundary judges writes by: the `write-targets` with `writes-targets`,
+    /// then the `write-universe`; each with its list and place.
+    fn write_entries(&self) -> impl Iterator<Item = ((&'static str, usize), &ContractTarget)> {
+        let targets = (self.write_targets.iter().enumerate())
+            .filter(|_| self.writes_targets)
+            .map(|(k, t)| (("write-targets", k), t));
+        let universe =
+            (self.write_universe.iter().enumerate()).map(|(k, t)| (("write-universe", k), t));
+        targets.chain(universe)
+    }
+
+    /// Whether the class family of the entry `t` at `place` has the member `attr` from project
+    /// code ([`GlobFamilies`]).
+    fn family_has(
+        &self,
+        cx: &CheckContext<'r>,
+        (place, t): ((&'static str, usize), &ContractTarget),
+        attr: &str,
+    ) -> bool {
+        let family = t.classes.iter().map(String::as_str);
+        (self.globs.borrow_mut())
+            .of(cx, (self.index, place), family)
+            .has(attr)
+    }
+
     /// The read entries a read of `attr` on an object of unknown class may be one of: a glob
     /// names only the names its class family has from project code
     /// ([`ContractTarget::matches_on_unknown`]).
     fn reads_on_unknown(&self, cx: &CheckContext<'r>, attr: &str) -> Vec<&ContractTarget> {
-        let mut globs = self.globs.borrow_mut();
-        (self.read_entries().enumerate())
-            .filter(|(k, (_, t))| {
-                t.matches_on_unknown(attr, || {
-                    let family = t.classes.iter().map(String::as_str);
-                    globs.of(cx, (self.index, *k), family).has(attr)
-                })
+        (self.read_entries())
+            .filter(|&entry| {
+                entry
+                    .1
+                    .matches_on_unknown(attr, || self.family_has(cx, entry, attr))
             })
-            .map(|(_, (_, t))| t)
+            .map(|(_, t)| t)
+            .collect()
+    }
+
+    /// The write entries a write heki cannot tie to a class may write
+    /// ([`ContractTarget::may_write_unresolved`]): on an object of unknown class, a glob names
+    /// only the names its class family has from project code.
+    fn writes_unresolved(&self, cx: &CheckContext<'r>, what: &Unresolved) -> Vec<&ContractTarget> {
+        (self.write_entries())
+            .filter(|&entry| {
+                (entry.1).may_write_unresolved(what, |attr| self.family_has(cx, entry, attr))
+            })
+            .map(|(_, t)| t)
             .collect()
     }
 
@@ -1942,34 +1971,14 @@ impl<'r> Boundary<'r> {
         allows
     }
 
-    /// How `reads-environment` forbids `access`, if it does: a call or a read the ecosystem
-    /// catalog tags as one of the environment, an import of a module not established to be the
-    /// project's, or an import probe with `import-probes = "report"`.
+    /// How `reads-environment` forbids `access`, if it does ([`reads_environment`]).
     fn forbids_environment(
         &self,
         cx: &CheckContext<'_>,
         access: &ExternalAccess,
     ) -> Option<EnvironmentUse> {
-        let tagged = |kind| {
-            cx.kb
-                .lookup(&access.name)
-                .and_then(EcosystemEntry::environment_access)
-                == Some(kind)
-        };
         self.reads_environment?;
-        match access.kind {
-            AccessKind::Call => (tagged(EnvironmentAccess::Call)
-                || tagged(EnvironmentAccess::Import) && !access.imports_project_module)
-                .then_some(EnvironmentUse::Call),
-            AccessKind::Read => tagged(EnvironmentAccess::Read).then_some(EnvironmentUse::Read),
-            AccessKind::ImportProbe => self.import_probes.then_some(EnvironmentUse::ImportProbe),
-            // The catalog tags no write, and a project module's names are no environment.
-            AccessKind::Write(_)
-            | AccessKind::NamespaceRead(_)
-            | AccessKind::OwnGlobalRead
-            | AccessKind::NamespaceWrite(_)
-            | AccessKind::ModuleRead(_) => None,
-        }
+        reads_environment(cx.kb, access, self.import_probes)
     }
 
     /// How `writes-environment` forbids `access`, if it does: a call of a function the
@@ -2023,6 +2032,10 @@ impl<'r> Boundary<'r> {
 /// [`Boundary::covered`].
 type CoverKey = (AllowList, String, Option<String>);
 
+/// An entry of a boundary by the boundary's place in the configuration, the entry's list, and
+/// its place there ([`Boundary::read_entries`], [`Boundary::write_entries`]).
+type EntryAt = (usize, (&'static str, usize));
+
 /// The allowances of a boundary ([`Boundary::allows_unresolved`]).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 enum AllowList {
@@ -2030,10 +2043,39 @@ enum AllowList {
     Reads,
 }
 
+/// How `access` reads the environment, as a boundary forbidding `reads-environment` forbids it:
+/// a call or a read the ecosystem catalog tags as one of the environment, an import of a module
+/// not established to be the project's, or, with `import_probes` (`import-probes = "report"`), an
+/// import probe.
+pub(crate) fn reads_environment(
+    kb: &EffectiveEcosystemKb,
+    access: &ExternalAccess,
+    import_probes: bool,
+) -> Option<EnvironmentUse> {
+    let tagged = |kind| {
+        kb.lookup(&access.name)
+            .and_then(EcosystemEntry::environment_access)
+            == Some(kind)
+    };
+    match access.kind {
+        AccessKind::Call => (tagged(EnvironmentAccess::Call)
+            || tagged(EnvironmentAccess::Import) && !access.imports_project_module)
+            .then_some(EnvironmentUse::Call),
+        AccessKind::Read => tagged(EnvironmentAccess::Read).then_some(EnvironmentUse::Read),
+        AccessKind::ImportProbe => import_probes.then_some(EnvironmentUse::ImportProbe),
+        // The catalog tags no write, and a project module's names are no environment.
+        AccessKind::Write(_)
+        | AccessKind::NamespaceRead(_)
+        | AccessKind::OwnGlobalRead
+        | AccessKind::NamespaceWrite(_)
+        | AccessKind::ModuleRead(_) => None,
+    }
+}
+
 /// What a forbidden access the ecosystem catalog tags (`reads-environment`,
 /// `writes-environment`, `nondeterminism`) does, as the report says it.
 #[derive(Clone, Copy)]
-enum EnvironmentUse {
+pub(crate) enum EnvironmentUse {
     Call,
     Read,
     ImportProbe,
@@ -2658,8 +2700,7 @@ struct Found {
     listed: BTreeMap<SiteId, Listed>,
 }
 
-/// A site a report lists, at `span` of `path`: its line and column are found when the report
-/// is emitted, with the lines of each file read once ([`listed_sites`]).
+/// A site a report lists, at `span` of `path`: its line and column are rendered with the report.
 struct Listed {
     path: std::path::PathBuf,
     span: Span,
@@ -2684,11 +2725,12 @@ enum ListedWhat {
     },
 }
 
-/// The sites `found` lists, ordered by place ([`Diagnostic::unresolved_sites`]).
-fn listed_sites(cx: &CheckContext<'_>, found: &Found) -> Vec<UnresolvedSite> {
-    let mut out: Vec<UnresolvedSite> = (found.listed.values())
+/// The sites `found` lists ([`Diagnostic::unresolved_sites`]), placed and ordered by place when
+/// their report is rendered.
+fn listed_sites(found: &Found) -> Vec<UnresolvedSite> {
+    (found.listed.values())
         .map(|l| {
-            let (line, column) = cx.line_col(&l.path, l.span.start);
+            let (line, column) = (0, 0);
             let (path, function) = (l.path.clone(), l.function.clone());
             match &l.what {
                 ListedWhat::Call {
@@ -2703,6 +2745,7 @@ fn listed_sites(cx: &CheckContext<'_>, found: &Found) -> Vec<UnresolvedSite> {
                     callee: callee.clone(),
                     reason: (*reason).to_owned(),
                     parameter: parameter.clone(),
+                    span: l.span,
                 }),
                 ListedWhat::Write { attribute, kind } => UnresolvedSite::Write(UnresolvedWrite {
                     path,
@@ -2711,6 +2754,7 @@ fn listed_sites(cx: &CheckContext<'_>, found: &Found) -> Vec<UnresolvedSite> {
                     function,
                     attribute: attribute.clone(),
                     kind: (*kind).to_owned(),
+                    span: l.span,
                 }),
                 ListedWhat::Read { attribute, kind } => UnresolvedSite::Read(UnresolvedRead {
                     path,
@@ -2720,12 +2764,11 @@ fn listed_sites(cx: &CheckContext<'_>, found: &Found) -> Vec<UnresolvedSite> {
                     attribute: attribute.clone(),
                     kind: (*kind).to_owned(),
                     access: ReadAccess::Read,
+                    span: l.span,
                 }),
             }
         })
-        .collect();
-    out.sort();
-    out
+        .collect()
 }
 
 /// Record `site` under `key`, keeping the first violation `first` builds; the record.
@@ -3224,7 +3267,7 @@ impl<'a> Reach<'a> {
             .into_iter()
             .flat_map(|s| &s.typed_field_write_sites);
         for w in writes {
-            if self.outside_root(i, w.span) {
+            if self.outside_root(i, w.place.span) {
                 continue;
             }
             let route = match self.handed(i, &w.construction) {
@@ -3450,9 +3493,12 @@ impl<'a> Reach<'a> {
         let buckets = self.write_buckets(cx, b, i, w, &b.allowances.allow_writes);
         let nodes = &self.nodes;
         for (bucket, entry) in buckets {
-            let found = note(&mut self.writes, bucket, (nodes[i].0.fqn(), w.span), || {
-                (chain(nodes), w.span, w.kind.describe())
-            });
+            let found = note(
+                &mut self.writes,
+                bucket,
+                (nodes[i].0.fqn(), w.place.span),
+                || (chain(nodes), w.place.span, w.kind.describe()),
+            );
             found.entry = found.entry.or(entry);
         }
     }
@@ -3503,7 +3549,7 @@ impl<'a> Reach<'a> {
 
     /// Judge the item writes keyed by a parameter ([`Self::keyed_writes`]) under each key the
     /// followed calls pass ([`Self::passed_keys`]), each reached through a route passing it.
-    fn judge_keyed_writes(&mut self, cx: &CheckContext<'_>, b: &Boundary<'_>) {
+    fn judge_keyed_writes<'c>(&mut self, cx: &CheckContext<'c>, b: &Boundary<'c>) {
         if self.keyed_writes.is_empty() && self.keyed_names.is_empty() {
             return;
         }
@@ -3535,10 +3581,10 @@ impl<'a> Reach<'a> {
     /// Judge the write `w` of node `i` under the name `name` a route `chain` passes it: a write
     /// of that attribute of the instance's class, or on an object of unknown class; one heki
     /// cannot tell stays a write under a name computed at run time.
-    fn judge_keyed_name(
+    fn judge_keyed_name<'c>(
         &mut self,
-        cx: &CheckContext<'_>,
-        b: &Boundary<'_>,
+        cx: &CheckContext<'c>,
+        b: &Boundary<'c>,
         i: usize,
         w: &UnresolvedWriteSite,
         name: Option<&str>,
@@ -3553,11 +3599,15 @@ impl<'a> Reach<'a> {
         };
         match what {
             Unresolved::Name(class) | Unresolved::Existing(class) if b.checks_writes() => {
+                let path = cx
+                    .index
+                    .file_of(&func)
+                    .expect("a node's function is summarized");
                 let site = TypedFieldWriteSite {
                     class_qualname: class.clone(),
                     attr: name.to_owned(),
                     kind: w.kind,
-                    span: w.span,
+                    place: heki_ast::Place::new(path, w.span),
                     obj_params: w.obj_params,
                     fresh: false,
                     key: None,
@@ -4080,10 +4130,10 @@ impl<'a> Reach<'a> {
     /// The writes the boundary cannot judge in node `i`'s own body (`unresolved = "report"`):
     /// those heki cannot tie to a class, of an attribute `write-targets` or `write-universe`
     /// names (`EffectSummary::unresolved_write_sites`, as `MUT205` reads them).
-    fn collect_unjudged_writes(
+    fn collect_unjudged_writes<'c>(
         &mut self,
-        cx: &CheckContext<'_>,
-        b: &Boundary<'_>,
+        cx: &CheckContext<'c>,
+        b: &Boundary<'c>,
         i: usize,
         func: &FuncKey,
     ) {
@@ -4113,13 +4163,13 @@ impl<'a> Reach<'a> {
 
     /// Judge the write `w` of node `i` heki cannot tie to a class ([`Self::unjudged`]), reached
     /// through `chain` when a route passing its name is known.
-    fn judge_unjudged_write(
+    fn judge_unjudged_write<'c>(
         &mut self,
-        cx: &CheckContext<'_>,
+        cx: &CheckContext<'c>,
         i: usize,
         func: &FuncKey,
         w: &UnresolvedWriteSite,
-        b: &Boundary<'_>,
+        b: &Boundary<'c>,
         chain: Option<&[CallHop]>,
     ) {
         let route = match self.handed(i, &w.construction) {
@@ -4130,11 +4180,7 @@ impl<'a> Reach<'a> {
         if b.allow_fresh && w.construction == Construction::Yes {
             return;
         }
-        let named: Vec<&ContractTarget> = (b.write_targets.iter())
-            .filter(|_| b.writes_targets)
-            .chain(&b.write_universe)
-            .filter(|t| t.may_write_unresolved(&w.what))
-            .collect();
+        let named = b.writes_unresolved(cx, &w.what);
         // A class's own initialization (constructing a fresh object) is not a write, as in
         // `collect_writes`, also through the helpers it hands `self` to. Which target the
         // write hits is not known, so the initialization of a class of any target it may hit
@@ -4489,7 +4535,7 @@ impl<'a> Reach<'a> {
                 &found.chain,
             ) {
                 d.sites = u32::try_from(found.sites.len()).unwrap_or(u32::MAX);
-                d.unresolved_sites = listed_sites(cx, found);
+                d.unresolved_sites = listed_sites(found);
                 of_boundary(d, entry);
             }
         };

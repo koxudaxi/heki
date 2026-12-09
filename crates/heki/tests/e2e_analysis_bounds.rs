@@ -2317,6 +2317,51 @@ fn phi_inputs_after_many_is_tests_find_their_sides_once_per_edge() {
     assert_eq!(lines, vec![2 + tests as u64 + 3 * tests as u64 + 1]);
 }
 
+/// A helper comparing its parameter with many literals (`if kind == "k1": n = 1`, then `"k2"`,
+/// and on) that waits only under the first comparison (`time.sleep`) and under the last
+/// (`urlopen`), called with a literal none of them equals: the comparisons past the atoms the
+/// guard facts track (`heki_effect::guards::ATOMS`) are no facts, so the call reaches a wait on a
+/// heuristic report. With fewer comparisons both are ruled out.
+#[test]
+fn comparisons_with_literals_past_the_tracked_atoms_decide_nothing() {
+    let source = |n: usize| {
+        let mut text =
+            "import time\nfrom urllib.request import urlopen\n\n\ndef pick(kind):\n    n = -1\n"
+                .to_owned();
+        text += "    if kind == \"k0\":\n        time.sleep(1)\n";
+        for i in 1..n - 1 {
+            text += &format!("    if kind == \"k{i}\":\n        n = {i}\n");
+        }
+        text += &format!("    if kind == \"k{}\":\n        urlopen(\"u\")\n", n - 1);
+        text + "    return n\n\n\nasync def other():\n    pick(\"z\")\n"
+    };
+    let shape = |n: usize| {
+        let p = Project::new(&format!("bounds_literal_comparisons_{n}"));
+        p.write("m.py", &source(n));
+        p
+    };
+    let reported = |found: Vec<Value>| -> Vec<(u64, String)> {
+        let mut out: Vec<(u64, String)> = (found.iter())
+            .filter(|d| d["rule_code"] == "EFF101")
+            .map(|d| {
+                (
+                    d["line"].as_u64().unwrap(),
+                    common::tiered_code(d).to_owned(),
+                )
+            })
+            .collect();
+        out.dedup();
+        out
+    };
+    assert_eq!(reported(check(&shape(8))), Vec::<(u64, String)>::new());
+    let n = 800;
+    let call = source(n).lines().count() as u64;
+    assert_eq!(
+        reported(check_linear(n, shape)),
+        [(call, "EFF101 [heuristic]".to_owned())]
+    );
+}
+
 /// A function returning the last of a long chain of conditional expressions, each choosing
 /// between a call of the previous value and the previous value itself
 /// (`x1000 = identity(x999) if flag else x999`): each phi is walked once and referred to by the
@@ -9844,7 +9889,8 @@ fn boundary_candidates_of_thousands_of_modules_are_one_pass_over_their_names() {
     let report = recommend(&p);
     assert_eq!(
         report["contracts_not_tried"],
-        json!([{"kind": "effect-boundaries", "tried": 32, "candidates": packages - 32}])
+        json!([{"kind": "effect-boundaries", "forbid": ["blocking"], "tried": 32,
+                "candidates": packages - 32}])
     );
     let first = &report["contracts"][0];
     assert_eq!(
@@ -9858,6 +9904,159 @@ fn boundary_candidates_of_thousands_of_modules_are_one_pass_over_their_names() {
             &json!(32),
             &json!(32 * (modules / packages + 1))
         )
+    );
+}
+
+/// Thousands of classes, each changed by a method a function of its module calls and read in
+/// another module, half of them called from a third module too: the `call-owners` candidates
+/// come from one pass over the calls, the classes called elsewhere get none, and the trial
+/// declares the methods of the first 32 classes, which are one block.
+#[test]
+fn call_owner_candidates_of_thousands_of_classes_are_one_pass_over_the_calls() {
+    let classes = 2_000;
+    let p = Project::new("bounds_recommend_call_owners");
+    let (mut models, mut views, mut api) = (Vec::new(), Vec::new(), Vec::new());
+    views.push("import app.models as m".to_owned());
+    api.push("import app.models as m".to_owned());
+    for i in 0..classes {
+        models.extend([
+            format!("class C{i}:"),
+            "    def __init__(self) -> None:".to_owned(),
+            "        self.items: list[int] = []".to_owned(),
+            String::new(),
+            "    def add(self, x: int) -> None:".to_owned(),
+            "        self.items.append(x)".to_owned(),
+            String::new(),
+            String::new(),
+            format!("def fill{i}(c: C{i}) -> None:"),
+            "    c.add(1)".to_owned(),
+            String::new(),
+            String::new(),
+        ]);
+        views.extend([
+            String::new(),
+            String::new(),
+            format!("def show{i}(c: m.C{i}) -> list[int]:"),
+            "    return c.items".to_owned(),
+        ]);
+        if i % 2 == 1 {
+            api.extend([
+                String::new(),
+                String::new(),
+                format!("def push{i}(c: m.C{i}) -> None:"),
+                "    c.add(2)".to_owned(),
+            ]);
+        }
+    }
+    p.write("app/__init__.py", "")
+        .write("app/models.py", &(models.join("\n") + "\n"))
+        .write("app/views.py", &(views.join("\n") + "\n"))
+        .write("app/api.py", &(api.join("\n") + "\n"));
+    let report = recommend(&p);
+    assert_eq!(
+        report["contracts_not_tried"],
+        json!([{"kind": "call-owners", "tried": 32, "candidates": classes / 2 - 32}])
+    );
+    let blocks: Vec<&Value> = (report["contracts"].as_array().unwrap().iter())
+        .filter(|c| c["kind"] == "call-owners")
+        .collect();
+    assert_eq!(blocks.len(), 1, "{report:#}");
+    assert_eq!(
+        (
+            &blocks[0]["candidates"],
+            &blocks[0]["entry"]["allowed-callers"]
+        ),
+        (&json!(32), &json!(["app.models:*"]))
+    );
+}
+
+/// A chain of `links` modules, each function calling the next module's, the last reading the
+/// environment: every function reaches the read.
+fn environment_read_below_a_module_chain(p: &Project, links: usize) {
+    p.write("app/__init__.py", "");
+    for i in 0..links {
+        let body = if i + 1 < links {
+            format!(
+                "from app.m{next} import f{next}\n\n\ndef f{i}(x):\n    return f{next}(x)\n",
+                next = i + 1
+            )
+        } else {
+            format!("import os\n\n\ndef f{i}(x):\n    return os.environ.get(x)\n")
+        };
+        p.write(&format!("app/m{i}.py"), &body);
+    }
+}
+
+/// Which functions reach a read of the environment is one walk over the calls, whatever the
+/// length of the chain to it: a boundary tried around each module would search the chain below
+/// it once per module. No module of the chain is proposed a wall.
+#[test]
+fn the_reach_of_environment_reads_is_one_walk_over_the_calls() {
+    let links = 2_000;
+    let p = Project::new("bounds_environment_read_below_a_chain");
+    environment_read_below_a_module_chain(&p, links);
+    let facts = recommend_facts(&p);
+    let modules = facts["census"]["modules"].as_array().unwrap();
+    let reading = (modules.iter())
+        .filter(|m| m["environment"].as_array().unwrap().len() == 1)
+        .count();
+    assert_eq!(reading, links);
+    let report = recommend(&p);
+    assert_eq!(report["contracts"], json!([]));
+    let note = format!(
+        "{links} function(s) in {links} module(s) read the environment, so no effect-boundaries \
+         contract forbidding reads-environment covers them: a wall over the whole package with a \
+         baseline would hold them"
+    );
+    assert!(
+        report["notes"].as_array().unwrap().contains(&json!(note)),
+        "{:#}",
+        report["notes"]
+    );
+}
+
+/// Thousands of synchronous modules in packages of fifty, whose functions call a long chain of
+/// helpers and read nothing of the environment, next to one module that does: the trial declares
+/// the first 32 scopes, each searching the chain, and they are one block. The walls against
+/// blocking calls take none of the places: no event loop runs this code.
+#[test]
+fn environment_walls_of_thousands_of_modules_are_one_pass_over_their_names() {
+    let (modules, packages, helpers) = (2_000, 40, 500);
+    let p = Project::new("bounds_recommend_environment_modules");
+    p.write("app/__init__.py", "").write(
+        "app/env.py",
+        "import os\n\n\ndef rate():\n    return os.environ.get(\"RATE\")\n",
+    );
+    let chain: String = (0..helpers)
+        .map(|i| {
+            let next = if i + 1 < helpers {
+                format!("h{}(x)", i + 1)
+            } else {
+                "x".to_owned()
+            };
+            format!("def h{i}(x):\n    return {next}\n\n\n")
+        })
+        .collect();
+    p.write("app/chain.py", &chain);
+    let body: String = (0..3)
+        .map(|j| format!("def f{j}(x):\n    return h0(x) + {j}\n\n\n"))
+        .collect();
+    let body = format!("from app.chain import h0\n\n\n{body}");
+    for i in 0..modules {
+        p.write(&format!("app/p{}/__init__.py", i % packages), "")
+            .write(&format!("app/p{}/m{i}.py", i % packages), &body);
+    }
+    let report = recommend(&p);
+    assert_eq!(
+        report["contracts_not_tried"],
+        json!([{"kind": "effect-boundaries", "forbid": ["reads-environment"], "tried": 32,
+                "candidates": packages + 1 - 32}])
+    );
+    let blocks = report["contracts"].as_array().unwrap();
+    assert_eq!(blocks.len(), 1, "{report:#}");
+    assert_eq!(
+        (&blocks[0]["candidates"], &blocks[0]["entry"]["forbid"]),
+        (&json!(32), &json!(["reads-environment"]))
     );
 }
 
@@ -10602,28 +10801,28 @@ fn dependency_groups_included_along_many_paths_are_read_once_each() {
 }
 
 /// The package `d`, named like the project, whose `__init__` starts a chain of modules each
-/// importing the next while it loads; the last imports a distribution of an extra and one of a
-/// development group. `IMP301` and `IMP302` selected.
+/// importing the next while it loads. The last imports a distribution of an extra. `IMP302`
+/// selected.
 fn dependency_chain(modules: usize) -> Project {
     let p = Project::new("bounds_dependency_chain");
     p.write(
         "pyproject.toml",
-        "[project]\nname = \"d\"\ndependencies = []\n\n[project.optional-dependencies]\nredis = [\"redis\"]\n\n[dependency-groups]\ntest = [\"pytest\"]\n\n[tool.heki.lint]\nselect = [\"IMP301\", \"IMP302\"]\n",
+        "[project]\nname = \"d\"\ndependencies = []\n\n[project.optional-dependencies]\nredis = [\"redis\"]\n\n[tool.heki.lint]\nselect = [\"IMP302\"]\n",
     );
     p.write("d/__init__.py", "import d.m0\n");
     for i in 0..modules {
         let next = if i + 1 < modules {
             format!("import d.m{}\n", i + 1)
         } else {
-            "import redis\nimport pytest\n".to_owned()
+            "import redis\n".to_owned()
         };
         p.write(&format!("d/m{i}.py"), &next);
     }
     p
 }
 
-/// What the base module loads is walked once for both rules: the import of the extra's
-/// distribution is reported with the whole chain from the package.
+/// What the base module loads is walked once: the import of the extra's distribution is
+/// reported with the whole chain from the package.
 #[test]
 fn what_a_long_chain_loads_from_the_package_is_walked_once() {
     let modules = 10_000;
@@ -10631,11 +10830,7 @@ fn what_a_long_chain_loads_from_the_package_is_walked_once() {
     let reports: Vec<String> = (diags.iter())
         .map(|d| format!("{} {}", d["path"].as_str().unwrap(), d["rule_code"]))
         .collect();
-    assert_eq!(
-        reports,
-        ["d/m9999.py \"IMP302\"", "d/m9999.py \"IMP301\""],
-        "{reports:#?}"
-    );
+    assert_eq!(reports, ["d/m9999.py \"IMP302\""], "{reports:#?}");
     let extra = (diags.iter()).find(|d| d["rule_code"] == "IMP302").unwrap();
     assert_eq!(extra["related"].as_array().unwrap().len(), modules);
     // One search over what the base module loads shows every import of the chain carries it.

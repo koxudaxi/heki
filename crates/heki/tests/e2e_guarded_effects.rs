@@ -1375,9 +1375,12 @@ fn deferred_lazy_initialization_keeps_its_drops() {
 /// connect()`, `conn = conn or connect()`, also a parameter's default), and a call only a
 /// first-iteration flag lets run (`if first: ...; first = False`, `if not seen:`), run once
 /// per run of the loop, as does a loop around both loops that keeps the variable, and a loop
-/// that also empties a container (only its own stores drop a local variable). A module
+/// that also empties a container (only its own stores drop a local variable), and a variable a
+/// nested function also sets (`nonlocal`) where it is called only outside the loop. A module
 /// global set the same way (`global _session`) is set once per process, for every caller.
-/// Reported: a variable reset in the loop (also by a handler), or set there to a value the
+/// Reported: a variable reset in the loop (also by a handler, by a call of a nested function
+/// setting it, also through another name or a helper, or by one handed on or not a plain
+/// function, which may run anywhere), or set there to a value the
 /// branch does not compute (`prev = row`, which may be `None`), a branch that does not always
 /// set it, a loop that starts it unset in each iteration, a flag set again in each iteration,
 /// a global the branch does not set, and a global the function also sets back to `None` before
@@ -1642,6 +1645,124 @@ def callers(urls):
         reset_before()  # EFF102
         reset_after()  # EFF102
         reset_sometimes(u)  # EFF102
+
+
+def cell_closed_after(urls):
+    s = None
+
+    def close():
+        nonlocal s
+        s = None
+
+    for u in urls:
+        if s is None:
+            s = requests.Session()
+        s.get(u)
+    close()
+
+
+def cell_closed_in_loop(urls):
+    s = None
+
+    def close():
+        nonlocal s
+        s = None
+
+    for u in urls:
+        if s is None:
+            s = requests.Session()  # EFF102
+        s.get(u)
+        close()
+
+
+def cell_close_handed_on(urls, on_error):
+    s = None
+
+    def close():
+        nonlocal s
+        s = None
+
+    on_error(close)
+    for u in urls:
+        if s is None:
+            s = requests.Session()  # EFF102
+        s.get(u)
+
+
+def cell_reset_in_loop(urls):
+    s = None
+
+    def close():
+        nonlocal s
+        s = None
+
+    for u in urls:
+        if s is None:
+            s = requests.Session()  # EFF102
+        s.get(u)
+        s = None
+    close()
+
+
+def cell_close_chosen(urls, quiet):
+    s = None
+
+    def close():
+        nonlocal s
+        s = None
+
+    done = close if quiet else print
+    for u in urls:
+        if s is None:
+            s = requests.Session()  # EFF102
+        s.get(u)
+        done()
+
+
+def cell_close_called_by_a_helper(urls):
+    s = None
+
+    def close():
+        nonlocal s
+        s = None
+
+    def fail():
+        close()
+
+    for u in urls:
+        if s is None:
+            s = requests.Session()  # EFF102
+        s.get(u)
+        fail()
+
+
+def cell_close_renamed(urls):
+    s = None
+
+    def close():
+        nonlocal s
+        s = None
+
+    stop = close
+    for u in urls:
+        if s is None:
+            s = requests.Session()
+        s.get(u)
+    stop()
+
+
+async def cell_closed_by_a_coroutine(urls):
+    s = None
+
+    async def close():
+        nonlocal s
+        s = None
+
+    for u in urls:
+        if s is None:
+            s = requests.Session()  # EFF102
+        s.get(u)
+    await close()
 "#;
 
 #[test]
@@ -1862,7 +1983,10 @@ fn futures_known_to_be_done_do_not_block() {
 // ======================================================================= constant arguments
 
 /// A helper whose request runs only under `if cache:`, called with every kind of constant,
-/// through defaults, unpacking, wrappers, and conditional definitions.
+/// through defaults, unpacking, wrappers, and conditional definitions. Helpers comparing their
+/// parameter with literals (`==`, `!=`, `in` or `not in` a display of literals, a `match`
+/// case) are decided by a string, number or `None` argument (`True == 1`, `2.0 == 2`). A float
+/// with a fraction or a value heki does not know decides nothing.
 const CONSTANTS: &str = r#"import sys
 from urllib.request import urlopen
 
@@ -2098,6 +2222,71 @@ def run(xs: list[str], flag: bool, opts: dict, more: list, v: object) -> None:
 async def handler(x: str) -> None:
     load(x, cache=False)
     load(x, cache=True)  # EFF101 [heuristic]
+
+
+def engine(selection="python") -> str:
+    if selection not in {"python", "rust", "auto"}:
+        raise ValueError(selection)
+    if selection == "python":
+        return selection
+    names()
+    return selection
+
+
+def by_code(code: int = 0) -> None:
+    if code != 2:
+        return
+    names()
+
+
+def by_kind(kind=None) -> None:
+    if kind in ("a", "b"):
+        names()
+
+
+def by_name(name="a") -> None:
+    if "a" == name:
+        return
+    names()
+
+
+def by_case(kind: str) -> None:
+    match kind:
+        case "fast":
+            return
+    names()
+
+
+def by_number(n=2.0) -> None:
+    if n in [1, 2]:
+        return
+    names()
+
+
+def run_equal(xs: list[str], kind: str) -> None:
+    for x in xs:
+        engine()
+        engine("python")
+        engine("rust")  # EFF102
+        engine(kind)  # EFF102
+        engine(None)
+        by_code(2)  # EFF102
+        by_code(3)
+        by_code(True)
+        by_code()
+        by_kind("a")  # EFF102
+        by_kind("c")
+        by_kind(1)
+        by_kind()
+        by_name()
+        by_name("b")  # EFF102
+        by_case("fast")
+        by_case("slow")  # EFF102
+        by_number()
+        by_number(True)
+        by_number(1.5)  # EFF102
+        by_number(3)  # EFF102
+        by_number(x)  # EFF102
 "#;
 
 /// The decided call one call below the loop: `check_load_dataset(name)` calls

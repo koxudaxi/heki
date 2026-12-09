@@ -204,11 +204,7 @@ impl ParsedFile {
     }
 
     pub fn unit(&self) -> ModuleUnit<'_> {
-        ModuleUnit {
-            input: self.input(),
-            source: &self.source,
-            lines: LineIndex::from_source(&self.source),
-        }
+        ModuleUnit::new(self.input(), &self.source)
     }
 }
 
@@ -1446,12 +1442,12 @@ impl FileError {
             qualname: String::new(),
             rule_code: name.to_owned(),
             rule_slug: name.to_owned(),
-            target: String::new(),
+            target: Default::default(),
             severity: Severity::Error,
             certainty: Certainty::Exact,
             consequence: None,
-            message,
-            help: Some(help.to_owned()),
+            message: message.into(),
+            help: Some(help.into()),
             evidence: None,
             blocker: None,
             related: Vec::new(),
@@ -1842,6 +1838,32 @@ impl Project {
         );
         self.env.catalogs.kb = ProjectEnv::catalog(&self.env.root, &cfg)?;
         Ok(std::mem::replace(&mut self.env.cfg, cfg))
+    }
+
+    /// The project with `src` set to `roots`, its files named as `heki check` names them under
+    /// that setting. Each file is parsed again: a module's name decides what its relative imports
+    /// name. A file that parsed parses again, as its text is the same.
+    pub fn with_src(self, roots: Vec<String>) -> Project {
+        let runtime = self.env.runtime;
+        let (mut sources, parses) = self.split_parses();
+        drop(parses);
+        sources.env.cfg.src = Some(roots);
+        sources.env.layout = ModuleLayout::detect(&sources.env.root, &sources.env.cfg);
+        let env = &sources.env;
+        let renamed: Vec<ProjectFile<()>> = (std::mem::take(&mut sources.files).into_iter())
+            .map(|f| ProjectFile::new(&f.path, f.rel, f.source, &env.layout, &env.cfg.test_files))
+            .collect();
+        sources.unread = (sources.errors.iter())
+            .map(|e| unread_module(&e.path, &env.root, &env.layout))
+            .collect();
+        let mut syntax = Vec::new();
+        let project = sources.map_files(|_| {
+            (par::each(renamed, |f| f.parse(runtime)).into_iter())
+                .filter_map(|parsed| parsed.map_err(|e| syntax.push(e)).ok())
+                .collect()
+        });
+        debug_assert!(syntax.is_empty(), "a file that parsed parses again");
+        project
     }
 
     /// The declarations of the project's files under its catalog: they stay those of the
@@ -2613,12 +2635,12 @@ impl SuppressionReport {
             qualname: qualname.to_owned(),
             rule_code: code.to_owned(),
             rule_slug: setting.to_owned(),
-            target,
+            target: target.into(),
             severity: Severity::Error,
             certainty: Certainty::Exact,
             consequence: None,
-            message,
-            help: Some(help),
+            message: message.into(),
+            help: Some(help.into()),
             evidence: None,
             blocker: None,
             related: Vec::new(),
@@ -2662,13 +2684,13 @@ pub(crate) fn exemption_without_reason(
         .filter(|(_, _, e)| e.requires_reason())
         .map(|(_, _, e)| e.name.as_str())
         .collect();
-    let functions = FunctionLines::of(unit.input.ir, &unit.lines);
+    let functions = FunctionLines::of(unit.input.ir, unit.placing_lines());
     for ((start, end), decorator) in reasonless {
         if !asking.contains(decorator) {
             continue;
         }
         let span = Span { start, end };
-        let line = unit.lines.line_col(start).0;
+        let line = unit.placing_lines().line_col(start).0;
         let report = SuppressionReport {
             code: EXEMPTION_WITHOUT_REASON,
             setting: suppression_settings::EXEMPT_DECORATORS,
@@ -2678,7 +2700,7 @@ pub(crate) fn exemption_without_reason(
             fix: None,
         };
         let qualname = functions.innermost(line);
-        out.push(report.at(&unit.input.path, &unit.lines, span, qualname));
+        out.push(report.at(&unit.input.path, unit.placing_lines(), span, qualname));
     }
 }
 

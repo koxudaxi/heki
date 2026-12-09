@@ -39,7 +39,7 @@ pub(crate) mod restore;
 /// them: raised whenever the header or a stored type changes. [`FORMATS`] lists every version
 /// with the layout of the types it stores, and a test fails until a changed layout comes with a
 /// new version.
-const FORMAT_VERSION: u32 = 7;
+const FORMAT_VERSION: u32 = 9;
 
 /// Every format version with the fingerprint of the serialized layout of the types it stores, one
 /// `<version> <fingerprint>` line each, the current one last.
@@ -270,6 +270,7 @@ struct Loaded<'a> {
     project_name: &'a Option<String>,
     workspaces: &'a [heki_env::WorkspaceMembers],
     declared: &'a Option<heki_env::Declared>,
+    build: &'a Option<heki_env::Build>,
     test_files: &'a heki_env::TestFiles,
 }
 
@@ -284,6 +285,7 @@ impl<'a> Loaded<'a> {
             project_name: &cfg.project_name,
             workspaces: &cfg.workspaces,
             declared: &cfg.declared,
+            build: &cfg.build,
             test_files: &cfg.test_files,
         }
     }
@@ -301,13 +303,14 @@ impl<'a> Loaded<'a> {
             project_name,
             workspaces,
             declared,
+            build,
             test_files,
         } = self;
         let mut key = Hashing::default();
         (src_places, sources).hash(&mut key);
         write!(
             key,
-            "{requires_python:?}|{project_name:?}|{workspaces:?}|{declared:?}|{:?}",
+            "{requires_python:?}|{project_name:?}|{workspaces:?}|{declared:?}|{build:?}|{:?}",
             test_files.settings()
         )
         .expect("hashing a text does not fail");
@@ -1673,6 +1676,10 @@ mod tests {
         tracer
             .trace_simple_type::<heki_diagnostics::ReadAccess>()
             .unwrap();
+        tracer
+            .trace_simple_type::<heki_ast::text::stored::StoredText>()
+            .unwrap();
+        tracer.trace_simple_type::<heki_ast::text::Piece>().unwrap();
         let registry = tracer.registry().unwrap();
         serde_json::to_string(&registry).unwrap()
     }
@@ -2059,6 +2066,7 @@ mod tests {
             project_name,
             workspaces,
             declared,
+            build,
             test_files,
         } = &loaded;
         read_back.src_places = src_places.to_vec();
@@ -2067,6 +2075,7 @@ mod tests {
         read_back.project_name = (*project_name).clone();
         read_back.workspaces = workspaces.to_vec();
         read_back.declared = (*declared).clone();
+        read_back.build = (*build).clone();
         read_back.test_files = (*test_files).clone();
         assert_eq!(
             read_back, cfg,

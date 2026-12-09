@@ -1188,12 +1188,18 @@ impl ContractTarget {
 
     /// Whether a write heki cannot tie to a class may write the target (`MUT205`, an effect
     /// boundary's `unresolved-writes`): an attribute named like it on an object of unknown
-    /// class, or an attribute named at run time on an instance of its class family or on any
-    /// object; an item changed on an object of unknown class, of an items target. Writing an
-    /// attribute never stores an item, and changing an item writes no attribute.
-    pub(crate) fn may_write_unresolved(&self, what: &Unresolved) -> bool {
+    /// class ([`Self::matches_on_unknown`], `family_has` telling whether the target's class
+    /// family has a member), an attribute named at run time on an instance of its class family
+    /// or on any object, or, for an items target, an item changed on an object of unknown
+    /// class. Writing an attribute never stores an item, and changing an item writes no
+    /// attribute.
+    pub(crate) fn may_write_unresolved(
+        &self,
+        what: &Unresolved,
+        family_has: impl FnOnce(&str) -> bool,
+    ) -> bool {
         match what {
-            Unresolved::Receiver(attr) => self.matches_attr(attr),
+            Unresolved::Receiver(attr) => self.matches_on_unknown(attr, || family_has(attr)),
             Unresolved::Name(class) | Unresolved::Existing(class) => {
                 !self.names_items() && self.classes.contains(class)
             }
@@ -1462,13 +1468,11 @@ impl MemberPattern {
 }
 
 /// One fact of the code that [`ClassMembers`] reads: a member name written on an instance of a
-/// class, or on an object of unknown class, or a class given names computed at run time.
+/// class, or a class given names computed at run time.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub enum MemberName<S> {
     /// An attribute or constant `__dict__` key written on an object typed with the class (fqn).
     Written(S, S),
-    /// An attribute written on an object heki cannot type.
-    OnUnknown(S),
     /// A class (fqn) the code writes names computed at run time on.
     Computed(S),
 }
@@ -1477,7 +1481,6 @@ impl MemberName<&str> {
     pub fn into_owned(self) -> MemberName<String> {
         match self {
             Self::Written(class, attr) => MemberName::Written(class.to_owned(), attr.to_owned()),
-            Self::OnUnknown(attr) => MemberName::OnUnknown(attr.to_owned()),
             Self::Computed(class) => MemberName::Computed(class.to_owned()),
         }
     }
@@ -1487,7 +1490,6 @@ impl MemberName<String> {
     pub fn as_str(&self) -> MemberName<&str> {
         match self {
             Self::Written(class, attr) => MemberName::Written(class, attr),
-            Self::OnUnknown(attr) => MemberName::OnUnknown(attr),
             Self::Computed(class) => MemberName::Computed(class),
         }
     }
@@ -1511,15 +1513,14 @@ pub fn class_member_names(index: &ProjectIndex) -> BTreeSet<MemberName<&str>> {
             }
             for w in &s.unresolved_write_sites {
                 match &w.what {
-                    Unresolved::Receiver(attr) => {
-                        out.insert(MemberName::OnUnknown(attr.as_str()));
-                    }
                     Unresolved::Name(class) => {
                         out.insert(MemberName::Computed(class.as_str()));
                     }
-                    // A name the instance has already adds none, an item and a module's name are
-                    // no member.
-                    Unresolved::Existing(_)
+                    // A name written on an object of unknown class is no class's
+                    // ([`ClassMembers`]), a name the instance has already adds none, and an item
+                    // and a module's name are no member.
+                    Unresolved::Receiver(_)
+                    | Unresolved::Existing(_)
                     | Unresolved::Anything
                     | Unresolved::Items(_)
                     | Unresolved::Module(_)
@@ -1531,13 +1532,16 @@ pub fn class_member_names(index: &ProjectIndex) -> BTreeSet<MemberName<&str>> {
     out
 }
 
-/// Whether a `read-owners` or `call-owners` contract of `config` reports what it cannot judge
-/// (`unresolved = "report"`) and has a glob target: its matches on objects of unknown class read
-/// [`ClassMembers`].
+/// Whether a contract of `config` reports what it cannot judge (`unresolved = "report"`) and has
+/// a glob target or entry: its matches on objects of unknown class read [`ClassMembers`].
 pub fn reads_class_members(config: &HekiConfig) -> bool {
     fn strict_glob<'t>(unresolved: Option<&str>, mut texts: impl Iterator<Item = &'t str>) -> bool {
         unresolved == Some("report") && texts.any(has_glob_syntax)
     }
+    let writes = |r: &'_ heki_env::WriteOwnerRule| {
+        let texts = r.targets.iter().map(AttributeEntry::member_text);
+        strict_glob(r.unresolved.as_deref(), texts)
+    };
     let reads = |r: &'_ heki_env::ReadOwnerRule| {
         let texts = r.targets.iter().map(AttributeEntry::member_text);
         strict_glob(r.unresolved.as_deref(), texts)
@@ -1548,41 +1552,50 @@ pub fn reads_class_members(config: &HekiConfig) -> bool {
             r.targets.iter().map(summary_call_target),
         )
     };
-    config.read_owners.iter().any(reads) || config.call_owners.iter().any(calls)
+    let boundaries = |b: &'_ heki_env::EffectBoundaryRule| {
+        let entries = [
+            &b.read_targets,
+            &b.read_universe,
+            &b.write_targets,
+            &b.write_universe,
+        ];
+        strict_glob(
+            b.unresolved.as_deref(),
+            entries.into_iter().flatten().map(String::as_str),
+        )
+    };
+    config.write_owners.iter().any(writes)
+        || config.read_owners.iter().any(reads)
+        || config.call_owners.iter().any(calls)
+        || config.effect_boundaries.iter().any(boundaries)
 }
 
 /// The member names project code gives the instances of project classes, which a glob target
 /// matches on an object of unknown class ([`MemberPattern::matches_on_unknown`]): the names a
 /// class declares ([`ProjectDecls::declared_names`]) and those the code writes on objects typed
 /// with it, its project bases' too. A class whose module stores names heki cannot tell, or on
-/// whose instances the code writes names computed at run time, may have any member; a name
-/// written on an object of unknown class may be any class's. A name computed at run time and
-/// written on an object of unknown class is not counted: it would let every glob match every
-/// name (`MUT205` reports that write).
+/// whose instances the code writes names computed at run time, may have any member. A name
+/// written on an object of unknown class, named or computed at run time, gives no class a
+/// member: the object may be one no project class makes (a mock, a fake, another library's
+/// object).
 pub(crate) struct ClassMembers<'a> {
     /// The attributes and constant `__dict__` keys the code writes on objects typed with each
     /// class (fqn).
     written: FxHashMap<&'a str, FxHashSet<&'a str>>,
-    /// The attributes the code writes on objects heki cannot type.
-    on_unknown: FxHashSet<&'a str>,
     /// The classes (fqn) the code writes names computed at run time on.
     computed: FxHashSet<&'a str>,
 }
 
 impl<'a> ClassMembers<'a> {
-    pub(crate) fn new(cx: &CheckContext<'a>) -> Self {
+    pub(crate) fn new(index: &'a ProjectIndex) -> Self {
         let mut out = Self {
             written: FxHashMap::default(),
-            on_unknown: FxHashSet::default(),
             computed: FxHashSet::default(),
         };
-        for name in class_member_names(cx.index) {
+        for name in class_member_names(index) {
             match name {
                 MemberName::Written(class, attr) => {
                     (out.written.entry(class).or_default()).insert(attr);
-                }
-                MemberName::OnUnknown(attr) => {
-                    out.on_unknown.insert(attr);
                 }
                 MemberName::Computed(class) => {
                     out.computed.insert(class);
@@ -1593,31 +1606,38 @@ impl<'a> ClassMembers<'a> {
     }
 
     /// The names the classes of `family` (fqn) have from project code.
-    pub(crate) fn of_family<'f>(
+    pub(crate) fn of_family<'d, 'f>(
         &self,
-        cx: &CheckContext<'a>,
+        decls: &'d ProjectDecls,
         family: impl Iterator<Item = &'f str>,
-    ) -> FamilyMembers<'a> {
-        let mut family = family.peekable();
-        // A name written on an object of unknown class may be a member of any class, but a
-        // family without classes has no members.
-        let mut names = match family.peek() {
-            Some(_) => self.on_unknown.clone(),
-            None => FxHashSet::default(),
-        };
+    ) -> FamilyMembers<'d>
+    where
+        'a: 'd,
+    {
+        let mut names = FxHashSet::default();
         let mut any = false;
         let mut seen: FxHashSet<String> = FxHashSet::default();
         for class in family {
-            for c in std::iter::once(class.to_owned()).chain(cx.decls.ancestors_of(class)) {
+            for c in std::iter::once(class.to_owned()).chain(decls.ancestors_of(class)) {
                 if !seen.insert(c.clone()) {
                     continue;
                 }
-                any |= self.computed.contains(c.as_str()) || cx.decls.adds_unnamed_attrs(&c);
-                names.extend(cx.decls.declared_names(&c));
-                names.extend(self.written.get(c.as_str()).into_iter().flatten().copied());
+                any |= self.computed.contains(c.as_str()) || decls.adds_unnamed_attrs(&c);
+                names.extend(self.own_names(decls, &c));
             }
         }
         FamilyMembers { names, any }
+    }
+
+    /// The names the project class `class` (fqn) has itself, not from a base: those it declares
+    /// and those the code writes on objects typed with it.
+    pub(crate) fn own_names<'d>(&self, decls: &'d ProjectDecls, class: &str) -> Vec<&'d str>
+    where
+        'a: 'd,
+    {
+        let mut names = decls.declared_names(class);
+        names.extend(self.written.get(class).into_iter().flatten().copied());
+        names
     }
 }
 
@@ -1629,13 +1649,24 @@ pub(crate) struct FamilyMembers<'a> {
     any: bool,
 }
 
-impl FamilyMembers<'_> {
+impl<'a> FamilyMembers<'a> {
     /// Whether the family may have the member `attr`, as written in its class or as the class
     /// holds it (`_Parser__run`).
     pub(crate) fn has(&self, attr: &str) -> bool {
         self.any
             || self.names.contains(attr)
             || mangling::unmangled(attr).any(|(_, written)| self.names.contains(written))
+    }
+
+    /// Whether some class of the family may have any member: a glob target on it matches every
+    /// name of its form on an object of unknown class.
+    pub(crate) fn is_open(&self) -> bool {
+        self.any
+    }
+
+    /// The names the family has from project code, its classes' bases' included.
+    pub(crate) fn names(&self) -> impl Iterator<Item = &'a str> + '_ {
+        self.names.iter().copied()
     }
 }
 
@@ -4311,7 +4342,7 @@ fn write_of(site: &TypedFieldWriteSite) -> WriteOf<'_> {
     (
         &site.attr,
         site.kind,
-        site.span,
+        site.place.span,
         &site.via_chain,
         site.obj_params,
     )
@@ -4557,6 +4588,9 @@ impl OwnerRule {
     }
 }
 
+/// A target with the place of its contract in the configuration and its place there.
+type PlacedTarget<'r> = ((usize, usize), &'r ContractTarget);
+
 /// The attributes and `__dict__` keys the `write-owners` contracts name, by class
 /// (`unlisted-attributes`, `unlisted-dict-keys`): a target names the members its attribute
 /// pattern matches (an entry target its container) on every class of its family, whichever
@@ -4564,23 +4598,25 @@ impl OwnerRule {
 /// other contract, whose own allowance does not cover it. A contract that only forbids writers
 /// (`forbidden-writers` without `allowed-writers`) judges no other writer, so it names no member.
 struct NamedMembers<'r> {
-    /// The targets covering each class (fqn); empty when no contract reports unlisted members.
-    by_class: FxHashMap<&'r str, Vec<&'r ContractTarget>>,
+    /// The targets covering each class (fqn). Empty when no contract reports unlisted members.
+    by_class: FxHashMap<&'r str, Vec<PlacedTarget<'r>>>,
     decls: &'r ProjectDecls,
     kb: &'r EffectiveEcosystemKb,
 }
 
 impl<'r> NamedMembers<'r> {
     fn new(rules: &'r [OwnerRule], decls: &'r ProjectDecls, kb: &'r EffectiveEcosystemKb) -> Self {
-        let mut by_class: FxHashMap<&str, Vec<&ContractTarget>> = FxHashMap::default();
+        let mut by_class: FxHashMap<&str, Vec<_>> = FxHashMap::default();
         if rules
             .iter()
             .any(|r| r.report_unlisted_keys || r.report_unlisted_attrs)
         {
-            let listing = rules.iter().filter(|r| !r.allowance.only_forbids());
-            for target in listing.flat_map(|r| &r.targets) {
-                for class in &target.classes {
-                    by_class.entry(class).or_default().push(target);
+            let listing = (rules.iter().enumerate()).filter(|(_, r)| !r.allowance.only_forbids());
+            for (contract, rule) in listing {
+                for (place, target) in rule.targets.iter().enumerate() {
+                    for class in &target.classes {
+                        (by_class.entry(class).or_default()).push(((contract, place), target));
+                    }
                 }
             }
         }
@@ -4591,11 +4627,14 @@ impl<'r> NamedMembers<'r> {
         }
     }
 
+    /// The targets covering `class`.
+    fn targets_of(&self, class: &str) -> impl Iterator<Item = &PlacedTarget<'r>> {
+        self.by_class.get(class).into_iter().flatten()
+    }
+
     /// Whether a target covering `class` names the attribute or `__dict__` key `member`.
     fn names(&self, class: &str, member: &str) -> bool {
-        self.by_class
-            .get(class)
-            .is_some_and(|targets| targets.iter().any(|t| t.matches_attr(member)))
+        self.targets_of(class).any(|(_, t)| t.matches_attr(member))
     }
 
     /// Whether the attribute `attr` of `class` is no unlisted attribute: a target covering the
@@ -4614,6 +4653,22 @@ impl<'r> NamedMembers<'r> {
         } else {
             self.lists_attr(class, member)
         }
+    }
+
+    /// [`Self::lists`] for a write on an object of unknown class, which may be of `class`: a
+    /// glob target names there only the members its class family has
+    /// ([`ContractTarget::matches_on_unknown`]; `family_has`, by the place of the target's
+    /// contract and its place there), as it does for the write itself.
+    fn lists_on_unknown(
+        &self,
+        kind: WriteKind,
+        class: &str,
+        member: &str,
+        family_has: &mut impl FnMut((usize, usize), &ContractTarget) -> bool,
+    ) -> bool {
+        let named = (self.targets_of(class))
+            .any(|&(at, t)| t.matches_on_unknown(member, || family_has(at, t)));
+        named || kind != WriteKind::DictDirect && self.decls.base_declares(class, member, self.kb)
     }
 }
 
@@ -4830,7 +4885,7 @@ fn universe_initializer_write<'c>(
         && initializes_itself(cx, owner, universe, site.obj_params)
         && !named.lists_attr(&site.class_qualname, &site.attr)
     {
-        let at = (unit.input.path.as_path(), owner, site.span);
+        let at = (unit.input.path.as_path(), owner, site.place.span);
         let how = "in its own initializer";
         add_universe_declaration(
             cx,
@@ -5296,7 +5351,7 @@ pub(crate) fn mut201(
                 FxHashMap::default()
             };
             for site in &s.typed_field_write_sites {
-                let span = site.via_chain.first().map_or(site.span, |h| h.span);
+                let span = site.via_chain.first().map_or(site.place.span, |h| h.span);
                 let owner = cx.index.owner_at(key, span);
                 let declared = universe_initializer_write(
                     cx,
@@ -5471,7 +5526,7 @@ pub(crate) fn mut201(
                             &judged,
                             span,
                             (r, name),
-                            (writer, site.span),
+                            (writer, site.place.span),
                             rule.note.as_deref().or(hold.as_deref()),
                             || {
                                 let via = site
