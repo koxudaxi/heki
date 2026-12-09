@@ -1398,9 +1398,10 @@ def _project_table(name, build=None):
 
 # The ways `imp102` strips each premise of its claim. Each makes the premise false: the import
 # of the module named first completes (an import system table, a binding, a handler, or a load
-# heki does not follow), except for "Installed names", whose run under heki's names still fails:
-# that premise says whether a run names the modules as heki does, which no run under heki's
-# names shows.
+# heki does not follow), except for "Installed names" and "Spelled names", whose run under
+# heki's names still fails: those premises say whether a run names the modules as heki does,
+# which no run under heki's names shows. "Installed names" is stripped in a distribution,
+# "Spelled names" in an application (a project without packaging metadata).
 IMP102_WAYS = {
     "Chain": ["in-function", "on-branch", "failing-in-function"],
     "Not loaded before": ["package-branch"],
@@ -1410,14 +1411,19 @@ IMP102_WAYS = {
     "Not bound elsewhere": ["attribute", "setattr"],
     "Nothing else loads the cycle": ["unseen", "unseen-handled", "loader-function"],
     "Installed names": ["example-tree", "unnamed"],
+    "Spelled names": ["relative-only", "test-module", "short-name", "second-directory"],
     "No dynamic loading": ["sys-modules", "sys-modules-update"],
 }
 
 
 def _hop(rng, pkg, target, relative, absolute_only=False):
     """An import of the module `target` of the package `pkg` that loads it: its helper, the
-    module, or the module from its package, by an absolute or a relative name."""
+    module, or the module from its package, by an absolute or a relative name. With `relative`
+    None, by a relative name only (an `import` statement has none, so it imports the helper)."""
     form = "from-name" if absolute_only else rng.choice(["from-name", "import", "from-package"])
+    if relative is None:
+        relative = True
+        form = "from-name" if form == "import" else form
     if form == "import":
         return f"import {pkg}.{target}"
     if form == "from-package":
@@ -1429,7 +1435,8 @@ def imp102(rng, strip):
     """A ring of two or three modules of a package, each importing the next while it loads:
     importing the first one first fails where the last one imports the first one's helper, which
     it has not bound yet. The others bind their helper before their import, so importing them
-    first completes."""
+    first completes. The project is a distribution, or an application without packaging
+    metadata, whose own absolute imports name the package."""
     way = rng.choice(IMP102_WAYS[strip]) if strip else None
     size = rng.choice([2, 3])
     names = [f"m{i}" for i in range(size)]
@@ -1437,21 +1444,39 @@ def imp102(rng, strip):
     pkg = rng.choice(["app", "app", "app.core"])
     src = "src" if rng.random() < 0.3 else ""
     project = "app"
+    application = strip == "Spelled names" or (strip != "Installed names" and rng.random() < 0.4)
     if way == "example-tree":
         pkg, src = "examples.demo", ""
     elif way == "unnamed":
         project, src = "toolkit", ""
+    elif way == "test-module":
+        pkg = "tests"
+    elif way == "second-directory":
+        pkg = "lib.app"
+    if application:
+        src = ""
     base = "/".join(filter(None, [src, *pkg.split(".")]))
-    files = {"pyproject.toml": _project_table(project, ("setuptools>=61", "setuptools.build_meta") if rng.random() < 0.5 else None)}
+    files = {}
+    if not application:
+        files["pyproject.toml"] = _project_table(project, ("setuptools>=61", "setuptools.build_meta") if rng.random() < 0.5 else None)
     for depth in range(1, len(pkg.split(".")) + 1):
         package = "/".join(filter(None, [src, *pkg.split(".")[:depth]]))
         files[f"{package}/__init__.py"] = ""
     init = f"{base}/__init__.py"
     relative = {name: rng.random() < 0.3 for name in names}
+    if way == "relative-only":
+        # No import of the project names the package: every import of the ring is relative
+        # (`None`: never `import pkg.m`), and no script imports it.
+        relative = dict.fromkeys(names, None)
+    elif application and rng.random() < 0.5:
+        # A script at the root names the package, whatever the ring spells.
+        files["main.py"] = _module([f"from {pkg} import {head}"])
+    elif application and all(relative.values()):
+        relative[last] = False
     # The import the first module is paused at: absolute in a package `__init__.py`, whose
     # relative names are its own.
     paused = _hop(rng, pkg, names[1], relative[head] and way != "submodule", absolute_only=way == "submodule")
-    failing = f"from {'.' if relative[last] else pkg + '.'}{head} import helper_{head}"
+    failing = f"from {'.' if relative[last] is not False else pkg + '.'}{head} import helper_{head}"
     helper = [f"def helper_{head}():", "    return 0"]
     head_chunks = []
     imports = []
@@ -1533,7 +1558,14 @@ def imp102(rng, strip):
         init_chunks = [["import sys", "import types"], [stand_in, f"_stand_in.helper_{names[1]} = len", store]]
     if init_chunks:
         files[init] = _module(*init_chunks)
-    fails = strip in (None, "Installed names")
+    if way == "short-name":
+        # A script in the package importing a module of the ring by its short name, which
+        # works when it runs from its own directory, and gives the file a second name.
+        files[f"{base}/run.py"] = _module([f"import {names[1]}"])
+    elif way == "second-directory":
+        # A tool naming the package from the directory holding it.
+        files["tools/report.py"] = _module([f"from app.{head} import helper_{head}"])
+    fails = strip in (None, "Installed names", "Spelled names")
     fails_at = [f"{base}/{last}.py", _line_of(last_text, statement)] if fails else None
     return ImportProgram(files, f"{pkg}.{head}", roots=[src], fails_at=fails_at)
 

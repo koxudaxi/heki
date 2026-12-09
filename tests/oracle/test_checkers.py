@@ -1230,9 +1230,9 @@ class ImportPrograms(unittest.TestCase):
                 run = program.run()
                 # The base program fails at an import of its own files. A stripped one completes,
                 # unless its premise is no property of the run.
-                if strip is None:
+                if strip in (None, "Installed names", "Spelled names"):
                     self.assertTrue(run["fails_at"], (rule, way))
-                elif strip != "Installed names":
+                else:
                     self.assertIsNone(run["fails_at"], (rule, strip, way))
 
     def test_the_import_rules_join_a_run_only_when_named(self):
