@@ -12,6 +12,7 @@
 
 use crate::{CheckContext, RuleConfigError};
 use heki_ast::Span;
+use heki_ast::text;
 use heki_diagnostics::Diagnostic;
 use heki_effect::order_flow::{
     AttrRef, Carried, OrderEnd, OrderOrigin, OrderSource, Resolver, TakeKind, is_builtin_exception,
@@ -64,8 +65,8 @@ pub(crate) fn run(cx: &CheckContext<'_>, out: &mut Vec<Diagnostic>) -> Result<()
             // An attribute keeps an order taken where the value stored is built: a pick, or what
             // a call returns (which may be one element of the set, the first a loop finds), is
             // not kept.
-            let Some(origin) = (carries.origin.as_ref())
-                .filter(|o| o.via.is_empty() && o.take.how != TakeKind::Picked)
+            let Some(origin) =
+                (carries.origin.as_ref()).filter(|o| o.via.is_empty() && o.how != TakeKind::Picked)
             else {
                 continue;
             };
@@ -149,7 +150,7 @@ pub(crate) fn run(cx: &CheckContext<'_>, out: &mut Vec<Diagnostic>) -> Result<()
             // A progress line, one per element the loop works on, is left out for an order
             // taken in the same function and for a directory listing: it logs the work, it is
             // not a listing of the collection.
-            let progress_quiet = taken_here || origin.take.how == TakeKind::Listed;
+            let progress_quiet = taken_here || origin.how == TakeKind::Listed;
             let chain = (flow.ends.iter())
                 .filter(|end| {
                     !taken_here
@@ -219,15 +220,8 @@ fn report(cx: &CheckContext<'_>, found: &Found<'_>, out: &mut Vec<Diagnostic>) {
     let output = chain
         .last()
         .expect("an output chain ends at the output call");
-    let origin_path = cx
-        .index
-        .file_of(&origin.function)
-        .unwrap_or(path)
-        .to_path_buf();
-    let origin_line = cx
-        .related_at(&origin_path, origin.take.span, String::new())
-        .line;
-    let output_line = cx.related_at(&output.path, output.span, String::new()).line;
+    let origin_line = cx.line(&origin.at.path, origin.at.span);
+    let output_line = cx.line(&output.path, output.span);
     let written = match output.callee.strip_prefix("builtins.") {
         Some(class) if is_builtin_exception(&output.callee) => {
             format!("the message of a raised `{class}`")
@@ -243,7 +237,7 @@ fn report(cx: &CheckContext<'_>, found: &Found<'_>, out: &mut Vec<Diagnostic>) {
         _ => String::new(),
     };
     // A sort on the way whose key may tie two elements keeps the order of the ties.
-    let why = match origin.take.ties.as_deref() {
+    let why = match origin.ties.as_deref() {
         Some(key) => format!(
             "ties of {} keep {}, and {}",
             if key.is_empty() {
@@ -251,10 +245,10 @@ fn report(cx: &CheckContext<'_>, found: &Found<'_>, out: &mut Vec<Diagnostic>) {
             } else {
                 format!("`{key}`")
             },
-            origin.take.how.owner(),
-            origin.take.how.varies()
+            origin.how.owner(),
+            origin.how.varies()
         ),
-        None => origin.take.how.varies().to_owned(),
+        None => origin.how.varies().to_owned(),
     };
     let kept = store.map_or(",".to_owned(), |(_, attr)| {
         format!(", kept in `{}`,", attr.shown())
@@ -265,16 +259,25 @@ fn report(cx: &CheckContext<'_>, found: &Found<'_>, out: &mut Vec<Diagnostic>) {
             path,
             at,
             &key.qualname,
-            format!(
-                "{}:{}->{}",
-                origin.function.qualname, origin_line, output.callee
-            ),
-            format!(
-                "the order of {}, taken by {} at line {origin_line} in `{}`{kept} reaches {written} (line {output_line}){through}: {why}",
-                origin.take.how.subject(),
-                origin.take.how.describe(),
-                origin.function.qualname,
-            ),
+            text![
+                format!("{}:", origin.function.qualname),
+                origin_line.clone(),
+                format!("->{}", output.callee)
+            ],
+            text![
+                format!(
+                    "the order of {}, taken by {} at line ",
+                    origin.how.subject(),
+                    origin.how.describe()
+                ),
+                origin_line,
+                format!(
+                    " in `{}`{kept} reaches {written} (line ",
+                    origin.function.qualname
+                ),
+                output_line,
+                format!("){through}: {why}")
+            ],
             Some(
                 "sort the elements before they reach the output, with no key or a key that tells every pair apart (`sorted(names, key=lambda n: (n.lower(), n))`), or have the writer sort them (`sort_keys=True`)".to_owned(),
             ),
@@ -284,12 +287,12 @@ fn report(cx: &CheckContext<'_>, found: &Found<'_>, out: &mut Vec<Diagnostic>) {
         return;
     };
     let mut related = vec![cx.related_at(
-        &origin_path,
-        origin.take.span,
+        &origin.at.path,
+        origin.at.span,
         format!(
             "`{}` takes the order of {} here",
             origin.function.qualname,
-            match origin.take.how {
+            match origin.how {
                 TakeKind::Listed => "a directory listing",
                 _ => "a set",
             }

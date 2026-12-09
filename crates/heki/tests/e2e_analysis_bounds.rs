@@ -2317,6 +2317,51 @@ fn phi_inputs_after_many_is_tests_find_their_sides_once_per_edge() {
     assert_eq!(lines, vec![2 + tests as u64 + 3 * tests as u64 + 1]);
 }
 
+/// A helper comparing its parameter with many literals (`if kind == "k1": n = 1`, then `"k2"`,
+/// and on) that waits only under the first comparison (`time.sleep`) and under the last
+/// (`urlopen`), called with a literal none of them equals: the comparisons past the atoms the
+/// guard facts track (`heki_effect::guards::ATOMS`) are no facts, so the call reaches a wait on a
+/// heuristic report. With fewer comparisons both are ruled out.
+#[test]
+fn comparisons_with_literals_past_the_tracked_atoms_decide_nothing() {
+    let source = |n: usize| {
+        let mut text =
+            "import time\nfrom urllib.request import urlopen\n\n\ndef pick(kind):\n    n = -1\n"
+                .to_owned();
+        text += "    if kind == \"k0\":\n        time.sleep(1)\n";
+        for i in 1..n - 1 {
+            text += &format!("    if kind == \"k{i}\":\n        n = {i}\n");
+        }
+        text += &format!("    if kind == \"k{}\":\n        urlopen(\"u\")\n", n - 1);
+        text + "    return n\n\n\nasync def other():\n    pick(\"z\")\n"
+    };
+    let shape = |n: usize| {
+        let p = Project::new(&format!("bounds_literal_comparisons_{n}"));
+        p.write("m.py", &source(n));
+        p
+    };
+    let reported = |found: Vec<Value>| -> Vec<(u64, String)> {
+        let mut out: Vec<(u64, String)> = (found.iter())
+            .filter(|d| d["rule_code"] == "EFF101")
+            .map(|d| {
+                (
+                    d["line"].as_u64().unwrap(),
+                    common::tiered_code(d).to_owned(),
+                )
+            })
+            .collect();
+        out.dedup();
+        out
+    };
+    assert_eq!(reported(check(&shape(8))), Vec::<(u64, String)>::new());
+    let n = 800;
+    let call = source(n).lines().count() as u64;
+    assert_eq!(
+        reported(check_linear(n, shape)),
+        [(call, "EFF101 [heuristic]".to_owned())]
+    );
+}
+
 /// A function returning the last of a long chain of conditional expressions, each choosing
 /// between a call of the previous value and the previous value itself
 /// (`x1000 = identity(x999) if flag else x999`): each phi is walked once and referred to by the
@@ -10756,28 +10801,28 @@ fn dependency_groups_included_along_many_paths_are_read_once_each() {
 }
 
 /// The package `d`, named like the project, whose `__init__` starts a chain of modules each
-/// importing the next while it loads; the last imports a distribution of an extra and one of a
-/// development group. `IMP301` and `IMP302` selected.
+/// importing the next while it loads. The last imports a distribution of an extra. `IMP302`
+/// selected.
 fn dependency_chain(modules: usize) -> Project {
     let p = Project::new("bounds_dependency_chain");
     p.write(
         "pyproject.toml",
-        "[project]\nname = \"d\"\ndependencies = []\n\n[project.optional-dependencies]\nredis = [\"redis\"]\n\n[dependency-groups]\ntest = [\"pytest\"]\n\n[tool.heki.lint]\nselect = [\"IMP301\", \"IMP302\"]\n",
+        "[project]\nname = \"d\"\ndependencies = []\n\n[project.optional-dependencies]\nredis = [\"redis\"]\n\n[tool.heki.lint]\nselect = [\"IMP302\"]\n",
     );
     p.write("d/__init__.py", "import d.m0\n");
     for i in 0..modules {
         let next = if i + 1 < modules {
             format!("import d.m{}\n", i + 1)
         } else {
-            "import redis\nimport pytest\n".to_owned()
+            "import redis\n".to_owned()
         };
         p.write(&format!("d/m{i}.py"), &next);
     }
     p
 }
 
-/// What the base module loads is walked once for both rules: the import of the extra's
-/// distribution is reported with the whole chain from the package.
+/// What the base module loads is walked once: the import of the extra's distribution is
+/// reported with the whole chain from the package.
 #[test]
 fn what_a_long_chain_loads_from_the_package_is_walked_once() {
     let modules = 10_000;
@@ -10785,11 +10830,7 @@ fn what_a_long_chain_loads_from_the_package_is_walked_once() {
     let reports: Vec<String> = (diags.iter())
         .map(|d| format!("{} {}", d["path"].as_str().unwrap(), d["rule_code"]))
         .collect();
-    assert_eq!(
-        reports,
-        ["d/m9999.py \"IMP302\"", "d/m9999.py \"IMP301\""],
-        "{reports:#?}"
-    );
+    assert_eq!(reports, ["d/m9999.py \"IMP302\""], "{reports:#?}");
     let extra = (diags.iter()).find(|d| d["rule_code"] == "IMP302").unwrap();
     assert_eq!(extra["related"].as_array().unwrap().len(), modules);
     // One search over what the base module loads shows every import of the chain carries it.

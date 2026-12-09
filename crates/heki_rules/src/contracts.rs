@@ -976,7 +976,7 @@ pub fn opt_in_facts(selection: &RuleSelection) -> OptInFacts {
         // `EFF124` reads the module globals among the effects around raises.
         shared_state: selection.is_enabled("EFF124"),
         blind_spots: false,
-        imports: ["IMP101", "IMP102", "IMP104", "IMP301", "IMP302"]
+        imports: ["IMP101", "IMP102", "IMP104", "IMP302"]
             .iter()
             .any(|code| selection.is_enabled(code)),
         only_read: false,

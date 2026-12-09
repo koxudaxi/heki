@@ -204,11 +204,7 @@ impl ParsedFile {
     }
 
     pub fn unit(&self) -> ModuleUnit<'_> {
-        ModuleUnit {
-            input: self.input(),
-            source: &self.source,
-            lines: LineIndex::from_source(&self.source),
-        }
+        ModuleUnit::new(self.input(), &self.source)
     }
 }
 
@@ -1446,12 +1442,12 @@ impl FileError {
             qualname: String::new(),
             rule_code: name.to_owned(),
             rule_slug: name.to_owned(),
-            target: String::new(),
+            target: Default::default(),
             severity: Severity::Error,
             certainty: Certainty::Exact,
             consequence: None,
-            message,
-            help: Some(help.to_owned()),
+            message: message.into(),
+            help: Some(help.into()),
             evidence: None,
             blocker: None,
             related: Vec::new(),
@@ -2634,12 +2630,12 @@ impl SuppressionReport {
             qualname: qualname.to_owned(),
             rule_code: code.to_owned(),
             rule_slug: setting.to_owned(),
-            target,
+            target: target.into(),
             severity: Severity::Error,
             certainty: Certainty::Exact,
             consequence: None,
-            message,
-            help: Some(help),
+            message: message.into(),
+            help: Some(help.into()),
             evidence: None,
             blocker: None,
             related: Vec::new(),
@@ -2683,13 +2679,13 @@ pub(crate) fn exemption_without_reason(
         .filter(|(_, _, e)| e.requires_reason())
         .map(|(_, _, e)| e.name.as_str())
         .collect();
-    let functions = FunctionLines::of(unit.input.ir, &unit.lines);
+    let functions = FunctionLines::of(unit.input.ir, unit.placing_lines());
     for ((start, end), decorator) in reasonless {
         if !asking.contains(decorator) {
             continue;
         }
         let span = Span { start, end };
-        let line = unit.lines.line_col(start).0;
+        let line = unit.placing_lines().line_col(start).0;
         let report = SuppressionReport {
             code: EXEMPTION_WITHOUT_REASON,
             setting: suppression_settings::EXEMPT_DECORATORS,
@@ -2699,7 +2695,7 @@ pub(crate) fn exemption_without_reason(
             fix: None,
         };
         let qualname = functions.innermost(line);
-        out.push(report.at(&unit.input.path, &unit.lines, span, qualname));
+        out.push(report.at(&unit.input.path, unit.placing_lines(), span, qualname));
     }
 }
 

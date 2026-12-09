@@ -47,7 +47,7 @@
 use crate::resolver::Callee;
 use crate::types::{Args, Elem, Ty};
 use crate::{CallHop, EffectSummary, FuncKey, SharedChain, TypeCtx, Val};
-use heki_ast::Span;
+use heki_ast::{Place, Span};
 use heki_ir::walk::{
     Answer, Budget, Closure, Facts, FnShape, Join, KeySet, Sparse, Use, Visit, fixpoint, reach,
 };
@@ -223,7 +223,7 @@ impl SetOrderFacts {
         }
         if let Some(origin) = &mut out.returns {
             let origin = Arc::make_mut(origin);
-            origin.take.span = zero;
+            origin.at.span = zero;
             crate::zero_hop_spans(&mut origin.via);
         }
         for chain in out.writes_params.values_mut() {
@@ -382,12 +382,15 @@ pub enum Handed {
     Each,
 }
 
-/// Where a set's order a value has was taken: in `function`, at `take`, reached from the
-/// function holding the fact through the returning calls `via` (none: taken by that function).
+/// Where a set's order a value has was taken: in `function`, at `at`, as `how` and `ties`
+/// say ([`OrderTake`]), reached from the function holding the fact through the returning calls
+/// `via` (none: taken by that function).
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
 pub struct OrderOrigin {
     pub function: FuncKey,
-    pub take: OrderTake,
+    pub at: Place,
+    pub how: TakeKind,
+    pub ties: Option<String>,
     pub via: SharedChain,
 }
 
@@ -2589,7 +2592,9 @@ impl<'i> Resolver<'i> {
                 OrderSource::Take(take) => Carried {
                     origin: Some(Arc::new(OrderOrigin {
                         function: function.clone(),
-                        take: take.clone(),
+                        at: Place::new(path, take.span),
+                        how: take.how,
+                        ties: take.ties.clone(),
                         via: Vec::new(),
                     })),
                     ..Carried::default()

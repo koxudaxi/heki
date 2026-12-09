@@ -193,9 +193,11 @@ fail = true
   linter's, a type checker's, or coverage's as well as heki's, except where its `allow` tables
   allow it ([Denying inline suppressions](configuration.md#denying-inline-suppressions)). The
   baseline records the comments the code has today, by their text and scope, so a comment that
-  takes the place of a recorded one with the same text in the same function passes. To catch
-  what such a comment hides, compare the `--report-suppressed` files of the pull request and its
-  base ([Auditing inline suppressions](#auditing-inline-suppressions)). `CODEOWNERS` covers the
+  takes the place of a recorded one with the same text in the same function passes. The
+  `--report-suppressed` files of the pull request and its base show the heki reports such a
+  comment hides ([Auditing inline suppressions](#auditing-inline-suppressions)). What a linter's
+  or a type checker's comment hides is no heki report, so review such a comment that moved in the
+  diff. `CODEOWNERS` covers the
   contract and baseline files, and so the comments the walls allow.
 - For Claude Code, add the [Stop hook](coding-agents.md#a-stop-hook-for-claude-code): it runs
   `heki check`, with the baseline `heki.toml` names, when the agent is about to end its turn,
@@ -820,7 +822,9 @@ makes each such comment a report of its own, for a project that keeps every exce
 baseline. Its table form, with `deny`, makes a new suppression comment fail the run, other tools'
 comments included, where no `allow` table allows it. A baseline that records the comments keeps
 one entry per text and scope, so a comment that replaces a recorded one with the same text in the
-same function, on another call, does not fail: the reports the comments hide tell it.
+same function, on another call, does not fail: the heki reports the comments hide tell it. What
+another tool's comment hides is that tool's report, which no heki file lists, so such a comment
+that moved shows only in the diff.
 `--report-suppressed <PATH>` writes the reports that inline suppressions hid to a JSON file, next
 to any `--output-format`:
 
@@ -958,7 +962,7 @@ or where the code is named. The old codes and names are not kept.
 - Write `EFF101` for `EFF111` (`async-possibly-blocking-call`) and `EFF103` for `EFF113`
   (`loop-possible-db-query`) in `select`, `extend-select`, `ignore`, `per-file-ignores`,
   `severity`, and suppression comments. In the configuration the old codes are unknown rules
-  (exit code 2). A comment naming one suppresses nothing.
+  (exit code 2), and the error names the code to write. A comment naming one suppresses nothing.
 - A baseline entry with `rule_code = "EFF111"` or `"EFF113"` no longer matches: its reports count
   as regressions. Change the code to `"EFF101"` or `"EFF103"` (adding up the counts of two entries
   that then have the same file, function, and target), or record the baseline anew.
@@ -974,6 +978,30 @@ or where the code is named. The old codes and names are not kept.
 - An exact `EFF101` or `EFF103` report is keyed by the last call of the shortest call chain, as a
   heuristic one is, in a file of version 3. A file of version 2 keeps the call the report names,
   so its entries still match, and `--update-baseline` rewrites them with the new key.
+
+### From heki 0.26 and earlier
+
+`IMP301` (`development-dependency-at-import-time`) was removed. ty's `missing-direct-dependency`
+rule reports package code that imports a distribution the project declares only in a dependency
+group, and imports of any other distribution the project does not declare as a direct
+dependency. It is a preview rule, off by default, that reads the project's dependencies from uv:
+set `project-manager.project = "uv"` in ty's configuration and turn the rule on.
+
+```toml
+# pyproject.toml
+[tool.ty.project-manager]
+project = "uv"
+
+[tool.ty.rules]
+missing-direct-dependency = "error"
+```
+
+- Remove `IMP301` and its name from `select`, `extend-select`, `ignore`, `per-file-ignores`, and
+  `severity`: in the configuration they are unknown rules (exit code 2), and the error names the ty
+  rule. A suppression comment naming `IMP301` suppresses nothing.
+- A baseline entry with `rule_code = "IMP301"` matches no report, and each run notes that it can
+  shrink. `heki baseline upgrade` removes it ([After upgrading heki](#after-upgrading-heki)).
+- `IMP302` still reports a distribution declared only in extras, which ty accepts.
 
 ## Effect snapshots (`MUT103`)
 

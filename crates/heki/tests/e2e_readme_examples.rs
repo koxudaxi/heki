@@ -121,7 +121,7 @@ fn the_ownership_example_prints_what_the_page_shows() {
     for page in ["README.md", "docs/index.md"] {
         let doc = repo_file(page);
         // The section ends at the next heading of its level, or with the page.
-        let section = between(&doc, "\n## Contracts (optional)\n", None);
+        let section = between(&doc, "\n## Walls from the code\n", None);
         let section = section[1..].split("\n## ").next().unwrap();
         assert_eq!(
             fenced(section),
