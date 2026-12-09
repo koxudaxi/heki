@@ -131,6 +131,7 @@ struct Module<'a> {
     path: String,
     functions: usize,
     blocking: Vec<String>,
+    environment: Vec<String>,
     unseen: Vec<String>,
 }
 
@@ -172,7 +173,7 @@ pub(crate) fn run(args: &DumpRecommendFactsArgs) -> Result<ExitCode> {
         in_place: w.in_place,
         fresh: w.fresh,
     };
-    let census = Census::of(&index, &index.project_decls());
+    let census = Census::of(&index, &index.project_decls(), &project.env.kb);
     let spots = BlindSpots::of(&index);
     let totals = spots.totals();
     let facts = Facts {
@@ -237,6 +238,7 @@ pub(crate) fn run(args: &DumpRecommendFactsArgs) -> Result<ExitCode> {
                         path: shown_text(m.path),
                         functions: m.functions.len(),
                         blocking: m.blocking.iter().map(|f| f.fqn()).collect(),
+                        environment: m.environment.iter().map(|f| f.fqn()).collect(),
                         unseen: m.unseen.iter().map(|f| f.fqn()).collect(),
                     })
                     .collect()

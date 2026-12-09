@@ -354,7 +354,9 @@ app.helpers (app/helpers.py, package code)
 }
 
 /// From Python 3.15 on, a `lazy` import, and one a module's `__lazy_modules__` lists, load when
-/// the name is first used: in the module body, that is while the module loads.
+/// the name is first used: in the module body, that is while the module loads. Python before
+/// 3.15 ignores the list, but code for an older target may also run on 3.15, so there the
+/// timing of a listed import is open.
 #[test]
 fn lazy_imports_load_while_the_module_loads_only_when_its_body_reads_them() {
     let p = Project::new("imports_lazy");
@@ -405,9 +407,9 @@ finally:
     assert_eq!(
         sites(&older, "lazy_app")[3..],
         strings(&[
-            "5 import body always -> fractions",
-            "6 import body always -> textwrap",
-            "13 import body always -> fractions",
+            "5 import open always -> fractions",
+            "6 import open always -> textwrap",
+            "13 import open always -> fractions",
         ])
     );
 }
