@@ -693,6 +693,45 @@ allow-reads = [\"pkg.tables.LocalParser.config\"]
     assert_eq!(way, "hit");
 }
 
+/// A comment turned into blank lines of its length moves the lines below it while every byte
+/// offset stays. The report of another file that shows one of those lines (where `EFF112`'s set
+/// takes its order) shows where the line is now in a cached run, as in a run with no cache.
+#[test]
+fn a_cached_run_shows_a_line_of_another_file_that_moved_without_a_byte_moving() {
+    const SOURCE: &str = "# builders
+def table(d: dict[str, int]) -> dict[str, int]:
+    return {k: d[k] for k in set(d)}
+";
+    const USE: &str = "import json
+from pathlib import Path
+
+from pkg.order_src import table
+
+
+def save(d: dict[str, int], path: Path) -> None:
+    path.write_text(json.dumps(table(d)))
+";
+    let p = Project::new("cache_oracle_moved_line");
+    p.write(
+        "pyproject.toml",
+        "[project]\nname = \"t\"\n\n[tool.heki.lint]\nextend-select = [\"EFF112\"]\n",
+    )
+    .write("pkg/__init__.py", "")
+    .write("pkg/order_src.py", SOURCE)
+    .write("pkg/order_use.py", USE);
+    let cache = p.dir.join(".heki_cache");
+    let check = ["check", "--heuristic"];
+    let ((_, out, _), way) = p.heki_incrementally(&cache, &check);
+    assert!(way.starts_with("cold"), "{way}");
+    assert!(out.contains("pkg/order_src.py:3:"), "{out}");
+    let blank = SOURCE.replace("# builders\n", &"\n".repeat(11));
+    assert_eq!(blank.len(), SOURCE.len());
+    p.write("pkg/order_src.py", &blank);
+    let ((_, out, _), way) = p.heki_incrementally(&cache, &check);
+    assert!(way.starts_with("warm"), "{way}");
+    assert!(out.contains("pkg/order_src.py:13:"), "{out}");
+}
+
 /// On a project with no heki configuration, a run counts the heuristic reports it withholds:
 /// after each edit, the cached run prints the count a run with no cache prints.
 #[test]
