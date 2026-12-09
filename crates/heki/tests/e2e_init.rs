@@ -210,6 +210,45 @@ fn the_reports_a_new_baseline_records_are_listed_once() {
     }
 }
 
+/// A legacy API retired after `heki init` wrote a baseline: the calls of it the code has today
+/// are new findings, which the baseline refuses, so the adoption steps delete it before
+/// recording it again.
+#[test]
+fn a_contract_added_after_init_is_recorded_once_the_baseline_is_deleted() {
+    let p = Project::new("init_then_contract");
+    p.write("app.py", BLOCKING)
+        .write("legacy.py", "def fetch_user():\n    return None\n")
+        .write(
+            "users.py",
+            "from legacy import fetch_user\n\n\ndef load():\n    return fetch_user()\n",
+        );
+    let (code, _, stderr) = p.heki(&["init", "--yes", "--no-recommend"]);
+    assert_eq!(code, 0, "{stderr}");
+    let baseline = p.read("heki-baseline.toml");
+    let config = p.read("heki.toml");
+    p.write(
+        "heki.toml",
+        &format!(
+            "{config}\n[[call-owners]]\ntargets = [\"legacy.fetch_user\"]\nallowed-callers = []\n\
+             message = \"call users.get_user instead\"\nfail = true\n"
+        ),
+    );
+    let (code, _, stderr) = p.heki(&["check", "--update-baseline"]);
+    assert_eq!(code, 1, "{stderr}");
+    assert_eq!(p.read("heki-baseline.toml"), baseline);
+    std::fs::remove_file(p.dir.join("heki-baseline.toml")).unwrap();
+    assert_eq!(p.heki(&["check", "--update-baseline"]).0, 0);
+    let (code, _, stderr) = p.heki(&["check"]);
+    assert_eq!(code, 0, "{stderr}");
+    // A new call fails the run.
+    p.write(
+        "users.py",
+        "from legacy import fetch_user\n\n\ndef load():\n    return fetch_user()\n\n\n\
+         def reload():\n    return fetch_user()\n",
+    );
+    assert_eq!(p.heki(&["check"]).0, 1);
+}
+
 #[test]
 fn the_proposed_keys_are_commented_out_and_hold_once_uncommented() {
     let p = sample_service("init_recommend");

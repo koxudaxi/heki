@@ -384,7 +384,9 @@ To stop agents from copying a legacy API into new code, see
    out of `allowed-*`.
 3. The maintainer approves the change to `heki.toml`, which is protected by `CODEOWNERS`.
 4. The violations that exist today go to the baseline:
-   `heki check --baseline heki-baseline.toml --update-baseline`.
+   `heki check --baseline heki-baseline.toml --update-baseline`. A baseline refuses new findings
+   once it exists, so the maintainer deletes the one `heki init` wrote, if any, before it is
+   recorded again.
 
 The agent presents the change as a small diff: what each wall protects, why, and how many old
 violations enter the baseline. It never widens an `allowed-*` list, loosens `forbid`, grows the
