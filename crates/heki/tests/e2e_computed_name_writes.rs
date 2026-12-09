@@ -5,7 +5,8 @@
 //! a helper), of each string of a `Literal` the parameter is annotated with, and under a name
 //! computed at run time otherwise. A store or deletion through a project class object
 //! (`Client.send = f`, `setattr(Client, "send", f)`, `del Client.send`) writes that class
-//! attribute, as a patch of it does.
+//! attribute, as a patch of it does, and so does a change in place of the container it holds
+//! (`Registry.ITEMS.append(x)`).
 
 mod common;
 
@@ -405,6 +406,147 @@ fn stores_through_a_project_class_object_are_write_owner_sites() {
         }
     }
     let mut found = found;
+    found.sort();
+    wanted.sort();
+    assert_eq!(found, wanted);
+}
+
+const REGISTRY_OWNERS: &str = r#"[project]
+name = "t"
+version = "0"
+
+[tool.heki.lint]
+select = ["MUT201", "EFF201"]
+
+[[tool.heki.write-owners]]
+name = "registry"
+targets = ["pkg.reg.Registry.ITEMS", "pkg.reg.Registry.TABLE", 'pkg.reg.Registry.SLOTS["k"]']
+allowed-writers = ["pkg.reg.Registry.reset"]
+
+[[tool.heki.effect-boundaries]]
+name = "pure"
+scopes = ["tests.test_pure:*"]
+forbid = ["writes-targets"]
+write-targets = ["pkg.reg.Registry.ITEMS"]
+"#;
+
+const REG: &str = r#"class Registry:
+    ITEMS: list[str] = []
+    TABLE: dict[str, list[str]] = {}
+    SLOTS: dict[str, list[str]] = {}
+
+    @classmethod
+    def reset(cls) -> None:
+        Registry.ITEMS.clear()
+"#;
+
+const REGISTRY_TESTS: &str = r#"import pkg.reg
+from pkg.reg import Registry
+
+
+def test_changes(x):
+    Registry.ITEMS.append(x)  # ITEMS in place
+    pkg.reg.Registry.ITEMS.extend([x])  # ITEMS in place
+    Registry.TABLE["k"] = []  # TABLE in place
+    del Registry.TABLE["k"]  # TABLE in place
+    Registry.TABLE.update(k=[])  # TABLE in place
+    Registry.ITEMS += [x]  # ITEMS by attribute
+    Registry.SLOTS["k"].append(x)  # SLOTS in place inside an item
+    Registry.SLOTS["j"].append(x)
+    Registry.SLOTS["k"] = []  # SLOTS in place
+    del Registry.SLOTS["j"]
+
+
+def test_aliases(x):
+    cls = Registry
+    cls.ITEMS.append(x)  # ITEMS in place
+    items = Registry.ITEMS
+    items.append(x)  # ITEMS in place
+    items += [x]  # ITEMS in place
+
+
+def test_closures(x, name, c):
+    if c:
+        t = Registry.TABLE["k"]
+    else:
+        t = Registry.TABLE["j"]
+    s = Registry.SLOTS["k"]
+    e = Registry.TABLE[name]
+    if c:
+        both = Registry.ITEMS
+    else:
+        both = Registry.TABLE
+
+    def add():
+        t.append(x)  # TABLE in place inside an item
+        s.append(x)  # SLOTS in place inside an item
+        s.extend(x)  # SLOTS in place inside an item
+        e.append(x)  # TABLE in place inside an item
+        both.append(x)
+
+    add()
+
+
+def test_reads():
+    return len(Registry.ITEMS), Registry.TABLE.get("k")
+"#;
+
+/// A change in place of the container a class attribute holds, through the class object, is a
+/// write of the class attribute as a store through it is: through the class by name, through
+/// the module, a local naming the class, a local alias of the container, and a nested scope
+/// reading one, the key of an entry target told as it is for an instance's attribute. A closure
+/// cell bound to two containers is no change of either, a read writes nothing, and the
+/// contract allows its writer.
+#[test]
+fn changes_in_place_through_a_project_class_object_are_write_owner_sites() {
+    let p = Project::new("class_object_in_place");
+    p.write("pyproject.toml", REGISTRY_OWNERS)
+        .write("pkg/__init__.py", "")
+        .write("pkg/reg.py", REG)
+        .write("tests/__init__.py", "")
+        .write("tests/test_a.py", REGISTRY_TESTS)
+        .write(
+            "tests/test_pure.py",
+            "from pkg.reg import Registry\n\n\ndef test_pure(x):\n    Registry.ITEMS.append(x)\n",
+        );
+    let mut found: Vec<(String, u64, String)> = (diagnostics(&p).iter())
+        .map(|d| {
+            let message = d["message"].as_str().unwrap();
+            let target = message.split('`').nth(3).unwrap();
+            let how = message
+                .split_once(" (")
+                .unwrap()
+                .1
+                .split_once(')')
+                .unwrap()
+                .0;
+            let path = d["path"].as_str().unwrap().replace('\\', "/");
+            let file = path.rsplit('/').next().unwrap().to_owned();
+            let line = d["line"].as_u64().unwrap();
+            let rule = d["rule_code"].as_str().unwrap();
+            (file, line, format!("{rule} {target} {how}"))
+        })
+        .collect();
+    let mut wanted: Vec<(String, u64, String)> = (REGISTRY_TESTS.lines().zip(1..))
+        .filter_map(|(text, line)| {
+            let (_, what) = text.split_once("  # ")?;
+            let (attr, how) = what.split_once(' ').unwrap();
+            let target = format!("pkg.reg.Registry.{attr}");
+            let target = match attr {
+                "SLOTS" => format!("{target}[\"k\"]"),
+                _ => target,
+            };
+            Some((
+                "test_a.py".to_owned(),
+                line,
+                format!("MUT201 {target} {how}"),
+            ))
+        })
+        .collect();
+    for rule in ["EFF201", "MUT201"] {
+        let what = format!("{rule} pkg.reg.Registry.ITEMS in place");
+        wanted.push(("test_pure.py".to_owned(), 5, what));
+    }
     found.sort();
     wanted.sort();
     assert_eq!(found, wanted);
