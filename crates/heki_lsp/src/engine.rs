@@ -1944,10 +1944,11 @@ impl Workspace {
             || !update.affected_callers.is_empty()
             || !out.1.is_empty()
             || self.index.files.get(&parsed.path) != summary_before.as_ref();
-        // Moved lines move the positions the reports of other files show in this one. When the
-        // file's facts only moved with its text, so do the reports over the whole index.
+        // The reports over the whole index hold places, which each check renders from the texts:
+        // they change with the index, not with lines that moved. When the file's facts only
+        // moved with its text, so do those reports.
         let relocation = (update.relocated.as_ref()).filter(|_| out.1.is_empty() && !out.2);
-        let shared_changed = if !(index_changed || moved) {
+        let shared_changed = if !index_changed {
             Vec::new()
         } else if let Some(relocation) = relocation
             && self.relocate_shared(&parsed.path, relocation, texts)

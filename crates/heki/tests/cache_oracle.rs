@@ -237,6 +237,8 @@ fn steps() -> Vec<Step> {
     );
     let declared = format!("{HUB}\n\ndef extra() -> None:\n    time.sleep(1)\n");
     let declared_noted = format!("{declared}# a note at the end\n");
+    let leaf_noted =
+        format!("# a note\n{}", leaf(0)).replace("    wait()", "    # waits\n    wait()");
     let leaf_declared = format!("{}\n\ndef more() -> None:\n    pass\n", leaf(3));
     let no_audit = SETUP.replace(
         "cfg.debug = False\n\n\ndef audit",
@@ -262,8 +264,35 @@ fn steps() -> Vec<Step> {
         ),
         step(
             "a line at the top of the hub moves every line below",
-            vec![write("pkg/hub.py", moved)],
-            Way::Warm(&["pkg/hub.py"]),
+            vec![write("pkg/hub.py", moved.clone())],
+            Way::Unjudged(&["pkg/hub.py"]),
+        ),
+        step(
+            "a comment at the top of a leaf",
+            vec![write("pkg/leaf_0.py", format!("# a note\n{}", leaf(0)))],
+            Way::Unjudged(&["pkg/leaf_0.py"]),
+        ),
+        step(
+            "a comment in the body of the leaf",
+            vec![write("pkg/leaf_0.py", leaf_noted)],
+            Way::Unjudged(&["pkg/leaf_0.py"]),
+        ),
+        // The class gets a subclass first, so no judgment is left to move with the hub's lines.
+        step(
+            "a guarded class gets a subclass while lines of the hub move",
+            vec![
+                write("pkg/config.py", subclassed.clone()),
+                write("pkg/hub.py", format!("# another note\n{moved}")),
+            ],
+            Way::Warm(&["pkg/config.py", "pkg/hub.py"]),
+        ),
+        step(
+            "the class and the leaf are as they were",
+            vec![
+                write("pkg/config.py", CONFIG_CLASS),
+                write("pkg/leaf_0.py", leaf(0)),
+            ],
+            Way::Warm(&["pkg/config.py", "pkg/leaf_0.py"]),
         ),
         step(
             "a body of the hub starts waiting",

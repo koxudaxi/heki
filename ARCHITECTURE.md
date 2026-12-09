@@ -98,9 +98,14 @@ name in turn.
 - An edit (`didChange`, 250 ms debounce) parses and analyzes only the edited file and reports
   from the cached summaries of the others.
 - When the file's summaries are equal before and after the edit (Early Cutoff), no other file's
-  facts are computed again; a call site that only moved still updates the positions that other
-  files' diagnostics show. Otherwise the callers on the reverse call graph are re-evaluated, and
+  facts are computed again. Otherwise the callers on the reverse call graph are re-evaluated, and
   so are the files that read a changed declaration.
+- When the file's facts are the ones the index held but for where they are in its text (a
+  comment, blank lines), `ProjectIndex::update_file` returns how their offsets moved
+  (`heki_effect::positions::Relocation`). The callers' summaries that copied those places, and
+  the reports of the rules over the whole index (`ProjectShared::relocate`), take the new places
+  instead of being propagated and judged again. The files whose diagnostics show a moved place
+  are checked again.
 - The files an edit affects are re-analyzed in rounds (`Workspace::refresh_all`). In waves, the
   next files of the queue are summarized side by side against the state before them, then taken
   one at a time in the queue's order, each keeping its summary while the re-analyses before it
