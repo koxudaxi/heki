@@ -126,7 +126,9 @@ MISSING = sentinel("MISSING")  # copies as itself
 
 `sentinel` (PEP 661) is a builtin from Python 3.15. For an older target, import it from
 `typing_extensions` 4.16.0 or later (`from typing_extensions import sentinel`). The help of a
-report names the one the [target version](../scope.md#the-target-python-version) has.
+report names the one the [target version](../scope.md#the-target-python-version) has, and
+`builtins.sentinel` where the sentinel's module binds the name `sentinel` itself (an import of
+`unittest.mock.sentinel`, a function, an assignment).
 `typing_extensions` 4.14 and 4.15 spell it `Sentinel`, and `copy.deepcopy` of one of those raises
 `TypeError`. A sentinel's repr is its name, and `pickle` finds it by that name in its module, so
 give it the name it is bound to.
