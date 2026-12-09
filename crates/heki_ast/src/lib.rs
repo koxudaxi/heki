@@ -338,7 +338,9 @@ impl ParsedModule {
                     return;
                 };
                 let body_end = |body: &[Stmt], has_else: bool| {
-                    body.last().filter(|_| has_else).map_or(first.end(), Ranged::end)
+                    body.last()
+                        .filter(|_| has_else)
+                        .map_or(first.end(), Ranged::end)
                 };
                 let reach = match first {
                     Stmt::If(s) => body_end(&s.body, !s.elif_else_clauses.is_empty()),
@@ -455,7 +457,11 @@ impl ParsedModule {
             }
         }
 
-        let comments = self.comment_spans().iter().map(|c| TextSize::new(c.start)).collect();
+        let comments = self
+            .comment_spans()
+            .iter()
+            .map(|c| TextSize::new(c.start))
+            .collect();
         let mut blocks = Blocks {
             source: source.as_bytes(),
             comments,

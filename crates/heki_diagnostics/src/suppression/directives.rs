@@ -614,10 +614,12 @@ fn words(text: &str, sep: impl Fn(char) -> bool) -> Vec<String> {
 /// The codes of a `noqa:` list as Ruff reads them ([`super::noqa_list`]), each of several codes
 /// written together (`F401F841`) on its own: none when Ruff rejects the list.
 fn ruff_codes(list: &str) -> Vec<String> {
-    (super::noqa_list(list, |_| false).unwrap_or_default().into_iter())
-        .flat_map(super::ruff_code_parts)
-        .map(str::to_owned)
-        .collect()
+    (super::noqa_list(list, |_| false)
+        .unwrap_or_default()
+        .into_iter())
+    .flat_map(super::ruff_code_parts)
+    .map(str::to_owned)
+    .collect()
 }
 
 /// `# ruff: ...` after the colon, and in `ends` an `enable[...]` on a line of its own.
@@ -1623,100 +1625,358 @@ mod tests {
     fn a_pylint_range_ends_where_pylint_ends_the_part_of_the_node_holding_it() {
         let cases: &[(&str, &[Ended])] = &[
             // Inside a node spanning lines: an expression or a statement, also in a header.
-            ("__all__ = [\n    # pylint: disable=import-error\n    \"load\",\n]\ndef load(): pass\n", &[(2, Some(5))]),
-            ("__all__ = [\n    # pylint: disable=line-too-long\n    \"load\",\n]\ndef load(): pass\n", &[(2, Some(5))]),
-            ("x = call(\n    [\n        # pylint: disable=import-error\n        1,\n    ],\n    lambda: 2,\n)\ndef load(): pass\n", &[(3, Some(6))]),
-            ("x = call(\n    [\n        # pylint: disable=line-too-long\n        1,\n    ],\n    lambda: 2,\n)\ndef load(): pass\n", &[(3, Some(6))]),
-            ("setup(\n    # pylint: disable=import-error\n    name=\"x\",\n)\ndef load(): pass\n", &[(2, Some(5))]),
-            ("setup(\n    # pylint: disable=line-too-long\n    name=\"x\",\n)\ndef load(): pass\n", &[(2, Some(5))]),
-            ("x = f(\n    k=[\n        # pylint: disable=import-error\n        1,\n    ],\n    j=lambda: 1,\n)\ndef h(): pass\n", &[(3, Some(6))]),
-            ("x = f(\n    k=[\n        # pylint: disable=line-too-long\n        1,\n    ],\n    j=lambda: 1,\n)\ndef h(): pass\n", &[(3, Some(6))]),
-            ("from x import (\n    # pylint: disable=import-error\n    a,\n    b,\n)\ndef h(): pass\n", &[(2, Some(6))]),
-            ("from x import (\n    # pylint: disable=line-too-long\n    a,\n    b,\n)\ndef h(): pass\n", &[(2, Some(6))]),
-            ("x = dict(\n    a=1,\n    # pylint: disable=import-error\n    b=2,\n)\ndef h(): pass\n", &[(3, Some(6))]),
-            ("x = dict(\n    a=1,\n    # pylint: disable=line-too-long\n    b=2,\n)\ndef h(): pass\n", &[(3, Some(6))]),
-            ("if (a or\n    # pylint: disable=import-error\n    b):\n    def f(): pass\ndef h(): pass\n", &[(2, Some(4))]),
-            ("if (a or\n    # pylint: disable=line-too-long\n    b):\n    def f(): pass\ndef h(): pass\n", &[(2, Some(4))]),
-            ("for x in [\n    # pylint: disable=import-error\n    1,\n]:\n    def f(): pass\ndef h(): pass\n", &[(2, Some(5))]),
-            ("for x in [\n    # pylint: disable=line-too-long\n    1,\n]:\n    def f(): pass\ndef h(): pass\n", &[(2, Some(5))]),
-            ("if a:\n    d = {\n        # pylint: disable=import-error\n        \"k\": 1,\n    }\n    def f(): pass\ndef h(): pass\n", &[(3, Some(6))]),
-            ("if a:\n    d = {\n        # pylint: disable=line-too-long\n        \"k\": 1,\n    }\n    def f(): pass\ndef h(): pass\n", &[(3, Some(6))]),
-            ("x = [\n    a\n    for a in b\n    # pylint: disable=import-error\n    if a\n]\ndef h(): pass\n", &[(4, Some(6))]),
-            ("x = [\n    a\n    for a in b\n    # pylint: disable=line-too-long\n    if a\n]\ndef h(): pass\n", &[(4, Some(6))]),
+            (
+                "__all__ = [\n    # pylint: disable=import-error\n    \"load\",\n]\ndef load(): pass\n",
+                &[(2, Some(5))],
+            ),
+            (
+                "__all__ = [\n    # pylint: disable=line-too-long\n    \"load\",\n]\ndef load(): pass\n",
+                &[(2, Some(5))],
+            ),
+            (
+                "x = call(\n    [\n        # pylint: disable=import-error\n        1,\n    ],\n    lambda: 2,\n)\ndef load(): pass\n",
+                &[(3, Some(6))],
+            ),
+            (
+                "x = call(\n    [\n        # pylint: disable=line-too-long\n        1,\n    ],\n    lambda: 2,\n)\ndef load(): pass\n",
+                &[(3, Some(6))],
+            ),
+            (
+                "setup(\n    # pylint: disable=import-error\n    name=\"x\",\n)\ndef load(): pass\n",
+                &[(2, Some(5))],
+            ),
+            (
+                "setup(\n    # pylint: disable=line-too-long\n    name=\"x\",\n)\ndef load(): pass\n",
+                &[(2, Some(5))],
+            ),
+            (
+                "x = f(\n    k=[\n        # pylint: disable=import-error\n        1,\n    ],\n    j=lambda: 1,\n)\ndef h(): pass\n",
+                &[(3, Some(6))],
+            ),
+            (
+                "x = f(\n    k=[\n        # pylint: disable=line-too-long\n        1,\n    ],\n    j=lambda: 1,\n)\ndef h(): pass\n",
+                &[(3, Some(6))],
+            ),
+            (
+                "from x import (\n    # pylint: disable=import-error\n    a,\n    b,\n)\ndef h(): pass\n",
+                &[(2, Some(6))],
+            ),
+            (
+                "from x import (\n    # pylint: disable=line-too-long\n    a,\n    b,\n)\ndef h(): pass\n",
+                &[(2, Some(6))],
+            ),
+            (
+                "x = dict(\n    a=1,\n    # pylint: disable=import-error\n    b=2,\n)\ndef h(): pass\n",
+                &[(3, Some(6))],
+            ),
+            (
+                "x = dict(\n    a=1,\n    # pylint: disable=line-too-long\n    b=2,\n)\ndef h(): pass\n",
+                &[(3, Some(6))],
+            ),
+            (
+                "if (a or\n    # pylint: disable=import-error\n    b):\n    def f(): pass\ndef h(): pass\n",
+                &[(2, Some(4))],
+            ),
+            (
+                "if (a or\n    # pylint: disable=line-too-long\n    b):\n    def f(): pass\ndef h(): pass\n",
+                &[(2, Some(4))],
+            ),
+            (
+                "for x in [\n    # pylint: disable=import-error\n    1,\n]:\n    def f(): pass\ndef h(): pass\n",
+                &[(2, Some(5))],
+            ),
+            (
+                "for x in [\n    # pylint: disable=line-too-long\n    1,\n]:\n    def f(): pass\ndef h(): pass\n",
+                &[(2, Some(5))],
+            ),
+            (
+                "if a:\n    d = {\n        # pylint: disable=import-error\n        \"k\": 1,\n    }\n    def f(): pass\ndef h(): pass\n",
+                &[(3, Some(6))],
+            ),
+            (
+                "if a:\n    d = {\n        # pylint: disable=line-too-long\n        \"k\": 1,\n    }\n    def f(): pass\ndef h(): pass\n",
+                &[(3, Some(6))],
+            ),
+            (
+                "x = [\n    a\n    for a in b\n    # pylint: disable=import-error\n    if a\n]\ndef h(): pass\n",
+                &[(4, Some(6))],
+            ),
+            (
+                "x = [\n    a\n    for a in b\n    # pylint: disable=line-too-long\n    if a\n]\ndef h(): pass\n",
+                &[(4, Some(6))],
+            ),
             // In a header with no node on its line: the body, or the `with` and its items.
-            ("if (\n    # pylint: disable=import-error\n    a\n):\n    def f(): pass\nelse:\n    def g(): pass\ndef h(): pass\n", &[(2, Some(6))]),
-            ("if (\n    # pylint: disable=line-too-long\n    a\n):\n    def f(): pass\nelse:\n    def g(): pass\ndef h(): pass\n", &[(2, Some(8))]),
-            ("with (\n    # pylint: disable=import-error\n    open(a) as f,\n):\n    def f(): pass\ndef h(): pass\n", &[(2, Some(6))]),
-            ("with (\n    # pylint: disable=line-too-long\n    open(a) as f,\n):\n    def f(): pass\ndef h(): pass\n", &[(2, Some(6))]),
-            ("with (\n    open(a)\n    # pylint: disable=import-error\n    as f,\n    open(b) as g,\n):\n    def k(): pass\ndef h(): pass\n", &[(3, Some(8))]),
-            ("with (\n    open(a)\n    # pylint: disable=line-too-long\n    as f,\n    open(b) as g,\n):\n    def k(): pass\ndef h(): pass\n", &[(3, Some(8))]),
+            (
+                "if (\n    # pylint: disable=import-error\n    a\n):\n    def f(): pass\nelse:\n    def g(): pass\ndef h(): pass\n",
+                &[(2, Some(6))],
+            ),
+            (
+                "if (\n    # pylint: disable=line-too-long\n    a\n):\n    def f(): pass\nelse:\n    def g(): pass\ndef h(): pass\n",
+                &[(2, Some(8))],
+            ),
+            (
+                "with (\n    # pylint: disable=import-error\n    open(a) as f,\n):\n    def f(): pass\ndef h(): pass\n",
+                &[(2, Some(6))],
+            ),
+            (
+                "with (\n    # pylint: disable=line-too-long\n    open(a) as f,\n):\n    def f(): pass\ndef h(): pass\n",
+                &[(2, Some(6))],
+            ),
+            (
+                "with (\n    open(a)\n    # pylint: disable=import-error\n    as f,\n    open(b) as g,\n):\n    def k(): pass\ndef h(): pass\n",
+                &[(3, Some(8))],
+            ),
+            (
+                "with (\n    open(a)\n    # pylint: disable=line-too-long\n    as f,\n    open(b) as g,\n):\n    def k(): pass\ndef h(): pass\n",
+                &[(3, Some(8))],
+            ),
             // A `case` is one block: pylint looks at nothing inside it.
-            ("match a:\n    case [\n        # pylint: disable=import-error\n        1,\n    ]:\n        def f(): pass\n    case _:\n        def g(): pass\ndef h(): pass\n", &[(3, Some(7))]),
-            ("match a:\n    case [\n        # pylint: disable=line-too-long\n        1,\n    ]:\n        def f(): pass\n    case _:\n        def g(): pass\ndef h(): pass\n", &[(3, Some(7))]),
-            ("match a:\n    case 1:\n        if b:\n            # pylint: disable=import-error\n            x = 1\n        def f(): pass\n    case 2:\n        def g(): pass\ndef h(): pass\n", &[(4, Some(7))]),
-            ("match a:\n    case 1:\n        if b:\n            # pylint: disable=line-too-long\n            x = 1\n        def f(): pass\n    case 2:\n        def g(): pass\ndef h(): pass\n", &[(4, Some(7))]),
-            ("match a:\n    case 1:\n        pass\n    # pylint: disable=import-error\n    case 2:\n        def f(): pass\ndef h(): pass\n", &[(4, Some(7))]),
-            ("match a:\n    case 1:\n        pass\n    # pylint: disable=line-too-long\n    case 2:\n        def f(): pass\ndef h(): pass\n", &[(4, Some(7))]),
-            ("match a:\n    case 1:\n        x = 1\n        # pylint: disable=import-error\n        def f(): pass\n    case 2:\n        def g(): pass\ndef h(): pass\n", &[(4, Some(6))]),
-            ("match a:\n    case 1:\n        x = 1\n        # pylint: disable=line-too-long\n        def f(): pass\n    case 2:\n        def g(): pass\ndef h(): pass\n", &[(4, Some(6))]),
+            (
+                "match a:\n    case [\n        # pylint: disable=import-error\n        1,\n    ]:\n        def f(): pass\n    case _:\n        def g(): pass\ndef h(): pass\n",
+                &[(3, Some(7))],
+            ),
+            (
+                "match a:\n    case [\n        # pylint: disable=line-too-long\n        1,\n    ]:\n        def f(): pass\n    case _:\n        def g(): pass\ndef h(): pass\n",
+                &[(3, Some(7))],
+            ),
+            (
+                "match a:\n    case 1:\n        if b:\n            # pylint: disable=import-error\n            x = 1\n        def f(): pass\n    case 2:\n        def g(): pass\ndef h(): pass\n",
+                &[(4, Some(7))],
+            ),
+            (
+                "match a:\n    case 1:\n        if b:\n            # pylint: disable=line-too-long\n            x = 1\n        def f(): pass\n    case 2:\n        def g(): pass\ndef h(): pass\n",
+                &[(4, Some(7))],
+            ),
+            (
+                "match a:\n    case 1:\n        pass\n    # pylint: disable=import-error\n    case 2:\n        def f(): pass\ndef h(): pass\n",
+                &[(4, Some(7))],
+            ),
+            (
+                "match a:\n    case 1:\n        pass\n    # pylint: disable=line-too-long\n    case 2:\n        def f(): pass\ndef h(): pass\n",
+                &[(4, Some(7))],
+            ),
+            (
+                "match a:\n    case 1:\n        x = 1\n        # pylint: disable=import-error\n        def f(): pass\n    case 2:\n        def g(): pass\ndef h(): pass\n",
+                &[(4, Some(6))],
+            ),
+            (
+                "match a:\n    case 1:\n        x = 1\n        # pylint: disable=line-too-long\n        def f(): pass\n    case 2:\n        def g(): pass\ndef h(): pass\n",
+                &[(4, Some(6))],
+            ),
             // After the body of a branch, the `else` up to its end.
-            ("if a:\n    x = 1\n    # pylint: disable=import-error\nelse:\n    def f(): pass\ndef h(): pass\n", &[(3, Some(6))]),
-            ("if a:\n    x = 1\n    # pylint: disable=line-too-long\nelse:\n    def f(): pass\ndef h(): pass\n", &[(3, Some(6))]),
-            ("if a:\n    pass\nelif b:\n    pass\nelse:\n    x = 1\n    # pylint: disable=import-error\n    def f(): pass\ndef h(): pass\n", &[(7, Some(9))]),
-            ("if a:\n    pass\nelif b:\n    pass\nelse:\n    x = 1\n    # pylint: disable=line-too-long\n    def f(): pass\ndef h(): pass\n", &[(7, Some(9))]),
-            ("while a:\n    x = 1\n    # pylint: disable=import-error\nelse:\n    def f(): pass\ndef h(): pass\n", &[(3, Some(6))]),
-            ("while a:\n    x = 1\n    # pylint: disable=line-too-long\nelse:\n    def f(): pass\ndef h(): pass\n", &[(3, Some(6))]),
+            (
+                "if a:\n    x = 1\n    # pylint: disable=import-error\nelse:\n    def f(): pass\ndef h(): pass\n",
+                &[(3, Some(6))],
+            ),
+            (
+                "if a:\n    x = 1\n    # pylint: disable=line-too-long\nelse:\n    def f(): pass\ndef h(): pass\n",
+                &[(3, Some(6))],
+            ),
+            (
+                "if a:\n    pass\nelif b:\n    pass\nelse:\n    x = 1\n    # pylint: disable=import-error\n    def f(): pass\ndef h(): pass\n",
+                &[(7, Some(9))],
+            ),
+            (
+                "if a:\n    pass\nelif b:\n    pass\nelse:\n    x = 1\n    # pylint: disable=line-too-long\n    def f(): pass\ndef h(): pass\n",
+                &[(7, Some(9))],
+            ),
+            (
+                "while a:\n    x = 1\n    # pylint: disable=import-error\nelse:\n    def f(): pass\ndef h(): pass\n",
+                &[(3, Some(6))],
+            ),
+            (
+                "while a:\n    x = 1\n    # pylint: disable=line-too-long\nelse:\n    def f(): pass\ndef h(): pass\n",
+                &[(3, Some(6))],
+            ),
             // An `else` opening with a compound statement: above it, that statement or its body, and
             // below it, no line.
-            ("if a:\n    x = 1\n    # pylint: disable=import-error\nelif b:\n    def f(): pass\nelse:\n    def g(): pass\ndef h(): pass\n", &[(3, Some(6))]),
-            ("if a:\n    x = 1\n    # pylint: disable=line-too-long\nelif b:\n    def f(): pass\nelse:\n    def g(): pass\ndef h(): pass\n", &[(3, Some(8))]),
-            ("if a:\n    pass\nelse:\n    # pylint: disable=import-error\n    try:\n        def f(): pass\n    except E:\n        def g(): pass\n    def k(): pass\ndef h(): pass\n", &[(4, Some(9))]),
-            ("if a:\n    pass\nelse:\n    # pylint: disable=line-too-long\n    try:\n        def f(): pass\n    except E:\n        def g(): pass\n    def k(): pass\ndef h(): pass\n", &[(4, Some(10))]),
-            ("if a:\n    pass\nelse:\n    # pylint: disable=import-error\n    for i in b:\n        def f(): pass\n    else:\n        def g(): pass\n    def k(): pass\ndef h(): pass\n", &[(4, Some(7))]),
-            ("if a:\n    pass\nelse:\n    # pylint: disable=line-too-long\n    for i in b:\n        def f(): pass\n    else:\n        def g(): pass\n    def k(): pass\ndef h(): pass\n", &[(4, Some(10))]),
-            ("if a:\n    pass\nelse:\n    try:\n        pass\n    except E:\n        pass\n    # pylint: disable=import-error\n    def f(): pass\ndef h(): pass\n", &[(8, Some(8))]),
-            ("if a:\n    pass\nelse:\n    try:\n        pass\n    except E:\n        pass\n    # pylint: disable=line-too-long\n    def f(): pass\ndef h(): pass\n", &[(8, Some(10))]),
-            ("if a:\n    pass\nelse:\n    if b:\n        pass\n    # pylint: disable=import-error\n    def f(): pass\ndef h(): pass\n", &[(6, Some(6))]),
-            ("if a:\n    pass\nelse:\n    if b:\n        pass\n    # pylint: disable=line-too-long\n    def f(): pass\ndef h(): pass\n", &[(6, Some(8))]),
-            ("if a:\n    pass\nelse:\n    for i in b:\n        pass\n    else:\n        pass\n    # pylint: disable=import-error\n    def f(): pass\ndef h(): pass\n", &[(8, Some(8))]),
-            ("if a:\n    pass\nelse:\n    for i in b:\n        pass\n    else:\n        pass\n    # pylint: disable=line-too-long\n    def f(): pass\ndef h(): pass\n", &[(8, Some(10))]),
-            ("for i in a:\n    pass\nelse:\n    if b:\n        pass\n    # pylint: disable=import-error\n    def f(): pass\ndef h(): pass\n", &[(6, Some(6))]),
-            ("for i in a:\n    pass\nelse:\n    if b:\n        pass\n    # pylint: disable=line-too-long\n    def f(): pass\ndef h(): pass\n", &[(6, Some(8))]),
-            ("try:\n    pass\nexcept E:\n    pass\nelse:\n    if b:\n        pass\n    # pylint: disable=import-error\n    def f(): pass\ndef h(): pass\n", &[(8, Some(8))]),
-            ("try:\n    pass\nexcept E:\n    pass\nelse:\n    if b:\n        pass\n    # pylint: disable=line-too-long\n    def f(): pass\ndef h(): pass\n", &[(8, Some(10))]),
-            ("while a:\n    pass\nelse:\n    try:\n        pass\n    finally:\n        pass\n    # pylint: disable=import-error\n    def f(): pass\ndef h(): pass\n", &[(8, Some(8))]),
-            ("while a:\n    pass\nelse:\n    try:\n        pass\n    finally:\n        pass\n    # pylint: disable=line-too-long\n    def f(): pass\ndef h(): pass\n", &[(8, Some(10))]),
-            ("if a:\n    pass\nelse:\n    try:\n        pass\n    except E:\n        pass\n    else:\n        pass\n    # pylint: disable=import-error\n    def f(): pass\ndef h(): pass\n", &[(10, Some(10))]),
-            ("if a:\n    pass\nelse:\n    try:\n        pass\n    except E:\n        pass\n    else:\n        pass\n    # pylint: disable=line-too-long\n    def f(): pass\ndef h(): pass\n", &[(10, Some(12))]),
+            (
+                "if a:\n    x = 1\n    # pylint: disable=import-error\nelif b:\n    def f(): pass\nelse:\n    def g(): pass\ndef h(): pass\n",
+                &[(3, Some(6))],
+            ),
+            (
+                "if a:\n    x = 1\n    # pylint: disable=line-too-long\nelif b:\n    def f(): pass\nelse:\n    def g(): pass\ndef h(): pass\n",
+                &[(3, Some(8))],
+            ),
+            (
+                "if a:\n    pass\nelse:\n    # pylint: disable=import-error\n    try:\n        def f(): pass\n    except E:\n        def g(): pass\n    def k(): pass\ndef h(): pass\n",
+                &[(4, Some(9))],
+            ),
+            (
+                "if a:\n    pass\nelse:\n    # pylint: disable=line-too-long\n    try:\n        def f(): pass\n    except E:\n        def g(): pass\n    def k(): pass\ndef h(): pass\n",
+                &[(4, Some(10))],
+            ),
+            (
+                "if a:\n    pass\nelse:\n    # pylint: disable=import-error\n    for i in b:\n        def f(): pass\n    else:\n        def g(): pass\n    def k(): pass\ndef h(): pass\n",
+                &[(4, Some(7))],
+            ),
+            (
+                "if a:\n    pass\nelse:\n    # pylint: disable=line-too-long\n    for i in b:\n        def f(): pass\n    else:\n        def g(): pass\n    def k(): pass\ndef h(): pass\n",
+                &[(4, Some(10))],
+            ),
+            (
+                "if a:\n    pass\nelse:\n    try:\n        pass\n    except E:\n        pass\n    # pylint: disable=import-error\n    def f(): pass\ndef h(): pass\n",
+                &[(8, Some(8))],
+            ),
+            (
+                "if a:\n    pass\nelse:\n    try:\n        pass\n    except E:\n        pass\n    # pylint: disable=line-too-long\n    def f(): pass\ndef h(): pass\n",
+                &[(8, Some(10))],
+            ),
+            (
+                "if a:\n    pass\nelse:\n    if b:\n        pass\n    # pylint: disable=import-error\n    def f(): pass\ndef h(): pass\n",
+                &[(6, Some(6))],
+            ),
+            (
+                "if a:\n    pass\nelse:\n    if b:\n        pass\n    # pylint: disable=line-too-long\n    def f(): pass\ndef h(): pass\n",
+                &[(6, Some(8))],
+            ),
+            (
+                "if a:\n    pass\nelse:\n    for i in b:\n        pass\n    else:\n        pass\n    # pylint: disable=import-error\n    def f(): pass\ndef h(): pass\n",
+                &[(8, Some(8))],
+            ),
+            (
+                "if a:\n    pass\nelse:\n    for i in b:\n        pass\n    else:\n        pass\n    # pylint: disable=line-too-long\n    def f(): pass\ndef h(): pass\n",
+                &[(8, Some(10))],
+            ),
+            (
+                "for i in a:\n    pass\nelse:\n    if b:\n        pass\n    # pylint: disable=import-error\n    def f(): pass\ndef h(): pass\n",
+                &[(6, Some(6))],
+            ),
+            (
+                "for i in a:\n    pass\nelse:\n    if b:\n        pass\n    # pylint: disable=line-too-long\n    def f(): pass\ndef h(): pass\n",
+                &[(6, Some(8))],
+            ),
+            (
+                "try:\n    pass\nexcept E:\n    pass\nelse:\n    if b:\n        pass\n    # pylint: disable=import-error\n    def f(): pass\ndef h(): pass\n",
+                &[(8, Some(8))],
+            ),
+            (
+                "try:\n    pass\nexcept E:\n    pass\nelse:\n    if b:\n        pass\n    # pylint: disable=line-too-long\n    def f(): pass\ndef h(): pass\n",
+                &[(8, Some(10))],
+            ),
+            (
+                "while a:\n    pass\nelse:\n    try:\n        pass\n    finally:\n        pass\n    # pylint: disable=import-error\n    def f(): pass\ndef h(): pass\n",
+                &[(8, Some(8))],
+            ),
+            (
+                "while a:\n    pass\nelse:\n    try:\n        pass\n    finally:\n        pass\n    # pylint: disable=line-too-long\n    def f(): pass\ndef h(): pass\n",
+                &[(8, Some(10))],
+            ),
+            (
+                "if a:\n    pass\nelse:\n    try:\n        pass\n    except E:\n        pass\n    else:\n        pass\n    # pylint: disable=import-error\n    def f(): pass\ndef h(): pass\n",
+                &[(10, Some(10))],
+            ),
+            (
+                "if a:\n    pass\nelse:\n    try:\n        pass\n    except E:\n        pass\n    else:\n        pass\n    # pylint: disable=line-too-long\n    def f(): pass\ndef h(): pass\n",
+                &[(10, Some(12))],
+            ),
             // After the body of a `try` with no `else`, outside its `except` clauses: no line.
-            ("try:\n    import foo\n    # pylint: disable=import-error\nexcept ImportError:\n    def f(): pass\ndef h(): pass\n", &[(3, Some(3))]),
-            ("try:\n    import foo\n    # pylint: disable=line-too-long\nexcept ImportError:\n    def f(): pass\ndef h(): pass\n", &[(3, Some(6))]),
-            ("try:\n    import foo\n    # pylint: disable=import-error\nexcept ImportError:\n    def f(): pass\nelse:\n    def g(): pass\nfinally:\n    def k(): pass\ndef h(): pass\n", &[(3, Some(8))]),
-            ("try:\n    import foo\n    # pylint: disable=line-too-long\nexcept ImportError:\n    def f(): pass\nelse:\n    def g(): pass\nfinally:\n    def k(): pass\ndef h(): pass\n", &[(3, Some(10))]),
-            ("try:\n    pass\nexcept A:\n    pass\n# pylint: disable=import-error\nexcept B:\n    def f(): pass\ndef h(): pass\n", &[(5, Some(5))]),
-            ("try:\n    pass\nexcept A:\n    pass\n# pylint: disable=line-too-long\nexcept B:\n    def f(): pass\ndef h(): pass\n", &[(5, Some(8))]),
-            ("try:\n    pass\nexcept A:\n    pass\n# pylint: disable=import-error\nexcept B:\n    def f(): pass\nelse:\n    def g(): pass\ndef h(): pass\n", &[(5, Some(10))]),
-            ("try:\n    pass\nexcept A:\n    pass\n# pylint: disable=line-too-long\nexcept B:\n    def f(): pass\nelse:\n    def g(): pass\ndef h(): pass\n", &[(5, Some(10))]),
-            ("try:\n    pass\nexcept A:\n    x = 1\n    # pylint: disable=import-error\n    def f(): pass\nexcept B:\n    def g(): pass\ndef h(): pass\n", &[(5, Some(7))]),
-            ("try:\n    pass\nexcept A:\n    x = 1\n    # pylint: disable=line-too-long\n    def f(): pass\nexcept B:\n    def g(): pass\ndef h(): pass\n", &[(5, Some(7))]),
-            ("try:\n    pass\nexcept E:\n    if b:\n        # pylint: disable=import-error\n        x = 1\n    def f(): pass\ndef h(): pass\n", &[(5, Some(7))]),
-            ("try:\n    pass\nexcept E:\n    if b:\n        # pylint: disable=line-too-long\n        x = 1\n    def f(): pass\ndef h(): pass\n", &[(5, Some(7))]),
-            ("try:\n    pass\nexcept E:\n    pass\nelse:\n    x = 1\n    # pylint: disable=import-error\n    def f(): pass\nfinally:\n    def g(): pass\ndef h(): pass\n", &[(7, Some(9))]),
-            ("try:\n    pass\nexcept E:\n    pass\nelse:\n    x = 1\n    # pylint: disable=line-too-long\n    def f(): pass\nfinally:\n    def g(): pass\ndef h(): pass\n", &[(7, Some(11))]),
+            (
+                "try:\n    import foo\n    # pylint: disable=import-error\nexcept ImportError:\n    def f(): pass\ndef h(): pass\n",
+                &[(3, Some(3))],
+            ),
+            (
+                "try:\n    import foo\n    # pylint: disable=line-too-long\nexcept ImportError:\n    def f(): pass\ndef h(): pass\n",
+                &[(3, Some(6))],
+            ),
+            (
+                "try:\n    import foo\n    # pylint: disable=import-error\nexcept ImportError:\n    def f(): pass\nelse:\n    def g(): pass\nfinally:\n    def k(): pass\ndef h(): pass\n",
+                &[(3, Some(8))],
+            ),
+            (
+                "try:\n    import foo\n    # pylint: disable=line-too-long\nexcept ImportError:\n    def f(): pass\nelse:\n    def g(): pass\nfinally:\n    def k(): pass\ndef h(): pass\n",
+                &[(3, Some(10))],
+            ),
+            (
+                "try:\n    pass\nexcept A:\n    pass\n# pylint: disable=import-error\nexcept B:\n    def f(): pass\ndef h(): pass\n",
+                &[(5, Some(5))],
+            ),
+            (
+                "try:\n    pass\nexcept A:\n    pass\n# pylint: disable=line-too-long\nexcept B:\n    def f(): pass\ndef h(): pass\n",
+                &[(5, Some(8))],
+            ),
+            (
+                "try:\n    pass\nexcept A:\n    pass\n# pylint: disable=import-error\nexcept B:\n    def f(): pass\nelse:\n    def g(): pass\ndef h(): pass\n",
+                &[(5, Some(10))],
+            ),
+            (
+                "try:\n    pass\nexcept A:\n    pass\n# pylint: disable=line-too-long\nexcept B:\n    def f(): pass\nelse:\n    def g(): pass\ndef h(): pass\n",
+                &[(5, Some(10))],
+            ),
+            (
+                "try:\n    pass\nexcept A:\n    x = 1\n    # pylint: disable=import-error\n    def f(): pass\nexcept B:\n    def g(): pass\ndef h(): pass\n",
+                &[(5, Some(7))],
+            ),
+            (
+                "try:\n    pass\nexcept A:\n    x = 1\n    # pylint: disable=line-too-long\n    def f(): pass\nexcept B:\n    def g(): pass\ndef h(): pass\n",
+                &[(5, Some(7))],
+            ),
+            (
+                "try:\n    pass\nexcept E:\n    if b:\n        # pylint: disable=import-error\n        x = 1\n    def f(): pass\ndef h(): pass\n",
+                &[(5, Some(7))],
+            ),
+            (
+                "try:\n    pass\nexcept E:\n    if b:\n        # pylint: disable=line-too-long\n        x = 1\n    def f(): pass\ndef h(): pass\n",
+                &[(5, Some(7))],
+            ),
+            (
+                "try:\n    pass\nexcept E:\n    pass\nelse:\n    x = 1\n    # pylint: disable=import-error\n    def f(): pass\nfinally:\n    def g(): pass\ndef h(): pass\n",
+                &[(7, Some(9))],
+            ),
+            (
+                "try:\n    pass\nexcept E:\n    pass\nelse:\n    x = 1\n    # pylint: disable=line-too-long\n    def f(): pass\nfinally:\n    def g(): pass\ndef h(): pass\n",
+                &[(7, Some(11))],
+            ),
             // In a `finally`: right above its first statement, that statement, and higher up, no line.
-            ("try:\n    pass\nfinally:\n    # pylint: disable=import-error\n    import json\n    def f(): pass\ndef h(): pass\n", &[(4, Some(6))]),
-            ("try:\n    pass\nfinally:\n    # pylint: disable=line-too-long\n    import json\n    def f(): pass\ndef h(): pass\n", &[(4, Some(7))]),
-            ("try:\n    pass\nfinally:\n    # pylint: disable=import-error\n\n    import json\n    def f(): pass\ndef h(): pass\n", &[(4, Some(4))]),
-            ("try:\n    pass\nfinally:\n    # pylint: disable=line-too-long\n\n    import json\n    def f(): pass\ndef h(): pass\n", &[(4, Some(8))]),
-            ("try:\n    pass\nfinally:\n    import json\n    # pylint: disable=import-error\n    def f(): pass\ndef h(): pass\n", &[(5, Some(7))]),
-            ("try:\n    pass\nfinally:\n    import json\n    # pylint: disable=line-too-long\n    def f(): pass\ndef h(): pass\n", &[(5, Some(7))]),
-            ("try:\n    pass\nexcept* E:\n    pass\nfinally:\n    # pylint: disable=import-error\n    import json\n    def f(): pass\ndef h(): pass\n", &[(6, Some(8))]),
-            ("try:\n    pass\nexcept* E:\n    pass\nfinally:\n    # pylint: disable=line-too-long\n    import json\n    def f(): pass\ndef h(): pass\n", &[(6, Some(9))]),
-            ("try:\n    pass\nfinally:\n    # pylint: disable=import-error\n    @dec\n    def f(): pass\n    def g(): pass\ndef h(): pass\n", &[(4, Some(4))]),
-            ("try:\n    pass\nfinally:\n    # pylint: disable=line-too-long\n    @dec\n    def f(): pass\n    def g(): pass\ndef h(): pass\n", &[(4, Some(8))]),
+            (
+                "try:\n    pass\nfinally:\n    # pylint: disable=import-error\n    import json\n    def f(): pass\ndef h(): pass\n",
+                &[(4, Some(6))],
+            ),
+            (
+                "try:\n    pass\nfinally:\n    # pylint: disable=line-too-long\n    import json\n    def f(): pass\ndef h(): pass\n",
+                &[(4, Some(7))],
+            ),
+            (
+                "try:\n    pass\nfinally:\n    # pylint: disable=import-error\n\n    import json\n    def f(): pass\ndef h(): pass\n",
+                &[(4, Some(4))],
+            ),
+            (
+                "try:\n    pass\nfinally:\n    # pylint: disable=line-too-long\n\n    import json\n    def f(): pass\ndef h(): pass\n",
+                &[(4, Some(8))],
+            ),
+            (
+                "try:\n    pass\nfinally:\n    import json\n    # pylint: disable=import-error\n    def f(): pass\ndef h(): pass\n",
+                &[(5, Some(7))],
+            ),
+            (
+                "try:\n    pass\nfinally:\n    import json\n    # pylint: disable=line-too-long\n    def f(): pass\ndef h(): pass\n",
+                &[(5, Some(7))],
+            ),
+            (
+                "try:\n    pass\nexcept* E:\n    pass\nfinally:\n    # pylint: disable=import-error\n    import json\n    def f(): pass\ndef h(): pass\n",
+                &[(6, Some(8))],
+            ),
+            (
+                "try:\n    pass\nexcept* E:\n    pass\nfinally:\n    # pylint: disable=line-too-long\n    import json\n    def f(): pass\ndef h(): pass\n",
+                &[(6, Some(9))],
+            ),
+            (
+                "try:\n    pass\nfinally:\n    # pylint: disable=import-error\n    @dec\n    def f(): pass\n    def g(): pass\ndef h(): pass\n",
+                &[(4, Some(4))],
+            ),
+            (
+                "try:\n    pass\nfinally:\n    # pylint: disable=line-too-long\n    @dec\n    def f(): pass\n    def g(): pass\ndef h(): pass\n",
+                &[(4, Some(8))],
+            ),
             // In the module body, to the end of the file.
-            ("x = 1\n# pylint: disable=import-error\ndef f(): pass\n", &[(2, None)]),
-            ("x = 1\n# pylint: disable=line-too-long\ndef f(): pass\n", &[(2, None)]),
+            (
+                "x = 1\n# pylint: disable=import-error\ndef f(): pass\n",
+                &[(2, None)],
+            ),
+            (
+                "x = 1\n# pylint: disable=line-too-long\ndef f(): pass\n",
+                &[(2, None)],
+            ),
         ];
         for (src, expected) in cases {
             assert_eq!(ranges(src), *expected, "{src:?}");
