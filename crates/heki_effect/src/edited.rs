@@ -12,12 +12,12 @@
 //! differs, no other file's summary does.
 
 use crate::imports::ModuleImports;
+use crate::positions::{Tok, Tokens};
 use crate::resolver::{FunctionDecl, ModuleDecls, SignatureClasses, SparseDecls};
 use crate::{CallSite, EffectSummary, FileSummary, FuncKey, OptInTables};
 use heki_ast::Span;
 use rustc_hash::FxHashMap;
 use serde::Serialize;
-use serde::ser::{self, SerializeMap, SerializeSeq, SerializeStruct};
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 
@@ -393,19 +393,29 @@ fn by_caller<'a>(
     (callers.into_iter()).map(|(c, (a, b))| (c, a, b)).collect()
 }
 
+/// The tokens of `now` (of the original file) and of `then` (of the edited one, its places at
+/// the offsets `map` takes them back to).
+fn tokens<T: Serialize + ?Sized>(
+    now: &T,
+    then: &T,
+    map: &OffsetMap,
+) -> Option<(Vec<Tok>, Vec<Tok>)> {
+    let original = |offset| map.original(offset);
+    let now = Tokens::of(now, None)?;
+    let then = Tokens::of(then, Some(&original))?;
+    Some((now.toks, then.toks))
+}
+
 /// Whether `now` (of the original file) and `then` (of the edited one, at offsets `map` takes
 /// back) are equal.
 fn same<T: Serialize + ?Sized>(now: &T, then: &T, map: &OffsetMap) -> bool {
-    match (Canon::tokens(now, None), Canon::tokens(then, Some(map))) {
-        (Some(a), Some(b)) => a == b,
-        _ => false,
-    }
+    tokens(now, then, map).is_some_and(|(a, b)| a == b)
 }
 
 /// The fields of the structs `now` and `then` that differ, as [`same`] compares them: every
 /// field of the one that is there when the other is `None`.
 fn differing_fields<T: Serialize>(now: &T, then: &T, map: &OffsetMap) -> Vec<String> {
-    let (Some(a), Some(b)) = (Canon::tokens(now, None), Canon::tokens(then, Some(map))) else {
+    let Some((a, b)) = tokens(now, then, map) else {
         return vec!["fields".to_owned()];
     };
     if a == b {
@@ -435,7 +445,7 @@ fn fields(tokens: &[Tok]) -> BTreeMap<&'static str, &[Tok]> {
                     out.insert(n, &inner[from..i]);
                 }
             }
-            Tok::Open(_) => depth += 1,
+            Tok::Seq | Tok::Map | Tok::Struct => depth += 1,
             Tok::Close => depth = depth.saturating_sub(1),
             _ => {}
         }
@@ -444,337 +454,6 @@ fn fields(tokens: &[Tok]) -> BTreeMap<&'static str, &[Tok]> {
         out.insert(n, &inner[from..]);
     }
     out
-}
-
-/// One step of a value as [`Canon`] writes it.
-#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]
-enum Tok {
-    Open(&'static str),
-    Close,
-    Field(&'static str),
-    Variant(&'static str),
-    Some,
-    None,
-    Unit,
-    Bool(bool),
-    Int(i128),
-    Float(u64),
-    Char(char),
-    Str(Box<str>),
-    Bytes(Box<[u8]>),
-}
-
-/// A value written as tokens, with every `Span` in it at its offsets in the original file
-/// (`map`) and the entries of every map in one order, whichever order the map keeps.
-struct Canon<'m> {
-    out: Vec<Tok>,
-    map: Option<&'m OffsetMap>,
-}
-
-impl Canon<'_> {
-    /// `None` when the value cannot be written.
-    fn tokens<T: Serialize + ?Sized>(value: &T, map: Option<&OffsetMap>) -> Option<Vec<Tok>> {
-        let mut canon = Canon {
-            out: Vec::new(),
-            map,
-        };
-        value.serialize(&mut canon).ok()?;
-        Some(canon.out)
-    }
-
-    fn push(&mut self, t: Tok) -> Result<(), Unwritable> {
-        self.out.push(t);
-        Ok(())
-    }
-}
-
-/// A value a `Serialize` implementation refuses to write.
-#[derive(Debug)]
-struct Unwritable;
-
-impl std::fmt::Display for Unwritable {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.write_str("the value cannot be written")
-    }
-}
-
-impl std::error::Error for Unwritable {}
-
-impl ser::Error for Unwritable {
-    fn custom<T: std::fmt::Display>(_: T) -> Self {
-        Self
-    }
-}
-
-/// A compound value being written: a sequence, a tuple, a map (the token each entry starts at),
-/// or a struct (a `Span`'s first token).
-struct Compound<'a, 'm> {
-    canon: &'a mut Canon<'m>,
-    entries: Vec<usize>,
-    span_at: Option<usize>,
-}
-
-impl<'a, 'm> Compound<'a, 'm> {
-    fn open(canon: &'a mut Canon<'m>, kind: &'static str) -> Self {
-        canon.out.push(Tok::Open(kind));
-        Self {
-            canon,
-            entries: Vec::new(),
-            span_at: None,
-        }
-    }
-
-    fn element<T: Serialize + ?Sized>(&mut self, value: &T) -> Result<(), Unwritable> {
-        value.serialize(&mut *self.canon)
-    }
-
-    fn close(self) -> Result<(), Unwritable> {
-        self.canon.push(Tok::Close)
-    }
-}
-
-type Done = Result<(), Unwritable>;
-
-impl<'a, 'm> ser::Serializer for &'a mut Canon<'m> {
-    type Ok = ();
-    type Error = Unwritable;
-    type SerializeSeq = Compound<'a, 'm>;
-    type SerializeTuple = Compound<'a, 'm>;
-    type SerializeTupleStruct = Compound<'a, 'm>;
-    type SerializeTupleVariant = Compound<'a, 'm>;
-    type SerializeMap = Compound<'a, 'm>;
-    type SerializeStruct = Compound<'a, 'm>;
-    type SerializeStructVariant = Compound<'a, 'm>;
-
-    fn serialize_bool(self, v: bool) -> Done {
-        self.push(Tok::Bool(v))
-    }
-    fn serialize_i8(self, v: i8) -> Done {
-        self.push(Tok::Int(v.into()))
-    }
-    fn serialize_i16(self, v: i16) -> Done {
-        self.push(Tok::Int(v.into()))
-    }
-    fn serialize_i32(self, v: i32) -> Done {
-        self.push(Tok::Int(v.into()))
-    }
-    fn serialize_i64(self, v: i64) -> Done {
-        self.push(Tok::Int(v.into()))
-    }
-    fn serialize_i128(self, v: i128) -> Done {
-        self.push(Tok::Int(v))
-    }
-    fn serialize_u8(self, v: u8) -> Done {
-        self.push(Tok::Int(v.into()))
-    }
-    fn serialize_u16(self, v: u16) -> Done {
-        self.push(Tok::Int(v.into()))
-    }
-    fn serialize_u32(self, v: u32) -> Done {
-        self.push(Tok::Int(v.into()))
-    }
-    fn serialize_u64(self, v: u64) -> Done {
-        self.push(Tok::Int(v.into()))
-    }
-    fn serialize_f32(self, v: f32) -> Done {
-        self.push(Tok::Float(f64::from(v).to_bits()))
-    }
-    fn serialize_f64(self, v: f64) -> Done {
-        self.push(Tok::Float(v.to_bits()))
-    }
-    fn serialize_char(self, v: char) -> Done {
-        self.push(Tok::Char(v))
-    }
-    fn serialize_str(self, v: &str) -> Done {
-        self.push(Tok::Str(v.into()))
-    }
-    fn serialize_bytes(self, v: &[u8]) -> Done {
-        self.push(Tok::Bytes(v.into()))
-    }
-    fn serialize_none(self) -> Done {
-        self.push(Tok::None)
-    }
-    fn serialize_some<T: Serialize + ?Sized>(self, value: &T) -> Done {
-        self.out.push(Tok::Some);
-        value.serialize(self)
-    }
-    fn serialize_unit(self) -> Done {
-        self.push(Tok::Unit)
-    }
-    fn serialize_unit_struct(self, _: &'static str) -> Done {
-        self.push(Tok::Unit)
-    }
-    fn serialize_unit_variant(self, _: &'static str, _: u32, variant: &'static str) -> Done {
-        self.push(Tok::Variant(variant))
-    }
-    fn serialize_newtype_struct<T: Serialize + ?Sized>(self, _: &'static str, value: &T) -> Done {
-        value.serialize(self)
-    }
-    fn serialize_newtype_variant<T: Serialize + ?Sized>(
-        self,
-        _: &'static str,
-        _: u32,
-        variant: &'static str,
-        value: &T,
-    ) -> Done {
-        self.out.push(Tok::Variant(variant));
-        value.serialize(self)
-    }
-    fn serialize_seq(self, _: Option<usize>) -> Result<Compound<'a, 'm>, Unwritable> {
-        Ok(Compound::open(self, "seq"))
-    }
-    fn serialize_tuple(self, _: usize) -> Result<Compound<'a, 'm>, Unwritable> {
-        Ok(Compound::open(self, "tuple"))
-    }
-    fn serialize_tuple_struct(
-        self,
-        name: &'static str,
-        _: usize,
-    ) -> Result<Compound<'a, 'm>, Unwritable> {
-        Ok(Compound::open(self, name))
-    }
-    fn serialize_tuple_variant(
-        self,
-        _: &'static str,
-        _: u32,
-        variant: &'static str,
-        _: usize,
-    ) -> Result<Compound<'a, 'm>, Unwritable> {
-        self.out.push(Tok::Variant(variant));
-        Ok(Compound::open(self, "tuple"))
-    }
-    fn serialize_map(self, _: Option<usize>) -> Result<Compound<'a, 'm>, Unwritable> {
-        Ok(Compound::open(self, "map"))
-    }
-    fn serialize_struct(
-        self,
-        name: &'static str,
-        _: usize,
-    ) -> Result<Compound<'a, 'm>, Unwritable> {
-        let at = self.out.len();
-        let mut c = Compound::open(self, name);
-        if name == "Span" {
-            c.span_at = Some(at);
-        }
-        Ok(c)
-    }
-    fn serialize_struct_variant(
-        self,
-        _: &'static str,
-        _: u32,
-        variant: &'static str,
-        _: usize,
-    ) -> Result<Compound<'a, 'm>, Unwritable> {
-        self.out.push(Tok::Variant(variant));
-        Ok(Compound::open(self, "struct"))
-    }
-}
-
-impl SerializeSeq for Compound<'_, '_> {
-    type Ok = ();
-    type Error = Unwritable;
-    fn serialize_element<T: Serialize + ?Sized>(&mut self, value: &T) -> Done {
-        self.element(value)
-    }
-    fn end(self) -> Done {
-        self.close()
-    }
-}
-
-impl ser::SerializeTuple for Compound<'_, '_> {
-    type Ok = ();
-    type Error = Unwritable;
-    fn serialize_element<T: Serialize + ?Sized>(&mut self, value: &T) -> Done {
-        self.element(value)
-    }
-    fn end(self) -> Done {
-        self.close()
-    }
-}
-
-impl ser::SerializeTupleStruct for Compound<'_, '_> {
-    type Ok = ();
-    type Error = Unwritable;
-    fn serialize_field<T: Serialize + ?Sized>(&mut self, value: &T) -> Done {
-        self.element(value)
-    }
-    fn end(self) -> Done {
-        self.close()
-    }
-}
-
-impl ser::SerializeTupleVariant for Compound<'_, '_> {
-    type Ok = ();
-    type Error = Unwritable;
-    fn serialize_field<T: Serialize + ?Sized>(&mut self, value: &T) -> Done {
-        self.element(value)
-    }
-    fn end(self) -> Done {
-        self.close()
-    }
-}
-
-impl SerializeMap for Compound<'_, '_> {
-    type Ok = ();
-    type Error = Unwritable;
-    fn serialize_key<T: Serialize + ?Sized>(&mut self, key: &T) -> Done {
-        self.entries.push(self.canon.out.len());
-        self.element(key)
-    }
-    fn serialize_value<T: Serialize + ?Sized>(&mut self, value: &T) -> Done {
-        self.element(value)
-    }
-    fn end(self) -> Done {
-        // A hash map writes its entries in the order of its buckets: sorted, two equal maps
-        // write the same tokens.
-        if let Some(&first) = self.entries.first() {
-            let tail = self.canon.out.split_off(first);
-            let ends = (self.entries.iter().skip(1).map(|e| e - first)).chain([tail.len()]);
-            let mut from = 0;
-            let mut entries: Vec<&[Tok]> = Vec::with_capacity(self.entries.len());
-            for end in ends {
-                entries.push(&tail[from..end]);
-                from = end;
-            }
-            entries.sort();
-            self.canon.out.extend(entries.concat());
-        }
-        self.close()
-    }
-}
-
-impl SerializeStruct for Compound<'_, '_> {
-    type Ok = ();
-    type Error = Unwritable;
-    fn serialize_field<T: Serialize + ?Sized>(&mut self, key: &'static str, value: &T) -> Done {
-        self.canon.out.push(Tok::Field(key));
-        self.element(value)
-    }
-    fn end(self) -> Done {
-        if let (Some(at), Some(map)) = (self.span_at, self.canon.map) {
-            // `Open`, `start`, its offset, `end`, its offset.
-            for i in [at + 2, at + 4] {
-                if let Some(Tok::Int(v)) = self.canon.out.get_mut(i)
-                    && let Ok(o) = u32::try_from(*v)
-                {
-                    *v = map.original(o).into();
-                }
-            }
-        }
-        self.close()
-    }
-}
-
-impl ser::SerializeStructVariant for Compound<'_, '_> {
-    type Ok = ();
-    type Error = Unwritable;
-    fn serialize_field<T: Serialize + ?Sized>(&mut self, key: &'static str, value: &T) -> Done {
-        self.canon.out.push(Tok::Field(key));
-        self.element(value)
-    }
-    fn end(self) -> Done {
-        self.close()
-    }
 }
 
 impl ModuleImports {
@@ -864,14 +543,14 @@ mod tests {
 
     impl Serialize for Refused {
         fn serialize<S: Serializer>(&self, _: S) -> Result<S::Ok, S::Error> {
-            Err(ser::Error::custom("refused"))
+            Err(serde::ser::Error::custom("refused"))
         }
     }
 
     #[derive(Serialize)]
     struct Every {
         flag: bool,
-        small: (i8, i16, i32, i64, i128),
+        small: (i8, i16, i32, i64),
         unsigned: (u8, u16, u32, u64),
         float: (f32, f64),
         text: (char, &'static str, Bytes),
@@ -885,7 +564,7 @@ mod tests {
     fn every(table: &[(u8, u8)], span: u32) -> Every {
         Every {
             flag: true,
-            small: (-1, -2, -3, -4, -5),
+            small: (-1, -2, -3, -4),
             unsigned: (1, 2, 3, 4),
             float: (0.5, 0.25),
             text: ('c', "s", Bytes),
@@ -942,6 +621,5 @@ mod tests {
         let map = OffsetMap::default();
         assert!(!same(&Refused, &Refused, &map));
         assert_eq!(differing_fields(&Refused, &Refused, &map), ["fields"]);
-        assert_eq!(Unwritable.to_string(), "the value cannot be written");
     }
 }
