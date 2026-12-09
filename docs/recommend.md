@@ -236,6 +236,9 @@ other rules are listed with the reason they stay out:
 - slower code, and bugs that are rarely harmful, are worth reading but not worth failing a run
   for;
 - a bug rule whose harm is not assessed yet is listed "for review" and never enabled;
+- an exact rule that is opt-in for its share of real harm (`MUT101`) is listed "for review" too:
+  few of its exact reports, which fail a run once it is selected, were of real harm, and its
+  published measurement covers only its heuristic reports;
 - experimental rules are listed apart, under "Optional", and never enabled;
 - a rule the configuration ignores stays ignored;
 - `MUT103` compares with a summary snapshot you save with `heki snapshot --write`;
