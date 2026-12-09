@@ -7325,16 +7325,27 @@ fn steps_outside_targets() -> Vec<Step> {
 
 /// A glob target of a strict `read-owners` contract on an object of unknown class matches only
 /// the members a class it covers has from project code, among them the names any module writes
-/// on objects of unknown class (`heki_rules::class_member_names`): a write of `_cache` in a
-/// module the reader neither imports nor calls makes the reader's untyped `parser._cache` a
-/// `MUT206`, and its removal clears it.
+/// on objects typed with it (`heki_rules::class_member_names`): a write of `_cache` on a
+/// `Parser` in a module the reader neither imports nor calls makes the reader's untyped
+/// `parser._cache` a `MUT206`, and its removal clears it. The same write on an object of unknown
+/// class gives no class the name. A strict `write-owners` glob target and an effect boundary's
+/// glob read entry read the same names: the reader's untyped write is a `MUT205`, and its scope
+/// function's read an `EFF201`, while a parser has `_cache`.
 fn steps_glob_members() -> Vec<Step> {
     let contract = format!(
         "{CONFIG}\n[[tool.heki.read-owners]]\nname = \"parser-state\"\ntargets = [\"pkg.glob_model.Parser._*\"]\nallowed-readers = [\"pkg.glob_model:*\"]\nunresolved = \"report\"\n"
     );
+    let writes_and_boundary = format!(
+        "{CONFIG}\n[[tool.heki.write-owners]]\nname = \"parser-writes\"\ntargets = [\"pkg.glob_model.Parser._*\"]\nallowed-writers = [\"pkg.glob_model:*\", \"pkg.glob_fill:*\"]\nunresolved = \"report\"\n\n[[tool.heki.effect-boundaries]]\nname = \"peek-pure\"\nscopes = [\"pkg.glob_peek:*\"]\nforbid = [\"reads-targets\"]\nread-targets = [\"pkg.glob_model.Parser._*\"]\nunresolved = \"report\"\n"
+    );
+    let poke = "def poke(parser):\n    parser._cache = 2\n";
     let model = "class Parser:\n    def __init__(self) -> None:\n        self._state = 1\n";
     let peek = "def peek(parser):\n    return parser._cache\n";
-    let fill = |body: &str| format!("def fill(obj):\n    {body}\n");
+    let fill = |body: &str| {
+        format!(
+            "from pkg.glob_model import Parser\n\n\ndef fill(obj, parser: Parser):\n    {body}\n"
+        )
+    };
     vec![
         Step::new(
             "a strict glob target, and an untyped read of a name no class has",
@@ -7350,12 +7361,44 @@ fn steps_glob_members() -> Vec<Step> {
             "another module writes the name on an object of unknown class",
             vec![save("pkg/glob_fill.py", &fill("obj._cache = 1"))],
         )
+        .absent(&[("pkg/glob_peek.py", "MUT206")]),
+        Step::new(
+            "it writes the name on a parser",
+            vec![save("pkg/glob_fill.py", &fill("parser._cache = 1"))],
+        )
         .present(&[("pkg/glob_peek.py", "MUT206")]),
         Step::new(
             "the write goes",
             vec![save("pkg/glob_fill.py", &fill("return None"))],
         )
         .absent(&[("pkg/glob_peek.py", "MUT206")]),
+        Step::new(
+            "a strict write-owners glob target and a boundary's glob read entry",
+            vec![
+                Action::Configure(writes_and_boundary),
+                Action::Create("pkg/glob_poke.py", poke.to_owned()),
+            ],
+        )
+        .absent(&[
+            ("pkg/glob_poke.py", "MUT205"),
+            ("pkg/glob_peek.py", "EFF201"),
+        ]),
+        Step::new(
+            "the other module writes the name on a parser again",
+            vec![save("pkg/glob_fill.py", &fill("parser._cache = 1"))],
+        )
+        .present(&[
+            ("pkg/glob_poke.py", "MUT205"),
+            ("pkg/glob_peek.py", "EFF201"),
+        ]),
+        Step::new(
+            "the write goes again",
+            vec![save("pkg/glob_fill.py", &fill("return None"))],
+        )
+        .absent(&[
+            ("pkg/glob_poke.py", "MUT205"),
+            ("pkg/glob_peek.py", "EFF201"),
+        ]),
     ]
 }
 

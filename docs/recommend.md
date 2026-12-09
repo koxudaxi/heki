@@ -356,7 +356,8 @@ attributes the code adds later. The pattern trial declares each such pattern alo
 block's other keys and `unresolved = "report"`, and runs the rules of its kind: the block names
 the pattern in place of the class's targets only when the trial reports nothing for it that they
 did not, under the contract's rule, under the rule of accesses on objects of unknown class when
-the block reports them (a pattern names any attribute a write of unknown class may add), and by
+the block reports them (on an object of unknown class a pattern names the names the class or a
+project subclass has, [Globs on objects of unknown class](contracts/ownership.md#globs-on-objects-of-unknown-class)), and by
 hiding a report of the configuration's own contracts. A refused pattern is listed with its first
 report.
 
