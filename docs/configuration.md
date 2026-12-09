@@ -854,7 +854,7 @@ Where a comment is judged, which is its report's `qualname` and the place `scope
 | --- | --- |
 | a line directive | its line |
 | a next-line directive (`# pylint: disable-next=`, `# ruff: ignore[...]` or `# pyrefly: ignore` on its own line) | the next line of code, so one above a `def` is judged in the function. For pylint, which reads the line below the comment whatever it holds, that line |
-| a range (`# pylint: disable=` on its own line, `# ruff: disable[...]`) | its line. In a module body it reaches the functions and classes below it, up to the comment that ends it, so `scopes` must hold them too: `app.legacy:*` allows it, `app.legacy:<module>` does not when a definition is in reach |
+| a range (`# pylint: disable=` on its own line, `# ruff: disable[...]`) | its line. In a module body it reaches the functions and classes below it, up to the comment that ends it, or for pylint the end of the block it is written in (an `if` branch, a loop, a `try` clause, a `with`, a `case`), so `scopes` must hold them too: `app.legacy:*` allows it, `app.legacy:<module>` does not when a definition is in reach |
 | a file-level directive | the module (`<module>`), wherever it is written |
 
 A line is in the innermost function, lambda, comprehension, class body, or module body that holds

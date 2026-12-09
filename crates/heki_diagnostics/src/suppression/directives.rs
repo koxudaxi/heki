@@ -177,9 +177,12 @@ pub struct Directive {
     /// which reads the line after the comment whatever it holds, and the next line that holds
     /// code for the other tools. Its own line for the other reaches.
     pub judged_line: u32,
-    /// For a [`Reach::Range`], the line of the comment that ends it: Ruff's `enable` with the
-    /// same codes and indentation, or the pylint `enable` at its indentation that turns its last
-    /// message back on. `None` when no comment does, and the range runs to the end of its block.
+    /// For a [`Reach::Range`], the line it ends before: the line of the comment that ends it,
+    /// Ruff's `enable` with the same codes and indentation, or the pylint `enable` at its
+    /// indentation that turns its last message back on, and for pylint, which applies it to the
+    /// rest of the block it is written in, the line after that block when it is a block of the
+    /// module body (an `if` branch, a loop, a `try` clause, a `with`, a `case`) and ends first.
+    /// `None` when nothing ends it before the end of the file.
     pub end_line: Option<u32>,
     /// The directive in a normal spelling, the same whatever the blanks and case it is written
     /// with.
@@ -227,8 +230,9 @@ impl Found {
 /// The directives of the tools other than heki in the comments of `source`, at the comment
 /// token spans `comments` (`heki_ast::ParsedModule::comment_spans`): text in a string or a
 /// docstring is never read. A comment is split at each `#`, and each part is read alone, as
-/// [`super::InlineIgnores::from_comments`] reads heki's.
-pub fn tool_directives(source: &str, comments: &[Span]) -> Vec<Directive> {
+/// [`super::InlineIgnores::from_comments`] reads heki's. `blocks` are the blocks of the module
+/// body (`heki_ast::ParsedModule::module_blocks`), where pylint's ranges end.
+pub fn tool_directives(source: &str, comments: &[Span], blocks: &[Span]) -> Vec<Directive> {
     let index = LineIndex::from_source(source);
     let code = CodeLines::of(source, &index, comments);
     let mut out = Vec::new();
@@ -308,7 +312,37 @@ pub fn tool_directives(source: &str, comments: &[Span]) -> Vec<Directive> {
         }
     }
     close_ranges(&mut out, events);
+    end_pylint_ranges_at_blocks(&mut out, &index, blocks);
     out
+}
+
+/// End each pylint range of `out` that is in one of `blocks` (sorted by their start, each
+/// nested in another or apart from it) no later than the line after the innermost one holding
+/// its line. A block holds the lines after the one it starts on, up to the one it ends on. `out`
+/// is in the order of the file, so one sweep pairs the ranges with the blocks.
+fn end_pylint_ranges_at_blocks(out: &mut [Directive], index: &LineIndex, blocks: &[Span]) {
+    let mut blocks = (blocks.iter())
+        .map(|b| (index.line(b.start), index.line(b.end)))
+        .peekable();
+    // The blocks that may hold the line of the range at hand, each holding the next.
+    let mut open: Vec<(u32, u32)> = Vec::new();
+    let ranges =
+        (out.iter_mut()).filter(|d| d.reach == Reach::Range && d.tool() == SuppressionTool::Pylint);
+    for d in ranges {
+        while let Some((from, to)) = blocks.next_if(|(from, _)| *from < d.line) {
+            while open.last().is_some_and(|(_, end)| *end <= from) {
+                open.pop();
+            }
+            open.push((from, to));
+        }
+        while open.last().is_some_and(|(_, end)| *end < d.line) {
+            open.pop();
+        }
+        if let Some((_, end)) = open.last() {
+            let after = end + 1;
+            d.end_line = Some(d.end_line.map_or(after, |line| line.min(after)));
+        }
+    }
 }
 
 /// Move the comments of `ends` that come before directive `n` of a pragma to `events`. They end
@@ -987,7 +1021,7 @@ mod tests {
     }
 
     fn read(src: &str) -> Vec<(u32, String, Reach, u32)> {
-        tool_directives(src, &comments(src))
+        tool_directives(src, &comments(src), &[])
             .into_iter()
             .map(|d| (d.line, d.target, d.reach, d.judged_line))
             .collect()
@@ -1351,7 +1385,8 @@ mod tests {
 
     /// The ranges of `src`.
     fn ranges(src: &str) -> Vec<Ended> {
-        tool_directives(src, &comments(src))
+        let blocks = heki_ast::parse_module(src).map_or_else(|_| Vec::new(), |m| m.module_blocks());
+        tool_directives(src, &comments(src), &blocks)
             .into_iter()
             .filter(|d| d.reach == Range)
             .map(|d| (d.line, d.end_line))
@@ -1418,6 +1453,43 @@ mod tests {
                 &[(1, Some(3))],
             ),
             ("# pylint: disable=ab\n# ruff: enable[ab]\n", &[(1, None)]),
+        ];
+        for (src, expected) in cases {
+            assert_eq!(ranges(src), *expected, "{src:?}");
+        }
+    }
+
+    #[test]
+    fn a_pylint_range_ends_with_the_block_it_is_written_in() {
+        let cases: &[(&str, &[Ended])] = &[
+            (
+                "try:\n    # pylint: disable=import-error\n    import a\nexcept ImportError:\n    a = None\n\n\ndef f():\n    pass\n",
+                &[(2, Some(4))],
+            ),
+            (
+                "if x:\n    # pylint: disable=ab\n    y = 1\nelse:\n    # pylint: disable=ab\n    y = 2\nz = 3\n",
+                &[(2, Some(4)), (5, Some(7))],
+            ),
+            // The innermost block holding the comment, an `else` of a loop after its body.
+            (
+                "for a in b:\n    if a:\n        pass\n    # pylint: disable=ab\n    c = 1\nelse:\n    # pylint: disable=ab\n    d = 1\ne = 1\n",
+                &[(4, Some(6)), (7, Some(9))],
+            ),
+            (
+                "with a:\n    # pylint: disable=ab\n    b = 1\nmatch c:\n    case 1:\n        # pylint: disable=ab\n        d = 1\n    case _:\n        pass\n",
+                &[(2, Some(4)), (6, Some(8))],
+            ),
+            // A comment between two clauses is in their statement.
+            (
+                "if x:\n    y = 1\n# pylint: disable=ab\nelse:\n    y = 2\nz = 3\n",
+                &[(3, Some(6))],
+            ),
+            // An `enable` in the block ends it first. A range in the module body's own
+            // statements, and a Ruff range, run on.
+            (
+                "if x:\n    # pylint: disable=ab\n    # pylint: enable=ab\n    y = 1\n# pylint: disable=ab\n# ruff: disable[E501]\nif z:\n    pass\n",
+                &[(2, Some(3)), (5, None), (6, None)],
+            ),
         ];
         for (src, expected) in cases {
             assert_eq!(ranges(src), *expected, "{src:?}");

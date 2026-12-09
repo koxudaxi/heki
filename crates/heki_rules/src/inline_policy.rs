@@ -131,8 +131,8 @@ impl InlinePolicy {
                 module: file.module_name.clone(),
                 qualname: qualname.to_owned(),
             };
-            // A range in a module body reaches the definitions below it, up to the comment that
-            // ends it: a scope holds them too.
+            // A range in a module body reaches the definitions below it, up to the comment or
+            // the end of the block that ends it: a scope holds them too.
             let range = (d.reach == Reach::Range && qualname == MODULE).then_some((d.line, d.end));
             let at = At {
                 key: &key,
@@ -157,7 +157,8 @@ impl InlinePolicy {
     fn directives<'a>(&self, file: &ParsedFile, ign: &'a InlineIgnores) -> Vec<Judged<'a>> {
         let mut out: Vec<Judged<'a>> = ign.suppressions().iter().map(heki_read).collect();
         if self.denied.iter().any(|t| t != SuppressionTool::Heki) {
-            let tools = heki_diagnostics::tool_directives(&file.source, &file.comments);
+            let tools =
+                heki_diagnostics::tool_directives(&file.source, &file.comments, &file.blocks);
             out.extend(tools.into_iter().map(|d| Judged {
                 span: d.span,
                 line: d.line,
@@ -320,7 +321,8 @@ fn written(tool: SuppressionTool, code: &str) -> Cow<'_, str> {
 }
 
 /// Where a directive is judged: its scope, and for a range in a module body the line it starts
-/// at and the line of the comment that ends it (none: the end of the file).
+/// at and the line it ends before ([`heki_diagnostics::Directive::end_line`], none: the end of
+/// the file).
 struct At<'a> {
     key: &'a FuncKey,
     range: Option<(u32, Option<u32>)>,
@@ -398,7 +400,7 @@ struct Judged<'a> {
     span: Span,
     line: u32,
     judged_line: u32,
-    /// For a range, the line of the comment that ends it.
+    /// For a range, the line it ends before.
     end: Option<u32>,
     reach: Reach,
     spelling: Spelling,
