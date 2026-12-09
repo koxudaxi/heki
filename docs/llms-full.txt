@@ -3527,6 +3527,8 @@ Checked 5 file(s) (6 function(s)) with 14 rule(s) for changes to objects other c
 
 heki matches a module to its distribution by name (`PyYAML` provides `yaml`, `Pillow` provides `PIL`). For any other module, `module-distributions` in `[tool.heki.imports]` says which distribution provides it.
 
+A distribution that a runtime dependency installs with it, as the catalog lists it (`pymatgen-core` installs `numpy`), is installed too: a module it provides gives no report. heki reads no lock file, so it knows only that part of what the dependencies install. `IMP302` leaves its premise "Not installed otherwise" open for that reason, and its reports stay heuristic.
+
 A runtime dependency whose `python_version` or `python_full_version` marker is false on every Python `requires-python` admits installs nothing there, so it does not count as declared. Other markers, and markers heki cannot decide, still count. With `requires-python = ">=3.12"`, `dependencies = ["typing-extensions; python_version < '3.12'"]` and `typing-extensions` in the `dev` group, `import typing_extensions` in `pkg/__init__.py` is reported:
 
 ```console
