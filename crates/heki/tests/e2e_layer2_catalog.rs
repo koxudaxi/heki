@@ -1799,7 +1799,7 @@ async def tp_session(s: requests.Session):
 
 /// `sqlite3.connect` waits on a file only where heki establishes that its argument names one: a
 /// literal or a module constant without an in-memory form, or a path built from such parts and
-/// `__file__`. Every other way of opening an in-memory database (a module constant, a partial, a
+/// `__file__`, with or without `uri=True`, as no such part starts a URI query. Every other way of opening an in-memory database (a module constant, a partial, a
 /// default, an environment lookup, an f-string, `%`, or `.format()` URI, `*args`, a phi, a
 /// container, a constructor argument) is not established; a path from a module value that is no
 /// string constant is not either.
@@ -1840,7 +1840,10 @@ fn only_a_named_file_makes_a_sqlite_connection_wait() {
             file(22),
             file(26),
             file(30),
-            file(42)
+            file(42),
+            file(50),
+            file(54),
+            file(58)
         ]
     );
 }
@@ -2281,6 +2284,18 @@ async def tp_composed_plain_path_without_uri() -> None:
 
 async def tn_path_method_on_a_parameter(base: Path) -> None:
     sqlite3.connect(base.with_suffix(".db")).execute("SELECT 1")
+
+
+async def tp_joined_to_a_literal_with_uri() -> None:
+    sqlite3.connect(os.path.join("data", "app.db"), uri=True).execute("SELECT 1")
+
+
+async def tp_path_with_uri() -> None:
+    sqlite3.connect(Path(__file__).parent / "data.db", uri=True).execute("SELECT 1")
+
+
+async def tp_composed_path_with_a_flag_heki_does_not_know(flag: bool) -> None:
+    sqlite3.connect(os.path.join(HERE, "data.db"), uri=flag).execute("SELECT 1")
 "#;
 
 /// A connection whose opening heki does not see, a value only an annotation types, may be in

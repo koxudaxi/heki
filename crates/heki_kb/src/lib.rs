@@ -1397,13 +1397,10 @@ impl ArgCase {
             !self.numeric_address || text.is_some_and(|t| t.parse::<std::net::IpAddr>().is_ok());
         let database = self.sqlite_database.is_none_or(|opens| match text {
             Some(t) => sqlite::sqlite_opens(t, uri == sqlite::UriFlag::On) == opens,
-            // A name heki cannot read as one literal is composed of parts. Where `file:` names
-            // are URIs (or may be) a part may carry `mode=memory`, so no part proves a file;
-            // otherwise the plain reading holds, as it does for the parts it proves to name
-            // files (this does not exclude a SQLite built with `SQLITE_USE_URI`).
-            None => {
-                opens == sqlite::SqliteOpens::Disk && fact.names_file && uri == sqlite::UriFlag::Off
-            }
+            // A name heki cannot read as one literal is composed of parts. One built only from
+            // parts that name files ([`sqlite::part_names_file`]) holds no URI query, so its
+            // plain reading and its URI reading both open a file, whatever `uri` says.
+            None => opens == sqlite::SqliteOpens::Disk && fact.names_file,
         });
         let number = !self.numeric
             || matches!(literal, Some(LiteralValue::Int(_)))
