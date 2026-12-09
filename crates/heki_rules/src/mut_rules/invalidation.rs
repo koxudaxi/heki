@@ -123,7 +123,7 @@ pub(crate) fn run(cx: &CheckContext<'_>, out: &mut Vec<Diagnostic>) -> Result<()
                     key,
                     u.span,
                     (report_target.clone(), name),
-                    (writer, u.origin),
+                    (writer, u.origin.span),
                     rule.message.as_deref(),
                     || {
                         format!(

@@ -13,7 +13,7 @@ pub use suppression::{
     parse_inline_ignores, ruff_code_parts, tool_directives,
 };
 
-use heki_ast::Span;
+use heki_ast::{Place, Span};
 use heki_env::Severity;
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet};
@@ -144,6 +144,11 @@ pub struct UnresolvedCall {
     pub reason: String,
     /// The parameter the reason is about (`unannotated-parameter`, `unresolved-annotation`).
     pub parameter: Option<String>,
+    /// Where the site is in `path`, which its line and column render (kept by the cache, written
+    /// by no output format).
+    #[serde(skip)]
+    #[schemars(skip)]
+    pub span: Span,
 }
 
 /// A write, on an object of unknown class, of an attribute the boundary names.
@@ -167,6 +172,11 @@ pub struct UnresolvedWrite {
     /// How it is written, as `heki inspect` names write kinds (`direct_attr`, `set_attr`,
     /// `container_mut`, ...).
     pub kind: String,
+    /// Where the site is in `path`, which its line and column render (kept by the cache, written
+    /// by no output format).
+    #[serde(skip)]
+    #[schemars(skip)]
+    pub span: Span,
 }
 
 /// A read, on an object of unknown class, of an attribute the boundary names, or a read under a
@@ -194,6 +204,11 @@ pub struct UnresolvedRead {
     pub kind: String,
     /// `read`: what tells a read from a write, which has the other fields too.
     pub access: ReadAccess,
+    /// Where the site is in `path`, which its line and column render (kept by the cache, written
+    /// by no output format).
+    #[serde(skip)]
+    #[schemars(skip)]
+    pub span: Span,
 }
 
 /// The `access` of an [`UnresolvedRead`].
@@ -213,6 +228,15 @@ impl UnresolvedSite {
             Self::Write(w) => &mut w.path,
         }
     }
+}
+
+/// What reports share that output may fold into one ([`Diagnostic::fold_key`]): a text naming
+/// the shared cause, and the places of the sites that share its fix (the blocking call a helper
+/// makes, the writes a property is read after).
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
+pub struct FoldKey {
+    pub text: String,
+    pub places: Vec<Place>,
 }
 
 /// Minimal byte-span text edit (preserves formatting and comments).
@@ -362,7 +386,7 @@ pub struct Diagnostic {
     /// after, which one invalidation at those writes fixes. Folding happens after
     /// suppressions and baselines, which see every report (`heki_rules::fold_root_causes`).
     #[serde(skip)]
-    pub fold_key: Option<String>,
+    pub fold_key: Option<FoldKey>,
     /// Why a heuristic report of an exact rule is not exact: the premises of its claim it did
     /// not establish and the conditions of the exact tier that are no premise, each with its
     /// cause; filled only when the run asks for them (`heki recommend` counts them), and written

@@ -2840,6 +2840,7 @@ mod tests {
                 function: "f".to_owned(),
                 attribute: None,
                 kind: "set_attr".to_owned(),
+                span: heki_ast::Span::default(),
             })
         };
         let inside = std::env::current_dir().unwrap().join("z.py");

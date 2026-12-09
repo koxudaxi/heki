@@ -190,7 +190,17 @@ impl Rule<'_, '_> {
             };
             let message = format!("`{}` changes {what} in place{how}", key.qualname);
             let (code, fix) = reported_as(&ro);
-            self.emit(out, code, unit, key, w.span, target, message, fix, &[]);
+            self.emit(
+                out,
+                code,
+                unit,
+                key,
+                w.place.span,
+                target,
+                message,
+                fix,
+                &[],
+            );
         }
     }
 

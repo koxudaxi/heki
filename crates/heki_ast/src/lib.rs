@@ -101,6 +101,7 @@ impl LineIndex {
     Debug,
     Clone,
     Copy,
+    Default,
     PartialEq,
     Eq,
     PartialOrd,
@@ -116,6 +117,24 @@ pub struct Span {
     pub start: u32,
     /// The offset after the last byte.
     pub end: u32,
+}
+
+/// A span of the file at `path`: a position a fact or a report keeps in a file that may not be
+/// its own. Places order by path first, so that an edit moving the positions of one file keeps
+/// the order of places in different files.
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
+pub struct Place {
+    pub path: std::path::PathBuf,
+    pub span: Span,
+}
+
+impl Place {
+    pub fn new(path: impl Into<std::path::PathBuf>, span: Span) -> Self {
+        Self {
+            path: path.into(),
+            span,
+        }
+    }
 }
 
 impl From<TextRange> for Span {

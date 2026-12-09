@@ -254,9 +254,9 @@ fn gather<'i>(
         let gathered = attributes.entry((class, site.attr.as_str())).or_default();
         if initializes_own_instance(function, local, class, site.obj_params) {
             match gathered.initializers.get_mut(function) {
-                Some(a) => add(a, site.span, site.obj_params),
+                Some(a) => add(a, site.place.span, site.obj_params),
                 None => {
-                    let first = access(function, site.span, site.obj_params);
+                    let first = access(function, site.place.span, site.obj_params);
                     gathered.initializers.insert(function, first);
                 }
             }
@@ -265,10 +265,10 @@ fn gather<'i>(
         // A local summary holds no `IndirectHelper` site: propagation makes those.
         let rebinds = site.kind.rebinds();
         let in_place = !rebinds;
-        let owner = index.owner_at(function, site.span);
+        let owner = index.owner_at(function, site.place.span);
         match gathered.writers.get_mut(owner) {
             Some(w) => {
-                add(&mut w.accesses, site.span, site.obj_params);
+                add(&mut w.accesses, site.place.span, site.obj_params);
                 w.rebinds |= rebinds;
                 w.in_place |= in_place;
                 w.fresh &= site.fresh;
@@ -277,7 +277,7 @@ fn gather<'i>(
                 gathered.writers.insert(
                     owner,
                     Writes {
-                        accesses: access(owner, site.span, site.obj_params),
+                        accesses: access(owner, site.place.span, site.obj_params),
                         rebinds,
                         in_place,
                         fresh: site.fresh,

@@ -18,8 +18,8 @@ use crate::{
 };
 use heki_ast::Span;
 use heki_diagnostics::{
-    Certainty, ContractEntry, Diagnostic, OpenPremise, OpenRecord, ReadAccess, UnresolvedCall,
-    UnresolvedRead, UnresolvedSite, UnresolvedWrite,
+    Certainty, ContractEntry, Diagnostic, FoldKey, OpenPremise, OpenRecord, ReadAccess,
+    UnresolvedCall, UnresolvedRead, UnresolvedSite, UnresolvedWrite,
 };
 use heki_effect::guards::{loop_bit, per_item_bit};
 use heki_effect::resolver::{NoItems, PassedArgument};
@@ -267,15 +267,12 @@ pub(crate) fn eff101_105(cx: &CheckContext<'_>, out: &mut Vec<Diagnostic>) {
                 }
                 _ => chain.last().into_iter().collect(),
             };
-            let fold_key = format!(
-                "{target}|{}|{}",
-                effect_name(r.effect),
-                blocking
-                    .iter()
-                    .map(|h| format!("{}:{}", h.path.display(), h.span.start))
-                    .collect::<Vec<_>>()
-                    .join(",")
-            );
+            let fold_key = FoldKey {
+                text: format!("{target}|{}", effect_name(r.effect)),
+                places: (blocking.iter())
+                    .map(|h| heki_ast::Place::new(&h.path, h.span))
+                    .collect(),
+            };
             let open_premises = if cx.open_premises && tier == Certainty::Heuristic {
                 boundary_open_premises(cx, r)
             } else {
@@ -311,7 +308,7 @@ pub const ROOT_CAUSE_GROUP_THRESHOLD: usize = 10;
 /// exact and the heuristic reports of a rule state different claims, so they never share a
 /// group.
 pub fn fold_root_causes(diags: &mut Vec<Diagnostic>) {
-    let mut groups: BTreeMap<(&str, &str, &str), Vec<usize>> = BTreeMap::new();
+    let mut groups: BTreeMap<(&str, &str, &FoldKey), Vec<usize>> = BTreeMap::new();
     for (i, d) in diags.iter().enumerate() {
         if let Some(group) = fold_group(d) {
             groups.entry(group).or_default().push(i);
@@ -360,8 +357,8 @@ pub fn fold_root_causes(diags: &mut Vec<Diagnostic>) {
 
 /// The group output may fold `d` into ([`fold_root_causes`]): its rule, its certainty, and its
 /// [`Diagnostic::fold_key`].
-fn fold_group(d: &Diagnostic) -> Option<(&str, &'static str, &str)> {
-    let key = d.fold_key.as_deref()?;
+fn fold_group(d: &Diagnostic) -> Option<(&str, &'static str, &FoldKey)> {
+    let key = d.fold_key.as_ref()?;
     Some((&d.rule_code, d.certainty.word(), key))
 }
 
@@ -372,7 +369,7 @@ fn fold_group(d: &Diagnostic) -> Option<(&str, &'static str, &str)> {
 pub struct FoldedCount {
     /// The reports of no group, by rule code.
     single: BTreeMap<String, usize>,
-    groups: BTreeMap<(String, &'static str, String), usize>,
+    groups: BTreeMap<(String, &'static str, FoldKey), usize>,
 }
 
 impl FoldedCount {
@@ -381,7 +378,7 @@ impl FoldedCount {
         for d in reports {
             match fold_group(d) {
                 Some((rule, certainty, key)) => {
-                    let group = (rule.to_owned(), certainty, key.to_owned());
+                    let group = (rule.to_owned(), certainty, key.clone());
                     *count.groups.entry(group).or_default() += 1;
                 }
                 None => *count.single.entry(d.rule_code.clone()).or_default() += 1,
@@ -2703,6 +2700,7 @@ fn listed_sites(cx: &CheckContext<'_>, found: &Found) -> Vec<UnresolvedSite> {
                     callee: callee.clone(),
                     reason: (*reason).to_owned(),
                     parameter: parameter.clone(),
+                    span: l.span,
                 }),
                 ListedWhat::Write { attribute, kind } => UnresolvedSite::Write(UnresolvedWrite {
                     path,
@@ -2711,6 +2709,7 @@ fn listed_sites(cx: &CheckContext<'_>, found: &Found) -> Vec<UnresolvedSite> {
                     function,
                     attribute: attribute.clone(),
                     kind: (*kind).to_owned(),
+                    span: l.span,
                 }),
                 ListedWhat::Read { attribute, kind } => UnresolvedSite::Read(UnresolvedRead {
                     path,
@@ -2720,6 +2719,7 @@ fn listed_sites(cx: &CheckContext<'_>, found: &Found) -> Vec<UnresolvedSite> {
                     attribute: attribute.clone(),
                     kind: (*kind).to_owned(),
                     access: ReadAccess::Read,
+                    span: l.span,
                 }),
             }
         })
@@ -3224,7 +3224,7 @@ impl<'a> Reach<'a> {
             .into_iter()
             .flat_map(|s| &s.typed_field_write_sites);
         for w in writes {
-            if self.outside_root(i, w.span) {
+            if self.outside_root(i, w.place.span) {
                 continue;
             }
             let route = match self.handed(i, &w.construction) {
@@ -3450,9 +3450,12 @@ impl<'a> Reach<'a> {
         let buckets = self.write_buckets(cx, b, i, w, &b.allowances.allow_writes);
         let nodes = &self.nodes;
         for (bucket, entry) in buckets {
-            let found = note(&mut self.writes, bucket, (nodes[i].0.fqn(), w.span), || {
-                (chain(nodes), w.span, w.kind.describe())
-            });
+            let found = note(
+                &mut self.writes,
+                bucket,
+                (nodes[i].0.fqn(), w.place.span),
+                || (chain(nodes), w.place.span, w.kind.describe()),
+            );
             found.entry = found.entry.or(entry);
         }
     }
@@ -3553,11 +3556,15 @@ impl<'a> Reach<'a> {
         };
         match what {
             Unresolved::Name(class) | Unresolved::Existing(class) if b.checks_writes() => {
+                let path = cx
+                    .index
+                    .file_of(&func)
+                    .expect("a node's function is summarized");
                 let site = TypedFieldWriteSite {
                     class_qualname: class.clone(),
                     attr: name.to_owned(),
                     kind: w.kind,
-                    span: w.span,
+                    place: heki_ast::Place::new(path, w.span),
                     obj_params: w.obj_params,
                     fresh: false,
                     key: None,
