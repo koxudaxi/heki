@@ -23,7 +23,7 @@ use super::{LeftOut, MAX_EXAMPLES, MAX_LISTED, RunLabel};
 use crate::census::{Accesses, AttributeUse, Census, ModuleUse};
 use crate::contracts::{Declared, Wall};
 use crate::eff_rules::names_function;
-use crate::mut_rules::{FunctionMatcher, Overrides, binds_receiver};
+use crate::mut_rules::{ClassMembers, FunctionMatcher, Overrides, binds_receiver};
 use crate::names_module_literally;
 use crate::selection::RuleSelection;
 use heki_diagnostics::{Diagnostic, Stylesheet};
@@ -67,6 +67,9 @@ pub const MAX_BLOCKS_SHOWN: usize = 3;
 /// The sites keeping blocks at `unresolved = "ignore"` the report lists, the first by the
 /// candidates they hold back, unless it lists up to [`MAX_LISTED`] (`heki recommend --all`).
 pub const MAX_BLOCKERS_SHOWN: usize = 5;
+
+/// The names a caveat lists when the targets of a block name names other classes have too.
+const MAX_SHARED_SHOWN: usize = 3;
 
 /// What every candidate leaves unseen, whatever its confidence.
 const UNSEEN_CAVEAT: &str = "accesses inside code heki cannot follow (unresolved calls, libraries \
@@ -269,6 +272,10 @@ pub struct ContractAdvice {
     /// `write-owners` table allowing no writer after construction, whose targets want a review
     /// first.
     pub ready: bool,
+    /// The names its targets name that project classes they do not cover have too, sorted:
+    /// heki cannot tell an access of one on an object of unknown class from one of theirs, so
+    /// the block is of medium confidence and sets `unresolved = "ignore"`.
+    pub shared_names: Vec<String>,
     /// Its candidates' together.
     pub evidence: Evidence,
     /// What the contract trial reported for its candidates, each report once.
@@ -280,7 +287,7 @@ pub struct ContractAdvice {
 }
 
 /// A pattern naming every attribute of a class and its subclasses (`module:Class.*`; for
-/// `read-owners`, the private ones, `module:Class._*`), tried in place of the targets of the
+/// `read-owners`, the private ones, `module:Class._[!_]*`), tried in place of the targets of the
 /// class a block lists: it also names the attributes the code adds later.
 #[derive(Debug, Clone, Serialize, JsonSchema)]
 #[schemars(deny_unknown_fields)]
@@ -636,6 +643,11 @@ struct Candidate {
     /// An ownership candidate's `Class.attr` names, as a report of a `__dict__` key no target
     /// names gives them: its class's and each project subclass's, which its target covers.
     members: Vec<String>,
+    /// A `call-owners` candidate's class (fully qualified) and the name of its method.
+    method: Option<(String, String)>,
+    /// The name an ownership or `call-owners` target names when a project class its target does
+    /// not cover has it too ([`MemberNames::shared`], read after the contract trial).
+    shared: Option<String>,
     /// The order within the kind: the least first.
     rank: (bool, Reverse<usize>, Reverse<usize>),
 }
@@ -667,7 +679,8 @@ struct Access {
 }
 
 /// What a class pattern of a block names: every attribute of a project class and of its
-/// subclasses (`module:Class.*`), or for `read-owners` the private ones (`module:Class._*`).
+/// subclasses (`module:Class.*`), or for `read-owners` the private ones
+/// (`module:Class._[!_]*`).
 #[derive(Debug, Clone)]
 struct ClassFacts {
     /// The class's module and its qualified name there.
@@ -678,19 +691,35 @@ struct ClassFacts {
     family: Vec<String>,
     /// The functions writing an attribute of the family after its object is constructed.
     writers: Vec<Access>,
-    /// The functions reading an attribute of the family whose name starts with `_`.
+    /// The functions reading a private attribute of the family.
     private_readers: Vec<Access>,
+    /// A class of the family may have any member ([`ClassMembers`]): on an object of unknown
+    /// class, a pattern names every name of its form.
+    open: bool,
+    /// The names the family has from project code, its project bases' included, that a class
+    /// outside it has too ([`MemberNames::shared`]), sorted.
+    shared: Vec<String>,
 }
 
 impl ClassFacts {
     /// The pattern naming the attributes of the family a `kind` block is about.
     fn pattern(&self, kind: ContractKind) -> String {
         let last = if kind == ContractKind::ReadOwners {
-            "_*"
+            PRIVATE_NAMES
         } else {
             "*"
         };
         format!("{}:{}.{last}", self.module, self.qualname)
+    }
+
+    /// Whether the pattern of a `kind` block can name the family's attributes: the family's
+    /// member names are known, and no name of the pattern's form is one a class outside it has
+    /// too. Else the pattern would name, on an object of unknown class, names of other classes:
+    /// the block lists its targets, each judged by its own name.
+    fn names_own_members(&self, kind: ContractKind) -> bool {
+        !self.open
+            && !(self.shared.iter())
+                .any(|name| kind != ContractKind::ReadOwners || is_private_attribute(name))
     }
 
     /// The accesses the pattern of a `kind` block judges.
@@ -729,6 +758,39 @@ impl Generated {
     pub(super) fn is_empty(&self) -> bool {
         self.candidates.is_empty()
     }
+
+    /// Read the member names of the project's classes in `index`, the index of the contract
+    /// trial: which candidates name a name a class their target does not cover has too, and
+    /// which class families have names a pattern could not name alone. The trial declares the
+    /// candidates, so its index has the facts of their contracts, the names code computes at run
+    /// time and writes on an object among them, which `heki check` reads with them.
+    pub(super) fn read_members(&mut self, index: &ProjectIndex) {
+        let decls = index.project_decls();
+        let members = ClassMembers::new(index);
+        let names = MemberNames::new(index, &decls, &members);
+        let mut families: FxHashMap<String, Vec<String>> = FxHashMap::default();
+        let mut family = |class: &str| -> Vec<String> {
+            (families.entry(class.to_owned()))
+                .or_insert_with(|| family_of(&decls, class))
+                .clone()
+        };
+        for candidate in &mut self.candidates {
+            let (class, name) = match (&candidate.attribute, &candidate.method) {
+                (Some((class, attr, _)), _) | (None, Some((class, attr))) => (class, attr),
+                (None, None) => continue,
+            };
+            candidate.shared = names.shared(name, &family(class));
+        }
+        for (class, facts) in &mut self.classes {
+            let family = family(class);
+            let of_family = members.of_family(&decls, family.iter().map(String::as_str));
+            facts.open = of_family.is_open();
+            facts.shared = (of_family.names())
+                .filter_map(|name| names.shared(name, &family))
+                .collect();
+            facts.shared.sort_unstable();
+        }
+    }
 }
 
 /// The functions the modules `members` define, without the scopes Python makes inside them.
@@ -744,9 +806,15 @@ fn is_synthetic(function: &FuncKey) -> bool {
     name.starts_with('<')
 }
 
-/// Whether `attr` is a private attribute: `_name`, not a dunder.
+/// The pattern naming the private attributes of a class: an `_` and a character other than
+/// `_` first. A name written `__name` in a class body is held as `_Class__name`, which it names,
+/// and a dunder (`__iter__`, `__name__`) is a name of the protocol every object may have.
+const PRIVATE_NAMES: &str = "_[!_]*";
+
+/// Whether `attr` is a private attribute, a name [`PRIVATE_NAMES`] matches.
 fn is_private_attribute(attr: &str) -> bool {
-    attr.starts_with('_') && !(attr.starts_with("__") && attr.ends_with("__"))
+    let mut chars = attr.chars();
+    chars.next() == Some('_') && chars.next().is_some_and(|c| c != '_')
 }
 
 /// The smallest pattern with a module part naming every function of `module` in `qualnames`:
@@ -983,7 +1051,8 @@ fn family_of(decls: &ProjectDecls, class: &str) -> Vec<String> {
 }
 
 /// What a pattern on `class` (fully qualified; `family` it and its subclasses) names, from the
-/// census's attributes `by_class`. A function of test code is never in a block's owner module,
+/// census's attributes `by_class`. The family's member names are read after the contract trial
+/// ([`Generated::read_members`]). A function of test code is never in a block's owner module,
 /// so only `own-receiver = "allow"` can allow its accesses.
 fn class_facts(
     decls: &ProjectDecls,
@@ -1002,7 +1071,7 @@ fn class_facts(
         .filter(|w| !w.fresh)
         .map(|w| &w.accesses);
     let private_readers = (uses.iter())
-        .filter(|a| a.attr.starts_with('_'))
+        .filter(|a| is_private_attribute(a.attr))
         .flat_map(|a| &a.readers);
     ClassFacts {
         module: class[..class.len() - qualname.len() - 1].to_owned(),
@@ -1013,6 +1082,47 @@ fn class_facts(
             .collect(),
         writers: by_function(writers),
         private_readers: by_function(private_readers),
+        open: false,
+        shared: Vec::new(),
+    }
+}
+
+/// The member names of the project's classes, each with the classes having it as they declare
+/// it or the code writes it on their objects ([`ClassMembers::own_names`]): whether a name a
+/// contract names is one objects of classes it does not cover carry too. A protocol has no
+/// objects of its own and a `TypedDict`'s keys are items, so neither has any.
+struct MemberNames<'d> {
+    classes: FxHashMap<&'d str, Vec<String>>,
+}
+
+impl<'d> MemberNames<'d> {
+    fn new(index: &ProjectIndex, decls: &'d ProjectDecls, members: &ClassMembers<'d>) -> Self {
+        // A module with a stub and an implementation declares its classes in both.
+        let all: BTreeSet<String> = (index.files.values())
+            .flat_map(|f| (f.decls.classes.keys()).map(move |q| format!("{}.{q}", f.module_name)))
+            .collect();
+        let mut classes: FxHashMap<&'d str, Vec<String>> = FxHashMap::default();
+        for class in all {
+            if decls.is_protocol(&class) || decls.is_typed_dict(&class) {
+                continue;
+            }
+            let mut names = members.own_names(decls, &class);
+            names.sort_unstable();
+            names.dedup();
+            for name in names {
+                classes.entry(name).or_default().push(class.clone());
+            }
+        }
+        Self { classes }
+    }
+
+    /// `name` when a project class outside `family` (fqns) has it too: on an object of unknown
+    /// class, an access of the name may be one of that class's.
+    fn shared(&self, name: &str, family: &[String]) -> Option<String> {
+        let classes = self.classes.get(name)?;
+        (classes.iter())
+            .any(|c| !family.contains(c))
+            .then(|| name.to_owned())
     }
 }
 
@@ -1190,6 +1300,8 @@ fn write_owner(
         },
         attribute: Some((attribute.class.to_owned(), attr.to_owned(), Vec::new())),
         members: Vec::new(),
+        method: None,
+        shared: None,
         rank: (!in_place, Reverse(audience.len()), Reverse(0)),
         shown: target,
     })
@@ -1239,6 +1351,8 @@ fn read_owner(
         },
         attribute: Some((attribute.class.to_owned(), attr.to_owned(), Vec::new())),
         members: Vec::new(),
+        method: None,
+        shared: None,
         rank: (false, Reverse(audience.len()), Reverse(0)),
         shown: target,
     })
@@ -1345,6 +1459,7 @@ impl<'a> Calls<'a> {
             );
             for (method, calls) in methods {
                 let target = format!("{module}:{}", method.qualname);
+                let name = method.qualname.rsplit('.').next().unwrap_or_default();
                 out.push(Candidate {
                     entry: Entry::Call(CallOwnerRule {
                         targets: vec![target.clone().into()],
@@ -1363,6 +1478,8 @@ impl<'a> Calls<'a> {
                     },
                     attribute: None,
                     members: Vec::new(),
+                    method: Some((class.to_owned(), name.to_owned())),
+                    shared: None,
                     rank,
                     shown: target,
                 });
@@ -1571,6 +1688,8 @@ impl<'a> Walls<'a> {
                     },
                     attribute: None,
                     members: Vec::new(),
+                    method: None,
+                    shared: None,
                     rank: (
                         false,
                         Reverse(functions.len() * callers.len()),
@@ -1628,6 +1747,8 @@ struct Block {
     seen: Seen,
     trial: Trial,
     confidence: Confidence,
+    /// [`ContractAdvice::shared_names`].
+    shared: Vec<String>,
     caveats: Vec<String>,
     /// An ownership block's targets by the class they are of (fully qualified), each class
     /// with a pattern to try where the census sees no access of its family the block would not
@@ -1660,7 +1781,7 @@ impl Pattern {
                 .and_then(|rest| rest.strip_prefix('.'))
                 .is_some_and(|attr| {
                     !attr.contains('.')
-                        && (kind != ContractKind::ReadOwners || attr.starts_with('_'))
+                        && (kind != ContractKind::ReadOwners || is_private_attribute(attr))
                 })
         })
     }
@@ -1871,6 +1992,25 @@ fn doubts(
         ));
     }
     doubts
+}
+
+/// The caveat of a block whose targets name `names` (sorted), which classes the targets do not
+/// cover have too ([`MemberNames::shared`]).
+fn shared_caveat(names: &[String]) -> String {
+    let listed = &names[..names.len().min(MAX_SHARED_SHOWN)];
+    let mut text = listed.join(", ");
+    if names.len() > listed.len() {
+        write!(text, " and {} more", names.len() - listed.len()).expect("writing to a string");
+    }
+    let what = if names.len() == 1 {
+        "it"
+    } else {
+        "one of them"
+    };
+    format!(
+        "other classes of the project have {text} too: heki cannot tell an access of {what} on \
+         an object of unknown class from one of theirs, so the entry sets unresolved = \"ignore\""
+    )
 }
 
 /// Whether `trial`, what a run reported for `entry` as the block would declare it, rejects it: a
@@ -2119,13 +2259,15 @@ impl Kept<'_> {
     /// only when the confidence is high and the configuration does not ignore the rule of such
     /// accesses (`strict_ignored`). A medium one may leave accesses of unknown class unseen (in
     /// the files left out or not parsed), which that rule would report once `heki check` sees
-    /// them.
+    /// them, or names a name other classes have too ([`MemberNames::shared`]), whose accesses on
+    /// objects of unknown class that rule cannot tell from theirs.
     fn weigh(&mut self, unanalyzed: (&LeftOut, usize), strict_ignored: bool) {
         let kind = self.candidate.entry.kind();
         let unresolved = self.trial.reports_of(kind.strict_rule());
         let unseen = self.candidate.seen.unseen.len();
         let reports = (unresolved, self.trial.suppressed);
-        if !doubts(kind, reports, unseen, unanalyzed).is_empty() {
+        let doubted = !doubts(kind, reports, unseen, unanalyzed).is_empty();
+        if doubted || self.candidate.shared.is_some() {
             self.confidence = Confidence::Medium;
         }
         self.candidate
@@ -2187,6 +2329,13 @@ impl Block {
         seen.audience.retain(|m| !modules.contains(m));
         let reports = (trial.reports_of(kind.strict_rule()), trial.suppressed);
         let mut caveats = doubts(kind, reports, seen.unseen.len(), unanalyzed);
+        let shared: BTreeSet<&str> = (members.iter())
+            .filter_map(|m| m.candidate.shared.as_deref())
+            .collect();
+        let shared: Vec<String> = shared.into_iter().map(str::to_owned).collect();
+        if !shared.is_empty() {
+            caveats.push(shared_caveat(&shared));
+        }
         let confidence =
             if caveats.is_empty() && members.iter().all(|m| m.confidence == Confidence::High) {
                 Confidence::High
@@ -2211,6 +2360,7 @@ impl Block {
             seen,
             trial,
             confidence,
+            shared,
             caveats,
             classes,
             patterns: Vec::new(),
@@ -2273,7 +2423,8 @@ impl Block {
         for (class, targets) in &self.classes {
             // Generation describes the class of every candidate it tries.
             let facts = &classes[class];
-            if facts.accesses(kind).iter().all(|a| allowance.allows(a)) {
+            let allowed = || facts.accesses(kind).iter().all(|a| allowance.allows(a));
+            if facts.names_own_members(kind) && allowed() {
                 self.patterns.push(Pattern {
                     class: class.clone(),
                     text: facts.pattern(kind),
@@ -2495,6 +2646,7 @@ impl Section {
                 entry: b.entry.keys(),
                 confidence: b.confidence,
                 ready: b.ready(),
+                shared_names: b.shared.clone(),
                 evidence: b.seen.evidence(),
                 trial: b.trial.clone(),
                 patterns: (b.patterns.iter())
@@ -2683,6 +2835,9 @@ fn render_block(out: &mut String, c: &ContractAdvice) {
         first_of(&c.targets)
     );
     let _ = writeln!(out, "    {}", evidence_line(c));
+    if !c.shared_names.is_empty() {
+        let _ = writeln!(out, "    {}", shared_caveat(&c.shared_names));
+    }
     for p in &c.patterns {
         let what = match c.kind {
             ContractKind::ReadOwners => "private attribute",

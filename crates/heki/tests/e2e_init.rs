@@ -1552,13 +1552,14 @@ fn every_ready_contract_is_enabled_and_the_commented_ones_are_the_first_three_of
     let p = Project::new("init_contracts_past_the_cap");
     p.write("app/__init__.py", "");
     let mut uses = String::new();
+    // Each meter's attribute has a name no other class has, so each class gets its pattern.
     for name in ["A", "B", "C", "D"] {
         let module = name.to_lowercase();
         p.write(
             &format!("app/meter_{module}.py"),
             &format!(
-                "class Meter{name}:\n    def __init__(self) -> None:\n        self._ticks = 0\n\n\
-                 \x20   def ticks(self) -> int:\n        return self._ticks\n"
+                "class Meter{name}:\n    def __init__(self) -> None:\n        self._{module}_ticks = 0\n\n\
+                 \x20   def ticks(self) -> int:\n        return self._{module}_ticks\n"
             ),
         );
         let _ = writeln!(uses, "from app.meter_{module} import Meter{name}");
@@ -1601,10 +1602,10 @@ fn every_ready_contract_is_enabled_and_the_commented_ones_are_the_first_three_of
     assert_eq!(
         names,
         [
-            "\"MeterA._* readers\"",
-            "\"MeterB._* readers\"",
-            "\"MeterC._* readers\"",
-            "\"MeterD._* readers\""
+            "\"MeterA._[!_]* readers\"",
+            "\"MeterB._[!_]* readers\"",
+            "\"MeterC._[!_]* readers\"",
+            "\"MeterD._[!_]* readers\""
         ],
         "{enabled}"
     );
@@ -1718,11 +1719,11 @@ fn a_contract_short_of_high_confidence_stays_commented_out_beside_one_enabled() 
     let text = p.read("heki.toml");
     let (commented, enabled) = text.split_once(ENABLED).expect(&text);
     assert!(
-        commented.contains("\n# [[write-owners]]\n# name = \"Order.* writers\"\n"),
+        commented.contains("\n# [[write-owners]]\n# name = \"Order.items writers\"\n"),
         "{text}"
     );
     assert!(
-        enabled.starts_with("[[read-owners]]\nname = \"Meter._* readers\"\n"),
+        enabled.starts_with("[[read-owners]]\nname = \"Meter._[!_]* readers\"\n"),
         "{text}"
     );
     assert!(!enabled.contains("write-owners"), "{text}");
