@@ -2772,6 +2772,20 @@ fn a_shared_name_keeps_a_table_medium_when_it_or_a_method_beside_it_is_public() 
              one of a protocol or of an API other code uses, so the table wants a review"
         ])
     );
+    assert_eq!(
+        blocks(
+            "class Cache:\n    def put(self, key: str) -> None:\n        pass\n\n    \
+             def record(self, key: str) -> None:\n        pass\n"
+        ),
+        json!([
+            "medium",
+            false,
+            "unique",
+            ["put", "record"],
+            "put, record are public, and other classes of the project have them too: such a name \
+             is often one of a protocol or of an API other code uses, so the table wants a review"
+        ])
+    );
 }
 
 #[test]

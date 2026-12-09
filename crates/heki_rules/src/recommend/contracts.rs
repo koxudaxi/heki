@@ -561,42 +561,36 @@ impl Entry {
     /// also names the attributes the project's subclasses have, and those added later, which
     /// their own methods use through `self`.
     fn allow_own_receiver(&mut self) {
-        let own_receiver = match self {
-            Self::Write(e) => &mut e.own_receiver,
-            Self::Read(e) => &mut e.own_receiver,
-            Self::Call(_) | Self::Boundary(_) => return,
-        };
-        *own_receiver = Some("allow".to_owned());
-        self.set_stance();
-    }
-
-    /// The functions an ownership entry allows to access or call its targets, `None` for a
-    /// boundary.
-    fn allowed(&self) -> Option<&[heki_env::FunctionEntry]> {
-        match self {
-            Self::Write(e) => Some(&e.allowed_writers),
-            Self::Read(e) => Some(&e.allowed_readers),
-            Self::Call(e) => Some(&e.allowed_callers),
-            Self::Boundary(_) => None,
+        if let Self::Write(WriteOwnerRule { own_receiver, .. })
+        | Self::Read(ReadOwnerRule { own_receiver, .. }) = self
+        {
+            *own_receiver = Some("allow".to_owned());
         }
+        self.set_stance();
     }
 
     /// What an entry on attributes allows besides construction: its allowed functions, and
     /// whether it allows the accesses through a method's own receiver. `None` for an entry on
     /// calls or a boundary: no class pattern stands for its subjects.
-    fn allowance(&self) -> Option<Allowance> {
+    fn attribute_owners(&self) -> Option<(&[FunctionEntry], bool)> {
         let (allowed, own_receiver) = match self {
             Self::Write(e) => (&e.allowed_writers, &e.own_receiver),
             Self::Read(e) => (&e.allowed_readers, &e.own_receiver),
             Self::Call(_) | Self::Boundary(_) => return None,
         };
+        Some((allowed, own_receiver.as_deref() == Some("allow")))
+    }
+
+    /// [`Self::attribute_owners`], with the functions as matchers.
+    fn allowance(&self) -> Option<Allowance> {
+        let (allowed, own_receiver) = self.attribute_owners()?;
         Some(Allowance {
             functions: (allowed.iter())
                 .filter_map(|p| {
                     FunctionMatcher::place(p.pattern()?, "allowed", Overrides::Off, true).ok()
                 })
                 .collect(),
-            own_receiver: own_receiver.as_deref() == Some("allow"),
+            own_receiver,
         })
     }
 }
@@ -2631,16 +2625,18 @@ impl Section {
     /// Leave out a ready block whose targets another ready block of its kind, allowing the same
     /// functions, names too: by its targets, or by a class pattern it keeps. Two blocks naming
     /// the same keep the first. Only a kept pattern can name the targets of another block, as
-    /// each candidate is in one block, so this runs after the pattern trial.
+    /// each candidate is in one block, so this runs after the pattern trial, on the entries on
+    /// attributes, which alone have patterns.
     fn leave_out_duplicates(&mut self) {
         let mut stays: Vec<bool> = self.blocks.iter().map(|_| true).collect();
+        let functions = |b: &Block| b.entry.attribute_owners().map(|(functions, _)| functions);
         for (i, block) in self.blocks.iter().enumerate() {
             let covers = |(j, other): (usize, &Block)| {
                 j != i
                     && stays[j]
                     && other.ready()
                     && other.entry.kind() == block.entry.kind()
-                    && other.entry.allowed() == block.entry.allowed()
+                    && functions(other).is_some_and(|f| functions(block) == Some(f))
                     && (block.entry.subjects().iter()).all(|t| other.names_target(t))
             };
             stays[i] = !(block.ready() && self.blocks.iter().enumerate().any(covers));
