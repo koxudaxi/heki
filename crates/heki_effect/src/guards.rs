@@ -1007,6 +1007,20 @@ pub struct LazyInitBranch {
     pub init: BlockId,
     pub obj: VarId,
     pub attr: String,
+    pub unset: Unset,
+}
+
+/// What a test finding an attribute unset found it to be, which decides the stores that end
+/// the test ([`initializes`]).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Unset {
+    /// Not there (`hasattr`, `except AttributeError:`): any store sets it.
+    Missing,
+    /// `None`: a store of the constant `None` leaves it so.
+    None,
+    /// Falsy: a store of a falsy constant (`None`, `False`, `0`, `""`, an empty display) leaves
+    /// it so.
+    Falsy,
 }
 
 /// The lazy initialization branches of `f` (`MUT107` and the effect guards). Only a block the
@@ -1028,21 +1042,31 @@ pub(crate) type DefOf<'d, 'a> = &'d dyn Fn(&VarId) -> Option<&'a InstKind>;
 fn branches(shape: &FnShape<'_>, def: DefOf<'_, '_>) -> Vec<LazyInitBranch> {
     attr_tests(shape, def)
         .into_iter()
-        .map(|t| LazyInitBranch {
-            test: t.test,
-            init: t.init,
-            obj: t.subject.0,
-            attr: t.subject.1,
+        .map(|t| {
+            let ((obj, attr), by_presence) = t.subject;
+            let unset = match t.found {
+                _ if by_presence => Unset::Missing,
+                Found::None => Unset::None,
+                _ => Unset::Falsy,
+            };
+            LazyInitBranch {
+                test: t.test,
+                init: t.init,
+                obj,
+                attr,
+                unset,
+            }
         })
         .collect()
 }
 
-/// The branches that find an attribute unset (`obj`, `attr`): a `None` or falsy test of
-/// `obj.attr`, of `getattr(obj, "attr", ...)`, or of `hasattr(obj, "attr")`, and the
-/// `except AttributeError:` clause of a `try` whose body reads `obj.attr`.
-fn attr_tests(shape: &FnShape<'_>, def: DefOf<'_, '_>) -> Vec<StateTest<(VarId, String)>> {
+/// The branches that find an attribute unset (`obj`, `attr`), with whether the test was of its
+/// presence: a `None` or falsy test of `obj.attr`, of `getattr(obj, "attr", ...)`, or of
+/// `hasattr(obj, "attr")`, and the `except AttributeError:` clause of a `try` whose body reads
+/// `obj.attr`.
+fn attr_tests(shape: &FnShape<'_>, def: DefOf<'_, '_>) -> Vec<StateTest<((VarId, String), bool)>> {
     let tested_attr = |v: &VarId| match def(&shape.copy_root(*v))? {
-        InstKind::AttrLoad { obj, attr, .. } => Some((*obj, attr.clone())),
+        InstKind::AttrLoad { obj, attr, .. } => Some(((*obj, attr.clone()), false)),
         InstKind::Call {
             callee,
             args,
@@ -1055,7 +1079,8 @@ fn attr_tests(shape: &FnShape<'_>, def: DefOf<'_, '_>) -> Vec<StateTest<(VarId, 
                 ("hasattr", 2) | ("getattr", 2 | 3)
             ) =>
         {
-            Some((args[0], shape.str_const(args[1])?.to_owned()))
+            let named = (args[0], shape.str_const(args[1])?.to_owned());
+            Some((named, callee == "hasattr"))
         }
         _ => None,
     };
@@ -1069,7 +1094,7 @@ fn attr_tests(shape: &FnShape<'_>, def: DefOf<'_, '_>) -> Vec<StateTest<(VarId, 
 /// `obj.attr` unset (`try: return self._x`). A call, another attribute read or a subscript in the
 /// body may raise one on every call, also after the attribute is set
 /// (`try: self._x.ping(); return self._x`).
-fn attribute_error_clauses(shape: &FnShape<'_>) -> Vec<StateTest<(VarId, String)>> {
+fn attribute_error_clauses(shape: &FnShape<'_>) -> Vec<StateTest<((VarId, String), bool)>> {
     let read = |kind: &InstKind| match kind {
         InstKind::AttrLoad { obj, attr, .. } => Some((*obj, attr.clone())),
         _ => None,
@@ -1086,7 +1111,7 @@ fn attribute_error_clauses(shape: &FnShape<'_>) -> Vec<StateTest<(VarId, String)
         .map(|(test, init, subject)| StateTest {
             test,
             init,
-            subject,
+            subject: (subject, true),
             found: Found::None,
         })
         .collect()
@@ -2580,14 +2605,54 @@ pub(crate) fn initializes(
                 (Some((base, a)), Some((o, b))) if a == b && values[&base].contains(&o)
             )
     };
+    // A store of a constant the test finds unset (`self._ready = False` under
+    // `if not self._ready:`) leaves the test to run the branch again.
+    let ends = |kind: &InstKind| {
+        let Some(value) = stored_value(kind) else {
+            return true;
+        };
+        let (none, truthy) = match def(&shape.copy_root(value)) {
+            Some(InstKind::Const { literal, .. }) => {
+                let c = ConstArg::of_literal(literal);
+                let none = c.is_some_and(|c| c.class == ConstClass::None);
+                (none, c.and_then(|c| c.truthy))
+            }
+            Some(InstKind::AllocBuiltin { elems, .. }) => (false, display_truthiness(f, elems)),
+            Some(InstKind::DictLiteral { entries, .. }) => {
+                let written = |e: &DictEntry| matches!(e, DictEntry::KeyValue { .. });
+                let truthy = (entries.iter().any(written).then_some(true))
+                    .or(entries.is_empty().then_some(false));
+                (false, truthy)
+            }
+            _ => return true,
+        };
+        match branch.unset {
+            Unset::Missing => true,
+            Unset::None => !none,
+            Unset::Falsy => truthy != Some(false),
+        }
+    };
     sets_on_every_way(
         f,
         branch.test,
         branch.init,
         true,
-        |i| matches!(stored_attr(shape, &i.kind), Some((obj, a)) if a == attr && same(&obj)),
+        |i| {
+            matches!(stored_attr(shape, &i.kind), Some((obj, a)) if a == attr && same(&obj))
+                && ends(&i.kind)
+        },
         cells,
     )
+}
+
+/// The value a store [`stored_attr`] finds puts in the attribute.
+fn stored_value(kind: &InstKind) -> Option<VarId> {
+    match kind {
+        InstKind::AttrStore { value, .. } => Some(*value),
+        InstKind::Call { args, .. } => args.get(2).copied(),
+        InstKind::MethodCall { args, .. } => args.last().copied(),
+        _ => None,
+    }
 }
 
 /// Every path from `init` back to `test`, and also every path to a normal return when

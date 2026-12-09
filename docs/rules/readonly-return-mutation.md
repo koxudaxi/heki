@@ -76,7 +76,9 @@ whose body can raise one only from reading it. Where every way out of that branc
 tested attribute, the branch runs once per object, as `__init__` does, and its changes of the
 object's other attributes are a lazy initialization too (`if self._analyzed: return`, then
 `self.tags = ...` and `self._analyzed = True`). A branch that leaves the attribute unset on some
-way out runs again on the next call, and its other changes count.
+way out runs again on the next call, and its other changes count. So does a branch that stores a
+constant the test still finds unset (`self._ready = False` under `if not self._ready:`, `None`
+under `is None`, an empty display under a falsy test).
 
 ## What a report states
 

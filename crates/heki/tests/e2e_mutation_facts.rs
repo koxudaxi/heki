@@ -1432,7 +1432,8 @@ def changed(name):
 /// whose handler raises) changes the object's other attributes once per object, as `__init__`
 /// does: it fills them, also through a method and on a shared value in the caller. A branch that
 /// sets no flag or sets it on one path only, a change after the branch, a branch testing another
-/// object, and a store resetting the flag change the shared object.
+/// object, a store resetting the flag, and a branch whose store leaves the attribute unset
+/// change the shared object.
 #[test]
 fn a_lazy_initialization_setting_a_flag_fills_the_other_attributes() {
     let p = project(
@@ -1534,6 +1535,22 @@ def changed(name, other):
     b = shared()
     b.unflagged()
     b.reset()
+
+
+def refilled(name):
+    a = for_module(name)
+    if not a._ready:
+        a.order.append("x")
+        a._ready = False
+    if a._parsed is None:
+        a.order.append("y")
+        a._parsed = None
+    if not a.tags:
+        a.order.append("z")
+        a.tags = {}
+    if not a._ready:
+        a.order.append("w")
+        a._ready = True
 "#,
     );
     let changed = |lines: &[u64]| -> Vec<_> {
@@ -1542,7 +1559,11 @@ def changed(name, other):
             .map(|line| at("app.py", *line, "changed"))
             .collect()
     };
-    assert_eq!(reports(&p, "MUT114"), changed(&[83, 84, 85, 86, 87, 89]));
+    // A store of a value the test still finds unset (`False` under `not`, `None` under
+    // `is None`, an empty dict under `not`) ends no branch: each call runs it again.
+    let mut expected = changed(&[83, 84, 85, 86, 87, 89]);
+    expected.extend([99, 102, 105].map(|line| at("app.py", line, "refilled")));
+    assert_eq!(reports(&p, "MUT114"), expected);
     assert_eq!(reports(&p, "MUT202"), changed(&[92, 93]));
 }
 
