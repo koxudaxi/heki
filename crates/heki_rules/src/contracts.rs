@@ -7,7 +7,7 @@
 //! `heki check` and the LSP engine hand them to the analysis, so a wrapper of a producer and an
 //! invalidator reached through calls are known across files without IR.
 
-use crate::eff_rules::{forbidden_effects, names_function, scope_entries};
+use crate::eff_rules::{forbidden_effects, names_function, scope_entries, split_lambda_scopes};
 use crate::exempt_scopes::ExemptScopes;
 use crate::inspect::ContractRole;
 use crate::mut_rules::{
@@ -1128,7 +1128,10 @@ impl Declared {
             if blocking || environment {
                 let overrides = Overrides::of(boundary.include_overrides, cx, &all_classes);
                 let context = "effect-boundaries.scopes";
-                let scopes = scope_entries(&boundary.scopes, context, overrides)?;
+                // A candidate's wall is drawn around modules, and is compared with the entries
+                // naming places only: the ones naming lambdas or what a call passes are left out.
+                let (_, places) = split_lambda_scopes(&boundary.scopes);
+                let scopes = scope_entries(&places, context, overrides)?;
                 if blocking {
                     blocking_scopes.extend(scopes.iter().cloned());
                 }
