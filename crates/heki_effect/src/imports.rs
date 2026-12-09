@@ -277,14 +277,14 @@ pub struct ModuleImports {
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub names_read: BTreeMap<String, ReadTime>,
     /// Whether code of the module, anywhere in it, may load or replace modules in ways the
-    /// import graph does not follow: a use of a table of the import system (`sys.modules`,
-    /// `sys.path`, ...) that is not a read, which includes handing it to any code heki does not
-    /// know only reads it; the import function replaced or handed on; a loader of `importlib`
-    /// called or handed on; lazy imports switched on or filtered (`sys.set_lazy_imports`,
-    /// `sys.set_lazy_imports_filter`); a patch of any of them; or a store of an object's
-    /// `__class__`, which gives a module object another class. An import may then find another
-    /// module object than the one heki names, or a name it binds, or run at another time than
-    /// heki places it.
+    /// import graph does not follow, or change when imports run. Such code uses a table of the
+    /// import system (`sys.modules`, `sys.path`, ...) other than to read it, which includes
+    /// handing it to any code heki does not know only reads it, replaces or hands on the import
+    /// function, calls or hands on a loader of `importlib`, switches lazy imports on or filters
+    /// them (`sys.set_lazy_imports`, `sys.set_lazy_imports_filter`), patches any of them, or
+    /// stores an object's `__class__`, which gives a module object another class. An import may
+    /// then find another module object than the one heki names, or a name it binds, or run at
+    /// another time than heki places it.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub loads_dynamically: bool,
 }
