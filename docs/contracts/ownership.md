@@ -904,6 +904,9 @@ is that base's API, which any object may have: with `targets = ["Context._*"]` a
 
 - A class whose module stores attributes heki cannot name (`setattr(self, name, v)`), or on
   whose instances the code writes names computed at run time, may have any name.
+- `_*` matches the dunder names a class has too (`__iter__`, `__len__`), which any object may
+  have. `_[!_]*` names only the private ones, an `_` and a character other than `_` first: a name
+  written `__name` in a class body is held as `_Class__name`, which it matches.
 - A glob naming no holder (`_*` among the `call-owners` targets) matches the names of every
   project class. One naming only modules (`pkg.util.*`) or symbols outside the project matches
   none: no object of unknown class has them as members.
