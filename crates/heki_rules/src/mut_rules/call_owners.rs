@@ -15,6 +15,7 @@ use super::{
     targets_call_each_other,
 };
 use crate::allowance_uses::AllowanceUses;
+use crate::allowance_uses::par;
 use crate::patterns::{ModuleIndex, PartIndex};
 use crate::{
     CheckContext, DottedPattern, RuleConfigError, SitesByCaller, def_spellings, has_glob_syntax,
@@ -29,7 +30,6 @@ use heki_effect::{
 };
 use heki_env::flags;
 use heki_env::glob::AnyGlob;
-use rayon::prelude::*;
 use rustc_hash::{FxHashMap, FxHashSet};
 use std::borrow::Cow;
 use std::cmp::Ordering;
@@ -1279,15 +1279,13 @@ pub(crate) fn mut204<'c>(
     // The targets each site calls are found for every caller at once (the rule is judged before
     // any check records what it reads), and the reports are then added caller by caller, in
     // order.
-    let called_at: Vec<Vec<_>> = (callers.par_iter())
-        .map(|key| {
-            let calls = sites.get(key).into_iter().flatten();
-            let handed = references.get(key).into_iter().flatten();
-            (calls.chain(handed))
-                .map(|(_, site)| contracts.called(cx.decls, site))
-                .collect()
-        })
-        .collect();
+    let called_at: Vec<Vec<_>> = par::each(&callers, |key| {
+        let calls = sites.get(key).into_iter().flatten();
+        let handed = references.get(key).into_iter().flatten();
+        (calls.chain(handed))
+            .map(|(_, site)| contracts.called(cx.decls, site))
+            .collect()
+    });
     for (key, called_at) in callers.into_iter().zip(called_at) {
         let caller = key.fqn();
         let mut access_groups = AccessGroups::new();

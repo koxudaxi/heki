@@ -5271,6 +5271,7 @@ pub(crate) fn mut201(
         let Some(unit) = cx.unit(path) else {
             continue;
         };
+        let _judging = crate::allowance_uses::Judging::file(path);
         let mut funcs: Vec<_> = file.functions.iter().collect();
         funcs.sort_by(|a, b| a.0.cmp(b.0));
         for (key, s) in funcs {

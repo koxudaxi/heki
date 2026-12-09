@@ -4,6 +4,7 @@
 //! commands that report from `heki check`'s analysis build.
 
 use crate::allowance_uses::AllowanceUses;
+use crate::allowance_uses::par;
 use crate::{
     CheckExtras, ModuleUnit, ProjectLayout, RuleConfigError, RuleSelection, SummarySnapshot,
     check_project, find_rule,
@@ -29,7 +30,6 @@ use heki_ir::ModuleIr;
 use heki_ir::walk::Answer;
 use heki_kb::{EcosystemPatch, EffectiveEcosystemKb, EffectiveSoundnessKb, KbError};
 use heki_semantic::SemanticModel;
-use rayon::prelude::*;
 use rustc_hash::{FxHashMap, FxHashSet};
 use std::path::{Component, Path, PathBuf};
 use std::sync::{Arc, Mutex, PoisonError};
@@ -765,15 +765,12 @@ fn discovered_files(
             }
         }
     }
-    let resolved: Vec<_> = candidates
-        .into_par_iter()
-        .map(|(path, explicit)| {
-            let absolute = canonical_or_given(&path);
-            let rel = relative_path(&path, &absolute, root);
-            (explicit || !is_excluded(&rel, exclude))
-                .then_some((absolute, DiscoveredFile { path, rel }))
-        })
-        .collect();
+    let resolved = par::each(candidates, |(path, explicit)| {
+        let absolute = canonical_or_given(&path);
+        let rel = relative_path(&path, &absolute, root);
+        (explicit || !is_excluded(&rel, exclude))
+            .then_some((absolute, DiscoveredFile { path, rel }))
+    });
     // Keep the spelling of the first path that included each file, including a symlink.
     let mut seen = FxHashSet::default();
     let mut files: Vec<_> = resolved
@@ -966,7 +963,7 @@ fn left_out_modules<T, C>(
 /// For each import of `file` that runs (not under `if TYPE_CHECKING:`), the modules it may
 /// load, deepest first: `a.b` of `import a.b`, `m.name` then `m` of `from m import name`, with
 /// relative imports resolved. `None` for a relative import climbing past the top-level package.
-fn imported_modules(file: &ParsedFile) -> impl Iterator<Item = [Option<String>; 2]> + '_ {
+pub fn imported_modules(file: &ParsedFile) -> impl Iterator<Item = [Option<String>; 2]> + '_ {
     let base = |level: u32, module: Option<&str>| {
         heki_effect::resolver::resolve_relative_module(
             &file.module_name,
@@ -1560,21 +1557,16 @@ impl ProjectSources {
             }));
             found.sort_by(|a, b| a.path.cmp(&b.path));
         }
-        let results: Vec<Result<ProjectFile<()>, FileError>> = found
-            .into_par_iter()
-            .map(|f| {
-                let path = f.path;
-                let source = match opts.overrides.and_then(|o| o.get(&display_path(&path))) {
-                    Some(text) => Ok(text.clone()),
-                    None => {
-                        heki_ast::read_source(&path).map_err(|e| FileError::unreadable(&path, &e))
-                    }
-                };
-                source.map(|source| {
-                    ProjectFile::new(&path, f.rel, source, &env.layout, &env.cfg.test_files)
-                })
+        let results: Vec<Result<ProjectFile<()>, FileError>> = par::each(found, |f| {
+            let path = f.path;
+            let source = match opts.overrides.and_then(|o| o.get(&display_path(&path))) {
+                Some(text) => Ok(text.clone()),
+                None => heki_ast::read_source(&path).map_err(|e| FileError::unreadable(&path, &e)),
+            };
+            source.map(|source| {
+                ProjectFile::new(&path, f.rel, source, &env.layout, &env.cfg.test_files)
             })
-            .collect();
+        });
         let error_order = if results.iter().any(Result::is_err) {
             results
                 .iter()
@@ -1618,7 +1610,7 @@ impl ProjectSources {
         let runtime = self.env.runtime;
         let mut syntax = Vec::new();
         let mut project = self.with_catalogs(catalogs).map_files(|files| {
-            let parsed: Vec<_> = files.into_par_iter().map(|f| f.parse(runtime)).collect();
+            let parsed = par::each(files, |f| f.parse(runtime));
             parsed
                 .into_iter()
                 .filter_map(|result| match result {
@@ -1966,6 +1958,16 @@ pub struct Indexed {
     /// Where the rules mark the allowance entries that allow an access, when a contract judges
     /// its allowances (`unused-allowances`).
     pub allowance_uses: Option<AllowanceUses>,
+    /// What a run keeps of the analysis besides the index for later runs
+    /// ([`Self::build_kept`]).
+    pub kept: Option<KeptState>,
+}
+
+/// What [`Indexed::build_kept`] keeps besides the index: the judgments over the whole index the
+/// checks share.
+pub struct KeptState {
+    /// The judgments the checks of this index share, kept past them.
+    pub shared: crate::ProjectShared,
 }
 
 impl Indexed {
@@ -2007,6 +2009,28 @@ impl Indexed {
             index,
             decls,
             allowance_uses,
+            kept: None,
+        })
+    }
+
+    /// [`Self::build`] for a run that keeps its analysis for later runs (`heki check` writing
+    /// its cache): the checks share one kept judgment of the whole index, and each allowance
+    /// mark notes the judgment that made it. The summaries and declarations are those of
+    /// [`Self::build`]: what a summary read of the declarations is not recorded. What the
+    /// checks report is the same.
+    pub fn build_kept(
+        project: Project,
+        selection: RuleSelection,
+        snapshot: Option<SummarySnapshot>,
+        facts: Facts,
+    ) -> Result<Self, RuleConfigError> {
+        let built = Self::build(project, selection, snapshot, facts)?;
+        Ok(Self {
+            allowance_uses: built.allowance_uses.map(AllowanceUses::attributed),
+            kept: Some(KeptState {
+                shared: crate::ProjectShared::default(),
+            }),
+            ..built
         })
     }
 
@@ -2069,7 +2093,7 @@ impl Indexed {
         let bare_cfg = heki_env::without_exempt_decorators(&env.cfg);
         let facts = IndexFacts::of(Facts::Check, &bare_cfg, &env.kb, &self.selection)?;
         let bare_index = self.project.index(facts);
-        let bare = self.reports_with(&bare_cfg, &bare_index, None, units, false)?;
+        let bare = self.reports_with(&bare_cfg, &bare_index, (None, None), units, false)?;
         let unused = self.rules_run().unused_reported();
         Ok(crate::exempted::exempted(
             &env.cfg,
@@ -2144,17 +2168,19 @@ impl Indexed {
     ) -> Result<Vec<Diagnostic>, RuleConfigError> {
         let env = &self.project.env;
         let uses = self.allowance_uses.as_ref();
-        self.reports_with(&env.cfg, &self.index, uses, units, open_premises)
+        let shared = self.kept.as_ref().map(|kept| &kept.shared);
+        self.reports_with(&env.cfg, &self.index, (uses, shared), units, open_premises)
     }
 
     /// [`Self::reports`] with the contracts of `cfg` over `index` (built with them), marking
-    /// the allowances in `allowance_uses`. The declarations are [`Self::decls`]: an index of
-    /// the same files under the same catalog has the same ones, whatever its contracts.
+    /// the allowances in `allowance_uses`, and with the judgments of `index` kept in
+    /// `project_shared` when given. The declarations are [`Self::decls`]: an index of the same
+    /// files under the same catalog has the same ones, whatever its contracts.
     fn reports_with(
         &self,
         cfg: &HekiConfig,
         index: &ProjectIndex,
-        allowance_uses: Option<&AllowanceUses>,
+        (allowance_uses, project_shared): (Option<&AllowanceUses>, Option<&crate::ProjectShared>),
         units: &[ModuleUnit<'_>],
         open_premises: bool,
     ) -> Result<Vec<Diagnostic>, RuleConfigError> {
@@ -2182,7 +2208,7 @@ impl Indexed {
             },
             runtime: env.runtime,
             allowance_uses,
-            project_shared: None,
+            project_shared,
         };
         check_project(units, cfg, &env.kb, index, &self.selection, &extras)
     }

@@ -41,7 +41,11 @@ pub(crate) fn run(cx: &CheckContext<'_>, out: &mut Vec<Diagnostic>) -> Result<()
             }
         })
         .collect();
-    mark_exempt_writers(cx, &exempt);
+    {
+        // What it marks follows from the index alone, whichever files are checked.
+        let _shared = crate::allowance_uses::Judging::shared();
+        mark_exempt_writers(cx, &exempt);
+    }
     let mut paths: Vec<_> = cx.index.files.keys().collect();
     paths.sort();
     // Per contract: two contracts naming one target are two reports.
@@ -62,6 +66,7 @@ pub(crate) fn run(cx: &CheckContext<'_>, out: &mut Vec<Diagnostic>) -> Result<()
         let Some(unit) = cx.unit(path) else {
             continue;
         };
+        let _judging = crate::allowance_uses::Judging::file(path);
         // Every function once, from its defining file.
         let mut funcs: Vec<_> = cx.index.files[path]
             .functions

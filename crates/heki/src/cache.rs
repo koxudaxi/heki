@@ -7,29 +7,38 @@
 use crate::{AnalysisArgs, CacheArgs, CacheDirArgs, CleanArgs, OutputFormat};
 use anyhow::Result;
 use heki_diagnostics::Diagnostic;
+use heki_effect::resolver::{DeclKeys, ModuleDecls};
+use heki_effect::{
+    CacheFlow, CallSite, EffectSummary, ExternalAccess, FileSummary, FuncFlow, FuncKey,
+    OptInTables, UnboundCall,
+};
 use heki_env::{CACHE_DIR_NAME, HekiConfig};
 use heki_kb::{EnvironmentReads, EnvironmentRows};
 use heki_rules::SummarySnapshot;
 use heki_rules::allowance_uses::UnusedAllowance;
 use heki_rules::exempted::DecoratorAt;
 use heki_rules::project::{
-    CatalogInputs, FileError, FileErrorKind, ProjectEnv, ProjectOptions, ProjectSources,
+    CatalogInputs, FileError, FileErrorKind, Indexed, ProjectEnv, ProjectOptions, ProjectSources,
 };
 use heki_rules::selection::{RuleSelection, Selectors};
 use heki_rules::unmatched::UnmatchedEntry;
 use rayon::prelude::*;
-use rustc_hash::FxHashSet;
+use rustc_hash::{FxHashMap, FxHashSet};
 use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
+use std::borrow::Cow;
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
+use std::sync::Arc;
 use std::time::SystemTime;
+
+mod packed;
 
 /// The version of the format of the files in the cache, and the name of the folder that holds
 /// them: raised whenever the header or a stored type changes. [`FORMATS`] lists every version
 /// with the layout of the types it stores, and a test fails until a changed layout comes with a
 /// new version.
-const FORMAT_VERSION: u32 = 3;
+const FORMAT_VERSION: u32 = 5;
 
 /// Every format version with the fingerprint of the serialized layout of the types it stores, one
 /// `<version> <fingerprint>` line each, the current one last.
@@ -225,6 +234,8 @@ pub(crate) struct Key {
     run: blake3::Hash,
     /// Every analyzed file's path, module, and content, and the files heki could not decode or read.
     files: blake3::Hash,
+    /// The digest of each analyzed file, by path, that [`Self::files`] hashes.
+    file_digests: Vec<(PathBuf, blake3::Hash)>,
 }
 
 /// The configuration as one canonical text: its serialized form with the keys of every table
@@ -365,7 +376,7 @@ impl Key {
         for part in parts {
             run.update(&(part.len() as u64).to_le_bytes()).update(&part);
         }
-        let digests: Vec<_> = project
+        let digests: Vec<blake3::Hash> = project
             .files
             .par_iter()
             .map(|f| {
@@ -383,13 +394,15 @@ impl Key {
             })
             .collect();
         let mut files = blake3::Hasher::new();
-        for digest in digests {
+        for digest in &digests {
             files.update(digest.as_bytes());
         }
         files.update(format!("{:?}|{:?}", project.errors, project.unread).as_bytes());
+        let paths = project.files.iter().map(|f| f.path.clone());
         Self {
             run: run.finalize(),
             files: files.finalize(),
+            file_digests: paths.zip(digests).collect(),
         }
     }
 }
@@ -444,6 +457,353 @@ struct Manifest {
     run: String,
     files: String,
     entries: Vec<String>,
+    /// The entry of the state the run's analysis left ([`RunState`]), when it was written.
+    state: Option<String>,
+}
+
+/// What the analysis of one file left that a later run could take instead of analyzing the
+/// file again: what the language server's engine holds of it once it has loaded the project,
+/// and what the check of the file found. Written as compressed MessagePack ([`encode`]).
+#[derive(Serialize, Deserialize)]
+pub(crate) struct FileEntry<'a, S> {
+    /// The digest [`Key::of`] made of the file, or none for a module heki could not read.
+    digest: Option<String>,
+    /// Its summary with its final facts ([`StoredSummary`]). Its completed declarations are
+    /// the summary's, and the declarations of its module are those of the file that owns the
+    /// module name among the summaries. Pass 1 of them is projected from the completed ones
+    /// (`DeclPasses::new`), as the engine's own edits do.
+    summary: S,
+    /// Whether the summary holds what it read of the declarations.
+    summary_reads: Reads,
+    /// Its reports after inline suppressions, before the baseline.
+    diags: StoredDiags<'a>,
+    /// Its heuristic reports of exact rules the selection withholds.
+    withheld: StoredDiags<'a>,
+    /// The number of its functions.
+    functions: usize,
+    /// The modules its import statements may load ([`heki_rules::project::imported_modules`]).
+    imported: Vec<[Option<String>; 2]>,
+    /// The slots of the allowance entries its check marked
+    /// ([`heki_rules::allowance_uses::MarkedBy`]).
+    marks: Vec<u32>,
+}
+
+/// What a part of a file's analysis read of the declarations of the project.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub(crate) enum Reads {
+    /// Not recorded, as by a cold run: any change of the declarations may change the part, so a
+    /// run taking the entry makes it again on any such change, and records what it reads then.
+    Unknown,
+    /// Recorded with the part: for the summary, its `decl_reads`.
+    Recorded,
+}
+
+/// A file's reports as an entry holds them ([`heki_diagnostics::stored`]): borrowed from the
+/// run's result when written, owned when read.
+pub(crate) enum StoredDiags<'a> {
+    Borrowed(Vec<&'a Diagnostic>),
+    Owned(Vec<Diagnostic>),
+}
+
+impl Serialize for StoredDiags<'_> {
+    fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        match self {
+            Self::Borrowed(diags) => heki_diagnostics::stored::serialize_refs(diags, serializer),
+            Self::Owned(diags) => heki_diagnostics::stored::serialize(diags, serializer),
+        }
+    }
+}
+
+impl<'de> Deserialize<'de> for StoredDiags<'_> {
+    fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        heki_diagnostics::stored::deserialize(deserializer).map(Self::Owned)
+    }
+}
+
+/// A file's summary as an entry holds it. The final summary of a function that propagation
+/// left as its local one is the local one ([`FileSummary::functions`]), so a local summary is
+/// stored only where it differs from the final one.
+#[derive(Serialize, Deserialize)]
+pub(crate) struct StoredSummary<'a> {
+    path: Cow<'a, Path>,
+    module_name: Cow<'a, str>,
+    content_hash: Cow<'a, str>,
+    functions: Cow<'a, FxHashMap<FuncKey, Arc<EffectSummary>>>,
+    /// The local summaries that differ from the final ones, and none for a function with a
+    /// final summary and no local one.
+    local_functions: Vec<(Cow<'a, FuncKey>, Option<Cow<'a, EffectSummary>>)>,
+    call_sites: Cow<'a, [CallSite]>,
+    reference_sites: Cow<'a, [CallSite]>,
+    decls: Cow<'a, ModuleDecls>,
+    decl_reads: Cow<'a, DeclKeys>,
+    flows: Cow<'a, FxHashMap<FuncKey, FuncFlow>>,
+    cache_flows: Cow<'a, FxHashMap<FuncKey, Vec<CacheFlow>>>,
+    external_accesses: Cow<'a, FxHashMap<FuncKey, Vec<ExternalAccess>>>,
+    unbound_calls: Cow<'a, FxHashMap<FuncKey, Vec<UnboundCall>>>,
+    opt_in_tables: Option<Cow<'a, OptInTables>>,
+}
+
+impl<'a> StoredSummary<'a> {
+    fn of(summary: &'a FileSummary) -> Self {
+        // Every field, so that a new one of the summary is stored too.
+        let FileSummary {
+            path,
+            module_name,
+            content_hash,
+            functions,
+            local_functions,
+            call_sites,
+            reference_sites,
+            decls,
+            decl_reads,
+            flows,
+            cache_flows,
+            external_accesses,
+            unbound_calls,
+            opt_in_tables,
+        } = summary;
+        let mut local: Vec<_> = (local_functions.iter())
+            .filter(|(key, local)| {
+                (functions.get(*key)).is_none_or(|f| !Arc::ptr_eq(f, local) && f != *local)
+            })
+            .map(|(key, local)| (Cow::Borrowed(key), Some(Cow::Borrowed(&**local))))
+            .chain(
+                (functions.keys())
+                    .filter(|key| !local_functions.contains_key(*key))
+                    .map(|key| (Cow::Borrowed(key), None)),
+            )
+            .collect();
+        local.sort_unstable_by(|a, b| a.0.cmp(&b.0));
+        Self {
+            path: Cow::Borrowed(path),
+            module_name: Cow::Borrowed(module_name),
+            content_hash: Cow::Borrowed(content_hash),
+            functions: Cow::Borrowed(functions),
+            local_functions: local,
+            call_sites: Cow::Borrowed(call_sites),
+            reference_sites: Cow::Borrowed(reference_sites),
+            decls: Cow::Borrowed(decls),
+            decl_reads: Cow::Borrowed(decl_reads),
+            flows: Cow::Borrowed(flows),
+            cache_flows: Cow::Borrowed(cache_flows),
+            external_accesses: Cow::Borrowed(external_accesses),
+            unbound_calls: Cow::Borrowed(unbound_calls),
+            opt_in_tables: opt_in_tables.as_deref().map(Cow::Borrowed),
+        }
+    }
+
+    /// The summary [`Self::of`] stored.
+    #[cfg(test)]
+    fn into_summary(self) -> FileSummary {
+        let functions = self.functions.into_owned();
+        let mut local_functions = functions.clone();
+        for (key, local) in self.local_functions {
+            match local {
+                Some(local) => {
+                    local_functions.insert(key.into_owned(), Arc::new(local.into_owned()))
+                }
+                None => local_functions.remove(&*key),
+            };
+        }
+        FileSummary {
+            path: self.path.into_owned(),
+            module_name: self.module_name.into_owned(),
+            content_hash: self.content_hash.into_owned(),
+            functions,
+            local_functions,
+            call_sites: self.call_sites.into_owned(),
+            reference_sites: self.reference_sites.into_owned(),
+            decls: Arc::new(self.decls.into_owned()),
+            decl_reads: self.decl_reads.into_owned(),
+            flows: self.flows.into_owned(),
+            cache_flows: self.cache_flows.into_owned(),
+            external_accesses: self.external_accesses.into_owned(),
+            unbound_calls: self.unbound_calls.into_owned(),
+            opt_in_tables: self.opt_in_tables.map(|t| Box::new(t.into_owned())),
+        }
+    }
+}
+
+/// `value` as an entry's body: MessagePack with fields and variants named by their positions
+/// ([`packed`]) in an LZ4 frame. The module and class names repeat within an entry. The encoding
+/// goes into the frame as it is made, a buffer at a time, so only the compressed body is held
+/// whole.
+fn encode(value: &impl Serialize) -> Option<Vec<u8>> {
+    use lz4_flex::frame::{BlockMode, BlockSize, FrameEncoder, FrameInfo};
+    // Each block refers back to the one before it, as one block over the whole body would.
+    let info = (FrameInfo::new().block_size(BlockSize::Max64KB)).block_mode(BlockMode::Linked);
+    let frame = FrameEncoder::with_frame_info(info, Vec::new());
+    let buffered = std::io::BufWriter::with_capacity(1 << 16, frame);
+    let frame = packed::write(buffered, value).ok()?.into_inner().ok()?;
+    frame.finish().ok()
+}
+
+/// The value [`encode`] wrote into `body`.
+#[cfg(test)]
+fn decode<T: DeserializeOwned>(body: &[u8]) -> Option<T> {
+    rmp_serde::from_read(lz4_flex::frame::FrameDecoder::new(body)).ok()
+}
+
+/// What the analysis of a project left besides its files' entries.
+#[derive(Serialize, Deserialize)]
+pub(crate) struct RunState<'a> {
+    /// The entry of each file of the index, in path order.
+    files: Vec<FileAt>,
+    /// The reports of the rules judged over the whole index, by rule and file
+    /// ([`heki_rules::ProjectShared::reports_by_file`]).
+    shared: Vec<Vec<SharedReports<'a>>>,
+    /// The reports and withheld reports in no file of the index.
+    elsewhere: StoredDiags<'a>,
+    withheld_elsewhere: StoredDiags<'a>,
+    /// The slots of the allowance entries the judgments over the whole index marked.
+    shared_marks: Vec<u32>,
+}
+
+#[derive(Serialize, Deserialize)]
+struct FileAt {
+    path: PathBuf,
+    entry: String,
+}
+
+#[derive(Serialize, Deserialize)]
+struct SharedReports<'a> {
+    path: Cow<'a, Path>,
+    reports: StoredDiags<'a>,
+}
+
+/// A [`FileEntry`] borrowing the analysis it is written of.
+type FileEntryOf<'a> = FileEntry<'a, StoredSummary<'a>>;
+
+/// What a run analyzing a project keeps of its analysis besides its result: an entry per file
+/// of the index, and the state of the run.
+pub(crate) struct Captured<'a> {
+    files: Vec<(PathBuf, FileEntryOf<'a>)>,
+    state: RunState<'a>,
+}
+
+impl<'a> Captured<'a> {
+    /// What `indexed` keeps ([`Indexed::build_kept`]), with what its run `found` and the file
+    /// digests of `key`. None for an index built otherwise, whose judgments failed, or with an
+    /// allowance marked in no judgment.
+    pub(crate) fn of(indexed: &'a Indexed, found: &'a Findings, key: &Key) -> Option<Self> {
+        let kept = indexed.kept.as_ref()?;
+        let shared = kept.shared.reports_by_file()?;
+        // Marks made in no judgment belong to no file, so the run keeps no state.
+        let mut marked = match &indexed.allowance_uses {
+            Some(uses) => uses.marked_by()?,
+            None => heki_rules::allowance_uses::MarkedBy::default(),
+        };
+        let digests: FxHashMap<&Path, &blake3::Hash> = (key.file_digests.iter())
+            .map(|(path, digest)| (path.as_path(), digest))
+            .collect();
+        let parsed: FxHashMap<&Path, &heki_rules::project::ParsedFile> =
+            (indexed.project.files.iter())
+                .map(|f| (f.path.as_path(), f))
+                .collect();
+        let by_file = |diags: &'a [Diagnostic]| {
+            let mut out: FxHashMap<&'a Path, Vec<&'a Diagnostic>> = FxHashMap::default();
+            for d in diags {
+                out.entry(d.path.as_path()).or_default().push(d);
+            }
+            out
+        };
+        let (mut diags, mut withheld) = (by_file(&found.diags), by_file(&found.withheld));
+        let mut paths: Vec<&PathBuf> = indexed.index.files.keys().collect();
+        paths.sort_unstable();
+        let files = (paths.into_iter())
+            .map(|path| {
+                let summary = &indexed.index.files[path];
+                let file = parsed.get(path.as_path());
+                let take = |diags: &mut FxHashMap<&Path, Vec<&'a Diagnostic>>| {
+                    StoredDiags::Borrowed(diags.remove(path.as_path()).unwrap_or_default())
+                };
+                let entry = FileEntry {
+                    digest: digests.get(path.as_path()).map(|d| d.to_hex().to_string()),
+                    summary: StoredSummary::of(summary),
+                    summary_reads: Reads::Unknown,
+                    diags: take(&mut diags),
+                    withheld: take(&mut withheld),
+                    functions: file.map_or(0, |f| f.analysis.ir.functions.len()),
+                    imported: (file.into_iter())
+                        .flat_map(|f| heki_rules::project::imported_modules(f))
+                        .collect(),
+                    marks: marked.files.remove(path).unwrap_or_default(),
+                };
+                (path.clone(), entry)
+            })
+            .collect();
+        let rest = |left: FxHashMap<&'a Path, Vec<&'a Diagnostic>>| {
+            let mut rest: Vec<(&Path, Vec<&Diagnostic>)> = left.into_iter().collect();
+            rest.sort_unstable_by_key(|(path, _)| *path);
+            StoredDiags::Borrowed(rest.into_iter().flat_map(|(_, d)| d).collect())
+        };
+        let shared = (shared.into_iter())
+            .map(|lists| {
+                (lists.into_iter())
+                    .map(|(path, reports)| SharedReports {
+                        path: Cow::Borrowed(path),
+                        reports: StoredDiags::Borrowed(reports.iter().collect()),
+                    })
+                    .collect()
+            })
+            .collect();
+        let state = RunState {
+            files: Vec::new(),
+            shared,
+            elsewhere: rest(diags),
+            withheld_elsewhere: rest(withheld),
+            shared_marks: marked.shared,
+        };
+        Some(Self { files, state })
+    }
+
+    /// Write the entries of the files that are not in `folder` yet, then the state naming them.
+    /// The state's entry and the files' entries, or none when an entry cannot be encoded or
+    /// written, or when they would take more than `max_bytes`: the entries this call wrote are
+    /// removed then. Each entry's body is dropped once written.
+    fn write(self, folder: &Path, max_bytes: u64) -> Option<(String, Vec<String>)> {
+        use std::sync::atomic::{AtomicU64, Ordering};
+        let total = AtomicU64::new(0);
+        let written = std::sync::Mutex::new(Vec::new());
+        // The largest entries first, so that none of them starts last: one file can take as long
+        // to encode as many others.
+        let mut files = self.files;
+        files.sort_by_cached_key(|(_, entry)| {
+            let summary = &entry.summary;
+            std::cmp::Reverse(summary.functions.len() + summary.call_sites.len())
+        });
+        let named: Option<Vec<FileAt>> = (files.into_par_iter())
+            .map(|(path, entry)| {
+                let body = encode(&entry)?;
+                drop(entry);
+                let len = body.len() as u64;
+                if total.fetch_add(len, Ordering::Relaxed) + len > max_bytes {
+                    return None;
+                }
+                let (name, new) = write_entry_noting(folder, &body).ok()?;
+                if new {
+                    (written.lock().ok()?).push(name.clone());
+                }
+                Some(FileAt { path, entry: name })
+            })
+            .collect();
+        let state = named.and_then(|mut files| {
+            files.sort_unstable_by(|a, b| a.path.cmp(&b.path));
+            let names = files.iter().map(|f| f.entry.clone()).collect();
+            let state = RunState {
+                files,
+                ..self.state
+            };
+            Some((write_entry(folder, &encode(&state)?).ok()?, names))
+        });
+        if state.is_none() {
+            let written = written.into_inner().unwrap_or_default();
+            for name in written {
+                let _ = std::fs::remove_file(entry_path(folder, &name));
+            }
+        }
+        state
+    }
 }
 
 /// Only what [`prune`] reads of a manifest.
@@ -505,12 +865,14 @@ impl Cache {
     /// Write `result`, what the run made of the analysis of a project with the file `errors` and
     /// the rows of the Python `environment` its library types read, as the pack of `key`, with
     /// one warning when it cannot be written: the run's output and exit code stay as they are.
+    /// `captured`, what the analysis left for later runs, is written with it when given. A
+    /// state that cannot be written leaves the pack without one.
     pub(crate) fn write<T: Serialize>(
         &self,
         key: &Key,
         errors: &[FileError],
         environment: Option<&dyn EnvironmentRows>,
-        result: T,
+        (result, captured): (T, Option<Captured<'_>>),
         format: OutputFormat,
     ) {
         let syntax_errors = (errors.iter())
@@ -522,7 +884,7 @@ impl Cache {
             result,
             library: environment.map(EnvironmentRows::reads).unwrap_or_default(),
         };
-        if let Err(e) = self.try_write(key, &pack) {
+        if let Err(e) = self.try_write(key, &pack, captured) {
             log!(
                 format,
                 "warning: heki could not write its cache at `{}`: {e}",
@@ -531,7 +893,12 @@ impl Cache {
         }
     }
 
-    fn try_write(&self, key: &Key, found: &impl Serialize) -> std::io::Result<()> {
+    fn try_write(
+        &self,
+        key: &Key,
+        found: &impl Serialize,
+        captured: Option<Captured<'_>>,
+    ) -> std::io::Result<()> {
         // The markers go only into a folder heki makes: in a folder that exists (the project
         // root, a build folder) they would hide its files from Git, heki, and backups.
         let made = !self.root.exists();
@@ -542,10 +909,19 @@ impl Cache {
             std::fs::write(self.root.join("CACHEDIR.TAG"), CACHEDIR_TAG)?;
         }
         let result = write_entry(&folder, &serde_json::to_vec(found)?)?;
+        // The entries go first: a pack names only entries that are on the disk.
+        let state = captured.and_then(|captured| captured.write(&folder, MAX_BYTES));
+        let mut entries = vec![result];
+        let state = state.map(|(state, files)| {
+            entries.push(state.clone());
+            entries.extend(files);
+            state
+        });
         let manifest = Manifest {
             run: key.run.to_hex().to_string(),
             files: key.files.to_hex().to_string(),
-            entries: vec![result],
+            entries,
+            state,
         };
         let body = serde_json::to_vec(&manifest)?;
         write_aside_then_rename(&self.pack(key), &frame(Kind::Manifest, &body))?;
@@ -579,15 +955,20 @@ fn read_entry(folder: &Path, name: &str) -> Option<Vec<u8>> {
 /// Write `body` as an entry of the version folder `folder`, named by its digest, unless an entry
 /// of that name and length is there: two runs writing one entry write the same bytes.
 fn write_entry(folder: &Path, body: &[u8]) -> std::io::Result<String> {
+    write_entry_noting(folder, body).map(|(name, _)| name)
+}
+
+/// [`write_entry`], and whether this call wrote the entry.
+fn write_entry_noting(folder: &Path, body: &[u8]) -> std::io::Result<(String, bool)> {
     let name = blake3::hash(body).to_hex().to_string();
     let path = entry_path(folder, &name);
     let len = (HEADER_LEN + body.len()) as u64;
     if std::fs::metadata(&path).is_ok_and(|m| m.len() == len) {
-        return Ok(name);
+        return Ok((name, false));
     }
     std::fs::create_dir_all(path.parent().expect("an entry is in a subfolder"))?;
     write_aside_then_rename(&path, &frame(Kind::Entry, body))?;
-    Ok(name)
+    Ok((name, true))
 }
 
 /// Write `bytes` to a new file beside `path`, then rename it to `path`, so that a reader finds
@@ -899,6 +1280,17 @@ mod tests {
         let mut tracer = Tracer::new(TracerConfig::default());
         tracer.trace_simple_type::<Manifest>().unwrap();
         tracer.trace_simple_type::<Pack<Findings>>().unwrap();
+        // A summary cannot be traced here: a test of a summary's facts is stored untagged
+        // (`deserialize_any`), and its declarations hold enums of private modules. The entry
+        // is traced around it, and the run key, which holds the executable, keeps a summary
+        // from being read by another build.
+        #[derive(Deserialize)]
+        struct UntracedSummary;
+        tracer
+            .trace_simple_type::<FileEntry<'_, UntracedSummary>>()
+            .unwrap();
+        tracer.trace_simple_type::<Reads>().unwrap();
+        tracer.trace_simple_type::<RunState<'_>>().unwrap();
         // `Pack` is traced with one result: the generic container has one layout.
         tracer.trace_simple_type::<Printed>().unwrap();
         // Each enum the types hold is traced on its own, so that every variant is: an enum
@@ -1440,6 +1832,7 @@ mod tests {
             run: String::new(),
             files: String::new(),
             entries: vec![entry.clone()],
+            state: None,
         };
         let path = folder.join(format!("{}.pack", format!("{key:02x}").repeat(32)));
         let bytes = frame(Kind::Manifest, &serde_json::to_vec(&manifest).unwrap());
@@ -1482,6 +1875,209 @@ mod tests {
         assert!(!oldest_entry.exists(), "an old entry no pack names goes");
         prune(&folder.0, 1, u64::MAX);
         assert!(newest.exists() && !middle.exists());
+    }
+
+    /// Code of many forms, each leaving facts in its file's summary.
+    const VARIED: &str = r#"import asyncio
+import functools
+import threading
+from dataclasses import dataclass, field
+
+LOCK = threading.Lock()
+CACHE: dict[str, int] = {}
+
+
+@dataclass(frozen=True)
+class Point:
+    x: int
+    y: int = 0
+    tags: list[str] = field(default_factory=list)
+
+
+class Store:
+    items: list[int]
+
+    def __init__(self, size: int) -> None:
+        self.items = [0] * size
+        self.size = size
+
+    @property
+    def first(self) -> int:
+        return self.items[0]
+
+    @functools.cache
+    def doubled(self, n: int) -> int:
+        return n * 2
+
+    def resize(self, size: int) -> None:
+        self.size = size
+
+    def bump(self, i: int) -> None:
+        with LOCK:
+            self.items[i] += 1
+        CACHE[str(i)] = self.items[i]
+
+    def read(self, path: str) -> str:
+        try:
+            with open(path) as f:
+                return f.read()
+        except OSError as e:
+            raise ValueError(path) from e
+
+
+async def fetch(store: Store, n: int) -> list[int]:
+    await asyncio.sleep(0)
+    values = [store.doubled(i) for i in range(n) if i % 2]
+    for v in values:
+        store.bump(v % store.size)
+    return sorted(set(values))
+
+
+def run(points: list[Point], *args: int, **kwargs: str) -> dict[str, int]:
+    store = Store(len(points))
+    lookup = {p.x: p for p in points}
+    total = sum(p.y for p in lookup.values())
+    asyncio.run(fetch(store, total))
+    return {k: len(v) for k, v in kwargs.items()} | {"total": total, "args": len(args)}
+"#;
+
+    /// Each summary of a project with code of many forms, and each report its check made, read
+    /// back from its entry as it was written.
+    #[test]
+    fn the_entries_of_a_project_read_back_as_written() {
+        use heki_rules::project::{Facts, Project};
+        let folder = Folder::new("varied");
+        let files = [
+            (
+                "pyproject.toml",
+                "[project]\nname = \"varied\"\n[[tool.heki.write-owners]]\nname = \"size\"\n\
+                 targets = [\"Store.size\"]\nallowed-writers = [\"pkg.varied:Store.__init__\"]\n",
+            ),
+            ("pkg/__init__.py", ""),
+            ("pkg/varied.py", VARIED),
+            (
+                "pkg/other.py",
+                "from pkg.varied import Point, run\n\nprint(run([Point(1)]))\n",
+            ),
+        ];
+        for (name, text) in files {
+            let path = folder.0.join(name);
+            std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+            std::fs::write(path, text).unwrap();
+        }
+        let paths = [folder.0.clone()];
+        let options = ProjectOptions {
+            paths: &paths,
+            ..ProjectOptions::default()
+        };
+        let project = Project::load(&options).unwrap();
+        let selection =
+            RuleSelection::resolve(&project.env.cfg.lint, &Selectors::default()).unwrap();
+        let indexed = Indexed::build(project, selection, None, Facts::Check).unwrap();
+        assert_eq!(indexed.index.files.len(), 3);
+        let files = indexed.index.files.values();
+        let read_back: Vec<(&PathBuf, bool)> = (files.clone())
+            .map(|summary| {
+                let body = encode(&StoredSummary::of(summary)).unwrap();
+                let read: StoredSummary<'_> = decode(&body).unwrap();
+                (&summary.path, read.into_summary() == *summary)
+            })
+            .collect();
+        let every: Vec<(&PathBuf, bool)> = files.map(|summary| (&summary.path, true)).collect();
+        assert_eq!(read_back, every);
+        let (diags, withheld) = indexed.diagnose().unwrap();
+        let reports: Vec<&Diagnostic> = diags.iter().chain(&withheld).collect();
+        assert!(
+            reports.iter().any(|d| d.rule_code == "MUT201"),
+            "{reports:?}"
+        );
+        let body = encode(&StoredDiags::Borrowed(reports)).unwrap();
+        let read: StoredDiags<'_> = decode(&body).unwrap();
+        assert_eq!(encode(&read), Some(body));
+    }
+
+    /// An entry gives back the summary it was written of, a local summary that propagation
+    /// left as the final one included. A run whose entries would take more than the cap keeps
+    /// none of them, and one within it writes each entry and the state naming them.
+    #[test]
+    fn an_entry_gives_back_its_summary_and_entries_over_the_cap_are_not_kept() {
+        let key = |qualname: &str| FuncKey {
+            module: "pkg.m".to_owned(),
+            qualname: qualname.to_owned(),
+        };
+        let local = Arc::new(EffectSummary::default());
+        let propagated = EffectSummary {
+            is_async: true,
+            ..EffectSummary::default()
+        };
+        let summary = |path: &str| FileSummary {
+            path: PathBuf::from(path),
+            module_name: "pkg.m".to_owned(),
+            functions: FxHashMap::from_iter([
+                (key("same"), Arc::clone(&local)),
+                (key("grown"), Arc::new(propagated.clone())),
+                (key("final_only"), Arc::clone(&local)),
+            ]),
+            local_functions: FxHashMap::from_iter([
+                (key("same"), Arc::clone(&local)),
+                (key("grown"), Arc::clone(&local)),
+                (key("local_only"), Arc::clone(&local)),
+            ]),
+            ..FileSummary::default()
+        };
+        let summaries = [summary("pkg/a.py"), summary("pkg/bb.py")];
+        fn entry(summary: &FileSummary) -> FileEntryOf<'_> {
+            FileEntry {
+                digest: None,
+                summary: StoredSummary::of(summary),
+                summary_reads: Reads::Unknown,
+                diags: StoredDiags::Borrowed(Vec::new()),
+                withheld: StoredDiags::Owned(Vec::new()),
+                functions: 3,
+                imported: Vec::new(),
+                marks: vec![1],
+            }
+        }
+        let stored = StoredSummary::of(&summaries[0]);
+        assert_eq!(
+            stored.local_functions.len(),
+            3,
+            "the same local summary is not stored"
+        );
+        let body = encode(&entry(&summaries[0])).unwrap();
+        let read: FileEntry<'_, StoredSummary<'_>> = decode(&body).unwrap();
+        assert_eq!(read.summary_reads, Reads::Unknown);
+        assert!(read.summary.into_summary() == summaries[0]);
+        let captured = || Captured {
+            files: (summaries.iter())
+                .map(|s| (s.path.clone(), entry(s)))
+                .collect(),
+            state: RunState {
+                files: Vec::new(),
+                shared: Vec::new(),
+                elsewhere: StoredDiags::Owned(Vec::new()),
+                withheld_elsewhere: StoredDiags::Owned(Vec::new()),
+                shared_marks: Vec::new(),
+            },
+        };
+        let bodies = summaries.each_ref().map(|s| encode(&entry(s)).unwrap());
+        let names = bodies
+            .each_ref()
+            .map(|b| blake3::hash(b).to_hex().to_string());
+        let folder = Folder::new("captured");
+        let cap = bodies.iter().map(|b| b.len() as u64).max().unwrap();
+        assert!(captured().write(&folder.0, cap).is_none());
+        for name in &names {
+            assert!(!entry_path(&folder.0, name).exists(), "{name}");
+        }
+        let (state, files) = captured().write(&folder.0, MAX_BYTES).unwrap();
+        assert_eq!(files.len(), 2);
+        for name in &names {
+            assert!(entry_path(&folder.0, name).exists(), "{name}");
+        }
+        let state: RunState<'_> = decode(&read_entry(&folder.0, &state).unwrap()).unwrap();
+        let named: Vec<&str> = state.files.iter().map(|f| f.entry.as_str()).collect();
+        assert_eq!(named, files);
     }
 
     #[test]

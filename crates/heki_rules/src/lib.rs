@@ -62,7 +62,7 @@ pub use selection::{
 };
 pub use snapshot::{SNAPSHOT_FILE, SnapshotError, SummarySnapshot};
 
-use allowance_uses::AllowanceUses;
+use allowance_uses::{AllowanceUses, Judging, par};
 use heki_ast::{LineIndex, Span};
 use heki_diagnostics::{Diagnostic, RelatedLocation};
 use heki_effect::code_kind::CodeKind;
@@ -77,7 +77,6 @@ use heki_ir::walk::ReadLog;
 use heki_ir::{IrFunction, ModuleConstants};
 use heki_kb::{EffectiveEcosystemKb, EffectiveSoundnessKb};
 use heki_semantic::mangling;
-use rayon::prelude::*;
 use rustc_hash::{FxHashMap, FxHashSet};
 use serde::{Deserialize, Serialize};
 use std::borrow::Cow;
@@ -1755,6 +1754,10 @@ enum ProjectRun {
     Shared(ProjectRule),
 }
 
+/// The reports of one rule judged over the whole index, by file in path order
+/// ([`ProjectShared::reports_by_file`]).
+pub type FileReports<'a> = Vec<(&'a Path, &'a [Diagnostic])>;
+
 /// The reports of the [`ProjectRun::Shared`] rules (in the table's order) by file.
 type SharedReports = Vec<Result<FxHashMap<PathBuf, Vec<Diagnostic>>, RuleConfigError>>;
 
@@ -1855,6 +1858,22 @@ impl ProjectShared {
         )
     }
 
+    /// The reports of the rules judged over the whole index, by rule in the table's order and
+    /// by file in path order, positioned in no file's lines. None when not judged or when a
+    /// rule's configuration is invalid.
+    pub fn reports_by_file(&self) -> Option<Vec<FileReports<'_>>> {
+        let judged = self.kept.get()?;
+        let lists = judged.reports.iter().map(|reports| {
+            let by_file = reports.as_ref().ok()?;
+            let mut files: Vec<(&Path, &[Diagnostic])> = (by_file.iter())
+                .map(|(path, d)| (path.as_path(), d.as_slice()))
+                .collect();
+            files.sort_unstable_by_key(|(path, _)| *path);
+            Some(files)
+        });
+        lists.collect()
+    }
+
     /// `EFF117`'s view of the project in this state, when judged with the rule selected.
     pub fn guarded_view(&self) -> Option<&GuardedView> {
         let (view, _) = self.kept.get()?.guarded.as_ref()?;
@@ -1873,6 +1892,9 @@ impl ProjectShared {
     /// building the view and `MUT202`'s table reads is recorded for them.
     fn of(&self, cx: &CheckContext<'_>, root: &Path, kept: bool) -> &Judged {
         self.kept.get_or_init(|| {
+            // What the judgments mark of the allowances is theirs, on every thread they run on
+            // ([`par`]).
+            let _shared = Judging::shared();
             let (owners, boundaries, imports) = (
                 || mut_rules::prepare_owner_rules(cx),
                 || eff_rules::prepare_boundaries(cx),
@@ -1887,14 +1909,17 @@ impl ProjectShared {
             };
             // The contracts are parsed first, so no check parses them. The engine judges before
             // its file checks, so no recording (one log of reads) is running here.
-            rayon::join(owners, || rayon::join(boundaries, imports));
+            par::pair(owners, || par::pair(boundaries, imports));
             let guarded = cx.selection.is_enabled("EFF117").then(|| {
                 recorded(cx.decls, kept, || {
                     GuardedView::of(cx.index, cx.decls, root, &cx.config.test_files)
                 })
             });
             let readonly = recorded(cx.decls, kept, || mut_rules::ReadOnlyReturns::new(cx));
-            let reports = PROJECT_RULES.par_iter().filter_map(judge).collect();
+            let reports = par::each(PROJECT_RULES, judge)
+                .into_iter()
+                .flatten()
+                .collect();
             Judged {
                 reports,
                 guarded,
@@ -2065,6 +2090,8 @@ pub fn check_project(
     // another. A rule over the checked files reports in them only.
     let report = |run: &ProjectRun| match run {
         ProjectRun::PerCheck(rule) => {
+            // A rule over the checked files marks for the file it judges ([`Judging::file`]).
+            let _none = Judging::none();
             let mut d = Vec::new();
             Some(rule(&cx, &mut d).map(|()| {
                 d.retain(|d| cx.unit(&d.path).is_some());
@@ -2079,7 +2106,7 @@ pub fn check_project(
     let reported: Vec<Option<Result<Vec<Diagnostic>, RuleConfigError>>> = if decls.recording() {
         PROJECT_RULES.iter().map(&report).collect()
     } else {
-        PROJECT_RULES.par_iter().map(&report).collect()
+        par::each(PROJECT_RULES, report)
     };
     let mut out = Vec::new();
     let mut shared_lists = judged.reports.iter();
@@ -2157,11 +2184,7 @@ pub fn check_project(
     };
     // A recording keeps its reads on its own thread (`ProjectDecls::record`): the units it
     // checks run there, one after another.
-    let per_unit: Vec<Vec<Diagnostic>> = if cx.decls.recording() {
-        units.iter().map(check_unit).collect()
-    } else {
-        units.par_iter().map(check_unit).collect()
-    };
+    let per_unit = allowance_uses::per_unit(units, cx.decls.recording(), check_unit);
     out.extend(per_unit.into_iter().flatten());
     cap_environment_reports(&cx, &mut out);
     heki_diagnostics::sort_diagnostics(&mut out);

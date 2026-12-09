@@ -15,6 +15,7 @@
 //! [`suggest`] finds every group from the index, the declarations, and the files' sources (for
 //! the edits and the trial); [`Section`] is what the JSON object shows of them.
 
+use crate::allowance_uses::par;
 use crate::premises::{Premise, READONLY_PARAMETER};
 use crate::project::{Indexed, ParsedFile, parse_source};
 use crate::recommend::{MAX_LISTED, RecommendError};
@@ -31,7 +32,6 @@ use heki_effect::{
 use heki_ir::InstKind;
 use heki_semantic::{ScopeId, ScopeKind};
 use heki_soundness::imports::{NewImport, import_edit};
-use rayon::prelude::*;
 use rustc_hash::{FxHashMap, FxHashSet};
 use schemars::JsonSchema;
 use serde::Serialize;
@@ -2143,7 +2143,7 @@ impl Trial {
             None => (local.files.get(&f.path), summarize_edited()),
             Some(_) => {
                 let (original, edited) =
-                    rayon::join(|| f.as_is(indexed, (local, passes)), summarize_edited);
+                    par::pair(|| f.as_is(indexed, (local, passes)), summarize_edited);
                 (Some(original), edited)
             }
         };
@@ -2163,7 +2163,7 @@ impl Trial {
     ) -> Vec<R> {
         let mut order: Vec<usize> = (0..todo.len()).collect();
         order.sort_by_key(|&k| std::cmp::Reverse(self.files[file(&todo[k])].bytes));
-        let done: Vec<(usize, R)> = (order.into_par_iter()).map(|k| (k, f(&todo[k]))).collect();
+        let done = par::each(order, |k| (k, f(&todo[k])));
         let mut out: Vec<Option<R>> = std::iter::repeat_with(|| None).take(todo.len()).collect();
         for (k, r) in done {
             out[k] = Some(r);
@@ -2348,14 +2348,13 @@ impl Trial {
         for batch in self.batches(&with_edits, |(i, _)| *i) {
             let parsed: Vec<(usize, crate::project::ParsedFile)> = {
                 let shared: &Indexed = indexed;
-                (batch.par_iter())
-                    .filter_map(|(i, set)| {
-                        let f = &self.files[*i];
-                        let (edits, _) = edits_of(groups, set, &f.path);
-                        let (parsed, _) = edited_file(shared, f.at, &edits).ok()?;
-                        Some((*i, parsed))
-                    })
-                    .collect()
+                let parsed = par::each(batch, |(i, set)| {
+                    let f = &self.files[*i];
+                    let (edits, _) = edits_of(groups, set, &f.path);
+                    let (parsed, _) = edited_file(shared, f.at, &edits).ok()?;
+                    Some((*i, parsed))
+                });
+                parsed.into_iter().flatten().collect()
             };
             // Their text and suppression comments are checked.
             for (i, p) in parsed {
@@ -2374,24 +2373,20 @@ impl Trial {
         for batch in self.batches(&edited, |i| *i) {
             let shared: &Indexed = indexed;
             let env = &shared.project.env;
-            let parsed: Vec<(usize, crate::project::ParsedFile)> = (texts.by_ref())
-                .take(batch.len())
-                .collect::<Vec<_>>()
-                .into_par_iter()
-                .map(|(i, text)| {
-                    let at = self.files[i].at;
-                    let path = &shared.project.files[at].path;
-                    let parsed = parse_source(
-                        path,
-                        &env.root,
-                        text,
-                        &env.layout,
-                        env.runtime,
-                        &env.cfg.test_files,
-                    );
-                    (at, parsed.expect("the file parsed before"))
-                })
-                .collect();
+            let batch: Vec<_> = texts.by_ref().take(batch.len()).collect();
+            let parsed: Vec<(usize, crate::project::ParsedFile)> = par::each(batch, |(i, text)| {
+                let at = self.files[i].at;
+                let path = &shared.project.files[at].path;
+                let parsed = parse_source(
+                    path,
+                    &env.root,
+                    text,
+                    &env.layout,
+                    env.runtime,
+                    &env.cfg.test_files,
+                );
+                (at, parsed.expect("the file parsed before"))
+            });
             for (at, p) in parsed {
                 indexed.project.files[at] = p;
             }

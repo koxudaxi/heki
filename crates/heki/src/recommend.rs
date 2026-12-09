@@ -83,7 +83,7 @@ pub(crate) fn run(args: &RecommendArgs) -> Result<ExitCode> {
                     key,
                     &errors,
                     environment.as_deref(),
-                    &printed,
+                    (&printed, None),
                     OutputFormat::Full,
                 );
             }

@@ -4,7 +4,7 @@
 //! are reported), a baseline update refused, or pending `--diff` changes, 2 configuration / I/O /
 //! unknown rule errors.
 
-use crate::cache::{BaselineInput, Cache, Command, Findings, Key};
+use crate::cache::{BaselineInput, Cache, Captured, Command, Findings, Key};
 use crate::color::{print_part, stderr_styles, stdout_styles};
 use crate::failure;
 use crate::progress::{Spinner, counted};
@@ -319,19 +319,28 @@ fn analyze(
     } else {
         Facts::Imports
     };
-    let indexed = Indexed::build(project, selection, snapshot, facts)?;
+    // A run that writes its cache builds the index as the language server's engine loads one,
+    // and keeps what it holds for a later run to take. Runs judging exempting decorators analyze
+    // a second index, which the engine has not.
+    let writes = cache.is_some() && !args.diff;
+    let indexed = if writes && !judges_decorators(&project.env.cfg) {
+        Indexed::build_kept(project, selection, snapshot, facts)?
+    } else {
+        Indexed::build(project, selection, snapshot, facts)?
+    };
     let rules = heki_ir::walk::phase("rules");
     let (found, hidden) = find(args, &indexed, judges_unmatched)?;
     drop(rules);
     drop(spinner);
     if let Some((cache, key)) = &cache
-        && !args.diff
+        && writes
     {
+        let captured = Captured::of(&indexed, &found, key);
         cache.write(
             key,
             &indexed.project.errors,
             indexed.project.env.kb.environment.as_deref(),
-            &found,
+            (&found, captured),
             args.output_format,
         );
     }
@@ -362,11 +371,8 @@ fn find(
     judges_unmatched: bool,
 ) -> Result<(Findings, Vec<Hidden>)> {
     let env = &indexed.project.env;
-    // Which decorators hid nothing is known from what they hid.
-    let judges_decorators = indexed.rules_run().unused_reported()
-        && heki_env::exempt_decorators(&env.cfg).next().is_some();
     let (diags, withheld, hidden, unused_decorators) =
-        if args.report_suppressed.is_some() || judges_decorators {
+        if args.report_suppressed.is_some() || judges_decorators(&env.cfg) {
             let found = indexed.diagnose_recording_hidden()?;
             let hidden = if args.report_suppressed.is_some() {
                 found.hidden
@@ -400,6 +406,13 @@ fn find(
             .sum(),
     };
     Ok((found, hidden))
+}
+
+/// Whether the run judges which exempting decorators hid no report: which decorators hid
+/// nothing is known from what they hid, with `lint.report-unused-suppressions`.
+fn judges_decorators(cfg: &HekiConfig) -> bool {
+    cfg.lint.report_unused_suppressions.unwrap_or(false)
+        && heki_env::exempt_decorators(cfg).next().is_some()
 }
 
 /// Whether the run reports the contract entries that match nothing
