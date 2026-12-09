@@ -98,11 +98,11 @@ pub use locks::{LockAcquire, LockFacts, ObjRef, SiteLock, StateTests};
 pub use one_at_a_time::ExclusiveUse;
 pub use ownership::{LocalOrigins, Origins, ResultOf, ReturnOrigins};
 pub use query::{CallerSite, Callers, CallsByCaller, ChangeChain, HandedChange, ParamChange};
-pub use readonly::container_mutator;
 pub use readonly::{
     CachedResult, ContainerFamily, ContainerKind, ContractSharing, FamilyLevel, FamilyRole, Keeper,
     ProtectedReturn, ResultCache, ReturnStep, Shared,
 };
+pub use readonly::{container_call_receiver, container_mutator};
 pub use report::{BoundaryReport, boundary_reports, boundary_reports_in};
 pub use resolver::{
     ATTR_HOOKS, Asker, Callee, CapturedParams, ClassDecl, CopyMade, DeclKeys, DeclPasses,
@@ -660,6 +660,16 @@ pub struct Dispatch {
     /// The parameter of the caller the receiver is when there are `providers` (`self`: 0).
     #[serde(default)]
     pub receiver_param: u8,
+    /// The loops around the call (bit `d - 1`: the one at depth `d`) whose item the receiver is
+    /// (the loop's target, or a part of it the target unpacks), when some callees are overrides
+    /// of subclasses of the receiver's class: each iteration runs the implementation of its own
+    /// item's class, so such an override runs only on the items that are instances of its
+    /// class ([`CallSite::some_items_loops`]).
+    #[serde(default, skip_serializing_if = "no_params")]
+    pub item_loops: u64,
+    /// With [`Self::item_loops`], the callees (by index) that are those overrides.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub item_overrides: Vec<u16>,
     /// The attribute of [`Self::receiver_param`] the receiver is, when it is what the parameter
     /// holds there (`self.client.send()`: `client`) rather than the parameter itself.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -1946,6 +1956,9 @@ pub enum GuardTest {
     IsInstance(InstanceTest),
     /// `hasattr(x, "name")` with a string literal.
     HasAttr(String),
+    /// `x == "name"` with a literal, or `x in ("a", "b")` with a display of literals: whether
+    /// the value equals one of the literals (sorted).
+    Equals(Vec<heki_kb::LiteralValue>),
     /// What the catalog says a call the function makes with the value does ([`ValueTest`]).
     Value(Box<ValueTest>),
 }
@@ -2182,6 +2195,14 @@ pub struct ArgBinding {
     pub fact: Option<Box<heki_kb::ArgFact>>,
     /// The caller's own input the argument is (a guard subject of the caller).
     pub input: Option<GuardSubject>,
+    /// For the caller's own parameter passed as itself: the class it is an instance of, or of a
+    /// subclass, with its MRO. A method's `self` is one of its own class, and another parameter
+    /// one of the class its annotation names when it admits no `None` (R2). It decides an
+    /// `isinstance` test of the callee at the call (`guards::through_call`). The class another
+    /// value is typed with does not: a call's result or a loop's item typed `Model` may be `None`
+    /// where its annotation says `Optional[Model]`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub param_class: Option<SharedLine>,
     /// The caller changes that input in place somewhere ([`GuardInputs::changed_inputs`]).
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub input_changed: bool,
@@ -3624,6 +3645,34 @@ impl CallSite {
             })
     }
 
+    /// The loops around the call whose item its receiver is ([`Dispatch::item_loops`]) across
+    /// which a fact only the callees `has` picks out hold does not hold on every iteration: none
+    /// of them is an implementation the receiver's class runs, and some override of a subclass is
+    /// not one of them. The fact then holds only on the iterations whose item is an instance of
+    /// the class of one of them.
+    pub fn some_items_loops(&self, has: impl Fn(&BoundCallee) -> bool) -> u64 {
+        let Some(d) = self.dispatch.as_deref().filter(|d| d.item_loops != 0) else {
+            return 0;
+        };
+        let overrides = |i: usize| u16::try_from(i).is_ok_and(|i| d.item_overrides.contains(&i));
+        let (mut by_override, mut every_override) = (false, true);
+        for (i, bc) in self.project_callees().iter().enumerate() {
+            match (overrides(i), has(bc)) {
+                (false, true) => return 0,
+                (true, holds) => {
+                    by_override |= holds;
+                    every_override &= holds;
+                }
+                (false, false) => {}
+            }
+        }
+        if by_override && !every_override {
+            d.item_loops
+        } else {
+            0
+        }
+    }
+
     /// The resolved project callees (none for a Layer 2 API).
     pub fn project_callees(&self) -> &[BoundCallee] {
         match &self.target {
@@ -3692,7 +3741,8 @@ pub struct FileSummary {
     pub cache_flows: FxHashMap<FuncKey, Vec<CacheFlow>>,
     /// What each function of the file accesses outside the project that a contract names, in
     /// its own body and in the class bodies it runs (local, IR-free; empty unless a contract
-    /// names such an access, [`Contracts::external_call`]).
+    /// names such an access, [`Contracts::external_call`], or [`OptInFacts::environment`] keeps
+    /// the reads of the environment).
     #[serde(default, skip_serializing_if = "FxHashMap::is_empty")]
     pub external_accesses: FxHashMap<FuncKey, Vec<ExternalAccess>>,
     /// The calls each function of the file makes that heki binds to no project function or
@@ -4248,6 +4298,8 @@ pub struct ProjectDeclarations {
     /// Pass 1 of the modules where it is not the projection of their completed declarations
     /// ([`DeclPasses::pass1_differing`]), when kept ([`project_declarations_keeping_pass1`]).
     pass1: Vec<(String, Arc<ModuleDecls>)>,
+    /// The indexes both passes derive from their modules ([`DeclPasses::derived`]), when kept.
+    derived: Option<resolver::DerivedPasses>,
     /// Whether what completing each module's declarations read is in `own`, and the summaries
     /// over them record what they read ([`FileSummary::decl_reads`]), as the language server's
     /// load does: when kept.
@@ -4284,10 +4336,10 @@ fn declarations_of(
     let _phase = heki_ir::walk::phase("declarations");
     let (unread, known) = unread_summaries(unread);
     let (decls, own) = resolver::project_decls_for(modules, kb, Some(known), kept);
-    let pass1 = if kept {
-        decls.pass1_differing()
+    let (pass1, derived) = if kept {
+        (decls.pass1_differing(), Some(decls.derived()))
     } else {
-        Vec::new()
+        (Vec::new(), None)
     };
     ProjectDeclarations {
         catalog: kb.digest.clone(),
@@ -4295,6 +4347,7 @@ fn declarations_of(
         own,
         unread,
         pass1,
+        derived,
         tracked: kept,
     }
 }
@@ -4316,6 +4369,13 @@ impl ProjectDeclarations {
     /// by module name, taken out. Empty unless kept ([`project_declarations_keeping_pass1`]).
     pub fn take_pass1(&mut self) -> Vec<(String, Arc<ModuleDecls>)> {
         std::mem::take(&mut self.pass1)
+    }
+
+    /// The indexes both passes derive from their modules, taken out: what a later run restoring
+    /// the passes takes instead of deriving them again ([`DeclPasses::of_passes_derived`]).
+    /// None unless kept.
+    pub fn take_derived(&mut self) -> Option<resolver::DerivedPasses> {
+        self.derived.take()
     }
 }
 
@@ -4495,11 +4555,16 @@ pub struct OptInFacts {
     /// [`OptInTables::slot_stores`], which `heki inspect` lists and `heki recommend`'s offer
     /// for an `Any` slot reads ([`slots`]).
     pub slot_classes: bool,
+    /// The calls and reads the catalog tags as reads of the environment
+    /// (`EcosystemEntry::environment_access`) in [`FileSummary::external_accesses`], also when
+    /// no contract names them: the facts `heki recommend`'s boundaries forbidding
+    /// `reads-environment` are drawn from.
+    pub environment: bool,
 }
 
 impl OptInFacts {
-    /// Every opt-in fact a rule or `heki inspect` reads. The blind spots, which neither reads,
-    /// are left out, and so are the registration facts, which summary snapshots do not record,
+    /// Every opt-in fact a rule or `heki inspect` reads. The blind spots and the environment
+    /// reads no contract names, which neither reads, are left out, and so are the registration facts, which summary snapshots do not record,
     /// and the class owners, which an index holds only for contracts naming owners.
     pub const ALL: Self = Self {
         return_origins: true,
@@ -4527,6 +4592,7 @@ impl OptInFacts {
         raises: true,
         raise_effects: true,
         slot_classes: true,
+        environment: false,
     };
 
     /// Whether the summaries keep the effect `e` of the catalog calls and declared functions:

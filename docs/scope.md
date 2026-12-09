@@ -137,6 +137,7 @@ checker cover most of what matters, and heki reports little.
 | ----- | ----------- |
 | Style, formatting, and syntax | a linter such as Ruff |
 | Type errors | a type checker such as mypy, Pyright, Pyrefly, or ty |
+| Package code importing a distribution the project does not declare as a direct dependency, such as one declared only in a dependency group | ty (`missing-direct-dependency`) |
 | Import order, required imports, import conventions, relative-import style, and the `lazy` policy of one file | a linter such as Ruff (`I`, `ICN`, `TID252`, `TID254`, `TID255`), or isort for the order |
 | Dead code and duplicated code | Ruff or [vulture](https://github.com/jendrikseipp/vulture) |
 | Constant-factor micro-optimizations, such as hoisting `re.compile` | no heki rule |
@@ -382,11 +383,13 @@ Missed findings close as heki learns more:
   `return self.items`) and every class the object may be runs it. A `cached_property` hands out
   nothing: what the instance keeps can be replaced.
 - A `write-owners` contract with `unresolved = "report"` reports the writes heki cannot tie to a
-  class ([`MUT205`](rules/unresolved-guarded-write.md)).
+  class ([`MUT205`](rules/unresolved-guarded-write.md)). With `"unique"` it leaves out a write of
+  a name a project class outside the targets' classes has too
+  ([Names other classes have](contracts/ownership.md#names-other-classes-have)).
 - A private helper hands its accesses to the callers heki sees. A helper some code also hands on
   as a value (a table, a class attribute, an argument) has callers heki does not see: an owner
-  contract with `unresolved = "report"` judges it as if it had no callers, and one without lets
-  its callers decide.
+  contract with `unresolved = "report"` or `"unique"` judges it as if it had no callers, and one
+  without lets its callers decide.
 - An effect boundary is silent where heki cannot see: a call it cannot resolve, or a write on an
   object of unknown class, in a scope's reach. With `unresolved = "report"` it reports them
   (`EFF201`).
@@ -397,7 +400,9 @@ Missed findings close as heki learns more:
   on that class do not see them. A contract with `unresolved = "report"` reports them by name:
   writes under [`MUT205`](rules/unresolved-guarded-write.md), reads under
   [`MUT206`](rules/unresolved-guarded-read.md), and method calls under
-  [`MUT207`](rules/unresolved-guarded-call.md).
+  [`MUT207`](rules/unresolved-guarded-call.md). With `"unique"`, a read or call of a name a
+  project class outside the targets' classes has too is reported only where a caller passes an
+  instance of a target's class, and a write of one by `MUT201` at that caller.
 - A write in an unannotated helper is still found where a caller passes it an object of a known
   class. A read is not.
 - Typed: builtin classes, the builtin exception and warning classes among them
@@ -675,6 +680,9 @@ oldest version `requires-python` admits.
   has a fix that uses it; for an older version it names `typing_extensions.sentinel`.
 - The parser reads Python 3.15 syntax for every target version: `lazy import` (PEP 810) is a lazy
   import also in code for an older version.
+- Python before 3.15 ignores `__lazy_modules__` (PEP 810), but code for an older version may also
+  run on 3.15, where the imports it lists are lazy. For an older version, whether such an import
+  is lazy stays open.
 - Syntax newer than the target version is analyzed, not reported: that is Ruff's check.
 
 ### Source encodings

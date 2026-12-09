@@ -1,10 +1,10 @@
-//! "Rules the code already follows": the `write-owners`, `read-owners`, and `effect-boundaries` entries the
-//! code already keeps, drawn from the census of the discovery run ([`crate::census`]), never from
-//! names, each kept only when a trial of its rules reports nothing on the code as it is, and the
-//! kept ones merged into a few blocks.
+//! "Rules the code already follows": the `write-owners`, `read-owners`, `call-owners`, and
+//! `effect-boundaries` entries the code already keeps, drawn from the census of the discovery run
+//! ([`crate::census`]), never from names, each kept only when a trial of its rules reports nothing
+//! on the code as it is, and the kept ones merged into a few blocks.
 //!
 //! Generation may propose too much; the trial decides. It declares every candidate at once, the
-//! ownership contracts with `unresolved = "report"`, and runs their rules as `heki check` would
+//! ownership contracts with `unresolved = "unique"`, and runs their rules as `heki check` would
 //! (inline suppressions and `per-file-ignores` apply); each report counts for the contracts it is
 //! of ([`Diagnostic::contracts`]). A candidate the rule of its contract reports is rejected, and
 //! so is one that hides a report of the configuration's own contracts ([`judge`]); reports of
@@ -16,22 +16,28 @@
 //! (`module:Class.*`) where the census sees no access the block would not allow; the pattern
 //! trial declares each such pattern alone, and the block keeps it only when that reports nothing
 //! the targets it stands for did not. The first [`MAX_BLOCKS_SHOWN`] blocks of each kind are
-//! shown, and the verification run applies them.
+//! shown, and the verification run applies them. Under `unresolved = "unique"` the targets of a
+//! block judge the accesses on objects of unknown class together, so the verification run also
+//! judges each block as one table ([`Section::judge_verified`]).
 
-use super::block::set_keys;
+use super::block::{ProposedContract, set_keys};
 use super::{LeftOut, MAX_EXAMPLES, MAX_LISTED, RunLabel};
 use crate::census::{Accesses, AttributeUse, Census, ModuleUse};
-use crate::contracts::Declared;
+use crate::contracts::{Declared, Wall};
 use crate::eff_rules::names_function;
-use crate::mut_rules::{FunctionMatcher, Overrides};
+use crate::mut_rules::{
+    ClassMembers, FunctionMatcher, MemberNames, Overrides, UnresolvedMode, binds_receiver,
+};
 use crate::names_module_literally;
 use crate::selection::RuleSelection;
 use heki_diagnostics::{Diagnostic, Stylesheet};
 use heki_effect::Asker;
-use heki_effect::{FuncKey, ProjectDecls, ProjectIndex};
+use heki_effect::{FuncKey, ProjectDecls, ProjectIndex, delegates_to_callers};
 use heki_env::{
-    AttributeEntry, EffectBoundaryRule, HekiConfig, ReadOwnerRule, WriteOwnerRule, with_defaults,
+    AttributeEntry, CallOwnerRule, EffectBoundaryRule, FunctionEntry, HekiConfig, ReadOwnerRule,
+    WriteOwnerRule, with_defaults,
 };
+use heki_kb::EffectiveEcosystemKb;
 use rustc_hash::{FxHashMap, FxHashSet};
 use schemars::JsonSchema;
 use serde::Serialize;
@@ -40,8 +46,9 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::fmt::Write as _;
 use std::path::Path;
 
-/// The most candidates of one kind a trial declares, the first by rank. A configuration's
-/// `write-owners` contracts past the 32nd share bits in
+/// The most candidates of one kind a trial declares, the first by rank, and of each family of
+/// `effect-boundaries` candidates ([`Wall`]): the families take no places from each other. A
+/// configuration's `write-owners` contracts past the 32nd share bits in
 /// [`heki_effect::Contracts::writer_contexts`], which would blur the trial, so the configuration's
 /// own `write-owners` contracts count against it.
 pub const MAX_CANDIDATES: usize = 32;
@@ -51,7 +58,7 @@ pub const MAX_CANDIDATES: usize = 32;
 pub const MIN_AUDIENCE: usize = 2;
 
 /// The least number of modules using a class, for a `read-owners` candidate of a private
-/// attribute of it.
+/// attribute of it, or a `call-owners` candidate of a method of it.
 pub const MIN_CLASS_MODULES: usize = 2;
 
 /// The least number of functions in the scopes of an `effect-boundaries` candidate.
@@ -65,6 +72,9 @@ pub const MAX_BLOCKS_SHOWN: usize = 3;
 /// candidates they hold back, unless it lists up to [`MAX_LISTED`] (`heki recommend --all`).
 pub const MAX_BLOCKERS_SHOWN: usize = 5;
 
+/// The names a caveat lists when the targets of a block name names other classes have too.
+const MAX_SHARED_SHOWN: usize = 3;
+
 /// What every candidate leaves unseen, whatever its confidence.
 const UNSEEN_CAVEAT: &str = "accesses inside code heki cannot follow (unresolved calls, libraries \
                              without a catalog) are not seen";
@@ -75,17 +85,24 @@ const UNSEEN_CAVEAT: &str = "accesses inside code heki cannot follow (unresolved
 pub enum ContractKind {
     WriteOwners,
     ReadOwners,
+    CallOwners,
     EffectBoundaries,
 }
 
 impl ContractKind {
-    const ALL: [Self; 3] = [Self::WriteOwners, Self::ReadOwners, Self::EffectBoundaries];
+    const ALL: [Self; 4] = [
+        Self::WriteOwners,
+        Self::ReadOwners,
+        Self::CallOwners,
+        Self::EffectBoundaries,
+    ];
 
     /// The kind's key in the configuration.
     pub fn key(self) -> &'static str {
         match self {
             Self::WriteOwners => "write-owners",
             Self::ReadOwners => "read-owners",
+            Self::CallOwners => "call-owners",
             Self::EffectBoundaries => "effect-boundaries",
         }
     }
@@ -95,16 +112,18 @@ impl ContractKind {
         match self {
             Self::WriteOwners => "MUT201",
             Self::ReadOwners => "MUT203",
+            Self::CallOwners => "MUT204",
             Self::EffectBoundaries => "EFF201",
         }
     }
 
     /// The rule reporting the accesses the contract cannot tie to a class, with
-    /// `unresolved = "report"`.
+    /// `unresolved = "report"` or `"unique"`.
     pub fn strict_rule(self) -> Option<&'static str> {
         match self {
             Self::WriteOwners => Some("MUT205"),
             Self::ReadOwners => Some("MUT206"),
+            Self::CallOwners => Some("MUT207"),
             Self::EffectBoundaries => None,
         }
     }
@@ -120,6 +139,7 @@ impl ContractKind {
         match self {
             Self::WriteOwners => cfg.write_owners.len(),
             Self::ReadOwners => cfg.read_owners.len(),
+            Self::CallOwners => cfg.call_owners.len(),
             Self::EffectBoundaries => cfg.effect_boundaries.len(),
         }
     }
@@ -129,6 +149,7 @@ impl ContractKind {
         match self {
             Self::WriteOwners => cfg.write_owners.iter().map(|c| c.name.as_str()).collect(),
             Self::ReadOwners => cfg.read_owners.iter().map(|c| c.name.as_str()).collect(),
+            Self::CallOwners => cfg.call_owners.iter().map(|c| c.name.as_str()).collect(),
             Self::EffectBoundaries => (cfg.effect_boundaries.iter())
                 .map(|c| c.name.as_str())
                 .collect(),
@@ -140,13 +161,15 @@ impl ContractKind {
 #[serde(rename_all = "kebab-case")]
 pub enum Confidence {
     /// The trial found nothing the contract cannot see: no access it cannot tie to a class (an
-    /// effect boundary: no scope function reaching code heki does not see), and every Python file
-    /// below the project root was analyzed.
+    /// effect boundary: no scope function reaching code heki does not see), no report of it an
+    /// inline suppression dropped, and every Python file below the project root was analyzed.
+    /// Such a contract is ready to enable as the block writes it, but a `write-owners` one
+    /// allowing no writer after construction, whose targets want a review first.
     High,
     /// The trial reports no violation, but heki may not see all the contract is about: accesses
-    /// on objects of unknown class, Python files below the project root left out, or scope
-    /// functions reaching code heki does not see. The caveats say which. An ownership entry then
-    /// sets `unresolved = "ignore"`.
+    /// on objects of unknown class, reports an inline suppression dropped, Python files below the
+    /// project root left out, or scope functions reaching code heki does not see. The caveats
+    /// say which. An ownership entry then sets `unresolved = "ignore"`.
     Medium,
 }
 
@@ -177,15 +200,15 @@ impl Listed {
 #[schemars(deny_unknown_fields)]
 pub struct Evidence {
     /// The functions the entry allows (`write-owners`: those writing the attribute after its
-    /// object is constructed; `read-owners`: those reading it) or holds (`effect-boundaries`:
-    /// the functions its scopes' modules define, without the comprehensions and lambdas inside
-    /// them), fully qualified.
+    /// object is constructed; `read-owners`: those reading it; `call-owners`: those calling the
+    /// method) or holds (`effect-boundaries`: the functions its scopes' modules define, without
+    /// the comprehensions and lambdas inside them), fully qualified.
     pub functions: Listed,
     /// The modules of those functions; for an attribute written only while its objects are
     /// constructed, the module of its class.
     pub modules: Listed,
     /// The other modules reading the attribute (`write-owners`), using its class
-    /// (`read-owners`), or calling into the scopes (`effect-boundaries`).
+    /// (`read-owners`, `call-owners`), or calling into the scopes (`effect-boundaries`).
     pub audience: Listed,
     /// `write-owners`: a writer changes the attribute's object in place (a container).
     pub in_place: bool,
@@ -249,6 +272,16 @@ pub struct ContractAdvice {
     pub entry: serde_json::Map<String, serde_json::Value>,
     /// The lowest of its candidates'.
     pub confidence: Confidence,
+    /// The table can be enabled as the block writes it: its confidence is high, and it is not a
+    /// `write-owners` table allowing no writer after construction, whose targets want a review
+    /// first.
+    pub ready: bool,
+    /// The names its targets name that project classes they do not cover have too, sorted: an
+    /// access of one on an object of unknown class may be one of theirs, which
+    /// `unresolved = "unique"` reports only where a caller binds the object to an instance of a
+    /// target's class. A public one keeps the block at medium confidence, and so does one in a
+    /// `call-owners` block naming a public method ([`shared_review`]).
+    pub shared_names: Vec<String>,
     /// Its candidates' together.
     pub evidence: Evidence,
     /// What the contract trial reported for its candidates, each report once.
@@ -260,7 +293,7 @@ pub struct ContractAdvice {
 }
 
 /// A pattern naming every attribute of a class and its subclasses (`module:Class.*`; for
-/// `read-owners`, the private ones, `module:Class._*`), tried in place of the targets of the
+/// `read-owners`, the private ones, `module:Class._[!_]*`), tried in place of the targets of the
 /// class a block lists: it also names the attributes the code adds later.
 #[derive(Debug, Clone, Serialize, JsonSchema)]
 #[schemars(deny_unknown_fields)]
@@ -332,11 +365,15 @@ pub struct RejectedContract {
 }
 
 /// The candidates of one kind past the first [`MAX_CANDIDATES`] (for `write-owners`, less the
-/// configuration's own), which no trial declared.
+/// configuration's own), which no trial declared: of one family, for `effect-boundaries`.
 #[derive(Debug, Clone, Serialize, JsonSchema)]
 #[schemars(deny_unknown_fields)]
 pub struct NotTried {
     pub kind: ContractKind,
+    /// For `effect-boundaries`, the `forbid` of the family of the candidates: each family has
+    /// places of its own.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub forbid: Option<Vec<String>>,
     /// The candidates the trial declared.
     pub tried: usize,
     /// The candidates past them.
@@ -348,6 +385,7 @@ pub struct NotTried {
 enum Entry {
     Write(WriteOwnerRule),
     Read(ReadOwnerRule),
+    Call(CallOwnerRule),
     Boundary(EffectBoundaryRule),
 }
 
@@ -356,6 +394,7 @@ impl Entry {
         match self {
             Self::Write(_) => ContractKind::WriteOwners,
             Self::Read(_) => ContractKind::ReadOwners,
+            Self::Call(_) => ContractKind::CallOwners,
             Self::Boundary(_) => ContractKind::EffectBoundaries,
         }
     }
@@ -364,25 +403,94 @@ impl Entry {
         match self {
             Self::Write(e) => e.name = name,
             Self::Read(e) => e.name = name,
+            Self::Call(e) => e.name = name,
             Self::Boundary(e) => e.name = name,
         }
     }
 
-    /// `unresolved = "report"` or `"ignore"` (an ownership contract).
+    /// The help of every report of the entry: what its contract keeps, and how a change crossing
+    /// it goes through the functions it allows instead. Coding agents follow it word for word, so
+    /// it names no way around the contract. It follows from the keys entries merge by
+    /// ([`Self::merge_key`]), so the candidates of a block have the same one.
+    fn message(&self) -> String {
+        let what = match self {
+            Self::Write(e) if e.allowed_writers.is_empty() && e.own_receiver.is_none() => {
+                "these attributes are set only while their object is constructed: pass the value \
+                 when it is constructed"
+                    .to_owned()
+            }
+            Self::Write(e) => format!(
+                "only {} change these attributes after their object is constructed: change them \
+                 there",
+                owners_named(&e.allowed_writers, e.own_receiver.as_deref())
+            ),
+            Self::Read(e) => format!(
+                "only {} read these attributes: read them there",
+                owners_named(&e.allowed_readers, e.own_receiver.as_deref())
+            ),
+            Self::Call(e) => format!(
+                "only {} call these methods, which change their object: call them from there",
+                owners_named(&e.allowed_callers, e.own_receiver.as_deref())
+            ),
+            Self::Boundary(e) => Wall::of(e)
+                .map(Wall::message)
+                .unwrap_or_default()
+                .to_owned(),
+        };
+        format!("{what}, or ask a maintainer to change this contract")
+    }
+
+    /// Whether the entry can be enabled as it is once its candidates are of high confidence: all
+    /// but a `write-owners` entry allowing no writer after construction. Such an entry gathers
+    /// the attributes no code changes today, public names other code may set by design among
+    /// them, so its targets want a review first.
+    fn ready_when_high(&self) -> bool {
+        !matches!(self, Self::Write(e) if e.allowed_writers.is_empty() && e.own_receiver.is_none())
+    }
+
+    /// Set what the entry says when it is kept: its `message`, and `fail = true`, so that a
+    /// report of its contract fails `heki check` whatever the rule's tier.
+    fn set_stance(&mut self) {
+        let message = Some(self.message());
+        match self {
+            Self::Write(e) => (e.message, e.fail) = (message, Some(true)),
+            Self::Read(e) => (e.message, e.fail) = (message, Some(true)),
+            Self::Call(e) => (e.message, e.fail) = (message, Some(true)),
+            Self::Boundary(e) => (e.message, e.fail) = (message, Some(true)),
+        }
+    }
+
+    /// The table the block declares the entry in, `ready` when it can be enabled as it is, and
+    /// `needs_src` when it names its definitions as only the `src` of the block names them.
+    fn proposed(&self, ready: bool, needs_src: bool) -> ProposedContract {
+        let kind = self.kind().key();
+        match self {
+            Self::Write(e) => ProposedContract::of(kind, e, ready, needs_src),
+            Self::Read(e) => ProposedContract::of(kind, e, ready, needs_src),
+            Self::Call(e) => ProposedContract::of(kind, e, ready, needs_src),
+            Self::Boundary(e) => ProposedContract::of(kind, e, ready, needs_src),
+        }
+    }
+
+    /// `unresolved = "unique"` or `"ignore"` (an ownership contract): with `"unique"`, an access
+    /// on an object of unknown class is reported only of a name no project class outside the
+    /// targets has, or where a caller binds the object to an instance of a target's class.
     fn set_unresolved(&mut self, report: bool) {
-        let mode = Some(if report { "report" } else { "ignore" }.to_owned());
+        let mode = Some(if report { "unique" } else { "ignore" }.to_owned());
         match self {
             Self::Write(e) => e.unresolved = mode,
             Self::Read(e) => e.unresolved = mode,
+            Self::Call(e) => e.unresolved = mode,
             Self::Boundary(_) => {}
         }
     }
 
     fn reports_unresolved(&self) -> bool {
-        let report = |mode: &Option<String>| mode.as_deref() == Some("report");
+        let report = |mode: &Option<String>| UnresolvedMode::named(mode.as_deref()).is_strict();
         match self {
             Self::Write(e) => report(&e.unresolved),
             Self::Read(e) => report(&e.unresolved),
+            Self::Call(e) => report(&e.unresolved),
             Self::Boundary(_) => false,
         }
     }
@@ -398,6 +506,10 @@ impl Entry {
                 let e = with_defaults(e, cfg.read_owners_defaults.as_ref());
                 cfg.read_owners.push(e);
             }
+            Self::Call(e) => {
+                let e = with_defaults(e, cfg.call_owners_defaults.as_ref());
+                cfg.call_owners.push(e);
+            }
             Self::Boundary(e) => {
                 let e = with_defaults(e, cfg.effect_boundaries_defaults.as_ref());
                 cfg.effect_boundaries.push(e);
@@ -409,6 +521,7 @@ impl Entry {
         match self {
             Self::Write(e) => set_keys(e),
             Self::Read(e) => set_keys(e),
+            Self::Call(e) => set_keys(e),
             Self::Boundary(e) => set_keys(e),
         }
     }
@@ -420,6 +533,7 @@ impl Entry {
         match self {
             Self::Write(e) => texts(&e.targets),
             Self::Read(e) => texts(&e.targets),
+            Self::Call(e) => e.targets.iter().map(|t| t.text().to_owned()).collect(),
             Self::Boundary(e) => e.scopes.clone(),
         }
     }
@@ -430,6 +544,7 @@ impl Entry {
         match self {
             Self::Write(e) => e.targets = targets(subjects),
             Self::Read(e) => e.targets = targets(subjects),
+            Self::Call(e) => e.targets = subjects.into_iter().map(FunctionEntry::from).collect(),
             Self::Boundary(e) => e.scopes = subjects,
         }
     }
@@ -444,23 +559,55 @@ impl Entry {
         serde_json::Value::Object(keys).to_string()
     }
 
-    /// What an ownership entry allows besides construction: its allowed functions, and whether
-    /// it allows the accesses through a method's own receiver. `None` for a boundary.
-    fn allowance(&self) -> Option<Allowance> {
+    /// Allow the accesses through a method's own receiver (`own-receiver = "allow"`), and say so
+    /// in the message: an entry on attributes whose targets a class pattern names. The pattern
+    /// also names the attributes the project's subclasses have, and those added later, which
+    /// their own methods use through `self`.
+    fn allow_own_receiver(&mut self) {
+        if let Self::Write(WriteOwnerRule { own_receiver, .. })
+        | Self::Read(ReadOwnerRule { own_receiver, .. }) = self
+        {
+            *own_receiver = Some("allow".to_owned());
+        }
+        self.set_stance();
+    }
+
+    /// What an entry on attributes allows besides construction: its allowed functions, and
+    /// whether it allows the accesses through a method's own receiver. `None` for an entry on
+    /// calls or a boundary: no class pattern stands for its subjects.
+    fn attribute_owners(&self) -> Option<(&[FunctionEntry], bool)> {
         let (allowed, own_receiver) = match self {
             Self::Write(e) => (&e.allowed_writers, &e.own_receiver),
             Self::Read(e) => (&e.allowed_readers, &e.own_receiver),
-            Self::Boundary(_) => return None,
+            Self::Call(_) | Self::Boundary(_) => return None,
         };
+        Some((allowed, own_receiver.as_deref() == Some("allow")))
+    }
+
+    /// [`Self::attribute_owners`], with the functions as matchers.
+    fn allowance(&self) -> Option<Allowance> {
+        let (allowed, own_receiver) = self.attribute_owners()?;
         Some(Allowance {
             functions: (allowed.iter())
                 .filter_map(|p| {
                     FunctionMatcher::place(p.pattern()?, "allowed", Overrides::Off, true).ok()
                 })
                 .collect(),
-            own_receiver: own_receiver.as_deref() == Some("allow"),
+            own_receiver,
         })
     }
+}
+
+/// Who an ownership entry lets access or call its targets after construction, as its message
+/// names them: the functions its `allowed` entries name, and methods through their own receiver.
+fn owners_named(allowed: &[heki_env::FunctionEntry], own_receiver: Option<&str>) -> String {
+    let mut who: Vec<String> = (allowed.iter())
+        .map(|a| format!("the functions of `{}`", a.text()))
+        .collect();
+    if own_receiver == Some("allow") {
+        who.push("methods through their own receiver".to_owned());
+    }
+    who.join(" and ")
 }
 
 /// The functions an ownership entry allows to access its targets after construction.
@@ -524,11 +671,25 @@ struct Candidate {
     /// An ownership candidate's `Class.attr` names, as a report of a `__dict__` key no target
     /// names gives them: its class's and each project subclass's, which its target covers.
     members: Vec<String>,
+    /// A `call-owners` candidate's class (fully qualified) and the name of its method.
+    method: Option<(String, String)>,
+    /// The name an ownership or `call-owners` target names when a project class its target does
+    /// not cover has it too ([`MemberNames::others_have`], read after the contract trial).
+    shared: Option<String>,
     /// The order within the kind: the least first.
     rank: (bool, Reverse<usize>, Reverse<usize>),
 }
 
 impl Candidate {
+    /// The class a `call-owners` candidate's method is defined on (`module:Class`): the
+    /// candidates of one class take one place in the trial. `None` for another kind.
+    fn class_called(&self) -> Option<&str> {
+        let Entry::Call(e) = &self.entry else {
+            return None;
+        };
+        Some(e.targets.first()?.text().rsplit_once('.')?.0)
+    }
+
     /// Whether an ownership candidate's target covers `member` (`Class.attr`, as a report of a
     /// `__dict__` key no target names gives it).
     fn names_member(&self, member: &str) -> bool {
@@ -546,7 +707,8 @@ struct Access {
 }
 
 /// What a class pattern of a block names: every attribute of a project class and of its
-/// subclasses (`module:Class.*`), or for `read-owners` the private ones (`module:Class._*`).
+/// subclasses (`module:Class.*`), or for `read-owners` the private ones
+/// (`module:Class._[!_]*`).
 #[derive(Debug, Clone)]
 struct ClassFacts {
     /// The class's module and its qualified name there.
@@ -555,9 +717,11 @@ struct ClassFacts {
     /// The qualified names of the class and of its project subclasses, which a report of a
     /// `__dict__` key no target names gives (`Class.attr`).
     family: Vec<String>,
+    /// The same classes, fully qualified.
+    classes: Vec<String>,
     /// The functions writing an attribute of the family after its object is constructed.
     writers: Vec<Access>,
-    /// The functions reading an attribute of the family whose name starts with `_`.
+    /// The functions reading a private attribute of the family.
     private_readers: Vec<Access>,
 }
 
@@ -565,7 +729,7 @@ impl ClassFacts {
     /// The pattern naming the attributes of the family a `kind` block is about.
     fn pattern(&self, kind: ContractKind) -> String {
         let last = if kind == ContractKind::ReadOwners {
-            "_*"
+            PRIVATE_NAMES
         } else {
             "*"
         };
@@ -596,13 +760,43 @@ pub(super) struct Generated {
     /// The classes of the ownership candidates tried, by their fully qualified names.
     classes: FxHashMap<String, ClassFacts>,
     /// The modules reaching no blocking effect that no `effect-boundaries` candidate covers
-    /// because no event loop runs their code ([`effect_boundaries`]).
+    /// because no event loop runs their code ([`Walls::blocking`]).
     off_loop: usize,
+    /// The functions of the program's code reaching a read of the environment, module bodies
+    /// included, and the modules defining them: no boundary forbidding `reads-environment` is
+    /// proposed around them.
+    environment_readers: (usize, usize),
 }
 
 impl Generated {
     pub(super) fn is_empty(&self) -> bool {
         self.candidates.is_empty()
+    }
+
+    /// Read the member names of the project's classes in `index`, the index of the contract
+    /// trial: which candidates name a name a class their target does not cover has too. The
+    /// trial declares the candidates, so its index has the facts of their contracts, the names
+    /// code computes at run time and writes on an object among them, which `heki check` reads
+    /// with them.
+    pub(super) fn read_members(&mut self, index: &ProjectIndex) {
+        let decls = index.project_decls();
+        let members = ClassMembers::new(index);
+        let names = MemberNames::new(index, &decls, &members);
+        let mut families: FxHashMap<String, Vec<String>> = FxHashMap::default();
+        let mut family = |class: &str| -> Vec<String> {
+            (families.entry(class.to_owned()))
+                .or_insert_with(|| family_of(&decls, class))
+                .clone()
+        };
+        for candidate in &mut self.candidates {
+            let (class, name) = match (&candidate.attribute, &candidate.method) {
+                (Some((class, attr, _)), _) | (None, Some((class, attr))) => (class, attr),
+                (None, None) => continue,
+            };
+            let family = family(class);
+            candidate.shared =
+                (names.others_have(name, |c| family.iter().any(|f| f == c))).then(|| name.clone());
+        }
     }
 }
 
@@ -619,9 +813,15 @@ fn is_synthetic(function: &FuncKey) -> bool {
     name.starts_with('<')
 }
 
-/// Whether `attr` is a private attribute: `_name`, not a dunder.
+/// The pattern naming the private attributes of a class: an `_` and a character other than
+/// `_` first. A name written `__name` in a class body is held as `_Class__name`, which it names,
+/// and a dunder (`__iter__`, `__name__`) is a name of the protocol every object may have.
+const PRIVATE_NAMES: &str = "_[!_]*";
+
+/// Whether `attr` is a private attribute, a name [`PRIVATE_NAMES`] matches.
 fn is_private_attribute(attr: &str) -> bool {
-    attr.starts_with('_') && !(attr.starts_with("__") && attr.ends_with("__"))
+    let mut chars = attr.chars();
+    chars.next() == Some('_') && chars.next().is_some_and(|c| c != '_')
 }
 
 /// The smallest pattern with a module part naming every function of `module` in `qualnames`:
@@ -658,9 +858,9 @@ pub fn allowed_pattern(
     format!("{module}:*")
 }
 
-/// The candidates of the project `index` analyzes, the census's, ranked and capped: what `cfg`
-/// and the rules `current` ignores leave to propose. `tests`: the files holding test code
-/// ([`heki_effect::code_kind::is_test_module`]: the test files), which no
+/// The candidates of the project `index` analyzes, the census's (judged by the catalog `kb`),
+/// ranked and capped: what `cfg` and the rules `current` ignores leave to propose. `tests`: the
+/// files holding test code ([`heki_effect::code_kind::is_test_module`]: the test files), which no
 /// contract is drawn from and no effect boundary covers: a boundary is about the program's
 /// layers. `apart`: those files and the files of samples and vendored code (docs/recommend.md,
 /// "Code heki cannot see into"), which no contract is drawn from either and no effect boundary
@@ -669,6 +869,7 @@ pub fn allowed_pattern(
 /// class and its project subclasses), which its target covers.
 pub(super) fn generate(
     index: &ProjectIndex,
+    kb: &EffectiveEcosystemKb,
     cfg: &HekiConfig,
     declared: &Declared,
     current: &RuleSelection,
@@ -684,7 +885,7 @@ pub(super) fn generate(
         .filter(|k| proposes(*k) && k.strict_rule().is_some_and(|r| current.is_ignored(r)))
         .collect();
     let decls = index.project_decls();
-    let census = Census::of(index, &decls);
+    let census = Census::of(index, &decls, kb);
     let class_modules: FxHashMap<&str, &[&str]> = (census.classes.iter())
         .map(|c| (c.class, c.modules.as_slice()))
         .collect();
@@ -695,8 +896,10 @@ pub(super) fn generate(
         by_attribute.insert((a.class, a.attr), a);
     }
     let mut families: FxHashMap<&str, Vec<String>> = FxHashMap::default();
-    let mut by_kind: BTreeMap<ContractKind, Vec<Candidate>> = BTreeMap::new();
+    // By kind, and for `effect-boundaries` by family: each has its own places in the trial.
+    let mut by_kind: BTreeMap<(ContractKind, Option<Wall>), Vec<Candidate>> = BTreeMap::new();
     let mut off_loop = 0;
+    let mut environment_readers = (0, 0);
     // A protocol's member is no attribute of one class: the classes implementing it hold it.
     // A contract on test scaffolding (a recorder, a fake), or on code beside the program,
     // guards nothing of the program.
@@ -722,7 +925,7 @@ pub(super) fn generate(
         let site = (&decls, module, qualname);
         if proposes(ContractKind::WriteOwners) && !declared.owns_writes(class, attr) {
             by_kind
-                .entry(ContractKind::WriteOwners)
+                .entry((ContractKind::WriteOwners, None))
                 .or_default()
                 .extend(write_owner(site, attribute, &family, tests));
         }
@@ -731,47 +934,77 @@ pub(super) fn generate(
             && !declared.owns_reads(class, attr)
         {
             by_kind
-                .entry(ContractKind::ReadOwners)
+                .entry((ContractKind::ReadOwners, None))
                 .or_default()
                 .extend(read_owner(site, attribute, &family, &class_modules, tests));
         }
+    }
+    if proposes(ContractKind::CallOwners) {
+        let calls = Calls {
+            index,
+            decls: &decls,
+            class_modules: &class_modules,
+            declared,
+            tests,
+            test_modules: &test_modules,
+        };
+        let candidates = calls.candidates(&census.mutators(&decls));
+        by_kind.insert((ContractKind::CallOwners, None), candidates);
     }
     if proposes(ContractKind::EffectBoundaries) {
         let modules: Vec<&ModuleUse<'_>> = (census.modules.iter())
             .filter(|m| !apart.contains(m.path))
             .collect();
         let on_event_loop = index.blind_spot_reach().on_event_loop;
-        let (candidates, off) =
-            effect_boundaries(index, &modules, &test_modules, declared, &on_event_loop);
-        by_kind.insert(ContractKind::EffectBoundaries, candidates);
+        let walls = Walls {
+            index,
+            modules: &modules,
+            test_modules: &test_modules,
+            declared,
+        };
+        let (candidates, off) = walls.blocking(&on_event_loop);
+        by_kind.insert(
+            (ContractKind::EffectBoundaries, Some(Wall::Blocking)),
+            candidates,
+        );
         off_loop = off;
+        let (candidates, readers) = walls.environment();
+        by_kind.insert(
+            (ContractKind::EffectBoundaries, Some(Wall::Environment)),
+            candidates,
+        );
+        environment_readers = readers;
     }
     let mut out = Generated {
         ignored,
         strict_ignored,
         off_loop,
+        environment_readers,
         ..Generated::default()
     };
-    for (kind, mut candidates) in by_kind {
+    let mut taken_of: FxHashMap<ContractKind, FxHashSet<String>> = FxHashMap::default();
+    for ((kind, wall), mut candidates) in by_kind {
         candidates.sort_by(|a, b| (a.rank, &a.shown).cmp(&(b.rank, &b.shown)));
         let cap = match kind {
             ContractKind::WriteOwners => MAX_CANDIDATES.saturating_sub(cfg.write_owners.len()),
             _ => MAX_CANDIDATES,
         };
-        if candidates.len() > cap {
+        let left = take_places(&mut candidates, cap);
+        if left > 0 {
             out.not_tried.push(NotTried {
                 kind,
-                tried: cap,
-                candidates: candidates.len() - cap,
+                forbid: wall.map(|w| vec![w.forbid().to_owned()]),
+                tried: candidates.len(),
+                candidates: left,
             });
-            candidates.truncate(cap);
         }
-        let mut taken: FxHashSet<String> = (kind.names_in(cfg).into_iter())
-            .map(str::to_owned)
-            .collect();
+        let taken = taken_of
+            .entry(kind)
+            .or_insert_with(|| kind.names_in(cfg).into_iter().map(str::to_owned).collect());
         for mut candidate in candidates {
-            let name = unique_name(&mut taken, &candidate.name, &candidate.full_name);
+            let name = unique_name(taken, &candidate.name, &candidate.full_name);
             candidate.entry.set_name(name);
+            candidate.entry.set_stance();
             if let Some((class, attr, ancestors)) = &mut candidate.attribute {
                 *ancestors = decls.ancestors_of(class);
                 candidate.members = std::iter::once(class.clone())
@@ -790,6 +1023,33 @@ pub(super) fn generate(
     out
 }
 
+/// Keep the candidates of the first `cap` places, in their order, and say how many are left: a
+/// candidate takes a place of its own, but those of one class's `call-owners` candidates take one
+/// together, as the class's methods are tried together.
+fn take_places(candidates: &mut Vec<Candidate>, cap: usize) -> usize {
+    let mut classes: Vec<String> = Vec::new();
+    let mut places = 0;
+    let mut left = 0;
+    candidates.retain(|c| {
+        let taken = match c.class_called() {
+            Some(class) if classes.iter().any(|t| t == class) => true,
+            Some(class) if places < cap => {
+                classes.push(class.to_owned());
+                places += 1;
+                true
+            }
+            None if places < cap => {
+                places += 1;
+                true
+            }
+            _ => false,
+        };
+        left += usize::from(!taken);
+        taken
+    });
+    left
+}
+
 /// The project class `class` and its project subclasses, by their fully qualified names.
 fn family_of(decls: &ProjectDecls, class: &str) -> Vec<String> {
     std::iter::once(class.to_owned())
@@ -798,7 +1058,8 @@ fn family_of(decls: &ProjectDecls, class: &str) -> Vec<String> {
 }
 
 /// What a pattern on `class` (fully qualified; `family` it and its subclasses) names, from the
-/// census's attributes `by_class`. A function of test code is never in a block's owner module,
+/// census's attributes `by_class`. The family's member names are read after the contract trial
+/// ([`Generated::read_members`]). A function of test code is never in a block's owner module,
 /// so only `own-receiver = "allow"` can allow its accesses.
 fn class_facts(
     decls: &ProjectDecls,
@@ -817,7 +1078,7 @@ fn class_facts(
         .filter(|w| !w.fresh)
         .map(|w| &w.accesses);
     let private_readers = (uses.iter())
-        .filter(|a| a.attr.starts_with('_'))
+        .filter(|a| is_private_attribute(a.attr))
         .flat_map(|a| &a.readers);
     ClassFacts {
         module: class[..class.len() - qualname.len() - 1].to_owned(),
@@ -826,6 +1087,7 @@ fn class_facts(
             .filter_map(|c| decls.class_qualname(c))
             .map(str::to_owned)
             .collect(),
+        classes: family.to_vec(),
         writers: by_function(writers),
         private_readers: by_function(private_readers),
     }
@@ -1005,6 +1267,8 @@ fn write_owner(
         },
         attribute: Some((attribute.class.to_owned(), attr.to_owned(), Vec::new())),
         members: Vec::new(),
+        method: None,
+        shared: None,
         rank: (!in_place, Reverse(audience.len()), Reverse(0)),
         shown: target,
     })
@@ -1054,136 +1318,371 @@ fn read_owner(
         },
         attribute: Some((attribute.class.to_owned(), attr.to_owned(), Vec::new())),
         members: Vec::new(),
+        method: None,
+        shared: None,
         rank: (false, Reverse(audience.len()), Reverse(0)),
         shown: target,
     })
 }
 
-/// The `effect-boundaries` candidates: each module whose functions reach no blocking effect,
-/// a package whose every module does as one scope, with at least [`MIN_SCOPE_FUNCTIONS`]
-/// functions; none for the modules a declared boundary forbidding every blocking effect covers,
-/// for one each function of which reaches code heki does not see, nor for one whose name a
-/// pattern cannot spell, nor for a scope no function of which runs on an event loop
-/// (`on_event_loop`): a wall against blocking calls guards an event loop. With them, how many
-/// modules those scopes held. `modules` leave out the modules holding test code, `test_modules`.
-fn effect_boundaries(
-    index: &ProjectIndex,
-    modules: &[&ModuleUse<'_>],
-    test_modules: &FxHashSet<&str>,
-    declared: &Declared,
-    on_event_loop: &FxHashSet<FuncKey>,
-) -> (Vec<Candidate>, usize) {
-    // A module each function of which reaches code heki does not see gives no ground for the
-    // claim: the wall would rest on nothing heki saw.
-    let qualifies = |m: &ModuleUse<'_>| {
-        m.blocking.is_empty()
-            && (m.functions.is_empty()
-                || (m.functions.iter()).any(|f| m.unseen.binary_search(f).is_err()))
-            && !m.functions.iter().any(|f| declared.bounds(f))
-            && names_module_literally(m.module)
-    };
-    // Per dotted prefix of a module name (the name itself included): the modules at or below
-    // it, and how many of them qualify.
-    let mut below: BTreeMap<&str, (usize, usize)> = BTreeMap::new();
-    for m in modules {
-        let ok = usize::from(qualifies(m));
-        for (end, _) in m.module.match_indices('.').chain([(m.module.len(), "")]) {
-            let counts = below.entry(&m.module[..end]).or_default();
-            counts.0 += 1;
-            counts.1 += ok;
-        }
-    }
-    // Each qualifying module goes into the outermost package (two modules or more) whose every
-    // module qualifies, or stands alone.
-    let mut scopes: BTreeMap<&str, Vec<&ModuleUse<'_>>> = BTreeMap::new();
-    for &m in modules.iter().filter(|m| qualifies(m)) {
-        let package = (m.module.match_indices('.').map(|(end, _)| end))
-            .chain([m.module.len()])
-            .map(|end| &m.module[..end])
-            .find(|p| matches!(below.get(p), Some(&(all, ok)) if all >= 2 && all == ok));
-        scopes
-            .entry(package.unwrap_or(m.module))
-            .or_default()
-            .push(m);
-    }
-    scopes.retain(|_, members| defined_functions(members).len() >= MIN_SCOPE_FUNCTIONS);
-    // A wall against blocking calls keeps them off an event loop: around code no event loop
-    // runs, it guards nothing.
-    let mut off_loop = 0;
-    scopes.retain(|_, members| {
-        let on_loop =
-            (members.iter().flat_map(|m| &m.functions)).any(|f| on_event_loop.contains(*f));
-        if !on_loop {
-            off_loop += members.len();
-        }
-        on_loop
-    });
-    // The packages holding test code: a wildcard below one would cover the tests too.
-    let holding_tests: FxHashSet<&str> = (test_modules.iter())
-        .flat_map(|t| t.match_indices('.').map(|(end, _)| &t[..end]))
-        .collect();
-    // Who calls into each scope from outside it.
-    let scope_of: FxHashMap<&FuncKey, usize> = (scopes.values().enumerate())
-        .flat_map(|(s, members)| {
-            members
-                .iter()
-                .flat_map(|m| &m.functions)
-                .map(move |f| (*f, s))
-        })
-        .collect();
-    let mut callers: Vec<FxHashSet<&FuncKey>> = vec![FxHashSet::default(); scopes.len()];
-    for file in index.files.values() {
-        for site in &file.call_sites {
-            let from = scope_of.get(&site.caller);
-            for callee in site.project_callees() {
-                if let Some(&s) = scope_of.get(&callee.callee)
-                    && from != Some(&s)
+/// What the `call-owners` candidates are drawn from: the methods of each project class that
+/// change their object ([`Census::mutators`]), the classes' modules ([`ClassUse`]), and the calls
+/// heki resolves to them.
+struct Calls<'a> {
+    index: &'a ProjectIndex,
+    decls: &'a ProjectDecls,
+    class_modules: &'a FxHashMap<&'a str, &'a [&'a str]>,
+    declared: &'a Declared,
+    /// The files holding test code, and the modules of those and of the code beside the program.
+    tests: &'a FxHashSet<&'a Path>,
+    test_modules: &'a FxHashSet<&'a str>,
+}
+
+impl<'a> Calls<'a> {
+    /// A `call-owners` candidate for each method of a class used in at least
+    /// [`MIN_CLASS_MODULES`] modules that changes its object, that a call resolves to, and that
+    /// only functions of its class's module call, but for methods calling it through their own
+    /// receiver (a subclass's `self.add(x)`), which may be anywhere. The candidates of one class
+    /// allow the same callers: the smallest of `module:Class.*` and `module:*` naming every
+    /// function calling one of them there, and `own-receiver = "allow"` when a method calls one
+    /// through its own receiver from elsewhere. A method a configured target names is left out.
+    fn candidates(&self, mutators: &BTreeMap<&'a str, Vec<&'a FuncKey>>) -> Vec<Candidate> {
+        // A method is defined in the module of its class.
+        let mut class_of: FxHashMap<&'a FuncKey, &'a str> = FxHashMap::default();
+        for (&class, methods) in mutators {
+            for &method in methods {
+                let module = method.module.as_str();
+                if !self.test_modules.contains(module)
+                    && names_module_literally(module)
+                    && !self.declared.owns_calls(method)
                 {
-                    callers[s].insert(&site.caller);
+                    class_of.insert(method, class);
                 }
             }
         }
-    }
-    let candidates = scopes
-        .into_iter()
-        .zip(callers)
-        .map(|((scope, members), callers)| {
-            let patterns = scope_patterns(scope, &members, holding_tests.contains(scope));
-            let functions = defined_functions(&members);
-            Candidate {
-                entry: Entry::Boundary(EffectBoundaryRule {
-                    scopes: patterns,
-                    forbid: vec!["blocking".to_owned()],
-                    ..EffectBoundaryRule::default()
-                }),
-                name: format!("{scope} without blocking calls"),
-                full_name: format!("{scope} without blocking calls"),
-                seen: Seen {
-                    functions: functions.iter().map(|f| f.fqn()).collect(),
-                    modules: members.iter().map(|m| m.module.to_owned()).collect(),
-                    audience: callers.iter().map(|c| c.module.clone()).collect(),
-                    in_place: false,
-                    unseen: (members.iter())
-                        .flat_map(|m| &m.unseen)
-                        .map(|f| f.fqn())
-                        .collect(),
-                },
-                attribute: None,
-                members: Vec::new(),
-                rank: (
-                    false,
-                    Reverse(functions.len() * callers.len()),
-                    Reverse(functions.len()),
-                ),
-                shown: scope.to_owned(),
+        // Each method's calls, one per call site, by the function making it.
+        let mut calls: FxHashMap<&'a FuncKey, Vec<Accesses<'a>>> = FxHashMap::default();
+        for file in self.index.files.values() {
+            for site in &file.call_sites {
+                for callee in site.project_callees() {
+                    let Some((&method, _)) = class_of.get_key_value(&callee.callee) else {
+                        continue;
+                    };
+                    let caller = self.index.owner_at(&site.caller, site.span);
+                    // A private helper's calls are judged at its callers, on whatever object
+                    // they call it: its call through its own receiver is a call from where it is.
+                    let binds = (self.decls.function_decl(caller)).is_some_and(binds_receiver)
+                        && !delegates_to_callers(&caller.qualname);
+                    calls.entry(method).or_default().push(Accesses {
+                        function: caller,
+                        path: file.path.as_path(),
+                        first: site.span,
+                        sites: 1,
+                        own_receiver: binds && site.recv_is_self,
+                    });
+                }
             }
-        })
-        .collect();
-    (candidates, off_loop)
+        }
+        let mut by_class: BTreeMap<&str, Vec<(&FuncKey, Vec<Accesses<'a>>)>> = BTreeMap::new();
+        for (method, calls) in calls {
+            by_class
+                .entry(class_of[method])
+                .or_default()
+                .push((method, calls));
+        }
+        let mut out = Vec::new();
+        for (class, mut methods) in by_class {
+            let module = methods[0].0.module.as_str();
+            let used_in = self.class_modules.get(class).copied().unwrap_or(&[]);
+            let audience: Vec<&str> = used_in.iter().copied().filter(|m| *m != module).collect();
+            if used_in.len() < MIN_CLASS_MODULES || audience.is_empty() {
+                continue;
+            }
+            // A call in another module or in test code, but through the caller's own receiver,
+            // would be a report of the contract.
+            methods.retain(|(_, calls)| {
+                (calls.iter()).all(|c| {
+                    c.own_receiver || c.function.module == module && !self.tests.contains(c.path)
+                })
+            });
+            if methods.is_empty() {
+                continue;
+            }
+            methods.sort_by(|a, b| a.0.cmp(b.0));
+            let every_call: Vec<&Accesses<'_>> = methods.iter().flat_map(|(_, c)| c).collect();
+            // Methods only calling them through their own receiver from one other module would
+            // make that module the owner.
+            let owners = owners_of(&every_call, module, self.tests)
+                .filter(|o| o.module.as_ref().is_some_and(|(m, _)| *m == module));
+            let Some(owners) = owners else { continue };
+            let allowed: Vec<FunctionEntry> = (owners.allowed(self.decls).into_iter())
+                .map(Into::into)
+                .collect();
+            let callers: BTreeSet<&FuncKey> = every_call.iter().map(|c| c.function).collect();
+            let rank = (
+                false,
+                Reverse(methods.len() * callers.len()),
+                Reverse(methods.len()),
+            );
+            for (method, calls) in methods {
+                let target = format!("{module}:{}", method.qualname);
+                let name = method.qualname.rsplit('.').next().unwrap_or_default();
+                out.push(Candidate {
+                    entry: Entry::Call(CallOwnerRule {
+                        targets: vec![target.clone().into()],
+                        allowed_callers: allowed.clone(),
+                        own_receiver: owners.own_receiver(),
+                        ..CallOwnerRule::default()
+                    }),
+                    name: format!("{} callers", method.qualname),
+                    full_name: format!("{target} callers"),
+                    seen: Seen {
+                        functions: calls.iter().map(|c| c.function.fqn()).collect(),
+                        modules: calls.iter().map(|c| c.function.module.clone()).collect(),
+                        audience: audience.iter().map(|m| (*m).to_owned()).collect(),
+                        in_place: false,
+                        unseen: BTreeSet::new(),
+                    },
+                    attribute: None,
+                    members: Vec::new(),
+                    method: Some((class.to_owned(), name.to_owned())),
+                    shared: None,
+                    rank,
+                    shown: target,
+                });
+            }
+        }
+        out
+    }
+}
+
+/// What the `effect-boundaries` candidates are drawn from: the modules of the program's code
+/// (`modules`, without the modules holding test code, `test_modules`), the calls between them,
+/// and the boundaries the configuration declares.
+struct Walls<'a> {
+    index: &'a ProjectIndex,
+    modules: &'a [&'a ModuleUse<'a>],
+    test_modules: &'a FxHashSet<&'a str>,
+    declared: &'a Declared,
+}
+
+impl Wall {
+    /// The family a boundary's `forbid` is of.
+    fn of(boundary: &EffectBoundaryRule) -> Option<Self> {
+        (Self::ALL.into_iter()).find(|w| boundary.forbid.iter().any(|t| t == w.forbid()))
+    }
+
+    /// What a boundary of the family keeps out, as its name says it.
+    fn without(self) -> &'static str {
+        match self {
+            Self::Blocking => "blocking calls",
+            Self::Environment => "environment reads",
+        }
+    }
+
+    /// What a boundary of the family keeps, and how a change crossing it keeps it instead, as
+    /// the start of its `message`.
+    fn message(self) -> &'static str {
+        match self {
+            Self::Blocking => {
+                "no function here reaches a blocking call: await an async client or move the call \
+                 out of these modules"
+            }
+            Self::Environment => {
+                "no function here reads the environment it runs in: pass the value in as an \
+                 argument"
+            }
+        }
+    }
+}
+
+/// Whether `function` is a module body (`<module>`), which a scope names only by that name.
+fn is_module_body(function: &FuncKey) -> bool {
+    function.qualname == "<module>"
+}
+
+/// Whether the body of module `m` reaches no read of the environment as the module is imported:
+/// a wall against reading it holds the body too ([`body_patterns`]).
+fn body_reads_no_environment(m: &&ModuleUse<'_>) -> bool {
+    !m.environment.iter().any(|f| is_module_body(f))
+}
+
+impl<'a> Walls<'a> {
+    /// The candidates forbidding every blocking effect ([`Self::scopes`]), none for a scope no
+    /// function of which runs on an event loop (`on_event_loop`): a wall against blocking calls
+    /// guards an event loop. With them, how many modules those scopes held.
+    fn blocking(&self, on_event_loop: &FxHashSet<FuncKey>) -> (Vec<Candidate>, usize) {
+        let mut scopes = self.scopes(Wall::Blocking, |m| m.blocking.is_empty());
+        let mut off_loop = 0;
+        scopes.retain(|_, members| {
+            let on_loop =
+                (members.iter().flat_map(|m| &m.functions)).any(|f| on_event_loop.contains(*f));
+            if !on_loop {
+                off_loop += members.len();
+            }
+            on_loop
+        });
+        (self.candidates(Wall::Blocking, scopes), off_loop)
+    }
+
+    /// The candidates forbidding `reads-environment` ([`Self::scopes`]), around modules none of
+    /// whose functions reaches a read of the environment, with the bodies of those whose body
+    /// reaches none ([`body_patterns`]). None when no module of the program's code reaches one:
+    /// such a wall would keep nothing apart. With them, the functions reaching one, module bodies
+    /// included, and the modules defining them.
+    fn environment(&self) -> (Vec<Candidate>, (usize, usize)) {
+        let readers: Vec<&ModuleUse<'_>> = (self.modules.iter().copied())
+            .filter(|m| !m.environment.is_empty())
+            .collect();
+        let functions = (readers.iter().flat_map(|m| &m.environment))
+            .filter(|f| is_module_body(f) || !is_synthetic(f))
+            .count();
+        if readers.is_empty() {
+            return (Vec::new(), (0, 0));
+        }
+        let scopes = self.scopes(Wall::Environment, |m| {
+            m.environment.iter().all(|f| is_module_body(f))
+        });
+        (
+            self.candidates(Wall::Environment, scopes),
+            (functions, readers.len()),
+        )
+    }
+
+    /// The scopes of `wall`'s candidates: each module whose functions are `clear` of its
+    /// effects, a package whose every module is as one scope, with at least
+    /// [`MIN_SCOPE_FUNCTIONS`] functions. No scope holds a module a declared boundary forbidding
+    /// those effects covers, one each function of which reaches code heki does not see, or one
+    /// whose name a pattern cannot spell.
+    fn scopes(
+        &self,
+        wall: Wall,
+        clear: impl Fn(&ModuleUse<'_>) -> bool,
+    ) -> BTreeMap<&'a str, Vec<&'a ModuleUse<'a>>> {
+        // A module each function of which reaches code heki does not see gives no ground for the
+        // claim: the wall would rest on nothing heki saw.
+        let qualifies = |m: &ModuleUse<'_>| {
+            clear(m)
+                && (m.functions.is_empty()
+                    || (m.functions.iter()).any(|f| m.unseen.binary_search(f).is_err()))
+                && !m.functions.iter().any(|f| self.declared.bounds(wall, f))
+                && names_module_literally(m.module)
+        };
+        // Per dotted prefix of a module name (the name itself included): the modules at or below
+        // it, and how many of them qualify.
+        let mut below: BTreeMap<&str, (usize, usize)> = BTreeMap::new();
+        for m in self.modules {
+            let ok = usize::from(qualifies(m));
+            for (end, _) in m.module.match_indices('.').chain([(m.module.len(), "")]) {
+                let counts = below.entry(&m.module[..end]).or_default();
+                counts.0 += 1;
+                counts.1 += ok;
+            }
+        }
+        // Each qualifying module goes into the outermost package (two modules or more) whose every
+        // module qualifies, or stands alone.
+        let mut scopes: BTreeMap<&str, Vec<&ModuleUse<'_>>> = BTreeMap::new();
+        for &m in self.modules.iter().filter(|m| qualifies(m)) {
+            let package = (m.module.match_indices('.').map(|(end, _)| end))
+                .chain([m.module.len()])
+                .map(|end| &m.module[..end])
+                .find(|p| matches!(below.get(p), Some(&(all, ok)) if all >= 2 && all == ok));
+            scopes
+                .entry(package.unwrap_or(m.module))
+                .or_default()
+                .push(m);
+        }
+        scopes.retain(|_, members| defined_functions(members).len() >= MIN_SCOPE_FUNCTIONS);
+        scopes
+    }
+
+    /// The candidates of `wall` around `scopes`, ranked by their functions times the functions
+    /// calling into them from outside.
+    fn candidates(
+        &self,
+        wall: Wall,
+        scopes: BTreeMap<&'a str, Vec<&'a ModuleUse<'a>>>,
+    ) -> Vec<Candidate> {
+        // The packages holding test code: a wildcard below one would cover the tests too.
+        let holding_tests: FxHashSet<&str> = (self.test_modules.iter())
+            .flat_map(|t| t.match_indices('.').map(|(end, _)| &t[..end]))
+            .collect();
+        // Who calls into each scope from outside it.
+        let scope_of: FxHashMap<&FuncKey, usize> = (scopes.values().enumerate())
+            .flat_map(|(s, members)| {
+                members
+                    .iter()
+                    .flat_map(|m| &m.functions)
+                    .map(move |f| (*f, s))
+            })
+            .collect();
+        let mut callers: Vec<FxHashSet<&FuncKey>> =
+            scopes.values().map(|_| FxHashSet::default()).collect();
+        for file in self.index.files.values() {
+            for site in &file.call_sites {
+                let from = scope_of.get(&site.caller);
+                for callee in site.project_callees() {
+                    if let Some(&s) = scope_of.get(&callee.callee)
+                        && from != Some(&s)
+                    {
+                        callers[s].insert(&site.caller);
+                    }
+                }
+            }
+        }
+        let name = |scope: &str| format!("{scope} without {}", wall.without());
+        scopes
+            .into_iter()
+            .zip(callers)
+            .map(|((scope, members), callers)| {
+                let holding = holding_tests.contains(scope);
+                let mut patterns = scope_patterns(scope, &members, holding);
+                if wall == Wall::Environment {
+                    patterns.extend(body_patterns(scope, &members, holding));
+                }
+                let functions = defined_functions(&members);
+                Candidate {
+                    entry: Entry::Boundary(EffectBoundaryRule {
+                        scopes: patterns,
+                        forbid: vec![wall.forbid().to_owned()],
+                        ..EffectBoundaryRule::default()
+                    }),
+                    name: name(scope),
+                    full_name: name(scope),
+                    seen: Seen {
+                        functions: functions.iter().map(|f| f.fqn()).collect(),
+                        modules: members.iter().map(|m| m.module.to_owned()).collect(),
+                        audience: callers.iter().map(|c| c.module.clone()).collect(),
+                        in_place: false,
+                        // A body is inside a wall against reading the environment when it
+                        // reads none, and inside no wall against blocking calls.
+                        unseen: (members.iter())
+                            .flat_map(|m| {
+                                let body =
+                                    wall == Wall::Environment && body_reads_no_environment(m);
+                                (m.unseen.iter()).filter(move |f| body || !is_module_body(f))
+                            })
+                            .map(|f| f.fqn())
+                            .collect(),
+                    },
+                    attribute: None,
+                    members: Vec::new(),
+                    method: None,
+                    shared: None,
+                    rank: (
+                        false,
+                        Reverse(functions.len() * callers.len()),
+                        Reverse(functions.len()),
+                    ),
+                    shown: scope.to_owned(),
+                }
+            })
+            .collect()
+    }
 }
 
 /// `cfg` with every candidate declared after its own contracts, the ownership contracts with
-/// `unresolved = "report"`: the configuration of the contract trial.
+/// `unresolved = "unique"`: the configuration of the contract trial.
 pub(super) fn trial_config(cfg: &HekiConfig, generated: &Generated) -> HekiConfig {
     let mut trial = cfg.clone();
     for candidate in &generated.candidates {
@@ -1227,6 +1726,8 @@ struct Block {
     seen: Seen,
     trial: Trial,
     confidence: Confidence,
+    /// [`ContractAdvice::shared_names`].
+    shared: Vec<String>,
     caveats: Vec<String>,
     /// An ownership block's targets by the class they are of (fully qualified), each class
     /// with a pattern to try where the census sees no access of its family the block would not
@@ -1246,6 +1747,8 @@ struct Pattern {
     replaces: Vec<String>,
     /// The qualified names of the class and its project subclasses.
     family: Vec<String>,
+    /// The same classes, fully qualified.
+    classes: Vec<String>,
     kept: bool,
     trial: Trial,
 }
@@ -1254,15 +1757,28 @@ impl Pattern {
     /// Whether the pattern of a `kind` block names the attribute `member` (`Class.attr`, as a
     /// report of a `__dict__` key no target names gives it).
     fn names_member(&self, kind: ContractKind, member: &str) -> bool {
-        self.family.iter().any(|class| {
-            (member.strip_prefix(class.as_str()))
-                .and_then(|rest| rest.strip_prefix('.'))
-                .is_some_and(|attr| {
-                    !attr.contains('.')
-                        && (kind != ContractKind::ReadOwners || attr.starts_with('_'))
-                })
-        })
+        names_attribute_of(kind, &self.family, member)
     }
+
+    /// Whether the pattern of a `kind` block names what the ownership target `target`
+    /// (`module:Class.attr`) names.
+    fn names_target(&self, kind: ContractKind, target: &str) -> bool {
+        names_attribute_of(kind, &self.classes, &target.replacen(':', ".", 1))
+    }
+}
+
+/// Whether a class pattern of a `kind` block on the classes `classes` names `member`, an
+/// attribute of one of them named as they are (`Class.attr`): any for `write-owners`, a private
+/// one for `read-owners`.
+fn names_attribute_of(kind: ContractKind, classes: &[String], member: &str) -> bool {
+    classes.iter().any(|class| {
+        (member.strip_prefix(class.as_str()))
+            .and_then(|rest| rest.strip_prefix('.'))
+            .is_some_and(|attr| {
+                !attr.contains('.')
+                    && (kind != ContractKind::ReadOwners || is_private_attribute(attr))
+            })
+    })
 }
 
 /// Section 3: the blocks the report shows, the candidates the trial rejected, and what was not
@@ -1278,9 +1794,8 @@ pub(super) struct Section {
     ignored: Vec<ContractKind>,
     /// [`Generated::off_loop`].
     off_loop: usize,
-    /// The block sets `src`: the candidates, which name modules as the files are named now, wait
-    /// for a run with it.
-    deferred: bool,
+    /// [`Generated::environment_readers`].
+    environment_readers: (usize, usize),
 }
 
 /// Where each report a run made belongs: the candidates `entries` (in the order they are
@@ -1330,10 +1845,36 @@ fn scope_patterns(scope: &str, members: &[&ModuleUse<'_>], holding_tests: bool) 
     patterns
 }
 
-/// What a block setting `src` changes, which a run on the files as they are named now does not
-/// see.
-pub(super) const SRC_RENAMES: &str =
-    "the block sets src, which renames modules and resolves imports heki does not resolve now";
+/// The patterns naming the bodies (`<module>`) of the members of a boundary around `members`,
+/// the modules at or below `scope`, whose body reaches no read of the environment. When every
+/// member's does not, and no test code lives below the package, the package's own body and the
+/// bodies of every module below it, also of those added later. Otherwise each body by its
+/// module.
+fn body_patterns(scope: &str, members: &[&ModuleUse<'_>], holding_tests: bool) -> Vec<String> {
+    let clean: Vec<&str> = (members.iter().copied())
+        .filter(body_reads_no_environment)
+        .map(|m| m.module)
+        .collect();
+    let below = members.iter().any(|m| m.module != scope);
+    if clean.len() == members.len() && below && !holding_tests {
+        let own = clean.contains(&scope).then(|| format!("{scope}:<module>"));
+        return own
+            .into_iter()
+            .chain([format!("{scope}.*:<module>")])
+            .collect();
+    }
+    clean.iter().map(|m| format!("{m}:<module>")).collect()
+}
+
+/// The rules reporting for the contracts `cfg` declares of the kinds candidates are drawn for,
+/// the rule of the accesses an ownership contract cannot tie to a class included: the rules of
+/// [`configured_reports`].
+pub(super) fn configured_rules(cfg: &HekiConfig) -> Vec<&'static str> {
+    (ContractKind::ALL.into_iter())
+        .filter(|k| k.declared_in(cfg) > 0)
+        .flat_map(|k| std::iter::once(k.rule()).chain(k.strict_rule()))
+        .collect()
+}
 
 /// The reports of `cfg`'s own contracts among `diags`: a candidate must leave each reported.
 pub(super) fn configured_reports(cfg: &HekiConfig, diags: &[Diagnostic]) -> Vec<Diagnostic> {
@@ -1398,12 +1939,13 @@ fn tally(
 }
 
 /// Why a candidate or a block of `kind` may not see all it is about, each a reason it is
-/// medium: `unresolved` accesses on objects of unknown class its trial reported, `unseen` scope
-/// functions reaching code heki does not see, and the Python files below the project root left
-/// out, and how many heki could not read or parse (`unanalyzed`).
+/// medium: `unresolved` accesses on objects of unknown class its trial reported, reports of its
+/// trial an inline suppression dropped (`suppressed`), `unseen` scope functions reaching code
+/// heki does not see, and the Python files below the project root left out, and how many heki
+/// could not read or parse (`unanalyzed`).
 fn doubts(
     kind: ContractKind,
-    unresolved: usize,
+    (unresolved, suppressed): (usize, usize),
     unseen: usize,
     (left_out, unparsed): (&LeftOut, usize),
 ) -> Vec<String> {
@@ -1413,6 +1955,12 @@ fn doubts(
             "{} reports {unresolved} access(es) on objects of unknown class: heki cannot tell \
              whether they are of a target, so the entry sets unresolved = \"ignore\"",
             kind.strict_rule().unwrap_or_default()
+        ));
+    }
+    if suppressed > 0 {
+        doubts.push(format!(
+            "{suppressed} report(s) of the trial are suppressed inline, and each may be a \
+             crossing of the contract"
         ));
     }
     if unseen > 0 {
@@ -1438,6 +1986,67 @@ fn doubts(
         ));
     }
     doubts
+}
+
+/// `names` as a line lists them: the first [`MAX_SHARED_SHOWN`], then how many more.
+fn listed_names(names: &[&str]) -> String {
+    let listed = &names[..names.len().min(MAX_SHARED_SHOWN)];
+    let mut text = listed.join(", ");
+    if names.len() > listed.len() {
+        write!(text, " and {} more", names.len() - listed.len()).expect("writing to a string");
+    }
+    text
+}
+
+/// What the text says of a block reporting the accesses on objects of unknown class whose
+/// targets name `names` (sorted), which classes the targets do not cover have too
+/// ([`MemberNames::others_have`]).
+fn shared_line(names: &[String]) -> String {
+    let names: Vec<&str> = names.iter().map(String::as_str).collect();
+    let what = if names.len() == 1 {
+        "it"
+    } else {
+        "one of them"
+    };
+    format!(
+        "other classes of the project have {} too: an access of {what} on an object of unknown \
+         class is reported only where a caller passes an instance of the targets' classes",
+        listed_names(&names)
+    )
+}
+
+/// Why a block of `kind` whose targets (`targets`) name `shared` (sorted), names classes the
+/// targets do not cover have too, wants a review before it is enabled, if it does: a public one
+/// of them, or for `call-owners` a public method beside one, is often a name of a protocol or
+/// of an API other code is meant to use, which a table on it would close.
+fn shared_review(kind: ContractKind, shared: &[String], targets: &[String]) -> Option<String> {
+    let public = |name: &&str| !name.starts_with('_');
+    let names: Vec<&str> = shared.iter().map(String::as_str).filter(public).collect();
+    if !names.is_empty() {
+        let (are, it) = if names.len() == 1 {
+            ("is", "it")
+        } else {
+            ("are", "them")
+        };
+        return Some(format!(
+            "{} {are} public, and other classes of the project have {it} too: such a name is \
+             often one of a protocol or of an API other code uses, so the table wants a review",
+            listed_names(&names)
+        ));
+    }
+    let methods: Vec<&str> = (targets.iter())
+        .filter_map(|t| t.rsplit('.').next())
+        .filter(public)
+        .collect();
+    (kind == ContractKind::CallOwners && !shared.is_empty() && !methods.is_empty()).then(|| {
+        let shared: Vec<&str> = shared.iter().map(String::as_str).collect();
+        format!(
+            "other classes of the project have {} too, and the table names public methods ({}): \
+             such a method is often one other code is meant to call, so the table wants a review",
+            listed_names(&shared),
+            listed_names(&methods)
+        )
+    })
 }
 
 /// Whether `trial`, what a run reported for `entry` as the block would declare it, rejects it: a
@@ -1471,6 +2080,7 @@ pub(super) fn judge<'d>(
         strict_ignored,
         classes,
         off_loop,
+        environment_readers,
     } = generated;
     let entries: Vec<&Entry> = candidates.iter().map(|c| &c.entry).collect();
     let mut reports = attribute_reports(cfg, &entries, kept, suppressed);
@@ -1490,6 +2100,7 @@ pub(super) fn judge<'d>(
         not_tried,
         ignored,
         off_loop,
+        environment_readers,
         ..Section::default()
     };
     let mut kept_ones = Vec::new();
@@ -1680,7 +2291,7 @@ fn name_blocks(blocks: &mut [Block], cfg: &HekiConfig) {
 }
 
 impl Kept<'_> {
-    /// The confidence of a candidate the trial kept, and its entry's `unresolved`: `"report"`
+    /// The confidence of a candidate the trial kept, and its entry's `unresolved`: `"unique"`
     /// only when the confidence is high and the configuration does not ignore the rule of such
     /// accesses (`strict_ignored`). A medium one may leave accesses of unknown class unseen (in
     /// the files left out or not parsed), which that rule would report once `heki check` sees
@@ -1689,7 +2300,8 @@ impl Kept<'_> {
         let kind = self.candidate.entry.kind();
         let unresolved = self.trial.reports_of(kind.strict_rule());
         let unseen = self.candidate.seen.unseen.len();
-        if !doubts(kind, unresolved, unseen, unanalyzed).is_empty() {
+        let reports = (unresolved, self.trial.suppressed);
+        if !doubts(kind, reports, unseen, unanalyzed).is_empty() {
             self.confidence = Confidence::Medium;
         }
         self.candidate
@@ -1749,8 +2361,13 @@ impl Block {
         let trial = tally(kind, &reports, shown);
         let modules = seen.modules.clone();
         seen.audience.retain(|m| !modules.contains(m));
-        let unresolved = trial.reports_of(kind.strict_rule());
-        let mut caveats = doubts(kind, unresolved, seen.unseen.len(), unanalyzed);
+        let reports = (trial.reports_of(kind.strict_rule()), trial.suppressed);
+        let mut caveats = doubts(kind, reports, seen.unseen.len(), unanalyzed);
+        let shared: BTreeSet<&str> = (members.iter())
+            .filter_map(|m| m.candidate.shared.as_deref())
+            .collect();
+        let shared: Vec<String> = shared.into_iter().map(str::to_owned).collect();
+        caveats.extend(shared_review(kind, &shared, &entry.subjects()));
         let confidence =
             if caveats.is_empty() && members.iter().all(|m| m.confidence == Confidence::High) {
                 Confidence::High
@@ -1762,21 +2379,30 @@ impl Block {
             ContractKind::EffectBoundaries => seen.functions.len(),
             _ => members.len(),
         };
+        // A `call-owners` block by the functions calling its methods, any other by the modules
+        // reading its targets, using their classes, or calling into its scopes.
+        let reach = match kind {
+            ContractKind::CallOwners => seen.functions.len(),
+            _ => seen.audience.len(),
+        };
         Self {
-            rank: (
-                !seen.in_place,
-                Reverse(seen.audience.len() * size),
-                Reverse(size),
-            ),
+            rank: (!seen.in_place, Reverse(reach * size), Reverse(size)),
             entry,
             shown: members.iter().map(|m| m.candidate.shown.clone()).collect(),
             seen,
             trial,
             confidence,
+            shared,
             caveats,
             classes,
             patterns: Vec::new(),
         }
+    }
+
+    /// Whether the block's table can be enabled as it is: its confidence is high, and its entry
+    /// can be ([`Entry::ready_when_high`]).
+    fn ready(&self) -> bool {
+        self.confidence == Confidence::High && self.entry.ready_when_high()
     }
 
     /// The block's name, and the name to fall back on when the configuration has a contract of
@@ -1790,15 +2416,29 @@ impl Block {
         let merged = match &self.entry {
             Entry::Write(e) if e.targets.len() == 1 => return one(e.targets[0].text(), "writers"),
             Entry::Read(e) if e.targets.len() == 1 => return one(e.targets[0].text(), "readers"),
-            Entry::Boundary(_) if self.shown.len() == 1 => {
-                let name = format!("{} without blocking calls", self.shown[0]);
+            Entry::Call(e) if e.targets.len() == 1 => return one(e.targets[0].text(), "callers"),
+            Entry::Boundary(e) if self.shown.len() == 1 => {
+                let name = format!("{} without {}", self.shown[0], without(e));
                 return (name.clone(), name);
             }
-            Entry::Write(e) => owned_by("written", &e.allowed_writers, e.own_receiver.as_deref()),
-            Entry::Read(e) => owned_by("read", &e.allowed_readers, e.own_receiver.as_deref()),
-            Entry::Boundary(_) => match common_package(&self.shown) {
-                Some(package) => format!("scopes of {package} without blocking calls"),
-                None => "scopes without blocking calls".to_owned(),
+            Entry::Write(e) => owned_by(
+                ("attributes", "written"),
+                &e.allowed_writers,
+                e.own_receiver.as_deref(),
+            ),
+            Entry::Read(e) => owned_by(
+                ("attributes", "read"),
+                &e.allowed_readers,
+                e.own_receiver.as_deref(),
+            ),
+            Entry::Call(e) => owned_by(
+                ("methods", "called"),
+                &e.allowed_callers,
+                e.own_receiver.as_deref(),
+            ),
+            Entry::Boundary(e) => match common_package(&self.shown) {
+                Some(package) => format!("scopes of {package} without {}", without(e)),
+                None => format!("scopes without {}", without(e)),
             },
         };
         (merged.clone(), merged)
@@ -1821,6 +2461,7 @@ impl Block {
                     text: facts.pattern(kind),
                     replaces: targets.clone(),
                     family: facts.family.clone(),
+                    classes: facts.classes.clone(),
                     kept: false,
                     trial: Trial::of(kind),
                 });
@@ -1828,11 +2469,16 @@ impl Block {
         }
     }
 
-    /// The entry with the kept patterns in place of the targets they stand for. A block without
-    /// patterns, an effect boundary among them, keeps its subjects: they are no classes.
+    /// The entry with the kept patterns in place of the targets they stand for, allowing the
+    /// accesses through a method's own receiver when it names one ([`Entry::allow_own_receiver`]).
+    /// A block without patterns, an effect boundary among them, keeps its subjects: they are no
+    /// classes.
     fn apply_patterns(&mut self) {
         if self.patterns.is_empty() {
             return;
+        }
+        if self.patterns.iter().any(|p| p.kept) {
+            self.entry.allow_own_receiver();
         }
         let mut subjects: Vec<String> = Vec::new();
         for (class, targets) in &self.classes {
@@ -1845,6 +2491,14 @@ impl Block {
         self.entry.set_subjects(subjects);
     }
 
+    /// Whether the block names the ownership target `target` (`module:Class.attr`): one of its
+    /// targets, or a member of a family a pattern it keeps names.
+    fn names_target(&self, target: &str) -> bool {
+        let kind = self.entry.kind();
+        self.entry.subjects().iter().any(|t| t == target)
+            || (self.patterns.iter()).any(|p| p.kept && p.names_target(kind, target))
+    }
+
     /// What the block is about, as the report lists it: an ownership block's targets, a
     /// boundary's packages and modules.
     fn targets(&self) -> Vec<String> {
@@ -1855,17 +2509,18 @@ impl Block {
     }
 }
 
-/// The name of a merged ownership block: what accesses its targets besides construction.
+/// The name of a merged ownership block: what accesses (or calls) its targets besides
+/// construction, `(what, access)` saying what they are and what is done with them.
 fn owned_by(
-    access: &str,
+    (what, access): (&str, &str),
     allowed: &[heki_env::FunctionEntry],
     own_receiver: Option<&str>,
 ) -> String {
     let mut name = if allowed.is_empty() {
-        format!("attributes {access} only while constructed")
+        format!("{what} {access} only while constructed")
     } else {
         let allowed: Vec<&str> = allowed.iter().map(heki_env::FunctionEntry::text).collect();
-        format!("attributes {access} by {}", allowed.join(", "))
+        format!("{what} {access} by {}", allowed.join(", "))
     };
     if own_receiver == Some("allow") {
         name.push_str(" and through their own receiver");
@@ -1892,30 +2547,22 @@ impl Section {
             not_tried: generated.not_tried,
             ignored: generated.ignored,
             off_loop: generated.off_loop,
-            ..Self::default()
-        }
-    }
-
-    /// The section when the block sets `src`: a new source root renames modules and resolves
-    /// imports the discovery run did not, so the candidates of that run, which name modules as
-    /// the files are named now, are not tried.
-    pub(super) fn deferred(generated: Generated) -> Self {
-        Self {
-            deferred: !generated.is_empty() || !generated.not_tried.is_empty(),
-            ignored: generated.ignored,
+            environment_readers: generated.environment_readers,
             ..Self::default()
         }
     }
 
     /// Each pattern to try, by its block and its place there, with the entry the pattern trial
-    /// declares it in: the block's, naming the pattern alone, and named as a block of that one
-    /// target would be.
+    /// declares it in: the block's, naming the pattern alone, allowing the accesses through a
+    /// method's own receiver as the block will ([`Block::apply_patterns`]), and named as a block
+    /// of that one target would be.
     fn pattern_entries(&self) -> Vec<((usize, usize), Entry)> {
         let mut out = Vec::new();
         for (b, block) in self.blocks.iter().enumerate() {
             for (p, pattern) in block.patterns.iter().enumerate() {
                 let mut alone = block.clone();
                 alone.entry.set_subjects(vec![pattern.text.clone()]);
+                alone.entry.allow_own_receiver();
                 let (name, _) = alone.names();
                 alone.entry.set_name(name);
                 out.push(((b, p), alone.entry));
@@ -1925,7 +2572,7 @@ impl Section {
     }
 
     /// `cfg` with every pattern to try declared alone after its own contracts, with
-    /// `unresolved = "report"`: the configuration of the pattern trial, or `None` without a
+    /// `unresolved = "unique"`: the configuration of the pattern trial, or `None` without a
     /// pattern to try.
     pub(super) fn pattern_config(&self, cfg: &HekiConfig) -> Option<HekiConfig> {
         let entries = self.pattern_entries();
@@ -1989,6 +2636,81 @@ impl Section {
         name_blocks(&mut self.blocks, cfg);
     }
 
+    /// Judge each block by the verification run, a run of `cfg` with the blocks declared
+    /// ([`Self::declare_in`]) that reported `kept`. Under `unresolved = "unique"` an access on an
+    /// object of unknown class counts for the classes of every target its name matches, so
+    /// targets the trials kept one by one, and the class patterns tried one by one, may report
+    /// together: a name each class shares with the other is one no class outside the table has.
+    /// Such a block is of medium confidence and sets `unresolved = "ignore"`, as a candidate
+    /// whose trial reports such accesses. Then leave out the blocks other ready blocks cover,
+    /// and name the blocks again.
+    pub(super) fn judge_verified(
+        &mut self,
+        cfg: &HekiConfig,
+        kept: &[Diagnostic],
+        shown: &dyn Fn(&Path) -> String,
+    ) {
+        let entries: Vec<&Entry> = self.entries().collect();
+        let reports = attribute_reports(cfg, &entries, kept, &[]);
+        for (block, mut reports) in self.blocks.iter_mut().zip(reports) {
+            let kind = block.entry.kind();
+            reports.sort_by(|(a, _), (b, _)| {
+                (&a.path, a.line, a.column).cmp(&(&b.path, b.line, b.column))
+            });
+            let Some(strict) = kind.strict_rule() else {
+                continue;
+            };
+            let trial = tally(kind, &reports, shown);
+            let unresolved = trial.reports_of(Some(strict));
+            if unresolved == 0 {
+                continue;
+            }
+            let first = (trial.examples.iter())
+                .find(|e| e.rule == strict)
+                .map(|e| format!(", first at {}:{}", e.path, e.line))
+                .unwrap_or_default();
+            block.caveats.insert(
+                0,
+                format!(
+                    "in one table its targets make {strict} report {unresolved} access(es) on \
+                     objects of unknown class{first}: no class outside the targets has the name, \
+                     so the entry sets unresolved = \"ignore\""
+                ),
+            );
+            block.confidence = Confidence::Medium;
+            block.entry.set_unresolved(false);
+        }
+        self.leave_out_duplicates();
+        name_blocks(&mut self.blocks, cfg);
+    }
+
+    /// Leave out a ready block whose targets another ready block of its kind, allowing the same
+    /// functions, names too: by its targets, or by a class pattern it keeps. Two blocks naming
+    /// the same keep the first. Only a kept pattern can name the targets of another block, as
+    /// each candidate is in one block, so this runs after the pattern trial, on the entries on
+    /// attributes, which alone have patterns, and after the verification run, which decides
+    /// which blocks are ready.
+    fn leave_out_duplicates(&mut self) {
+        fn functions(b: &Block) -> Option<&[FunctionEntry]> {
+            b.entry.attribute_owners().map(|(functions, _)| functions)
+        }
+        let mut stays: Vec<bool> = self.blocks.iter().map(|_| true).collect();
+        for (i, block) in self.blocks.iter().enumerate() {
+            let covers = |(j, other): (usize, &Block)| {
+                j != i
+                    && stays[j]
+                    && other.ready()
+                    && other.entry.kind() == block.entry.kind()
+                    && functions(other).is_some_and(|f| functions(block) == Some(f))
+                    && (block.entry.subjects().iter()).all(|t| other.names_target(t))
+            };
+            stays[i] = !(block.ready() && self.blocks.iter().enumerate().any(covers));
+        }
+        let mut stays = stays.into_iter();
+        self.blocks
+            .retain(|_| stays.next().expect("one flag per block"));
+    }
+
     /// The entries the block declares, in its order.
     fn entries(&self) -> impl Iterator<Item = &Entry> {
         self.blocks.iter().map(|b| &b.entry)
@@ -2003,7 +2725,7 @@ impl Section {
 
     /// The rules the block's contracts need that `current` does not run: the rule of each kind
     /// it declares, and the rule of the accesses an ownership contract cannot tie to a class
-    /// where one sets `unresolved = "report"`.
+    /// where one sets `unresolved = "unique"`.
     pub(super) fn rules_to_select(&self, current: &RuleSelection) -> Vec<String> {
         self.rules()
             .filter(|r| !current.is_enabled(r))
@@ -2023,23 +2745,20 @@ impl Section {
         rules.into_iter()
     }
 
-    /// The block's entries, as the block writes them.
-    pub(super) fn block_entries(
+    /// The block's contract tables, in its order, each marked when it is ready to enable
+    /// ([`Block::ready`]), and when `needs_src` says that a configuration declaring it alone
+    /// needs the `src` of the block to name what it names.
+    pub(super) fn proposed(
         &self,
-    ) -> (
-        Vec<WriteOwnerRule>,
-        Vec<ReadOwnerRule>,
-        Vec<EffectBoundaryRule>,
-    ) {
-        let (mut writes, mut reads, mut boundaries) = (Vec::new(), Vec::new(), Vec::new());
-        for entry in self.entries() {
-            match entry {
-                Entry::Write(e) => writes.push(e.clone()),
-                Entry::Read(e) => reads.push(e.clone()),
-                Entry::Boundary(e) => boundaries.push(e.clone()),
-            }
-        }
-        (writes, reads, boundaries)
+        needs_src: &dyn Fn(&HekiConfig) -> bool,
+    ) -> Vec<ProposedContract> {
+        (self.blocks.iter())
+            .map(|b| {
+                let mut alone = HekiConfig::default();
+                b.entry.declare_in(&mut alone);
+                b.entry.proposed(b.ready(), needs_src(&alone))
+            })
+            .collect()
     }
 
     /// Whether the report shows a block.
@@ -2056,6 +2775,8 @@ impl Section {
                 candidates: b.shown.len(),
                 entry: b.entry.keys(),
                 confidence: b.confidence,
+                ready: b.ready(),
+                shared_names: b.shared.clone(),
                 evidence: b.seen.evidence(),
                 trial: b.trial.clone(),
                 patterns: (b.patterns.iter())
@@ -2074,11 +2795,6 @@ impl Section {
     /// Notes on what the section left out.
     pub(super) fn notes(&self) -> Vec<String> {
         let mut notes = Vec::new();
-        if self.deferred {
-            notes.push(format!(
-                "{SRC_RENAMES}: run heki recommend again with it for contract candidates"
-            ));
-        }
         for kind in &self.ignored {
             notes.push(format!(
                 "the configuration ignores {}, so no {} contract is proposed",
@@ -2091,6 +2807,14 @@ impl Section {
                 "{} module(s) reach no blocking call but no `async def` runs their code, so no \
                  effect-boundaries contract forbidding blocking calls is proposed for them",
                 self.off_loop
+            ));
+        }
+        let (functions, modules) = self.environment_readers;
+        if functions > 0 {
+            notes.push(format!(
+                "{functions} function(s) in {modules} module(s) read the environment, so no \
+                 effect-boundaries contract forbidding reads-environment covers them: a wall \
+                 over the whole package with a baseline would hold them"
             ));
         }
         notes
@@ -2187,9 +2911,12 @@ pub(super) fn render(
         );
     }
     for n in not_tried {
+        let forbidding = (n.forbid.as_ref())
+            .map(|f| format!(" forbidding {}", f.join(", ")))
+            .unwrap_or_default();
         let _ = writeln!(
             out,
-            "  Not tried: {} more {} candidate(s) past the first {}",
+            "  Not tried: {} more {} candidate(s){forbidding} past the first {}",
             n.candidates,
             n.kind.key(),
             n.tried
@@ -2218,7 +2945,8 @@ fn first_rejecting(
     entry: &serde_json::Map<String, serde_json::Value>,
     trial: &Trial,
 ) -> String {
-    let reports_unresolved = entry.get("unresolved").and_then(|v| v.as_str()) == Some("report");
+    let mode = entry.get("unresolved").and_then(|v| v.as_str());
+    let reports_unresolved = UnresolvedMode::named(mode).is_strict();
     (trial.examples.iter())
         .find(|e| e.rule == kind.rule() || reports_unresolved)
         .map(|e| format!(": {} at {}:{}", e.rule, e.path, e.line))
@@ -2238,6 +2966,14 @@ fn render_block(out: &mut String, c: &ContractAdvice) {
         first_of(&c.targets)
     );
     let _ = writeln!(out, "    {}", evidence_line(c));
+    let mode = c.entry.get("unresolved").and_then(|v| v.as_str());
+    let reports_unresolved = UnresolvedMode::named(mode).is_strict();
+    if reports_unresolved && !c.shared_names.is_empty() {
+        let _ = writeln!(out, "    {}", shared_line(&c.shared_names));
+    }
+    if let Some(review) = shared_review(c.kind, &c.shared_names, &c.targets) {
+        let _ = writeln!(out, "    {review}");
+    }
     for p in &c.patterns {
         let what = match c.kind {
             ContractKind::ReadOwners => "private attribute",
@@ -2268,8 +3004,8 @@ fn render_block(out: &mut String, c: &ContractAdvice) {
         if unresolved > 0 {
             // The sites are listed once, after the blocks.
             trial.push_str(" (sites below), so unresolved = \"ignore\"");
-        } else if c.entry.get("unresolved").and_then(|v| v.as_str()) == Some("report") {
-            trial.push_str(" (unresolved = \"report\")");
+        } else if let Some(mode) = mode.filter(|_| reports_unresolved) {
+            let _ = write!(trial, " (unresolved = \"{mode}\")");
         } else if c.confidence == Confidence::Medium {
             let _ = write!(
                 trial,
@@ -2283,6 +3019,26 @@ fn render_block(out: &mut String, c: &ContractAdvice) {
         }
     }
     let _ = writeln!(out, "    {trial}");
+}
+
+/// What a boundary keeps out, as its name says it.
+fn without(boundary: &EffectBoundaryRule) -> &'static str {
+    Wall::of(boundary).map_or("", Wall::without)
+}
+
+/// What a boundary block keeps out of its scopes, as one access, from its entry as the report
+/// holds it (a blocking call, or a read of the environment): the noun, and the noun with its
+/// article.
+pub(super) fn kept_out(
+    entry: &serde_json::Map<String, serde_json::Value>,
+) -> (&'static str, &'static str) {
+    let environment = (entry.get("forbid").and_then(|v| v.as_array()))
+        .is_some_and(|f| f.iter().any(|t| t == Wall::Environment.forbid()));
+    if environment {
+        ("environment read", "an environment read")
+    } else {
+        ("blocking call", "a blocking call")
+    }
 }
 
 /// What a block rests on, as one line of the text.
@@ -2312,9 +3068,10 @@ fn evidence_line(c: &ContractAdvice) -> String {
         truncated: e.functions.truncated,
     });
     // Where the functions are: one module, or the owner's and methods through their own
-    // receiver elsewhere.
+    // receiver elsewhere. A class pattern allows the methods through their own receiver
+    // whatever the census saw, so the owner's module alone is still one module.
     let place = |key: &str| match (module, allowed(key)) {
-        (Some(m), _) if !own_receiver => format!("all in {m}"),
+        (Some(m), owner) if !own_receiver || owner.as_deref() == Some(m) => format!("all in {m}"),
         (_, Some(owner)) => format!("outside {owner} only through their own receiver"),
         (_, None) => "only through their own receiver".to_owned(),
     };
@@ -2342,9 +3099,16 @@ fn evidence_line(c: &ContractAdvice) -> String {
             place("allowed-readers"),
             e.audience.count
         ),
+        ContractKind::CallOwners => format!(
+            "called by {} function(s), {} ({named}); {class} used in {} other module(s)",
+            e.functions.count,
+            place("allowed-callers"),
+            e.audience.count
+        ),
         ContractKind::EffectBoundaries => {
+            let (what, _) = kept_out(&c.entry);
             let mut line = format!(
-                "{} function(s) in {} module(s) reach no blocking call heki sees",
+                "{} function(s) in {} module(s) reach no {what} heki sees",
                 e.functions.count, e.modules.count
             );
             if e.audience.count > 0 {

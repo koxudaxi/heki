@@ -26,11 +26,12 @@ comprehension that stores every element of one value and nothing else (`[v for v
 comprehension storing each under the key the value holds it at, and the merge
 operator, whose new dict holds the values of both operands (`x | {}`, `{} | x`, `x | other`
 of two dicts). The change is an item
-store or delete, a changing method (`append`, `update`, `pop`, ...), an in-place operator, or an
-attribute store or delete, on an object read from the copy (`copied["tags"]`,
-`copied.children`, `copied.data_type.type = "int"`), directly or through a helper the object is
-handed to. A report of a change a helper makes names the helper's own line making it among its
-related locations.
+store or delete, a changing method (`append`, `update`, `pop`, ..., called with arguments the
+builtin takes, unless every implementation the call can run is a project method of that name,
+which counts as a helper), an in-place operator, or an attribute store or delete, on an object
+read from the copy (`copied["tags"]`, `copied.children`, `copied.data_type.type = "int"`),
+directly or through a helper the object is handed to. A report of a change a helper makes names
+the helper's own line making it among its related locations.
 
 A shallow copy `__init__` stores on `self` (`self.rows = list(rows)`) is also followed into the
 other methods of its class in the same module: a method that changes an object below
@@ -46,8 +47,9 @@ It does not report:
 - a change of the copy itself (`copied["k"] = v`, `copied.name = v`): the copy is the
   function's own.
 - an object the copy was given a value of its own for: rebound before the change on every path
-  (`copied.tags = [*tags]`, then `copied.tags.append(x)`), passed to `replace(x, tags=...)`, or
-  named by `model_copy(update={"tags": ...})`.
+  (`copied.tags = [*tags]`, then `copied.tags.append(x)`, or a helper handed the copy that
+  appends to its `tags`), passed to `replace(x, tags=...)`, or named by
+  `model_copy(update={"tags": ...})`.
 - a deep copy (`copy.deepcopy`, `model_copy(deep=True)`).
 - an object reached through an attribute of a copy made the way a builtin container is copied
   (`copied = x.copy()`, then `copied.data.append(v)` or `copied.index.name = v`). A builtin

@@ -688,6 +688,28 @@ fn mut202_tracks_read_only_values_through_unpacking_phis_and_calls() {
     );
 }
 
+/// A declared producer's value of a class heki does not know changes as a builtin container only
+/// through a call the builtin's method takes: `list.reverse()` takes no argument, and
+/// `dict.update` takes keywords.
+#[test]
+fn mut202_reads_a_call_no_builtin_container_takes_as_no_container_change() {
+    let p = Project::new("mut202_container_call_arguments");
+    p.write(
+        "pyproject.toml",
+        "[project]\nname = \"t\"\n\n[[tool.heki.readonly-returns]]\nname = \"settings\"\nproducers = [\"settings_lib.get_settings\"]\n",
+    )
+    .write(
+        "ro.py",
+        "from settings_lib import get_settings\n\n\ndef use(name):\n    s = get_settings()\n    s.reverse(name)\n    s.update(name=name)\n",
+    );
+    let diags = diagnostics(&p, &["--select", "MUT202"]);
+    assert_eq!(
+        found(&diags),
+        vec![d("ro.py", 7, "MUT202", "use")],
+        "{diags:#?}"
+    );
+}
+
 /// An invalidation before a `try` covers the write in its body; a key computed at run time
 /// (`f"_{name}_cache"`) names no cached property, so the path popping it leaves `total` stale.
 const CART_RELOADS: &str = r#"from functools import cached_property

@@ -44,7 +44,11 @@ query that only runs while a local variable the loop carries is unset or a first
 holds (`if first: cursor.execute(...); first = False`), or that every way on from leaves the
 loop (`cursor.execute(...)` followed by `return`, `break`, or `raise`), runs once per run of the
 loop. A call whose arguments switch off the branch with the query (a constant, a literal
-default, a test the caller has made) is not followed into it.
+default, a test the caller has made, the class of the caller's own parameter or `self` for an
+`isinstance` test) is not followed into it. A loop that goes round only on the `None` of an
+attempt helper is a retry, also when it awaits a coroutine function
+(`if (row := await next_attempt()) is None: continue`), as [`EFF102`](loop-unpooled-client.md)
+describes.
 
 A report is exact when the loop sends a database statement on every iteration that completes,
 over items whose number the data decides: a parameter (or an attribute or element of one), the
@@ -114,7 +118,10 @@ Its premises:
   switch off, and the cases listed above, are left out.
 - **Every implementation**: each call on the chain has as its targets every implementation it
   can run (assumptions R1, R2, and R5), each with the fact. Open in a heuristic report: through a
-  method call, one candidate implementation that leads on is enough.
+  method call, one candidate implementation that leads on is enough. A call on the loop's item
+  (the target, or a part of it the target unpacks) runs on each iteration the implementation of
+  that item's class, so there it counts only when the implementation of the class the item is
+  typed with leads on, or every override of it in a subclass does.
 - **Sends**: the last call sends a statement on every call, as the ecosystem catalog describes it
   (R3). Open in a heuristic report: a call that sends one only in some state of its session
   (`emits` in the catalog: `Session.get` answered by the identity map, `Session.flush` without

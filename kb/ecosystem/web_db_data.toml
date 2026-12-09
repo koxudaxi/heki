@@ -8577,6 +8577,44 @@ modules = ["ruamel.yaml"]
 distribution = "discord.py"
 modules = ["discord"]
 
+# What installing a distribution installs with it: the distributions each release `verified`
+# admits requires without an extra, on every platform and every Python version it supports. A
+# module one of them provides is no failure of the project's base import. A row may leave some
+# out.
+[[requires]]
+distribution = "pymatgen-core"
+distributions = [
+    "bibtexparser",
+    "joblib",
+    "matplotlib",
+    "monty",
+    "networkx",
+    "numpy",
+    "orjson",
+    "palettable",
+    "pandas",
+    "plotly",
+    "requests",
+    "scipy",
+    "sympy",
+    "tabulate",
+    "tqdm",
+    "uncertainties",
+]
+verified = ">=2026.2.24"
+
+[[requires]]
+distribution = "openinference-instrumentation-litellm"
+distributions = [
+    "openinference-instrumentation",
+    "openinference-semantic-conventions",
+    "opentelemetry-api",
+    "opentelemetry-instrumentation",
+    "opentelemetry-sdk",
+    "wrapt",
+]
+verified = ">=0.1.2,<1"
+
 [[distributions]]
 name = "anyio"
 packages = ["anyio"]
@@ -10725,6 +10763,12 @@ opaque_to_layer3 = true
 [[entries]]
 symbol = "numpy.insert"
 effects = ["quadratic_realloc"]
+opaque_to_layer3 = true
+
+# `numpy.delete(arr, obj)` returns a new array without the items `obj` selects.
+[[entries]]
+symbol = "numpy.delete"
+drops_items_of = { arg = 0, param = "arr" }
 opaque_to_layer3 = true
 
 # `numpy.r_[...]` and `numpy.c_[...]` concatenate what the subscript lists into a new array: the

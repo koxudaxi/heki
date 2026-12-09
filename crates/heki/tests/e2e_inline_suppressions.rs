@@ -54,7 +54,7 @@ const FORMS: &str = r#"# pyright: basic
 # flake8: noqa
 """Forms of every tool."""
 import os  # noqa: F401
-import sys  # noqa because it is re-exported
+import sys  # noqa : F401 because it is re-exported
 import json  # ruff: ignore[F401]
 import re  # pylint: disable=unused-import
 import ast  # nosec B403
@@ -101,7 +101,7 @@ fn every_tool_s_comment_is_reported_and_an_allow_table_of_the_tool_allows_it() {
             module(2, "# mypy: allow-untyped-defs"),
             module(3, "# flake8: noqa"),
             module(5, "# noqa: F401"),
-            module(6, "# noqa"),
+            module(6, "# noqa: F401"),
             module(7, "# ruff: ignore[F401]"),
             module(8, "# pylint: disable=unused-import"),
             module(9, "# nosec B403"),
@@ -225,7 +225,7 @@ def load(
     def inner():
         return 2  # noqa: E501
     return value
-    # noqa because the end
+    # noqa: E501 at the end
 
 
 class Store:
@@ -393,6 +393,38 @@ fn ranges_end_at_their_enable_and_pylint_reads_the_next_line_and_the_file() {
     );
 }
 
+/// pylint applies a `disable` on its own line to the rest of the block it is written in: in a
+/// `try` clause or an `if` branch of the module body, it reaches no definition below the
+/// statement. One below the statement reaches the function under it.
+#[test]
+fn a_pylint_range_in_a_block_of_the_module_body_ends_with_the_block() {
+    let guarded = "try:\n    # pylint: disable=import-error\n    import fastjson as json\nexcept ImportError:\n    import json\n\n\ndef load(text):\n    return json.loads(text)\n";
+    let branch = "import sys\n\nif sys.platform == \"win32\":\n    # pylint: disable=import-error\n    import winreg\nelse:\n    winreg = None\n\n\ndef read():\n    return winreg\n";
+    let below = "if True:\n    pass\n# pylint: disable=import-error\nimport json\n\n\ndef load(text):\n    return json.loads(text)\n";
+    // A loop's body and its `else`, a `with` body, and a `case`.
+    let blocks = "import contextlib\n\nwhile True:\n    # pylint: disable=import-error\n    import fastjson\n    break\nfor name in ():\n    pass\nelse:\n    # pylint: disable=import-error\n    import ujson\nwith contextlib.suppress(ImportError):\n    # pylint: disable=import-error\n    import orjson\nmatch name:\n    case \"a\":\n        # pylint: disable=import-error\n        import simplejson\n\n\ndef load():\n    return None\n";
+    let lint = "[tool.heki.lint.inline-suppressions]\ndeny = [\"pylint\"]\n\n[[tool.heki.lint.inline-suppressions.allow]]\ntools = [\"pylint\"]\nscopes = [\"pkg.guarded:<module>\", \"pkg.branch:<module>\", \"pkg.below:<module>\", \"pkg.blocks:<module>\"]\n";
+    let p = project(
+        "inline_pylint_blocks",
+        lint,
+        &[
+            ("pkg/guarded.py", guarded),
+            ("pkg/branch.py", branch),
+            ("pkg/below.py", below),
+            ("pkg/blocks.py", blocks),
+        ],
+    );
+    let shown: Vec<(String, u64)> = (reports(&p).iter())
+        .map(|d| {
+            (
+                d["path"].as_str().unwrap().to_owned(),
+                d["line"].as_u64().unwrap(),
+            )
+        })
+        .collect();
+    assert_eq!(shown, [("pkg/below.py".to_owned(), 3)]);
+}
+
 /// pylint applies the actions of one pragma in order: `enable=all` before a `disable` closes
 /// nothing that is open after it, and after it closes the range it just opened.
 #[test]
@@ -426,6 +458,88 @@ def build():
     // The range opened by `disable` reaches `build` in the first file, and in the second the
     // `enable=all` that follows it closes it on its own line.
     assert_eq!(shown, [("pkg/before.py".to_owned(), "<module>".to_owned())]);
+}
+
+/// pylint turns a message back on by any name it takes for it: its id or its symbol, an old
+/// name, its category, or its checker. A range in a module body ends there, and an allow table
+/// names a message by any of them too.
+#[test]
+fn a_pylint_message_is_the_same_under_each_of_its_names() {
+    let range = |enable: &str| {
+        format!(
+            "# pylint: disable=unused-import\nimport os\n# pylint: enable={enable}\n\n\ndef build():\n    return 1\n"
+        )
+    };
+    let (by_id, other, category, checker) = (
+        range("W0611"),
+        range("W0612"),
+        range("W"),
+        range("variables"),
+    );
+    let old_name = "# pylint: disable=missing-docstring\nimport os\n# pylint: enable=C0114,C0115,missing-function-docstring\n\n\ndef build():\n    return 1\n";
+    let files = [
+        ("pkg/by_id.py", by_id.as_str()),
+        ("pkg/other.py", other.as_str()),
+        ("pkg/category.py", category.as_str()),
+        ("pkg/checker.py", checker.as_str()),
+        ("pkg/old_name.py", old_name),
+    ];
+    let lint = "[tool.heki.lint.inline-suppressions]\ndeny = [\"pylint\"]\n\n[[tool.heki.lint.inline-suppressions.allow]]\ntools = [\"pylint\"]\nscopes = [\"pkg.by_id:<module>\", \"pkg.other:<module>\", \"pkg.category:<module>\", \"pkg.checker:<module>\", \"pkg.old_name:<module>\"]\n";
+    let p = project("inline_pylint_names", lint, &files);
+    let shown: Vec<(String, u64)> = (reports(&p).iter())
+        .map(|d| {
+            (
+                d["path"].as_str().unwrap().to_owned(),
+                d["line"].as_u64().unwrap(),
+            )
+        })
+        .collect();
+    // Only `W0612`, another message, leaves the range open over `build`.
+    assert_eq!(shown, [("pkg/other.py".to_owned(), 1)]);
+
+    let source = "import os  # pylint: disable=W0611\nimport re  # pylint: disable=C0111\nx = 1  # pylint: disable=unused-variable\n";
+    let codes = "[tool.heki.lint.inline-suppressions]\ndeny = [\"pylint\"]\n\n[[tool.heki.lint.inline-suppressions.allow]]\ntools = [\"pylint\"]\ncodes = [\"unused-import\", \"W0611\", \"missing-docstring\"]\n";
+    let p = project("inline_pylint_codes", codes, &[("pkg/codes.py", source)]);
+    let left = reports(&p);
+    assert_eq!(lines(&left), [3]);
+    // The help offers a message once, under the first name a table gives it.
+    assert_eq!(
+        left[0]["help"],
+        "here only `unused-import`, `missing-docstring` are allowed: `# pylint: disable=unused-import, missing-docstring`"
+    );
+
+    // A name of several messages is allowed when the tables allow each of them.
+    let source = "import os  # pylint: disable=missing-docstring\nimport re  # pylint: disable=unused-import\nx = 1  # pylint: disable=C\n";
+    let codes = "[tool.heki.lint.inline-suppressions]\ndeny = [\"pylint\"]\n\n[[tool.heki.lint.inline-suppressions.allow]]\ntools = [\"pylint\"]\ncodes = [\"C0114\", \"C0115\", \"C0116\", \"W\"]\n";
+    let p = project(
+        "inline_pylint_messages",
+        codes,
+        &[("pkg/messages.py", source)],
+    );
+    assert_eq!(lines(&reports(&p)), [3]);
+}
+
+/// bandit reads a test by its id or its name and drops the other words, a note: a comment that
+/// keeps no test is bare.
+#[test]
+fn a_nosec_comment_names_the_tests_bandit_reads_in_it() {
+    let source = "\
+def check(value):
+    assert value  # nosec B101 this is intentional
+    result = eval(value)  # nosec eval
+    return result  # nosec this is intentional
+";
+    let lint = "[tool.heki.lint.inline-suppressions]\ndeny = [\"bandit\"]\n\n[[tool.heki.lint.inline-suppressions.allow]]\ntools = [\"bandit\"]\ncodes = [\"assert_used\", \"B307\"]\n";
+    let p = project("inline_nosec_tests", lint, &[("pkg/check.py", source)]);
+    let left = reports(&p);
+    assert_eq!(
+        found(&left),
+        [(4, "# nosec".to_owned(), "check".to_owned())]
+    );
+    assert_eq!(
+        left[0]["help"],
+        "here only `assert_used`, `B307` are allowed: `# nosec assert_used, B307`"
+    );
 }
 
 /// mypy reads `no-x` and `allow-x` as the inverse of `x` and `disallow-x`, so these spellings
@@ -475,6 +589,43 @@ fn mypy_inverse_spellings_are_judged_as_the_flag_they_relax() {
         &[("pkg/m.py", source)],
     );
     assert_eq!(lines(&reports(&p)), [2, 3, 4, 5, 6, 7]);
+
+    // mypy reads a boolean value as configparser does (`yes`, `on`, `1`), in any case.
+    let values = "# mypy: ignore-errors=yes\n# mypy: allow-untyped-calls=On, warn-return-any=0\n# mypy: ignore-errors=no\n";
+    let p = project("inline_mypy_values", lint, &[("pkg/m.py", values)]);
+    let shown: Vec<(u64, String)> = (reports(&p).iter())
+        .map(|d| {
+            (
+                d["line"].as_u64().unwrap(),
+                d["target"].as_str().unwrap().to_owned(),
+            )
+        })
+        .collect();
+    assert_eq!(
+        shown,
+        [
+            (1, "# mypy: ignore-errors".to_owned()),
+            (2, "# mypy: allow-untyped-calls".to_owned()),
+            (2, "# mypy: no-warn-return-any".to_owned()),
+        ]
+    );
+
+    // The comment the help offers sets each allowed code as mypy reads it: a flag that takes a
+    // value with one, and the error codes in `disable-error-code`.
+    let allowed = format!(
+        "{lint}\n[[tool.heki.lint.inline-suppressions.allow]]\ntools = [\"mypy\"]\ncodes = [\"follow_imports\", \"attr-defined\"]\n"
+    );
+    let p = project(
+        "inline_mypy_example",
+        &allowed,
+        &[("pkg/m.py", "# mypy: ignore-missing-imports\n")],
+    );
+    let left = reports(&p);
+    assert_eq!(lines(&left), [1]);
+    assert_eq!(
+        left[0]["help"],
+        "here only `follow-imports`, `attr-defined` are allowed: `# mypy: follow-imports=silent, disable-error-code=\"attr-defined\"`"
+    );
 }
 
 /// The spellings another tool reads that differ from the common ones: a blank before the colon
@@ -551,6 +702,21 @@ codes = [\"Import-Untyped\"]
     assert_eq!(
         left[0]["help"],
         "here only `B101` is allowed: `# nosec B101`"
+    );
+    // bandit names its tests in lower case and reads a comment naming a test it does not match
+    // as bare: the help writes a test the table names by its name and its id once, by its name
+    // in lower case.
+    let bandit = "[[tool.heki.lint.inline-suppressions.allow]]\ntools = [\"bandit\"]\ncodes = [\"ASSERT_USED\", \"B101\"]\n";
+    let p = project(
+        "inline_spellings_bandit_name",
+        &format!("{denied}deny = [\"bandit\"]\n\n{bandit}"),
+        &[("pkg/spell.py", source)],
+    );
+    let left = reports(&p);
+    assert_eq!(lines(&left), [6]);
+    assert_eq!(
+        left[0]["help"],
+        "here only `assert_used` is allowed: `# nosec assert_used`"
     );
 }
 
@@ -644,7 +810,8 @@ codes = [\"async-blocking-call\"]
 }
 
 /// A file-level comment's codes are the names of the flags and rules it turns off, a mypy flag
-/// written with `_` or `-`. A comment that names no code gets no hint of the codes allowed.
+/// written with `_` or `-` (the help writes it with `-`, as mypy's error codes are). A comment
+/// that names no code gets no hint of the codes allowed.
 #[test]
 fn file_level_comments_name_flags_and_rules_as_codes() {
     let source = "\
@@ -690,7 +857,7 @@ codes = [\"E501\"]
                 1,
                 "# mypy: ignore-missing-imports",
                 "<module>",
-                "here only `allow_untyped_defs` is allowed: `# mypy: allow_untyped_defs`"
+                "here only `allow-untyped-defs` is allowed: `# mypy: allow-untyped-defs`"
             ),
             (
                 2,

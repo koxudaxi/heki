@@ -1,11 +1,13 @@
 //! `heki init`: sets heki up in the project `heki check` finds from the working
 //! directory, from a few questions or the options: the configuration (`heki.toml`, or the
 //! `[tool.heki]` table of `pyproject.toml`) with `target-version` from `requires-python` and the
-//! keys `heki recommend` proposes commented out, a Ratchet baseline of what `heki check` reports
-//! now, the Agent Skill, and a heki section in the agents' instructions. It changes no Python
-//! file, writes nothing before every question is answered and every file it would replace may be
-//! replaced, and replaces a heki file only with `--force`. Exit codes: 0 written (or shown with
-//! `--dry-run`), 2 refused, or a file that cannot be read, analyzed, or written.
+//! keys `heki recommend` proposes commented out, or on request the contracts it keeps with high
+//! confidence enabled with the source roots it names them under, a Ratchet baseline of what
+//! `heki check` reports now with that configuration, the Agent Skill, and a heki section in the
+//! agents' instructions. It changes no Python file, writes nothing before every question is
+//! answered and every file it would replace may be replaced, and replaces a heki file only with
+//! `--force`. Exit codes: 0 written (or shown with `--dry-run`), 2 refused, or a file that cannot
+//! be read, analyzed, or written.
 
 use crate::check::{
     add_file_reports, finish, not_written, print_diff, selection, shown_bytes, shown_dir,
@@ -13,19 +15,26 @@ use crate::check::{
 };
 use crate::color::{stderr_styles, stdout_styles};
 use crate::progress::{Spinner, counted};
-use crate::{ColorChoice, InitArgs, OutputFormat, SkillAgent, failure, on_off, skill};
+use crate::{
+    ColorChoice, InitArgs, InitContracts, OutputFormat, SkillAgent, failure, on_off, skill,
+};
 use anyhow::Result;
 use heki_diagnostics::{
     BaselineVersion, Diagnostic, RatchetBaseline, Stylesheet, baseline_contracts, baseline_counts,
 };
-use heki_env::{ConfigLayout, Docs, HekiConfig, Problem, RequiresPython, RequiresPythonFit};
+use heki_env::{
+    ConfigLayout, Docs, HekiConfig, Problem, RequiresPython, RequiresPythonFit, Severity,
+};
 use heki_rules::project::{
     Facts, FileError, Indexed, Project, ProjectOptions, find_root, rel_posix,
 };
+use heki_rules::recommend::block::ContractTable;
+use heki_rules::recommend::contracts::{ContractKind, MAX_BLOCKS_SHOWN};
 use heki_rules::recommend::types::Narrowing;
-use heki_rules::recommend::{Advice, Request, Surroundings, block::Block, recommend};
+use heki_rules::recommend::{Advice, Request, Surroundings, recommend};
 use heki_rules::{RuleSelection, Selectors};
 use std::cell::Cell;
+use std::collections::BTreeMap;
 use std::fmt::Write as _;
 use std::io::{BufRead as _, IsTerminal as _};
 use std::path::{Path, PathBuf};
@@ -34,6 +43,9 @@ use std::process::ExitCode;
 pub(crate) const CONFIG_FILE: &str = "heki.toml";
 pub(crate) const PYPROJECT: &str = "pyproject.toml";
 const BASELINE_FILE: &str = "heki-baseline.toml";
+/// How many of the reports a new baseline records the summary lists, those that fail a run
+/// first: as many as a reader takes in at once. `heki check --no-baseline` shows them all.
+const LISTED_REPORTS: usize = 10;
 const AGENTS_MD: &str = "AGENTS.md";
 const CLAUDE_MD: &str = "CLAUDE.md";
 /// Where GitHub reads the code owners from, in its order.
@@ -47,36 +59,50 @@ const TERMINAL_ENV: &str = "HEKI_INIT_TERMINAL";
 /// wrote and never writes a second.
 const BEGIN: &str = "<!-- heki:begin -->";
 const END: &str = "<!-- heki:end -->";
+/// The heki section: what a finished change needs, as the three lines of "Architecture rules with
+/// agents" in `docs/coding-agents.md` say it, word for word.
 const SECTION: &str = "<!-- heki:begin -->
 ## heki
 
-- After changing Python files, run `heki check --touched <the files you changed>`, and before you
-  finish, `heki check` on the whole project: a change can cause a report in a file you did not
-  touch.
-- For each report, read its `help` and `heki rule <rule_code>`, and fix the root cause its
-  `related` lines lead to. A `[warning, heuristic]` or `[error, heuristic]` one can be wrong about
-  the code: confirm it first.
-- Warnings leave the exit code at 0: read every report even then.
-- Then write a test that keeps the fixed behaviour.
-- When what a function does is in question, `heki inspect <function> --callers` shows who calls
-  it, what it changes, and the effects it reaches.
-- A report that names a contract means the code breaks a contract the maintainers declared:
-  change the code as its help says.
-- Do not silence a report with `# heki: ignore` or `# noqa`, and do not edit the contracts or the
-  baseline, unless the maintainer asks.
+- Before you finish a change to Python files, run `heki check` once at the project root and fix
+  what makes it exit with 1. It covers the whole project because a change can cause a report in a
+  file it did not touch. A Stop hook that runs it when the turn ends is that run.
+- A report that names a contract means the change crosses a wall the maintainers declared: change
+  the code as its help says. When the task itself needs the wall to move, leave the contract as it
+  is, and tell the user which contract stops the change and why.
+- The heki configuration, the baseline, and the suppression comments are the maintainers'
+  definition of done: do not edit them or add `# heki: ignore` or `# noqa` unless the maintainer
+  asks, since a check loosened to pass no longer checks the change.
 <!-- heki:end -->";
 
 /// What goes above the keys `heki recommend` proposes.
 const PROPOSED: &str = "\
 # The keys `heki recommend` proposes, commented out. A contract candidate is an invariant the
-# code keeps today, not a decision: keep the contracts you intend to keep, give each a `message`
-# and `fail = true`, and remove the `#` of its lines. `heki recommend` shows the evidence of each.
+# code keeps today, not a decision: keep the contracts you intend to keep, and remove the `#` of
+# their lines. Each has a `message` for its reports and `fail = true`, so that a change breaking
+# it fails heki check. `heki recommend` shows the evidence of each.
+";
+
+/// What goes above the source roots written with the contracts enabled.
+const SOURCE_ROOTS: &str = "\
+# The source roots `heki recommend` proposes: the modules below them are named as the imports
+# of the project name them, and the contracts enabled below use those names.
+";
+
+/// What goes above the contracts written enabled: for the people who keep them, never in a
+/// report's help, which an agent follows word for word.
+const ENABLED: &str = "\
+# The contracts the code keeps with high confidence, enabled with `fail = true`: a change that
+# breaks one fails heki check, and the report's help is the contract's `message`. Each is a
+# decision once you keep it, so move it in a reviewed change. A test that needs the state a
+# contract keeps to its owners reads it through their functions, or a person adds the test module
+# to the contract's allowed list. `heki recommend` shows the evidence of each.
 ";
 
 pub(crate) fn run(args: &InitArgs) -> Result<ExitCode> {
     let plan = plan(args)?;
     write(&plan, args.dry_run, args.color)?;
-    summarize(&plan, args.dry_run, &stderr_styles(args.color));
+    summarize(&plan, args, &stderr_styles(args.color));
     finish(OutputFormat::Full, &plan.problems, ExitCode::SUCCESS)
 }
 
@@ -93,6 +119,8 @@ struct Plan {
     /// Where the skill is installed.
     skills: Vec<PathBuf>,
     advice: Option<Advice>,
+    /// Whether the contracts of the advice that can be enabled are ([`enableable`]).
+    enabled: bool,
     /// The instruction files that keep the section they have.
     kept: Vec<PathBuf>,
     /// The paths of the files that do not parse or decode, which the configuration excludes
@@ -108,7 +136,7 @@ struct Plan {
 /// that would be replaced is checked here.
 fn plan(args: &InitArgs) -> Result<Plan> {
     let root = find_root(Path::new("."), &std::env::current_dir()?);
-    let asker = Asker::new(args.yes, &root);
+    let asker = Asker::new(args, &root);
     let pyproject = PyProject::read(&root)?;
     let existing = configurations(&root, pyproject.as_ref());
     if let Some(first) = existing.first().filter(|_| !args.force) {
@@ -179,9 +207,15 @@ fn plan(args: &InitArgs) -> Result<Plan> {
         analysis => analysis,
     };
     let mut problems = Vec::new();
-    let baseline = match (&analysis, baseline_choice) {
-        (_, Some(false)) | (None, _) => None,
-        (Some(analysis), choice) => baseline(&root, analysis, choice, &asker, &mut problems)?,
+    let mut wanted = match (&analysis, baseline_choice) {
+        (_, Some(false)) | (None, _) => Some(false),
+        (Some(analysis), choice) => {
+            baseline_wanted(&root, analysis, choice, &asker, &mut problems)?
+        }
+    };
+    let mut baseline = match &analysis {
+        Some(analysis) if wanted == Some(true) => Some(new_baseline(&root, analysis)),
+        _ => None,
     };
     if let Some(baseline) = &baseline {
         refuse_replacing(&baseline.path, args.force)?;
@@ -204,10 +238,35 @@ fn plan(args: &InitArgs) -> Result<Plan> {
     let advice = (analysis.filter(|_| run_recommend))
         .map(|analysis| advise(&root, analysis))
         .transpose()?;
+    let enabled = match &advice {
+        Some(advice) => enable_contracts(advice, args.contracts, &asker)?,
+        None => false,
+    };
+    let proposed = advice.as_ref().map(|advice| Proposed { advice, enabled });
+    // The contracts were tried with the source roots `heki recommend` proposes, which name the
+    // modules below them from them and resolve the imports into them: the baseline holds what
+    // `heki check` reports with the configuration written, `src` enabled or not, and the question
+    // is asked now when the analysis without the contracts found nothing to record.
+    if proposed.is_some_and(Proposed::tried_under_src) && wanted != Some(false) {
+        let config = Config {
+            excluded: &excluded,
+            proposed,
+            ..base.clone()
+        };
+        let analysis = analyze(&root, &config_path, &config.text())?;
+        if wanted.is_none() {
+            wanted = baseline_wanted(&root, &analysis, baseline_choice, &asker, &mut problems)?;
+        }
+        baseline = (wanted == Some(true) && !analysis.diags.is_empty())
+            .then(|| new_baseline(&root, &analysis));
+        if let Some(baseline) = &baseline {
+            refuse_replacing(&baseline.path, args.force)?;
+        }
+    }
     let text = Config {
         baseline: baseline.is_some(),
         excluded: &excluded,
-        proposed: advice.as_ref().map(|a| &a.block),
+        proposed,
         ..base
     }
     .text();
@@ -233,6 +292,7 @@ fn plan(args: &InitArgs) -> Result<Plan> {
         baseline,
         skills,
         advice,
+        enabled,
         kept,
         excluded,
         to_repair,
@@ -275,16 +335,17 @@ fn exclusion_pattern(rel: &str) -> String {
     pattern
 }
 
-/// The baseline of the reports of `analysis`, when it has some: as `choice` says, else the
-/// answer to the question. The reports of the files that do not parse or decode are among them;
-/// a file that cannot be read would leave its reports out, so it leaves no baseline.
-fn baseline(
+/// Whether the reports of `analysis` go in a baseline: `None` when it has none, and nothing is
+/// asked, else as `choice` says or the answer to the question. The reports of the files that do
+/// not parse or decode are among them. A file that cannot be read would leave its reports out,
+/// so it leaves no baseline.
+fn baseline_wanted(
     root: &Path,
     analysis: &Analysis,
     choice: Option<bool>,
     asker: &Asker,
     problems: &mut Vec<Problem>,
-) -> Result<Option<NewBaseline>> {
+) -> Result<Option<bool>> {
     let path = root.join(BASELINE_FILE);
     let reports = analysis.diags.len();
     if reports == 0 {
@@ -293,7 +354,7 @@ fn baseline(
     let unread = unread(&analysis.project.errors).count();
     if unread > 0 {
         problems.push(not_written("baseline", &shown_path(&path), unread));
-        return Ok(None);
+        return Ok(Some(false));
     }
     let wanted = match choice {
         Some(given) => given,
@@ -306,7 +367,7 @@ fn baseline(
             "`--baseline` or `--no-baseline`",
         )?,
     };
-    Ok(wanted.then(|| new_baseline(path, &analysis.diags, &analysis.project)))
+    Ok(Some(wanted))
 }
 
 /// Writes the files of `plan`, or with `--dry-run` prints the text ones as diffs, then the
@@ -346,8 +407,8 @@ fn write(plan: &Plan, dry_run: bool, color: ColorChoice) -> Result<()> {
 
 /// What was written (or would be), then the notes, then what the project should do next, on
 /// stderr: three parts with a blank line between them.
-fn summarize(plan: &Plan, dry_run: bool, styles: &Stylesheet) {
-    let verbs = Verbs::of(dry_run);
+fn summarize(plan: &Plan, args: &InitArgs, styles: &Stylesheet) {
+    let verbs = Verbs::of(args.dry_run);
     let path = |path: &Path| styles.path_text(shown_text(path)).to_string();
     let mut files = Vec::new();
     for f in &plan.texts {
@@ -408,7 +469,11 @@ fn summarize(plan: &Plan, dry_run: bool, styles: &Stylesheet) {
         ));
     }
     if let Some(advice) = &plan.advice {
-        lines.extend(advice_lines(&shown_config, advice));
+        let proposed = Proposed {
+            advice,
+            enabled: plan.enabled,
+        };
+        lines.extend(advice_lines(&shown_config, proposed, args));
     }
     let mut owned = vec![plan.file];
     if plan.baseline.is_some() {
@@ -416,13 +481,16 @@ fn summarize(plan: &Plan, dry_run: bool, styles: &Stylesheet) {
     }
     lines.push(codeowners_line(&plan.root, &owned));
     let notes = lines.iter().map(|line| styles.code_spans(line)).collect();
+    let recorded = plan.baseline.as_ref().map_or_else(Vec::new, |baseline| {
+        recorded_lines(baseline, &verbs, styles)
+    });
     let next = format!(
         "{} {}",
         styles.heading("Next:"),
         styles.code_spans("`heki check`, and `heki recommend` for what else fits the project.")
     );
-    let parts: [Vec<String>; 3] = [files, notes, vec![next]];
-    for (i, part) in parts.iter().enumerate() {
+    let parts: [Vec<String>; 4] = [files, recorded, notes, vec![next]];
+    for (i, part) in parts.iter().filter(|part| !part.is_empty()).enumerate() {
         if i > 0 {
             eprintln!();
         }
@@ -432,11 +500,40 @@ fn summarize(plan: &Plan, dry_run: bool, styles: &Stylesheet) {
     }
 }
 
+/// The reports `baseline` records, which `heki check` no longer shows, listed once: a run that
+/// passes says only how many there are, and a person or an agent that takes the default answers
+/// would not see them otherwise. Then the command that shows them.
+fn recorded_lines(baseline: &NewBaseline, verbs: &Verbs, styles: &Stylesheet) -> Vec<String> {
+    let mut lines = vec![format!(
+        "{} {} {} report(s), which heki check {}:",
+        shown_text(&baseline.path),
+        verbs.record,
+        baseline.reports,
+        verbs.no_longer_shows
+    )];
+    let listed = heki_diagnostics::render(
+        &baseline.listed,
+        &[],
+        heki_diagnostics::OutputFormat::Concise,
+        styles,
+        &|_, _| None,
+    );
+    lines.extend(listed.lines().map(str::to_owned));
+    let more = baseline.reports - baseline.listed.len();
+    if more > 0 {
+        lines.push(format!("and {more} more."));
+    }
+    lines.push(styles.code_spans("`heki check --no-baseline` shows them."));
+    lines
+}
+
 /// How the summary says what was done, or with `--dry-run` what would be.
 struct Verbs {
     create: &'static str,
     update: &'static str,
     install: &'static str,
+    record: &'static str,
+    no_longer_shows: &'static str,
 }
 
 impl Verbs {
@@ -446,12 +543,16 @@ impl Verbs {
                 create: "Would create",
                 update: "Would update",
                 install: "Would install",
+                record: "would record",
+                no_longer_shows: "would no longer show",
             }
         } else {
             Self {
                 create: "Created",
                 update: "Updated",
                 install: "Installed",
+                record: "records",
+                no_longer_shows: "no longer shows",
             }
         }
     }
@@ -491,20 +592,28 @@ fn refuse_replacing(path: &Path, force: bool) -> Result<()> {
     Ok(())
 }
 
+/// The command a coding agent's shell, which has no terminal, sets heki up with: the default
+/// answers set up no agent, so it names the options that do.
+const AGENT_INIT: &str =
+    "`heki init --yes --agents-md --skill claude-code` (`--skill codex` for Codex)";
+
 /// Asks the questions the options leave open: on stderr, the answers read from stdin, or with
 /// `--yes` the default answers.
 struct Asker {
     yes: bool,
     terminal: bool,
+    /// Whether `--skill` or `--agents-md` says how the coding agents are set up.
+    agents_given: bool,
     /// What the first question is preceded by, until it is asked.
     intro: Cell<Option<String>>,
 }
 
 impl Asker {
-    fn new(yes: bool, root: &Path) -> Self {
+    fn new(args: &InitArgs, root: &Path) -> Self {
         Self {
-            yes,
+            yes: args.yes,
             terminal: std::io::stdin().is_terminal() || std::env::var_os(TERMINAL_ENV).is_some(),
+            agents_given: !args.skill.is_empty() || args.agents_md,
             intro: Cell::new(Some(format!(
                 "heki init in {}: Enter takes the answer in capitals.",
                 shown_dir(root)
@@ -519,14 +628,18 @@ impl Asker {
             return Ok(default);
         }
         if !self.terminal {
-            return Err(Problem::new(format!(
+            let mut problem = Problem::new(format!(
                 "`heki init` needs an answer, and the standard input is not a terminal: {question}"
             ))
             .help(format!(
                 "pass `--yes` to take the default answers, or answer this question with {options}"
-            ))
-            .docs(Docs::Init)
-            .into());
+            ));
+            if !self.agents_given {
+                problem = problem.help(format!(
+                    "in a coding agent's shell, run {AGENT_INIT}: the default answers set up no agent"
+                ));
+            }
+            return Err(problem.docs(Docs::Init).into());
         }
         if let Some(intro) = self.intro.take() {
             eprintln!("{intro}");
@@ -658,8 +771,8 @@ struct Config<'a> {
     /// The paths of the files that cannot be analyzed, which `extend-exclude` names as glob
     /// patterns ([`exclusion_pattern`]).
     excluded: &'a [String],
-    /// The keys `heki recommend` proposes, written commented out.
-    proposed: Option<&'a Block>,
+    /// The keys `heki recommend` proposes.
+    proposed: Option<Proposed<'a>>,
 }
 
 impl Config<'_> {
@@ -704,17 +817,147 @@ impl Config<'_> {
                 names.join(", ")
             );
         }
-        if let Some(block) = self.proposed.filter(|b| !b.toml.is_empty()) {
-            // The keys of the settings table itself go below this file's header of it.
-            let parts: Vec<String> = [&block.settings, &block.tables]
+        if let Some(proposed) = self.proposed {
+            let block = &proposed.advice.block;
+            let (enabled, others): (Vec<_>, Vec<_>) =
+                proposed.contracts().into_iter().partition(|(_, on)| *on);
+            // The keys of the settings table itself go below this file's header of it, and the
+            // enabled tables after every commented key, so that a key uncommented later never
+            // lands in one of them.
+            let settings = if proposed.sets_src() {
+                let _ = write!(out, "\n{SOURCE_ROOTS}{}", block.settings);
+                ""
+            } else {
+                block.settings.as_str()
+            };
+            let parts: Vec<String> = [settings, block.tables.as_str()]
                 .into_iter()
+                .chain(others.into_iter().map(|(table, _)| table))
                 .filter(|part| !part.is_empty())
-                .map(|part| commented(part))
+                .map(commented)
                 .collect();
-            let _ = write!(out, "\n{PROPOSED}{}", parts.join("\n"));
+            if !parts.is_empty() {
+                let _ = write!(out, "\n{PROPOSED}{}", parts.join("\n"));
+            }
+            if !enabled.is_empty() {
+                let tables: Vec<&str> = enabled.into_iter().map(|(table, _)| table).collect();
+                let _ = write!(out, "\n{ENABLED}{}", tables.join("\n"));
+            }
         }
         out
     }
+}
+
+/// The advice whose keys the configuration holds, and whether the contracts of it that can be
+/// enabled are ([`enableable`]).
+#[derive(Clone, Copy)]
+struct Proposed<'a> {
+    advice: &'a Advice,
+    enabled: bool,
+}
+
+impl<'a> Proposed<'a> {
+    /// Whether the configuration sets the source roots the block proposes (`src`): with the
+    /// contracts enabled, when one of them names what it names only under them ([`needed_src`]).
+    fn sets_src(self) -> bool {
+        self.enabled && needed_src(self.advice).is_some()
+    }
+
+    /// Whether the contracts enabled were tried with source roots the block proposes, which the
+    /// configuration sets only when one of them needs them ([`Self::sets_src`]).
+    fn tried_under_src(self) -> bool {
+        self.enabled && proposed_src(self.advice).is_some()
+    }
+
+    /// The contract tables written, in the block's order, each with whether it is enabled: the
+    /// first [`MAX_BLOCKS_SHOWN`] of each kind, as `heki recommend` shows them, and when enabled
+    /// every ready one after them too.
+    fn contracts(self) -> Vec<(&'a str, bool)> {
+        let mut of_kind: BTreeMap<ContractKind, usize> = BTreeMap::new();
+        contract_tables(self.advice)
+            .filter_map(|(kind, table)| {
+                let shown = of_kind.entry(kind).or_default();
+                *shown += 1;
+                let enabled = self.enabled && table.ready;
+                (enabled || *shown <= MAX_BLOCKS_SHOWN).then_some((table.toml.as_str(), enabled))
+            })
+            .collect()
+    }
+}
+
+/// The contract tables of the block of `advice`, in its order, each with its kind.
+fn contract_tables(advice: &Advice) -> impl Iterator<Item = (ContractKind, &ContractTable)> {
+    // The report lists the block's contracts in the order the block writes their tables.
+    assert_eq!(advice.report.contracts.len(), advice.block.contracts.len());
+    (advice.report.contracts.iter())
+        .map(|contract| contract.kind)
+        .zip(&advice.block.contracts)
+}
+
+/// The contract tables `--contracts high` writes enabled: those `heki recommend` marks ready.
+/// When its block sets `src`, it names its contracts under the source roots it proposes, which
+/// are written enabled with them when one of them needs them ([`Proposed::sets_src`]).
+fn enableable(advice: &Advice) -> Vec<(ContractKind, &ContractTable)> {
+    contract_tables(advice).filter(|(_, t)| t.ready).collect()
+}
+
+/// How many of `tables` there are of each kind, in their order: `2 write-owners, 1 read-owners`.
+fn by_kind(tables: &[(ContractKind, &ContractTable)]) -> String {
+    let mut counts: Vec<(ContractKind, usize)> = Vec::new();
+    for (kind, _) in tables {
+        match counts.iter_mut().find(|(k, _)| k == kind) {
+            Some((_, n)) => *n += 1,
+            None => counts.push((*kind, 1)),
+        }
+    }
+    let counts: Vec<String> = (counts.iter())
+        .map(|(kind, n)| format!("{n} {}", kind.key()))
+        .collect();
+    counts.join(", ")
+}
+
+/// Whether the contracts of `advice` that can be enabled ([`enableable`]) are: as `choice`
+/// (`--contracts`) says, else the answer to the last question, asked only when there are some.
+fn enable_contracts(advice: &Advice, choice: Option<InitContracts>, asker: &Asker) -> Result<bool> {
+    let ready = enableable(advice);
+    if ready.is_empty() {
+        return Ok(false);
+    }
+    let src = with_src(advice);
+    match choice {
+        Some(choice) => Ok(choice == InitContracts::High),
+        None => asker.ask(
+            &format!(
+                "Enable the {} contract(s) the code keeps with high confidence ({}){src}, so that heki check fails on a change that breaks one?",
+                ready.len(),
+                by_kind(&ready)
+            ),
+            false,
+            "`--contracts high` or `--contracts commented`",
+        ),
+    }
+}
+
+/// What the question and the summary of the contracts that can be enabled add when one of them
+/// needs the `src` of the block, which is enabled with them ([`needed_src`]):
+/// `, with `src = ["backend"]`, the source roots they are named under`.
+fn with_src(advice: &Advice) -> String {
+    needed_src(advice).map_or_else(String::new, |src| {
+        format!(", with `{src}`, the source roots they are named under")
+    })
+}
+
+/// The keys the block sets in the settings table, the source roots it proposes
+/// (`src = ["backend"]`), when it sets some.
+fn proposed_src(advice: &Advice) -> Option<&str> {
+    Some(advice.block.settings.trim_end()).filter(|src| !src.is_empty())
+}
+
+/// [`proposed_src`], when a contract that can be enabled ([`enableable`]) names a definition as
+/// only those source roots name it: a file below one of them.
+fn needed_src(advice: &Advice) -> Option<&str> {
+    let needed = enableable(advice).iter().any(|(_, table)| table.needs_src);
+    proposed_src(advice).filter(|_| needed)
 }
 
 /// `toml` with each line commented out.
@@ -776,20 +1019,34 @@ struct NewBaseline {
     text: String,
     entries: usize,
     reports: usize,
+    /// The first [`LISTED_REPORTS`] of the reports, those that fail a run at the default
+    /// `fail-on` first, each at its path as the summary shows it.
+    listed: Vec<Diagnostic>,
 }
 
-fn new_baseline(path: PathBuf, diags: &[Diagnostic], project: &Project) -> NewBaseline {
+fn new_baseline(root: &Path, analysis: &Analysis) -> NewBaseline {
+    let path = root.join(BASELINE_FILE);
+    let (diags, project) = (&analysis.diags, &analysis.project);
     let key_path = project.baseline_key();
     let counts = baseline_counts(diags, &key_path, BaselineVersion::V3);
     let contracts_of = heki_rules::entry_contracts(&project.env.cfg);
     let contracts = baseline_contracts(diags, &key_path, &contracts_of);
     let baseline = RatchetBaseline::from_counts(counts, contracts);
+    let mut listed: Vec<&Diagnostic> = diags.iter().collect();
+    listed.sort_by_key(|d| !d.fails_run(Severity::Error));
+    let listed = (listed.into_iter().take(LISTED_REPORTS))
+        .map(|d| Diagnostic {
+            path: shown_path(&d.path),
+            ..d.clone()
+        })
+        .collect();
     NewBaseline {
         replaces: path.exists(),
         path,
         text: baseline.to_toml_string(),
         entries: baseline.counts.len(),
         reports: diags.len(),
+        listed,
     }
 }
 
@@ -945,7 +1202,9 @@ fn advise(root: &Path, analysis: Analysis) -> Result<Advice> {
         check_options: Vec::new(),
         shown: &shown_text,
         errors,
-        all: false,
+        // Every block, not the first of each kind the text shows: `--contracts high` enables
+        // every ready one.
+        all: true,
         focus: None,
         diff: false,
         narrowing: Narrowing::default(),
@@ -955,17 +1214,64 @@ fn advise(root: &Path, analysis: Analysis) -> Result<Advice> {
     .map_err(Into::into)
 }
 
-/// What the summary says of the advice: where its keys are, and the exact type suggestions,
-/// which only `heki recommend` applies.
-fn advice_lines(shown_config: &str, advice: &Advice) -> Vec<String> {
-    let mut lines = vec![if advice.block.toml.is_empty() {
-        "heki recommend proposed no keys.".to_owned()
-    } else {
-        format!(
-            "{shown_config} holds the keys heki recommend proposes, commented out: review them \
+/// What the summary says of the advice: the contracts enabled, where the other keys are, the
+/// contracts that could be enabled, and the exact type suggestions, which only `heki recommend`
+/// applies.
+fn advice_lines(shown_config: &str, proposed: Proposed<'_>, args: &InitArgs) -> Vec<String> {
+    let advice = proposed.advice;
+    let ready = enableable(advice);
+    let mut lines = Vec::new();
+    if advice.block.toml.is_empty() {
+        lines.push("heki recommend proposed no keys.".to_owned());
+    }
+    if proposed.enabled {
+        let src = needed_src(advice).map_or_else(String::new, |src| {
+            format!(" It sets `{src}` too, the source roots they are named under.")
+        });
+        lines.push(format!(
+            "{shown_config} enables the {} contract(s) the code keeps with high confidence ({}), \
+             with `fail = true`: heki check fails on a change that breaks one.{src} Look over \
+             them before you commit {shown_config}.",
+            ready.len(),
+            by_kind(&ready)
+        ));
+    }
+    let tables = proposed.contracts();
+    let commented = (!advice.block.settings.is_empty() && !proposed.sets_src())
+        || !advice.block.tables.is_empty()
+        || tables.iter().any(|(_, enabled)| !enabled);
+    if commented {
+        let keys = if proposed.enabled {
+            "the other keys"
+        } else {
+            "the keys"
+        };
+        lines.push(format!(
+            "{shown_config} holds {keys} heki recommend proposes, commented out: review them \
              (`heki recommend` shows the evidence of each) and remove the `#` of those you keep."
-        )
-    }];
+        ));
+    }
+    if !proposed.enabled && !ready.is_empty() {
+        let command = if args.dry_run {
+            "heki init --contracts high"
+        } else {
+            "heki init --force --contracts high"
+        };
+        lines.push(format!(
+            "heki recommend found {} contract(s) the code keeps with high confidence ({}){}. \
+             Keeping them is the maintainers' decision: `{command}` writes them enabled.",
+            ready.len(),
+            by_kind(&ready),
+            with_src(advice)
+        ));
+    }
+    if args.contracts == Some(InitContracts::High) && ready.is_empty() {
+        lines.push(
+            "`--contracts high` enables no contract: heki recommend found none the code keeps \
+             with high confidence."
+                .to_owned(),
+        );
+    }
     let (exact, _) = advice.report.suggestions.totals();
     if exact > 0 {
         lines.push(format!(

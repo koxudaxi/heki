@@ -299,6 +299,66 @@ fn unknown_rules_offer_the_nearest_ones() {
     assert_eq!(error["error"]["docs"], format!("{SITE}rules/"));
 }
 
+/// A code or a name of a rule heki removed is an unknown rule whose help says what became of
+/// it, the rule to write now or what reports it, instead of offering the nearest rule.
+#[test]
+fn removed_rules_say_what_became_of_them() {
+    let all = "  = help: `heki rule --all` lists every rule, with its code and name";
+    let imp301 = "  = help: `IMP301` (development-dependency-at-import-time) was removed: ty's \
+        `missing-direct-dependency` reports imports of distributions declared only in a dependency \
+        group";
+    let eff113 = "  = help: `EFF113` (loop-possible-db-query) is now the heuristic tier of `EFF103` \
+        (loop-db-query): write `EFF103`";
+    let p = project("removed_rules", "");
+    for (selector, help) in [
+        ("IMP301", imp301),
+        ("development-dependency-at-import-time", imp301),
+        (
+            "EFF111",
+            "  = help: `EFF111` (async-possibly-blocking-call) is now the heuristic tier of \
+            `EFF101` (async-blocking-call): write `EFF101`",
+        ),
+        ("loop-possible-db-query", eff113),
+        (
+            "mut109",
+            "  = help: `MUT109` is now `MUT208` (write-without-invalidation): write `MUT208`",
+        ),
+    ] {
+        let error = format!("error: unknown rule selector `{selector}` in `--select`");
+        fails_with(&p, &["check", "--select", selector], &[&error, help, all]);
+        let (_, _, stderr) = p.heki(&["check", "--select", selector]);
+        assert!(!stderr.contains("did you mean"), "{stderr}");
+    }
+    p.write(
+        "pyproject.toml",
+        "[project]\nname = \"t\"\n\n[tool.heki.lint]\nignore = [\"EFF113\"]\n",
+    );
+    fails_with(
+        &p,
+        &["check"],
+        &[
+            "error: pyproject.toml:5:11: unknown rule selector `EFF113` in `lint.ignore`",
+            eff113,
+        ],
+    );
+    fails_with(
+        &p,
+        &["rule", "IMP301"],
+        &["error: unknown rule `IMP301`", imp301],
+    );
+    // The rule that has the reports now is the candidate a tool reading the JSON error takes.
+    for (rule, candidates) in [("EFF111", vec!["EFF101"]), ("IMP301", vec![])] {
+        let (code, stdout, _) = p.heki(&["rule", rule, "--output-format", "json"]);
+        assert_eq!(code, 2);
+        let error: Value = serde_json::from_str(&stdout).unwrap();
+        assert_eq!(
+            error["error"]["candidates"],
+            Value::from(candidates),
+            "{rule}"
+        );
+    }
+}
+
 /// The contracts' and the ecosystem entries' mistakes, at the value in the file.
 #[test]
 fn contract_errors_point_at_the_value() {
@@ -349,7 +409,7 @@ fn contract_errors_point_at_the_value() {
         (
             "[[tool.heki.write-owners]]\nname = \"s\"\ntargets = [\"M.f\"]\nunresolved = \"reprot\"\n".to_owned(),
             vec![
-                "error: pyproject.toml:7:14: unknown `unresolved` value `reprot` in write-owners `s` (expected `ignore` or `report`)",
+                "error: pyproject.toml:7:14: unknown `unresolved` value `reprot` in write-owners `s` (expected `ignore`, `report`, or `unique`)",
                 "  = help: did you mean `report`?",
             ],
             "configuration/#write-owners",

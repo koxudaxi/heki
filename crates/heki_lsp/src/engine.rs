@@ -6,6 +6,7 @@
 
 use heki_diagnostics::{Diagnostic, RatchetBaseline};
 use heki_effect::positions::Relocation;
+use heki_effect::resolver::DerivedPasses;
 use heki_effect::{
     CallSite, DeclKeys, DeclPasses, FileSummary, FuncKey, ProjectIndex, SiteRole, UnreadModule,
     summarize_project_with_reads,
@@ -17,12 +18,12 @@ use heki_rules::project::{
     unread_module,
 };
 use heki_rules::{
-    CHAIN_RULES, ChainFacts, CheckExtras, EXAMPLE_RULES, ExampleOwners, FoldedCount, MemberName,
-    ModuleUnit, ProjectLayout, ProjectShared, RuleSelection, RunTexts, SNAPSHOT_FILE,
-    SelectionError, SentinelTestKey, SnapshotError, StaleWriteKey, SummarySnapshot, chain_facts,
-    check_project, circular_failure_files, class_member_names, deep_copy_files,
-    dependency_report_files, example_digest, example_digests, family_readers, import_cycle_files,
-    kept_removals_in, lazy_setup_files, sentinel_tests_in, stale_writes_by_file,
+    CHAIN_RULES, ChainFacts, CheckExtras, EXAMPLE_RULES, ExampleOwners, FoldedCount, ModuleUnit,
+    ProjectLayout, ProjectShared, RuleSelection, RunTexts, SNAPSHOT_FILE, SelectionError,
+    SentinelTestKey, SnapshotError, StaleWriteKey, SummarySnapshot, chain_facts, check_project,
+    circular_failure_files, deep_copy_files, dependency_report_files, example_digest,
+    example_digests, family_readers, import_cycle_files, kept_removals_in, lazy_setup_files,
+    sentinel_tests_in, stale_writes_by_file,
 };
 use rayon::prelude::*;
 use rustc_hash::{FxHashMap, FxHashSet};
@@ -187,7 +188,7 @@ enum ShownAt {
 }
 
 /// The files the selected import rules that read every module's imports report in: `IMP101`'s,
-/// `IMP102`'s, `IMP301`'s, and `IMP302`'s, sorted.
+/// `IMP102`'s, and `IMP302`'s, sorted.
 fn import_report_files(
     env: &ProjectEnv,
     selection: &RuleSelection,
@@ -342,6 +343,8 @@ struct Checked {
     withheld: Vec<Diagnostic>,
     /// The other files the reports point into.
     shown: FxHashSet<PathBuf>,
+    /// The rule option error the check failed on, which left it no diagnostics.
+    failure: Option<heki_rules::RuleConfigError>,
 }
 
 /// What [`Workspace::speculate`] computed for one file against the state before its wave.
@@ -476,10 +479,6 @@ pub struct Workspace {
     /// The indexed files that may patch `builtins` (they import it or touch `__builtins__`):
     /// while there is one, no module trusts builtin names (Assumption A1(b)).
     patching_builtins: FxHashSet<PathBuf>,
-    /// The member names the code gives instances of project classes, as of the latest analysis
-    /// ([`heki_rules::class_member_names`]); kept while a strict glob target reads them
-    /// ([`ContractReach::class_members`]).
-    class_members: BTreeSet<MemberName<String>>,
     /// The writes that leave a `@cached_property` stale (`MUT101`'s) in the methods of each file,
     /// as of the file's latest analysis; kept while `MUT111` is selected: the files reading a
     /// property whose writes change need a new check.
@@ -494,8 +493,8 @@ pub struct Workspace {
     /// lazy setup steps read whether any function removes them).
     kept_removals: FxHashMap<PathBuf, BTreeSet<String>>,
     /// The files the import rules reading every module's imports report in, as of the latest
-    /// analysis ([`import_report_files`]): kept while `IMP101`, `IMP102`, `IMP301`, or `IMP302`
-    /// is selected (`Workspace::note_import_reports`).
+    /// analysis ([`import_report_files`]): kept while `IMP101`, `IMP102`, or `IMP302` is selected
+    /// (`Workspace::note_import_reports`).
     import_report_files: Vec<PathBuf>,
     /// Whether the targets of the project's imports moved since the last `note_import_reports`
     /// ([`ProjectShared::import_targets_differ_from`]).
@@ -520,8 +519,8 @@ pub struct Workspace {
     /// ([`Self::refresh_exceeded`]).
     refresh_limit: Option<RefreshLimit>,
     refresh_exceeded: bool,
-    /// The rule option error the first failed check met ([`Self::check_failure`]).
-    check_failure: std::sync::OnceLock<heki_rules::RuleConfigError>,
+    /// The rule option error the latest check of each file failed on ([`Self::check_failure`]).
+    check_failures: BTreeMap<PathBuf, heki_rules::RuleConfigError>,
     stats: EngineStats,
 }
 
@@ -552,14 +551,12 @@ struct SideTables {
     sentinel_tests: FxHashMap<PathBuf, BTreeSet<SentinelTestKey>>,
     kept_removals: FxHashMap<PathBuf, BTreeSet<String>>,
     import_report_files: Vec<PathBuf>,
-    class_members: BTreeSet<MemberName<String>>,
 }
 
 impl SideTables {
     fn of(
         env: &ProjectEnv,
         selection: &RuleSelection,
-        reach: &ContractReach,
         index: &ProjectIndex,
         decls: &heki_effect::ProjectDecls,
     ) -> Result<Self, EngineError> {
@@ -590,19 +587,11 @@ impl SideTables {
         };
         let import_report_files =
             import_report_files(env, selection, index, decls).map_err(EngineError::Rules)?;
-        let class_members = if reach.class_members {
-            (class_member_names(index).into_iter())
-                .map(MemberName::into_owned)
-                .collect()
-        } else {
-            BTreeSet::new()
-        };
         Ok(Self {
             stale_writes,
             sentinel_tests,
             kept_removals,
             import_report_files,
-            class_members,
         })
     }
 }
@@ -621,7 +610,6 @@ fn contract_reach(cfg: &heki_env::HekiConfig, selection: &RuleSelection) -> Cont
                 .any(|b| b.forbid.iter().any(|t| t == "calls")),
         ecosystem_calls: !cfg.effect_boundaries.is_empty(),
         import_walks: heki_rules::walks_imports(cfg, selection),
-        class_members: heki_rules::reads_class_members(cfg),
     }
 }
 
@@ -665,6 +653,9 @@ pub struct Restored {
     /// The reports of the rules judged over the whole index, by rule and file
     /// ([`ProjectShared::restored`]).
     pub shared: Vec<FxHashMap<PathBuf, Vec<Diagnostic>>>,
+    /// The indexes both passes of the declarations derive from their modules
+    /// ([`DeclPasses::of_passes_derived`]).
+    pub derived: DerivedPasses,
 }
 
 /// Whether `selection` runs a rule reading the kept-value facts (`MUT101`, `MUT111`).
@@ -818,10 +809,6 @@ struct ContractReach {
     /// selected rule: an importer's report reads the imports of every module its walk reaches,
     /// and the walks share a budget.
     import_walks: bool,
-    /// A strict `read-owners` or `call-owners` contract with a glob target: whether it matches
-    /// an access on an object of unknown class depends on the member names the code of every
-    /// file writes ([`heki_rules::class_member_names`]).
-    class_members: bool,
 }
 
 /// Per function of one file: its project call sites without positions, the cached properties
@@ -976,8 +963,7 @@ impl Workspace {
             sentinel_tests,
             kept_removals,
             import_report_files,
-            class_members,
-        } = SideTables::of(&env, &selection, &reach, &index, decls.completed())?;
+        } = SideTables::of(&env, &selection, &index, decls.completed())?;
         let stats = EngineStats {
             indexed_files: index.files.len(),
             ..EngineStats::default()
@@ -1002,7 +988,6 @@ impl Workspace {
                 withheld: FxHashMap::default(),
                 check_reads: CheckReads::default(),
                 patching_builtins,
-                class_members,
                 stale_writes,
                 sentinel_tests,
                 kept_removals,
@@ -1015,7 +1000,7 @@ impl Workspace {
                 allowance_uses: None,
                 refresh_limit: None,
                 refresh_exceeded: false,
-                check_failure: std::sync::OnceLock::new(),
+                check_failures: BTreeMap::new(),
                 stats,
             },
             errors,
@@ -1023,10 +1008,11 @@ impl Workspace {
     }
 
     /// The workspace [`Self::load`] would make of the files `restored` holds, from what a run
-    /// over them kept (`heki check`'s cache): `env`, `selection`, `snapshot`, and `facts` are
-    /// those of that run, which compared with no Ratchet baseline, and `paths` the directories
-    /// it walked. The facts that run did not record what they read of the declarations for
-    /// depend on any change of them ([`RestoredFile::summary_reads`], [`RestoredCheck::reads`]).
+    /// over them kept (`heki check`'s cache): `env`, `selection`, and `snapshot` are those of
+    /// that run, which compared with no Ratchet baseline, `facts` the facts its index read
+    /// ([`IndexFacts::of`]), and `paths` the directories it walked. The facts that run did not
+    /// record what they read of the declarations for depend on any change of them
+    /// ([`RestoredFile::summary_reads`], [`RestoredCheck::reads`]).
     /// With `allowance_uses` (attributed), the checks mark the allowance entries they use, by
     /// judgment. `texts` gives the text of every file.
     #[allow(clippy::too_many_arguments)]
@@ -1035,7 +1021,7 @@ impl Workspace {
         paths: &[PathBuf],
         selection: RuleSelection,
         snapshot: Option<SummarySnapshot>,
-        facts: Facts,
+        facts: IndexFacts,
         restored: Restored,
         allowance_uses: Option<heki_rules::allowance_uses::AllowanceUses>,
         texts: &RunTexts<'_>,
@@ -1044,13 +1030,14 @@ impl Workspace {
             files: restored_files,
             pass1,
             shared,
+            derived,
         } = restored;
         let exclude = exclude_set(&env.cfg).map_err(EngineError::Project)?;
         let IndexFacts {
             contracts,
             typed_writes,
             opt_in,
-        } = IndexFacts::of(facts, &env.cfg, &env.kb, &selection).map_err(EngineError::Rules)?;
+        } = facts;
         let mut files = BTreeMap::new();
         let mut summaries = Vec::with_capacity(restored_files.len());
         let mut checks = Vec::new();
@@ -1081,14 +1068,17 @@ impl Workspace {
         summaries.sort_by(|a, b| {
             heki_effect::module_precedence(&a.path).cmp(&heki_effect::module_precedence(&b.path))
         });
-        let decls = DeclPasses::of_passes(summaries.iter().map(|f| f.decls.clone()), &pass1);
-        let index = ProjectIndex::of_propagated(summaries, contracts, typed_writes, opt_in);
+        let modules: Vec<_> = summaries.iter().map(|f| f.decls.clone()).collect();
+        let (decls, index) = rayon::join(
+            || DeclPasses::of_passes_derived(modules, &pass1, derived),
+            || ProjectIndex::of_propagated(summaries, contracts, typed_writes, opt_in),
+        );
         // What the summaries read of the rows of the contracts' sources, read again: the rows
         // of the restored declarations are those the summaries were made with.
         index.read_contract_rows(decls.completed());
         let reach = contract_reach(&env.cfg, &selection);
         let example_owners = ExampleOwners::new(&env.cfg);
-        let tables = SideTables::of(&env, &selection, &reach, &index, decls.completed())?;
+        let tables = SideTables::of(&env, &selection, &index, decls.completed())?;
         let mut ws = Self {
             env,
             selection,
@@ -1108,7 +1098,6 @@ impl Workspace {
             withheld: FxHashMap::default(),
             check_reads: CheckReads::default(),
             patching_builtins,
-            class_members: tables.class_members,
             stale_writes: tables.stale_writes,
             sentinel_tests: tables.sentinel_tests,
             kept_removals: tables.kept_removals,
@@ -1121,7 +1110,7 @@ impl Workspace {
             allowance_uses,
             refresh_limit: None,
             refresh_exceeded: false,
-            check_failure: std::sync::OnceLock::new(),
+            check_failures: BTreeMap::new(),
             stats: EngineStats::default(),
         };
         ws.stats.indexed_files = ws.index.files.len();
@@ -1169,6 +1158,7 @@ impl Workspace {
             examples,
             withheld,
             shown,
+            failure: None,
         }
     }
 
@@ -1183,12 +1173,16 @@ impl Workspace {
         self.refresh_exceeded
     }
 
-    /// The rule option error a check failed on since the workspace was loaded: an option that
-    /// names what the project no longer holds (a `lambda-parameters` pattern whose classes are
-    /// gone) fails the checks of the files it reads, which then find nothing, where `heki check`
-    /// reports the error.
-    pub fn check_failure(&self) -> Option<&heki_rules::RuleConfigError> {
-        self.check_failure.get()
+    /// Why the checks fail: the rule option error the latest check of a file failed on (of the
+    /// first such file by path), located in the configuration as `heki check` locates it. An
+    /// option that names what the project no longer holds (a `lambda-parameters` pattern whose
+    /// classes are gone) fails the checks of the files it reads, which then find nothing, where
+    /// `heki check` fails with the error. The error lasts until the checks of those files pass
+    /// again or the files leave the project.
+    pub fn check_failure(&self) -> Option<heki_env::Problem> {
+        let error = self.check_failures.values().next()?;
+        let problem = heki_env::Explain::explain(error);
+        Some(problem.locate(self.env.config_file.as_deref()))
     }
 
     /// The summary of the file at `path` in the index.
@@ -1210,6 +1204,12 @@ impl Workspace {
     /// Pass 1 of the declarations of the module `name` ([`DeclPasses::structural_of`]).
     pub fn structure(&self, name: &str) -> Option<&heki_effect::resolver::ModuleDecls> {
         self.decls.structural_of(name)
+    }
+
+    /// The indexes both passes of the declarations derive from their modules
+    /// ([`Restored::derived`]).
+    pub fn derived_decls(&self) -> DerivedPasses {
+        self.decls.derived()
     }
 
     /// Pass 1 of the declarations of the module `name`, when it is not the projection of its
@@ -1383,27 +1383,27 @@ impl Workspace {
         let unit = parsed.unit();
         self.judge_shared(std::slice::from_ref(&unit), texts);
         let extras = self.check_extras(texts);
-        let (mut diags, reads) = self.decls.completed().record(|| {
-            let checked = check_project(
+        let (checked, reads) = self.decls.completed().record(|| {
+            let mut diags = check_project(
                 std::slice::from_ref(&unit),
                 &self.env.cfg,
                 &self.env.kb,
                 &self.index,
                 &self.selection,
                 &extras,
-            );
-            let mut diags = checked.unwrap_or_else(|e| {
-                let _ = self.check_failure.set(e);
-                Vec::new()
-            });
+            )?;
             let run = RulesRun {
                 selection: &self.selection,
                 snapshot: self.snapshot.is_some(),
                 lint: &self.env.cfg.lint,
             };
             retain_unsuppressed(&mut diags, [parsed], &run);
-            diags
+            Ok(diags)
         });
+        let (mut diags, failure) = match checked {
+            Ok(diags) => (diags, None),
+            Err(e) => (Vec::new(), Some(e)),
+        };
         // A withheld report counts: an edit to its call chain can make it exact.
         let chains = diags
             .iter()
@@ -1429,6 +1429,7 @@ impl Workspace {
             examples,
             withheld,
             shown,
+            failure,
         }
     }
 
@@ -1442,6 +1443,7 @@ impl Workspace {
             examples,
             withheld,
             shown,
+            failure,
         } = checked;
         if chains {
             self.chain_reports.insert(path.to_path_buf());
@@ -1462,6 +1464,11 @@ impl Workspace {
         }
         self.shown.insert(path.to_path_buf(), shown);
         self.check_reads.insert(path.to_path_buf(), reads);
+        if let Some(e) = failure {
+            self.check_failures.insert(path.to_path_buf(), e);
+        } else {
+            self.check_failures.remove(path);
+        }
         (diags, withheld)
     }
 
@@ -1747,21 +1754,6 @@ impl Workspace {
         self.check_reads.paths().cloned().collect()
     }
 
-    /// Record the member names the code gives instances of project classes; when they changed, a
-    /// strict glob target may match another access on an object of unknown class, in any file:
-    /// returns every checked file.
-    fn note_class_members(&mut self) -> Vec<PathBuf> {
-        if !self.reach.class_members {
-            return Vec::new();
-        }
-        let now = class_member_names(&self.index);
-        if (now.iter().copied()).eq(self.class_members.iter().map(MemberName::as_str)) {
-            return Vec::new();
-        }
-        self.class_members = now.into_iter().map(MemberName::into_owned).collect();
-        self.check_reads.paths().cloned().collect()
-    }
-
     /// Record the stale writes (`MUT101`'s) in the methods of `path` against the current index;
     /// when they changed, the files reading the cached properties they leave stale (`MUT111`)
     /// may report differently: returns those files.
@@ -1847,7 +1839,7 @@ impl Workspace {
         deep_copy_files(&self.index)
     }
 
-    /// Record the files `IMP101`, `IMP102`, `IMP301`, and `IMP302` report in against the current
+    /// Record the files `IMP101`, `IMP102`, and `IMP302` report in against the current
     /// index. Their reports read the imports of every module: when some file's imports changed
     /// (`imports_changed`), or those files did, the files reporting before and after need a new
     /// check, and are returned.
@@ -2315,7 +2307,6 @@ impl Workspace {
         );
         affected.extend(summarized.shared_changed.iter().cloned());
         affected.extend(self.note_builtins(&parsed.path, parsed.patches_builtins()));
-        affected.extend(self.note_class_members());
         affected.extend(self.note_stale_writes(&parsed.path));
         affected.extend(self.note_sentinel_tests(&parsed.path));
         affected.extend(self.note_kept_removals(&parsed.path));
@@ -2578,6 +2569,7 @@ impl Workspace {
         self.example_reports.remove(path);
         self.withheld.remove(path);
         self.check_reads.remove(path);
+        self.check_failures.remove(path);
         self.unknown_reads.remove(path);
         let named_examples = self.files.get(path).is_some_and(|m| m.example_digest != 0);
         let module_name = match &unread {
@@ -2626,7 +2618,6 @@ impl Workspace {
         affected.extend(self.summaries_reading(&change));
         affected.extend(shared_changed);
         affected.extend(self.note_builtins(path, false));
-        affected.extend(self.note_class_members());
         affected.extend(self.note_stale_writes(path));
         affected.extend(self.note_sentinel_tests(path));
         affected.extend(self.note_kept_removals(path));
@@ -2782,6 +2773,8 @@ mod tests {
         });
         let passes = DeclPasses::of_passes(summaries.iter().map(|f| f.decls.clone()), &pass1);
         assert!(passes.pass1_differing() == ws.decls.pass1_differing());
+        // So do the indexes both passes derive from their modules.
+        assert!(kept.kept.as_ref().unwrap().derived.as_ref() == Some(&passes.derived()));
         std::fs::remove_dir_all(&dir).unwrap();
     }
 
@@ -2899,6 +2892,7 @@ mod tests {
             files,
             pass1: ws.decls.pass1_differing().into_iter().collect(),
             shared,
+            derived: ws.decls.derived(),
         };
         tamper(&mut restored);
         let paths = [folder.0.clone()];
@@ -2908,16 +2902,8 @@ mod tests {
         };
         let env = Project::read(&opts).unwrap().env_with_catalogs().unwrap();
         let selection = ws.selection.clone();
-        Workspace::restore(
-            env,
-            &paths,
-            selection,
-            None,
-            Facts::Check,
-            restored,
-            None,
-            &texts,
-        )
+        let facts = IndexFacts::of(Facts::Check, &env.cfg, &env.kb, &selection).unwrap();
+        Workspace::restore(env, &paths, selection, None, facts, restored, None, &texts)
     }
 
     /// The reports of `rel` after `ws` re-analyzes the files `changed` gives, as they are on

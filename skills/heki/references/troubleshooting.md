@@ -84,8 +84,10 @@ report's help says what the project wants instead. If the code cannot be fixed, 
 ## A text run says heuristic reports are not shown
 
 `Not shown: N heuristic report(s)` counts the reports of the default rules that may be wrong
-about the code. `--heuristic` shows them. A heuristic rule runs only when `extend-select` names
-it or, for a contract rule, when its contract is declared.
+about the code. It shows only on a project with no heki configuration, run without a baseline.
+`--heuristic` shows them: run it only when a person asks, as the maintainers did not turn them on.
+A heuristic rule runs only when `extend-select` names it or, for a contract rule, when its
+contract is declared.
 
 ## Only some diagnostics appear
 

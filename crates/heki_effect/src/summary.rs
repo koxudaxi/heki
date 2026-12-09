@@ -1217,9 +1217,31 @@ struct CellAlias {
     attr: Option<ObjAttr>,
     item: Option<ItemOf>,
     dict: Option<Owner>,
-    /// The attribute of an object of unknown class whose container (or an entry of it, `true`)
-    /// every binding holds ([`Extractor::untyped_container`]).
-    untyped: Option<(String, bool)>,
+    /// The attribute of an object no project class holds whose container (or an entry of it)
+    /// every binding holds ([`Extractor::held_container`]).
+    held: Option<HeldContainer>,
+}
+
+/// The attribute, of an object heki ties to no project class, whose container a value holds
+/// ([`Extractor::held_container`]): a change of the container in place writes the attribute.
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct HeldContainer {
+    holder: AttrHolder,
+    attr: String,
+    /// The value is an entry of the container (`obj.attr["k"]`), not the container itself.
+    nested: bool,
+}
+
+/// What holds the attribute of a [`HeldContainer`].
+#[derive(Debug, Clone, PartialEq, Eq)]
+enum AttrHolder {
+    /// An object of unknown class.
+    Untyped,
+    /// A value that may be any module (`sys.modules[name]`): the attribute is a name of a module
+    /// heki cannot name.
+    AnyModule,
+    /// The project module of this name: the attribute is a name of its namespace.
+    Module(String),
 }
 
 /// The [`CellAlias`] of the cells the functions of one module summarized so far bind. The
@@ -1399,6 +1421,9 @@ struct Extractor<'a> {
     /// The inputs (`GuardSubject` as `(param, attr)`) whose object the function changes in
     /// place somewhere, so its state at a later test is not the caller's ([`Self::changed_inputs`]).
     changed_inputs: FxHashSet<(u8, Option<String>)>,
+    /// The variables a nested scope stores in only through calls of functions the function
+    /// makes, with the values holding those functions ([`Self::cell_stores`]).
+    cell_stores: FxHashMap<&'a str, Vec<VarId>>,
     /// The block and phi defining each phi variable (`GuardInputs::phis`).
     phis: OnceCell<FxHashMap<VarId, (BlockId, &'a PhiNode)>>,
     /// The function's integer constants (`capacity`), built on first use.
@@ -2013,6 +2038,7 @@ impl<'a> Extractor<'a> {
             fresh: FxHashSet::default(),
             stored_attrs,
             changed_inputs: FxHashSet::default(),
+            cell_stores: FxHashMap::default(),
             phis: OnceCell::new(),
             ints: OnceCell::new(),
             capacity_walks: RefCell::default(),
@@ -2114,6 +2140,7 @@ impl<'a> Extractor<'a> {
         }
         ex.build_aliases();
         ex.changed_inputs = ex.changed_inputs();
+        ex.cell_stores = ex.cell_stores();
         ex.find_new_cells();
         ex.memo_fills = ex.memo_fills();
         let class_of = |v: VarId| match ex.types.get(&v) {
@@ -2188,12 +2215,53 @@ impl<'a> Extractor<'a> {
             param_slot_alias: &self.param_slot_alias,
             stored_attrs: &self.stored_attrs,
             changed_inputs: &self.changed_inputs,
+            cell_stores: &self.cell_stores,
             fresh: &self.fresh,
             phis: &self.phis,
             kb: self.cx.kb,
             project: self.cx.project,
             call_classes: &self.call_classes,
         }
+    }
+
+    /// The variables of the function a nested scope stores in (`nonlocal`) that it reads from
+    /// their cell, when only functions it makes store them and every one is made here
+    /// ([`crate::TypeCtx::cell_stored_by_calls`]): the values holding those functions, which run
+    /// the stores where they are called.
+    fn cell_stores(&self) -> FxHashMap<&'a str, Vec<VarId>> {
+        let f = self.f;
+        let mut out = FxHashMap::default();
+        if f.captured_vars.is_empty() {
+            return out;
+        }
+        let mut made = FxHashMap::default();
+        let mut names = BTreeSet::new();
+        for inst in f.blocks.iter().flat_map(|b| &b.insts) {
+            match &inst.kind {
+                InstKind::MakeClosure {
+                    dst,
+                    func_id: Some(id),
+                    ..
+                } => {
+                    made.insert(*id, *dst);
+                }
+                InstKind::LoadCell { name, .. } => {
+                    names.insert(name.as_str());
+                }
+                _ => {}
+            }
+        }
+        for name in names {
+            let Some(functions) = self.cx.cell_stored_by_calls(f, name) else {
+                continue;
+            };
+            let values: Option<Vec<VarId>> =
+                functions.iter().map(|id| made.get(id).copied()).collect();
+            if let Some(values) = values {
+                out.insert(name, values);
+            }
+        }
+        out
     }
 
     /// The inputs whose items the function changes in place: an item store or delete, an
@@ -2244,7 +2312,7 @@ impl<'a> Extractor<'a> {
     }
 
     /// [`ArgBinding`] of the argument `var` of a call inside `loops`.
-    fn binding(&self, var: VarId, loops: &[&NaturalLoop]) -> ArgBinding {
+    fn arg_binding(&self, var: VarId, loops: &[&NaturalLoop]) -> ArgBinding {
         let cx = self.guard_inputs();
         let mut b = self.guards.binding(&cx, var, loops);
         let mut fact = self.arg_fact(var);
@@ -2263,6 +2331,9 @@ impl<'a> Extractor<'a> {
             fact.class = None;
         }
         b.fact = self.kept_fact(fact);
+        if let Some(GuardSubject { param, attr: None }) = b.input {
+            b.param_class = self.own_param_class(var, param);
+        }
         b.from_params = self.opt_in.must_effects
             && resolver::from_parameter(
                 &|d| self.defs.get(&d).copied(),
@@ -2271,6 +2342,21 @@ impl<'a> Extractor<'a> {
                 var,
             );
         b
+    }
+
+    /// [`ArgBinding::param_class`] of the parameter `param` the argument `var` is: the method's
+    /// own class for `self`, else the project class the parameter's annotation names. A `None`
+    /// default makes the annotation an implicit `Optional` (PEP 484 before 2018).
+    fn own_param_class(&self, var: VarId, param: u8) -> Option<SharedLine> {
+        if self.self_vars.contains(&var) {
+            return self.own_line();
+        }
+        let p = (self.f.params.get(usize::from(param)))
+            .filter(|p| !matches!(p.default, Some(ConstLiteral::None)))?;
+        let class = self.cx.module.param_class(self.cx.project, self.f, p)?;
+        (self.cx.project)
+            .is_project_class(&class)
+            .then(|| self.cx.project.lineage(&class, false))
     }
 
     /// `fact` as an argument binding keeps it ([`ArgBinding::fact`]): the flags the catalog
@@ -4222,7 +4308,8 @@ impl<'a> Extractor<'a> {
         if self.opt_in.site_paths() {
             self.path_facts();
         }
-        let reads_external = self.contracts.is_some_and(|c| c.reads_external());
+        let reads_external =
+            self.contracts.is_some_and(|c| c.reads_external()) || self.opt_in.environment;
         let names_namespaces = self.contracts.is_some_and(|c| c.names_namespaces());
         let reads_modules = self.contracts.is_some_and(|c| c.reads_modules());
         let computed_reads = self.contracts.is_some_and(|c| c.computed_reads());
@@ -5536,15 +5623,14 @@ impl<'a> Extractor<'a> {
     fn own_cell_aliases(&mut self) -> Vec<(CellKey, CellAlias)> {
         let mut out = Vec::new();
         for (name, vars) in crate::infer::cell_bindings(self.f) {
-            let mut untyped = vars.iter().map(|&v| {
+            let mut held = vars.iter().map(|&v| {
                 if let Def::Inst(b, i) = self.shape.def(v) {
                     self.pos = (b, i as usize);
                 }
-                self.untyped_container(v)
-                    .map(|(attr, _, nested)| (attr, nested))
+                self.held_container(v).map(|(held, _)| held)
             });
-            let first = untyped.next().flatten();
-            let untyped = first.filter(|f| untyped.all(|u| u.as_ref() == Some(f)));
+            let first = held.next().flatten();
+            let held = first.filter(|f| held.all(|u| u.as_ref() == Some(f)));
             let attr = joined_obj_attr(vars.iter().map(|v| self.obj_attr_alias.get(v)));
             let attr = attr.map(|a| ObjAttr {
                 obj_params: 0,
@@ -5581,12 +5667,12 @@ impl<'a> Extractor<'a> {
                 var: None,
                 ..o
             });
-            if attr.is_some() || item.is_some() || dict.is_some() || untyped.is_some() {
+            if attr.is_some() || item.is_some() || dict.is_some() || held.is_some() {
                 let alias = CellAlias {
                     attr,
                     item,
                     dict,
-                    untyped,
+                    held,
                 };
                 out.push(((self.f.id, name.to_owned()), alias));
             }
@@ -5765,6 +5851,16 @@ impl<'a> Extractor<'a> {
         }
     }
 
+    /// Whether the summary keeps the calls (`read` false) or the reads (`read` true) of `symbol`
+    /// without a contract naming it: the catalog tags it as a read of the environment of that
+    /// form, and [`OptInFacts::environment`] keeps those (`heki recommend`).
+    fn keeps_environment(&self, symbol: &str, read: bool) -> bool {
+        self.opt_in.environment
+            && (self.cx.kb.lookup(symbol))
+                .and_then(EcosystemEntry::environment_access)
+                .is_some_and(|access| (access == EnvironmentAccess::Read) == read)
+    }
+
     /// Record `inst` when it reads an attribute of a module outside the project that a contract
     /// names (`sys.platform`, or `platform` bound by `from sys import platform`). The value
     /// read must be that object by name: a value of unknown origin reads nothing, nor does a
@@ -5795,7 +5891,8 @@ impl<'a> Extractor<'a> {
             },
             _ => return,
         };
-        if self.contracts.is_some_and(|c| c.external_read(&read))
+        if (self.contracts.is_some_and(|c| c.external_read(&read))
+            || self.keeps_environment(&read, true))
             && matches!(self.cx.project.symbol(&read), resolver::Symbol::External)
         {
             let read = ExternalAccess::new(AccessKind::Read, read.into_owned(), span);
@@ -5816,14 +5913,32 @@ impl<'a> Extractor<'a> {
                 .filter(|(dst, _)| !self.only_called(*dst))
                 .and_then(|(_, name)| self.cx.module.fixed_import(name).map(String::as_str)),
         };
-        let Some(imported) = imported else {
-            return;
-        };
+        if let Some((module, name)) = imported.and_then(|i| self.imported_definition(i)) {
+            self.namespace_access(&module, &name, AccessKind::NamespaceRead(None), span);
+        }
+    }
+
+    /// The project module and the name of its namespace an import of `imported` binds, at its
+    /// definition: the module binding it that the import's re-exports lead to.
+    fn imported_definition(&self, imported: &str) -> Option<(String, String)> {
         let definition = self.cx.project.canonical(imported);
-        if let Some((module, name)) = definition.rsplit_once('.')
-            && self.cx.project.module(module).is_some()
-        {
-            self.namespace_access(module, name, AccessKind::NamespaceRead(None), span);
+        let (module, name) = definition.rsplit_once('.')?;
+        self.cx.project.module(module)?;
+        Some((module.to_owned(), name.to_owned()))
+    }
+
+    /// The project module whose name `name`, loaded as a global in a function, is, and the name
+    /// at its definition: a name only an import binds is the defining module's
+    /// ([`Self::imported_definition`]), one the module binds itself its own. Only when a contract
+    /// names a name of a module's namespace.
+    fn global_definition(&self, name: &str) -> Option<(String, String)> {
+        if !self.contracts.is_some_and(|c| c.names_namespaces()) {
+            return None;
+        }
+        let module = self.cx.module;
+        match module.fixed_import(name) {
+            Some(imported) => self.imported_definition(imported),
+            None => (module.binds(name)).then(|| (module.module_name.clone(), name.to_owned())),
         }
     }
 
@@ -8078,7 +8193,8 @@ impl<'a> Extractor<'a> {
     /// enters it). A project class's `__enter__` and `__exit__` are calls of them
     /// ([`Self::special_method_calls_at`]); its iteration and asynchronous protocols are not
     /// followed. `own` as for
-    /// [`Self::external_call`].
+    /// [`Self::external_call`]. An open value ([`Val::Open`]) is read as the value it holds, which
+    /// it may not be, so the call through it is not complete.
     fn protocol_call(
         &mut self,
         bb: BlockId,
@@ -8088,7 +8204,11 @@ impl<'a> Extractor<'a> {
         span: Span,
         own: bool,
     ) {
-        let Some(Val::Inst(class, _)) = self.val(value) else {
+        let Some(val) = self.val(value) else {
+            return;
+        };
+        let open = matches!(val, Val::Open(_));
+        let Val::Inst(class, _) = val.closed() else {
             return;
         };
         if class.starts_with("builtins.") || self.cx.project.is_project_class(class) {
@@ -8096,7 +8216,7 @@ impl<'a> Extractor<'a> {
         }
         let symbol = format!("{class}.{protocol}");
         if self.cx.catalog(&symbol).is_some() {
-            self.external_call(bb, symbol, Passed::NOTHING, is_awaited, span, own);
+            self.external_call(bb, symbol, Passed::NOTHING, is_awaited, span, own && !open);
         }
     }
 
@@ -8186,7 +8306,7 @@ impl<'a> Extractor<'a> {
     /// The receiver binds the parameter exactly (`ArgOrigin::binding`) at a call in `bb`.
     fn receiver(&self, recv: VarId, bb: BlockId) -> (ArgOrigin, bool) {
         let mut origin = self.origin(recv);
-        let mut binding = self.binding(recv, self.loops_around(bb));
+        let mut binding = self.arg_binding(recv, self.loops_around(bb));
         let is_super = matches!(self.val(recv), Some(Val::Super(_)));
         // `super()` is the method's own `self`, found along the MRO past its class.
         if is_super {
@@ -8944,10 +9064,11 @@ impl<'a> Extractor<'a> {
             && self.cx.project.restores_held_state(class)
     }
 
-    /// The attribute of an object of unknown class whose container (or an entry of it, `true`)
-    /// `var` holds, and the object (`None`: one of an enclosing function, reached from a closure
-    /// cell): `obj.attr`, `obj.attr["k"]`, through copies and closure cells.
-    fn untyped_container(&self, var: VarId) -> Option<(String, Option<VarId>, bool)> {
+    /// The attribute whose container (or an entry of it) `var` holds, of an object of unknown
+    /// class, of a value that may be any module, or of a project module, and the object (`None`:
+    /// a module's global, or one of an enclosing function, reached from a closure cell):
+    /// `obj.attr`, `obj.attr["k"]`, `NAME`, through copies and closure cells.
+    fn held_container(&self, var: VarId) -> Option<(HeldContainer, Option<VarId>)> {
         let mut cur = var;
         let mut nested = false;
         for _ in 0..16 {
@@ -8955,8 +9076,9 @@ impl<'a> Extractor<'a> {
                 InstKind::Copy { src, .. } => cur = *src,
                 InstKind::LoadDeref { name, .. } => {
                     let cell = self.cx.bound_cell(self.f, name)?;
-                    let (attr, entry) = self.cell_aliases.get(cell)?.untyped.clone()?;
-                    return Some((attr, None, nested || entry));
+                    let held = self.cell_aliases.get(cell)?.held.clone()?;
+                    let nested = nested || held.nested;
+                    return Some((HeldContainer { nested, ..held }, None));
                 }
                 InstKind::SubscriptLoad {
                     obj,
@@ -8966,15 +9088,50 @@ impl<'a> Extractor<'a> {
                     nested = true;
                     cur = *obj;
                 }
-                InstKind::AttrLoad { obj, attr, .. }
-                    if attr != "__dict__" && self.unknown_class(*obj) =>
-                {
-                    return Some((attr.clone(), Some(*obj), nested));
+                InstKind::AttrLoad { obj, attr, .. } if attr != "__dict__" => {
+                    let holder = self.attr_holder(*obj)?;
+                    let attr = attr.clone();
+                    return Some((
+                        HeldContainer {
+                            holder,
+                            attr,
+                            nested,
+                        },
+                        Some(*obj),
+                    ));
+                }
+                // A global of the module, or a name an import binds, in a function: the module
+                // body binding its own names defines them.
+                InstKind::LoadGlobal { name, .. } if !self.f.is_module_body => {
+                    let (module, attr) = self.global_definition(name)?;
+                    let holder = AttrHolder::Module(module);
+                    return Some((
+                        HeldContainer {
+                            holder,
+                            attr,
+                            nested,
+                        },
+                        None,
+                    ));
                 }
                 _ => return None,
             }
         }
         None
+    }
+
+    /// What `obj` is as the holder of an attribute whose container changes in place, when heki
+    /// ties it to no project class: an object of unknown class, a value that may be any module,
+    /// or a project module by name.
+    fn attr_holder(&self, obj: VarId) -> Option<AttrHolder> {
+        if self.unknown_class(obj) {
+            Some(AttrHolder::Untyped)
+        } else if self.any_module(obj) {
+            Some(AttrHolder::AnyModule)
+        } else {
+            let (module, project) = self.named_holder(obj)?;
+            project.then(|| AttrHolder::Module(module.to_owned()))
+        }
     }
 
     fn write_attr(&mut self, obj: VarId, attr: &str, kind: WriteKind, span: Span) {
@@ -9425,13 +9582,27 @@ impl<'a> Extractor<'a> {
                     self.typed_site(class, attr, key.clone(), WriteKind::ItemMut, span, written);
                 }
             }
-        } else if let Some((attr, obj, nested)) = self.untyped_container(var) {
-            let kind = if nested {
+        } else if let Some((held, obj)) = self.held_container(var) {
+            let kind = if held.nested {
                 WriteKind::ItemMut
             } else {
                 WriteKind::ContainerMut
             };
-            self.unresolved(Unresolved::Receiver(attr), obj, kind, span);
+            // A change of the container a module's name holds writes the name, as a store of
+            // it through the module object does.
+            match held.holder {
+                AttrHolder::Untyped => {
+                    self.unresolved(Unresolved::Receiver(held.attr), obj, kind, span);
+                }
+                AttrHolder::AnyModule => {
+                    let what = Unresolved::AnyModule(Some(held.attr));
+                    self.unresolved(what, obj, kind, span);
+                }
+                AttrHolder::Module(module) => {
+                    let access = AccessKind::NamespaceWrite(Some(kind));
+                    self.namespace_access(&module, &held.attr, access, span);
+                }
+            }
         }
         self.instance_items_change(var, method, by_name, item_key, span);
     }
@@ -10142,18 +10313,20 @@ impl<'a> Extractor<'a> {
                     self.import_by_name(bb, symbol, call);
                     self.loads_dynamically |= imports::loads_dynamically(symbol);
                 }
+                if self.contracts.is_some_and(|c| c.external_call(symbol))
+                    || self.keeps_environment(symbol, false)
+                {
+                    let imports = self.cx.catalog(symbol).and_then(|e| e.environment_access())
+                        == Some(EnvironmentAccess::Import);
+                    self.external.push(ExternalAccess {
+                        imports_project_module: imports
+                            && !environment::guarded_against_import_errors(self.shape, bb)
+                            && self.imports_project_module(&call.passed()),
+                        arguments: self.library_marks(call, symbol),
+                        ..ExternalAccess::new(AccessKind::Call, symbol.clone(), call.span)
+                    });
+                }
                 if let Some(c) = self.contracts {
-                    if c.external_call(symbol) {
-                        let imports = self.cx.catalog(symbol).and_then(|e| e.environment_access())
-                            == Some(EnvironmentAccess::Import);
-                        self.external.push(ExternalAccess {
-                            imports_project_module: imports
-                                && !environment::guarded_against_import_errors(self.shape, bb)
-                                && self.imports_project_module(&call.passed()),
-                            arguments: self.library_marks(call, symbol),
-                            ..ExternalAccess::new(AccessKind::Call, symbol.clone(), call.span)
-                        });
-                    }
                     if let Some(dst) = call.dst.filter(|d| self.may_return(*d))
                         && let Some(produced) = c.readonly_producer(symbol, symbol)
                     {
@@ -10388,7 +10561,7 @@ impl<'a> Extractor<'a> {
                             continue;
                         };
                         let mut o = self.origin(a);
-                        o.binding = Some(self.binding(a, loops));
+                        o.binding = Some(self.arg_binding(a, loops));
                         handed.extend(self.handed_queue(key, slot, a));
                         if params.len() <= slot {
                             params.resize(slot + 1, ArgOrigin::default());
@@ -10417,7 +10590,7 @@ impl<'a> Extractor<'a> {
                             }
                         };
                         params[pos] = self.origin(v);
-                        params[pos].binding = Some(self.binding(v, loops));
+                        params[pos].binding = Some(self.arg_binding(v, loops));
                         handed.extend(self.handed_queue(key, pos, v));
                         if let Ok(pos) = u8::try_from(pos) {
                             bound.push((pos, v));
@@ -10452,7 +10625,7 @@ impl<'a> Extractor<'a> {
                             .map(|b| b.unwrap_or_default());
                         let items = recv
                             .into_iter()
-                            .chain((collected.iter()).map(|v| self.binding(*v, loops)));
+                            .chain((collected.iter()).map(|v| self.arg_binding(*v, loops)));
                         let joined = items.fold(
                             ArgBinding {
                                 derived_fresh: true,
@@ -10824,20 +10997,69 @@ impl<'a> Extractor<'a> {
                 }
             }
         }
+        let item_loops = call.recv_var.map_or(0, |recv| self.item_loops(recv));
+        let item_overrides: Vec<u16> = (callees.iter().enumerate())
+            .filter(|(_, bc)| item_loops != 0 && class_of(bc).is_some_and(|c| !in_line(c)))
+            .filter_map(|(i, _)| u16::try_from(i).ok())
+            .collect();
+        let item_loops = if item_overrides.is_empty() {
+            0
+        } else {
+            item_loops
+        };
         let declared = through.and_then(|(p, name)| project.mro_method(&p, &name));
-        (receiver.is_some() || !providers.is_empty() || protocol.is_some()).then(|| {
-            Box::new(Dispatch {
-                receiver,
-                receiver_param: receiver_param
-                    .filter(|_| !providers.is_empty())
-                    .unwrap_or(0),
-                receiver_field: receiver_field.filter(|_| !providers.is_empty()),
-                providers,
-                declared,
-                protocol,
-                recv_params: 0,
-            })
-        })
+        (receiver.is_some() || !providers.is_empty() || protocol.is_some() || item_loops != 0).then(
+            || {
+                Box::new(Dispatch {
+                    receiver,
+                    receiver_param: receiver_param
+                        .filter(|_| !providers.is_empty())
+                        .unwrap_or(0),
+                    receiver_field: receiver_field.filter(|_| !providers.is_empty()),
+                    providers,
+                    item_loops,
+                    item_overrides,
+                    declared,
+                    protocol,
+                    recv_params: 0,
+                })
+            },
+        )
+    }
+
+    /// [`Dispatch::item_loops`] of a call on `recv` at the current instruction: the loop around
+    /// it whose item `recv` is, the loop's target or a part of it the target unpacks (`for name,
+    /// plugin in plugins.items():`).
+    fn item_loops(&self, recv: VarId) -> u64 {
+        let shape = self.shape;
+        let mut item = shape.copy_root(recv);
+        if let Some(Inst {
+            kind:
+                InstKind::SubscriptLoad {
+                    obj,
+                    index,
+                    is_slice: false,
+                    ..
+                },
+            span,
+        }) = shape.inst(item)
+            && crate::consumption::is_unpacking(shape, *index, *span)
+        {
+            item = shape.copy_root(*obj);
+        }
+        let header = match shape.defining(item) {
+            Some((
+                header,
+                Inst {
+                    kind: InstKind::IterNext { .. },
+                    ..
+                },
+            )) => header,
+            _ => return 0,
+        };
+        (self.loops_around(self.pos.0).iter())
+            .filter(|lp| lp.header == header)
+            .fold(0, |mask, lp| mask | guards::loop_bit(lp))
     }
 
     /// The site of `callees` an offloading API runs on a worker thread for `call`
@@ -11362,14 +11584,16 @@ impl<'a> Extractor<'a> {
                 // `max(a, b, key=f)` passes one value at a time.
                 (ItemArgs::OnePerIterable, _) => Some(iterables.len().max(1)),
             },
-            // An item is not its iterable: neither a constant nor an input of the caller.
+            // An item is not its iterable: neither a constant, an input of the caller, nor an
+            // instance of the iterable's class.
             items: iterables
                 .iter()
                 .filter(|_| !open)
                 .map(|it| ArgBinding {
                     fact: None,
                     input: None,
-                    ..self.binding(*it, loops)
+                    param_class: None,
+                    ..self.arg_binding(*it, loops)
                 })
                 .collect(),
         }

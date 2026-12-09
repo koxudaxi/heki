@@ -143,6 +143,8 @@ pub struct ParsedModule {
     pub semantic: SemanticModel,
     pub ir: ModuleIr,
     pub comments: Vec<Span>,
+    /// [`heki_ast::ParsedModule::module_blocks`]: where a pylint range in the module body ends.
+    pub blocks: Vec<Span>,
 }
 
 pub type ParsedFile = ProjectFile<ParsedModule>;
@@ -1100,6 +1102,7 @@ impl ProjectFile<()> {
             semantic,
             ir,
             comments: parsed.comment_spans(),
+            blocks: parsed.module_blocks(),
         }))
     }
 }
@@ -1840,6 +1843,32 @@ impl Project {
         Ok(std::mem::replace(&mut self.env.cfg, cfg))
     }
 
+    /// The project with `src` set to `roots`, its files named as `heki check` names them under
+    /// that setting. Each file is parsed again: a module's name decides what its relative imports
+    /// name. A file that parsed parses again, as its text is the same.
+    pub fn with_src(self, roots: Vec<String>) -> Project {
+        let runtime = self.env.runtime;
+        let (mut sources, parses) = self.split_parses();
+        drop(parses);
+        sources.env.cfg.src = Some(roots);
+        sources.env.layout = ModuleLayout::detect(&sources.env.root, &sources.env.cfg);
+        let env = &sources.env;
+        let renamed: Vec<ProjectFile<()>> = (std::mem::take(&mut sources.files).into_iter())
+            .map(|f| ProjectFile::new(&f.path, f.rel, f.source, &env.layout, &env.cfg.test_files))
+            .collect();
+        sources.unread = (sources.errors.iter())
+            .map(|e| unread_module(&e.path, &env.root, &env.layout))
+            .collect();
+        let mut syntax = Vec::new();
+        let project = sources.map_files(|_| {
+            (par::each(renamed, |f| f.parse(runtime)).into_iter())
+                .filter_map(|parsed| parsed.map_err(|e| syntax.push(e)).ok())
+                .collect()
+        });
+        debug_assert!(syntax.is_empty(), "a file that parsed parses again");
+        project
+    }
+
     /// The declarations of the project's files under its catalog: they stay those of the
     /// project while its files and catalog do ([`Self::index_declared`]).
     pub fn declarations(&self) -> ProjectDeclarations {
@@ -2001,6 +2030,9 @@ pub struct KeptState {
     /// Pass 1 of the declarations where it is not the projection of the completed ones
     /// ([`ProjectDeclarations::take_pass1`]).
     pub pass1: Vec<(String, Arc<heki_effect::resolver::ModuleDecls>)>,
+    /// The indexes both passes of the declarations derive from their modules
+    /// ([`ProjectDeclarations::take_derived`]).
+    pub derived: Option<heki_effect::resolver::DerivedPasses>,
 }
 
 impl Indexed {
@@ -2059,12 +2091,14 @@ impl Indexed {
     ) -> Result<Self, RuleConfigError> {
         let mut declarations = project.declarations_keeping_pass1();
         let pass1 = declarations.take_pass1();
+        let derived = declarations.take_derived();
         let built = Self::build_declared(project, selection, snapshot, facts, &declarations)?;
         Ok(Self {
             allowance_uses: built.allowance_uses.map(AllowanceUses::attributed),
             kept: Some(KeptState {
                 shared: crate::ProjectShared::default(),
                 pass1,
+                derived,
             }),
             ..built
         })

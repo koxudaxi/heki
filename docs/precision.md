@@ -46,7 +46,7 @@ def fetch(url, refresh):
 ```console
 $ heki check .
 Checked 1 file(s) (3 function(s)) with 12 rule(s) for changes to objects other code holds, blocking calls and other side effects, slow pandas and NumPy building, and slow code in loops: no reports.
-Not shown: 1 heuristic report(s), which may be wrong about the code. Add `--heuristic` to see them.
+Not shown: 1 heuristic report(s), which may be wrong about the code (`--heuristic` lists them).
 ...
 $ heki check --heuristic .
 app.py:11:12: EFF101 (async-blocking-call) [warning, heuristic] `handler` reaches the blocking call `requests.get` on the event loop
@@ -116,8 +116,10 @@ and every violation of a declared contract, the heuristic ones included.
 - The heuristic reports of a default rule are shown with `lint.heuristic = true`
   (`--heuristic`), or when its code or name is selected.
 - A contract rule runs when its contract is declared, whatever its certainty.
-- A run of `full` or `concise` output that leaves heuristic reports out ends with a note saying
-  how many.
+- On a project with no heki configuration, run without a baseline, a run of `full` or `concise`
+  output that leaves heuristic reports out ends with a note saying how many. Once heki is set up,
+  what a run shows is the maintainers' choice, and [`heki recommend`](recommend.md) counts the
+  reports withheld.
 - Only an exact report fails a run by default: a heuristic report is a `warning`, whatever its
   rule's default severity, and fails the run only with
   [`fail-on`](configuration.md#rule-selection-toolhekilint) `= "warning"`, or when the
@@ -407,7 +409,7 @@ before reports reaching one waiting call are folded together.
 | `DATA101` | 0.2.0 | 6 / 0 | 0 / 0 | - |
 | `MUT110` | 0.2.0 | 5 / 0 | 2 / 0 | - |
 | `MUT114` | 0.2.0 | 5 / 0 | 5 / 0 | - |
-| `MUT101` | 0.2.4 (experimental) | 26 / 0 | 1 / 0 | - |
+| `MUT101` | 0.2.4 | 26 / 0 | 1 / 0 | - |
 | `MUT111` | 0.2.4 (experimental) | 60 / 0 | 2 / 0 | - |
 | `MUT119` | 0.2.5 | 23 / 0 | 2 / 0 | - |
 | `EFF109` | 0.10.0 | 6 / 0 | 1 / 0 | 7 |
@@ -530,7 +532,7 @@ they were not judged.
 | `EFF117` | heuristic | round 5, 2026-12-04 | 36 | 9 / 9 / 3 / 15 | 58% | 42-73% | 50% |
 | `EFF118` | heuristic | round 5, 2026-12-04 | 11 | 3 / 5 / 2 / 1 | 91% | 62-98% | 73% |
 | `IMP101` | heuristic, experimental | round 5, 2026-12-04 | 50 | 14 / 4 / 31 / 1 | 98% | 90-100% | 36% |
-| `MUT101` | exact, experimental | round 5, 2026-12-04 | 50 | 7 / 3 / 35 / 5 | 90% | 79-96% | 20% |
+| `MUT101` | exact | round 5, 2026-12-04 | 50 | 7 / 3 / 35 / 5 | 90% | 79-96% | 20% |
 | `MUT106` | heuristic | round 5, 2026-12-04 | 15 | 4 / 0 / 9 / 2 | 87% | 62-96% | 27% |
 | `MUT107` | heuristic | round 5, 2026-12-04 | 50 | 10 / 8 / 31 / 1 | 98% | 90-100% | 36% |
 | `MUT108` | heuristic | round 5, 2026-12-04 | 50 | 1 / 0 / 48 / 1 | 98% | 90-100% | 2% |

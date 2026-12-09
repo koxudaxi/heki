@@ -1592,10 +1592,11 @@
           },
           "unresolved": {
             "default": "ignore",
-            "description": "`\"report\"`: also report (`MUT207`) calls of a method named like a target on an object\nof unknown class; `\"ignore\"` (default) does not.",
+            "description": "`\"report\"`: also report (`MUT207`) calls of a method named like a target on an object\nof unknown class; `\"unique\"`: only of a name no project class outside the targets'\nclasses has, or on an object a caller passes an instance of a target's class;\n`\"ignore\"` (default) does not.",
             "enum": [
               "ignore",
-              "report"
+              "report",
+              "unique"
             ],
             "type": "string"
           },
@@ -2465,10 +2466,11 @@
         },
         "unresolved": {
           "default": "ignore",
-          "description": "`\"report\"`: also report (`MUT207`) calls of a method named like a target on an object\nof unknown class; `\"ignore\"` (default) does not.",
+          "description": "`\"report\"`: also report (`MUT207`) calls of a method named like a target on an object\nof unknown class; `\"unique\"`: only of a name no project class outside the targets'\nclasses has, or on an object a caller passes an instance of a target's class;\n`\"ignore\"` (default) does not.",
           "enum": [
             "ignore",
-            "report"
+            "report",
+            "unique"
           ],
           "type": "string"
         },
@@ -4659,7 +4661,7 @@
             "type": "array"
           },
           "default": {},
-          "description": "The distributions that may provide a module outside the project, by the module (it and\nthe modules below it): `IMP301` and `IMP302` take them instead of the catalog's and of\nthe distributions named like the module.",
+          "description": "The distributions that may provide a module outside the project, by the module (it and\nthe modules below it): `IMP302` takes them instead of the catalog's and of the\ndistributions named like the module.",
           "type": "object"
         }
       },
@@ -7290,10 +7292,11 @@
           },
           "unresolved": {
             "default": "ignore",
-            "description": "`\"report\"`: also report (`MUT206`) reads of an attribute named like a target on an\nobject of unknown class; `\"ignore\"` (default) does not.",
+            "description": "`\"report\"`: also report (`MUT206`) reads of an attribute named like a target on an\nobject of unknown class; `\"unique\"`: only of a name no project class outside the targets'\nclasses has, or of an object a caller passes an instance of a target's class;\n`\"ignore\"` (default) does not.",
             "enum": [
               "ignore",
-              "report"
+              "report",
+              "unique"
             ],
             "type": "string"
           },
@@ -8142,10 +8145,11 @@
         },
         "unresolved": {
           "default": "ignore",
-          "description": "`\"report\"`: also report (`MUT206`) reads of an attribute named like a target on an\nobject of unknown class; `\"ignore\"` (default) does not.",
+          "description": "`\"report\"`: also report (`MUT206`) reads of an attribute named like a target on an\nobject of unknown class; `\"unique\"`: only of a name no project class outside the targets'\nclasses has, or of an object a caller passes an instance of a target's class;\n`\"ignore\"` (default) does not.",
           "enum": [
             "ignore",
-            "report"
+            "report",
+            "unique"
           ],
           "type": "string"
         },
@@ -9791,10 +9795,11 @@
           },
           "unresolved": {
             "default": "ignore",
-            "description": "`\"report\"`: also report (`MUT205`) writes of an attribute named like a target on an\nobject of unknown class, and computed attribute names written on a target class;\n`\"ignore\"` (default) does not.",
+            "description": "`\"report\"`: also report (`MUT205`) writes of an attribute named like a target on an\nobject of unknown class, and computed attribute names written on a target class;\n`\"unique\"`: as `\"report\"`, but a write on an object of unknown class only of a name no\nproject class outside the targets' classes has; `\"ignore\"` (default) reports neither.",
             "enum": [
               "ignore",
-              "report"
+              "report",
+              "unique"
             ],
             "type": "string"
           },
@@ -11056,10 +11061,11 @@
         },
         "unresolved": {
           "default": "ignore",
-          "description": "`\"report\"`: also report (`MUT205`) writes of an attribute named like a target on an\nobject of unknown class, and computed attribute names written on a target class;\n`\"ignore\"` (default) does not.",
+          "description": "`\"report\"`: also report (`MUT205`) writes of an attribute named like a target on an\nobject of unknown class, and computed attribute names written on a target class;\n`\"unique\"`: as `\"report\"`, but a write on an object of unknown class only of a name no\nproject class outside the targets' classes has; `\"ignore\"` (default) reports neither.",
           "enum": [
             "ignore",
-            "report"
+            "report",
+            "unique"
           ],
           "type": "string"
         },

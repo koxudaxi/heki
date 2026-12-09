@@ -283,6 +283,11 @@ const BUF_DEFAULT_USE: &str =
 // A guard the class a function returns decides (`EFF101`): a function in another module returns
 // a string, then a tuple display, which decides the reader's `isinstance` test, then a string again.
 const RET_DEPS: &str = "def sources():\n    return \"https://example.com\"\n";
+// A function in another module makes a client unless its parameter is an instance of `Base`,
+// called with a parameter annotated `Model` (`ArgBinding::param_class`): it decides the test
+// while `Model` derives from `Base` in that module.
+const INFER_MODELS: &str = "import sqlite3\n\n\nclass Base:\n    pass\n\n\nclass Model(Base):\n    pass\n\n\nclass SqlModel(Base):\n    def __init__(self, path: str) -> None:\n        self.conn = sqlite3.connect(path)\n\n\ndef infer_model(model: Base | str) -> Base:\n    if isinstance(model, Base):\n        return model\n    return SqlModel(model)\n";
+const INFER_USE: &str = "from pkg.infer_models import Model, infer_model\n\n\ndef wrap(model: Model) -> object:\n    return infer_model(model)\n\n\ndef wrap_all(models: list[Model]) -> None:\n    for model in models:\n        wrap(model)\n";
 const RET_USE: &str = "from urllib.request import urlopen\n\nfrom pkg.ret_deps import sources\n\n\ndef read_all(src):\n    if isinstance(src, (list, tuple)):\n        return list(src)\n    return urlopen(src).read()\n\n\nasync def load():\n    return read_all(sources())\n";
 
 // Contracts: private helpers writing / reading guarded attributes report themselves without
@@ -619,6 +624,18 @@ const WORKER_VIEW: &str = "from pkg.worker_ops import load\n\n\nasync def load_a
 const RETRY_ATTEMPT: &str = "import httpx\n\n\ndef next_attempt(ready: bool) -> httpx.Client | None:\n    try:\n        return httpx.Client()\n    except ValueError:\n        return None\n";
 const RETRY_ATTEMPT_UNREADY: &str = "import httpx\n\n\ndef next_attempt(ready: bool) -> httpx.Client | None:\n    if not ready:\n        return None\n    return httpx.Client()\n";
 const RETRY_LOOP: &str = "from pkg.retry_attempt import next_attempt\n\n\ndef open_stream(url: str) -> bytes:\n    while True:\n        if (client := next_attempt(True)) is None:\n            continue\n        return client.get(url).content\n";
+// The same loop awaiting a coroutine function of another module (`FunctionDecl::is_async`): what
+// `await` gives is what the function returns.
+const ARETRY_ATTEMPT: &str = "import httpx\n\n\nasync def next_attempt(ready: bool) -> httpx.Client | None:\n    try:\n        return httpx.Client()\n    except ValueError:\n        return None\n";
+const ARETRY_ATTEMPT_UNREADY: &str = "import httpx\n\n\nasync def next_attempt(ready: bool) -> httpx.Client | None:\n    if not ready:\n        return None\n    return httpx.Client()\n";
+const ARETRY_LOOP: &str = "from pkg.aretry_attempt import next_attempt\n\n\nasync def open_stream(url: str) -> bytes:\n    while True:\n        if (client := await next_attempt(True)) is None:\n            continue\n        return client.get(url).content\n";
+// A loop calling a hook on each item, the item's class in one module and its overrides in two
+// others (`Dispatch::item_overrides`): each item runs its own class's implementation, so the
+// loop queries per iteration only when the class's own implementation or every override does.
+const HOOK_BASE: &str = "import sqlite3\n\n\nclass Capability:\n    def after_run(self, conn: sqlite3.Connection, result: int) -> int:\n        return result\n";
+const HOOK_STORE: &str = "import sqlite3\n\nfrom pkg.hook_base import Capability\n\n\nclass Persistence(Capability):\n    def after_run(self, conn: sqlite3.Connection, result: int) -> int:\n        conn.execute(\"INSERT INTO runs VALUES (?)\", (result,))\n        return result\n";
+const HOOK_COUNT: &str = "import sqlite3\n\nfrom pkg.hook_base import Capability\n\n\nclass Counter(Capability):\n    def after_run(self, conn: sqlite3.Connection, result: int) -> int:\n        return result + 1\n";
+const HOOK_LOOP: &str = "import sqlite3\n\nfrom pkg.hook_base import Capability\n\n\ndef run_all(conn: sqlite3.Connection, capabilities: list[Capability], result: int) -> int:\n    for capability in capabilities:\n        result = capability.after_run(conn, result)\n    return result\n";
 const RANK_KEY: &str =
     "from sqlalchemy.orm import Session\n\n\ndef rank(session: Session, i):\n    return i\n";
 const RANK_USER: &str = "from functools import partial\n\nfrom pkg.rank_key import rank\n\n\ndef ordered(session, ids):\n    return sorted(ids, key=partial(rank, session))\n";
@@ -654,6 +671,11 @@ const LOOKUP_SHARED_ITEM: &str = "from pkg.catalog import Catalog, defaults\n\n\
 // changes its state instead.
 const GLYPHS: &str = "from functools import lru_cache\n\n\nclass Glyphs:\n    def __init__(self):\n        self._width_cache = {}\n        self.seen = []\n\n    def width(self, ch):\n        if ch not in self._width_cache:\n            self._width_cache[ch] = len(ch)\n        return self._width_cache[ch]\n\n\n@lru_cache\ndef shared_glyphs() -> Glyphs:\n    return Glyphs()\n";
 const GLYPHS_RECORDING: &str = "from functools import lru_cache\n\n\nclass Glyphs:\n    def __init__(self):\n        self._width_cache = {}\n        self.seen = []\n\n    def width(self, ch):\n        self.seen.append(ch)\n        return len(ch)\n\n\n@lru_cache\ndef shared_glyphs() -> Glyphs:\n    return Glyphs()\n";
+// `MUT114`: a method of that name the cached object's class in another module defines runs on
+// `reverse()`, in place of the builtin `list.reverse`.
+const GLYPHS_REVERSING: &str = "from functools import lru_cache\n\n\nclass Glyphs:\n    def __init__(self):\n        self._width_cache = {}\n        self.seen = []\n\n    def width(self, ch):\n        if ch not in self._width_cache:\n            self._width_cache[ch] = len(ch)\n        return self._width_cache[ch]\n\n    def reverse(self):\n        return list(reversed(self.seen))\n\n\n@lru_cache\ndef shared_glyphs() -> Glyphs:\n    return Glyphs()\n";
+const GLYPH_FLIP: &str =
+    "from pkg.glyphs import shared_glyphs\n\n\ndef flip():\n    return shared_glyphs().reverse()\n";
 const GLYPH_USER: &str = "from pkg.glyphs import shared_glyphs\n\n\ndef measure(text):\n    return sum(shared_glyphs().width(ch) for ch in text)\n\n\ndef first(text):\n    return shared_glyphs().width(text[0])\n";
 // `MUT114`: whether a cached function in another module hands out a list on every return
 // (`EffectSummary::cached_result`) decides which claim the caller's report states.
@@ -1324,6 +1346,13 @@ const LC_REBIND: &str = "def configure():\n    return None\n";
 const LC_REBIND_STORES: &str =
     "import pkg.lc_settings\n\n\ndef configure():\n    pkg.lc_settings.PAUSE = 5\n";
 
+// A helper of another module returns before its wait when its parameter equals the literal
+// the `async def` passes (`GuardTest::Equals`). The helper stops comparing, and compares again.
+const EQ_ENGINES: &str = "import time\n\n\ndef get_engine(selection=\"python\"):\n    if selection == \"python\":\n        return None\n    time.sleep(1)\n    return selection\n";
+const EQ_ENGINES_ALWAYS: &str = "import time\n\n\ndef get_engine(selection=\"python\"):\n    time.sleep(1)\n    return selection\n";
+const EQ_USE: &str =
+    "from pkg.eq_engines import get_engine\n\n\nasync def start():\n    get_engine(\"python\")\n";
+
 // Witnesses through a helper (`MustExec::alternatives`): a helper calls a method whose two
 // implementations wait in different calls, the one in another module through a longer chain, so
 // the helper's shortest chain is the other's. An `async def` reaches the helper through a module
@@ -1942,6 +1971,8 @@ fn initial_files() -> Vec<(&'static str, String)> {
         ("pkg/ml_base.py", ML_BASE),
         ("pkg/ml_use.py", ML_USE),
         ("pkg/lc_rebind.py", LC_REBIND),
+        ("pkg/eq_engines.py", EQ_ENGINES),
+        ("pkg/eq_use.py", EQ_USE),
         ("pkg/wit_repo.py", WIT_REPO),
         ("pkg/wit_local.py", WIT_LOCAL),
         ("pkg/wit_fetch.py", WIT_FETCH),
@@ -1987,8 +2018,13 @@ struct Step {
     /// `(file, [(line, code)])`: every diagnostic the CLI reports in the file after the step, by
     /// its 1-based line and its code with the tier.
     reported: Option<(&'static str, Reported)>,
+    /// A part of the error the CLI fails with after the step (exit code 2, no report).
+    fails: Option<&'static str>,
     /// Early Cutoff: no other file is re-analyzed or re-published.
     cutoff: bool,
+    /// No other file is re-analyzed or re-published, though the edited file's summary changes:
+    /// no other file's results read what changed.
+    contained: bool,
     /// The edit changes a fact callers read, though no diagnostic shows it: the server
     /// re-analyzes a caller's file (the opposite of `cutoff`).
     propagates: bool,
@@ -2028,7 +2064,9 @@ impl Step {
             present: &[],
             absent: &[],
             reported: None,
+            fails: None,
             cutoff: false,
+            contained: false,
             propagates: false,
             relocates: false,
             only_reads: None,
@@ -2074,12 +2112,22 @@ impl Step {
         self
     }
 
+    fn fails(mut self, error: &'static str) -> Self {
+        self.fails = Some(error);
+        self
+    }
+
     fn cutoff(mut self) -> Self {
         self.cutoff = true;
         self
     }
     fn relocates(mut self) -> Self {
         self.relocates = true;
+        self
+    }
+
+    fn contained(mut self) -> Self {
+        self.contained = true;
         self
     }
 
@@ -4389,6 +4437,23 @@ fn steps_imported_constants() -> Vec<Step> {
     ]
 }
 
+/// A helper of another module stops comparing its parameter with the literal the `async def`
+/// passes before its wait, and compares it again (`GuardTest::Equals`).
+fn steps_equality_guards() -> Vec<Step> {
+    vec![
+        Step::new(
+            "the helper waits for every literal",
+            vec![save("pkg/eq_engines.py", EQ_ENGINES_ALWAYS)],
+        )
+        .present(&[("pkg/eq_use.py", "EFF101")]),
+        Step::new(
+            "it returns early for the literal passed again",
+            vec![save("pkg/eq_engines.py", EQ_ENGINES)],
+        )
+        .absent(&[("pkg/eq_use.py", "EFF101")]),
+    ]
+}
+
 /// A path constant of another module moves out of a path boundary's root and back: the module
 /// reading below it is re-checked (`ModuleDecls::path_constants`).
 fn steps_path_constants() -> Vec<Step> {
@@ -5757,7 +5822,9 @@ fn gate_states(extra: &str) -> String {
 /// A boundary whose `lambda-parameters` types the second parameter of its lambdas by a pattern
 /// of the classes of another file: a class that file starts declaring joins the parameter's
 /// classes, so its read is reported in the lambda's file, and removing it takes the report away.
-/// A class without the read name takes no part in the read until its `__init__` stores it.
+/// A class without the read name takes no part in the read until its `__init__` stores it. A
+/// file whose classes all go leaves the pattern naming none: the checks fail on it, in the
+/// server as in `heki check`, until a class comes back.
 fn steps_lambda_parameter_classes() -> Vec<Step> {
     let config = format!(
         "{CONFIG}\n[[tool.heki.effect-boundaries]]\nname = \"gate\"\nscopes = [\"pkg.passes:PassSpec(when)<lambda>\"]\nlambda-parameters = [\"_\", \"pkg.gate_states.*\"]\nread-universe = [\"pkg.gate_states.State.*\", \"pkg.gate_states.Draft.*\"]\nallow-reads = [\"pkg.gate_states.State.models\"]\n"
@@ -5799,12 +5866,61 @@ fn steps_lambda_parameter_classes() -> Vec<Step> {
         )
         .absent(&[("pkg/passes.py", "EFF201")]),
         Step::new(
+            "the other file declares no class: the pattern names none",
+            vec![save("pkg/gate_states.py", "WITH_IMPORT = True\n")],
+        )
+        .fails("`pkg.gate_states.*` of effect-boundaries `gate` names no class"),
+        Step::new(
+            "the class comes back: the checks pass again",
+            vec![save("pkg/gate_states.py", &gate_states(""))],
+        )
+        .absent(&[("pkg/passes.py", "EFF201")]),
+        Step::new(
             "the boundary and the files are removed",
             vec![
                 Action::Configure(CONFIG.to_owned()),
                 Action::Delete("pkg/passes.py"),
                 Action::Delete("pkg/pass_spec.py"),
                 Action::Delete("pkg/gate_states.py"),
+            ],
+        ),
+    ]
+}
+
+const RO_TABLES: &str = "class LocalParser:\n    config = 1\n    results: list[int] = []\n\n\nGATES = ((\"a\", lambda self: bool(self.results)),)\n";
+
+/// A boundary types its lambdas' parameter by a pattern of the classes of their module, and an
+/// edit renames the only class the pattern names: `heki check` fails with the error and reports
+/// nothing, and the server shows nothing and logs the error, until the class gets its name back.
+fn steps_rule_option_failures() -> Vec<Step> {
+    let boundary = format!(
+        "{CONFIG}\n[[tool.heki.effect-boundaries]]\nname = \"rule-option\"\nscopes = [\"pkg.ro_tables:GATES:<lambda>\"]\nlambda-parameters = [\"pkg.ro_tables.Local*\"]\nread-universe = [\"pkg.ro_tables.LocalParser.*\"]\nallow-reads = [\"pkg.ro_tables.LocalParser.config\"]\n"
+    );
+    let renamed = RO_TABLES.replace("LocalParser", "OtherParser");
+    vec![
+        Step::new(
+            "a boundary types its lambdas' parameter by the classes of their module",
+            vec![
+                Action::Create("pkg/ro_tables.py", RO_TABLES.to_owned()),
+                Action::Configure(boundary),
+            ],
+        )
+        .present(&[("pkg/ro_tables.py", "EFF201")]),
+        Step::new(
+            "the only class the pattern names is renamed",
+            vec![save("pkg/ro_tables.py", &renamed)],
+        )
+        .fails("`pkg.ro_tables.Local*` of effect-boundaries `rule-option` names no class in `pkg.ro_tables`"),
+        Step::new(
+            "the class gets its name back",
+            vec![save("pkg/ro_tables.py", RO_TABLES)],
+        )
+        .present(&[("pkg/ro_tables.py", "EFF201")]),
+        Step::new(
+            "the boundary and the file are removed",
+            vec![
+                Action::Configure(CONFIG.to_owned()),
+                Action::Delete("pkg/ro_tables.py"),
             ],
         ),
     ]
@@ -6260,7 +6376,8 @@ fn steps_module_members() -> Vec<Step> {
 /// module binds a global of its own instead. A function clearing the module's namespace may
 /// write any of its names while the module is one of the project's. A write through a value of
 /// `sys.modules` is one of any module's name, no class's, while no module stores `modules` by
-/// name through a module value.
+/// name through a module value. A change in place through an import of the name writes it while
+/// the module imported from re-exports it.
 fn steps_namespace_targets() -> Vec<Step> {
     let config = format!(
         "{CONFIG}\n[[tool.heki.read-owners]]\nname = \"limit\"\ntargets = [\"pkg.ns_api:LIMIT\"]\nforbidden-readers = [\"pkg.ns_use:*\"]\n"
@@ -6275,6 +6392,9 @@ fn steps_namespace_targets() -> Vec<Step> {
     let node = "class Node:\n    def __init__(self) -> None:\n        self.flag = False\n";
     let mods = "import sys\n\n\ndef mark(name: str) -> None:\n    sys.modules[name].flag = True\n";
     let rebind = "import types\n\n\ndef rebind(m: types.ModuleType) -> None:\n    m.modules = {}\n";
+    // A change in place through an import of the name writes the name at its definition.
+    let grows = "\n[[tool.heki.write-owners]]\nname = \"limit-grows\"\ntargets = [\"pkg.ns_api:LIMIT\"]\nforbidden-writers = [\"pkg.ns_grow:*\"]\n";
+    let grow = "from pkg.ns_reexp import LIMIT\n\n\ndef grow():\n    LIMIT.append(1)\n";
     vec![
         Step::new(
             "a module imports the name through a re-export",
@@ -6343,8 +6463,27 @@ fn steps_namespace_targets() -> Vec<Step> {
         )
         .absent(&[("pkg/ns_mods.py", "MUT205")]),
         Step::new(
+            "a module changes the name in place through an import of the re-export",
+            vec![
+                Action::Configure(format!("{config}{writes}{grows}")),
+                Action::Create("pkg/ns_grow.py", grow.to_owned()),
+            ],
+        )
+        .reported("pkg/ns_grow.py", &[(5, "MUT201")]),
+        Step::new(
+            "the re-exporting module binds a global of its own again",
+            vec![save("pkg/ns_reexp.py", "LIMIT = 2\n")],
+        )
+        .absent(&[("pkg/ns_grow.py", "MUT201")]),
+        Step::new(
+            "it re-exports the name once more",
+            vec![save("pkg/ns_reexp.py", reexport)],
+        )
+        .present(&[("pkg/ns_grow.py", "MUT201")]),
+        Step::new(
             "the files and the contracts are restored",
             vec![
+                Action::Delete("pkg/ns_grow.py"),
                 Action::Delete("pkg/ns_wipe.py"),
                 Action::Delete("pkg/ns_use.py"),
                 Action::Delete("pkg/ns_reexp.py"),
@@ -7275,16 +7414,31 @@ fn steps_outside_targets() -> Vec<Step> {
 
 /// A glob target of a strict `read-owners` contract on an object of unknown class matches only
 /// the members a class it covers has from project code, among them the names any module writes
-/// on objects of unknown class (`heki_rules::class_member_names`): a write of `_cache` in a
-/// module the reader neither imports nor calls makes the reader's untyped `parser._cache` a
-/// `MUT206`, and its removal clears it.
+/// on objects typed with it: a write of `_cache` on a
+/// `Parser` in a module the reader neither imports nor calls makes the reader's untyped
+/// `parser._cache` a `MUT206`, and its removal clears it. The same write on an object of unknown
+/// class gives no class the name. A strict `write-owners` glob target and an effect boundary's
+/// glob read entry read the same names: the reader's untyped write is a `MUT205`, and its scope
+/// function's read an `EFF201`, while a parser has `_cache`. Another class gaining a name changes
+/// no other file's results, and no other file is analyzed again.
 fn steps_glob_members() -> Vec<Step> {
     let contract = format!(
         "{CONFIG}\n[[tool.heki.read-owners]]\nname = \"parser-state\"\ntargets = [\"pkg.glob_model.Parser._*\"]\nallowed-readers = [\"pkg.glob_model:*\"]\nunresolved = \"report\"\n"
     );
+    let writes_and_boundary = format!(
+        "{CONFIG}\n[[tool.heki.write-owners]]\nname = \"parser-writes\"\ntargets = [\"pkg.glob_model.Parser._*\"]\nallowed-writers = [\"pkg.glob_model:*\", \"pkg.glob_fill:*\"]\nunresolved = \"report\"\n\n[[tool.heki.effect-boundaries]]\nname = \"peek-pure\"\nscopes = [\"pkg.glob_peek:*\"]\nforbid = [\"reads-targets\"]\nread-targets = [\"pkg.glob_model.Parser._*\"]\nunresolved = \"report\"\n"
+    );
+    let poke = "def poke(parser):\n    parser._cache = 2\n";
     let model = "class Parser:\n    def __init__(self) -> None:\n        self._state = 1\n";
     let peek = "def peek(parser):\n    return parser._cache\n";
-    let fill = |body: &str| format!("def fill(obj):\n    {body}\n");
+    let fill = |body: &str| {
+        format!(
+            "from pkg.glob_model import Parser\n\n\ndef fill(obj, parser: Parser):\n    {body}\n"
+        )
+    };
+    let spare = |body: &str| {
+        format!("class Spare:\n    pass\n\n\ndef mark(spare: Spare) -> None:\n    {body}\n")
+    };
     vec![
         Step::new(
             "a strict glob target, and an untyped read of a name no class has",
@@ -7300,12 +7454,121 @@ fn steps_glob_members() -> Vec<Step> {
             "another module writes the name on an object of unknown class",
             vec![save("pkg/glob_fill.py", &fill("obj._cache = 1"))],
         )
+        .absent(&[("pkg/glob_peek.py", "MUT206")]),
+        Step::new(
+            "it writes the name on a parser",
+            vec![save("pkg/glob_fill.py", &fill("parser._cache = 1"))],
+        )
         .present(&[("pkg/glob_peek.py", "MUT206")]),
         Step::new(
             "the write goes",
             vec![save("pkg/glob_fill.py", &fill("return None"))],
         )
         .absent(&[("pkg/glob_peek.py", "MUT206")]),
+        Step::new(
+            "a strict write-owners glob target and a boundary's glob read entry",
+            vec![
+                Action::Configure(writes_and_boundary),
+                Action::Create("pkg/glob_poke.py", poke.to_owned()),
+            ],
+        )
+        .absent(&[
+            ("pkg/glob_poke.py", "MUT205"),
+            ("pkg/glob_peek.py", "EFF201"),
+        ]),
+        Step::new(
+            "the other module writes the name on a parser again",
+            vec![save("pkg/glob_fill.py", &fill("parser._cache = 1"))],
+        )
+        .present(&[
+            ("pkg/glob_poke.py", "MUT205"),
+            ("pkg/glob_peek.py", "EFF201"),
+        ]),
+        Step::new(
+            "the write goes again",
+            vec![save("pkg/glob_fill.py", &fill("return None"))],
+        )
+        .absent(&[
+            ("pkg/glob_poke.py", "MUT205"),
+            ("pkg/glob_peek.py", "EFF201"),
+        ]),
+        Step::new(
+            "a module of another class",
+            vec![Action::Create("pkg/glob_spare.py", spare("return None"))],
+        )
+        .absent(&[
+            ("pkg/glob_poke.py", "MUT205"),
+            ("pkg/glob_peek.py", "EFF201"),
+        ]),
+        Step::new(
+            "it writes a name on an instance of its class",
+            vec![save("pkg/glob_spare.py", &spare("spare._size = 1"))],
+        )
+        .absent(&[
+            ("pkg/glob_poke.py", "MUT205"),
+            ("pkg/glob_peek.py", "EFF201"),
+        ])
+        .contained(),
+        Step::new(
+            "the write goes",
+            vec![save("pkg/glob_spare.py", &spare("return None"))],
+        )
+        .absent(&[
+            ("pkg/glob_poke.py", "MUT205"),
+            ("pkg/glob_peek.py", "EFF201"),
+        ])
+        .contained(),
+    ]
+}
+
+/// `unresolved = "unique"`: a read on an object of unknown class of a name only a target's
+/// class has is a `MUT206`, and a call of a method only it has a `MUT207`. Another class
+/// gaining the names (its module writes them on its instances), in a module neither the reader
+/// nor the model imports, makes the accesses ones heki cannot tie to the target, and losing
+/// them makes the accesses ones of the target again.
+/// Another class gaining a name the targets do not name changes no other file's results, and no
+/// other file is analyzed again.
+fn steps_unique_names() -> Vec<Step> {
+    let contract = format!(
+        "{CONFIG}\n[[tool.heki.read-owners]]\nname = \"store-reads\"\ntargets = [\"pkg.uq_model.Store._*\"]\nallowed-readers = [\"pkg.uq_model:*\"]\nunresolved = \"unique\"\n\n[[tool.heki.call-owners]]\nname = \"store-calls\"\ntargets = [\"pkg.uq_model.Store.uq_flush\"]\nallowed-callers = [\"pkg.uq_model:*\"]\nunresolved = \"unique\"\n"
+    );
+    let model = "class Store:\n    def __init__(self) -> None:\n        self._uq_rows = 1\n\n    def uq_flush(self) -> None:\n        pass\n";
+    let peek =
+        "def peek(store):\n    return store._uq_rows\n\n\ndef run(store):\n    store.uq_flush()\n";
+    let other = |body: &str| {
+        format!("class Other:\n    pass\n\n\ndef tag(other: Other) -> None:\n    {body}\n")
+    };
+    let reported: &[(&str, &str)] = &[("pkg/uq_peek.py", "MUT206"), ("pkg/uq_peek.py", "MUT207")];
+    vec![
+        Step::new(
+            "unique targets, and an untyped read and call of names only the targets' class has",
+            vec![
+                Action::Configure(contract),
+                Action::Create("pkg/uq_model.py", model.to_owned()),
+                Action::Create("pkg/uq_peek.py", peek.to_owned()),
+                Action::Create("pkg/uq_other.py", other("return None")),
+            ],
+        )
+        .present(reported),
+        Step::new(
+            "another class gains a name the targets do not name",
+            vec![save("pkg/uq_other.py", &other("other._uq_mark = 0"))],
+        )
+        .present(reported)
+        .contained(),
+        Step::new(
+            "it gains the targets' names",
+            vec![save(
+                "pkg/uq_other.py",
+                &other("other._uq_rows = None\n    other.uq_flush = None"),
+            )],
+        )
+        .absent(reported),
+        Step::new(
+            "it loses them again",
+            vec![save("pkg/uq_other.py", &other("other._uq_mark = 0"))],
+        )
+        .present(reported),
     ]
 }
 
@@ -7511,6 +7774,65 @@ fn steps_body_runs() -> Vec<Step> {
             vec![save("pkg/retry_attempt.py", RETRY_ATTEMPT)],
         )
         .absent(&[("pkg/retry_loop.py", "EFF102")]),
+        Step::new(
+            "a loop goes round on the None an awaited coroutine function of another module returns from its except",
+            vec![
+                Action::Create("pkg/aretry_attempt.py", ARETRY_ATTEMPT.to_owned()),
+                Action::Create("pkg/aretry_loop.py", ARETRY_LOOP.to_owned()),
+            ],
+        )
+        .absent(&[("pkg/aretry_loop.py", "EFF102")]),
+        Step::new(
+            "the coroutine function returns None on a normal path instead",
+            vec![save("pkg/aretry_attempt.py", ARETRY_ATTEMPT_UNREADY)],
+        )
+        .present(&[("pkg/aretry_loop.py", "EFF102")]),
+        Step::new(
+            "the coroutine function returns None from its except again",
+            vec![save("pkg/aretry_attempt.py", ARETRY_ATTEMPT)],
+        )
+        .absent(&[("pkg/aretry_loop.py", "EFF102")]),
+        Step::new(
+            "a loop calls a hook on each item, which one override in another module queries in",
+            vec![
+                Action::Create("pkg/hook_base.py", HOOK_BASE.to_owned()),
+                Action::Create("pkg/hook_store.py", HOOK_STORE.to_owned()),
+                Action::Create("pkg/hook_count.py", HOOK_COUNT.to_owned()),
+                Action::Create("pkg/hook_loop.py", HOOK_LOOP.to_owned()),
+            ],
+        )
+        .absent(&[("pkg/hook_loop.py", "EFF103 [heuristic]")]),
+        Step::new(
+            "the other override queries too",
+            vec![Action::Save(
+                "pkg/hook_count.py",
+                HOOK_STORE
+                    .replace("Persistence", "Counter")
+                    .replace("runs", "counts"),
+            )],
+        )
+        .present(&[("pkg/hook_loop.py", "EFF103 [heuristic]")]),
+        Step::new(
+            "the other override stops querying",
+            vec![save("pkg/hook_count.py", HOOK_COUNT)],
+        )
+        .absent(&[("pkg/hook_loop.py", "EFF103 [heuristic]")]),
+        Step::new(
+            "the item's class queries in its own implementation",
+            vec![Action::Save(
+                "pkg/hook_base.py",
+                HOOK_BASE.replace(
+                    "        return result\n",
+                    "        conn.execute(\"SELECT 1\")\n        return result\n",
+                ),
+            )],
+        )
+        .present(&[("pkg/hook_loop.py", "EFF103 [heuristic]")]),
+        Step::new(
+            "the item's class stops querying",
+            vec![save("pkg/hook_base.py", HOOK_BASE)],
+        )
+        .absent(&[("pkg/hook_loop.py", "EFF103 [heuristic]")]),
         // A function a builtin calls once per item: its caller is re-checked when the
         // function in another module starts or stops querying.
         Step::new(
@@ -8952,6 +9274,26 @@ fn steps_mut114_mut202_mut208() -> Vec<Step> {
             vec![save("pkg/glyphs.py", GLYPHS)],
         )
         .absent(&[("pkg/glyph_user.py", "MUT114")]),
+        Step::new(
+            "a new module calls `reverse()` on the cached object, whose class has no such method",
+            vec![Action::Create("pkg/glyph_flip.py", GLYPH_FLIP.to_owned())],
+        )
+        .present(&[("pkg/glyph_flip.py", "MUT114")]),
+        Step::new(
+            "the class in another module defines a `reverse` that changes nothing",
+            vec![save("pkg/glyphs.py", GLYPHS_REVERSING)],
+        )
+        .absent(&[("pkg/glyph_flip.py", "MUT114")]),
+        Step::new(
+            "the class drops its `reverse` again",
+            vec![save("pkg/glyphs.py", GLYPHS)],
+        )
+        .present(&[("pkg/glyph_flip.py", "MUT114")]),
+        Step::new(
+            "the module calling `reverse()` is deleted",
+            vec![Action::Delete("pkg/glyph_flip.py")],
+        )
+        .absent(&[("pkg/glyph_flip.py", "MUT114")]),
         Step::new(
             "a cached function in another module may return `None`: the report states less",
             vec![save("pkg/fields.py", FIELDS_MAYBE)],
@@ -12272,6 +12614,27 @@ fn steps_guarded_effects() -> Vec<Step> {
         )
         .present(&[("pkg/ret_use.py", "EFF101 [heuristic]")]),
         Step::new(
+            "a parameter annotated with a class another module derives from the tested class decides the callee's `isinstance` test",
+            vec![
+                Action::Create("pkg/infer_models.py", INFER_MODELS.to_owned()),
+                Action::Create("pkg/infer_use.py", INFER_USE.to_owned()),
+            ],
+        )
+        .absent(&[("pkg/infer_use.py", "EFF102")]),
+        Step::new(
+            "the annotated class no longer derives from the tested class",
+            vec![Action::Save(
+                "pkg/infer_models.py",
+                INFER_MODELS.replace("class Model(Base):", "class Model:"),
+            )],
+        )
+        .present(&[("pkg/infer_use.py", "EFF102")]),
+        Step::new(
+            "the annotated class derives from the tested class again",
+            vec![save("pkg/infer_models.py", INFER_MODELS)],
+        )
+        .absent(&[("pkg/infer_use.py", "EFF102")]),
+        Step::new(
             "a helper in another file keeps its connection in a module global",
             vec![save(
                 "pkg/guard_global.py",
@@ -13672,13 +14035,13 @@ fn cli_point(p: &Project, file: &str, line: u64, column: u64) -> Range {
 
 /// `heki check --output-format json` of the project, by file.
 fn cli(p: &Project) -> BTreeMap<String, Vec<Diag>> {
-    cli_of(p, p.check(&["--output-format", "json"]))
+    cli_of(p, p.check(&["--output-format", "json"])).0
 }
 
 /// [`cli`] from a run with the cache folder `cache` that the session's earlier runs left: the
 /// cached run analyzes again what the step changed, and prints what a run with no cache prints
 /// (the oracle of the cache).
-fn cli_incrementally(p: &Project, cache: &Path) -> BTreeMap<String, Vec<Diag>> {
+fn cli_incrementally(p: &Project, cache: &Path) -> (BTreeMap<String, Vec<Diag>>, Option<String>) {
     let args = [
         "check",
         "--heuristic",
@@ -13691,12 +14054,20 @@ fn cli_incrementally(p: &Project, cache: &Path) -> BTreeMap<String, Vec<Diag>> {
     cli_of(p, out)
 }
 
-/// What the CLI reports by file, from the output of `heki check --output-format json`.
-fn cli_of(p: &Project, (code, out, err): (i32, String, String)) -> BTreeMap<String, Vec<Diag>> {
+/// What the CLI reports by file, from the output of `heki check --output-format json`, and the
+/// message of the error it fails with.
+fn cli_of(
+    p: &Project,
+    (code, out, err): (i32, String, String),
+) -> (BTreeMap<String, Vec<Diag>>, Option<String>) {
     assert!(matches!(code, 0..=2), "exit {code}: {err}");
     let out: Value = serde_json::from_str(&out).unwrap_or_else(|e| panic!("{e}:\n{out}\n{err}"));
     // An invalid configuration: nothing is checked (exit 2, the error object, no report).
-    let diags: Vec<Value> = if code == 2 && out.get("error").is_some() {
+    let error = (code == 2)
+        .then(|| out["error"]["message"].as_str())
+        .flatten();
+    let error = error.map(str::to_owned);
+    let diags: Vec<Value> = if error.is_some() {
         Vec::new()
     } else {
         serde_json::from_value(out).unwrap()
@@ -13752,7 +14123,7 @@ fn cli_of(p: &Project, (code, out, err): (i32, String, String)) -> BTreeMap<Stri
             related,
         });
     }
-    by_file
+    (by_file, error)
 }
 
 fn lsp_range(root: &str, location_uri: &Value, range: &Value) -> Range {
@@ -13832,6 +14203,8 @@ struct Session {
     /// The cache folder of the session's `heki check` runs: each step's run analyzes again
     /// what the step changed since the one before.
     cache: PathBuf,
+    /// The error the CLI failed with after the step before.
+    failed: Option<String>,
 }
 
 impl Session {
@@ -13940,6 +14313,7 @@ impl Session {
             versions: BTreeMap::new(),
             _working_tree: working_tree,
             cache: p_dir.join(".heki_cache"),
+            failed: None,
         };
         for (rel, text) in files {
             s.open(rel, &text);
@@ -14024,7 +14398,22 @@ impl Session {
             self.apply(action);
         }
         let after = self.lsp.settle();
-        let reference = cli_incrementally(&self.p, &self.cache);
+        let (reference, error) = cli_incrementally(&self.p, &self.cache);
+        if let Some(part) = step.fails {
+            assert!(
+                error.as_deref().is_some_and(|e| e.contains(part)),
+                "step `{}`: the CLI does not fail with `{part}`: {error:?}",
+                step.name
+            );
+        }
+        // The server logs an error the CLI starts failing with, as the CLI prints it.
+        if let Some(message) = error
+            .as_deref()
+            .filter(|e| self.failed.as_deref() != Some(*e))
+        {
+            self.lsp.log(message);
+        }
+        self.failed = error;
         for (file, code) in step.present {
             assert!(
                 reference
@@ -14209,7 +14598,7 @@ impl Session {
                 step.name
             ));
         }
-        if step.cutoff {
+        if step.cutoff || step.contained {
             let edited: BTreeSet<String> = step
                 .actions
                 .iter()
@@ -14227,12 +14616,17 @@ impl Session {
                 .iter()
                 .filter(|u| !edited.contains(*u))
                 .collect();
+            let failed = if step.cutoff {
+                "no Early Cutoff"
+            } else {
+                "other files analyzed again"
+            };
             if after["dependent_reanalyses"] != before["dependent_reanalyses"]
-                || after["last_summary_changed"] != false
+                || (step.cutoff && after["last_summary_changed"] != false)
                 || !others.is_empty()
             {
                 out.push(format!(
-                    "step `{}`: no Early Cutoff: stats before {before}, after {after}; re-published {others:?}",
+                    "step `{}`: {failed}: stats before {before}, after {after}; re-published {others:?}",
                     step.name
                 ));
             }
@@ -14461,6 +14855,7 @@ sessions!(editing, Session::start, {
     helper_witnesses: steps_helper_witnesses,
     witness_ways: steps_witness_ways,
     imported_constants: steps_imported_constants,
+    equality_guards: steps_equality_guards,
     path_constants: steps_path_constants,
     method_lookups: steps_method_lookups,
     exact_instances: steps_exact_instances,
@@ -14489,6 +14884,7 @@ sessions!(editing, Session::start, {
     call_argument_scopes: steps_call_argument_scopes,
     call_argument_row_filter: steps_call_argument_row_filter,
     lambda_parameter_classes: steps_lambda_parameter_classes,
+    rule_option_failures: steps_rule_option_failures,
     bases_and_attribution: steps_bases_and_attribution,
     argument_lists: steps_argument_lists,
     callee_globs: steps_callee_globs,
@@ -14506,6 +14902,7 @@ sessions!(editing, Session::start, {
     environment: steps_environment,
     outside_targets: steps_outside_targets,
     glob_members: steps_glob_members,
+    unique_names: steps_unique_names,
     boundary_reads_and_callees: steps_boundary_reads_and_callees,
     module_keys: steps_module_keys,
     class_keys: steps_class_keys,
@@ -16405,7 +16802,8 @@ const FAILING_A: &str = "import pkg.b\n\n\ndef helper_a():\n    return 1\n";
 /// of any import error around the failing import or around the import that leads to it,
 /// another module storing the name, and a function that may load the cycle called before the
 /// import each take the report away, and undoing them brings it back. A handler of a missing
-/// module takes nothing of it.
+/// module takes nothing of it, and neither does a switch of every import to a lazy one, which
+/// leaves the report's premise "No dynamic loading" open.
 #[test]
 fn lsp_diagnostics_equal_a_full_check_through_circular_imports() {
     let files = vec![
@@ -16520,15 +16918,25 @@ fn lsp_diagnostics_equal_a_full_check_through_circular_imports() {
             vec![save("pkg/loader.py", "def load():\n    pass\n")],
         )
         .present(&[("pkg/b.py", "IMP102")]),
+        Step::new(
+            "the package switches every import to a lazy one",
+            vec![save(
+                "pkg/__init__.py",
+                "import sys\n\nsys.set_lazy_imports(\"all\")\n",
+            )],
+        )
+        .present(&[("pkg/b.py", "IMP102")]),
+        Step::new("the switch goes", vec![save("pkg/__init__.py", "")])
+            .present(&[("pkg/b.py", "IMP102")]),
     ];
     run_steps(s, &steps);
 }
 
 // --------------------------------------------- development code and dependencies at import time
 
-const DEPENDENCIES_CONFIG: &str = "[project]\nname = \"pkg\"\ndependencies = [\"httpx\"]\n\n[project.optional-dependencies]\nredis = [\"redis\"]\n\n[dependency-groups]\ntest = [\"pytest\"]\n\n[tool.heki.lint]\nselect = [\"IMP104\", \"IMP301\", \"IMP302\"]\n";
+const DEPENDENCIES_CONFIG: &str = "[project]\nname = \"pkg\"\ndependencies = [\"httpx\"]\n\n[project.optional-dependencies]\nredis = [\"redis\"]\ntest = [\"pytest\"]\n\n[tool.heki.lint]\nselect = [\"IMP104\", \"IMP302\"]\n";
 
-/// `IMP301` and `IMP302` read what the base module loads, through every module's imports: an
+/// `IMP302` reads what the base module loads, through every module's imports: an
 /// edit of the package's `__init__` adds or removes the report in the module it loads, also
 /// through a module that is no package code, and a handler around that import that takes the
 /// missing module, or raises an install hint for it, takes it away; one of every exception
@@ -16536,7 +16944,9 @@ const DEPENDENCIES_CONFIG: &str = "[project]\nname = \"pkg\"\ndependencies = [\"
 /// The declarations decide them: moving a distribution into
 /// the dependencies, or `module-distributions` naming another one, takes the report away, and
 /// dependencies the build backend computes take every report away.
-/// `IMP104` follows the module an import names, which a deleted file no longer is.
+/// `IMP104` follows the module an import names, which a deleted file no longer is, and keeps
+/// its report when the package switches every import to a lazy one, which leaves its premise
+/// "No dynamic loading" open.
 #[test]
 fn lsp_diagnostics_equal_a_full_check_through_dependencies_at_import_time() {
     let files = vec![
@@ -16555,7 +16965,7 @@ fn lsp_diagnostics_equal_a_full_check_through_dependencies_at_import_time() {
     );
     let steps = [
         Step::new("no base module loads the extra's module", Vec::new())
-            .absent(&[("pkg/cache.py", "IMP302"), ("helpers.py", "IMP301")]),
+            .absent(&[("pkg/cache.py", "IMP302"), ("helpers.py", "IMP302")]),
         Step::new(
             "the package imports it",
             vec![save("pkg/__init__.py", "from pkg import cache, clock\n")],
@@ -16607,22 +17017,22 @@ fn lsp_diagnostics_equal_a_full_check_through_dependencies_at_import_time() {
         )
         .present(&[("pkg/cache.py", "IMP302")]),
         Step::new(
-            "a package module imports a development dependency",
+            "a package module imports another extra's distribution",
             vec![save("pkg/clock.py", "import pytest\n")],
         )
-        .present(&[("pkg/clock.py", "IMP301")]),
+        .present(&[("pkg/clock.py", "IMP302")]),
         Step::new(
             "the dependency is declared",
             vec![Action::Configure(
                 DEPENDENCIES_CONFIG.replace("[\"httpx\"]", "[\"httpx\", \"pytest\"]"),
             )],
         )
-        .absent(&[("pkg/clock.py", "IMP301")]),
+        .absent(&[("pkg/clock.py", "IMP302")]),
         Step::new(
-            "it is a development dependency again",
+            "it is only in the extra again",
             vec![Action::Configure(DEPENDENCIES_CONFIG.to_owned())],
         )
-        .present(&[("pkg/clock.py", "IMP301")]),
+        .present(&[("pkg/clock.py", "IMP302")]),
         Step::new(
             "the package loads a module that is no package code",
             vec![save(
@@ -16630,12 +17040,12 @@ fn lsp_diagnostics_equal_a_full_check_through_dependencies_at_import_time() {
                 "from pkg import cache, clock\nimport helpers\n",
             )],
         )
-        .present(&[("helpers.py", "IMP301"), ("pkg/cache.py", "IMP302")]),
+        .present(&[("helpers.py", "IMP302"), ("pkg/cache.py", "IMP302")]),
         Step::new(
             "it no longer does",
             vec![save("pkg/__init__.py", "from pkg import cache, clock\n")],
         )
-        .absent(&[("helpers.py", "IMP301")]),
+        .absent(&[("helpers.py", "IMP302")]),
         Step::new(
             "the user's map names a dependency for the extra's module",
             vec![Action::Configure(format!(
@@ -16655,12 +17065,12 @@ fn lsp_diagnostics_equal_a_full_check_through_dependencies_at_import_time() {
                 "dynamic = [\"dependencies\"]",
             ))],
         )
-        .absent(&[("pkg/cache.py", "IMP302"), ("pkg/clock.py", "IMP301")]),
+        .absent(&[("pkg/cache.py", "IMP302"), ("pkg/clock.py", "IMP302")]),
         Step::new(
             "they are listed again",
             vec![Action::Configure(DEPENDENCIES_CONFIG.to_owned())],
         )
-        .present(&[("pkg/cache.py", "IMP302"), ("pkg/clock.py", "IMP301")]),
+        .present(&[("pkg/cache.py", "IMP302"), ("pkg/clock.py", "IMP302")]),
         Step::new(
             "a package module imports test code",
             vec![save("pkg/clock.py", "import tests.factories\n")],
@@ -16684,6 +17094,19 @@ fn lsp_diagnostics_equal_a_full_check_through_dependencies_at_import_time() {
         Step::new(
             "the setup script is deleted",
             vec![Action::Delete("setup.py")],
+        )
+        .present(&[("pkg/clock.py", "IMP104")]),
+        Step::new(
+            "the package switches every import to a lazy one",
+            vec![save(
+                "pkg/__init__.py",
+                "import sys\n\nsys.set_lazy_imports(\"all\")\nfrom pkg import cache, clock\n",
+            )],
+        )
+        .present(&[("pkg/clock.py", "IMP104")]),
+        Step::new(
+            "the switch goes",
+            vec![save("pkg/__init__.py", "from pkg import cache, clock\n")],
         )
         .present(&[("pkg/clock.py", "IMP104")]),
     ];

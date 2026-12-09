@@ -1,18 +1,19 @@
-//! `IMP301` and `IMP302`: a distribution the project declares only for development, and one it
-//! declares only in extras, loaded while a base module (a top-level package, or a module a
-//! script entry point names) loads. Each import is reported where it is written, with the chain
-//! of imports from the module whose load runs it. What loading a
-//! module loads comes from `heki_effect::imports` ([`ImportGraph::loaded_from`]), and which
-//! distributions provide a module and how the project declares them from
-//! [`Distributions::declared_only`].
+//! `IMP302`: a distribution the project declares only in extras, loaded while a base module (a
+//! top-level package, or a module a script entry point names) loads. Each import is reported
+//! where it is written, with the chain of imports from the module whose load runs it. What
+//! loading a module loads comes from `heki_effect::imports` ([`ImportGraph::loaded_from`]), and
+//! which distributions provide a module and how the project declares them from
+//! [`Distributions::declared_only`]. The rule reports heuristic while "Not installed otherwise"
+//! ([`premises::of_rule`]) is open: heki reads no lock file, so it knows only the part of what
+//! installing the dependencies installs that the catalog lists.
 
 use super::{chosen_cut, cut_help, hop_text, when_text};
-use crate::{CheckContext, ProjectLayout, RuleSelection};
-use heki_diagnostics::Diagnostic;
+use crate::{CheckContext, ProjectLayout, RuleSelection, premises};
+use heki_diagnostics::{Certainty, Diagnostic, OpenRecord};
 use heki_effect::ProjectIndex;
 use heki_effect::code_kind::{CodeKind, names_import_package};
 use heki_effect::imports::{
-    DeclaredOnly, Distributions, ImportGraph, ImportHop, ModuleRef, Only, Timing,
+    DeclaredOnly, Distributions, ImportGraph, ImportHop, ModuleRef, Timing,
 };
 use heki_effect::resolver::ProjectDecls;
 use heki_env::HekiConfig;
@@ -21,40 +22,9 @@ use rustc_hash::FxHashMap;
 use std::cell::{OnceCell, RefCell};
 use std::path::PathBuf;
 
-/// The two rules, and what each judges.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum Rule {
-    /// `IMP301`: distributions declared only for development.
-    Development,
-    /// `IMP302`: distributions declared only in extras.
-    Extras,
-}
+const CODE: &str = "IMP302";
 
-impl Rule {
-    /// The rules `selection` runs.
-    fn selected(selection: &RuleSelection) -> Vec<Self> {
-        ([Self::Development, Self::Extras].into_iter())
-            .filter(|r| selection.is_enabled(r.code()))
-            .collect()
-    }
-
-    fn code(self) -> &'static str {
-        match self {
-            Self::Development => "IMP301",
-            Self::Extras => "IMP302",
-        }
-    }
-
-    fn only(self) -> Only {
-        match self {
-            Self::Development => Only::Development,
-            Self::Extras => Only::Extras,
-        }
-    }
-}
-
-/// One import of a distribution declared only for development or only in extras, and the
-/// module whose load runs it.
+/// One import of a distribution declared only in extras, and the module whose load runs it.
 struct Finding {
     /// The module of the import, and the import's index among its sites.
     module: u32,
@@ -69,7 +39,7 @@ struct Finding {
 }
 
 /// The kind of code of each project module of a graph, decided on first use: only a project
-/// importing a distribution the rules judge needs them.
+/// importing a distribution the rule judges needs them.
 struct Kinds<'k> {
     of: &'k dyn Fn(u32) -> CodeKind,
     count: u32,
@@ -92,16 +62,16 @@ impl<'k> Kinds<'k> {
     }
 }
 
-/// The imports of `rule` in `graph`: each import that runs whenever its module loads, whose
-/// failure leaves the module unannounced ([`heki_effect::imports::ImportSite::fails_unannounced`]), of a module
-/// outside the project whose distributions `declared` says are declared only as `rule` judges;
-/// reported once the load of a base module ([`starts`]) runs the import. Development code stops the walk: an installed package does not
-/// have it, so its imports never run there (`IMP104` reports the import of it).
+/// The imports in `graph` the rule judges: each import that runs whenever its module loads,
+/// whose failure leaves the module unannounced
+/// ([`heki_effect::imports::ImportSite::fails_unannounced`]), of a module outside the project
+/// whose distributions `declared` says are declared only in extras, reported once the load of a
+/// base module ([`starts`]) runs the import. Development code stops the walk: an installed
+/// package does not have it, so its imports never run there (`IMP104` reports the import of it).
 fn findings(
     graph: &ImportGraph<'_>,
     config: &HekiConfig,
     declared: &Distributions<'_>,
-    rule: Rule,
     kinds: &Kinds<'_>,
 ) -> Vec<Finding> {
     // Per module outside the project, how its distributions are declared.
@@ -118,7 +88,7 @@ fn findings(
             let found = only
                 .entry(e)
                 .or_insert_with(|| declared.declared_only(graph.name(e)));
-            if found.as_ref().is_some_and(|d| d.only == rule.only()) {
+            if found.is_some() {
                 judged.push((m, j, e));
             }
         }
@@ -167,7 +137,7 @@ fn enters(kinds: &[CodeKind]) -> impl Fn(u32) -> bool + '_ {
     |m| kinds[m as usize] != CodeKind::Development
 }
 
-/// The base modules, whose load both rules judge, ascending: what `import` of the installed
+/// The base modules, whose load the rule judges, ascending: what `import` of the installed
 /// package or one of its commands loads first. These are the top-level package modules and the
 /// modules the script entry points name ([`heki_env::EntryPoint::is_script`]), with the packages holding
 /// them, which load first. A plugin entry point's module, and a top-level module a plugin entry
@@ -194,12 +164,10 @@ fn starts(graph: &ImportGraph<'_>, config: &HekiConfig, kinds: &[CodeKind]) -> V
     out
 }
 
-/// `IMP301` and `IMP302`: the imports of distributions declared only for development, and of
-/// distributions declared only in extras, that a base module's load runs, in the checked
-/// modules.
-pub(crate) fn imp301_imp302(cx: &CheckContext<'_>, out: &mut Vec<Diagnostic>) {
-    let rules = Rule::selected(cx.selection);
-    if rules.is_empty() || cx.units.is_empty() {
+/// `IMP302`: the imports of distributions declared only in extras that a base module's load
+/// runs, in the checked modules.
+pub(crate) fn imp302(cx: &CheckContext<'_>, out: &mut Vec<Diagnostic>) {
+    if !cx.selection.is_enabled(CODE) || cx.units.is_empty() {
         return;
     }
     let graph = super::project_graph(cx);
@@ -208,19 +176,17 @@ pub(crate) fn imp301_imp302(cx: &CheckContext<'_>, out: &mut Vec<Diagnostic>) {
     };
     let kind = |m: u32| cx.code_kind(graph.path(m), graph.name(ModuleRef::Project(m)));
     let kinds = Kinds::new(&graph, &kind);
-    for rule in rules {
-        let found = findings(&graph, cx.config, &declared, rule, &kinds);
-        if found.is_empty() {
-            continue;
-        }
-        let judged = Judged {
-            starts: starts(&graph, cx.config, kinds.all()),
-            kinds: kinds.all(),
-            cuts: RefCell::default(),
-        };
-        for finding in found {
-            report(cx, &graph, rule, &judged, &finding, out);
-        }
+    let found = findings(&graph, cx.config, &declared, &kinds);
+    if found.is_empty() {
+        return;
+    }
+    let judged = Judged {
+        starts: starts(&graph, cx.config, kinds.all()),
+        kinds: kinds.all(),
+        cuts: RefCell::default(),
+    };
+    for finding in found {
+        report(cx, &graph, &judged, &finding, out);
     }
 }
 
@@ -273,8 +239,8 @@ fn listed(names: &[&str]) -> String {
     }
 }
 
-/// How the report says where the project declares the distributions of `declared`: "`pytest`,
-/// which provides it, only in the development group `test`".
+/// How the report says where the project declares the distributions of `declared`: "`redis`,
+/// which provides it, only in the extra `redis`".
 fn declared_text(declared: &DeclaredOnly) -> String {
     let names: Vec<&str> = (declared.distributions.iter())
         .map(|(d, _)| d.as_str())
@@ -289,11 +255,10 @@ fn declared_text(declared: &DeclaredOnly) -> String {
     } else {
         "which may provide it"
     };
-    let place = match (declared.only, places.len()) {
-        (Only::Development, 1) => "the development group",
-        (Only::Development, _) => "the development groups",
-        (Only::Extras, 1) => "the extra",
-        (Only::Extras, _) => "the extras",
+    let place = if places.len() == 1 {
+        "the extra"
+    } else {
+        "the extras"
     };
     format!(
         "{}, {provides}, only in {place} {}",
@@ -307,7 +272,6 @@ fn declared_text(declared: &DeclaredOnly) -> String {
 fn report(
     cx: &CheckContext<'_>,
     graph: &ImportGraph<'_>,
-    rule: Rule,
     judged: &Judged<'_>,
     finding: &Finding,
     out: &mut Vec<Diagnostic>,
@@ -339,20 +303,11 @@ fn report(
     message.push_str(&format!(
         ", and the project declares {declared}: `import {start}` needs {needs}"
     ));
-    let help = match rule {
-        Rule::Development => format!(
-            "declare {} in `[project] dependencies`, import `{imported}` only inside the \
-                 functions that use it, or give it a fallback under `except \
-                 ModuleNotFoundError:`",
-            listed(&names)
-        ),
-        Rule::Extras => format!(
-            "import `{imported}` only inside the functions that use it, where a handler of \
-                 its `ImportError` can name the extra to install, or declare {} in `[project] \
-                 dependencies`",
-            listed(&names)
-        ),
-    };
+    let help = format!(
+        "import `{imported}` only inside the functions that use it, where a handler of its \
+         `ImportError` can name the extra to install, or declare {} in `[project] dependencies`",
+        listed(&names)
+    );
     let cut = (judged.cuts.borrow_mut().entry(finding.module))
         .or_insert_with(|| cut(cx, graph, judged, finding))
         .clone();
@@ -371,7 +326,7 @@ fn report(
         .collect();
     if let Some(d) = cx.emit(
         out,
-        rule.code(),
+        CODE,
         unit,
         site.span,
         &site.qualname,
@@ -381,11 +336,16 @@ fn report(
         &[],
     ) {
         d.related = related;
+        let tier = premises::tier(CODE, false);
+        d.certainty = tier.at_most(d.certainty);
+        if cx.open_premises && tier == Certainty::Heuristic {
+            d.open_records = vec![OpenRecord::from(premises::NO_LOCK.open_at(None, None))];
+        }
     }
 }
 
-/// The files `IMP301` and `IMP302`, as `selection` selects them, report in: the file of each
-/// import they report. A change to which these are, or to any file's imports, changes the
+/// The files `IMP302`, when `selection` selects it, reports in: the file of each import it
+/// reports. A change to which these are, or to any file's imports, changes the
 /// reports of the files before and after it (the language server re-checks them).
 pub fn dependency_report_files(
     selection: &RuleSelection,
@@ -395,18 +355,19 @@ pub fn dependency_report_files(
     index: &ProjectIndex,
     decls: &ProjectDecls,
 ) -> Vec<PathBuf> {
-    let rules = Rule::selected(selection);
-    if rules.is_empty() {
+    if !selection.is_enabled(CODE) {
         return Vec::new();
     }
     let graph = ImportGraph::build(index.files.values(), decls);
     let Some(declared) = Distributions::of(config, kb, graph.loose_names()) else {
         return Vec::new();
     };
-    let kind = |m: u32| layout.code_kind(graph.path(m), graph.name(ModuleRef::Project(m)), config);
+    let kind = |m: u32| {
+        let module = graph.name(ModuleRef::Project(m));
+        layout.code_kind(graph.path(m), module, config, decls)
+    };
     let kinds = Kinds::new(&graph, &kind);
-    let mut files: Vec<PathBuf> = (rules.into_iter())
-        .flat_map(|rule| findings(&graph, config, &declared, rule, &kinds))
+    let mut files: Vec<PathBuf> = (findings(&graph, config, &declared, &kinds).into_iter())
         .map(|finding| graph.path(finding.module).to_path_buf())
         .collect();
     files.sort();

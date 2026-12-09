@@ -119,6 +119,10 @@ Code actions edit the version of the document their diagnostics were computed on
 - A configuration `heki check` rejects (an unknown rule, a contract target that is not
   `Class.attr`, an invalid pattern) is logged as a warning, and the server analyzes nothing until
   it is fixed.
+- An edit can make an option name what the project no longer holds (a `lambda-parameters`
+  pattern whose classes are gone). `heki check` then fails with the error and reports nothing,
+  and so does the server: it logs the error as a warning, and the folder shows no diagnostics
+  until an edit makes the checks pass again.
 
 One difference is deliberate. When more than ten `async def` boundaries reach the same blocking
 call, `heki check` reports them once, with a count. The server groups them per file, so the file
@@ -165,7 +169,7 @@ On a save, the edit reaches other files only through what it changes:
 | a function's own in-place changes, attribute rebindings, or calls, while its effects stay the same | the files with `MUT108` / `MUT110` / `MUT120` reports above it: a report's call chain ends at the first function whose body makes the change |
 | the position of a call site, also when its bytes stay where they were | the files whose call chains show that call site |
 | the position of a method's own change of a container | the files whose `MUT113` reports show it |
-| the position of an import | the files whose `import-boundaries` chains, `IMP101` cycles, or `IMP102`, `IMP301`, or `IMP302` chains show it |
+| the position of an import | the files whose `import-boundaries` chains, `IMP101` cycles, or `IMP102` or `IMP302` chains show it |
 
 Contracts reach further when a function changes its calls:
 
@@ -177,7 +181,7 @@ Contracts reach further when a function changes its calls:
 | an `import-boundaries` contract with `reach`, when a file's imports change | every module the contract judges | an importer's report follows the imports of every module its walk reaches, and the walks share one budget |
 | `IMP101` selected, when a file's imports change | the files reporting a cycle before and after the change | which modules import each other, and which import closes a group's cycle, depend on the imports of every module |
 | `IMP102` selected, when a file's imports, or what its body binds and runs between them, change | the files reporting a failing import before and after the change | which import fails, and for which modules imported first, depends on the imports and the order of the module bodies of every module of the cycle |
-| `IMP301` or `IMP302` selected, when a file's imports change | the files reporting an import of such a distribution before and after the change | whether a base module loads the import depends on the imports of every module on the way |
+| `IMP302` selected, when a file's imports change | the files reporting an import of a distribution declared only in extras before and after the change | whether a base module loads the import depends on the imports of every module on the way |
 
 Edits that change none of these, such as most comments, stop at the edited file.
 
@@ -223,7 +227,9 @@ $ heki check --watch
   root `__init__.py` appearing or disappearing: module names below a source root, or relative imports that climb to the root,
   change with the module layout. The server does the same.
 - What fails once the watch runs (a configuration that no longer parses, a watched path that
-  disappears) is reported, and the watch goes on until it is fixed.
+  disappears) is reported, and the watch goes on until it is fixed. A check that fails on an
+  option an edit made name nothing (a `lambda-parameters` pattern whose classes are gone) prints
+  the error alone, as `heki check` does, until an edit makes the checks pass again.
 - A file counts as changed when its size, its modification time, or (on Unix) its inode or
   status-change time changes, so a replacement that keeps the modification time is seen too. A
   file stamped within the last two seconds is also compared by content, for file systems whose

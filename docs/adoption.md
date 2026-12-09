@@ -1,24 +1,27 @@
 # Adopting heki in a Code Base
 
-An existing code base usually has findings you cannot fix at once. The
-[starter recipes](#starter-recipes) below are the common setups as blocks to copy. The rest of
-this page shows how to adopt heki step by step:
+An existing code base usually has findings you cannot fix at once. Two commands, run in the
+project root, set heki up for it
+([Set up a repository](getting-started.md#set-up-a-repository-heki-init)):
 
-1. Record today's findings in a [Ratchet baseline](#ratchet-baselines), so heki fails only on
-   new ones.
-2. Run it in [pre-commit](#pre-commit) and [continuous integration](#continuous-integration).
-3. [Roll out more rules](#rolling-out-rules): contracts for your shared state, and the opt-in
+1. `uvx heki check` runs the default rules, with no configuration.
+2. `uvx heki init --contracts high` writes `heki.toml` with the walls the code already keeps that
+   are ready to turn on, and a [Ratchet baseline](#ratchet-baselines) of today's findings, so that
+   heki fails only on new ones.
+
+Look over `heki.toml` before you commit it. Each wall is a decision once you keep it, and a change
+that breaks one fails the run. The [starter recipes](#starter-recipes) below are the common setups
+as blocks to copy. The rest of this page goes further:
+
+1. Run heki in [pre-commit](#pre-commit) and [continuous integration](#continuous-integration).
+2. [Roll out more rules](#rolling-out-rules): contracts for your shared state, and the opt-in
    rules where they matter.
-4. For a library, save [effect snapshots](#effect-snapshots-mut103) of its public functions.
-
-`heki init` does the first step in one command, and writes `heki.toml` with the
-contract candidates of `heki recommend` commented out: see
-[Set up a repository](getting-started.md#set-up-a-repository-heki-init).
+3. For a library, save [effect snapshots](#effect-snapshots-mut103) of its public functions.
 
 To have a coding agent do this, ask it to adopt heki: the [Agent Skill](coding-agents.md#agent-skill-experimental)
-carries a playbook that proposes the first one or two contracts, writes `heki.toml` with a
-`CODEOWNERS` line, the baseline, the hook and the CI job, and runs the whole project before it
-finishes.
+carries a playbook that runs the two commands, shows you the walls `heki init` would enable before
+it writes them, adds a `CODEOWNERS` line, the hook and the CI job, and runs the whole project
+before it finishes.
 
 ## Starter recipes
 
@@ -28,18 +31,15 @@ package.
 
 ### Add heki to an existing project in one pull request
 
-Record today's findings, so that only new ones fail, and commit `heki-baseline.toml` with the
-configuration, the hook, and the CI step:
+Run the default rules, then let `heki init` write the configuration with the walls the code keeps
+and a baseline of today's findings:
 
 ```console
-$ uvx heki==0.26.0 check --baseline heki-baseline.toml --update-baseline
+$ uvx heki==0.26.0 check
+$ uvx heki==0.26.0 init --contracts high
 ```
 
-```toml
-# pyproject.toml
-[tool.heki]
-baseline = "heki-baseline.toml"
-```
+Look over `heki.toml`, then commit the files `heki init` wrote with the hook and the CI step:
 
 ```yaml
 # .pre-commit-config.yaml
@@ -56,7 +56,8 @@ repos:
 ```
 
 The hook shows the reports in and through the staged files, and every regression of the
-baseline. The CI step checks the whole project. Both fail on new exact errors.
+baseline. The CI step checks the whole project. Both fail on new exact errors and on a change
+that breaks a wall `heki init` enabled.
 
 ### An async web or database service
 
@@ -143,8 +144,9 @@ assigns to `get_settings().debug` or appends to `get_settings().hosts` as `MUT20
 
 ### Walls for a team or a coding agent
 
-Declare the architecture as contracts, make their reports fail the run with `fail = true`, and give
-the file an owner, so that a wall moves only in a reviewed change:
+The walls the code already keeps come from `heki init --contracts high`. Declare the rest of the
+architecture as contracts, make their reports fail the run with `fail = true`, and give the file an
+owner, so that a wall moves only in a reviewed change:
 
 ```toml
 # heki.toml
@@ -186,16 +188,20 @@ fail = true
 - `fail = true` makes the reports of that contract fail the run and leaves every other warning
   and heuristic report advisory. `fail-on = "warning"` would fail on all of them, which a project
   that wants that can still set. Record today's findings in the baseline first
-  (`uvx heki==0.26.0 check --update-baseline`), so that only new ones fail.
+  (`uvx heki==0.26.0 check --update-baseline`), so that only new ones fail. A baseline refuses
+  new findings once it exists, so delete the one `heki init` wrote, if any, before you record it
+  again.
 - The `message` is the help of every report of the contract: write it as an instruction.
 - A baseline does not stop a new `# heki: ignore[...]`, `# noqa`, or `# type: ignore` from hiding
   a report. The `lint.inline-suppressions` table makes a new suppression comment fail the run, a
   linter's, a type checker's, or coverage's as well as heki's, except where its `allow` tables
   allow it ([Denying inline suppressions](configuration.md#denying-inline-suppressions)). The
   baseline records the comments the code has today, by their text and scope, so a comment that
-  takes the place of a recorded one with the same text in the same function passes. To catch
-  what such a comment hides, compare the `--report-suppressed` files of the pull request and its
-  base ([Auditing inline suppressions](#auditing-inline-suppressions)). `CODEOWNERS` covers the
+  takes the place of a recorded one with the same text in the same function passes. The
+  `--report-suppressed` files of the pull request and its base show the heki reports such a
+  comment hides ([Auditing inline suppressions](#auditing-inline-suppressions)). What a linter's
+  or a type checker's comment hides is no heki report, so review such a comment that moved in the
+  diff. `CODEOWNERS` covers the
   contract and baseline files, and so the comments the walls allow.
 - For Claude Code, add the [Stop hook](coding-agents.md#a-stop-hook-for-claude-code): it runs
   `heki check`, with the baseline `heki.toml` names, when the agent is about to end its turn,
@@ -235,10 +241,11 @@ $ uvx heki==0.26.0 check --update-baseline   # record the calls that exist today
   instead.
 - `fail = true` makes a new call fail the run. Contract reports are heuristic and do not fail it
   otherwise.
-- The baseline records each function that calls a target today. A new call fails `heki check`, also
-  one more call in a function the baseline holds. Removing an old call passes, and the next
-  `--update-baseline` shrinks the entry. Set [`baseline-exact`](#exact-baselines) to make that
-  update required.
+- The baseline records each function that calls a target today. A baseline refuses new findings
+  once it exists, so delete the one `heki init` wrote, if any, before you record it again. A new
+  call fails `heki check`, also one more call in a function the baseline holds. Removing an old
+  call passes, and the next `--update-baseline` shrinks the entry. Set
+  [`baseline-exact`](#exact-baselines) to make that update required.
 - A call in a module body counts. A function handed on without a call (`{"user": fetch_user}`)
   counts only with `references = "calls"`.
 
@@ -254,7 +261,8 @@ $ heki check --baseline heki-baseline.toml                     # fail on regress
 Set `baseline = "heki-baseline.toml"` in the [configuration](configuration.md#top-level-settings)
 to use it without the flag, also in `--watch` and the language server. A run without regressions
 counts the reports the baseline holds back: its first line, which says what the run checked,
-ends with `no reports besides the 3 recorded in heki-baseline.toml.`
+ends with `no reports besides the 3 recorded in heki-baseline.toml.` `heki check --no-baseline`
+leaves every baseline out and shows those reports too.
 
 Entries are keyed by file, function, rule, and target, not by line number, so unrelated edits and
 reformatting do not break the baseline ([import cycle groups](#import-cycle-groups) are keyed by
@@ -618,8 +626,8 @@ pre-commit passes only the files a commit leaves in place, so a commit that dele
 file, a stub, or a module does not run the hook for it: the whole-project run in continuous
 integration covers it.
 
-Use `--touched` while editing and in the hook, and run the whole project, with the baseline, before
-finishing a change and in continuous integration. A local hook may also pass the files as paths
+Use `--touched` in the hook, and run the whole project, with the baseline, before finishing a
+change and in continuous integration. A local hook may also pass the files as paths
 (`entry: heki check`): a file given to `heki check` is checked in its project, as with `--touched`.
 With `--fix`, the hook rewrites only the staged Python files: the fix of a shown report in another
 file is left, and the run says how many were.
@@ -809,7 +817,7 @@ With SARIF:
   the object it is about.
 
 For custom tooling, `--output-format json` gives every field: see
-[Coding Agents](coding-agents.md#after-an-edit-heki-check).
+[Coding Agents](coding-agents.md#before-finishing-heki-check).
 
 ### Auditing inline suppressions
 
@@ -820,7 +828,9 @@ makes each such comment a report of its own, for a project that keeps every exce
 baseline. Its table form, with `deny`, makes a new suppression comment fail the run, other tools'
 comments included, where no `allow` table allows it. A baseline that records the comments keeps
 one entry per text and scope, so a comment that replaces a recorded one with the same text in the
-same function, on another call, does not fail: the reports the comments hide tell it.
+same function, on another call, does not fail: the heki reports the comments hide tell it. What
+another tool's comment hides is that tool's report, which no heki file lists, so such a comment
+that moved shows only in the diff.
 `--report-suppressed <PATH>` writes the reports that inline suppressions hid to a JSON file, next
 to any `--output-format`:
 
@@ -958,7 +968,7 @@ or where the code is named. The old codes and names are not kept.
 - Write `EFF101` for `EFF111` (`async-possibly-blocking-call`) and `EFF103` for `EFF113`
   (`loop-possible-db-query`) in `select`, `extend-select`, `ignore`, `per-file-ignores`,
   `severity`, and suppression comments. In the configuration the old codes are unknown rules
-  (exit code 2). A comment naming one suppresses nothing.
+  (exit code 2), and the error names the code to write. A comment naming one suppresses nothing.
 - A baseline entry with `rule_code = "EFF111"` or `"EFF113"` no longer matches: its reports count
   as regressions. Change the code to `"EFF101"` or `"EFF103"` (adding up the counts of two entries
   that then have the same file, function, and target), or record the baseline anew.
@@ -974,6 +984,30 @@ or where the code is named. The old codes and names are not kept.
 - An exact `EFF101` or `EFF103` report is keyed by the last call of the shortest call chain, as a
   heuristic one is, in a file of version 3. A file of version 2 keeps the call the report names,
   so its entries still match, and `--update-baseline` rewrites them with the new key.
+
+### From heki 0.26 and earlier
+
+`IMP301` (`development-dependency-at-import-time`) was removed. ty's `missing-direct-dependency`
+rule reports package code that imports a distribution the project declares only in a dependency
+group, and imports of any other distribution the project does not declare as a direct
+dependency. It is a preview rule, off by default, that reads the project's dependencies from uv:
+set `project-manager.project = "uv"` in ty's configuration and turn the rule on.
+
+```toml
+# pyproject.toml
+[tool.ty.project-manager]
+project = "uv"
+
+[tool.ty.rules]
+missing-direct-dependency = "error"
+```
+
+- Remove `IMP301` and its name from `select`, `extend-select`, `ignore`, `per-file-ignores`, and
+  `severity`: in the configuration they are unknown rules (exit code 2), and the error names the ty
+  rule. A suppression comment naming `IMP301` suppresses nothing.
+- A baseline entry with `rule_code = "IMP301"` matches no report, and each run notes that it can
+  shrink. `heki baseline upgrade` removes it ([After upgrading heki](#after-upgrading-heki)).
+- `IMP302` still reports a distribution declared only in extras, which ty accepts.
 
 ## Effect snapshots (`MUT103`)
 

@@ -19,10 +19,10 @@
 //!   whose fixes `--fix` and `--diff` leave out: their reports are still shown.
 
 use crate::inline_policy::InlinePolicy;
-use crate::{Activation, CORE_RULES, Certainty, RuleMeta, find_rule};
+use crate::{Activation, CORE_RULES, Certainty, RuleMeta, find_rule, removed_rule};
 use heki_diagnostics::Diagnostic;
 use heki_env::glob::FileSelector;
-use heki_env::{Docs, Explain, LintConfig, Problem, Setting};
+use heki_env::{Docs, Explain, HekiConfig, LintConfig, Problem, Setting};
 use std::collections::BTreeSet;
 use thiserror::Error;
 
@@ -94,8 +94,32 @@ impl Explain for SelectionError {
 
 /// `problem` about `selector`, a word that names no rule, with the rules it might have meant;
 /// `prefixes`: whether a prefix (`EFF`, `ALL`) would do. A selector with digits is a misspelled
-/// code, so only codes are offered for it.
+/// code, so only codes are offered for it. A rule heki removed gets what became of it instead.
 pub fn unknown_rule(problem: Problem, selector: &str, prefixes: bool) -> Problem {
+    let (help, candidates) = match removed_rule(selector.trim()) {
+        Some(removed) => (
+            Some(removed.note()),
+            removed.now().into_iter().map(str::to_owned).collect(),
+        ),
+        None => nearest_rules(selector, prefixes),
+    };
+    let mut problem = problem;
+    if let Some(help) = help {
+        problem = problem.help(help);
+    }
+    let what = if prefixes {
+        "a selector is a rule code (`EFF101`), a rule name (`async-blocking-call`), or a code prefix (`EFF`, `ALL`)"
+    } else {
+        "a rule is named by its code (`EFF101`) or its name (`async-blocking-call`)"
+    };
+    problem.candidates = candidates;
+    problem
+        .help(what)
+        .help("`heki rule --all` lists every rule, with its code and name")
+}
+
+/// The "did you mean" line for `selector` and the rules it names, the closest first.
+fn nearest_rules(selector: &str, prefixes: bool) -> (Option<String>, Vec<String>) {
     let code_like = selector.chars().any(|c| c.is_ascii_digit());
     let families: BTreeSet<&str> = CORE_RULES
         .iter()
@@ -124,23 +148,14 @@ pub fn unknown_rule(problem: Problem, selector: &str, prefixes: bool) -> Problem
             candidates.push(code.to_owned());
         }
     }
-    let mut problem = problem;
-    if let Some(first) = candidates.first() {
+    let help = candidates.first().map(|first| {
         let named = find_rule(first).map_or_else(
             || format!("`{first}`"),
             |r| format!("`{}` ({})", r.code, r.slug),
         );
-        problem = problem.help(format!("did you mean {named}?"));
-    }
-    let what = if prefixes {
-        "a selector is a rule code (`EFF101`), a rule name (`async-blocking-call`), or a code prefix (`EFF`, `ALL`)"
-    } else {
-        "a rule is named by its code (`EFF101`) or its name (`async-blocking-call`)"
-    };
-    problem.candidates = candidates;
-    problem
-        .help(what)
-        .help("`heki rule --all` lists every rule, with its code and name")
+        format!("did you mean {named}?")
+    });
+    (help, candidates)
 }
 
 /// The selection options of the command line, over the configuration (`--select`,
@@ -508,16 +523,32 @@ impl RuleSelection {
     }
 }
 
+/// Whether a run ends with the lines that point past what it shows ([`heuristic_hint`],
+/// [`RECOMMEND_HINT`]): when nobody has set heki up in the project, which has no heki
+/// configuration (`cfg` is [`HekiConfig::configured`] when it has one) and is run without a
+/// `baseline`. Once the maintainers have configured heki, what a run shows is their choice, and
+/// `heki recommend` counts what it leaves out.
+pub fn shows_next_steps(cfg: &HekiConfig, baseline: bool) -> bool {
+    !cfg.configured && !baseline
+}
+
 /// The line a text output ends with when a run withholds heuristic reports of the rules that ran
-/// (`lint.heuristic` is off): how many, as output would show them, and how to see them (as Ruff
-/// says how to apply the fixes it holds back). Nothing withheld, no line: the heuristic rules that
-/// are off alone are no report the run held back.
-pub fn heuristic_hint(withheld: &crate::FoldedCount) -> Option<String> {
+/// (`lint.heuristic` is off): how many, as output would show them, and the option that lists them,
+/// named as a description, not as a command: a first run would take a command for its next step,
+/// while a report whose premises heki could not establish may be wrong about the code. Nothing
+/// withheld, no line: the heuristic
+/// rules that are off alone are no report the run held back. Only a run [`shows_next_steps`] of
+/// the project configured by `cfg`, run with a `baseline` or without, has it.
+pub fn heuristic_hint(
+    withheld: &crate::FoldedCount,
+    cfg: &HekiConfig,
+    baseline: bool,
+) -> Option<String> {
     let reports: usize = withheld.by_rule().values().sum();
-    (reports > 0).then(|| {
+    (reports > 0 && shows_next_steps(cfg, baseline)).then(|| {
         format!(
-            "Not shown: {reports} heuristic report(s), which may be wrong about the code. Add \
-             `--heuristic` to see them."
+            "Not shown: {reports} heuristic report(s), which may be wrong about the code \
+             (`--heuristic` lists them)."
         )
     })
 }
@@ -590,8 +621,8 @@ pub fn not_failing_note(count: usize, which: &str) -> String {
     )
 }
 
-/// The line a text run ends with when it shows nothing on a whole project without contracts: what
-/// to do next is `heki recommend`'s question.
+/// The line a text run ends with when it shows nothing on a whole project that [`shows_next_steps`]:
+/// what to do next is `heki recommend`'s question.
 pub const RECOMMEND_HINT: &str = "Next: `heki recommend` lists the rules worth turning on here \
     and the parameter types the code already keeps.";
 
@@ -754,7 +785,14 @@ mod tests {
 
     #[test]
     fn nothing_withheld_is_no_line() {
-        assert_eq!(heuristic_hint(&crate::FoldedCount::default()), None);
+        assert_eq!(
+            heuristic_hint(
+                &crate::FoldedCount::default(),
+                &HekiConfig::default(),
+                false
+            ),
+            None
+        );
     }
 
     #[test]

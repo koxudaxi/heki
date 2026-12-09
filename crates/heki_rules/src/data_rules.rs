@@ -72,6 +72,9 @@ pub(crate) fn data101(
             }
         }
         let shape = &sizes.ix.shape;
+        let types: std::cell::OnceCell<FxHashMap<VarId, Val>> = std::cell::OnceCell::new();
+        let types = || types.get_or_init(|| tcx.infer(f));
+        let drops = |inst: &Inst| tcx.drops_items_of(types(), inst);
         let mut hits: Vec<Hit<'_>> = Vec::new();
         for (lc, lp) in accumulating_loops(f)
             .into_iter()
@@ -89,7 +92,7 @@ pub(crate) fn data101(
                 };
                 let inst = defs.get(&call_var)?;
                 let call = CallInst::of_or_subscript(&inst.kind)?;
-                if !combines(shape, &defs, &call, lc.phi_var) {
+                if !combines(shape, &defs, &call, lc.phi_var, &drops) {
                     return None;
                 }
                 let fn_sites = sites.of(&key.qualname);
@@ -121,7 +124,7 @@ pub(crate) fn data101(
             continue;
         }
         let origins = item_origins.get_or_init(|| ItemOrigins::new(unit.input.ir));
-        let verdicts = established_updates(cx, unit, &tcx, f, origins, &hits);
+        let verdicts = established_updates(cx, unit, (&tcx, types()), f, origins, &hits);
         for (hit, verdict) in hits.iter().zip(verdicts) {
             let established = verdict.exact;
             let Hit {
@@ -201,16 +204,15 @@ struct UpdateVerdict {
 fn established_updates(
     cx: &CheckContext<'_>,
     unit: &ModuleUnit<'_>,
-    tcx: &TypeCtx<'_>,
+    (tcx, types): (&TypeCtx<'_>, &FxHashMap<VarId, Val>),
     f: &IrFunction,
     origins: &ItemOrigins<'_>,
     hits: &[Hit<'_>],
 ) -> Vec<UpdateVerdict> {
-    let types = tcx.infer(f);
     let owner = "heki_rules::data_rules::established_updates";
     let budget = Budget::of_function(owner, f);
     let explaining = cx.open_premises.then(|| Budget::of_function(owner, f));
-    with_paths(tcx, f, &types, owner, |paths, ix| {
+    with_paths(tcx, f, types, owner, |paths, ix| {
         let decision = UpdateDecision {
             cx,
             unit,
@@ -218,7 +220,7 @@ fn established_updates(
             f,
             paths,
             ix,
-            types: &types,
+            types,
             origins,
         };
         hits.iter()
@@ -438,12 +440,15 @@ fn carries(shape: &FnShape<'_>, v: VarId, previous: VarId) -> bool {
 
 /// Whether `call` reads `previous` through what it combines: its receiver, its positional
 /// arguments, or a keyword argument other than the `out=` destination, followed back through the
-/// phis and the operands each instruction's result may hold ([`held_operands`]).
+/// phis and the operands each instruction's result may hold ([`held_operands`]). The previous
+/// value with some of its items removed by a catalogued call (`drops`: `np.delete(x, i)`) is
+/// not followed.
 fn combines(
     shape: &FnShape<'_>,
     defs: &FxHashMap<VarId, &Inst>,
     call: &CallInst<'_>,
     previous: VarId,
+    drops: &dyn Fn(&Inst) -> Option<VarId>,
 ) -> bool {
     let f = shape.f;
     let mut work: Vec<VarId> = call
@@ -466,6 +471,12 @@ fn combines(
             return true;
         }
         let next: Vec<VarId> = match (defs.get(&v), phis.get(&v)) {
+            // Items removed from the previous value (`np.delete(x, i)`): the loop replaces
+            // items of its value, it does not accumulate them, and there are no parts to
+            // collect and combine once.
+            (Some(def), _) if drops(def).is_some_and(|arr| shape.copy_root(arr) == previous) => {
+                Vec::new()
+            }
             (Some(def), _) => held_operands(&def.kind, &mut derivations),
             (None, Some(phi)) => phi.incoming.iter().map(|(_, x)| *x).collect(),
             (None, None) => Vec::new(),

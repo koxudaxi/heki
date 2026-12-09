@@ -3492,8 +3492,8 @@ const NONE_ARMS_MAX: usize = 8;
 /// `except` clause of its body ([`NaturalLoop::none_retries`]): with the head of each such arm
 /// counted as a catch, every iteration that completes passes one
 /// ([`Paths::on_every_iteration_passes_one_of`]). An arm is the branch of an `is None` (or the
-/// other one of an `is not None`) test of the result of a call the body makes, and a block only
-/// that branch enters. Only the arms the iterations need are kept. Empty when the arms do not
+/// other one of an `is not None`) test of the result of a call the body makes, or of awaiting
+/// it, and a block only that branch enters. Only the arms the iterations need are kept. Empty when the arms do not
 /// cover every iteration, or past [`NONE_ARMS_MAX`] of them.
 fn none_retries<'q, 'r, 's>(
     ix: &FnIndex<'_>,
@@ -3516,7 +3516,9 @@ where
             })
         )
     };
-    // The call making `v` in the body, through copies (`if (x := attempt()) is None:`).
+    // The call making `v` in the body, through copies (`if (x := attempt()) is None:`), or the
+    // `await` of one (`if (x := await attempt()) is None:`), which gives what the coroutine
+    // returns.
     let call_in_body = |v: VarId| {
         let copied = |&v: &VarId| match shape.defining(v) {
             Some((
@@ -3532,6 +3534,10 @@ where
             .take(NONE_ARMS_MAX)
             .last()?;
         let (b, i) = shape.defining(made)?;
+        let (b, i) = match i.kind {
+            InstKind::Await { value, .. } => shape.defining(shape.copy_root(value))?,
+            _ => (b, i),
+        };
         let call = matches!(i.kind, InstKind::Call { .. } | InstKind::MethodCall { .. });
         (call && shape.in_body(lp, b)).then_some(made)
     };

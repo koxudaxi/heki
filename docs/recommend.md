@@ -57,9 +57,9 @@ every exact group, and `--focus types --diff` prints them as a patch
   many, the exact ones by code, the experimental exact ones apart, and the number of heuristic
   ones, which `--all` names. `--all`, or a saved summary snapshot, also shows how to run
   `MUT103`.
-- **Rules the code already follows (contract candidates)**: the `write-owners`, `read-owners`, and `effect-boundaries`
-  contracts the code already keeps, as blocks: the candidates whose entries differ only in their
-  targets or scopes are one entry. Each block has its confidence, evidence, and the trial run of
+- **Rules the code already follows (contract candidates)**: the `write-owners`, `read-owners`,
+  `call-owners`, and `effect-boundaries` contracts the code already keeps, as blocks: the
+  candidates whose entries differ only in their targets or scopes are one entry. Each block has its confidence, evidence, and the trial run of
   its rules that verified it, and the class patterns tried for it ([below](#blocks-and-class-patterns)).
   The first 3 blocks of each kind are shown and declared, and the others counted. Then the
   sites heki cannot tie to a class that keep blocks at `unresolved = "ignore"`, each once with
@@ -89,10 +89,9 @@ every exact group, and `--focus types --diff` prints them as a patch
   so that only new ones fail. At the default `fail-on`, how many do not (warnings), which
   `fail-on = "warning"` would make fail it.
   When contract candidates are listed, a note says that they are invariants the code keeps today,
-  not architectural intent: adopt only the boundaries you intend to keep, give each an actionable
-  `message`, set `fail = true` on each kept table (unless `fail-on = "warning"` is set), and consider
-  a `CODEOWNERS`-protected `heki.toml`, with the legacy violations of a stricter wall in a Ratchet
-  baseline, not in an `allowed-*` list.
+  not architectural intent: adopt only the boundaries you intend to keep. It says that each table
+  sets a `message` and `fail = true`, and asks to consider a `CODEOWNERS`-protected `heki.toml`,
+  with the legacy violations of a stricter wall in a Ratchet baseline, not in an `allowed-*` list.
   When the paths given leave out Python files below the project root, the note names them: heki
   takes the files it analyzed as the whole project, so what it says about callers, readers, and
   writers holds for those files only. It counts up to 50 such files, among the first 10,000
@@ -122,15 +121,14 @@ with the same lines:
   reports the rules of "Rules to turn on" would add, by rule, with the
   `heki check --extend-select` command that shows them (the command under the rows). With a
   baseline the line gives the regressions among them, as the command shows only those.
-- **A rule the code already follows**: the contract block that, with `fail = true` on its table,
-  guards the most code an edit could cross it from (see
+- **A rule the code already follows**: the contract block that, failing the run with the
+  `fail = true` of its table, guards the most code an edit could cross it from (see
   [Coding Agents](coding-agents.md#architecture-rules-with-agents)). The line calls it a
-  contract and gives its name, and the block shows its table. Of the blocks
-  shown without `--all`, a high one before a medium one, then the one with the most other
-  modules reading its targets (`write-owners`), using their classes (`read-owners`), or calling
-  into its scopes (`effect-boundaries`), then the one with the fewest targets. With
-  `fail-on = "warning"`, its reports fail `heki check` without `fail = true`. Without a
-  candidate (when the block sets `src`, for one), there is no line.
+  contract and gives its name, and the block shows its table. Of the blocks shown without
+  `--all`, one ready to enable as it is (below) before the others, then the one with the most
+  other modules reading its targets (`write-owners`), using their classes (`read-owners`,
+  `call-owners`), or calling into its scopes (`effect-boundaries`), then the one with the fewest
+  targets. Without a candidate, there is no line.
 - **What heki cannot see into**: a source root the block adds, with its `src` key. Otherwise the part
   of "Code heki cannot see into" with the most calls among those something you can write removes:
   the calls of library names without a catalog entry (an `[[tool.heki.ecosystem]]` entry, for a
@@ -144,7 +142,8 @@ with the same lines:
 
 The lines come in the order above: what heki found in the code first, then what it cannot see.
 A source root the block adds is that last line, and it says to run `heki recommend` again with
-it, as it renames modules, so the other counts and the contract candidates change.
+it, as it renames modules, so the other counts change. The contract candidates and the counts of
+the block's rules are already those under it ([below](#which-contracts-the-block-declares)).
 
 ## Code heki cannot see into
 
@@ -236,6 +235,9 @@ other rules are listed with the reason they stay out:
 - slower code, and bugs that are rarely harmful, are worth reading but not worth failing a run
   for;
 - a bug rule whose harm is not assessed yet is listed "for review" and never enabled;
+- an exact rule that is opt-in for its share of real harm (`MUT101`) is listed "for review" too:
+  few of its exact reports, which fail a run once it is selected, were of real harm, and its
+  published measurement covers only its heuristic reports;
 - experimental rules are listed apart, under "Optional", and never enabled;
 - a rule the configuration ignores stays ignored;
 - `MUT103` compares with a summary snapshot you save with `heki snapshot --write`;
@@ -260,6 +262,17 @@ Candidates are drawn from what the code does, never from names:
 - Test code never defines an owner: an attribute a test function writes (or a private one it
   reads) other than through its own receiver gets no candidate, since that access would be a
   report of the contract.
+- `call-owners`: a method that changes its object, called only by functions of its class's module,
+  whose class is used in at least two modules. Such a method writes an attribute of its class
+  through its own receiver (`self.items.append(x)`) after the object is constructed. Special
+  methods, properties and other methods a decorator replaces, class methods, and static methods
+  are left out. A method no call heki resolves reaches (one only `getattr` or a table of handlers
+  runs) is not proposed. The candidates of one class allow the same callers: the smallest of
+  `module:Class.*` and `module:*` that covers every function calling one of them. A method calling
+  one through its own receiver (`self.add(x)` in a subclass) may be in any module: when one is
+  outside the class's module, the entry sets `own-receiver = "allow"`. A private method is not
+  such a method: the rule judges its calls where it is called, on whatever object, so its call
+  counts as one from its own module.
 - `effect-boundaries`: a module whose functions reach no blocking call, with
   `forbid = ["blocking"]`; a package whose every module qualifies is one scope, which names the
   package's own module and the modules below it (`["pkg:*", "pkg.*:*"]`), also when it has no
@@ -269,6 +282,26 @@ Candidates are drawn from what the code does, never from names:
   would back the wall. A boundary is proposed only around code an event loop runs: a scope none of
   whose functions is an `async def`, or runs on the thread of one, gets no candidate, and the
   output says how many modules were left out for that reason.
+- `effect-boundaries` with `forbid = ["reads-environment"]`: a module none of whose functions
+  reaches what the ecosystem catalog tags as a read of the environment (`os.environ`, `os.getenv`,
+  `sys.platform`, `importlib.import_module` of a module that is not the project's, see
+  [`reads-environment`](contracts/effects.md#effect-boundaries)), grouped into scopes as above, sync
+  code included. The scopes also name the body of each member module whose body reads nothing
+  (`app.core:<module>`, or `["pkg:<module>", "pkg.*:<module>"]` when every member's body is such).
+  These boundaries are proposed only when
+  some module of the program's code does read the environment, so that the wall keeps something
+  apart, and the output counts the functions that do: a wall over them would need a baseline, and
+  none is proposed.
+
+Each table the block writes sets `message`, the help of every report of the contract: what it
+keeps and how to make the change without crossing it, or to ask a maintainer to change it (an
+ownership table names the functions it allows: "only the functions of `app.store:*` change these
+attributes after their object is constructed: change them there, or ask a maintainer to change
+this contract"). It also sets `fail = true`, so that a report of the contract fails `heki check`
+whatever the rule's tier and the `fail-on` setting. A table of high confidence (below) is ready to
+enable as it is (`ready` in the JSON object), except a `write-owners` table that allows no writer
+after construction: it gathers every attribute no code changes today, public names other code may
+set by design among them, so review its targets first.
 
 No candidate is drawn from a module holding test code, as `relax-async-in-tests` finds it: a
 test file (Django's `tests.py` and the files the project's pytest `python_files` setting names
@@ -279,73 +312,108 @@ is one drawn from a module whose name, taken from its path, has a character a pa
 spell literally: a `:`, or glob syntax (`routes/[id].py`).
 
 What the configuration already declares is not proposed: an attribute a `write-owners` or
-`read-owners` target names, and a module an effect boundary forbidding every blocking effect
-covers. A kind whose rule the configuration ignores is not proposed either. When the block sets
-`src`, no contract is proposed, and no verification run counts the block's rules: a new source
-root renames modules and resolves imports heki does not resolve now, so run `heki recommend` again
-once it is set. Each target has the
-module-part form (`app.models:Order.items`), which never matches another project's names.
+`read-owners` target names, a method a `call-owners` target names, and a module an effect boundary
+forbidding every blocking effect, or forbidding `reads-environment`, covers. A kind whose rule the
+configuration ignores is not proposed either. When the block sets `src`, a new source root renames modules and resolves imports heki does
+not resolve now: the candidates come from the discovery run again with it, and the contract trial,
+the pattern trial, and the verification run analyze the files with it too, so that the block names
+each candidate as `heki check` names it once `src` is set. Each target has the module-part form
+(`app.models:Order.items`), which never matches another project's names.
 
 The contract trial declares every candidate at once, the ownership contracts with
-`unresolved = "report"`, and runs their rules (`MUT201` and `MUT205`, `MUT203` and `MUT206`,
-`EFF201`) as `heki check` would: inline suppressions and `per-file-ignores` apply, and the
-reports inline suppressions drop are counted apart (a rule `per-file-ignores` turns off for a
-file reports nothing there). A candidate the rule of its contract (`MUT201`, `MUT203`, `EFF201`)
-reports is rejected and listed with the first report, and so is one that hides a report the
-configuration's own contracts make now: a target lists its `__dict__` key, on its class and the
+`unresolved = "unique"`, and runs their rules (`MUT201` and `MUT205`, `MUT203` and `MUT206`,
+`MUT204` and `MUT207`, `EFF201`) as `heki check` would: inline suppressions and
+`per-file-ignores` apply, and the reports inline suppressions drop are counted apart (a rule
+`per-file-ignores` turns off for a file reports nothing there). A candidate the rule of its
+contract (`MUT201`, `MUT203`, `MUT204`, `EFF201`) reports is rejected and listed with the first
+report, and so is one that hides a report the configuration's own contracts make now: a target lists its `__dict__` key, on its class and the
 subclasses, for every contract, so a contract with `unlisted-dict-keys = "report"` stops
 reporting a write of that key on an object of either (`Store.b` hides the report of a write of
-`Child.b` when `Child` derives from `Store`). Reports of `MUT205` or `MUT206`, accesses on objects
-of unknown class, reject no candidate: they make it medium (below). Of each kind, the trial
-declares the first 32 candidates: `write-owners` with the attributes changed in place first, then
-by the modules reading them; `read-owners` by the modules using the class; boundaries by their
-functions times the functions calling into them from outside. The configuration's own
-`write-owners` contracts take places of the 32.
+`Child.b` when `Child` derives from `Store`). Reports of `MUT205`, `MUT206`, or `MUT207`, accesses
+on objects of unknown class (for `MUT207`, calls of a method named like a target on such an
+object), reject no candidate: they make it medium (below). Of each kind, the trial declares the
+first 32 candidates: `write-owners` with the attributes changed in place first, then by the
+modules reading them; `read-owners` by the modules using the class; `call-owners` by the methods
+of the class times the functions calling them, the methods of one class taking one place
+together; boundaries by their functions times the functions calling into them from outside. Each
+family of boundaries (blocking calls, environment reads) has 32 places of its own, so that one
+takes none from the other. The configuration's own `write-owners` contracts take places of the
+32.
 
 | Confidence | When |
 | ---------- | ---- |
-| high | the trial reports nothing for the contract, every Python file below the project root was read, parsed, and analyzed (when the paths given leave part of the root out, the count of the files there got to its end and found none), and no function of a boundary's scopes reaches code heki does not see (a call it does not resolve, a library name without a catalog entry, a function it does not model) |
-| medium | the trial reports no violation, but `MUT205` or `MUT206` reports accesses on objects of unknown class (they are listed), files were left out (or the count of them stopped before the end) or could not be parsed, or a scope function reaches code heki does not see (it is listed) |
+| high | the trial reports nothing for the contract, and no inline suppression drops a report of it, every Python file below the project root was read, parsed, and analyzed (when the paths given leave part of the root out, the count of the files there got to its end and found none), no function of a boundary's scopes, a module body it holds included, reaches code heki does not see (a call it does not resolve, a library name without a catalog entry, a function it does not model), and no name of the block's targets that a project class they do not cover has too is public or, for `call-owners`, stands beside a public method |
+| medium | the trial reports no violation, but `MUT205`, `MUT206`, or `MUT207` reports accesses on objects of unknown class (they are listed), an inline suppression drops a report of it (each may be a crossing of the contract), files were left out (or the count of them stopped before the end) or could not be parsed, a scope function reaches code heki does not see (it is listed), or a project class the targets do not cover has a name they name that is public (no leading `_`), or the block is a `call-owners` one naming a public method (they are listed): such a name is often one of a protocol or of an API other code uses, so the table wants a review |
+
+With `unresolved = "unique"`, an access on an object of unknown class of a name a class the
+targets do not cover has too is reported only where a caller binds the object to an instance of
+a target's class ([Names other classes have](contracts/ownership.md#names-other-classes-have)),
+so such a name does not keep a block from being enabled. A private one (`_buffer` of a stream and
+of a transport) is the state each class keeps under its own name, and its block stays high. The
+block lists the names (`shared_names`).
+
+A class has a name when it declares it (in its body, set on its instances by its methods or its
+module, or stored on the class object) or the code writes it on objects typed with the class. A
+name a project base declares is the base's: a target on a subclass naming it names a name the
+base and its other subclasses have too. A protocol has no objects of its own and a `TypedDict`'s
+keys are items, so neither has a name here. The names are those of the contract trial's
+analysis, which has the facts of the contracts it declares.
 
 Medium candidates are in the block too, an ownership one with `unresolved = "ignore"`: heki may
 not see every access on objects of unknown class (in the files left out or not parsed, for one)
-that the rule of such accesses would report. A high one sets `unresolved = "report"`, unless the
-configuration ignores that rule (`MUT205`, `MUT206`): it stays ignored, so the entry sets
-`unresolved = "ignore"` and the block does not select the rule. A candidate on a subclass is
+that the rule of such accesses would report. A high one sets `unresolved = "unique"`, unless the
+configuration ignores that rule (`MUT205`, `MUT206`, `MUT207`): it stays ignored, so the entry
+sets `unresolved = "ignore"` and the block does not select the rule. A candidate on a subclass is
 left out when the one on its base class is kept: a target covers the subclasses of its class.
 Every candidate carries the caveat that accesses inside code heki cannot follow are not seen.
 
 ### Blocks and class patterns
 
 The kept candidates of one kind whose entries set the same keys but `name` and `targets` (or
-`scopes`) are one block, whatever their confidence (the block sets `unresolved = "report"` only
+`scopes`) are one block, whatever their confidence (the block sets `unresolved = "unique"` only
 when every candidate in it does, and `"ignore"` otherwise): its targets are theirs, and its trial their reports, each once. A
 contract reports every access of one of its targets that it does not allow, whichever target it
 is, so the block reports what its candidates do. A block's confidence is the lowest of its
 candidates', and it is named after its one target or scope, or else after what accesses its
-targets (`attributes written by app.store:Store.*`) or where its scopes are.
+targets (`attributes written by app.store:Store.*`, `methods called by app.ledger:*`) or where its
+scopes are.
 
 Where the census sees no function writing an attribute of a class or its subclasses (for
-`read-owners`: reading one whose name starts with `_`) that the block does not allow, the block
-may name them all by one pattern, `module:Class.*` (`module:Class._*`), which also names the
-attributes the code adds later. The pattern trial declares each such pattern alone, with the
-block's other keys and `unresolved = "report"`, and runs the rules of its kind: the block names
+`read-owners`: reading a private one, an `_` and a character other than `_` first) that the block
+does not allow, the block may name them all by one pattern, `module:Class.*`
+(`module:Class._[!_]*`), which also names the attributes the code adds later. A dunder name
+(`__iter__`) is no private name: any object may have it. A name written `__name` in a class body
+is held as `_Class__name`, which the pattern names. On an object of unknown class, the pattern
+names only the names the family has from project code, and with `unresolved = "unique"` only
+those no class outside the family has. The pattern also names the attributes of the subclasses
+and those added later, which their own methods use through `self`: a block naming a pattern sets
+`own-receiver = "allow"`. The pattern trial declares each such pattern alone, with the
+block's other keys, `own-receiver = "allow"`, and `unresolved = "unique"`, and runs the rules of its kind: the block names
 the pattern in place of the class's targets only when the trial reports nothing for it that they
 did not, under the contract's rule, under the rule of accesses on objects of unknown class when
-the block reports them (a pattern names any attribute a write of unknown class may add), and by
+the block reports them (on an object of unknown class a pattern names the names the class or a
+project subclass has, [Globs on objects of unknown class](contracts/ownership.md#globs-on-objects-of-unknown-class)), and by
 hiding a report of the configuration's own contracts. A refused pattern is listed with its first
-report.
+report. A block ready to enable is left out when another ready block of its kind, allowing the
+same functions, names its targets too, by its targets or by a pattern it names: a `Class._[!_]*`
+block allowing the methods through their own receiver stands for a block listing other private
+attributes of the class.
 
 Blocks are ranked within each kind: `write-owners` with an attribute changed in place first,
-then by the modules reading their targets times their candidates. The first 3 of each kind are
-shown and declared; `--all` shows and declares every one. The sites of `MUT205` and `MUT206`
-reports that keep blocks at `unresolved = "ignore"` are listed after the blocks, each once, with
-the candidates whose trial reported it and the blocks they are in (shown or not), the first 5 by
+then by the modules reading their targets times their candidates; `call-owners` by the functions
+calling their methods times their methods. The first 3 of each kind are shown and declared;
+`--all` shows and declares every one. The sites of `MUT205`, `MUT206`, and `MUT207` reports
+that keep blocks at `unresolved = "ignore"` are listed after the blocks, each once, with the
+candidates whose trial reported it and the blocks they are in (shown or not), the first 5 by
 the candidates they hold back (`--all`: up to 50). An annotation naming the object's class lets
 heki judge such an access by that class.
 
 The verification run then applies the whole block, the rules it enables and the contracts it
-declares, as `heki check` would; the counts of the block's rules come from it.
+declares, as `heki check` would. The counts of the block's rules come from it. It also judges
+each block as one table: with `unresolved = "unique"`, a name the classes of a block share may
+be one no class outside its targets has, and then the block reports an access of it on an object
+of unknown class that the trial of each class left to the callers. Such a block is medium, with
+`unresolved = "ignore"` and a caveat naming the first site.
 
 ## How the advice is kept honest
 
@@ -354,8 +422,10 @@ declares, as `heki check` would; the counts of the block's rules come from it.
   applied, `heki check` prints the reports it promises.
 - A contract enters the block only when the trial of its rules reports no violation of it on the
   code as it is, and hides no report the configuration's own contracts make; accesses on objects
-  of unknown class make it medium, with `unresolved = "ignore"`. The verification run then
-  applies the whole block as `heki check` would.
+  of unknown class make it medium, with `unresolved = "ignore"`, and a public name of its targets
+  that a class they do not cover has too makes it medium. The verification run then
+  applies the whole block as `heki check` would, and a block whose targets report together there
+  is medium.
 - How often a rule's reports are right is quoted only from published measurements, with their
   sample, interval, and date; a rule without one is "not measured". No score is computed.
 - What keeps a report heuristic comes from the report itself, as the analysis decided its
@@ -457,7 +527,7 @@ Rules to turn on
   MUT106        1      -  bug          87% (62-96%), n=15, 2026-12-04    27%        yes
   OPT110        1      0  slowdown     100% (93-100%), n=50, 2026-12-04  32%        no: slower code, not a bug
   see the 2 report(s): heki check app --extend-select MUT106,OPT110
-  No reports here: 38 rule(s); exact: EFF105, OPT103, OPT111, OPT120, OPT121, OPT130; experimental and exact: MUT101, MUT111; heki recommend --all names the 30 heuristic one(s)
+  No reports here: 37 rule(s); exact: EFF105, MUT101, OPT103, OPT111, OPT120, OPT121, OPT130; experimental and exact: MUT111; heki recommend --all names the 29 heuristic one(s)
 
 Rules the code already follows (contract candidates)
   None here.
@@ -595,24 +665,25 @@ are counted in the text and in `suggestions.narrowed_out` (`exact`, `heuristic`)
 `heki recommend --output-format-json-schema` prints. Version 3 lists contracts as blocks, with
 `targets` in place of one `target`.
 Within a `version`, fields are only added; the `version` changes when a field is removed or
-changes meaning.
+changes meaning. A new value of an enumeration, such as a contract kind or a run, counts as an
+added field: read a value you do not know as unknown.
 
 | Field | Content |
 | ----- | ------- |
 | `kind`, `version`, `heki` | `heki-recommend`, the version of the object, and the version of heki |
 | `root`, `config_file`, `table_prefix` | the project root, the configuration file (`null` without one), and the table its keys are under (`tool.heki`, or empty) |
 | `analyzed` | the files and functions analyzed, the files that could not be read or parsed, the paths given, and the Python files below the root they leave out |
-| `runs` | the analyses the report was computed from: `discovery`, then `annotation-trial` (the files of the suggestions analyzed again with their edits) when there was a suggestion to try, `source-roots` (the source-root trial) and `hypothetical-catalog` (the trial of library names) when they ran, `slot-trial` (the project analyzed again with the annotations offered for `Any` slots) when there was an offer to try, `contract-trial` when it tried a contract candidate (none when the block sets `src`, or when every candidate is past the places of its kind), `pattern-trial` when a block shown has a class pattern to try, and `verification` when the block adds rules or contracts and does not set `src` |
+| `runs` | the analyses the report was computed from: `discovery`, then `annotation-trial` (the files of the suggestions analyzed again with their edits) when there was a suggestion to try, `source-roots` (the source-root trial) and `hypothetical-catalog` (the trial of library names) when they ran, `slot-trial` (the project analyzed again with the annotations offered for `Any` slots) when there was an offer to try, `source-root-discovery` (the discovery run again with the source roots the block sets, which the later runs keep) when the block sets `src`, `contract-trial` when it tried a contract candidate (none when every candidate is past the places of its kind), `pattern-trial` when a block shown has a class pattern to try, and `verification` when the block adds rules or contracts |
 | `reports_now` | the counts of "Reports now", and `failing`: the reports shown (with a baseline, the regressions) that make `heki check` fail at the configuration's `fail-on` |
 | `open_premises` | the counts of "Why some reports are heuristic": by code; by premise or condition and cause, with what the cause states, what closes it, the reports, the reports it is the only open cause of, and the first 50 reports; the sets of causes that reports leave open together |
 | `blind_spots` | the counts of "Code heki cannot see into": the calls of library names without a catalog entry, by package and name, with what the trial run found; the names heki's catalog lacks in packages it covers; the calls heki does not resolve, by function and reason, an `any-value` group on the items of an attribute (iterated or subscripted) with its `slot`: the holder class, attribute, part (`items`, `values`, or `["key"]`), its annotation, the annotation `offer` naming the classes the project stores there in any instance of the class that writes the annotation, added in place or held by a container bound to the attribute or by the class's default (none when heki cannot type what such a container holds, or when a constructor heki does not see may bind the attribute, as for a dataclass field or a model a library base builds) (at most 3, each nameable in the module of the annotation, the whole union in quotes when the annotation is in the class body, evaluated when the class statement runs, and the module binds a class only below it; offered only when, in the trial run with it, the function makes fewer calls on `Any` items of the slot, so calls may still be left unresolved, a member no named class has, for example) or, for a literal key of a dict whose every key is literal, the `typed_dict` candidate, and the `stores` of those classes; each name and group with its `code` (`own`, `test`, `sample`, `vendored`), and each group with `reaches_blocking`; the source-root candidates and their trials; the functions with an A1 hazard; the totals |
 | `rules` | each rule of "Rules to turn on": its metadata, the reports it would add, its published measurement, whether the block enables it, and why |
-| `contracts` | each block the configuration block declares, the first 3 of each kind (`--all`: every one): its kind, its targets (or the packages and modules of its scopes), the candidates it stands for, its entry, confidence, evidence, what the trial reported for its candidates, the class patterns tried with what the pattern trial reported and whether the block names them, and caveats |
+| `contracts` | each block the configuration block declares, the first 3 of each kind (`--all`: every one): its kind, its targets (or the packages and modules of its scopes), the candidates it stands for, its entry, confidence, whether its table is ready to enable as it is (`ready`), the names its targets name that classes they do not cover have too (`shared_names`), evidence, what the trial reported for its candidates, the class patterns tried with what the pattern trial reported and whether the block names them, and caveats |
 | `contracts_not_shown` | per kind, the blocks past the first 3 and the candidates they stand for |
 | `contract_blockers` | the sites of accesses heki cannot tie to a class that keep blocks at `unresolved = "ignore"`: how many, the first 5 (`--all`: 50) with the rule, path, line, function, the report as `heki check` writes it, and the candidates and blocks each holds back, and whether the list is cut |
 | `suggestions` | the standard types the code already keeps: per kind, the exact and heuristic groups; the type checker the project configures (`found`, `config`, or `null`); the groups, the exact ones by rank, the first 50 (`--focus types`: every exact one; `--all`: every one, the heuristic ones after them), each with its `id` (kind, module, qualified name, parameter; no line), `certainty`, `message`, `items` (path, line, column, the byte span of the annotation's head, qualified name, parameter, the annotation now and as proposed), byte-span `edits` with a path each (applied together; spans are offsets in the file's text as UTF-8, the file's own bytes unless a PEP 263 declaration names Latin-1), `premises` and whether each is established, the `open` ones with their cause and place, `related` places, `guards`, `leverage` (the calls binding it, and those passing an attribute), and `labels` (`public`, `list[str]`, `family`); `truncated`; `narrowed_out` (the exact and heuristic groups `--only-path` and `--only-private` left out); the groups the annotation trial withheld, by `reason` (`fact-would-change`, `report-would-change`, `trial-limit`), with what changed for the first 50; the parameters left out as test code, in generated files, or declared by a stub; per premise, the parameters it leaves out, the first 10 causes of those, and those it keeps heuristic; and where the project reads annotations at run time (`reader_sites`) |
 | `rejected_contracts` | the candidates a run reported for, each alone, with the run and its reports |
-| `contracts_not_tried` | per kind, the candidates past the trial's places (32 of each kind, the configuration's own `write-owners` contracts taking `write-owners` places), which no trial declared |
+| `contracts_not_tried` | per kind, the candidates past the trial's places (32 of each kind, the configuration's own `write-owners` contracts taking `write-owners` places, for `call-owners` the methods of the first 32 classes), which no trial declared, for `effect-boundaries` per family with the family's `forbid` |
 | `unmatched_entries` | each entry of "Contract entries that match nothing": the contracts' kind, the key, the entry, the contracts holding it (a name, or `#` and its position), what it names none of, the existing names like it, the names a `{...}` group of it lists that name nothing (`alternatives`, when it lists several), and `named_at_run_time` when its class family gets attributes named at run time (only with `unmatched-contract-entries = "error"`) |
 | `notes` | the notes |
 | `config`, `config_toml` | the keys to add or change, as keys and values and as TOML |

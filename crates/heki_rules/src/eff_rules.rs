@@ -4,12 +4,12 @@
 use crate::allowance_uses::par;
 use crate::allowance_uses::{AllowanceUses, EntryMarks};
 use crate::mut_rules::{
-    CallTargetText, CallTargets, ContractTarget, FunctionMatcher, FunctionMatchers, GlobFamilies,
-    MemberHolder, Overrides, References, SiteId, Subclasses, allows_fresh, call_verb,
-    contract_places, counts_references, decorated_for, group_texts, helper_changes_field,
-    initializes_itself, module_name_entry, parse_call_targets, parse_read_targets, parse_targets,
-    project_classes, reports_import_probes, reports_unresolved, site_callee, split_item,
-    write_hits,
+    CallTargetText, CallTargets, ClassMembers, ContractTarget, FunctionMatcher, FunctionMatchers,
+    GlobNames, MemberHolder, Membership, Overrides, References, SiteId, Subclasses, allows_fresh,
+    call_verb, contract_places, counts_references, decorated_for, group_texts,
+    helper_changes_field, initializes_itself, module_name_entry, parse_call_targets,
+    parse_read_targets, parse_targets, project_classes, reports_import_probes, reports_unresolved,
+    site_callee, split_item, write_hits,
 };
 use crate::opt_rules::{Creators, Sizes};
 use crate::premises::{self, OpenCause};
@@ -21,6 +21,7 @@ use heki_diagnostics::{
     Certainty, ContractEntry, Diagnostic, FoldKey, OpenPremise, OpenRecord, ReadAccess,
     UnresolvedCall, UnresolvedRead, UnresolvedSite, UnresolvedWrite,
 };
+use heki_effect::ProjectDecls;
 use heki_effect::guards::{loop_bit, per_item_bit};
 use heki_effect::resolver::{NoItems, PassedArgument};
 use heki_effect::with_paths;
@@ -36,7 +37,8 @@ use heki_ir::walk::ReadLog as _;
 use heki_ir::walk::{self, Answer, Budget, FnShape, JoinMap, Or, Sparse, fixpoint};
 use heki_ir::{BlockId, Carries, InstKind, IrFunction, ItemOrigin, ItemSource, Must, Progress};
 use heki_kb::{
-    EcosystemEntry, EnvironmentAccess, EnvironmentWrite, ExecEffectKind, Nondeterminism, WaitKind,
+    EcosystemEntry, EffectiveEcosystemKb, EnvironmentAccess, EnvironmentWrite, ExecEffectKind,
+    Nondeterminism, WaitKind,
 };
 use rustc_hash::{FxHashMap, FxHashSet};
 use std::borrow::Cow;
@@ -561,8 +563,16 @@ pub(crate) fn eff102_103(
                 });
                 // The shortest chain of an effect of `kind` that some data-sized loop runs on
                 // every iteration, the builtin whose loop over its items does, and the call site
-                // the chain starts at.
+                // the chain starts at. A call on a loop's item that has the effect only through
+                // some overrides of subclasses has it only on the items of those subclasses.
                 let per_iteration = |kind: ExecEffectKind| {
+                    let has = |site: &CallSite, bc: &BoundCallee| {
+                        effects.iter().any(|(o, s)| {
+                            std::ptr::eq(*s, site)
+                                && o.effect == kind
+                                && o.callee.as_ref() == Some(&bc.callee)
+                        })
+                    };
                     effects
                         .iter()
                         .filter(|(e, _)| e.effect == kind)
@@ -571,7 +581,8 @@ pub(crate) fn eff102_103(
                             let items = per_item
                                 .filter(|p| sizes.items_data_sized(inst, &p.items))
                                 .map_or(0, |_| per_item_bit(depth));
-                            let repeated = (around | items) & !e.once_loops;
+                            let some_items = site.some_items_loops(|bc| has(site, bc));
+                            let repeated = (around | items) & !e.once_loops & !some_items;
                             let by = per_item.filter(|_| repeated & items != 0);
                             (repeated != 0).then_some((e.chain.as_slice(), Repeats(by), *site))
                         })
@@ -1358,6 +1369,10 @@ pub(crate) struct BoundaryContract {
     nondeterminism: Option<usize>,
     /// `unresolved = "report"`: what the boundary cannot judge in the reach is reported.
     report_unresolved: bool,
+    /// With `report_unresolved`, what the class families of the glob read and write entries
+    /// have of the names their globs may name on an object of unknown class, by list and place
+    /// ([`Self::glob_names_of`]).
+    glob_names: BTreeMap<EntryPlace, GlobNames>,
 }
 
 /// The allowing keys of one parsed `[[tool.heki.effect-boundaries]]` contract; empty in its bare
@@ -1385,13 +1400,9 @@ pub(crate) type ParsedBoundaries = Result<Arc<[ParsedBoundary]>, RuleConfigError
 
 /// One `[[tool.heki.effect-boundaries]]` contract in a check: its allowances over the parts they
 /// leave as they are, with what the check keeps of its searches.
-struct Boundary<'r> {
+struct Boundary {
     contract: Arc<BoundaryContract>,
     allowances: Arc<BoundaryAllowances>,
-    /// The names the class families of the glob read entries have, for reads on objects of
-    /// unknown class (`unresolved = "report"`), found once per entry, by boundary and entry
-    /// ([`Self::read_entries`]): one table for every boundary of the check.
-    globs: Rc<RefCell<GlobFamilies<'r>>>,
     /// The boundaries holding each function, for every boundary of the check, and this one's
     /// place among them.
     scopes_held: Rc<ScopeIndex>,
@@ -1413,7 +1424,7 @@ struct Boundary<'r> {
     bare_budget: Budget,
 }
 
-impl<'r> std::ops::Deref for Boundary<'r> {
+impl std::ops::Deref for Boundary {
     type Target = BoundaryContract;
 
     fn deref(&self) -> &Self::Target {
@@ -1478,6 +1489,13 @@ impl PassedScopes {
     }
 }
 
+/// The entries of an `effect-boundaries` `scopes` list, split into the ones naming lambdas or
+/// what a call passes ([`LambdaScope`]) and the ones naming places ([`scope_entries`]), each
+/// in the order of the list.
+pub(crate) fn split_lambda_scopes(scopes: &[String]) -> (Vec<String>, Vec<String>) {
+    (scopes.iter().cloned()).partition(|t| LambdaScope::parse(t).is_some())
+}
+
 /// The matchers of the entries `texts` of a key covering the scopes nested in what it names
 /// (`scopes`, `allowed-callees`; [`FunctionMatcher::place`]).
 pub(crate) fn scope_entries(
@@ -1501,6 +1519,40 @@ impl BoundaryContract {
         self.scopes
             .iter()
             .any(|p| p.whole().names_module_bodies() && p.whole().names_within(&fqn, &key.qualname))
+    }
+
+    /// The entries the boundary judges reads by: the `read-targets` with `reads-targets`, then
+    /// the `read-universe`; each with its list and place.
+    fn read_entries(&self) -> impl Iterator<Item = (EntryPlace, &ContractTarget)> {
+        let targets = (self.read_targets.iter().enumerate())
+            .filter(|_| self.reads_targets)
+            .map(|(k, t)| (("read-targets", k), t));
+        let universe =
+            (self.read_universe.iter().enumerate()).map(|(k, t)| (("read-universe", k), t));
+        targets.chain(universe)
+    }
+
+    /// The entries the boundary judges writes by: the `write-targets` with `writes-targets`,
+    /// then the `write-universe`; each with its list and place.
+    fn write_entries(&self) -> impl Iterator<Item = (EntryPlace, &ContractTarget)> {
+        let targets = (self.write_targets.iter().enumerate())
+            .filter(|_| self.writes_targets)
+            .map(|(k, t)| (("write-targets", k), t));
+        let universe =
+            (self.write_universe.iter().enumerate()).map(|(k, t)| (("write-universe", k), t));
+        targets.chain(universe)
+    }
+
+    /// What the class families of the glob read and write entries have of the names their globs
+    /// may name on an object of unknown class ([`ContractTarget::glob_names`]).
+    fn glob_names_of(
+        &self,
+        members: &ClassMembers<'_>,
+        decls: &ProjectDecls,
+    ) -> BTreeMap<EntryPlace, GlobNames> {
+        (self.read_entries().chain(self.write_entries()))
+            .filter_map(|(place, t)| Some((place, t.glob_names(members, decls)?)))
+            .collect()
     }
 }
 
@@ -1580,7 +1632,7 @@ impl ScopeIndex {
     }
 }
 
-impl<'r> Boundary<'r> {
+impl Boundary {
     /// [`BoundaryContract::in_scope`], from the check's [`ScopeIndex`].
     fn in_scope(&self, key: &FuncKey) -> bool {
         self.scopes_held.scope_holds(self.place, key)
@@ -1624,15 +1676,10 @@ impl<'r> Boundary<'r> {
     }
 
     /// The contract with its allowing keys empty, marking nothing.
-    fn new(
-        contract: Arc<BoundaryContract>,
-        globs: Rc<RefCell<GlobFamilies<'r>>>,
-        (scopes_held, place): (Rc<ScopeIndex>, usize),
-    ) -> Self {
+    fn new(contract: Arc<BoundaryContract>, (scopes_held, place): (Rc<ScopeIndex>, usize)) -> Self {
         Self {
             contract,
             allowances: Arc::default(),
-            globs,
             scopes_held,
             place,
             covered: RefCell::default(),
@@ -1685,7 +1732,7 @@ impl<'r> Boundary<'r> {
     /// anything searching on from one, the entries refusing it are used.
     fn judge_refused(
         &self,
-        cx: &CheckContext<'r>,
+        cx: &CheckContext<'_>,
         sites: (&SitesByCaller<'_>, &SitesByCaller<'_>),
         refused: &[Refused],
     ) {
@@ -1703,7 +1750,7 @@ impl<'r> Boundary<'r> {
     /// the boundary's budget: a search it cannot afford answers that it does.
     fn finds<'s>(
         &self,
-        cx: &CheckContext<'r>,
+        cx: &CheckContext<'_>,
         (sites, bare): ((&SitesByCaller<'s>, &SitesByCaller<'_>), &Self),
         node: (FuncKey, Facts, Place),
         span: Span,
@@ -1740,7 +1787,7 @@ impl<'r> Boundary<'r> {
     /// the entries exempting it are used.
     fn judge_exempt(
         &self,
-        cx: &CheckContext<'r>,
+        cx: &CheckContext<'_>,
         sites: (&SitesByCaller<'_>, &SitesByCaller<'_>),
         root: (&FuncKey, Span),
         root_spans: Option<Vec<Span>>,
@@ -1788,7 +1835,7 @@ impl<'r> Boundary<'r> {
         cx: &CheckContext<'_>,
         site: &'s CallSite,
         callee: &FuncKey,
-        past: Option<(&Boundary<'_>, &RefCell<Vec<FuncKey>>)>,
+        past: Option<(&Boundary, &RefCell<Vec<FuncKey>>)>,
     ) -> Option<heki_effect::Delivery<'s>> {
         let d = self.counts(cx, site, callee, Facts::Body)?;
         if let Some((contract, refused)) = past
@@ -1856,30 +1903,33 @@ impl<'r> Boundary<'r> {
         self.reads_targets || !self.read_universe.is_empty()
     }
 
-    /// The entries the boundary judges reads by: the `read-targets` with `reads-targets`, then
-    /// the `read-universe`; each with its list and place.
-    fn read_entries(&self) -> impl Iterator<Item = ((&'static str, usize), &ContractTarget)> {
-        let targets = (self.read_targets.iter().enumerate())
-            .filter(|_| self.reads_targets)
-            .map(|(k, t)| (("read-targets", k), t));
-        let universe =
-            (self.read_universe.iter().enumerate()).map(|(k, t)| (("read-universe", k), t));
-        targets.chain(universe)
+    /// What the class family of the glob entry at `place` has of the member `attr` from project
+    /// code ([`BoundaryContract::glob_names`]).
+    fn membership(&self, place: EntryPlace, attr: &str) -> Membership {
+        let names = self.glob_names.get(&place);
+        let names = names.expect("a boundary reporting what it cannot judge has its globs' names");
+        names.membership(attr)
     }
 
     /// The read entries a read of `attr` on an object of unknown class may be one of: a glob
     /// names only the names its class family has from project code
     /// ([`ContractTarget::matches_on_unknown`]).
-    fn reads_on_unknown(&self, cx: &CheckContext<'r>, attr: &str) -> Vec<&ContractTarget> {
-        let mut globs = self.globs.borrow_mut();
-        (self.read_entries().enumerate())
-            .filter(|(k, (_, t))| {
-                t.matches_on_unknown(attr, || {
-                    let family = t.classes.iter().map(String::as_str);
-                    globs.of(cx, (self.index, *k), family).has(attr)
-                })
+    fn reads_on_unknown(&self, attr: &str) -> Vec<&ContractTarget> {
+        (self.read_entries())
+            .filter(|&(place, t)| {
+                t.matches_on_unknown(attr, || self.membership(place, attr)) == Membership::Has
             })
-            .map(|(_, (_, t))| t)
+            .map(|(_, t)| t)
+            .collect()
+    }
+
+    /// The write entries a write heki cannot tie to a class may write
+    /// ([`ContractTarget::may_write_unresolved`]): on an object of unknown class, a glob names
+    /// only the names its class family has from project code.
+    fn writes_unresolved(&self, what: &Unresolved) -> Vec<&ContractTarget> {
+        (self.write_entries())
+            .filter(|&(place, t)| t.may_write_unresolved(what, |attr| self.membership(place, attr)))
+            .map(|(_, t)| t)
             .collect()
     }
 
@@ -1934,34 +1984,14 @@ impl<'r> Boundary<'r> {
         allows
     }
 
-    /// How `reads-environment` forbids `access`, if it does: a call or a read the ecosystem
-    /// catalog tags as one of the environment, an import of a module not established to be the
-    /// project's, or an import probe with `import-probes = "report"`.
+    /// How `reads-environment` forbids `access`, if it does ([`reads_environment`]).
     fn forbids_environment(
         &self,
         cx: &CheckContext<'_>,
         access: &ExternalAccess,
     ) -> Option<EnvironmentUse> {
-        let tagged = |kind| {
-            cx.kb
-                .lookup(&access.name)
-                .and_then(EcosystemEntry::environment_access)
-                == Some(kind)
-        };
         self.reads_environment?;
-        match access.kind {
-            AccessKind::Call => (tagged(EnvironmentAccess::Call)
-                || tagged(EnvironmentAccess::Import) && !access.imports_project_module)
-                .then_some(EnvironmentUse::Call),
-            AccessKind::Read => tagged(EnvironmentAccess::Read).then_some(EnvironmentUse::Read),
-            AccessKind::ImportProbe => self.import_probes.then_some(EnvironmentUse::ImportProbe),
-            // The catalog tags no write, and a project module's names are no environment.
-            AccessKind::Write(_)
-            | AccessKind::NamespaceRead(_)
-            | AccessKind::OwnGlobalRead
-            | AccessKind::NamespaceWrite(_)
-            | AccessKind::ModuleRead(_) => None,
-        }
+        reads_environment(cx.kb, access, self.import_probes)
     }
 
     /// How `writes-environment` forbids `access`, if it does: a call of a function the
@@ -2015,6 +2045,10 @@ impl<'r> Boundary<'r> {
 /// [`Boundary::covered`].
 type CoverKey = (AllowList, String, Option<String>);
 
+/// An entry of a boundary by its list and its place there ([`BoundaryContract::read_entries`],
+/// [`BoundaryContract::write_entries`]).
+type EntryPlace = (&'static str, usize);
+
 /// The allowances of a boundary ([`Boundary::allows_unresolved`]).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 enum AllowList {
@@ -2022,10 +2056,39 @@ enum AllowList {
     Reads,
 }
 
+/// How `access` reads the environment, as a boundary forbidding `reads-environment` forbids it:
+/// a call or a read the ecosystem catalog tags as one of the environment, an import of a module
+/// not established to be the project's, or, with `import_probes` (`import-probes = "report"`), an
+/// import probe.
+pub(crate) fn reads_environment(
+    kb: &EffectiveEcosystemKb,
+    access: &ExternalAccess,
+    import_probes: bool,
+) -> Option<EnvironmentUse> {
+    let tagged = |kind| {
+        kb.lookup(&access.name)
+            .and_then(EcosystemEntry::environment_access)
+            == Some(kind)
+    };
+    match access.kind {
+        AccessKind::Call => (tagged(EnvironmentAccess::Call)
+            || tagged(EnvironmentAccess::Import) && !access.imports_project_module)
+            .then_some(EnvironmentUse::Call),
+        AccessKind::Read => tagged(EnvironmentAccess::Read).then_some(EnvironmentUse::Read),
+        AccessKind::ImportProbe => import_probes.then_some(EnvironmentUse::ImportProbe),
+        // The catalog tags no write, and a project module's names are no environment.
+        AccessKind::Write(_)
+        | AccessKind::NamespaceRead(_)
+        | AccessKind::OwnGlobalRead
+        | AccessKind::NamespaceWrite(_)
+        | AccessKind::ModuleRead(_) => None,
+    }
+}
+
 /// What a forbidden access the ecosystem catalog tags (`reads-environment`,
 /// `writes-environment`, `nondeterminism`) does, as the report says it.
 #[derive(Clone, Copy)]
-enum EnvironmentUse {
+pub(crate) enum EnvironmentUse {
     Call,
     Read,
     ImportProbe,
@@ -2077,6 +2140,7 @@ pub(crate) fn passed_functions<'i>(
 fn parse_boundaries(cx: &CheckContext<'_>) -> Result<Vec<ParsedBoundary>, RuleConfigError> {
     let all_classes = project_classes(cx);
     let decorated = std::sync::OnceLock::new();
+    let members = std::sync::OnceLock::new();
     // Each contract is parsed on its own, on every thread: they are parsed before any check
     // records what it reads ([`prepare_boundaries`]). The first bad one in the order of the
     // configuration is the one reported.
@@ -2123,8 +2187,7 @@ fn parse_boundaries(cx: &CheckContext<'_>) -> Result<Vec<ParsedBoundary>, RuleCo
             parse_targets(cx, &all_classes, &entries, context, context)
         };
         let overrides = Overrides::of(b.include_overrides, cx, &all_classes);
-        let (lambda_texts, scope_texts): (Vec<String>, Vec<String>) =
-            (b.scopes.iter().cloned()).partition(|t| LambdaScope::parse(t).is_some());
+        let (lambda_texts, scope_texts) = split_lambda_scopes(&b.scopes);
         let lambda_scopes = (lambda_texts.iter())
             .filter_map(|t| LambdaScope::parse(t))
             .zip(&lambda_texts)
@@ -2180,7 +2243,7 @@ fn parse_boundaries(cx: &CheckContext<'_>) -> Result<Vec<ParsedBoundary>, RuleCo
             "effect-boundaries.allowed-callees",
             overrides,
         )?;
-        let contract = Arc::new(BoundaryContract {
+        let mut contract = BoundaryContract {
             index,
             name: b.name.clone(),
             label: boundary_label(index, &b.name),
@@ -2211,9 +2274,14 @@ fn parse_boundaries(cx: &CheckContext<'_>) -> Result<Vec<ParsedBoundary>, RuleCo
                 "effect-boundaries",
                 &b.name,
             )?,
-        });
+            glob_names: BTreeMap::new(),
+        };
+        if contract.report_unresolved {
+            let members = members.get_or_init(|| ClassMembers::new(cx.index));
+            contract.glob_names = contract.glob_names_of(members, cx.decls);
+        }
         Ok(ParsedBoundary {
-            contract,
+            contract: Arc::new(contract),
             allowances: Arc::new(BoundaryAllowances {
                 allow_writes,
                 allow_reads,
@@ -2253,22 +2321,16 @@ pub(crate) fn prepare_boundaries(cx: &CheckContext<'_>) {
 fn boundaries<'a>(
     cx: &CheckContext<'a>,
     call_edges: &OnceLock<usize>,
-) -> Result<Vec<Boundary<'a>>, RuleConfigError> {
+) -> Result<Vec<Boundary>, RuleConfigError> {
     let parsed = parsed_boundaries(cx).clone()?;
-    let globs = Rc::default();
     let scopes_held = Rc::new(ScopeIndex::new(
         (parsed.iter()).map(|p| Arc::clone(&p.contract)).collect(),
     ));
     let boundary = |(place, p): (usize, &ParsedBoundary)| {
         let held = || (Rc::clone(&scopes_held), place);
         let marks = EffectMarks::of(cx.allowance_uses, p.contract.index);
-        let bare = (marks.is_on()).then(|| {
-            Box::new(Boundary::new(
-                Arc::clone(&p.contract),
-                Rc::clone(&globs),
-                held(),
-            ))
-        });
+        let bare =
+            (marks.is_on()).then(|| Box::new(Boundary::new(Arc::clone(&p.contract), held())));
         let bare_budget = match bare {
             Some(_) => Budget::of_graph(
                 "effect_boundaries_unused_allowances",
@@ -2281,7 +2343,7 @@ fn boundaries<'a>(
             marks,
             bare,
             bare_budget,
-            ..Boundary::new(Arc::clone(&p.contract), Rc::clone(&globs), held())
+            ..Boundary::new(Arc::clone(&p.contract), held())
         }
     };
     Ok(parsed.iter().enumerate().map(boundary).collect())
@@ -2373,7 +2435,7 @@ enum Later {
 /// Search the scope functions of `unit` for [`eff201`] with `boundaries`.
 fn search_unit<'c>(
     cx: &CheckContext<'c>,
-    boundaries: &[Boundary<'c>],
+    boundaries: &[Boundary],
     (sites, references): (&SitesByCaller<'_>, &SitesByCaller<'_>),
     selects_lambdas: bool,
     unit: &ModuleUnit<'_>,
@@ -2479,8 +2541,8 @@ fn changes_through_helper(
     (sites, own): (&SitesByCaller<'_>, &[(&Path, &CallSite)]),
     hop: &CallHop,
     w: &TypedFieldWriteSite,
-    b: &Boundary<'_>,
-    past: Option<(&Boundary<'_>, &RefCell<Vec<FuncKey>>)>,
+    b: &Boundary,
+    past: Option<(&Boundary, &RefCell<Vec<FuncKey>>)>,
 ) -> bool {
     own.iter().any(|(_, site)| {
         site.span == hop.span
@@ -2898,7 +2960,7 @@ impl<'a> Reach<'a> {
     fn search<'c>(
         cx: &CheckContext<'c>,
         sites: (&SitesByCaller<'a>, &SitesByCaller<'_>),
-        b: &Boundary<'c>,
+        b: &Boundary,
         (start, start_span): (&FuncKey, Span),
         root_spans: Option<Vec<Span>>,
     ) -> Self {
@@ -2914,7 +2976,7 @@ impl<'a> Reach<'a> {
     fn search_from<'c>(
         cx: &CheckContext<'c>,
         sites: (&SitesByCaller<'a>, &SitesByCaller<'_>),
-        b: &Boundary<'c>,
+        b: &Boundary,
         ((start, start_facts, start_place), start_span): ((FuncKey, Facts, Place), Span),
         root_spans: Option<Vec<Span>>,
     ) -> Self {
@@ -3172,7 +3234,7 @@ impl<'a> Reach<'a> {
     fn note_calls(
         &mut self,
         cx: &CheckContext<'_>,
-        b: &Boundary<'_>,
+        b: &Boundary,
         (i, func): (usize, &FuncKey),
         (path, site): (&Path, &CallSite),
         reference: bool,
@@ -3202,7 +3264,7 @@ impl<'a> Reach<'a> {
         &mut self,
         cx: &CheckContext<'_>,
         sites: &SitesByCaller<'_>,
-        b: &Boundary<'_>,
+        b: &Boundary,
         i: usize,
         func: &FuncKey,
         own: &[(&Path, &CallSite)],
@@ -3421,7 +3483,7 @@ impl<'a> Reach<'a> {
     fn judge_write(
         &mut self,
         cx: &CheckContext<'_>,
-        b: &Boundary<'_>,
+        b: &Boundary,
         i: usize,
         w: &TypedFieldWriteSite,
         chain: &dyn Fn(&Nodes) -> Vec<CallHop>,
@@ -3459,7 +3521,7 @@ impl<'a> Reach<'a> {
     fn write_buckets(
         &self,
         cx: &CheckContext<'_>,
-        b: &Boundary<'_>,
+        b: &Boundary,
         i: usize,
         w: &TypedFieldWriteSite,
         allow_writes: &[ContractTarget],
@@ -3499,7 +3561,7 @@ impl<'a> Reach<'a> {
 
     /// Judge the item writes keyed by a parameter ([`Self::keyed_writes`]) under each key the
     /// followed calls pass ([`Self::passed_keys`]), each reached through a route passing it.
-    fn judge_keyed_writes(&mut self, cx: &CheckContext<'_>, b: &Boundary<'_>) {
+    fn judge_keyed_writes<'c>(&mut self, cx: &CheckContext<'c>, b: &Boundary) {
         if self.keyed_writes.is_empty() && self.keyed_names.is_empty() {
             return;
         }
@@ -3531,10 +3593,10 @@ impl<'a> Reach<'a> {
     /// Judge the write `w` of node `i` under the name `name` a route `chain` passes it: a write
     /// of that attribute of the instance's class, or on an object of unknown class; one heki
     /// cannot tell stays a write under a name computed at run time.
-    fn judge_keyed_name(
+    fn judge_keyed_name<'c>(
         &mut self,
-        cx: &CheckContext<'_>,
-        b: &Boundary<'_>,
+        cx: &CheckContext<'c>,
+        b: &Boundary,
         i: usize,
         w: &UnresolvedWriteSite,
         name: Option<&str>,
@@ -3707,7 +3769,7 @@ impl<'a> Reach<'a> {
     /// Reads node `i` performs (read sites are local facts of every summary) of `read-targets`
     /// (with `reads-targets`), or else of `read-universe`, that `allow-reads` does not name; a
     /// class's own initialization reading its instance is no read.
-    fn collect_reads(&mut self, cx: &CheckContext<'_>, b: &Boundary<'_>, i: usize, func: &FuncKey) {
+    fn collect_reads(&mut self, cx: &CheckContext<'_>, b: &Boundary, i: usize, func: &FuncKey) {
         let reads = cx
             .index
             .summary(func)
@@ -3768,7 +3830,7 @@ impl<'a> Reach<'a> {
     /// module object, an import, or a load in the module's own code) that a read entry names,
     /// as [`Self::collect_reads`] judges an attribute read: by `read-targets` (with
     /// `reads-targets`), or else by `read-universe`, unless `allow-reads` names it.
-    fn collect_name_read(&mut self, b: &Boundary<'_>, i: usize, site: SiteId, a: &ExternalAccess) {
+    fn collect_name_read(&mut self, b: &Boundary, i: usize, site: SiteId, a: &ExternalAccess) {
         if !matches!(
             a.kind,
             AccessKind::NamespaceRead(_) | AccessKind::OwnGlobalRead
@@ -3825,7 +3887,7 @@ impl<'a> Reach<'a> {
     fn collect_unjudged_reads<'c>(
         &mut self,
         cx: &CheckContext<'c>,
-        b: &Boundary<'c>,
+        b: &Boundary,
         i: usize,
         func: &FuncKey,
     ) {
@@ -3839,7 +3901,7 @@ impl<'a> Reach<'a> {
                 unjudged.push(UnjudgedRead {
                     name: Some(&a.name),
                     class: None,
-                    entries: b.reads_on_unknown(cx, &a.name),
+                    entries: b.reads_on_unknown(&a.name),
                     kind,
                     span: a.span,
                     obj_params: a.obj_params,
@@ -3979,7 +4041,7 @@ impl<'a> Reach<'a> {
     fn collect_unjudged(
         &mut self,
         cx: &CheckContext<'_>,
-        b: &Boundary<'_>,
+        b: &Boundary,
         i: usize,
         func: &FuncKey,
         (bound, modules): (u64, u64),
@@ -4080,10 +4142,10 @@ impl<'a> Reach<'a> {
     /// The writes the boundary cannot judge in node `i`'s own body (`unresolved = "report"`):
     /// those heki cannot tie to a class, of an attribute `write-targets` or `write-universe`
     /// names (`EffectSummary::unresolved_write_sites`, as `MUT205` reads them).
-    fn collect_unjudged_writes(
+    fn collect_unjudged_writes<'c>(
         &mut self,
-        cx: &CheckContext<'_>,
-        b: &Boundary<'_>,
+        cx: &CheckContext<'c>,
+        b: &Boundary,
         i: usize,
         func: &FuncKey,
     ) {
@@ -4113,13 +4175,13 @@ impl<'a> Reach<'a> {
 
     /// Judge the write `w` of node `i` heki cannot tie to a class ([`Self::unjudged`]), reached
     /// through `chain` when a route passing its name is known.
-    fn judge_unjudged_write(
+    fn judge_unjudged_write<'c>(
         &mut self,
-        cx: &CheckContext<'_>,
+        cx: &CheckContext<'c>,
         i: usize,
         func: &FuncKey,
         w: &UnresolvedWriteSite,
-        b: &Boundary<'_>,
+        b: &Boundary,
         chain: Option<&[CallHop]>,
     ) {
         let route = match self.handed(i, &w.construction) {
@@ -4130,11 +4192,7 @@ impl<'a> Reach<'a> {
         if b.allow_fresh && w.construction == Construction::Yes {
             return;
         }
-        let named: Vec<&ContractTarget> = (b.write_targets.iter())
-            .filter(|_| b.writes_targets)
-            .chain(&b.write_universe)
-            .filter(|t| t.may_write_unresolved(&w.what))
-            .collect();
+        let named = b.writes_unresolved(&w.what);
         // A class's own initialization (constructing a fresh object) is not a write, as in
         // `collect_writes`, also through the helpers it hands `self` to. Which target the
         // write hits is not known, so the initialization of a class of any target it may hit
@@ -4195,13 +4253,7 @@ impl<'a> Reach<'a> {
     /// `call-targets` (`calls`), reads of module attributes `read-targets` names
     /// (`reads-targets`), and the environment reads of `reads-environment` and writes of
     /// `writes-environment`. A call `allowed-callees` names is allowed.
-    fn collect_external(
-        &mut self,
-        cx: &CheckContext<'_>,
-        b: &Boundary<'_>,
-        i: usize,
-        func: &FuncKey,
-    ) {
+    fn collect_external(&mut self, cx: &CheckContext<'_>, b: &Boundary, i: usize, func: &FuncKey) {
         for (path, a) in cx.external_accesses(func) {
             if self.outside_root(i, a.span) {
                 continue;
@@ -4425,7 +4477,7 @@ impl<'a> Reach<'a> {
     fn note_refused(
         &mut self,
         cx: &CheckContext<'_>,
-        b: &Boundary<'_>,
+        b: &Boundary,
         site: &CallSite,
         bc: &BoundCallee,
         (into, place): (Facts, Place),
@@ -4445,7 +4497,7 @@ impl<'a> Reach<'a> {
 
     /// Whether the search found anything [`Self::report`] reports, every parameter of the start
     /// counting for `mutates-params`.
-    fn finds_anything(&self, cx: &CheckContext<'_>, b: &Boundary<'_>) -> bool {
+    fn finds_anything(&self, cx: &CheckContext<'_>, b: &Boundary) -> bool {
         let found = !(self.exec.is_empty()
             && self.writes.is_empty()
             && self.reads.is_empty()
@@ -4460,7 +4512,7 @@ impl<'a> Reach<'a> {
     fn report(
         &self,
         cx: &CheckContext<'_>,
-        b: &Boundary<'_>,
+        b: &Boundary,
         unit: &ModuleUnit<'_>,
         f: &IrFunction,
         key: &FuncKey,

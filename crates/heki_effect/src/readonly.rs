@@ -576,6 +576,49 @@ pub fn container_mutator(method: &str) -> bool {
         || matches!(method, "__setitem__" | "__delitem__")
 }
 
+/// The receiver the instruction `kind` may change in place as a builtin list, dict, or set of
+/// unknown kind: a call of a changing method of some kind ([`container_mutator`]) with arguments
+/// it takes. These methods take their arguments by position, at most [`most_positional`] of
+/// them, and no keyword but those of `list.sort` and the items `dict.update` stores. Any other
+/// call raises `TypeError` before it changes anything: `resolver.reverse(name)` calls no
+/// `list.reverse()`.
+pub fn container_call_receiver(kind: &InstKind) -> Option<VarId> {
+    let InstKind::MethodCall {
+        recv,
+        method,
+        args,
+        kwargs,
+        star_from,
+        ..
+    } = kind
+    else {
+        return None;
+    };
+    // `*rest` may unpack nothing: only the arguments before it are certain.
+    let positional = star_from.map_or(args.len(), usize::from);
+    let takes_keyword = |name: &str| match method.as_str() {
+        "sort" => matches!(name, "key" | "reverse"),
+        "update" => true,
+        _ => false,
+    };
+    let takes_arguments = positional <= most_positional(method)
+        && (kwargs.iter())
+            .filter_map(|(name, _)| name.as_deref())
+            .all(takes_keyword);
+    (container_mutator(method) && takes_arguments).then_some(*recv)
+}
+
+/// The most positional arguments the changing method `method` takes, of the builtin list, dict,
+/// and set that have it (`dict.pop(key, default)`, `set.update(*others)`).
+fn most_positional(method: &str) -> usize {
+    match method {
+        "clear" | "popitem" | "reverse" | "sort" => 0,
+        "insert" | "pop" | "setdefault" | "__setitem__" => 2,
+        "update" | "difference_update" | "intersection_update" => usize::MAX,
+        _ => 1,
+    }
+}
+
 /// The methods of the builtin containers, besides the changing ones, whose result holds none of
 /// their receiver: a count, a test, an item, text, `None`, or a new object. What `keys`,
 /// `values`, `items`, `__iter__`, and `__reversed__` return holds the container (a view or an
@@ -655,7 +698,7 @@ pub enum FamilyRole {
 
 /// How much of a family a value annotated with one of its classes may be: the builtin and its
 /// lineage, the mutable ABC's classes, or the read-only ABC's (every class of the family).
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize)]
 pub enum FamilyLevel {
     Builtin,
     Mutable,

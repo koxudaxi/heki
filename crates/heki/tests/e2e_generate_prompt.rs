@@ -608,13 +608,13 @@ fn a_baseline_withheld_heuristic_reports_and_files_heki_cannot_parse_are_said() 
         )),
         "{diagnostics}"
     );
-    assert!(
-        diagnostics.contains(
-            "\nNot shown: 1 heuristic report(s), which may be wrong about the code. Add \
-             `--heuristic` to see them.\n"
-        ),
-        "{diagnostics}"
-    );
+    // A run with a baseline says nothing of the heuristic report it withholds. The JSON object
+    // below counts it, and so does the prompt of a run without the baseline.
+    let note = "\nNot shown: 1 heuristic report(s), which may be wrong about the code (`--heuristic` lists them).\n";
+    assert!(!diagnostics.contains("Not shown:"), "{diagnostics}");
+    let unbaselined = prompt(&p, &["--generate-prompt"]);
+    let without = section(&unbaselined, "Diagnostics");
+    assert!(without.contains(note), "{without}");
     assert!(
         diagnostics.ends_with(
             "\nheki could not analyze these files, so nothing they do is known:\n\n- broken.py:1:7: \

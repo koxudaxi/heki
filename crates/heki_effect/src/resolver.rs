@@ -81,6 +81,7 @@ pub use sym_paths::{MAX_PATH_SEGMENTS, PathBase, PathReads, PathSegment, SymPath
 pub(crate) use type_names::type_expression_text;
 
 /// The derived indexes of a [`ProjectDecls`] version (`ProjectDecls::index_changes`).
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 struct Indexes {
     subclasses: FxHashMap<String, Vec<String>>,
     production_subclasses: FxHashMap<String, Vec<String>>,
@@ -108,7 +109,7 @@ struct Indexes {
 
 /// The project classes a value of a container family's class may be at one level (R2 over the
 /// family: [`ProjectDecls::implementers`]), and what may make a class outside them one.
-#[derive(Debug, Clone, Default, PartialEq, Eq)]
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct FamilyMembers {
     /// Sorted, each once.
     pub classes: Vec<String>,
@@ -116,7 +117,7 @@ pub struct FamilyMembers {
 }
 
 /// What lets a value of a container ABC be of a class heki does not list.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub enum FamilyOpen {
     /// A `register` call registers a class heki cannot name with this class.
     Register(String),
@@ -388,6 +389,53 @@ pub struct ModuleLayout {
     /// files the distribution ships besides the packages heki knows
     /// ([`crate::code_kind::code_kind`]).
     pub build_script: bool,
+    /// What decides the files the project's distribution ships, as far as heki reads it.
+    pub distribution: Distribution,
+}
+
+/// What decides the files the project's distribution ships, as far as heki reads it
+/// ([`ModuleLayout::distribution`]).
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub enum Distribution {
+    /// A build heki reads: setuptools (also when no backend is named), Hatch, uv or Flit,
+    /// without a setting heki does not read.
+    #[default]
+    Read,
+    /// No packaging metadata: no `pyproject.toml` with a `[build-system]` or `[project]` table,
+    /// no `setup.py`, and no `setup.cfg` that configures setuptools. Nothing says the project
+    /// is a distribution that ships its files.
+    Undeclared,
+    /// What heki does not read decides them, named here: a backend other than those, a setting
+    /// of one that adds or renames files, a `setup.cfg` setuptools reads, or a `setup.py`.
+    Unread(String),
+}
+
+impl Distribution {
+    /// The distribution of the project at `root`, as its `pyproject.toml` describes the build
+    /// (`build`), with the build files at the root (`is_file`): a `setup.py`, and a `setup.cfg`
+    /// that configures setuptools ([`heki_env::setup_cfg_builds`]).
+    fn detect(
+        root: &Path,
+        build: Option<&heki_env::Build>,
+        is_file: &dyn Fn(&Path) -> bool,
+    ) -> Self {
+        let setup_cfg = root.join("setup.cfg");
+        let configures = || {
+            is_file(&setup_cfg)
+                && std::fs::read_to_string(&setup_cfg)
+                    .is_ok_and(|text| heki_env::setup_cfg_builds(&text))
+        };
+        match build.filter(|b| b.declares) {
+            Some(heki_env::Build {
+                unread: Some(what), ..
+            }) => Self::Unread(what.clone()),
+            _ if is_file(&root.join("setup.py")) => Self::Unread("`setup.py`".to_owned()),
+            Some(b) if b.setuptools && configures() => Self::Unread("`setup.cfg`".to_owned()),
+            Some(_) => Self::Read,
+            None if configures() => Self::Unread("`setup.cfg`".to_owned()),
+            None => Self::Undeclared,
+        }
+    }
 }
 
 impl ModuleLayout {
@@ -429,6 +477,7 @@ impl ModuleLayout {
                 && member_packages.is_empty()
                 && is_file(&root.join("__init__.py")),
             build_script: is_file(&root.join("setup.py")),
+            distribution: Distribution::detect(root, cfg.build.as_ref(), &is_file),
             source_roots,
             member_packages,
         }
@@ -2804,12 +2853,14 @@ impl ModuleDecls {
 
     /// Whether a statement of the module itself binds the module global `name` at run time: an
     /// import, a `def` or `class` statement, a module alias, or any other store or deletion.
+    /// An `if TYPE_CHECKING:` import never runs, so a name only such imports bind
+    /// ([`Self::type_checking_only`]) is unbound at run time.
     pub fn binds(&self, name: &str) -> bool {
         self.imports.contains_key(name)
             || self.aliases.contains_key(name)
             || self.classes.contains_key(name)
             || self.functions.contains_key(name)
-            || self.unknown_globals.contains(name)
+            || (self.unknown_globals.contains(name) && !self.type_checking_only.contains(name))
     }
 
     /// What the `if TYPE_CHECKING:` import of `name` binds when no statement of the module binds
@@ -4176,7 +4227,7 @@ impl Transform {
 
 /// The settings the transforms building a project class build its own fields with
 /// (`ProjectDecls::built`).
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub(crate) struct Built {
     /// Whether they are keyword-only: `None` when the settings that may apply disagree or one is
     /// no literal.
@@ -4589,6 +4640,24 @@ impl<K: Eq + std::hash::Hash, T> KeptAnswers<K, T> {
     }
 }
 
+/// The indexes a [`ProjectDecls`] derives from its modules ([`ProjectDecls::build_indexes`]).
+/// They depend on the modules alone, so declarations made again of the same modules take them
+/// instead of deriving them again ([`ProjectDecls::with_derived`]).
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct DerivedDecls {
+    indexes: Indexes,
+    elsewhere: stores::Elsewhere,
+    field_values: FxHashMap<(String, String), Changeable>,
+    held_values: FxHashMap<(String, String), BoundObjects>,
+}
+
+/// The indexes both passes of a [`DeclPasses`] derive from their modules.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct DerivedPasses {
+    structural: DerivedDecls,
+    completed: DerivedDecls,
+}
+
 /// Declarations of every project module plus derived indexes.
 #[derive(Debug, Default)]
 pub struct ProjectDecls {
@@ -4854,7 +4923,7 @@ const EVERY_STORE: Asker = Asker::Tests;
 /// The code that asks what a project name holds (R1). A test module's stores and patches
 /// ([`ModuleDecls::test_module`]) run only while the test runner runs the tests, never in
 /// production, so they bind the name again for the code of test modules alone.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub enum Asker {
     /// The code of a module that is no test module, and every fact of the declarations.
     Production,
@@ -4876,7 +4945,7 @@ impl Asker {
 /// The project classes implementing a project protocol structurally
 /// ([`ProjectDecls::protocol_implementations`]), each list `None` past [`CHA_CANDIDATE_LIMIT`]
 /// (or for a protocol without members).
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub(crate) struct ImplementedBy {
     /// Every implementing class: test code runs with the production and the test modules.
     every: Option<Vec<String>>,
@@ -5086,6 +5155,109 @@ impl ProjectDecls {
         }
         out.rebuild_indexes();
         out
+    }
+
+    /// The declarations [`Self::new`] makes of `modules`, with the indexes [`Self::derived`]
+    /// gave of declarations of the same modules instead of deriving them again.
+    pub fn with_derived(
+        modules: impl IntoIterator<Item = Arc<ModuleDecls>>,
+        derived: DerivedDecls,
+    ) -> Self {
+        let DerivedDecls {
+            indexes:
+                Indexes {
+                    subclasses,
+                    production_subclasses,
+                    property_names,
+                    returning_names,
+                    binding_names,
+                    alias_names,
+                    frozen,
+                    built,
+                    typed_dicts,
+                    protocol_classes,
+                    protocols,
+                    grown_elsewhere,
+                    rebound_elsewhere,
+                    rebound_in_tests,
+                    getattr_called,
+                    getattr_open,
+                    changed_paths,
+                    copy_registered,
+                    families,
+                    setstate_called,
+                    pytest_modules,
+                    rebound_owners,
+                },
+            elsewhere,
+            field_values,
+            held_values,
+        } = derived;
+        // Every field: a new one is either derived from the modules, and kept in
+        // `DerivedDecls`, or an answer kept per lookup, which new declarations start without.
+        Self {
+            modules: (modules.into_iter())
+                .map(|m| (m.module_name.clone(), m))
+                .collect(),
+            pytest_modules,
+            subclasses,
+            production_subclasses,
+            property_names,
+            returning_names,
+            binding_names,
+            alias_names,
+            typed_dicts,
+            frozen,
+            built,
+            protocol_classes,
+            protocols,
+            grown_elsewhere,
+            rebound_elsewhere,
+            rebound_in_tests,
+            getattr_called,
+            getattr_open,
+            rebound_owners,
+            elsewhere,
+            field_values,
+            held_values,
+            setstate_called,
+            changed_paths,
+            copy_registered,
+            families,
+            recorder: Default::default(),
+            mros: Default::default(),
+            lines: Default::default(),
+            class_constants: Default::default(),
+            attr_joins: Default::default(),
+            attr_candidates: Default::default(),
+            found_before_stores: Default::default(),
+            held_attrs: Default::default(),
+            constructed_values: Default::default(),
+            overriding: Default::default(),
+            first_of_both: Default::default(),
+            first_definitions: Default::default(),
+            private_families: Default::default(),
+            super_runs: Default::default(),
+            copies: Default::default(),
+            capacities: Default::default(),
+            star_bindings: Default::default(),
+            late_star_bindings: Default::default(),
+            catalog_attributes: Default::default(),
+            class_object_attributes: Default::default(),
+            effect_methods_replaced: Default::default(),
+            object_attr_reads: Default::default(),
+            attr_reads: Default::default(),
+        }
+    }
+
+    /// The indexes derived from the modules ([`Self::with_derived`]).
+    pub fn derived(&self) -> DerivedDecls {
+        DerivedDecls {
+            indexes: self.indexes(),
+            elsewhere: self.elsewhere.clone(),
+            field_values: self.field_values.clone(),
+            held_values: self.held_values.clone(),
+        }
     }
 
     /// Replace (or add) one module's declarations; the derived indexes are rebuilt because a
@@ -6678,7 +6850,7 @@ impl ProjectDecls {
         match exports.made_by.as_deref() {
             None => exports.served.get(name).cloned(),
             // Python calls the hook only for a name the module does not bind.
-            Some(_) if m.binds(name) && !m.type_checking_only.contains(name) => None,
+            Some(_) if m.binds(name) => None,
             Some(made) => self.made_hook(m, made)?.serves(name).map(|(ty, _)| ty),
         }
     }
@@ -11237,13 +11409,48 @@ impl DeclPasses {
         pass1: &FxHashMap<String, Arc<ModuleDecls>>,
     ) -> Self {
         let completed: Vec<Arc<ModuleDecls>> = completed.into_iter().collect();
-        let structural = completed.iter().map(|d| match pass1.get(&d.module_name) {
-            Some(held) => Arc::clone(held),
-            None => Arc::new(d.structural()),
-        });
         Self {
-            structural: ProjectDecls::new(structural),
+            structural: ProjectDecls::new(Self::pass1_from(&completed, pass1)),
             completed: ProjectDecls::new(completed),
+        }
+    }
+
+    /// [`Self::of_passes`], with the indexes [`Self::derived`] gave of passes over the same
+    /// modules instead of deriving them again.
+    pub fn of_passes_derived(
+        completed: Vec<Arc<ModuleDecls>>,
+        pass1: &FxHashMap<String, Arc<ModuleDecls>>,
+        derived: DerivedPasses,
+    ) -> Self {
+        Self {
+            structural: ProjectDecls::with_derived(
+                Self::pass1_from(&completed, pass1),
+                derived.structural,
+            ),
+            completed: ProjectDecls::with_derived(completed, derived.completed),
+        }
+    }
+
+    /// Pass 1 of each of the `completed` declarations, in their order: the module's own from
+    /// `pass1` where it holds one, else projected from the completed ones
+    /// ([`ModuleDecls::structural`]).
+    fn pass1_from(
+        completed: &[Arc<ModuleDecls>],
+        pass1: &FxHashMap<String, Arc<ModuleDecls>>,
+    ) -> Vec<Arc<ModuleDecls>> {
+        (completed.par_iter())
+            .map(|d| match pass1.get(&d.module_name) {
+                Some(held) => Arc::clone(held),
+                None => Arc::new(d.structural()),
+            })
+            .collect()
+    }
+
+    /// The indexes both passes derive from their modules ([`Self::of_passes_derived`]).
+    pub fn derived(&self) -> DerivedPasses {
+        DerivedPasses {
+            structural: self.structural.derived(),
+            completed: self.completed.derived(),
         }
     }
 
@@ -11794,8 +12001,8 @@ fn structural_decls(input: &ModuleInput<'_>, kb: &EffectiveEcosystemKb) -> Modul
     (decls.aliases, decls.alias_paths) = module_aliases(input, &decls, &bindings, &stores);
     // Before the type names: a module global shadows the builtin of its name.
     decls.unknown_globals = unknown_globals(&stores, &decls);
-    type_names::type_names(input, &mut decls);
     decls.type_checking_only = type_checking_only(semantic, &stores, &decls);
+    type_names::type_names(input, &mut decls);
     let rebound = rebound_imports(input, &stores, &decls);
     decls.rebound_imports = (!rebound.is_empty()).then(|| Box::new(rebound));
     decls.rebound_definitions = rebound_definitions(input, &stores, &decls, &bindings);

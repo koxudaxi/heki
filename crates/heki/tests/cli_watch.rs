@@ -393,6 +393,52 @@ fn watch_fails_like_check_on_invalid_rule_options() {
     assert_eq!(p.check(&[]).0, 2);
 }
 
+const RULE_OPTION_TABLES: &str = "class LocalParser:\n    config = 1\n    results: list[int] = []\n\n\nGATES = ((\"a\", lambda self: bool(self.results)),)\n";
+
+/// A rule option can name what an edit removes from the project: the `lambda-parameters`
+/// pattern of a boundary whose only class is renamed. The watch then prints what `heki check`
+/// prints, the error alone, and ends with its exit code, until an edit makes the checks pass
+/// again.
+#[test]
+fn watch_reports_a_check_failing_on_a_rule_option_until_it_passes() {
+    let p = Project::new("watch_rule_option_failure");
+    let renamed = RULE_OPTION_TABLES.replace("LocalParser", "OtherParser");
+    p.write(
+        "pyproject.toml",
+        "[project]\nname = \"t\"\n\n[tool.heki.lint]\nselect = [\"EFF201\"]\n\n[[tool.heki.effect-boundaries]]\nname = \"gate\"\nscopes = [\"pkg.tables:GATES:<lambda>\"]\nlambda-parameters = [\"pkg.tables.Local*\"]\nread-universe = [\"pkg.tables.LocalParser.*\"]\nallow-reads = [\"pkg.tables.LocalParser.config\"]\n",
+    )
+    .write("pkg/__init__.py", "")
+    .write("pkg/tables.py", &renamed);
+    let concise = ["--output-format", "concise"];
+    let (code, out, check) = p.check(&concise);
+    assert_eq!((code, out.as_str()), (2, ""), "{check}");
+    let failed =
+        format!("{check}[heki watch] 0 diagnostic(s) in 0 file(s); watching for changes.\n");
+    let first = common::heki_command()
+        .args(["check", "--heuristic", "--fail-on", "warning", "--watch"])
+        .args(concise)
+        .current_dir(&p.dir)
+        .env("HEKI_WATCH_MAX_RUNS", "0")
+        .output()
+        .unwrap();
+    assert_eq!(first.status.code(), Some(2));
+    assert_eq!(String::from_utf8(first.stdout).unwrap(), "");
+    assert_eq!(String::from_utf8(first.stderr).unwrap(), failed);
+    p.write("pkg/tables.py", RULE_OPTION_TABLES);
+    let (child, rx) = spawn_watch(&p, &concise, "2");
+    wait_for(&rx, "[heki watch] 1 diagnostic(s) in 2 file(s)");
+    p.write("pkg/tables.py", &renamed);
+    let lines = wait_for(&rx, "[heki watch] 0 diagnostic(s) in 0 file(s)");
+    assert_eq!(lines, failed.lines().collect::<Vec<_>>());
+    p.write("pkg/tables.py", RULE_OPTION_TABLES);
+    let lines = wait_for(&rx, "[heki watch] 1 diagnostic(s) in 2 file(s)");
+    assert_eq!(lines.len(), 1, "{lines:#?}");
+    let out = child.wait_with_output().unwrap();
+    assert_eq!(out.status.code(), Some(1));
+    let stdout = String::from_utf8(out.stdout).unwrap();
+    assert_eq!(stdout.matches(" EFF201 ").count(), 2, "{stdout}");
+}
+
 #[test]
 fn watch_validates_severities_and_loads_the_summary_snapshot() {
     let p = Project::new("watch_snapshot");
@@ -868,6 +914,22 @@ fn watch_counts_withheld_reports_as_they_fold() {
     let stderr = String::from_utf8(out.stderr).unwrap();
     assert!(
         stderr.contains("Not shown: 2 heuristic report(s), which may be wrong"),
+        "{stderr}"
+    );
+    // Once heki is set up in the project, the watch says nothing of what it withholds.
+    p.write(
+        "pyproject.toml",
+        "[project]\nname = \"t\"\n\n[tool.heki]\ntarget-version = \"py312\"\n",
+    );
+    let out = common::heki_command()
+        .args(["check", "--watch", "--output-format", "concise"])
+        .current_dir(&p.dir)
+        .env("HEKI_WATCH_MAX_RUNS", "0")
+        .output()
+        .unwrap();
+    let stderr = String::from_utf8(out.stderr).unwrap();
+    assert!(
+        stderr.contains("[heki watch] 0 diagnostic(s)") && !stderr.contains("Not shown:"),
         "{stderr}"
     );
 }

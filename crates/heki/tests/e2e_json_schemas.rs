@@ -424,7 +424,10 @@ fn the_configuration_schema_names_the_default_of_every_key() {
     assert_eq!(defaults["unresolved"]["default"], json!("ignore"));
     assert_eq!(defaults["protocol-subclasses"]["default"], json!(true));
     assert_eq!(defaults["fresh-objects"]["default"], json!("allow"));
-    assert_eq!(defaults["unresolved"]["enum"], json!(["ignore", "report"]));
+    assert_eq!(
+        defaults["unresolved"]["enum"],
+        json!(["ignore", "report", "unique"])
+    );
     // A defaults table does not take the keys that name one contract.
     for key in ["name", "targets", "source", "entry-sources"] {
         assert!(defaults.get(key).is_none(), "{key}");
@@ -893,7 +896,7 @@ allowed-callers = [\"m.Mixin.*\"]
 ";
 
 /// What the facts project adds to `FACTS`: a blocking call in a coroutine, a module global and
-/// a closure variable that functions change.
+/// a closure variable that functions change, and a wait under a comparison with a literal.
 const MORE_FACTS: &str = "
 
 COUNTER = {}
@@ -914,6 +917,11 @@ def fill(target):
 
 async def early():
     time.sleep(1)
+
+
+def only_fast(mode):
+    if mode in (\"fast\", 1.5):
+        time.sleep(1)
 ";
 
 const LATER: &str = "
@@ -1010,6 +1018,7 @@ fn the_inspect_output_meets_its_schema() {
             "m.fill",
             "m.early",
             "m.later",
+            "m.only_fast",
         ],
         &["--baseline", "b.toml"],
     );

@@ -1168,7 +1168,7 @@ fn a_cache_that_keeps_nothing_leaves_the_cached_result_open() {
         ),
         (
             "op_mut114_kind",
-            "def table(name):\n    return Frozen([name, \"id\"])",
+            "def table(name):\n    return Frozen([name, \"id\"]) if name else [name]",
         ),
     ] {
         let body = APPEND.replace(
@@ -1195,7 +1195,10 @@ fn a_cache_that_keeps_nothing_leaves_the_cached_result_open() {
 
 #[test]
 fn a_subclass_the_annotation_admits_may_replace_the_change() {
-    let frozen = "def table(name) -> list[str]:\n    return Frozen([name, \"id\"])";
+    // The builtin `list` on one path: a call that runs the override on every path is read
+    // through it.
+    let frozen =
+        "def table(name) -> list[str]:\n    return Frozen([name, \"id\"]) if name else [name]";
     let report = heuristic(
         "op_mut114_subclass",
         "MUT114",

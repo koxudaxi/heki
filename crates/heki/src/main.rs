@@ -188,8 +188,9 @@ enum Commands {
     #[command(after_long_help = help::RECOMMEND.render())]
     Recommend(RecommendArgs),
     /// Set up heki in a repository: a configuration file with the keys `heki recommend`
-    /// proposes commented out, a Ratchet baseline, and the coding agents' skill and instructions,
-    /// from a few questions or the options.
+    /// proposes commented out, or on request the contracts the code keeps with high confidence
+    /// enabled, a Ratchet baseline, and the coding agents' skill and instructions, from a few
+    /// questions or the options.
     #[command(after_long_help = help::INIT.render())]
     Init(InitArgs),
     /// The Python environment library types are read from (`[tool.heki.library-types]`).
@@ -307,6 +308,10 @@ struct CheckArgs {
     /// files the paths leave out stay as they are.
     #[arg(long)]
     update_baseline: bool,
+    /// Compare with no Ratchet baseline, not the one the configuration names either: the run
+    /// shows and judges every report, those the baseline records among them.
+    #[arg(long, conflicts_with_all = ["baseline", "update_baseline", "watch"])]
+    no_baseline: bool,
     #[command(flatten)]
     cache: CacheArgs,
     /// Watch the directories given for file changes and re-run incrementally.
@@ -374,6 +379,7 @@ impl CheckArgs {
             output_format,
             color: args.color.color,
             update_baseline: true,
+            no_baseline: false,
             cache: args.cache,
             watch: false,
             generate_prompt: None,
@@ -642,8 +648,8 @@ struct RecommendArgs {
 #[derive(Debug, Args)]
 struct InitArgs {
     /// Take the default answer of every question the options leave open, without asking:
-    /// `heki.toml` and a baseline when `heki check` reports something; the coding agents only
-    /// as `--skill` and `--agents-md` say.
+    /// `heki.toml` and a baseline when `heki check` reports something, the contracts commented
+    /// out, and the coding agents only as `--skill` and `--agents-md` say.
     #[arg(short, long)]
     yes: bool,
     /// Where the configuration goes: `heki.toml`, or the `[tool.heki]` table of `pyproject.toml`
@@ -658,6 +664,20 @@ struct InitArgs {
     /// Do not run `heki recommend`, which takes longer than `heki check` on a large project.
     #[arg(long, overrides_with = "recommend")]
     no_recommend: bool,
+    /// Experimental: `high` writes the contracts `heki recommend` finds the code keeps with high
+    /// confidence enabled, with their `message` and `fail = true`, so that `heki check` fails on
+    /// a change that breaks one, and the other keys commented out. When one of them names a
+    /// module by the name the source roots `heki recommend` proposes give it, `src` is enabled
+    /// with them, and the baseline is of what `heki check` reports with the configuration
+    /// written. `commented` (the default answer) comments them out too. Without it, `heki init`
+    /// asks when there are such contracts.
+    #[arg(
+        long,
+        value_enum,
+        value_name = "WHICH",
+        conflicts_with = "no_recommend"
+    )]
+    contracts: Option<InitContracts>,
     /// When `heki check` reports something now, record it in the Ratchet baseline
     /// `heki-baseline.toml` and set `baseline`, so that only new reports fail.
     #[arg(long, overrides_with = "no_baseline")]
@@ -938,6 +958,13 @@ struct SkillInstallArgs {
 enum SkillAgent {
     ClaudeCode,
     Codex,
+}
+
+/// How `heki init` writes the contracts `heki recommend` keeps with high confidence.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, ValueEnum)]
+enum InitContracts {
+    Commented,
+    High,
 }
 
 #[derive(Debug, Clone, Copy, ValueEnum)]
@@ -1473,12 +1500,12 @@ mod tests {
             activation,
             ..*find_rule(code).unwrap()
         };
-        // `EFF102` is stable and `MUT101` experimental.
+        // `EFF102` is stable and `MUT111` experimental.
         for (code, activation, word) in [
             ("EFF102", Activation::Default, "default"),
             ("EFF102", Activation::OptIn, "opt-in"),
             ("EFF102", Activation::Contract, "contract"),
-            ("MUT101", Activation::OptIn, "opt-in, experimental"),
+            ("MUT111", Activation::OptIn, "opt-in, experimental"),
         ] {
             assert_eq!(activation_word(&rule(code, activation)), word);
         }

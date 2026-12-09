@@ -365,6 +365,45 @@ impl TypeCtx<'_> {
         (self.fixed_call_items(types, def, inst)).or_else(|| self.validated_attr_len(types, inst))
     }
 
+    /// The value the call `inst` returns some of the items of, as the catalog says
+    /// ([`heki_kb::EcosystemEntry::drops_items_of`]: `arr` of `numpy.delete(arr, obj)`).
+    /// `types` are those of the function making the call.
+    pub fn drops_items_of(&self, types: &FxHashMap<VarId, Val>, inst: &Inst) -> Option<VarId> {
+        let (callee, args, kwargs, star_from) = match &inst.kind {
+            InstKind::Call {
+                callee_var,
+                args,
+                kwargs,
+                star_from,
+                ..
+            } => (
+                self.resolve_call(callee_var.and_then(|c| types.get(&c))),
+                args,
+                kwargs,
+                *star_from,
+            ),
+            InstKind::MethodCall {
+                recv,
+                method,
+                args,
+                kwargs,
+                star_from,
+                ..
+            } => (
+                self.resolve_method(types.get(recv), method),
+                args,
+                kwargs,
+                *star_from,
+            ),
+            _ => return None,
+        };
+        let Callee::External(symbol) = callee else {
+            return None;
+        };
+        let slot = self.catalog(&symbol)?.drops_items_of.as_ref()?;
+        super::passed_var(args, kwargs, star_from, (slot.arg, slot.param.as_deref()))
+    }
+
     /// The most items the call `inst` gives when the code fixes how many: the count of a
     /// statement whose text fixes its rows (`LIMIT 3`, an aggregate without `GROUP BY`), the
     /// integer passed where the catalog says the call gives at most that many
@@ -452,16 +491,19 @@ impl TypeCtx<'_> {
     /// Whether every function `callee` runs returns `None` only after entering one of its
     /// own `except` clauses ([`ReturnFact::none_after_catch`]), as defined (no decorator
     /// replaces it): a `None` the call gives reports a failed attempt, as a caught exception
-    /// does ([`heki_ir::NaturalLoop::none_retries`]). A library call, or one heki does not
-    /// resolve to every function it may run, does not.
-    pub fn none_only_after_a_catch(&self, callee: &Callee) -> bool {
+    /// does ([`heki_ir::NaturalLoop::none_retries`]). What a coroutine function returns is what
+    /// `await` gives (`awaited`), and calling one gives a coroutine. A library call, or one heki
+    /// does not resolve to every function it may run, does not.
+    pub fn none_only_after_a_catch(&self, callee: &Callee, awaited: bool) -> bool {
         let Callee::Project(keys, _) = callee else {
             return false;
         };
         !keys.is_empty()
             && keys.iter().all(|key| {
                 self.project.function_decl(key).is_some_and(|d| {
-                    d.called_as_defined && d.returns.as_ref().is_some_and(|r| r.none_after_catch)
+                    d.called_as_defined
+                        && d.is_async == awaited
+                        && d.returns.as_ref().is_some_and(|r| r.none_after_catch)
                 })
             })
     }

@@ -1375,9 +1375,12 @@ fn deferred_lazy_initialization_keeps_its_drops() {
 /// connect()`, `conn = conn or connect()`, also a parameter's default), and a call only a
 /// first-iteration flag lets run (`if first: ...; first = False`, `if not seen:`), run once
 /// per run of the loop, as does a loop around both loops that keeps the variable, and a loop
-/// that also empties a container (only its own stores drop a local variable). A module
+/// that also empties a container (only its own stores drop a local variable), and a variable a
+/// nested function also sets (`nonlocal`) where it is called only outside the loop. A module
 /// global set the same way (`global _session`) is set once per process, for every caller.
-/// Reported: a variable reset in the loop (also by a handler), or set there to a value the
+/// Reported: a variable reset in the loop (also by a handler, by a call of a nested function
+/// setting it, also through another name or a helper, or by one handed on or not a plain
+/// function, which may run anywhere), or set there to a value the
 /// branch does not compute (`prev = row`, which may be `None`), a branch that does not always
 /// set it, a loop that starts it unset in each iteration, a flag set again in each iteration,
 /// a global the branch does not set, and a global the function also sets back to `None` before
@@ -1642,6 +1645,124 @@ def callers(urls):
         reset_before()  # EFF102
         reset_after()  # EFF102
         reset_sometimes(u)  # EFF102
+
+
+def cell_closed_after(urls):
+    s = None
+
+    def close():
+        nonlocal s
+        s = None
+
+    for u in urls:
+        if s is None:
+            s = requests.Session()
+        s.get(u)
+    close()
+
+
+def cell_closed_in_loop(urls):
+    s = None
+
+    def close():
+        nonlocal s
+        s = None
+
+    for u in urls:
+        if s is None:
+            s = requests.Session()  # EFF102
+        s.get(u)
+        close()
+
+
+def cell_close_handed_on(urls, on_error):
+    s = None
+
+    def close():
+        nonlocal s
+        s = None
+
+    on_error(close)
+    for u in urls:
+        if s is None:
+            s = requests.Session()  # EFF102
+        s.get(u)
+
+
+def cell_reset_in_loop(urls):
+    s = None
+
+    def close():
+        nonlocal s
+        s = None
+
+    for u in urls:
+        if s is None:
+            s = requests.Session()  # EFF102
+        s.get(u)
+        s = None
+    close()
+
+
+def cell_close_chosen(urls, quiet):
+    s = None
+
+    def close():
+        nonlocal s
+        s = None
+
+    done = close if quiet else print
+    for u in urls:
+        if s is None:
+            s = requests.Session()  # EFF102
+        s.get(u)
+        done()
+
+
+def cell_close_called_by_a_helper(urls):
+    s = None
+
+    def close():
+        nonlocal s
+        s = None
+
+    def fail():
+        close()
+
+    for u in urls:
+        if s is None:
+            s = requests.Session()  # EFF102
+        s.get(u)
+        fail()
+
+
+def cell_close_renamed(urls):
+    s = None
+
+    def close():
+        nonlocal s
+        s = None
+
+    stop = close
+    for u in urls:
+        if s is None:
+            s = requests.Session()
+        s.get(u)
+    stop()
+
+
+async def cell_closed_by_a_coroutine(urls):
+    s = None
+
+    async def close():
+        nonlocal s
+        s = None
+
+    for u in urls:
+        if s is None:
+            s = requests.Session()  # EFF102
+        s.get(u)
+    await close()
 "#;
 
 #[test]
@@ -1862,7 +1983,10 @@ fn futures_known_to_be_done_do_not_block() {
 // ======================================================================= constant arguments
 
 /// A helper whose request runs only under `if cache:`, called with every kind of constant,
-/// through defaults, unpacking, wrappers, and conditional definitions.
+/// through defaults, unpacking, wrappers, and conditional definitions. Helpers comparing their
+/// parameter with literals (`==`, `!=`, `in` or `not in` a display of literals, a `match`
+/// case) are decided by a string, number or `None` argument (`True == 1`, `2.0 == 2`). A float
+/// with a fraction or a value heki does not know decides nothing.
 const CONSTANTS: &str = r#"import sys
 from urllib.request import urlopen
 
@@ -2098,6 +2222,71 @@ def run(xs: list[str], flag: bool, opts: dict, more: list, v: object) -> None:
 async def handler(x: str) -> None:
     load(x, cache=False)
     load(x, cache=True)  # EFF101 [heuristic]
+
+
+def engine(selection="python") -> str:
+    if selection not in {"python", "rust", "auto"}:
+        raise ValueError(selection)
+    if selection == "python":
+        return selection
+    names()
+    return selection
+
+
+def by_code(code: int = 0) -> None:
+    if code != 2:
+        return
+    names()
+
+
+def by_kind(kind=None) -> None:
+    if kind in ("a", "b"):
+        names()
+
+
+def by_name(name="a") -> None:
+    if "a" == name:
+        return
+    names()
+
+
+def by_case(kind: str) -> None:
+    match kind:
+        case "fast":
+            return
+    names()
+
+
+def by_number(n=2.0) -> None:
+    if n in [1, 2]:
+        return
+    names()
+
+
+def run_equal(xs: list[str], kind: str) -> None:
+    for x in xs:
+        engine()
+        engine("python")
+        engine("rust")  # EFF102
+        engine(kind)  # EFF102
+        engine(None)
+        by_code(2)  # EFF102
+        by_code(3)
+        by_code(True)
+        by_code()
+        by_kind("a")  # EFF102
+        by_kind("c")
+        by_kind(1)
+        by_kind()
+        by_name()
+        by_name("b")  # EFF102
+        by_case("fast")
+        by_case("slow")  # EFF102
+        by_number()
+        by_number(True)
+        by_number(1.5)  # EFF102
+        by_number(3)  # EFF102
+        by_number(x)  # EFF102
 "#;
 
 /// The decided call one call below the loop: `check_load_dataset(name)` calls
@@ -2818,6 +3007,165 @@ fn a_returned_class_decides_isinstance_tests() {
         ],
         &["--select", "EFF106"],
         &["EFF106"],
+    );
+}
+
+/// A callee that makes a client only when its parameter is not an instance of `Model`, reached
+/// with the caller's own parameter annotated `Model` or a subclass (R2), and with `self` of a
+/// subclass. Reported: a parameter whose annotation also admits a string or `None` (also through
+/// a `None` default) or names an unrelated class, a test of a class the annotation does not name
+/// (a subclass may derive from both), and values typed `Model` that may be `None`: a call's
+/// `Optional` result, an item of a `list[Optional[Model]]`, a construction joined with `None`.
+const ANNOTATED_MODELS: &str = r#"import sqlite3
+from typing import Optional
+
+
+class Model:
+    pass
+
+
+class Other:
+    pass
+
+
+class SqlModel(Model):
+    def __init__(self, path: str) -> None:
+        self.conn = sqlite3.connect(path)
+
+
+def infer_model(model: Model | str | None) -> Model:
+    if isinstance(model, Model):
+        return model
+    return SqlModel(model or "default.db")
+
+
+def infer_unless_text(model: Model | str) -> Model:
+    if not isinstance(model, str):
+        return model
+    return SqlModel(model)
+
+
+class Wrapper(Model):
+    def __init__(self, wrapped: Model | str | None) -> None:
+        self.wrapped = infer_model(wrapped)
+
+    def again(self) -> Model:
+        return infer_model(self)
+
+
+class Judging(Wrapper):
+    pass
+
+
+def wrap(model: Model) -> Model:
+    return Judging(model)
+
+
+def wrap_sql(model: SqlModel) -> Model:
+    return Wrapper(model)
+
+
+def wrap_any(model: Model | str) -> Model:
+    return Wrapper(model)
+
+
+def wrap_optional(model: Optional[Model]) -> Model:
+    return infer_model(model)
+
+
+def wrap_default(model: Model = None) -> Model:
+    return infer_model(model)
+
+
+def wrap_other(model: Other) -> Model:
+    return infer_model(model)
+
+
+def wrap_kept(model: Model) -> Model:
+    return infer_unless_text(model)
+
+
+def find(name: str) -> Optional[Model]:
+    return None
+
+
+def wrap_all(
+    models: list[Model],
+    sqls: list[SqlModel],
+    wrappers: list[Wrapper],
+    mixed: list[Model | str],
+    maybe: list[Optional[Model]],
+    others: list[Other],
+    names: list[str],
+    flag: bool,
+) -> None:
+    for model in models:
+        wrap(model)
+        wrap_kept(model)  # EFF102
+    for sql in sqls:
+        wrap_sql(sql)
+    for wrapper in wrappers:
+        wrapper.again()
+    for item in mixed:
+        wrap_any(item)  # EFF102
+    for m in maybe:
+        wrap_optional(m)  # EFF102
+        infer_model(m)  # EFF102
+    for name in names:
+        wrap_default()  # EFF102
+        infer_model(find(name))  # EFF102
+        built = Model() if flag else None
+        infer_model(built)  # EFF102
+    for other in others:
+        wrap_other(other)  # EFF102
+"#;
+
+#[test]
+fn an_argument_of_the_tested_class_decides_isinstance_tests() {
+    check_marks(
+        "guards_annotated_class",
+        &[("pkg/__init__.py", ""), ("pkg/models.py", ANNOTATED_MODELS)],
+        &[],
+        &["EFF102"],
+    );
+}
+
+/// The items of a parameter of an iterable class are not instances of that class: a per-item
+/// call (`map`) hands the callee strings of a `Batch`, so its `isinstance(value, Batch)` test
+/// does not hold for them and its blocking call stays reported. The parameter passed as itself
+/// is a `Batch`.
+const ITEMS_OF_AN_ANNOTATED_ITERABLE: &str = r#"from urllib.request import urlopen
+
+
+class Batch(list[str]):
+    pass
+
+
+def fetch(value: Batch | str) -> bytes:
+    if isinstance(value, Batch):
+        return b""
+    with urlopen(value) as resp:
+        return resp.read()
+
+
+async def fetch_batch(batch: Batch) -> bytes:
+    return fetch(batch)
+
+
+async def fetch_items(batch: Batch) -> list[bytes]:
+    return list(map(fetch, batch))  # EFF101 [heuristic]
+"#;
+
+#[test]
+fn the_items_of_an_argument_of_an_iterable_class_are_not_instances_of_it() {
+    check_marks(
+        "guards_annotated_iterable_items",
+        &[
+            ("pkg/__init__.py", ""),
+            ("pkg/fetch.py", ITEMS_OF_AN_ANNOTATED_ITERABLE),
+        ],
+        &[],
+        &["EFF101"],
     );
 }
 

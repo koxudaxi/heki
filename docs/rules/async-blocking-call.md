@@ -76,6 +76,12 @@ constant or display of one class counts too, unless an override in a subclass ma
 An instance of a subclass does not count), and tests the
 caller has already made on the same value: a call made only when `isinstance(self._input,
 PathLike)` is false does not reach the callee's branch for `isinstance(self._input, PathLike)`.
+An `isinstance` test is also decided by the caller's own parameter passed on as itself. `self`
+is an instance of its method's class or of a subclass, and so is a parameter annotated with one
+class, without `Optional` or a `None` default, of the class it names (R2). A test of that class or
+of a base of it holds (`infer_model(model)` in `def wrap(model: Model)` takes the branch of
+`isinstance(model, Model)`), and a test of another class stays open, since a subclass may derive
+from both. A call's result or a loop's item decides no such test: one typed `Model` may be `None`.
 A generator's branches are decided at the call that creates it. Lazy initialization does not
 relax this rule: a connection opened once still blocks the event loop that once.
 
@@ -226,7 +232,7 @@ Each step of the chain is established, not assumed:
 
 A `with` statement in an `async def` runs the `__enter__` and `__exit__` of the project class it opens,
 so a blocking call in one of them is reported at the `with` statement, as a heuristic report. A default
-`heki check` withholds it (it says how many heuristic reports it did not show). `--heuristic`, `lint.heuristic = true`,
+`heki check` withholds it (on a project with no heki configuration, it says how many heuristic reports it did not show). `--heuristic`, `lint.heuristic = true`,
 or selecting `EFF101` (`--select EFF101`) shows it. The same call written out as `scope.__enter__()` can be exact, when
 `__enter__` makes the waiting call on every path (a wait under a flag stays heuristic) and the other premises below hold.
 `async with` is not followed: its `__aenter__` and `__aexit__` run on the loop.
