@@ -3016,7 +3016,7 @@ fn name_buckets(name: &str, e: &NameEntries<'_>) -> Vec<(NameBucket, Option<Entr
         return Vec::new();
     }
     let mut buckets: Vec<(NameBucket, Option<EntryPlace>)> = (e.targets.into_iter())
-        .flat_map(|targets| hits(targets))
+        .flat_map(&hits)
         .map(|ti| (NameBucket::Target(ti), None))
         .collect();
     let (key, universe) = e.universe;
