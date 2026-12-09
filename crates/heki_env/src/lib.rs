@@ -2780,6 +2780,7 @@ data-key = true
             declared: None,
             build: None,
             test_files: TestFiles::default(),
+            configured: true,
         };
         let table = toml::Table::try_from(&all).unwrap();
         let mut keys: Vec<&str> = table.keys().map(String::as_str).collect();
