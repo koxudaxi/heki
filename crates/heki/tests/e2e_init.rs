@@ -1840,7 +1840,8 @@ fn src_stays_commented_out_with_the_contracts_unless_they_are_enabled() {
         "{stderr}"
     );
     // Without a terminal, it needs an answer like the others.
-    let (code, _, stderr) = p.heki(&[&["init"][..], &force, &["--contracts", "high"]].concat());
+    let high = [&["init"][..], &force, &["--contracts", "high"]].concat();
+    let (code, _, stderr) = p.heki(&high);
     assert_eq!(code, 2, "{stderr}");
     assert!(
         stderr.contains("needs an answer, and the standard input is not a terminal: heki check reports 1 diagnostic(s) now: record them in a Ratchet baseline, heki-baseline.toml?\n"),
@@ -1854,18 +1855,19 @@ fn src_stays_commented_out_with_the_contracts_unless_they_are_enabled() {
     );
     assert_eq!(concise(&p), (0, String::new()));
     // `--no-baseline` writes `src` with the contract and records nothing.
-    let (code, _, stderr) = p.heki(
-        &[
-            &["init"][..],
-            &force,
-            &["--contracts", "high", "--no-baseline"],
-        ]
-        .concat(),
-    );
+    let (code, _, stderr) = p.heki(&[&high[..], &["--no-baseline"]].concat());
     assert_eq!(code, 0, "{stderr}");
-    assert_eq!(
-        p.read("heki.toml"),
-        format!("{HEADER}{BACKEND_SRC}\n{ENABLED}{PRICING_BOUNDARY}")
+    let without_baseline = format!("{HEADER}{BACKEND_SRC}\n{ENABLED}{PRICING_BOUNDARY}");
+    assert_eq!(p.read("heki.toml"), without_baseline);
+    assert!(!stderr.contains("heki-baseline.toml"), "{stderr}");
+    // Nor is there a baseline when `heki check` reports nothing with `src` either.
+    p.write(
+        "backend/main.py",
+        "from config.env import load\n\n\ndef handler():\n    return load()\n",
     );
-    assert!(!p.dir.join("heki-baseline.toml").exists());
+    let (code, _, stderr) = p.heki(&[&high[..], &["--yes"]].concat());
+    assert_eq!(code, 0, "{stderr}");
+    assert_eq!(p.read("heki.toml"), without_baseline);
+    assert!(!stderr.contains("heki-baseline.toml"), "{stderr}");
+    assert_eq!(concise(&p), (0, String::new()));
 }
