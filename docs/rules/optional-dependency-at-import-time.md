@@ -33,21 +33,22 @@ the extra `redis`, is not reported.
 
 ## What a report states
 
-A report states that importing the base module it names runs the reported import whenever it
-loads, and that the project declares every distribution that may provide the imported module only
-in extras: importing the base module needs one of them. Unless something else installs them, the import
-raises `ImportError` in an installation without the extras.
+A report states that importing the base module it names raises `ModuleNotFoundError` in an
+installation of the package without its extras: loading the base module runs the reported import
+whenever it loads, the project declares every distribution that may provide the imported module
+only in extras, and nothing that installation installs provides it.
 
-Its premises, each established or no report:
+Its premises:
 
 - **Base module**: the module whose load runs the import is a top-level package module of the
   package code ([`IMP104`](development-code-import.md) says which code that is), unless a plugin
   entry point names it and it is not the project's own import package, or a module a script entry
   point names, or a package holding one.
-- **Chain**: the reported import, and each import leading to it from that module, is in a module
+- **Load chain**: the reported import, and each import leading to it from that module, is in a module
   body (or a class body it runs, or a constant by-name import there), runs on every path through
-  the body, is no lazy import, and loads the module shown, its parent packages first.
-- **No handler**: no handler may take the `ModuleNotFoundError` of any of them, which a module
+  the body, is no lazy import (written `lazy`, or listed in the module's `__lazy_modules__` for
+  any target version), and loads the module shown, its parent packages first.
+- **Unhandled failure**: no handler may take the `ModuleNotFoundError` of any of them, which a module
   that is not installed raises: no `except` clause naming `ModuleNotFoundError`, `ImportError`,
   `Exception`, `BaseException`, a type heki cannot tell is another builtin exception, or a bare
   `except`, whose body may end without raising, no `with` block around one, and no `finally`
@@ -58,11 +59,34 @@ Its premises, each established or no report:
   project means the failure, and there is no report. When that first clause names a type heki
   cannot resolve, it does not certainly match, and the report stays.
 - **Distribution**: the distributions that may provide the imported module are found as for
-  [`IMP301`](development-dependency-at-import-time.md), with its premise that the project holds no
-  copy of the module. The project declares at least one of them, and each one it declares is in
-  an extra and in no dependency.
+  [`IMP301`](development-dependency-at-import-time.md): those `[tool.heki.imports]
+  module-distributions` lists for it or a package holding it, else the catalog's and those named
+  like it or a package holding it. The project declares at least one of them, and each one it
+  declares in an extra.
+- **No copy**: without `module-distributions`, the project holds no module or package (a namespace
+  package too) of the imported module's top-level name in a directory without `__init__.py`
+  (`setuptools/_vendor/`), which a `sys.path` entry the code adds may name: the import may find
+  that copy.
 - **Known dependencies**: the project's `pyproject.toml` has a `[project]` or `[tool.poetry]`
   table, and `[project] dynamic` lists neither `dependencies` nor `optional-dependencies`.
+- **Not installed otherwise**: installing the package without its extras installs no distribution
+  that provides the imported module: none of its dependencies, and no distribution one of them
+  installs with it. A dependency whose `python_version` or `python_full_version` marker is false
+  on every Python `requires-python` admits installs nothing, as `IMP301` says under **Markers**.
+  What a dependency installs with it comes from the catalog's `requires` rows: the distributions
+  each release of it requires without an extra on every platform (`pymatgen-core` installs
+  `numpy`), checked against its releases.
+
+Every premise but **Not installed otherwise** is established for every report, or there is no
+report, and a dependency the catalog lists as installing a distribution that provides the module
+leaves no report. **Not installed otherwise** is open on every report (`no-lock`): heki reads no
+lock file, so it knows only the part of what installing the dependencies installs that the catalog
+lists, and another distribution one of them installs may provide the module. The reports are
+heuristic.
+
+The interpreter runs without `-X lazy_imports=all` or `PYTHON_LAZY_IMPORTS=all`. Besides R1-R10,
+the claim assumes this of the way Python runs, as either setting makes every import lazy (PEP
+810), so that importing the base module runs none of them.
 
 ## Why is this bad?
 An extra is what users opt into: `pip install acme` installs the package without it, and
@@ -131,8 +155,8 @@ No automatic fix.
 - Its reports are errors: `lint.severity = { IMP302 = "warning" }` makes them warnings.
 
 ## Known limitations
-- A distribution a dependency installs is still reported: the report is about what the project
-  declares.
+- A distribution a dependency installs with it is still reported unless the catalog lists it:
+  heki reads no lock file (`uv.lock`, `pdm.lock`, `poetry.lock`).
 - Imports inside functions, lazy imports, and imports on a branch of the module body are not
   judged, and neither are the modules of a distribution named neither like them nor by the
   catalog or `module-distributions`.

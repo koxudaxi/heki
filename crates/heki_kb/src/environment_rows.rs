@@ -40,6 +40,11 @@ impl EnvironmentReads {
         self.0.is_empty()
     }
 
+    /// Whether `other` saw at each path both read what these saw there.
+    pub fn agree(&self, other: &EnvironmentReads) -> bool {
+        (other.0.iter()).all(|(path, seen)| self.0.get(path).is_none_or(|own| own == seen))
+    }
+
     /// Whether every path still holds what was seen there.
     pub fn hold(&self) -> bool {
         self.0.iter().all(|(path, seen)| Seen::at(path) == *seen)
@@ -116,5 +121,19 @@ mod tests {
         std::fs::write(dir.join("b.pyi"), "").unwrap();
         assert!(!reads.hold());
         std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn reads_agree_where_they_saw_the_same_at_every_path_both_read() {
+        let (a, b) = (PathBuf::from("a.pyi"), PathBuf::from("b.pyi"));
+        let mut before = EnvironmentReads::default();
+        before.insert(a.clone(), Seen::file(b"x: int\n"));
+        let mut now = EnvironmentReads::default();
+        now.insert(b.clone(), Seen::Absent);
+        assert!(before.agree(&now) && now.agree(&before));
+        now.insert(a.clone(), Seen::file(b"x: int\n"));
+        assert!(before.agree(&now) && now.agree(&before));
+        now.insert(a, Seen::file(b"x: str\n"));
+        assert!(!before.agree(&now) && !now.agree(&before));
     }
 }

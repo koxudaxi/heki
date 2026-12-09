@@ -71,7 +71,7 @@ pub(crate) fn imp105_imp106(
     if !missing || lazy.listing.warns || m.binds("__dir__") {
         return;
     }
-    let unbound = |name: &str| !m.binds(name) || m.type_checking_only.contains(name);
+    let unbound = |name: &str| !m.binds(name);
     let names: Vec<&str> = (all.iter().map(String::as_str))
         .filter(|name| served(name) && unbound(name) && !submodule(name))
         .collect();

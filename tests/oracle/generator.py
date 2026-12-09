@@ -1480,6 +1480,8 @@ class Project:
         meta = {"seed": self.seed, "entries": self.entries, "families": self.families}
         if getattr(self, "premise", None):
             meta["premise"] = self.premise
+        if getattr(self, "imports", None):
+            meta["imports"] = self.imports
         with open(os.path.join(root, "oracle.json"), "w", encoding="utf-8") as f:
             json.dump(meta, f, indent=1)
 

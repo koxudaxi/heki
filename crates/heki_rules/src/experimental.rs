@@ -17,7 +17,7 @@ pub const EXPERIMENTAL_POLICY: &str = "Experimental features can still change in
 )]
 #[serde(rename_all = "kebab-case")]
 pub enum ExperimentalKind {
-    /// A rule code (`MUT101`).
+    /// A rule code (`MUT111`).
     Rule,
     /// A command (`heki inspect`), its options and output included.
     Command,
@@ -34,7 +34,7 @@ pub enum ExperimentalKind {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, schemars::JsonSchema)]
 #[schemars(deny_unknown_fields)]
 pub struct ExperimentalFeature {
-    /// `<kind>.<name>`, stable while the feature is experimental (`rule.MUT101`).
+    /// `<kind>.<name>`, stable while the feature is experimental (`rule.MUT111`).
     pub id: &'static str,
     pub kind: ExperimentalKind,
     /// What the feature is: a rule code, a command, an option, a key, or a behavior.
@@ -50,20 +50,12 @@ pub struct ExperimentalFeature {
 /// An entry leaves the registry once its feature is stable.
 pub const EXPERIMENTAL_FEATURES: &[ExperimentalFeature] = &[
     ExperimentalFeature {
-        id: "rule.MUT101",
-        kind: ExperimentalKind::Rule,
-        target: "MUT101",
-        since: "0.1.0",
-        reason: "Its precision outside a few code bases is still low.",
-        tracking: None,
-    },
-    ExperimentalFeature {
         id: "rule.MUT111",
         kind: ExperimentalKind::Rule,
         target: "MUT111",
         since: "0.1.1",
-        reason: "It reports the readers of the stale writes `MUT101` finds, so it shares \
-            `MUT101`'s precision.",
+        reason: "Its heuristic reports, which it shows as warnings once selected, are right \
+            about the code in only about half of a measured sample.",
         tracking: None,
     },
     ExperimentalFeature {

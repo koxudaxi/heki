@@ -128,6 +128,9 @@ def summarize(results, started, args):
             row["projects"] += 1
             row["exact"] += premise["exact"] > 0
             row["refuted"] += any(f["rule"] == premise["rule"] for f in result["refutations"])
+            # Programs of the import rules: whether the import their run makes raised.
+            if "fails" in premise:
+                row["failed"] = row.get("failed", 0) + premise["fails"]
         for finding in result.get("departures", []):
             summary["departures"][f"{finding['rule']} / {finding['detail']['stripped']}"] += 1
         for kind, findings in (
@@ -157,9 +160,10 @@ def print_summary(summary):
     if summary["errors"]:
         print("oracle errors:", dict(summary["errors"]))
     if summary["premises"]:
-        print("premise table (projects / with an exact report / refuted):")
+        print("premise table (projects / with an exact report / refuted, and for an import rule / whose import raised):")
         for key, row in sorted(summary["premises"].items()):
-            print(f"  {key}: {row['projects']} / {row['exact']} / {row['refuted']}")
+            failed = f" / {row['failed']}" if "failed" in row else ""
+            print(f"  {key}: {row['projects']} / {row['exact']} / {row['refuted']}{failed}")
     if summary["departures"]:
         print("exact reports with a relevance premise stripped:", dict(summary["departures"]))
     print("refutations per rule:", dict(sorted(summary["refutations"].items())) or "none")
@@ -225,7 +229,8 @@ def main():
     parser.add_argument(
         "--table-rules",
         nargs="+",
-        help="generate from the premise table only for these rules (a rule's certification run)",
+        help="generate from the premise table only for these rules (a rule's certification run). "
+        "The import rules (IMP102, IMP104) are generated only when named here",
     )
     parser.add_argument("--run-timeout", type=float, default=2.0, help="seconds per program run")
     parser.add_argument("--minimize", action="store_true", help="shrink refutations to small repros")
@@ -248,6 +253,8 @@ def main():
         unsupported = sorted(set(args.table_rules or ()) - set(covered))
         if unsupported:
             parser.error(f"the premise generator has no builder for {', '.join(unsupported)}")
+        if not args.table_rules:
+            args.table = {c: n for c, n in args.table.items() if c not in premise_generator.ON_REQUEST}
     args.open_premises = args.mode != "grammar" and driver.supports_open_premises(args.heki)
     os.makedirs(args.out, exist_ok=True)
     started = time.monotonic()

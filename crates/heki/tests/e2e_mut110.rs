@@ -246,7 +246,8 @@ fn mut110_readonly_parameters_handed_to_helpers() {
 
 // ====================================================================== the named line
 
-/// The claim is the named line: whenever it runs during the call, it changes the caller's object.
+/// The claim is the named line and the parameter it changes in place, which holds the caller's
+/// object in the run the call enters.
 /// So a change under a test of the argument's type is reported, and a parameter that is a copy on
 /// one path before the call, or a helper's parameter rebound to a copy on one path before the
 /// change, is not. A change made where a generator another function returns is iterated has no
@@ -301,7 +302,7 @@ def through_a_generator(values: Sequence[float]) -> None:
 "#;
 
 #[test]
-fn mut110_names_a_line_that_changes_the_callers_object_whenever_it_runs() {
+fn mut110_names_the_line_and_the_parameter_that_change_the_callers_object() {
     let p = Project::new("mut110_anchored");
     p.write("pkg/__init__.py", "")
         .write("pkg/anchored.py", ANCHORED);
@@ -316,7 +317,7 @@ fn mut110_names_a_line_that_changes_the_callers_object_whenever_it_runs() {
     );
     assert_eq!(
         message(&diags[0]),
-        "`under_a_type_test` passes its read-only parameter `values` to `pkg.anchored.append_to_lists`; whenever line 16 of `append_to_lists` runs, it changes the caller's object in place"
+        "`under_a_type_test` passes its read-only parameter `values` to `pkg.anchored.append_to_lists`, and line 16 of `append_to_lists` changes it in place through its parameter `values`"
     );
     assert_eq!(chain(&diags[0]), vec![(a.into(), 30), (a.into(), 16)]);
     assert_eq!(diags[0]["severity"], "warning");
@@ -332,6 +333,64 @@ fn mut110_names_a_line_that_changes_the_callers_object_whenever_it_runs() {
         "[project]\nname = \"t\"\n\n[tool.heki.lint]\nper-file-ignores = { \"pkg/anchored.py\" = [\"MUT110\"] }\n",
     );
     assert!(diagnostics(&p, &[]).is_empty());
+}
+
+/// A run of the named line may change nothing (`pop(key)` raises when the key is missing), or
+/// change another object (a call of the function on an object the argument holds): the report
+/// names the line and the parameter it changes, and promises no change on every run.
+const SOME_RUNS: &str = r#"from collections.abc import Mapping
+
+
+def drop(obj, key):
+    if isinstance(obj, dict):
+        try:
+            obj.pop(key)
+        except KeyError:
+            return []
+    return [key]
+
+
+def strip(obj):
+    if isinstance(obj, dict):
+        for value in list(obj.values()):
+            strip(value)
+        obj.pop("secret", None)
+
+
+def caller(table: Mapping[str, int]) -> list[str]:
+    return drop(table, "x")
+
+
+def outer(table: Mapping[str, object]) -> None:
+    strip(table)
+"#;
+
+#[test]
+fn mut110_promises_no_change_on_every_run_of_the_line() {
+    let p = Project::new("mut110_some_runs");
+    p.write("pkg/__init__.py", "")
+        .write("pkg/some_runs.py", SOME_RUNS);
+    let diags = diagnostics(&p, &[]);
+    let s = "pkg/some_runs.py";
+    assert_eq!(
+        found(&diags),
+        vec![d(s, 21, "caller", "table"), d(s, 25, "outer", "table")]
+    );
+    assert_eq!(
+        message(&diags[0]),
+        "`caller` passes its read-only parameter `table` to `pkg.some_runs.drop`, and line 7 of `drop` changes it in place through its parameter `obj`"
+    );
+    assert_eq!(
+        message(&diags[1]),
+        "`outer` passes its read-only parameter `table` to `pkg.some_runs.strip`, and line 17 of `strip` changes it in place through its parameter `obj`"
+    );
+    assert_eq!(
+        diags[1]["related"][1]["message"],
+        "`strip` changes the object in place here through its parameter `obj`"
+    );
+    for diag in &diags {
+        assert_eq!(diag["certainty"], "exact", "{diag:#}");
+    }
 }
 
 // ============================================================== defaults and `heki rule`
@@ -812,7 +871,7 @@ fn mut110_reads_the_set_abcs_in_every_spelling_the_mapping_takes() {
     }
     assert_eq!(
         message(at(&diags, s, 36)),
-        "`spelled` passes its read-only parameter `a` to `pkg.spellings.grow`; whenever line 16 of `grow` runs, it changes the caller's object in place"
+        "`spelled` passes its read-only parameter `a` to `pkg.spellings.grow`, and line 16 of `grow` changes it in place through its parameter `items`"
     );
     assert_eq!(
         chain(at(&diags, s, 36)),

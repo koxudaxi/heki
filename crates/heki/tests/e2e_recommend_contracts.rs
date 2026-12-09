@@ -555,15 +555,15 @@ fn a_class_pattern_is_kept_only_after_its_trial() {
             &json!({"MUT201": 0, "MUT205": 1})
         )
     );
-    // `Base.*` names any attribute a write of unknown class may add; the block, one with the
-    // medium `Cart` candidate, ignores such writes, so the pattern is kept.
+    // On an object of unknown class `Base.*` names only the names `Base` has: the untyped write
+    // of `tags` is no write of it, so its trial reports nothing and the pattern is kept.
     let base = &patterns("app.models:Base.x")[0];
     assert_eq!(
         (&base["pattern"], &base["kept"], &base["trial"]["reports"]),
         (
             &json!("app.models:Base.*"),
             &json!(true),
-            &json!({"MUT201": 0, "MUT205": 1})
+            &json!({"MUT201": 0, "MUT205": 0})
         )
     );
     // `Order` has writers the store's block does not allow: no pattern is tried for it.
@@ -2133,8 +2133,9 @@ fn candidates_with_the_same_allowances_are_one_table_whatever_their_confidence()
         })
         .collect();
     // The three entries allowing `shop.models:*` are one table, which reports accesses on objects
-    // of unknown class only when every candidate would; `Ledger`, written from another module,
-    // keeps its own.
+    // of unknown class only when every candidate would. `Ledger`, written from another module,
+    // keeps its own, under its class pattern: `level`, written on an object of unknown class, is
+    // no name `Ledger` has.
     assert_eq!(
         writes,
         [
@@ -2148,7 +2149,7 @@ fn candidates_with_the_same_allowances_are_one_table_whatever_their_confidence()
                 json!("medium")
             ),
             (
-                json!(["shop.models:Ledger.balance"]),
+                json!(["shop.models:Ledger.*"]),
                 json!("report"),
                 json!("high")
             ),

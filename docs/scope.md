@@ -675,6 +675,9 @@ oldest version `requires-python` admits.
   has a fix that uses it; for an older version it names `typing_extensions.sentinel`.
 - The parser reads Python 3.15 syntax for every target version: `lazy import` (PEP 810) is a lazy
   import also in code for an older version.
+- Python before 3.15 ignores `__lazy_modules__` (PEP 810), but code for an older version may also
+  run on 3.15, where the imports it lists are lazy. For an older version, whether such an import
+  is lazy stays open.
 - Syntax newer than the target version is analyzed, not reported: that is Ruff's check.
 
 ### Source encodings
