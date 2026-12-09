@@ -18,7 +18,7 @@
 //!   them (`crate::recommend::premises`); no output format of `heki check` writes them. The
 //!   list grows with what the homes tell apart: a cause stands for the cases its facts cannot
 //!   separate yet, and says so, rather than guessing one of them. The rules recording causes so
-//!   far are `EFF101`, `EFF105`, `EFF102`, `EFF103`, `IMP102`, `IMP104`, the eight `OPT` rewrites (a cause of
+//!   far are `EFF101`, `EFF105`, `EFF102`, `EFF103`, `IMP102`, `IMP104`, `IMP302`, the eight `OPT` rewrites (a cause of
 //!   "Rewrite proven safe" per proof obligation, [`OBLIGATION_CAUSES`]), `OPT113`, `DATA101`,
 //!   `MUT110`, and `MUT114`.
 //! - The exact tier of a size-dependent `OPT` rewrite and of `OPT113` also asks for a
@@ -1288,6 +1288,61 @@ pub const MAY_LOAD_DYNAMICALLY: OpenCause = OpenCause {
     closer: Closer::Code,
 };
 
+pub const BASE_MODULE: Premise = Premise {
+    name: "Base module",
+    states: "the module whose load runs the import is a base module: a top-level package module of the package code, unless a plugin entry point names it and it is not the project's own import package, or a module a script entry point names, or a package holding one",
+    decided_in: &["heki_rules::imp_rules::dependencies::starts"],
+};
+
+pub const LOAD_CHAIN: Premise = Premise {
+    name: "Load chain",
+    states: "the reported import, and each import leading to it from the base module, is in a module body (or a class body it runs, or a constant by-name import there), runs on every path through it, is no lazy import, and loads the module shown, its parent packages first",
+    decided_in: &["heki_effect::imports::ImportGraph::loaded_from"],
+};
+
+pub const UNHANDLED_FAILURE: Premise = Premise {
+    name: "Unhandled failure",
+    states: "no handler may take the `ModuleNotFoundError` of the reported import or of an import leading to it, which a module that is not installed raises, and no handler raises it again as the project's own failure (an install hint)",
+    decided_in: &["heki_effect::imports::ImportSite::fails_unannounced"],
+};
+
+pub const EXTRA_DISTRIBUTION: Premise = Premise {
+    name: "Distribution",
+    states: "the project declares at least one of the distributions that may provide the imported module, and each of them in an extra: those `[tool.heki.imports] module-distributions` lists for it or a package holding it, else the catalog's and those named like it or a package holding it",
+    decided_in: &[
+        "heki_effect::imports::Distributions::providing",
+        "heki_effect::imports::Distributions::declared_only",
+    ],
+};
+
+pub const NO_COPY: Premise = Premise {
+    name: "No copy",
+    states: "without `module-distributions`, the project holds no module or package of the imported module's top-level name in a directory without `__init__.py`, which a `sys.path` entry may name",
+    decided_in: &[
+        "heki_effect::imports::ImportGraph::loose_names",
+        "heki_effect::imports::Distributions::providing",
+    ],
+};
+
+pub const KNOWN_DEPENDENCIES: Premise = Premise {
+    name: "Known dependencies",
+    states: "the project's `pyproject.toml` has a `[project]` or `[tool.poetry]` table, and `[project] dynamic` lists neither `dependencies` nor `optional-dependencies`",
+    decided_in: &["heki_effect::imports::Distributions::of"],
+};
+
+pub const NOT_INSTALLED_OTHERWISE: Premise = Premise {
+    name: "Not installed otherwise",
+    states: "installing the package without its extras installs no distribution that provides the imported module: none of its dependencies provides it, nor a distribution one of them installs with it (a requirement whose marker is false on every Python `requires-python` admits installs nothing)",
+    decided_in: &["heki_effect::imports::Distributions::declared_only"],
+};
+
+pub const NO_LOCK: OpenCause = OpenCause {
+    id: "no-lock",
+    premise: &NOT_INSTALLED_OTHERWISE,
+    states: "heki reads no lock file, so it knows only some of what installing the dependencies installs (the catalog's `requires` rows): a distribution one of them installs with it may provide the imported module",
+    closer: Closer::None,
+};
+
 /// Every premise of the table, once.
 /// The premises of a `readonly-parameter` suggestion of `heki recommend`
 /// ([`crate::recommend::types`]), in order: the claim is the first four ("the function only
@@ -1455,6 +1510,13 @@ pub const ALL: &[&Premise] = &[
     &NOTHING_ELSE_LOADS_THE_CYCLE,
     &INSTALLED_NAMES,
     &NO_DYNAMIC_LOADING,
+    &BASE_MODULE,
+    &LOAD_CHAIN,
+    &UNHANDLED_FAILURE,
+    &EXTRA_DISTRIBUTION,
+    &NO_COPY,
+    &KNOWN_DEPENDENCIES,
+    &NOT_INSTALLED_OTHERWISE,
 ];
 
 const MUT101_CLAIM: &[&Premise] = &[
@@ -1539,6 +1601,7 @@ pub const CAUSES: &[&OpenCause] = &[
     &UNSEEN_MODULE,
     &NOT_INSTALLED_NAMES,
     &MAY_LOAD_DYNAMICALLY,
+    &NO_LOCK,
 ];
 
 /// The cause `id` of the premise named `premise`.
@@ -1760,6 +1823,15 @@ pub fn of_rule(code: &str) -> &'static [&'static Premise] {
             &IMPORTED_MODULE,
             &RUNS_ON_LOAD,
             &NO_MISSING_MODULE_HANDLER,
+        ],
+        "IMP302" => &[
+            &BASE_MODULE,
+            &LOAD_CHAIN,
+            &UNHANDLED_FAILURE,
+            &EXTRA_DISTRIBUTION,
+            &NO_COPY,
+            &KNOWN_DEPENDENCIES,
+            &NOT_INSTALLED_OTHERWISE,
         ],
         "MUT114" => &[
             &CACHED,
