@@ -296,8 +296,10 @@ fn code_keys(tool: SuppressionTool, code: &str) -> Vec<Cow<'static, str>> {
 }
 
 /// `code` as its tool reads it in a comment, for a comment the help offers: Ruff's codes and
-/// bandit's test ids in upper case, the type checkers' error codes in lower case (mypy's with `-`
-/// for `_`), and the others as the allow table writes them.
+/// bandit's test ids in upper case, bandit's test names and the type checkers' error codes in
+/// lower case (mypy's with `-` for `_`), and the others as the allow table writes them. bandit
+/// matches a test name with its case, and its tests are named in lower case: a name it does not
+/// match leaves the comment bare.
 fn written(tool: SuppressionTool, code: &str) -> Cow<'_, str> {
     let bandit_id = || {
         let digits = code.get(1..).unwrap_or_default();
@@ -309,9 +311,10 @@ fn written(tool: SuppressionTool, code: &str) -> Cow<'_, str> {
         SuppressionTool::Noqa | SuppressionTool::Ruff => Cow::Owned(code.to_ascii_uppercase()),
         SuppressionTool::Bandit if bandit_id() => Cow::Owned(code.to_ascii_uppercase()),
         SuppressionTool::Mypy => Cow::Owned(code.replace('_', "-").to_ascii_lowercase()),
-        SuppressionTool::TypeIgnore | SuppressionTool::Ty | SuppressionTool::Pyrefly => {
-            Cow::Owned(code.to_ascii_lowercase())
-        }
+        SuppressionTool::Bandit
+        | SuppressionTool::TypeIgnore
+        | SuppressionTool::Ty
+        | SuppressionTool::Pyrefly => Cow::Owned(code.to_ascii_lowercase()),
         _ => Cow::Borrowed(code),
     }
 }

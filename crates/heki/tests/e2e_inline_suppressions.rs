@@ -671,6 +671,21 @@ codes = [\"Import-Untyped\"]
         left[0]["help"],
         "here only `B101` is allowed: `# nosec B101`"
     );
+    // bandit names its tests in lower case and reads a comment naming a test it does not match
+    // as bare: the help writes a test the table names by its name and its id once, by its name
+    // in lower case.
+    let bandit = "[[tool.heki.lint.inline-suppressions.allow]]\ntools = [\"bandit\"]\ncodes = [\"ASSERT_USED\", \"B101\"]\n";
+    let p = project(
+        "inline_spellings_bandit_name",
+        &format!("{denied}deny = [\"bandit\"]\n\n{bandit}"),
+        &[("pkg/spell.py", source)],
+    );
+    let left = reports(&p);
+    assert_eq!(lines(&left), [6]);
+    assert_eq!(
+        left[0]["help"],
+        "here only `assert_used` is allowed: `# nosec assert_used`"
+    );
 }
 
 /// `codes`: a comment is allowed when the tables allowing its tool there allow every code it
