@@ -324,8 +324,7 @@ fn sort_unresolved(unresolved: &mut [UnresolvedCalls]) {
         f.3 += u.counts.calls;
     }
     unresolved.sort_by_cached_key(|u| {
-        let (boundary, in_loops, groups, calls) =
-            functions[&(u.path.clone(), u.function.clone())];
+        let (boundary, in_loops, groups, calls) = functions[&(u.path.clone(), u.function.clone())];
         (
             u.code != Code::Own,
             !boundary,
