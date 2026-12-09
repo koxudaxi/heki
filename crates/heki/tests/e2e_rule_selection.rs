@@ -246,9 +246,9 @@ fn unconfigured_with_heuristic(name: &str) -> Project {
 #[test]
 fn a_text_run_says_how_many_heuristic_reports_it_left_off() {
     let p = unconfigured_with_heuristic("heuristic_hint");
-    // The heuristic `EFF101` report is withheld: one line counts it. It names no command that
-    // shows it, which a first run would take for its next step.
-    let note = "Not shown: 1 heuristic report(s), which may be wrong about the code.\n";
+    // The heuristic `EFF101` report is withheld: one line counts it, and names the option that
+    // lists it as a description, not as a command a first run would take for its next step.
+    let note = "Not shown: 1 heuristic report(s), which may be wrong about the code (`--heuristic` lists them).\n";
     // The full output then names the pages of the reported rules.
     for (format, after) in [
         (
