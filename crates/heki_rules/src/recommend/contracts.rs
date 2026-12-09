@@ -2628,8 +2628,10 @@ impl Section {
     /// each candidate is in one block, so this runs after the pattern trial, on the entries on
     /// attributes, which alone have patterns.
     fn leave_out_duplicates(&mut self) {
+        fn functions(b: &Block) -> Option<&[FunctionEntry]> {
+            b.entry.attribute_owners().map(|(functions, _)| functions)
+        }
         let mut stays: Vec<bool> = self.blocks.iter().map(|_| true).collect();
-        let functions = |b: &Block| b.entry.attribute_owners().map(|(functions, _)| functions);
         for (i, block) in self.blocks.iter().enumerate() {
             let covers = |(j, other): (usize, &Block)| {
                 j != i
