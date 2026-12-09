@@ -1262,9 +1262,32 @@ pub const UNSEEN_MODULE: OpenCause = OpenCause {
     closer: Closer::None,
 };
 
+pub const SPELLED_NAMES: Premise = Premise {
+    name: "Spelled names",
+    states: "in a project without packaging metadata (an application), every module of the chain and every module the report names is no test module, an absolute import in the project's files loads a module of its top-level package from the directory heki derives its name from, and no absolute import whose first name is no top-level name of the project starts with the name of another directory of its path or of its file, so every run in which the project's own imports work gives it heki's name",
+    decided_in: &[
+        "heki_effect::imports::ImportGraph::spelled_names",
+        "heki_effect::code_kind::is_test_module",
+    ],
+};
+
+pub const NOT_SPELLED: OpenCause = OpenCause {
+    id: "not-spelled",
+    premise: &SPELLED_NAMES,
+    states: "the project's absolute imports load no module of the top-level package of a module of the chain or one the report names (the package imports itself by relative names only, or nothing imports it), or an absolute import whose first name is no top-level name of the project starts with the name of another directory of its path (a script run from inside the package importing its neighbours by their short names): a run may give the module another name",
+    closer: Closer::Code,
+};
+
+pub const TEST_MODULE: OpenCause = OpenCause {
+    id: "test-module",
+    premise: &SPELLED_NAMES,
+    states: "a module of the chain or one the report names is a test module, which a test runner may import under a name of its own choosing",
+    closer: Closer::None,
+};
+
 pub const INSTALLED_NAMES: Premise = Premise {
     name: "Installed names",
-    states: "every module of the chain and every module the report names is code of a package the project distributes, so heki's module names are the names an installation gives them: below a source root of a src layout, or in a top-level package named like the project (`[project] name`) or by the build backend's settings",
+    states: "in a project whose packaging metadata says it is a distribution, every module of the chain and every module the report names is code of a package the project distributes, so heki's module names are the names an installation gives them: below a source root of a src layout, or in a top-level package named like the project (`[project] name`) or by the build backend's settings",
     decided_in: &["heki_effect::code_kind::code_kind"],
 };
 
@@ -1509,6 +1532,7 @@ pub const ALL: &[&Premise] = &[
     &NOT_BOUND_ELSEWHERE,
     &NOTHING_ELSE_LOADS_THE_CYCLE,
     &INSTALLED_NAMES,
+    &SPELLED_NAMES,
     &NO_DYNAMIC_LOADING,
     &BASE_MODULE,
     &LOAD_CHAIN,
@@ -1600,6 +1624,8 @@ pub const CAUSES: &[&OpenCause] = &[
     &NOT_RUN_ON_LOAD,
     &UNSEEN_MODULE,
     &NOT_INSTALLED_NAMES,
+    &NOT_SPELLED,
+    &TEST_MODULE,
     &MAY_LOAD_DYNAMICALLY,
     &NO_LOCK,
 ];
@@ -1813,6 +1839,7 @@ pub fn of_rule(code: &str) -> &'static [&'static Premise] {
             &NOT_BOUND_ELSEWHERE,
             &NOTHING_ELSE_LOADS_THE_CYCLE,
             &INSTALLED_NAMES,
+            &SPELLED_NAMES,
             &NO_DYNAMIC_LOADING,
         ],
         "IMP105" => &[&LAZY_SERVED, &LAZY_BOUND_ON_READ, &LAZY_JOINED_AS_LIST],
