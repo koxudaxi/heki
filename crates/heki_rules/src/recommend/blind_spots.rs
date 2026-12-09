@@ -205,6 +205,15 @@ pub struct UnresolvedCalls {
     pub examples: Vec<Site>,
 }
 
+impl UnresolvedCalls {
+    /// The function the calls are in: its file and its name, since two functions of different
+    /// files may print the same name (a function `c` of module `a.b`, a method `c` of class `b`
+    /// of module `a`).
+    fn function_key(&self) -> (&str, &str) {
+        (&self.path, &self.function)
+    }
+}
+
 /// Where a blind call is: in the project's own code, or in code beside it that the section lists
 /// apart, after the project's own.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, PartialOrd, Ord, Serialize, JsonSchema)]
@@ -304,16 +313,19 @@ pub struct Totals {
 /// most groups (values heki gives no class), then those with the most calls. A function's groups
 /// stay together. No weight: each key only breaks the ties of the one before.
 fn sort_unresolved(unresolved: &mut [UnresolvedCalls]) {
-    let mut functions: FxHashMap<String, (bool, usize, usize, usize)> = FxHashMap::default();
+    let mut functions: FxHashMap<(String, String), (bool, usize, usize, usize)> =
+        FxHashMap::default();
     for u in unresolved.iter() {
-        let f = functions.entry(u.function.clone()).or_default();
+        let (path, function) = u.function_key();
+        let f = (functions.entry((path.to_owned(), function.to_owned()))).or_default();
         f.0 |= on_event_loop(&u.counts);
         f.1 += u.counts.in_loops;
         f.2 += 1;
         f.3 += u.counts.calls;
     }
     unresolved.sort_by_cached_key(|u| {
-        let (boundary, in_loops, groups, calls) = functions[&u.function];
+        let (boundary, in_loops, groups, calls) =
+            functions[&(u.path.clone(), u.function.clone())];
         (
             u.code != Code::Own,
             !boundary,
@@ -321,6 +333,7 @@ fn sort_unresolved(unresolved: &mut [UnresolvedCalls]) {
             std::cmp::Reverse(groups),
             std::cmp::Reverse(calls),
             u.function.clone(),
+            u.path.clone(),
             u.reason.clone(),
             u.parameter.clone(),
         )
@@ -1725,15 +1738,15 @@ fn uncatalogued_names(out: &mut String, section: &BlindSpotsSection) -> bool {
     table
 }
 
-/// The unresolved calls as rows: a function's groups are one row, and the rows of one file
-/// whose groups say the same (the same receiver, as far as the facts tell) are one row, in the
-/// order of the first.
+/// The unresolved calls as rows: a function's groups are one row (a function is its file and its
+/// name, [`UnresolvedCalls::function_key`]), and the rows of one file whose groups say the same
+/// (the same receiver, as far as the facts tell) are one row, in the order of the first.
 fn unresolved_rows<'u>(
     listed: &'u [UnresolvedCalls],
 ) -> Vec<(Vec<&'u str>, Vec<&'u UnresolvedCalls>)> {
     let mut by_function: Vec<(&str, Vec<&UnresolvedCalls>)> = Vec::new();
     for u in listed {
-        match by_function.iter_mut().find(|(f, _)| *f == u.function) {
+        match (by_function.iter_mut()).find(|(_, g)| g[0].function_key() == u.function_key()) {
             Some((_, groups)) => groups.push(u),
             None => by_function.push((&u.function, vec![u])),
         }

@@ -156,12 +156,12 @@ Calls in test code (as `relax-async-in-tests` finds it), in examples and documen
 an `examples/`, `example/`, `samples/`, `sample/`, `demos/`, `demo/`, `docs/`, or `doc/`
 directory), and in vendored code (below a `_vendor/`, `vendor/`, `_vendored/`, `vendored/`,
 `third_party/`, `_third_party/`, or `thirdparty/` directory) are listed apart, after the
-project's own code, and never dropped: the JSON gives each name and group its `code` (`own`,
-`test`, `sample`, `vendored`), and the text counts them on a line with the first few. The rows
-are ranked by keys that are counts or facts, each only breaking the ties of the one before,
-never by a weight: an execution boundary first (calls on an event loop), then the most
-receivers, then the most calls. A loop is no key for library names: a library call in a loop is
-as often in-memory work as a query.
+project's own code. The counts (the JSON's `totals`) keep every call, name, and group. The JSON
+lists the first 50 entries of each list (and of each package's names), and sets `truncated`
+when a list holds fewer than there are. Each name and group it lists carries its `code` (`own`,
+`test`, `sample`, `vendored`). The text counts the code listed apart on a line with the first
+few. Each list is ranked by keys that are counts or facts, each only breaking the ties of the
+one before, never by a weight: the keys of each list are given with it below.
 
 - **Calls of packages heki's catalog does not cover**, by the name an entry of
   `[[tool.heki.ecosystem]]` needs (entries are looked up by that exact name, without
@@ -176,9 +176,10 @@ as often in-memory work as a query.
   whose trial changes a report, one row per receiver (a class with the methods of it called, a
   name another listed name extends being a class, or a module with the functions of it called;
   a row of several names says how many, and the JSON lists them), those called on an event loop
-  first, then the most calls; the names only code listed apart calls are counted on a line. It
-  counts the others on a line each: the names whose trial changes no report, with the first few
-  by reach, and the names not tried.
+  first, then the most calls. A loop is no key for library names: a library call in a loop is
+  as often in-memory work as a query. The names only code listed apart calls are counted on a
+  line. It counts the others on a line each: the names whose trial changes no report, with the
+  first few by reach, and the names not tried.
 - **Names heki's catalog lacks in packages it covers**: the same, for the names the trial shows
   heki would report through. If such a call waits or sends a query, report it at heki's issue
   tracker: the catalog should list it.
@@ -193,7 +194,9 @@ as often in-memory work as a query.
   event loop first, then the one with the most calls in loops (heki resolves no function there,
   so the loop rules cannot see what the call repeats per item), then the one with the most
   groups (values heki gives no class, one per reason and parameter), then the most calls; a
-  function's groups stay together.
+  function's groups stay together. A function is its file and its name: a function `c` of the
+  module `a.b` and a method `c` of the class `b` of the module `a` print the same name, and are
+  two functions.
   `reaches_blocking` says whether the function reaches a blocking effect heki sees. The text
   prints one row per function, its reasons joined, and one row for the functions of one file
   whose groups say the same (the same receiver, as far as heki can tell: `f and 2 more`), with a

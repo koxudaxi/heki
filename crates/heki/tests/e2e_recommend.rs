@@ -2820,6 +2820,45 @@ fn unresolved_calls_in_loops_come_before_more_groups() {
         ["app.parse.looped", "app.parse.spread", "app.parse.once"],
         "{out}"
     );
+    // A method `once` of a class `parse` of the package prints the same name as the function
+    // `once` of its module `parse`: two functions, so two rows, each with its own calls.
+    p.write(
+        "app/__init__.py",
+        "class parse:\n    def once(self, cell):\n        cell.read()\n",
+    );
+    let (_, report, _) = recommend_json(&p, &[]);
+    let listed: Vec<(&str, &str)> = (report["blind_spots"]["unresolved"]
+        .as_array()
+        .unwrap()
+        .iter())
+    .map(|u| (u["function"].as_str().unwrap(), u["path"].as_str().unwrap()))
+    .filter(|(function, _)| *function == "app.parse.once")
+    .collect();
+    assert_eq!(
+        listed,
+        [
+            ("app.parse.once", "app/__init__.py"),
+            ("app.parse.once", "app/parse.py")
+        ],
+        "{report:#}"
+    );
+    let (_, out, _) = p.heki(&["recommend"]);
+    let rows: Vec<Vec<&str>> = (out.lines())
+        .skip_while(|l| !l.starts_with("  calls heki does not resolve: "))
+        .skip(2)
+        .take_while(|l| l.starts_with("    "))
+        .map(|l| l.split_whitespace().take(2).collect())
+        .collect();
+    assert_eq!(
+        rows,
+        [
+            ["app.parse.looped", "1"],
+            ["app.parse.spread", "3"],
+            ["app.parse.once", "1"],
+            ["app.parse.once", "1"]
+        ],
+        "{out}"
+    );
 }
 
 #[test]
