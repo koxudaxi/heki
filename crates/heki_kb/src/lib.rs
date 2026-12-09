@@ -1011,9 +1011,10 @@ pub struct UnawaitedCall {
     /// future, `executor.map`'s results, a `weakref.finalize` object called by hand), where it
     /// may still be iterated or awaited (`EFF116`).
     pub hands_back: bool,
-    /// Where the call runs the callable when that is not the caller's own thread (`EFF117`): for
-    /// an offloading API naming its executor ([`EcosystemEntry::offloads_executor_arg`]), on the
-    /// default executor and a thread pool, not on a process pool.
+    /// Where the call runs the callable when that is not the caller's own thread (`EFF117`). An
+    /// offloading API runs it where its entry offloads to ([`EcosystemEntry::offloads_to`]), and
+    /// one naming its executor ([`EcosystemEntry::offloads_executor_arg`]) where that executor
+    /// runs it: a call handing the callable to a process pool runs it in another process.
     pub runs_on: Option<RunsOn>,
     /// The call makes one thread object running the callable once it is started, and a second
     /// `start()` of that object raises (`threading.Thread`, `threading.Timer`; not a pool's
@@ -1064,6 +1065,9 @@ pub enum RunsOn {
     /// In the child process right after a `fork`, before any other thread runs there
     /// (`os.register_at_fork(after_in_child=f)`).
     ForkChild,
+    /// In another process, on copies of what it is handed: it shares no memory with the
+    /// caller's threads (`multiprocessing.Process(target=f)`, a process pool's `submit(f)`).
+    Process,
 }
 
 /// The call whose result a call hands back (`EcosystemEntry::result_of`): of the callable at
@@ -7755,6 +7759,7 @@ mod tests {
         ("starlette.concurrency.run_in_threadpool", RunsOn::Thread),
         ("fastapi.concurrency.run_in_threadpool", RunsOn::Thread),
         ("os.register_at_fork", RunsOn::ForkChild),
+        ("multiprocessing.Process", RunsOn::Process),
     ];
 
     /// The calls of [`RUNS_ON`] that make one thread object.

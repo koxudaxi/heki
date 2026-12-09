@@ -82,6 +82,9 @@ pub enum Off {
     /// Never: no call heki sees runs it so.
     #[default]
     None,
+    /// Only in another process: handed to a process (`multiprocessing.Process(target=f)`, a
+    /// process pool's `submit`), which runs it on copies sharing no memory with this one.
+    Child,
     /// Only while an object is built: called on `self` in code that runs only then, before
     /// every thread start there.
     Setup,
@@ -90,9 +93,10 @@ pub enum Off {
 }
 
 /// Which threads can run a function ([`GuardedView::runs`]), joined over its calls: a thread
-/// entry runs on its own threads, a function no project code calls on a main thread, and a call
-/// runs its callee where the caller runs, except a call on `self` made while the object is built
-/// and before a thread start there, which shares nothing yet.
+/// entry runs on its own threads, a function handed to a process in that process, a function no
+/// project code calls on a main thread, and a call runs its callee where the caller runs, except
+/// a call on `self` made while the object is built and before a thread start there, which shares
+/// nothing yet.
 #[derive(Debug, Clone, Default, PartialEq, Eq, PartialOrd, Ord)]
 pub struct Runs {
     pub threads: Threads,
@@ -230,6 +234,8 @@ impl GuardedView {
         let mut callers: FxHashMap<&FuncKey, Vec<CallOf<'_>>> = FxHashMap::default();
         let mut entries: FxHashSet<&FuncKey> = FxHashSet::default();
         let mut forks: FxHashSet<&FuncKey> = FxHashSet::default();
+        // The functions handed to a process, which runs them on copies of the parent's state.
+        let mut children: FxHashSet<&FuncKey> = FxHashSet::default();
         // Each thread entry with where its threads start, and how many each start makes.
         let mut starts: FxHashMap<&FuncKey, Starts> = FxHashMap::default();
         let mut made: FxHashMap<&FuncKey, Vec<Option<OneStart<'_>>>> = FxHashMap::default();
@@ -254,6 +260,8 @@ impl GuardedView {
                             }
                         }
                         Some(RunsOn::ForkChild) => forks.extend(&handoff.callees),
+                        Some(RunsOn::Process) => children
+                            .extend((handoff.callees.iter()).filter(|c| runs_body(index, c))),
                         None => {}
                     }
                 }
@@ -328,7 +336,8 @@ impl GuardedView {
         }
         let functions = index.files.values().flat_map(|file| file.functions.keys());
         let built = |f: &FuncKey| is_constructor(f) || setup_only.contains(f);
-        let (runs, started_in) = started_in(functions, &starts, &callers, &built, &steps);
+        let (runs, started_in) =
+            started_in(functions, (&starts, &children), &callers, &built, &steps);
         let single = (made.into_iter())
             .filter_map(|(entry, made)| Some((entry.clone(), single(made)?)))
             .collect();
@@ -729,12 +738,13 @@ impl Join for Reached {
 
 /// [`GuardedView::runs`] and [`GuardedView::started_in`]: for each function, the [`Runs`] and
 /// the starts of every thread entry reaching it over project calls (`entries`), joined over
-/// its callers ([`Closure`]: each function expanded once). A call on `self` in a function that
-/// runs only while objects are built (`built`), made before every thread start there, runs the
-/// callee then too, and goes no further.
+/// its callers ([`Closure`]: each function expanded once). A function handed to a process
+/// (`children`) runs there. A call on `self` in a function that runs only while objects are
+/// built (`built`), made before every thread start there, runs the callee then too, and goes
+/// no further.
 fn started_in<'k>(
     functions: impl Iterator<Item = &'k FuncKey>,
-    entries: &FxHashMap<&'k FuncKey, Starts>,
+    (entries, children): (&FxHashMap<&'k FuncKey, Starts>, &FxHashSet<&'k FuncKey>),
     callers: &FxHashMap<&'k FuncKey, Vec<CallOf<'k>>>,
     built: &dyn Fn(&FuncKey) -> bool,
     steps: &Budget,
@@ -746,10 +756,12 @@ fn started_in<'k>(
         let own = |g: &FuncKey| {
             let calls = callers.get(g).map_or(&[][..], Vec::as_slice);
             let starts = entries.get(g).cloned();
-            let off = if calls.is_empty() && starts.is_none() {
-                Off::Main
-            } else if calls.iter().any(in_setup) {
+            let off = if calls.iter().any(in_setup) {
                 Off::Setup
+            } else if children.contains(g) {
+                Off::Child
+            } else if calls.is_empty() && starts.is_none() {
+                Off::Main
             } else {
                 Off::None
             };

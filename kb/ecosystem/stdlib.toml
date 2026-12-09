@@ -5200,10 +5200,13 @@ param = "function"
 runs_on = "thread"
 one_thread = true
 
+# A process runs its target on copies of what it is handed, beside no thread of the parent
+# (EFF117).
 [[calls_unawaited]]
 symbol = "multiprocessing.Process"
 arg = 1
 param = "target"
+runs_on = "process"
 
 [[calls_unawaited]]
 symbol = "concurrent.futures.Executor.submit"
@@ -5232,7 +5235,8 @@ param = "fn"
 hands_back = true
 
 # The offloading APIs above run the callable on a worker thread; their rows say so (EFF117).
-# `run_in_executor` runs it in a process when the executor its entry names is a process pool.
+# `run_in_executor` runs it in a process when the executor its entry names is a process pool, and
+# an API whose entry offloads to a process (a process pool's `submit` and `map`) runs it there.
 [[calls_unawaited]]
 symbol = "asyncio.to_thread"
 arg = 0
