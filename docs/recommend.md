@@ -378,8 +378,8 @@ does not allow, the block may name them all by one pattern, `module:Class.*`
 (`__iter__`) is no private name: any object may have it. A name written `__name` in a class body
 is held as `_Class__name`, which the pattern names. No pattern is tried for a class when a class of
 its family may have any member (the code writes names computed at run time on its objects,
-`setattr(self, name, v)`, or its module stores names heki cannot tell): on an object of unknown
-class the pattern would name every name of its form. Nor is one tried when the family, its
+`setattr(self, name, v)`, or its module stores names heki cannot tell): the pattern would also
+name the members heki cannot list. Nor is one tried when the family, its
 project bases included, has a name of the pattern's form that a class outside it has too (for
 `module:Class.*`, methods and dunders such as `__init__` included): on an object of unknown
 class the pattern would name that class's name. The block then lists the class's targets, each

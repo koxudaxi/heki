@@ -12,9 +12,9 @@
 
 use super::call_owners::CallOwnerRule;
 use super::{
-    Allowance, AllowedExamples, ClassMembers, ContractTarget, FamilyMembers, MergedReports, Named,
-    NamedMembers, OwnerRule, ReadOwnerRule, placed_functions, project_classes, runs_inside_allowed,
-    write_hits,
+    Allowance, AllowedExamples, ClassMembers, ContractTarget, FamilyMembers, Membership,
+    MergedReports, Named, NamedMembers, OwnerRule, ReadOwnerRule, placed_functions,
+    project_classes, runs_inside_allowed, write_hits,
 };
 use crate::{CheckContext, SitesByCaller};
 use heki_ast::Span;
@@ -47,9 +47,9 @@ pub(super) fn mut205(
         FxHashMap::default();
     // By the place of a target's contract in `rules` and its place there, as `named` keeps them.
     let mut globs = GlobFamilies::default();
-    let mut family_has = |at: (usize, usize), t: &ContractTarget, member: &str| {
+    let mut membership = |at: (usize, usize), t: &ContractTarget, member: &str| {
         let family = t.classes.iter().map(String::as_str);
-        globs.of(cx, at, family).has(member)
+        globs.of(cx, at, family).membership(member)
     };
     let mut reports = MergedReports::default();
     for (key, s) in cx.defined_functions() {
@@ -57,7 +57,7 @@ pub(super) fn mut205(
             for (r, &(contract, rule)) in strict.iter().enumerate() {
                 let hits: Vec<_> = (rule.targets.iter().enumerate())
                     .filter(|(k, t)| {
-                        t.may_write_unresolved(&w.what, |attr| family_has((contract, *k), t, attr))
+                        t.may_write_unresolved(&w.what, |attr| membership((contract, *k), t, attr))
                     })
                     .map(|(_, t)| t)
                     .collect();
@@ -65,8 +65,8 @@ pub(super) fn mut205(
                     Unresolved::Receiver(attr) if hits.is_empty() => unlisted_by_key
                         .entry((r, w.kind == WriteKind::DictDirect, attr.as_str()))
                         .or_insert_with(|| {
-                            let mut has = |at, t: &ContractTarget| family_has(at, t, attr);
-                            unlisted_key_classes(rule, named, w.kind, attr, &mut has)
+                            let mut family = |at, t: &ContractTarget| membership(at, t, attr);
+                            unlisted_key_classes(rule, named, w.kind, attr, &mut family)
                         })
                         .as_ref(),
                     _ => None,
@@ -229,21 +229,19 @@ pub(super) fn mut205(
 /// The classes of `rule`'s targets that the attribute or constant `__dict__` key `key`, written
 /// on an object of unknown class by a write of `kind`, would be a new member of
 /// (`unlisted-attributes`, `unlisted-dict-keys`): those the rule reports such a write on that do
-/// not list it ([`NamedMembers::lists_on_unknown`], `family_has` telling whether a target's
-/// class family has the key), as `MUT201` judges a typed object. `None` when there is no such
+/// not list it ([`NamedMembers::lists_on_unknown`], `family` telling what a target's class
+/// family has of the key), as `MUT201` judges a typed object. `None` when there is no such
 /// class.
 fn unlisted_key_classes(
     rule: &OwnerRule,
     named: &NamedMembers<'_>,
     kind: WriteKind,
     key: &str,
-    family_has: &mut impl FnMut((usize, usize), &ContractTarget) -> bool,
+    family: &mut impl FnMut((usize, usize), &ContractTarget) -> Membership,
 ) -> Option<FxHashSet<String>> {
     let classes: FxHashSet<String> = (rule.targets.iter())
         .flat_map(|t| &t.classes)
-        .filter(|c| {
-            rule.reports_unlisted(kind, c) && !named.lists_on_unknown(kind, c, key, family_has)
-        })
+        .filter(|c| rule.reports_unlisted(kind, c) && !named.lists_on_unknown(kind, c, key, family))
         .cloned()
         .collect();
     (!classes.is_empty()).then_some(classes)
@@ -269,8 +267,10 @@ fn families(targets: &[&ContractTarget]) -> FxHashSet<String> {
         .collect()
 }
 
-/// The targets of a rule that an attribute name matches, and the classes they cover.
-type MatchedTargets<'r> = (Vec<&'r ContractTarget>, FxHashSet<&'r str>);
+/// The targets of a rule an access of an attribute name on an object of unknown class may be
+/// one of ([`ContractTarget::matches_on_unknown`]), the classes they cover, and whether one has
+/// the name ([`Membership::Has`]) rather than only an instance of its classes holding it.
+type MatchedTargets<'r> = (Vec<&'r ContractTarget>, FxHashSet<&'r str>, bool);
 
 /// Whether an access is a finding of a strict rule ([`Unseen::counts`]), by the rule, the
 /// function, the parameters its object may be, and what is accessed (`N`: the name read or
@@ -304,29 +304,33 @@ pub(super) fn mut206(
                 continue;
             };
             for (r, &(contract, rule)) in strict.iter().enumerate() {
-                let (hits, family) = matched.entry((r, a.name.as_str())).or_insert_with(|| {
-                    let hits: Vec<&ContractTarget> = (rule.targets.iter().enumerate())
-                        .filter(|(k, t)| {
-                            t.matches_on_unknown(&a.name, || {
-                                let family = t.classes.iter().map(String::as_str);
-                                globs.of(cx, (r, *k), family).has(&a.name)
+                let (hits, family, named) =
+                    matched.entry((r, a.name.as_str())).or_insert_with(|| {
+                        let mut named = false;
+                        let hits: Vec<&ContractTarget> = (rule.targets.iter().enumerate())
+                            .filter(|(k, t)| {
+                                let membership = t.matches_on_unknown(&a.name, || {
+                                    let family = t.classes.iter().map(String::as_str);
+                                    globs.of(cx, (r, *k), family).membership(&a.name)
+                                });
+                                named |= membership == Membership::Has;
+                                membership != Membership::Lacks
                             })
-                        })
-                        .map(|(_, t)| t)
-                        .collect();
-                    let family = hits
-                        .iter()
-                        .flat_map(|t| t.classes.iter().map(String::as_str))
-                        .collect();
-                    (hits, family)
-                });
+                            .map(|(_, t)| t)
+                            .collect();
+                        let family = hits
+                            .iter()
+                            .flat_map(|t| t.classes.iter().map(String::as_str))
+                            .collect();
+                        (hits, family, named)
+                    });
                 let reads_target = |class: &str| family.contains(class);
                 let owner = cx.index.owner_at(key, a.span);
                 let access = Unseen {
                     func: owner,
                     obj: a.obj_params,
                 };
-                let callers = Callers::LeaveTargetClasses(&reads_target);
+                let callers = Callers::of_targets(*named, &reads_target);
                 // Asked for a read of a target only: it marks the protocol's entries.
                 if hits.is_empty()
                     || through_allowed_protocol(cx, &rule.allowance, a.protocol.as_deref(), &a.name)
@@ -398,8 +402,9 @@ pub(super) fn mut207(
     // An object of unknown class is no class's own `self`.
     let no_class = FxHashSet::default();
     let mut classified: FxHashMap<(usize, &FuncKey, u64, &str), Vec<usize>> = FxHashMap::default();
-    // The targets of each rule a method name matches, found once per rule and name.
-    let mut matched: FxHashMap<(usize, &str), Vec<usize>> = FxHashMap::default();
+    // The targets of each rule a method name matches, and those of them having it
+    // ([`Membership::Has`]), found once per rule and name.
+    let mut matched: FxHashMap<(usize, &str), (Vec<usize>, Vec<usize>)> = FxHashMap::default();
     let mut globs = GlobFamilies::default();
     let mut every_class: Option<Vec<String>> = None;
     let mut reports = MergedReports::default();
@@ -410,28 +415,33 @@ pub(super) fn mut207(
             .filter(|a| a.access == Access::Call)
         {
             for (r, &(contract, rule)) in strict.iter().enumerate() {
-                let hits = matched.entry((r, a.name.as_str())).or_insert_with(|| {
-                    let patterns = rule.targets.patterns.iter().enumerate();
-                    let matching = patterns.filter(|(i, p)| {
-                        !p.names_every_callee()
-                            && !p.names_any_receiver()
-                            && p.name.matches_on_unknown(&a.name, || {
-                                // A text naming no class names members of any.
-                                let family: Box<dyn Iterator<Item = &str>> = if p
-                                    .name
-                                    .names_any_class()
-                                {
-                                    let every = every_class.get_or_insert_with(|| {
-                                        project_classes(cx).iter().map(|c| c.fqn.clone()).collect()
-                                    });
-                                    Box::new(every.iter().map(String::as_str))
-                                } else {
-                                    Box::new(p.family().iter().map(String::as_str))
-                                };
-                                globs.of(cx, (r, *i), family).has(&a.name)
-                            })
-                    });
-                    matching.map(|(i, _)| i).collect()
+                let (hits, named) = matched.entry((r, a.name.as_str())).or_insert_with(|| {
+                    let mut matching = (Vec::new(), Vec::new());
+                    for (i, p) in rule.targets.patterns.iter().enumerate() {
+                        if p.names_every_callee() || p.names_any_receiver() {
+                            continue;
+                        }
+                        let membership = p.name.matches_on_unknown(&a.name, || {
+                            // A text naming no class names members of any.
+                            let family: Box<dyn Iterator<Item = &str>> = if p.name.names_any_class()
+                            {
+                                let every = every_class.get_or_insert_with(|| {
+                                    project_classes(cx).iter().map(|c| c.fqn.clone()).collect()
+                                });
+                                Box::new(every.iter().map(String::as_str))
+                            } else {
+                                Box::new(p.family().iter().map(String::as_str))
+                            };
+                            globs.of(cx, (r, i), family).membership(&a.name)
+                        });
+                        if membership != Membership::Lacks {
+                            matching.0.push(i);
+                        }
+                        if membership == Membership::Has {
+                            matching.1.push(i);
+                        }
+                    }
+                    matching
                 });
                 // Asked for a call of a target only: it marks the protocol's entries.
                 if hits.is_empty()
@@ -456,7 +466,8 @@ pub(super) fn mut207(
                                     .iter()
                                     .any(|&i| rule.targets.calls_on(cx, i, class, &a.name))
                             };
-                            let callers = Callers::LeaveTargetClasses(&calls_target);
+                            let named = group.iter().any(|i| named.contains(i));
+                            let callers = Callers::of_targets(named, &calls_target);
                             let allowance = rule.allowance_for(group);
                             if access.counts(cx, &sites, &allowance, &no_class, callers) {
                                 counted.extend_from_slice(group);
@@ -639,6 +650,23 @@ enum Callers<'f> {
     /// type: an object of a class this accepts (one whose access may be of a target) leaves
     /// the access to the strict rule, one of another known class ties it.
     LeaveTargetClasses(&'f dyn Fn(&str) -> bool),
+    /// A read or a call of a name the targets' classes do not have but an instance of them may
+    /// hold ([`Membership::May`]): only an object of a class this accepts, which a caller binds,
+    /// makes it one of a target. An object of unknown class does not.
+    BindTargetClasses(&'f dyn Fn(&str) -> bool),
+}
+
+impl<'f> Callers<'f> {
+    /// The callers of a read or a call that may be one of targets of the classes `accepts`
+    /// takes: `named` when one of the targets has the name, else only an instance of their
+    /// classes may hold it.
+    fn of_targets(named: bool, accepts: &'f dyn Fn(&str) -> bool) -> Self {
+        if named {
+            Self::LeaveTargetClasses(accepts)
+        } else {
+            Self::BindTargetClasses(accepts)
+        }
+    }
 }
 
 /// An access heki cannot tie to a class: in `func`, to the object of its parameters `obj`
@@ -671,34 +699,47 @@ impl Unseen<'_> {
         {
             return false;
         }
-        let leave = match callers {
+        let (leave, unknown) = match callers {
             Callers::Ignored => return true,
-            Callers::TieEveryClass => None,
-            Callers::LeaveTargetClasses(accepts) => Some(accepts),
+            Callers::TieEveryClass => (None, true),
+            Callers::LeaveTargetClasses(accepts) => (Some(accepts), true),
+            Callers::BindTargetClasses(accepts) => (Some(accepts), false),
         };
-        self.obj == 0 || unknown_above(cx, sites, allowance, self.func, self.obj, leave)
+        if self.obj == 0 {
+            return unknown;
+        }
+        let ends = Ends { leave, unknown };
+        unknown_above(cx, sites, allowance, self.func, self.obj, ends)
     }
+}
+
+/// What ends a path of callers in a finding ([`unknown_above`]).
+struct Ends<'f> {
+    /// An instance of a class this accepts.
+    leave: Option<&'f dyn Fn(&str) -> bool>,
+    /// An object of unknown class.
+    unknown: bool,
 }
 
 /// Whether the object of `func`'s parameters `obj` comes, on some path of project callers
 /// (outside the contract's allowed functions, unless it judges lexically), from an object heki
-/// cannot rule out: one of
+/// cannot rule out (`ends`): one of
 /// unknown class (a caller passes one that is not its own parameter, typed with a protocol
 /// whose implementations heki cannot list, or the path ends in a function without project
-/// callers), or an instance of a class `leave` accepts. Arguments of other project classes end
-/// a path.
+/// callers), or an instance of a class `ends.leave` accepts. Arguments of other project classes
+/// end a path.
 fn unknown_above(
     cx: &CheckContext<'_>,
     sites: &SitesByCaller<'_>,
     allowance: &Allowance,
     func: &FuncKey,
     obj: u64,
-    leave: Option<&dyn Fn(&str) -> bool>,
+    ends: Ends<'_>,
 ) -> bool {
     let mut queue = VecDeque::from([(func.clone(), obj)]);
     let mut visited: FxHashSet<(FuncKey, u64)> = FxHashSet::default();
     visited.insert((func.clone(), obj));
-    // The allowed callers paths end in, marked once no path reaches an unknown object.
+    // The allowed callers paths end in, marked once no path ends in a finding.
     let mut allowed_on_paths: Vec<&FuncKey> = Vec::new();
     while let Some((callee, obj)) = queue.pop_front() {
         let Some(callers) = cx
@@ -707,7 +748,10 @@ fn unknown_above(
             .get(&callee)
             .filter(|c| !c.is_empty())
         else {
-            return true;
+            if ends.unknown {
+                return true;
+            }
+            continue;
         };
         let mut callers: Vec<&FuncKey> = callers.iter().collect();
         callers.sort();
@@ -728,26 +772,34 @@ fn unknown_above(
                         continue;
                     }
                     for k in (0..64).filter(|k| obj & (1u64 << k) != 0) {
-                        // No origin (trailing empty origins are dropped, a parameter may be left
-                        // to its default): an object of unknown class.
-                        let Some(o) = bc.params.get(k) else {
-                            return true;
-                        };
-                        if o.of_unlisted_protocol() {
-                            return true;
-                        }
-                        if o.typed_instance.is_some() {
-                            if leave.is_some_and(|l| o.instance_classes().any(|c| l(c))) {
-                                return true;
+                        // The caller's own parameter the argument is, or `None` for an object of
+                        // unknown class: no origin (trailing empty origins are dropped, a
+                        // parameter may be left to its default), a value typed with a protocol
+                        // whose implementations heki cannot list, or any other value.
+                        let param = match bc.params.get(k) {
+                            Some(o) if o.of_unlisted_protocol() => None,
+                            Some(o) if o.typed_instance.is_some() => {
+                                let leave = ends.leave;
+                                if leave.is_some_and(|l| o.instance_classes().any(|c| l(c))) {
+                                    return true;
+                                }
+                                continue;
                             }
-                            continue;
-                        }
-                        let Some((p, None)) = o.param else {
-                            return true;
+                            Some(o) => match o.param {
+                                Some((p, None)) => Some(p),
+                                _ => None,
+                            },
+                            None => None,
                         };
-                        let up = 1u64 << p;
-                        if visited.insert((caller.clone(), up)) {
-                            queue.push_back((caller.clone(), up));
+                        match param {
+                            Some(p) => {
+                                let up = 1u64 << p;
+                                if visited.insert((caller.clone(), up)) {
+                                    queue.push_back((caller.clone(), up));
+                                }
+                            }
+                            None if ends.unknown => return true,
+                            None => {}
                         }
                     }
                 }
