@@ -259,13 +259,18 @@ def register(f):
 
 def install(f):
     HANDLERS.append(f)
+
+
+def extend(fs):
+    global HANDLERS
+    HANDLERS += fs
 "#;
 
 /// A change in place of the container a name holds writes the name, as a `Class.attr` target
 /// counts the changes of the container the attribute holds: through the module object or an
-/// alias of the container, through a name an import binds, and in a function of the module. The
-/// module body changing its own name's container defines it, a read changes nothing, and the
-/// contract allows its writer.
+/// alias of the container, through a name an import binds, and in a function of the module, one
+/// rebinding the name under `global` reported once. The module body changing its own name's
+/// container defines it, a read changes nothing, and the contract allows its writer.
 #[test]
 fn module_names_are_written_in_place() {
     let p = api_project(
@@ -320,7 +325,8 @@ def test_closure(f):
             handlers(11, "test_changes", "in place"),
             handlers(12, "test_changes", "in place"),
             table(13, "test_changes", "in place inside an item"),
-            handlers(22, "test_closure", "in place"),
+            handlers(16, "extend", "in place"),
+            handlers(22, "test_closure.<locals>.add", "in place"),
         ]
     );
 }

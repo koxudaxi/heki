@@ -381,11 +381,7 @@ fn module_values_change_in_place_no_class_attribute() {
     };
     assert_eq!(
         found(&p),
-        vec![
-            unresolved_call(10, "f40"),
-            unresolved_call(20, "f42"),
-            unresolved_call(22, "f42"),
-        ]
+        vec![unresolved_call(10, "f40"), unresolved_call(20, "f42")]
     );
     let owners = "\n[[tool.heki.write-owners]]\nname = \"registry\"\ntargets = [\"pkg.m:REGISTRY\", \"pkg.m:TABLE\"]\nforbidden-writers = [\"pkg.m:f*\"]\nunresolved = \"report\"\n";
     let p = project(
@@ -405,7 +401,7 @@ fn module_values_change_in_place_no_class_attribute() {
             line,
             "MUT205".to_owned(),
             format!(
-                "`f42` writes `TABLE` ({how}) in a module heki cannot name outside the write owners of `registry`: heki cannot tell whether it writes `pkg.m:TABLE`"
+                "`f42` writes `TABLE` ({how}) in a module heki cannot name inside the forbidden writers of `registry`: heki cannot tell whether it writes `pkg.m:TABLE`"
             ),
         )
     };
@@ -414,7 +410,7 @@ fn module_values_change_in_place_no_class_attribute() {
             line,
             "MUT205".to_owned(),
             format!(
-                "`{f}` writes `REGISTRY` ({how}) in a module heki cannot name outside the write owners of `registry`: heki cannot tell whether it writes `pkg.m:REGISTRY`"
+                "`{f}` writes `REGISTRY` ({how}) in a module heki cannot name inside the forbidden writers of `registry`: heki cannot tell whether it writes `pkg.m:REGISTRY`"
             ),
         )
     };
@@ -430,7 +426,6 @@ fn module_values_change_in_place_no_class_attribute() {
             writes(20, "f42", "in place"),
             registry(20, "f42", "in place"),
             table(21, "in place"),
-            unresolved_call(22, "f42"),
             table(22, "in place inside an item"),
         ]
     );
