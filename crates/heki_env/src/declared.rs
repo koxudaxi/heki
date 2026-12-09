@@ -36,13 +36,13 @@ pub struct Declared {
     /// `[tool.setuptools.packages.find]`: the packages setuptools finds and ships.
     pub packages_find: Option<PackagesFind>,
     /// `[tool.setuptools] py-modules`: the modules setuptools ships outside its packages, by
-    /// dotted name ([`Self::ships_module`]).
+    /// dotted name ([`Self::shipped_name`]).
     pub py_modules: BTreeSet<String>,
 }
 
 /// `[tool.setuptools.packages.find]`: setuptools ships each package it finds below a searched
 /// directory whose dotted name `include` matches and `exclude` does not
-/// ([`PackagesFind::finds`]).
+/// ([`Declared::shipped_name`]).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct PackagesFind {
     /// `where`: the directories it searches, project-relative POSIX paths (`.` for the
