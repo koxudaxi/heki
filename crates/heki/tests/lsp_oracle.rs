@@ -11505,6 +11505,7 @@ fn steps_relocations() -> Vec<Step> {
     let suppressed = noted_use.replace("table(d)))\n", "table(d)))  # heki: ignore[EFF112]\n");
     let body_note = ORDER_SRC.replace("    return", "    # the set's order\n    return");
     // As many blank lines as the comment had bytes: no fact moves, every line below does.
+    let blank_lines = format!("{}{ORDER_SRC}", "\n".repeat("# builders\n".len()));
     vec![
         Step::new(
             "a comment above the builder of a dict in a set's order",
@@ -11517,6 +11518,12 @@ fn steps_relocations() -> Vec<Step> {
             vec![save("pkg/order_use.py", &noted_use)],
         )
         .reported("pkg/order_use.py", &[(9, "EFF112")])
+        .relocates(),
+        Step::new(
+            "the comment above the builder turns into blank lines of its length",
+            vec![save("pkg/order_src.py", &blank_lines)],
+        )
+        .present(&[("pkg/order_use.py", "EFF112")])
         .relocates(),
         Step::new(
             "a comment in the builder's body",

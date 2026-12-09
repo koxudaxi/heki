@@ -180,6 +180,10 @@ enum ShownAt {
     Import(String),
     /// A write of shared state made holding a lock (the writes `EFF117` names), by the state.
     LockedWrite(String),
+    /// Any other place of the file's facts: the reports of other files show its line (where
+    /// `EFF112`'s set takes its order), which a comment turned into blank lines moves without
+    /// moving a byte.
+    Fact,
 }
 
 /// The files the selected import rules that read every module's imports report in: `IMP101`'s,
@@ -214,8 +218,8 @@ fn import_report_files(
 /// forbids (the hops of call chains), the changes its methods make to their own containers (the
 /// methods `MUT113` names), the in-place changes its functions make to their parameters (the
 /// lines `MUT110` names), the comparisons with sentinels its functions make (the tests
-/// `MUT118` names), the writes of shared state made holding a lock (`EFF117`'s), and its import
-/// sites (the steps of import chains).
+/// `MUT118` names), the writes of shared state made holding a lock (`EFF117`'s), its import
+/// sites (the steps of import chains), and every other place of its facts.
 fn shown_places(file: &heki_effect::FileSummary, source: &str) -> Vec<SitePlace> {
     let lines = heki_ast::LineIndex::from_source(source);
     let place = |offset: u32| {
@@ -279,10 +283,12 @@ fn shown_places(file: &heki_effect::FileSummary, source: &str) -> Vec<SitePlace>
     external.sort();
     let imports = (file.imports().into_iter().flat_map(|i| &i.sites))
         .map(|site| (site.span, ShownAt::Import(site.qualname.clone())));
+    let facts = (file.places().into_iter()).map(|span| (span, ShownAt::Fact));
     calls
         .chain(external)
         .chain(changes)
         .chain(imports)
+        .chain(facts)
         .map(|(span, at)| (span, [place(span.start), place(span.end)], at))
         .collect()
 }
@@ -295,8 +301,8 @@ pub struct EditOutcome {
     /// or check read changed declarations, files of functions whose callers here changed their
     /// calls, the class families of changed methods, the `MUT108` / `MUT110` reports above
     /// functions whose own in-place changes or calls their call chains walk changed, files whose
-    /// diagnostics show call sites or container changes of this file that moved, and every
-    /// checked file when the project starts or stops patching `builtins`.
+    /// diagnostics show places of this file that moved, and every checked file when the project
+    /// starts or stops patching `builtins`.
     pub affected: Vec<PathBuf>,
     /// Of the other files whose results may change, those whose summaries a re-analysis in a
     /// round of re-analyses ([`Workspace::refresh_all`]) leaves as they are: their checks are
@@ -2314,9 +2320,9 @@ impl Workspace {
         affected.extend(self.note_sentinel_tests(&parsed.path));
         affected.extend(self.note_kept_removals(&parsed.path));
         affected.extend(self.note_import_reports(summarized.update.imports_changed));
-        // Call chains of other files show this file's call sites, and `MUT113` reports the
-        // container changes of its methods: when they move, those diagnostics move with them
-        // (the summaries copying call sites were re-propagated).
+        // The reports of other files show places of this file (call chains its call sites,
+        // `MUT113` the container changes of its methods, `EFF112` where its sets take their
+        // order): when they move, those diagnostics move with them.
         if summarized.places_moved {
             affected.extend(self.showing(&parsed.path));
         }

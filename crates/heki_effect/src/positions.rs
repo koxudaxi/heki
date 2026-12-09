@@ -72,6 +72,18 @@ pub fn relocation<T: Serialize + ?Sized>(file: &Path, old: &T, new: &T) -> Optio
     Relocation::pairing(pairs)
 }
 
+/// The places `value`, a fact of the file at `root`, holds in that file, in the order it holds
+/// them.
+pub fn places<T: Serialize + ?Sized>(value: &T, root: &Path) -> Option<Vec<Span>> {
+    let tokens = Tokens::of(value, None)?;
+    let files = tokens.files();
+    let own = (tokens.toks.iter()).filter_map(|tok| match tok {
+        Tok::Span(p) if files[p.frame].is_none_or(|f| f == root) => Some(p.span),
+        _ => None,
+    });
+    Some(own.collect())
+}
+
 /// `value`, a fact of the file at `root`, with the places it holds in `file` moved as
 /// `relocation` says: `Some(None)` when none moves, `None` when it holds an offset of `file`
 /// that `relocation` does not.

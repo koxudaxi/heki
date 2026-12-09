@@ -3945,6 +3945,15 @@ impl FileSummary {
         self.opt_in_tables.as_ref()?.imports.as_deref()
     }
 
+    /// The places in the file its facts hold, sorted, each once: the facts of other files
+    /// copy them from these, and the reports of other files show them.
+    pub fn places(&self) -> Vec<Span> {
+        let mut places = positions::places(&self.local_view(), &self.path).unwrap_or_default();
+        places.sort_unstable();
+        places.dedup();
+        places
+    }
+
     /// The facts of the file that propagation starts from: every field but the final facts
     /// and the digest of its text.
     fn local_view(&self) -> impl Serialize + '_ {
