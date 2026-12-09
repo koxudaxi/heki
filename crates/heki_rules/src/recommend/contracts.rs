@@ -1183,9 +1183,10 @@ type Judged<'a, 'i> = (&'a Accesses<'i>, &'a [Chain<'i>]);
 const ITSELF: &[Chain<'static>] = &[Vec::new()];
 
 /// The owners of `accesses` (each function's accesses of an attribute's family), `home` the
-/// module of its class: the module of the outermost function on the chains of the accesses not
-/// only through their own receiver ([`Judged`]) that has a function on every one of them, or
-/// without such accesses `home` when another accesses it there, else the one module of the others.
+/// module of its class: a module with a function on the chain of every access not only through
+/// its own receiver ([`Judged`]), `home` when it is one, else the module of the outermost such
+/// function, or without such accesses `home` when another accesses it there, else the one module
+/// of the others.
 /// `None` when no entry allows them: such accesses with no module on all their chains, or only
 /// test code on a chain, which never defines an owner (its access would be a report of the
 /// contract), or an owner module a pattern cannot spell.
@@ -1218,11 +1219,12 @@ fn owners_of<'i>(
         .collect();
     let module = if !direct.is_empty() {
         let covers = |m: &str| direct.iter().all(|c| in_module(c, m).is_some());
-        Some(
+        let outermost = || {
             (direct.iter().flatten())
                 .map(|f| f.module.as_str())
-                .find(|m| covers(m))?,
-        )
+                .find(|m| covers(m))
+        };
+        Some(if covers(home) { home } else { outermost()? })
     } else if program.iter().any(|a| a.function.module == home) {
         Some(home)
     } else {

@@ -7291,8 +7291,9 @@ Candidates are drawn from what the code does, never from names:
   module is a write of that module's function, not one through the helper's own receiver. A
   private helper that only its own recursion calls keeps its writes. The contract allows such a
   write when the caller or a helper on the way is an allowed writer, so the writers' module is
-  the one holding a function on the way of every write: when every caller in other modules
-  writes through `Resolver._register`, the entry allows `app.models:Resolver.*`.
+  one holding a function on the way of every write, the class's own module first: when every
+  caller in other modules writes through `Resolver._register`, the entry allows
+  `app.models:Resolver.*`.
 - Test code never defines an owner: an attribute a test function writes (or a private one it
   reads) other than through its own receiver or a helper of the program gets no candidate, since
   that access would be a report of the contract.
