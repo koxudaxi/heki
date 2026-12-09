@@ -40,6 +40,8 @@ interpreter there:
      their metadata on PyPI with nothing installed: each distribution the row lists is
      required without an extra on every platform of `PLATFORMS` and every Python version from
      3.8 on that the release's `Requires-Python` admits (a requirement whose marker holds there).
+     Every patch version of each minor version is tried (`PATCH_VERSIONS`), so a marker on
+     `python_full_version` is decided the way pip decides it for that interpreter.
 The constructors and the builders run with every network connection refused: they do no network
 I/O.
 
@@ -491,6 +493,12 @@ PLATFORMS = [
 ]
 
 
+# Every patch version `3.M.0` to `3.M.(PATCH_VERSIONS - 1)` of a minor version is a Python
+# version a requirement may be installed on (the last patch release of 3.8 is 3.8.20, of 3.9
+# 3.9.25).
+PATCH_VERSIONS = 40
+
+
 def always_required(requires_dist: list[str] | None, requires_python: str | None) -> set[str]:
     """The distributions (normalized) that requirements `requires_dist` require without an extra
     on every platform of `PLATFORMS` and every Python version from 3.8 on that
@@ -500,23 +508,26 @@ def always_required(requires_dist: list[str] | None, requires_python: str | None
     from packaging.utils import canonicalize_name
 
     admitted = SpecifierSet(requires_python or "")
-    pythons = [f"3.{minor}" for minor in range(8, 16) if admitted.contains(f"3.{minor}.0", True)]
     requirements = [Requirement(r) for r in requires_dist or []]
     required: set[str] | None = None
-    for python in pythons:
-        for platform in PLATFORMS:
-            environment = {
-                **platform,
-                "python_version": python,
-                "python_full_version": f"{python}.0",
-                "extra": "",
-            }
-            held = {
-                canonicalize_name(r.name)
-                for r in requirements
-                if r.marker is None or r.marker.evaluate(environment)
-            }
-            required = held if required is None else required & held
+    for minor in range(8, 16):
+        for patch in range(PATCH_VERSIONS):
+            full = f"3.{minor}.{patch}"
+            if not admitted.contains(full, prereleases=True):
+                continue
+            for platform in PLATFORMS:
+                environment = {
+                    **platform,
+                    "python_version": f"3.{minor}",
+                    "python_full_version": full,
+                    "extra": "",
+                }
+                held = {
+                    canonicalize_name(r.name)
+                    for r in requirements
+                    if r.marker is None or r.marker.evaluate(environment)
+                }
+                required = held if required is None else required & held
     return required or set()
 
 
