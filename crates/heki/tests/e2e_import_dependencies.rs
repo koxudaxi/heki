@@ -293,6 +293,82 @@ fn a_distribution_in_an_extra_and_a_group_is_an_extras() {
     );
 }
 
+/// A distribution a dependency installs with it, as the catalog's `requires` rows list it
+/// (`pymatgen-core` requires `numpy` and `pandas`), is installed with the package: neither rule
+/// reports a module it provides, and both report it once the dependency is gone. heki reads no
+/// lock file, so every `IMP302` report leaves "Not installed otherwise" open.
+#[test]
+fn a_distribution_a_dependency_installs_is_no_failure() {
+    let pyproject = r#"[project]
+name = "acme"
+dependencies = ["pymatgen-core>=2026.9.23"]
+
+[project.optional-dependencies]
+numpy-v1 = ["numpy<2"]
+plot = ["seaborn"]
+
+[dependency-groups]
+dev = ["pandas", "pytest"]
+"#;
+    let p = project(
+        "import_dependencies_installed_with",
+        pyproject,
+        &[(
+            "src/acme/__init__.py",
+            "import numpy\nimport seaborn\nimport pandas\nimport pytest\n",
+        )],
+    );
+    assert_eq!(
+        reports(&p),
+        [
+            "src/acme/__init__.py:2 IMP302 [seaborn]",
+            "src/acme/__init__.py:4 IMP301 [pytest]",
+        ],
+    );
+    let (code, stdout, stderr) = p.heki(&["dump-open-premises", "--select", "IMP302", "."]);
+    assert_eq!(code, 0, "{stderr}");
+    let out: Value = serde_json::from_str(&stdout).unwrap();
+    let open: Vec<String> = (out["reports"].as_array().unwrap().iter())
+        .flat_map(|r| r["open_premises"].as_array().unwrap())
+        .map(|o| {
+            format!(
+                "{}: {}",
+                o["premise"].as_str().unwrap(),
+                o["cause"].as_str().unwrap()
+            )
+        })
+        .collect();
+    assert_eq!(open, ["Not installed otherwise: no-lock"]);
+    p.write(
+        "pyproject.toml",
+        &pyproject.replace("pymatgen-core>=2026.9.23", "requests"),
+    );
+    assert_eq!(
+        reports(&p),
+        [
+            "src/acme/__init__.py:1 IMP302 [numpy]",
+            "src/acme/__init__.py:2 IMP302 [seaborn]",
+            "src/acme/__init__.py:3 IMP301 [pandas]",
+            "src/acme/__init__.py:4 IMP301 [pytest]",
+        ],
+    );
+    // A rule `per-file-ignores` turns off in the file reports nothing there.
+    p.write(
+        "pyproject.toml",
+        &format!(
+            "{}\n[tool.heki.lint]\nper-file-ignores = {{ \"src/acme/__init__.py\" = [\"IMP302\"] }}\n",
+            pyproject.replace("pymatgen-core>=2026.9.23", "requests")
+        ),
+    );
+    assert_eq!(
+        reports(&p),
+        [
+            "src/acme/__init__.py:3 IMP301 [pandas]",
+            "src/acme/__init__.py:4 IMP301 [pytest]",
+        ],
+    );
+}
+
 /// A module that is not installed raises `ModuleNotFoundError`: a handler taking it gives the
 /// package a fallback, and none of the three rules reports the import. A handler of other
 /// classes, one of every exception that raises again, and a `finally` body leave every report;

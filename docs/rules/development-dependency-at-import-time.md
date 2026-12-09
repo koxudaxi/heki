@@ -62,7 +62,9 @@ Its premises, each established or no report:
   lists. Otherwise the ones the catalog lists for it (`PyYAML` provides `yaml`, `pytest` provides
   `_pytest`) and the ones named like the module or a package holding it, with names compared as
   PEP 503 normalizes them (`ruamel.yaml` is `ruamel-yaml`). The project declares at least one of
-  them, and each one it declares is in no dependency and no extra. The project's own name in a
+  them, and each one it declares is in no dependency and no extra, and is no distribution a
+  dependency installs with it as the catalog's `requires` rows list them (`pymatgen-core` installs
+  `numpy`). The project's own name in a
   group or an extra (`dev = ["acme[test]"]`) adds that extra, no distribution.
 - **Markers**: a runtime dependency (`[project] dependencies` or an extra) whose
   `python_version` or `python_full_version` marker is false on every Python `requires-python`
@@ -153,8 +155,8 @@ No automatic fix.
   judged: they need not run while the module loads.
 - Dependencies declared outside `pyproject.toml` (`setup.py`, `setup.cfg`, a requirements file a
   build backend reads) are not known, and neither are Hatch environments' dependencies.
-- A distribution a dependency installs is still reported: the report is about what the project
-  declares, and relying on another distribution's dependencies breaks when that one changes.
+- A distribution a dependency installs with it is still reported unless the catalog lists it:
+  heki reads no lock file (`uv.lock`, `pdm.lock`, `poetry.lock`).
 - A package module no base module loads is not judged, though a user who imports it needs the
   development dependency too: a helper for the user's tests, or a plugin a host program loads,
   installs with what the host or the test environment installs.
