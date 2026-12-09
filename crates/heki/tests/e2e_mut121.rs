@@ -747,6 +747,24 @@ class ReinitByBase(LockedBase):
     def use(self) -> None:
         with self._lock:
             pass
+
+
+class UpdatedAndSet:
+    """The restore puts the whole state back, and another store may give any name: not reported."""
+
+    def __init__(self) -> None:
+        self._lock = threading.Lock()
+
+    def __getstate__(self):
+        return self.__dict__.copy()
+
+    def __setstate__(self, state) -> None:
+        self.__dict__.update(state)
+        setattr(self, state["name"], 1)
+
+    def use(self) -> None:
+        with self._lock:
+            pass
 "#;
 
 /// A serializer and a lazy module in another module of the project: both store under a name heki

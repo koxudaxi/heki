@@ -493,6 +493,7 @@ impl Joins {
             any: self.any.clone(),
             adding: self.adding.clone(),
             restoring: self.restoring.difference(&self.any).cloned().collect(),
+            whole_state: self.restoring.clone(),
             ..Decided::default()
         };
         for target in &self.unowned {
@@ -549,7 +550,12 @@ struct Decided {
     attrs: BTreeMap<String, BTreeMap<String, AttrStore>>,
     any: BTreeSet<String>,
     adding: BTreeSet<String>,
+    /// The classes whose `__setstate__` restores its state and whose instances get no other
+    /// attribute heki cannot name ([`ClassDecl::restores_state`]).
     restoring: BTreeSet<String>,
+    /// The classes whose `__setstate__` restores its state, whatever else their instances get
+    /// ([`RestoreStores::whole_state`]).
+    whole_state: BTreeSet<String>,
     in_place: BTreeMap<String, BTreeSet<String>>,
     unowned: BTreeMap<String, BTreeSet<String>>,
     annotated: BTreeMap<String, BTreeSet<String>>,
@@ -591,7 +597,13 @@ impl Decided {
         }
         for qualname in self.restoring {
             if let Some(class) = decls.classes.get_mut(&qualname) {
-                class.mark_restoring();
+                class.restores_state = true;
+            }
+        }
+        for qualname in self.whole_state {
+            let class = decls.classes.get_mut(&qualname);
+            if let Some(restore) = class.and_then(|c| c.restore_stores.as_mut()) {
+                restore.whole_state = true;
             }
         }
         for (qualname, attrs) in self.in_place {
@@ -5127,7 +5139,7 @@ impl StateFlow {
 
 /// What the `__setstate__` method `f` gives its instance ([`RestoreStores`]) by name, read
 /// through the one recognition of attribute stores ([`attr_op`], [`namespace_op`]).
-/// [`RestoreStores::whole_state`] is the store walk's decision ([`ClassDecl::restores_state`]).
+/// [`RestoreStores::whole_state`] is the store walk's decision ([`Joins::restoring`]).
 fn restore_stores(cx: &TypeCtx<'_>, f: &IrFunction) -> RestoreStores {
     let mut named: BTreeSet<Box<str>> = BTreeSet::new();
     let mut defaults: BTreeSet<Box<str>> = BTreeSet::new();
