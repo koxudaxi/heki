@@ -2810,8 +2810,8 @@ unresolved = "{mode}"
 /// project class outside the targets' families has: `_size`, which a protocol and a `TypedDict`
 /// declare too (they have no objects of their own), and `_flush`. `Other` has `_cache` and
 /// `save` as it declares them, and `_mark` as `tag` writes it on an `Other`: those accesses are
-/// reported only where a caller binds the object to a `Store` (a read and a call; a write there
-/// is `MUT201`'s at the caller). The targets of one contract are judged together: with
+/// reported only where a caller binds the object to a `Store`, a read and a call here, a write
+/// by `MUT201` at the caller. The targets of one contract are judged together: with
 /// `Other._*` among them, no class outside has `_cache` or `_mark`. A name computed at run time
 /// stays reported, as under `"report"`.
 #[test]

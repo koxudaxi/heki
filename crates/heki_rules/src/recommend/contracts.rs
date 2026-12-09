@@ -2646,7 +2646,8 @@ impl Section {
             stays[i] = !(block.ready() && self.blocks.iter().enumerate().any(covers));
         }
         let mut stays = stays.into_iter();
-        self.blocks.retain(|_| stays.next().expect("one flag per block"));
+        self.blocks
+            .retain(|_| stays.next().expect("one flag per block"));
     }
 
     /// The entries the block declares, in its order.

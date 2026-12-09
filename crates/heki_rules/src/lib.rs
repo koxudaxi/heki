@@ -523,7 +523,7 @@ pub const CORE_RULES: &[RuleMeta] = &[
         unsafe_fix: false,
         auto_fix_default: false,
         resolved_code: Some("MUT201"),
-        summary: "Strict mode of a `write-owners` contract (`unresolved = \"report\"`): writing an attribute named like a target on an object of unknown class, or a computed attribute name on a guarded class.",
+        summary: "Strict mode of a `write-owners` contract (`unresolved = \"report\"` or `\"unique\"`): writing an attribute named like a target on an object of unknown class, or a computed attribute name on a guarded class.",
         doc: include_str!("../rule-docs/MUT205.md"),
     },
     RuleMeta {
@@ -537,7 +537,7 @@ pub const CORE_RULES: &[RuleMeta] = &[
         unsafe_fix: false,
         auto_fix_default: false,
         resolved_code: Some("MUT203"),
-        summary: "Strict mode of a `read-owners` contract (`unresolved = \"report\"`): reading an attribute named like a target on an object of unknown class.",
+        summary: "Strict mode of a `read-owners` contract (`unresolved = \"report\"` or `\"unique\"`): reading an attribute named like a target on an object of unknown class.",
         doc: include_str!("../rule-docs/MUT206.md"),
     },
     RuleMeta {
@@ -551,7 +551,7 @@ pub const CORE_RULES: &[RuleMeta] = &[
         unsafe_fix: false,
         auto_fix_default: false,
         resolved_code: Some("MUT204"),
-        summary: "Strict mode of a `call-owners` contract (`unresolved = \"report\"`): calling a method named like a target on an object of unknown class.",
+        summary: "Strict mode of a `call-owners` contract (`unresolved = \"report\"` or `\"unique\"`): calling a method named like a target on an object of unknown class.",
         doc: include_str!("../rule-docs/MUT207.md"),
     },
     RuleMeta {

@@ -4,14 +4,15 @@
 
 Family: Mutation & State (MUT) · Heuristic · Contract · Severity `error` (a bug) · No automatic fix
 
-Strict mode of a `call-owners` contract (`unresolved = "report"`): calling a method named like a target on an object of unknown class.
+Strict mode of a `call-owners` contract (`unresolved = "report"` or `"unique"`): calling a method named like a target on an object of unknown class.
 
 !!! note "Heuristic"
 
     This rule is heuristic: a premise of its claim can be open ("What a report states" lists them), so a report can be wrong about the code. It runs when its contract is declared. It has not been measured yet. See [Rule Precision](../precision.md).
 
 ## What it does
-The strict mode of a `[[tool.heki.call-owners]]` contract that sets `unresolved = "report"`:
+The strict mode of a `[[tool.heki.call-owners]]` contract that sets `unresolved = "report"` or
+`"unique"`:
 reports the calls outside the call owners that `MUT204` cannot tie to a target, so a clean
 `MUT204` run says how much it did not check. A call of a method named like a target (the last
 name of the target: `replace_reference` for `DataType.replace_reference`, also for a function or
@@ -46,6 +47,11 @@ instance of that class. With
 `attribution = "lexical"`, a function that only runs inside allowed callers is not allowed, and a
 caller path through an allowed caller counts like any other: the call is the function's own, and
 its callers only tell the receiver's class.
+
+With `unresolved = "unique"`, a call of a name some project class outside the targets' classes
+has too is reported only where a caller path binds the receiver to an instance of a target's
+class ([configuration](../contracts/ownership.md#names-other-classes-have)). A target naming no
+class (`reset`) names the method of every class, so every class is among the targets' classes.
 
 The help names up to three allowed callers that call a target of the method's name
 themselves, as for `MUT204`, after the contract's `message`:
@@ -92,6 +98,21 @@ def rename(text: str) -> str:
     return text.replace("a", "b")  # not reported: a `str`
 ```
 
+With `unresolved = "unique"`, and another class having `replace_reference` too:
+
+```python
+class Field:
+    def replace_reference(self, ref: Reference) -> None: ...
+
+
+def swap(data_type, ref) -> None:
+    data_type.replace_reference(ref)  # not reported: `Field` has `replace_reference`
+
+
+def swap_type(data_type: DataType, ref: Reference) -> None:
+    swap(data_type, ref)  # makes the call in `swap` one of the target: MUT207 there
+```
+
 Use instead:
 ```python
 def swap(store: GenerationStore, data_type: DataType, ref: Reference) -> None:
@@ -103,6 +124,6 @@ No automatic fix.
 
 ## Options
 - `[[tool.heki.call-owners]]`:
-  - `unresolved`: `"ignore"` (default) or `"report"`.
+  - `unresolved`: `"ignore"` (default), `"report"`, or `"unique"`.
   - `targets`, `allowed-callers`, `forbidden-callers`, `exempt-methods`, `attribution`,
     `message`: as for `MUT204`.

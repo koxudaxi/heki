@@ -1282,7 +1282,7 @@ impl ContractTarget {
     }
 
     /// What the class family has of the names the target's glob may name on an object of
-    /// unknown class ([`GlobNames`]); none when its member is no glob, whose matches there take
+    /// unknown class ([`GlobNames`]). `None` when its member is no glob, whose matches there take
     /// nothing of the family ([`Self::matches_on_unknown`]).
     pub(crate) fn glob_names(
         &self,
