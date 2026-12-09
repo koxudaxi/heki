@@ -1,15 +1,19 @@
 # Getting Started
 
-This page runs heki on a project, reads a diagnostic, applies a fix, and picks the rules.
+This page runs heki on a project, sets it up with `heki init`, reads a diagnostic, applies a
+fix, and picks the rules.
 
 ## Run it
 
-From the root of a project (the directory with `pyproject.toml`):
+From the root of a project (the directory with `pyproject.toml`), with no configuration:
 
 ```console
-$ heki check
-$ heki check --heuristic
+$ uvx heki check
+$ uvx heki check --heuristic
 ```
+
+`uvx` runs heki without installing it. The rest of this page writes the commands of an installed
+heki, such as `heki check` ([Installation](installation.md)).
 
 The first command runs the default rules, which are exact, and the rules of the
 [contracts](contracts/index.md) you declare. An exact rule is certified: every report it
@@ -53,11 +57,105 @@ $ heki check src/
 $ heki check app/api.py
 ```
 
+## Set up a repository: `heki init`
+
+`heki check` needs no configuration. In the second step, `heki init --contracts high` sets heki
+up in a repository. It writes `heki.toml` with the walls the code already keeps that are ready to
+turn on, and a [Ratchet baseline](adoption.md#ratchet-baselines) of what `heki check` reports
+now, so that only new reports fail. Run it in the project root after `heki check`:
+
+```console
+$ uvx heki init --contracts high
+heki init in .: Enter takes the answer in capitals.
+Write the configuration to heki.toml (n: the [tool.heki] table of pyproject.toml)? [Y/n]
+heki check reports 3 diagnostic(s) now: record them in a Ratchet baseline, heki-baseline.toml? [Y/n]
+Set up coding agents (the Agent Skill, AGENTS.md)? [y/N]
+Created heki.toml
+Created heki-baseline.toml (3 entries, 3 diagnostic(s))
+
+heki.toml enables the 1 contract(s) the code keeps with high confidence (1 write-owners), with `fail = true`: heki check fails on a change that breaks one. Look over them before you commit heki.toml.
+heki recommend found 1 exact type suggestion group(s): `heki recommend --focus types --diff | git apply` adds the annotations (heki init changes no Python file).
+Give heki.toml and heki-baseline.toml an owner in CODEOWNERS (.github/CODEOWNERS), so that a maintainer reviews every change to them.
+
+Next: `heki check`, and `heki recommend` for what else fits the project.
+```
+
+Look over `heki.toml` before you commit it. Each enabled table is a wall the code keeps today.
+It reports nothing on the code as it is, and a change that breaks it fails `heki check`, with the
+table's `message` as the help. Each is a decision once you keep it, so delete a table you do not
+want, and move a kept one only in a reviewed change. The comment above the tables says what to do
+with a test that needs the state a contract keeps to its owners. The test reads it through their
+functions, or a person adds the test module to the contract's allowed list.
+
+`heki init` asks up to five questions, analyzes the project as `heki check` and
+[`heki recommend`](#ask-what-fits-the-project) do (on a terminal, a spinner names what it analyzes
+when that takes more than a second), and writes:
+
+- `heki.toml`, or a `[tool.heki]` table at the end of `pyproject.toml`, with `target-version`
+  from `requires-python`.
+- With `--contracts high` (experimental), every contract `heki recommend` marks ready, enabled
+  with its `message` and `fail = true`. These are the contracts the code keeps with high
+  confidence. When `heki recommend` names them under source roots it proposes, `src` is enabled
+  with them, and the baseline holds what `heki check` reports with it.
+- The other keys `heki recommend` proposes (experimental), commented out, with the first three
+  contracts of each kind: `heki check` reports what it reported before until you remove the `#`
+  of a key. `--no-recommend` leaves them out, and skips `heki recommend`, the slower analysis.
+- `heki-baseline.toml` and the `baseline` key, when `heki check` reports something now, so that
+  only new reports fail. A file that does not parse or decode is listed in the summary as one to
+  repair and stays checked: `heki check` reports it (`invalid-syntax`), and the baseline records
+  that report. With `--exclude-unparseable` (or `y` at the question), `heki init` names these
+  files in `extend-exclude` instead, for data that is broken on purpose. It finds them with
+  `--no-recommend --no-baseline` too, and lists them by their paths.
+- When you set up the coding agents, the [Agent Skill](coding-agents.md#agent-skill-experimental)
+  (experimental) for Claude Code or Codex, and a short heki section in `AGENTS.md` and
+  `CLAUDE.md` (a new `AGENTS.md` when there is neither) between `<!-- heki:begin -->` and `<!-- heki:end -->`, so
+  that a second run does not add it again. A `CLAUDE.md` with an `@AGENTS.md` line reads the
+  section there.
+
+Without `--contracts`, the last question asks whether to enable those contracts, and Enter keeps
+them commented out:
+
+```text
+Enable the 1 contract(s) the code keeps with high confidence (1 write-owners), so that heki check fails on a change that breaks one? [y/N]
+```
+
+It is asked only when `heki recommend` found such a contract. When it proposes `src` too, the
+question names it, as `src` is enabled with them. `--contracts high` answers it with yes, and
+`--contracts commented` with no. After a no, the summary names `heki init --force --contracts high`,
+which writes them enabled. When there is none, `--contracts high` enables nothing, and the summary
+says so.
+
+`heki init` runs and imports no project code and changes no Python file: when `heki recommend` finds
+exact type suggestions, the summary names `heki recommend --focus types --diff`, which prints
+them as a patch. A file it would replace (a heki configuration, `heki-baseline.toml`, an
+installed skill, a heki section) stops it with exit code 2, before it writes anything, unless
+`--force` is given. `--dry-run` prints the text files, the baseline included, as diffs and writes nothing, so `git apply` of its output gives a project where `heki check` passes.
+
+An option answers each question, and `--yes` takes the default answer of the others: the contracts
+stay commented out unless `--contracts high` is given. The coding agents are set up with `--yes`
+only as `--skill` and `--agents-md` say:
+
+```console
+$ heki init --yes --contracts high
+$ heki init --yes --dry-run
+$ heki init --yes --skill claude-code --agents-md
+$ heki init --config pyproject.toml --no-recommend --no-baseline
+```
+
+When the standard input is not a terminal, as in CI or a coding agent's shell, a question no
+option answers stops the run at once with exit code 2. The [CLI reference](cli-reference.md#heki-init)
+lists the options.
+
+For completion and checking of `heki.toml` in an editor that reads JSON Schema, put
+`#:schema https://heki.koxudaxi.dev/schemas/config-1.json` on the first line of the file (Taplo and
+Even Better TOML read it). The schema lists every key with its default.
+
 ## Ask what fits the project
 
-`heki recommend` (experimental) analyzes the project as `heki check` does and says which
-parameter types and contracts the code already keeps, which rules would report here, and what
-heki could not see, with the keys to add to `[tool.heki]`. It writes no file. A run of `heki check` that shows nothing
+`heki recommend` (experimental) proposes the keys `heki init` writes, and shows the evidence of
+each. It analyzes the project as `heki check` does and says which parameter types
+and contracts the code already keeps, which rules would report here, and what heki could not
+see, with the keys to add to `[tool.heki]`. It writes no file. A run of `heki check` that shows nothing
 starts with what it checked (the files, and the kinds of bugs its rules look for), and on a project without contracts or a baseline it ends with a line that points to
 `heki recommend`. On the
 [sample service](https://github.com/koxudaxi/heki/tree/main/tests/sample_service) in heki's
@@ -93,86 +191,11 @@ Code heki cannot see into (no report either way)
 `total` only reads `prices`, so its annotation can say so. heki's catalog doesn't say what
 `stripe.Charge.create` does, so heki reports nothing through it. If the call waits on the
 network, `EFF101` would report it in `async def checkout`. Only `app.store` writes `Order.items`,
-so the report ends with the keys that make that a contract.
+so the report ends with the keys that make that a contract, the one `heki init --contracts high`
+enables.
 
 See [Configuration Advice](recommend.md) for the whole report. To adopt heki in a repository,
 start from the [starter recipes](adoption.md#starter-recipes).
-
-## Set up a repository: `heki init`
-
-`heki check` needs no configuration. To set heki up in a repository, `heki init` asks up to five
-questions, analyzes the project as `heki check` and `heki recommend` do (on a terminal, a spinner
-names what it analyzes when that takes more than a second), and writes:
-
-- `heki.toml`, or a `[tool.heki]` table at the end of `pyproject.toml`, with `target-version`
-  from `requires-python` and the keys `heki recommend` proposes (experimental), commented
-  out: `heki check` reports what it reported before until you remove the `#` of a key.
-  `--no-recommend` leaves them out, and skips `heki recommend`, the slower analysis.
-- With `--contracts high` (experimental), the contracts the code keeps with high confidence
-  enabled instead, each with its `message` and `fail = true`: they report nothing on the code
-  as it is, and `heki check` fails on a change that breaks one. These are the contracts
-  `heki recommend` marks ready, all of them, while the commented keys hold the first three of
-  each kind. When `heki recommend` names them under source roots it proposes, `src` is enabled
-  with them, and the baseline holds what `heki check` reports with it. Without the option,
-  `heki init` asks last whether to enable them, only when there are some, and its default answer
-  is No.
-- `heki-baseline.toml` and the `baseline` key, when `heki check` reports something now, so that
-  only new reports fail. A file that does not parse or decode is listed in the summary as one to
-  repair and stays checked: `heki check` reports it (`invalid-syntax`), and the baseline records
-  that report. With `--exclude-unparseable` (or `y` at the question), `heki init` names these
-  files in `extend-exclude` instead, for data that is broken on purpose. It finds them with
-  `--no-recommend --no-baseline` too, and lists them by their paths.
-- When you set up the coding agents, the [Agent Skill](coding-agents.md#agent-skill-experimental)
-  (experimental) for Claude Code or Codex, and a short heki section in `AGENTS.md` and
-  `CLAUDE.md` (a new `AGENTS.md` when there is neither) between `<!-- heki:begin -->` and `<!-- heki:end -->`, so
-  that a second run does not add it again. A `CLAUDE.md` with an `@AGENTS.md` line reads the
-  section there.
-
-Run `uvx heki check` first to see what heki reports with no configuration, then:
-
-```console
-$ uvx heki init --contracts high
-heki init in .: Enter takes the answer in capitals.
-Write the configuration to heki.toml (n: the [tool.heki] table of pyproject.toml)? [Y/n]
-heki check reports 3 diagnostic(s) now: record them in a Ratchet baseline, heki-baseline.toml? [Y/n]
-Set up coding agents (the Agent Skill, AGENTS.md)? [y/N]
-Created heki.toml
-Created heki-baseline.toml (3 entries, 3 diagnostic(s))
-
-heki.toml enables the 1 contract(s) the code keeps with high confidence (1 write-owners), with `fail = true`: heki check fails on a change that breaks one. Look over them before you commit heki.toml.
-Give heki.toml and heki-baseline.toml an owner in CODEOWNERS (.github/CODEOWNERS), so that a maintainer reviews every change to them.
-
-Next: `heki check`, and `heki recommend` for what else fits the project.
-```
-
-Look over `heki.toml` before you commit it. Each enabled contract is a decision from then on:
-move it in a reviewed change. The comment above the enabled tables says what to do with a test
-that needs the state a contract keeps to its owners. A run without `--contracts` asks
-`Enable the 1 contract(s) the code keeps with high confidence (1 write-owners), so that heki check
-fails on a change that breaks one? [y/N]` after the other questions.
-
-It runs and imports no project code and changes no Python file: when `heki recommend` finds
-exact type suggestions, the summary names `heki recommend --focus types --diff`, which prints
-them as a patch. A file it would replace (a heki configuration, `heki-baseline.toml`, an
-installed skill, a heki section) stops it with exit code 2, before it writes anything, unless
-`--force` is given. `--dry-run` prints the text files, the baseline included, as diffs and writes nothing, so `git apply` of its output gives a project where `heki check` passes.
-
-An option answers each question, and `--yes` takes the default answer of the others: the contracts
-stay commented out unless `--contracts high` is given. The coding agents are set up with `--yes`
-only as `--skill` and `--agents-md` say:
-
-```console
-$ heki init --yes --dry-run
-$ heki init --yes --skill claude-code --agents-md
-$ heki init --config pyproject.toml --no-recommend --no-baseline
-```
-
-When the standard input is not a terminal, as in CI, a question no option answers stops the run
-at once with exit code 2. The [CLI reference](cli-reference.md#heki-init) lists the options.
-
-For completion and checking of `heki.toml` in an editor that reads JSON Schema, put
-`#:schema https://heki.koxudaxi.dev/schemas/config-1.json` on the first line of the file (Taplo and
-Even Better TOML read it). The schema lists every key with its default.
 
 ## Read a diagnostic
 

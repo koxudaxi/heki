@@ -21,7 +21,7 @@ Run both steps in the root of a project. heki is one binary with no Python depen
 it with no install, and it checks a 100,000-line project in a few seconds.
 
 1. `uvx heki check` finds bugs that cross files, with no configuration. Its default rules report only [what heki proves](https://heki.koxudaxi.dev/precision/#certifications): every report they gave on 378 packages and a holdout of 100 more was checked by hand, and none was false. So a report can fail CI, a commit, or a coding agent's turn.
-2. `uvx heki init` writes `heki.toml` with [walls](#walls-from-the-code) the code already keeps, for you to review and turn on, and a Ratchet baseline of today's reports, so that only new ones fail.
+2. `uvx heki init --contracts high` writes `heki.toml` with the [walls](#walls-from-the-code) the code already keeps that are ready to turn on, and a Ratchet baseline of today's reports, so that only new ones fail. Look over `heki.toml` before you commit it. Each wall is a decision once you keep it.
 
 A first run on mature code often reports nothing. `heki recommend` (experimental) then lists the rules, types, and contracts that fit the project, with the evidence for each. [Getting started](https://heki.koxudaxi.dev/getting-started/) reads a diagnostic and applies a fix, and `heki check --fix` rewrites code only when it proves that the results, the calls into other code, and the changes to shared objects stay the same ([Fixes](https://heki.koxudaxi.dev/fixes/)).
 
@@ -74,9 +74,9 @@ A write through a helper in another file then fails `heki check` with `MUT201`, 
 is the help of the report ([the whole example](https://heki.koxudaxi.dev/ownership/#only-the-store-changes-the-order)).
 [Contracts](https://heki.koxudaxi.dev/configuration/#contracts) describes all eight contract tables.
 
-`heki recommend` (experimental) finds walls the code keeps today and shows the evidence for each,
-and `heki init` writes them into `heki.toml`.
-Each stays commented out until you choose to keep it, give it a `message` and `fail = true`, and remove the `#` of its lines.
+`heki recommend` (experimental) finds walls the code keeps today and shows the evidence for each.
+`heki init --contracts high` writes those the code keeps with high confidence into `heki.toml`, enabled
+with a `message` and `fail = true`, and the others commented out.
 Give `heki.toml` an owner in `CODEOWNERS`, so that a maintainer reviews every change to a wall.
 
 ## In CI, pre-commit, and coding agents

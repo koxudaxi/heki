@@ -1,24 +1,27 @@
 # Adopting heki in a Code Base
 
-An existing code base usually has findings you cannot fix at once. The
-[starter recipes](#starter-recipes) below are the common setups as blocks to copy. The rest of
-this page shows how to adopt heki step by step:
+An existing code base usually has findings you cannot fix at once. Two commands, run in the
+project root, set heki up for it
+([Set up a repository](getting-started.md#set-up-a-repository-heki-init)):
 
-1. Record today's findings in a [Ratchet baseline](#ratchet-baselines), so heki fails only on
-   new ones.
-2. Run it in [pre-commit](#pre-commit) and [continuous integration](#continuous-integration).
-3. [Roll out more rules](#rolling-out-rules): contracts for your shared state, and the opt-in
+1. `uvx heki check` runs the default rules, with no configuration.
+2. `uvx heki init --contracts high` writes `heki.toml` with the walls the code already keeps that
+   are ready to turn on, and a [Ratchet baseline](#ratchet-baselines) of today's findings, so that
+   heki fails only on new ones.
+
+Look over `heki.toml` before you commit it. Each wall is a decision once you keep it, and a change
+that breaks one fails the run. The [starter recipes](#starter-recipes) below are the common setups
+as blocks to copy. The rest of this page goes further:
+
+1. Run heki in [pre-commit](#pre-commit) and [continuous integration](#continuous-integration).
+2. [Roll out more rules](#rolling-out-rules): contracts for your shared state, and the opt-in
    rules where they matter.
-4. For a library, save [effect snapshots](#effect-snapshots-mut103) of its public functions.
-
-`heki init` does the first step in one command, and writes `heki.toml` with the
-contract candidates of `heki recommend` commented out: see
-[Set up a repository](getting-started.md#set-up-a-repository-heki-init).
+3. For a library, save [effect snapshots](#effect-snapshots-mut103) of its public functions.
 
 To have a coding agent do this, ask it to adopt heki: the [Agent Skill](coding-agents.md#agent-skill-experimental)
-carries a playbook that proposes the first one or two contracts, writes `heki.toml` with a
-`CODEOWNERS` line, the baseline, the hook and the CI job, and runs the whole project before it
-finishes.
+carries a playbook that runs the two commands, shows you the walls `heki init` would enable before
+it writes them, adds a `CODEOWNERS` line, the hook and the CI job, and runs the whole project
+before it finishes.
 
 ## Starter recipes
 
@@ -28,18 +31,15 @@ package.
 
 ### Add heki to an existing project in one pull request
 
-Record today's findings, so that only new ones fail, and commit `heki-baseline.toml` with the
-configuration, the hook, and the CI step:
+Run the default rules, then let `heki init` write the configuration with the walls the code keeps
+and a baseline of today's findings:
 
 ```console
-$ uvx heki==0.26.0 check --baseline heki-baseline.toml --update-baseline
+$ uvx heki==0.26.0 check
+$ uvx heki==0.26.0 init --contracts high
 ```
 
-```toml
-# pyproject.toml
-[tool.heki]
-baseline = "heki-baseline.toml"
-```
+Look over `heki.toml`, then commit the files `heki init` wrote with the hook and the CI step:
 
 ```yaml
 # .pre-commit-config.yaml
@@ -56,7 +56,8 @@ repos:
 ```
 
 The hook shows the reports in and through the staged files, and every regression of the
-baseline. The CI step checks the whole project. Both fail on new exact errors.
+baseline. The CI step checks the whole project. Both fail on new exact errors and on a change
+that breaks a wall `heki init` enabled.
 
 ### An async web or database service
 
@@ -143,8 +144,9 @@ assigns to `get_settings().debug` or appends to `get_settings().hosts` as `MUT20
 
 ### Walls for a team or a coding agent
 
-Declare the architecture as contracts, make their reports fail the run with `fail = true`, and give
-the file an owner, so that a wall moves only in a reviewed change:
+The walls the code already keeps come from `heki init --contracts high`. Declare the rest of the
+architecture as contracts, make their reports fail the run with `fail = true`, and give the file an
+owner, so that a wall moves only in a reviewed change:
 
 ```toml
 # heki.toml

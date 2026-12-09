@@ -4,8 +4,10 @@ heki gives coding agents (Claude Code, Codex, Cursor, and similar) the checks it
 every diagnostic says what was proven, where the evidence is, and what blocks a fix. `heki
 inspect` says what one function does, so an agent does not read its callees to find out. The
 [Agent Skill](#agent-skill-experimental) teaches an agent the routine of this page after an edit.
-To make a project's architecture rules binding for agents, with CI, a Stop hook, and the skill,
-follow [the whole setup, end to end](#the-whole-setup-end-to-end).
+`uvx heki check` runs the default rules with no configuration, and `uvx heki init --contracts high`
+then writes the walls the code already keeps into `heki.toml`. To make the walls binding for
+agents, with CI, a Stop hook, and the skill, follow
+[the whole setup, end to end](#the-whole-setup-end-to-end).
 
 ## Analyze the project, not one file
 
@@ -322,9 +324,10 @@ Three layers carry the checks, and only the last one is written by hand:
 2. [`MUT103` snapshots](adoption.md#effect-snapshots-mut103) report a change of a public function's effects.
 3. A dedicated `heki.toml` holds the core boundaries the team wants enforced, and nothing else.
 
-A contract list nobody can review stops protecting anything. Declare a wall when breaking it is a
-decision for the maintainers, not when the code happens to keep it today. The walls
-`heki init --contracts high` enables are kept that way only when the maintainers choose it.
+A contract list nobody can review stops protecting anything. Keep a wall when breaking it is a
+decision for the maintainers. `heki init --contracts high` enables the walls the code keeps with
+high confidence, so look over them before the commit, and delete a table that guards nothing the
+maintainers want kept.
 
 ### Draft walls over legacy code
 
@@ -335,13 +338,14 @@ wall the team wants, and record what already crosses it in a [Ratchet baseline](
 so that the old violations can only shrink and a new one fails at once.
 
 [`heki init --contracts high`](getting-started.md#set-up-a-repository-heki-init) (experimental)
-is the one way to take the candidates as they are: it writes enabled only those the code keeps
-with high confidence, without the tables of attributes set only while an object is built, and
-only when a person passes the option or answers `y`. Each is a decision once it is kept, moved in
-a reviewed change like any other. A test that needs the state a contract keeps to its owners reads
-it through their functions, or a person adds the test module to the contract's allowed list. The
-comment above the enabled tables in `heki.toml` says so, and no report's `help` does: an agent
-follows a `help` word for word.
+takes the candidates as they are, but only those the code keeps with high confidence, and only
+when someone chooses it with the option or a `y` at its last question. `--yes` leaves them
+commented out. So does a `write-owners` table that allows no writer after its object is built,
+since it gathers every attribute no code changes today. Each enabled table is a decision once it
+is kept, moved in a reviewed change like any other. A test that needs the state a contract keeps
+to its owners reads it through their functions, or a person adds the test module to the
+contract's allowed list. The comment above the enabled tables in `heki.toml` says so, and no
+report's `help` does, because an agent follows a `help` word for word.
 
 The old violations go to the baseline file, which `CODEOWNERS` protects, not to inline comments.
 An agent copies the suppression comments it sees into new code, and silences a linter or a type
@@ -432,7 +436,17 @@ Run on a project with findings that are already known, it would block every turn
 One pull request adds the walls, and every later pull request, from a person or an agent, runs
 against them. Replace `app` with your package.
 
-1. Put the walls in a `heki.toml` of their own, with `fail = true` on each wall and the baseline path.
+1. Run the default rules, then let `heki init` write `heki.toml` with the walls the code already
+   keeps and a baseline of today's findings:
+
+    ```console
+    $ uvx heki check
+    $ uvx heki init --contracts high
+    ```
+
+    Look over `heki.toml` before you commit it. Each enabled table is a decision once you keep it.
+
+2. Add the walls the team wants beyond those to `heki.toml`, with `fail = true` on each wall.
    heki reads the first of `heki.toml`, `.heki.toml`, and `pyproject.toml` it finds and does not
    merge them: a project that already has `[tool.heki]` in `pyproject.toml` must move every
    setting into `heki.toml` (without the `tool.heki` prefix), or they stop applying:
@@ -453,14 +467,15 @@ against them. Replace `app` with your package.
     fail = true   # contract reports are heuristic: this lets them fail the run
     ```
 
-2. Record today's findings, the old crossings of the walls and the suppression comments there
-   are among them, so that only new ones fail:
+3. Record today's findings, the old crossings of the walls and the suppression comments there
+   are among them, so that only new ones fail. A baseline refuses new findings once it exists, so
+   delete the one `heki init` wrote, if any, before you record it again:
 
     ```console
     $ uvx heki check --update-baseline
     ```
 
-3. Give the files that decide the checks an owner. Branch protection must require a review from
+4. Give the files that decide the checks an owner. Branch protection must require a review from
    code owners for this to bind:
 
     ```text
@@ -475,7 +490,7 @@ against them. Replace `app` with your package.
     /CLAUDE.md           @your-org/maintainers
     ```
 
-4. Run the checks on every pull request. The first step runs the walls with the baseline. The
+5. Run the checks on every pull request. The first step runs the walls with the baseline. The
    second compares the pull request with its protected base branch: no inline suppression that
    hides a report may be new ([Auditing inline suppressions](adoption.md#auditing-inline-suppressions)),
    and no public function may have gained an effect
@@ -527,14 +542,15 @@ against them. Replace `app` with your package.
     The base checkout sits next to the project (`../base`), not inside it, so that heki does not
     analyze it too.
 
-5. For Claude Code, add the [Stop hook](#a-stop-hook-for-claude-code) and register it in
+6. For Claude Code, add the [Stop hook](#a-stop-hook-for-claude-code) and register it in
    `.claude/settings.json`: the agent then sees a failing report before it ends its turn, not
    after CI. Its `heki check` reads the baseline `heki.toml` names, and it needs `heki` on the
    path (`uv tool install heki`).
 
-6. Install the [skill](#install-the-skill) (experimental) and commit it, so that every clone has it, and put the
+7. Install the [skill](#install-the-skill) (experimental) and commit it, so that every clone has it, and put the
    three lines of [Architecture rules with agents](#architecture-rules-with-agents) in `AGENTS.md`
-   or `CLAUDE.md`:
+   or `CLAUDE.md`. `heki init` in step 1 does both when you answer `y` to its question on coding
+   agents. Without it:
 
     ```console
     $ heki skill install --agent claude-code
