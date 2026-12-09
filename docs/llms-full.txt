@@ -805,7 +805,9 @@ fail = true
 - `fail = true` makes the reports of that contract fail the run and leaves every other warning
   and heuristic report advisory. `fail-on = "warning"` would fail on all of them, which a project
   that wants that can still set. Record today's findings in the baseline first
-  (`uvx heki==0.26.0 check --update-baseline`), so that only new ones fail.
+  (`uvx heki==0.26.0 check --update-baseline`), so that only new ones fail. A baseline refuses
+  new findings once it exists, so delete the one `heki init` wrote, if any, before you record it
+  again.
 - The `message` is the help of every report of the contract: write it as an instruction.
 - A baseline does not stop a new `# heki: ignore[...]`, `# noqa`, or `# type: ignore` from hiding
   a report. The `lint.inline-suppressions` table makes a new suppression comment fail the run, a

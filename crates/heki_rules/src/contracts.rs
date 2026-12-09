@@ -1117,7 +1117,7 @@ impl Declared {
         for rule in &config.call_owners {
             let context = "call-owners.targets";
             for target in call_owner_targets(cx, &rule.targets, context)? {
-                call_targets.push(target.matcher(cx, &all_classes, &target.text, context)?);
+                call_targets.push(target.matcher(cx, &all_classes, context)?);
             }
         }
         let (mut blocking_scopes, mut environment_scopes) = (Vec::new(), Vec::new());
@@ -1407,7 +1407,7 @@ impl<'c> ContractRoles<'c> {
                 );
                 let targets = call_owner_targets(cx, &rule.targets, "call-owners.targets")?
                     .iter()
-                    .map(|t| t.matcher(cx, &all_classes, &t.text, "call-owners.targets"))
+                    .map(|t| t.matcher(cx, &all_classes, "call-owners.targets"))
                     .collect::<Result<_, _>>()?;
                 Ok((targets, callers))
             })
