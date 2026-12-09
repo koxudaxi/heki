@@ -119,6 +119,24 @@ fn yes_writes_the_configuration_and_a_baseline_of_the_reports_now() {
         )
     );
     assert_eq!(files(&p.dir), before);
+
+    // A wall added afterwards reports what already crosses it. The baseline `heki init` wrote
+    // refuses those new findings, so the adoption steps delete it before recording it again.
+    let config = p.read("heki.toml");
+    p.write(
+        "heki.toml",
+        &format!(
+            "{config}\n[[effect-boundaries]]\nname = \"core\"\nscopes = [\"app.*\"]\n\
+             forbid = [\"blocking\"]\nfail = true\n"
+        ),
+    );
+    let (code, _, stderr) = p.heki(&["check", "--update-baseline"]);
+    assert_eq!(code, 1, "{stderr}");
+    assert_eq!(p.read("heki-baseline.toml"), baseline);
+    std::fs::remove_file(p.dir.join("heki-baseline.toml")).unwrap();
+    assert_eq!(p.heki(&["check", "--update-baseline"]).0, 0);
+    let (code, _, stderr) = p.heki(&["check"]);
+    assert_eq!(code, 0, "{stderr}");
 }
 
 #[test]
