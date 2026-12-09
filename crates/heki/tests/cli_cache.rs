@@ -1191,6 +1191,27 @@ fn a_warm_recommend_prints_the_bytes_of_the_cold_one() {
     );
     assert_eq!(recommend(&p.dir, &json, &[]), cold);
     assert_eq!(recommend(&p.dir, &json, &[("HEKI_NO_CACHE", "true")]), cold);
+    // A class changed by a method only a function of its module calls, read in another module:
+    // the report proposes who may call the method, which a warm run prints as the cold one did.
+    p.write(
+        "pkg/ledger.py",
+        "class Ledger:\n    def __init__(self) -> None:\n        self.items: list[int] = []\n\n    \
+         def add(self, x: int) -> None:\n        self.items.append(x)\n\n\n\
+         def post(ledger: Ledger) -> None:\n    ledger.add(1)\n",
+    )
+    .write(
+        "pkg/show.py",
+        "from pkg.ledger import Ledger\n\n\ndef show(ledger: Ledger) -> list[int]:\n    \
+         return ledger.items\n",
+    );
+    std::fs::remove_dir_all(&cache).unwrap();
+    let cold = recommend(&p.dir, &json, &[]);
+    assert!(
+        String::from_utf8_lossy(&cold.stdout).contains("\"call-owners\""),
+        "{cold:?}"
+    );
+    assert_eq!(recommend(&p.dir, &json, &[]), cold);
+    assert_eq!(recommend(&p.dir, &json, &[("HEKI_NO_CACHE", "true")]), cold);
 }
 
 #[test]

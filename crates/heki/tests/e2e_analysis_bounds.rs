@@ -9862,6 +9862,69 @@ fn boundary_candidates_of_thousands_of_modules_are_one_pass_over_their_names() {
     );
 }
 
+/// Thousands of classes, each changed by a method a function of its module calls and read in
+/// another module, half of them called from a third module too: the `call-owners` candidates
+/// come from one pass over the calls, the classes called elsewhere get none, and the trial
+/// declares the methods of the first 32 classes, which are one block.
+#[test]
+fn call_owner_candidates_of_thousands_of_classes_are_one_pass_over_the_calls() {
+    let classes = 2_000;
+    let p = Project::new("bounds_recommend_call_owners");
+    let (mut models, mut views, mut api) = (Vec::new(), Vec::new(), Vec::new());
+    views.push("import app.models as m".to_owned());
+    api.push("import app.models as m".to_owned());
+    for i in 0..classes {
+        models.extend([
+            format!("class C{i}:"),
+            "    def __init__(self) -> None:".to_owned(),
+            "        self.items: list[int] = []".to_owned(),
+            String::new(),
+            "    def add(self, x: int) -> None:".to_owned(),
+            "        self.items.append(x)".to_owned(),
+            String::new(),
+            String::new(),
+            format!("def fill{i}(c: C{i}) -> None:"),
+            "    c.add(1)".to_owned(),
+            String::new(),
+            String::new(),
+        ]);
+        views.extend([
+            String::new(),
+            String::new(),
+            format!("def show{i}(c: m.C{i}) -> list[int]:"),
+            "    return c.items".to_owned(),
+        ]);
+        if i % 2 == 1 {
+            api.extend([
+                String::new(),
+                String::new(),
+                format!("def push{i}(c: m.C{i}) -> None:"),
+                "    c.add(2)".to_owned(),
+            ]);
+        }
+    }
+    p.write("app/__init__.py", "")
+        .write("app/models.py", &(models.join("\n") + "\n"))
+        .write("app/views.py", &(views.join("\n") + "\n"))
+        .write("app/api.py", &(api.join("\n") + "\n"));
+    let report = recommend(&p);
+    assert_eq!(
+        report["contracts_not_tried"],
+        json!([{"kind": "call-owners", "tried": 32, "candidates": classes / 2 - 32}])
+    );
+    let blocks: Vec<&Value> = (report["contracts"].as_array().unwrap().iter())
+        .filter(|c| c["kind"] == "call-owners")
+        .collect();
+    assert_eq!(blocks.len(), 1, "{report:#}");
+    assert_eq!(
+        (
+            &blocks[0]["candidates"],
+            &blocks[0]["entry"]["allowed-callers"]
+        ),
+        (&json!(32), &json!(["app.models:*"]))
+    );
+}
+
 /// A chain of `links` modules, each function calling the next module's, the last reading the
 /// environment: every function reaches the read.
 fn environment_read_below_a_module_chain(p: &Project, links: usize) {

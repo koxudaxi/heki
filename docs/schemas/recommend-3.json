@@ -578,6 +578,7 @@
       "enum": [
         "write-owners",
         "read-owners",
+        "call-owners",
         "effect-boundaries"
       ],
       "type": "string"
@@ -687,11 +688,11 @@
       "properties": {
         "audience": {
           "$ref": "#/$defs/Listed",
-          "description": "The other modules reading the attribute (`write-owners`), using its class\n(`read-owners`), or calling into the scopes (`effect-boundaries`)."
+          "description": "The other modules reading the attribute (`write-owners`), using its class\n(`read-owners`, `call-owners`), or calling into the scopes (`effect-boundaries`)."
         },
         "functions": {
           "$ref": "#/$defs/Listed",
-          "description": "The functions the entry allows (`write-owners`: those writing the attribute after its\nobject is constructed; `read-owners`: those reading it) or holds (`effect-boundaries`:\nthe functions its scopes' modules define, without the comprehensions and lambdas inside\nthem), fully qualified."
+          "description": "The functions the entry allows (`write-owners`: those writing the attribute after its\nobject is constructed; `read-owners`: those reading it; `call-owners`: those calling the\nmethod) or holds (`effect-boundaries`: the functions its scopes' modules define, without\nthe comprehensions and lambdas inside them), fully qualified."
         },
         "in_place": {
           "description": "`write-owners`: a writer changes the attribute's object in place (a container).",
