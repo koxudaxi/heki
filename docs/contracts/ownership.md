@@ -36,7 +36,7 @@ unresolved = "report"
 | `unused-allowances` | `"ignore"` | `"warning"` or `"error"`: `heki check` over the whole project reports each entry of `allowed-writers`, `exempt-methods`, `allowed-protocols`, and `exempt-decorators` that allowed no write. See [Unused allowances](governance.md#unused-allowances). |
 | `exempt-decorators` | `[]` | Decorators (`{ name = "pytest.mark.allow_fail", reasons = "required" }`) that exempt the functions they mark when they state a reason. See [Exempting decorators](governance.md#exempting-decorators). |
 | `fresh-objects` | `"allow"` | `"allow"` or `"report"`: whether a write that constructs the object it writes is reported. |
-| `unresolved` | `"ignore"` | `"ignore"` or `"report"`: whether the writes the contract cannot tie to a class are reported under [`MUT205`](../rules/unresolved-guarded-write.md). |
+| `unresolved` | `"ignore"` | `"ignore"` or `"report"`: whether the writes the contract cannot tie to a class are reported under [`MUT205`](../rules/unresolved-guarded-write.md). A target ending in a glob (`Context._*`) matches on an object of unknown class only the names a class it names, or a project subclass, has from project code ([below](#globs-on-objects-of-unknown-class)). |
 | `attribution` | `"call-graph"` | `"call-graph"` or `"lexical"`: which function a write is judged in. See [How contracts report](#how-contracts-report). |
 | `own-receiver` | `"report"` | `"report"` or `"allow"`: whether a write through the receiver of the method it is judged in (`self`, `cls`, `super()`) is allowed. See [How contracts report](#how-contracts-report). |
 | `allowed-protocols` | `[]` | Project protocols, as [selector tables](index.md#selector-tables) (`{ subclasses-of = ["typing.Protocol"], names = ["*Host"] }`) or class patterns (their subclasses included): a write through a value typed with one that declares the attribute, itself or through its protocol bases, is allowed. See [How contracts report](#how-contracts-report). |
@@ -413,7 +413,8 @@ without one.
 
 With `unresolved = "report"`, `MUT205` reports:
 
-- an attribute named like a target, written on an object of unknown class.
+- an attribute named like a target, written on an object of unknown class (for a glob target, a
+  name its classes have, [below](#globs-on-objects-of-unknown-class)).
 - a computed attribute name (`setattr(obj, name, v)`, `obj.__dict__[name] = v`,
   `obj.__dict__.update(other)`, `vars(obj) |= other`, `obj.__dict__.clear()`) written on a
   target class, or on an object of unknown class, where it may be any target naming an
@@ -742,9 +743,12 @@ forbidden-writers = ["tests.*"]
   an imported name. A name loaded only to be called there (`run()`, `pkg.api.run()`) is a call,
   not a read, and the module's own code using its names reads none.
 - A write is an assignment, `del`, `setattr`, `delattr`, or a store or deletion through the
-  module's namespace (`vars(module)["run"] = f`) through such a value, and a store or `del` in a
-  function that declares the name `global`. The module body binding its own names defines them
-  and writes none, as a class's own initialization does.
+  module's namespace (`vars(module)["run"] = f`) through such a value, a change in place of the
+  container the name holds through it (`pkg.api.HANDLERS.append(f)`, `api.TABLE["k"] = v`,
+  `api.TABLE["k"].append(v)`, also through an alias), as a `Class.attr` target counts the
+  changes of the container the attribute holds, and a store or `del` in a function that declares
+  the name `global`. The module body binding its own names defines them and writes none, as a
+  class's own initialization does.
 - A change of the module's namespace as a whole writes the names it names: `update` with
   keywords or a constant mapping (`vars(module).update(LIMIT=1)`,
   `module.__dict__.update({"LIMIT": 1})`) and `|=` with a constant mapping. `clear()`,
@@ -755,6 +759,10 @@ forbidden-writers = ["tests.*"]
 - A store through an object heki cannot type (`def patch(m): m.run = g`) is `MUT205` with
   `unresolved = "report"`, and a read `MUT206`, as for attributes: a written-out name (`run`)
   counts there, and a glob (`pkg.api:*`) names no member of an object of unknown class.
+- A write through a value that may be any module (`sys.modules[name]`, a value typed
+  `types.ModuleType`), a store or a change in place of the container a name holds
+  (`sys.modules[name].HANDLERS.append(f)`), may write that name of any module: `MUT205` with
+  `unresolved = "report"` for each namespace target naming the name, never a `Class.attr` target.
 - A report names the target as configured (`pkg.api:run`), or for a glob the name accessed
   (`pkg.api.run`). The rest of the contract applies as for attributes: the allowed and
   forbidden functions, the exempt methods, `attribution`, and the reports of private helpers at
@@ -887,23 +895,29 @@ forbidden-readers = ["pkg.parser.*"]
 
 ## Globs on objects of unknown class
 
-With `unresolved = "report"`, a `read-owners` or `call-owners` target names the reads or calls of
-its last name on objects of unknown class (`MUT206`, `MUT207`). A last name that is a glob
-(`Context._*`) matches there only the names a class the target names, or a project subclass of
-one, has from project code: the names the class or a project base declares (in its body, set on
-its instances by its methods or its module, or stored on the class object), and the names the
-code writes on objects typed with one of them or on objects of unknown class. A name only a base
-outside the project gives the class is that base's API, which any object may have: with
-`targets = ["Context._*"]` and `class Context(NamedTuple)`, an untyped `ctx._replace(...)` is not
-reported, and an untyped `ctx._secret()` is when `Context` defines `_secret`.
+With `unresolved = "report"`, a `write-owners`, `read-owners`, or `call-owners` target names the
+writes, reads, or calls of its last name on objects of unknown class (`MUT205`, `MUT206`,
+`MUT207`), and an effect boundary's entry its writes and reads (`EFF201`). A last name that is a
+glob (`Context._*`) matches there only the names a class the target names, or a project subclass
+of one, has from project code: the names the class or a project base declares (in its body, set
+on its instances by its methods or its module, or stored on the class object), and the names the
+code writes on objects typed with one of them. A name written on an object of unknown class gives
+no class a member, as that object may be a mock, a fake, or another library's object: with
+`targets = ["Live._*"]`, `obj._zzz = 1` in one function leaves an untyped read of `obj._zzz`
+elsewhere unreported while `Live` never has `_zzz`. A name only a base outside the project gives the class
+is that base's API, which any object may have: with `targets = ["Context._*"]` and
+`class Context(NamedTuple)`, an untyped `ctx._replace(...)` is not reported, and an untyped
+`ctx._secret()` is when `Context` defines `_secret`.
 
 - A class whose module stores attributes heki cannot name (`setattr(self, name, v)`), or on
   whose instances the code writes names computed at run time, may have any name.
 - A glob naming no holder (`_*` among the `call-owners` targets) matches the names of every
   project class. One naming only modules (`pkg.util.*`) or symbols outside the project matches
   none: no object of unknown class has them as members.
-- A written-out last name (`Context._replace`) matches by name, and so do the writes `MUT205`
-  counts: a write may add the member.
+- A written-out last name (`Context._replace`) matches by name.
+- A write of a name the classes do not have adds a new attribute: with `unlisted-attributes =
+  "report"` (`unlisted-dict-keys` for a `__dict__` key), `MUT205` reports it on an object of
+  unknown class as a member no target names, as it does for written-out targets.
 
 ## Allowed and forbidden functions
 

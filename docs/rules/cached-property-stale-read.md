@@ -8,7 +8,7 @@ Reading a `@cached_property` that a method of its class family can leave stale (
 
 !!! warning "Experimental"
 
-    It reports the readers of the stale writes `MUT101` finds, so it shares `MUT101`'s precision. Experimental features can still change in behavior or precision, or be removed, in any release, and each change is listed in the release notes. An opt-in rule that is not experimental is stable and runs when its code or name is selected. See [Experimental Features](../experimental.md).
+    Its heuristic reports, which it shows as warnings once selected, are right about the code in only about half of a measured sample. Experimental features can still change in behavior or precision, or be removed, in any release, and each change is listed in the release notes. An opt-in rule that is not experimental is stable and runs when its code or name is selected. See [Experimental Features](../experimental.md).
 
 ## What it does
 Checks for functions that read a `@functools.cached_property` that a method can leave stale: a

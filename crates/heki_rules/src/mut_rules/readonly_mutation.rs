@@ -126,7 +126,8 @@ struct HandedParam {
     message: String,
     help: String,
     chain: Vec<CallHop>,
-    /// The line that changes the caller's object, which makes the report exact.
+    /// The line that changes in place the parameter the calls shown hand the caller's object to,
+    /// which makes the report exact.
     witness: Option<RelatedLocation>,
     /// Why there is no such line, when the run records open premises.
     open: Vec<OpenPremise>,
@@ -406,13 +407,22 @@ impl Rule<'_, '_> {
                     // it changes may not be the caller's.
                     let copies = site.may_pass_copies() || may_copy;
                     // The line where the function at the end of the chain changes the object its
-                    // parameter `j` holds, which is the caller's parameter whenever it runs. The
-                    // chain does not follow a change made where a returned generator is
-                    // iterated: without its line the claim is open, and the report heuristic.
+                    // parameter `j` holds, which is the caller's object in the run the calls shown
+                    // enter. The claim names the line and the parameter, never every run of the
+                    // line: another call (a recursive one on an object it holds) hands the
+                    // parameter another object, and `pop(key)` raises before changing anything
+                    // when the key is missing. The chain does not follow a change made where a
+                    // returned generator is iterated: without its line the claim is open, and the
+                    // report heuristic.
                     let line = self.inplace_site(&changer, j);
+                    let through = (cx.decls.function_decl(&changer))
+                        .and_then(|d| d.param_names.get(usize::from(j)))
+                        .map_or(String::new(), |p| format!(" through its parameter `{p}`"));
                     let witness = line.filter(|_| !copies).map(|(path, span)| {
-                        let what =
-                            format!("`{}` changes the object in place here", changer.qualname);
+                        let what = format!(
+                            "`{}` changes the object in place here{through}",
+                            changer.qualname
+                        );
                         cx.related_at(path, span, what)
                     });
                     // "Read-only parameter" holds for every report.
@@ -434,7 +444,7 @@ impl Rule<'_, '_> {
                     let (caller, callee) = (&site.caller.qualname, bc.callee.fqn());
                     let message = match &witness {
                         Some(w) => format!(
-                            "`{caller}` passes its read-only parameter `{name}` to `{callee}`; whenever line {} of `{}` runs, it changes the caller's object in place",
+                            "`{caller}` passes its read-only parameter `{name}` to `{callee}`, and line {} of `{}` changes it in place{through}",
                             w.line, changer.qualname,
                         ),
                         None => format!(

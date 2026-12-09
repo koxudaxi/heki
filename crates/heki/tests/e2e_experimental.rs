@@ -225,8 +225,9 @@ fn docs_check_fails_where_a_page_marks_a_rule_differently_from_the_registry() {
     // Also among other rules in its cell.
     let (code, out) = docs.check_with(
         "docs/ownership.md",
-        "a read of such a stale property | exact, experimental, opt-in |",
-        "a read of such a stale property | exact, opt-in |",
+        "| [`MUT101`](rules/cached-property-stale-mutation.md) |",
+        "| [`MUT101`](rules/cached-property-stale-mutation.md), \
+         [`MUT111`](rules/cached-property-stale-read.md) |",
     );
     assert_eq!(code, 1);
     assert!(

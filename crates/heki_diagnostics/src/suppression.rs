@@ -2,8 +2,10 @@
 //! edit that takes codes out of one.
 
 mod directives;
+mod tool_codes;
 
 pub use directives::{Directive, DirectiveForm, Reach, tool_directives};
+pub use tool_codes::tool_code_keys;
 
 use crate::TextEdit;
 use heki_ast::{LineIndex, Span};
@@ -17,6 +19,19 @@ pub enum SuppressionForm {
     Heki,
     /// `# noqa: ...`, which Ruff and flake8 read too: the codes that are not heki's are theirs.
     Noqa,
+}
+
+impl SuppressionForm {
+    /// The suppression of this form naming `codes` (none: the bare form).
+    pub fn spelled(self, codes: &[&str]) -> String {
+        let list = codes.join(", ");
+        match (self, codes.is_empty()) {
+            (Self::Heki, true) => "# heki: ignore".to_owned(),
+            (Self::Heki, false) => format!("# heki: ignore[{list}]"),
+            (Self::Noqa, true) => "# noqa".to_owned(),
+            (Self::Noqa, false) => format!("# noqa: {list}"),
+        }
+    }
 }
 
 /// One suppression of a comment. A comment may hold several (`# type: ignore  # noqa: EFF101`).
@@ -50,9 +65,11 @@ pub fn parse_inline_ignores(
 
 /// The form, the codes, and the byte range of the code list in `part` of one directive.
 ///
-/// A `# noqa:` list ends at the first word that is not `*`, a code as Ruff reads one (uppercase
-/// letters, then digits, also several written together), or a rule name (`names_a_rule`, which Ruff does not read). The words
-/// after it are a note (`# noqa: F401 re-export`) and belong to no list.
+/// `noqa` is read as Ruff reads it (see [`noqa_tail`]): `# noqa because ...` is bare, and
+/// `# noqa : F401` names `F401`. A `# noqa:` list ends at the first word that is not `*`, a code
+/// as Ruff reads one (uppercase letters, then digits, also several written together), or a rule
+/// name (`names_a_rule`, which Ruff does not read). The words after it are a note
+/// (`# noqa: F401 re-export`) and belong to no list.
 fn parse_directive<'a>(
     part: &'a str,
     names_a_rule: &impl Fn(&str) -> bool,
@@ -69,20 +86,36 @@ fn parse_directive<'a>(
         let list = offset(items.first()?)..offset(items.last()?) + items.last()?.len();
         return Some((SuppressionForm::Heki, items, list));
     }
-    let lower = trimmed.to_ascii_lowercase();
-    if lower == "noqa" {
+    let NoqaTail::List(list) = noqa_tail(trimmed)? else {
         return Some((SuppressionForm::Noqa, Vec::new(), 0..0));
+    };
+    let items: Vec<&str> = codes_in(list, |c| c == ',' || c.is_whitespace())
+        .into_iter()
+        .take_while(|word| *word == "*" || is_ruff_code(word) || names_a_rule(word))
+        .collect();
+    let list = offset(items.first()?)..offset(items.last()?) + items.last()?.len();
+    Some((SuppressionForm::Noqa, items, list))
+}
+
+/// What follows the word `noqa` of a `# noqa` or `# ruff: noqa` comment.
+pub(crate) enum NoqaTail<'a> {
+    /// Nothing, or a note after a blank (`# noqa because ...`): the directive names no code.
+    Bare,
+    /// The text after the colon, which blanks may come before (`# noqa : F401`).
+    List(&'a str),
+}
+
+/// The tail of `text` when it starts with `noqa` in any case, as Ruff's lexer reads it: after
+/// blanks or none, a colon starts a list, and otherwise the word ends at a blank or at the end of
+/// the comment. `None` for another word (`noqanote`, `noqa;`), which Ruff rejects.
+pub(crate) fn noqa_tail(text: &str) -> Option<NoqaTail<'_>> {
+    let word = text.get(..4).filter(|w| w.eq_ignore_ascii_case("noqa"))?;
+    let rest = &text[word.len()..];
+    let after = rest.trim_start();
+    if let Some(list) = after.strip_prefix(':') {
+        return Some(NoqaTail::List(list));
     }
-    if lower.starts_with("noqa:") {
-        let items: Vec<&str> =
-            codes_in(&trimmed["noqa:".len()..], |c| c == ',' || c.is_whitespace())
-                .into_iter()
-                .take_while(|word| *word == "*" || is_ruff_code(word) || names_a_rule(word))
-                .collect();
-        let list = offset(items.first()?)..offset(items.last()?) + items.last()?.len();
-        return Some((SuppressionForm::Noqa, items, list));
-    }
-    None
+    (after.len() < rest.len() || rest.is_empty()).then_some(NoqaTail::Bare)
 }
 
 /// The codes of a list separated by `sep`: slices of `list`.
@@ -224,13 +257,8 @@ impl Suppression {
     /// The directive with its codes as it reads them (`# heki: ignore[EFF101]`, `# noqa`,
     /// `# noqa: F401, EFF101`), without the note after a `# noqa:` list.
     pub fn directive(&self) -> String {
-        let codes = self.codes.join(", ");
-        match (self.form, codes.is_empty()) {
-            (SuppressionForm::Heki, true) => "# heki: ignore".to_owned(),
-            (SuppressionForm::Heki, false) => format!("# heki: ignore[{codes}]"),
-            (SuppressionForm::Noqa, true) => "# noqa".to_owned(),
-            (SuppressionForm::Noqa, false) => format!("# noqa: {codes}"),
-        }
+        let codes: Vec<&str> = self.codes.iter().map(String::as_str).collect();
+        self.form.spelled(&codes)
     }
 
     /// The edit that leaves the codes at `unused` (indices into `codes`) out: the list without
@@ -416,6 +444,16 @@ mod tests {
             ),
             (
                 "x = 1  # type: ignore  # noqa:EFF101,because\n",
+                &[0],
+                "x = 1  # type: ignore\n",
+            ),
+            (
+                "x = 1  # noqa : EFF101, F401 kept\n",
+                &[0],
+                "x = 1  # noqa : F401 kept\n",
+            ),
+            (
+                "x = 1  # NOQA\t:EFF101 kept  # type: ignore\n",
                 &[0],
                 "x = 1  # type: ignore\n",
             ),

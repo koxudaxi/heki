@@ -270,6 +270,7 @@ struct Loaded {
     project_name: Option<String>,
     workspaces: Vec<heki_env::WorkspaceMembers>,
     declared: Option<heki_env::Declared>,
+    build: Option<heki_env::Build>,
     test_files: heki_env::TestFiles,
 }
 
@@ -286,6 +287,7 @@ impl Loaded {
             project_name: cfg.project_name.take(),
             workspaces: take(&mut cfg.workspaces),
             declared: cfg.declared.take(),
+            build: cfg.build.take(),
             test_files: take(&mut cfg.test_files),
         }
     }
@@ -303,13 +305,14 @@ impl Loaded {
             project_name,
             workspaces,
             declared,
+            build,
             test_files,
         } = self;
         let mut key = Hashing::default();
         (src_places, sources).hash(&mut key);
         write!(
             key,
-            "{requires_python:?}|{project_name:?}|{workspaces:?}|{declared:?}|{:?}",
+            "{requires_python:?}|{project_name:?}|{workspaces:?}|{declared:?}|{build:?}|{:?}",
             test_files.settings()
         )
         .expect("hashing a text does not fail");

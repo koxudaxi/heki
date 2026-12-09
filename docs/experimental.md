@@ -11,6 +11,7 @@ heki is pre-1.0, and any release can change what it reports, its options, and it
 | ID | Kind | Target | Since | Tracking |
 | -- | ---- | ------ | ----- | -------- |
 | `cli-option.generate-prompt` | cli-option | `heki check --generate-prompt` | 0.2.2 | - |
+| `cli-option.init-contracts` | cli-option | `heki init --contracts` | 0.27.0 | - |
 | `command.inspect` | command | `heki inspect` | 0.2.1 | - |
 | `command.recommend` | command | `heki recommend` | 0.2.2 | - |
 | `command.skill` | command | `heki skill` | 0.2.5 | - |
@@ -26,7 +27,6 @@ heki is pre-1.0, and any release can change what it reports, its options, and it
 | `rule.IMP202` | rule | [`IMP202`](rules/unresolved-guarded-import.md) | 0.2.7 | - |
 | `rule.IMP301` | rule | [`IMP301`](rules/development-dependency-at-import-time.md) | 0.3.0 | - |
 | `rule.IMP302` | rule | [`IMP302`](rules/optional-dependency-at-import-time.md) | 0.3.0 | - |
-| `rule.MUT101` | rule | [`MUT101`](rules/cached-property-stale-mutation.md) | 0.1.0 | - |
 | `rule.MUT111` | rule | [`MUT111`](rules/cached-property-stale-read.md) | 0.1.1 | - |
 | `rule.MUT112` | rule | [`MUT112`](rules/conditional-ownership-mutation.md) | 0.2.0 | - |
 | `rule.MUT113` | rule | [`MUT113`](rules/iterated-container-mutation.md) | 0.2.0 | - |
@@ -39,6 +39,14 @@ heki is pre-1.0, and any release can change what it reports, its options, and it
 - **Since:** 0.2.2
 
 What the prompt holds and how it says it can still change as it is tried with models, and so can its JSON object, whose schema `heki check --output-format-json-schema generate-prompt` prints; the object's `version` changes when a field is removed or changes meaning.
+
+## `cli-option.init-contracts`
+
+- **Kind:** cli-option
+- **Target:** `heki init --contracts`
+- **Since:** 0.27.0
+
+The contracts it enables are those `heki recommend`, which is experimental, keeps with high confidence: which contracts it proposes and when it is sure of one can still change.
 
 ## `command.inspect`
 
@@ -161,21 +169,13 @@ It is new: every report rests on established premises only, but its reports are 
 
 It is new: every report rests on established premises only, but its reports are heuristic until a review of its reports on real code bases certifies its claim, and which distributions provide a module and which modules are base modules can still change.
 
-## `rule.MUT101`
-
-- **Kind:** rule
-- **Target:** [`MUT101`](rules/cached-property-stale-mutation.md)
-- **Since:** 0.1.0
-
-Its precision outside a few code bases is still low.
-
 ## `rule.MUT111`
 
 - **Kind:** rule
 - **Target:** [`MUT111`](rules/cached-property-stale-read.md)
 - **Since:** 0.1.1
 
-It reports the readers of the stale writes `MUT101` finds, so it shares `MUT101`'s precision.
+Its heuristic reports, which it shows as warnings once selected, are right about the code in only about half of a measured sample.
 
 ## `rule.MUT112`
 

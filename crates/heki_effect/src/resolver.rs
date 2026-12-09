@@ -388,6 +388,53 @@ pub struct ModuleLayout {
     /// files the distribution ships besides the packages heki knows
     /// ([`crate::code_kind::code_kind`]).
     pub build_script: bool,
+    /// What decides the files the project's distribution ships, as far as heki reads it.
+    pub distribution: Distribution,
+}
+
+/// What decides the files the project's distribution ships, as far as heki reads it
+/// ([`ModuleLayout::distribution`]).
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub enum Distribution {
+    /// A build heki reads: setuptools (also when no backend is named), Hatch, uv or Flit,
+    /// without a setting heki does not read.
+    #[default]
+    Read,
+    /// No packaging metadata: no `pyproject.toml` with a `[build-system]` or `[project]` table,
+    /// no `setup.py`, and no `setup.cfg` that configures setuptools. Nothing says the project
+    /// is a distribution that ships its files.
+    Undeclared,
+    /// What heki does not read decides them, named here: a backend other than those, a setting
+    /// of one that adds or renames files, a `setup.cfg` setuptools reads, or a `setup.py`.
+    Unread(String),
+}
+
+impl Distribution {
+    /// The distribution of the project at `root`, as its `pyproject.toml` describes the build
+    /// (`build`), with the build files at the root (`is_file`): a `setup.py`, and a `setup.cfg`
+    /// that configures setuptools ([`heki_env::setup_cfg_builds`]).
+    fn detect(
+        root: &Path,
+        build: Option<&heki_env::Build>,
+        is_file: &dyn Fn(&Path) -> bool,
+    ) -> Self {
+        let setup_cfg = root.join("setup.cfg");
+        let configures = || {
+            is_file(&setup_cfg)
+                && std::fs::read_to_string(&setup_cfg)
+                    .is_ok_and(|text| heki_env::setup_cfg_builds(&text))
+        };
+        match build.filter(|b| b.declares) {
+            Some(heki_env::Build {
+                unread: Some(what), ..
+            }) => Self::Unread(what.clone()),
+            _ if is_file(&root.join("setup.py")) => Self::Unread("`setup.py`".to_owned()),
+            Some(b) if b.setuptools && configures() => Self::Unread("`setup.cfg`".to_owned()),
+            Some(_) => Self::Read,
+            None if configures() => Self::Unread("`setup.cfg`".to_owned()),
+            None => Self::Undeclared,
+        }
+    }
 }
 
 impl ModuleLayout {
@@ -429,6 +476,7 @@ impl ModuleLayout {
                 && member_packages.is_empty()
                 && is_file(&root.join("__init__.py")),
             build_script: is_file(&root.join("setup.py")),
+            distribution: Distribution::detect(root, cfg.build.as_ref(), &is_file),
             source_roots,
             member_packages,
         }
@@ -2804,12 +2852,14 @@ impl ModuleDecls {
 
     /// Whether a statement of the module itself binds the module global `name` at run time: an
     /// import, a `def` or `class` statement, a module alias, or any other store or deletion.
+    /// An `if TYPE_CHECKING:` import never runs, so a name only such imports bind
+    /// ([`Self::type_checking_only`]) is unbound at run time.
     pub fn binds(&self, name: &str) -> bool {
         self.imports.contains_key(name)
             || self.aliases.contains_key(name)
             || self.classes.contains_key(name)
             || self.functions.contains_key(name)
-            || self.unknown_globals.contains(name)
+            || (self.unknown_globals.contains(name) && !self.type_checking_only.contains(name))
     }
 
     /// What the `if TYPE_CHECKING:` import of `name` binds when no statement of the module binds
@@ -6678,7 +6728,7 @@ impl ProjectDecls {
         match exports.made_by.as_deref() {
             None => exports.served.get(name).cloned(),
             // Python calls the hook only for a name the module does not bind.
-            Some(_) if m.binds(name) && !m.type_checking_only.contains(name) => None,
+            Some(_) if m.binds(name) => None,
             Some(made) => self.made_hook(m, made)?.serves(name).map(|(ty, _)| ty),
         }
     }
@@ -11794,8 +11844,8 @@ fn structural_decls(input: &ModuleInput<'_>, kb: &EffectiveEcosystemKb) -> Modul
     (decls.aliases, decls.alias_paths) = module_aliases(input, &decls, &bindings, &stores);
     // Before the type names: a module global shadows the builtin of its name.
     decls.unknown_globals = unknown_globals(&stores, &decls);
-    type_names::type_names(input, &mut decls);
     decls.type_checking_only = type_checking_only(semantic, &stores, &decls);
+    type_names::type_names(input, &mut decls);
     let rebound = rebound_imports(input, &stores, &decls);
     decls.rebound_imports = (!rebound.is_empty()).then(|| Box::new(rebound));
     decls.rebound_definitions = rebound_definitions(input, &stores, &decls, &bindings);

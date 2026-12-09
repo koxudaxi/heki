@@ -631,6 +631,7 @@ version = "0.26.0"
 dependencies = [
  "globset",
  "regex-syntax",
+ "rustc-hash",
  "schemars",
  "serde",
  "serde_json",

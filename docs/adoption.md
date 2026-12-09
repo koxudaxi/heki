@@ -193,9 +193,11 @@ fail = true
   linter's, a type checker's, or coverage's as well as heki's, except where its `allow` tables
   allow it ([Denying inline suppressions](configuration.md#denying-inline-suppressions)). The
   baseline records the comments the code has today, by their text and scope, so a comment that
-  takes the place of a recorded one with the same text in the same function passes. To catch
-  what such a comment hides, compare the `--report-suppressed` files of the pull request and its
-  base ([Auditing inline suppressions](#auditing-inline-suppressions)). `CODEOWNERS` covers the
+  takes the place of a recorded one with the same text in the same function passes. The
+  `--report-suppressed` files of the pull request and its base show the heki reports such a
+  comment hides ([Auditing inline suppressions](#auditing-inline-suppressions)). What a linter's
+  or a type checker's comment hides is no heki report, so review such a comment that moved in the
+  diff. `CODEOWNERS` covers the
   contract and baseline files, and so the comments the walls allow.
 - For Claude Code, add the [Stop hook](coding-agents.md#a-stop-hook-for-claude-code): it runs
   `heki check`, with the baseline `heki.toml` names, when the agent is about to end its turn,
@@ -820,7 +822,9 @@ makes each such comment a report of its own, for a project that keeps every exce
 baseline. Its table form, with `deny`, makes a new suppression comment fail the run, other tools'
 comments included, where no `allow` table allows it. A baseline that records the comments keeps
 one entry per text and scope, so a comment that replaces a recorded one with the same text in the
-same function, on another call, does not fail: the reports the comments hide tell it.
+same function, on another call, does not fail: the heki reports the comments hide tell it. What
+another tool's comment hides is that tool's report, which no heki file lists, so such a comment
+that moved shows only in the diff.
 `--report-suppressed <PATH>` writes the reports that inline suppressions hid to a JSON file, next
 to any `--output-format`:
 

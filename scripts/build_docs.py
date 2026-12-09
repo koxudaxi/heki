@@ -462,8 +462,8 @@ def example_image(heki: Path) -> str:
 
 
 def certifications_table(precision: dict, rules: list[dict]) -> str:
-    """The certifications; a certified rule that is still experimental (opt-in for its harm
-    share) says so in its row."""
+    """The certifications, where the row of a certified rule that is still experimental says
+    so."""
     experimental = {r["code"] for r in rules if r["experimental"]}
     lines = [
         "| Rule | Certified | Census: reports / false | Holdout: reports / false | Real bugs |",
