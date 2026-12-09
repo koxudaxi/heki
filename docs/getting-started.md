@@ -145,13 +145,15 @@ only as `--skill` and `--agents-md` say:
 ```console
 $ heki init --yes --contracts high
 $ heki init --yes --dry-run
-$ heki init --yes --skill claude-code --agents-md
+$ heki init --yes --agents-md --skill claude-code
 $ heki init --config pyproject.toml --no-recommend --no-baseline
 ```
 
 When the standard input is not a terminal, as in CI or a coding agent's shell, a question no
-option answers stops the run at once with exit code 2. The [CLI reference](cli-reference.md#heki-init)
-lists the options.
+option answers stops the run at once with exit code 2. Its help names the command for a coding
+agent's shell, `heki init --yes --agents-md --skill claude-code` (`--skill codex` for Codex), as
+the default answers set up no agent. The [CLI reference](cli-reference.md#heki-init) lists the
+options.
 
 For completion and checking of `heki.toml` in an editor that reads JSON Schema, put
 `#:schema https://heki.koxudaxi.dev/schemas/config-1.json` on the first line of the file (Taplo and

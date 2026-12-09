@@ -15,6 +15,10 @@ const BLOCKING: &str = "import time\n\nasync def handler():\n    time.sleep(1)\n
 const DOCS: &str = "https://heki.koxudaxi.dev/getting-started/#set-up-a-repository-heki-init";
 const HEADER: &str = "# heki settings: https://heki.koxudaxi.dev/configuration/\n";
 const NEXT: &str = "\nNext: `heki check`, and `heki recommend` for what else fits the project.\n";
+/// The help line of a question left open without a terminal, unless `--skill` or `--agents-md`
+/// is given: the command a coding agent's shell sets heki up with.
+const AGENT_HELP: &str = "  = help: in a coding agent's shell, run `heki init --yes --agents-md \
+    --skill claude-code` (`--skill codex` for Codex): the default answers set up no agent\n";
 /// What the summary says of the report of [`BLOCKING`] in `app.py` that a new baseline records,
 /// after the line of the baseline and a blank line.
 const RECORDED_BLOCKING: &str = "heki-baseline.toml records 1 report(s), which heki check no \
@@ -147,7 +151,7 @@ fn the_reports_a_new_baseline_records_are_listed_once() {
             "error: `heki init` needs an answer, and the standard input is not a terminal: "
         ) && stderr.contains(
             "\n  = help: pass `--yes` to take the default answers, or answer this question with "
-        ),
+        ) && stderr.contains(AGENT_HELP),
         "{stderr}"
     );
     let (code, _, stderr) = p.heki(&["init", "--yes", "--no-recommend"]);
@@ -591,7 +595,7 @@ fn a_question_left_open_without_a_terminal_fails_at_once() {
     assert_eq!(
         stderr,
         format!(
-            "error: `heki init` needs an answer, and the standard input is not a terminal: Write the configuration to heki.toml (n: the [tool.heki] table of pyproject.toml)?\n  = help: pass `--yes` to take the default answers, or answer this question with `--config`\n  = docs: {DOCS}\n"
+            "error: `heki init` needs an answer, and the standard input is not a terminal: Write the configuration to heki.toml (n: the [tool.heki] table of pyproject.toml)?\n  = help: pass `--yes` to take the default answers, or answer this question with `--config`\n{AGENT_HELP}  = docs: {DOCS}\n"
         )
     );
     assert_eq!(files(&p.dir).len(), 1);
@@ -606,6 +610,21 @@ fn a_question_left_open_without_a_terminal_fails_at_once() {
         "codex",
     ]);
     assert_eq!(code, 0, "{stderr}");
+    // The command the help names sets up the agent without a terminal.
+    let agent = [
+        "init",
+        "--yes",
+        "--agents-md",
+        "--skill",
+        "claude-code",
+        "--force",
+    ];
+    let (code, _, stderr) = p.heki(&agent);
+    assert_eq!(code, 0, "{stderr}");
+    assert!(
+        stderr.contains("\nCreated AGENTS.md\nInstalled the heki Agent Skill (experimental) at .claude/skills/heki\n"),
+        "{stderr}"
+    );
 }
 
 #[test]
@@ -1334,13 +1353,13 @@ fn each_question_needs_an_answer_or_an_option() {
     assert_eq!(
         open(&["--no-recommend"]),
         format!(
-            "error: `heki init` needs an answer, and the standard input is not a terminal: heki check reports 1 diagnostic(s) now: record them in a Ratchet baseline, heki-baseline.toml?\n  = help: pass `--yes` to take the default answers, or answer this question with `--baseline` or `--no-baseline`\n  = docs: {DOCS}\n"
+            "error: `heki init` needs an answer, and the standard input is not a terminal: heki check reports 1 diagnostic(s) now: record them in a Ratchet baseline, heki-baseline.toml?\n  = help: pass `--yes` to take the default answers, or answer this question with `--baseline` or `--no-baseline`\n{AGENT_HELP}  = docs: {DOCS}\n"
         )
     );
     assert_eq!(
         open(&["--no-recommend", "--no-baseline"]),
         format!(
-            "error: `heki init` needs an answer, and the standard input is not a terminal: Set up coding agents (the Agent Skill, AGENTS.md)?\n  = help: pass `--yes` to take the default answers, or answer this question with `--skill` and `--agents-md`\n  = docs: {DOCS}\n"
+            "error: `heki init` needs an answer, and the standard input is not a terminal: Set up coding agents (the Agent Skill, AGENTS.md)?\n  = help: pass `--yes` to take the default answers, or answer this question with `--skill` and `--agents-md`\n{AGENT_HELP}  = docs: {DOCS}\n"
         )
     );
     assert_eq!(files(&p.dir).len(), 2);

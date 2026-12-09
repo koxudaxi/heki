@@ -136,7 +136,7 @@ struct Plan {
 /// that would be replaced is checked here.
 fn plan(args: &InitArgs) -> Result<Plan> {
     let root = find_root(Path::new("."), &std::env::current_dir()?);
-    let asker = Asker::new(args.yes, &root);
+    let asker = Asker::new(args, &root);
     let pyproject = PyProject::read(&root)?;
     let existing = configurations(&root, pyproject.as_ref());
     if let Some(first) = existing.first().filter(|_| !args.force) {
@@ -592,20 +592,28 @@ fn refuse_replacing(path: &Path, force: bool) -> Result<()> {
     Ok(())
 }
 
+/// The command a coding agent's shell, which has no terminal, sets heki up with: the default
+/// answers set up no agent, so it names the options that do.
+const AGENT_INIT: &str =
+    "`heki init --yes --agents-md --skill claude-code` (`--skill codex` for Codex)";
+
 /// Asks the questions the options leave open: on stderr, the answers read from stdin, or with
 /// `--yes` the default answers.
 struct Asker {
     yes: bool,
     terminal: bool,
+    /// Whether `--skill` or `--agents-md` says how the coding agents are set up.
+    agents_given: bool,
     /// What the first question is preceded by, until it is asked.
     intro: Cell<Option<String>>,
 }
 
 impl Asker {
-    fn new(yes: bool, root: &Path) -> Self {
+    fn new(args: &InitArgs, root: &Path) -> Self {
         Self {
-            yes,
+            yes: args.yes,
             terminal: std::io::stdin().is_terminal() || std::env::var_os(TERMINAL_ENV).is_some(),
+            agents_given: !args.skill.is_empty() || args.agents_md,
             intro: Cell::new(Some(format!(
                 "heki init in {}: Enter takes the answer in capitals.",
                 shown_dir(root)
@@ -620,14 +628,18 @@ impl Asker {
             return Ok(default);
         }
         if !self.terminal {
-            return Err(Problem::new(format!(
+            let mut problem = Problem::new(format!(
                 "`heki init` needs an answer, and the standard input is not a terminal: {question}"
             ))
             .help(format!(
                 "pass `--yes` to take the default answers, or answer this question with {options}"
-            ))
-            .docs(Docs::Init)
-            .into());
+            ));
+            if !self.agents_given {
+                problem = problem.help(format!(
+                    "in a coding agent's shell, run {AGENT_INIT}: the default answers set up no agent"
+                ));
+            }
+            return Err(problem.docs(Docs::Init).into());
         }
         if let Some(intro) = self.intro.take() {
             eprintln!("{intro}");

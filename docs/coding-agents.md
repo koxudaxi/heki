@@ -7,8 +7,11 @@ agent, heki is the check at the end of a change: one `heki check` before it fini
 what one function does, so an agent does not read its callees to find out. The
 [Agent Skill](#agent-skill-experimental) tells an agent what that check asks of a finished change.
 `uvx heki check` runs the default rules with no configuration, and `uvx heki init --contracts high`
-then writes the walls the code already keeps into `heki.toml`. To make the walls binding for
-agents, with CI, a Stop hook, and the skill, follow
+then writes the walls the code already keeps into `heki.toml`. In a coding agent's shell, which
+has no terminal for its questions, the command is
+`uvx heki init --yes --contracts high --agents-md --skill claude-code` (`--skill codex` for
+Codex): it also writes the heki section of `AGENTS.md` and installs the skill. To make the walls
+binding for agents, with CI, a Stop hook, and the skill, follow
 [the whole setup, end to end](#the-whole-setup-end-to-end).
 
 ## Analyze the project, not one file
@@ -572,7 +575,8 @@ against them. Replace `app` with your package.
 7. Install the [skill](#install-the-skill) (experimental) and commit it, so that every clone has it, and put the
    three lines of [Architecture rules with agents](#architecture-rules-with-agents) in `AGENTS.md`
    or `CLAUDE.md`. `heki init` in step 1 does both when you answer `y` to its question on coding
-   agents. Without it:
+   agents, and so does `uvx heki init --yes --contracts high --agents-md --skill claude-code`
+   (`--skill codex` for Codex) in a shell without a terminal. Without it:
 
     ```console
     $ heki skill install --agent claude-code
