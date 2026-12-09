@@ -817,6 +817,82 @@ fn a_value_rebuilt_from_arithmetic_on_the_previous_one_is_not_an_accumulation() 
     );
 }
 
+const ITEMS_REMOVED_FROM_THE_PREVIOUS_VALUE: &str = r#"import numpy as np
+
+
+def keep_size(values, idx):
+    x = np.zeros(10)
+    for v in values:
+        x = np.delete(x, idx)
+        x = np.append(x, v)
+    return x
+
+
+def replace_first(values):
+    x = np.zeros(10)
+    for v in values:
+        x = np.append(np.delete(x, 0), v)
+    return x
+
+
+def by_keyword(values):
+    x = np.zeros(10)
+    for v in values:
+        x = np.append(np.delete(obj=0, arr=x), v)
+    return x
+
+
+def other_deleted(values, y):
+    x = np.zeros(10)
+    for v in values:
+        x = np.append(x, np.delete(y, 0))
+    return x
+
+
+def deleted_from_grown(values):
+    x = np.zeros(10)
+    for v in values:
+        x = np.append(np.delete(np.append(x, v), 0), [v, v])
+    return x
+
+
+def sorted_first(values):
+    x = np.zeros(10)
+    for v in values:
+        x = np.append(np.sort(x), v)
+    return x
+
+
+def shifted(a):
+    return np.roll(a, 1)
+
+
+def shifted_first(values):
+    x = np.zeros(10)
+    for v in values:
+        x = np.append(shifted(x), v)
+    return x
+"#;
+
+#[test]
+fn a_value_with_items_removed_from_the_previous_one_is_not_an_accumulation() {
+    // Not reported: the reallocation combines the previous value only with some of its items
+    // removed (`np.delete`), so the loop replaces items of its value. Reported: the previous
+    // value itself beside items removed from another value, items removed from a value grown
+    // from the previous one, and a call keeping every item, of a library or of the project.
+    assert_reports(
+        "reg_data101_items_removed",
+        ITEMS_REMOVED_FROM_THE_PREVIOUS_VALUE,
+        "DATA101",
+        &[
+            ("other_deleted", "DATA101"),
+            ("deleted_from_grown", "DATA101"),
+            ("sorted_first", "DATA101"),
+            ("shifted_first", "DATA101"),
+        ],
+    );
+}
+
 // ======================================================================== EFF102 / EFF103
 
 const R14_BOUNDED_LOOPS: &str = r#"import urllib.request

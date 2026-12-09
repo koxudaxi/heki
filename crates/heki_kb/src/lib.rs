@@ -717,6 +717,9 @@ pub struct EcosystemEntry {
     /// The call gives at most as many of its [`Self::items`] as the integer passed here
     /// (`fetchmany(size)`): a count the code passes fixes how many there are.
     pub items_up_to: Option<ArgSlot>,
+    /// The call returns the value passed here without the items its other arguments select
+    /// (`numpy.delete(arr, obj)`): a new value holding some of that value's items and no other.
+    pub drops_items_of: Option<ArgSlot>,
     /// `EFF118`: the call makes a cancel scope, or the class is one (`anyio.CancelScope`,
     /// `trio.move_on_after`): a `with` over it shields what runs inside from the cancellation
     /// of the scopes around it when the argument at this slot is true (`shield=True`).
@@ -7147,6 +7150,8 @@ mod tests {
                 .concat(),
                 entry(&[QuadraticRealloc]),
             ),
+            // No effect: what DATA101 reads of its result (`drops_items_of`).
+            (s(&["numpy.delete"]), entry(&[])),
         ]
     }
 
@@ -8028,6 +8033,10 @@ mod tests {
         ],
     )];
 
+    /// The calls returning a value without the items their other arguments select
+    /// (`EcosystemEntry::drops_items_of`): `(arg, param, symbols)`.
+    const DROPS_ITEMS_OF: &[(u8, &str, &[&str])] = &[(0, "arr", &["numpy.delete"])];
+
     /// The calls handing back what a callable they are handed returns: `(arg, keywords,
     /// symbols)` of [`ResultOf`].
     /// The methods returning the value their receiver holds, by the position of the default
@@ -8355,6 +8364,13 @@ mod tests {
                         arg: Some(*arg),
                         param: Some((*param).to_owned()),
                     });
+                let drops_items_of = DROPS_ITEMS_OF
+                    .iter()
+                    .find(|(.., symbols)| symbols.contains(&symbol.as_str()))
+                    .map(|(arg, param, _)| ArgSlot {
+                        arg: Some(*arg),
+                        param: Some((*param).to_owned()),
+                    });
                 let result_of = RESULTS_OF
                     .iter()
                     .find(|(.., symbols)| symbols.contains(&symbol.as_str()))
@@ -8447,6 +8463,7 @@ mod tests {
                     exit_suppresses,
                     items,
                     items_up_to,
+                    drops_items_of,
                     api,
                     writes_in_order,
                     result_of,

@@ -10765,6 +10765,12 @@ symbol = "numpy.insert"
 effects = ["quadratic_realloc"]
 opaque_to_layer3 = true
 
+# `numpy.delete(arr, obj)` returns a new array without the items `obj` selects.
+[[entries]]
+symbol = "numpy.delete"
+drops_items_of = { arg = 0, param = "arr" }
+opaque_to_layer3 = true
+
 # `numpy.r_[...]` and `numpy.c_[...]` concatenate what the subscript lists into a new array: the
 # subscript is the call (`__getitem__` of the object).
 

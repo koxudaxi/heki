@@ -374,7 +374,7 @@ impl<'a> Mut202Fn<'a> {
                 if memo_fills.contains(&at) || reported.contains(&inst.span) {
                     continue;
                 }
-                if let Some((site, changed, helper)) = self.below_change(&facts, inst) {
+                if let Some((site, changed, helper)) = self.below_change(&facts, inst, at) {
                     reported.insert(inst.span);
                     self.report_below(out, &facts, inst, site, changed, helper);
                 }
@@ -1340,21 +1340,20 @@ impl<'a> Mut202Fn<'a> {
         uses
     }
 
-    /// The change `inst` makes below one of the copies, if any: the copy site, the value `inst`
-    /// changes itself (`None`: a helper it calls makes the change), and the call to that helper.
+    /// The change `inst`, at `at`, makes below one of the copies, if any: the copy site, the
+    /// value `inst` changes itself (`None`: a helper it calls makes the change), and the call to
+    /// that helper.
     fn below_change(
         &self,
         facts: &BelowCopies<'a>,
         inst: &'a Inst,
+        at: (BlockId, u32),
     ) -> Option<(usize, Option<VarId>, Vec<RelatedLocation>)> {
         let changed = match &inst.kind {
             InstKind::AttrStore { obj, .. }
             | InstKind::AttrDelete { obj, .. }
             | InstKind::SubscriptStore { obj, .. }
             | InstKind::SubscriptDelete { obj, .. } => Some(*obj),
-            InstKind::MethodCall { recv, method, .. } if heki_effect::container_mutator(method) => {
-                Some(*recv)
-            }
             InstKind::BinOp {
                 lhs,
                 in_place: true,
@@ -1363,7 +1362,7 @@ impl<'a> Mut202Fn<'a> {
                 self.class_of(*lhs)
                     .is_some_and(|t| mutable_builtin(self.cx.decls, t))
             }),
-            _ => None,
+            _ => self.container_method_receiver(inst),
         };
         if let Some(v) = changed {
             let sites = self.copies_below(facts, v, Step::Below);
@@ -1379,14 +1378,24 @@ impl<'a> Mut202Fn<'a> {
             let below = self.copies_below(facts, var, Step::Below);
             let changes_part = facts_run.iter().any(|f| f.changes_param_state(p, None));
             let site = below.filter(|_| changes_part).or_else(|| {
-                // What a builtin container's copy shares is its items, never an attribute.
+                // What a builtin container's copy shares is its items, never an attribute. An
+                // attribute the copy was given an object of its own for before the call
+                // (`shallow.children = []`) shares nothing either.
                 let changes_below = |copy: &CopySite<'_>| {
                     facts_run.iter().any(|f| {
                         f.changed_param_attrs.get(&p).is_some_and(|attrs| {
                             let shared: BTreeSet<String> = (attrs.iter())
-                                .filter(|a| {
-                                    copy.shares_attributes()
-                                        || a.as_str() == heki_effect::ELEMENTS_PATH
+                                .filter(|a| match a.as_str() {
+                                    heki_effect::ELEMENTS_PATH => true,
+                                    attr => {
+                                        copy.shares_attributes()
+                                            && !self.rebound_before(
+                                                facts,
+                                                var,
+                                                &Level::Attr(attr.to_owned()),
+                                                at,
+                                            )
+                                    }
                                 })
                                 .cloned()
                                 .collect();

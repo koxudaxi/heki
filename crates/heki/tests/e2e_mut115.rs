@@ -1636,6 +1636,14 @@ class Bag:
         pass
 
 
+class Grid:
+    def __init__(self) -> None:
+        self.cells: dict[int, int] = {}
+
+    def __setitem__(self, key: int, value: int) -> None:
+        self.cells[key] = value
+
+
 class Holder:
     def __init__(self) -> None:
         self.options: dict[str, list[str]] = {}
@@ -1786,6 +1794,11 @@ def deleted(tree: dict[str, dict[str, int]]) -> None:
 def bagged(bags: dict[str, Bag]) -> None:
     copied = bags.copy()
     copied["a"].append(1)
+
+
+def gridded(grids: dict[str, Grid]) -> None:
+    copied = grids.copy()
+    copied["a"][0] = 1
 
 
 def undone(boxes: dict[str, Box]) -> None:
@@ -1945,7 +1958,9 @@ fn mut115_reads_every_form_of_copy_load_use_and_change() {
         ("holder_list", false),
         ("untyped_items", false),
         ("deleted", true),
-        ("bagged", false),
+        // `bagged`: `Bag.append` is every implementation the call runs, and it changes nothing.
+        // An item store on an instance runs its class's `__setitem__`.
+        ("gridded", false),
         ("undone", true),
         ("nested_holder", true),
         ("augmented_attr", true),
@@ -2445,6 +2460,112 @@ fn mut115_never_prints_the_name_of_a_temporary_the_builder_names_itself() {
             (20, "`rows`".to_owned()),
             (25, "`a`".to_owned()),
         ],
+        "{diags:#?}"
+    );
+}
+
+/// A method a class defines itself runs on a call of its name, even when the name is one of a
+/// builtin container's changing methods: `Ring.reverse` changes nothing below the copy, while
+/// `Ring.append` changes the ring the copy shares. The builtin `list.reverse` of a shared list
+/// stays a change below the copy.
+#[test]
+fn mut115_reads_a_project_method_named_as_a_container_change_through_its_summary() {
+    let p = Project::new("mut115_project_method_names");
+    p.write(
+        "rings.py",
+        r#"class Ring:
+    def __init__(self) -> None:
+        self.items: list[int] = []
+
+    def reverse(self) -> list[int]:
+        return self.items[::-1]
+
+    def append(self, x: int) -> None:
+        self.items.append(x)
+
+
+def view(rings: dict[str, Ring]) -> list[int]:
+    copied = dict(rings)
+    return copied["a"].reverse()
+
+
+def push(rings: dict[str, Ring]) -> None:
+    copied = dict(rings)
+    copied["a"].append(1)
+
+
+def flip(rows: dict[str, list[int]]) -> None:
+    copied = dict(rows)
+    copied["a"].reverse()
+"#,
+    );
+    let diags = diagnostics(&p);
+    assert_eq!(
+        claims(&diags, "rings.py"),
+        vec![(19, false), (24, true)],
+        "{diags:#?}"
+    );
+}
+
+/// A helper handed a shallow copy of an object changes what the copy holds at an attribute:
+/// not reported where the copy was given an object of its own there on every path before the
+/// call (`shallow.children = []`), as for a change the function makes itself. Reported: the
+/// attribute rebound on one path only, after the call, or another attribute rebound.
+#[test]
+fn mut115_reads_an_attribute_rebound_before_a_helper_call_as_the_copys_own() {
+    let p = Project::new("mut115_rebound_before_helper");
+    p.write(
+        "nodes.py",
+        r#"from copy import copy
+
+
+class Node:
+    def __init__(self, name):
+        self.name = name
+        self.children = []
+        self.index = {}
+
+    def adopt(self, child):
+        self.children.append(child)
+        self.index[child.name] = child
+
+    def copy(self):
+        shallow = copy(self)
+        shallow.children = []
+        shallow.index = {}
+        for child in self.children:
+            shallow.adopt(child.copy())
+        return shallow
+
+    def copy_some(self, deep):
+        shallow = copy(self)
+        if deep:
+            shallow.children = []
+            shallow.index = {}
+        for child in self.children:
+            shallow.adopt(child)
+        return shallow
+
+    def copy_late(self):
+        shallow = copy(self)
+        for child in self.children:
+            shallow.adopt(child)
+        shallow.children = []
+        shallow.index = {}
+        return shallow
+
+    def copy_index(self):
+        shallow = copy(self)
+        shallow.index = {}
+        for child in self.children:
+            shallow.adopt(child)
+        return shallow
+"#,
+    );
+    let diags = diagnostics(&p);
+    assert_eq!(
+        claims(&diags, "nodes.py"),
+        vec![(28, false), (34, false), (43, false)],
         "{diags:#?}"
     );
 }
