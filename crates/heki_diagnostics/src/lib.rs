@@ -13,7 +13,7 @@ pub use suppression::{
     parse_inline_ignores, ruff_code_parts, tool_code_keys, tool_directives,
 };
 
-use heki_ast::text::{Sources, Text};
+use heki_ast::text::{KeyText, Sources, Text};
 use heki_ast::{Place, Span};
 use heki_env::Severity;
 use serde::{Deserialize, Serialize};
@@ -364,9 +364,10 @@ pub struct Diagnostic {
     pub rule_code: String,
     /// The name of the rule (`async-blocking-call`).
     pub rule_slug: String,
-    /// What the report is about: the call, name, or module it names.
+    /// What the report is about: the call, name, or module it names. It names no line, so its
+    /// baseline key stays when an edit moves the code.
     #[schemars(with = "String")]
-    pub target: Text,
+    pub target: KeyText,
     /// The severity of the report, from its rule or the configuration.
     pub severity: Severity,
     /// The certainty of the report, written by every output format: its rule's, or heuristic
@@ -612,11 +613,9 @@ impl Diagnostic {
         for p in self.fold_key.iter_mut().flat_map(|k| &mut k.places) {
             at(&p.path, &mut p.span)?;
         }
+        self.target.relocate(path, to)?;
         let texts = [&mut self.help, &mut self.evidence, &mut self.blocker];
-        for text in [&mut self.target, &mut self.message]
-            .into_iter()
-            .chain(texts.into_iter().flatten())
-        {
+        for text in std::iter::once(&mut self.message).chain(texts.into_iter().flatten()) {
             text.relocate(path, to)?;
         }
         Some(())
@@ -3775,7 +3774,7 @@ mod tests {
         // Every place of the report at `start` in `a` and at 30 in `b`.
         let report = |start: u32| Diagnostic {
             span: at(a, start).span,
-            target: line(a, start),
+            target: KeyText::excerpt(at(a, start)),
             message: line(b, 30),
             help: Some(line(a, start)),
             evidence: Some(line(a, start)),
@@ -3829,7 +3828,8 @@ mod tests {
             lines: &lines,
         });
         assert_eq!(kept.relocate(a, &to), Some(()));
-        assert_eq!(kept.target.as_str(), "line 1");
+        assert_eq!(kept.target.as_str(), "=");
+        assert_eq!(kept.help.as_ref().map(|h| h.as_str()), Some("line 1"));
         let mut unplaced = report(99);
         assert_eq!(unplaced.relocate(a, &to), None);
     }

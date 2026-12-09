@@ -9,7 +9,7 @@ use super::{
     OpenRecord, ReadAccess, RelatedLocation, Severity, Span, TextEdit, UnresolvedCall,
     UnresolvedRead, UnresolvedSite, UnresolvedWrite,
 };
-use heki_ast::text::{Text, stored as text};
+use heki_ast::text::{KeyText, Text, stored as text};
 use serde::{Deserialize, Deserializer, Serialize, Serializer};
 use std::path::PathBuf;
 
@@ -24,8 +24,8 @@ struct Whole {
     qualname: String,
     rule_code: String,
     rule_slug: String,
-    #[serde(with = "text")]
-    target: Text,
+    #[serde(with = "text::key")]
+    target: KeyText,
     severity: Severity,
     certainty: Certainty,
     consequence: Option<Consequence>,
