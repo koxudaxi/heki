@@ -177,12 +177,12 @@ def prepare(names: Sequence[str]) -> list[str]:
 
 ```console
 $ heki check
-app/stock.py:10:5: MUT110 (readonly-param-mutation) [warning] `prepare` passes its read-only parameter `names` to `app.stock.sort_names`; whenever line 6 of `sort_names` runs, it changes the caller's object in place
+app/stock.py:10:5: MUT110 (readonly-param-mutation) [warning] `prepare` passes its read-only parameter `names` to `app.stock.sort_names`, and line 6 of `sort_names` changes it in place through its parameter `names`
    |
 10 |     sort_names(names)
    |     ^
   = related: app/stock.py:10:5: `prepare` calls `app.stock.sort_names`
-  = related: app/stock.py:6:9: `sort_names` changes the object in place here
+  = related: app/stock.py:6:9: `sort_names` changes the object in place here through its parameter `names`
   = help: pass a copy (`list(names)` / `dict(names)` / `set(names)`), or annotate the helper's parameter with a mutable type
 ...
 ```
