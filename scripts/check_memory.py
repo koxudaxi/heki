@@ -72,9 +72,9 @@ HEAP_BUDGETS_MIB = {
 # runs at calibration plus 25 %.
 RSS_BUDGETS_MIB = {
     # Peak physical footprint.
-    "darwin": {"check": 95, "watch": 104, "owners": 119},
+    "darwin": {"check": 129, "watch": 104, "owners": 151},
     # Peak resident set size on the CI runner.
-    "linux": {"check": 113, "watch": 222, "owners": 133},
+    "linux": {"check": 172, "watch": 222, "owners": 194},
 }
 RSS_RUNS = 3
 

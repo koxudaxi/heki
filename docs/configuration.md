@@ -770,7 +770,7 @@ An allow table takes:
 | --- | ------- | ------- |
 | `tools` | required | The tools and groups whose comments it allows. |
 | `scopes` | everywhere | Where it allows them: modules, classes, and functions, written as the [`allowed-*` entries of a contract](contracts/index.md) name places (below). |
-| `codes` | any codes, and none | The codes the comments may name, as each tool writes them (a heki rule by its code or its name), compared without case. |
+| `codes` | any codes, and none | The codes the comments may name, as each tool writes them, compared without case. A code is the same under each of its names: a heki rule by its code or its name, a pylint message by its id or its symbol, an old one included (`W0611` is `unused-import`), and a bandit test by its id or its name (`B101` is `assert_used`). A pylint name of several messages (`missing-docstring`, a category such as `W`, or a checker) is allowed when the tables allow each of them: `C0114`, `C0115`, and `C0116` allow `missing-docstring`. |
 
 The names `deny` and `tools` take:
 
@@ -810,10 +810,12 @@ How a comment is judged:
   part silences every code, which no list stands for, so only a table without `codes` allows it.
 - The codes are read as the comment's own tool reads them: codes written together are two, as
   Ruff reads `# noqa: F401F841`, and a bandit test ends at the punctuation after it
-  (`# nosec B101: reason` names `B101`). heki does not model a reader that widens them: pyright
-  drops every report on a `# type: ignore[...]` line whatever its codes, and ty reads only its
-  own rule names there. A project that runs them and wants comments to name their codes allows
-  their own forms (`# pyright: ignore[rule]`, `# ty: ignore[rule]`).
+  (`# nosec B101: reason` names `B101`). bandit drops the words that name no test, a note among
+  them: `# nosec B101 this is intentional` names `B101`, and `# nosec this is intentional` names
+  none, so it is bare. heki does not model a reader that widens them: pyright drops every report
+  on a `# type: ignore[...]` line whatever its codes, and ty reads only its own rule names there.
+  A project that runs them and wants comments to name their codes allows their own forms
+  (`# pyright: ignore[rule]`, `# ty: ignore[rule]`).
 - One comment may hold several directives (`# type: ignore[misc]  # noqa: E501`). Each is judged
   alone, and each denied one is a report at its own `#`. A mypy or pyright comment that sets
   several things holds one directive per setting that relaxes checking:
@@ -832,10 +834,10 @@ The spellings read, each as its tool documents it:
 | `noqa` | `# noqa`, `#noqa`, `# NOQA:E501,W291`, any case. `# noqa because ...` is bare, and `# noqa : E501` names its codes, as Ruff reads them | the line |
 | `ruff` | `# ruff: ignore[CODES]`. `# ruff: disable[CODES]` on its own line. `# ruff: noqa`, `# ruff: noqa: CODES`, and `# ruff: file-ignore[CODES]` on their own line | the line, the next line of code when the comment is on its own line, the lines up to the `# ruff: enable[CODES]` with the same codes at the same indentation, the file |
 | `flake8` | `# flake8: noqa`, `# flake8=noqa`, any case, on its own line | the file |
-| `pylint` | `disable=`, `disable-msg=`, `disable-next=`, `skip-file`, `disable-all`, each action of a pragma, after `pylint:` anywhere in the comment, a note after another tool's directive included. `=all` is bare, and `disable=all` skips the file | the line, the block when the comment is on its own line (up to an `enable` of its messages at the same indentation), the line below the comment, the file |
+| `pylint` | `disable=`, `disable-msg=`, `disable-next=`, `skip-file`, `disable-all`, each action of a pragma, after `pylint:` anywhere in the comment, a note after another tool's directive included. `=all` is bare, and `disable=all` skips the file | the line, the block when the comment is on its own line (up to an `enable` of its messages at the same indentation, by any name pylint takes for them: id, symbol, old name, category, or checker), the line below the comment, the file |
 | `bandit` | `# nosec`, `#nosec`, `# nosec B602, B607`, `# nosec: B101`, test names (`assert_used`) | the line |
 | `type-ignore` | `# type: ignore`, `#type:ignore[misc]`, also after another `#` in the comment. On its own line before any statement or docstring, the whole file | the line, the file |
-| `mypy` | `# mypy: ignore-errors`, `# mypy: disable-error-code="a, b"`, and the flags that relax checking (`allow-untyped-defs`, `allow-incomplete-defs`, `allow-untyped-calls`, `allow-untyped-decorators`, `allow-any-generics`, `allow-subclassing-any`, `implicit-optional`, `implicit-reexport`, `ignore-missing-imports`, `no-strict-optional`, `no-check-untyped-defs`, `no-warn-return-any`, `no-warn-unused-ignores`, `follow-imports=skip` or `silent`), at the start of a line exactly as `# mypy: `. A flag's name is its code | the file |
+| `mypy` | `# mypy: ignore-errors`, `# mypy: disable-error-code="a, b"`, and the flags that relax checking (`allow-untyped-defs`, `allow-incomplete-defs`, `allow-untyped-calls`, `allow-untyped-decorators`, `allow-any-generics`, `allow-subclassing-any`, `implicit-optional`, `implicit-reexport`, `ignore-missing-imports`, `no-strict-optional`, `no-check-untyped-defs`, `no-warn-return-any`, `no-warn-unused-ignores`, `follow-imports=skip` or `silent`), at the start of a line exactly as `# mypy: `. A flag's name is its code, and its value is read as mypy reads a boolean (`ignore-errors=yes`) | the file |
 | `pyright` | `# pyright: ignore`, `# pyright: ignore[rule]`. A comment that starts with `pyright:` and sets `basic`, `standard`, or a rule to anything but `true` or `error` (`reportPrivateUsage=false`). The rule's name is its code | the line, the file |
 | `ty` | `# ty: ignore[rule]`. On its own line before any code, the whole file | the line, the file |
 | `pyrefly` | `# pyrefly: ignore`, `# pyrefly: ignore[code]`. `# pyrefly: ignore-errors` before any code | the line, the next line of code when the comment is on its own line, the file |
@@ -900,8 +902,10 @@ since `scopes` names the function and not the module.
   and fail only on new ones. An entry whose comment an allow table now allows matches nothing.
   An entry is the comment's target in its scope, with a count: a comment that replaces a recorded
   one with the same text in the same function passes, whatever it now hides. The
-  `--report-suppressed` files of a change and its base show that
-  ([Auditing inline suppressions](adoption.md#auditing-inline-suppressions)).
+  `--report-suppressed` files of a change and its base show the heki reports it hides
+  ([Auditing inline suppressions](adoption.md#auditing-inline-suppressions)). What another
+  tool's comment hides is that tool's report, so such a comment that moved shows only in the
+  diff.
 - [`report-unused-suppressions`](#unused-suppressions) and
   [`require-suppression-codes`](#suppressions-that-name-no-rule) judge heki's codes only, as
   before. Whether another tool still needs its comment is that tool's own check.
