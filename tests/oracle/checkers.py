@@ -45,6 +45,10 @@ The claims, as the rule pages state them:
 - `OPT113` (the exact tier): an inner item whose key differs runs only the loads of the two keys
   and the comparison, no key load runs project code, and the inner loop steps through the same
   items with the same keys on every outer iteration.
+- `IMP102`: importing each module the report names first, in a fresh interpreter, raises the
+  `ImportError` of a partially initialized module at the reported statement.
+- `IMP104`: importing the reported module from the wheel the project builds raises
+  `ModuleNotFoundError` for the development module at the reported import.
 """
 
 from __future__ import annotations
@@ -988,6 +992,54 @@ def _check_same_collection(result, run, traversals, exhausted):
                 break
 
 
+# ---------------------------------------------------------------------------------------------
+# IMP102 and IMP104: imports in a fresh interpreter (`import_runs.py`)
+# ---------------------------------------------------------------------------------------------
+def _import_outcome(run):
+    if run.get("error") is None:
+        return "completed"
+    return f"raised {run['error']} at {run.get('where')}: {run.get('message', '')[:300]}"
+
+
+def check_imp102(claim, runs, sources=None):
+    """Each module the report names, imported first in a fresh interpreter from the roots heki
+    derives the names from, raises the `ImportError` of a partially initialized module at the
+    reported statement."""
+    result = Result(claim)
+    at = [claim["path"], claim["line"]]
+    for run in runs:
+        if run.get("entry") not in claim["entries"]:
+            continue
+        result.checked += 1
+        circular = run.get("error") == "ImportError" and "partially initialized module" in run.get("message", "")
+        if circular and run.get("where") == at:
+            continue
+        kind = "import-completes" if run.get("error") is None else "fails-elsewhere"
+        premise = f"Claim: importing `{run['entry']}` first {_import_outcome(run)}"
+        result.refute(kind, premise, run, {"claimed": at, "outcome": _import_outcome(run)})
+    return result
+
+
+def check_imp104(claim, runs, sources=None):
+    """The reported module, imported in a fresh interpreter from the wheel the project builds,
+    raises `ModuleNotFoundError` for the development module (or a package holding it) at the
+    reported import (`claim["at"]`: the file as the wheel installs it)."""
+    result = Result(claim)
+    target = claim["target"]
+    for run in runs:
+        if run.get("entry") != claim["module"]:
+            continue
+        result.checked += 1
+        name = run.get("name") or ""
+        missing = run.get("error") == "ModuleNotFoundError" and (target == name or target.startswith(name + "."))
+        if missing and name and run.get("where") == claim["at"]:
+            continue
+        kind = "import-completes" if run.get("error") is None else "fails-elsewhere"
+        premise = f"Claim: importing `{run['entry']}` from the wheel {_import_outcome(run)}"
+        result.refute(kind, premise, run, {"claimed": claim["at"], "outcome": _import_outcome(run)})
+    return result
+
+
 CHECKERS = {
     "EFF101": check_eff101,
     "EFF105": check_eff105,
@@ -1012,6 +1064,8 @@ CHECKERS = {
     "OPT121": check_opt_type,
     "OPT130": check_opt_type,
     "OPT113": check_opt113,
+    "IMP102": check_imp102,
+    "IMP104": check_imp104,
 }
 
 
