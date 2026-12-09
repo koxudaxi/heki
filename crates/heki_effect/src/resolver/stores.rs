@@ -5236,7 +5236,7 @@ fn restore_stores(cx: &TypeCtx<'_>, f: &IrFunction) -> RestoreStores {
 /// What project modules store into the globals of other modules and into the instances of
 /// their classes ([`ModuleDecls::stores_elsewhere`]), joined by what they store into, and the
 /// names whose [`ModuleDecls::store_fallbacks`] hold, by module, in each module they store into.
-#[derive(Debug, Clone, Default, PartialEq)]
+#[derive(Debug, Clone, Default, PartialEq, serde::Serialize, serde::Deserialize)]
 pub(super) struct Elsewhere {
     globals: FxHashMap<String, StoredElsewhere>,
     attrs: FxHashMap<String, FxHashMap<String, StoredElsewhere>>,

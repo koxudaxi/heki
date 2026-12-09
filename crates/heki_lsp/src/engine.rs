@@ -148,6 +148,11 @@ fn no_places() -> u64 {
     places_digest(&[])
 }
 
+/// Digest of a source text as [`Workspace`] compares it when checking whether facts match.
+pub fn text_digest_of(text: &str) -> u64 {
+    text_digest(text)
+}
+
 fn text_digest(text: &str) -> u64 {
     let mut hasher = std::hash::DefaultHasher::new();
     text.hash(&mut hasher);
@@ -305,6 +310,8 @@ pub struct EditOutcome {
     /// The heuristic reports of exact rules the check withheld
     /// (`RuleSelection::withhold_heuristic`), set where `diagnostics` come from a check.
     pub withheld: Vec<Diagnostic>,
+    /// Diagnostics before inline suppression filtering and heuristic withholding.
+    pub raw_diags: Vec<Diagnostic>,
     /// What the check of a file [`Workspace::refresh_all`] re-analyzed read of its own module
     /// besides the index.
     pub unit: Option<UnitFacts>,
@@ -333,6 +340,8 @@ struct Checked {
     examples: bool,
     /// The heuristic reports of exact rules that were withheld.
     withheld: Vec<Diagnostic>,
+    /// Reports before inline suppression filtering and heuristic withholding.
+    raw_diags: Vec<Diagnostic>,
     /// The other files the reports point into.
     shown: FxHashSet<PathBuf>,
 }
@@ -625,6 +634,9 @@ pub struct RestoredFile {
     /// The text the summary was made of; `None` when that is not known (the file changed since)
     /// or for a module heki could not read or parse.
     pub text: Option<String>,
+    /// Precomputed [`text_digest_of`] of the summary's text, allowing callers to skip cloning the
+    /// full source string when [`Self::shown_places`] is already known.
+    pub text_digest: Option<u64>,
     /// Whether it may patch `builtins` ([`ParsedFile::patches_builtins`]).
     pub patches_builtins: bool,
     /// The digest of its shown places in the text its summary was made of
@@ -656,6 +668,8 @@ pub struct Restored {
     /// The reports of the rules judged over the whole index, by rule and file
     /// ([`ProjectShared::restored`]).
     pub shared: Vec<FxHashMap<PathBuf, Vec<Diagnostic>>>,
+    /// Precomputed derived indexes for both declaration passes, when stored.
+    pub decl_indexes: Option<heki_effect::resolver::StoredDeclPasses>,
 }
 
 /// Whether `selection` runs a rule reading the kept-value facts (`MUT101`, `MUT111`).
@@ -1110,6 +1124,7 @@ impl Workspace {
             files: restored_files,
             pass1,
             shared,
+            decl_indexes,
         } = restored;
         let exclude = exclude_set(&env.cfg).map_err(EngineError::Project)?;
         let IndexFacts {
@@ -1130,7 +1145,9 @@ impl Workspace {
                     (file.text.as_deref()).map(|text| shown_places_digest(&file.summary, text))
                 }),
                 example_digest: file.example_digest,
-                text_digest: file.text.as_deref().map(text_digest),
+                text_digest: file
+                    .text_digest
+                    .or_else(|| file.text.as_deref().map(text_digest)),
             };
             files.insert(path.clone(), meta);
             if file.patches_builtins {
@@ -1147,7 +1164,12 @@ impl Workspace {
         summaries.sort_by(|a, b| {
             heki_effect::module_precedence(&a.path).cmp(&heki_effect::module_precedence(&b.path))
         });
-        let decls = DeclPasses::of_passes(summaries.iter().map(|f| f.decls.clone()), &pass1);
+        let decls = match decl_indexes {
+            Some(stored) => {
+                DeclPasses::from_stored(summaries.iter().map(|f| f.decls.clone()), &pass1, stored)
+            }
+            None => DeclPasses::of_passes(summaries.iter().map(|f| f.decls.clone()), &pass1),
+        };
         let index = ProjectIndex::of_propagated(summaries, contracts, typed_writes, opt_in);
         // What the summaries read of the rows of the contracts' sources, read again: the rows
         // of the restored declarations are those the summaries were made with.
@@ -1233,6 +1255,7 @@ impl Workspace {
             chains,
             examples,
             withheld,
+            raw_diags: Vec::new(),
             shown,
         }
     }
@@ -1314,6 +1337,11 @@ impl Workspace {
     /// The completed declarations of the project.
     pub fn declarations(&self) -> &heki_effect::ProjectDecls {
         self.decls.completed()
+    }
+
+    /// Snapshot of both passes' derived indexes for cache storage.
+    pub fn decl_indexes(&self) -> heki_effect::resolver::StoredDeclPasses {
+        self.decls.stored_indexes()
     }
 
     /// The rules the workspace runs.
@@ -1440,7 +1468,7 @@ impl Workspace {
         let unit = parsed.unit();
         self.judge_shared(std::slice::from_ref(&unit), texts);
         let extras = self.check_extras(texts);
-        let (mut diags, reads) = self.decls.completed().record(|| {
+        let ((mut diags, raw_diags), reads) = self.decls.completed().record(|| {
             let mut diags = check_project(
                 std::slice::from_ref(&unit),
                 &self.env.cfg,
@@ -1450,13 +1478,14 @@ impl Workspace {
                 &extras,
             )
             .expect("a check fails only on invalid rule options, which fail `Workspace::load`");
+            let raw = diags.clone();
             let run = RulesRun {
                 selection: &self.selection,
                 snapshot: self.snapshot.is_some(),
                 lint: &self.env.cfg.lint,
             };
             retain_unsuppressed(&mut diags, [parsed], &run);
-            diags
+            (diags, raw)
         });
         // A withheld report counts: an edit to its call chain can make it exact.
         let chains = diags
@@ -1482,19 +1511,25 @@ impl Workspace {
             chains,
             examples,
             withheld,
+            raw_diags,
             shown,
         }
     }
 
     /// Keep what a check of the file at `path` found, and give its diagnostics as
     /// [`Self::check`] does, and the heuristic reports it withheld.
-    fn take_check(&mut self, path: &Path, checked: Checked) -> (Vec<Diagnostic>, Vec<Diagnostic>) {
+    fn take_check(
+        &mut self,
+        path: &Path,
+        checked: Checked,
+    ) -> (Vec<Diagnostic>, Vec<Diagnostic>, Vec<Diagnostic>) {
         let Checked {
             diags,
             reads,
             chains,
             examples,
             withheld,
+            raw_diags,
             shown,
         } = checked;
         if chains {
@@ -1516,7 +1551,7 @@ impl Workspace {
         }
         self.shown.insert(path.to_path_buf(), shown);
         self.check_reads.insert(path.to_path_buf(), reads);
-        (diags, withheld)
+        (diags, withheld, raw_diags)
     }
 
     /// What the checks of files against the current index are given besides it.
@@ -2504,11 +2539,12 @@ impl Workspace {
             })
             .collect();
         for (path, checked, unit) in checked {
-            let (diagnostics, withheld) = self.take_check(&path, checked);
+            let (diagnostics, withheld, raw_diags) = self.take_check(&path, checked);
             let outcome = out.get_mut(&path).and_then(Option::as_mut);
             let outcome = outcome.expect("a file the round re-analyzed has an outcome");
             outcome.diagnostics = diagnostics;
             outcome.withheld = withheld;
+            outcome.raw_diags = raw_diags;
             outcome.unit = Some(unit);
         }
         out
@@ -2665,7 +2701,7 @@ impl Workspace {
             for checked in checked {
                 match checked {
                     Ok((checked, path)) => {
-                        let (d, _) = self.take_check(&path, checked);
+                        let (d, _, _) = self.take_check(&path, checked);
                         out.insert(path, d);
                     }
                     Err(e) if e.kind.is_report() => {
@@ -2859,6 +2895,7 @@ mod tests {
                 found.extend((kept.planted)(path));
                 RestoredFile {
                     text: Source::read_text(path),
+                    text_digest: None,
                     summary_reads: known,
                     patches_builtins: ws.patches_builtins(path),
                     shown_places: ws.shown_places(path),
@@ -2884,6 +2921,7 @@ mod tests {
             files,
             pass1: ws.decls.pass1_differing().into_iter().collect(),
             shared,
+            decl_indexes: None,
         };
         tamper(&mut restored);
         let paths = [folder.0.clone()];

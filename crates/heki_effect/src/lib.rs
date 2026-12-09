@@ -69,6 +69,7 @@ mod report;
 pub mod resolver;
 mod scc;
 pub mod slots;
+pub mod span_remap;
 mod stub_types;
 mod summary;
 pub mod task_scopes;
@@ -4174,6 +4175,8 @@ pub struct ProjectDeclarations {
     /// Pass 1 of the modules where it is not the projection of their completed declarations
     /// ([`DeclPasses::pass1_differing`]), when kept ([`project_declarations_keeping_pass1`]).
     pass1: Vec<(String, Arc<ModuleDecls>)>,
+    /// Derived indexes of both passes, kept for warm cache restore without rebuilding indexes.
+    decl_indexes: Option<resolver::StoredDeclPasses>,
     /// Whether what completing each module's declarations read is in `own`, and the summaries
     /// over them record what they read ([`FileSummary::decl_reads`]), as the language server's
     /// load does: when kept.
@@ -4210,10 +4213,10 @@ fn declarations_of(
     let _phase = heki_ir::walk::phase("declarations");
     let (unread, known) = unread_summaries(unread);
     let (decls, own) = resolver::project_decls_for(modules, kb, Some(known), kept);
-    let pass1 = if kept {
-        decls.pass1_differing()
+    let (pass1, decl_indexes) = if kept {
+        (decls.pass1_differing(), Some(decls.stored_indexes()))
     } else {
-        Vec::new()
+        (Vec::new(), None)
     };
     ProjectDeclarations {
         catalog: kb.digest.clone(),
@@ -4221,6 +4224,7 @@ fn declarations_of(
         own,
         unread,
         pass1,
+        decl_indexes,
         tracked: kept,
     }
 }
@@ -4243,6 +4247,26 @@ impl ProjectDeclarations {
     pub fn take_pass1(&mut self) -> Vec<(String, Arc<ModuleDecls>)> {
         std::mem::take(&mut self.pass1)
     }
+
+    /// Take the derived indexes of both passes when kept ([`project_declarations_keeping_pass1`]).
+    pub fn take_decl_indexes(&mut self) -> Option<resolver::StoredDeclPasses> {
+        self.decl_indexes.take()
+    }
+}
+
+/// Extract one module's local [`FileSummary`] against completed project declarations, recording
+/// declaration reads.
+#[allow(clippy::too_many_arguments)]
+pub fn summarize_module_against(
+    input: &ModuleInput<'_>,
+    decls: &ProjectDecls,
+    kb: &EffectiveEcosystemKb,
+    soundness: Option<&EffectiveSoundnessKb>,
+    own: (Arc<ModuleDecls>, DeclKeys),
+    contracts: Option<&dyn Contracts>,
+    opt_in: OptInFacts,
+) -> FileSummary {
+    summary::summarize_module(input, decls, kb, soundness, own, true, contracts, opt_in)
 }
 
 /// The summaries of the files heki could not read or parse, and their declarations by path.

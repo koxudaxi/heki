@@ -43,6 +43,8 @@ struct Matcher {
 enum Form {
     /// A glob whose only syntax is `*` ([`Stars::of`]), matched without an automaton.
     Stars(Stars),
+    /// A literal prefix followed by `[!c]*` (e.g. `pkg.Cls._[!_]*`), matched without an automaton.
+    PrefixNotChar { prefix: Box<str>, forbidden: char },
     /// Any other glob, matched by `globset`, compiled once for every pattern holding it
     /// ([`shared_matcher`]).
     Compiled(Arc<GlobMatcher>),
@@ -61,9 +63,12 @@ impl AnyGlob {
     pub fn new(pattern: &str) -> Result<Self, Error> {
         let matchers = (globs(pattern)?.into_iter())
             .map(|glob| {
-                let form = match Stars::of(glob.glob()) {
-                    Some(stars) => Form::Stars(stars),
-                    None => Form::Compiled(shared_matcher(&glob)),
+                let form = if let Some(stars) = Stars::of(glob.glob()) {
+                    Form::Stars(stars)
+                } else if let Some((prefix, forbidden)) = prefix_not_char(glob.glob()) {
+                    Form::PrefixNotChar { prefix, forbidden }
+                } else {
+                    Form::Compiled(shared_matcher(&glob))
                 };
                 Matcher { glob, form }
             })
@@ -74,6 +79,10 @@ impl AnyGlob {
     pub fn is_match(&self, name: &str) -> bool {
         self.matchers.iter().any(|m| match &m.form {
             Form::Stars(stars) => stars.is_match(name),
+            Form::PrefixNotChar { prefix, forbidden } => name
+                .strip_prefix(&**prefix)
+                .and_then(|rest| rest.chars().next())
+                .is_some_and(|ch| ch != *forbidden),
             Form::Compiled(glob) => glob.is_match(name),
         })
     }
@@ -94,6 +103,23 @@ struct Stars {
     first: Box<str>,
     /// The text after each star.
     rest: Box<[Box<str>]>,
+}
+
+/// Parse `<literal>[!<single char>]*` where `<literal>` holds no glob syntax and `<char>` is a
+/// plain character (not a range/escape/bracket token). Matches `globset`'s default semantics
+/// where `[!c]` matches any single scalar value other than `c` and `*` matches any suffix.
+fn prefix_not_char(glob: &str) -> Option<(Box<str>, char)> {
+    let head = glob.strip_suffix("]*")?;
+    let (prefix, cls) = head.rsplit_once("[!")?;
+    let mut chars = cls.chars();
+    let forbidden = chars.next()?;
+    if chars.next().is_some() || matches!(forbidden, ']' | '-' | '^' | '!' | '\\' | '[' | '/') {
+        return None;
+    }
+    if prefix.contains(COMPILED_ONLY) || prefix.contains('*') {
+        return None;
+    }
+    Some((Box::from(prefix), forbidden))
 }
 
 /// The characters that leave a glob to `globset`: its syntax besides `*` (an escape, a class, a
@@ -515,13 +541,13 @@ mod tests {
             (any.matchers.iter())
                 .filter_map(|m| match &m.form {
                     Form::Compiled(glob) => Some(Arc::clone(glob)),
-                    Form::Stars(_) => None,
+                    Form::Stars(_) | Form::PrefixNotChar { .. } => None,
                 })
                 .collect()
         };
-        let one = compiled(&AnyGlob::new("a{,[!_]*}").unwrap());
-        let two = compiled(&AnyGlob::new("b{[!_]*,}").unwrap());
-        let three = compiled(&AnyGlob::new("a[!_]*").unwrap());
+        let one = compiled(&AnyGlob::new("a{,[!_a]*}").unwrap());
+        let two = compiled(&AnyGlob::new("b{[!_a]*,}").unwrap());
+        let three = compiled(&AnyGlob::new("a[!_a]*").unwrap());
         assert_eq!(one.len(), 1);
         assert!(!Arc::ptr_eq(&one[0], &two[0]) && Arc::ptr_eq(&one[0], &three[0]));
         let mut shared = HashMap::new();
@@ -533,6 +559,40 @@ mod tests {
         let other = Arc::new(Glob::new("[b]").unwrap().compile_matcher());
         keep(&mut shared, "[b]", other, 1);
         assert_eq!(shared.keys().collect::<Vec<_>>(), ["[b]"]);
+    }
+
+    #[test]
+    fn prefix_not_char_matches_globset() {
+        for pattern in ["_[!_]*", "pkg.Cls._[!_]*", "[!x]*"] {
+            let any = AnyGlob::new(pattern).unwrap();
+            assert!(matches!(any.matchers[0].form, Form::PrefixNotChar { .. }));
+            let compiled = Glob::new(pattern).unwrap().compile_matcher();
+            for sample in [
+                "",
+                "_",
+                "__",
+                "_a",
+                "_é",
+                "_\n",
+                "_.",
+                "a",
+                "x",
+                "xa",
+                "pkg.Cls.",
+                "pkg.Cls._",
+                "pkg.Cls.__init__",
+                "pkg.Cls._private",
+                "pkg.Cls._1",
+                "pkg.Cls._\n",
+                "pkg.Cls.public",
+            ] {
+                assert_eq!(
+                    any.is_match(sample),
+                    compiled.is_match(sample),
+                    "pattern={pattern:?} sample={sample:?}"
+                );
+            }
+        }
     }
 
     #[test]

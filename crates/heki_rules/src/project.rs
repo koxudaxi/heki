@@ -2005,6 +2005,8 @@ pub struct KeptState {
     /// Pass 1 of the declarations where it is not the projection of the completed ones
     /// ([`ProjectDeclarations::take_pass1`]).
     pub pass1: Vec<(String, Arc<heki_effect::resolver::ModuleDecls>)>,
+    /// Derived indexes of both declaration passes for fast warm restore.
+    pub decl_indexes: Option<heki_effect::resolver::StoredDeclPasses>,
 }
 
 impl Indexed {
@@ -2063,12 +2065,14 @@ impl Indexed {
     ) -> Result<Self, RuleConfigError> {
         let mut declarations = project.declarations_keeping_pass1();
         let pass1 = declarations.take_pass1();
+        let decl_indexes = declarations.take_decl_indexes();
         let built = Self::build_declared(project, selection, snapshot, facts, &declarations)?;
         Ok(Self {
             allowance_uses: built.allowance_uses.map(AllowanceUses::attributed),
             kept: Some(KeptState {
                 shared: crate::ProjectShared::default(),
                 pass1,
+                decl_indexes,
             }),
             ..built
         })
@@ -2088,6 +2092,20 @@ impl Indexed {
     /// heuristic reports the selection withholds, and those.
     pub fn diagnose(&self) -> Result<(Vec<Diagnostic>, Vec<Diagnostic>), RuleConfigError> {
         self.diagnose_units(&self.project.units(), false)
+    }
+
+    /// [`Self::diagnose`], also returning the raw diagnostics before inline suppressions and
+    /// heuristic withholding so a warm run can re-run suppressions without re-checking the index.
+    #[allow(clippy::type_complexity)]
+    pub fn diagnose_keeping_raw(
+        &self,
+    ) -> Result<(Vec<Diagnostic>, Vec<Diagnostic>, Vec<Diagnostic>), RuleConfigError> {
+        let units = self.project.units();
+        let mut diags = self.reports(&units, false)?;
+        let raw = diags.clone();
+        self.retain_unsuppressed_in(&units, &mut diags, None);
+        let withheld = self.selection.take_heuristic(&mut diags);
+        Ok((diags, withheld, raw))
     }
 
     /// [`Self::diagnose`], and the reports of the selected rules that inline suppressions hid

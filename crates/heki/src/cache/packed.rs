@@ -41,6 +41,484 @@ pub(crate) fn write<W: Write>(out: W, value: &impl Serialize) -> Result<W, Refus
     Ok(packed.0)
 }
 
+/// Streaming canonical BLAKE3 digest of `value` with map entries sorted by canonical key bytes,
+/// without allocating a full serialized buffer.
+pub(crate) fn canonical_digest(value: &impl Serialize) -> Option<[u8; 32]> {
+    let mut hasher = blake3::Hasher::new();
+    let mut ser = DigestSer {
+        sink: Sink::Hash(&mut hasher),
+        skip_locations: false,
+    };
+    value.serialize(&mut ser).ok()?;
+    Some(*hasher.finalize().as_bytes())
+}
+
+/// BLAKE3 digest of `value` ignoring `heki_ast::Span` byte offsets and `Scope::line` line numbers,
+/// with map entries sorted by canonical key bytes.
+pub(crate) fn unplaced_ir_digest(value: &impl Serialize) -> Option<[u8; 32]> {
+    let mut hasher = blake3::Hasher::new();
+    let mut ser = DigestSer {
+        sink: Sink::Hash(&mut hasher),
+        skip_locations: true,
+    };
+    value.serialize(&mut ser).ok()?;
+    Some(*hasher.finalize().as_bytes())
+}
+
+enum Sink<'a> {
+    Hash(&'a mut blake3::Hasher),
+    Buf(&'a mut Vec<u8>),
+}
+
+impl Sink<'_> {
+    fn put(&mut self, bytes: &[u8]) {
+        match self {
+            Self::Hash(h) => {
+                h.update(bytes);
+            }
+            Self::Buf(b) => b.extend_from_slice(bytes),
+        }
+    }
+
+    fn byte(&mut self, b: u8) {
+        self.put(&[b]);
+    }
+}
+
+struct DigestSer<'a> {
+    sink: Sink<'a>,
+    skip_locations: bool,
+}
+
+const D_BOOL: u8 = 1;
+const D_I64: u8 = 2;
+const D_I128: u8 = 3;
+const D_U64: u8 = 4;
+const D_U128: u8 = 5;
+const D_F32: u8 = 6;
+const D_F64: u8 = 7;
+const D_STR: u8 = 8;
+const D_BYTES: u8 = 9;
+const D_NONE: u8 = 10;
+const D_SOME: u8 = 11;
+const D_UNIT: u8 = 12;
+const D_UNIT_VAR: u8 = 13;
+const D_NEWTYPE_VAR: u8 = 14;
+const D_SEQ: u8 = 15;
+const D_TUPLE: u8 = 16;
+const D_TUPLE_VAR: u8 = 17;
+const D_MAP: u8 = 18;
+const D_STRUCT: u8 = 19;
+const D_STRUCT_VAR: u8 = 20;
+const D_END: u8 = 21;
+const D_SPAN: u8 = 22;
+const D_SKIP: u8 = 23;
+
+struct DigestSeq<'a, 'b>(&'a mut DigestSer<'b>);
+
+struct DigestMap<'a, 'b> {
+    parent: &'a mut DigestSer<'b>,
+    entries: Vec<(Vec<u8>, Vec<u8>)>,
+    cur_key: Option<Vec<u8>>,
+}
+
+struct DigestStruct<'a, 'b> {
+    parent: &'a mut DigestSer<'b>,
+    skip_all: bool,
+    skip_line: bool,
+    next: u32,
+}
+
+impl<'a, 'b> ser::Serializer for &'a mut DigestSer<'b> {
+    type Ok = ();
+    type Error = Refused;
+    type SerializeSeq = DigestSeq<'a, 'b>;
+    type SerializeTuple = DigestSeq<'a, 'b>;
+    type SerializeTupleStruct = DigestSeq<'a, 'b>;
+    type SerializeTupleVariant = DigestSeq<'a, 'b>;
+    type SerializeMap = DigestMap<'a, 'b>;
+    type SerializeStruct = DigestStruct<'a, 'b>;
+    type SerializeStructVariant = DigestStruct<'a, 'b>;
+
+    fn is_human_readable(&self) -> bool {
+        false
+    }
+
+    fn serialize_bool(self, v: bool) -> Result<(), Refused> {
+        self.sink.put(&[D_BOOL, u8::from(v)]);
+        Ok(())
+    }
+
+    fn serialize_i8(self, v: i8) -> Result<(), Refused> {
+        self.serialize_i64(i64::from(v))
+    }
+
+    fn serialize_i16(self, v: i16) -> Result<(), Refused> {
+        self.serialize_i64(i64::from(v))
+    }
+
+    fn serialize_i32(self, v: i32) -> Result<(), Refused> {
+        self.serialize_i64(i64::from(v))
+    }
+
+    fn serialize_i64(self, v: i64) -> Result<(), Refused> {
+        self.sink.byte(D_I64);
+        self.sink.put(&v.to_le_bytes());
+        Ok(())
+    }
+
+    fn serialize_i128(self, v: i128) -> Result<(), Refused> {
+        self.sink.byte(D_I128);
+        self.sink.put(&v.to_le_bytes());
+        Ok(())
+    }
+
+    fn serialize_u8(self, v: u8) -> Result<(), Refused> {
+        self.serialize_u64(u64::from(v))
+    }
+
+    fn serialize_u16(self, v: u16) -> Result<(), Refused> {
+        self.serialize_u64(u64::from(v))
+    }
+
+    fn serialize_u32(self, v: u32) -> Result<(), Refused> {
+        self.serialize_u64(u64::from(v))
+    }
+
+    fn serialize_u64(self, v: u64) -> Result<(), Refused> {
+        self.sink.byte(D_U64);
+        self.sink.put(&v.to_le_bytes());
+        Ok(())
+    }
+
+    fn serialize_u128(self, v: u128) -> Result<(), Refused> {
+        self.sink.byte(D_U128);
+        self.sink.put(&v.to_le_bytes());
+        Ok(())
+    }
+
+    fn serialize_f32(self, v: f32) -> Result<(), Refused> {
+        self.sink.byte(D_F32);
+        self.sink.put(&v.to_bits().to_le_bytes());
+        Ok(())
+    }
+
+    fn serialize_f64(self, v: f64) -> Result<(), Refused> {
+        self.sink.byte(D_F64);
+        self.sink.put(&v.to_bits().to_le_bytes());
+        Ok(())
+    }
+
+    fn serialize_char(self, v: char) -> Result<(), Refused> {
+        self.serialize_str(v.encode_utf8(&mut [0; 4]))
+    }
+
+    fn serialize_str(self, v: &str) -> Result<(), Refused> {
+        self.sink.byte(D_STR);
+        self.sink.put(&(v.len() as u64).to_le_bytes());
+        self.sink.put(v.as_bytes());
+        Ok(())
+    }
+
+    fn serialize_bytes(self, v: &[u8]) -> Result<(), Refused> {
+        self.sink.byte(D_BYTES);
+        self.sink.put(&(v.len() as u64).to_le_bytes());
+        self.sink.put(v);
+        Ok(())
+    }
+
+    fn serialize_none(self) -> Result<(), Refused> {
+        self.sink.byte(D_NONE);
+        Ok(())
+    }
+
+    fn serialize_some<T: Serialize + ?Sized>(self, value: &T) -> Result<(), Refused> {
+        self.sink.byte(D_SOME);
+        value.serialize(self)
+    }
+
+    fn serialize_unit(self) -> Result<(), Refused> {
+        self.sink.byte(D_UNIT);
+        Ok(())
+    }
+
+    fn serialize_unit_struct(self, _: &'static str) -> Result<(), Refused> {
+        self.sink.byte(D_UNIT);
+        Ok(())
+    }
+
+    fn serialize_unit_variant(
+        self,
+        _: &'static str,
+        index: u32,
+        _: &'static str,
+    ) -> Result<(), Refused> {
+        self.sink.byte(D_UNIT_VAR);
+        self.sink.put(&index.to_le_bytes());
+        Ok(())
+    }
+
+    fn serialize_newtype_struct<T: Serialize + ?Sized>(
+        self,
+        _: &'static str,
+        value: &T,
+    ) -> Result<(), Refused> {
+        value.serialize(self)
+    }
+
+    fn serialize_newtype_variant<T: Serialize + ?Sized>(
+        self,
+        _: &'static str,
+        index: u32,
+        _: &'static str,
+        value: &T,
+    ) -> Result<(), Refused> {
+        self.sink.byte(D_NEWTYPE_VAR);
+        self.sink.put(&index.to_le_bytes());
+        value.serialize(self)
+    }
+
+    fn serialize_seq(self, _: Option<usize>) -> Result<DigestSeq<'a, 'b>, Refused> {
+        self.sink.byte(D_SEQ);
+        Ok(DigestSeq(self))
+    }
+
+    fn serialize_tuple(self, len: usize) -> Result<DigestSeq<'a, 'b>, Refused> {
+        self.sink.byte(D_TUPLE);
+        self.sink.put(&(len as u64).to_le_bytes());
+        Ok(DigestSeq(self))
+    }
+
+    fn serialize_tuple_struct(
+        self,
+        _: &'static str,
+        len: usize,
+    ) -> Result<DigestSeq<'a, 'b>, Refused> {
+        self.serialize_tuple(len)
+    }
+
+    fn serialize_tuple_variant(
+        self,
+        _: &'static str,
+        index: u32,
+        _: &'static str,
+        len: usize,
+    ) -> Result<DigestSeq<'a, 'b>, Refused> {
+        self.sink.byte(D_TUPLE_VAR);
+        self.sink.put(&index.to_le_bytes());
+        self.sink.put(&(len as u64).to_le_bytes());
+        Ok(DigestSeq(self))
+    }
+
+    fn serialize_map(self, len: Option<usize>) -> Result<DigestMap<'a, 'b>, Refused> {
+        Ok(DigestMap {
+            parent: self,
+            entries: Vec::with_capacity(len.unwrap_or(0)),
+            cur_key: None,
+        })
+    }
+
+    fn serialize_struct(
+        self,
+        name: &'static str,
+        len: usize,
+    ) -> Result<DigestStruct<'a, 'b>, Refused> {
+        if self.skip_locations && name == "Span" && len == 2 {
+            self.sink.byte(D_SPAN);
+            return Ok(DigestStruct {
+                parent: self,
+                skip_all: true,
+                skip_line: false,
+                next: 0,
+            });
+        }
+        self.sink.byte(D_STRUCT);
+        self.sink.put(&(len as u64).to_le_bytes());
+        let skip_line = self.skip_locations && name == "Scope";
+        Ok(DigestStruct {
+            parent: self,
+            skip_all: false,
+            skip_line,
+            next: 0,
+        })
+    }
+
+    fn serialize_struct_variant(
+        self,
+        _: &'static str,
+        index: u32,
+        _: &'static str,
+        len: usize,
+    ) -> Result<DigestStruct<'a, 'b>, Refused> {
+        self.sink.byte(D_STRUCT_VAR);
+        self.sink.put(&index.to_le_bytes());
+        self.sink.put(&(len as u64).to_le_bytes());
+        Ok(DigestStruct {
+            parent: self,
+            skip_all: false,
+            skip_line: false,
+            next: 0,
+        })
+    }
+}
+
+impl ser::SerializeSeq for DigestSeq<'_, '_> {
+    type Ok = ();
+    type Error = Refused;
+    fn serialize_element<T: Serialize + ?Sized>(&mut self, value: &T) -> Result<(), Refused> {
+        value.serialize(&mut *self.0)
+    }
+    fn end(self) -> Result<(), Refused> {
+        self.0.sink.byte(D_END);
+        Ok(())
+    }
+}
+
+impl ser::SerializeTuple for DigestSeq<'_, '_> {
+    type Ok = ();
+    type Error = Refused;
+    fn serialize_element<T: Serialize + ?Sized>(&mut self, value: &T) -> Result<(), Refused> {
+        value.serialize(&mut *self.0)
+    }
+    fn end(self) -> Result<(), Refused> {
+        self.0.sink.byte(D_END);
+        Ok(())
+    }
+}
+
+impl ser::SerializeTupleStruct for DigestSeq<'_, '_> {
+    type Ok = ();
+    type Error = Refused;
+    fn serialize_field<T: Serialize + ?Sized>(&mut self, value: &T) -> Result<(), Refused> {
+        value.serialize(&mut *self.0)
+    }
+    fn end(self) -> Result<(), Refused> {
+        self.0.sink.byte(D_END);
+        Ok(())
+    }
+}
+
+impl ser::SerializeTupleVariant for DigestSeq<'_, '_> {
+    type Ok = ();
+    type Error = Refused;
+    fn serialize_field<T: Serialize + ?Sized>(&mut self, value: &T) -> Result<(), Refused> {
+        value.serialize(&mut *self.0)
+    }
+    fn end(self) -> Result<(), Refused> {
+        self.0.sink.byte(D_END);
+        Ok(())
+    }
+}
+
+impl ser::SerializeMap for DigestMap<'_, '_> {
+    type Ok = ();
+    type Error = Refused;
+
+    fn serialize_key<T: Serialize + ?Sized>(&mut self, key: &T) -> Result<(), Refused> {
+        let mut buf = Vec::new();
+        let mut sub = DigestSer {
+            sink: Sink::Buf(&mut buf),
+            skip_locations: self.parent.skip_locations,
+        };
+        key.serialize(&mut sub)?;
+        self.cur_key = Some(buf);
+        Ok(())
+    }
+
+    fn serialize_value<T: Serialize + ?Sized>(&mut self, value: &T) -> Result<(), Refused> {
+        let key = self
+            .cur_key
+            .take()
+            .ok_or_else(|| Refused("map value without key".to_owned()))?;
+        let mut val = Vec::new();
+        let mut sub = DigestSer {
+            sink: Sink::Buf(&mut val),
+            skip_locations: self.parent.skip_locations,
+        };
+        value.serialize(&mut sub)?;
+        self.entries.push((key, val));
+        Ok(())
+    }
+
+    fn end(mut self) -> Result<(), Refused> {
+        if self.cur_key.is_some() {
+            return Err(Refused("map key without value".to_owned()));
+        }
+        self.entries.sort_unstable();
+        self.parent.sink.byte(D_MAP);
+        self.parent
+            .sink
+            .put(&(self.entries.len() as u64).to_le_bytes());
+        for (k, v) in self.entries {
+            self.parent.sink.put(&k);
+            self.parent.sink.put(&v);
+        }
+        self.parent.sink.byte(D_END);
+        Ok(())
+    }
+}
+
+impl ser::SerializeStruct for DigestStruct<'_, '_> {
+    type Ok = ();
+    type Error = Refused;
+
+    fn serialize_field<T: Serialize + ?Sized>(
+        &mut self,
+        key: &'static str,
+        value: &T,
+    ) -> Result<(), Refused> {
+        let idx = self.next;
+        self.next += 1;
+        if self.skip_all {
+            return Ok(());
+        }
+        self.parent.sink.put(&idx.to_le_bytes());
+        if self.skip_line && key == "line" {
+            self.parent.sink.byte(D_SKIP);
+            return Ok(());
+        }
+        value.serialize(&mut *self.parent)
+    }
+
+    fn skip_field(&mut self, _: &'static str) -> Result<(), Refused> {
+        self.next += 1;
+        Ok(())
+    }
+
+    fn end(self) -> Result<(), Refused> {
+        if !self.skip_all {
+            self.parent.sink.byte(D_END);
+        }
+        Ok(())
+    }
+}
+
+impl ser::SerializeStructVariant for DigestStruct<'_, '_> {
+    type Ok = ();
+    type Error = Refused;
+
+    fn serialize_field<T: Serialize + ?Sized>(
+        &mut self,
+        _: &'static str,
+        value: &T,
+    ) -> Result<(), Refused> {
+        let idx = self.next;
+        self.next += 1;
+        self.parent.sink.put(&idx.to_le_bytes());
+        value.serialize(&mut *self.parent)
+    }
+
+    fn skip_field(&mut self, _: &'static str) -> Result<(), Refused> {
+        self.next += 1;
+        Ok(())
+    }
+
+    fn end(self) -> Result<(), Refused> {
+        self.parent.sink.byte(D_END);
+        Ok(())
+    }
+}
+
 struct Packed<W>(W);
 
 impl<W: Write> Packed<W> {

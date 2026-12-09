@@ -370,14 +370,17 @@ fn analyze(
         Indexed::build(project, selection, snapshot, facts)?
     };
     let rules = heki_ir::walk::phase("rules");
-    let (found, hidden) = find(args, &indexed, judges_unmatched)?;
+    let keep_raw = writes && indexed.kept.is_some();
+    let (found, hidden, raw_diags) = find(args, &indexed, judges_unmatched, keep_raw)?;
     drop(rules);
     drop(spinner);
     if let Some((cache, key)) = &cache
         && writes
     {
         let capturing = heki_ir::walk::phase("capture");
-        let captured = Captured::of(&indexed, &found, key);
+        let captured = raw_diags
+            .as_deref()
+            .and_then(|raw| Captured::of(&indexed, &found, raw, key));
         drop(capturing);
         let _writing = heki_ir::walk::phase("write");
         cache.write(
@@ -413,9 +416,10 @@ fn find(
     args: &CheckArgs,
     indexed: &Indexed,
     judges_unmatched: bool,
-) -> Result<(Findings, Vec<Hidden>)> {
+    keep_raw: bool,
+) -> Result<(Findings, Vec<Hidden>, Option<Vec<Diagnostic>>)> {
     let env = &indexed.project.env;
-    let (diags, withheld, hidden, unused_decorators) =
+    let (diags, withheld, hidden, unused_decorators, raw_diags) =
         if args.report_suppressed.is_some() || judges_decorators(&env.cfg) {
             let found = indexed.diagnose_recording_hidden()?;
             let hidden = if args.report_suppressed.is_some() {
@@ -423,10 +427,19 @@ fn find(
             } else {
                 Vec::new()
             };
-            (found.diags, found.withheld, hidden, found.unused_decorators)
+            (
+                found.diags,
+                found.withheld,
+                hidden,
+                found.unused_decorators,
+                None,
+            )
+        } else if keep_raw {
+            let (diags, withheld, raw) = indexed.diagnose_keeping_raw()?;
+            (diags, withheld, Vec::new(), Vec::new(), Some(raw))
         } else {
             let (diags, withheld) = indexed.diagnose()?;
-            (diags, withheld, Vec::new(), Vec::new())
+            (diags, withheld, Vec::new(), Vec::new(), None)
         };
     let unmatched_entries = (judges_unmatched)
         .then(|| {
@@ -449,7 +462,7 @@ fn find(
             .map(|f| f.analysis.ir.functions.len())
             .sum(),
     };
-    Ok((found, hidden))
+    Ok((found, hidden, raw_diags))
 }
 
 /// Whether the run judges which exempting decorators hid no report: which decorators hid

@@ -220,8 +220,9 @@ impl ExternalNames {
         };
         // A call target with an argument list names what its name before the list names.
         let matchers = |texts: Vec<&str>, context: &'static str| {
+            use rayon::prelude::*;
             let named = texts
-                .into_iter()
+                .into_par_iter()
                 .filter_map(|t| {
                     FunctionMatcher::named(split_arguments(t, context).ok()?.0, context).ok()
                 })
@@ -264,25 +265,28 @@ impl ExternalNames {
             .flat_map(|r| r.targets.iter().filter_map(AttributeEntry::pattern))
             .map(|t| named_part(t).to_owned())
             .collect();
+        let call_texts: Vec<&str> = (forbidding("calls").flat_map(|b| &b.call_targets))
+            .map(String::as_str)
+            .chain(call_owners)
+            .collect();
+        let read_texts: Vec<&str> = (forbidding("reads-targets").flat_map(|b| &b.read_targets))
+            .map(String::as_str)
+            .chain(read_owners.iter().map(String::as_str))
+            .collect();
+        let write_texts: Vec<&str> = write_owners.iter().map(String::as_str).collect();
+        let (calls, (reads, writes)) = rayon::join(
+            || matchers(call_texts, "effect-boundaries.call-targets"),
+            || {
+                rayon::join(
+                    || matchers(read_texts, "effect-boundaries.read-targets"),
+                    || matchers(write_texts, "write-owners.targets"),
+                )
+            },
+        );
         Self {
-            calls: matchers(
-                (forbidding("calls").flat_map(|b| &b.call_targets))
-                    .map(String::as_str)
-                    .chain(call_owners)
-                    .collect(),
-                "effect-boundaries.call-targets",
-            ),
-            reads: matchers(
-                (forbidding("reads-targets").flat_map(|b| &b.read_targets))
-                    .map(String::as_str)
-                    .chain(read_owners.iter().map(String::as_str))
-                    .collect(),
-                "effect-boundaries.read-targets",
-            ),
-            writes: matchers(
-                write_owners.iter().map(String::as_str).collect(),
-                "write-owners.targets",
-            ),
+            calls,
+            reads,
+            writes,
             environment,
             environment_writes,
             nondeterminism,
@@ -382,20 +386,30 @@ impl ConfigContracts {
                 decorators: rule.exempt_decorators.clone(),
             });
         }
-        let writers = config
-            .write_owners
-            .iter()
-            .map(|rule| {
-                Allowance::new(
-                    &AllowanceKeys {
-                        allowed: (&rule.allowed_writers, "write-owners.allowed-writers"),
-                        forbidden: (&rule.forbidden_writers, "write-owners.forbidden-writers"),
-                        exempt: (&rule.exempt_methods, "write-owners.exempt-methods"),
-                    },
-                    Overrides::by_bases(rule.include_overrides, &config.table_sources),
-                )
-            })
-            .collect::<Result<_, _>>()?;
+        let (writers, external) = rayon::join(
+            || {
+                use rayon::prelude::*;
+                config
+                    .write_owners
+                    .par_iter()
+                    .map(|rule| {
+                        Allowance::new(
+                            &AllowanceKeys {
+                                allowed: (&rule.allowed_writers, "write-owners.allowed-writers"),
+                                forbidden: (
+                                    &rule.forbidden_writers,
+                                    "write-owners.forbidden-writers",
+                                ),
+                                exempt: (&rule.exempt_methods, "write-owners.exempt-methods"),
+                            },
+                            Overrides::by_bases(rule.include_overrides, &config.table_sources),
+                        )
+                    })
+                    .collect::<Result<_, _>>()
+            },
+            || ExternalNames::new(config, kb),
+        );
+        let writers = writers?;
         let includes = |include: Option<bool>| include.unwrap_or(flags::INCLUDE_OVERRIDES);
         // The declarations judge a selector table per function, as they judge overrides.
         let tables = |lists: &[&[FunctionEntry]]| {
@@ -499,7 +513,7 @@ impl ConfigContracts {
                 .filter_map(|t| module_name_form(t))
                 .filter_map(|t| DottedPattern::new(&t, "effect-boundaries.write-universe").ok())
                 .collect(),
-            external: ExternalNames::new(config, kb),
+            external,
             own_receiver_calls: config
                 .call_owners
                 .iter()

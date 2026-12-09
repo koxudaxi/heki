@@ -107,7 +107,7 @@ struct Indexes {
 
 /// The project classes a value of a container family's class may be at one level (R2 over the
 /// family: [`ProjectDecls::implementers`]), and what may make a class outside them one.
-#[derive(Debug, Clone, Default, PartialEq, Eq)]
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct FamilyMembers {
     /// Sorted, each once.
     pub classes: Vec<String>,
@@ -115,7 +115,7 @@ pub struct FamilyMembers {
 }
 
 /// What lets a value of a container ABC be of a class heki does not list.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub enum FamilyOpen {
     /// A `register` call registers a class heki cannot name with this class.
     Register(String),
@@ -4175,7 +4175,7 @@ impl Transform {
 
 /// The settings the transforms building a project class build its own fields with
 /// (`ProjectDecls::built`).
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub(crate) struct Built {
     /// Whether they are keyword-only: `None` when the settings that may apply disagree or one is
     /// no literal.
@@ -4547,11 +4547,67 @@ impl<K: Eq + std::hash::Hash, T> KeptAnswers<K, T> {
 }
 
 /// Declarations of every project module plus derived indexes.
+/// Lazy decoder for one module's declarations on first lookup.
+pub type ModuleLoader = Arc<dyn Fn() -> Option<Arc<ModuleDecls>> + Send + Sync>;
+
+struct LazyModuleSlot {
+    once: std::sync::OnceLock<Option<Arc<ModuleDecls>>>,
+    load: ModuleLoader,
+}
+
+impl std::fmt::Debug for LazyModuleSlot {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("LazyModuleSlot")
+            .field("loaded", &self.once.get().is_some())
+            .finish()
+    }
+}
+
+/// Serialized derived indexes of a [`ProjectDecls`] snapshot, so a warm cache restore skips
+/// recomputing them across every module when no declaration changes.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct StoredDeclIndexes {
+    pytest_modules: FxHashMap<String, Vec<String>>,
+    subclasses: FxHashMap<String, Vec<String>>,
+    production_subclasses: FxHashMap<String, Vec<String>>,
+    property_names: FxHashSet<String>,
+    returning_names: FxHashSet<String>,
+    binding_names: FxHashSet<String>,
+    alias_names: FxHashSet<String>,
+    typed_dicts: FxHashSet<String>,
+    frozen: FxHashSet<String>,
+    built: FxHashMap<String, Built>,
+    protocol_classes: FxHashSet<String>,
+    protocols: FxHashMap<String, ImplementedBy>,
+    grown_elsewhere: FxHashSet<String>,
+    rebound_elsewhere: FxHashSet<String>,
+    rebound_in_tests: FxHashSet<String>,
+    getattr_called: FxHashSet<String>,
+    getattr_open: FxHashSet<String>,
+    rebound_owners: FxHashSet<String>,
+    elsewhere: stores::Elsewhere,
+    field_values: FxHashMap<(String, String), Changeable>,
+    held_values: FxHashMap<(String, String), BoundObjects>,
+    setstate_called: bool,
+    changed_paths: BTreeMap<String, PathChange>,
+    copy_registered: FxHashSet<String>,
+    families: FxHashMap<(ContainerKind, FamilyLevel), FamilyMembers>,
+}
+
+/// Derived indexes for both passes of [`DeclPasses`].
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct StoredDeclPasses {
+    pub structural: StoredDeclIndexes,
+    pub completed: StoredDeclIndexes,
+}
+
 #[derive(Debug, Default)]
 pub struct ProjectDecls {
     /// Shared with the index's file summaries and the other passes: one copy of each module's
     /// declarations.
     modules: FxHashMap<String, Arc<ModuleDecls>>,
+    /// Modules whose declarations are decoded on first lookup (empty for eager builds).
+    lazy_modules: FxHashMap<String, LazyModuleSlot>,
     /// Each name the modules' pytest declarations mention, with those modules, sorted
     /// ([`fixtures::PytestDecls::names`]), the modules whose calls of a name bound to
     /// `parametrize` in another module name a parameter ([`fixtures::aliased_parametrize`]),
@@ -4811,7 +4867,7 @@ const EVERY_STORE: Asker = Asker::Tests;
 /// The code that asks what a project name holds (R1). A test module's stores and patches
 /// ([`ModuleDecls::test_module`]) run only while the test runner runs the tests, never in
 /// production, so they bind the name again for the code of test modules alone.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub enum Asker {
     /// The code of a module that is no test module, and every fact of the declarations.
     Production,
@@ -4833,7 +4889,7 @@ impl Asker {
 /// The project classes implementing a project protocol structurally
 /// ([`ProjectDecls::protocol_implementations`]), each list `None` past [`CHA_CANDIDATE_LIMIT`]
 /// (or for a protocol without members).
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub(crate) struct ImplementedBy {
     /// Every implementing class: test code runs with the production and the test modules.
     every: Option<Vec<String>>,
@@ -5045,9 +5101,157 @@ impl ProjectDecls {
         out
     }
 
+    /// Snapshot of the derived indexes built by [`Self::rebuild_indexes`].
+    pub fn stored_indexes(&self) -> StoredDeclIndexes {
+        StoredDeclIndexes {
+            pytest_modules: self.pytest_modules.clone(),
+            subclasses: self.subclasses.clone(),
+            production_subclasses: self.production_subclasses.clone(),
+            property_names: self.property_names.clone(),
+            returning_names: self.returning_names.clone(),
+            binding_names: self.binding_names.clone(),
+            alias_names: self.alias_names.clone(),
+            typed_dicts: self.typed_dicts.clone(),
+            frozen: self.frozen.clone(),
+            built: self.built.clone(),
+            protocol_classes: self.protocol_classes.clone(),
+            protocols: self.protocols.clone(),
+            grown_elsewhere: self.grown_elsewhere.clone(),
+            rebound_elsewhere: self.rebound_elsewhere.clone(),
+            rebound_in_tests: self.rebound_in_tests.clone(),
+            getattr_called: self.getattr_called.clone(),
+            getattr_open: self.getattr_open.clone(),
+            rebound_owners: self.rebound_owners.clone(),
+            elsewhere: self.elsewhere.clone(),
+            field_values: self.field_values.clone(),
+            held_values: self.held_values.clone(),
+            setstate_called: self.setstate_called,
+            changed_paths: self.changed_paths.clone(),
+            copy_registered: self.copy_registered.clone(),
+            families: self.families.clone(),
+        }
+    }
+
+    /// Consume `self`, returning its derived indexes without cloning.
+    pub fn into_stored_indexes(self) -> StoredDeclIndexes {
+        StoredDeclIndexes {
+            pytest_modules: self.pytest_modules,
+            subclasses: self.subclasses,
+            production_subclasses: self.production_subclasses,
+            property_names: self.property_names,
+            returning_names: self.returning_names,
+            binding_names: self.binding_names,
+            alias_names: self.alias_names,
+            typed_dicts: self.typed_dicts,
+            frozen: self.frozen,
+            built: self.built,
+            protocol_classes: self.protocol_classes,
+            protocols: self.protocols,
+            grown_elsewhere: self.grown_elsewhere,
+            rebound_elsewhere: self.rebound_elsewhere,
+            rebound_in_tests: self.rebound_in_tests,
+            getattr_called: self.getattr_called,
+            getattr_open: self.getattr_open,
+            rebound_owners: self.rebound_owners,
+            elsewhere: self.elsewhere,
+            field_values: self.field_values,
+            held_values: self.held_values,
+            setstate_called: self.setstate_called,
+            changed_paths: self.changed_paths,
+            copy_registered: self.copy_registered,
+            families: self.families,
+        }
+    }
+
+    /// Restore with eager `modules` and previously built `stored` indexes, skipping
+    /// [`Self::rebuild_indexes`].
+    pub fn from_stored(
+        modules: impl IntoIterator<Item = impl Into<Arc<ModuleDecls>>>,
+        stored: StoredDeclIndexes,
+    ) -> Self {
+        let mut out = Self::with_stored_indexes(stored);
+        for m in modules {
+            let m = m.into();
+            out.modules.insert(m.module_name.clone(), m);
+        }
+        out
+    }
+
+    /// Restore with lazy module loaders and previously built `stored` indexes.
+    pub fn from_stored_lazy(
+        stored: StoredDeclIndexes,
+        loaders: impl IntoIterator<Item = (String, ModuleLoader)>,
+    ) -> Self {
+        let mut out = Self::with_stored_indexes(stored);
+        for (name, load) in loaders {
+            out.lazy_modules.insert(
+                name,
+                LazyModuleSlot {
+                    once: std::sync::OnceLock::new(),
+                    load,
+                },
+            );
+        }
+        out
+    }
+
+    fn with_stored_indexes(stored: StoredDeclIndexes) -> Self {
+        Self {
+            pytest_modules: stored.pytest_modules,
+            subclasses: stored.subclasses,
+            production_subclasses: stored.production_subclasses,
+            property_names: stored.property_names,
+            returning_names: stored.returning_names,
+            binding_names: stored.binding_names,
+            alias_names: stored.alias_names,
+            typed_dicts: stored.typed_dicts,
+            frozen: stored.frozen,
+            built: stored.built,
+            protocol_classes: stored.protocol_classes,
+            protocols: stored.protocols,
+            grown_elsewhere: stored.grown_elsewhere,
+            rebound_elsewhere: stored.rebound_elsewhere,
+            rebound_in_tests: stored.rebound_in_tests,
+            getattr_called: stored.getattr_called,
+            getattr_open: stored.getattr_open,
+            rebound_owners: stored.rebound_owners,
+            elsewhere: stored.elsewhere,
+            field_values: stored.field_values,
+            held_values: stored.held_values,
+            setstate_called: stored.setstate_called,
+            changed_paths: stored.changed_paths,
+            copy_registered: stored.copy_registered,
+            families: stored.families,
+            ..Self::default()
+        }
+    }
+
+    fn materialize_lazy(&mut self) {
+        if self.lazy_modules.is_empty() {
+            return;
+        }
+        let lazy: Vec<(String, LazyModuleSlot)> = self.lazy_modules.drain().collect();
+        let loaded: Vec<(String, Option<Arc<ModuleDecls>>)> = lazy
+            .into_par_iter()
+            .map(|(name, slot)| {
+                let decl = match slot.once.into_inner() {
+                    Some(v) => v,
+                    None => (slot.load)(),
+                };
+                (name, decl)
+            })
+            .collect();
+        for (name, decl) in loaded {
+            if let Some(decl) = decl {
+                self.modules.entry(name).or_insert(decl);
+            }
+        }
+    }
+
     /// Replace (or add) one module's declarations; the derived indexes are rebuilt because a
     /// base may be canonicalized through any module.
     pub fn replace(&mut self, decls: impl Into<Arc<ModuleDecls>>) {
+        self.materialize_lazy();
         let decls = decls.into();
         self.modules.insert(decls.module_name.clone(), decls);
         self.rebuild_indexes();
@@ -5055,6 +5259,7 @@ impl ProjectDecls {
 
     /// Forget a deleted module.
     pub fn remove(&mut self, module: &str) {
+        self.materialize_lazy();
         if self.modules.remove(module).is_some() {
             self.rebuild_indexes();
         }
@@ -6119,7 +6324,11 @@ impl ProjectDecls {
 
     pub fn module(&self, name: &str) -> Option<&ModuleDecls> {
         self.read(|k| note(&mut k.modules, name));
-        self.modules.get(name).map(Arc::as_ref)
+        if let Some(m) = self.modules.get(name) {
+            return Some(m.as_ref());
+        }
+        let slot = self.lazy_modules.get(name)?;
+        slot.once.get_or_init(|| (slot.load)()).as_deref()
     }
 
     /// Whether importing `name` (`pkg.config`) loads the project's module of that name: the
@@ -11147,14 +11356,76 @@ impl DeclPasses {
         pass1: &FxHashMap<String, Arc<ModuleDecls>>,
     ) -> Self {
         let completed: Vec<Arc<ModuleDecls>> = completed.into_iter().collect();
-        let structural = completed.iter().map(|d| match pass1.get(&d.module_name) {
-            Some(held) => Arc::clone(held),
-            None => Arc::new(d.structural()),
-        });
+        let structural: Vec<Arc<ModuleDecls>> = completed
+            .par_iter()
+            .map(|d| match pass1.get(&d.module_name) {
+                Some(held) => Arc::clone(held),
+                None => Arc::new(d.structural()),
+            })
+            .collect();
+        let (structural, completed) = rayon::join(
+            || ProjectDecls::new(structural),
+            || ProjectDecls::new(completed),
+        );
         Self {
-            structural: ProjectDecls::new(structural),
-            completed: ProjectDecls::new(completed),
+            structural,
+            completed,
         }
+    }
+
+    /// Restore both passes using previously computed derived indexes, skipping
+    /// [`ProjectDecls::rebuild_indexes`].
+    pub fn from_stored(
+        completed: impl IntoIterator<Item = Arc<ModuleDecls>>,
+        pass1: &FxHashMap<String, Arc<ModuleDecls>>,
+        stored: StoredDeclPasses,
+    ) -> Self {
+        let completed: Vec<Arc<ModuleDecls>> = completed.into_iter().collect();
+        let structural: Vec<Arc<ModuleDecls>> = completed
+            .par_iter()
+            .map(|d| match pass1.get(&d.module_name) {
+                Some(held) => Arc::clone(held),
+                None => Arc::new(d.structural()),
+            })
+            .collect();
+        Self {
+            structural: ProjectDecls::from_stored(structural, stored.structural),
+            completed: ProjectDecls::from_stored(completed, stored.completed),
+        }
+    }
+
+    /// Restore both passes lazily using previously computed derived indexes and per-module
+    /// loaders.
+    pub fn from_stored_lazy(
+        stored: StoredDeclPasses,
+        structural_loaders: impl IntoIterator<Item = (String, ModuleLoader)>,
+        completed_loaders: impl IntoIterator<Item = (String, ModuleLoader)>,
+    ) -> Self {
+        Self {
+            structural: ProjectDecls::from_stored_lazy(stored.structural, structural_loaders),
+            completed: ProjectDecls::from_stored_lazy(stored.completed, completed_loaders),
+        }
+    }
+
+    /// Snapshot of both passes' derived indexes for cache storage.
+    pub fn stored_indexes(&self) -> StoredDeclPasses {
+        StoredDeclPasses {
+            structural: self.structural.stored_indexes(),
+            completed: self.completed.stored_indexes(),
+        }
+    }
+
+    /// Consume `self`, returning both passes' derived indexes without cloning.
+    pub fn into_stored_indexes(self) -> StoredDeclPasses {
+        StoredDeclPasses {
+            structural: self.structural.into_stored_indexes(),
+            completed: self.completed.into_stored_indexes(),
+        }
+    }
+
+    /// Pass 1 (structural) declarations of the project.
+    pub fn structural(&self) -> &ProjectDecls {
+        &self.structural
     }
 
     /// The modules whose pass 1 is not the projection of their completed declarations
@@ -11346,6 +11617,26 @@ fn against_held(
 /// A module's completed declarations and what completing them read, when they are the ones
 /// both passes hold ([`update_module_decls`] would change nothing): computed without updating
 /// the passes, so modules can be completed side by side.
+/// Outcome of checking one module's pass-1 and pass-2 declarations against restored passes.
+pub enum HeldDecls {
+    Held(Arc<ModuleDecls>, Box<DeclKeys>),
+    CompletedChanged,
+    StructuralChanged,
+}
+
+/// Compare `input`'s structural and completed declarations with what `passes` already holds.
+pub fn check_held_decls(
+    input: &ModuleInput<'_>,
+    kb: &EffectiveEcosystemKb,
+    passes: &DeclPasses,
+) -> HeldDecls {
+    match against_held(input, kb, passes) {
+        Against::Held(completed, reads) => HeldDecls::Held(Arc::new(completed), Box::new(reads)),
+        Against::Completed(..) => HeldDecls::CompletedChanged,
+        Against::Restructured(_) => HeldDecls::StructuralChanged,
+    }
+}
+
 pub(crate) fn held_module_decls(
     input: &ModuleInput<'_>,
     kb: &EffectiveEcosystemKb,

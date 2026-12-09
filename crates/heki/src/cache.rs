@@ -7,7 +7,8 @@
 use crate::{AnalysisArgs, CacheArgs, CacheDirArgs, CleanArgs, OutputFormat};
 use anyhow::Result;
 use heki_diagnostics::Diagnostic;
-use heki_effect::resolver::{DeclKeys, ModuleDecls};
+use heki_effect::resolver::{DeclKeys, ModuleDecls, StoredDeclPasses};
+use heki_effect::span_remap::SpanMap;
 use heki_effect::{
     CacheFlow, CallSite, EffectSummary, ExternalAccess, FileSummary, FuncFlow, FuncKey,
     OptInTables, UnboundCall,
@@ -39,7 +40,7 @@ pub(crate) mod restore;
 /// them: raised whenever the header or a stored type changes. [`FORMATS`] lists every version
 /// with the layout of the types it stores, and a test fails until a changed layout comes with a
 /// new version.
-const FORMAT_VERSION: u32 = 6;
+const FORMAT_VERSION: u32 = 7;
 
 /// Every format version with the fingerprint of the serialized layout of the types it stores, one
 /// `<version> <fingerprint>` line each, the current one last.
@@ -239,30 +240,19 @@ pub(crate) struct Key {
     file_digests: Vec<(PathBuf, blake3::Hash)>,
 }
 
-/// The configuration as one canonical text: its serialized form with the keys of every table
-/// sorted. Every key of the configuration is in it, so a key added later changes the cache key
-/// without a list of keys to keep up to date.
+/// The configuration as one canonical byte sequence: its serialized form with the keys of every
+/// table sorted. Every key of the configuration is in it, so a key added later changes the cache
+/// key without a list of keys to keep up to date.
 fn canonical_config(cfg: &HekiConfig) -> Vec<u8> {
-    fn sorted(value: serde_json::Value) -> serde_json::Value {
-        match value {
-            serde_json::Value::Object(map) => {
-                let map: std::collections::BTreeMap<String, serde_json::Value> =
-                    map.into_iter().map(|(k, v)| (k, sorted(v))).collect();
-                serde_json::Value::Object(map.into_iter().collect())
-            }
-            serde_json::Value::Array(items) => {
-                serde_json::Value::Array(items.into_iter().map(sorted).collect())
-            }
-            other => other,
-        }
-    }
-    let value = serde_json::to_value(cfg).expect("the configuration serializes");
-    serde_json::to_vec(&sorted(value)).expect("a JSON value serializes")
+    packed::canonical_digest(cfg)
+        .expect("the configuration serializes")
+        .to_vec()
 }
 
 /// The fields of the configuration that serde skips: what the load reads besides the keys (the
 /// project's `pyproject.toml` and pytest settings, the included files, the places entries are
 /// defined at). [`canonical_config`] leaves them out, so the key takes them from here.
+#[cfg_attr(not(test), allow(dead_code))]
 struct Loaded {
     src_places: Vec<heki_env::EntryPlace>,
     sources: heki_env::ConfigSources,
@@ -277,6 +267,7 @@ impl Loaded {
     /// Moves the fields serde skips out of `cfg`, leaving their defaults. What is left of `cfg`
     /// is what its serialized form holds, which a test checks, so a field the load fills that
     /// this misses fails it.
+    #[cfg(test)]
     fn take(cfg: &mut HekiConfig) -> Self {
         use std::mem::take;
         Self {
@@ -290,32 +281,62 @@ impl Loaded {
         }
     }
 
-    /// The fields as one text. The test files give their settings, not the globs built from
-    /// them.
+    #[cfg(test)]
     fn key(&self) -> Vec<u8> {
-        let Self {
-            src_places,
-            sources,
-            requires_python,
-            project_name,
-            workspaces,
-            declared,
-            test_files,
-        } = self;
-        format!(
-            "{src_places:?}|{sources:?}|{requires_python:?}|{project_name:?}|{workspaces:?}|{declared:?}|{:?}",
-            test_files.settings()
+        Self::format_fields(
+            &self.src_places,
+            &self.sources,
+            &self.requires_python,
+            &self.project_name,
+            &self.workspaces,
+            &self.declared,
+            &self.test_files,
         )
-        .into_bytes()
+    }
+
+    /// Borrowed equivalent of `take` + `key` without cloning `cfg`.
+    fn key_of(cfg: &HekiConfig) -> Vec<u8> {
+        Self::format_fields(
+            &cfg.src_places,
+            &cfg.sources,
+            &cfg.requires_python,
+            &cfg.project_name,
+            &cfg.workspaces,
+            &cfg.declared,
+            &cfg.test_files,
+        )
+    }
+
+    fn format_fields(
+        src_places: &[heki_env::EntryPlace],
+        sources: &heki_env::ConfigSources,
+        requires_python: &Option<heki_env::RequiresPython>,
+        project_name: &Option<String>,
+        workspaces: &[heki_env::WorkspaceMembers],
+        declared: &Option<heki_env::Declared>,
+        test_files: &heki_env::TestFiles,
+    ) -> Vec<u8> {
+        let places = packed::canonical_digest(&src_places).unwrap_or_default();
+        let sources = packed::canonical_digest(sources).unwrap_or_default();
+        let mut out = Vec::with_capacity(128);
+        out.extend_from_slice(&places);
+        out.extend_from_slice(&sources);
+        out.extend_from_slice(
+            format!(
+                "{requires_python:?}|{project_name:?}|{workspaces:?}|{declared:?}|{:?}",
+                test_files.settings()
+            )
+            .as_bytes(),
+        );
+        out
     }
 }
 
 /// The whole configuration as two parts of a key: its keys ([`canonical_config`]) and what the
 /// load read besides them ([`Loaded`]).
 fn config_inputs(cfg: &HekiConfig) -> [Vec<u8>; 2] {
-    let mut keys = cfg.clone();
-    let loaded = Loaded::take(&mut keys);
-    [canonical_config(&keys), loaded.key()]
+    let (canon, loaded) = rayon::join(|| canonical_config(cfg), || Loaded::key_of(cfg));
+    [canon, loaded]
 }
 
 /// The Ratchet baseline a run compares with, as a key holds it: the digest of the bytes the run
@@ -370,30 +391,37 @@ impl Key {
         analysis: &AnalysisArgs,
         selectors: &Selectors,
     ) -> Self {
-        let mut run = blake3::Hasher::new();
-        let parts = run_inputs(
-            project, selection, snapshot, baseline, command, analysis, selectors,
-        );
-        for part in parts {
-            run.update(&(part.len() as u64).to_le_bytes()).update(&part);
-        }
-        let digests: Vec<blake3::Hash> = project
-            .files
-            .par_iter()
-            .map(|f| {
-                let mut file = blake3::Hasher::new();
-                for part in [
-                    f.path.as_os_str().as_encoded_bytes(),
-                    f.rel.as_bytes(),
-                    f.module_name.as_bytes(),
-                    f.source.as_bytes(),
-                ] {
-                    file.update(&(part.len() as u64).to_le_bytes()).update(part);
+        let (run_hash, digests) = rayon::join(
+            || {
+                let mut run = blake3::Hasher::new();
+                let parts = run_inputs(
+                    project, selection, snapshot, baseline, command, analysis, selectors,
+                );
+                for part in parts {
+                    run.update(&(part.len() as u64).to_le_bytes()).update(&part);
                 }
-                file.update(&[u8::from(f.is_package), u8::from(f.root_is_package)]);
-                file.finalize()
-            })
-            .collect();
+                run.finalize()
+            },
+            || -> Vec<blake3::Hash> {
+                project
+                    .files
+                    .par_iter()
+                    .map(|f| {
+                        let mut file = blake3::Hasher::new();
+                        for part in [
+                            f.path.as_os_str().as_encoded_bytes(),
+                            f.rel.as_bytes(),
+                            f.module_name.as_bytes(),
+                            f.source.as_bytes(),
+                        ] {
+                            file.update(&(part.len() as u64).to_le_bytes()).update(part);
+                        }
+                        file.update(&[u8::from(f.is_package), u8::from(f.root_is_package)]);
+                        file.finalize()
+                    })
+                    .collect()
+            },
+        );
         let mut files = blake3::Hasher::new();
         for digest in &digests {
             files.update(digest.as_bytes());
@@ -401,7 +429,7 @@ impl Key {
         files.update(format!("{:?}|{:?}", project.errors, project.unread).as_bytes());
         let paths = project.files.iter().map(|f| f.path.clone());
         Self {
-            run: run.finalize(),
+            run: run_hash,
             files: files.finalize(),
             file_digests: paths.zip(digests).collect(),
         }
@@ -462,27 +490,20 @@ struct Manifest {
     state: Option<String>,
 }
 
-/// What the analysis of one file left that a later run could take instead of analyzing the
-/// file again: what the language server's engine holds of it once it has loaded the project,
-/// and what the check of the file found. Written as compressed MessagePack ([`encode`]). `S` is
-/// the summary and `D` the declarations of pass 1 ([`FileEntryOf`]).
+/// Small metadata and reports of one cached file: decoded without touching declarations, read
+/// logs, or effect summaries.
 #[derive(Serialize, Deserialize)]
-pub(crate) struct FileEntry<'a, S, D> {
+pub(crate) struct EntryMeta<'a> {
+    path: Cow<'a, Path>,
+    module_name: Cow<'a, str>,
+    content_hash: Cow<'a, str>,
     /// The digest [`Key::of`] made of the file, or none for a module heki could not read.
     digest: Option<String>,
     /// Whether the file parsed. One that did not is a module heki knows nothing about, with no
     /// check.
     parsed: bool,
-    /// Its summary with its final facts ([`StoredSummary`]). Its completed declarations are
-    /// the summary's, and the declarations of its module are those of the file that owns the
-    /// module name among the summaries. Pass 1 of them is projected from the completed ones
-    /// (`DeclPasses::new`), as the engine's own edits do.
-    summary: S,
     /// Whether the summary holds what it read of the declarations.
     summary_reads: Reads,
-    /// Pass 1 of the declarations of its module, where it is not the projection of the
-    /// completed ones ([`heki_effect::resolver::DeclPasses::of_passes`]).
-    pass1: Option<D>,
     /// Whether it may patch `builtins`.
     patches_builtins: bool,
     /// The digest of the places other files' reports can show in it
@@ -491,8 +512,12 @@ pub(crate) struct FileEntry<'a, S, D> {
     /// What the help of contract reports can name of its functions
     /// ([`heki_rules::example_digest`]; 0 for none).
     example_digest: u64,
-    /// What its check read of the declarations, when that was recorded.
-    check_reads: Option<Cow<'a, DeclKeys>>,
+    /// Span- and line-insensitive digest of `(ModuleIr, SemanticModel)` for a parsed file.
+    ir_digest: Option<[u8; 32]>,
+    /// Whether this file carries an attribute hook note (`heki_rules::attr_hook_notes`).
+    has_attr_hook: bool,
+    /// Its reports before inline suppressions and heuristic withholding.
+    raw_diags: StoredDiags<'a>,
     /// Its reports after inline suppressions, before the baseline.
     diags: StoredDiags<'a>,
     /// Its heuristic reports of exact rules the selection withholds.
@@ -504,6 +529,139 @@ pub(crate) struct FileEntry<'a, S, D> {
     /// The slots of the allowance entries its check marked
     /// ([`heki_rules::allowance_uses::MarkedBy`]).
     marks: Vec<u32>,
+}
+
+/// Completed and optional pass-1 declarations of one cached file.
+#[derive(Serialize, Deserialize)]
+pub(crate) struct EntryDecls<D> {
+    decls: D,
+    pass1: Option<D>,
+}
+
+/// Declaration read sets of one cached file.
+#[derive(Serialize, Deserialize)]
+pub(crate) struct EntryReads<'a> {
+    decl_reads: Cow<'a, DeclKeys>,
+    check_reads: Option<Cow<'a, DeclKeys>>,
+}
+
+/// What the analysis of one file left, stored inside one content-addressed entry as four
+/// independently compressed sections (`[meta, decls, reads, summary]`).
+pub(crate) struct FileEntry<'a, S, D> {
+    meta: EntryMeta<'a>,
+    decls: EntryDecls<D>,
+    reads: EntryReads<'a>,
+    summary: S,
+}
+
+/// The four LZ4-block slices inside one content-addressed file entry body.
+#[derive(Clone, Copy)]
+struct EntrySections<'a> {
+    meta: &'a [u8],
+    decls: &'a [u8],
+    reads: &'a [u8],
+    summary: &'a [u8],
+}
+
+fn pack_sections(meta: &[u8], decls: &[u8], reads: &[u8], summary: &[u8]) -> Option<Vec<u8>> {
+    let lens = [
+        u32::try_from(meta.len()).ok()?,
+        u32::try_from(decls.len()).ok()?,
+        u32::try_from(reads.len()).ok()?,
+        u32::try_from(summary.len()).ok()?,
+    ];
+    let total = 16 + meta.len() + decls.len() + reads.len() + summary.len();
+    let mut out = Vec::with_capacity(total);
+    for len in lens {
+        out.extend_from_slice(&len.to_le_bytes());
+    }
+    out.extend_from_slice(meta);
+    out.extend_from_slice(decls);
+    out.extend_from_slice(reads);
+    out.extend_from_slice(summary);
+    Some(out)
+}
+
+fn split_sections(body: &[u8]) -> Option<EntrySections<'_>> {
+    let (header, rest) = body.split_first_chunk::<16>()?;
+    let meta_len = u32::from_le_bytes(header[0..4].try_into().ok()?) as usize;
+    let decls_len = u32::from_le_bytes(header[4..8].try_into().ok()?) as usize;
+    let reads_len = u32::from_le_bytes(header[8..12].try_into().ok()?) as usize;
+    let summary_len = u32::from_le_bytes(header[12..16].try_into().ok()?) as usize;
+    let (meta, rest) = rest.split_at_checked(meta_len)?;
+    let (decls, rest) = rest.split_at_checked(decls_len)?;
+    let (reads, summary) = rest.split_at_checked(reads_len)?;
+    (summary.len() == summary_len).then_some(EntrySections {
+        meta,
+        decls,
+        reads,
+        summary,
+    })
+}
+
+fn encode_file_entry(entry: &FileEntryOf<'_>) -> Option<Vec<u8>> {
+    let meta = encode(&entry.meta)?;
+    let decls = encode(&entry.decls)?;
+    let reads = encode(&entry.reads)?;
+    let summary = encode(&entry.summary)?;
+    pack_sections(&meta, &decls, &reads, &summary)
+}
+
+fn decode_file_entry(body: &[u8]) -> Option<FileEntryOf<'static>> {
+    let sections = split_sections(body)?;
+    Some(FileEntry {
+        meta: decode(sections.meta)?,
+        decls: decode(sections.decls)?,
+        reads: decode(sections.reads)?,
+        summary: decode(sections.summary)?,
+    })
+}
+
+fn file_ir_digest(parsed: &heki_rules::project::ParsedFile) -> Option<[u8; 32]> {
+    packed::unplaced_ir_digest(&(&parsed.analysis.ir, &parsed.analysis.semantic))
+}
+
+fn unresolved_site_path(site: &heki_diagnostics::UnresolvedSite) -> &Path {
+    match site {
+        heki_diagnostics::UnresolvedSite::Call(s) => &s.path,
+        heki_diagnostics::UnresolvedSite::Read(s) => &s.path,
+        heki_diagnostics::UnresolvedSite::Write(s) => &s.path,
+    }
+}
+
+/// Inverted map from referenced file path `target` to sorted distinct owner paths `holder` whose
+/// diagnostics mention `target` in `related`, `unresolved_sites`, or `contract_locations`.
+fn diag_holders_of<'a>(
+    diags: impl Iterator<Item = &'a Diagnostic>,
+) -> Vec<(PathBuf, Vec<PathBuf>)> {
+    let mut map: std::collections::BTreeMap<PathBuf, Vec<PathBuf>> =
+        std::collections::BTreeMap::new();
+    for d in diags {
+        let holder = &d.path;
+        for r in &d.related {
+            if r.path != *holder {
+                map.entry(r.path.clone()).or_default().push(holder.clone());
+            }
+        }
+        for s in &d.unresolved_sites {
+            let p = unresolved_site_path(s);
+            if p != holder.as_path() {
+                map.entry(p.to_path_buf()).or_default().push(holder.clone());
+            }
+        }
+        for c in &d.contract_locations {
+            if c.path != *holder {
+                map.entry(c.path.clone()).or_default().push(holder.clone());
+            }
+        }
+    }
+    map.into_iter()
+        .map(|(target, mut holders)| {
+            holders.sort_unstable();
+            holders.dedup();
+            (target, holders)
+        })
+        .collect()
 }
 
 /// What a part of a file's analysis read of the declarations of the project.
@@ -554,22 +712,18 @@ impl<'de> Deserialize<'de> for StoredDiags<'_> {
     }
 }
 
-/// A file's summary as an entry holds it. The final summary of a function that propagation
-/// left as its local one is the local one ([`FileSummary::functions`]), so a local summary is
-/// stored only where it differs from the final one.
+/// The effect-summary section of a cached file (separated from `meta`, `decls`, and `reads`).
+/// The final summary of a function that propagation left as its local one is the local one
+/// ([`FileSummary::functions`]), so a local summary is stored only where it differs from the
+/// final one.
 #[derive(Serialize, Deserialize)]
 pub(crate) struct StoredSummary<'a> {
-    path: Cow<'a, Path>,
-    module_name: Cow<'a, str>,
-    content_hash: Cow<'a, str>,
     functions: Cow<'a, FxHashMap<FuncKey, Arc<EffectSummary>>>,
     /// The local summaries that differ from the final ones, and none for a function with a
     /// final summary and no local one.
     local_functions: Vec<(Cow<'a, FuncKey>, Option<Cow<'a, EffectSummary>>)>,
     call_sites: Cow<'a, [CallSite]>,
     reference_sites: Cow<'a, [CallSite]>,
-    decls: Cow<'a, ModuleDecls>,
-    decl_reads: Cow<'a, DeclKeys>,
     flows: Cow<'a, FxHashMap<FuncKey, FuncFlow>>,
     cache_flows: Cow<'a, FxHashMap<FuncKey, Vec<CacheFlow>>>,
     external_accesses: Cow<'a, FxHashMap<FuncKey, Vec<ExternalAccess>>>,
@@ -581,15 +735,15 @@ impl<'a> StoredSummary<'a> {
     fn of(summary: &'a FileSummary) -> Self {
         // Every field, so that a new one of the summary is stored too.
         let FileSummary {
-            path,
-            module_name,
-            content_hash,
+            path: _,
+            module_name: _,
+            content_hash: _,
             functions,
             local_functions,
             call_sites,
             reference_sites,
-            decls,
-            decl_reads,
+            decls: _,
+            decl_reads: _,
             flows,
             cache_flows,
             external_accesses,
@@ -609,15 +763,10 @@ impl<'a> StoredSummary<'a> {
             .collect();
         local.sort_unstable_by(|a, b| a.0.cmp(&b.0));
         Self {
-            path: Cow::Borrowed(path),
-            module_name: Cow::Borrowed(module_name),
-            content_hash: Cow::Borrowed(content_hash),
             functions: Cow::Borrowed(functions),
             local_functions: local,
             call_sites: Cow::Borrowed(call_sites),
             reference_sites: Cow::Borrowed(reference_sites),
-            decls: Cow::Borrowed(decls),
-            decl_reads: Cow::Borrowed(decl_reads),
             flows: Cow::Borrowed(flows),
             cache_flows: Cow::Borrowed(cache_flows),
             external_accesses: Cow::Borrowed(external_accesses),
@@ -626,8 +775,16 @@ impl<'a> StoredSummary<'a> {
         }
     }
 
-    /// The summary [`Self::of`] stored.
-    fn into_summary(self) -> FileSummary {
+    /// Reassemble the full [`FileSummary`] from this section and the fields stored in `meta`,
+    /// `decls`, and `reads`.
+    fn into_summary(
+        self,
+        path: PathBuf,
+        module_name: String,
+        content_hash: String,
+        decls: ModuleDecls,
+        decl_reads: DeclKeys,
+    ) -> FileSummary {
         let functions = self.functions.into_owned();
         let mut local_functions = functions.clone();
         for (key, local) in self.local_functions {
@@ -639,15 +796,15 @@ impl<'a> StoredSummary<'a> {
             };
         }
         FileSummary {
-            path: self.path.into_owned(),
-            module_name: self.module_name.into_owned(),
-            content_hash: self.content_hash.into_owned(),
+            path,
+            module_name,
+            content_hash,
             functions,
             local_functions,
             call_sites: self.call_sites.into_owned(),
             reference_sites: self.reference_sites.into_owned(),
-            decls: Arc::new(self.decls.into_owned()),
-            decl_reads: self.decl_reads.into_owned(),
+            decls: Arc::new(decls),
+            decl_reads,
             flows: self.flows.into_owned(),
             cache_flows: self.cache_flows.into_owned(),
             external_accesses: self.external_accesses.into_owned(),
@@ -657,28 +814,32 @@ impl<'a> StoredSummary<'a> {
     }
 }
 
-/// `value` as an entry's body: MessagePack with fields and variants named by their positions
-/// ([`packed`]) in an LZ4 frame. The module and class names repeat within an entry. The encoding
-/// goes into the frame as it is made, a buffer at a time, so only the compressed body is held
-/// whole.
+/// `value` as a compressed section or state body: positional MessagePack ([`packed`]) in an
+/// LZ4 block with prepended uncompressed length.
 fn encode(value: &impl Serialize) -> Option<Vec<u8>> {
-    use lz4_flex::frame::{BlockMode, BlockSize, FrameEncoder, FrameInfo};
-    // Each block refers back to the one before it, as one block over the whole body would.
-    let info = (FrameInfo::new().block_size(BlockSize::Max64KB)).block_mode(BlockMode::Linked);
-    let frame = FrameEncoder::with_frame_info(info, Vec::new());
-    let buffered = std::io::BufWriter::with_capacity(1 << 16, frame);
-    let frame = packed::write(buffered, value).ok()?.into_inner().ok()?;
-    frame.finish().ok()
+    let raw = packed::write(Vec::new(), value).ok()?;
+    Some(lz4_flex::block::compress_prepend_size(&raw))
 }
 
 /// The value [`encode`] wrote into `body`.
 fn decode<T: DeserializeOwned>(body: &[u8]) -> Option<T> {
-    rmp_serde::from_read(lz4_flex::frame::FrameDecoder::new(body)).ok()
+    let raw = lz4_flex::block::decompress_size_prepended(body).ok()?;
+    rmp_serde::from_slice(&raw).ok()
+}
+
+/// Deferred span remap applied lazily when an untouched file's `summary` section (written at an
+/// older `epoch`) is decoded by a later warm run.
+#[derive(Clone, Serialize, Deserialize)]
+pub(crate) struct PendingRemap {
+    epoch: u64,
+    path: PathBuf,
+    module_name: String,
+    map: SpanMap,
 }
 
 /// What the analysis of a project left besides its files' entries.
 #[derive(Serialize, Deserialize)]
-pub(crate) struct RunState<'a> {
+pub(crate) struct RunState<'a, I: Clone + 'a = StoredDeclPasses> {
     /// The entry of each file of the index, in path order.
     files: Vec<FileAt>,
     /// The reports of the rules judged over the whole index, by rule and file
@@ -693,12 +854,22 @@ pub(crate) struct RunState<'a> {
     /// What the analysis read of the Python environment: a later run takes the state only
     /// while every path holds what it held.
     library: EnvironmentReads,
+    /// Monotonic counter incremented on each non-identity deferred span remap.
+    epoch: u64,
+    /// Remaps whose spans have not yet been folded into every older `FileAt::epoch`.
+    pending_remaps: Vec<PendingRemap>,
+    /// Precomputed derived indexes for both declaration passes (`DeclPasses`).
+    decl_indexes: Option<Cow<'a, I>>,
+    /// Inverted index from target path to other files whose diagnostics reference it.
+    diag_holders: Vec<(PathBuf, Vec<PathBuf>)>,
 }
 
-#[derive(Serialize, Deserialize)]
+#[derive(Clone, Serialize, Deserialize)]
 struct FileAt {
     path: PathBuf,
+    module_name: String,
     entry: String,
+    epoch: u64,
     glance: Glance,
 }
 
@@ -751,21 +922,37 @@ type FileEntryOf<'a> = FileEntry<'a, StoredSummary<'a>, Cow<'a, ModuleDecls>>;
 /// What a run analyzing a project keeps of its analysis besides its result: an entry per file
 /// of the index, and the state of the run.
 pub(crate) struct Captured<'a> {
-    files: Vec<(PathBuf, Glance, Kept<'a>)>,
+    files: Vec<CapturedFile<'a>>,
     state: RunState<'a>,
 }
 
-/// The entry of one file a run keeps: one to write, or one an earlier run wrote, by name.
+struct CapturedFile<'a> {
+    path: PathBuf,
+    module_name: String,
+    epoch: u64,
+    glance: Glance,
+    entry: Kept<'a>,
+}
+
+/// The entry of one file a run keeps: one to encode and write, a pre-packed sectioned body to
+/// write, or one an earlier run wrote, by name.
 enum Kept<'a> {
     New(Box<FileEntryOf<'a>>),
+    Raw(Vec<u8>),
     Written(String),
 }
 
 impl<'a> Captured<'a> {
-    /// What `indexed` keeps ([`Indexed::build_kept`]), with what its run `found` and the file
-    /// digests of `key`. None for an index built otherwise, whose judgments failed, or with an
-    /// allowance marked in no judgment.
-    pub(crate) fn of(indexed: &'a Indexed, found: &'a Findings, key: &Key) -> Option<Self> {
+    /// What `indexed` keeps ([`Indexed::build_kept`]), with what its run `found`, the raw
+    /// diagnostics `raw_diags` before inline suppressions, and the file digests of `key`. None
+    /// for an index built otherwise, whose judgments failed, or with an allowance marked in no
+    /// judgment.
+    pub(crate) fn of(
+        indexed: &'a Indexed,
+        found: &'a Findings,
+        raw_diags: &'a [Diagnostic],
+        key: &Key,
+    ) -> Option<Self> {
         let kept = indexed.kept.as_ref()?;
         let shared = kept.shared.reports_by_file()?;
         // Marks made in no judgment belong to no file, so the run keeps no state.
@@ -787,24 +974,34 @@ impl<'a> Captured<'a> {
             }
             out
         };
-        let (mut diags, mut withheld) = (by_file(&found.diags), by_file(&found.withheld));
+        let (mut raw_by_file, mut diags, mut withheld) = (
+            by_file(raw_diags),
+            by_file(&found.diags),
+            by_file(&found.withheld),
+        );
         let pass1: FxHashMap<&str, &ModuleDecls> = (kept.pass1.iter())
             .map(|(name, decls)| (name.as_str(), &**decls))
             .collect();
+        let hook_paths: FxHashSet<PathBuf> = heki_rules::attr_hook_notes(&indexed.index)
+            .into_iter()
+            .map(|n| n.path)
+            .collect();
         let mut paths: Vec<&PathBuf> = indexed.index.files.keys().collect();
         paths.sort_unstable();
-        // The shown places of each parsed file, and the digest of pass 1 of its module: the one
-        // kept apart, or the projection of its completed declarations.
-        let digested: FxHashMap<&Path, (Option<u64>, u64)> = (paths.par_iter())
+        // The shown places, pass-1 structure digest, and unplaced IR digest of each file.
+        type FileDigests = (Option<u64>, u64, Option<[u8; 32]>);
+        let digested: FxHashMap<&Path, FileDigests> = (paths.par_iter())
             .map(|path| {
                 let summary = &indexed.index.files[*path];
-                let places = (parsed.get(path.as_path()))
-                    .map(|f| heki_lsp::engine::shown_places_digest(summary, &f.source));
+                let file = parsed.get(path.as_path());
+                let places =
+                    file.map(|f| heki_lsp::engine::shown_places_digest(summary, &f.source));
                 let structure = match pass1.get(summary.module_name.as_str()) {
                     Some(decls) => structure_digest(decls),
                     None => structure_digest(&summary.decls.structural()),
                 };
-                (path.as_path(), (places, structure))
+                let ir_digest = file.and_then(|f| file_ir_digest(f));
+                (path.as_path(), (places, structure, ir_digest))
             })
             .collect();
         let readers = readers_of(&indexed.index);
@@ -819,39 +1016,65 @@ impl<'a> Captured<'a> {
                 let take = |diags: &mut FxHashMap<&Path, Vec<&'a Diagnostic>>| {
                     StoredDiags::Borrowed(diags.remove(path.as_path()).unwrap_or_default())
                 };
+                let digest = digests.get(path.as_path()).map(|d| d.to_hex().to_string());
+                let (shown_places, structure, ir_digest) = digested[path.as_path()];
                 let entry = FileEntry {
-                    digest: digests.get(path.as_path()).map(|d| d.to_hex().to_string()),
-                    parsed: file.is_some(),
+                    meta: EntryMeta {
+                        path: Cow::Borrowed(summary.path.as_path()),
+                        module_name: Cow::Borrowed(summary.module_name.as_str()),
+                        content_hash: Cow::Borrowed(summary.content_hash.as_str()),
+                        digest: digest.clone(),
+                        parsed: file.is_some(),
+                        // A kept run records what its summaries read, as the engine's load does.
+                        summary_reads: Reads::Recorded,
+                        patches_builtins: file.is_some_and(|f| f.patches_builtins()),
+                        shown_places,
+                        example_digest: examples.get(path.as_path()).copied().unwrap_or(0),
+                        ir_digest,
+                        has_attr_hook: hook_paths.contains(path.as_path()),
+                        raw_diags: take(&mut raw_by_file),
+                        diags: take(&mut diags),
+                        withheld: take(&mut withheld),
+                        functions: file.map_or(0, |f| f.analysis.ir.functions.len()),
+                        imported: (file.into_iter())
+                            .flat_map(|f| heki_rules::project::imported_modules(f))
+                            .collect(),
+                        marks: marked.files.remove(path).unwrap_or_default(),
+                    },
+                    decls: EntryDecls {
+                        decls: Cow::Borrowed(&*summary.decls),
+                        pass1: (pass1.get(summary.module_name.as_str())).map(|d| Cow::Borrowed(*d)),
+                    },
+                    reads: EntryReads {
+                        decl_reads: Cow::Borrowed(&summary.decl_reads),
+                        check_reads: None,
+                    },
                     summary: StoredSummary::of(summary),
-                    // A kept run records what its summaries read, as the engine's load does.
-                    summary_reads: Reads::Recorded,
-                    pass1: (pass1.get(summary.module_name.as_str())).map(|d| Cow::Borrowed(*d)),
-                    patches_builtins: file.is_some_and(|f| f.patches_builtins()),
-                    shown_places: digested[path.as_path()].0,
-                    example_digest: examples.get(path.as_path()).copied().unwrap_or(0),
-                    check_reads: None,
-                    diags: take(&mut diags),
-                    withheld: take(&mut withheld),
-                    functions: file.map_or(0, |f| f.analysis.ir.functions.len()),
-                    imported: (file.into_iter())
-                        .flat_map(|f| heki_rules::project::imported_modules(f))
-                        .collect(),
-                    marks: marked.files.remove(path).unwrap_or_default(),
                 };
                 let glance = Glance {
-                    digest: entry.digest.clone(),
-                    structure: digested[path.as_path()].1,
+                    digest,
+                    structure,
                     readers: readers
                         .get(summary.module_name.as_str())
                         .copied()
                         .unwrap_or(0),
                 };
-                (path.clone(), glance, Kept::New(Box::new(entry)))
+                CapturedFile {
+                    path: path.clone(),
+                    module_name: summary.module_name.clone(),
+                    epoch: 0,
+                    glance,
+                    entry: Kept::New(Box::new(entry)),
+                }
             })
             .collect();
         // A report in no file of the index has no entry to hold it: the run keeps no state,
         // and a later run analyzes the whole project.
-        (diags.is_empty() && withheld.is_empty()).then_some(())?;
+        (diags.is_empty() && withheld.is_empty() && raw_by_file.is_empty()).then_some(())?;
+        let shared_iter = shared
+            .iter()
+            .flat_map(|lists| lists.iter().flat_map(|(_, reports)| reports.iter()));
+        let diag_holders = diag_holders_of(raw_diags.iter().chain(shared_iter));
         let shared = (shared.into_iter())
             .map(|lists| {
                 (lists.into_iter())
@@ -868,6 +1091,10 @@ impl<'a> Captured<'a> {
             shared_marks: marked.shared,
             unmatched: found.unmatched_entries.as_deref().map(Cow::Borrowed),
             library: library_reads(indexed.project.env.kb.environment.as_deref()),
+            epoch: 0,
+            pending_remaps: Vec::new(),
+            decl_indexes: kept.decl_indexes.as_ref().map(Cow::Borrowed),
+            diag_holders,
         };
         Some(Self { files, state })
     }
@@ -883,26 +1110,39 @@ impl<'a> Captured<'a> {
         // The largest entries first, so that none of them starts last: one file can take as long
         // to encode as many others.
         let mut files = self.files;
-        files.sort_by_cached_key(|(_, _, entry)| {
-            std::cmp::Reverse(match entry {
+        files.sort_by_cached_key(|f| {
+            std::cmp::Reverse(match &f.entry {
                 Kept::New(entry) => entry.summary.functions.len() + entry.summary.call_sites.len(),
+                Kept::Raw(body) => body.len() / 64,
                 Kept::Written(_) => 0,
             })
         });
         let named: Option<Vec<FileAt>> = (files.into_par_iter())
-            .map(|(path, glance, entry)| {
-                let entry = match entry {
-                    Kept::New(entry) => entry,
+            .map(|file| {
+                let CapturedFile {
+                    path,
+                    module_name,
+                    epoch,
+                    glance,
+                    entry,
+                } = file;
+                let body = match entry {
+                    Kept::New(entry) => {
+                        let body = encode_file_entry(&entry)?;
+                        drop(entry);
+                        body
+                    }
+                    Kept::Raw(body) => body,
                     Kept::Written(name) => {
                         return Some(FileAt {
                             path,
+                            module_name,
                             entry: name,
+                            epoch,
                             glance,
                         });
                     }
                 };
-                let body = encode(&entry)?;
-                drop(entry);
                 let len = body.len() as u64;
                 if total.fetch_add(len, Ordering::Relaxed) + len > max_bytes {
                     return None;
@@ -913,7 +1153,9 @@ impl<'a> Captured<'a> {
                 }
                 Some(FileAt {
                     path,
+                    module_name,
                     entry: name,
+                    epoch,
                     glance,
                 })
             })
@@ -1417,18 +1659,23 @@ mod tests {
         tracer.trace_simple_type::<Manifest>().unwrap();
         tracer.trace_simple_type::<Pack<Findings>>().unwrap();
         // A summary cannot be traced here: a test of a summary's facts is stored untagged
-        // (`deserialize_any`), and its declarations, as those of pass 1, hold enums of private
-        // modules. The entry is traced around them, and the run key, which holds the
-        // executable, keeps them from being read by another build.
-        #[derive(Deserialize)]
-        struct UntracedSummary;
+        // (`deserialize_any`), and its declarations, as those of pass 1 and derived declaration
+        // indexes, hold enums of private modules. Each entry section is traced around them, and
+        // the run key, which holds the executable, keeps them from being read by another build.
         #[derive(Deserialize)]
         struct UntracedDecls;
+        #[derive(Clone, Deserialize)]
+        struct UntracedDeclIndexes;
+        tracer.trace_simple_type::<EntryMeta<'_>>().unwrap();
         tracer
-            .trace_simple_type::<FileEntry<'_, UntracedSummary, UntracedDecls>>()
+            .trace_simple_type::<EntryDecls<UntracedDecls>>()
             .unwrap();
+        tracer.trace_simple_type::<EntryReads<'_>>().unwrap();
         tracer.trace_simple_type::<Reads>().unwrap();
-        tracer.trace_simple_type::<RunState<'_>>().unwrap();
+        tracer.trace_simple_type::<PendingRemap>().unwrap();
+        tracer
+            .trace_simple_type::<RunState<'_, UntracedDeclIndexes>>()
+            .unwrap();
         // `Pack` is traced with one result: the generic container has one layout.
         tracer.trace_simple_type::<Printed>().unwrap();
         // Each enum the types hold is traced on its own, so that every variant is: an enum
@@ -2120,7 +2367,14 @@ def run(points: list[Point], *args: int, **kwargs: str) -> dict[str, int]:
             .map(|summary| {
                 let body = encode(&StoredSummary::of(summary)).unwrap();
                 let read: StoredSummary<'_> = decode(&body).unwrap();
-                (&summary.path, read.into_summary() == *summary)
+                let rebuilt = read.into_summary(
+                    summary.path.clone(),
+                    summary.module_name.clone(),
+                    summary.content_hash.clone(),
+                    (*summary.decls).clone(),
+                    summary.decl_reads.clone(),
+                );
+                (&summary.path, rebuilt == *summary)
             })
             .collect();
         let every: Vec<(&PathBuf, bool)> = files.map(|summary| (&summary.path, true)).collect();
@@ -2172,20 +2426,34 @@ def run(points: list[Point], *args: int, **kwargs: str) -> dict[str, int]:
         let summaries = [summary("pkg/a.py"), summary("pkg/bb.py")];
         fn entry(summary: &FileSummary) -> FileEntryOf<'_> {
             FileEntry {
-                digest: None,
-                parsed: true,
+                meta: EntryMeta {
+                    path: Cow::Borrowed(summary.path.as_path()),
+                    module_name: Cow::Borrowed(summary.module_name.as_str()),
+                    content_hash: Cow::Borrowed(summary.content_hash.as_str()),
+                    digest: None,
+                    parsed: true,
+                    summary_reads: Reads::Unknown,
+                    patches_builtins: false,
+                    shown_places: Some(7),
+                    example_digest: 0,
+                    ir_digest: None,
+                    has_attr_hook: false,
+                    raw_diags: StoredDiags::Borrowed(Vec::new()),
+                    diags: StoredDiags::Borrowed(Vec::new()),
+                    withheld: StoredDiags::Owned(Vec::new()),
+                    functions: 3,
+                    imported: Vec::new(),
+                    marks: vec![1],
+                },
+                decls: EntryDecls {
+                    decls: Cow::Borrowed(&*summary.decls),
+                    pass1: None,
+                },
+                reads: EntryReads {
+                    decl_reads: Cow::Borrowed(&summary.decl_reads),
+                    check_reads: None,
+                },
                 summary: StoredSummary::of(summary),
-                summary_reads: Reads::Unknown,
-                pass1: None,
-                patches_builtins: false,
-                shown_places: Some(7),
-                example_digest: 0,
-                check_reads: None,
-                diags: StoredDiags::Borrowed(Vec::new()),
-                withheld: StoredDiags::Owned(Vec::new()),
-                functions: 3,
-                imported: Vec::new(),
-                marks: vec![1],
             }
         }
         let stored = StoredSummary::of(&summaries[0]);
@@ -2194,18 +2462,25 @@ def run(points: list[Point], *args: int, **kwargs: str) -> dict[str, int]:
             3,
             "the same local summary is not stored"
         );
-        let body = encode(&entry(&summaries[0])).unwrap();
-        let read: FileEntryOf<'_> = decode(&body).unwrap();
-        assert_eq!(read.summary_reads, Reads::Unknown);
-        assert!(read.summary.into_summary() == summaries[0]);
+        let body = encode_file_entry(&entry(&summaries[0])).unwrap();
+        let read = decode_file_entry(&body).unwrap();
+        assert_eq!(read.meta.summary_reads, Reads::Unknown);
+        let rebuilt = read.summary.into_summary(
+            read.meta.path.into_owned(),
+            read.meta.module_name.into_owned(),
+            read.meta.content_hash.into_owned(),
+            read.decls.decls.into_owned(),
+            read.reads.decl_reads.into_owned(),
+        );
+        assert!(rebuilt == summaries[0]);
         let captured = || Captured {
             files: (summaries.iter())
-                .map(|s| {
-                    (
-                        s.path.clone(),
-                        Glance::default(),
-                        Kept::New(Box::new(entry(s))),
-                    )
+                .map(|s| CapturedFile {
+                    path: s.path.clone(),
+                    module_name: s.module_name.clone(),
+                    epoch: 0,
+                    glance: Glance::default(),
+                    entry: Kept::New(Box::new(entry(s))),
                 })
                 .collect(),
             state: RunState {
@@ -2214,9 +2489,15 @@ def run(points: list[Point], *args: int, **kwargs: str) -> dict[str, int]:
                 shared_marks: Vec::new(),
                 unmatched: None,
                 library: EnvironmentReads::default(),
+                epoch: 0,
+                pending_remaps: Vec::new(),
+                decl_indexes: None,
+                diag_holders: Vec::new(),
             },
         };
-        let bodies = summaries.each_ref().map(|s| encode(&entry(s)).unwrap());
+        let bodies = summaries
+            .each_ref()
+            .map(|s| encode_file_entry(&entry(s)).unwrap());
         let names = bodies
             .each_ref()
             .map(|b| blake3::hash(b).to_hex().to_string());

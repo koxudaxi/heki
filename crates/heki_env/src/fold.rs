@@ -70,7 +70,7 @@ impl fmt::Display for EntryPlace {
 /// Where a contract table or an entry of one is defined ([`EntryPlace`]), with the file as the
 /// configuration was read (a path `source` or `entry-sources` names joined to the project root)
 /// and the byte column (1 for a named place), as reports point at it.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct DefinedAt {
     pub path: PathBuf,
     pub column: u32,
@@ -78,7 +78,7 @@ pub struct DefinedAt {
 }
 
 /// Where a contract table and the entries of its lists are defined.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 struct ContractPlaces {
     table: DefinedAt,
     /// By key, each entry with its place, in list order.
@@ -86,7 +86,7 @@ struct ContractPlaces {
 }
 
 /// A group of `[groups]` that no contract uses.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct UnusedGroup {
     pub name: String,
     /// Where it is defined, as [`EntryPlace::file`] and [`EntryPlace::line`] name a place.
@@ -96,7 +96,7 @@ pub struct UnusedGroup {
 
 /// What the fold read besides the main configuration file, and where the entries it wrote into
 /// the contracts come from.
-#[derive(Debug, Clone, Default, PartialEq, Eq)]
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize)]
 pub struct ConfigSources {
     /// The files `include` lists, in their order.
     pub included: Vec<PathBuf>,
