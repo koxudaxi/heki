@@ -231,6 +231,15 @@ impl UnresolvedSite {
         }
     }
 
+    /// The file of the site and its span there.
+    fn place_mut(&mut self) -> (&Path, &mut Span) {
+        match self {
+            Self::Call(c) => (&c.path, &mut c.span),
+            Self::Read(r) => (&r.path, &mut r.span),
+            Self::Write(w) => (&w.path, &mut w.span),
+        }
+    }
+
     /// Renders the line and column of the site from `sources`.
     fn render(&mut self, sources: &dyn Sources) {
         let (path, line, column, span) = match self {
@@ -570,6 +579,47 @@ impl Diagnostic {
         for edit in self.fix.iter_mut().flatten() {
             edit.replacement.render(sources);
         }
+    }
+
+    /// Moves the places the report holds in the file at `path` to where `to` puts them: its own
+    /// and its fix's spans when it is in that file, those of its related locations, unresolved
+    /// sites, and fold key, and the places its texts name (which [`Self::render`] then renders
+    /// again, with its lines and columns). None when `to` gives no place for one.
+    pub fn relocate(&mut self, path: &Path, to: &dyn Fn(Span) -> Option<Span>) -> Option<()> {
+        let at = |file: &Path, span: &mut Span| {
+            if file == path {
+                *span = to(*span)?;
+            }
+            Some(())
+        };
+        at(&self.path, &mut self.span)?;
+        for edit in self.fix.iter_mut().flatten() {
+            at(&self.path, &mut edit.span)?;
+            edit.replacement.relocate(path, to)?;
+        }
+        let open_at = (self.open_records.iter_mut()).filter_map(|r| match r {
+            OpenRecord::Premise(p) => p.at.as_mut(),
+            OpenRecord::Condition(c) => c.at.as_mut(),
+        });
+        for r in self.related.iter_mut().chain(open_at) {
+            at(&r.path, &mut r.span)?;
+            r.message.relocate(path, to)?;
+        }
+        for s in &mut self.unresolved_sites {
+            let (file, span) = s.place_mut();
+            at(file, span)?;
+        }
+        for p in self.fold_key.iter_mut().flat_map(|k| &mut k.places) {
+            at(&p.path, &mut p.span)?;
+        }
+        let texts = [&mut self.help, &mut self.evidence, &mut self.blocker];
+        for text in [&mut self.target, &mut self.message]
+            .into_iter()
+            .chain(texts.into_iter().flatten())
+        {
+            text.relocate(path, to)?;
+        }
+        Some(())
     }
 
     /// Whether the report makes a run fail (exit code 1) when `fail_on` is the least severity
@@ -3662,5 +3712,125 @@ mod tests {
             s["runs"][0]["results"][0].get("properties").is_none(),
             "{s}"
         );
+    }
+
+    #[test]
+    fn a_relocated_report_moves_its_places_in_the_file_only() {
+        use heki_ast::text::{OneFile, Piece};
+        use heki_ast::{LineIndex, text};
+        let (a, b) = (Path::new("src/a.py"), Path::new("src/b.py"));
+        let at = |path: &Path, start: u32| {
+            Place::new(
+                path,
+                Span {
+                    start,
+                    end: start + 1,
+                },
+            )
+        };
+        let line = |path: &Path, start: u32| text!["line ", Piece::Line(at(path, start))];
+        let located = |path: &Path, start: u32| RelatedLocation {
+            path: path.into(),
+            line: 0,
+            column: 0,
+            span: at(path, start).span,
+            message: line(path, start),
+        };
+        let unresolved = |start: u32| {
+            let span = at(a, start).span;
+            let (path, function, attribute) = (a.into(), "m.f".to_owned(), None);
+            let kind = "direct_attr".to_owned();
+            vec![
+                UnresolvedSite::Call(UnresolvedCall {
+                    path: a.into(),
+                    line: 0,
+                    column: 0,
+                    function: function.clone(),
+                    callee: None,
+                    reason: "callable-value".into(),
+                    parameter: None,
+                    span,
+                }),
+                UnresolvedSite::Read(UnresolvedRead {
+                    path: a.into(),
+                    line: 0,
+                    column: 0,
+                    function: function.clone(),
+                    attribute: attribute.clone(),
+                    kind: kind.clone(),
+                    access: ReadAccess::Read,
+                    span,
+                }),
+                UnresolvedSite::Write(UnresolvedWrite {
+                    path,
+                    line: 0,
+                    column: 0,
+                    function,
+                    attribute,
+                    kind,
+                    span,
+                }),
+            ]
+        };
+        // Every place of the report at `start` in `a` and at 30 in `b`.
+        let report = |start: u32| Diagnostic {
+            span: at(a, start).span,
+            target: line(a, start),
+            message: line(b, 30),
+            help: Some(line(a, start)),
+            evidence: Some(line(a, start)),
+            blocker: Some(line(a, start)),
+            related: vec![located(a, start), located(b, 30)],
+            fix: Some(vec![TextEdit {
+                span: at(a, start).span,
+                replacement: text![Piece::Excerpt(at(a, start))],
+            }]),
+            unresolved_sites: unresolved(start),
+            fold_key: Some(FoldKey {
+                text: "call".into(),
+                places: vec![at(a, start), at(b, 30)],
+            }),
+            open_records: vec![
+                OpenRecord::Premise(OpenPremise {
+                    premise: "callee",
+                    cause: "unknown",
+                    at: Some(located(a, start)),
+                    detail: None,
+                }),
+                OpenRecord::Condition(OpenCondition {
+                    axis: Axis::Profitability,
+                    condition: "loop",
+                    cause: "unknown",
+                    at: Some(located(a, start)),
+                    detail: None,
+                }),
+            ],
+            ..diag(0, "EFF101", "")
+        };
+        // An edit put three bytes before offset 10 of `a`, and nothing at 99.
+        let to = |s: Span| match s.start {
+            99 => None,
+            10.. => Some(Span {
+                start: s.start + 3,
+                end: s.end + 3,
+            }),
+            _ => Some(s),
+        };
+        let mut moved = report(10);
+        assert_eq!(moved.relocate(a, &to), Some(()));
+        assert_eq!(moved, report(13));
+        // A place before the edit keeps its rendering.
+        let source = "x = 1\n";
+        let lines = LineIndex::from_source(source);
+        let mut kept = report(2);
+        kept.render(&OneFile {
+            path: a,
+            text: source,
+            lines: &lines,
+        });
+        assert_eq!(kept.relocate(a, &to), Some(()));
+        assert_eq!(kept.target.as_str(), "line 1");
+        let mut unplaced = report(99);
+        assert_eq!(unplaced.relocate(a, &to), None);
     }
 }

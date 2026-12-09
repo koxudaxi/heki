@@ -7,7 +7,7 @@
 
 use heki_env::SuppressionTool;
 use std::borrow::Cow;
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::sync::LazyLock;
 
 /// The tables of `tool_codes.tsv`, indexed.
@@ -18,6 +18,8 @@ struct Tables {
     pylint_checkers: HashMap<&'static str, Vec<&'static str>>,
     /// The id of every pylint message, in order.
     pylint_ids: Vec<&'static str>,
+    /// The ids of the pylint messages about lines (`MessageDefinition.scope` of pylint 4.1.5).
+    pylint_line_messages: HashSet<&'static str>,
     /// The id of each bandit test, by its name.
     bandit_tests: HashMap<&'static str, &'static str>,
 }
@@ -27,15 +29,19 @@ static TABLES: LazyLock<Tables> = LazyLock::new(|| {
         pylint_names: HashMap::new(),
         pylint_checkers: HashMap::new(),
         pylint_ids: Vec::new(),
+        pylint_line_messages: HashSet::new(),
         bandit_tests: HashMap::new(),
     };
     for row in include_str!("tool_codes.tsv").lines() {
         let fields: Vec<&'static str> = row.split('\t').collect();
-        if let ["pylint", id, symbol, checker] = fields[..] {
+        if let ["pylint", id, symbol, checker, scope] = fields[..] {
             tables.pylint_names.entry(id).or_default().push(id);
             tables.pylint_names.entry(symbol).or_default().push(id);
             tables.pylint_checkers.entry(checker).or_default().push(id);
             tables.pylint_ids.push(id);
+            if scope == "line" {
+                tables.pylint_line_messages.insert(id);
+            }
         } else if let ["pylint-old", id, symbol, new] = fields[..] {
             tables.pylint_names.entry(id).or_default().push(new);
             tables.pylint_names.entry(symbol).or_default().push(new);
@@ -78,6 +84,14 @@ fn pylint_messages(name: &str) -> Option<Vec<&'static str>> {
     ids.sort_unstable();
     ids.dedup();
     Some(ids)
+}
+
+/// Whether `key`, a key of a pylint name ([`tool_code_keys`]), is a message pylint reports on a
+/// line rather than on a node of the syntax tree: a `disable` of it on a line of its own reaches
+/// the rest of the statement holding the comment, not only the rest of the block. A name heki
+/// does not know (a plugin's message) is taken for one about a node, whose reach is the shorter.
+pub(crate) fn is_pylint_line_message(key: &str) -> bool {
+    TABLES.pylint_line_messages.contains(key)
 }
 
 /// Whether bandit takes `word` of a `# nosec` comment for a test, comparing as it does, with case:

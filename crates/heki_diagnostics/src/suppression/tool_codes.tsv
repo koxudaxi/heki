@@ -1,447 +1,447 @@
-pylint	C0103	invalid-name	basic
-pylint	C0104	disallowed-name	basic
-pylint	C0105	typevar-name-incorrect-variance	basic
-pylint	C0112	empty-docstring	basic
-pylint	C0114	missing-module-docstring	basic
-pylint	C0115	missing-class-docstring	basic
-pylint	C0116	missing-function-docstring	basic
-pylint	C0117	unnecessary-negation	refactoring
-pylint	C0121	singleton-comparison	basic
-pylint	C0123	unidiomatic-typecheck	basic
-pylint	C0131	typevar-double-variance	basic
-pylint	C0132	typevar-name-mismatch	basic
-pylint	C0198	bad-docstring-quotes	docstyle
-pylint	C0199	docstring-first-line-empty	docstyle
-pylint	C0200	consider-using-enumerate	refactoring
-pylint	C0201	consider-iterating-dictionary	refactoring
-pylint	C0202	bad-classmethod-argument	classes
-pylint	C0203	bad-mcs-method-argument	classes
-pylint	C0204	bad-mcs-classmethod-argument	classes
-pylint	C0205	single-string-used-for-slots	classes
-pylint	C0206	consider-using-dict-items	refactoring
-pylint	C0207	use-maxsplit-arg	refactoring
-pylint	C0208	use-sequence-for-iteration	refactoring
-pylint	C0209	consider-using-f-string	refactoring
-pylint	C0301	line-too-long	format
-pylint	C0302	too-many-lines	format
-pylint	C0303	trailing-whitespace	format
-pylint	C0304	missing-final-newline	format
-pylint	C0305	trailing-newlines	format
-pylint	C0321	multiple-statements	format
-pylint	C0325	superfluous-parens	format
-pylint	C0327	mixed-line-endings	format
-pylint	C0328	unexpected-line-ending-format	format
-pylint	C0401	wrong-spelling-in-comment	spelling
-pylint	C0402	wrong-spelling-in-docstring	spelling
-pylint	C0403	invalid-characters-in-docstring	spelling
-pylint	C0410	multiple-imports	imports
-pylint	C0411	wrong-import-order	imports
-pylint	C0412	ungrouped-imports	imports
-pylint	C0413	wrong-import-position	imports
-pylint	C0414	useless-import-alias	imports
-pylint	C0415	import-outside-toplevel	imports
-pylint	C0501	consider-using-any-or-all	consider-using-any-or-all
-pylint	C1802	use-implicit-booleaness-not-len	refactoring
-pylint	C1803	use-implicit-booleaness-not-comparison	refactoring
-pylint	C1804	use-implicit-booleaness-not-comparison-to-string	refactoring
-pylint	C1805	use-implicit-booleaness-not-comparison-to-zero	refactoring
-pylint	C2201	misplaced-comparison-constant	comparison-placement
-pylint	C2401	non-ascii-name	nonascii-checker
-pylint	C2403	non-ascii-module-import	nonascii-checker
-pylint	C2503	bad-file-encoding	unicode_checker
-pylint	C2701	import-private-name	import-private-name
-pylint	C2801	unnecessary-dunder-call	unnecessary-dunder-call
-pylint	C3001	unnecessary-lambda-assignment	lambda-expressions
-pylint	C3002	unnecessary-direct-lambda-call	lambda-expressions
-pylint	C3401	dict-init-mutate	dict-init-mutate
-pylint	E0001	syntax-error	main
-pylint	E0011	unrecognized-inline-option	main
-pylint	E0013	bad-plugin-value	main
-pylint	E0014	bad-configuration-section	main
-pylint	E0015	unrecognized-option	main
-pylint	E0100	init-is-generator	basic
-pylint	E0101	return-in-init	basic
-pylint	E0102	function-redefined	basic
-pylint	E0103	not-in-loop	basic
-pylint	E0104	return-outside-function	basic
-pylint	E0105	yield-outside-function	basic
-pylint	E0106	return-arg-in-generator	basic
-pylint	E0107	nonexistent-operator	basic
-pylint	E0108	duplicate-argument-name	basic
-pylint	E0110	abstract-class-instantiated	basic
-pylint	E0111	bad-reversed-sequence	basic
-pylint	E0112	too-many-star-expressions	basic
-pylint	E0113	invalid-star-assignment-target	basic
-pylint	E0114	star-needs-assignment-target	basic
-pylint	E0115	nonlocal-and-global	basic
-pylint	E0117	nonlocal-without-binding	basic
-pylint	E0118	used-prior-global-declaration	basic
-pylint	E0119	misplaced-format-function	basic
-pylint	E0202	method-hidden	classes
-pylint	E0203	access-member-before-definition	classes
-pylint	E0211	no-method-argument	classes
-pylint	E0213	no-self-argument	classes
-pylint	E0236	invalid-slots-object	classes
-pylint	E0237	assigning-non-slot	classes
-pylint	E0238	invalid-slots	classes
-pylint	E0239	inherit-non-class	classes
-pylint	E0240	inconsistent-mro	classes
-pylint	E0241	duplicate-bases	classes
-pylint	E0242	class-variable-slots-conflict	classes
-pylint	E0243	invalid-class-object	classes
-pylint	E0244	invalid-enum-extension	classes
-pylint	E0245	declare-non-slot	classes
-pylint	E0301	non-iterator-returned	classes
-pylint	E0302	unexpected-special-method-signature	classes
-pylint	E0303	invalid-length-returned	classes
-pylint	E0304	invalid-bool-returned	classes
-pylint	E0305	invalid-index-returned	classes
-pylint	E0306	invalid-repr-returned	classes
-pylint	E0307	invalid-str-returned	classes
-pylint	E0308	invalid-bytes-returned	classes
-pylint	E0309	invalid-hash-returned	classes
-pylint	E0310	invalid-length-hint-returned	classes
-pylint	E0311	invalid-format-returned	classes
-pylint	E0312	invalid-getnewargs-returned	classes
-pylint	E0313	invalid-getnewargs-ex-returned	classes
-pylint	E0401	import-error	imports
-pylint	E0402	relative-beyond-top-level	imports
-pylint	E0601	used-before-assignment	variables
-pylint	E0602	undefined-variable	variables
-pylint	E0603	undefined-all-variable	variables
-pylint	E0604	invalid-all-object	variables
-pylint	E0605	invalid-all-format	variables
-pylint	E0606	possibly-used-before-assignment	variables
-pylint	E0611	no-name-in-module	variables
-pylint	E0633	unpacking-non-sequence	variables
-pylint	E0643	potential-index-error	variables
-pylint	E0701	bad-except-order	exceptions
-pylint	E0702	raising-bad-type	exceptions
-pylint	E0704	misplaced-bare-raise	exceptions
-pylint	E0705	bad-exception-cause	exceptions
-pylint	E0710	raising-non-exception	exceptions
-pylint	E0711	notimplemented-raised	exceptions
-pylint	E0712	catching-non-exception	exceptions
-pylint	E1003	bad-super-call	newstyle
-pylint	E1101	no-member	typecheck
-pylint	E1102	not-callable	typecheck
-pylint	E1111	assignment-from-no-return	typecheck
-pylint	E1120	no-value-for-parameter	typecheck
-pylint	E1121	too-many-function-args	typecheck
-pylint	E1123	unexpected-keyword-arg	typecheck
-pylint	E1124	redundant-keyword-arg	typecheck
-pylint	E1125	missing-kwoa	typecheck
-pylint	E1126	invalid-sequence-index	typecheck
-pylint	E1127	invalid-slice-index	typecheck
-pylint	E1128	assignment-from-none	typecheck
-pylint	E1129	not-context-manager	typecheck
-pylint	E1130	invalid-unary-operand-type	typecheck
-pylint	E1131	unsupported-binary-operation	typecheck
-pylint	E1132	repeated-keyword	typecheck
-pylint	E1133	not-an-iterable	typecheck
-pylint	E1134	not-a-mapping	typecheck
-pylint	E1135	unsupported-membership-test	typecheck
-pylint	E1136	unsubscriptable-object	typecheck
-pylint	E1137	unsupported-assignment-operation	typecheck
-pylint	E1138	unsupported-delete-operation	typecheck
-pylint	E1139	invalid-metaclass	typecheck
-pylint	E1141	dict-iter-missing-items	typecheck
-pylint	E1142	await-outside-async	typecheck
-pylint	E1143	unhashable-member	typecheck
-pylint	E1144	invalid-slice-step	typecheck
-pylint	E1145	async-context-manager-with-regular-with	typecheck
-pylint	E1200	logging-unsupported-format	logging
-pylint	E1201	logging-format-truncated	logging
-pylint	E1205	logging-too-many-args	logging
-pylint	E1206	logging-too-few-args	logging
-pylint	E1300	bad-format-character	string
-pylint	E1301	truncated-format-string	string
-pylint	E1302	mixed-format-string	string
-pylint	E1303	format-needs-mapping	string
-pylint	E1304	missing-format-string-key	string
-pylint	E1305	too-many-format-args	string
-pylint	E1306	too-few-format-args	string
-pylint	E1307	bad-string-format-type	string
-pylint	E1310	bad-str-strip-call	string
-pylint	E1507	invalid-envvar-value	stdlib
-pylint	E1519	singledispatch-method	stdlib
-pylint	E1520	singledispatchmethod-function	stdlib
-pylint	E1700	yield-inside-async-function	async
-pylint	E1701	not-async-context-manager	async
-pylint	E1901	bare-name-capture-pattern	match_statements
-pylint	E1902	invalid-match-args-definition	match_statements
-pylint	E1903	too-many-positional-sub-patterns	match_statements
-pylint	E1904	multiple-class-sub-patterns	match_statements
-pylint	E2501	invalid-unicode-codec	unicode_checker
-pylint	E2502	bidirectional-unicode	unicode_checker
-pylint	E2510	invalid-character-backspace	unicode_checker
-pylint	E2511	invalid-character-carriage-return	unicode_checker
-pylint	E2512	invalid-character-sub	unicode_checker
-pylint	E2513	invalid-character-esc	unicode_checker
-pylint	E2514	invalid-character-nul	unicode_checker
-pylint	E2515	invalid-character-zero-width-space	unicode_checker
-pylint	E3102	positional-only-arguments-expected	method_args
-pylint	E3701	invalid-field-call	dataclass
-pylint	E4702	modified-iterating-dict	modified_iteration
-pylint	E4703	modified-iterating-set	modified_iteration
-pylint	E6004	broken-noreturn	typing
-pylint	E6005	broken-collections-callable	typing
-pylint	F0001	fatal	main
-pylint	F0002	astroid-error	main
-pylint	F0010	parse-error	main
-pylint	F0011	config-parse-error	main
-pylint	F0202	method-check-failed	classes
-pylint	I0001	raw-checker-failed	main
-pylint	I0010	bad-inline-option	main
-pylint	I0011	locally-disabled	main
-pylint	I0013	file-ignored	main
-pylint	I0020	suppressed-message	main
-pylint	I0021	useless-suppression	main
-pylint	I0022	deprecated-pragma	main
-pylint	I0023	use-symbolic-message-instead	miscellaneous
-pylint	I1101	c-extension-no-member	typecheck
-pylint	R0022	useless-option-value	main
-pylint	R0123	literal-comparison	basic
-pylint	R0124	comparison-with-itself	basic
-pylint	R0133	comparison-of-constants	basic
-pylint	R0202	no-classmethod-decorator	classes
-pylint	R0203	no-staticmethod-decorator	classes
-pylint	R0204	redefined-variable-type	multiple_types
-pylint	R0205	useless-object-inheritance	classes
-pylint	R0206	property-with-parameters	classes
-pylint	R0401	cyclic-import	imports
-pylint	R0402	consider-using-from-import	imports
-pylint	R0801	duplicate-code	similarities
-pylint	R0901	too-many-ancestors	design
-pylint	R0902	too-many-instance-attributes	design
-pylint	R0903	too-few-public-methods	design
-pylint	R0904	too-many-public-methods	design
-pylint	R0911	too-many-return-statements	design
-pylint	R0912	too-many-branches	design
-pylint	R0913	too-many-arguments	design
-pylint	R0914	too-many-locals	design
-pylint	R0915	too-many-statements	design
-pylint	R0916	too-many-boolean-expressions	design
-pylint	R0917	too-many-positional-arguments	design
-pylint	R1260	too-complex	design
-pylint	R1701	consider-merging-isinstance	refactoring
-pylint	R1702	too-many-nested-blocks	refactoring
-pylint	R1703	simplifiable-if-statement	refactoring
-pylint	R1704	redefined-argument-from-local	refactoring
-pylint	R1705	no-else-return	refactoring
-pylint	R1706	consider-using-ternary	refactoring
-pylint	R1707	trailing-comma-tuple	refactoring
-pylint	R1708	stop-iteration-return	refactoring
-pylint	R1709	simplify-boolean-expression	refactoring
-pylint	R1710	inconsistent-return-statements	refactoring
-pylint	R1711	useless-return	refactoring
-pylint	R1712	consider-swap-variables	refactoring
-pylint	R1713	consider-using-join	refactoring
-pylint	R1714	consider-using-in	refactoring
-pylint	R1715	consider-using-get	refactoring
-pylint	R1716	chained-comparison	refactoring
-pylint	R1717	consider-using-dict-comprehension	refactoring
-pylint	R1718	consider-using-set-comprehension	refactoring
-pylint	R1719	simplifiable-if-expression	refactoring
-pylint	R1720	no-else-raise	refactoring
-pylint	R1721	unnecessary-comprehension	refactoring
-pylint	R1722	consider-using-sys-exit	refactoring
-pylint	R1723	no-else-break	refactoring
-pylint	R1724	no-else-continue	refactoring
-pylint	R1725	super-with-arguments	refactoring
-pylint	R1726	simplifiable-condition	refactoring
-pylint	R1727	condition-evals-to-constant	refactoring
-pylint	R1728	consider-using-generator	refactoring
-pylint	R1729	use-a-generator	refactoring
-pylint	R1730	consider-using-min-builtin	refactoring
-pylint	R1731	consider-using-max-builtin	refactoring
-pylint	R1732	consider-using-with	refactoring
-pylint	R1733	unnecessary-dict-index-lookup	refactoring
-pylint	R1734	use-list-literal	refactoring
-pylint	R1735	use-dict-literal	refactoring
-pylint	R1736	unnecessary-list-index-lookup	refactoring
-pylint	R1737	use-yield-from	refactoring
-pylint	R1738	chained-comparison-all-equal	refactoring
-pylint	R1739	impossible-comparison	refactoring
-pylint	R1905	match-class-bind-self	match_statements
-pylint	R1906	match-class-positional-attributes	match_statements
-pylint	R2004	magic-value-comparison	magic-value
-pylint	R2044	empty-comment	empty-comment
-pylint	R3501	consider-refactoring-into-while-condition	consider_refactoring_into_while
-pylint	R5501	else-if-used	else_if_used
-pylint	R5601	confusing-consecutive-elif	confusing_elif
-pylint	R6002	consider-using-alias	typing
-pylint	R6003	consider-alternative-union-syntax	typing
-pylint	R6006	redundant-typehint-argument	typing
-pylint	R6007	unnecessary-default-type-args	typing
-pylint	R6101	consider-using-namedtuple-or-dataclass	code_style
-pylint	R6102	consider-using-tuple	code_style
-pylint	R6103	consider-using-assignment-expr	code_style
-pylint	R6104	consider-using-augmented-assign	code_style
-pylint	R6105	prefer-typing-namedtuple	code_style
-pylint	R6106	consider-math-not-float	code_style
-pylint	R6201	use-set-for-membership	set_membership
-pylint	R6301	no-self-use	no_self_use
-pylint	W0012	unknown-option-value	main
-pylint	W0101	unreachable	basic
-pylint	W0102	dangerous-default-value	basic
-pylint	W0104	pointless-statement	basic
-pylint	W0105	pointless-string-statement	basic
-pylint	W0106	expression-not-assigned	basic
-pylint	W0107	unnecessary-pass	basic
-pylint	W0108	unnecessary-lambda	basic
-pylint	W0109	duplicate-key	basic
-pylint	W0120	useless-else-on-loop	basic
-pylint	W0122	exec-used	basic
-pylint	W0123	eval-used	basic
-pylint	W0124	confusing-with-statement	basic
-pylint	W0125	using-constant-test	basic
-pylint	W0126	missing-parentheses-for-call-in-test	basic
-pylint	W0127	self-assigning-variable	basic
-pylint	W0128	redeclared-assigned-name	basic
-pylint	W0129	assert-on-string-literal	basic
-pylint	W0130	duplicate-value	basic
-pylint	W0131	named-expr-without-context	basic
-pylint	W0133	pointless-exception-statement	basic
-pylint	W0134	return-in-finally	basic
-pylint	W0135	contextmanager-generator-missing-cleanup	basic
-pylint	W0136	continue-in-finally	basic
-pylint	W0137	break-in-finally	basic
-pylint	W0141	bad-builtin	deprecated_builtins
-pylint	W0143	comparison-with-callable	basic
-pylint	W0149	while-used	while_used
-pylint	W0150	lost-exception	basic
-pylint	W0160	consider-ternary-expression	consider_ternary_expression
-pylint	W0177	nan-comparison	basic
-pylint	W0199	assert-on-tuple	basic
-pylint	W0201	attribute-defined-outside-init	classes
-pylint	W0211	bad-staticmethod-argument	classes
-pylint	W0212	protected-access	classes
-pylint	W0213	implicit-flag-alias	classes
-pylint	W0221	arguments-differ	classes
-pylint	W0222	signature-differs	classes
-pylint	W0223	abstract-method	classes
-pylint	W0231	super-init-not-called	classes
-pylint	W0233	non-parent-init-called	classes
-pylint	W0236	invalid-overridden-method	classes
-pylint	W0237	arguments-renamed	classes
-pylint	W0238	unused-private-member	classes
-pylint	W0239	overridden-final-method	classes
-pylint	W0240	subclassed-final-class	classes
-pylint	W0244	redefined-slots-in-subclass	classes
-pylint	W0245	super-without-brackets	classes
-pylint	W0246	useless-parent-delegation	classes
-pylint	W0301	unnecessary-semicolon	format
-pylint	W0311	bad-indentation	format
-pylint	W0401	wildcard-import	imports
-pylint	W0404	reimported	imports
-pylint	W0406	import-self	imports
-pylint	W0407	preferred-module	imports
-pylint	W0410	misplaced-future	imports
-pylint	W0416	shadowed-import	imports
-pylint	W0511	fixme	miscellaneous
-pylint	W0601	global-variable-undefined	variables
-pylint	W0602	global-variable-not-assigned	variables
-pylint	W0603	global-statement	variables
-pylint	W0604	global-at-module-level	variables
-pylint	W0611	unused-import	variables
-pylint	W0612	unused-variable	variables
-pylint	W0613	unused-argument	variables
-pylint	W0614	unused-wildcard-import	variables
-pylint	W0621	redefined-outer-name	variables
-pylint	W0622	redefined-builtin	variables
-pylint	W0631	undefined-loop-variable	variables
-pylint	W0632	unbalanced-tuple-unpacking	variables
-pylint	W0640	cell-var-from-loop	variables
-pylint	W0641	possibly-unused-variable	variables
-pylint	W0642	self-cls-assignment	variables
-pylint	W0644	unbalanced-dict-unpacking	variables
-pylint	W0702	bare-except	exceptions
-pylint	W0705	duplicate-except	exceptions
-pylint	W0706	try-except-raise	exceptions
-pylint	W0707	raise-missing-from	exceptions
-pylint	W0711	binary-op-exception	exceptions
-pylint	W0714	overlapping-except	overlap-except
-pylint	W0715	raising-format-tuple	exceptions
-pylint	W0716	wrong-exception-operation	exceptions
-pylint	W0717	too-many-try-statements	broad_try_clause
-pylint	W0718	broad-exception-caught	exceptions
-pylint	W0719	broad-exception-raised	exceptions
-pylint	W1113	keyword-arg-before-vararg	typecheck
-pylint	W1114	arguments-out-of-order	typecheck
-pylint	W1115	non-str-assignment-to-dunder-name	typecheck
-pylint	W1116	isinstance-second-argument-not-valid-type	typecheck
-pylint	W1117	kwarg-superseded-by-positional-arg	typecheck
-pylint	W1201	logging-not-lazy	logging
-pylint	W1202	logging-format-interpolation	logging
-pylint	W1203	logging-fstring-interpolation	logging
-pylint	W1300	bad-format-string-key	string
-pylint	W1301	unused-format-string-key	string
-pylint	W1302	bad-format-string	string
-pylint	W1303	missing-format-argument-key	string
-pylint	W1304	unused-format-string-argument	string
-pylint	W1305	format-combined-specification	string
-pylint	W1306	missing-format-attribute	string
-pylint	W1307	invalid-format-index	string
-pylint	W1308	duplicate-string-formatting-argument	string
-pylint	W1309	f-string-without-interpolation	string
-pylint	W1310	format-string-without-interpolation	string
-pylint	W1401	anomalous-backslash-in-string	string
-pylint	W1402	anomalous-unicode-escape-in-string	string
-pylint	W1404	implicit-str-concat	string
-pylint	W1405	inconsistent-quotes	string
-pylint	W1406	redundant-u-string-prefix	string
-pylint	W1501	bad-open-mode	stdlib
-pylint	W1502	boolean-datetime	stdlib
-pylint	W1503	redundant-unittest-assert	stdlib
-pylint	W1506	bad-thread-instantiation	stdlib
-pylint	W1507	shallow-copy-environ	stdlib
-pylint	W1508	invalid-envvar-default	stdlib
-pylint	W1509	subprocess-popen-preexec-fn	stdlib
-pylint	W1510	subprocess-run-check	stdlib
-pylint	W1514	unspecified-encoding	stdlib
-pylint	W1515	forgotten-debug-statement	stdlib
-pylint	W1518	method-cache-max-size-none	stdlib
-pylint	W1641	eq-without-hash	eq-without-hash
-pylint	W2101	useless-with-lock	threading
-pylint	W2301	unnecessary-ellipsis	unnecessary_ellipsis
-pylint	W2402	non-ascii-file-name	nonascii-checker
-pylint	W2601	using-f-string-in-unsupported-version	unsupported_version
-pylint	W2602	using-final-decorator-in-unsupported-version	unsupported_version
-pylint	W2603	using-exception-groups-in-unsupported-version	unsupported_version
-pylint	W2604	using-generic-type-syntax-in-unsupported-version	unsupported_version
-pylint	W2605	using-assignment-expression-in-unsupported-version	unsupported_version
-pylint	W2606	using-positional-only-args-in-unsupported-version	unsupported_version
-pylint	W2607	using-comprehension-unpacking-in-unsupported-version	unsupported_version
-pylint	W2901	redefined-loop-name	redefined-loop-name
-pylint	W3101	missing-timeout	method_args
-pylint	W3201	bad-dunder-name	dunder
-pylint	W3301	nested-min-max	nested_min_max
-pylint	W3601	bad-chained-comparison	bad-chained-comparison
-pylint	W4701	modified-iterating-list	modified_iteration
-pylint	W4801	looping-through-iterator	looping-through-iterator
-pylint	W4901	deprecated-module	imports
-pylint	W4902	deprecated-method	stdlib
-pylint	W4903	deprecated-argument	stdlib
-pylint	W4904	deprecated-class	stdlib
-pylint	W4905	deprecated-decorator	stdlib
-pylint	W4906	deprecated-attribute	stdlib
-pylint	W6001	deprecated-typing-alias	typing
-pylint	W9005	multiple-constructor-doc	parameter_documentation
-pylint	W9006	missing-raises-doc	parameter_documentation
-pylint	W9008	redundant-returns-doc	parameter_documentation
-pylint	W9010	redundant-yields-doc	parameter_documentation
-pylint	W9011	missing-return-doc	parameter_documentation
-pylint	W9012	missing-return-type-doc	parameter_documentation
-pylint	W9013	missing-yield-doc	parameter_documentation
-pylint	W9014	missing-yield-type-doc	parameter_documentation
-pylint	W9015	missing-param-doc	parameter_documentation
-pylint	W9016	missing-type-doc	parameter_documentation
-pylint	W9017	differing-param-doc	parameter_documentation
-pylint	W9018	differing-type-doc	parameter_documentation
-pylint	W9019	useless-param-doc	parameter_documentation
-pylint	W9020	useless-type-doc	parameter_documentation
-pylint	W9021	missing-any-param-doc	parameter_documentation
+pylint	C0103	invalid-name	basic	node
+pylint	C0104	disallowed-name	basic	node
+pylint	C0105	typevar-name-incorrect-variance	basic	node
+pylint	C0112	empty-docstring	basic	node
+pylint	C0114	missing-module-docstring	basic	node
+pylint	C0115	missing-class-docstring	basic	node
+pylint	C0116	missing-function-docstring	basic	node
+pylint	C0117	unnecessary-negation	refactoring	node
+pylint	C0121	singleton-comparison	basic	node
+pylint	C0123	unidiomatic-typecheck	basic	node
+pylint	C0131	typevar-double-variance	basic	node
+pylint	C0132	typevar-name-mismatch	basic	node
+pylint	C0198	bad-docstring-quotes	docstyle	node
+pylint	C0199	docstring-first-line-empty	docstyle	node
+pylint	C0200	consider-using-enumerate	refactoring	node
+pylint	C0201	consider-iterating-dictionary	refactoring	node
+pylint	C0202	bad-classmethod-argument	classes	node
+pylint	C0203	bad-mcs-method-argument	classes	node
+pylint	C0204	bad-mcs-classmethod-argument	classes	node
+pylint	C0205	single-string-used-for-slots	classes	node
+pylint	C0206	consider-using-dict-items	refactoring	node
+pylint	C0207	use-maxsplit-arg	refactoring	node
+pylint	C0208	use-sequence-for-iteration	refactoring	node
+pylint	C0209	consider-using-f-string	refactoring	node
+pylint	C0301	line-too-long	format	line
+pylint	C0302	too-many-lines	format	line
+pylint	C0303	trailing-whitespace	format	line
+pylint	C0304	missing-final-newline	format	line
+pylint	C0305	trailing-newlines	format	line
+pylint	C0321	multiple-statements	format	node
+pylint	C0325	superfluous-parens	format	line
+pylint	C0327	mixed-line-endings	format	line
+pylint	C0328	unexpected-line-ending-format	format	line
+pylint	C0401	wrong-spelling-in-comment	spelling	line
+pylint	C0402	wrong-spelling-in-docstring	spelling	line
+pylint	C0403	invalid-characters-in-docstring	spelling	line
+pylint	C0410	multiple-imports	imports	node
+pylint	C0411	wrong-import-order	imports	node
+pylint	C0412	ungrouped-imports	imports	node
+pylint	C0413	wrong-import-position	imports	node
+pylint	C0414	useless-import-alias	imports	node
+pylint	C0415	import-outside-toplevel	imports	node
+pylint	C0501	consider-using-any-or-all	consider-using-any-or-all	node
+pylint	C1802	use-implicit-booleaness-not-len	refactoring	node
+pylint	C1803	use-implicit-booleaness-not-comparison	refactoring	node
+pylint	C1804	use-implicit-booleaness-not-comparison-to-string	refactoring	node
+pylint	C1805	use-implicit-booleaness-not-comparison-to-zero	refactoring	node
+pylint	C2201	misplaced-comparison-constant	comparison-placement	node
+pylint	C2401	non-ascii-name	nonascii-checker	node
+pylint	C2403	non-ascii-module-import	nonascii-checker	node
+pylint	C2503	bad-file-encoding	unicode_checker	line
+pylint	C2701	import-private-name	import-private-name	node
+pylint	C2801	unnecessary-dunder-call	unnecessary-dunder-call	node
+pylint	C3001	unnecessary-lambda-assignment	lambda-expressions	node
+pylint	C3002	unnecessary-direct-lambda-call	lambda-expressions	node
+pylint	C3401	dict-init-mutate	dict-init-mutate	node
+pylint	E0001	syntax-error	main	line
+pylint	E0011	unrecognized-inline-option	main	line
+pylint	E0013	bad-plugin-value	main	line
+pylint	E0014	bad-configuration-section	main	line
+pylint	E0015	unrecognized-option	main	line
+pylint	E0100	init-is-generator	basic	node
+pylint	E0101	return-in-init	basic	node
+pylint	E0102	function-redefined	basic	node
+pylint	E0103	not-in-loop	basic	node
+pylint	E0104	return-outside-function	basic	node
+pylint	E0105	yield-outside-function	basic	node
+pylint	E0106	return-arg-in-generator	basic	node
+pylint	E0107	nonexistent-operator	basic	node
+pylint	E0108	duplicate-argument-name	basic	node
+pylint	E0110	abstract-class-instantiated	basic	node
+pylint	E0111	bad-reversed-sequence	basic	node
+pylint	E0112	too-many-star-expressions	basic	node
+pylint	E0113	invalid-star-assignment-target	basic	node
+pylint	E0114	star-needs-assignment-target	basic	node
+pylint	E0115	nonlocal-and-global	basic	node
+pylint	E0117	nonlocal-without-binding	basic	node
+pylint	E0118	used-prior-global-declaration	basic	node
+pylint	E0119	misplaced-format-function	basic	node
+pylint	E0202	method-hidden	classes	node
+pylint	E0203	access-member-before-definition	classes	node
+pylint	E0211	no-method-argument	classes	node
+pylint	E0213	no-self-argument	classes	node
+pylint	E0236	invalid-slots-object	classes	node
+pylint	E0237	assigning-non-slot	classes	node
+pylint	E0238	invalid-slots	classes	node
+pylint	E0239	inherit-non-class	classes	node
+pylint	E0240	inconsistent-mro	classes	node
+pylint	E0241	duplicate-bases	classes	node
+pylint	E0242	class-variable-slots-conflict	classes	node
+pylint	E0243	invalid-class-object	classes	node
+pylint	E0244	invalid-enum-extension	classes	node
+pylint	E0245	declare-non-slot	classes	node
+pylint	E0301	non-iterator-returned	classes	node
+pylint	E0302	unexpected-special-method-signature	classes	node
+pylint	E0303	invalid-length-returned	classes	node
+pylint	E0304	invalid-bool-returned	classes	node
+pylint	E0305	invalid-index-returned	classes	node
+pylint	E0306	invalid-repr-returned	classes	node
+pylint	E0307	invalid-str-returned	classes	node
+pylint	E0308	invalid-bytes-returned	classes	node
+pylint	E0309	invalid-hash-returned	classes	node
+pylint	E0310	invalid-length-hint-returned	classes	node
+pylint	E0311	invalid-format-returned	classes	node
+pylint	E0312	invalid-getnewargs-returned	classes	node
+pylint	E0313	invalid-getnewargs-ex-returned	classes	node
+pylint	E0401	import-error	imports	node
+pylint	E0402	relative-beyond-top-level	imports	node
+pylint	E0601	used-before-assignment	variables	node
+pylint	E0602	undefined-variable	variables	node
+pylint	E0603	undefined-all-variable	variables	node
+pylint	E0604	invalid-all-object	variables	node
+pylint	E0605	invalid-all-format	variables	node
+pylint	E0606	possibly-used-before-assignment	variables	node
+pylint	E0611	no-name-in-module	variables	node
+pylint	E0633	unpacking-non-sequence	variables	node
+pylint	E0643	potential-index-error	variables	node
+pylint	E0701	bad-except-order	exceptions	node
+pylint	E0702	raising-bad-type	exceptions	node
+pylint	E0704	misplaced-bare-raise	exceptions	node
+pylint	E0705	bad-exception-cause	exceptions	node
+pylint	E0710	raising-non-exception	exceptions	node
+pylint	E0711	notimplemented-raised	exceptions	node
+pylint	E0712	catching-non-exception	exceptions	node
+pylint	E1003	bad-super-call	newstyle	node
+pylint	E1101	no-member	typecheck	node
+pylint	E1102	not-callable	typecheck	node
+pylint	E1111	assignment-from-no-return	typecheck	node
+pylint	E1120	no-value-for-parameter	typecheck	node
+pylint	E1121	too-many-function-args	typecheck	node
+pylint	E1123	unexpected-keyword-arg	typecheck	node
+pylint	E1124	redundant-keyword-arg	typecheck	node
+pylint	E1125	missing-kwoa	typecheck	node
+pylint	E1126	invalid-sequence-index	typecheck	node
+pylint	E1127	invalid-slice-index	typecheck	node
+pylint	E1128	assignment-from-none	typecheck	node
+pylint	E1129	not-context-manager	typecheck	node
+pylint	E1130	invalid-unary-operand-type	typecheck	node
+pylint	E1131	unsupported-binary-operation	typecheck	node
+pylint	E1132	repeated-keyword	typecheck	node
+pylint	E1133	not-an-iterable	typecheck	node
+pylint	E1134	not-a-mapping	typecheck	node
+pylint	E1135	unsupported-membership-test	typecheck	node
+pylint	E1136	unsubscriptable-object	typecheck	node
+pylint	E1137	unsupported-assignment-operation	typecheck	node
+pylint	E1138	unsupported-delete-operation	typecheck	node
+pylint	E1139	invalid-metaclass	typecheck	node
+pylint	E1141	dict-iter-missing-items	typecheck	node
+pylint	E1142	await-outside-async	typecheck	node
+pylint	E1143	unhashable-member	typecheck	node
+pylint	E1144	invalid-slice-step	typecheck	node
+pylint	E1145	async-context-manager-with-regular-with	typecheck	node
+pylint	E1200	logging-unsupported-format	logging	node
+pylint	E1201	logging-format-truncated	logging	node
+pylint	E1205	logging-too-many-args	logging	node
+pylint	E1206	logging-too-few-args	logging	node
+pylint	E1300	bad-format-character	string	node
+pylint	E1301	truncated-format-string	string	node
+pylint	E1302	mixed-format-string	string	node
+pylint	E1303	format-needs-mapping	string	node
+pylint	E1304	missing-format-string-key	string	node
+pylint	E1305	too-many-format-args	string	node
+pylint	E1306	too-few-format-args	string	node
+pylint	E1307	bad-string-format-type	string	node
+pylint	E1310	bad-str-strip-call	string	node
+pylint	E1507	invalid-envvar-value	stdlib	node
+pylint	E1519	singledispatch-method	stdlib	node
+pylint	E1520	singledispatchmethod-function	stdlib	node
+pylint	E1700	yield-inside-async-function	async	node
+pylint	E1701	not-async-context-manager	async	node
+pylint	E1901	bare-name-capture-pattern	match_statements	node
+pylint	E1902	invalid-match-args-definition	match_statements	node
+pylint	E1903	too-many-positional-sub-patterns	match_statements	node
+pylint	E1904	multiple-class-sub-patterns	match_statements	node
+pylint	E2501	invalid-unicode-codec	unicode_checker	line
+pylint	E2502	bidirectional-unicode	unicode_checker	line
+pylint	E2510	invalid-character-backspace	unicode_checker	line
+pylint	E2511	invalid-character-carriage-return	unicode_checker	line
+pylint	E2512	invalid-character-sub	unicode_checker	line
+pylint	E2513	invalid-character-esc	unicode_checker	line
+pylint	E2514	invalid-character-nul	unicode_checker	line
+pylint	E2515	invalid-character-zero-width-space	unicode_checker	line
+pylint	E3102	positional-only-arguments-expected	method_args	node
+pylint	E3701	invalid-field-call	dataclass	node
+pylint	E4702	modified-iterating-dict	modified_iteration	node
+pylint	E4703	modified-iterating-set	modified_iteration	node
+pylint	E6004	broken-noreturn	typing	node
+pylint	E6005	broken-collections-callable	typing	node
+pylint	F0001	fatal	main	line
+pylint	F0002	astroid-error	main	line
+pylint	F0010	parse-error	main	line
+pylint	F0011	config-parse-error	main	line
+pylint	F0202	method-check-failed	classes	node
+pylint	I0001	raw-checker-failed	main	line
+pylint	I0010	bad-inline-option	main	line
+pylint	I0011	locally-disabled	main	line
+pylint	I0013	file-ignored	main	line
+pylint	I0020	suppressed-message	main	line
+pylint	I0021	useless-suppression	main	line
+pylint	I0022	deprecated-pragma	main	line
+pylint	I0023	use-symbolic-message-instead	miscellaneous	line
+pylint	I1101	c-extension-no-member	typecheck	node
+pylint	R0022	useless-option-value	main	line
+pylint	R0123	literal-comparison	basic	node
+pylint	R0124	comparison-with-itself	basic	node
+pylint	R0133	comparison-of-constants	basic	node
+pylint	R0202	no-classmethod-decorator	classes	node
+pylint	R0203	no-staticmethod-decorator	classes	node
+pylint	R0204	redefined-variable-type	multiple_types	node
+pylint	R0205	useless-object-inheritance	classes	node
+pylint	R0206	property-with-parameters	classes	node
+pylint	R0401	cyclic-import	imports	node
+pylint	R0402	consider-using-from-import	imports	node
+pylint	R0801	duplicate-code	similarities	line
+pylint	R0901	too-many-ancestors	design	node
+pylint	R0902	too-many-instance-attributes	design	node
+pylint	R0903	too-few-public-methods	design	node
+pylint	R0904	too-many-public-methods	design	node
+pylint	R0911	too-many-return-statements	design	node
+pylint	R0912	too-many-branches	design	node
+pylint	R0913	too-many-arguments	design	node
+pylint	R0914	too-many-locals	design	node
+pylint	R0915	too-many-statements	design	node
+pylint	R0916	too-many-boolean-expressions	design	node
+pylint	R0917	too-many-positional-arguments	design	node
+pylint	R1260	too-complex	design	node
+pylint	R1701	consider-merging-isinstance	refactoring	line
+pylint	R1702	too-many-nested-blocks	refactoring	line
+pylint	R1703	simplifiable-if-statement	refactoring	line
+pylint	R1704	redefined-argument-from-local	refactoring	line
+pylint	R1705	no-else-return	refactoring	line
+pylint	R1706	consider-using-ternary	refactoring	line
+pylint	R1707	trailing-comma-tuple	refactoring	line
+pylint	R1708	stop-iteration-return	refactoring	node
+pylint	R1709	simplify-boolean-expression	refactoring	line
+pylint	R1710	inconsistent-return-statements	refactoring	line
+pylint	R1711	useless-return	refactoring	line
+pylint	R1712	consider-swap-variables	refactoring	line
+pylint	R1713	consider-using-join	refactoring	line
+pylint	R1714	consider-using-in	refactoring	line
+pylint	R1715	consider-using-get	refactoring	line
+pylint	R1716	chained-comparison	refactoring	line
+pylint	R1717	consider-using-dict-comprehension	refactoring	line
+pylint	R1718	consider-using-set-comprehension	refactoring	line
+pylint	R1719	simplifiable-if-expression	refactoring	line
+pylint	R1720	no-else-raise	refactoring	line
+pylint	R1721	unnecessary-comprehension	refactoring	line
+pylint	R1722	consider-using-sys-exit	refactoring	line
+pylint	R1723	no-else-break	refactoring	line
+pylint	R1724	no-else-continue	refactoring	line
+pylint	R1725	super-with-arguments	refactoring	line
+pylint	R1726	simplifiable-condition	refactoring	line
+pylint	R1727	condition-evals-to-constant	refactoring	line
+pylint	R1728	consider-using-generator	refactoring	line
+pylint	R1729	use-a-generator	refactoring	line
+pylint	R1730	consider-using-min-builtin	refactoring	line
+pylint	R1731	consider-using-max-builtin	refactoring	line
+pylint	R1732	consider-using-with	refactoring	line
+pylint	R1733	unnecessary-dict-index-lookup	refactoring	line
+pylint	R1734	use-list-literal	refactoring	line
+pylint	R1735	use-dict-literal	refactoring	line
+pylint	R1736	unnecessary-list-index-lookup	refactoring	line
+pylint	R1737	use-yield-from	refactoring	line
+pylint	R1738	chained-comparison-all-equal	refactoring	line
+pylint	R1739	impossible-comparison	refactoring	line
+pylint	R1905	match-class-bind-self	match_statements	node
+pylint	R1906	match-class-positional-attributes	match_statements	node
+pylint	R2004	magic-value-comparison	magic-value	node
+pylint	R2044	empty-comment	empty-comment	line
+pylint	R3501	consider-refactoring-into-while-condition	consider_refactoring_into_while	node
+pylint	R5501	else-if-used	else_if_used	line
+pylint	R5601	confusing-consecutive-elif	confusing_elif	node
+pylint	R6002	consider-using-alias	typing	node
+pylint	R6003	consider-alternative-union-syntax	typing	node
+pylint	R6006	redundant-typehint-argument	typing	node
+pylint	R6007	unnecessary-default-type-args	typing	node
+pylint	R6101	consider-using-namedtuple-or-dataclass	code_style	node
+pylint	R6102	consider-using-tuple	code_style	node
+pylint	R6103	consider-using-assignment-expr	code_style	node
+pylint	R6104	consider-using-augmented-assign	code_style	node
+pylint	R6105	prefer-typing-namedtuple	code_style	node
+pylint	R6106	consider-math-not-float	code_style	node
+pylint	R6201	use-set-for-membership	set_membership	node
+pylint	R6301	no-self-use	no_self_use	node
+pylint	W0012	unknown-option-value	main	line
+pylint	W0101	unreachable	basic	node
+pylint	W0102	dangerous-default-value	basic	node
+pylint	W0104	pointless-statement	basic	node
+pylint	W0105	pointless-string-statement	basic	node
+pylint	W0106	expression-not-assigned	basic	node
+pylint	W0107	unnecessary-pass	basic	node
+pylint	W0108	unnecessary-lambda	basic	node
+pylint	W0109	duplicate-key	basic	node
+pylint	W0120	useless-else-on-loop	basic	node
+pylint	W0122	exec-used	basic	node
+pylint	W0123	eval-used	basic	node
+pylint	W0124	confusing-with-statement	basic	node
+pylint	W0125	using-constant-test	basic	node
+pylint	W0126	missing-parentheses-for-call-in-test	basic	node
+pylint	W0127	self-assigning-variable	basic	node
+pylint	W0128	redeclared-assigned-name	basic	node
+pylint	W0129	assert-on-string-literal	basic	node
+pylint	W0130	duplicate-value	basic	node
+pylint	W0131	named-expr-without-context	basic	node
+pylint	W0133	pointless-exception-statement	basic	node
+pylint	W0134	return-in-finally	basic	node
+pylint	W0135	contextmanager-generator-missing-cleanup	basic	node
+pylint	W0136	continue-in-finally	basic	node
+pylint	W0137	break-in-finally	basic	node
+pylint	W0141	bad-builtin	deprecated_builtins	node
+pylint	W0143	comparison-with-callable	basic	node
+pylint	W0149	while-used	while_used	node
+pylint	W0150	lost-exception	basic	node
+pylint	W0160	consider-ternary-expression	consider_ternary_expression	node
+pylint	W0177	nan-comparison	basic	node
+pylint	W0199	assert-on-tuple	basic	node
+pylint	W0201	attribute-defined-outside-init	classes	node
+pylint	W0211	bad-staticmethod-argument	classes	node
+pylint	W0212	protected-access	classes	node
+pylint	W0213	implicit-flag-alias	classes	node
+pylint	W0221	arguments-differ	classes	node
+pylint	W0222	signature-differs	classes	node
+pylint	W0223	abstract-method	classes	node
+pylint	W0231	super-init-not-called	classes	node
+pylint	W0233	non-parent-init-called	classes	node
+pylint	W0236	invalid-overridden-method	classes	node
+pylint	W0237	arguments-renamed	classes	node
+pylint	W0238	unused-private-member	classes	node
+pylint	W0239	overridden-final-method	classes	node
+pylint	W0240	subclassed-final-class	classes	node
+pylint	W0244	redefined-slots-in-subclass	classes	node
+pylint	W0245	super-without-brackets	classes	node
+pylint	W0246	useless-parent-delegation	classes	node
+pylint	W0301	unnecessary-semicolon	format	line
+pylint	W0311	bad-indentation	format	line
+pylint	W0401	wildcard-import	imports	node
+pylint	W0404	reimported	imports	node
+pylint	W0406	import-self	imports	node
+pylint	W0407	preferred-module	imports	node
+pylint	W0410	misplaced-future	imports	node
+pylint	W0416	shadowed-import	imports	node
+pylint	W0511	fixme	miscellaneous	line
+pylint	W0601	global-variable-undefined	variables	node
+pylint	W0602	global-variable-not-assigned	variables	node
+pylint	W0603	global-statement	variables	node
+pylint	W0604	global-at-module-level	variables	node
+pylint	W0611	unused-import	variables	node
+pylint	W0612	unused-variable	variables	node
+pylint	W0613	unused-argument	variables	node
+pylint	W0614	unused-wildcard-import	variables	node
+pylint	W0621	redefined-outer-name	variables	node
+pylint	W0622	redefined-builtin	variables	node
+pylint	W0631	undefined-loop-variable	variables	node
+pylint	W0632	unbalanced-tuple-unpacking	variables	node
+pylint	W0640	cell-var-from-loop	variables	node
+pylint	W0641	possibly-unused-variable	variables	node
+pylint	W0642	self-cls-assignment	variables	node
+pylint	W0644	unbalanced-dict-unpacking	variables	node
+pylint	W0702	bare-except	exceptions	node
+pylint	W0705	duplicate-except	exceptions	node
+pylint	W0706	try-except-raise	exceptions	node
+pylint	W0707	raise-missing-from	exceptions	node
+pylint	W0711	binary-op-exception	exceptions	node
+pylint	W0714	overlapping-except	overlap-except	node
+pylint	W0715	raising-format-tuple	exceptions	node
+pylint	W0716	wrong-exception-operation	exceptions	node
+pylint	W0717	too-many-try-statements	broad_try_clause	node
+pylint	W0718	broad-exception-caught	exceptions	node
+pylint	W0719	broad-exception-raised	exceptions	node
+pylint	W1113	keyword-arg-before-vararg	typecheck	node
+pylint	W1114	arguments-out-of-order	typecheck	node
+pylint	W1115	non-str-assignment-to-dunder-name	typecheck	node
+pylint	W1116	isinstance-second-argument-not-valid-type	typecheck	node
+pylint	W1117	kwarg-superseded-by-positional-arg	typecheck	node
+pylint	W1201	logging-not-lazy	logging	node
+pylint	W1202	logging-format-interpolation	logging	node
+pylint	W1203	logging-fstring-interpolation	logging	node
+pylint	W1300	bad-format-string-key	string	node
+pylint	W1301	unused-format-string-key	string	node
+pylint	W1302	bad-format-string	string	node
+pylint	W1303	missing-format-argument-key	string	node
+pylint	W1304	unused-format-string-argument	string	node
+pylint	W1305	format-combined-specification	string	node
+pylint	W1306	missing-format-attribute	string	node
+pylint	W1307	invalid-format-index	string	node
+pylint	W1308	duplicate-string-formatting-argument	string	node
+pylint	W1309	f-string-without-interpolation	string	node
+pylint	W1310	format-string-without-interpolation	string	node
+pylint	W1401	anomalous-backslash-in-string	string	line
+pylint	W1402	anomalous-unicode-escape-in-string	string	line
+pylint	W1404	implicit-str-concat	string	line
+pylint	W1405	inconsistent-quotes	string	line
+pylint	W1406	redundant-u-string-prefix	string	line
+pylint	W1501	bad-open-mode	stdlib	node
+pylint	W1502	boolean-datetime	stdlib	node
+pylint	W1503	redundant-unittest-assert	stdlib	node
+pylint	W1506	bad-thread-instantiation	stdlib	node
+pylint	W1507	shallow-copy-environ	stdlib	node
+pylint	W1508	invalid-envvar-default	stdlib	node
+pylint	W1509	subprocess-popen-preexec-fn	stdlib	node
+pylint	W1510	subprocess-run-check	stdlib	node
+pylint	W1514	unspecified-encoding	stdlib	node
+pylint	W1515	forgotten-debug-statement	stdlib	node
+pylint	W1518	method-cache-max-size-none	stdlib	node
+pylint	W1641	eq-without-hash	eq-without-hash	node
+pylint	W2101	useless-with-lock	threading	node
+pylint	W2301	unnecessary-ellipsis	unnecessary_ellipsis	node
+pylint	W2402	non-ascii-file-name	nonascii-checker	node
+pylint	W2601	using-f-string-in-unsupported-version	unsupported_version	node
+pylint	W2602	using-final-decorator-in-unsupported-version	unsupported_version	node
+pylint	W2603	using-exception-groups-in-unsupported-version	unsupported_version	node
+pylint	W2604	using-generic-type-syntax-in-unsupported-version	unsupported_version	node
+pylint	W2605	using-assignment-expression-in-unsupported-version	unsupported_version	node
+pylint	W2606	using-positional-only-args-in-unsupported-version	unsupported_version	node
+pylint	W2607	using-comprehension-unpacking-in-unsupported-version	unsupported_version	node
+pylint	W2901	redefined-loop-name	redefined-loop-name	node
+pylint	W3101	missing-timeout	method_args	node
+pylint	W3201	bad-dunder-name	dunder	node
+pylint	W3301	nested-min-max	nested_min_max	node
+pylint	W3601	bad-chained-comparison	bad-chained-comparison	node
+pylint	W4701	modified-iterating-list	modified_iteration	node
+pylint	W4801	looping-through-iterator	looping-through-iterator	node
+pylint	W4901	deprecated-module	imports	node
+pylint	W4902	deprecated-method	stdlib	node
+pylint	W4903	deprecated-argument	stdlib	node
+pylint	W4904	deprecated-class	stdlib	node
+pylint	W4905	deprecated-decorator	stdlib	node
+pylint	W4906	deprecated-attribute	stdlib	node
+pylint	W6001	deprecated-typing-alias	typing	node
+pylint	W9005	multiple-constructor-doc	parameter_documentation	node
+pylint	W9006	missing-raises-doc	parameter_documentation	node
+pylint	W9008	redundant-returns-doc	parameter_documentation	node
+pylint	W9010	redundant-yields-doc	parameter_documentation	node
+pylint	W9011	missing-return-doc	parameter_documentation	node
+pylint	W9012	missing-return-type-doc	parameter_documentation	node
+pylint	W9013	missing-yield-doc	parameter_documentation	node
+pylint	W9014	missing-yield-type-doc	parameter_documentation	node
+pylint	W9015	missing-param-doc	parameter_documentation	node
+pylint	W9016	missing-type-doc	parameter_documentation	node
+pylint	W9017	differing-param-doc	parameter_documentation	node
+pylint	W9018	differing-type-doc	parameter_documentation	node
+pylint	W9019	useless-param-doc	parameter_documentation	node
+pylint	W9020	useless-type-doc	parameter_documentation	node
+pylint	W9021	missing-any-param-doc	parameter_documentation	node
 pylint-old	C0102	blacklisted-name	C0104
 pylint-old	C0111	missing-docstring	C0114
 pylint-old	C0111	missing-docstring	C0115

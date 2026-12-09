@@ -934,7 +934,7 @@ pub(crate) fn propagate_facts(
                 .expect("the body `body_runs_at` finds is a plain function's or a generator's");
             let lead = crate::callgraph::lead_hops(site, site_path, &bc.callee, d.via);
             for w in crate::callgraph::indirect_writes(index, site, bc, callee, facts, &lead) {
-                let Some(targets) = &w.origin.targets else {
+                let Some(targets) = &w.origin.rare().targets else {
                     continue;
                 };
                 let mask = match w.through {
@@ -947,7 +947,7 @@ pub(crate) fn propagate_facts(
                     // No `invalidation` target names the items of an instance.
                     Through::Items => 0,
                 };
-                let reach = w.origin.reach;
+                let reach = w.origin.rare().reach;
                 if mask == 0 || builds_written_object(initializer, reach, w.obj_params) {
                     continue;
                 }
@@ -1035,7 +1035,7 @@ pub fn reach_across(reach: Reach, bc: &crate::BoundCallee) -> Reach {
                 params: 0,
                 globals: reach.globals,
             },
-            |acc, o| acc.join(o.reach),
+            |acc, o| acc.join(o.rare().reach),
         )
 }
 

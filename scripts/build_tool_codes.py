@@ -7,7 +7,9 @@ tables. The script installs the pinned releases with `uvx`, reads the tables fro
 (pylint with every extension it ships loaded), and writes them sorted, one row per line, tab
 separated:
 
-- `pylint <id> <symbol> <checker>`: a message, and the checker it belongs to.
+- `pylint <id> <symbol> <checker> <scope>`: a message, the checker it belongs to, and its scope
+  (`MessageDefinition.scope`), which decides how far a `disable` on a line of its own reaches:
+  `line` for a message about lines, `node` for one about nodes of the syntax tree.
 - `pylint-old <id> <symbol> <new id>`: an old name of a message, once for each message it names
   today (`missing-docstring` is three).
 - `bandit <id> <name>`: a test.
@@ -45,7 +47,7 @@ checkers.initialize(linter)
 extensions = sorted(m.name for m in pkgutil.iter_modules(pylint.extensions.__path__))
 linter.load_plugin_modules([f"pylint.extensions.{e}" for e in extensions if not e.startswith("_")])
 messages = [
-    [m.msgid, m.symbol, m.checker_name, [list(old) for old in m.old_names]]
+    [m.msgid, m.symbol, m.checker_name, [list(old) for old in m.old_names], m.scope]
     for m in linter.msgs_store.messages
 ]
 manager = extension_loader.MANAGER
@@ -64,12 +66,19 @@ def tables() -> dict:
     return json.loads(done.stdout)
 
 
+# pylint's `WarningScope` values, as the table spells them.
+SCOPES = {"line-based-msg": "line", "node-based-msg": "node"}
+
+
 def render(data: dict) -> str:
     """The rows of the table, sorted."""
-    rows = sorted(("pylint", msgid, symbol, checker) for msgid, symbol, checker, _ in data["messages"])
+    rows = sorted(
+        ("pylint", msgid, symbol, checker, SCOPES[scope])
+        for msgid, symbol, checker, _, scope in data["messages"]
+    )
     rows += sorted(
         ("pylint-old", old_id, old_symbol, msgid)
-        for msgid, _, _, old_names in data["messages"]
+        for msgid, _, _, old_names, _ in data["messages"]
         for old_id, old_symbol in old_names
     )
     rows += sorted(("bandit", test_id, name) for test_id, name in data["tests"])

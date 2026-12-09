@@ -223,7 +223,7 @@ pub(crate) fn call_changes(
         if let Some(attr) = bc
             .params
             .get(usize::from(i))
-            .and_then(|o| o.self_attr.as_ref())
+            .and_then(|o| o.rare().self_attr.as_ref())
         {
             out.push((attr.clone(), change));
         }

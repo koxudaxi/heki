@@ -4390,13 +4390,13 @@ impl<'a> Reach<'a> {
                             bits.1 |= below;
                         }
                     }
-                    for (p, _) in &o.param_elements {
+                    for (p, _) in &o.rare().param_elements {
                         let (full, below) = of(*p);
                         bits.0 |= full | below;
                     }
                     // A copy of it, or of a part of it, shares only what is below its own top
                     // level.
-                    if let Some((p, _)) = &o.param_copy {
+                    if let Some((p, _)) = &o.rare().param_copy {
                         let (full, below) = of(*p);
                         bits.1 |= full | below;
                     }

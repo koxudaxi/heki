@@ -1325,7 +1325,8 @@ impl<'a> Calls<'a> {
             .filter_map(|(site, b)| site.project_callees()[*b].params.get(usize::from(param)));
         for arg in bound {
             out.0 += 1;
-            out.1 += usize::from(arg.self_attr.is_some() || arg.typed_field.is_some());
+            out.1 +=
+                usize::from(arg.rare().self_attr.is_some() || arg.rare().typed_field.is_some());
         }
         out
     }

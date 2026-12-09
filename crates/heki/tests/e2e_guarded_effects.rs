@@ -3130,6 +3130,45 @@ fn an_argument_of_the_tested_class_decides_isinstance_tests() {
     );
 }
 
+/// The items of a parameter of an iterable class are not instances of that class: a per-item
+/// call (`map`) hands the callee strings of a `Batch`, so its `isinstance(value, Batch)` test
+/// does not hold for them and its blocking call stays reported. The parameter passed as itself
+/// is a `Batch`.
+const ITEMS_OF_AN_ANNOTATED_ITERABLE: &str = r#"from urllib.request import urlopen
+
+
+class Batch(list[str]):
+    pass
+
+
+def fetch(value: Batch | str) -> bytes:
+    if isinstance(value, Batch):
+        return b""
+    with urlopen(value) as resp:
+        return resp.read()
+
+
+async def fetch_batch(batch: Batch) -> bytes:
+    return fetch(batch)
+
+
+async def fetch_items(batch: Batch) -> list[bytes]:
+    return list(map(fetch, batch))  # EFF101 [heuristic]
+"#;
+
+#[test]
+fn the_items_of_an_argument_of_an_iterable_class_are_not_instances_of_it() {
+    check_marks(
+        "guards_annotated_iterable_items",
+        &[
+            ("pkg/__init__.py", ""),
+            ("pkg/fetch.py", ITEMS_OF_AN_ANNOTATED_ITERABLE),
+        ],
+        &[],
+        &["EFF101"],
+    );
+}
+
 /// The guards of a callee in another module reach its callers through the index.
 #[test]
 fn guards_cross_modules() {
