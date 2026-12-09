@@ -900,8 +900,10 @@ since `scopes` names the function and not the module.
   and fail only on new ones. An entry whose comment an allow table now allows matches nothing.
   An entry is the comment's target in its scope, with a count: a comment that replaces a recorded
   one with the same text in the same function passes, whatever it now hides. The
-  `--report-suppressed` files of a change and its base show that
-  ([Auditing inline suppressions](adoption.md#auditing-inline-suppressions)).
+  `--report-suppressed` files of a change and its base show the heki reports it hides
+  ([Auditing inline suppressions](adoption.md#auditing-inline-suppressions)). What another
+  tool's comment hides is that tool's report, so such a comment that moved shows only in the
+  diff.
 - [`report-unused-suppressions`](#unused-suppressions) and
   [`require-suppression-codes`](#suppressions-that-name-no-rule) judge heki's codes only, as
   before. Whether another tool still needs its comment is that tool's own check.
