@@ -52,7 +52,7 @@ use crate::{
     DroppedSlot, EffectGuards, EffectSummary, ExitTests, GuardSubject, GuardTest, InputGuard,
     KeptDrop, KeptSlot, MayGiven, SiteRole, Slot, ValueTest,
 };
-use heki_ir::walk::{Answer, Budget, Closure, Def, FnShape, Or, Visit, reach};
+use heki_ir::walk::{Answer, Budget, Closure, Def, FnShape, Join, Or, Visit, reach};
 use heki_ir::{
     BlockId, BuiltinKind, CompareOpKind, ConstLiteral, DictEntry, Inst, InstKind, IrFunction,
     NaturalLoop, PhiNode, Terminator, UnaryOpKind, VarId,
@@ -1357,10 +1357,38 @@ pub(crate) fn unset_branches<S: Clone + PartialEq>(
     found
 }
 
-/// The most tests of single values a branch condition is read as ([`condition_tests`]), and
-/// the most values the reading visits: past either, only a direct test of the subject counts.
+/// The most tests of single values a branch condition is read as ([`condition_tests`]): past
+/// it, only a direct test of the subject counts.
 const MAX_CONDITION_TESTS: usize = 8;
-const MAX_CONDITION_STEPS: usize = 64;
+
+/// The tests [`condition_tests`] reads the values a value takes its truthiness from as.
+#[derive(Clone, Default, PartialEq)]
+struct Alternatives {
+    tests: Vec<(VarId, Found)>,
+    /// A constant takes the branch whatever the other values are, or the tests are more than
+    /// [`MAX_CONDITION_TESTS`].
+    any: bool,
+}
+
+impl Join for Alternatives {
+    fn join(&mut self, other: &Self) -> bool {
+        let before = (self.any, self.tests.len());
+        for t in &other.tests {
+            if !self.tests.contains(t) {
+                self.tests.push(*t);
+            }
+        }
+        self.any |= other.any || self.tests.len() > MAX_CONDITION_TESTS;
+        if self.any {
+            self.tests.clear();
+        }
+        (self.any, self.tests.len()) != before
+    }
+
+    fn weight(&self) -> usize {
+        1 + self.tests.len()
+    }
+}
 
 /// How [`condition_tests`] reads one value of a branch condition.
 enum Reading {
@@ -1375,21 +1403,23 @@ enum Reading {
     Always,
 }
 
-/// The tests of single values one of which holds wherever `cond` has truthiness `holds`: a
-/// `None` test of a value, or the truthiness of a value `whole` takes as tested itself or that is
-/// no `not`, copy, `None` comparison or phi. A phi has the value of the edge taken, and the
-/// edge on which an `and` / `or` operand short-circuits fixes that operand's truthiness, so the
-/// alternatives are those of its incoming values (the operands before the last one are not
-/// required to hold: more alternatives, never fewer). A constant decides its own. `None` when
-/// a constant makes the outcome hold whatever the other values are, or past the bounds.
+/// The tests of single values one of which holds wherever the value `cond` has the truthiness
+/// it names: a `None` test of a value, or the truthiness of a value `whole` takes as tested
+/// itself or that is no `not`, copy, `None` comparison or phi. A phi has the value of the edge
+/// taken, and the edge on which an `and` / `or` operand short-circuits fixes that operand's
+/// truthiness, so the alternatives are those of its incoming values (the operands before the
+/// last one are not required to hold: more alternatives, never fewer). A constant decides its
+/// own. `None` when a constant makes the outcome hold whatever the other values are, or past
+/// [`MAX_CONDITION_TESTS`] or the budget. The alternatives of each value are kept in
+/// `read_before`, so the conditions of one function read each value once.
 fn condition_tests(
     shape: &FnShape<'_>,
     def: DefOf<'_, '_>,
     phis: &FxHashMap<VarId, (BlockId, &PhiNode)>,
     whole: &dyn Fn(&VarId) -> bool,
+    read_before: &Closure<(VarId, bool), Alternatives>,
     budget: &Budget,
-    cond: VarId,
-    holds: bool,
+    cond: (VarId, bool),
 ) -> Option<Vec<(VarId, Found)>> {
     let is_none = |v: &VarId| {
         matches!(
@@ -1453,33 +1483,26 @@ fn condition_tests(
             },
         }
     };
-    let mut out = Vec::new();
-    let mut steps = 0;
-    let past_bounds = reach(
-        budget,
-        [(cond, holds)],
-        |at, next| {
-            if let Reading::Through(on) = read(at) {
-                next.extend(on);
-            }
+    let own = |at| match read(at) {
+        Reading::Test(v, found) => Alternatives {
+            tests: vec![(v, found)],
+            any: false,
         },
-        |at| {
-            steps += 1;
-            if steps > MAX_CONDITION_STEPS || out.len() > MAX_CONDITION_TESTS {
-                return Visit::Stop(());
-            }
-            match read(at) {
-                Reading::Test(v, found) => {
-                    out.push((v, found));
-                    Visit::Prune
-                }
-                Reading::Through(_) => Visit::Expand,
-                Reading::Never => Visit::Prune,
-                Reading::Always => Visit::Stop(()),
-            }
+        Reading::Through(_) | Reading::Never => Alternatives::default(),
+        Reading::Always => Alternatives {
+            tests: Vec::new(),
+            any: true,
         },
-    );
-    past_bounds.open_means(Some(())).is_none().then_some(out)
+    };
+    let next = |at, on: &mut Vec<(VarId, bool)>| {
+        if let Reading::Through(through) = read(at) {
+            on.extend(through);
+        }
+    };
+    match read_before.ask(budget, cond, own, next) {
+        Answer::Known(found) if !found.any => Some(found.tests.clone()),
+        _ => None,
+    }
 }
 
 /// The branches of the `None` and truthiness tests of what `subject` takes from the tested
@@ -1499,6 +1522,7 @@ fn state_tests<S: Clone + PartialEq>(
         .collect();
     let whole = |v: &VarId| subject(v).is_some();
     let budget = Budget::of_function("lazy tests", f);
+    let read_before = Closure::new();
     let mut found = Vec::new();
     for bb in &f.blocks {
         let Terminator::Branch {
@@ -1513,7 +1537,9 @@ fn state_tests<S: Clone + PartialEq>(
             if shape.preds(init) != [bb.id] {
                 continue;
             }
-            let Some(tests) = condition_tests(shape, def, &phis, &whole, &budget, *cond, holds)
+            let read = (*cond, holds);
+            let Some(tests) =
+                condition_tests(shape, def, &phis, &whole, &read_before, &budget, read)
             else {
                 continue;
             };
