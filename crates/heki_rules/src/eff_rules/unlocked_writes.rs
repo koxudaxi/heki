@@ -1191,7 +1191,11 @@ pub(super) fn run(
         if writes.is_empty() {
             continue;
         }
-        let runs = view.runs(&key);
+        let mut runs = view.runs(&key);
+        if shared_after.is_some() {
+            // It runs beside the threads it started, on the thread building the object.
+            runs.off = Off::Main;
+        }
         let threaded = runs.threaded();
         let mut after_starts = None;
         // The guarding writes of each state in another function whose runs can overlap this
