@@ -7,12 +7,15 @@ use crate::mut_rules::{FunctionMatcher, Overrides};
 use crate::project::{FunctionLines, ParsedFile, SuppressionReport};
 use crate::selection::SelectionError;
 use heki_ast::{LineIndex, Span};
-use heki_diagnostics::{DirectiveForm, InlineIgnores, Reach, Suppression, SuppressionForm};
+use heki_diagnostics::{
+    DirectiveForm, InlineIgnores, Reach, Suppression, SuppressionForm, tool_code_key,
+};
 use heki_effect::FuncKey;
 use heki_env::problem::suppression_settings;
 use heki_env::{LintConfig, SuppressionTool, ToolGroup, ToolSet};
 use std::borrow::Cow;
 use std::cell::OnceCell;
+use std::collections::{HashMap, HashSet};
 
 /// The key an error of a `scopes` entry names.
 const SCOPES: &str = "`scopes` of `lint.inline-suppressions.allow`";
@@ -34,7 +37,9 @@ pub struct InlinePolicy {
 struct Allowance {
     tools: ToolSet,
     scopes: Option<Vec<FunctionMatcher>>,
-    codes: Option<Vec<String>>,
+    /// For each tool of `tools`, the codes it lists as written, each with its key ([`code_key`]).
+    /// `None`: any codes.
+    codes: Option<HashMap<SuppressionTool, Vec<(String, String)>>>,
 }
 
 impl InlinePolicy {
@@ -55,10 +60,21 @@ impl InlinePolicy {
                     })
                 })
                 .collect::<Result<Vec<_>, _>>()?;
+            let tools = ToolSet::of(&entry.tools);
+            let codes = entry.codes.as_ref().map(|codes| {
+                (tools.iter())
+                    .map(|tool| {
+                        let keyed = (codes.iter())
+                            .map(|c| (c.clone(), code_key(tool, c).into_owned()))
+                            .collect();
+                        (tool, keyed)
+                    })
+                    .collect()
+            });
             allow.push(Allowance {
-                tools: ToolSet::of(&entry.tools),
+                tools,
                 scopes: entry.scopes.is_some().then_some(scopes),
-                codes: entry.codes.clone(),
+                codes,
             });
         }
         Ok(Self {
@@ -163,8 +179,9 @@ impl InlinePolicy {
             return self.holding(claim.tool, at).any(|a| a.codes.is_none());
         }
         claim.codes.iter().all(|code| {
+            let key = code_key(claim.tool, code);
             self.holding(claim.tool, at)
-                .any(|a| a.allows_code(claim.tool, code))
+                .any(|a| a.allows_code(claim.tool, &key))
         })
     }
 
@@ -200,13 +217,15 @@ impl InlinePolicy {
     /// None for a comment that names no code (`# pragma: no cover`), which no code allows.
     fn only_allowed(&self, claim: &Claim<'_>, spelling: Spelling, at: &At<'_>) -> Option<String> {
         let mut codes: Vec<Cow<'_, str>> = Vec::new();
+        let mut seen = HashSet::new();
         // `*` makes a comment bare, which no list allows: it is no code to offer.
-        for code in self
+        for (code, key) in self
             .holding(claim.tool, at)
-            .flat_map(|a| a.codes.iter().flatten())
-            .filter(|code| *code != "*")
+            .filter_map(|a| a.codes.as_ref()?.get(&claim.tool))
+            .flatten()
+            .filter(|(code, _)| code != "*")
         {
-            if !codes.iter().any(|c| same_code(claim.tool, c, code)) {
+            if seen.insert(key) {
                 codes.push(written(claim.tool, code));
             }
         }
@@ -235,27 +254,30 @@ impl Allowance {
             && (at.range).is_none_or(|(from, to)| at.defs.all_held(i, from, to))
     }
 
-    fn allows_code(&self, tool: SuppressionTool, code: &str) -> bool {
-        (self.codes.as_ref()).is_none_or(|codes| codes.iter().any(|c| same_code(tool, c, code)))
+    /// Whether this table, which covers `tool`, allows a code of it whose key is `key`.
+    fn allows_code(&self, tool: SuppressionTool, key: &str) -> bool {
+        (self.codes.as_ref()).is_none_or(|codes| {
+            (codes.get(&tool).into_iter().flatten()).any(|(_, allowed)| allowed == key)
+        })
     }
 }
 
-/// Whether `a` and `b` name the same code of `tool`: without case, a heki rule by its code or
-/// its name, and a mypy name with `_` for `-`.
-fn same_code(tool: SuppressionTool, a: &str, b: &str) -> bool {
-    let normal = |code: &str| match tool {
-        SuppressionTool::Heki => find_rule(code)
-            .map_or(code, |r| r.code)
-            .to_ascii_lowercase(),
-        SuppressionTool::Mypy => code.replace('_', "-").to_ascii_lowercase(),
-        _ => code.to_ascii_lowercase(),
-    };
-    normal(a) == normal(b)
+/// The key under which `code` of `tool` compares with another code of it: a heki rule by its code
+/// or its name, without case, and another tool's code as [`tool_code_key`] keys it.
+fn code_key(tool: SuppressionTool, code: &str) -> Cow<'_, str> {
+    match tool {
+        SuppressionTool::Heki => Cow::Owned(
+            find_rule(code)
+                .map_or(code, |r| r.code)
+                .to_ascii_lowercase(),
+        ),
+        _ => tool_code_key(tool, code),
+    }
 }
 
 /// `code` as its tool reads it in a comment, for a comment the help offers: Ruff's codes and
-/// bandit's test ids in upper case, the type checkers' error codes in lower case, and the others
-/// as the allow table writes them.
+/// bandit's test ids in upper case, the type checkers' error codes in lower case (mypy's with `-`
+/// for `_`), and the others as the allow table writes them.
 fn written(tool: SuppressionTool, code: &str) -> Cow<'_, str> {
     let bandit_id = || {
         let digits = code.get(1..).unwrap_or_default();
@@ -266,10 +288,10 @@ fn written(tool: SuppressionTool, code: &str) -> Cow<'_, str> {
     match tool {
         SuppressionTool::Noqa | SuppressionTool::Ruff => Cow::Owned(code.to_ascii_uppercase()),
         SuppressionTool::Bandit if bandit_id() => Cow::Owned(code.to_ascii_uppercase()),
-        SuppressionTool::TypeIgnore
-        | SuppressionTool::Mypy
-        | SuppressionTool::Ty
-        | SuppressionTool::Pyrefly => Cow::Owned(code.to_ascii_lowercase()),
+        SuppressionTool::Mypy => Cow::Owned(code.replace('_', "-").to_ascii_lowercase()),
+        SuppressionTool::TypeIgnore | SuppressionTool::Ty | SuppressionTool::Pyrefly => {
+            Cow::Owned(code.to_ascii_lowercase())
+        }
         _ => Cow::Borrowed(code),
     }
 }
@@ -496,9 +518,10 @@ pub fn allows_heki_ignore_everywhere(lint: &LintConfig, code: &str) -> bool {
             a.scopes.is_none()
                 && ToolSet::of(&a.tools).contains(SuppressionTool::Heki)
                 && (a.codes.as_ref()).is_none_or(|codes| {
+                    let key = code_key(SuppressionTool::Heki, code);
                     codes
                         .iter()
-                        .any(|c| same_code(SuppressionTool::Heki, c, code))
+                        .any(|c| code_key(SuppressionTool::Heki, c) == key)
                 })
         })
 }

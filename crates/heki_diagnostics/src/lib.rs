@@ -10,7 +10,7 @@ pub use fix::{PythonFixPass, apply_fixes, fix_python_source, unified_diff};
 pub use style::{Cell, HelpPalette, Stylesheet};
 pub use suppression::{
     Directive, DirectiveForm, InlineIgnores, Reach, Suppression, SuppressionForm,
-    parse_inline_ignores, ruff_code_parts, tool_directives,
+    parse_inline_ignores, ruff_code_parts, tool_code_key, tool_directives,
 };
 
 use heki_ast::Span;
