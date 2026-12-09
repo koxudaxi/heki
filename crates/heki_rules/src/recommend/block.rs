@@ -426,9 +426,15 @@ mod tests {
             "{}",
             split.tables
         );
+        let contracts: String = (split.contracts.iter())
+            .map(|c| format!("\n{}", c.toml))
+            .collect();
         assert_eq!(
             split.toml,
-            format!("[tool.heki]\n{}\n{}", split.settings, split.tables)
+            format!(
+                "[tool.heki]\n{}\n{}{contracts}",
+                split.settings, split.tables
+            )
         );
         let nothing = render(&Additions::default(), &current, ConfigLayout::PyProject);
         assert_eq!((nothing.toml.as_str(), nothing.config.len()), ("", 0));
