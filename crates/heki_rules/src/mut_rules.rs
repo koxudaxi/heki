@@ -7348,7 +7348,7 @@ pub(crate) fn mut107(cx: &CheckContext<'_>, out: &mut Vec<Diagnostic>) {
                         .is_some_and(|h| h.contains(*attr));
                     let first = self_attr_writes(&shape).into_iter().find(|(a, w)| {
                         *a == *attr
-                            && !w.fills_memo(attr)
+                            && !w.adds_to_memo(attr)
                             && !w.lazy_init
                             && (w.rebinds || !hashed_whole)
                     });

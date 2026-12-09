@@ -793,6 +793,7 @@ const BLOB_MIXIN_COUNTING: &str =
     "class BlobMixin:\n    def _blob(self, path):\n        return len(self._blobs)\n";
 const BLOB_SIDE: &str = "from functools import cached_property\n\nfrom pkg.blob_mixin import BlobMixin\n\n\nclass Side(BlobMixin):\n    def __init__(self):\n        self._blobs = {}\n\n    @cached_property\n    def head(self):\n        return self._blob(\"head\")\n";
 const BLOB_LOADER: &str = "from pkg.blob_side import Side\n\n\nclass Loader(Side):\n    def load(self, paths):\n        wanted = [p for p in paths if p not in self._blobs]\n        for p in wanted:\n            self._blobs[p] = p\n";
+const BLOB_LOADER_GETTING: &str = "from pkg.blob_side import Side\n\n\nclass Loader(Side):\n    def load(self, paths):\n        wanted = [p for p in paths if not self._blobs.get(p)]\n        for p in wanted:\n            self._blobs[p] = p\n";
 
 // Assumption A1(b): one module patching `builtins` makes no module trust builtin names, so the
 // size-dependent rewrites that rely on them (`OPT110` builds a `set(...)`) are not proven.
@@ -9888,6 +9889,16 @@ fn steps_inherited_writers() -> Vec<Step> {
         Step::new(
             "the helper reads the dict by item again",
             vec![save("pkg/blob_mixin.py", BLOB_MIXIN)],
+        )
+        .absent(&[("pkg/blob_loader.py", "MUT101")]),
+        Step::new(
+            "the loader starts filling the keys a falsy get finds, which may hold an item",
+            vec![save("pkg/blob_loader.py", BLOB_LOADER_GETTING)],
+        )
+        .present(&[("pkg/blob_loader.py", "MUT101")]),
+        Step::new(
+            "the loader fills the keys not in the dict again",
+            vec![save("pkg/blob_loader.py", BLOB_LOADER)],
         )
         .absent(&[("pkg/blob_loader.py", "MUT101")]),
     ]

@@ -300,6 +300,57 @@ class Others:
 }
 
 #[test]
+fn a_none_or_falsy_get_test_finds_no_key_missing() {
+    let p = project("memo_get_tests", "");
+    p.write(
+        "app.py",
+        r#"from functools import cached_property
+
+
+class Store:
+    def __init__(self) -> None:
+        self._blobs: dict[str, int] = {"head": 0}
+
+    @cached_property
+    def head(self) -> int:
+        return self._blobs["head"]
+
+    def __hash__(self) -> int:
+        return hash(self._blobs["head"])
+
+    def fill(self, paths: list[str]) -> None:
+        wanted = [p for p in paths if not self._blobs.get(p)]
+        for p in wanted:
+            self._blobs[p] = 1
+
+    def fill_one(self, p: str) -> None:
+        if not self._blobs.get(p):
+            self._blobs[p] = 1
+
+    def fill_none(self, p: str) -> None:
+        if self._blobs.get(p) is None:
+            self._blobs[p] = 1
+
+    def fill_missing(self, p: str) -> None:
+        if p not in self._blobs:
+            self._blobs[p] = 1
+"#,
+    );
+    // `fill(["head"])` replaces the 0 that `head` and the hash read: a `None` or falsy item
+    // makes `get` miss although the key is there. Only the store of a key `not in` found missing
+    // leaves them alone.
+    let expected = vec![
+        at("app.py", 18, "Store.fill"),
+        at("app.py", 22, "Store.fill_one"),
+        at("app.py", 26, "Store.fill_none"),
+    ];
+    let mut found = reports(&p, "MUT101");
+    found.dedup();
+    assert_eq!(found, expected);
+    assert_eq!(reports(&p, "MUT107"), expected);
+}
+
+#[test]
 fn a_store_of_a_key_found_missing_from_a_list_the_function_returns_is_a_change() {
     let p = project("memo_keys_returned", "");
     p.write(
