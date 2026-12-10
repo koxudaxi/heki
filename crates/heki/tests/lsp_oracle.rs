@@ -520,6 +520,12 @@ const ADJ_VIEW_INHERITING: &str =
 const ADJ_BASE: &str = "class AdjBase:\n    def __init__(self, d):\n        self._d = d\n";
 const ADJ_BASE_COPYING: &str =
     "class AdjBase:\n    def __init__(self, d):\n        self._d = dict(d)\n";
+// The base's `__init__` calls a method of a mixin in a fourth module after storing the object:
+// the object stays held while that method only reads, and not once it rebinds the attribute.
+const ADJ_BASE_CHECKING: &str = "from pkg.adj_helper import AdjHelper\n\n\nclass AdjBase(AdjHelper):\n    def __init__(self, d):\n        self._d = d\n        self._check()\n";
+const ADJ_HELPER: &str = "class AdjHelper:\n    def _check(self):\n        if not isinstance(self._d, dict):\n            raise TypeError(\"d\")\n";
+const ADJ_HELPER_REBINDING: &str =
+    "class AdjHelper:\n    def _check(self):\n        self._d = dict(self._d)\n";
 const ADJ_GRAPH: &str = "from functools import cached_property\n\nfrom pkg.adj_view import AdjView\n\n\nclass Graph:\n    def __init__(self):\n        self._adj = {}\n\n    @cached_property\n    def adj(self):\n        return AdjView(self._adj)\n\n    def add_node(self, n):\n        self._adj[n] = {}\n";
 const SHAPE: &str = "class Shape:\n    def area(self):\n        return 0\n";
 const SQUARE: &str = "import time\n\nfrom pkg.shape import Shape\n\n\nclass Square(Shape):\n    def side(self):\n        time.sleep(1)\n";
@@ -1674,6 +1680,7 @@ fn initial_files() -> Vec<(&'static str, String)> {
         ("pkg/prep_sub.py", PREP_SUB),
         ("pkg/adj_view.py", ADJ_VIEW),
         ("pkg/adj_base.py", ADJ_BASE),
+        ("pkg/adj_helper.py", ADJ_HELPER),
         ("pkg/adj_graph.py", ADJ_GRAPH),
         ("pkg/shape.py", SHAPE),
         ("pkg/square.py", SQUARE),
@@ -14072,6 +14079,26 @@ fn steps_declarations() -> Vec<Step> {
         .present(&[("pkg/adj_graph.py", "MUT101")]),
         Step::new(
             "the base's `__init__` holds it again",
+            vec![save("pkg/adj_base.py", ADJ_BASE)],
+        )
+        .absent(&[("pkg/adj_graph.py", "MUT101")]),
+        Step::new(
+            "the base's `__init__` calls a mixin's method that only reads the attribute",
+            vec![save("pkg/adj_base.py", ADJ_BASE_CHECKING)],
+        )
+        .absent(&[("pkg/adj_graph.py", "MUT101")]),
+        Step::new(
+            "the mixin's method starts rebinding the attribute to a copy",
+            vec![save("pkg/adj_helper.py", ADJ_HELPER_REBINDING)],
+        )
+        .present(&[("pkg/adj_graph.py", "MUT101")]),
+        Step::new(
+            "the mixin's method only reads it again",
+            vec![save("pkg/adj_helper.py", ADJ_HELPER)],
+        )
+        .absent(&[("pkg/adj_graph.py", "MUT101")]),
+        Step::new(
+            "the base's `__init__` stops calling it",
             vec![save("pkg/adj_base.py", ADJ_BASE)],
         )
         .absent(&[("pkg/adj_graph.py", "MUT101")]),

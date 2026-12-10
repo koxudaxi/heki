@@ -196,8 +196,9 @@ It does not report:
   (`{"items": self.items}`, `ctx["k"] = (x, self.items)`), or hands it by position to the
   construction of a project class named in the call whose `__init__`, its own or one it
   inherits from a project base, stores that parameter into an attribute and uses it for nothing
-  else, and neither reads that attribute back nor calls a method on the instance (a property's
-  getter or setter included) or hands it on
+  else, reads that attribute back nowhere, runs no property getter or setter, and hands the
+  instance to no code but its own methods, none of which rebinds the attribute, reads it and
+  keeps something, or hands the instance to code that changes it (`self._validate()` may run)
   (`AdjView(self._adj)` with `self._d = d`), also when the class derives from a collection
   ABC (`Mapping`, `Sequence`, the others of `collections.abc`, or their `typing` names), `abc.ABC`,
   or `Generic`, which define no `__new__` and store attributes on the instance. The cached value
