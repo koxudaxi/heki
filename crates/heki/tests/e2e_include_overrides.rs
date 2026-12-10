@@ -519,12 +519,12 @@ KEY
 "#;
 
 /// A module in `exempt-writers` names its own code, as `module:*` did: only the writer in
-/// another module is reported.
+/// another module is reported, and the entry counts as used.
 #[test]
 fn a_module_in_exempt_writers_exempts_its_functions() {
     let files = [("pkg/nodes.py", NODES), ("pkg/more_nodes.py", MORE_NODES)];
     for entry in ["pkg.more_nodes", "pkg.more_nodes:*"] {
-        let config = (INVALIDATION.replace("KEY", ""))
+        let config = (INVALIDATION.replace("KEY", "unused-allowances = \"error\""))
             .replace("[\"Builder.build\"]", &format!("[\"{entry}\"]"));
         assert_eq!(
             reported(&files, &config),

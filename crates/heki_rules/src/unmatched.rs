@@ -1882,6 +1882,16 @@ fn judge_package(
     Ok((!named).then(|| Missing::new(names_no, Vec::new())))
 }
 
+/// Whether the function entries of the key `context` name code, where a module names its own
+/// code: not `invalidators`, the functions a writer calls, nor `producers`, the functions whose
+/// results are protected.
+fn lists_code(context: &str) -> bool {
+    !matches!(
+        context,
+        "invalidation.invalidators" | "readonly-returns.producers"
+    )
+}
+
 /// Whether the matcher the rule of a `definition` entry compiles from `name` matches a project definition: a
 /// function or method (by the function patterns, exempt methods, call targets, and scopes),
 /// or a class (by every shape but exempt methods).
@@ -1906,7 +1916,7 @@ fn names_definition<'a>(
             let p = DottedPattern::new(name, context)?;
             functions.iter().any(|k| a.names_allowed(k))
                 || classes().any(|c| p.matches_class(c))
-                || names.names_module_code(&p)
+                || lists_code(context) && names.names_module_code(&p)
         }
         Definition::Exempt => {
             let keys = AllowanceKeys {
@@ -2361,12 +2371,16 @@ pub fn old_forms(config: &HekiConfig) -> Vec<OldForm> {
     for key in judged_keys(config, None) {
         let (kind, name) = (key.kind(), key.key());
         for (position, (entry, table)) in key.entries.iter().into_iter().enumerate() {
+            // A call target with a module part names a binding of the module's namespace, an
+            // imported one too, which a dotted name does not resolve yet.
             let names_in_module = matches!(key.shape, Shape::Attribute) && names_namespace(entry)
                 || matches!(
                     key.shape,
-                    Shape::Module | Shape::ModulePair | Shape::Package
+                    Shape::Module
+                        | Shape::ModulePair
+                        | Shape::Package
+                        | Shape::Definition(Definition::CallTarget)
                 );
-            // `invalidators` names the functions a writer calls, not code.
             let code = matches!(
                 key.shape,
                 Shape::Definition(
@@ -2375,7 +2389,7 @@ pub fn old_forms(config: &HekiConfig) -> Vec<OldForm> {
                         | Definition::Exempt
                         | Definition::Marked(_)
                 )
-            ) && key.context != "invalidation.invalidators";
+            ) && lists_code(key.context);
             let dotted =
                 |e: &str| dotted_form(e, code).filter(|_| !names_in_module || !e.contains(':'));
             let Some(instead) = table.is_none().then(|| dotted(entry)).flatten() else {

@@ -9,6 +9,18 @@ mod common;
 use common::Project;
 use serde_json::Value;
 
+/// A module body is in the scopes a pattern naming its module gives, and out of them when
+/// `exempt-scopes` names the module.
+#[test]
+fn a_module_body_is_judged_with_its_module() {
+    let test = "from tests.conftest import EXPECTED\n\nTEXT = (EXPECTED / \"a.txt\").read_text()\n";
+    let found = reports("path_module_body", "", test);
+    assert_eq!(lines(&found), [3], "{found:?}");
+    let exempt = "exempt-scopes = [\"tests.test_a\"]\n";
+    let found = reports("path_module_body_exempt", exempt, test);
+    assert_eq!(found, []);
+}
+
 const CONFTEST: &str = r#"from pathlib import Path
 
 DATA = Path(__file__).parent / "data"

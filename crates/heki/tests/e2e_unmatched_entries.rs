@@ -1215,6 +1215,7 @@ producers = [
     "pkg.store:Base.gone",
     "pkg.gone",
     "pkg.store:gone",
+    "pkg.store",
 ]
 
 [[tool.heki.import-boundaries]]
@@ -1260,6 +1261,7 @@ fn entries_whose_first_name_is_a_project_module_are_judged() {
         "`producers` entry `pkg.store:Base.gone` of readonly-returns `shared` names no function, method, or attribute in the analyzed files",
         "`producers` entry `pkg.gone` of readonly-returns `shared` names no function, method, or attribute in the analyzed files",
         "`producers` entry `pkg.store:gone` of readonly-returns `shared` names no function, method, or attribute in the analyzed files",
+        "`producers` entry `pkg.store` of readonly-returns `shared` names no function, method, or attribute in the analyzed files",
         "`importers` entry `pkg.gone` of import-boundaries `imports` names no module in the analyzed files",
         "`exempt-importers` entry `pkg.gone_exempt` of import-boundaries `imports` names no module in the analyzed files",
         "`allowed-imports` entry `pkg.gone_module:Name` of import-boundaries `imports` names no module in the analyzed files",

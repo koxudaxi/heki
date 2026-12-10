@@ -88,15 +88,14 @@ impl InvalidationNames {
     }
 
     /// The places in `exempt-writers` of the entries naming the project function `key`, as
-    /// written or as an override ([`Self::exempts`]).
+    /// written, as code holding it, or as an override ([`Self::exempts`]).
     pub(crate) fn exempt_entries<'s>(
         &'s self,
         project: &'s ProjectDecls,
         key: &'s FuncKey,
     ) -> impl Iterator<Item = usize> + 's {
-        let (fqn, qualname) = (key.fqn(), key.qualname.as_str());
         (self.exempt_writers.iter().enumerate())
-            .filter(move |(_, p)| p.names_def(&fqn, qualname) || p.overrides_in(project, key))
+            .filter(move |(_, p)| p.names_code(key) || p.overrides_in(project, key))
             .map(|(position, _)| position)
     }
 

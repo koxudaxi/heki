@@ -90,8 +90,6 @@ fn package_star_names_the_package_its_bodies_and_nested_scopes() {
         at(CORE, "<module>"),
         at(CORE, "sub.<locals>.inner"),
     ];
-    // Before, `shop.*` left out both bodies, `shop:*` named only `top`, `shop.*:*` only
-    // `sub.<locals>.inner`, and only the four patterns together named all four reads.
     assert_eq!(reads(&p, "\"shop.*\""), all);
     assert_eq!(
         reads(
@@ -111,7 +109,6 @@ fn package_star_names_the_package_its_bodies_and_nested_scopes() {
 #[test]
 fn bare_module_names_its_own_code_and_not_its_submodules() {
     let p = shop("pattern_meaning_bare");
-    // Before, `shop` named `top` and `sub.<locals>.inner` of `shop.core`, and no body.
     assert_eq!(
         reads(&p, "\"shop\""),
         vec![at(SHOP, "<module>"), at(SHOP, "top")]
@@ -127,7 +124,6 @@ fn package_star_in_forbidden_imports_names_the_package() {
     let p = shop("pattern_meaning_imports");
     let config = "[lint]\nselect = [\"IMP201\"]\n\n[[import-boundaries]]\nname = \"core-not-web\"\nimporters = [\"shop.core.*\"]\nforbidden-imports = [\"shop.web.*\"]\n";
     let (_, reports, _) = run(&p, config);
-    // Before, `import shop.web` (line 1) was not reported.
     let lines: Vec<(String, u64)> = (reports.into_iter())
         .map(|(_, path, line, ..)| (path, line))
         .collect();
@@ -149,7 +145,6 @@ fn write_owners(allowed: &str, rest: &str) -> String {
 #[test]
 fn function_in_a_list_of_code_names_its_nested_scopes() {
     let p = shop("pattern_meaning_nested");
-    // Before, `mark` nested in `Store.save` was reported: it took `Store.save{,.*}`.
     let (code, reports, _) = run(&p, &write_owners("\"Store.save\", \"Order.__init__\"", ""));
     let qualnames: Vec<&str> = reports.iter().map(|r| r.3.as_str()).collect();
     assert_eq!(qualnames, ["reset"]);
@@ -169,7 +164,6 @@ fn function_in_a_list_of_code_names_its_nested_scopes() {
 #[test]
 fn contract_fails_the_run_unless_it_sets_fail_false() {
     let p = shop("pattern_meaning_fail");
-    // Before, a contract without `fail` failed the run only as `lint.fail-on` says.
     let (code, reports, _) = run(&p, &boundary("\"shop\""));
     assert_eq!((code, reports[0].4.as_str()), (1, "error"));
     let (code, reports, _) = run(&p, &format!("{}fail = false\n", boundary("\"shop\"")));
@@ -181,7 +175,6 @@ fn call_target_package_star_names_everything_below() {
     let p = shop("pattern_meaning_targets");
     p.write("shop/web/views.py", "from shop.core import sub\nfrom shop.core.store import reset\n\n\ndef view(o):\n    sub()\n    reset(o)\n");
     let config = "[lint]\nselect = [\"MUT204\"]\n\n[[call-owners]]\nname = \"core-calls\"\ntargets = [\"shop.core.*\"]\nallowed-callers = [\"shop.core.*\"]\n";
-    // Before, `shop.core.*` named what `shop.core` holds and not `shop.core.store.reset`.
     let (_, reports, _) = run(&p, config);
     let lines: Vec<(&str, u64)> = reports.iter().map(|r| (r.1.as_str(), r.2)).collect();
     assert_eq!(lines, [("shop/web/views.py", 6), ("shop/web/views.py", 7)]);
@@ -212,4 +205,16 @@ fn each_old_form_draws_a_warning_naming_the_new_one() {
             .starts_with("warning: `effect-boundaries.scopes` entry `shop:*` (from heki.toml:6)"),
         "{warnings:#?}"
     );
+    // A call target with a module part names a binding of the module, an imported one too
+    // (`from .impl import f as run`), which its dotted name does not name: no warning.
+    p.write("shop/__init__.py", "from shop.core import sub as run\n")
+        .write(
+            "shop/web/views.py",
+            "import shop\n\n\ndef view():\n    return shop.run()\n",
+        );
+    let config = "[lint]\nselect = [\"MUT204\"]\n\n[[call-owners]]\nname = \"runs\"\ntargets = [\"shop:run\"]\nallowed-callers = [\"shop.core\"]\n";
+    let (_, reports, warnings) = run(&p, config);
+    assert!(warnings.is_empty(), "{warnings:#?}");
+    let lines: Vec<(&str, u64)> = reports.iter().map(|r| (r.1.as_str(), r.2)).collect();
+    assert_eq!(lines, [("shop/web/views.py", 5)]);
 }
