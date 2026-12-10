@@ -39,24 +39,6 @@ fn keys_of<T: Default + Serialize>() -> Option<Vec<String>> {
     )
 }
 
-/// The keys of a contract's table: those of its type, and an `extend-` key for each of its lists.
-fn contract_keys<T: Default + Serialize>() -> Option<Vec<String>> {
-    let mut keys = keys_of::<T>()?;
-    keys.extend(crate::extend::keys_of::<T>());
-    Some(keys)
-}
-
-/// The `extend-` keys of a table of the contract kind `kind`.
-pub(crate) fn extend_keys(kind: &str) -> Vec<String> {
-    (table(kind)
-        .and_then(|t| t.keys.as_ref())
-        .into_iter()
-        .flatten())
-    .filter(|key| crate::extend::extended(key).is_some())
-    .cloned()
-    .collect()
-}
-
 pub(crate) fn tables() -> &'static [Table] {
     static TABLES: OnceLock<Vec<Table>> = OnceLock::new();
     TABLES.get_or_init(|| {
@@ -80,14 +62,14 @@ pub(crate) fn tables() -> &'static [Table] {
                 keys_of::<InlineSuppressionTable>(),
             ),
             table(ALLOW_TABLE, keys_of::<AllowTable>()),
-            table("write-owners", contract_keys::<WriteOwnerRule>()),
-            table("read-owners", contract_keys::<ReadOwnerRule>()),
-            table("call-owners", contract_keys::<CallOwnerRule>()),
-            table("effect-boundaries", contract_keys::<EffectBoundaryRule>()),
-            table("readonly-returns", contract_keys::<ReadOnlyReturnRule>()),
-            table("invalidation", contract_keys::<InvalidationRule>()),
-            table("import-boundaries", contract_keys::<ImportBoundaryRule>()),
-            table("path-boundaries", contract_keys::<PathBoundaryRule>()),
+            table("write-owners", keys_of::<WriteOwnerRule>()),
+            table("read-owners", keys_of::<ReadOwnerRule>()),
+            table("call-owners", keys_of::<CallOwnerRule>()),
+            table("effect-boundaries", keys_of::<EffectBoundaryRule>()),
+            table("readonly-returns", keys_of::<ReadOnlyReturnRule>()),
+            table("invalidation", keys_of::<InvalidationRule>()),
+            table("import-boundaries", keys_of::<ImportBoundaryRule>()),
+            table("path-boundaries", keys_of::<PathBoundaryRule>()),
             defaults("write-owners-defaults", keys_of::<WriteOwnerRule>()),
             defaults("read-owners-defaults", keys_of::<ReadOwnerRule>()),
             defaults("call-owners-defaults", keys_of::<CallOwnerRule>()),
@@ -408,12 +390,6 @@ fn example(layout: ConfigLayout, table: &str, key: &str) -> Option<(String, &'st
     // A defaults table takes the values of its contract's keys, a group's table those of
     // `groups.*`.
     let table = table.strip_suffix(SUFFIX).unwrap_or(table);
-    if let Some(listed) = crate::extend::extended(key)
-        && HekiConfig::CONTRACT_KEYS.contains(&table)
-    {
-        let (line, kind) = example(layout, table, listed)?;
-        return Some((format!("{}{line}", crate::extend::PREFIX), kind));
-    }
     let table = self::table(table).map_or(table, |t| t.path);
     let path = child(table, key);
     if table.is_empty() && self::table(&path).is_some() {
@@ -644,16 +620,6 @@ pub(crate) fn explain_unknown_key(
                 header.replacen(new, old, 1)
             ))
             .docs(Docs::of_table(new));
-    }
-    if let Some(kind) = table.strip_suffix(SUFFIX)
-        && let Some(listed) = crate::extend::extended(key)
-    {
-        return problem
-            .help(format!(
-                "a defaults table has no list to extend: write `{listed}` here, and `{key}` in a table of {} to add entries after it",
-                table_name(layout, kind)
-            ))
-            .docs(Docs::of_table(kind));
     }
     if let Some(kind) = table.strip_suffix(SUFFIX)
         && NOT_DEFAULTED.contains(&key)

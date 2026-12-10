@@ -410,9 +410,7 @@ references = "ignore"
   `attribution = "lexical"` and `subclasses = false`, and `rollback` keeps its own
   `references`. `heki check`, `heki inspect`, and `heki recommend` read the effective values.
 - A table's own key overrides the default, an empty list too (`allowed-callers = []` is a list
-  of no callers). A list is replaced whole, never merged with the default's. To add entries
-  after the default's, write them in `extend-<key>` ([Adding entries to a
-  list](#adding-entries-to-a-list)).
+  of no callers). A list is replaced whole, never merged with the default's.
 - `name` and `targets` name one contract, and `source` and `entry-sources` say where one is
   [defined](#where-a-contract-is-defined), so they are errors in a defaults table. Any other key
   of the kind may be defaulted, `fail` among them: `fail = true` in `[tool.heki.call-owners-defaults]`
@@ -429,31 +427,6 @@ references = "ignore"
 - A table you add to the file from `heki recommend` takes the defaults like any other, and the
   recommender tries it with them.
 - An error about a value of a defaults table is reported at the defaults table.
-
-### Adding entries to a list
-
-`extend-<key>` adds entries after the list of `<key>`, as `extend-select` adds rules after
-`select`. A table takes it for each of its kind's lists but `targets`: `extend-allowed-writers`,
-`extend-allowed-readers`, `extend-allowed-callers`, `extend-exempt-methods`, `extend-scopes`,
-`extend-allow-writes`, `extend-allowed-callees`, and so on.
-
-```toml
-[tool.heki.write-owners-defaults]
-allowed-writers = ["pkg.gen:*", "pkg.model:Field.__init__"]
-
-[[tool.heki.write-owners]]
-name = "swap"
-targets = ["pkg.model.Field.data_type"]
-extend-allowed-writers = ["pkg.store:Store.swap"]
-```
-
-- The list is the table's own `<key>` when it sets one, else the defaults table's, followed by
-  the `extend-` entries: `swap` allows `pkg.gen:*`, `pkg.model:Field.__init__`, and
-  `pkg.store:Store.swap`. With neither, the list is the `extend-` entries.
-- Each entry keeps the place it is written at, so an unused or unmatched entry is reported at
-  its own line. An `@name` entry stands for its group's entries as in any list.
-- A defaults table has no list to extend, so `extend-<key>` is an error there. A key that holds
-  no list (`name`, `fail`) has no `extend-` form.
 
 ## Where a contract is defined
 

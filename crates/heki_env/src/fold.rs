@@ -6,7 +6,6 @@
 //! the one file would give, and a baseline keys its reports as that file would.
 
 use crate::defaults::{SUFFIX, takes_default};
-use crate::extend::{PREFIX, extended};
 use crate::problem::{LineStarts, line_column, settings_root, tables_at};
 use crate::selector;
 use crate::{
@@ -474,14 +473,6 @@ impl Entry {
         }
     }
 
-    /// The entry as a value of a list.
-    fn value(&self) -> toml::Value {
-        match &self.table {
-            Some(table) => toml::Value::Table(table.clone()),
-            None => toml::Value::String(self.text.clone()),
-        }
-    }
-
     /// The groups the entry names: itself, or the `@name` entries inside its table.
     fn references(&self) -> Vec<&str> {
         match (&self.table, self.meaning()) {
@@ -497,16 +488,6 @@ impl Entry {
 enum Field {
     List(Vec<Entry>),
     Value(toml::Value),
-}
-
-impl Field {
-    /// The values of the list the key holds.
-    fn values(&self) -> Vec<toml::Value> {
-        match self {
-            Self::List(entries) => entries.iter().map(Entry::value).collect(),
-            Self::Value(value) => value.as_array().cloned().unwrap_or_default(),
-        }
-    }
 }
 
 type Table = BTreeMap<String, Field>;
@@ -583,14 +564,13 @@ struct Settings {
 }
 
 impl Settings {
-    /// Whether a contract table of the file writes a key that the fold writes out in another
-    /// form: an `extend-` key, or a selector table whose `attributes` is a list.
+    /// Whether a contract table of the file holds a selector table whose `attributes` is a list,
+    /// which the fold writes out as one table for each entry.
     fn writes_out(&self) -> bool {
-        (self.tables.iter().flatten().flat_map(|table| table.iter())).any(|(key, field)| {
-            extended(key).is_some()
-                || matches!(field, Field::List(entries) if entries.iter().any(|e| {
-                    e.table.as_ref().is_some_and(selector::lists_attributes)
-                }))
+        (self.tables.iter().flatten().flat_map(|table| table.iter())).any(|(_, field)| {
+            matches!(field, Field::List(entries) if entries.iter().any(|e| {
+                e.table.as_ref().is_some_and(selector::lists_attributes)
+            }))
         })
     }
 }
@@ -660,7 +640,6 @@ fn table_of(file: usize, value: &toml::Table, edit: Option<&dyn TableLike>) -> T
             let listed = edit
                 .and_then(|t| entries(file, t.get(key)?, v))
                 .filter(|listed| {
-                    let key = extended(key).unwrap_or(key);
                     selector::takes_tables(key) || listed.iter().all(|e| e.table.is_none())
                 });
             let field = listed.map_or_else(|| Field::Value(v.clone()), Field::List);
@@ -1150,11 +1129,10 @@ fn merge(files: &[File], settings: &[Settings], groups: &Groups) -> Result<Merge
                     (defaults_of_table.into_iter().flatten())
                         .find_map(|keys| Some(keys.get(SCOPES)?.0.clone()))
                 });
-                let more_scopes = expanded.get(&format!("{PREFIX}{SCOPES}")).cloned();
-                let scope_texts: Vec<String> = (scopes.iter().chain(&more_scopes))
-                    .flat_map(Field::values)
-                    .filter_map(|scope| scope.as_str().map(str::to_owned))
-                    .collect();
+                let scope_texts: Vec<String> = match scopes {
+                    Some(Field::List(entries)) => entries.into_iter().map(|e| e.text).collect(),
+                    _ => Vec::new(),
+                };
                 for keys in defaults_of_table.into_iter().flatten() {
                     for (key, (field, groups_of_key)) in keys {
                         let takes = takes_default(key, scope_texts.iter().map(String::as_str));
@@ -1164,7 +1142,7 @@ fn merge(files: &[File], settings: &[Settings], groups: &Groups) -> Result<Merge
                         }
                     }
                 }
-                merged[k].push(with_extended_lists(expanded));
+                merged[k].push(expanded);
             }
         }
     }
@@ -1175,32 +1153,6 @@ fn merge(files: &[File], settings: &[Settings], groups: &Groups) -> Result<Merge
         main_defaults,
         used,
     })
-}
-
-/// `table` with each `extend-<key>` written into `<key>`: the entries of the key (the table's
-/// own, else its default) followed by those of `extend-<key>`, each keeping its place.
-fn with_extended_lists(mut table: Table) -> Table {
-    let extending: Vec<String> = (table.keys())
-        .filter(|key| extended(key).is_some())
-        .cloned()
-        .collect();
-    for key in extending {
-        let more = table.remove(&key).expect("a key of the table");
-        let listed = extended(&key).expect("an `extend-` key").to_owned();
-        let joined = match (table.remove(&listed), more) {
-            (None, more) => more,
-            (Some(Field::List(mut entries)), Field::List(more)) => {
-                entries.extend(more);
-                Field::List(entries)
-            }
-            // A list with a table in a key that takes no selector table is a value as written.
-            (Some(base), more) => Field::Value(toml::Value::Array(
-                [base, more].iter().flat_map(Field::values).collect(),
-            )),
-        };
-        table.insert(listed, joined);
-    }
-    table
 }
 
 /// What the places of a fold's contracts are read against: its files, as [`EntryPlace::file`]
@@ -1392,9 +1344,14 @@ fn value_of(table: &Table) -> toml::Table {
         .iter()
         .map(|(key, field)| {
             let value = match field {
-                Field::List(entries) => {
-                    toml::Value::Array(entries.iter().map(Entry::value).collect())
-                }
+                Field::List(entries) => toml::Value::Array(
+                    (entries.iter())
+                        .map(|e| match &e.table {
+                            Some(table) => toml::Value::Table(table.clone()),
+                            None => toml::Value::String(e.text.clone()),
+                        })
+                        .collect(),
+                ),
                 Field::Value(v) => v.clone(),
             };
             (key.clone(), value)

@@ -36,7 +36,6 @@ pub fn config_schema(name: &str, title: &str) -> Value {
     schema.insert("title".to_owned(), title.into());
     let mut value = schema.to_value();
     describe_defaults_tables(&mut value);
-    describe_extend_keys(&mut value);
     drop_items_default(&mut value);
     value
 }
@@ -105,31 +104,6 @@ fn drop_items_default(schema: &mut Value) {
             (_, Value::Array(branches)) => branches.iter_mut().for_each(drop_items_default),
             (_, inner) => drop_items_default(inner),
         }
-    }
-}
-
-/// A contract's table takes `extend-<key>` for each of its lists, read as the list it extends.
-fn describe_extend_keys(schema: &mut Value) {
-    for kind in HekiConfig::CONTRACT_KEYS {
-        let keys = &mut schema["properties"][*kind]["items"]["properties"];
-        let keys = (keys.as_object_mut()).expect("a contract kind is an array of tables");
-        // A reference to the list's own schema, so the file does not hold each list twice.
-        let extended: Vec<(String, Value)> = (crate::schema::extend_keys(kind).iter())
-            .filter_map(|key| {
-                let listed = crate::extend::extended(key)?;
-                keys.contains_key(listed).then(|| {
-                    let value = serde_json::json!({
-                        "$ref": format!("#/properties/{kind}/items/properties/{listed}"),
-                        "description": format!(
-                            "Entries added after `{listed}`: the table's own, else its defaults table's."
-                        ),
-                        "default": [],
-                    });
-                    (key.clone(), value)
-                })
-            })
-            .collect();
-        keys.extend(extended);
     }
 }
 

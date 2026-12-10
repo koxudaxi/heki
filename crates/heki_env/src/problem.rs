@@ -484,11 +484,7 @@ fn locate_in(
         .find_map(|t| {
             let keys: Vec<&str> = t.iter().map(|(k, _)| k).collect();
             keys.into_iter()
-                // An entry of a list may be written in the key that extends it.
-                .filter(|k| {
-                    let listed = crate::extend::extended(k).unwrap_or(k);
-                    (setting.key.as_deref()).is_none_or(|wanted| wanted == *k || wanted == listed)
-                })
+                .filter(|k| setting.key.as_deref().is_none_or(|wanted| wanted == *k))
                 .find_map(|k| {
                     let (key, item) = t.get_key_value(k)?;
                     match &setting.value {

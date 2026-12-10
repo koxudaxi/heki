@@ -4,7 +4,6 @@ mod config_schema;
 mod declared;
 mod defaults;
 pub mod environment;
-mod extend;
 pub mod flags;
 mod fold;
 pub mod glob;
@@ -1401,21 +1400,13 @@ pub struct HekiConfig {
     #[schemars(extend("default" = CACHE_DIR_NAME))]
     pub cache_dir: Option<PathBuf>,
     pub lint: LintConfig,
-    #[serde(deserialize_with = "extend::tables")]
     pub write_owners: Vec<WriteOwnerRule>,
-    #[serde(deserialize_with = "extend::tables")]
     pub read_owners: Vec<ReadOwnerRule>,
-    #[serde(deserialize_with = "extend::tables")]
     pub call_owners: Vec<CallOwnerRule>,
-    #[serde(deserialize_with = "extend::tables")]
     pub readonly_returns: Vec<ReadOnlyReturnRule>,
-    #[serde(deserialize_with = "extend::tables")]
     pub invalidation: Vec<InvalidationRule>,
-    #[serde(deserialize_with = "extend::tables")]
     pub effect_boundaries: Vec<EffectBoundaryRule>,
-    #[serde(deserialize_with = "extend::tables")]
     pub import_boundaries: Vec<ImportBoundaryRule>,
-    #[serde(deserialize_with = "extend::tables")]
     pub path_boundaries: Vec<PathBoundaryRule>,
     /// The `<contract>-defaults` tables of the main file, their groups expanded. The loaders
     /// have folded each into the tables of its contract, so the contracts above hold the

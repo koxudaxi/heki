@@ -1132,31 +1132,6 @@
             },
             "type": "array"
           },
-          "extend-allowed-callers": {
-            "$ref": "#/properties/call-owners/items/properties/allowed-callers",
-            "default": [],
-            "description": "Entries added after `allowed-callers`: the table's own, else its defaults table's."
-          },
-          "extend-allowed-protocols": {
-            "$ref": "#/properties/call-owners/items/properties/allowed-protocols",
-            "default": [],
-            "description": "Entries added after `allowed-protocols`: the table's own, else its defaults table's."
-          },
-          "extend-exempt-decorators": {
-            "$ref": "#/properties/call-owners/items/properties/exempt-decorators",
-            "default": [],
-            "description": "Entries added after `exempt-decorators`: the table's own, else its defaults table's."
-          },
-          "extend-exempt-methods": {
-            "$ref": "#/properties/call-owners/items/properties/exempt-methods",
-            "default": [],
-            "description": "Entries added after `exempt-methods`: the table's own, else its defaults table's."
-          },
-          "extend-forbidden-callers": {
-            "$ref": "#/properties/call-owners/items/properties/forbidden-callers",
-            "default": [],
-            "description": "Entries added after `forbidden-callers`: the table's own, else its defaults table's."
-          },
           "fail": {
             "default": false,
             "description": "`true`: the reports of this contract make `heki check` fail (exit code 1) whatever their\ntier and severity, apart from the ones a baseline or a suppression hides; `false`\n(default): they fail the run only as `lint.fail-on` says.",
@@ -2804,66 +2779,6 @@
             },
             "type": "array"
           },
-          "extend-allow-reads": {
-            "$ref": "#/properties/effect-boundaries/items/properties/allow-reads",
-            "default": [],
-            "description": "Entries added after `allow-reads`: the table's own, else its defaults table's."
-          },
-          "extend-allow-writes": {
-            "$ref": "#/properties/effect-boundaries/items/properties/allow-writes",
-            "default": [],
-            "description": "Entries added after `allow-writes`: the table's own, else its defaults table's."
-          },
-          "extend-allowed-callees": {
-            "$ref": "#/properties/effect-boundaries/items/properties/allowed-callees",
-            "default": [],
-            "description": "Entries added after `allowed-callees`: the table's own, else its defaults table's."
-          },
-          "extend-call-targets": {
-            "$ref": "#/properties/effect-boundaries/items/properties/call-targets",
-            "default": [],
-            "description": "Entries added after `call-targets`: the table's own, else its defaults table's."
-          },
-          "extend-exempt-decorators": {
-            "$ref": "#/properties/effect-boundaries/items/properties/exempt-decorators",
-            "default": [],
-            "description": "Entries added after `exempt-decorators`: the table's own, else its defaults table's."
-          },
-          "extend-forbid": {
-            "$ref": "#/properties/effect-boundaries/items/properties/forbid",
-            "default": [],
-            "description": "Entries added after `forbid`: the table's own, else its defaults table's."
-          },
-          "extend-lambda-parameters": {
-            "$ref": "#/properties/effect-boundaries/items/properties/lambda-parameters",
-            "default": [],
-            "description": "Entries added after `lambda-parameters`: the table's own, else its defaults table's."
-          },
-          "extend-read-targets": {
-            "$ref": "#/properties/effect-boundaries/items/properties/read-targets",
-            "default": [],
-            "description": "Entries added after `read-targets`: the table's own, else its defaults table's."
-          },
-          "extend-read-universe": {
-            "$ref": "#/properties/effect-boundaries/items/properties/read-universe",
-            "default": [],
-            "description": "Entries added after `read-universe`: the table's own, else its defaults table's."
-          },
-          "extend-scopes": {
-            "$ref": "#/properties/effect-boundaries/items/properties/scopes",
-            "default": [],
-            "description": "Entries added after `scopes`: the table's own, else its defaults table's."
-          },
-          "extend-write-targets": {
-            "$ref": "#/properties/effect-boundaries/items/properties/write-targets",
-            "default": [],
-            "description": "Entries added after `write-targets`: the table's own, else its defaults table's."
-          },
-          "extend-write-universe": {
-            "$ref": "#/properties/effect-boundaries/items/properties/write-universe",
-            "default": [],
-            "description": "Entries added after `write-universe`: the table's own, else its defaults table's."
-          },
           "fail": {
             "default": false,
             "description": "`true`: the reports of this contract make `heki check` fail (exit code 1) whatever their\ntier and severity, apart from the ones a baseline or a suppression hides; `false`\n(default): they fail the run only as `lint.fail-on` says.",
@@ -4465,41 +4380,6 @@
             },
             "type": "array"
           },
-          "extend-allowed-imports": {
-            "$ref": "#/properties/import-boundaries/items/properties/allowed-imports",
-            "default": [],
-            "description": "Entries added after `allowed-imports`: the table's own, else its defaults table's."
-          },
-          "extend-entry-packages": {
-            "$ref": "#/properties/import-boundaries/items/properties/entry-packages",
-            "default": [],
-            "description": "Entries added after `entry-packages`: the table's own, else its defaults table's."
-          },
-          "extend-exempt-decorators": {
-            "$ref": "#/properties/import-boundaries/items/properties/exempt-decorators",
-            "default": [],
-            "description": "Entries added after `exempt-decorators`: the table's own, else its defaults table's."
-          },
-          "extend-exempt-importers": {
-            "$ref": "#/properties/import-boundaries/items/properties/exempt-importers",
-            "default": [],
-            "description": "Entries added after `exempt-importers`: the table's own, else its defaults table's."
-          },
-          "extend-forbidden-imports": {
-            "$ref": "#/properties/import-boundaries/items/properties/forbidden-imports",
-            "default": [],
-            "description": "Entries added after `forbidden-imports`: the table's own, else its defaults table's."
-          },
-          "extend-ignored-imports": {
-            "$ref": "#/properties/import-boundaries/items/properties/ignored-imports",
-            "default": [],
-            "description": "Entries added after `ignored-imports`: the table's own, else its defaults table's."
-          },
-          "extend-relative-imports": {
-            "$ref": "#/properties/import-boundaries/items/properties/relative-imports",
-            "default": [],
-            "description": "Entries added after `relative-imports`: the table's own, else its defaults table's."
-          },
           "fail": {
             "default": false,
             "description": "`true`: the reports of this contract make `heki check` fail (exit code 1) whatever their\ntier and severity, apart from the ones a baseline or a suppression hides; `false`\n(default): they fail the run only as `lint.fail-on` says.",
@@ -5160,21 +5040,6 @@
               "description": "An entry of a list of functions: a function pattern, as the list takes it, or a selector\ntable."
             },
             "type": "array"
-          },
-          "extend-exempt-decorators": {
-            "$ref": "#/properties/invalidation/items/properties/exempt-decorators",
-            "default": [],
-            "description": "Entries added after `exempt-decorators`: the table's own, else its defaults table's."
-          },
-          "extend-exempt-writers": {
-            "$ref": "#/properties/invalidation/items/properties/exempt-writers",
-            "default": [],
-            "description": "Entries added after `exempt-writers`: the table's own, else its defaults table's."
-          },
-          "extend-invalidators": {
-            "$ref": "#/properties/invalidation/items/properties/invalidators",
-            "default": [],
-            "description": "Entries added after `invalidators`: the table's own, else its defaults table's."
           },
           "fail": {
             "default": false,
@@ -6315,31 +6180,6 @@
             },
             "type": "array"
           },
-          "extend-exempt-scopes": {
-            "$ref": "#/properties/path-boundaries/items/properties/exempt-scopes",
-            "default": [],
-            "description": "Entries added after `exempt-scopes`: the table's own, else its defaults table's."
-          },
-          "extend-forbid": {
-            "$ref": "#/properties/path-boundaries/items/properties/forbid",
-            "default": [],
-            "description": "Entries added after `forbid`: the table's own, else its defaults table's."
-          },
-          "extend-roots": {
-            "$ref": "#/properties/path-boundaries/items/properties/roots",
-            "default": [],
-            "description": "Entries added after `roots`: the table's own, else its defaults table's."
-          },
-          "extend-sanitizers": {
-            "$ref": "#/properties/path-boundaries/items/properties/sanitizers",
-            "default": [],
-            "description": "Entries added after `sanitizers`: the table's own, else its defaults table's."
-          },
-          "extend-scopes": {
-            "$ref": "#/properties/path-boundaries/items/properties/scopes",
-            "default": [],
-            "description": "Entries added after `scopes`: the table's own, else its defaults table's."
-          },
           "fail": {
             "default": false,
             "description": "`true`: the reports of this contract make `heki check` fail (exit code 1) whatever their\ntier and severity, apart from the ones a baseline or a suppression hides; `false`\n(default): they fail the run only as `lint.fail-on` says.",
@@ -7065,31 +6905,6 @@
               "description": "An entry of a list of functions: a function pattern, as the list takes it, or a selector\ntable."
             },
             "type": "array"
-          },
-          "extend-allowed-protocols": {
-            "$ref": "#/properties/read-owners/items/properties/allowed-protocols",
-            "default": [],
-            "description": "Entries added after `allowed-protocols`: the table's own, else its defaults table's."
-          },
-          "extend-allowed-readers": {
-            "$ref": "#/properties/read-owners/items/properties/allowed-readers",
-            "default": [],
-            "description": "Entries added after `allowed-readers`: the table's own, else its defaults table's."
-          },
-          "extend-exempt-decorators": {
-            "$ref": "#/properties/read-owners/items/properties/exempt-decorators",
-            "default": [],
-            "description": "Entries added after `exempt-decorators`: the table's own, else its defaults table's."
-          },
-          "extend-exempt-methods": {
-            "$ref": "#/properties/read-owners/items/properties/exempt-methods",
-            "default": [],
-            "description": "Entries added after `exempt-methods`: the table's own, else its defaults table's."
-          },
-          "extend-forbidden-readers": {
-            "$ref": "#/properties/read-owners/items/properties/forbidden-readers",
-            "default": [],
-            "description": "Entries added after `forbidden-readers`: the table's own, else its defaults table's."
           },
           "fail": {
             "default": false,
@@ -8512,11 +8327,6 @@
             "description": "Where entries of the table's lists are defined, by entry (`\"path:line\"` as for\n`source`), when the table holds entries of several origins: reports point there instead\nof at the entry. Metadata only.",
             "type": "object"
           },
-          "extend-producers": {
-            "$ref": "#/properties/readonly-returns/items/properties/producers",
-            "default": [],
-            "description": "Entries added after `producers`: the table's own, else its defaults table's."
-          },
           "fail": {
             "default": false,
             "description": "`true`: the reports of this contract make `heki check` fail (exit code 1) whatever their\ntier and severity, apart from the ones a baseline or a suppression hides; `false`\n(default): they fail the run only as `lint.fail-on` says.",
@@ -9435,51 +9245,6 @@
               "description": "An entry of a list of functions: a function pattern, as the list takes it, or a selector\ntable."
             },
             "type": "array"
-          },
-          "extend-allowed-protocols": {
-            "$ref": "#/properties/write-owners/items/properties/allowed-protocols",
-            "default": [],
-            "description": "Entries added after `allowed-protocols`: the table's own, else its defaults table's."
-          },
-          "extend-allowed-writers": {
-            "$ref": "#/properties/write-owners/items/properties/allowed-writers",
-            "default": [],
-            "description": "Entries added after `allowed-writers`: the table's own, else its defaults table's."
-          },
-          "extend-allowed-writers-decorated-by": {
-            "$ref": "#/properties/write-owners/items/properties/allowed-writers-decorated-by",
-            "default": [],
-            "description": "Entries added after `allowed-writers-decorated-by`: the table's own, else its defaults table's."
-          },
-          "extend-allowed-writers-marked-by": {
-            "$ref": "#/properties/write-owners/items/properties/allowed-writers-marked-by",
-            "default": [],
-            "description": "Entries added after `allowed-writers-marked-by`: the table's own, else its defaults table's."
-          },
-          "extend-exempt-decorators": {
-            "$ref": "#/properties/write-owners/items/properties/exempt-decorators",
-            "default": [],
-            "description": "Entries added after `exempt-decorators`: the table's own, else its defaults table's."
-          },
-          "extend-exempt-methods": {
-            "$ref": "#/properties/write-owners/items/properties/exempt-methods",
-            "default": [],
-            "description": "Entries added after `exempt-methods`: the table's own, else its defaults table's."
-          },
-          "extend-forbid-cached-property-on": {
-            "$ref": "#/properties/write-owners/items/properties/forbid-cached-property-on",
-            "default": [],
-            "description": "Entries added after `forbid-cached-property-on`: the table's own, else its defaults table's."
-          },
-          "extend-forbidden-writers": {
-            "$ref": "#/properties/write-owners/items/properties/forbidden-writers",
-            "default": [],
-            "description": "Entries added after `forbidden-writers`: the table's own, else its defaults table's."
-          },
-          "extend-universe": {
-            "$ref": "#/properties/write-owners/items/properties/universe",
-            "default": [],
-            "description": "Entries added after `universe`: the table's own, else its defaults table's."
           },
           "fail": {
             "default": false,
