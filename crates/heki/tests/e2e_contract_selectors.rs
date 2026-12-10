@@ -2425,8 +2425,34 @@ fn a_method_source_heki_cannot_read_is_named_unmatched() {
             no_table("copied", "COPIED"),
             no_table("listed", "LISTED"),
             no_table("shown", "SHOWN"),
-            "selects no function for the rows naming `gone`".to_owned(),
+            "selects no function for the rows naming `pkg.store.Store.gone`".to_owned(),
             "selects no function: `classes` names none".to_owned(),
+        ],
+        "{stdout}{stderr}"
+    );
+    // Each row is matched on its own: a row naming a method its class lacks is named although
+    // another row names that method of a class that has it, and a row naming a class whose
+    // subclass defines the method is matched. A row whose class is no class pattern is left out
+    // of the table reading classes from the rows. Rows naming no classes are matched by the
+    // method.
+    let p = store_sources_project(
+        "selectors_source_writers_pairs",
+        r#"allowed-writers = [{ source = "pairs", classes = { field = "owner" }, methods = { field = "name" } }, { source = "pairs", methods = { field = "name" } }]
+
+[tool.heki.sources.pairs]
+table = "pkg.archive.PAIRS"
+fields = ["owner", "name"]"#,
+    );
+    p.write(
+        "pkg/archive.py",
+        "from pkg.store import Store\n\n\nclass Archive:\n    def load(self) -> None:\n        pass\n\n\nclass Shelf(Store):\n    def shelve(self) -> None:\n        pass\n\n\nPAIRS = (\n    (Store, \"rename\"),\n    (Archive, \"rename\"),\n    (\"pkg.archive.Archive\", \"load\"),\n    (Store, \"shelve\"),\n    (Archive, \"gone\"),\n    (\"pkg.archive:\", \"lost\"),\n)\n",
+    );
+    let (_, stdout, stderr) = p.check(&["--select", "MUT201"]);
+    assert_eq!(
+        unmatched_said(&stderr),
+        [
+            "selects no function for the rows naming `pkg.archive.Archive.gone` and `pkg.archive.Archive.rename`",
+            "selects no function for the rows naming `gone` and `lost`",
         ],
         "{stdout}{stderr}"
     );
@@ -2546,7 +2572,7 @@ fn a_call_owners_target_takes_the_methods_a_source_names() {
     );
     assert_eq!(unmatched.len(), 1, "{unmatched:#?}");
     assert!(
-        unmatched[0].contains("selects no function for the rows naming `gone`"),
+        unmatched[0].contains("selects no function for the rows naming `pkg.store.Store.gone`"),
         "{unmatched:#?}"
     );
 }

@@ -8,6 +8,7 @@ use crate::mut_rules::{
     ContractClasses, ContractTarget, FunctionMatcher, MemberPattern, Overrides, Subclasses,
     class_set, parse_targets, with_subclasses, written_name,
 };
+use crate::unmatched::NearestBudget;
 use crate::{CheckContext, DottedPattern, NamePart, RuleConfigError, module_of};
 use heki_effect::resolver::ClassDecl;
 use heki_effect::resolver::{RowFields, RowValue};
@@ -15,6 +16,7 @@ use heki_effect::{Asker, ContractClass, FuncKey, ProjectDecls};
 use heki_env::{AttributeTable, ClassEntry, ClassTable, FunctionEntry, FunctionTable, SourceTable};
 use heki_semantic::mangling;
 use rustc_hash::{FxHashMap, FxHashSet};
+use std::borrow::Cow;
 use std::collections::BTreeMap;
 use std::sync::OnceLock;
 
@@ -712,8 +714,13 @@ pub(crate) fn constant_text<'d>(decls: &'d ProjectDecls, fqn: &str) -> Option<&'
 }
 
 /// Why `fqn` names no string constant [`constant_text`] reads, in the words of a message, and
-/// the string constants of its module whose names look like its own.
-pub(crate) fn no_constant(decls: &ProjectDecls, fqn: &str) -> (&'static str, Vec<String>) {
+/// the string constants of its module whose names look like its own, found under the budget
+/// `left` of every name offered for an entry that matches nothing: none past it.
+pub(crate) fn no_constant(
+    decls: &ProjectDecls,
+    fqn: &str,
+    left: &mut NearestBudget,
+) -> (&'static str, Vec<String>) {
     let fqn = decls.canonical_value(fqn).unwrap_or_else(|| fqn.to_owned());
     // The module holding the name: the longest dotted prefix the project has a module of.
     let mut holder = fqn.as_str();
@@ -745,11 +752,15 @@ pub(crate) fn no_constant(decls: &ProjectDecls, fqn: &str) -> (&'static str, Vec
     };
     // The constants of the same holder: the module's own, or those of the same class.
     let holder = |n: &str| n.rsplit_once('.').map(|(holder, _)| holder.to_owned());
-    let names = (module.str_constants.keys().map(String::as_str))
-        .filter(|&n| n != name && holder(n) == holder(name));
-    let nearest = heki_env::problem::nearest(name, names);
-    let nearest = nearest.into_iter().map(|n| format!("{module_name}.{n}"));
-    (why, nearest.collect())
+    let names: Vec<&str> = (module.str_constants.keys().map(String::as_str))
+        .filter(|&n| n != name && holder(n) == holder(name))
+        .collect();
+    let nearest = left.offer(names.len(), || {
+        (heki_env::problem::nearest(name, names).into_iter())
+            .map(|n| format!("{module_name}.{n}"))
+            .collect()
+    });
+    (why, nearest)
 }
 
 /// A selector table of functions, compiled: its keys, and the tables and patterns of its
@@ -801,13 +812,13 @@ struct SourceMethods {
 }
 
 /// The methods the rows of a source name ([`SourceMethods`]): each name, with the classes of
-/// the rows naming it, each read as `classes = "CLASS"` reads a class pattern. With no
-/// `classes = { field }` the rows name no classes, and the table's own `classes` (or any
-/// class) holds the method.
+/// the rows naming it, each as the rows name it and read as `classes = "CLASS"` reads a class
+/// pattern. With no `classes = { field }` the rows name no classes, and the table's own
+/// `classes` (or any class) holds the method.
 #[derive(Debug, PartialEq)]
 struct NamedMethods {
     by_name: FxHashMap<String, Vec<usize>>,
-    classes: Vec<ClassTest>,
+    classes: Vec<(String, ClassTest)>,
 }
 
 impl SourceMethods {
@@ -850,13 +861,18 @@ impl SourceMethods {
                 let at = self.table.classes_field().map(|field| {
                     let class = text(field);
                     *class_at.entry(class.clone()).or_insert_with(|| {
-                        let test = ClassTest::new(&ClassEntry::Pattern(class), self.context);
+                        let test =
+                            ClassTest::new(&ClassEntry::Pattern(class.clone()), self.context);
                         test.ok().map(|test| {
-                            out.classes.push(test);
+                            out.classes.push((class, test));
                             out.classes.len() - 1
                         })
                     })
                 });
+                // A row whose class field is no class pattern is left out, its method too.
+                if at == Some(None) {
+                    continue;
+                }
                 out.by_name.entry(method).or_default().extend(at.flatten());
             }
             out
@@ -1084,7 +1100,7 @@ impl FunctionKeys {
                 let at = named.by_name.get(&*mangling::member_name(&k.qualname));
                 owner_class(p, k).is_some_and(|c| {
                     at.is_some_and(|at| {
-                        !by_rows || at.iter().any(|&i| named.classes[i].holds(p, &c))
+                        !by_rows || at.iter().any(|&i| named.classes[i].1.holds(p, &c))
                     })
                 })
             };
@@ -1093,20 +1109,39 @@ impl FunctionKeys {
         out
     }
 
-    /// The methods the rows of the table's source name that name no function of `all` the
-    /// table selects, in order.
+    /// The rows of the table's source that name no function of `all` the table selects, in
+    /// order: each row by its method, after the class it names when the rows name classes. A
+    /// row is matched on its own, so another row naming the same method of another class does
+    /// not hide it.
     fn unnamed(&self, project: &ProjectDecls, all: &[&FuncKey]) -> Vec<String> {
         let Some(source) = &self.source else {
             return Vec::new();
         };
-        let named: FxHashSet<String> = (all.iter())
-            .filter(|k| self.hold(project, k))
-            .map(|k| mangling::member_name(&k.qualname).into_owned())
-            .collect();
-        let mut out: Vec<String> = (source.named(project).by_name.keys())
-            .filter(|m| !named.contains(*m))
-            .cloned()
-            .collect();
+        // The classes of the selected functions, by method name: each is a method of a project
+        // class ([`Self::conditions`]).
+        let mut holders: FxHashMap<Cow<'_, str>, FxHashSet<String>> = FxHashMap::default();
+        for key in all.iter().filter(|k| self.hold(project, k)) {
+            if let Some(class) = owner_class(project, key) {
+                let method = mangling::member_name(&key.qualname);
+                holders.entry(method).or_default().insert(class);
+            }
+        }
+        let named = source.named(project);
+        let by_rows = source.table.classes_field().is_some();
+        let mut out: Vec<String> = Vec::new();
+        for (method, at) in &named.by_name {
+            let held = holders.get(method.as_str());
+            if !by_rows {
+                out.extend(held.is_none().then(|| method.clone()));
+                continue;
+            }
+            for &i in at {
+                let (class, test) = &named.classes[i];
+                if !held.is_some_and(|held| held.iter().any(|c| test.holds(project, c))) {
+                    out.push(format!("{class}.{method}"));
+                }
+            }
+        }
         out.sort();
         out
     }
@@ -1179,9 +1214,9 @@ impl FunctionSelector {
             .collect()
     }
 
-    /// The methods the rows of the table's source name that name no function of `all` the
-    /// table selects ([`FunctionKeys::unnamed`]).
-    pub(crate) fn unnamed_methods(&self, project: &ProjectDecls, all: &[&FuncKey]) -> Vec<String> {
+    /// The rows of the table's source that name no function of `all` the table selects
+    /// ([`FunctionKeys::unnamed`]).
+    pub(crate) fn unnamed_rows(&self, project: &ProjectDecls, all: &[&FuncKey]) -> Vec<String> {
         self.keys.unnamed(project, all)
     }
 
