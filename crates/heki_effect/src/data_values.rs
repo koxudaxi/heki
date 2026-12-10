@@ -102,6 +102,10 @@ pub struct DataValueFacts {
     pub hash_params: u64,
     /// The same for truthiness sites no row's value of the function reaches (propagated).
     pub truth_params: u64,
+    /// Those of `truth_params` whose site tests a value taken out of the parameter's (an item,
+    /// a loop variable), not the parameter's value itself: a sequence of data values the caller
+    /// passes is tested as one only there (propagated).
+    pub truth_item_params: u64,
 }
 
 impl DataValueFacts {
@@ -965,6 +969,9 @@ pub struct Resolved<'a> {
     /// The project calls handing a live value to a parameter that reaches a site in the callee
     /// or further down.
     pub args: Vec<ArgReach<'a>>,
+    /// The truthiness sites of `sites` that test a value taken out of the one the flow starts
+    /// from ([`DataValueFacts::truth_item_params`]).
+    pub item_tests: Vec<DataSite>,
 }
 
 /// A project call handing a data value to a parameter that reaches a site.
@@ -978,6 +985,9 @@ pub struct ArgReach<'a> {
     /// The parameter reaches a truthiness site and the call hands it a data value, not a
     /// sequence built of them ([`DataValueFacts::truth_params`]).
     pub truth: bool,
+    /// The site tests a value taken out of the one the call hands over
+    /// ([`DataValueFacts::truth_item_params`]).
+    pub item: bool,
     pub opened: bool,
 }
 
@@ -1075,6 +1085,9 @@ pub fn resolve<'a, 'i>(
                         opened: kind.opened,
                         ..site.clone()
                     };
+                    if site.kind == SiteKind::Truth && kind.holder != Holder::AsSource {
+                        out.item_tests.push(reached.clone());
+                    }
                     out.sites.push((&flow.source, site, reached));
                 }
                 DataEnd::Arg {
@@ -1089,11 +1102,18 @@ pub fn resolve<'a, 'i>(
                         opened: *opened,
                     });
                     let bit = 1u64 << param;
-                    let (hashed, truth) = callee(k).map_or((false, false), |c| {
-                        (
-                            c.hash_params & bit != 0,
-                            c.truth_params & bit != 0 && passed.holder != Holder::Yes,
-                        )
+                    let (hashed, truth, item) = callee(k).map_or((false, false, false), |c| {
+                        let tested = c.truth_params & bit != 0;
+                        let items = c.truth_item_params & bit != 0;
+                        // A sequence of data values is tested as one only through its items,
+                        // and anything the callee tests of a value taken out of the flow's is
+                        // taken out of it too.
+                        let (truth, item) = match passed.holder {
+                            Holder::Yes => (items, false),
+                            Holder::AsSource => (tested, items),
+                            Holder::No => (tested, tested),
+                        };
+                        (c.hash_params & bit != 0, truth, item)
                     });
                     if hashed || truth {
                         out.args.push(ArgReach {
@@ -1102,6 +1122,7 @@ pub fn resolve<'a, 'i>(
                             callee: k,
                             hashed,
                             truth,
+                            item,
                             opened: passed.opened,
                         });
                     }
@@ -1153,7 +1174,7 @@ pub(crate) fn propagate<'i>(
         _ => None,
     });
     let mut returns_params = Vec::new();
-    let (mut hash_params, mut truth_params) = (0u64, 0u64);
+    let (mut hash_params, mut truth_params, mut truth_item_params) = (0u64, 0u64, 0u64);
     for i in params {
         let r = resolve(summary_of, facts, Live::Param(i));
         let bit = 1u64 << i;
@@ -1164,10 +1185,13 @@ pub(crate) fn propagate<'i>(
         // local report.
         let fresh = (r.sites.iter())
             .filter(|(_, recorded, site)| !site.opened && !reported.contains(&as_value(recorded)))
-            .map(|(_, _, site)| site.kind);
-        for kind in fresh {
-            if kind == SiteKind::Truth {
+            .map(|(_, _, site)| site);
+        for site in fresh {
+            if site.kind == SiteKind::Truth {
                 truth_params |= bit;
+                if r.item_tests.contains(site) {
+                    truth_item_params |= bit;
+                }
             } else {
                 hash_params |= bit;
             }
@@ -1179,6 +1203,9 @@ pub(crate) fn propagate<'i>(
             if a.truth {
                 truth_params |= bit;
             }
+            if a.item {
+                truth_item_params |= bit;
+            }
         }
     }
     let (returns, returns_loaded) = (own.returns, loaded.returns);
@@ -1188,4 +1215,5 @@ pub(crate) fn propagate<'i>(
     facts.returns_params = returns_params;
     facts.hash_params = hash_params;
     facts.truth_params = truth_params;
+    facts.truth_item_params = truth_item_params;
 }

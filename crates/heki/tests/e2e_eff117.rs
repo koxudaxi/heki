@@ -1758,6 +1758,13 @@ fn a_base_method_held_on_a_subclass_is_reported_for_a_change_of_a_container_sibl
     // The sibling's `clear` changes the list the class body binds, which the subclass's thread
     // changes too. Binding the counter changes only the sibling's own attribute.
     assert_eq!(found(&diagnostics(&p, SELECT)), vec![clear.clone()]);
+    // The subclass overrides `clear`: its thread still changes the list the sibling clears.
+    let overridden = SHARED_ITEMS.replace(
+        "    def update(self, x: int) -> None:\n",
+        "    def clear(self) -> None:\n        pass\n\n    def update(self, x: int) -> None:\n",
+    );
+    p.write("m.py", &overridden);
+    assert_eq!(found(&diagnostics(&p, SELECT)), vec![clear.clone()]);
     // The subclass never calls them: nothing shows how they run on its instances.
     let uncalled = SHARED_ITEMS.replace(
         "            self.clear()\n            self.reset()\n",

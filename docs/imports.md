@@ -184,7 +184,7 @@ The import is in `total`, so it runs when `total` runs, and loading `app.domain.
 | [`IMP201`](rules/import-boundary-violation.md) | an import that an `import-boundaries` contract forbids or does not allow | heuristic, experimental, contract |
 | [`IMP202`](rules/unresolved-guarded-import.md) | strict mode of `import-boundaries`: an import whose module heki cannot name | heuristic, experimental, contract |
 
-[Experimental Features](experimental.md) says why each one is marked. Which imports count for `IMP101` is the `cycle-edges` setting of `[tool.heki.imports]`: `"body"` by default, and `"lazy"`, `"function"`, and `"type-checking"` on request.
+[Experimental Features](experimental.md) says why each one is marked. Which imports count for `IMP101` is the `cycle-edges` setting of `[tool.heki.imports]`: `"body"` by default, and `"lazy"`, `"function"`, and `"type-checking"` on request. What an import loads is decided as Python decides it: `from pkg import name` reads the package `pkg` while it may still be loading, unless `name` is a submodule. A name the package binds only through star imports of modules that import the submodule of that name is the submodule, whether or not their `__all__` lists it, since importing the submodule binds it on the package ([`IMP101`](rules/import-cycle.md) has the details). The rule stays heuristic, experimental, and opt-in.
 
 ## 👉 Next steps
 

@@ -334,11 +334,17 @@ class Store:
     def fill_missing(self, p: str) -> None:
         if p not in self._blobs:
             self._blobs[p] = 1
+
+    def fill_filtered(self, paths: list[str]) -> None:
+        wanted = [p for p in paths if p not in self._blobs]
+        for p in wanted:
+            if self._blobs.get(p) is None:
+                self._blobs[p] = 1
 "#,
     );
     // `fill(["head"])` replaces the 0 that `head` and the hash read: a `None` or falsy item
     // makes `get` miss although the key is there. Only the store of a key `not in` found missing
-    // leaves them alone.
+    // leaves them alone, also where a `get` test checks it again.
     let expected = vec![
         at("app.py", 18, "Store.fill"),
         at("app.py", 22, "Store.fill_one"),

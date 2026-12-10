@@ -5126,7 +5126,7 @@ fn unlisted_member(kind: WriteKind) -> &'static str {
 /// by name is.
 fn named_writes<'c>(
     cx: &CheckContext<'c>,
-    sites: &SitesByCaller<'_>,
+    (sites, delegations): (&SitesByCaller<'_>, &Delegations),
     (rules, inside): (&[OwnerRule], &mut [Vec<InsideAllowed<'c>>]),
     key: &'c FuncKey,
     reports: &mut MergedReports<'c, usize>,
@@ -5141,7 +5141,7 @@ fn named_writes<'c>(
                 let owner = cx.index.owner_at(key, a.span);
                 let walk = || {
                     let family = (&rule.allowance, &t.classes);
-                    delegated_reports(cx, sites, family, (owner, 0, 0), inside)
+                    delegated_reports(cx, (sites, delegations), family, (owner, 0, 0), inside)
                 };
                 let lock = rule.allowance.guarded_by();
                 let add = |reports: &mut MergedReports<'c, usize>, r: &DelegatedReport, sites| {
@@ -5797,7 +5797,7 @@ pub(crate) fn mut201(
                 let sites = &*sites.get_or_insert_with(|| cx.sites_by_caller());
                 named_writes(
                     cx,
-                    sites,
+                    (sites, &delegations),
                     (&rules, &mut inside),
                     key,
                     &mut reports,
@@ -7878,6 +7878,9 @@ pub(crate) fn mut203<'c>(
         return Ok(());
     }
     let sites = cx.sites_by_caller();
+    // Whether a private function hands its accesses up is asked once per run, whichever access
+    // asks it: the walks up a chain of private callers pass each caller once.
+    let delegations = Delegations::default();
     let read_targets = ReadTargets::new(&rules);
     let held_locks = std::cell::OnceCell::new();
     let locks = || held_locks.get_or_init(|| HeldLocks::new(cx));
@@ -7916,7 +7919,7 @@ pub(crate) fn mut203<'c>(
                 let walk = || {
                     delegated_reports(
                         cx,
-                        &sites,
+                        (&sites, &delegations),
                         (&rule.allowance, &t.classes),
                         (owner, read.obj_params, read.obj_params),
                         inside,
@@ -7956,7 +7959,7 @@ pub(crate) fn mut203<'c>(
                     let walk = || {
                         delegated_reports(
                             cx,
-                            &sites,
+                            (&sites, &delegations),
                             (&rule.allowance, &t.classes),
                             (owner, 0, 0),
                             inside,
@@ -8129,7 +8132,7 @@ struct WalkState {
 /// walk as `obj` is.
 pub(crate) fn delegated_reports<'k>(
     cx: &CheckContext<'_>,
-    sites: &SitesByCaller<'_>,
+    (sites, delegations): (&SitesByCaller<'_>, &Delegations),
     (allowance, family): (&Allowance, &FxHashSet<String>),
     (func, obj, looked_up): (&'k FuncKey, u64, u64),
     inside: &mut InsideAllowed<'k>,
@@ -8161,7 +8164,6 @@ pub(crate) fn delegated_reports<'k>(
     // A function handed on as a value has callers heki does not see: it keeps the accesses it
     // runs, as a function without callers does.
     let escapes = allowance.escapes(func);
-    let delegations = Delegations::default();
     if escapes || !delegations.delegates(cx.index, sites, func, Handover::ByImplementation) {
         if !in_scope
             || allowance.owns(cx, func, family, (obj, looked_up))

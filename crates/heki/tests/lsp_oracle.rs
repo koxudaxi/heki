@@ -11484,12 +11484,20 @@ const DV_LOAD_KEYED: &str = "import json\n\nfrom pkg.dv_keys import key\n\n\ndef
 const DV_KEYS: &str = "def key(v):\n    return (type(v).__name__, v)\n";
 const DV_USE: &str =
     "from pkg.dv_load import enum_of\n\n\ndef members(text):\n    return set(enum_of(text))\n";
+const DV_RET: &str = "import json\n\n\ndef load(text):\n    return json.loads(text)\n";
+const DV_RET_USE: &str = "from pkg.dv_ret import load\n\n\ndef use(text):\n    if load(text):\n        return 1\n    return 0\n";
+const DV_ITEMS: &str =
+    "def check(xs):\n    for x in xs:\n        if x:\n            return True\n    return False\n";
+const DV_ITEMS_USE: &str = "import json\n\nfrom pkg.dv_items import check\n\n\ndef load_all(lines):\n    out = []\n    for line in lines:\n        out.append(json.loads(line))\n    return out\n\n\ndef use(lines):\n    return check(load_all(lines))\n";
 const DV_SCHEMA: &str = "from typing import Any\n\n\nclass Schema:\n    def __init__(self, raw: dict[str, Any]) -> None:\n        self.default: Any = raw.get(\"default\")\n";
 const DV_RENDER: &str = "from pkg.dv_schema import Schema\n\n\ndef render(schema: Schema) -> str:\n    return \"x\" if schema.default else \"\"\n";
 
 /// `DATA102` / `DATA103`: whether a project function returns a JSON value comes from its own
 /// module (wrapping the loaded items in the declared `data-key` function ends the flow), and
 /// whether a declared attribute is a container comes from the annotation in the class's module.
+/// Whether a returned value is a JSON value, a list holding one, or what an unknown call makes of
+/// one comes from the returning module, and whether a function tests a list or its items from
+/// the testing one.
 fn steps_data_values() -> Vec<Step> {
     vec![
         Step::new(
@@ -11532,6 +11540,59 @@ fn steps_data_values() -> Vec<Step> {
             vec![save("pkg/dv_schema.py", DV_SCHEMA)],
         )
         .present(&[("pkg/dv_render.py", "DATA103")]),
+        Step::new(
+            "a function of another module returns a JSON value, tested here",
+            vec![
+                Action::Create("pkg/dv_ret.py", DV_RET.to_owned()),
+                Action::Create("pkg/dv_ret_use.py", DV_RET_USE.to_owned()),
+            ],
+        )
+        .present(&[("pkg/dv_ret_use.py", "DATA103")]),
+        Step::new(
+            "it returns a list holding the value",
+            vec![save(
+                "pkg/dv_ret.py",
+                &DV_RET.replace("return json.loads(text)", "return [json.loads(text)]"),
+            )],
+        )
+        .absent(&[("pkg/dv_ret_use.py", "DATA103")]),
+        Step::new(
+            "it returns what an unknown call makes of the value",
+            vec![save(
+                "pkg/dv_ret.py",
+                &DV_RET.replace(
+                    "return json.loads(text)",
+                    "return mystery(json.loads(text))",
+                ),
+            )],
+        )
+        .absent(&[("pkg/dv_ret_use.py", "DATA103")]),
+        Step::new(
+            "it returns the value again",
+            vec![save("pkg/dv_ret.py", DV_RET)],
+        )
+        .present(&[("pkg/dv_ret_use.py", "DATA103")]),
+        Step::new(
+            "a function of another module tests the items of a list of JSON values made here",
+            vec![
+                Action::Create("pkg/dv_items.py", DV_ITEMS.to_owned()),
+                Action::Create("pkg/dv_items_use.py", DV_ITEMS_USE.to_owned()),
+            ],
+        )
+        .present(&[("pkg/dv_items_use.py", "DATA103")]),
+        Step::new(
+            "it tests the list",
+            vec![save(
+                "pkg/dv_items.py",
+                "def check(xs):\n    return bool(xs)\n",
+            )],
+        )
+        .absent(&[("pkg/dv_items_use.py", "DATA103")]),
+        Step::new(
+            "it tests the items again",
+            vec![save("pkg/dv_items.py", DV_ITEMS)],
+        )
+        .present(&[("pkg/dv_items_use.py", "DATA103")]),
     ]
 }
 

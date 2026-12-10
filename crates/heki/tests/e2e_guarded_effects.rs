@@ -1781,7 +1781,8 @@ fn local_and_global_lazy_initialization() {
 /// default or passing `False` runs it once, one passing `True` or a value heki cannot tell on
 /// every call, and a parameter handed on as the flag is the caller's. A test of anything else
 /// (`or self._reload`) is assumed not to hold, and one testing the attribute twice
-/// (`is None or not`) is a test of the attribute alone.
+/// (`is None or not`) is a test of the attribute alone. A forced one calling a helper that
+/// initializes once on its own runs it once.
 const FORCED_LAZY: &str = r#"import requests
 
 _session = None
@@ -1866,9 +1867,28 @@ class Api:
         return self._conn
 
 
+_inner = None
+_outer = None
+
+
+def inner_session():
+    global _inner
+    if _inner is None:
+        _inner = requests.Session()
+    return _inner
+
+
+def outer_session(force=False):
+    global _outer
+    if _outer is None or force:
+        _outer = inner_session()
+    return _outer
+
+
 def run(urls, api: Api, flag):
     for u in urls:
         session()
+        outer_session(True)
         session_flag_first(False)
         client()
         passed_on()

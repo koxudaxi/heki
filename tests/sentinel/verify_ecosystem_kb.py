@@ -40,6 +40,11 @@ interpreter there:
      their metadata on PyPI with nothing installed: each distribution the row lists is
      required without an extra on every platform of `PLATFORMS` and every Python version from
      3.8 on that the release's `Requires-Python` admits (a requirement whose marker holds there).
+     Every patch version of each minor version is tried (`PATCH_VERSIONS`), so a marker on
+     `python_full_version` is decided the way pip decides it for that interpreter.
+ 12. Every `[[provides]]` row: the distribution exists on PyPI, and a wheel of its newest final
+     release (not yanked), or else of one of the 29 before it, ships each module the row
+     lists, as a package, a module or an extension module.
 The constructors and the builders run with every network connection refused: they do no network
 I/O.
 
@@ -56,6 +61,8 @@ import subprocess
 import sys
 import tempfile
 import tomllib
+import zipfile
+import urllib.error
 import urllib.request
 from datetime import datetime, timedelta
 from pathlib import Path
@@ -491,6 +498,12 @@ PLATFORMS = [
 ]
 
 
+# Every patch version `3.M.0` to `3.M.(PATCH_VERSIONS - 1)` of a minor version is a Python
+# version a requirement may be installed on (the last patch release of 3.8 is 3.8.20, of 3.9
+# 3.9.25).
+PATCH_VERSIONS = 40
+
+
 def always_required(requires_dist: list[str] | None, requires_python: str | None) -> set[str]:
     """The distributions (normalized) that requirements `requires_dist` require without an extra
     on every platform of `PLATFORMS` and every Python version from 3.8 on that
@@ -500,23 +513,26 @@ def always_required(requires_dist: list[str] | None, requires_python: str | None
     from packaging.utils import canonicalize_name
 
     admitted = SpecifierSet(requires_python or "")
-    pythons = [f"3.{minor}" for minor in range(8, 16) if admitted.contains(f"3.{minor}.0", True)]
     requirements = [Requirement(r) for r in requires_dist or []]
     required: set[str] | None = None
-    for python in pythons:
-        for platform in PLATFORMS:
-            environment = {
-                **platform,
-                "python_version": python,
-                "python_full_version": f"{python}.0",
-                "extra": "",
-            }
-            held = {
-                canonicalize_name(r.name)
-                for r in requirements
-                if r.marker is None or r.marker.evaluate(environment)
-            }
-            required = held if required is None else required & held
+    for minor in range(8, 16):
+        for patch in range(PATCH_VERSIONS):
+            full = f"3.{minor}.{patch}"
+            if not admitted.contains(full, prereleases=True):
+                continue
+            for platform in PLATFORMS:
+                environment = {
+                    **platform,
+                    "python_version": f"3.{minor}",
+                    "python_full_version": full,
+                    "extra": "",
+                }
+                held = {
+                    canonicalize_name(r.name)
+                    for r in requirements
+                    if r.marker is None or r.marker.evaluate(environment)
+                }
+                required = held if required is None else required & held
     return required or set()
 
 
@@ -537,6 +553,111 @@ def check_requires(row: dict, version: str) -> list[str]:
         for d in row["distributions"]
         if canonicalize_name(d) not in required
     ]
+
+
+def shipped_names(wheel: Path) -> list[str]:
+    """The paths a wheel installs into site-packages (`.data/purelib` and `.data/platlib` as
+    their own roots)."""
+    names = []
+    for name in zipfile.ZipFile(wheel).namelist():
+        head, _, rest = name.partition("/")
+        if head.endswith(".data"):
+            kind, _, rest = rest.partition("/")
+            if kind not in ("purelib", "platlib"):
+                continue
+            name = rest
+        names.append(name)
+    return names
+
+
+def ships_module(names: list[str], module: str) -> bool:
+    """Whether the paths `names` of a wheel hold the module `module` (dotted): a package
+    directory, a `.py` file, or an extension module."""
+    path = module.replace(".", "/")
+    return any(
+        n.startswith(path + "/") or n == path + ".py" or (n.startswith(path + ".") and n.endswith((".so", ".pyd")))
+        for n in names
+    )
+
+
+def wheel_url(files: list[dict]) -> str | None:
+    """The wheel to read the modules from: a pure Python one, else a CPython 3.12 or ABI3 one,
+    else any."""
+    wheels = [f for f in files if f["packagetype"] == "bdist_wheel" and not f.get("yanked")]
+    for wanted in ("-none-any.whl", "-cp312-", "-abi3-", ""):
+        for f in wheels:
+            if wanted in f["filename"]:
+                return f["url"]
+    return None
+
+
+def check_provides(row: dict) -> list[str]:
+    """The modules of the `[[provides]]` row `row` that a wheel of the newest final release of
+    its distribution does not ship."""
+    from packaging.version import InvalidVersion, Version
+
+    name = row["distribution"]
+    request = urllib.request.Request(
+        f"https://pypi.org/pypi/{name}/json", headers={"User-Agent": "heki-sentinel"}
+    )
+    try:
+        with urllib.request.urlopen(request) as response:
+            data = json.load(response)
+    except urllib.error.HTTPError as e:
+        return [f"{name} is not on PyPI: {e}"]
+    finals = []
+    for version, files in data["releases"].items():
+        try:
+            parsed = Version(version)
+        except InvalidVersion:
+            continue
+        if files and not parsed.is_prerelease and not any(f.get("yanked") for f in files):
+            finals.append((parsed, files))
+    if not finals:
+        return [f"{name} has no final release"]
+    finals.sort(key=lambda vf: vf[0], reverse=True)
+
+    def names_of(files: list[dict]) -> list[str] | None:
+        url = wheel_url(files)
+        if url is None:
+            return None
+        with tempfile.TemporaryDirectory(prefix="heki-sentinel-") as tmp:
+            wheel = Path(tmp) / "package.whl"
+            download = urllib.request.Request(url, headers={"User-Agent": "heki-sentinel"})
+            with urllib.request.urlopen(download) as response:
+                wheel.write_bytes(response.read())
+            return shipped_names(wheel)
+
+    return missing_provided(name, [(str(v), f) for v, f in finals], row["modules"], names_of)
+
+
+PROVIDES_LOOKBACK = 30
+
+
+def missing_provided(name: str, finals: list, modules: list[str], names_of) -> list[str]:
+    """The `modules` that no wheel of the newest `PROVIDES_LOOKBACK` releases `finals` (newest
+    first, pairs of version and files) ships. The newest wheel is read first; a module it lacks
+    is looked for in earlier releases, newest first, stopping at the first wheel that has it
+    (a project importing `pkg_resources` gets it from an older setuptools)."""
+    newest, files = finals[0]
+    names = names_of(files)
+    if names is None:
+        return [f"{name} {newest} has no wheel to read the modules from"]
+    missing = [m for m in modules if not ships_module(names, m)]
+    for version, files in finals[1:PROVIDES_LOOKBACK]:
+        if not missing:
+            break
+        names = names_of(files)
+        if names is not None:
+            missing = [m for m in missing if not ships_module(names, m)]
+    return [f"{m} is not shipped by {name} {newest} or the {PROVIDES_LOOKBACK - 1} releases before it" for m in missing]
+
+
+def load_provides() -> list[dict]:
+    rows: list[dict] = []
+    for path in sorted(KB_DIR.glob("*.toml")):
+        rows += tomllib.loads(path.read_text()).get("provides", [])
+    return rows
 
 
 def under(symbol: str, packages: list[str]) -> bool:
@@ -693,6 +814,16 @@ def main() -> int:
             for f in failures:
                 print(f"  {f}")
             failed += len(failures)
+    for row in load_provides():
+        name = row["distribution"]
+        if args.only and name != args.only:
+            continue
+        failures = check_provides(row)
+        status = "ok" if not failures else f"{len(failures)} failure(s)"
+        print(f"{name}: {len(row['modules'])} provided modules: {status}")
+        for f in failures:
+            print(f"  {f}")
+        failed += len(failures)
     return 1 if failed else 0
 
 
