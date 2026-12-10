@@ -5,7 +5,7 @@
       "description": "The entry of a group names no file or function. One written before a group was keyed by its\nmodules names those of the import closing the cycle its report showed.",
       "properties": {
         "contracts": {
-          "description": "The contracts the reports of an entry of a contract rule are of, sorted: each by its\n`name`, or by its position from 1 when it has none, of the kind of the entry's rule. Left\nout for the other rules and in files written before version 7.",
+          "description": "The contracts the reports of an entry of a contract rule are of, sorted: each by its\n`name`, or by its position from 1 when it has none, of the kind of the entry's rule. Left\nout for the other rules, for an entry whose target is `*`, which may be of any contract of\nthe kind, and in files written before version 7.",
           "items": {
             "$ref": "#/$defs/EntryContract"
           },

@@ -302,6 +302,9 @@ Options:
       --all
           
 
+      --removed
+          List the rule codes heki no longer has, with their old names and the rule that has their reports now, so that old suppression comments and selections can be mapped
+
       --output-format <OUTPUT_FORMAT>
           `text`, or `json` with each rule's metadata and documentation
           

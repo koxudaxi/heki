@@ -6,7 +6,7 @@
 //! with the next number and keeps the old one.
 
 use crate::inspect::{Entry, InspectError};
-use crate::{AssumptionRecord, JsonSchemaTarget, RuleRecord};
+use crate::{AssumptionRecord, JsonSchemaTarget, RemovedRecord, RuleRecord};
 use heki_diagnostics::{BaselineVersion, Diagnostic};
 use heki_env::published_schema;
 use heki_rules::import_view::ImportsReport;
@@ -14,13 +14,15 @@ use heki_rules::snapshot::SummarySnapshot;
 use schemars::JsonSchema;
 use serde_json::Value;
 
-/// `heki rule` prints one rule, or an array of every rule.
+/// `heki rule` prints one rule, or an array of every rule, or with `--removed` an array of the
+/// rule codes heki no longer has.
 #[derive(JsonSchema)]
 #[serde(untagged)]
 #[allow(dead_code)]
 enum RuleOutput {
     One(Box<RuleRecord>),
     All(Vec<RuleRecord>),
+    Removed(Vec<RemovedRecord>),
 }
 
 /// `heki inspect` prints one report or error, or with `-` an array of them.

@@ -2,8 +2,12 @@
   "$defs": {
     "ContractCount": {
       "additionalProperties": false,
-      "description": "The entries of one contract, or of the entries of a kind that name no contract.",
+      "description": "The entries of one contract, of the entries of a kind that may be of any of its contracts,\nor of the entries of a kind that name no contract.",
       "properties": {
+        "any_contract": {
+          "description": "`true` for the entries whose target is `*` (a name computed at run time, or a module\nheki cannot name), which may be of any contract of the kind and name none; left out for\nthe other rows.",
+          "type": "boolean"
+        },
         "entries": {
           "description": "How many entries.",
           "format": "uint64",
@@ -170,7 +174,7 @@
       "type": "integer"
     },
     "contracts": {
-      "description": "The entries of each contract, sorted by kind, then the contracts by name, those without\na name by position, and last the entries of the kind that name no contract. An entry of\nseveral contracts counts in each.",
+      "description": "The entries of each contract, sorted by kind, then the contracts by name, those without\na name by position, then the entries of any contract of the kind, and last the entries\nof the kind that name no contract. An entry of several contracts counts in each.",
       "items": {
         "$ref": "#/$defs/ContractCount"
       },

@@ -483,3 +483,90 @@ fn the_rule_metadata_names_the_contract_kind() {
         assert_eq!(kind(code), expected, "{code}");
     }
 }
+
+/// Two `write-owners` contracts that report the writes heki cannot tie to a class, and a write of
+/// a name computed at run time on an object of unknown class (`MUT205`, target `*`), which may
+/// be of either.
+const ANY_CONTRACTS: &str = "\
+[[tool.heki.write-owners]]
+name = \"fields\"
+targets = [\"pkg.model:Model.fields\"]
+allowed-writers = [\"pkg.model:*\"]
+unresolved = \"report\"
+
+[[tool.heki.write-owners]]
+name = \"meta\"
+targets = [\"pkg.model:Model.meta\"]
+allowed-writers = [\"pkg.model:*\"]
+unresolved = \"report\"
+";
+
+const MODEL: &str = "\
+class Model:
+    def __init__(self) -> None:
+        self.fields = []
+        self.meta = {}
+";
+
+const ANY_ENTRY: &str = "{ rule_code = \"MUT205\", path = \"pkg/put.py\", qualname = \"put\", target = \"*\", heuristic = 1 },";
+
+/// An entry whose target is `*` may be of any contract of its kind and names none, so adding or
+/// renaming a contract never rewrites it. An entry an older heki wrote with the list still
+/// matches its report, the summary counts it in the row of any contract like the others, and
+/// the next write leaves the list out.
+#[test]
+fn an_entry_of_any_contract_names_none_and_an_old_list_still_matches() {
+    let p = Project::new("baseline_any_contract");
+    p.write(
+        "pyproject.toml",
+        &format!(
+            "[project]\nname = \"t\"\n\n[tool.heki]\nbaseline = \"base.toml\"\n\n\
+             [tool.heki.lint]\nfail-on = \"warning\"\n\n{ANY_CONTRACTS}"
+        ),
+    )
+    .write("pkg/__init__.py", "")
+    .write("pkg/model.py", MODEL)
+    .write(
+        "pkg/put.py",
+        "def put(target, name, value):\n    setattr(target, name, value)\n",
+    );
+    let (code, _, err) = p.heki(&["check", "--no-cache", "--update-baseline"]);
+    assert_eq!(code, 0, "{err}");
+    assert_eq!(entries(&p), [ANY_ENTRY]);
+
+    let any = json!([row(
+        json!({"kind": "write-owners", "any_contract": true, "rules": [row(
+            json!({"rule_code": "MUT205", "contract_kind": "write-owners"}),
+            count(1, 1, 0, 1),
+        )]}),
+        count(1, 1, 0, 1),
+    )]);
+    let (code, summary, err) = summary_json(&p, &[]);
+    assert_eq!(code, 0);
+    assert_eq!(summary["contracts"], any);
+    // Its entries name no contract, and none is missing: no note.
+    assert!(err.is_empty(), "{err}");
+    let (_, text, _) = p.heki(&["baseline", "summary", "--color", "never"]);
+    assert!(
+        text.contains("\nwrite-owners  any contract              1      1      0          1\n"),
+        "{text}"
+    );
+
+    // The entry as 0.27.0 wrote it, with the contracts its report was of.
+    let old = ANY_ENTRY.replace(" },", ", contracts = [\"fields\", \"meta\"] },");
+    p.write(
+        "base.toml",
+        &format!("version = 7\nwritten-by = \"0.27.0\"\nentries = [\n  {old}\n]\n"),
+    );
+    let (code, out, err) = p.heki(&["check", "--no-cache"]);
+    assert_eq!(code, 0, "{out}{err}");
+    assert!(
+        out.contains("no reports besides the 1 recorded in base.toml"),
+        "{out}"
+    );
+    let (_, summary, _) = summary_json(&p, &[]);
+    assert_eq!(summary["contracts"], any);
+    let (code, _, err) = p.heki(&["check", "--no-cache", "--update-baseline"]);
+    assert_eq!(code, 0, "{err}");
+    assert_eq!(entries(&p), [ANY_ENTRY]);
+}
