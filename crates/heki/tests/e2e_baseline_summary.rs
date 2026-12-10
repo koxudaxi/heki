@@ -561,8 +561,8 @@ fn an_entry_of_any_contract_names_none_and_an_old_list_still_matches() {
     let (code, out, err) = p.heki(&["check", "--no-cache"]);
     assert_eq!(code, 0, "{out}{err}");
     assert!(
-        out.contains("no reports besides the 1 recorded in base.toml"),
-        "{out}"
+        err.contains("no reports besides the 1 recorded in base.toml"),
+        "{err}"
     );
     let (_, summary, _) = summary_json(&p, &[]);
     assert_eq!(summary["contracts"], any);
