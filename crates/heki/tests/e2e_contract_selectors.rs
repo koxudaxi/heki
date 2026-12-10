@@ -2432,7 +2432,9 @@ fn a_method_source_heki_cannot_read_is_named_unmatched() {
     );
     // Each row is matched on its own: a row naming a method its class lacks is named although
     // another row names that method of a class that has it, and a row naming a class whose
-    // subclass defines the method is matched. Rows naming no classes are matched by the method.
+    // subclass defines the method is matched. A row whose class is no class pattern is left out
+    // of the table reading classes from the rows. Rows naming no classes are matched by the
+    // method.
     let p = store_sources_project(
         "selectors_source_writers_pairs",
         r#"allowed-writers = [{ source = "pairs", classes = { field = "owner" }, methods = { field = "name" } }, { source = "pairs", methods = { field = "name" } }]
@@ -2443,14 +2445,14 @@ fields = ["owner", "name"]"#,
     );
     p.write(
         "pkg/archive.py",
-        "from pkg.store import Store\n\n\nclass Archive:\n    def load(self) -> None:\n        pass\n\n\nclass Shelf(Store):\n    def shelve(self) -> None:\n        pass\n\n\nPAIRS = (\n    (Store, \"rename\"),\n    (Archive, \"rename\"),\n    (\"pkg.archive.Archive\", \"load\"),\n    (Store, \"shelve\"),\n    (Archive, \"gone\"),\n)\n",
+        "from pkg.store import Store\n\n\nclass Archive:\n    def load(self) -> None:\n        pass\n\n\nclass Shelf(Store):\n    def shelve(self) -> None:\n        pass\n\n\nPAIRS = (\n    (Store, \"rename\"),\n    (Archive, \"rename\"),\n    (\"pkg.archive.Archive\", \"load\"),\n    (Store, \"shelve\"),\n    (Archive, \"gone\"),\n    (\"pkg.archive:\", \"lost\"),\n)\n",
     );
     let (_, stdout, stderr) = p.check(&["--select", "MUT201"]);
     assert_eq!(
         unmatched_said(&stderr),
         [
             "selects no function for the rows naming `pkg.archive.Archive.gone` and `pkg.archive.Archive.rename`",
-            "selects no function for the rows naming `gone`",
+            "selects no function for the rows naming `gone` and `lost`",
         ],
         "{stdout}{stderr}"
     );
