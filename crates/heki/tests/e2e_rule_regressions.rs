@@ -988,9 +988,10 @@ fn mut101_getters_calling_self_methods_for_their_effects() {
 }
 
 /// A getter returning an instance of a project class it constructs with the attribute
-/// (`AdjView(self._adj)`): the instance holds the attribute's object itself when the class's own
-/// `__init__` stores that parameter into an attribute and uses it for nothing else, so an
-/// in-place change is seen through the cached value. The classes are in another module.
+/// (`AdjView(self._adj)`): the instance holds the attribute's object itself when the `__init__`
+/// the construction runs, the class's own or one it inherits, stores that parameter into an
+/// attribute and uses it for nothing else, so an in-place change is seen through the cached
+/// value. The classes are in another module.
 const VIEWS: &str = r#"class AdjView:
     def __init__(self, d):
         self._d = d
@@ -1011,6 +1012,52 @@ class SizedView:
 
 
 class SubView(AdjView):
+    pass
+
+
+class DeepSubView(SubView):
+    def keys(self):
+        return self._d.keys()
+
+
+class SlotView:
+    __slots__ = ("_d",)
+
+    def __init__(self, d):
+        self._d = d
+
+
+class SlotSubView(SlotView):
+    __slots__ = ()
+
+
+class CopySubView(CopyView):
+    pass
+
+
+class AllocatedBase:
+    def __init__(self, d):
+        self._d = d
+
+
+class AllocatedSubView(AllocatedBase):
+    def __new__(cls, d):
+        obj = super().__new__(cls)
+        obj.n = len(d)
+        return obj
+
+
+class DescribedBase:
+    def __init__(self, d):
+        self._d = d
+
+
+class MixedBase:
+    def __init__(self, d):
+        self._d = d
+
+
+class MixedView(dict, MixedBase):
     pass
 
 
@@ -1054,6 +1101,13 @@ class DescribedView:
         return self._d.items()
 
 
+class DescribedSubView(DescribedBase):
+    _d = Copying()
+
+    def items(self):
+        return self._d.items()
+
+
 def copying_init(init):
     def wrapped(self, d):
         init(self, dict(d))
@@ -1081,6 +1135,10 @@ class MetaView(metaclass=CopyingMeta):
 
     def items(self):
         return self._d.items()
+
+
+class MetaSubView(MetaView):
+    pass
 "#;
 
 fn view_getter(class: &str, getter: &str, writer: &str) -> String {
@@ -1094,7 +1152,7 @@ fn mut101_cached_values_constructed_with_the_attribute_itself() {
     let p = Project::new("regr_mut101_constructed");
     let in_place = "        self._adj[n] = {}";
     let mut graph = String::from(
-        "from functools import cached_property\nfrom types import MappingProxyType\n\nfrom pkg.views import AdjView, AllocatedView, CopyView, DecoratedView, DescribedView, MetaView, ReplacedView, SizedView, SubView\n",
+        "from functools import cached_property\nfrom types import MappingProxyType\n\nfrom pkg.views import AdjView, AllocatedSubView, AllocatedView, CopySubView, CopyView, DecoratedView, DeepSubView, DescribedSubView, DescribedView, MetaSubView, MetaView, MixedView, ReplacedView, SizedView, SlotSubView, SubView\n",
     );
     for (class, getter, writer) in [
         ("Held", "        return AdjView(self._adj)", in_place),
@@ -1106,6 +1164,25 @@ fn mut101_cached_values_constructed_with_the_attribute_itself() {
             in_place,
         ),
         ("Inherited", "        return SubView(self._adj)", in_place),
+        ("Deep", "        return DeepSubView(self._adj)", in_place),
+        ("Slotted", "        return SlotSubView(self._adj)", in_place),
+        (
+            "CopiedBase",
+            "        return CopySubView(self._adj)",
+            in_place,
+        ),
+        (
+            "AllocatedSub",
+            "        return AllocatedSubView(self._adj)",
+            in_place,
+        ),
+        (
+            "DescribedSub",
+            "        return DescribedSubView(self._adj)",
+            in_place,
+        ),
+        ("Mixed", "        return MixedView(self._adj)", in_place),
+        ("MetaSub", "        return MetaSubView(self._adj)", in_place),
         (
             "Replaced",
             "        return ReplacedView(self._adj)",
@@ -1150,35 +1227,54 @@ fn mut101_cached_values_constructed_with_the_attribute_itself() {
     p.write("pkg/__init__.py", "")
         .write("pkg/views.py", VIEWS)
         .write("pkg/graph.py", &graph);
-    // Not reported: `Held`. Reported: a constructor that copies the object or reads it
-    // (`dict(d)`, `len(d)`), a library class, a subclass running its base's `__init__`, a
-    // keyword argument (a parameter heki does not bind here), a getter using the instance
+    // Not reported: `Held`, and subclasses running the `__init__` of a base that holds the
+    // object, through one or two levels, with empty `__slots__` too. Reported: a constructor
+    // that copies the object or reads it (`dict(d)`, `len(d)`), also inherited, a library class,
+    // a keyword argument (a parameter heki does not bind here), a getter using the instance
     // itself, a rebinding, an `__init__` that binds the attribute again to a copy, a `__new__`
-    // that reads the argument, a descriptor whose `__set__` stores a copy, and an `__init__`
+    // that reads the argument, also in a subclass, a descriptor whose `__set__` stores a copy,
+    // also bound by a subclass under the name its base's `__init__` stores, a library base
+    // before the project base along the MRO (`dict.__init__` runs, and copies), an `__init__`
     // whose decorator replaces it with a function handing it a copy, and a metaclass whose
-    // `__call__` does so.
+    // `__call__` does so, also inherited.
     let writers: Vec<(u64, String)> =
         [lines(&p, "MUT101"), lines(&p, "MUT101 [heuristic]")].concat();
     let mut writers: Vec<String> = writers.into_iter().map(|(_, q)| q).collect();
     writers.sort();
-    assert_eq!(
-        writers,
-        vec![
-            "Allocated.add_node",
-            "Copied.add_node",
-            "Decorated.add_node",
-            "Described.add_node",
-            "Inherited.add_node",
-            "Keyword.add_node",
-            "Library.add_node",
-            "Meta.add_node",
-            "Rebound.add_node",
-            "Replaced.add_node",
-            "Sized.add_node",
-            "Twice.add_node",
-            "Used.add_node",
-        ],
-    );
+    let expected = [
+        "Allocated",
+        "AllocatedSub",
+        "CopiedBase",
+        "Copied",
+        "Decorated",
+        "Described",
+        "DescribedSub",
+        "Keyword",
+        "Library",
+        "Meta",
+        "MetaSub",
+        "Mixed",
+        "Rebound",
+        "Replaced",
+        "Sized",
+        "Twice",
+        "Used",
+    ];
+    let mut wanted: Vec<String> = expected.iter().map(|c| format!("{c}.add_node")).collect();
+    wanted.sort();
+    assert_eq!(writers, wanted);
+    // `MUT111` reports the readers of the values those writes leave stale, and none of a held
+    // one (`Twice` has no reader).
+    let readers: Vec<(u64, String)> =
+        [lines(&p, "MUT111"), lines(&p, "MUT111 [heuristic]")].concat();
+    let mut readers: Vec<String> = readers.into_iter().map(|(_, q)| q).collect();
+    readers.sort();
+    let mut wanted: Vec<String> = (expected.iter())
+        .filter(|c| **c != "Twice")
+        .map(|c| format!("{c}.edges"))
+        .collect();
+    wanted.sort();
+    assert_eq!(readers, wanted);
 }
 
 // ========================================================== MUT101 / MUT107: custom metaclasses
