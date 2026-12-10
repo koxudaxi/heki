@@ -8731,11 +8731,7 @@ mod tests {
         let kb = EffectiveEcosystemKb::load_builtin(&[]).unwrap();
         for (symbol, e) in &kb.entries {
             if let Some(class) = e.return_type_in(None) {
-                assert!(
-                    types_a_result(&kb, class)
-                        || (e.returns_receiver_items_in(None) && class.starts_with("typing.")),
-                    "{symbol} -> {class}"
-                );
+                assert!(types_a_result(&kb, class), "{symbol} -> {class}");
                 let name = symbol.rsplit('.').next().unwrap_or(symbol);
                 assert!(!name.starts_with(char::is_uppercase), "{symbol}");
             }
@@ -9647,7 +9643,6 @@ mod tests {
                     || kb.attributes.keys().any(|k| k.starts_with(&members))
                     || kb.patches.keys().any(|k| k.starts_with(&members))
                     || class.starts_with("builtins.")
-                    || class.starts_with("typing.")
             };
             assert!(known(class), "{symbol} -> {class}");
             assert!(items.named().is_none_or(known), "{symbol} -> {t}");
