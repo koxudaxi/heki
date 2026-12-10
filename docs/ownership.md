@@ -354,6 +354,8 @@ A loop over a display of string constants that removes the entry of its item fro
 
 A cached value that holds the attribute's object itself sees the changes made to it in place, so `MUT101` and `MUT111` do not report them: the getter returns the object, puts it into a display or container it returns, or hands it to the construction of a project class whose own `__init__` only stores it (`AdjView(self._adj)`). More than ten `MUT111` readers of one property after the same writes are shown as one report with a count.
 
+`MUT111` counts a method only on the instances that run it. A method that a subclass replaces runs on the subclass's instances when the replacing method calls it through `super()`, which follows the MRO of the instance (a mixin's `super()` reaches the class after the mixin there), or through `super(Cls, obj)` naming its own class. `EFF117` compares two writers of an attribute on the same terms. Tier: unchanged.
+
 ## 🔂 Single-use values used twice or not at all
 
 An iterator or a generator gives each item once. Reading it a second time sees nothing, and a generator that nobody iterates never runs its body.

@@ -44,17 +44,30 @@ pub(crate) struct MethodsRun {
     /// By the name the class holds each under (`_C__cache` of `def __cache`), the definitions
     /// along the class's MRO (its own first, then its project ancestors').
     defs: FxHashMap<String, Vec<FuncKey>>,
+    /// The definitions that may call the next one of their name along the MRO through `super()`
+    /// ([`heki_effect::ClassDecl::may_chain_to_next`]).
+    chains_to_next: FxHashSet<FuncKey>,
 }
 
 impl MethodsRun {
     pub(crate) fn of(decls: &ProjectDecls, class: &str) -> Self {
         let mut defs: FxHashMap<String, Vec<FuncKey>> = FxHashMap::default();
-        let mro = std::iter::once(class.to_owned()).chain(decls.ancestors_of(class));
-        for key in mro.flat_map(|c| decls.methods_of(&c)) {
-            let name = mangling::member_name(&key.qualname).into_owned();
-            defs.entry(name).or_default().push(key);
+        let mut chains_to_next = FxHashSet::default();
+        for c in std::iter::once(class.to_owned()).chain(decls.ancestors_of(class)) {
+            let chains = decls.class_decl(&c).map(|d| &d.may_chain_to_next);
+            for key in decls.methods_of(&c) {
+                let own = key.qualname.rsplit_once('.').map_or("", |(_, own)| own);
+                if chains.is_some_and(|names| names.contains(own)) {
+                    chains_to_next.insert(key.clone());
+                }
+                let name = mangling::member_name(&key.qualname).into_owned();
+                defs.entry(name).or_default().push(key);
+            }
         }
-        Self { defs }
+        Self {
+            defs,
+            chains_to_next,
+        }
     }
 
     /// The method an instance runs for `name`: the first definition along the MRO.
@@ -78,20 +91,23 @@ impl MethodsRun {
 
     /// The definitions an instance runs before `method`, when it runs `method`: none when
     /// `method` is the first definition of its name along the MRO, else each definition before
-    /// it, each calling the next one on `self` (`super().name(...)`). `None` when an instance
-    /// does not run it: a definition before it replaces it without calling the next one, or it
-    /// is no definition along the MRO.
+    /// it, each calling the next one: through `super()` or `super(Owner, obj)`, which along the
+    /// instance's MRO is the next definition whatever class its own bases put after it
+    /// ([`heki_effect::ClassDecl::may_chain_to_next`]), or by naming it on `self`. `None` when an
+    /// instance does not run it: a definition before it replaces it without calling the next
+    /// one, or it is no definition along the MRO.
     pub(crate) fn runs_after(&self, index: &ProjectIndex, method: &FuncKey) -> Option<&[FuncKey]> {
         let defs = self.defs_of(method)?;
         let at = defs.iter().position(|d| d == method)?;
         let calls_next = |pair: &[FuncKey]| {
-            index.file_of(&pair[0]).is_some_and(|path| {
-                index.files[path].call_sites.iter().any(|site| {
-                    site.caller == pair[0]
-                        && site.recv_is_self
-                        && site.project_callees().iter().any(|bc| bc.callee == pair[1])
+            self.chains_to_next.contains(&pair[0])
+                || index.file_of(&pair[0]).is_some_and(|path| {
+                    index.files[path].call_sites.iter().any(|site| {
+                        site.caller == pair[0]
+                            && site.recv_is_self
+                            && site.project_callees().iter().any(|bc| bc.callee == pair[1])
+                    })
                 })
-            })
         };
         defs[..=at]
             .windows(2)

@@ -922,6 +922,7 @@ const JOURNAL: &str = "from functools import cached_property\n\n\nclass Journal:
 const JOURNAL_INVALIDATING: &str = "from functools import cached_property\n\n\nclass Journal:\n    def __init__(self, entries):\n        self.entries = entries\n\n    @cached_property\n    def latest(self):\n        return self.entries[-1]\n\n    def refresh(self, entries):\n        self.entries = entries\n        self.__dict__.pop(\"latest\", None)\n";
 const SAFE_JOURNAL: &str = "from pkg.journal import Journal\n\n\nclass SafeJournal(Journal):\n    def refresh(self, entries):\n        self.__dict__.pop(\"latest\", None)\n";
 const SAFE_JOURNAL_DELEGATING: &str = "from pkg.journal import Journal\n\n\nclass SafeJournal(Journal):\n    def refresh(self, entries):\n        super().refresh(list(entries))\n";
+const SAFE_JOURNAL_MIXIN: &str = "from pkg.journal import Journal\n\n\nclass Refreshing:\n    def refresh(self, entries):\n        super().refresh(list(entries))\n\n\nclass SafeJournal(Refreshing, Journal):\n    pass\n";
 const HEADLINE: &str = "from pkg.journal import Journal\nfrom pkg.safe_journal import SafeJournal\n\n\ndef headline(journal: Journal):\n    return journal.latest\n\n\ndef safe_headline(journal: SafeJournal):\n    return journal.latest\n";
 
 // Sentinels lost in deep copies (`MUT118`): a module binds an `object()` sentinel, a dataclass
@@ -10049,12 +10050,14 @@ fn steps_mut112() -> Vec<Step> {
 /// `MUT111`: the readers of a cached property follow its writers in other modules (the stale
 /// writes of a file, `heki_rules::stale_writes_by_file`): an invalidation added and removed, the
 /// writer moving, and a subclass's override that starts and stops reaching the writer through
-/// `super()` (`safe_headline` is reported only in between; `headline` stays).
+/// `super()`, `super(SafeJournal, self)` or a mixin's `super()` (`safe_headline` is reported only
+/// while one does; `headline` stays).
 fn steps_mut111() -> Vec<Step> {
     let moved = JOURNAL.replace(
         "    def refresh",
         "    # Replace every entry.\n    def refresh",
     );
+    let two_argument = SAFE_JOURNAL_DELEGATING.replace("super()", "super(SafeJournal, self)");
     vec![
         Step::new(
             "a reader in another module of a cached property left stale",
@@ -10078,6 +10081,21 @@ fn steps_mut111() -> Vec<Step> {
         .present(&[("pkg/headline.py", "MUT111")]),
         Step::new(
             "the override replaces the writer again",
+            vec![save("pkg/safe_journal.py", SAFE_JOURNAL)],
+        )
+        .present(&[("pkg/headline.py", "MUT111")]),
+        Step::new(
+            "the override reaches the writer through `super(SafeJournal, self)`",
+            vec![Action::Save("pkg/safe_journal.py", two_argument)],
+        )
+        .present(&[("pkg/headline.py", "MUT111")]),
+        Step::new(
+            "a mixin before the base class reaches the writer through `super()`",
+            vec![save("pkg/safe_journal.py", SAFE_JOURNAL_MIXIN)],
+        )
+        .present(&[("pkg/headline.py", "MUT111")]),
+        Step::new(
+            "the override replaces the writer once more",
             vec![save("pkg/safe_journal.py", SAFE_JOURNAL)],
         )
         .present(&[("pkg/headline.py", "MUT111")]),

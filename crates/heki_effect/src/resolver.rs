@@ -1270,6 +1270,12 @@ pub struct ClassDecl {
     /// only binding of its name in the body (`chained_methods`).
     #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
     pub chains_to_next: BTreeSet<String>,
+    /// The methods of its body that may call the next definition of their name along the MRO of
+    /// the instance (`super().m(...)`, `super(Owner, obj).m(...)`) on some path
+    /// (`chained_methods`). An instance running such a method may run the next definition too,
+    /// whichever class its own MRO puts after this one (a mixin's `super()`).
+    #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
+    pub may_chain_to_next: BTreeSet<String>,
     /// The class-body names bound to something other than a constant, a display, or a field
     /// specifier (`dataclasses.field(...)`, `attrs.field(...)`): methods, properties, and any
     /// call, which may make a descriptor. Reading such a name on an instance may run code.

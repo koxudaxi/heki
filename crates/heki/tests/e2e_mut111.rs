@@ -314,6 +314,98 @@ fn a_read_of_self_in_a_method_is_one_of_the_instances_running_it() {
     );
 }
 
+/// `Base.context` runs on a `Mixed` through the mixin's `super()`, which its MRO takes to `Base`,
+/// on an `OldStyle` and on a `Copied` through `super(Cls, obj)`, never on a `Replacing` or on a
+/// `Delegating`, which calls it on another object.
+const CHAINED_VIEWS: &str = r#"from functools import cached_property
+
+
+class Base:
+    model = None
+
+    @cached_property
+    def label(self):
+        return self.model.name
+
+    def context(self):
+        return {"label": self.label}
+
+
+class Mixin:
+    def context(self):
+        ctx = super().context()
+        ctx["mixed"] = True
+        return ctx
+
+
+class Mixed(Mixin, Base):
+    def get(self, model):
+        self.model = model
+        return self.context()
+
+
+class OldStyle(Base):
+    def context(self):
+        return super(OldStyle, self).context()
+
+    def get(self, model):
+        self.model = model
+        return self.context()
+
+
+class Copied(Base):
+    def context(self):
+        other = Copied()
+        return super(Copied, other).context()
+
+    def get(self, model):
+        self.model = model
+        return self.context()
+
+
+class Replacing(Base):
+    def context(self):
+        return {}
+
+    def get(self, model):
+        self.model = model
+        return self.context()
+
+
+class Delegating(Base):
+    def __init__(self, inner):
+        self.inner = inner
+
+    def context(self):
+        return self.inner.context()
+
+    def get(self, model):
+        self.model = model
+        return self.context()
+"#;
+
+#[test]
+fn a_method_reached_through_super_runs_on_each_class_whose_mro_reaches_it() {
+    let p = Project::new("mut111_super_chains");
+    p.write("pkg/__init__.py", "")
+        .write("pkg/views.py", CHAINED_VIEWS);
+    let diags = diagnostics(&p, &["--extend-select", "MUT111"]);
+    assert_eq!(
+        reads(&diags),
+        vec![d("pkg/views.py", 12, "Base.context", "Base.label")],
+        "{diags:#?}"
+    );
+    let related: Vec<u64> = diags[0]["related"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|r| r["line"].as_u64().unwrap())
+        .collect();
+    // The writers `Mixed.get`, `OldStyle.get` and `Copied.get`, not `Replacing.get` (line 52) nor
+    // `Delegating.get` (line 64).
+    assert_eq!(related, vec![24, 33, 43], "{diags:#?}");
+}
+
 /// Production classes: `Model`'s writers run on a test subclass with a cached property and on a
 /// production one, `Keyed.bump` on a test subclass whose `__hash__` reads `key`.
 const PRODUCTION_FAMILY: &str = r#"from functools import cached_property
