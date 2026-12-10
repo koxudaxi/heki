@@ -607,6 +607,13 @@ fn a_group_table_lands_only_where_tables_are_taken() {
             "pyproject.toml:12:",
             "`allowed-writers-decorated-by` takes no selector tables, and the group `family` holds one",
         ),
+        // Its own keys make it a function table, so its `exclude` tables are read as function
+        // tables too.
+        (
+            "[\"pkg.model.Base\"]\nallowed-writers = [\"@family\"]\n\n[tool.heki.groups]\nfamily = [{ methods = \"bump\", exclude = [{ attributes = \"x\" }] }]\n",
+            "pyproject.toml:12:",
+            "a function table does not take `attributes`, a key of attribute tables",
+        ),
     ];
     for (i, (universe, at, said)) in cases.iter().enumerate() {
         let p = universe_project(&format!("selectors_group_error_{i}"), universe);
@@ -839,26 +846,36 @@ fn subclasses_of_takes_a_base_outside_the_project() {
 }
 
 /// A group holds function tables, and expands inside the class table of `classes`.
+/// A group holds function tables, also one whose own keys a class table takes too while a
+/// table of its `exclude`, at any depth, has a key only function tables take.
 #[test]
 fn groups_hold_function_tables() {
     let cases = [
         (
             r#"["@writers"]"#,
             "writers = [{ classes = \"pkg.store.Store\", methods = \"bump\" }]",
+            vec!["pkg/users.py:5", "pkg/users.py:9"],
         ),
         (
             r#"[{ classes = { modules = ["@stores"] }, methods = "bump" }]"#,
             "stores = [\"pkg.store\"]",
+            vec!["pkg/users.py:5", "pkg/users.py:9"],
+        ),
+        (
+            r#"["@writers"]"#,
+            "writers = [{ modules = [\"pkg.*\"], exclude = [{ methods = \"bump\" }] }]",
+            vec!["pkg/store.py:6", "pkg/store.py:11"],
+        ),
+        (
+            r#"["@writers"]"#,
+            "writers = [{ modules = [\"pkg.*\"], exclude = [{ modules = [\"pkg.store\"], exclude = [{ methods = \"bump\" }] }] }]",
+            vec![],
         ),
     ];
-    for (i, (writers, group)) in cases.into_iter().enumerate() {
+    for (i, (writers, group, expected)) in cases.into_iter().enumerate() {
         let groups = format!("\n[tool.heki.groups]\n{group}\n");
         let p = writers_project(&format!("selectors_function_groups_{i}"), writers, &groups);
-        assert_eq!(
-            writes(&p),
-            ["pkg/users.py:5", "pkg/users.py:9"],
-            "{writers}"
-        );
+        assert_eq!(writes(&p), expected, "{group}");
     }
 }
 

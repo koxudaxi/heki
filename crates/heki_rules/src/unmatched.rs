@@ -1665,7 +1665,13 @@ fn judge<'a>(
         Definition::CallTarget => split_arguments(entry, context)?,
         _ => (entry, None),
     };
-    let matched = match glob_holder_named(names, name, context)? {
+    // An entry of a key naming classes is judged by the classes it matches, a glob one too: the
+    // module before the glob may hold other code and none of them.
+    let held = match definition {
+        Definition::Class => None,
+        _ => glob_holder_named(names, name, context)?,
+    };
+    let matched = match held {
         Some(held) => held,
         None => names_definition(cx, names, definition, name, context)?,
     };

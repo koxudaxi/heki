@@ -452,7 +452,10 @@ warning: `targets` entry `pkg.model.Field._gone_cache` of write-owners `field-ca
   `Field._*`, the function of `run.*`). A holder that is a glob itself is judged by the parts
   written out before it: `pkg.zz.*:*` needs a module `pkg.zz` or one below it, and
   `pkg.*.run_*` needs `pkg`. A glob with no part written out before it (`*_helper`, `__*__`,
-  `*.run_*`) is not judged.
+  `*.run_*`) is not judged. The entries of the keys that name classes (`universe`,
+  `forbid-cached-property-on`, `allowed-protocols`) are judged by the classes they match, a glob
+  one too: `pkg.model.Missing*` names no class when no class of `pkg.model` matches it, whatever
+  else the module holds, and `*Host` names no class when no project class matches it.
 - The names offered are found by comparing an entry with the names that share its holder or its
   last part. A run makes at most 64 such comparisons per function and class of the project (at
   least 4,096) for all its entries, so of thousands of entries that name nothing in a large

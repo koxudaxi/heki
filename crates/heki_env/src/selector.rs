@@ -49,6 +49,12 @@ const KEYS: [(&str, &[&str]); 13] = [
 /// The word of an import pair table in [`KEYS`].
 const PAIR: &str = "import pair";
 
+/// The word of an attribute table in [`KEYS`].
+const ATTRIBUTE: &str = "attribute";
+
+/// The word of a function table in [`KEYS`].
+const FUNCTION: &str = "function";
+
 /// The keys of the contracts whose entries are pairs of an importing and an imported module
 /// pattern, which take an import pair table beside `"importer -> imported"`.
 const PAIR_LISTS: [(&str, &str); 1] = [("import-boundaries", "ignored-imports")];
@@ -1029,32 +1035,39 @@ impl<'de> Deserialize<'de> for GroupEntry {
                 map: A,
             ) -> Result<Self::Value, A::Error> {
                 let table = toml::Table::deserialize(MapAccessDeserializer::new(map))?;
-                // A table only an attribute list takes is an attribute table, one only a
-                // function list takes a function table, any other a class table: a key none
-                // takes is reported in the words of a class table.
-                let only = |kind: &str, key: &String| {
-                    let kinds = KEYS.iter().find(|(known, _)| known == key);
-                    kinds.is_some_and(|(_, kinds)| {
-                        !kinds.contains(&"class") && kinds.iter().all(|k| *k == kind)
-                    })
-                };
-                if table.keys().any(|key| only(PAIR, key)) {
-                    pair_table(&table).map(GroupEntry::Pair)
-                } else if table.keys().any(|key| only("attribute", key)) {
-                    attribute_table(&table).map(GroupEntry::Attribute)
-                } else if table
-                    .keys()
-                    .any(|key| only("function", key) || key == "classes")
-                {
-                    function_table(&table).map(GroupEntry::Function)
-                } else {
-                    class_table(&table).map(GroupEntry::Class)
+                match table_kind(&table) {
+                    Some(PAIR) => pair_table(&table).map(GroupEntry::Pair),
+                    Some(ATTRIBUTE) => attribute_table(&table).map(GroupEntry::Attribute),
+                    Some(_) => function_table(&table).map(GroupEntry::Function),
+                    None => class_table(&table).map(GroupEntry::Class),
                 }
                 .map_err(A::Error::custom)
             }
         }
         deserializer.deserialize_any(Entry)
     }
+}
+
+/// The kind of list that alone takes the selector table `table` of a group: the kind of a key
+/// only that kind's tables take (`classes` among the function keys), else the kind a table of
+/// its `exclude` says, as those are entries of the same list. `None` for any other table, which
+/// is read as a class table: a key no table takes is reported in a class table's words.
+fn table_kind(table: &toml::Table) -> Option<&'static str> {
+    let only = |kind: &str, key: &str| {
+        let kinds = KEYS.iter().find(|(known, _)| *known == key);
+        let only_kind = kinds.is_some_and(|(_, kinds)| {
+            !kinds.contains(&"class") && kinds.iter().all(|k| *k == kind)
+        });
+        only_kind || (kind == FUNCTION && key == CLASSES)
+    };
+    let own = [PAIR, ATTRIBUTE, FUNCTION]
+        .into_iter()
+        .find(|kind| table.keys().any(|key| only(kind, key)));
+    let mut excluded = (table.get(EXCLUDE).and_then(toml::Value::as_array))
+        .into_iter()
+        .flatten()
+        .filter_map(toml::Value::as_table);
+    own.or_else(|| excluded.find_map(table_kind))
 }
 
 /// Whether `table` is a selector table of a list of `kind`: each of its keys is one such a
