@@ -1776,8 +1776,7 @@ fn keep_attrs_constructions_hold(
     }
     for (attr, classes) in &local.self_attrs_held_by_constructions {
         let holds = classes.iter().all(|class| {
-            (made.get(class))
-                .is_some_and(|sites| sites.iter().all(|site| held_by(attr, site)))
+            (made.get(class)).is_some_and(|sites| sites.iter().all(|site| held_by(attr, site)))
         });
         if !holds {
             s.returns_self_attrs.remove(attr);
