@@ -28,6 +28,8 @@ _spec.loader.exec_module(verify)
         (["Example_Dependency"], ">=3.12", {"example-dependency"}),
         (['example-dependency; python_version >= "3.9"'], ">=3.9", {"example-dependency"}),
         (['example-dependency; python_version >= "3.9"'], ">=3.8", set()),
+        # 3.8.20 is the last patch release of 3.8, so no 3.8.21 satisfies the marker.
+        (['example-dependency; python_full_version <= "3.8.20"'], ">=3.8,<3.9", {"example-dependency"}),
         (['example-dependency; extra == "x"'], None, set()),
         (['example-dependency; sys_platform != "win32"'], None, set()),
     ],
@@ -42,6 +44,7 @@ NAMES = [
     "cv2.abi3.so",
     "google/protobuf/message.py",
     "six.py",
+    "libyaml.libs/libhelper.so",
     "pkg-1.0.data/purelib/extra/__init__.py",
     "pkg-1.0.data/scripts/tool",
     "pkg-1.0.dist-info/METADATA",
@@ -60,6 +63,8 @@ NAMES = [
         ("extra", True),
         ("tool", False),
         ("ya", False),
+        # `libyaml.libs/libhelper.so` is not an extension of a module `libyaml`.
+        ("libyaml", False),
         ("pkg-1.0", False),
     ],
 )
@@ -119,3 +124,16 @@ def test_missing_provided_stops_after_the_window() -> None:
 
     assert len(verify.missing_provided("p", finals, ["y"], names_of)) == 1
     assert len(asked) == verify.PROVIDES_LOOKBACK
+
+
+def test_missing_provided_skips_a_release_without_a_wheel() -> None:
+    wheels = {"3": None, "2": ["a.py"], "1": ["b.py"]}
+
+    def names_of(files: list[dict]) -> list[str] | None:
+        return wheels[files[0]["v"]]
+
+    finals = [(v, [{"v": v}]) for v in ("3", "2", "1")]
+    assert verify.missing_provided("p", finals, ["a", "b"], names_of) == []
+    assert verify.missing_provided("p", finals, ["c"], names_of) == [
+        "c is not shipped by p 3 or the 29 releases before it"
+    ]

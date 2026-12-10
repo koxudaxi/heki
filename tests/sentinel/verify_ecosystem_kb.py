@@ -498,10 +498,13 @@ PLATFORMS = [
 ]
 
 
-# Every patch version `3.M.0` to `3.M.(PATCH_VERSIONS - 1)` of a minor version is a Python
-# version a requirement may be installed on (the last patch release of 3.8 is 3.8.20, of 3.9
-# 3.9.25).
-PATCH_VERSIONS = 40
+# Every patch version `3.M.0` to `3.M.(PATCH_VERSIONS[M] - 1)` of a minor version is a Python
+# version a requirement may be installed on. A minor version that no longer gets releases lists
+# its real count (the last patch release of 3.8 is 3.8.20, of 3.9 3.9.25), so that a marker like
+# `python_full_version <= "3.8.20"` is not met by a patch release that does not exist. The
+# others use `PATCH_VERSIONS_DEFAULT`, a bound above their patch releases.
+PATCH_VERSIONS = {8: 21, 9: 26}
+PATCH_VERSIONS_DEFAULT = 40
 
 
 def always_required(requires_dist: list[str] | None, requires_python: str | None) -> set[str]:
@@ -516,7 +519,7 @@ def always_required(requires_dist: list[str] | None, requires_python: str | None
     requirements = [Requirement(r) for r in requires_dist or []]
     required: set[str] | None = None
     for minor in range(8, 16):
-        for patch in range(PATCH_VERSIONS):
+        for patch in range(PATCH_VERSIONS.get(minor, PATCH_VERSIONS_DEFAULT)):
             full = f"3.{minor}.{patch}"
             if not admitted.contains(full, prereleases=True):
                 continue
@@ -575,7 +578,11 @@ def ships_module(names: list[str], module: str) -> bool:
     directory, a `.py` file, or an extension module."""
     path = module.replace(".", "/")
     return any(
-        n.startswith(path + "/") or n == path + ".py" or (n.startswith(path + ".") and n.endswith((".so", ".pyd")))
+        n.startswith(path + "/")
+        or n == path + ".py"
+        # An extension module is a file next to the module name, not a file in a sibling
+        # directory such as `yaml.libs/`.
+        or (n.startswith(path + ".") and "/" not in n[len(path) :] and n.endswith((".so", ".pyd")))
         for n in names
     )
 
@@ -639,17 +646,21 @@ def missing_provided(name: str, finals: list, modules: list[str], names_of) -> l
     first, pairs of version and files) ships. The newest wheel is read first; a module it lacks
     is looked for in earlier releases, newest first, stopping at the first wheel that has it
     (a project importing `pkg_resources` gets it from an older setuptools)."""
-    newest, files = finals[0]
-    names = names_of(files)
-    if names is None:
-        return [f"{name} {newest} has no wheel to read the modules from"]
-    missing = [m for m in modules if not ships_module(names, m)]
-    for version, files in finals[1:PROVIDES_LOOKBACK]:
-        if not missing:
+    newest = finals[0][0]
+    window = finals[:PROVIDES_LOOKBACK]
+    # A release with only an sdist has no wheel to read: the reading starts at the newest
+    # release that has one.
+    missing: list[str] | None = None
+    for version, files in window:
+        if missing is not None and not missing:
             break
         names = names_of(files)
-        if names is not None:
-            missing = [m for m in missing if not ships_module(names, m)]
+        if names is None:
+            continue
+        found = missing if missing is not None else modules
+        missing = [m for m in found if not ships_module(names, m)]
+    if missing is None:
+        return [f"{name} {newest} has no wheel to read the modules from"]
     return [f"{m} is not shipped by {name} {newest} or the {PROVIDES_LOOKBACK - 1} releases before it" for m in missing]
 
 
