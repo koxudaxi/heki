@@ -9,12 +9,13 @@
 
 use crate::guarded::{self, AfterStarts};
 use crate::readonly::{ContainerKind, ReturnStep, Shared};
-use crate::resolver::namespace_load;
+use crate::resolver::{namespace_load, stores};
 use crate::{CallSite, FuncKey, TypeCtx, Val, aliases_of, container_mutator, guards, self_aliases};
 use heki_ast::Span;
 use heki_ir::walk::{self, Answer, Budget, Def, FnShape, Use, Visit};
 use heki_ir::{
-    BlockId, BuiltinKind, CompareOpKind, ConstLiteral, InstKind, IrFunction, Terminator, VarId,
+    BlockId, BuiltinKind, CompareOpKind, ConstLiteral, InstKind, IrFunction, Must, Progress,
+    Terminator, VarId,
 };
 use rustc_hash::{FxHashMap, FxHashSet};
 use serde::{Deserialize, Serialize};
@@ -855,6 +856,11 @@ pub struct FlowBlock {
     /// Where an exception raised in the block continues.
     pub exc_target: Option<BlockId>,
     pub events: Vec<(u32, CacheEvent)>,
+    /// The names whose entries `self.__dict__` lacks whenever the block is entered, before its
+    /// first instruction: the items of a loop over string constants that removes the entry of
+    /// each, in the block only its running out of items reaches.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub removed_on_entry: Vec<u32>,
 }
 
 /// What one instruction does to the cached properties of the method's own instance.
@@ -1522,6 +1528,111 @@ fn lazy_init_blocks<'f>(
     found
 }
 
+/// The entries of `self.__dict__` that loops over string constants remove, one item per
+/// iteration (`for name in ("a", "b"): self.__dict__.pop(name, None)`).
+struct LoopRemovals<'a, 's> {
+    shape: &'a FnShape<'s>,
+    tcx: &'a TypeCtx<'a>,
+    types: &'a FxHashMap<VarId, Val>,
+    self_vars: &'a FxHashSet<VarId>,
+    /// The variables holding `self.__dict__`.
+    dicts: &'a FxHashSet<VarId>,
+    /// The spans of the calls with a `self` receiver.
+    self_calls: &'a FxHashSet<Span>,
+}
+
+impl LoopRemovals<'_, '_> {
+    /// The names each block starts with removed ([`FlowBlock::removed_on_entry`]). A loop that
+    /// runs out of items has run every iteration, so when every iteration that completes
+    /// removes the entry of its item (the key is the loop's target, with `pop`, `__delitem__`,
+    /// or `del` on every path from the header back to it), the block only that end reaches
+    /// starts with every item removed. A read of one in the body, or a call on `self` there,
+    /// which may read it, may compute it again before a write later in the body. `key_name` is
+    /// the constant key of a removal, which names one entry itself.
+    fn by_exit(
+        &self,
+        key_name: &dyn Fn(VarId) -> Option<String>,
+    ) -> FxHashMap<BlockId, Vec<String>> {
+        let f = self.shape.f;
+        let mut removals: Vec<((BlockId, usize), VarId)> = Vec::new();
+        for bb in &f.blocks {
+            for (i, inst) in bb.insts.iter().enumerate() {
+                let key = match &inst.kind {
+                    InstKind::SubscriptDelete { obj, index, .. } if self.dicts.contains(obj) => {
+                        Some(*index)
+                    }
+                    InstKind::MethodCall {
+                        recv, method, args, ..
+                    } if self.dicts.contains(recv)
+                        && matches!(method.as_str(), "pop" | "__delitem__") =>
+                    {
+                        args.first().copied()
+                    }
+                    _ => None,
+                };
+                if let Some(key) = key.filter(|k| key_name(*k).is_none()) {
+                    removals.push(((bb.id, i), key));
+                }
+            }
+        }
+        let mut out: FxHashMap<BlockId, Vec<String>> = FxHashMap::default();
+        if removals.is_empty() {
+            return out;
+        }
+        let owner = "heki_effect::cache_flow::LoopRemovals::by_exit";
+        crate::paths::with_paths(self.tcx, f, self.types, owner, |paths, _| {
+            for (at, key) in removals {
+                if let Some((exit, names)) = self.loop_exit(paths, at, key) {
+                    out.entry(exit).or_default().extend(names);
+                }
+            }
+        });
+        out
+    }
+
+    /// The block only the end of the loop `key` is the target of reaches, and the names of
+    /// its items, when the removal at `at` removes the entry of each.
+    fn loop_exit(
+        &self,
+        paths: &heki_ir::Paths<'_, '_>,
+        at: (BlockId, usize),
+        key: VarId,
+    ) -> Option<(BlockId, Vec<String>)> {
+        let f = self.shape.f;
+        let def = |v: VarId| self.shape.inst(v);
+        let (item, names) = stores::loop_constant_names(self.tcx, f, key, &def, self.types)?;
+        let (li, lp, exit) = f.loops.iter().enumerate().find_map(|(li, lp)| {
+            let header = f.block(lp.header);
+            match (header.insts.first().map(|i| &i.kind), &header.terminator) {
+                (
+                    Some(InstKind::IterNext { dst, .. }),
+                    Terminator::Branch { cond, else_bb, .. },
+                ) if *dst == item && *cond == item => Some((li, lp, *else_bb)),
+                _ => None,
+            }
+        })?;
+        let removes_every_item = self.shape.preds(exit) == [lp.header]
+            && self.shape.in_loop(li, at.0)
+            && !self.body_may_read(lp, &names)
+            && paths.on_every_iteration(li, at, Progress::Called) == Answer::Known(Must::Every);
+        removes_every_item.then_some((exit, names))
+    }
+
+    /// Whether the body of `lp` reads one of `names` on `self`, or calls a method on `self`.
+    fn body_may_read(&self, lp: &heki_ir::NaturalLoop, names: &[String]) -> bool {
+        let f = self.shape.f;
+        (lp.body.iter().flat_map(|b| &f.block(*b).insts)).any(|inst| match &inst.kind {
+            InstKind::AttrLoad { obj, attr, .. } => {
+                self.self_vars.contains(obj) && names.contains(attr)
+            }
+            InstKind::MethodCall { .. } | InstKind::Call { .. } => {
+                self.self_calls.contains(&inst.span)
+            }
+            _ => false,
+        })
+    }
+}
+
 /// The blocks of `f` (whose variables have `types`) with the points that invalidate or read a
 /// cached property of its own instance.
 fn flow_blocks(
@@ -1561,6 +1672,15 @@ fn flow_blocks(
         .filter(|s| &s.caller == key && !s.project_callees().is_empty())
         .map(|s| s.span)
         .collect();
+    let loop_removals = LoopRemovals {
+        shape,
+        tcx,
+        types,
+        self_vars: &self_vars,
+        dicts: &dicts,
+        self_calls: &self_calls,
+    }
+    .by_exit(&key_name);
     let mut kept_at: FxHashMap<(BlockId, u32), Vec<&KeptRemovalKind>> = FxHashMap::default();
     for p in kept.into_iter().flatten() {
         kept_at.entry((p.block, p.index)).or_default().push(&p.kind);
@@ -1633,6 +1753,9 @@ fn flow_blocks(
             returns: matches!(bb.terminator, Terminator::Return(_)),
             exc_target: bb.exc_target,
             events,
+            removed_on_entry: (loop_removals.get(&bb.id).into_iter().flatten())
+                .map(|name| names.index(name))
+                .collect(),
         };
     }
     blocks

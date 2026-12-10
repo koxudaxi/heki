@@ -340,7 +340,13 @@ impl<'f> KeptAfterWrites<'f> {
         }
         let preds = continued_from(flow);
         let returns = backward(flow, &preds, |b| flow.blocks[b].returns);
-        let may_remove = backward(flow, &preds, |b| !removals[b].is_empty() && returns[b]);
+        // A removal on entering a block comes before every write of the block.
+        let removes_on_entry = |b: usize| {
+            (flow.blocks[b].removed_on_entry.iter()).any(|name| flow.name(*name) == prop)
+        };
+        let may_remove = backward(flow, &preds, |b| {
+            (!removals[b].is_empty() || removes_on_entry(b)) && returns[b]
+        });
         Self {
             flow,
             removals,
