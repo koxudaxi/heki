@@ -97,13 +97,13 @@ Install heki with `uv tool install heki`, `pipx install heki`, or `pip install h
 Python dependencies, and the prebuilt wheels for Linux, macOS, and Windows need no Rust toolchain
 ([Installation](https://heki.koxudaxi.dev/installation/)). A run over unchanged files prints its
 [cached result](https://heki.koxudaxi.dev/configuration/#the-cache).
-heki is pre-release, so pin the version in CI with `uvx heki==0.27.0 check` and in the pre-commit hook.
+heki is pre-release, so pin the version in CI with `uvx heki==0.28.0 check` and in the pre-commit hook.
 
 ```yaml
 # .pre-commit-config.yaml
 repos:
   - repo: https://github.com/koxudaxi/heki-pre-commit
-    rev: v0.27.0
+    rev: v0.28.0
     hooks:
       - id: heki
 ```

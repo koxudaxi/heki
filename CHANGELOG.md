@@ -6100,6 +6100,7 @@ The first public preview.
 - Wheels for Linux (x86_64 and aarch64 with glibc, x86_64 with musl), macOS (arm64 and x86_64),
   and Windows (x86_64), and a source distribution.
 
+[0.28.0]: https://github.com/koxudaxi/heki/compare/v0.27.0...v0.28.0
 [0.27.0]: https://github.com/koxudaxi/heki/compare/v0.26.0...v0.27.0
 [0.26.0]: https://github.com/koxudaxi/heki/compare/v0.25.0...v0.26.0
 [0.25.0]: https://github.com/koxudaxi/heki/compare/v0.24.0...v0.25.0
