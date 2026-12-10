@@ -340,15 +340,44 @@ class Store:
         for p in wanted:
             if self._blobs.get(p) is None:
                 self._blobs[p] = 1
+
+    def fill_filtered_logged(self, paths: list[str]) -> None:
+        wanted = [p for p in paths if p not in self._blobs]
+        print(len(paths))
+        for p in wanted:
+            if self._blobs.get(p) is None:
+                self._blobs[p] = 1
+
+    def zero_head(self) -> None:
+        self._blobs["head"] = 0
+
+    def fill_after_call(self, paths: list[str]) -> None:
+        wanted = [p for p in paths if p not in self._blobs]
+        self.zero_head()
+        for p in wanted:
+            if not self._blobs.get(p):
+                self._blobs[p] = 1
+
+    def fill_after_store(self, paths: list[str]) -> None:
+        wanted = [p for p in paths if p not in self._blobs]
+        self._blobs.setdefault("head", 0)
+        for p in wanted:
+            if not self._blobs.get(p):
+                self._blobs[p] = 1
 "#,
     );
     // `fill(["head"])` replaces the 0 that `head` and the hash read: a `None` or falsy item
     // makes `get` miss although the key is there. Only the store of a key `not in` found missing
-    // leaves them alone, also where a `get` test checks it again.
+    // leaves them alone, also where a `get` test checks it again. A call handed `self` or another
+    // change of the dict in the function may put a falsy item under a key the filter found
+    // missing: there the `get` test decides.
     let expected = vec![
         at("app.py", 18, "Store.fill"),
         at("app.py", 22, "Store.fill_one"),
         at("app.py", 26, "Store.fill_none"),
+        at("app.py", 46, "Store.zero_head"),
+        at("app.py", 53, "Store.fill_after_call"),
+        at("app.py", 60, "Store.fill_after_store"),
     ];
     let mut found = reports(&p, "MUT101");
     found.dedup();

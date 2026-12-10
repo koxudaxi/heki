@@ -1189,8 +1189,19 @@ fn write_ops<'f>(
     // `missing` is `Some(missing_by_get)` for a memo-shaped one (no `in_place` op: it rebinds or
     // deletes the attribute).
     let mut found = Vec::new();
+    // The objects a call of the function is handed (`self.load()`, `helper(self)`), and the
+    // writes in `found` whose `get` test only the filter of their keys overrides.
+    let mut called_with: FxHashSet<u32> = FxHashSet::default();
+    let mut by_filter = Vec::new();
     for bb in &f.blocks {
         for (index, inst) in bb.insts.iter().enumerate() {
+            if matches!(
+                inst.kind,
+                InstKind::Call { .. } | InstKind::MethodCall { .. }
+            ) {
+                let handed = inst.kind.operands().into_iter();
+                called_with.extend(handed.filter_map(|v| objects.get(&shape.copy_root(v))));
+            }
             let rebound = match &inst.kind {
                 InstKind::AttrDelete { obj, attr } => Some((*obj, attr.as_str())),
                 kind => guards::stored_attr(shape, kind).map(|(obj, attr, _)| (obj, attr)),
@@ -1210,7 +1221,13 @@ fn write_ops<'f>(
                     // A `get` test alone may miss a key holding a falsy item: the membership
                     // test that filtered the keys proves more.
                     let missing = match guarded(bb.id, held, index) {
-                        Some(true) => Some(filtered(held, index).unwrap_or(true)),
+                        Some(true) => {
+                            let filter = filtered(held, index);
+                            if filter == Some(false) {
+                                by_filter.push(found.len());
+                            }
+                            Some(filter.unwrap_or(true))
+                        }
                         found => found.or_else(|| filtered(held, index)),
                     };
                     (held, missing, Some(op), key_const.clone())
@@ -1239,6 +1256,21 @@ fn write_ops<'f>(
     }
     if found.is_empty() {
         return Vec::new();
+    }
+    // The filter found the key missing before the loop, the `get` test at the store. A call
+    // handed the object, or another write of the same dict, may put a falsy item under the key
+    // in between: then the `get` test decides.
+    if !by_filter.is_empty() {
+        let mut writes_of: FxHashMap<Held<'_>, usize> = FxHashMap::default();
+        for w in &found {
+            *writes_of.entry(w.3).or_default() += 1;
+        }
+        for i in by_filter {
+            let held = found[i].3;
+            if called_with.contains(&held.0) || writes_of[&held] > 1 {
+                found[i].4 = Some(true);
+            }
+        }
     }
     let mut written: FxHashMap<&str, FxHashSet<u32>> = FxHashMap::default();
     for (_, _, _, (o, attr), _, _, _) in &found {
