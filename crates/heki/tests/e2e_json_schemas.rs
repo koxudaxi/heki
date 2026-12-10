@@ -705,17 +705,18 @@ fn every_baseline_version_heki_reads_meets_its_schema() {
 
 #[test]
 fn the_baseline_summary_meets_its_schema() {
-    let schema = schema("baseline-summary-1");
-    assert_closed_and_described("baseline-summary-1", &schema);
+    let schema = schema("baseline-summary-2");
+    assert_closed_and_described("baseline-summary-2", &schema);
     let p = project("schema_baseline_summary", "", &[]);
-    // An entry of no contract, one of a named contract and of one by position, and one of a
-    // contract rule that names none.
+    // An entry of no contract, one of a named contract and of one by position, one of a
+    // contract rule that names none, and one of any contract.
     p.write(
         "b.toml",
         "version = 7\nwritten-by = \"0.15.0\"\nentries = [\n  \
          { rule_code = \"EFF101\", path = \"a.py\", qualname = \"f\", target = \"time.sleep\", count = 2, heuristic = 1 },\n  \
          { rule_code = \"MUT204\", path = \"a.py\", qualname = \"g\", target = \"m.save\", contracts = [\"saves\", 2] },\n  \
-         { rule_code = \"MUT201\", path = \"a.py\", qualname = \"h\", target = \"M.f\" },\n]\n",
+         { rule_code = \"MUT201\", path = \"a.py\", qualname = \"h\", target = \"M.f\" },\n  \
+         { rule_code = \"MUT205\", path = \"a.py\", qualname = \"h\", target = \"*\" },\n]\n",
     );
     let (code, out, err) = p.heki(&["baseline", "summary", "b.toml", "--output-format", "json"]);
     assert_eq!(code, 0, "{out}{err}");
@@ -1220,8 +1221,8 @@ fn the_inspect_imports_output_meets_its_schema() {
 
 #[test]
 fn the_rule_output_meets_its_schema() {
-    let schema = schema("rule-2");
-    assert_closed_and_described("rule-2", &schema);
+    let schema = schema("rule-3");
+    assert_closed_and_described("rule-3", &schema);
     let p = Project::new("schema_rule");
     let (code, out, _) = p.heki(&["rule", "--all", "--output-format", "json"]);
     assert_eq!(code, 0);
@@ -1237,10 +1238,17 @@ fn the_rule_output_meets_its_schema() {
         assert_valid(&schema, &record);
         one.push(record);
     }
-    let mut values = vec![all];
+    // The codes heki no longer has.
+    let (code, out, _) = p.heki(&["rule", "--removed", "--output-format", "json"]);
+    assert_eq!(code, 0);
+    let removed: Value = serde_json::from_str(&out).unwrap();
+    assert!(!removed.as_array().unwrap().is_empty());
+    assert_valid(&schema, &removed);
+    let mut values = vec![all, removed];
     values.extend(one);
     for name in [
         "RuleRecord",
+        "RemovedRecord",
         "Certification",
         "Checked",
         "Harm",

@@ -123,8 +123,8 @@ enum JsonSchemaTarget {
     #[value(name = "baseline-upgrade-1")]
     BaselineUpgrade1,
     /// The output of `heki baseline summary --output-format json`.
-    #[value(name = "baseline-summary-1")]
-    BaselineSummary1,
+    #[value(name = "baseline-summary-2")]
+    BaselineSummary2,
     /// The output of `heki inspect --output-format json`.
     #[value(name = "inspect-1")]
     Inspect1,
@@ -132,8 +132,8 @@ enum JsonSchemaTarget {
     #[value(name = "inspect-imports-1")]
     InspectImports1,
     /// The output of `heki rule --output-format json`.
-    #[value(name = "rule-2")]
-    Rule2,
+    #[value(name = "rule-3")]
+    Rule3,
     /// The output of `heki assumptions --json`.
     #[value(name = "assumptions-1")]
     Assumptions1,
@@ -420,7 +420,7 @@ struct BaselineSummaryArgs {
     #[arg(long)]
     config: Option<PathBuf>,
     /// `text`, a table of the rules and one of the contracts, or `json`, one object (schema
-    /// `baseline-summary-1`).
+    /// `baseline-summary-2`).
     #[arg(long, value_enum, default_value_t = ReportFormat::Text)]
     output_format: ReportFormat,
     #[command(flatten)]
@@ -780,6 +780,10 @@ struct RuleArgs {
     rule: Option<String>,
     #[arg(long)]
     all: bool,
+    /// List the rule codes heki no longer has, with their old names and the rule that has their
+    /// reports now, so that old suppression comments and selections can be mapped.
+    #[arg(long, conflicts_with_all = ["rule", "all"])]
+    removed: bool,
     /// `text`, or `json` with each rule's metadata and documentation.
     #[arg(long, value_enum, default_value_t = ReportFormat::Text)]
     output_format: ReportFormat,
@@ -822,11 +826,64 @@ struct RuleRecord {
     /// The configuration table of the contracts the rule reports for (`call-owners`), which a
     /// baseline entry's `contracts` name; none for a rule that is no contract's.
     contract_kind: Option<&'static str>,
+    /// The codes heki no longer has whose reports this rule has now, oldest first.
+    replaces: Vec<RemovedRecord>,
+}
+
+/// A rule code heki no longer has, as `heki rule --removed --output-format json` lists it and
+/// the `replaces` of the rule that has its reports names it.
+#[derive(serde::Serialize, schemars::JsonSchema)]
+#[schemars(deny_unknown_fields)]
+struct RemovedRecord {
+    /// The code (`MUT109`). Naming it in a selection or a suppression comment is an unknown rule.
+    code: &'static str,
+    /// Its name, when no rule has that name now. None when the rule that has its reports kept
+    /// the name.
+    name: Option<&'static str>,
+    /// What became of it.
+    how: Fate,
+    /// The code of the rule that has its reports now, or none when no rule has them.
+    now: Option<&'static str>,
+    /// What became of it, as `heki check` says when a configuration names it.
+    note: String,
+}
+
+/// What became of a rule code heki no longer has.
+#[derive(serde::Serialize, schemars::JsonSchema)]
+#[serde(rename_all = "lowercase")]
+enum Fate {
+    /// The rule has another code now: write that code instead.
+    Renamed,
+    /// Its reports are the heuristic reports of another rule: write that rule's code instead.
+    Folded,
+    /// No rule has its reports: the code can be dropped.
+    Removed,
+}
+
+impl RemovedRecord {
+    fn new(r: &'static heki_rules::RemovedRule) -> Self {
+        use heki_rules::Removal;
+        Self {
+            code: r.code,
+            name: r.slug,
+            how: match r.fate {
+                Removal::Renamed(_) => Fate::Renamed,
+                Removal::Folded(_) => Fate::Folded,
+                Removal::Removed(_) => Fate::Removed,
+            },
+            now: r.now(),
+            note: r.note(),
+        }
+    }
 }
 
 impl RuleRecord {
     fn new(rule: &'static RuleMeta) -> Self {
         Self {
+            replaces: (heki_rules::REMOVED_RULES.iter())
+                .filter(|r| r.now() == Some(rule.code))
+                .map(RemovedRecord::new)
+                .collect(),
             rule,
             default_enabled: rule.runs_unnamed(),
             heuristic_note: rule.heuristic_note(),
@@ -996,6 +1053,19 @@ struct DumpOpenPremisesArgs {
 fn rule(args: &RuleArgs) -> Result<ExitCode> {
     let json = args.output_format == ReportFormat::Json;
     let styles = color::stdout_styles(args.color);
+    if args.removed {
+        if json {
+            let records: Vec<_> = (heki_rules::REMOVED_RULES.iter())
+                .map(RemovedRecord::new)
+                .collect();
+            println!("{}", serde_json::to_string_pretty(&records)?);
+        } else {
+            for line in styles.rows(&removed_rows()) {
+                println!("{line}");
+            }
+        }
+        return Ok(ExitCode::SUCCESS);
+    }
     let Some(q) = args.rule.as_deref().filter(|_| !args.all) else {
         if json {
             let records: Vec<_> = CORE_RULES.iter().map(RuleRecord::new).collect();
@@ -1061,6 +1131,22 @@ fn rule_rows() -> Vec<Vec<(Cell, String)>> {
             (Cell::Plain, activation_word(r)),
             (Cell::Plain, fix.to_owned()),
             (Cell::Plain, r.summary.to_owned()),
+        ]
+    }));
+    rows
+}
+
+/// The table of `heki rule --removed`: a row of column titles, then one row per code heki no
+/// longer has, oldest first.
+fn removed_rows() -> Vec<Vec<(Cell, String)>> {
+    let titles = ["Code", "Name", "Now", "What became of it"];
+    let mut rows = vec![titles.map(|t| (Cell::Heading, t.to_owned())).to_vec()];
+    rows.extend(heki_rules::REMOVED_RULES.iter().map(|r| {
+        vec![
+            (Cell::RuleCode, r.code.to_owned()),
+            (Cell::Plain, r.slug.unwrap_or_default().to_owned()),
+            (Cell::RuleCode, r.now().unwrap_or_default().to_owned()),
+            (Cell::Plain, r.note()),
         ]
     }));
     rows

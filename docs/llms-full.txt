@@ -931,6 +931,10 @@ older than version 7: an `EFF201` target starts with the name of its effect boun
 an effect boundary gives its `EFF201` reports new keys. They are new findings, which
 `--update-baseline` does not record: record them on purpose as below the table. Files before
 version 7 name no contracts, and `--update-baseline` rewrites a version 5 or 6 file as version 7.
+An entry whose target is `*` (a name computed at run time, or a module heki cannot name) may be
+of any contract of its kind and names none, so adding or renaming a contract never rewrites it.
+Such an entry that an older release wrote with `contracts` still matches, and the next write
+leaves the list out.
 
 The recorded set can only shrink:
 
@@ -1042,11 +1046,11 @@ call-owners  `commits`              1      1      1          0
 ```
 
 A ratchet per rule or per contract, such as a CI step that fails when a count grows, reads
-`--output-format json` (schema [baseline-summary-1](https://heki.koxudaxi.dev/schemas/baseline-summary-1.json)):
+`--output-format json` (schema [baseline-summary-2](https://heki.koxudaxi.dev/schemas/baseline-summary-2.json)):
 
 ```json
 {
-  "version": 1,
+  "version": 2,
   "baseline": "heki-baseline.toml",
   "baseline_version": 7,
   "total": {"entries": 3, "sites": 4, "exact": 3, "heuristic": 1},
@@ -1068,8 +1072,10 @@ A ratchet per rule or per contract, such as a CI step that fails when a count gr
   others).
 - `contracts` has a row per contract the entries name, by `kind` and `name`, or `position` for a
   contract without a name, with its rows per rule. An entry of two contracts counts in each.
-  A row with neither `name` nor `position` counts the entries of the kind that name no contract,
-  those of a file before version 7, and the command notes it on stderr.
+  A row with `"any_contract": true` counts the entries of the kind whose target is `*`, which
+  may be of any of its contracts (`any contract` in the text). A row with neither `name` nor
+  `position` nor `any_contract` counts the entries of the kind that name no contract, those of a
+  file before version 7, and the command notes it on stderr.
 - A file before version 3 is refused (exit code 2): it does not record which sites are
   heuristic.
 
@@ -8197,7 +8203,9 @@ of PATHS, prints that report byte for byte without analyzing the project. It loo
 
 - A rule is named by its code (`EFF101`), its name (`async-blocking-call`), a code prefix
   (`EFF`, `MUT2`), or `ALL`. An unknown rule is a configuration error. Its help offers the nearest
-  rule, or, for a code heki no longer has, says what became of the rule.
+  rule, or, for a code heki no longer has, says what became of the rule. `heki rule --removed`
+  lists those codes with their old names and the rule that has their reports now, and its
+  `--output-format json` lets a script map old selections and suppression comments.
 - Every rule is exact or heuristic ([Rule Precision](https://heki.koxudaxi.dev/precision/)), and its activation is
   `default`, `opt-in`, or `contract` (`heki rule --all` lists it). The default rules are exact.
   A heuristic rule is opt-in or a contract rule.
@@ -9107,10 +9115,10 @@ Options:
           - baseline-6:          A Ratchet baseline file, version 6 (version 5 that names the heki release that wrote it)
           - baseline-7:          A Ratchet baseline file, version 7 (version 6 that names the contracts of entries)
           - baseline-upgrade-1:  The output of `heki baseline upgrade --output-format json`
-          - baseline-summary-1:  The output of `heki baseline summary --output-format json`
+          - baseline-summary-2:  The output of `heki baseline summary --output-format json`
           - inspect-1:           The output of `heki inspect --output-format json`
           - inspect-imports-1:   The output of `heki inspect --imports --output-format json`
-          - rule-2:              The output of `heki rule --output-format json`
+          - rule-3:              The output of `heki rule --output-format json`
           - assumptions-1:       The output of `heki assumptions --json`
           - error-1:             What a failed command writes to stdout with `--output-format json`
           - config-1:            The configuration, `heki.toml` or `[tool.heki]`: its keys, and the default of each key that has a fixed one
@@ -9209,6 +9217,9 @@ Arguments:
 Options:
       --all
           
+
+      --removed
+          List the rule codes heki no longer has, with their old names and the rule that has their reports now, so that old suppression comments and selections can be mapped
 
       --output-format <OUTPUT_FORMAT>
           `text`, or `json` with each rule's metadata and documentation
@@ -9735,7 +9746,7 @@ Arguments:
 
 Options:
       --config <CONFIG>                Explicit configuration file whose `baseline` names the file: a `pyproject.toml` (its `[tool.heki]` table) or a file with the keys at its top level, like `heki.toml`
-      --output-format <OUTPUT_FORMAT>  `text`, a table of the rules and one of the contracts, or `json`, one object (schema `baseline-summary-1`) [default: text] [possible values: text, json]
+      --output-format <OUTPUT_FORMAT>  `text`, a table of the rules and one of the contracts, or `json`, one object (schema `baseline-summary-2`) [default: text] [possible values: text, json]
       --color <WHEN>                   When to color the text output, as `heki check --color` decides it: `auto` colors it on a terminal unless `NO_COLOR` is set (`FORCE_COLOR` or `CLICOLOR_FORCE` color it anywhere), `always`, or `never`. JSON output is never colored [default: auto] [possible values: auto, always, never]
   -h, --help                           Print help
 ```
@@ -9894,10 +9905,10 @@ and coding agents can check what they read. The schemas are in
 | Ratchet baseline, version 6 | files that name their writer | [baseline-6](https://heki.koxudaxi.dev/schemas/baseline-6.json) |
 | Ratchet baseline, version 7 | `heki check --baseline FILE --update-baseline` and `heki baseline upgrade`, for a new file and a version 5, 6, or 7 file | [baseline-7](https://heki.koxudaxi.dev/schemas/baseline-7.json) |
 | Baseline upgrade changes | `heki baseline upgrade --output-format json` | [baseline-upgrade-1](https://heki.koxudaxi.dev/schemas/baseline-upgrade-1.json) |
-| Baseline counts per rule and contract | `heki baseline summary --output-format json` | [baseline-summary-1](https://heki.koxudaxi.dev/schemas/baseline-summary-1.json) |
+| Baseline counts per rule and contract | `heki baseline summary --output-format json` | [baseline-summary-2](https://heki.koxudaxi.dev/schemas/baseline-summary-2.json), and [version 1](https://heki.koxudaxi.dev/schemas/baseline-summary-1.json) |
 | Function facts | `heki inspect SYMBOL --output-format json` | [inspect-1](https://heki.koxudaxi.dev/schemas/inspect-1.json) |
 | Import facts | `heki inspect --imports MODULE --output-format json` | [inspect-imports-1](https://heki.koxudaxi.dev/schemas/inspect-imports-1.json) |
-| Rule metadata | `heki rule [CODE] --output-format json` | [rule-2](https://heki.koxudaxi.dev/schemas/rule-2.json), and [version 1](https://heki.koxudaxi.dev/schemas/rule-1.json) |
+| Rule metadata | `heki rule [CODE] --output-format json`, and the codes heki no longer has with `--removed` | [rule-3](https://heki.koxudaxi.dev/schemas/rule-3.json), and [version 1](https://heki.koxudaxi.dev/schemas/rule-1.json) and [2](https://heki.koxudaxi.dev/schemas/rule-2.json) |
 | Assumption A1 hazards | `heki assumptions --json` | [assumptions-1](https://heki.koxudaxi.dev/schemas/assumptions-1.json) |
 | Failure of a command | any command, with `--output-format json` | [error-1](https://heki.koxudaxi.dev/schemas/error-1.json) |
 | Configuration | `heki.toml` and `[tool.heki]` | [config-1](https://heki.koxudaxi.dev/schemas/config-1.json) |
