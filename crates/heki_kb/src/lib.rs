@@ -245,6 +245,39 @@ pub const FUTURE_CLASSES: &[&str] = &[
 /// `return_type` may name it with no member catalogued.
 pub const THREAD_LOCAL_CLASSES: &[&str] = &["threading.local", "_threading_local.local"];
 
+/// The collection ABCs of `collections.abc` and their `typing` aliases, which a class statement
+/// puts in the MRO in their place. They define no `__new__`, so a subclass's instance is made by
+/// `object.__new__`, and the catalog's `<class>.__setattr__` rows say that storing an attribute
+/// on an instance stores it on the instance (`Lib/_collections_abc.py`, CPython 3.9 to 3.15).
+pub const CONTAINER_ABCS: &[&str] = &[
+    "collections.abc.Collection",
+    "collections.abc.Container",
+    "collections.abc.Hashable",
+    "collections.abc.Iterable",
+    "collections.abc.Iterator",
+    "collections.abc.Mapping",
+    "collections.abc.MutableMapping",
+    "collections.abc.MutableSequence",
+    "collections.abc.MutableSet",
+    "collections.abc.Reversible",
+    "collections.abc.Sequence",
+    "collections.abc.Set",
+    "collections.abc.Sized",
+    "typing.AbstractSet",
+    "typing.Collection",
+    "typing.Container",
+    "typing.Hashable",
+    "typing.Iterable",
+    "typing.Iterator",
+    "typing.Mapping",
+    "typing.MutableMapping",
+    "typing.MutableSequence",
+    "typing.MutableSet",
+    "typing.Reversible",
+    "typing.Sequence",
+    "typing.Sized",
+];
+
 /// The method of `threading.Thread` telling whether the thread an object made still runs: false
 /// before `start()` and after the thread ends (`EFF117`).
 pub const THREAD_IS_ALIVE: &str = "is_alive";
@@ -2808,6 +2841,22 @@ mod tests {
         major: 3,
         minor: 16,
     };
+
+    #[test]
+    fn container_abcs_store_on_the_instance() {
+        let kb = EffectiveEcosystemKb::load_builtin(&[]).unwrap();
+        for class in CONTAINER_ABCS {
+            let row = kb.lookup(&format!("{class}.__setattr__"));
+            assert!(row.is_some_and(|e| e.stores_on_instance), "{class}");
+        }
+        // Every such row of the two modules names a class of the list.
+        let rows = (kb.entries.iter())
+            .filter(|(s, e)| e.stores_on_instance && s.ends_with(".__setattr__"))
+            .filter_map(|(s, _)| s.strip_suffix(".__setattr__"))
+            .filter(|c| c.starts_with("collections.abc.") || c.starts_with("typing."));
+        let listed: BTreeSet<&str> = CONTAINER_ABCS.iter().copied().collect();
+        assert_eq!(rows.collect::<BTreeSet<_>>(), listed);
+    }
 
     #[test]
     fn literals_order_by_kind_then_value_and_agree_with_equality() {
