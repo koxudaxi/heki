@@ -669,7 +669,8 @@ class Check:
 /// instance `__dict__` after the write, and `restart` before it: nothing is left stale. Each
 /// writer of `Kept` leaves the value on a path: a `break`, an item the loop skips, names other
 /// than the property's, a read or a `self` call before a later write, a `return`, a name of
-/// unknown value.
+/// unknown value. `Later` clears after another loop and keeps a loop over every key of the
+/// namespace.
 const CLEARED_BY_LOOPS: &str = r#"from functools import cached_property
 
 
@@ -756,6 +757,36 @@ class Kept:
     def by_name(self, state, attr):
         self.state = state
         self.__dict__.pop(attr, None)
+
+
+class Later:
+    def __init__(self):
+        self.state = 0
+
+    @cached_property
+    def is_running(self):
+        return self.state == 1
+
+    def after_a_loop(self, state, names):
+        for name in names:
+            print(name)
+        self.state = state
+        for attr in ("is_running",):
+            self.__dict__.pop(attr, None)
+
+    def every_key(self, state):
+        self.state = state
+        for attr in list(self.__dict__):
+            self.__dict__.pop(attr, None)
+
+    def name_beside_a_loop(self, state, names):
+        self.state = state
+        for name in names:
+            print(name)
+        self.__dict__.pop(names[0], None)
+
+    def read(self):
+        return self.is_running
 "#;
 
 #[test]
@@ -784,13 +815,15 @@ fn a_loop_over_constant_names_clears_each_entry() {
             ("Kept.call_between", 75, "heuristic"),
             ("Kept.return_early", 78, "heuristic"),
             ("Kept.by_name", 85, "heuristic"),
+            ("Later.every_key", 105, "heuristic"),
+            ("Later.name_beside_a_loop", 110, "heuristic"),
         ],
         "{diags:#?}"
     );
     assert!(
         reads(&diags)
             .iter()
-            .all(|(_, _, _, target)| target == "Kept.is_running"),
+            .all(|(_, _, _, target)| target == "Kept.is_running" || target == "Later.is_running"),
         "{diags:#?}"
     );
 }
