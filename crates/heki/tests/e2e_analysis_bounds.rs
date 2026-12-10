@@ -9688,6 +9688,67 @@ fn the_census_of_many_classes_is_one_pass_over_their_sites() {
     );
 }
 
+/// A public function and a private one no call runs, each calling the head of a chain of
+/// `helpers` private helpers that call the next with the object they are handed. The last helper
+/// rebinds an attribute of it and calls itself.
+fn private_helper_chain(helpers: usize) -> String {
+    let mut lines = [
+        "class Node:",
+        "    def __init__(self):",
+        "        self.items = []",
+        "",
+        "",
+        "def entry(n: Node):",
+        "    _h0(n)",
+        "",
+        "",
+        "def _unused(n: Node):",
+        "    _h0(n)",
+    ]
+    .map(str::to_owned)
+    .to_vec();
+    for h in 0..helpers {
+        lines.extend([String::new(), String::new(), format!("def _h{h}(n: Node):")]);
+        if h + 1 < helpers {
+            lines.push(format!("    _h{}(n)", h + 1));
+        } else {
+            lines.extend([
+                "    n.items = []".to_owned(),
+                "    if n.items:".to_owned(),
+                format!("        _h{h}(n)"),
+            ]);
+        }
+    }
+    lines.join("\n") + "\n"
+}
+
+/// The census asks each helper of a long chain of private helpers whether it keeps the write the
+/// chain hands up: the walks up the callers stop at the helpers an earlier walk answered, so
+/// together they pass each helper once, where a walk per helper would take steps quadratic in the
+/// chain. The write is counted once in each function the helpers hand it to: the public one, and
+/// the private one no call runs, which keeps it.
+#[test]
+fn the_census_walks_up_a_chain_of_private_helpers_once() {
+    let helpers = 4_000;
+    let p = Project::new("bounds_census_private_helper_chain");
+    p.write("app.py", &private_helper_chain(helpers));
+    let facts = recommend_facts(&p);
+    let census = &facts["census"];
+    assert_eq!(census["totals"]["write_sites"], 2, "{:#}", census["totals"]);
+    assert_eq!(census["totals"]["functions"], helpers + 3);
+    let writers: Vec<(&Value, &Value)> = (census["attributes"][0]["writers"].as_array().unwrap())
+        .iter()
+        .map(|w| (&w["function"], &w["sites"]))
+        .collect();
+    assert_eq!(
+        writers,
+        [
+            (&json!("app._unused"), &json!(1)),
+            (&json!("app.entry"), &json!(1))
+        ]
+    );
+}
+
 /// `heki recommend --output-format json` of the project, which counts no walk steps: its shapes
 /// bound how many trials it runs.
 fn recommend(p: &Project) -> Value {

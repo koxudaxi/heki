@@ -3361,41 +3361,126 @@ fn runner_of<'q>(
 /// escape keeps its reports. So does a private function that only private functions of its own
 /// recursion call (`_walk` calling itself, exposed as a callback): going up through private
 /// callers never reaches a function that reports, so the access would be reported nowhere.
-fn delegates(
-    index: &ProjectIndex,
-    sites: &SitesByCaller<'_>,
-    key: &FuncKey,
-    handover: Handover,
-) -> bool {
-    if !is_private(&key.qualname) {
-        return false;
-    }
-    let callers_running = |func: &FuncKey| {
-        index.summary(func).map_or_else(Vec::new, |s| {
-            let mut callers = callers_of(index, sites, func, s.body_facts());
-            callers.retain(|c| handover.hands_over(c));
-            callers
-        })
-    };
-    let mut queue = vec![key.clone()];
-    let mut seen: FxHashSet<FuncKey> = FxHashSet::from_iter([key.clone()]);
-    while let Some(func) = queue.pop() {
-        for c in callers_running(&func) {
-            let leaves_the_recursion = !is_private(&c.caller.qualname)
-                || c.into != Facts::Body
-                || callers_running(c.caller).is_empty();
-            if leaves_the_recursion {
-                return true;
-            }
-            if seen.insert(c.caller.clone()) {
-                queue.push(c.caller.clone());
-            }
-        }
-    }
-    false
+///
+/// The answers are kept per way of handing over ([`Handover`]) for every private function a walk
+/// up the callers passes, and a later walk stops at them: the questions about every helper of a
+/// chain together pass each caller once.
+#[derive(Default)]
+pub(crate) struct Delegations {
+    every: std::cell::RefCell<FxHashMap<FuncKey, Delegation>>,
+    by_implementation: std::cell::RefCell<FxHashMap<FuncKey, Delegation>>,
 }
 
-/// Which call sites hand the accesses of a private callee to its callers ([`delegates`]).
+/// What [`Delegations`] knows of a private function.
+#[derive(Debug, Clone, Copy)]
+struct Delegation {
+    /// Some call site runs its body: a private callee's accesses go up through it, else they
+    /// stay in it.
+    called: bool,
+    delegates: bool,
+}
+
+impl Delegations {
+    /// Whether `key` delegates its accesses: some private function its callers running its
+    /// body lead up to (itself included) has a caller leaving the recursion. A caller leaves it
+    /// when it is public, when it only hands the accesses to what it returns, or when no call
+    /// runs it. Every function the walk passes gets its answer: those leading up to a function
+    /// with such a caller delegate, the others do not.
+    fn delegates(
+        &self,
+        index: &ProjectIndex,
+        sites: &SitesByCaller<'_>,
+        key: &FuncKey,
+        handover: Handover,
+    ) -> bool {
+        if !is_private(&key.qualname) {
+            return false;
+        }
+        let known = match handover {
+            Handover::Every => &self.every,
+            Handover::ByImplementation => &self.by_implementation,
+        };
+        if let Some(d) = known.borrow().get(key) {
+            return d.delegates;
+        }
+        let mut known = known.borrow_mut();
+        let callers_running = |func: &FuncKey| {
+            index.summary(func).map_or_else(Vec::new, |s| {
+                let mut callers = callers_of(index, sites, func, s.body_facts());
+                callers.retain(|c| handover.hands_over(c));
+                callers
+            })
+        };
+        // The private functions the walk passes, by their place in `funcs`: the callers running
+        // each, and the functions of the walk each one runs.
+        let mut funcs = vec![key.clone()];
+        let mut places: FxHashMap<FuncKey, usize> = FxHashMap::from_iter([(key.clone(), 0)]);
+        let mut running = vec![callers_running(key)];
+        let key_called = !running[0].is_empty();
+        let mut runs: Vec<Vec<usize>> = vec![Vec::new()];
+        let mut leaving = Vec::new();
+        let mut i = 0;
+        while i < funcs.len() {
+            let mut leaves = false;
+            for c in std::mem::take(&mut running[i]) {
+                if !is_private(&c.caller.qualname) || c.into != Facts::Body {
+                    leaves = true;
+                    continue;
+                }
+                let caller = match (known.get(c.caller), places.get(c.caller)) {
+                    (Some(d), _) => {
+                        leaves |= d.delegates || !d.called;
+                        continue;
+                    }
+                    (None, Some(&j)) => j,
+                    (None, None) => {
+                        let callers = callers_running(c.caller);
+                        if callers.is_empty() {
+                            let uncalled = Delegation {
+                                called: false,
+                                delegates: false,
+                            };
+                            known.insert(c.caller.clone(), uncalled);
+                            leaves = true;
+                            continue;
+                        }
+                        places.insert(c.caller.clone(), funcs.len());
+                        funcs.push(c.caller.clone());
+                        running.push(callers);
+                        runs.push(Vec::new());
+                        funcs.len() - 1
+                    }
+                };
+                runs[caller].push(i);
+            }
+            if leaves {
+                leaving.push(i);
+            }
+            i += 1;
+        }
+        // A function delegates when a caller it hands its accesses to does.
+        let mut delegating = vec![false; funcs.len()];
+        for &i in &leaving {
+            delegating[i] = true;
+        }
+        while let Some(i) = leaving.pop() {
+            for &j in &runs[i] {
+                if !delegating[j] {
+                    delegating[j] = true;
+                    leaving.push(j);
+                }
+            }
+        }
+        let delegates = delegating[0];
+        for (i, (func, delegates)) in funcs.into_iter().zip(delegating).enumerate() {
+            let called = i > 0 || key_called;
+            known.insert(func, Delegation { called, delegates });
+        }
+        delegates
+    }
+}
+
+/// Which call sites hand the accesses of a private callee to its callers ([`Delegations`]).
 #[derive(Debug, Clone, Copy)]
 enum Handover {
     /// Every call running the callee's body.
@@ -5429,13 +5514,14 @@ pub(crate) fn write_holder<'k>(
 }
 
 /// Whether `func` keeps the accesses its code makes (and those its private callees hand it): it
-/// is no private helper handing them to the callers running its body ([`delegates`]).
+/// is no private helper handing them to the callers running its body ([`Delegations`]).
 pub(crate) fn keeps_accesses(
     index: &ProjectIndex,
     sites: &SitesByCaller<'_>,
     func: &FuncKey,
+    delegations: &Delegations,
 ) -> bool {
-    !delegates(index, sites, func, Handover::Every)
+    !delegations.delegates(index, sites, func, Handover::Every)
 }
 
 /// The functions below the one holding the write `site` ([`write_holder`]) on its chain, outermost
@@ -5503,6 +5589,7 @@ pub(crate) fn mut201(
     let no_family = FxHashSet::default();
     let names_protocols = rules.iter().any(|r| r.allowance.names_protocols());
     let held_locks = std::cell::OnceCell::new();
+    let delegations = Delegations::default();
     for path in paths {
         let file = &cx.index.files[path];
         let Some(unit) = cx.unit(path) else {
@@ -5588,7 +5675,8 @@ pub(crate) fn mut201(
                         // A function handed on as a value keeps its accesses, as a function
                         // without callers does (`Allowance::escapes`).
                         let keeps = |k: &FuncKey| {
-                            rule.allowance.escapes(k) || keeps_accesses(cx.index, sites, k)
+                            rule.allowance.escapes(k)
+                                || keeps_accesses(cx.index, sites, k, &delegations)
                         };
                         let target = matches!(written, Written::Target(_));
                         if !lexical && !judges_write_in(keys_by_fqn, (owner, site), keeps)
@@ -8073,7 +8161,8 @@ pub(crate) fn delegated_reports<'k>(
     // A function handed on as a value has callers heki does not see: it keeps the accesses it
     // runs, as a function without callers does.
     let escapes = allowance.escapes(func);
-    if escapes || !delegates(cx.index, sites, func, Handover::ByImplementation) {
+    let delegations = Delegations::default();
+    if escapes || !delegations.delegates(cx.index, sites, func, Handover::ByImplementation) {
         if !in_scope
             || allowance.owns(cx, func, family, (obj, looked_up))
             || !escapes && judged_inside_allowed(cx, sites, allowance, family, (func, obj), inside)
@@ -8114,7 +8203,6 @@ pub(crate) fn delegated_reports<'k>(
     };
     // What a caller's call sites hand over or keep is decided once per caller, whichever of its
     // sites the walk reaches (a function calling its generator expressions at many sites).
-    let mut delegating: FxHashMap<&FuncKey, bool> = FxHashMap::default();
     let mut reporting: FxHashMap<(&FuncKey, (u64, u64), bool), bool> = FxHashMap::default();
     let mut out = Vec::new();
     let mut i = 0;
@@ -8178,9 +8266,7 @@ pub(crate) fn delegated_reports<'k>(
                 || c.via.is_some_and(|p| allowance.in_scope(p));
             let escapes = allowance.escapes(c.caller);
             let delegating = !escapes
-                && *delegating.entry(c.caller).or_insert_with(|| {
-                    delegates(cx.index, sites, c.caller, Handover::ByImplementation)
-                });
+                && delegations.delegates(cx.index, sites, c.caller, Handover::ByImplementation);
             if escapes {
                 if in_scope && !allowance.owns(cx, c.caller, family, caller_objs) {
                     out.push(report_at(&states, i, c.caller, hops));
