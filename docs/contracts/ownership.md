@@ -36,7 +36,7 @@ unresolved = "report"
 | `unused-allowances` | `"ignore"` | `"warning"` or `"error"`: `heki check` over the whole project reports each entry of `allowed-writers`, `exempt-methods`, `allowed-protocols`, and `exempt-decorators` that allowed no write. See [Unused allowances](governance.md#unused-allowances). |
 | `exempt-decorators` | `[]` | Decorators (`{ name = "pytest.mark.allow_fail", reasons = "required" }`) that exempt the functions they mark when they state a reason. See [Exempting decorators](governance.md#exempting-decorators). |
 | `fresh-objects` | `"allow"` | `"allow"` or `"report"`: whether a write that constructs the object it writes is reported. |
-| `unresolved` | `"ignore"` | `"ignore"`, `"report"`, or `"unique"`: whether the writes the contract cannot tie to a class are reported under [`MUT205`](../rules/unresolved-guarded-write.md). `"unique"` reports a write of an attribute name on an object of unknown class only when no project class outside the targets' classes has the name ([below](#names-other-classes-have)). A target ending in a glob (`Context._*`) matches on an object of unknown class only the names a class it names, or a project subclass, has from project code ([below](#globs-on-objects-of-unknown-class)). |
+| `unresolved` | `"ignore"` | `"ignore"`, `"report"`, or `"unique"`: whether the writes the contract cannot tie to a class are reported under [`MUT205`](../rules/unresolved-guarded-write.md). `"unique"` reports a write of an attribute name on an object of unknown class only when no project class outside the targets' classes has the name, and a name no target names only when a class it would be new to has it ([below](#names-other-classes-have)). A target ending in a glob (`Context._*`) matches on an object of unknown class only the names a class it names, or a project subclass, has from project code ([below](#globs-on-objects-of-unknown-class)). |
 | `attribution` | `"call-graph"` | `"call-graph"` or `"lexical"`: which function a write is judged in. See [How contracts report](#how-contracts-report). |
 | `own-receiver` | `"report"` | `"report"` or `"allow"`: whether a write through the receiver of the method it is judged in (`self`, `cls`, `super()`) is allowed. See [How contracts report](#how-contracts-report). |
 | `allowed-protocols` | `[]` | Project protocols, as [selector tables](index.md#selector-tables) (`{ subclasses-of = ["typing.Protocol"], names = ["*Host"] }`) or class patterns (their subclasses included): a write through a value typed with one that declares the attribute, itself or through its protocol bases, is allowed. See [How contracts report](#how-contracts-report). |
@@ -965,6 +965,13 @@ def cache_size(cache: Cache) -> int:
   reported.
 - A target naming no class (`reset` among the `call-owners` targets) names the method of every
   class, so no class is outside it, and its calls are reported as with `"report"`.
+- An attribute or a `__dict__` key no target names (with `unlisted-attributes` or
+  `unlisted-dict-keys`) is judged against the classes it would be new to: its write is reported
+  only when one of them has the name and no other project class does. A name no project class
+  has may be an attribute of an object of no project class (a mock, another library's object),
+  so `child.parent = node` in a helper no caller types is not reported when no class has
+  `parent`, or when a class outside the targets' classes has it. `MUT201` reports a caller
+  handing the helper an instance of a target's class.
 - Protocols and `TypedDict` classes have no members here: a name they declare is the API of the
   classes that implement them.
 

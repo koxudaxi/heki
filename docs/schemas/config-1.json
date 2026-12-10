@@ -9795,7 +9795,7 @@
           },
           "unresolved": {
             "default": "ignore",
-            "description": "`\"report\"`: also report (`MUT205`) writes of an attribute named like a target on an\nobject of unknown class, and computed attribute names written on a target class;\n`\"unique\"`: as `\"report\"`, but a write on an object of unknown class only of a name no\nproject class outside the targets' classes has; `\"ignore\"` (default) reports neither.",
+            "description": "`\"report\"`: also report (`MUT205`) writes of an attribute named like a target on an\nobject of unknown class, and computed attribute names written on a target class;\n`\"unique\"`: as `\"report\"`, but a write on an object of unknown class only of a name no\nproject class outside the targets' classes has, and of a name no target names, only when\na class it would be new to has it; `\"ignore\"` (default) reports neither.",
             "enum": [
               "ignore",
               "report",
@@ -11061,7 +11061,7 @@
         },
         "unresolved": {
           "default": "ignore",
-          "description": "`\"report\"`: also report (`MUT205`) writes of an attribute named like a target on an\nobject of unknown class, and computed attribute names written on a target class;\n`\"unique\"`: as `\"report\"`, but a write on an object of unknown class only of a name no\nproject class outside the targets' classes has; `\"ignore\"` (default) reports neither.",
+          "description": "`\"report\"`: also report (`MUT205`) writes of an attribute named like a target on an\nobject of unknown class, and computed attribute names written on a target class;\n`\"unique\"`: as `\"report\"`, but a write on an object of unknown class only of a name no\nproject class outside the targets' classes has, and of a name no target names, only when\na class it would be new to has it; `\"ignore\"` (default) reports neither.",
           "enum": [
             "ignore",
             "report",
