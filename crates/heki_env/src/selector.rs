@@ -1043,7 +1043,10 @@ impl<'de> Deserialize<'de> for GroupEntry {
                     pair_table(&table).map(GroupEntry::Pair)
                 } else if keys.iter().any(|&key| only("attribute", key)) {
                     attribute_table(&table).map(GroupEntry::Attribute)
-                } else if keys.iter().any(|&key| only("function", key) || key == CLASSES) {
+                } else if keys
+                    .iter()
+                    .any(|&key| only("function", key) || key == CLASSES)
+                {
                     function_table(&table).map(GroupEntry::Function)
                 } else {
                     class_table(&table).map(GroupEntry::Class)
@@ -1058,7 +1061,8 @@ impl<'de> Deserialize<'de> for GroupEntry {
 /// The keys of `table` and of the tables of its `exclude`, at any depth: an `exclude` holds
 /// entries of the table's own list, so their keys say its kind as its own keys do.
 fn kind_keys(table: &toml::Table) -> Vec<&str> {
-    let excluded = (table.get(EXCLUDE).and_then(toml::Value::as_array).into_iter())
+    let excluded = (table.get(EXCLUDE).and_then(toml::Value::as_array))
+        .into_iter()
         .flatten()
         .filter_map(toml::Value::as_table);
     (table.keys().map(String::as_str))
