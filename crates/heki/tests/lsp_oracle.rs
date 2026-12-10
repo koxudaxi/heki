@@ -1470,6 +1470,11 @@ const ORDER_ERRS_SHOWN: &str =
     "class Failure(ValueError):\n    def __str__(self) -> str:\n        return \"failure\"\n";
 const ORDER_ERRS_PLAIN: &str = "class Shown(ValueError):\n    def __str__(self) -> str:\n        return \"failure\"\n\n\nclass Failure(Shown):\n    pass\n";
 const ORDER_RAISE: &str = "from pkg.order_errs import Failure\n\n\ndef _listed(names: set[str]) -> str:\n    return \", \".join(names)\n\n\ndef check(names: list[str]) -> None:\n    raise Failure(_listed(set(names)))\n";
+/// A tuple whose items keep their places: the builder in another module returns the dict built
+/// in a set's order at the place the writer reads, then at the other place.
+const ORDER_SRC_PAIR: &str = "def table(d: dict[str, int]) -> tuple[int, dict[str, int]]:\n    return len(d), {k: d[k] for k in set(d)}\n";
+const ORDER_SRC_SWAPPED: &str = "def table(d: dict[str, int]) -> tuple[dict[str, int], int]:\n    return {k: d[k] for k in set(d)}, len(d)\n";
+const ORDER_USE_ROWS: &str = "import json\nfrom pathlib import Path\n\nfrom pkg.order_src import table\n\n\ndef save(d: dict[str, int], path: Path) -> None:\n    count, rows = table(d)\n    path.write_text(json.dumps(rows))\n";
 const ORDER_KEPT_USE: &str = "import json\nfrom pathlib import Path\n\nfrom pkg.order_keep import Field\n\n\ndef dump(field: Field, path: Path) -> None:\n    path.write_text(json.dumps(field.extra))\n";
 // A clause around a call into another module (`EFF114`): the call cycle closes and opens there.
 const REC_HANDLER: &str = "from pkg.rec_walk import descend\n\n\ndef visit(node):\n    return descend(node)\n\n\ndef measure(node):\n    try:\n        return visit(node)\n    except Exception:\n        return 0\n";
@@ -10731,7 +10736,8 @@ fn steps_eff110() -> Vec<Step> {
 /// (`EffectSummary::set_order`), and whether the writer keeps it from the writer's own call: the
 /// builder in another module sorts and stops sorting, the writer sorts the keys and stops. An
 /// attribute holds the order stored in it for the readers of every module: the module storing
-/// it sorts and stops sorting, which no summary of the reader's calls shows.
+/// it sorts and stops sorting, which no summary of the reader's calls shows. The place of a
+/// returned tuple holding the order comes from the callee's summary too.
 fn steps_eff112() -> Vec<Step> {
     vec![
         Step::new(
@@ -10799,6 +10805,27 @@ fn steps_eff112() -> Vec<Step> {
             vec![save("pkg/order_errs.py", ORDER_ERRS)],
         )
         .present(&[("pkg/order_raise.py", "EFF112")]),
+        Step::new(
+            "the builder returns the dict at the place the writer reads",
+            vec![
+                save("pkg/order_src.py", ORDER_SRC_PAIR),
+                save("pkg/order_use.py", ORDER_USE_ROWS),
+            ],
+        )
+        .present(&[("pkg/order_use.py", "EFF112")]),
+        Step::new(
+            "it returns the dict at the other place",
+            vec![save("pkg/order_src.py", ORDER_SRC_SWAPPED)],
+        )
+        .absent(&[("pkg/order_use.py", "EFF112")]),
+        Step::new(
+            "the builder and the writer of the dict alone again",
+            vec![
+                save("pkg/order_src.py", ORDER_SRC),
+                save("pkg/order_use.py", ORDER_USE),
+            ],
+        )
+        .present(&[("pkg/order_use.py", "EFF112")]),
     ]
 }
 

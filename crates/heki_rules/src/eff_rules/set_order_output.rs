@@ -126,6 +126,10 @@ pub(crate) fn run(cx: &CheckContext<'_>, out: &mut Vec<Diagnostic>) -> Result<()
     };
     for ((path, key, s), carried) in functions.iter().zip(&carried) {
         let facts = s.set_order.as_deref().expect("filtered above");
+        // The flows of one call's result (the whole result, and each item read at a place)
+        // meet the output at the call: one report, from the shortest chain among them.
+        let mut found: Vec<Reported<'_>> = Vec::new();
+        let mut result_found: FxHashMap<Span, usize> = FxHashMap::default();
         for (flow, carries) in facts.flows.iter().zip(carried) {
             // A value taken here crosses a boundary only into a call that writes it, and is
             // written in this function when it reaches an output call here. One that came back
@@ -160,21 +164,40 @@ pub(crate) fn run(cx: &CheckContext<'_>, out: &mut Vec<Diagnostic>) -> Result<()
                 .filter_map(|end| resolver.output_chain(key, path, end))
                 .filter(|chain| warnings || !warns(chain))
                 .min_by_key(Vec::len);
-            if let Some(chain) = chain {
-                let found = Found {
-                    key,
-                    path,
-                    at,
-                    origin: &origin,
-                    store,
-                    chain: &chain,
-                };
-                report(cx, &found, out);
+            let Some(chain) = chain else {
+                continue;
+            };
+            let kept = matches!(flow.source, OrderSource::Result { .. })
+                .then(|| *result_found.entry(at).or_insert(found.len()));
+            match kept.and_then(|i| found.get_mut(i)) {
+                Some(kept) if chain.len() < kept.3.len() => *kept = (at, origin, store, chain),
+                Some(_) => {}
+                None => found.push((at, origin, store, chain)),
             }
+        }
+        for (at, origin, store, chain) in &found {
+            let found = Found {
+                key,
+                path,
+                at: *at,
+                origin,
+                store: *store,
+                chain,
+            };
+            report(cx, &found, out);
         }
     }
     Ok(())
 }
+
+/// What a flow reports: where the ordered value meets the output, where the order is taken, the
+/// attribute it was kept in on the way, and the calls down to the output ([`Found`]).
+type Reported<'k> = (
+    Span,
+    Arc<OrderOrigin>,
+    Option<(&'k Kept, &'k AttrRef)>,
+    SharedChain,
+);
 
 /// By a class and an attribute's name, the attribute keeping an order a report names there.
 type KeptBy<'k> = FxHashMap<(String, &'k str), (&'k Kept, &'k AttrRef)>;

@@ -184,6 +184,13 @@ pub struct SetOrderFacts {
     /// parameter or two (a constructor), and a map's nodes would take ten times the memory.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub stores_params: Vec<(u8, AttrRef)>,
+    /// The places of the tuple displays the function returns (`return names, count`) that hold
+    /// an order it returns, when it returns that order in no other way (propagated), by whose
+    /// order it is: its own (`None`: taken in it or in a callee, or an attribute's) or a
+    /// parameter's. An item a caller reads at another place (`names, count = f()`) holds none
+    /// of it. Sorted, and an order returned as a whole value has no entry.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub returns_places: Vec<(Option<u8>, u64)>,
 }
 
 /// An attribute of the instances of a project class, which keeps the order of what is stored
@@ -216,7 +223,7 @@ impl SetOrderFacts {
             }
             for end in &mut flow.ends {
                 match end {
-                    OrderEnd::Return => {}
+                    OrderEnd::Return | OrderEnd::ReturnItem(_) => {}
                     OrderEnd::Output { span, .. }
                     | OrderEnd::Stored { span, .. }
                     | OrderEnd::Progress { span, .. }
@@ -242,6 +249,18 @@ impl SetOrderFacts {
             && self.writes_params.is_empty()
             && self.returns_attrs.is_empty()
             && self.stores_params.is_empty()
+            && self.returns_places.is_empty()
+    }
+
+    /// Whether the function returns the order of `whose` (its own: `None`, or a parameter's)
+    /// as a whole or at place `item` of the tuple it returns ([`Self::returns_places`]).
+    fn returns_at(&self, whose: Option<u8>, item: Option<u8>) -> bool {
+        let places =
+            (self.returns_places.iter()).find_map(|(w, places)| (*w == whose).then_some(places));
+        match (item, places) {
+            (Some(i), Some(places)) => places & (1u64 << i) != 0,
+            _ => true,
+        }
     }
 }
 
@@ -266,6 +285,10 @@ pub enum OrderSource {
         callees: Vec<FuncKey>,
         #[serde(default, skip_serializing_if = "Vec::is_empty")]
         recv: Vec<String>,
+        /// The place of the result this flow reads its item at (`names, count = f()`), when it
+        /// reads one: it holds what a callee returning a tuple put there.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        item: Option<u8>,
     },
     /// What the attribute read at `span` holds: the attribute of one of the project classes
     /// its object may be an instance of.
@@ -351,6 +374,8 @@ impl TakeKind {
 pub enum OrderEnd {
     /// The function returns it.
     Return,
+    /// The function returns it at this place of a tuple display (`return names, count`).
+    ReturnItem(u8),
     /// The output call at `span` writes it in order (`symbol`: the catalog symbol, or the
     /// builtin exception class whose message it is).
     Output { span: Span, symbol: String },
@@ -488,6 +513,8 @@ pub(crate) fn local_facts(
         sets: Closure::new(),
         elements: FxHashSet::default(),
         item_reads: std::cell::OnceCell::new(),
+        results: calls.iter().map(|c| c.dst).collect(),
+        places: std::cell::OnceCell::new(),
         slot_input: slots,
         slot_reads: std::cell::OnceCell::new(),
         keyed_stores: std::cell::OnceCell::new(),
@@ -521,21 +548,27 @@ pub(crate) fn local_facts(
         }
     }
     for c in calls {
-        let callees = c.candidates.iter().map(|(k, _)| k.clone()).collect();
-        let recv = (c.recv.map(|r| flow.project_classes(r)))
+        let callees: Vec<FuncKey> = c.candidates.iter().map(|(k, _)| k.clone()).collect();
+        let recv: Vec<String> = (c.recv.map(|r| flow.project_classes(r)))
             .unwrap_or_default()
             .into_iter()
             .cloned()
             .collect();
-        sources.push((
-            OrderSource::Result {
-                span: c.span,
-                callees,
-                recv,
-            },
-            c.dst,
-            Kind::Ordered,
-        ));
+        // An item read at a place of the result is a flow of its own: it holds the order only
+        // when a callee returns it as a whole (a pick) or at that place of a tuple.
+        let items: Vec<(VarId, u8)> = (flow.places().reads.get(&c.dst).into_iter().flatten())
+            .filter_map(|r| Some((r.dst, flow.result_item(r.obj, r.index, r.block)?)))
+            .collect();
+        let result = |item| OrderSource::Result {
+            span: c.span,
+            callees: callees.clone(),
+            recv: recv.clone(),
+            item,
+        };
+        sources.push((result(None), c.dst, Kind::Ordered));
+        for (dst, item) in items {
+            sources.push((result(Some(item)), dst, Kind::Picked));
+        }
     }
     let mut ends_of: Vec<(OrderEnd, Option<u32>)> = Vec::new();
     let mut end_ids: FxHashMap<(OrderEnd, Option<u32>), usize> = FxHashMap::default();
@@ -637,6 +670,10 @@ struct LocalFlow<'f, 'c> {
     elements: FxHashSet<VarId>,
     /// Where the function reads an item, by the mapping's copy root and the key.
     item_reads: std::cell::OnceCell<ItemReads>,
+    /// The results of the function's project calls.
+    results: FxHashSet<VarId>,
+    /// The function's reads at a constant place and the values it returns ([`Places`]).
+    places: std::cell::OnceCell<Places>,
     /// What the function's loads of a constant key of a builtin container read ([`Slots`]).
     slot_input: &'c dyn Fn() -> Slots,
     /// The loads of a slot and the values stored there each reads, both ways, built when an
@@ -702,6 +739,25 @@ struct Sorts {
 
 /// A branch on a test of a length: its block, its condition, and its two sides.
 type LengthBranch = (BlockId, VarId, BlockId, BlockId);
+
+/// By the copy root of the value read, the reads of a function at a constant place
+/// (`pair[1]`, and each target of an unpacking `a, b = pair`). And the copy roots of the values
+/// it returns.
+#[derive(Default)]
+struct Places {
+    reads: FxHashMap<VarId, Vec<PlaceRead>>,
+    returned: FxHashSet<VarId>,
+}
+
+/// A read `dst = obj[index]` in `block` at the constant `place` (negative from the end).
+#[derive(Clone, Copy)]
+struct PlaceRead {
+    block: BlockId,
+    dst: VarId,
+    obj: VarId,
+    index: VarId,
+    place: i64,
+}
 
 /// The places (block, instruction) of the item reads `obj[index]` of a function, by the copy
 /// root of `obj` and `index`.
@@ -982,6 +1038,73 @@ impl<'f, 'c> LocalFlow<'f, 'c> {
     /// (`self.items.sort()`).
     fn attr_sorted_in_place(&self, obj: VarId, attr: &str) -> bool {
         (self.sorts().attrs).contains(&(self.shape.copy_root(obj), attr.to_owned()))
+    }
+
+    /// The function's reads at a constant place and the values it returns ([`Places`]).
+    fn places(&self) -> &Places {
+        self.places.get_or_init(|| {
+            let mut places = Places::default();
+            for bb in &self.f.blocks {
+                for inst in &bb.insts {
+                    if let InstKind::SubscriptLoad {
+                        dst,
+                        obj,
+                        index,
+                        key_const: None,
+                        is_slice: false,
+                        ..
+                    } = &inst.kind
+                        && let Some(place) = self.shape.int_const(*index)
+                    {
+                        let read = PlaceRead {
+                            block: bb.id,
+                            dst: *dst,
+                            obj: *obj,
+                            index: *index,
+                            place,
+                        };
+                        let root = self.shape.copy_root(*obj);
+                        places.reads.entry(root).or_default().push(read);
+                    }
+                }
+                if let Terminator::Return(Some(r)) = bb.terminator {
+                    places.returned.insert(self.shape.copy_root(r));
+                }
+            }
+            places
+        })
+    }
+
+    /// The items of the tuple display `v` is a copy of, when none is unpacked (`*rest`) and
+    /// [`SetOrderFacts::returns_places`] can name each place: a record, whose items keep their
+    /// places.
+    fn record(&self, v: VarId) -> Option<&'f [VarId]> {
+        match &self.shape.inst(self.shape.copy_root(v))?.kind {
+            InstKind::AllocBuiltin {
+                kind: BuiltinKind::Tuple,
+                elems,
+                ..
+            } if elems.len() <= 64 && !elems.iter().any(|&e| self.f.is_unpacked(e)) => Some(elems),
+            _ => None,
+        }
+    }
+
+    /// The place at which `obj[index]` in `block` takes an item of a project call's result,
+    /// when it is a pick from a value in order ([`Self::order_uses`]): it is a flow of its own,
+    /// whose item a callee returning a tuple may hold no order in. A result the function sorts
+    /// in place is a list, never a tuple display: the flow of the whole result reads its items,
+    /// as it reads the sort ([`Self::sorted_in_place`], [`Self::tied_in_place`]).
+    fn result_item(&self, obj: VarId, index: VarId, block: BlockId) -> Option<u8> {
+        let place = u8::try_from(self.shape.int_const(index)?).ok()?;
+        let root = self.shape.copy_root(obj);
+        (place < 64
+            && self.results.contains(&root)
+            && !self.sorts().roots.contains(&root)
+            && !self.sorts().tied.contains_key(&root)
+            && !self.looked_up(obj, index)
+            && !self.bounded_to_one(obj, block)
+            && !self.keyed_attribute_read(obj, index))
+        .then_some(place)
     }
 
     /// Whether `obj[index]` reads the container of an attribute at a computed key that is not
@@ -1949,8 +2072,10 @@ impl<'f, 'c> LocalFlow<'f, 'c> {
             match *u {
                 Use::Phi(b, i) => steps.push(Step::To(self.f.block(b).phis[i as usize].dst, kind)),
                 Use::Terminator(b) => {
+                    // A tuple display is returned item by item ([`Self::placed`]).
                     if let Terminator::Return(Some(r)) = self.f.block(b).terminator
                         && r == v
+                        && self.record(v).is_none()
                     {
                         steps.push(Step::End(OrderEnd::Return));
                     }
@@ -2015,6 +2140,7 @@ impl<'f, 'c> LocalFlow<'f, 'c> {
                 // A display of one element holds that element only.
                 let held = if element { kind } else { Kind::Ordered };
                 out.push(Step::To(*dst, held));
+                self.placed(*dst, v, out);
                 // A template holds the tuple of its values (`Template.values`), and its text
                 // and `repr` show them in that order.
                 if let Some(template) = self.f.template_holding(*dst) {
@@ -2061,6 +2187,15 @@ impl<'f, 'c> LocalFlow<'f, 'c> {
                 is_slice,
                 ..
             } => {
+                // An item of a tuple display is the item placed there ([`Self::placed`]), and
+                // one of the order a call returns a flow of its own ([`Self::result_item`]).
+                let at_place = !*is_slice && self.shape.int_const(*index).is_some();
+                if *obj == v
+                    && (at_place && self.record(v).is_some()
+                        || !element && self.result_item(v, *index, at.0).is_some())
+                {
+                    return;
+                }
                 // A slice of an ordered sequence keeps its order. An item read by position from
                 // one that may hold two items is a pick; an item looked up by key, or by an
                 // element, is that key's, and so is one read from an attribute's container at a
@@ -2170,6 +2305,35 @@ impl<'f, 'c> LocalFlow<'f, 'c> {
                 dst, args, kwargs, ..
             } => self.order_call(at, (*dst, args, kwargs), (v, kind, entries), out),
             _ => {}
+        }
+    }
+
+    /// What the tuple display `display` holding `v` passes on of it at the places of `v`: the
+    /// reads at those places are `v` itself, and a return of the display returns it there.
+    /// A read at another place holds another item: a display is a record, not a sequence in
+    /// the order of its items.
+    fn placed(&self, display: VarId, v: VarId, out: &mut Vec<Step>) {
+        let Some(elems) = self.record(display) else {
+            return;
+        };
+        let at_v = |place: i64| {
+            let place = if place < 0 {
+                place + elems.len() as i64
+            } else {
+                place
+            };
+            usize::try_from(place).is_ok_and(|p| elems.get(p) == Some(&v))
+        };
+        let places = self.places();
+        for read in places.reads.get(&display).into_iter().flatten() {
+            if at_v(read.place) {
+                out.push(Step::Same(read.dst));
+            }
+        }
+        if places.returned.contains(&display) {
+            for (place, _) in elems.iter().enumerate().filter(|(_, e)| **e == v) {
+                out.push(Step::End(OrderEnd::ReturnItem(place as u8)));
+            }
         }
     }
 
@@ -2610,7 +2774,9 @@ fn attr_facts(flows: &[OrderFlow], carried: &[Carried]) -> (Vec<AttrRef>, Vec<(u
     for (flow, carries) in flows.iter().zip(carried) {
         for end in &flow.ends {
             match end {
-                OrderEnd::Return => returns.extend(carries.attrs.iter().cloned()),
+                OrderEnd::Return | OrderEnd::ReturnItem(_) => {
+                    returns.extend(carries.attrs.iter().cloned());
+                }
                 OrderEnd::Stored { attrs, .. } => {
                     for i in (0..64u8).filter(|i| carries.params & (1u64 << i) != 0) {
                         stores.extend(attrs.iter().map(|a| (i, a.clone())));
@@ -2675,11 +2841,13 @@ impl<'i> Resolver<'i> {
                     span,
                     callees,
                     recv,
+                    item,
                 } => Carried {
                     origin: callees
                         .iter()
                         .filter_map(|callee| {
-                            let origin = self.facts(callee)?.returns.as_ref()?;
+                            let cf = self.facts(callee).filter(|cf| cf.returns_at(None, *item))?;
+                            let origin = cf.returns.as_ref()?;
                             let hop = Arc::new(CallHop {
                                 caller: function.clone(),
                                 callee: callee.fqn(),
@@ -2699,6 +2867,7 @@ impl<'i> Resolver<'i> {
                     attrs: callees
                         .iter()
                         .filter_map(|callee| Some((callee, self.facts(callee)?)))
+                        .filter(|(_, cf)| cf.returns_at(None, *item))
                         .flat_map(|(callee, cf)| {
                             cf.returns_attrs
                                 .iter()
@@ -2708,15 +2877,13 @@ impl<'i> Resolver<'i> {
                 },
             })
             .collect();
-        let result_at: FxHashMap<Span, usize> = facts
-            .flows
-            .iter()
-            .enumerate()
-            .filter_map(|(i, flow)| match &flow.source {
-                OrderSource::Result { span, .. } => Some((*span, i)),
-                _ => None,
-            })
-            .collect();
+        // The flows of each call's result: the whole result, and its items read at a place.
+        let mut result_at: FxHashMap<Span, Vec<(usize, Option<u8>)>> = FxHashMap::default();
+        for (i, flow) in facts.flows.iter().enumerate() {
+            if let OrderSource::Result { span, item, .. } = &flow.source {
+                result_at.entry(*span).or_default().push((i, *item));
+            }
+        }
         // `feeds[i]`: the flows whose order reaches the result of flow `i`'s call, through a
         // callee returning the parameter they are; `fed[j]`: the results flow `j` feeds.
         let mut feeds: Vec<Vec<(usize, bool)>> = vec![Vec::new(); facts.flows.len()];
@@ -2732,12 +2899,16 @@ impl<'i> Resolver<'i> {
                 else {
                     continue;
                 };
-                let returned = self
-                    .facts(callee)
-                    .is_some_and(|cf| cf.returns_params & (1u64 << param) != 0);
-                if let Some(&i) = result_at.get(site).filter(|_| returned) {
-                    feeds[i].push((j, *handed != Handed::Ordered));
-                    fed[j].push(i);
+                let Some(cf) = self.facts(callee) else {
+                    continue;
+                };
+                let returned = cf.returns_params & (1u64 << param) != 0;
+                let results = result_at.get(site).filter(|_| returned);
+                for &(i, item) in results.into_iter().flatten() {
+                    if cf.returns_at(Some(*param), item) {
+                        feeds[i].push((j, *handed != Handed::Ordered));
+                        fed[j].push(i);
+                    }
                 }
             }
         }
@@ -2803,7 +2974,7 @@ impl<'i> Resolver<'i> {
         end: &OrderEnd,
     ) -> Option<SharedChain> {
         match end {
-            OrderEnd::Return | OrderEnd::Stored { .. } => None,
+            OrderEnd::Return | OrderEnd::ReturnItem(_) | OrderEnd::Stored { .. } => None,
             OrderEnd::Output { span, symbol } | OrderEnd::Progress { span, symbol } => {
                 Some(vec![Arc::new(CallHop {
                     caller: function.clone(),
@@ -2860,12 +3031,31 @@ pub(crate) fn propagate<'i>(
     let resolver = Resolver::new(summary_of);
     let carried = resolver.carried(function, path, facts);
     let mut returned = Carried::default();
+    // By whose order it is, the places of returned tuples holding it (`None`: returned as a
+    // whole value).
+    let mut places: BTreeMap<Option<u8>, Option<u64>> = BTreeMap::new();
     let mut writes_params: BTreeMap<u8, SharedChain> = BTreeMap::new();
     let (returns_attrs, stores_params) = attr_facts(&facts.flows, &carried);
     for (flow, carries) in facts.flows.iter().zip(&carried) {
+        let own = carries.origin.is_some() || !carries.attrs.is_empty();
+        let whose = (own.then_some(None).into_iter()).chain(
+            (0..64u8)
+                .filter(|i| carries.params & (1u64 << i) != 0)
+                .map(Some),
+        );
+        let whose: Vec<Option<u8>> = whose.collect();
         for end in &flow.ends {
-            if *end == OrderEnd::Return {
+            let returned_at = match end {
+                OrderEnd::Return => Some(None),
+                OrderEnd::ReturnItem(place) => Some(Some(1u64 << place)),
+                _ => None,
+            };
+            if let Some(place) = returned_at {
                 returned.join(carries);
+                for w in &whose {
+                    let kept = places.entry(*w).or_insert(place);
+                    *kept = kept.zip(place).map(|(a, b)| a | b);
+                }
                 continue;
             }
             if carries.params == 0 {
@@ -2892,4 +3082,7 @@ pub(crate) fn propagate<'i>(
     facts.writes_params = writes_params;
     facts.returns_attrs = returns_attrs;
     facts.stores_params = stores_params;
+    facts.returns_places = (places.into_iter())
+        .filter_map(|(w, places)| Some((w, places?)))
+        .collect();
 }
