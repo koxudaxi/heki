@@ -672,6 +672,72 @@ To see what an edit changed in a function, inspect it before and after the edit 
 is a parameter leaving `only_reads.params`. Fact keys carry no line numbers, so a diff of the two
 JSON objects shows only what changed.
 
+## Facts of every function for project tests (experimental)
+
+`heki inspect --project` writes what heki knows of every function, method, lambda, and module body
+of the project, one JSON object per line, for project tests that check who reads, writes, and calls
+what. It is a preview: the fields can still change until the format is frozen as `facts-1`, and
+every record names its format in `schema` (now `facts-preview-1`).
+
+```console
+$ heki inspect --project > facts.jsonl
+$ heki inspect --project src --output facts.jsonl
+```
+
+| Field | Content |
+| ----- | ------- |
+| `schema` | the format of the record: `facts-preview-1` |
+| `fqn`, `module`, `qualname` | the scope: `pkg.mod.Class.method`, `pkg.mod.<module>` for the module body, `pkg.mod.f.<locals>.<lambda>` for a lambda. A class body runs in the scope that defines the class and has no record of its own |
+| `path`, `line` | the file, relative to the project root, and the line of the `def` or `lambda` (after its decorators), 1 for a module body |
+| `other_lines` | the lines of the other definitions of the same name in the same scope (a property's setter, sibling lambdas, a `def` in each branch of an `if`): heki keeps one set of facts for them, and each fact's `at` says where it is |
+| `reads.attrs` | its own reads of attributes of project classes: `class`, `attr`, `kind` (`direct_attr`, `get_attr`, `has_attr`, `dict_direct`), `class_object` for a read through the class (`Order.KIND`), `through_protocol` for a read through a project protocol that declares the attribute, and `at` |
+| `reads.globals` | its own reads of names of project modules (`module`, `name`, `at`): its own module's globals, the names it imports, at the import and at each use, and names read through a module object (`settings.LIMIT` reads `settings`, then `LIMIT`) |
+| `writes.attrs` | the attributes of project classes it writes: `class`, `attr`, `kind`, `key` (the constant key of the entry written in the container the attribute holds, `obj.extras["init"] = v` or a `Final` string constant), and `fresh` for an object under construction. Its own writes have `direct` true and `at`. A write the functions its calls run make or reach has `direct` false and `via`, the calls of this scope whose functions make or reach a write of that attribute, each as in `calls` (a generator's at the place it is iterated) |
+| `writes.globals` | its own writes of names of project modules: a name it declares `global`, and names written through a module object |
+| `calls` | its own calls, in the order of the code: one entry per project function a call may run (`candidates` says how many it may run) and one per library function heki resolves a call to (`library` true: `sqlite3.connect`, `sqlite3.Connection.commit`, `builtins.len`) |
+| `unresolved` | the attributes it reads, calls, or writes on objects heki cannot tie to a class (`name`, `access`: `read`, `call`, or `write`, `at`). A name heki cannot read (`setattr(obj, name, v)`) is not listed |
+
+Every `at` is `{"line": ..., "column": ...}` in the record's file, the column in bytes from 1.
+
+- Each list holds the scope's own facts, those of `writes.attrs` with `via` aside. Join the
+  records by `fqn` to follow a call: the record of the callee holds its own facts.
+- A stub beside its module (`m.pyi` next to `m.py`) has records of its own under the same `fqn`,
+  with the facts its own file states: leave out the `.pyi` paths before joining by `fqn`.
+- The facts are those the contracts judge, with every access a contract could name kept: a test
+  over them is as heuristic as a contract (receivers whose class heki guesses included).
+- The records come out file by file, in the order `heki check` reads the files, and each file's
+  analysis is dropped once its records are written: the peak memory stays that of `heki check`
+  on the same project, however large the output. A directory among the paths is analyzed alone,
+  and a file names its whole project, as for `heki inspect`.
+- The exit code is 2 when a file could not be read or parsed: it is named on stderr, and the
+  records of the other files are still written. A project test should fail then, or it would
+  pass on a part of the project.
+
+A test over the records, run by the project's CI and owned in `CODEOWNERS` like the
+configuration, can check what a contract does not say:
+
+```python
+import json
+import subprocess
+
+
+def facts():
+    out = subprocess.run(
+        ["heki", "inspect", "--project", "src"], check=True, capture_output=True, text=True
+    ).stdout
+    records = map(json.loads, out.splitlines())
+    return {r["fqn"]: r for r in records if not r["path"].endswith(".pyi")}
+
+
+def test_only_the_store_writes_order_status():
+    writers = {
+        fqn
+        for fqn, r in facts().items()
+        if any(w["attr"] == "status" and w["direct"] for w in r["writes"]["attrs"])
+    }
+    assert writers <= {"shop.core.store.Store.pay"}
+```
+
 ## Ask a model: `heki check --generate-prompt` (experimental)
 
 To ask a model in a chat that cannot read the repository, print a prompt that holds what it

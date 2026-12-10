@@ -565,14 +565,24 @@ struct InspectArgs {
     /// A dotted name (`pkg.mod.Class.method`, a dotted suffix such as `Class.method`, or a
     /// glob), `module:Class.method`, `path.py:LINE`, or `path.py::NAME`. `-` reads such symbols from standard input,
     /// one per line, and reports on every function they name, a glob on each function it
-    /// matches, from one analysis: a JSON array, or one text section per function.
-    symbol: String,
-    /// The project to analyze, as for `heki check`.
-    #[arg(default_value = ".")]
+    /// matches, from one analysis: a JSON array, or one text section per function. With
+    /// `--project` there is no symbol: every argument is a path.
+    #[arg(required_unless_present = "project")]
+    symbol: Option<String>,
+    /// The project to analyze, as for `heki check` (default: `.`).
     paths: Vec<PathBuf>,
-    /// `text`, or `json`.
-    #[arg(long, value_enum, default_value_t = ReportFormat::Text)]
-    output_format: ReportFormat,
+    /// `text` (the default), or `json`. `--project` writes JSON Lines only.
+    #[arg(long, value_enum)]
+    output_format: Option<ReportFormat>,
+    /// Preview: write the facts of every function, method, lambda, and module body of the
+    /// project as JSON Lines, one record per scope, file by file: its reads of class
+    /// attributes and module names, its writes with the calls that reach them, its calls
+    /// (library functions included), and its accesses on objects of unknown class.
+    #[arg(long, conflicts_with_all = ["callers", "imports"])]
+    project: bool,
+    /// With `--project`, write the records to this file instead of standard output.
+    #[arg(long, value_name = "FILE", requires = "project")]
+    output: Option<PathBuf>,
     /// List the callers transitively, and the reports above the function.
     #[arg(long)]
     callers: bool,

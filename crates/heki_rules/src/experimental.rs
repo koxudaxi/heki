@@ -216,6 +216,16 @@ pub const EXPERIMENTAL_FEATURES: &[ExperimentalFeature] = &[
         tracking: Some("https://github.com/koxudaxi/heki/issues/738"),
     },
     ExperimentalFeature {
+        id: "cli-option.inspect-project",
+        kind: ExperimentalKind::CliOption,
+        target: "heki inspect --project",
+        since: "0.29.0",
+        reason: "A preview of the facts project tests read: the fields of its records can still \
+            change until the format is frozen as `facts-1`. Every record names its format in \
+            `schema`, now `facts-preview-1`.",
+        tracking: None,
+    },
+    ExperimentalFeature {
         id: "cli-option.init-contracts",
         kind: ExperimentalKind::CliOption,
         target: "heki init --contracts",

@@ -92,6 +92,7 @@ docs_pages! {
     CliSkillInstall => "cli-reference/#heki-skill-install",
     CliVersion => "cli-reference/#heki-version",
     Inspect => "coding-agents/#what-a-function-does-heki-inspect-experimental",
+    InspectProject => "coding-agents/#facts-of-every-function-for-project-tests-experimental",
     Init => "getting-started/#set-up-a-repository-heki-init",
 }
 

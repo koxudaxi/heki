@@ -169,6 +169,22 @@ pub struct TypedFieldWrite {
     pub obj_params: u64,
 }
 
+impl TypedFieldWrite {
+    /// The write as `caller` (summarized by `caller_summary`) keeps it through the call `bc`:
+    /// the objects written, as the caller's parameters, and whether the object is one under
+    /// construction there (an initializer handing its own `self` to a helper).
+    pub fn in_caller(
+        &self,
+        caller: &FuncKey,
+        caller_summary: &EffectSummary,
+        bc: &BoundCallee,
+    ) -> (u64, bool) {
+        let obj_params = callgraph::bound_params(self.obj_params, bc);
+        let fresh = self.fresh || initializes_own_self(caller, caller_summary, obj_params);
+        (obj_params, fresh)
+    }
+}
+
 /// The objects (`obj_params`) [`EffectSummary::typed_field_writes`] keeps apart for one write
 /// (field, kind, and freshness). A call can hand a helper a choice of its parameters (`h(p0 if
 /// flag else p1)`), so each level of a chain of helpers calling the one below twice could double
@@ -761,6 +777,15 @@ pub struct TypedFieldWriteSite {
     /// hit, which the callee's own site leaves to its callers.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub passed: bool,
+}
+
+impl TypedFieldWriteSite {
+    /// Whether the write's fact is fresh: the object is built here, or `initializes` (the
+    /// site's function is an initializer, [`initializes_own_self`]) and the object may be its
+    /// own `self`.
+    pub fn fresh_in(&self, initializes: bool) -> bool {
+        self.fresh || initializes && self.obj_params & 1 != 0
+    }
 }
 
 /// Where the key of an item write comes from when [`TypedFieldWriteSite::key`] holds no
@@ -2733,7 +2758,7 @@ impl EffectSummary {
                 class_qualname: s.class_qualname.clone(),
                 attr: s.attr.clone(),
                 kind: s.kind,
-                fresh: s.fresh || initializes && s.obj_params & 1 != 0,
+                fresh: s.fresh_in(initializes),
                 obj_params: s.obj_params,
             };
             self.typed_field_writes.insert(fact);

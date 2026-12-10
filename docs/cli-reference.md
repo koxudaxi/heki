@@ -454,23 +454,26 @@ Output for programs:
 ```text
 Experimental: what heki knows about one function (its effects, what it changes, keeps, and returns, whether it is pure, the functions it calls, its callers, reports, and contracts)
 
-Usage: heki inspect [OPTIONS] <SYMBOL> [PATHS]...
+Usage: heki inspect [OPTIONS] [SYMBOL] [PATHS]...
 
 Arguments:
-  <SYMBOL>
-          A dotted name (`pkg.mod.Class.method`, a dotted suffix such as `Class.method`, or a glob), `module:Class.method`, `path.py:LINE`, or `path.py::NAME`. `-` reads such symbols from standard input, one per line, and reports on every function they name, a glob on each function it matches, from one analysis: a JSON array, or one text section per function
+  [SYMBOL]
+          A dotted name (`pkg.mod.Class.method`, a dotted suffix such as `Class.method`, or a glob), `module:Class.method`, `path.py:LINE`, or `path.py::NAME`. `-` reads such symbols from standard input, one per line, and reports on every function they name, a glob on each function it matches, from one analysis: a JSON array, or one text section per function. With `--project` there is no symbol: every argument is a path
 
   [PATHS]...
-          The project to analyze, as for `heki check`
-          
-          [default: .]
+          The project to analyze, as for `heki check` (default: `.`)
 
 Options:
       --output-format <OUTPUT_FORMAT>
-          `text`, or `json`
+          `text` (the default), or `json`. `--project` writes JSON Lines only
           
-          [default: text]
           [possible values: text, json]
+
+      --project
+          Preview: write the facts of every function, method, lambda, and module body of the project as JSON Lines, one record per scope, file by file: its reads of class attributes and module names, its writes with the calls that reach them, its calls (library functions included), and its accesses on objects of unknown class
+
+      --output <FILE>
+          With `--project`, write the records to this file instead of standard output
 
       --callers
           List the callers transitively, and the reports above the function
