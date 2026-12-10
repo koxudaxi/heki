@@ -2461,7 +2461,10 @@ fn ways_to_one_effect_past_the_paths_bound_fold_into_their_common_tests() {
         let names: Vec<String> = (0..params).map(|i| format!("p{i}=None")).collect();
         let mut text = format!("import time\n\n\ndef pause({}):\n", names.join(", "));
         for i in 0..branches {
-            text += &format!("    if p{} is not None:\n        time.sleep(1)\n", i % params);
+            text += &format!(
+                "    if p{} is not None:\n        time.sleep(1)\n",
+                i % params
+            );
         }
         text + "\n\nasync def other():\n    pause()\n"
     };
@@ -2478,6 +2481,21 @@ fn ways_to_one_effect_past_the_paths_bound_fold_into_their_common_tests() {
     };
     assert_eq!(reported(check(&shape(4, 4))), Vec::<String>::new());
     assert_eq!(reported(check(&shape(5, 5))), ["EFF101 [heuristic]"]);
+    // A way under more than four tests folds the same way.
+    let tests = |n: usize| {
+        let p = Project::new(&format!("bounds_guarded_way_tests_{n}"));
+        let all: Vec<String> = (0..n).map(|i| format!("p{i} is not None")).collect();
+        p.write("m.py", &source(n + 1, 0).replace(
+            "\n\n\nasync",
+            &format!(
+                "\n    if {}:\n        time.sleep(1)\n    if p{n} is not None:\n        time.sleep(2)\n\n\nasync",
+                all.join(" and ")
+            ),
+        ));
+        p
+    };
+    assert_eq!(reported(check(&tests(4))), Vec::<String>::new());
+    assert_eq!(reported(check(&tests(5))), ["EFF101 [heuristic]"]);
     let found = check_linear(800, |branches| shape(8, branches));
     assert_eq!(reported(found), ["EFF101 [heuristic]"]);
 }
