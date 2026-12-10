@@ -857,7 +857,7 @@ impl MethodRows {
         let lineage = lineage_classes(project, fqn);
         let steps = Budget::unmetered(ROW_CLASS_TESTS);
         let answers = |name: &String| steps.take(1) && self.names.contains(name);
-        (lineage_names(&lineage).iter()).any(answers)
+        (!self.names.is_empty() && lineage_names(&lineage).iter().any(answers))
             || (self.patterns.iter()).any(|&i| steps.take(1) && named_in(&classes[i].1, &lineage))
     }
 }

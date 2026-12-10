@@ -432,7 +432,7 @@ impl Inferred {
             tested,
             scope_of,
             scopes: scopes.len() + 1,
-            names_narrowed: FxHashMap::default(),
+            copies_narrowed: FxHashMap::default(),
             steps: OnceCell::new(),
         }
     }
@@ -504,10 +504,9 @@ pub(crate) struct NarrowedVals {
     scope_of: FxHashMap<BlockId, usize>,
     /// [`Self::scopes`].
     scopes: usize,
-    /// The answers of [`Self::narrows_name`] by the steps of its walks, a block and a variable:
-    /// past its first step a walk goes to the block a copy is defined in, so each copy is
-    /// walked once.
-    names_narrowed: FxHashMap<(BlockId, VarId), bool>,
+    /// By each copy [`Self::narrows_name`] walked past, whether the name it copies is narrowed
+    /// in the block the copy is bound in: the answer for a narrowed copy that no check tests.
+    copies_narrowed: FxHashMap<VarId, bool>,
     /// The steps of [`Self::narrows_name`]'s walks, counted once one is asked.
     steps: OnceCell<Budget>,
 }
@@ -527,17 +526,12 @@ impl NarrowedVals {
     /// bound before the check (`alias = items`, then `isinstance(items, list)`) is not.
     pub(crate) fn narrows_name(&mut self, shape: &FnShape<'_>, bb: BlockId, var: VarId) -> bool {
         let steps = (self.steps).get_or_init(|| Budget::unmetered(NARROWS_NAME_OWNER));
-        let mut step = (bb, var);
-        let mut walked = Vec::new();
-        // Copies of an SSA variable form a tree, so the walk ends. Each step answers as the next
-        // one does, or ends the walk with the answer.
+        let (mut bb, mut var) = (bb, var);
+        let mut passed = Vec::new();
+        // Copies of an SSA variable form a tree, so the walk ends. Each copy passed answers as
+        // the walk does.
         let narrows = loop {
-            if let Some(&known) = self.names_narrowed.get(&step) {
-                break known;
-            }
             steps.take(1);
-            walked.push(step);
-            let (bb, var) = step;
             if !matches!(self.get(bb, var), Some(Some(_))) {
                 break false;
             }
@@ -545,12 +539,18 @@ impl NarrowedVals {
                 break true;
             }
             match shape.defining(var).map(|(at, inst)| (at, &inst.kind)) {
-                Some((at, InstKind::Copy { src, .. })) => step = (at, *src),
+                Some((at, InstKind::Copy { src, .. })) => {
+                    if let Some(&known) = self.copies_narrowed.get(&var) {
+                        break known;
+                    }
+                    passed.push(var);
+                    (bb, var) = (at, *src);
+                }
                 _ => break false,
             }
         };
-        self.names_narrowed
-            .extend(walked.into_iter().map(|step| (step, narrows)));
+        self.copies_narrowed
+            .extend(passed.into_iter().map(|copy| (copy, narrows)));
         narrows
     }
 
