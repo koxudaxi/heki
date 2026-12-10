@@ -6557,6 +6557,19 @@ impl<'a> Extractor<'a> {
                 *binds.entry(attr.as_str()).or_default() += 1;
             }
         }
+        // A read of the attribute a parameter is stored in may copy or derive a value from the
+        // parameter's object (`self._snapshot = dict(self._d)` after `self._d = d`), and the
+        // instance may keep that instead. So may code `self` is handed to, a method called on it
+        // included: the parameter is held only when `self` goes to no code and none of its reads
+        // names the attribute.
+        let calls_on_self = (f.blocks.iter().flat_map(|b| &b.insts)).any(|inst| {
+            matches!(&inst.kind, InstKind::MethodCall { recv, .. }
+                if self.self_vars.contains(recv) || matches!(self.val(*recv), Some(Val::Super(_))))
+        });
+        let self_reads: Option<FxHashSet<&str>> = (!calls_on_self)
+            .then(|| self.self_attr_loads())
+            .flatten()
+            .map(|loads| loads.into_iter().map(|(_, attr)| attr).collect());
         let mut held = 0u64;
         for (i, p) in f.params.iter().enumerate().skip(1).take(63) {
             if p.is_vararg || p.is_kwarg || merged_or_tested.contains(&p.var) {
@@ -6572,6 +6585,7 @@ impl<'a> Extractor<'a> {
                         && *obj != p.var
                         && self.self_vars.contains(obj)
                         && binds.get(attr.as_str()) == Some(&1)
+                        && self_reads.as_ref().is_some_and(|r| !r.contains(attr.as_str()))
                         // The store binds the object itself: no hook, property or other
                         // descriptor (`__set__` may store a copy) takes it.
                         && (self.cx.project).attr_write_stores_value(

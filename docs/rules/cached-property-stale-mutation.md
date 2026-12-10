@@ -196,7 +196,8 @@ It does not report:
   (`{"items": self.items}`, `ctx["k"] = (x, self.items)`), or hands it by position to the
   construction of a project class named in the call whose `__init__`, its own or one it
   inherits from a project base, stores that parameter into an attribute and uses it for nothing
-  else (`AdjView(self._adj)` with `self._d = d`), also when the class derives from a collection
+  else, and neither reads that attribute back nor calls a method on the instance or hands it on
+  (`AdjView(self._adj)` with `self._d = d`), also when the class derives from a collection
   ABC (`Mapping`, `Sequence`, the others of `collections.abc`, or their `typing` names), `abc.ABC`,
   or `Generic`, which define no `__new__` and store attributes on the instance. The cached value
   sees those changes. A library base before that `__init__` along the MRO, a `__new__`, or a

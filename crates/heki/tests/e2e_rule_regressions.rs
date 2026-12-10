@@ -1559,6 +1559,52 @@ class DictBaseView(Mapping):
 
 class DictMapView(dict, DictBaseView):
     pass
+
+
+class SnapMapView(Mapping):
+    def __init__(self, d):
+        self._d = d
+        self._snapshot = dict(self._d)
+
+    def __getitem__(self, k):
+        return self._snapshot[k]
+
+    def __iter__(self):
+        return iter(self._snapshot)
+
+    def __len__(self):
+        return len(self._snapshot)
+
+
+class PlainSnapView:
+    def __init__(self, d):
+        self._d = d
+        self._snapshot = dict(self._d)
+
+    def __getitem__(self, k):
+        return self._snapshot[k]
+
+
+class AliasSnapView:
+    def __init__(self, d):
+        self._d = d
+        view = self
+        self._keys = [k for k in view._d]
+
+    def __getitem__(self, i):
+        return self._keys[i]
+
+
+class MethodSnapView:
+    def __init__(self, d):
+        self._d = d
+        self._refresh()
+
+    def _refresh(self):
+        self._snapshot = dict(self._d)
+
+    def __getitem__(self, k):
+        return self._snapshot[k]
 "#;
 
 #[test]
@@ -1566,10 +1612,11 @@ fn mut101_cached_views_deriving_from_the_collection_abcs() {
     let p = Project::new("regr_mut101_abc_views");
     let in_place = "        self._adj[n] = {}";
     let mut graph = String::from(
-        "from functools import cached_property\n\nfrom pkg.views import AbcView, ContView, CopyMapView, DeepMapView, DictMapView, EqMapView, GenericView, HookMapView, IterView, LenView, MapView, MutMapView, MutSeqView, MutSetView, NewMapView, SeqView, SetView, SlotMapView, SubHookMapView, SubMapView, TypingView\n",
+        "from functools import cached_property\n\nfrom pkg.views import AbcView, AliasSnapView, ContView, CopyMapView, DeepMapView, DictMapView, EqMapView, GenericView, HookMapView, IterView, LenView, MapView, MethodSnapView, MutMapView, MutSeqView, MutSetView, NewMapView, PlainSnapView, SeqView, SetView, SlotMapView, SnapMapView, SubHookMapView, SubMapView, TypingView\n",
     );
     let classes = [
         "AbcView",
+        "AliasSnapView",
         "ContView",
         "CopyMapView",
         "DeepMapView",
@@ -1580,13 +1627,16 @@ fn mut101_cached_views_deriving_from_the_collection_abcs() {
         "IterView",
         "LenView",
         "MapView",
+        "MethodSnapView",
         "MutMapView",
         "MutSeqView",
         "MutSetView",
         "NewMapView",
+        "PlainSnapView",
         "SeqView",
         "SetView",
         "SlotMapView",
+        "SnapMapView",
         "SubHookMapView",
         "SubMapView",
         "TypingView",
@@ -1604,12 +1654,18 @@ fn mut101_cached_views_deriving_from_the_collection_abcs() {
     // Reported: an `__init__` that copies, a `__setattr__` that stores a copy (also inherited),
     // a `__new__` that reads the argument, and `dict` before the view along the MRO. Each of
     // those derives from a base of its own: a subclass's hook is taken to run on its bases'
-    // instances too.
+    // instances too. Reported as well, with a collection ABC or no base: an `__init__` that
+    // reads the attribute it stored the argument in and keeps a copy (`dict(self._d)`), also
+    // through an alias of `self` in a comprehension or in a method it calls.
     let expected = [
+        "AliasSnapView",
         "CopyMapView",
         "DictMapView",
         "HookMapView",
+        "MethodSnapView",
         "NewMapView",
+        "PlainSnapView",
+        "SnapMapView",
         "SubHookMapView",
     ];
     for (code, method) in [("MUT101", "add_node"), ("MUT111", "edges")] {
