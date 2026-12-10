@@ -890,6 +890,53 @@ fn each_kind_of_entry_is_judged_by_what_its_rule_matches() {
     );
 }
 
+/// An entry of a key whose entries name classes is judged by the classes it matches, a glob
+/// one too: a glob no class matches names no class, also where its module holds other
+/// classes or a function the glob matches, or where no part is written out before it.
+#[test]
+fn a_glob_class_entry_is_judged_by_the_classes_it_matches() {
+    let p = Project::new("unmatched_class_globs");
+    p.write(
+        "pyproject.toml",
+        r#"[project]
+name = "t"
+
+[[tool.heki.write-owners]]
+name = "fields"
+targets = ["pkg.model.Field.x"]
+allowed-writers = ["*"]
+forbid-cached-property-on = ["pkg.model.Missing*", "pkg.model.Gone", "pkg.model.F*", "pkg.model.help*"]
+allowed-protocols = ["pkg.model.Absent*", "pkg.*.Field", "pkg.*.Nothing*"]
+universe = ["pkg.model.Nothing*", "*Field"]
+
+[[tool.heki.read-owners]]
+name = "reads"
+targets = ["pkg.model.Field.x"]
+allowed-readers = ["*"]
+allowed-protocols = ["*Absent"]
+"#,
+    )
+    .write("pkg/__init__.py", "")
+    .write(
+        "pkg/model.py",
+        "class Field:\n    x = 1\n\n\ndef helper() -> None:\n    pass\n",
+    );
+    let (_, stdout, stderr) = p.heki(&["check"]);
+    assert_eq!(
+        lines(&stderr, "warning: "),
+        [
+            "`universe` entry `pkg.model.Nothing*` of write-owners `fields` names no class in the analyzed files",
+            "`allowed-protocols` entry `pkg.model.Absent*` of write-owners `fields` names no class in the analyzed files",
+            "`allowed-protocols` entry `pkg.*.Nothing*` of write-owners `fields` names no class in the analyzed files",
+            "`forbid-cached-property-on` entry `pkg.model.Missing*` of write-owners `fields` names no class in the analyzed files",
+            "`forbid-cached-property-on` entry `pkg.model.Gone` of write-owners `fields` names no class in the analyzed files",
+            "`forbid-cached-property-on` entry `pkg.model.help*` of write-owners `fields` names no class in the analyzed files",
+            "`allowed-protocols` entry `*Absent` of read-owners `reads` names no class in the analyzed files",
+        ],
+        "{stdout}{stderr}"
+    );
+}
+
 /// A `{...}` group in the holder of a `Class.attr` target may hold dotted alternatives, as a
 /// module glob can: `pkg.{a.Base,a.Sub}.only_sub` names the attribute of both classes (of
 /// `Base` through its subclass) and is no error, while each alternative that is no class is
