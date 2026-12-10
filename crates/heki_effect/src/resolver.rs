@@ -10274,6 +10274,24 @@ impl ProjectDecls {
         first
     }
 
+    /// Whether heki knows that `base`, a class outside the project along the MRO of the project
+    /// class `class`, defines `name` for its instances ([`Self::inherited_external`]): a
+    /// `super()` call reaching `base` runs that definition, not a project one after it
+    /// (`super().clear()` in `Mixin` of `Child(Mixin, dict, Base)` runs `dict.clear`).
+    pub fn external_defines_for(
+        &self,
+        class: &str,
+        base: &str,
+        name: &str,
+        kb: &EffectiveEcosystemKb,
+    ) -> bool {
+        let mro = [self.canonical(class), base.to_owned()];
+        matches!(
+            self.inherited_external(&mro, name, true, kb),
+            Inherited::External(_)
+        )
+    }
+
     /// Where a project class with the MRO `mro` takes `name` from, past the class itself with
     /// `skip_self`, when no project class of the MRO defines it: the first base outside the
     /// project that heki knows defines it ([`external_defines`]), else a base heki knows

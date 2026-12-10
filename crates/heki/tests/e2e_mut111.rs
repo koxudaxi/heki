@@ -316,7 +316,9 @@ fn a_read_of_self_in_a_method_is_one_of_the_instances_running_it() {
 
 /// `Base.context` runs on a `Mixed` through the mixin's `super()`, which its MRO takes to `Base`,
 /// on an `OldStyle` and on a `Copied` through `super(Cls, obj)`, never on a `Replacing` or on a
-/// `Delegating`, which calls it on another object.
+/// `Delegating`, which calls it on another object. A library class between two definitions
+/// passes `super()` on unless it defines the name: `DictMixed` runs `Base.context` past `dict`,
+/// `DictCopy` runs `dict.copy`, never `Copying.copy`.
 const CHAINED_VIEWS: &str = r#"from functools import cached_property
 
 
@@ -382,6 +384,28 @@ class Delegating(Base):
     def get(self, model):
         self.model = model
         return self.context()
+
+
+class DictMixed(Mixin, dict, Base):
+    def get(self, model):
+        self.model = model
+        return self.context()
+
+
+class Copying(Base):
+    def copy(self):
+        return {"label": self.label}
+
+
+class CopyMixin:
+    def copy(self):
+        return super().copy()
+
+
+class DictCopy(CopyMixin, dict, Copying):
+    def refresh(self, model):
+        self.model = model
+        return self.copy()
 "#;
 
 #[test]
@@ -401,9 +425,10 @@ fn a_method_reached_through_super_runs_on_each_class_whose_mro_reaches_it() {
         .iter()
         .map(|r| r["line"].as_u64().unwrap())
         .collect();
-    // The writers `Mixed.get`, `OldStyle.get` and `Copied.get`, not `Replacing.get` (line 52) nor
-    // `Delegating.get` (line 64).
-    assert_eq!(related, vec![24, 33, 43], "{diags:#?}");
+    // The writers `Mixed.get`, `OldStyle.get`, `Copied.get`, `DictMixed.get` and
+    // `DictCopy.refresh` (its instances run `Base.context`, the only definition of the name),
+    // not `Replacing.get` (line 52) nor `Delegating.get` (line 64). No read of `Copying.copy`.
+    assert_eq!(related, vec![24, 33, 43, 70, 86], "{diags:#?}");
 }
 
 /// Production classes: `Model`'s writers run on a test subclass with a cached property and on a

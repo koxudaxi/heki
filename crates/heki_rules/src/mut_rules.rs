@@ -568,6 +568,7 @@ pub fn stale_writes_by_file(
                         running: stale_reads::classes_running(
                             index,
                             decls,
+                            kb,
                             &w.writer.key,
                             w.prop.name(),
                             Asker::Tests,
