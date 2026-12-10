@@ -3080,7 +3080,7 @@ fn data_flows(
     module: &str,
     qualname: &str,
 ) -> Vec<String> {
-    use data_values::{DataEnd, DataSource, SiteKind};
+    use data_values::{DataEnd, DataSource, Holder, SiteKind};
     let built: Vec<Built> = files.iter().map(|(rel, src)| build(rel, src)).collect();
     let inputs: Vec<ModuleInput<'_>> = built.iter().map(input).collect();
     let kb = EffectiveEcosystemKb::load_builtin(patches).unwrap();
@@ -3113,7 +3113,14 @@ fn data_flows(
             };
             let ends: Vec<String> = (flow.ends.iter())
                 .map(|end| match end {
-                    DataEnd::Return => "return".to_owned(),
+                    DataEnd::Return(kind) => format!(
+                        "return{}",
+                        if kind.holder == Holder::Yes {
+                            " (holder)"
+                        } else {
+                            ""
+                        }
+                    ),
                     DataEnd::Arg { callee, param, .. } => {
                         format!("arg {}#{param}", callee.qualname)
                     }
@@ -3124,7 +3131,8 @@ fn data_flows(
                             SiteKind::Compared { literal: false } => "compared",
                             SiteKind::Truth => "truth",
                         };
-                        format!("{kind}{}", if site.holder { " (holder)" } else { "" })
+                        let holder = site.holder == Holder::Yes;
+                        format!("{kind}{}", if holder { " (holder)" } else { "" })
                     }
                 })
                 .collect();
@@ -3269,8 +3277,8 @@ def members(text):
     );
     let declared = data_flows(&files, &patches, "pkg.kinds", "declared");
     for flow in [
-        "load pkg.kinds.Schema.default: return, truth",
-        "load pkg.kinds.Schema.enum (container): return",
+        "load pkg.kinds.Schema.default: return (holder), truth",
+        "load pkg.kinds.Schema.enum (container): return (holder)",
         "typed: compared literal",
         "typed (holder): hashed (holder)",
     ] {
@@ -3292,10 +3300,12 @@ def members(text):
         OptInFacts::ALL,
     );
     let facts = |q: &str, m: &str| summary(&index, m, q).data_values.as_deref().unwrap();
-    assert!(facts("load", "pkg.kinds").returns);
-    assert_eq!(facts("ident", "pkg.kinds").returns_params, 1);
+    assert!(!facts("load", "pkg.kinds").returns.is_empty());
+    let ident = facts("ident", "pkg.kinds");
+    assert_eq!(ident.returns_params.len(), 1);
+    assert!(!ident.returns_param(0).is_empty());
     assert_eq!(facts("hashes", "pkg.kinds").hash_params, 1);
-    assert!(!facts("ident", "pkg.kinds").returns);
+    assert!(ident.returns.is_empty());
     let resolved = data_values::resolve(
         &|k| index.summary(k),
         facts("members", "pkg.use"),

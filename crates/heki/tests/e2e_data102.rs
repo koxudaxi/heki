@@ -7,7 +7,9 @@
 //! every path and in the same
 //! condition, constants and `str` values that never merge, a call heki cannot resolve
 //! (`unresolved-call`), truthiness of loaded values and of a callee's parameter, a declared
-//! container, and the default run, which computes nothing.
+//! container, and the default run, which computes nothing. What a project function returns keeps
+//! its kind in the caller: a sequence built of data values, or a value out of a call heki cannot
+//! resolve, whether the function builds it of its own value or of the one it is passed.
 
 mod common;
 
@@ -481,6 +483,158 @@ fn a_callees_own_value_does_not_tie_its_parameters_to_sites() {
         sorted(marked(
             "pkg/independent.py",
             INDEPENDENT,
+            &["DATA102", "DATA103"]
+        ))
+    );
+}
+
+const RETURNS: &str = r#"import json
+
+
+def wrap(text):
+    return [json.loads(text)]
+
+
+def tests_the_list(text):
+    if wrap(text):
+        return 1
+    return 0
+
+
+def tests_an_item(text):
+    for x in wrap(text):
+        if x:  # DATA103
+            return 1
+    return 0
+
+
+def nested(text):
+    return wrap(text)
+
+
+def tests_a_list_returned_on(text):
+    if nested(text):
+        return 1
+    return 0
+
+
+def opened(text):
+    return mystery(json.loads(text))
+
+
+def tests_an_opened_value(text):
+    if opened(text):
+        return 1
+    return {opened(text)}  # DATA102 heuristic
+
+
+def as_list(x):
+    return [x]
+
+
+def tests_a_list_of_the_argument(text):
+    if as_list(json.loads(text)):
+        return 1
+    return 0
+
+
+def opens(x):
+    return mystery(x)
+
+
+def tests_what_an_unknown_call_makes_of_the_argument(text):
+    if opens(json.loads(text)):
+        return 1
+    return 0
+
+
+def ident(x):
+    return x
+
+
+def tests_the_argument(text):
+    if ident(json.loads(text)):  # DATA103
+        return 1
+    return 0
+
+
+def first(xs):
+    return xs[0]
+
+
+def tests_an_item_of_a_list(text):
+    if first(wrap(text)):  # DATA103
+        return 1
+    return 0
+
+
+def plain(text):
+    return json.loads(text)
+
+
+def tests_a_returned_value(text):
+    if plain(text):  # DATA103
+        return 1
+    return 0
+"#;
+
+#[test]
+fn a_returned_sequence_or_opened_value_keeps_its_kind_in_the_caller() {
+    let p = Project::new("data103_returns");
+    p.write("pyproject.toml", SELECTED)
+        .write("pkg/__init__.py", "")
+        .write("pkg/returns.py", RETURNS);
+    assert_eq!(
+        found(&p, &[]),
+        sorted(marked("pkg/returns.py", RETURNS, &["DATA102", "DATA103"]))
+    );
+}
+
+/// A parameter reaching a site that the function's own JSON value also reaches is reported
+/// there, once, and adds nothing for the callers, also when the own value reaches the site as
+/// an item of a sequence (`for value in load(...)`) and the parameter reaches it as passed.
+const REACHED_ALSO_BY_OWN: &str = r#"import json
+
+
+def load(path):
+    with open(path) as fh:
+        return json.load(fh)
+
+
+def find(message_id):
+    for value in load("a.json"):
+        if value == message_id:  # DATA102
+            return value
+    return None
+
+
+def last_or(default):
+    found = default
+    for value in load("a.json"):
+        found = value
+    if found:  # DATA103
+        return found
+    return None
+
+
+def caller(path):
+    with open(path) as fh:
+        message = json.load(fh)
+    find(message["id"])
+    return last_or(message["flag"])
+"#;
+
+#[test]
+fn a_parameter_reaching_a_site_of_an_own_item_adds_nothing_for_callers() {
+    let p = Project::new("data102_reached_by_own");
+    p.write("pyproject.toml", SELECTED)
+        .write("pkg/__init__.py", "")
+        .write("pkg/reached.py", REACHED_ALSO_BY_OWN);
+    assert_eq!(
+        found(&p, &[]),
+        sorted(marked(
+            "pkg/reached.py",
+            REACHED_ALSO_BY_OWN,
             &["DATA102", "DATA103"]
         ))
     );

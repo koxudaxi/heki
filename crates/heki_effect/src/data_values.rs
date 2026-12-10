@@ -21,10 +21,11 @@
 //!   keeps the kinds apart and is no site.
 //!
 //! Each function keeps, IR-free, the ends each source reaches ([`DataValueFacts::flows`]).
-//! Propagation resolves them against the callees' facts into whether the function returns a
-//! data value ([`DataValueFacts::returns`]), which parameters it returns
-//! ([`DataValueFacts::returns_params`]), and which parameters reach a site in it or in a callee
-//! ([`DataValueFacts::site_params`]); the rules read the same resolution ([`resolve`]).
+//! Propagation resolves them against the callees' facts into how the function returns data
+//! values ([`DataValueFacts::returns`]: one, or a sequence built of them, or out of a call heki
+//! cannot resolve), which parameters it returns and how ([`DataValueFacts::returns_params`]),
+//! and which parameters reach a site in it or in a callee ([`DataValueFacts::site_params`]). The
+//! rules read the same resolution ([`resolve`]).
 
 use crate::resolver::Callee;
 use crate::types::{Args, Elem, Ty};
@@ -86,13 +87,15 @@ const SEQUENCE_CLASSES: &[&str] = &[
 pub struct DataValueFacts {
     /// The ends each source of the function reaches (local, never propagated).
     pub flows: Vec<DataFlow>,
-    /// The function may return a data value (propagated through the functions returning it).
-    pub returns: bool,
-    /// The function may return a value a row names that is not declared a container
+    /// How the data values the function may return hold them (propagated through the functions
+    /// returning them).
+    pub returns: ValueKinds,
+    /// The same for the values a row names that are not declared a container
     /// ([`DataSource::Load`]): the values `DATA103` takes (propagated).
-    pub returns_loaded: bool,
-    /// The parameters whose data value the function may return (propagated).
-    pub returns_params: u64,
+    pub returns_loaded: ValueKinds,
+    /// The parameters whose data value the function may return, each with how what it returns
+    /// holds the value relative to what the caller passes (propagated).
+    pub returns_params: Vec<(u8, ValueKinds)>,
     /// The parameters whose data value may reach a hashing or equality site, in the function or
     /// in a project function it hands the value to, that no own source of the function reaches
     /// (propagated: such a site is reported where the caller hands the value on).
@@ -116,7 +119,7 @@ impl DataValueFacts {
             }
             for end in &mut flow.ends {
                 match end {
-                    DataEnd::Return => {}
+                    DataEnd::Return(_) => {}
                     DataEnd::Site(site) => site.span = zero,
                     DataEnd::Arg { site, .. } => *site = zero,
                 }
@@ -125,11 +128,18 @@ impl DataValueFacts {
         out
     }
 
+    /// How the function returns the data value of parameter `param` ([`Self::returns_params`]).
+    pub fn returns_param(&self, param: u8) -> ValueKinds {
+        (self.returns_params.iter())
+            .find_map(|(p, kinds)| (*p == param).then_some(*kinds))
+            .unwrap_or_default()
+    }
+
     fn is_empty(&self) -> bool {
         self.flows.is_empty()
-            && !self.returns
-            && !self.returns_loaded
-            && self.returns_params == 0
+            && self.returns.is_empty()
+            && self.returns_loaded.is_empty()
+            && self.returns_params.is_empty()
             && self.hash_params == 0
             && self.truth_params == 0
     }
@@ -192,8 +202,8 @@ impl DataSource {
 /// Where a flow ends.
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
 pub enum DataEnd {
-    /// The function returns it.
-    Return,
+    /// The function returns it, held as the kind says.
+    Return(ValueKind),
     /// A hashing, equality, or truthiness site.
     Site(DataSite),
     /// It is argument `param` of `callee` at the project call at `site`, as a value of the
@@ -202,7 +212,7 @@ pub enum DataEnd {
         site: Span,
         callee: FuncKey,
         param: u8,
-        holder: bool,
+        holder: Holder,
         opened: bool,
     },
 }
@@ -212,11 +222,111 @@ pub enum DataEnd {
 pub struct DataSite {
     pub span: Span,
     pub kind: SiteKind,
-    /// The value reaching it is a sequence the function built of data values, not one itself.
-    pub holder: bool,
+    /// Whether the value reaching it is a sequence built of data values, not one itself.
+    pub holder: Holder,
     /// The value came out of a call heki cannot resolve, handed a data value: the call may
     /// return something else (the `unresolved-call` cause).
     pub opened: bool,
+}
+
+/// Whether a value of a flow is a data value or a sequence built of them.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Holder {
+    /// It is one.
+    No,
+    /// It is a sequence built of them.
+    Yes,
+    /// It holds them as the value the flow starts from does: the value a project call returns,
+    /// or the one the caller passes for a parameter.
+    AsSource,
+}
+
+/// How a value of a flow holds data values, and whether it came out of a call heki cannot
+/// resolve, handed a data value: the call may return something else.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
+pub struct ValueKind {
+    pub holder: Holder,
+    pub opened: bool,
+}
+
+impl ValueKind {
+    const VALUE: ValueKind = ValueKind {
+        holder: Holder::No,
+        opened: false,
+    };
+
+    /// The value the flow starts from, as the caller or the callee gives it.
+    const SOURCE: ValueKind = ValueKind {
+        holder: Holder::AsSource,
+        opened: false,
+    };
+
+    /// A value of a declared type: a sequence of data values (`holder`) or one.
+    fn held(holder: bool) -> ValueKind {
+        let holder = if holder { Holder::Yes } else { Holder::No };
+        ValueKind {
+            holder,
+            opened: false,
+        }
+    }
+
+    fn value(self) -> ValueKind {
+        ValueKind {
+            holder: Holder::No,
+            ..self
+        }
+    }
+
+    fn holding(self) -> ValueKind {
+        ValueKind {
+            holder: Holder::Yes,
+            ..self
+        }
+    }
+
+    /// The kind of a value that a flow starting from a value of kind `self` reaches as
+    /// `reached`.
+    fn then(self, reached: ValueKind) -> ValueKind {
+        ValueKind {
+            holder: match reached.holder {
+                Holder::AsSource => self.holder,
+                held => held,
+            },
+            opened: self.opened || reached.opened,
+        }
+    }
+
+    /// Whether a truthiness test of the value tests a data value: not a sequence built of them,
+    /// and not the result of a call that may return something else.
+    fn tests_a_value(self) -> bool {
+        self.holder != Holder::Yes && !self.opened
+    }
+
+    fn bit(self) -> u8 {
+        1 << (self.holder as u8 * 2 + u8::from(self.opened))
+    }
+}
+
+/// A set of [`ValueKind`]s.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub struct ValueKinds(u8);
+
+impl ValueKinds {
+    pub fn is_empty(self) -> bool {
+        self.0 == 0
+    }
+
+    fn insert(&mut self, kind: ValueKind) {
+        self.0 |= kind.bit();
+    }
+
+    fn iter(self) -> impl Iterator<Item = ValueKind> {
+        [Holder::No, Holder::Yes, Holder::AsSource]
+            .into_iter()
+            .flat_map(|holder| [false, true].map(|opened| ValueKind { holder, opened }))
+            .filter(move |k| self.0 & k.bit() != 0)
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
@@ -256,41 +366,12 @@ pub(crate) struct LocalInput<'f, 'c> {
     pub isinstance_classes: &'c FxHashMap<VarId, Vec<String>>,
 }
 
-/// How a value of the flow holds data values: it is one, or it is a sequence the function
-/// built of them (`holder`); and whether it came out of a call heki cannot resolve (`opened`).
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
-struct Kind {
-    holder: bool,
-    opened: bool,
-}
-
-impl Kind {
-    const VALUE: Kind = Kind {
-        holder: false,
-        opened: false,
-    };
-
-    fn value(self) -> Kind {
-        Kind {
-            holder: false,
-            ..self
-        }
-    }
-
-    fn holding(self) -> Kind {
-        Kind {
-            holder: true,
-            ..self
-        }
-    }
-}
-
 /// A value of the flow with how it holds data values.
-type Node = (VarId, Kind);
+type Node = (VarId, ValueKind);
 
 /// What one use of a value does with it.
 enum Step {
-    To(VarId, Kind),
+    To(VarId, ValueKind),
     End(DataEnd),
 }
 
@@ -315,7 +396,7 @@ pub(crate) fn local_facts(
         .then_some(DataSite {
             span: flow.input.f.span,
             kind: SiteKind::Hashed,
-            holder: false,
+            holder: Holder::No,
             opened: false,
         });
     // A function keeping the kinds apart returns no data value, whatever its body holds.
@@ -329,13 +410,13 @@ pub(crate) fn local_facts(
                 callees: c.candidates.iter().map(|(k, _)| k.clone()).collect(),
             },
             c.dst,
-            Kind::VALUE,
+            ValueKind::SOURCE,
         ));
     }
     let mut ends_of: Vec<DataEnd> = Vec::new();
     let mut end_ids: FxHashMap<DataEnd, usize> = FxHashMap::default();
     let next_of: std::cell::RefCell<FxHashMap<Node, Vec<Node>>> = std::cell::RefCell::default();
-    let closure: Closure<(VarId, Kind), KeySet<usize>> = Closure::new();
+    let closure: Closure<(VarId, ValueKind), KeySet<usize>> = Closure::new();
     let mut flows: Vec<DataFlow> = Vec::new();
     for (source, v, kind) in sources {
         let reached = closure.ask(
@@ -352,7 +433,7 @@ pub(crate) fn local_facts(
         let reached = reached.open_means(std::rc::Rc::default());
         let mut ends: Vec<DataEnd> = reached.iter().map(|i| ends_of[*i].clone()).collect();
         if let Some(site) = &cache_site
-            && !kind.holder
+            && kind.holder != Holder::Yes
             && flow.input.f.params.iter().any(|p| p.var == v)
         {
             ends.push(DataEnd::Site(site.clone()));
@@ -482,16 +563,13 @@ impl<'f, 'c> LocalFlow<'f, 'c> {
 
     /// The function's sources of data values: rows naming its calls and attribute reads, and
     /// values and parameters of a declared mixed union.
-    fn sources(&self) -> Vec<(DataSource, VarId, Kind)> {
+    fn sources(&self) -> Vec<(DataSource, VarId, ValueKind)> {
         let f = self.input.f;
         let mut out = Vec::new();
         for (i, p) in f.params.iter().enumerate().take(64) {
-            out.push((DataSource::Param(i as u8), p.var, Kind::VALUE));
+            out.push((DataSource::Param(i as u8), p.var, ValueKind::SOURCE));
             if let Some(holder) = self.mixed_union(p.var) {
-                let kind = Kind {
-                    holder,
-                    opened: false,
-                };
+                let kind = ValueKind::held(holder);
                 out.push((
                     DataSource::Typed {
                         span: f.span,
@@ -517,7 +595,7 @@ impl<'f, 'c> LocalFlow<'f, 'c> {
                                     container: false,
                                 },
                                 *dst,
-                                Kind::VALUE,
+                                ValueKind::VALUE,
                             ));
                         }
                     }
@@ -535,13 +613,10 @@ impl<'f, 'c> LocalFlow<'f, 'c> {
                                     container,
                                 },
                                 *dst,
-                                Kind::VALUE,
+                                ValueKind::VALUE,
                             ));
                         } else if let Some(holder) = self.mixed_union(*dst) {
-                            let kind = Kind {
-                                holder,
-                                opened: false,
-                            };
+                            let kind = ValueKind::held(holder);
                             out.push((
                                 DataSource::Typed {
                                     span: inst.span,
@@ -587,10 +662,10 @@ impl<'f, 'c> LocalFlow<'f, 'c> {
 
     fn data_node(
         &self,
-        (v, kind): (VarId, Kind),
+        (v, kind): (VarId, ValueKind),
         ends_of: &mut Vec<DataEnd>,
         end_ids: &mut FxHashMap<DataEnd, usize>,
-    ) -> (KeySet<usize>, Vec<(VarId, Kind)>) {
+    ) -> (KeySet<usize>, Vec<(VarId, ValueKind)>) {
         let mut own = KeySet::new();
         let mut next = Vec::new();
         for u in self.input.shape.readers(v) {
@@ -624,7 +699,7 @@ impl<'f, 'c> LocalFlow<'f, 'c> {
         at: (BlockId, usize),
         span: Span,
         site: SiteKind,
-        kind: Kind,
+        kind: ValueKind,
     ) -> Option<Step> {
         (!self.kind_tested(v, at)).then_some({
             Step::End(DataEnd::Site(DataSite {
@@ -636,16 +711,15 @@ impl<'f, 'c> LocalFlow<'f, 'c> {
         })
     }
 
-    fn terminator_use(&self, b: BlockId, v: VarId, kind: Kind, out: &mut Vec<Step>) {
+    fn terminator_use(&self, b: BlockId, v: VarId, kind: ValueKind, out: &mut Vec<Step>) {
         let block = self.input.f.block(b);
         match block.terminator {
-            Terminator::Return(Some(r)) if r == v => out.push(Step::End(DataEnd::Return)),
+            Terminator::Return(Some(r)) if r == v => out.push(Step::End(DataEnd::Return(kind))),
             // A loop's header branches on the item `IterNext` defines: whether one is left, not
             // its truthiness.
             Terminator::Branch { cond, .. }
                 if cond == v
-                    && !kind.holder
-                    && !kind.opened
+                    && kind.tests_a_value()
                     && !(self.defining(cond)).is_some_and(|at| {
                         matches!(self.inst_kind(at), InstKind::IterNext { .. })
                     }) =>
@@ -658,7 +732,7 @@ impl<'f, 'c> LocalFlow<'f, 'c> {
     }
 
     /// What the instruction at `at` does with the data value (or holder) `v`.
-    fn inst_use(&self, at: (BlockId, usize), v: VarId, kind: Kind, out: &mut Vec<Step>) {
+    fn inst_use(&self, at: (BlockId, usize), v: VarId, kind: ValueKind, out: &mut Vec<Step>) {
         let inst = &self.input.f.block(at.0).insts[at.1];
         let span = inst.span;
         match &inst.kind {
@@ -721,7 +795,7 @@ impl<'f, 'c> LocalFlow<'f, 'c> {
             InstKind::UnaryOp {
                 op: UnaryOpKind::Not,
                 ..
-            } if !kind.holder && !kind.opened => {
+            } if kind.tests_a_value() => {
                 out.extend(self.site(v, at, span, SiteKind::Truth, kind));
             }
             InstKind::MethodCall {
@@ -755,7 +829,7 @@ impl<'f, 'c> LocalFlow<'f, 'c> {
         args: &[VarId],
         kwargs: &[(Option<String>, VarId)],
         v: VarId,
-        kind: Kind,
+        kind: ValueKind,
         span: Span,
         out: &mut Vec<Step>,
     ) {
@@ -767,7 +841,7 @@ impl<'f, 'c> LocalFlow<'f, 'c> {
         let passed = args.contains(&v) || kwargs.iter().any(|(_, a)| *a == v);
         match self.input.callees.get(&at) {
             Some(Callee::External(s)) => match s.as_str() {
-                "builtins.bool" if first && !kind.holder && !kind.opened => {
+                "builtins.bool" if first && kind.tests_a_value() => {
                     out.extend(self.site(v, at, span, SiteKind::Truth, kind));
                 }
                 s if first && (HASHING_BUILTINS.contains(&s) || HASHING_METHODS.contains(&s)) => {
@@ -785,7 +859,7 @@ impl<'f, 'c> LocalFlow<'f, 'c> {
             None | Some(Callee::Unresolved | Callee::TooMany(None)) if passed => {
                 out.push(Step::To(
                     dst,
-                    Kind {
+                    ValueKind {
                         opened: true,
                         ..kind.value()
                     },
@@ -883,9 +957,11 @@ impl Live {
 /// parameters a live flow is passed to).
 #[derive(Debug, Default, PartialEq, Eq)]
 pub struct Resolved<'a> {
-    pub returns: bool,
-    /// The sites reached, each with the flow's source.
-    pub sites: Vec<(&'a DataSource, &'a DataSite)>,
+    /// How the values the function returns hold data values.
+    pub returns: ValueKinds,
+    /// The sites reached, each with the flow's source, the site as the flow records it, and the
+    /// site holding the value as it arrives there.
+    pub sites: Vec<(&'a DataSource, &'a DataSite, DataSite)>,
     /// The project calls handing a live value to a parameter that reaches a site in the callee
     /// or further down.
     pub args: Vec<ArgReach<'a>>,
@@ -906,7 +982,10 @@ pub struct ArgReach<'a> {
 }
 
 /// Resolve `facts` of a function against its callees' facts (`summary_of`), with the sources
-/// `live` admits as data values.
+/// `live` admits as data values. A flow starting from what a project call returns is resolved
+/// once for each kind the callee may return, as a flow within one function is: a sequence the
+/// callee built of data values is no data value, and a value out of a call heki cannot resolve
+/// is tested for truthiness nowhere.
 pub fn resolve<'a, 'i>(
     summary_of: &'i dyn Fn(&FuncKey) -> Option<&'i EffectSummary>,
     facts: &'a DataValueFacts,
@@ -918,7 +997,7 @@ pub fn resolve<'a, 'i>(
     let returns_one = |c: &DataValueFacts| match live {
         Live::Loaded => c.returns_loaded,
         Live::Own => c.returns,
-        Live::Param(_) => false,
+        Live::Param(_) => ValueKinds::default(),
     };
     let mut results: FxHashMap<Span, Vec<usize>> = FxHashMap::default();
     for (j, f) in facts.flows.iter().enumerate() {
@@ -926,44 +1005,78 @@ pub fn resolve<'a, 'i>(
             results.entry(*span).or_default().push(j);
         }
     }
-    // A flow is live when `live` admits its source, or when its source is the result of a call
-    // returning a data value: a callee that returns one of its own, or a live flow handed to a
-    // parameter the callee returns. The second is reached from the live flows over the calls.
-    let returned_at = |i: usize, out: &mut Vec<usize>| {
+    // A node is a flow with the kind of the value it starts from. A flow is live when `live`
+    // admits its source (a parameter's held as the caller passes it), or when its source is the
+    // result of a call returning a data value: a callee that returns one of its own, or a live
+    // flow handed to a parameter the callee returns. The second is reached from the live flows
+    // over the calls.
+    let returned_at = |(i, start): (usize, ValueKind), out: &mut Vec<(usize, ValueKind)>| {
         for end in &facts.flows[i].ends {
             if let DataEnd::Arg {
                 site,
                 callee: k,
                 param,
-                ..
+                holder,
+                opened,
             } = end
-                && callee(k).is_some_and(|c| c.returns_params & (1u64 << param) != 0)
+                && let Some(c) = callee(k)
             {
-                out.extend(results.get(site).into_iter().flatten());
+                let passed = start.then(ValueKind {
+                    holder: *holder,
+                    opened: *opened,
+                });
+                for returned in c.returns_param(*param).iter() {
+                    let at = results.get(site).into_iter().flatten();
+                    out.extend(at.map(|j| (*j, passed.then(returned))));
+                }
             }
         }
     };
-    let starts = (facts.flows.iter().enumerate()).filter_map(|(i, f)| {
-        let returning = (f.source.callees().iter()).any(|k| callee(k).is_some_and(returns_one));
-        (live.admits(&f.source) || returning).then_some(i)
+    let starts = (facts.flows.iter().enumerate()).flat_map(|(i, f)| {
+        let admitted = live.admits(&f.source).then_some((i, ValueKind::SOURCE));
+        let returned = (f.source.callees().iter())
+            .filter_map(|k| callee(k).map(returns_one))
+            .flat_map(ValueKinds::iter)
+            .map(move |kind| (i, kind));
+        admitted.into_iter().chain(returned)
     });
-    let mut on = vec![false; facts.flows.len()];
-    // Each flow is visited once: the walk ends within the budget of one step per flow and end.
+    let mut on: Vec<(usize, ValueKind)> = Vec::new();
+    // Each flow is visited at most once for each kind: the walk ends within the budget of one
+    // step per flow, kind and end.
     let budget = Budget::of_graph(
         "data value results",
-        facts.flows.iter().map(|f| 1 + f.ends.len()).sum(),
+        KINDS * facts.flows.iter().map(|f| 1 + f.ends.len()).sum::<usize>(),
     );
     // Past the budget the flows not yet visited stay off: fewer sites, never a wrong one.
-    let _ = reach(&budget, starts, returned_at, |i| {
-        on[i] = true;
+    let _ = reach(&budget, starts, returned_at, |node| {
+        on.push(node);
         Visit::<()>::Expand
     });
     let mut out = Resolved::default();
-    for (flow, _) in facts.flows.iter().zip(&on).filter(|(_, on)| **on) {
+    for (i, start) in on {
+        let flow = &facts.flows[i];
         for end in &flow.ends {
             match end {
-                DataEnd::Return => out.returns = true,
-                DataEnd::Site(site) => out.sites.push((&flow.source, site)),
+                DataEnd::Return(kind) => out.returns.insert(start.then(*kind)),
+                DataEnd::Site(site) => {
+                    let kind = start.then(ValueKind {
+                        holder: site.holder,
+                        opened: site.opened,
+                    });
+                    if site.kind == SiteKind::Truth && !kind.tests_a_value() {
+                        continue;
+                    }
+                    let holder = match kind.holder {
+                        Holder::AsSource => Holder::No,
+                        held => held,
+                    };
+                    let reached = DataSite {
+                        holder,
+                        opened: kind.opened,
+                        ..site.clone()
+                    };
+                    out.sites.push((&flow.source, site, reached));
+                }
                 DataEnd::Arg {
                     site,
                     callee: k,
@@ -971,11 +1084,15 @@ pub fn resolve<'a, 'i>(
                     holder,
                     opened,
                 } => {
+                    let passed = start.then(ValueKind {
+                        holder: *holder,
+                        opened: *opened,
+                    });
                     let bit = 1u64 << param;
                     let (hashed, truth) = callee(k).map_or((false, false), |c| {
                         (
                             c.hash_params & bit != 0,
-                            c.truth_params & bit != 0 && !holder,
+                            c.truth_params & bit != 0 && passed.holder != Holder::Yes,
                         )
                     });
                     if hashed || truth {
@@ -985,15 +1102,20 @@ pub fn resolve<'a, 'i>(
                             callee: k,
                             hashed,
                             truth,
-                            opened: *opened,
+                            opened: passed.opened,
                         });
                     }
                 }
             }
         }
     }
+    out.sites.sort();
+    out.sites.dedup();
     out
 }
+
+/// The number of [`ValueKind`]s.
+const KINDS: usize = 6;
 
 /// Propagate the data value facts of one function: what it returns and which parameters reach
 /// a site, from its own flows and its callees' propagated facts.
@@ -1006,34 +1128,43 @@ pub(crate) fn propagate<'i>(
     };
     let own = resolve(summary_of, facts, Live::Own);
     let loaded = resolve(summary_of, facts, Live::Loaded);
-    // The sites the function's own values reach are reported here; a parameter reaching one of
-    // them adds nothing for its callers.
-    let reported: FxHashSet<&DataSite> = (own.sites.iter())
-        .filter(|(_, site)| site.kind != SiteKind::Truth)
+    // The sites the function's own values reach are reported here, and a parameter reaching one
+    // of them adds nothing for its callers. Both are compared as a flow starting from a data
+    // value reaches them, whatever the callees return.
+    let as_value = |site: &DataSite| DataSite {
+        holder: match site.holder {
+            Holder::AsSource => Holder::No,
+            held => held,
+        },
+        ..site.clone()
+    };
+    let reported: FxHashSet<DataSite> = (own.sites.iter())
+        .filter(|(_, _, site)| site.kind != SiteKind::Truth)
         .chain(
             loaded
                 .sites
                 .iter()
-                .filter(|(_, site)| site.kind == SiteKind::Truth),
+                .filter(|(_, _, site)| site.kind == SiteKind::Truth),
         )
-        .map(|(_, site)| *site)
+        .map(|(_, recorded, _)| as_value(recorded))
         .collect();
     let params = facts.flows.iter().filter_map(|f| match f.source {
         DataSource::Param(i) => Some(i),
         _ => None,
     });
-    let (mut returns_params, mut hash_params, mut truth_params) = (0u64, 0u64, 0u64);
+    let mut returns_params = Vec::new();
+    let (mut hash_params, mut truth_params) = (0u64, 0u64);
     for i in params {
         let r = resolve(summary_of, facts, Live::Param(i));
         let bit = 1u64 << i;
-        if r.returns {
-            returns_params |= bit;
+        if !r.returns.is_empty() {
+            returns_params.push((i, r.returns));
         }
         // Only exact paths are handed up: a value out of a call heki cannot resolve stays a
         // local report.
         let fresh = (r.sites.iter())
-            .filter(|(_, site)| !site.opened && !reported.contains(*site))
-            .map(|(_, site)| site.kind);
+            .filter(|(_, recorded, site)| !site.opened && !reported.contains(&as_value(recorded)))
+            .map(|(_, _, site)| site.kind);
         for kind in fresh {
             if kind == SiteKind::Truth {
                 truth_params |= bit;

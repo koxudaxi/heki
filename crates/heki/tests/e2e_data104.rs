@@ -7,6 +7,8 @@
 //! a `Config` bound to a call heki does not read, unpacked keywords, a keyword that is no
 //! literal); and what is not reported (a pattern the engine reads, `python-re`, an unknown
 //! engine, no model, a name the class body binds, a callee the catalog does not list, a callee no import binds).
+//! Several bases merge in pydantic's order, a later base overriding an earlier one, and a
+//! standard library base carries no configuration.
 
 mod common;
 
@@ -34,9 +36,11 @@ def helper(pattern):
 
 const MODELS: &str = r#"from __future__ import annotations
 
+from abc import ABC
 from typing import Annotated, ClassVar, Generic, TypeVar
 
 import pydantic
+from mixins import Tagged
 from pydantic import BaseModel, ConfigDict, Field, StringConstraints, constr
 from sqlmodel import SQLModel
 
@@ -151,6 +155,50 @@ class Rebound(BaseModel):
     Field = staticmethod(helper)
 
     tag: str = Field(pattern=r"^(?!l)")
+
+
+class RustBase(BaseModel):
+    model_config = ConfigDict(regex_engine="rust-regex")
+
+
+class LaterPython(RustBase, PythonBase):
+    tag: str = Field(pattern=r"^(?!q)")
+
+
+class LaterRust(PythonBase, RustBase):
+    tag: str = Field(pattern=r"^(?!r)")
+
+
+class InheritsRust(RustBase):
+    pass
+
+
+class DeepPython(InheritsRust, PythonBase):
+    tag: str = Field(pattern=r"^(?!s)")
+
+
+class InheritsPython(PythonBase):
+    pass
+
+
+class DiamondRust(InheritsPython, RustBase):
+    tag: str = Field(pattern=r"^(?!t)")
+
+
+class NoEngine(BaseModel):
+    model_config = ConfigDict(frozen=True)
+
+
+class KeepsPython(PythonBase, NoEngine):
+    tag: str = Field(pattern=r"^(?!u)")
+
+
+class Abstract(BaseModel, ABC):
+    tag: str = Field(pattern=r"^(?!v)")
+
+
+class AfterLibrary(BaseModel, Tagged):
+    tag: str = Field(pattern=r"^(?!w)")
 "#;
 
 fn project() -> Project {
@@ -204,8 +252,13 @@ fn reports_patterns_the_default_engine_refuses() {
         "(?!c)",
         "(?!e)",
         "(?!h)",
+        "(?!r)",
+        "(?!t)",
+        "(?!v)",
     ];
-    let unread = ["(?!f)", "(?!g)", "(?!i)", "(?!j)", "(?!o)", "(?!p)"];
+    let unread = [
+        "(?!f)", "(?!g)", "(?!i)", "(?!j)", "(?!o)", "(?!p)", "(?!w)",
+    ];
     let mut expected: Vec<(usize, String)> = (established.iter())
         .map(|n| (line_of(n), format!("pkg/models.py:{} []", line_of(n))))
         .chain(unread.iter().map(|n| {

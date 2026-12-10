@@ -7588,42 +7588,65 @@ impl ProjectDecls {
         self.mro(class).to_vec()
     }
 
-    /// What the merged pydantic configuration of `class` gives `regex_engine`: pydantic merges
-    /// the `model_config` of each class along the MRO, the nearest one that sets a key winning.
-    /// `model_bases` are the library classes that make a model.
+    /// What the merged pydantic configuration of `class` gives `regex_engine`
+    /// ([`Self::model_setting_of`]). `model_bases` are the library classes that make a model.
     pub fn model_regex_engine(&self, class: &str, model_bases: &[String]) -> MergedSetting<'_> {
         self.model_setting_of(class, model_bases, |d| &d.regex_engine)
     }
 
-    /// What the merged pydantic configuration of `class` gives the key `pick` reads
-    /// ([`Self::model_regex_engine`]).
+    /// What the merged pydantic configuration of `class` gives the key `pick` reads. Pydantic
+    /// builds a model's configuration from the configurations of its direct bases in the order
+    /// the class statement names them, a later base overriding an earlier one, then from the
+    /// class's own body and keywords, and keeps the result as the class's `model_config`. So the
+    /// value is that of the first class setting the key in a depth-first walk over the bases
+    /// that tries a class's last base first. A class of the standard library carries no
+    /// configuration, and another library class may carry any.
     fn model_setting_of<B: AsRef<str>>(
         &self,
         class: &str,
         model_bases: &[B],
         pick: impl Fn(&ClassDecl) -> &ModelSetting,
     ) -> MergedSetting<'_> {
-        let mro = self.mro(class);
-        let mut decided: Option<MergedSetting<'_>> = None;
-        for c in mro.iter() {
-            if model_bases.iter().any(|b| b.as_ref() == c) {
-                return decided.unwrap_or(MergedSetting::Set(None));
+        let is_model_base = |c: &str| model_bases.iter().any(|b| b.as_ref() == c);
+        let budget = Budget::unmetered("heki_effect::resolver::ProjectDecls::model_setting_of");
+        let names = std::cell::RefCell::new(vec![self.canonical(class)]);
+        let mut ids: FxHashMap<String, usize> = FxHashMap::default();
+        ids.insert(names.borrow()[0].clone(), 0);
+        let next = |id: usize, out: &mut Vec<usize>| {
+            // Only a project class is expanded (`visit`), so it has a declaration.
+            let class = names.borrow()[id].clone();
+            for base in self.class(&class).iter().flat_map(|d| d.bases.iter().rev()) {
+                let base = self.chase(base, Chase::Reexports);
+                let id = *ids.entry(base).or_insert_with_key(|base| {
+                    names.borrow_mut().push(base.clone());
+                    names.borrow().len() - 1
+                });
+                out.push(id);
             }
-            if decided.is_some() {
-                continue;
+        };
+        let visit = |id: usize| {
+            let c = &names.borrow()[id];
+            if is_model_base(c) {
+                return Visit::Prune;
             }
             self.read(|k| k.note(KeyKind::ClassFact, c));
-            decided = match self.class(c).map(&pick) {
-                Some(ModelSetting::Unset) => None,
-                Some(ModelSetting::Literal(v)) => Some(MergedSetting::Set(Some(v))),
-                Some(ModelSetting::Open) => Some(MergedSetting::Open),
-                None if matches!(c.as_str(), "builtins.object" | "typing.Generic") => None,
-                None => Some(MergedSetting::Open),
-            };
-        }
-        match decided {
-            Some(MergedSetting::Open) => MergedSetting::Open,
-            _ => MergedSetting::NotAModel,
+            match self.class(c).map(&pick) {
+                Some(ModelSetting::Unset) => Visit::Expand,
+                Some(ModelSetting::Literal(v)) => Visit::Stop(MergedSetting::Set(Some(v))),
+                Some(ModelSetting::Open) => Visit::Stop(MergedSetting::Open),
+                None if c.starts_with("builtins.") || heki_env::is_stdlib_module(c) => Visit::Prune,
+                None => Visit::Stop(MergedSetting::Open),
+            }
+        };
+        // Unmetered: the walk ends, visiting each base once.
+        let merged = (reach(&budget, [0], next, visit).open_means(Some(MergedSetting::Open)))
+            .unwrap_or(MergedSetting::Set(None));
+        // Without a model base the class is a model only through a library class, whose own
+        // configuration heki does not read.
+        match merged {
+            MergedSetting::Open => MergedSetting::Open,
+            _ if !self.mro(class).iter().any(|c| is_model_base(c)) => MergedSetting::NotAModel,
+            merged => merged,
         }
     }
 
