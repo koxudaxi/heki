@@ -1333,7 +1333,7 @@ fn one_instance_runs_both(
     std::iter::once(derived.clone())
         .chain(cx.decls.subclasses_of(derived, Asker::Production))
         .any(|c| {
-            let runs = MethodsRun::of(cx.decls, &c);
+            let runs = MethodsRun::of(cx.decls, cx.kb, &c);
             runs.may_run(cx.index, f) && runs.may_run(cx.index, g)
         })
 }

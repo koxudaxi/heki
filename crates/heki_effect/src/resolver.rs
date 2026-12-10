@@ -1270,6 +1270,12 @@ pub struct ClassDecl {
     /// only binding of its name in the body (`chained_methods`).
     #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
     pub chains_to_next: BTreeSet<String>,
+    /// The methods of its body that may call the next definition of their name along the MRO of
+    /// the instance (`super().m(...)`, `super(Owner, obj).m(...)`) on some path
+    /// (`chained_methods`). An instance running such a method may run the next definition too,
+    /// whichever class its own MRO puts after this one (a mixin's `super()`).
+    #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
+    pub may_chain_to_next: BTreeSet<String>,
     /// The class-body names bound to something other than a constant, a display, or a field
     /// specifier (`dataclasses.field(...)`, `attrs.field(...)`): methods, properties, and any
     /// call, which may make a descriptor. Reading such a name on an instance may run code.
@@ -10266,6 +10272,17 @@ impl ProjectDecls {
             .collect();
         first.sort();
         first
+    }
+
+    /// Whether heki knows that `base`, a class outside the project along the MRO of a project
+    /// class, declares `name` ([`library_declares`]): a `super()` call reaching `base` runs that
+    /// definition, not a project one after it (`super().clear()` in `Mixin` of
+    /// `Child(Mixin, dict, Base)` runs `dict.clear`). A member `object` declares is not taken for
+    /// one: `object` comes last along every MRO, while the stubs find it along the base's own.
+    pub fn external_declares(&self, base: &str, name: &str, kb: &EffectiveEcosystemKb) -> bool {
+        !is_unknown_base(base)
+            && library_declares(kb, base, name)
+            && !library_declares(kb, "builtins.object", name)
     }
 
     /// Where a project class with the MRO `mro` takes `name` from, past the class itself with
