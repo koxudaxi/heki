@@ -560,6 +560,18 @@ const GETTERS: &str = r#"class Node:
     def touched(self) -> bool:
         self.flag = True
         return self.flag
+
+    @property
+    def keeper(self) -> "Keeper":
+        return Keeper(self)
+
+
+class Keeper:
+    def __init__(self, node: Node) -> None:
+        self.node = node
+
+    def __call__(self) -> None:
+        self.node._kept = 1
 "#;
 
 const GETTER_READS: &str = r#"from pkg.model import Node
@@ -594,11 +606,21 @@ def f06_shadowed(node: Node, getattr) -> object:
 def f07_held(node: Node) -> object:
     held = getattr(node, "touched")  # write:flag
     return held()
+
+
+def f08_called(node: Node) -> None:
+    getattr(node, "keeper")()  # write:_kept
+
+
+def f09_held_called(node: Node) -> None:
+    held = getattr(node, "keeper", None)
+    held()  # write:_kept
 "#;
 
 /// `getattr(obj, "name")` with a constant name reads the attribute as `obj.name` does, so it
-/// runs a property getter and writes what the getter writes. A name that is no property, and a
-/// name shadowing `getattr`, run none. (Calls heki cannot resolve, of the parameter shadowing
+/// runs a property getter and writes what the getter writes. Calling the value runs what the
+/// property returns, as `obj.name()` does. A name that is no property, and a name shadowing
+/// `getattr`, run none. (Calls heki cannot resolve, of the parameter shadowing
 /// `getattr` and of the getter's value, are reported only under `unresolved = "report"`.)
 #[test]
 fn getattr_with_a_constant_name_runs_the_property_getter() {
