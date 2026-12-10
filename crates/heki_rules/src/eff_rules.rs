@@ -1512,16 +1512,10 @@ pub(crate) fn scope_entries(
 }
 
 impl BoundaryContract {
-    /// A function of the boundary's scopes, or a module body a scope names as `<module>`
-    /// (`pkg.gen:<module>`): a scope naming its module (`pkg.*`, `pkg.gen:*`) does not cover it.
+    /// A function or module body of the boundary's scopes: a scope naming a module (`pkg.gen`,
+    /// `pkg.*`) covers its body.
     fn in_scope(&self, key: &FuncKey) -> bool {
-        if key.qualname != "<module>" {
-            return names_function(&self.scopes, key) || self.passed_functions.encloses(key);
-        }
-        let fqn = key.fqn();
-        self.scopes
-            .iter()
-            .any(|p| p.whole().names_module_bodies() && p.whole().names_within(&fqn, &key.qualname))
+        names_function(&self.scopes, key) || self.passed_functions.encloses(key)
     }
 
     /// The entries the boundary judges reads by: the `read-targets` with `reads-targets`, then

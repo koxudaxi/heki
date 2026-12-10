@@ -2250,27 +2250,34 @@ impl Matchers {
     }
 
     /// The positions of the entries that can name `key` (some more than once), the others never
-    /// naming it ([`FunctionMatcher::matches`]).
-    fn candidates<'s>(&'s self, key: &'s FuncKey) -> impl Iterator<Item = usize> + 's {
-        let lasts = (qualname_spellings(&key.qualname))
-            .take(if self.by_last.is_empty() { 0 } else { 2 })
-            .filter_map(|q| self.by_last.get(q.rsplit('.').next().unwrap_or(&q)));
-        (self.by_module.get(&key.module).into_iter())
-            .chain(lasts)
-            .flatten()
+    /// naming it ([`FunctionMatcher::encloses`]): a literal entry names the function by its last
+    /// name, a function or class holding it by a name of its qualname, its module by the last
+    /// name of the module.
+    fn candidates(&self, key: &FuncKey) -> Vec<usize> {
+        let mut out: Vec<usize> = (self.by_module.get(&key.module).into_iter().flatten())
             .copied()
-            .chain(self.rest.iter().copied())
+            .collect();
+        if !self.by_last.is_empty() {
+            let module_last = key.module.rsplit('.').next().unwrap_or(&key.module);
+            let mut add = |name: &str| out.extend(self.by_last.get(name).into_iter().flatten());
+            add(module_last);
+            for qualname in qualname_spellings(&key.qualname).take(2) {
+                qualname.split('.').for_each(&mut add);
+            }
+        }
+        out.extend(&self.rest);
+        out
     }
 
-    /// Whether an entry names `key`.
+    /// Whether an entry names `key`, or a function, class, or module holding it.
     fn any(&self, key: &FuncKey) -> bool {
-        self.candidates(key).any(|i| self.list[i].matches(key))
+        (self.candidates(key).into_iter()).any(|i| self.list[i].encloses(key))
     }
 
-    /// The positions of the entries naming `key`, each once, ascending.
+    /// The positions of the entries naming `key` or what holds it, each once, ascending.
     fn naming(&self, key: &FuncKey) -> Vec<usize> {
-        let mut out: Vec<usize> = (self.candidates(key))
-            .filter(|&i| self.list[i].matches(key))
+        let mut out: Vec<usize> = (self.candidates(key).into_iter())
+            .filter(|&i| self.list[i].encloses(key))
             .collect();
         out.sort_unstable();
         out.dedup();
@@ -2709,7 +2716,8 @@ impl FunctionMatcher {
             Some((holder, last)) => (Some(DottedPattern::new(holder, context)?), last),
             None => (None, text),
         };
-        let member = if whole.module().is_none() && has_glob_syntax(last) {
+        // `pkg.*` names everything below `pkg`, not only what `pkg` holds.
+        let member = if whole.module().is_none() && has_glob_syntax(last) && last != "*" {
             Some((holder, DottedPattern::new(last, context)?))
         } else {
             None

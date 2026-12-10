@@ -110,16 +110,7 @@ fn root_names(root: &str) -> Option<Vec<String>> {
 
 impl Boundary<'_> {
     fn in_scope(&self, key: &FuncKey) -> bool {
-        let named = |entries: &[crate::mut_rules::FunctionMatcher]| {
-            if key.qualname == "<module>" {
-                let fqn = key.fqn();
-                entries.iter().any(|p| {
-                    p.whole().names_module_bodies() && p.whole().names_within(&fqn, &key.qualname)
-                })
-            } else {
-                names_function(entries, key)
-            }
-        };
+        let named = |entries: &[crate::mut_rules::FunctionMatcher]| names_function(entries, key);
         named(&self.scopes) && !named(&self.exempt_scopes)
     }
 }

@@ -2907,7 +2907,12 @@ impl NamePart {
                 glob: None,
             });
         }
-        let glob = AnyGlob::new(text).map_err(|cause| RuleConfigError::Glob {
+        // `pkg.*` names `pkg` itself too, as `pkg{,.*}` would.
+        let compiled = match text.strip_suffix(".*") {
+            Some(stem) if !stem.is_empty() => Cow::Owned(format!("{stem}{{,.*}}")),
+            _ => Cow::Borrowed(text),
+        };
+        let glob = AnyGlob::new(&compiled).map_err(|cause| RuleConfigError::Glob {
             pattern: pattern.to_owned(),
             context,
             cause,
@@ -3020,12 +3025,6 @@ impl DottedPattern {
         &self.name
     }
 
-    /// Whether the pattern's text names a module body (`<module>`: `pkg.gen:<module>`,
-    /// `pkg.*:<module>`, `pkg.gen.<module>`). A glob that only matches it (`pkg:*`) does not.
-    pub fn names_module_bodies(&self) -> bool {
-        self.name.text.contains("<module>")
-    }
-
     /// Whether the pattern names `name`, which heki knows only as a whole (an attribute, an
     /// external symbol), or one of its dotted suffixes. A pattern with a module part names
     /// project definitions only.
@@ -3070,11 +3069,17 @@ impl DottedPattern {
         self.matches_def(&class.fqn, class.qualname.as_deref().unwrap_or(&class.fqn))
     }
 
-    /// Whether the pattern names the definition ([`Self::matches_def`]) or a module, class, or
-    /// function containing it.
+    /// Whether the pattern names the definition ([`Self::matches_def`]) or the module, class, or
+    /// function containing it. A module names its own code, not that of its submodules: of a
+    /// project definition, only the prefixes at or below its module are tried.
     pub fn names_within(&self, fqn: &str, qualname: &str) -> bool {
         def_spellings(fqn, qualname).any(|(fqn, qualname)| match &self.module {
-            None => with_prefixes(&fqn).any(|n| self.name.matches_suffix(n)),
+            None => {
+                let floor = module_of(&fqn, &qualname).map_or(0, str::len);
+                with_prefixes(&fqn)
+                    .filter(|n| n.len() >= floor)
+                    .any(|n| self.name.matches_suffix(n))
+            }
             Some(module) => {
                 module_of(&fqn, &qualname).is_some_and(|m| module.is_match(m))
                     && with_prefixes(&qualname).any(|q| self.name.is_match(q))

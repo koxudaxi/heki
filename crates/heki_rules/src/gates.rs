@@ -27,7 +27,7 @@ fn stances_of(config: &HekiConfig, kind: &str) -> Vec<Stance> {
     ) -> Vec<Stance> {
         (rules.iter())
             .map(|r| Stance {
-                fails: fail(r).unwrap_or(false),
+                fails: fail(r).unwrap_or(true),
                 never_baselined: baseline(r) == Some(BaselineMode::Never),
             })
             .collect()

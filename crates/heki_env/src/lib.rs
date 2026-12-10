@@ -552,10 +552,10 @@ pub struct WriteOwnerRule {
     /// `Class`; `false` (default): it names the method of `Class` only.
     #[schemars(extend("default" = flags::INCLUDE_OVERRIDES))]
     pub include_overrides: Option<bool>,
-    /// `true`: the reports of this contract make `heki check` fail (exit code 1) whatever their
-    /// tier and severity, apart from the ones a baseline or a suppression hides; `false`
-    /// (default): they fail the run only as `lint.fail-on` says.
-    #[schemars(extend("default" = false))]
+    /// `true` (default): the reports of this contract make `heki check` fail (exit code 1)
+    /// whatever their tier and severity, apart from the ones a baseline or a suppression hides;
+    /// `false`: they fail the run only as `lint.fail-on` says.
+    #[schemars(extend("default" = true))]
     pub fail: Option<bool>,
     /// `"never"`: the findings of this contract stay out of a Ratchet baseline, as `--update-baseline`
     /// writes it and as a check reads it, and a baseline entry that holds only them is an error;
@@ -632,10 +632,10 @@ pub struct ReadOwnerRule {
     /// `Class`; `false` (default): it names the method of `Class` only.
     #[schemars(extend("default" = flags::INCLUDE_OVERRIDES))]
     pub include_overrides: Option<bool>,
-    /// `true`: the reports of this contract make `heki check` fail (exit code 1) whatever their
-    /// tier and severity, apart from the ones a baseline or a suppression hides; `false`
-    /// (default): they fail the run only as `lint.fail-on` says.
-    #[schemars(extend("default" = false))]
+    /// `true` (default): the reports of this contract make `heki check` fail (exit code 1)
+    /// whatever their tier and severity, apart from the ones a baseline or a suppression hides;
+    /// `false`: they fail the run only as `lint.fail-on` says.
+    #[schemars(extend("default" = true))]
     pub fail: Option<bool>,
     /// `"never"`: the findings of this contract stay out of a Ratchet baseline, as `--update-baseline`
     /// writes it and as a check reads it, and a baseline entry that holds only them is an error;
@@ -724,10 +724,10 @@ pub struct CallOwnerRule {
     /// `Class`; `false` (default): it names the method of `Class` only.
     #[schemars(extend("default" = flags::INCLUDE_OVERRIDES))]
     pub include_overrides: Option<bool>,
-    /// `true`: the reports of this contract make `heki check` fail (exit code 1) whatever their
-    /// tier and severity, apart from the ones a baseline or a suppression hides; `false`
-    /// (default): they fail the run only as `lint.fail-on` says.
-    #[schemars(extend("default" = false))]
+    /// `true` (default): the reports of this contract make `heki check` fail (exit code 1)
+    /// whatever their tier and severity, apart from the ones a baseline or a suppression hides;
+    /// `false`: they fail the run only as `lint.fail-on` says.
+    #[schemars(extend("default" = true))]
     pub fail: Option<bool>,
     /// `"never"`: the findings of this contract stay out of a Ratchet baseline, as `--update-baseline`
     /// writes it and as a check reads it, and a baseline entry that holds only them is an error;
@@ -801,10 +801,10 @@ pub struct ImportBoundaryRule {
     pub module_reads: Option<String>,
     /// The help of every `IMP201` report of this contract.
     pub message: Option<String>,
-    /// `true`: the reports of this contract make `heki check` fail (exit code 1) whatever their
-    /// tier and severity, apart from the ones a baseline or a suppression hides; `false`
-    /// (default): they fail the run only as `lint.fail-on` says.
-    #[schemars(extend("default" = false))]
+    /// `true` (default): the reports of this contract make `heki check` fail (exit code 1)
+    /// whatever their tier and severity, apart from the ones a baseline or a suppression hides;
+    /// `false`: they fail the run only as `lint.fail-on` says.
+    #[schemars(extend("default" = true))]
     pub fail: Option<bool>,
     /// `"never"`: the findings of this contract stay out of a Ratchet baseline, as `--update-baseline`
     /// writes it and as a check reads it, and a baseline entry that holds only them is an error;
@@ -1029,10 +1029,10 @@ pub struct EffectBoundaryRule {
     pub include_overrides: Option<bool>,
     /// The help of every `EFF201` report of this contract.
     pub message: Option<String>,
-    /// `true`: the reports of this contract make `heki check` fail (exit code 1) whatever their
-    /// tier and severity, apart from the ones a baseline or a suppression hides; `false`
-    /// (default): they fail the run only as `lint.fail-on` says.
-    #[schemars(extend("default" = false))]
+    /// `true` (default): the reports of this contract make `heki check` fail (exit code 1)
+    /// whatever their tier and severity, apart from the ones a baseline or a suppression hides;
+    /// `false`: they fail the run only as `lint.fail-on` says.
+    #[schemars(extend("default" = true))]
     pub fail: Option<bool>,
     /// `"never"`: the findings of this contract stay out of a Ratchet baseline, as `--update-baseline`
     /// writes it and as a check reads it, and a baseline entry that holds only them is an error;
@@ -1084,10 +1084,10 @@ pub struct PathBoundaryRule {
     pub unresolved: Option<String>,
     /// The help of every `EFF202` report of this contract.
     pub message: Option<String>,
-    /// `true`: the reports of this contract make `heki check` fail (exit code 1) whatever their
-    /// tier and severity, apart from the ones a baseline or a suppression hides; `false`
-    /// (default): they fail the run only as `lint.fail-on` says.
-    #[schemars(extend("default" = false))]
+    /// `true` (default): the reports of this contract make `heki check` fail (exit code 1)
+    /// whatever their tier and severity, apart from the ones a baseline or a suppression hides;
+    /// `false`: they fail the run only as `lint.fail-on` says.
+    #[schemars(extend("default" = true))]
     pub fail: Option<bool>,
     /// `"never"`: the findings of this contract stay out of a Ratchet baseline, as `--update-baseline`
     /// writes it and as a check reads it, and a baseline entry that holds only them is an error;
@@ -1111,10 +1111,10 @@ pub struct ReadOnlyReturnRule {
     pub name: String,
     pub producers: Vec<String>,
     pub deep: bool,
-    /// `true`: the reports of this contract make `heki check` fail (exit code 1) whatever their
-    /// tier and severity, apart from the ones a baseline or a suppression hides; `false`
-    /// (default): they fail the run only as `lint.fail-on` says.
-    #[schemars(extend("default" = false))]
+    /// `true` (default): the reports of this contract make `heki check` fail (exit code 1)
+    /// whatever their tier and severity, apart from the ones a baseline or a suppression hides;
+    /// `false`: they fail the run only as `lint.fail-on` says.
+    #[schemars(extend("default" = true))]
     pub fail: Option<bool>,
     /// `"never"`: the findings of this contract stay out of a Ratchet baseline, as `--update-baseline`
     /// writes it and as a check reads it, and a baseline entry that holds only them is an error;
@@ -1151,10 +1151,10 @@ pub struct InvalidationRule {
     pub include_overrides: Option<bool>,
     /// The help of every `MUT208` report of this contract.
     pub message: Option<String>,
-    /// `true`: the reports of this contract make `heki check` fail (exit code 1) whatever their
-    /// tier and severity, apart from the ones a baseline or a suppression hides; `false`
-    /// (default): they fail the run only as `lint.fail-on` says.
-    #[schemars(extend("default" = false))]
+    /// `true` (default): the reports of this contract make `heki check` fail (exit code 1)
+    /// whatever their tier and severity, apart from the ones a baseline or a suppression hides;
+    /// `false`: they fail the run only as `lint.fail-on` says.
+    #[schemars(extend("default" = true))]
     pub fail: Option<bool>,
     /// `"never"`: the findings of this contract stay out of a Ratchet baseline, as `--update-baseline`
     /// writes it and as a check reads it, and a baseline entry that holds only them is an error;
