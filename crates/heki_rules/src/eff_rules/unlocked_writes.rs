@@ -461,6 +461,13 @@ impl GuardedView {
         threads || (f.threaded() && g.off == Off::Main) || (f.off == Off::Main && g.threaded())
     }
 
+    /// Whether two writes changing in place the object `state` holds (`both_change`) can meet
+    /// on it from two instances: unless the instance makes it ([`Holds::Own`]), the class or the
+    /// code that handed it in can share it.
+    fn instances_share(&self, state: &StateKey, both_change: bool) -> bool {
+        both_change && self.holds.get(state).copied().unwrap_or(Holds::Handed) != Holds::Own
+    }
+
     /// Whether the entry has at most one live thread writing `state`: in the process for any
     /// state, or for each object for an attribute, under the premise that threads started for
     /// two objects write two instances; for each instance of a `threading.Thread` subclass, for
@@ -1205,8 +1212,10 @@ pub(super) fn run(
         // one's; and not on a thread only this function starts, after this write.
         let writes: Vec<(StateWrite, Vec<(&StateKey, &Guard)>)> = (writes.into_iter())
             .filter_map(|(w, guards)| {
+                let both_change =
+                    |g: &Guard| w.kind == WriteKind::Changes && g.kind == WriteKind::Changes;
                 let on_thread = |(state, g): &(&StateKey, &Guard)| {
-                    let both_change = w.kind == WriteKind::Changes && g.kind == WriteKind::Changes;
+                    let both_change = both_change(g);
                     g.writer != key
                         && view.overlap(
                             cx.decls,
@@ -1225,7 +1234,8 @@ pub(super) fn run(
                 let guards: Vec<_> = (guards.into_iter())
                     .filter(|g| {
                         on_thread(g)
-                            && one_instance_runs_both(cx, (&key, &w.state), (&g.1.writer, g.0))
+                            && (view.instances_share(g.0, both_change(g.1))
+                                || one_instance_runs_both(cx, (&key, &w.state), (&g.1.writer, g.0)))
                             && !before_start(g)
                     })
                     .collect();
