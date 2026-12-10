@@ -44,9 +44,13 @@ pub fn sqlite_opens(name: &str, uri: bool) -> SqliteOpens {
 
 /// Whether a part of a name built from parts (a directory and a file name, a URI and its
 /// query) names a file by itself: read as the whole name and as a URI path (`file:` and the
-/// part), so that no in-memory form or query it carries makes the whole name open no file.
+/// part), so that no in-memory form or query it carries makes the whole name open no file. A
+/// part holding `?` starts a URI query that the parts after it fill (`"file:x.db?"` and
+/// `"mode=memory"`), so it names none. A name built only from parts that name files holds no
+/// query, and opens a file whether or not `file:` names are read as URIs.
 pub fn part_names_file(text: &str) -> bool {
-    sqlite_opens(text, false) == SqliteOpens::Disk
+    !text.contains('?')
+        && sqlite_opens(text, false) == SqliteOpens::Disk
         && sqlite_opens(&format!("file:{text}"), true) == SqliteOpens::Disk
 }
 
@@ -270,6 +274,24 @@ mod tests {
             ("file:x%00y.db", true, Disk),
         ] {
             assert_eq!(sqlite_opens(name, uri), opens, "{name:?} uri={uri}");
+        }
+    }
+
+    /// Each part with whether it names a file by itself.
+    #[test]
+    fn parts_that_name_files() {
+        for (part, names) in [
+            ("app.db", true),
+            ("data/", true),
+            ("file:", false),
+            ("mode=memory", true),
+            ("file:x.db?", false),
+            ("x.db?mode=ro", false),
+            (":memory:", false),
+            ("file::memory:", false),
+            ("", false),
+        ] {
+            assert_eq!(part_names_file(part), names, "{part}");
         }
     }
 }
