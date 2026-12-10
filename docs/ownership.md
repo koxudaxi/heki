@@ -119,7 +119,7 @@ message = "call order_changed() after changing Order.items"
 
 ```console
 $ heki check
-app/cart.py:11:5: MUT208 (write-without-invalidation) [warning, heuristic] `remove` writes `app.models.Order.items` (in place) and returns on some path without calling an invalidator of `order-total`
+app/cart.py:11:5: MUT208 (write-without-invalidation) [error, heuristic] `remove` writes `app.models.Order.items` (in place) and returns on some path without calling an invalidator of `order-total`
    |
 11 |     order.items.remove(name)
    |     ^
@@ -127,7 +127,8 @@ app/cart.py:11:5: MUT208 (write-without-invalidation) [warning, heuristic] `remo
 ...
 ```
 
-Without `fail = true` this report is a warning and the run exits with code 0.
+The table sets no `fail`, so the report fails the run (`fail = true` is the default). With
+`fail = false` it is a warning and the run exits with code 0.
 
 ### Which contract do I need?
 

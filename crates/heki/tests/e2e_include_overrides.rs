@@ -340,6 +340,32 @@ fn an_entry_ending_in_nested_scopes_covers_those_of_the_overrides() {
     );
 }
 
+/// The name of a method names the scopes nested in it, in its overrides too, whatever the
+/// attribution.
+#[test]
+fn a_method_name_covers_the_nested_scopes_of_its_overrides() {
+    let files = [
+        ("pkg/store.py", STORE),
+        ("pkg/hooks.py", HOOKS),
+        ("pkg/more_hooks.py", MORE_HOOKS),
+    ];
+    for attribution in ["", "attribution = \"lexical\"\n"] {
+        let config = HOOK
+            .replace("pkg.hooks:Base.hook{,.*}", "pkg.hooks.Base.hook")
+            .replace("pkg.store:Store.op", "pkg.store.Store.op")
+            .replace("KEY", &format!("include-overrides = true\n{attribution}"));
+        let found = reported(&files, &config);
+        let callers: Vec<&str> = (found.iter())
+            .map(|r| r.split('`').nth(1).unwrap_or_default())
+            .collect();
+        assert_eq!(
+            callers,
+            ["Base.helper", "Unrelated.hook", "Plain.other"],
+            "{found:#?}"
+        );
+    }
+}
+
 const VIEW: &str = r#"import time
 
 
@@ -491,6 +517,24 @@ invalidators = ["Index.refresh"]
 exempt-writers = ["Builder.build"]
 KEY
 "#;
+
+/// A module in `exempt-writers` names its own code, as `module:*` did: only the writer in
+/// another module is reported.
+#[test]
+fn a_module_in_exempt_writers_exempts_its_functions() {
+    let files = [("pkg/nodes.py", NODES), ("pkg/more_nodes.py", MORE_NODES)];
+    for entry in ["pkg.more_nodes", "pkg.more_nodes:*"] {
+        let config = (INVALIDATION.replace("KEY", ""))
+            .replace("[\"Builder.build\"]", &format!("[\"{entry}\"]"));
+        assert_eq!(
+            reported(&files, &config),
+            [
+                "pkg/nodes.py:13:9: MUT208 `Builder.build` writes `Node.kids` (in place) and returns on some path without calling an invalidator of `index`"
+            ],
+            "{entry}"
+        );
+    }
+}
 
 #[test]
 fn invalidators_and_exempt_writers_name_the_overrides() {

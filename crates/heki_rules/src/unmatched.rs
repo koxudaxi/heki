@@ -2366,6 +2366,7 @@ pub fn old_forms(config: &HekiConfig) -> Vec<OldForm> {
                     key.shape,
                     Shape::Module | Shape::ModulePair | Shape::Package
                 );
+            // `invalidators` names the functions a writer calls, not code.
             let code = matches!(
                 key.shape,
                 Shape::Definition(
@@ -2374,7 +2375,7 @@ pub fn old_forms(config: &HekiConfig) -> Vec<OldForm> {
                         | Definition::Exempt
                         | Definition::Marked(_)
                 )
-            );
+            ) && key.context != "invalidation.invalidators";
             let dotted =
                 |e: &str| dotted_form(e, code).filter(|_| !names_in_module || !e.contains(':'));
             let Some(instead) = table.is_none().then(|| dotted(entry)).flatten() else {

@@ -2876,13 +2876,21 @@ impl FunctionMatcher {
     }
 
     /// Whether the entry of a list of code names `key` ([`Self::matches`]), a function `key` is
-    /// nested in (`outer` of `outer.<locals>.inner`), or, without a module part, the module
+    /// nested in (`outer` of `outer.<locals>.inner`, an override or a table's method included),
+    /// or, without a module part, the module
     /// whose own code `key` is. A class names its body, not its methods: a method is not nested
     /// in the class's scope.
     pub(crate) fn names_code(&self, key: &FuncKey) -> bool {
         self.matches(key)
-            || (key.qualname.match_indices(".<locals>"))
-                .any(|(i, _)| self.names_parts(Some(&key.module), &key.qualname[..i]))
+            || (key.qualname.match_indices(".<locals>")).any(|(i, _)| {
+                let outer = &key.qualname[..i];
+                self.names_parts(Some(&key.module), outer)
+                    || (self.method.is_some() || self.table.is_some())
+                        && self.matches(&FuncKey {
+                            module: key.module.clone(),
+                            qualname: outer.to_owned(),
+                        })
+            })
             || (self.whole.module().is_none() && self.table.is_none() && self.outside.is_none())
                 && self.whole.name().matches_suffix(&key.module)
     }

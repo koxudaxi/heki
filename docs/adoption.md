@@ -161,7 +161,7 @@ name = "order-store"
 targets = ["app.models.Order.items"]
 allowed-writers = ["app.store.*"]
 message = "change Order.items through app.store"
-fail = true   # contract reports are heuristic: this makes them fail the run
+fail = true   # the default: the contract's reports fail the run
 
 [[effect-boundaries]]
 name = "pure-domain"
@@ -239,8 +239,8 @@ $ uvx heki==0.28.0 check --update-baseline   # record the calls that exist today
   inside another is reported too. By default the targets of one contract may call each other.
 - The `message` is the help of every report. Name the replacement, so that the agent writes it
   instead.
-- `fail = true` makes a new call fail the run. Contract reports are heuristic and do not fail it
-  otherwise.
+- `fail = true`, the default, makes a new call fail the run. `fail = false` would keep the
+  contract advisory.
 - The baseline records each function that calls a target today. A baseline refuses new findings
   once it exists, so delete the one `heki init` wrote, if any, before you record it again. A new
   call fails `heki check`, also one more call in a function the baseline holds. Removing an old
@@ -712,9 +712,8 @@ that touch them only: a stale entry elsewhere is left to a run over the whole pr
 A run fails (exit code 1) on an exact report of an `error` rule: a bug that can be critical, such
 as a call that blocks the event loop (`EFF101`). Warnings (slower code, or a bug that is rarely
 harmful) and heuristic reports, which can be wrong about the code, are reported without failing
-it by default: a contract report, heuristic today, is one of them, unless `lint.severity` or a failing
-configuration makes it an `error`.
-`fail = true` on a contract table makes the reports of that contract fail the run, and
+it by default, unless `lint.severity` or a failing configuration makes them an `error`.
+A contract table makes the reports of its contract fail the run unless it sets `fail = false`, and
 `fail-on = "warning"` in `[tool.heki.lint]` (or `--fail-on warning`) makes every one of them fail it. A
 code base with errors today records them in a [Ratchet baseline](#ratchet-baselines) first, so
 that the job fails only on new ones. [`heki recommend`](recommend.md) says how many reports fail

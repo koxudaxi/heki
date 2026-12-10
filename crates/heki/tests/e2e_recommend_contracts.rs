@@ -1306,6 +1306,24 @@ fn a_package_holding_a_test_module_names_its_other_modules_one_by_one() {
     assert_eq!(report["rejected_contracts"], json!([]), "{report:#}");
 }
 
+/// A module whose body blocks as it is imported keeps its functions inside a wall against
+/// blocking calls: the wall names them, and leaves the body out.
+#[test]
+fn a_module_body_that_blocks_leaves_the_wall_by_its_functions() {
+    let p = layers("recommend_contract_boundary_blocking_body");
+    p.write(
+        "lib/a.py",
+        "import time\n\ntime.sleep(1)\n\n\ndef one() -> int:\n    return 1\n\n\n\
+         def two() -> int:\n    return 2\n",
+    );
+    let report = recommend_json(&p, &[]);
+    assert_eq!(
+        scopes_of(&report, "lib"),
+        ["lib", "lib.a.one", "lib.a.two", "lib.b"]
+    );
+    assert_eq!(report["rejected_contracts"], json!([]), "{report:#}");
+}
+
 #[test]
 fn only_a_test_file_is_test_code_not_a_module_defining_a_test_function() {
     let p = layers("recommend_contract_test_functions");

@@ -254,9 +254,8 @@ functions that do the same to the help (`allowed_examples`), and the reason lets
 fix the design intends. Leave advice on tests out of it, since an agent follows a report's help
 word for word.
 
-Contract reports are heuristic, so a run does not fail on them by default. Set `fail = true` on
-each contract table, so that `heki check` exits with 1 on a crossed wall and every other warning
-stays advisory. A warning leaves the exit code at 0, so the check at the end does not hand it to
+A contract table fails the run unless it sets `fail = false`, so `heki check` exits with 1 on a
+crossed wall and every other warning stays advisory. A warning leaves the exit code at 0, so the check at the end does not hand it to
 the agent: name the rules whose warnings the agent should fix in `lint.fail` (for example
 `fail = ["EFF103"]` under `[lint]`), which makes their reports errors, heuristic ones included.
 
@@ -489,7 +488,7 @@ against them. Replace `app` with your package.
     targets = ["app.models.Order.items"]
     allowed-writers = ["app.store.*"]
     message = "change Order.items through app.store"
-    fail = true   # contract reports are heuristic: this lets them fail the run
+    fail = true   # the default: the contract's reports fail the run
     ```
 
 3. Record today's findings, the old crossings of the walls and the suppression comments there

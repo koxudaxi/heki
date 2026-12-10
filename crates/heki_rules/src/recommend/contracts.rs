@@ -1562,9 +1562,15 @@ fn is_module_body(function: &FuncKey) -> bool {
 }
 
 /// Whether the body of module `m` reaches no read of the environment as the module is imported:
-/// a wall against reading it holds the body too ([`body_patterns`]).
+/// a wall against reading it holds the body too ([`scope_patterns`]).
 fn body_reads_no_environment(m: &&ModuleUse<'_>) -> bool {
     !m.environment.iter().any(|f| is_module_body(f))
+}
+
+/// Whether the body of module `m` reaches no blocking call as the module is imported: a wall
+/// against blocking calls holds the body too ([`scope_patterns`]).
+fn body_reaches_no_blocking_call(m: &&ModuleUse<'_>) -> bool {
+    !m.body_blocking
 }
 
 impl<'a> Walls<'a> {
@@ -1696,8 +1702,10 @@ impl<'a> Walls<'a> {
             .zip(callers)
             .map(|((scope, members), callers)| {
                 let holding = holding_tests.contains(scope);
-                let bodies = (wall == Wall::Environment)
-                    .then_some(body_reads_no_environment as fn(&&ModuleUse<'_>) -> bool);
+                let bodies: fn(&&ModuleUse<'_>) -> bool = match wall {
+                    Wall::Environment => body_reads_no_environment,
+                    Wall::Blocking => body_reaches_no_blocking_call,
+                };
                 let patterns = scope_patterns(scope, &members, holding, bodies);
                 let functions = defined_functions(&members);
                 Candidate {
@@ -1893,16 +1901,17 @@ fn attribute_reports<'d>(
 /// The `scopes` of a boundary around `members`, the modules at or below `scope`: `scope.*`, the
 /// package with every module below it and their bodies, also those added later, or, when test
 /// code lives below the package, the package and each member by its name, which names its own
-/// code and not its submodules. `bodies`: the wall leaves out the module bodies that do what it
-/// forbids (a body reading the environment), and a member whose body does is named by the
-/// functions and classes it defines, each of which names the code nested in it.
+/// code and not its submodules. `bodies` says whether a member's body keeps the wall: a body that
+/// does what the wall forbids (reads the environment, or blocks as the module is imported) is
+/// left out, and its member is named by the functions and classes it defines, each of which
+/// names the code nested in it.
 fn scope_patterns(
     scope: &str,
     members: &[&ModuleUse<'_>],
     holding_tests: bool,
-    bodies: Option<fn(&&ModuleUse<'_>) -> bool>,
+    bodies: fn(&&ModuleUse<'_>) -> bool,
 ) -> Vec<String> {
-    let clean = |m: &&ModuleUse<'_>| bodies.is_none_or(|clean| clean(m));
+    let clean = bodies;
     let below = members.iter().any(|m| m.module != scope);
     if !holding_tests && members.iter().all(clean) {
         return vec![if below {

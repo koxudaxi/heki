@@ -58,9 +58,19 @@ impl InvalidationNames {
     }
 
     /// Whether `exempt-writers` names the function as written (`fqn`, and `qualname` for a
-    /// project function).
+    /// project function), as a list of code names it: by a function or module holding it too
+    /// ([`FunctionMatcher::names_code`]).
     pub(crate) fn names_exempt_writer(&self, fqn: &str, qualname: &str) -> bool {
-        names(&self.exempt_writers, fqn, qualname)
+        let Some(module) =
+            crate::module_of(fqn, qualname).filter(|_| !self.exempt_writers.is_empty())
+        else {
+            return names(&self.exempt_writers, fqn, qualname);
+        };
+        let key = FuncKey {
+            module: module.to_owned(),
+            qualname: qualname.to_owned(),
+        };
+        self.exempt_writers.iter().any(|p| p.names_code(&key))
     }
 
     /// Whether `invalidators` names the project function `key`, as written or as an override

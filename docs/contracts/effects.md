@@ -251,8 +251,8 @@ injected) is not reported. One report per scope function names the first call it
 counts every one, with the verb of that call:
 
 ```text
-pkg/core.py:8:12: EFF201 (effect-boundary-violation) [warning, heuristic] `total` reads the clock (calls `time.perf_counter` via `pkg.core.elapsed`), which effect boundary `pure-core` forbids
-pkg/core.py:16:15: EFF201 (effect-boundary-violation) [warning, heuristic] `label` draws a random value (calls `uuid.uuid4`), which effect boundary `pure-core` forbids
+pkg/core.py:8:12: EFF201 (effect-boundary-violation) [error, heuristic] `total` reads the clock (calls `time.perf_counter` via `pkg.core.elapsed`), which effect boundary `pure-core` forbids
+pkg/core.py:16:15: EFF201 (effect-boundary-violation) [error, heuristic] `label` draws a random value (calls `uuid.uuid4`), which effect boundary `pure-core` forbids
 ```
 
 The baseline target of the report is the token, `pure-core:nondeterminism`, so an entry does not
