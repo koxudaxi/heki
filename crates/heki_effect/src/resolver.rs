@@ -10274,6 +10274,17 @@ impl ProjectDecls {
         first
     }
 
+    /// Whether heki knows that `base`, a class outside the project along the MRO of a project
+    /// class, declares `name` ([`library_declares`]): a `super()` call reaching `base` runs that
+    /// definition, not a project one after it (`super().clear()` in `Mixin` of
+    /// `Child(Mixin, dict, Base)` runs `dict.clear`). A member `object` declares is not taken for
+    /// one: `object` comes last along every MRO, while the stubs find it along the base's own.
+    pub fn external_declares(&self, base: &str, name: &str, kb: &EffectiveEcosystemKb) -> bool {
+        !is_unknown_base(base)
+            && library_declares(kb, base, name)
+            && !library_declares(kb, "builtins.object", name)
+    }
+
     /// Where a project class with the MRO `mro` takes `name` from, past the class itself with
     /// `skip_self`, when no project class of the MRO defines it: the first base outside the
     /// project that heki knows defines it ([`external_defines`]), else a base heki knows
@@ -17765,7 +17776,10 @@ impl<'a> TypeCtx<'a> {
     /// The bound method the variable `var` of the function of `shape` holds, through copies
     /// (`types` the inferred values, `val` what each variable holds where it is read): its one
     /// binding is an attribute load that runs no property getter (`m = obj.method`) or
-    /// `getattr(obj, "method"[, default])` with a constant name. A variable bound on several
+    /// `getattr(obj, "method"[, default])` with a constant name. The value of a getter an
+    /// attribute load runs is typed (`m = obj.prop`, then `m()` calls what the property returns),
+    /// the value `getattr` gives there is not: its call is the call of the name on the object,
+    /// which runs what the property returns, as `obj.prop()` does. A variable bound on several
     /// paths has a phi as its binding and holds none. A namespace (`ns = vars(obj)`) is no
     /// callable: calling it raises `TypeError`.
     pub fn held_method<'v>(
@@ -17777,7 +17791,8 @@ impl<'a> TypeCtx<'a> {
     ) -> Option<HeldMethod> {
         let kind = &shape.inst(shape.copy_root(var))?.kind;
         let read = self.attr_read_of(kind, &|v| shape.inst(v), types, val)?;
-        let getter = self.resolve_attr_load(val(read.obj), &read.attr).is_some();
+        let getter =
+            !read.by_getattr && self.resolve_attr_load(val(read.obj), &read.attr).is_some();
         (!getter).then_some(HeldMethod {
             recv: read.obj,
             name: read.attr,
