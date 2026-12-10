@@ -409,6 +409,82 @@ fn a_name_the_package_binds_nowhere_closes_no_cycle_through_it() {
     assert_eq!(reports(&p, &[]), ["ext/a.py:1 <module> [ext, ext.a]"]);
 }
 
+/// A name the package binds only through star imports of modules whose own binding of it is
+/// the import of the compiled submodule is that submodule, whether or not an `__all__` heki
+/// cannot read lists it: importing the submodule binds it on the package. `from . import
+/// _speedups` reads nothing of the package. A module star-imported that binds the name to
+/// another object makes the import read the package while it loads.
+#[test]
+fn a_star_import_of_the_submodule_import_closes_no_cycle_through_it() {
+    let unread_all = "_names = [\"helper\"]\n__all__ = _names + []\n";
+    let imports_it = format!("from . import _speedups\n\n{unread_all}");
+    let p = project(
+        "import_cycles_star_extension",
+        &[
+            ("ext/__init__.py", "from .b import *\n"),
+            ("ext/b.py", &imports_it),
+        ],
+    );
+    assert_eq!(reports(&p, &[]), Vec::<String>::new());
+    p.write(
+        "ext/b.py",
+        "from . import _speedups\n\n__all__ = [\"helper\", \"_speedups\"]\n",
+    );
+    assert_eq!(reports(&p, &[]), Vec::<String>::new());
+    p.write("ext/b.py", "from . import speedups\n");
+    p.write("ext/a.py", "from . import speedups\n");
+    p.write("ext/__init__.py", "from .a import *\nfrom .b import *\n");
+    assert_eq!(reports(&p, &[]), Vec::<String>::new());
+    // One module lists the name and another may: both bind the submodule.
+    p.write("ext/a.py", &imports_it);
+    p.write(
+        "ext/b.py",
+        "from . import _speedups\n\n__all__ = [\"_speedups\"]\n",
+    );
+    assert_eq!(reports(&p, &[]), Vec::<String>::new());
+    // Through a module that star-imports the one whose `__all__` heki cannot read.
+    p.write("ext/__init__.py", "from .b import *\n");
+    p.write("ext/b.py", "from .a import *\n");
+    p.write(
+        "ext/a.py",
+        &format!("from . import speedups\n\n{unread_all}"),
+    );
+    assert_eq!(reports(&p, &[]), Vec::<String>::new());
+    p.write(
+        "ext/__init__.py",
+        "from .a import VALUE\nfrom .b import *\n",
+    );
+    p.write("ext/a.py", "from . import _speedups\n\nVALUE = 1\n");
+    p.write("ext/b.py", &imports_it);
+    assert_eq!(reports(&p, &[]), Vec::<String>::new());
+    p.write("ext/b.py", &format!("_speedups = None\n{unread_all}"));
+    assert_eq!(reports(&p, &[]), ["ext/a.py:1 <module> [ext, ext.a]"]);
+    // Another module star-imported that lists the name it binds to another object.
+    p.write("ext/__init__.py", "from .a import *\nfrom .b import *\n");
+    p.write("ext/a.py", &imports_it);
+    p.write("ext/b.py", "_speedups = None\n__all__ = [\"_speedups\"]\n");
+    assert_eq!(reports(&p, &[]), ["ext/a.py:1 <module> [ext, ext.a]"]);
+    // A module outside the project star-imported may bind any name.
+    p.write(
+        "ext/__init__.py",
+        "from os.path import *\nfrom .b import *\n",
+    );
+    p.write("ext/b.py", &imports_it);
+    assert_eq!(reports(&p, &[]), ["ext/b.py:1 <module> [ext, ext.b]"]);
+    // A module listing the name its own star import may leave unbound holds it or the
+    // submodule of its own name.
+    p.write("ext/__init__.py", "from .b import *\n");
+    p.write("ext/b.py", "from .a import *\n\n__all__ = [\"speedups\"]\n");
+    p.write(
+        "ext/a.py",
+        &format!("from . import speedups\n\n{unread_all}"),
+    );
+    assert_eq!(
+        reports(&p, &[]),
+        ["ext/a.py:1 <module> [ext, ext.a, ext.b]"]
+    );
+}
+
 /// `cycle-edges` takes the timing classes by name.
 #[test]
 fn an_unknown_timing_class_is_a_configuration_error() {

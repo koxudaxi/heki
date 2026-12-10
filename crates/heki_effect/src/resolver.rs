@@ -4891,6 +4891,13 @@ pub enum FromImport {
     Open,
 }
 
+/// The rest of `target` past the module `package.name`, `""` for the module itself.
+fn past_module<'t>(target: &'t str, package: &str, name: &str) -> Option<&'t str> {
+    (target.strip_prefix(package))
+        .and_then(|t| t.strip_prefix('.'))
+        .and_then(|t| t.strip_prefix(name))
+}
+
 /// What the star imports of a module bind a name to that the module binds no other way
 /// ([`ProjectDecls::star_binding`]).
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -4902,6 +4909,10 @@ pub(crate) enum StarBinding {
     /// (`pkg.utils._utils.fetch`), and every other star import binding it binds the same
     /// object: the name read on `origin`, the module whose own statement binds it.
     Bound { target: String, origin: String },
+    /// A star import binds it to `target` through an `__all__` heki cannot read, which may list
+    /// the name or not, and no star import binds it to another object: it holds the object of
+    /// `origin` or stays unbound.
+    BoundOrUnbound { target: String, origin: String },
     /// It may hold an object heki cannot name: a star import binds it through a module heki
     /// could not read or an `__all__` heki cannot read; or star imports bind it to different
     /// objects (`try: from ._speedups import *` with a fallback), which one of a module outside
@@ -5000,6 +5011,8 @@ enum StarSource {
     /// It binds the name ([`StarBinding::Bound`]), or binds it to an object heki cannot name
     /// (`None`).
     Binds(Option<(String, String)>),
+    /// It binds the name or leaves it ([`StarBinding::BoundOrUnbound`]).
+    MayBind(String, String),
 }
 
 /// Whether a module's namespace holds a name once its body has run, as its own statements and
@@ -5009,6 +5022,8 @@ enum Holds {
     No,
     /// The name read on the module whose own statement binds it.
     Yes(String),
+    /// That name or none ([`StarBinding::BoundOrUnbound`]).
+    YesOrNo(String),
     /// Through a star import heki cannot follow ([`StarBinding::Open`]).
     Maybe,
 }
@@ -5848,7 +5863,7 @@ impl ProjectDecls {
         }
         match self.late_star_binding(m, name) {
             StarBinding::Unbound => Rebinding::None,
-            StarBinding::Open => Rebinding::Unknown,
+            StarBinding::BoundOrUnbound { .. } | StarBinding::Open => Rebinding::Unknown,
             // A star import binding the name to the definition itself (a module importing it
             // from here) leaves it.
             StarBinding::Bound { target, .. } => match self.object_named(&target, asker) {
@@ -6459,7 +6474,9 @@ impl ProjectDecls {
     /// import whose object is read through the submodule (`from .parse import parse`, `parse =
     /// parse.parse` after `from . import parse`, `from .parse import *`) is bound after the
     /// submodule was loaded, for good; any other binding holds only until something first
-    /// imports the submodule.
+    /// imports the submodule. A star import of a module whose own binding is an import of the
+    /// submodule leaves the submodule too, also when an `__all__` heki cannot read may leave
+    /// the name unbound.
     pub fn from_import(&self, package: &str, name: &str) -> FromImport {
         let Some(decls) = self.module(package) else {
             return FromImport::Submodule;
@@ -6483,21 +6500,21 @@ impl ProjectDecls {
             None if decls.binds(name) => return FromImport::Open,
             None => match self.star_binding(decls, name) {
                 StarBinding::Unbound => None,
+                StarBinding::Bound { origin, .. } | StarBinding::BoundOrUnbound { origin, .. }
+                    if past_module(&origin, package, name) == Some("") =>
+                {
+                    return FromImport::Submodule;
+                }
                 StarBinding::Bound { target, .. } => {
                     star = target;
                     Some(star.as_str())
                 }
-                StarBinding::Open => return FromImport::Open,
+                StarBinding::BoundOrUnbound { .. } | StarBinding::Open => {
+                    return FromImport::Open;
+                }
             },
         };
-        // The name of the object bound past the submodule's: `""` for the submodule itself.
-        let past_submodule = bound.map(|target| {
-            target
-                .strip_prefix(package)
-                .and_then(|t| t.strip_prefix('.'))
-                .and_then(|t| t.strip_prefix(name))
-        });
-        match past_submodule {
+        match bound.map(|target| past_module(target, package, name)) {
             Some(Some("")) => FromImport::Submodule,
             Some(Some(rest)) if rest.starts_with('.') => FromImport::Attribute,
             Some(_) => FromImport::Open,
@@ -6571,7 +6588,9 @@ impl ProjectDecls {
     ) -> StarBinding {
         let sources = m.star_imports.as_deref().unwrap_or_default();
         match self.sources_bind(sources, name, held, depth) {
-            (StarBinding::Bound { .. }, true) => StarBinding::Open,
+            (StarBinding::Bound { .. } | StarBinding::BoundOrUnbound { .. }, true) => {
+                StarBinding::Open
+            }
             (binding, _) => binding,
         }
     }
@@ -6589,17 +6608,33 @@ impl ProjectDecls {
         let mut outside = false;
         let mut binding = StarBinding::Unbound;
         for source in sources {
-            match self.star_import_binds(source, name, held, depth + 1) {
-                StarSource::Nothing => {}
-                StarSource::Anything => outside = true,
-                StarSource::Binds(Some((target, origin))) => match &binding {
-                    StarBinding::Unbound => binding = StarBinding::Bound { target, origin },
-                    // Whichever ran last, the name holds the object of `origin`.
-                    StarBinding::Bound { origin: kept, .. } if *kept == origin => {}
-                    _ => return (StarBinding::Open, outside),
-                },
-                StarSource::Binds(None) => return (StarBinding::Open, outside),
-            }
+            let (target, origin, always) =
+                match self.star_import_binds(source, name, held, depth + 1) {
+                    StarSource::Nothing => continue,
+                    StarSource::Anything => {
+                        outside = true;
+                        continue;
+                    }
+                    StarSource::Binds(Some((target, origin))) => (target, origin, true),
+                    StarSource::MayBind(target, origin) => (target, origin, false),
+                    StarSource::Binds(None) => return (StarBinding::Open, outside),
+                };
+            binding = match binding {
+                StarBinding::Unbound if always => StarBinding::Bound { target, origin },
+                StarBinding::Unbound => StarBinding::BoundOrUnbound { target, origin },
+                StarBinding::Bound { origin: kept, .. }
+                | StarBinding::BoundOrUnbound { origin: kept, .. }
+                    if kept != origin =>
+                {
+                    return (StarBinding::Open, outside);
+                }
+                // Whichever ran last, the name holds the object of `origin`, and it stays
+                // unbound only when no star import binds it for certain.
+                StarBinding::BoundOrUnbound { .. } if always => {
+                    StarBinding::Bound { target, origin }
+                }
+                kept => kept,
+            };
         }
         (binding, outside)
     }
@@ -6623,10 +6658,14 @@ impl ProjectDecls {
         let listed = match s.exports.as_deref() {
             Some(names) if names.iter().any(|n| n == name) => true,
             Some(_) => return StarSource::Nothing,
+            // An `__all__` heki cannot read may list the name or not.
             None if s.binds("__all__") => {
                 return match self.module_holds(s, name, held, depth) {
                     Holds::No => StarSource::Nothing,
-                    Holds::Yes(_) | Holds::Maybe => StarSource::Binds(None),
+                    Holds::Yes(origin) | Holds::YesOrNo(origin) => {
+                        StarSource::MayBind(read_there(), origin)
+                    }
+                    Holds::Maybe => StarSource::Binds(None),
                 };
             }
             None if name.starts_with('_') => return StarSource::Nothing,
@@ -6637,7 +6676,9 @@ impl ProjectDecls {
             // A listed name the module does not bind is the submodule the import loads.
             Holds::No if listed => StarSource::Binds(Some((read_there(), read_there()))),
             Holds::No => StarSource::Nothing,
-            Holds::Maybe => StarSource::Binds(None),
+            Holds::YesOrNo(origin) if !listed => StarSource::MayBind(read_there(), origin),
+            // A listed name the module may leave unbound is its object or the submodule.
+            Holds::YesOrNo(_) | Holds::Maybe => StarSource::Binds(None),
         }
     }
 
@@ -6668,6 +6709,7 @@ impl ProjectDecls {
         let holds = match self.stars_bind(s, name, held, depth) {
             StarBinding::Unbound => Holds::No,
             StarBinding::Bound { origin, .. } => Holds::Yes(origin),
+            StarBinding::BoundOrUnbound { origin, .. } => Holds::YesOrNo(origin),
             StarBinding::Open => Holds::Maybe,
         };
         held.insert(s.module_name.clone(), holds.clone());
@@ -6774,7 +6816,9 @@ impl ProjectDecls {
                                 bound_elsewhere = target;
                                 &bound_elsewhere
                             }
-                            StarBinding::Open if values => return None,
+                            StarBinding::BoundOrUnbound { .. } | StarBinding::Open if values => {
+                                return None;
+                            }
                             StarBinding::Unbound => match self.unbound_name(m, first, how) {
                                 Some((target, declared)) => {
                                     aliased_in = None;
@@ -6784,7 +6828,7 @@ impl ProjectDecls {
                                 }
                                 None => break,
                             },
-                            StarBinding::Open => break,
+                            StarBinding::BoundOrUnbound { .. } | StarBinding::Open => break,
                         },
                     }
                 }

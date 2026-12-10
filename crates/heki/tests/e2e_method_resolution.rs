@@ -876,6 +876,37 @@ fn a_star_import_of_an_unread_module_binds_open_names() {
     assert!(!stdout.contains("EFF101"), "{stdout}");
 }
 
+/// A constant read through a package whose star import takes it from a module with an `__all__`
+/// heki cannot read: the name may be bound to another object or left unbound, so its value is
+/// open and the sleep waits. The same holds when that module binds the name only through two star
+/// imports of modules that define it differently.
+#[test]
+fn a_constant_behind_an_unreadable_all_has_no_known_value() {
+    let unread_all = "_names = [\"helper\"]\n__all__ = _names + []\n";
+    check_marks(
+        "star_constant_unread_all",
+        &[
+            ("pkg/bound/__init__.py", "from .settings import *\n"),
+            (
+                "pkg/bound/settings.py",
+                &format!("PAUSE = 0\n\n{unread_all}"),
+            ),
+            ("pkg/open/__init__.py", "from .settings import *\n"),
+            (
+                "pkg/open/settings.py",
+                &format!("from .one import *\nfrom .two import *\n\n{unread_all}"),
+            ),
+            ("pkg/open/one.py", "GAP = 1\n"),
+            ("pkg/open/two.py", "GAP = 2\n"),
+            (
+                "pkg/users.py",
+                "import time\n\nfrom pkg.bound import PAUSE\nfrom pkg.open import GAP\n\n\nasync def bound():\n    time.sleep(PAUSE)  # EFF101\n\n\nasync def open():\n    time.sleep(GAP)  # EFF101\n",
+            ),
+        ],
+        &["EFF101"],
+    );
+}
+
 /// The module a package star-imports for its names: a function and a class.
 const TYPED_IMPL: &str = r#"import time
 
