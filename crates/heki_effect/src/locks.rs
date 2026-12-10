@@ -320,7 +320,7 @@ pub(crate) fn through_call(
     let mut through = guards::through_call(site, bc, Some(&acq.guards), None, capacities)?;
     through.guards.once_per = None;
     through.guards.forced = crate::MayGiven::default();
-    through.guards.inputs.retain(|g| !assigned(g, own_writes));
+    through.guards.retain_inputs(|g| !assigned(g, own_writes));
     Some((
         mapped,
         LockAcquire {

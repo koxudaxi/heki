@@ -67,14 +67,55 @@ use std::collections::BTreeMap;
 impl EffectGuards {
     /// No guard at all: the effect runs whenever the function does.
     pub fn is_trivial(&self) -> bool {
-        self.inputs.is_empty() && self.once_per.is_none() && self.bounded_queue.is_none()
+        self.inputs.is_empty()
+            && self.paths.never()
+            && self.once_per.is_none()
+            && self.bounded_queue.is_none()
     }
 
-    /// The guards of two occurrences together: the tests both need, lazy initialization only
-    /// when both are lazy (from the parameters of either, forced where either is), and a
-    /// bounded queue only when both wait on the same one.
+    /// The tests of the function's inputs of each way to the effect: those of
+    /// [`Self::paths`], or `inputs` alone.
+    fn path_tests(&self) -> Vec<Vec<InputGuard>> {
+        if self.paths.never() {
+            return vec![self.inputs.iter().cloned().collect()];
+        }
+        self.paths.alternatives().to_vec()
+    }
+
+    /// The effect runs where the tests of one of `all` (one at least) hold: the tests they all
+    /// need go to `inputs`, and the ways themselves to `paths` while there are two or more
+    /// within the bounds of [`MayGiven`].
+    fn set_paths(&mut self, all: &[Vec<InputGuard>]) {
+        self.inputs = (all[0].iter())
+            .filter(|t| all.iter().all(|p| p.contains(t)))
+            .cloned()
+            .collect();
+        let mut paths = MayGiven::default();
+        if all.len() > 1 {
+            for p in all {
+                paths.add(p.clone());
+            }
+        }
+        let kept = paths.alternatives().len() > 1 && !paths.always();
+        self.paths = if kept { paths } else { MayGiven::default() };
+    }
+
+    /// Drop the tests of the function's inputs `keep` refuses, from every way.
+    pub(crate) fn retain_inputs(&mut self, keep: impl Fn(&InputGuard) -> bool) {
+        let all: Vec<Vec<InputGuard>> = (self.path_tests().into_iter())
+            .map(|p| p.into_iter().filter(|g| keep(g)).collect())
+            .collect();
+        self.set_paths(&all);
+    }
+
+    /// The guards of two occurrences together: the tests of the inputs each needs, lazy
+    /// initialization only when both are lazy (from the parameters of either, forced where
+    /// either is), and a bounded queue only when both wait on the same one.
     pub(crate) fn join(&mut self, other: &Self) {
-        self.inputs.retain(|g| other.inputs.contains(g));
+        let all: Vec<Vec<InputGuard>> = (self.path_tests().into_iter())
+            .chain(other.path_tests())
+            .collect();
+        self.set_paths(&all);
         self.once_per = self.once_per.zip(other.once_per).map(|(a, b)| a | b);
         if self.once_per.is_some() {
             self.kept = union(&self.kept, &other.kept);
@@ -818,6 +859,7 @@ pub(crate) fn through_call(
         None => Through {
             guards: EffectGuards {
                 inputs: site.guards.iter().cloned().collect(),
+                paths: MayGiven::default(),
                 once_per: site.once_per,
                 forced: site.forced.clone(),
                 bounded_queue: None,
@@ -839,23 +881,33 @@ pub(crate) fn through_call(
             _ => return None,
         }
     }
-    for g in &callee.inputs {
-        let Some(b) = binding(usize::from(g.subject.param)) else {
-            continue;
-        };
-        let of_param = matches!(b.input, Some(GuardSubject { attr: None, .. }));
-        let outcome = (b.fact.as_deref())
-            .filter(|_| g.subject.attr.is_none())
-            .and_then(|f| fact_outcome(f, &g.test, of_param))
-            .or_else(|| class_outcome(b, g));
-        match test_at_call(g, outcome, b.input.as_ref(), b.input_changed, &site.guards) {
-            TestAtCall::Fails => return None,
-            TestAtCall::Caller(t) => {
-                guards.inputs.insert(t);
+    // Each way to the effect in the callee whose tests the call does not decide against, in the
+    // caller's terms, on each of the call's own.
+    let own = guards.path_tests();
+    let mut paths = Vec::new();
+    'paths: for path in callee.path_tests() {
+        let mut tests = Vec::new();
+        for g in &path {
+            let Some(b) = binding(usize::from(g.subject.param)) else {
+                continue;
+            };
+            let of_param = matches!(b.input, Some(GuardSubject { attr: None, .. }));
+            let outcome = (b.fact.as_deref())
+                .filter(|_| g.subject.attr.is_none())
+                .and_then(|f| fact_outcome(f, &g.test, of_param))
+                .or_else(|| class_outcome(b, g));
+            match test_at_call(g, outcome, b.input.as_ref(), b.input_changed, &site.guards) {
+                TestAtCall::Fails => continue 'paths,
+                TestAtCall::Caller(t) => tests.push(t),
+                TestAtCall::Holds | TestAtCall::Open => {}
             }
-            TestAtCall::Holds | TestAtCall::Open => {}
         }
+        paths.extend(own.iter().map(|o| [o.as_slice(), &tests].concat()));
     }
+    if paths.is_empty() {
+        return None;
+    }
+    guards.set_paths(&paths);
     // What forces the callee's lazy initialization, in the caller's terms: a call passing a
     // flag set, or one heki cannot tell, runs it on every call.
     let forced = if callee.forced.never() {
@@ -2238,6 +2290,7 @@ impl LocalGuards {
         let (once_per, forced) = self.once_per_at(cx, bb).unzip();
         EffectGuards {
             inputs: self.facts_at(cx, bb).into_iter().collect(),
+            paths: MayGiven::default(),
             once_per,
             forced: forced.unwrap_or_default(),
             bounded_queue: None,

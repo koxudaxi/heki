@@ -250,12 +250,14 @@ const READER: &str =
     "from pkg.remote import Client\n\n\nasync def load(c: Client):\n    return c.data\n";
 
 // Guarded effects (`EFF102`): loops in other modules call a helper with a constant argument
-// and with its default; the helper gains the `if cache:` guard the constant switches off, its
-// default changes, and it loses the guard again. A connection class gains, then loses, a lazy
+// and with its default; the helper gains the `if cache:` guard the constant switches off, then a
+// second branch under a test the omitted argument switches off, its default changes, and it
+// loses the guard again. A connection class gains, then loses, a lazy
 // initialization that a loop calls on one object: of an attribute, of an item of a dict it
 // holds, and by a `functools` cache.
 const GUARD_NET: &str = "from urllib.request import urlopen\n\n\ndef fetch(url, cache=True):\n    return urlopen(url)\n";
 const GUARD_NET_GUARDED: &str = "from urllib.request import urlopen\n\n\ndef fetch(url, cache=True):\n    if cache:\n        return urlopen(url)\n    return None\n";
+const GUARD_NET_TWO_WAYS: &str = "from urllib.request import urlopen\n\n\ndef fetch(url, cache=True, mirror=None):\n    if cache:\n        return urlopen(url)\n    if mirror is not None:\n        return urlopen(mirror)\n    return None\n";
 const GUARD_USE: &str = "from pkg.guard_net import fetch\n\n\ndef sync(urls):\n    for u in urls:\n        fetch(u, cache=False)\n";
 const GUARD_DEFAULT_USE: &str =
     "from pkg.guard_net import fetch\n\n\ndef sync(urls):\n    for u in urls:\n        fetch(u)\n";
@@ -12824,6 +12826,12 @@ fn steps_guarded_effects() -> Vec<Step> {
         Step::new(
             "a helper in another file gains the guard its caller's constant switches off",
             vec![save("pkg/guard_net.py", GUARD_NET_GUARDED)],
+        )
+        .present(&[("pkg/guard_default_use.py", "EFF102")])
+        .absent(&[("pkg/guard_use.py", "EFF102")]),
+        Step::new(
+            "the helper opens a URL under a second test the caller's omitted argument switches off",
+            vec![save("pkg/guard_net.py", GUARD_NET_TWO_WAYS)],
         )
         .present(&[("pkg/guard_default_use.py", "EFF102")])
         .absent(&[("pkg/guard_use.py", "EFF102")]),

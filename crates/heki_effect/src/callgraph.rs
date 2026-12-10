@@ -2389,7 +2389,7 @@ fn transfer(
         ) else {
             continue;
         };
-        through.guards.inputs.retain(|g| {
+        through.guards.retain_inputs(|g| {
             g.subject.attr.as_ref().is_none_or(|a| {
                 !local
                     .mutated_param_paths
