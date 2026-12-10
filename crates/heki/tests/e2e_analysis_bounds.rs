@@ -3125,6 +3125,118 @@ fn lazy_initializations_past_their_budget_are_not_recognized() {
     assert_eq!(eff102(check_linear(600, shape)), 600);
 }
 
+/// A function initializing `n` globals lazily, each under a condition reading one flag that
+/// forces it and the global before it, and loops calling it with and without the flag.
+fn forced_lazy_globals(n: usize) -> String {
+    let names: Vec<String> = (0..n).map(|i| format!("_s{i}")).collect();
+    let mut lines = vec!["import requests".to_owned(), String::new()];
+    lines.extend(names.iter().map(|name| format!("{name} = None")));
+    lines.extend([
+        String::new(),
+        String::new(),
+        "def connect(force=False):".to_owned(),
+        format!("    global {}", names.join(", ")),
+        "    if _s0 is None or force:".to_owned(),
+        "        _s0 = requests.Session()".to_owned(),
+    ]);
+    for i in 1..n {
+        lines.extend([
+            format!("    if _s{i} is None or force or _s{} is None:", i - 1),
+            format!("        _s{i} = requests.Session()"),
+        ]);
+    }
+    lines.extend(
+        [
+            "    return _s0",
+            "",
+            "",
+            "def run(urls):",
+            "    for u in urls:",
+            "        connect().get(u)",
+            "",
+            "",
+            "def run_forced(urls):",
+            "    for u in urls:",
+            "        connect(True).get(u)",
+        ]
+        .map(str::to_owned),
+    );
+    lines.join("\n") + "\n"
+}
+
+/// The conditions of a function's lazy initializations are read once per value: a flag every
+/// condition tests and the values each condition shares with the next are followed once, so
+/// the steps grow with the conditions. Only the loop passing the flag makes a session per item.
+/// The size stays below the cells of the lazy initializations' blocks, past which none is
+/// recognized ([`lazy_initializations_past_their_budget_are_not_recognized`]).
+#[test]
+fn conditions_sharing_a_forcing_flag_are_read_once_per_value() {
+    let shape = |n: usize| {
+        let p = Project::new(&format!("bounds_forced_lazy_{n}"));
+        p.write("m.py", &forced_lazy_globals(n));
+        p
+    };
+    let lines = |found: Vec<Value>| -> BTreeSet<u64> {
+        (found.iter())
+            .filter(|d| d["rule_code"] == "EFF102")
+            .map(|d| d["line"].as_u64().unwrap())
+            .collect()
+    };
+    let n = 48;
+    let forced_call = 3 * n as u64 + 17;
+    assert_eq!(lines(check_linear(n, shape)), BTreeSet::from([forced_call]));
+}
+
+/// A ladder of `n` mixins, each deriving from the two before it, under a pydantic model with a
+/// look-around pattern.
+fn model_config_ladder(n: usize) -> String {
+    let mut lines = vec![
+        "from pydantic import BaseModel, Field".to_owned(),
+        String::new(),
+        String::new(),
+        "class L0:".to_owned(),
+        "    pass".to_owned(),
+        String::new(),
+        String::new(),
+        "class L1(L0):".to_owned(),
+        "    pass".to_owned(),
+    ];
+    for i in 2..n {
+        lines.extend([
+            String::new(),
+            String::new(),
+            format!("class L{i}(L{}, L{}):", i - 1, i - 2),
+            "    pass".to_owned(),
+        ]);
+    }
+    lines.extend([
+        String::new(),
+        String::new(),
+        format!("class Model(L{}, BaseModel):", n - 1),
+        "    x: str = Field(pattern=r\"(?=a)a\")".to_owned(),
+    ]);
+    lines.join("\n") + "\n"
+}
+
+/// `DATA104` reads the merged `regex_engine` of a model along its bases, each base once: the
+/// ladder's bases are shared, and a walk taking each path would grow exponentially with it. No
+/// class sets one, so the pattern is reported.
+#[test]
+fn the_regex_engine_over_a_ladder_of_shared_bases_is_read_per_base_once() {
+    let shape = |n: usize| {
+        let p = Project::new(&format!("bounds_model_config_{n}"));
+        p.write(
+            "pyproject.toml",
+            "[tool.heki.lint]\nselect = [\"DATA104\"]\n",
+        )
+        .write("m.py", &model_config_ladder(n));
+        p
+    };
+    let found = check_linear(400, shape);
+    let data104 = found.iter().filter(|d| d["rule_code"] == "DATA104").count();
+    assert_eq!(data104, 1);
+}
+
 /// A function of `loops` loops one after another, each making a session per item only where a
 /// module dict does not hold one for it yet.
 fn keyed_loops(loops: usize) -> String {
@@ -9685,6 +9797,67 @@ fn the_census_of_many_classes_is_one_pass_over_their_sites() {
             "functions": 3 * classes,
         }),
         "{totals:#}"
+    );
+}
+
+/// A chain of `gates` private gates, each calling a private leaf and the next gate, every leaf
+/// also called by a public function of its own and reading the attribute a read contract
+/// allows only the gates to read.
+fn private_gate_chain(gates: usize) -> Project {
+    let mut lines = [
+        "class Box:",
+        "    def __init__(self):",
+        "        self.value = 0",
+        "",
+        "",
+        "def entry(b: Box):",
+        "    _gate_0(b)",
+    ]
+    .map(str::to_owned)
+    .to_vec();
+    for g in 0..gates {
+        lines.extend([
+            String::new(),
+            String::new(),
+            format!("def pub_{g}(b: Box):"),
+            format!("    return _leaf_{g}(b)"),
+            String::new(),
+            String::new(),
+            format!("def _leaf_{g}(b: Box):"),
+            "    return b.value".to_owned(),
+            String::new(),
+            String::new(),
+            format!("def _gate_{g}(b: Box):"),
+            format!("    _leaf_{g}(b)"),
+        ]);
+        if g + 1 < gates {
+            lines.push(format!("    _gate_{}(b)", g + 1));
+        }
+    }
+    let p = Project::new("bounds_read_owners_private_gate_chain");
+    p.write("app.py", &(lines.join("\n") + "\n")).write(
+        "heki.toml",
+        "[[read-owners]]\nname = \"box\"\ntargets = [\"app.Box.value\"]\nallowed-readers = [\"app:_gate_*\"]\n",
+    );
+    p
+}
+
+/// Each leaf's read is reported at its public caller. Whether a private function hands its
+/// reads up is asked once per run: the walks from the leaves up the chain of gates stop at the
+/// gates an earlier walk answered, where a walk per read would take steps quadratic in the chain.
+#[test]
+fn the_read_owners_walk_up_a_chain_of_private_gates_once() {
+    let gates = 4_000;
+    let p = private_gate_chain(gates);
+    let reports = check(&p);
+    let readers: BTreeSet<&str> = (reports.iter())
+        .filter(|d| d["rule_code"] == "MUT203")
+        .map(|d| d["message"].as_str().unwrap())
+        .collect();
+    assert_eq!(readers.len(), gates);
+    assert!(
+        readers.iter().all(|m| m.starts_with("`pub_")),
+        "{readers:?}"
     );
 }
 
