@@ -13,9 +13,9 @@ use crate::{ContractRoles, DottedPattern, ModuleUnit, RunTexts, has_glob_syntax}
 use heki_ast::Span;
 use heki_diagnostics::Diagnostic;
 use heki_effect::{
-    AttrKeyPath, CallHop, CallSite, CallsByCaller, CellChange, EffectSummary, EntryKey, FuncKey,
-    GuardTest, Need, ParamChange, ProjectDecls, ProjectIndex, SharedState, SiteRole, Slot,
-    TypedFieldWriteSite, func_qualname, is_stub,
+    AttrKeyPath, Blind, BlindCall, CallHop, CallSite, CallsByCaller, CellChange, EffectSummary,
+    EntryKey, FuncKey, GuardTest, Need, ParamChange, ProjectDecls, ProjectIndex, SharedState,
+    SiteRole, Slot, TypedFieldWriteSite, func_qualname, is_stub,
 };
 use heki_ir::IrFunction;
 use heki_kb::{EffectiveEcosystemKb, EffectiveSoundnessKb, ExecEffectKind};
@@ -616,7 +616,7 @@ pub struct Purity {
     /// `pure`, `impure`, or `unknown`.
     #[schemars(extend("enum" = ["pure", "impure", "unknown"]))]
     pub verdict: &'static str,
-    /// Why the verdict is `unknown`: `unresolved_calls`, `untracked_writes`, or `no_body`; for `impure`, the evidence found: `effects`, `writes_output`, `changes_params`, `changes_self`, `writes_objects`, or `changes_globals`.
+    /// Why the verdict is `unknown`: `unresolved_calls`, `uncatalogued_calls`, `untracked_writes`, or `no_body`; for `impure`, the evidence found: `effects`, `writes_output`, `changes_params`, `changes_self`, `writes_objects`, or `changes_globals`.
     pub because: Vec<&'static str>,
     /// The first entry of `unknown_reach`, whatever the verdict.
     pub unknown_at: Option<UnknownAt>,
@@ -626,8 +626,9 @@ pub struct Purity {
     pub assumes: Vec<&'static str>,
 }
 
-/// The functions heki cannot follow (calls it cannot resolve, or a body only a stub declares)
-/// among the function and the callees whose facts run in it, nearest first.
+/// The functions heki cannot follow (calls it cannot resolve, calls of a library function the
+/// catalog has no entry for, or a body only a stub declares) among the function and the callees
+/// whose facts run in it, nearest first.
 #[derive(Debug, Clone, Serialize, schemars::JsonSchema)]
 #[schemars(deny_unknown_fields)]
 pub struct UnknownReach {
@@ -997,7 +998,7 @@ pub struct InspectQuery<'q> {
 }
 
 const ASSUMES: &[&str] = &[
-    "libraries outside the ecosystem catalog have no effects",
+    "standard-library functions outside the ecosystem catalog have no effects",
     "objects of unknown origin changed in place are not tracked",
 ];
 const TYPED_WRITES_NEED: &str =
@@ -2167,13 +2168,18 @@ fn purity(
             .first_object_write(&mut calls, key)
             .changed_in
             .is_some();
-    // The nearest function heki cannot follow: unresolved calls, or a body only a stub declares.
-    let stub_below = unknown
-        .first()
-        .and_then(|u| index.file_of(u.changed_in.as_ref()?))
-        .is_some_and(is_stub);
+    // The nearest function heki cannot follow: unresolved calls, calls of a library function
+    // the catalog has no entry for, or a body only a stub declares.
+    let nearest = unknown.first().and_then(|u| u.changed_in.as_ref());
+    let stub_below = nearest.and_then(|k| index.file_of(k)).is_some_and(is_stub);
+    let (unresolved_below, uncatalogued_below) =
+        nearest.map_or((false, false), |k| blind_below(index, k));
     let because: Vec<&'static str> = [
-        ("unresolved_calls", unknown_at.is_some() && !stub_below),
+        (
+            "unresolved_calls",
+            unknown_at.is_some() && !stub_below && unresolved_below,
+        ),
+        ("uncatalogued_calls", uncatalogued_below),
         ("untracked_writes", untracked),
         ("no_body", stub || s.is_abstract() || stub_below),
     ]
@@ -2191,6 +2197,18 @@ fn purity(
         unknown_reach,
         assumes: ASSUMES.to_vec(),
     }
+}
+
+/// Whether heki cannot follow `func`'s own body for a call it cannot resolve (or an A1 hazard),
+/// and whether for a call of a library function the catalog has no entry for.
+fn blind_below(index: &ProjectIndex, func: &FuncKey) -> (bool, bool) {
+    let blind = index
+        .file_of(func)
+        .map_or(&[][..], |path| index.files[path].blind_calls_of(func));
+    let uncatalogued = |c: &BlindCall| matches!(c.blind, Blind::Uncatalogued { .. });
+    let unresolved = index.summary(func).is_some_and(|s| s.unknown_calls)
+        || blind.iter().any(|c| !uncatalogued(c));
+    (unresolved, blind.iter().any(uncatalogued))
 }
 
 #[cfg(test)]

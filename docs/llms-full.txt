@@ -2598,8 +2598,10 @@ $ printf '%s\n' app.users.load_user 'app.orders.*' | heki inspect - --output-for
   object it prints alone, the others are still reported, and the exit code is 2. No names give
   an empty array.
 - `pure` means heki found no effect and no change of an input or of shared state, and resolved
-  every call below. Libraries the [catalog](https://heki.koxudaxi.dev/configuration/#ecosystem-knowledge-toolhekiecosystem)
-  does not list count as having no effects.
+  every call below. Standard-library functions the
+  [catalog](https://heki.koxudaxi.dev/configuration/#ecosystem-knowledge-toolhekiecosystem) does not list count as having
+  no effects. A call of another library's function the catalog does not list leaves the verdict
+  `unknown` (`uncatalogued_calls`), in the function and in every caller it runs in.
 - Constructing an object changes no existing one: `changes.class_attrs` marks the writes of an
   object under construction `fresh`, and the text form leaves them out. Such an object is one the
   function allocates and fills, or the `self` of a class's own initialization, written by the
@@ -2613,7 +2615,8 @@ $ printf '%s\n' app.users.load_user 'app.orders.*' | heki inspect - --output-for
   reads, `_C__seen`, when the class body binds no such name before the `def`. Two definitions of
   the function with different defaults hand none.
 - `purity.unknown_reach.entries` lists the functions heki cannot follow among the function and
-  its callees (a call it cannot resolve, or a body only a stub declares), nearest first, at most
+  its callees (a call it cannot resolve, a call of a library function the catalog does not list,
+  or a body only a stub declares), nearest first, at most
   100. `truncated` says there are more. `purity.unknown_at` is the first of them. Both are given
   for an `impure` function too: what it changes may then be incomplete.
 - A field the configuration does not compute is `null`, with the setting that computes it.

@@ -1305,6 +1305,43 @@ fn purity_rests_on_evidence_and_says_what_is_unknown() {
     assert_eq!(report(&users, "pure")["purity"]["verdict"], "pure");
 }
 
+/// A call of a library function the catalog has no entry for runs code heki does not see: the
+/// function making it, and every caller it runs in, is `unknown`, whether the package is one the
+/// catalog lists or not.
+#[test]
+fn purity_is_unknown_below_a_library_call_the_catalog_does_not_list() {
+    let p = Project::new("inspect_purity_uncatalogued");
+    p.write(
+        "m.py",
+        "import requests\nimport vendor\n\n\ndef named(items: list[str]) -> None:\n    vendor.out.writelines(items)\n\n\ndef caller(items: list[str]) -> None:\n    named(items)\n\n\ndef unlisted(url: str) -> None:\n    requests.not_listed(url)\n\n\ndef both(x, items: list[str]) -> None:\n    x.anything()\n    vendor.out.writelines(items)\n",
+    );
+    let named = report(&p, "named");
+    assert_eq!(named["purity"]["verdict"], "unknown");
+    assert_eq!(
+        named["purity"]["because"],
+        serde_json::json!(["uncatalogued_calls"])
+    );
+    assert_eq!(named["purity"]["unknown_at"]["fqn"], "m.named");
+    let caller = report(&p, "caller");
+    assert_eq!(caller["purity"]["verdict"], "unknown");
+    assert_eq!(
+        caller["purity"]["because"],
+        serde_json::json!(["uncatalogued_calls"])
+    );
+    assert_eq!(
+        hops(&caller["purity"]["unknown_at"]["chain"]),
+        [(10, "m.named".to_owned())]
+    );
+    assert_eq!(
+        report(&p, "unlisted")["purity"]["because"],
+        serde_json::json!(["uncatalogued_calls"])
+    );
+    assert_eq!(
+        report(&p, "both")["purity"]["because"],
+        serde_json::json!(["unresolved_calls", "uncatalogued_calls"])
+    );
+}
+
 /// Values whose type says nothing of the code a call on them runs.
 const OPAQUE: &str = r#"import collections.abc
 import typing
@@ -2103,7 +2140,7 @@ fn the_text_form_has_one_line_per_fact() {
 Loader.load  (pkg.users)
   pkg/users.py:11-15  method
   impure: effects, changes_self, changes_globals
-  assumes: libraries outside the ecosystem catalog have no effects; objects of unknown origin changed in place are not tracked
+  assumes: standard-library functions outside the ecosystem catalog have no effects; objects of unknown origin changed in place are not tracked
 
 effects
   blocking_net (called), 2 calls down, whenever it runs

@@ -993,10 +993,12 @@ pub fn opt_in_facts(selection: &RuleSelection) -> OptInFacts {
 
 /// [`opt_in_facts`] with the facts `heki inspect` reads besides the rules: the shared state
 /// functions change, their writes to the output (`ExecEffectKind::Output`), what they return
-/// (`returns.origins`), and the parameters they only read (`only_reads`). `heki check`
-/// computes them only for the rules it runs.
+/// (`returns.origins`), the parameters they only read (`only_reads`), and the calls heki is
+/// blind to, a library function the catalog has no entry for among them (`purity`). `heki
+/// check` computes them only for the rules it runs.
 pub fn inspect_facts(selection: &RuleSelection) -> OptInFacts {
     OptInFacts {
+        blind_spots: true,
         return_origins: true,
         shared_state: true,
         output: true,

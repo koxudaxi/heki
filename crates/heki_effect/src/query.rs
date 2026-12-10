@@ -206,15 +206,21 @@ impl ProjectIndex {
     /// (`EffectSummary::unknown_calls`), or a function whose body it does not know (defined only
     /// in a stub): what they do is not all seen ([`Self::functions_reaching`]).
     pub fn reaching_blind_spots(&self) -> FxHashSet<FuncKey> {
-        self.functions_reaching("reaching_blind_spots", |func| {
-            let path = self.file_of(func);
-            self.summary(func).is_some_and(|s| s.unknown_calls)
-                || path.is_some_and(crate::is_stub)
-                || path.is_some_and(|p| {
-                    (self.files[p].opt_in_tables.as_ref())
-                        .is_some_and(|t| t.blind_spots.contains_key(func))
-                })
-        })
+        self.functions_reaching("reaching_blind_spots", |func| self.own_body_unseen(func))
+    }
+
+    /// Whether heki does not see all that `func`'s own body does: it makes a call heki is blind
+    /// to (`OptInTables::blind_spots`, a library function the catalog has no entry for among
+    /// them), a call it cannot resolve or an A1 hazard (`EffectSummary::unknown_calls`), or only
+    /// a stub declares it.
+    pub fn own_body_unseen(&self, func: &FuncKey) -> bool {
+        let path = self.file_of(func);
+        self.summary(func).is_some_and(|s| s.unknown_calls)
+            || path.is_some_and(crate::is_stub)
+            || path.is_some_and(|p| {
+                (self.files[p].opt_in_tables.as_ref())
+                    .is_some_and(|t| t.blind_spots.contains_key(func))
+            })
     }
 
     /// The functions whose own body runs, itself or through what its calls hand on, the body of
@@ -576,11 +582,11 @@ impl ProjectIndex {
         })
     }
 
-    /// The functions whose own calls heki cannot all resolve (`unknown_calls`), or whose body it
-    /// does not know (defined only in a stub), among `start` and the callees whose facts run in
-    /// it (in its body, or in what iterating its result runs), nearest first, each with the
-    /// shortest chain to it: at most `limit`. A call cycle stopped at its recomputation budget is
-    /// unknown as a whole: each of its functions is found itself.
+    /// The functions whose own body heki does not see all of ([`Self::own_body_unseen`]) among
+    /// `start` and the callees whose facts run in it (in its body, or in what iterating its
+    /// result runs), nearest first, each with the shortest chain to it: at most `limit`. A call
+    /// cycle stopped at its recomputation budget is unknown as a whole: each of its functions is
+    /// found itself.
     pub fn unknown_within(
         &self,
         calls: &mut CallsByCaller<'_>,
@@ -591,10 +597,7 @@ impl ProjectIndex {
             calls,
             start,
             |site, callee| self.delivery(site, callee).is_some(),
-            |key, _| {
-                self.summary(key).is_some_and(|s| s.unknown_calls)
-                    || self.file_of(key).is_some_and(crate::is_stub)
-            },
+            |key, _| self.own_body_unseen(key),
             limit,
         )
     }
