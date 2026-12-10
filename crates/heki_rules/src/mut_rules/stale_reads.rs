@@ -33,20 +33,21 @@ struct CachedRead<'a> {
     /// The code the reader is in: the subclasses whose instances it may hold, and the tier of
     /// the writes it reads after ([`StaleWrite::exact_for`]).
     asker: Asker,
-    /// `(class, getter)`: the read's class and its project subclasses whose instances run a
-    /// `@cached_property` getter for the attribute.
+    /// `(class, getter)`: the classes the read object may be ([`CachedReads::object_classes`])
+    /// whose instances run a `@cached_property` getter for the attribute.
     props: Vec<(String, FuncKey)>,
 }
 
-/// What an instance of a project class runs.
-struct Lineage {
+/// What an instance of a project class runs: `MUT111` for the methods reading and writing a
+/// cached property, `EFF117` for two methods writing one attribute.
+pub(crate) struct MethodsRun {
     /// By the name the class holds each under (`_C__cache` of `def __cache`), the definitions
     /// along the class's MRO (its own first, then its project ancestors').
     defs: FxHashMap<String, Vec<FuncKey>>,
 }
 
-impl Lineage {
-    fn of(decls: &ProjectDecls, class: &str) -> Self {
+impl MethodsRun {
+    pub(crate) fn of(decls: &ProjectDecls, class: &str) -> Self {
         let mut defs: FxHashMap<String, Vec<FuncKey>> = FxHashMap::default();
         let mro = std::iter::once(class.to_owned()).chain(decls.ancestors_of(class));
         for key in mro.flat_map(|c| decls.methods_of(&c)) {
@@ -61,42 +62,63 @@ impl Lineage {
         self.defs.get(name).and_then(|d| d.first())
     }
 
-    /// Whether `method` runs on an instance and can leave the cached property `prop` stale
-    /// there: it is the first definition of its name along the MRO, or each definition before it
-    /// calls the next one on `self` (`super().name(...)`) and does not invalidate `prop` itself
-    /// (as for a private helper whose every caller invalidates it, `MUT101`).
-    fn runs_stale(&self, index: &ProjectIndex, method: &FuncKey, prop: &str) -> bool {
-        let Some(defs) = self
+    /// The definitions of the name of `method` along the MRO, when `method` is one of them.
+    fn defs_of(&self, method: &FuncKey) -> Option<&[FuncKey]> {
+        let defs = self
             .defs
-            .get(mangling::member_name(&method.qualname).as_ref())
-        else {
-            return false;
-        };
-        for pair in defs.windows(2) {
-            if pair[0] == *method {
-                return true;
-            }
-            let calls_next = index.file_of(&pair[0]).is_some_and(|path| {
+            .get(mangling::member_name(&method.qualname).as_ref())?;
+        defs.contains(method).then_some(defs.as_slice())
+    }
+
+    /// Whether `method` is a definition along the MRO, whether an instance runs it or not (a
+    /// function nested in a method is none).
+    pub(crate) fn defines(&self, method: &FuncKey) -> bool {
+        self.defs_of(method).is_some()
+    }
+
+    /// The definitions an instance runs before `method`, when it runs `method`: none when
+    /// `method` is the first definition of its name along the MRO, else each definition before
+    /// it, each calling the next one on `self` (`super().name(...)`). `None` when an instance
+    /// does not run it: a definition before it replaces it without calling the next one, or it
+    /// is no definition along the MRO.
+    pub(crate) fn runs_after(&self, index: &ProjectIndex, method: &FuncKey) -> Option<&[FuncKey]> {
+        let defs = self.defs_of(method)?;
+        let at = defs.iter().position(|d| d == method)?;
+        let calls_next = |pair: &[FuncKey]| {
+            index.file_of(&pair[0]).is_some_and(|path| {
                 index.files[path].call_sites.iter().any(|site| {
                     site.caller == pair[0]
                         && site.recv_is_self
                         && site.project_callees().iter().any(|bc| bc.callee == pair[1])
                 })
-            });
-            let covers = index
-                .summary(&pair[0])
-                .is_some_and(|s| invalidates(s, prop));
-            if !calls_next || covers {
-                return false;
-            }
-        }
-        defs.last() == Some(method)
+            })
+        };
+        defs[..=at]
+            .windows(2)
+            .all(calls_next)
+            .then_some(&defs[..at])
+    }
+
+    /// Whether `method` runs on an instance and can leave the cached property `prop` stale
+    /// there: an instance runs it ([`Self::runs_after`]), and no definition it runs before
+    /// invalidates `prop` itself (as for a private helper whose every caller invalidates it,
+    /// `MUT101`).
+    fn runs_stale(&self, index: &ProjectIndex, method: &FuncKey, prop: &str) -> bool {
+        self.runs_after(index, method).is_some_and(|before| {
+            !(before.iter()).any(|d| index.summary(d).is_some_and(|s| invalidates(s, prop)))
+        })
+    }
+
+    /// Whether an instance runs `method` when it is a definition along the MRO: a function that
+    /// is none (nested in a method) runs on the instance its method runs on.
+    pub(crate) fn may_run(&self, index: &ProjectIndex, method: &FuncKey) -> bool {
+        !self.defines(method) || self.runs_after(index, method).is_some()
     }
 }
 
 /// The project classes (the writer's own and its project subclasses whose instances the code
 /// `asker` names may hold) an instance of which runs `writer` and can have the cached property
-/// `prop` left stale by it (see [`Lineage::runs_stale`]).
+/// `prop` left stale by it (see [`MethodsRun::runs_stale`]).
 pub(super) fn classes_running(
     index: &ProjectIndex,
     decls: &ProjectDecls,
@@ -111,7 +133,7 @@ pub(super) fn classes_running(
     class
         .into_iter()
         .flat_map(|class| std::iter::once(class.clone()).chain(decls.subclasses_of(&class, asker)))
-        .filter(|c| Lineage::of(decls, c).runs_stale(index, writer, prop))
+        .filter(|c| MethodsRun::of(decls, c).runs_stale(index, writer, prop))
         .collect()
 }
 
@@ -119,7 +141,7 @@ pub(super) fn classes_running(
 #[derive(Default)]
 pub(super) struct CachedReads<'a> {
     reads: Vec<CachedRead<'a>>,
-    lineages: FxHashMap<String, Lineage>,
+    lineages: FxHashMap<String, MethodsRun>,
 }
 
 impl<'a> CachedReads<'a> {
@@ -146,7 +168,8 @@ impl<'a> CachedReads<'a> {
             });
         for (unit, reader, site) in sites {
             let asker = Asker::of(unit.input.test_module);
-            let props = out.cached_properties(cx, &site.class_qualname, &site.attr, asker);
+            let classes = out.object_classes(cx, reader, site, asker);
+            let props = out.cached_properties(cx, &classes, &site.attr);
             if !props.is_empty() {
                 out.reads.push(CachedRead {
                     unit,
@@ -163,36 +186,60 @@ impl<'a> CachedReads<'a> {
         out
     }
 
-    /// The `@cached_property` getters an instance of `class` or of a project subclass of it whose
-    /// instances the code `asker` names may hold runs for the attribute `attr`, with that class.
+    /// The classes the object `site` reads may be (R2): the read's class and each project
+    /// subclass whose instances the code `asker` names may hold. A read of the first parameter
+    /// alone (`self`) in a method reads an instance running that method: not one of a subclass
+    /// replacing it without calling it through `super()`.
+    fn object_classes(
+        &mut self,
+        cx: &CheckContext<'_>,
+        reader: &FuncKey,
+        site: &TypedFieldReadSite,
+        asker: Asker,
+    ) -> Vec<String> {
+        let class = &site.class_qualname;
+        let mut classes: Vec<String> = std::iter::once(class.clone())
+            .chain(cx.decls.subclasses_of(class, asker))
+            .collect();
+        if site.obj_params == 1 {
+            classes.retain(|c| self.lineage(cx.decls, c).may_run(cx.index, reader));
+        }
+        classes
+    }
+
+    /// What an instance of `class` runs, read once.
+    fn lineage(&mut self, decls: &ProjectDecls, class: &str) -> &MethodsRun {
+        (self.lineages.entry(class.to_owned())).or_insert_with(|| MethodsRun::of(decls, class))
+    }
+
+    /// The `@cached_property` getters an instance of each of `classes` runs for the attribute
+    /// `attr`, with that class.
     fn cached_properties(
         &mut self,
         cx: &CheckContext<'_>,
-        class: &str,
+        classes: &[String],
         attr: &str,
-        asker: Asker,
     ) -> Vec<(String, FuncKey)> {
         let mut out = Vec::new();
-        for c in std::iter::once(class.to_owned()).chain(cx.decls.subclasses_of(class, asker)) {
-            let lineage = self
-                .lineages
-                .entry(c.clone())
-                .or_insert_with(|| Lineage::of(cx.decls, &c));
+        for c in classes {
+            let lineage = self.lineage(cx.decls, c);
             if let Some(getter) = lineage.first(attr)
                 && cx
                     .index
                     .summary(getter)
                     .is_some_and(|s| s.is_cached_property)
             {
-                out.push((c, getter.clone()));
+                out.push((c.clone(), getter.clone()));
             }
         }
         out
     }
 
-    /// `MUT111`'s exact claim about `read`: every class the read object may be (the read's
-    /// class and each project subclass the reader's code may hold, R2) gets the property from a `@cached_property` getter
-    /// and runs a write of it whose `MUT101` report is exact.
+    /// `MUT111`'s exact claim about `read`: every class the read object may be (the read's class
+    /// and each project subclass the reader's code may hold, R2) gets the property from a
+    /// `@cached_property` getter and runs a write of it whose `MUT101` report is exact. A read of
+    /// `self` may also read another object, so the classes a replacing subclass leaves out of
+    /// [`Self::object_classes`] count here, and the claim does not hold for them.
     fn exact_read(
         &self,
         cx: &CheckContext<'_>,
@@ -200,18 +247,18 @@ impl<'a> CachedReads<'a> {
         stale: &FxHashMap<&FuncKey, Vec<StaleWrite<'_, '_>>>,
     ) -> bool {
         let class = &read.site.class_qualname;
-        std::iter::once(class.clone())
-            .chain(cx.decls.subclasses_of(class, read.asker))
-            .all(|c| {
-                let Some((_, getter)) = read.props.iter().find(|(pc, _)| *pc == c) else {
-                    return false;
-                };
-                let lineage = &self.lineages[&c];
-                stale.get(getter).into_iter().flatten().any(|w| {
-                    w.exact_for(read.asker)
-                        && lineage.runs_stale(cx.index, &w.writer.key, &read.site.attr)
-                })
+        let classes =
+            std::iter::once(class.clone()).chain(cx.decls.subclasses_of(class, read.asker));
+        classes.into_iter().all(|c| {
+            let Some((_, getter)) = read.props.iter().find(|(pc, _)| *pc == c) else {
+                return false;
+            };
+            let lineage = &self.lineages[&c];
+            stale.get(getter).into_iter().flatten().any(|w| {
+                w.exact_for(read.asker)
+                    && lineage.runs_stale(cx.index, &w.writer.key, &read.site.attr)
             })
+        })
     }
 
     /// The classes defining the cached properties read.

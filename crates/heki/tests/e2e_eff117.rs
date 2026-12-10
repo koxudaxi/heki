@@ -1248,6 +1248,265 @@ fn a_process_pool_runs_no_thread_entry() {
     );
 }
 
+/// Functions handed to a process (a `multiprocessing.Process` target, a process pool's `submit`,
+/// `map` and `run_in_executor`), a helper only one of them calls, and one also called here, beside
+/// a thread writing the same state holding the lock. A child writes holding it beside a thread
+/// writing without it.
+const CHILDREN: &str = r#"import asyncio
+import multiprocessing
+import os
+import threading
+from concurrent.futures import ProcessPoolExecutor
+
+_lock = threading.Lock()
+count = 0
+
+
+def child() -> None:
+    os.environ["MODE"] = "child"
+
+
+def pooled() -> None:
+    os.chdir("/tmp")
+
+
+def counted(_: int) -> None:
+    global count
+    count = 0
+
+
+def helper() -> None:
+    os.environ["MODE"] = "helper"
+
+
+def child_with_helper() -> None:
+    helper()
+
+
+def executed() -> None:
+    global count
+    count = 1
+
+
+def both() -> None:
+    os.environ["MODE"] = "both"
+
+
+def worker() -> None:
+    global count
+    with _lock:
+        os.environ["MODE"] = "worker"
+        os.chdir("/")
+        count += 1
+
+
+def guarded_child() -> None:
+    with _lock:
+        os.umask(0o22)
+
+
+def unlocked_thread() -> None:
+    os.umask(0o77)
+
+
+async def main() -> None:
+    threading.Thread(target=worker).start()
+    threading.Thread(target=unlocked_thread).start()
+    multiprocessing.Process(target=child).start()
+    multiprocessing.Process(None, child_with_helper).start()
+    multiprocessing.Process(target=both).start()
+    multiprocessing.Process(target=guarded_child).start()
+    pool = ProcessPoolExecutor()
+    pool.submit(pooled)
+    pool.map(counted, [1])
+    await asyncio.get_running_loop().run_in_executor(pool, executed)
+    both()
+"#;
+
+#[test]
+fn a_function_handed_to_a_process_meets_no_write_of_the_parent() {
+    let p = Project::new("eff117_children");
+    p.write("pkg/__init__.py", "")
+        .write("pkg/children.py", CHILDREN);
+    let diags = diagnostics(&p, SELECT);
+    let line = line_of(CHILDREN, r#"os.environ["MODE"] = "both""#);
+    assert_eq!(
+        found(&diags),
+        vec![d(
+            "pkg/children.py",
+            line,
+            "both",
+            "os.environ->pkg.children._lock"
+        )],
+        "{diags:#?}"
+    );
+}
+
+/// Constructors and a helper only a constructor calls, writing what a thread they start clears
+/// holding the lock: after their own start, after a call of a method starting it, before the
+/// start, and on a branch the start is not on.
+const BUILT: &str = r#"import threading
+
+
+class Cache:
+    def __init__(self) -> None:
+        self.lock = threading.Lock()
+        self.items: dict[str, int] = {}
+        self._t = threading.Thread(target=self._expire_loop, daemon=True)
+        self._t.start()
+        self.items["cache"] = 1
+
+    def _expire_loop(self) -> None:
+        with self.lock:
+            self.items.clear()
+
+
+class Started:
+    def __init__(self) -> None:
+        self.lock = threading.Lock()
+        self.items: dict[str, int] = {}
+        self._start()
+        self.items["started"] = 1
+
+    def _start(self) -> None:
+        threading.Thread(target=self._loop, daemon=True).start()
+
+    def _loop(self) -> None:
+        with self.lock:
+            self.items.clear()
+
+
+class Before:
+    def __init__(self, run: bool) -> None:
+        self.lock = threading.Lock()
+        self.items: dict[str, int] = {}
+        self.items["before"] = 1
+        if run:
+            threading.Thread(target=self._loop, daemon=True).start()
+        else:
+            self.items["branch"] = 1
+
+    def _loop(self) -> None:
+        with self.lock:
+            self.items.clear()
+
+
+class Helper:
+    def __init__(self) -> None:
+        self.lock = threading.Lock()
+        self.items: dict[str, int] = {}
+        self._setup()
+
+    def _setup(self) -> None:
+        threading.Thread(target=self._loop, daemon=True).start()
+        self.items["helper"] = 1
+
+    def _loop(self) -> None:
+        with self.lock:
+            self.items.clear()
+"#;
+
+#[test]
+fn a_write_while_an_object_is_built_after_it_starts_a_thread_is_shared() {
+    let p = Project::new("eff117_built_after_start");
+    p.write("pkg/__init__.py", "").write("pkg/built.py", BUILT);
+    let diags = diagnostics(&p, SELECT);
+    let reported: Vec<(u64, String)> = (found(&diags).into_iter()).map(|f| (f.1, f.2)).collect();
+    let at = |key: &str| line_of(BUILT, &format!(r#"self.items["{key}"] = 1"#));
+    assert_eq!(
+        reported,
+        vec![
+            (at("cache"), "Cache.__init__".to_owned()),
+            (at("started"), "Started.__init__".to_owned()),
+            (at("helper"), "Helper._setup".to_owned()),
+        ],
+        "{diags:#?}"
+    );
+}
+
+/// Two claims whose heartbeat thread runs the subclass's `command`, writing `held` holding its
+/// lock: `LockedClaim` replaces `release` without calling it, `SuperLease` calls it through
+/// `super()`.
+const CLAIMS: &str = r#"import threading
+
+
+class Claim:
+    def __init__(self) -> None:
+        self.held = False
+
+    def start(self) -> None:
+        def renew() -> None:
+            self.command()
+
+        threading.Thread(target=renew, daemon=True).start()
+
+    def command(self) -> int:
+        return 0
+
+    def release(self) -> None:
+        self.held = False
+
+
+class LockedClaim(Claim):
+    def __init__(self) -> None:
+        super().__init__()
+        self._lock = threading.Lock()
+
+    def command(self) -> int:
+        with self._lock:
+            self.held = True
+        return 0
+
+    def release(self) -> None:
+        with self._lock:
+            self.held = False
+
+
+class Lease:
+    def __init__(self) -> None:
+        self.held = False
+
+    def start(self) -> None:
+        def renew() -> None:
+            self.command()
+
+        threading.Thread(target=renew, daemon=True).start()
+
+    def command(self) -> int:
+        return 0
+
+    def release(self) -> None:
+        self.held = False
+
+
+class SuperLease(Lease):
+    def __init__(self) -> None:
+        super().__init__()
+        self._lock = threading.Lock()
+
+    def command(self) -> int:
+        with self._lock:
+            self.held = True
+        return 0
+
+    def release(self) -> None:
+        super().release()
+"#;
+
+#[test]
+fn a_base_method_a_subclass_replaces_meets_no_write_of_that_subclass() {
+    let p = Project::new("eff117_replaced_methods");
+    p.write("pkg/__init__.py", "")
+        .write("pkg/claims.py", CLAIMS);
+    let diags = diagnostics(&p, SELECT);
+    let reported: Vec<(u64, String)> = (found(&diags).into_iter()).map(|f| (f.1, f.2)).collect();
+    assert_eq!(
+        reported,
+        vec![(50, "Lease.release".to_owned())],
+        "{diags:#?}"
+    );
+}
+
 /// A base class whose methods write a timer, a subclass calling them holding its lock and
 /// arming the timer again holding it on a timer thread, and a sibling subclass that has neither.
 const TIMERS: &str = r#"import asyncio

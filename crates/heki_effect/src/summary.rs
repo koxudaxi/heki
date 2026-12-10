@@ -11598,9 +11598,10 @@ impl<'a> Extractor<'a> {
             callees,
             tests_result: slot.tests_result,
             hands_back: slot.hands_back,
-            runs_on: slot.runs_on.filter(|_| {
-                catalog.is_none_or(|entry| self.offload_target(entry, call) != OffloadsTo::Process)
-            }),
+            runs_on: match catalog.map(|entry| self.offload_target(entry, call)) {
+                Some(OffloadsTo::Process) => Some(heki_kb::RunsOn::Process),
+                _ => slot.runs_on,
+            },
             complete,
             one_thread,
         });

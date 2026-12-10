@@ -1506,6 +1506,13 @@ const ONE_BASE: &str = "class Runner:\n    def is_running(self):\n        return
 const ONE_MANAGER: &str = "import threading\n\nfrom pkg.one_base import Runner\nfrom pkg.one_scheduler import Scheduler\n\n\nclass Manager(Runner):\n    def __init__(self):\n        self.scheduler = Scheduler()\n        self._thread = None\n\n    def start(self):\n        if self.is_running():\n            return\n        self._thread = threading.Thread(target=self._loop)\n        self._thread.start()\n\n    def _loop(self):\n        self.scheduler.add(1)\n        self.scheduler.clear()\n";
 const ONE_SERVE: &str = "from pkg.one_manager import Manager\n\n\ndef serve(manager: Manager) -> None:\n    manager.start()\n";
 const LOCKED_USE: &str = "from pkg.locked_base import Counter\n\n\nclass Resettable(Counter):\n    def reset(self):\n        self.count = 0\n";
+// A subclass whose constructor writes the state after a method of the base class starts the
+// thread.
+const LOCKED_INIT: &str = "from pkg.locked_base import Counter\n\n\nclass Started(Counter):\n    def __init__(self):\n        super().__init__()\n        self.start()\n        self.count = 0\n";
+// A claim whose heartbeat thread runs `command`, and a subclass in another module writing the
+// state holding its lock there, which replaces `release` without calling it.
+const CLAIM_BASE: &str = "import threading\n\n\nclass Claim:\n    def __init__(self):\n        self.held = False\n\n    def start(self):\n        def renew():\n            self.command()\n\n        threading.Thread(target=renew).start()\n\n    def command(self):\n        return 0\n\n    def release(self):\n        self.held = False\n";
+const CLAIM_LOCKED: &str = "import threading\n\nfrom pkg.claim_base import Claim\n\n\nclass LockedClaim(Claim):\n    def __init__(self):\n        super().__init__()\n        self._lock = threading.Lock()\n\n    def command(self):\n        with self._lock:\n            self.held = True\n        return 0\n\n    def release(self):\n        with self._lock:\n            self.held = False\n";
 const LOCKED_USE_HELD: &str = "from pkg.locked_base import Counter\n\n\nclass Resettable(Counter):\n    def reset(self):\n        self._acquire()\n        self.count = 0\n        self._give()\n";
 // A module list one module appends to holding a lock and another clears holding none; a third
 // module runs the appending function, directly or on a thread.
@@ -10804,7 +10811,10 @@ fn steps_eff115() -> Vec<Step> {
 /// manager's constructor runs the unlocked writer after it starts the thread, or the scheduler's
 /// class body binds the container its constructor no longer binds. Whether the module list's
 /// clearing function is reported comes from the module calling it, whose call holds the list's
-/// lock, a lock of its own, or none.
+/// lock, a lock of its own, or none, from a module handing it to a process or calling it, and
+/// from whether the base class's method a subclass's constructor calls starts the thread before
+/// the constructor's write. Whether a claim's unlocked write is reported comes from a subclass
+/// in another module that replaces the writing method or calls it through `super()`.
 fn steps_eff117() -> Vec<Step> {
     let unlocked = LOCKED_BASE.replace(
         "        with self._lock:\n            self.count += 1\n",
@@ -10862,6 +10872,15 @@ fn steps_eff117() -> Vec<Step> {
         );
     let unheld_reset =
         LOCKED_LIST_RESET.replace("    with _lock:\n        clear()\n", "    clear()\n");
+    let spawn = |call: &str| {
+        format!(
+            "import multiprocessing\n\nfrom pkg.locked_list_clear import clear\n\n\ndef spawn():\n    {call}\n"
+        )
+    };
+    let claim_super = CLAIM_LOCKED.replace(
+        "        with self._lock:\n            self.held = False\n",
+        "        super().release()\n",
+    );
     let other_reset = LOCKED_LIST_RESET.replace("    with _lock:\n", "    with _other:\n");
     let unfed = LOCKED_LIST_FEED.replace("        add(\"fed\")\n", "        print(\"fed\")\n");
     let on_thread = format!(
@@ -10974,6 +10993,25 @@ fn steps_eff117() -> Vec<Step> {
         )
         .absent(&[("pkg/locked_use.py", "EFF117")]),
         Step::new(
+            "a subclass's constructor writes the state after the base class's method it calls",
+            vec![Action::Create("pkg/locked_init.py", LOCKED_INIT.to_owned())],
+        )
+        .absent(&[("pkg/locked_init.py", "EFF117")]),
+        Step::new(
+            "the base class's method in another module starts the thread again",
+            vec![save("pkg/locked_base.py", LOCKED_BASE)],
+        )
+        .present(&[("pkg/locked_init.py", "EFF117")]),
+        Step::new(
+            "the base class's method runs the writer itself again",
+            vec![save("pkg/locked_base.py", &unstarted)],
+        )
+        .absent(&[("pkg/locked_init.py", "EFF117")]),
+        Step::new(
+            "the subclass's constructor goes away",
+            vec![Action::Delete("pkg/locked_init.py")],
+        ),
+        Step::new(
             "a module list is appended to holding a lock, cleared elsewhere, and run directly",
             vec![
                 Action::Create("pkg/locked_list.py", LOCKED_LIST.to_owned()),
@@ -10985,6 +11023,24 @@ fn steps_eff117() -> Vec<Step> {
         Step::new(
             "a third module runs the locked writer on a thread",
             vec![save("pkg/locked_list_run.py", &on_thread)],
+        )
+        .present(&[("pkg/locked_list_clear.py", "EFF117")]),
+        Step::new(
+            "a fourth module hands the clearing function to a process",
+            vec![Action::Create(
+                "pkg/locked_list_spawn.py",
+                spawn("multiprocessing.Process(target=clear).start()"),
+            )],
+        )
+        .absent(&[("pkg/locked_list_clear.py", "EFF117")]),
+        Step::new(
+            "it calls the clearing function itself",
+            vec![save("pkg/locked_list_spawn.py", &spawn("clear()"))],
+        )
+        .present(&[("pkg/locked_list_clear.py", "EFF117")]),
+        Step::new(
+            "the fourth module goes away",
+            vec![Action::Delete("pkg/locked_list_spawn.py")],
         )
         .present(&[("pkg/locked_list_clear.py", "EFF117")]),
         Step::new(
@@ -11137,6 +11193,24 @@ fn steps_eff117() -> Vec<Step> {
             vec![save("pkg/locked_list_reset.py", LOCKED_LIST_RESET)],
         )
         .absent(&[("pkg/locked_list_clear.py", "EFF117")]),
+        Step::new(
+            "a claim's subclass in another module replaces the unlocked writer without calling it",
+            vec![
+                Action::Create("pkg/claim_base.py", CLAIM_BASE.to_owned()),
+                Action::Create("pkg/claim_locked.py", CLAIM_LOCKED.to_owned()),
+            ],
+        )
+        .absent(&[("pkg/claim_base.py", "EFF117")]),
+        Step::new(
+            "the subclass's method calls the base class's through `super()`",
+            vec![save("pkg/claim_locked.py", &claim_super)],
+        )
+        .present(&[("pkg/claim_base.py", "EFF117")]),
+        Step::new(
+            "it replaces it again",
+            vec![save("pkg/claim_locked.py", CLAIM_LOCKED)],
+        )
+        .absent(&[("pkg/claim_base.py", "EFF117")]),
     ]
 }
 
