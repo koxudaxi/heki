@@ -802,7 +802,7 @@ name = "order-store"
 targets = ["app.models.Order.items"]
 allowed-writers = ["app.store.*"]
 message = "change Order.items through app.store"
-fail = true   # contract reports are heuristic: this makes them fail the run
+fail = true   # the default: the contract's reports fail the run
 
 [[effect-boundaries]]
 name = "pure-domain"
@@ -880,8 +880,8 @@ $ uvx heki==0.28.0 check --update-baseline   # record the calls that exist today
   inside another is reported too. By default the targets of one contract may call each other.
 - The `message` is the help of every report. Name the replacement, so that the agent writes it
   instead.
-- `fail = true` makes a new call fail the run. Contract reports are heuristic and do not fail it
-  otherwise.
+- `fail = true`, the default, makes a new call fail the run. `fail = false` would keep the
+  contract advisory.
 - The baseline records each function that calls a target today. A baseline refuses new findings
   once it exists, so delete the one `heki init` wrote, if any, before you record it again. A new
   call fails `heki check`, also one more call in a function the baseline holds. Removing an old
@@ -1353,9 +1353,8 @@ that touch them only: a stale entry elsewhere is left to a run over the whole pr
 A run fails (exit code 1) on an exact report of an `error` rule: a bug that can be critical, such
 as a call that blocks the event loop (`EFF101`). Warnings (slower code, or a bug that is rarely
 harmful) and heuristic reports, which can be wrong about the code, are reported without failing
-it by default: a contract report, heuristic today, is one of them, unless `lint.severity` or a failing
-configuration makes it an `error`.
-`fail = true` on a contract table makes the reports of that contract fail the run, and
+it by default, unless `lint.severity` or a failing configuration makes them an `error`.
+A contract table makes the reports of its contract fail the run unless it sets `fail = false`, and
 `fail-on = "warning"` in `[tool.heki.lint]` (or `--fail-on warning`) makes every one of them fail it. A
 code base with errors today records them in a [Ratchet baseline](https://heki.koxudaxi.dev/adoption/#ratchet-baselines) first, so
 that the job fails only on new ones. [`heki recommend`](https://heki.koxudaxi.dev/recommend/) says how many reports fail
@@ -2210,9 +2209,8 @@ functions that do the same to the help (`allowed_examples`), and the reason lets
 fix the design intends. Leave advice on tests out of it, since an agent follows a report's help
 word for word.
 
-Contract reports are heuristic, so a run does not fail on them by default. Set `fail = true` on
-each contract table, so that `heki check` exits with 1 on a crossed wall and every other warning
-stays advisory. A warning leaves the exit code at 0, so the check at the end does not hand it to
+A contract table fails the run unless it sets `fail = false`, so `heki check` exits with 1 on a
+crossed wall and every other warning stays advisory. A warning leaves the exit code at 0, so the check at the end does not hand it to
 the agent: name the rules whose warnings the agent should fix in `lint.fail` (for example
 `fail = ["EFF103"]` under `[lint]`), which makes their reports errors, heuristic ones included.
 
@@ -2445,7 +2443,7 @@ against them. Replace `app` with your package.
     targets = ["app.models.Order.items"]
     allowed-writers = ["app.store.*"]
     message = "change Order.items through app.store"
-    fail = true   # contract reports are heuristic: this lets them fail the run
+    fail = true   # the default: the contract's reports fail the run
     ```
 
 3. Record today's findings, the old crossings of the walls and the suppression comments there
@@ -2864,7 +2862,7 @@ message = "call order_changed() after changing Order.items"
 
 ```console
 $ heki check
-app/cart.py:11:5: MUT208 (write-without-invalidation) [warning, heuristic] `remove` writes `app.models.Order.items` (in place) and returns on some path without calling an invalidator of `order-total`
+app/cart.py:11:5: MUT208 (write-without-invalidation) [error, heuristic] `remove` writes `app.models.Order.items` (in place) and returns on some path without calling an invalidator of `order-total`
    |
 11 |     order.items.remove(name)
    |     ^
@@ -2872,7 +2870,8 @@ app/cart.py:11:5: MUT208 (write-without-invalidation) [warning, heuristic] `remo
 ...
 ```
 
-Without `fail = true` this report is a warning and the run exits with code 0.
+The table sets no `fail`, so the report fails the run (`fail = true` is the default). With
+`fail = false` it is a warning and the run exits with code 0.
 
 ### Which contract do I need?
 
@@ -5802,8 +5801,8 @@ injected) is not reported. One report per scope function names the first call it
 counts every one, with the verb of that call:
 
 ```text
-pkg/core.py:8:12: EFF201 (effect-boundary-violation) [warning, heuristic] `total` reads the clock (calls `time.perf_counter` via `pkg.core.elapsed`), which effect boundary `pure-core` forbids
-pkg/core.py:16:15: EFF201 (effect-boundary-violation) [warning, heuristic] `label` draws a random value (calls `uuid.uuid4`), which effect boundary `pure-core` forbids
+pkg/core.py:8:12: EFF201 (effect-boundary-violation) [error, heuristic] `total` reads the clock (calls `time.perf_counter` via `pkg.core.elapsed`), which effect boundary `pure-core` forbids
+pkg/core.py:16:15: EFF201 (effect-boundary-violation) [error, heuristic] `label` draws a random value (calls `uuid.uuid4`), which effect boundary `pure-core` forbids
 ```
 
 The baseline target of the report is the token, `pure-core:nondeterminism`, so an entry does not
@@ -10953,11 +10952,9 @@ heki follows the call into `load_user` and the alias into `add_default`:
 ```console
 $ heki check --output-format concise
 app/api.py:6:12: EFF101 [error] `app.users.load_user` always runs the waiting call `requests.get` on the event loop (3 calls down, on every path)
-app/models.py:18:5: MUT201 [warning, heuristic] `parse` writes `Model.fields` (through a helper) via `app.models.add_default` outside the write owners of `model-store`
+app/models.py:18:5: MUT201 [error, heuristic] `parse` writes `Model.fields` (through a helper) via `app.models.add_default` outside the write owners of `model-store`
 
-Found 1 error(s) and 1 warning(s) in 4 file(s) (1 heuristic).
-
-heki check does not fail on 1 report(s) shown now: warnings. `fail-on = "warning"` in the lint settings makes them fail it.
+Found 2 error(s) in 4 file(s) (1 heuristic).
 ```
 
 ## Where heki pays off
