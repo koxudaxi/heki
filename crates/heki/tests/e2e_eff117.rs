@@ -1427,7 +1427,8 @@ fn a_write_while_an_object_is_built_after_it_starts_a_thread_is_shared() {
 /// Thread objects made while an object is built, each writer beside a thread writing the same
 /// state holding the lock. Making a `threading.Thread` starts nothing: `Worker` only makes its
 /// thread and `start` starts it later, `Local` and `Kept` write before and after the start of
-/// the thread they made, `Deferred` starts its thread in a helper on `self`, `Service` builds a
+/// the thread they made, `Ordered` calls a helper on `self` before and one after its start,
+/// `Deferred` starts its thread in a helper on `self`, `Service` builds a
 /// `Worker` in its base class's constructor, `Pumped` starts a `threading.Thread` subclass, and
 /// `launch` keeps its thread in a global.
 const MADE: &str = r#"import threading
@@ -1489,6 +1490,26 @@ class Kept:
         self.items["kept"] = 1
         self._t.start()
         self.items["started"] = 1
+
+    def _loop(self) -> None:
+        with self.lock:
+            self.items.clear()
+
+
+class Ordered:
+    def __init__(self) -> None:
+        self.lock = threading.Lock()
+        self.items: dict[str, int] = {}
+        self._t = threading.Thread(target=self._loop, daemon=True)
+        self._prepare()
+        self._t.start()
+        self._refresh()
+
+    def _prepare(self) -> None:
+        self.items["prepared"] = 1
+
+    def _refresh(self) -> None:
+        self.items["refreshed"] = 1
 
     def _loop(self) -> None:
         with self.lock:
@@ -1572,6 +1593,7 @@ fn making_a_thread_object_starts_no_thread() {
             (line_of(MADE, "    count = 1"), "launch".to_owned()),
             (at("local"), "Local.__init__".to_owned()),
             (at("started"), "Kept.__init__".to_owned()),
+            (at("refreshed"), "Ordered._refresh".to_owned()),
             (at("begun"), "Deferred.__init__".to_owned()),
         ],
         "{diags:#?}"
