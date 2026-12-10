@@ -3178,23 +3178,19 @@ impl<'a> Extractor<'a> {
     /// `getattr(obj, "attr"[, default])` with a constant name (a default only stands in for a
     /// missing attribute), or `vars(obj)`, which loads `obj.__dict__`.
     fn attr_load(&self, kind: &InstKind) -> Option<(VarId, VarId, String)> {
-        match kind {
-            InstKind::AttrLoad { dst, obj, attr } => Some((*dst, *obj, attr.clone())),
-            InstKind::Call {
-                dst,
-                callee_var: Some(f),
-                args,
-                star_from: None,
-                ..
-            } if matches!(self.val(*f), Some(Val::Ref(s)) if s == "builtins.getattr")
-                && (2..=3).contains(&args.len()) =>
-            {
-                Some((*dst, args[0], self.resolved_str(args[1])?))
-            }
-            _ => self
+        match self.attr_read(kind) {
+            Some(read) => Some((read.dst, read.obj, read.attr)),
+            None => self
                 .namespace_load(kind)
                 .map(|(dst, obj)| (dst, obj, "__dict__".to_owned())),
         }
+    }
+
+    /// [`crate::TypeCtx::attr_read_of`] in the function.
+    fn attr_read(&self, kind: &InstKind) -> Option<resolver::ReadOfAttr> {
+        let def = |v: VarId| self.defs.get(&v).copied();
+        self.cx
+            .attr_read_of(kind, &def, &self.types, &|v| self.val(v))
     }
 
     /// [`resolver::namespace_load`] in the function.
@@ -7848,6 +7844,11 @@ impl<'a> Extractor<'a> {
                     && let Some(iterable) = args.first()
                 {
                     self.child_iteration(bb, FunctionId(id), *iterable, span);
+                }
+                // `getattr(obj, "prop")` runs the getters `obj.prop` runs. The call keeps its
+                // own result, which `getattr` gives as `obj.prop` does.
+                if let Some(read) = self.attr_read(kind).filter(|r| r.by_getattr) {
+                    self.property_read(bb, index, None, read.obj, &read.attr, span);
                 }
                 let parts = CallParts {
                     kind,

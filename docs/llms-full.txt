@@ -11179,7 +11179,7 @@ Missed findings close as heki learns more:
   by a transform replaces, or a computed name.
 - `setattr` and `object.__setattr__` are followed through a module-level name bound once to them
   (`_set = object.__setattr__`) and called on their module (`builtins.setattr`), and `getattr(obj, "fields")` is `obj.fields` itself: changing
-  what it returns changes the attribute's object.
+  what it returns changes the attribute's object, and it runs the property getter `obj.fields` runs.
 - `vars(obj)` (the builtin, not a name shadowing it) is `obj.__dict__`: an entry stored, deleted,
   set by a container method, or updated in place (`vars(obj) |= other`, also on
   `obj.__dict__`) through either is a write of the attribute it names. Where reading it runs no

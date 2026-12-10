@@ -15641,6 +15641,21 @@ pub struct HeldMethod {
     pub default: bool,
 }
 
+/// An attribute read an instruction makes ([`TypeCtx::attr_read_of`]).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ReadOfAttr {
+    /// The variable the read value goes to.
+    pub dst: VarId,
+    /// The object read.
+    pub obj: VarId,
+    /// The attribute's name.
+    pub attr: String,
+    /// Whether the read is a call of `getattr`, not an attribute load.
+    pub by_getattr: bool,
+    /// Whether `getattr` gives a default where the object lacks the attribute.
+    pub default: bool,
+}
+
 /// `(dst, obj)` of an instruction loading the namespace of `obj`, the dict of its attributes:
 /// `obj.__dict__`, or `vars(obj)`, which returns it (`val` gives what the called name holds: the
 /// builtin itself, not a name shadowing it).
@@ -17715,17 +17730,18 @@ impl<'a> TypeCtx<'a> {
             InstKind::Call {
                 callee_var, callee, ..
             } if heki_ir::comprehension_id(*callee_var, callee).is_some() => true,
+            // A property read, also `getattr(obj, "prop")`, which runs the getters `obj.prop` runs.
+            InstKind::AttrLoad { .. } | InstKind::Call { .. }
+                if let Some(read) = self.attr_read_of(kind, &|v| shape.inst(v), types, &val)
+                    && let Some(getters) = self.resolve_attr_load(val(read.obj), &read.attr) =>
+            {
+                let recv = val(read.obj);
+                matches!(getters, Callee::Project(keys, _) if self.getter_targets_complete(recv, &read.attr, &keys))
+            }
             InstKind::Call { callee_var, .. } => {
                 let value = callee_var.and_then(&val);
                 let callee = self.resolve_call(value);
                 self.call_targets_complete(value, &callee)
-            }
-            InstKind::AttrLoad { obj, attr, .. } => {
-                let recv = val(*obj);
-                matches!(
-                    self.resolve_attr_load(recv, attr),
-                    Some(Callee::Project(keys, _)) if self.getter_targets_complete(recv, attr, &keys)
-                )
             }
             // A generator expression runs the code written there and no other.
             InstKind::MakeGenExpr {
@@ -17743,7 +17759,10 @@ impl<'a> TypeCtx<'a> {
     /// The bound method the variable `var` of the function of `shape` holds, through copies
     /// (`types` the inferred values, `val` what each variable holds where it is read): its one
     /// binding is an attribute load that runs no property getter (`m = obj.method`) or
-    /// `getattr(obj, "method"[, default])` with a constant name. A variable bound on several
+    /// `getattr(obj, "method"[, default])` with a constant name. The value of a getter an
+    /// attribute load runs is typed (`m = obj.prop`, then `m()` calls what the property returns),
+    /// the value `getattr` gives there is not: its call is the call of the name on the object,
+    /// which runs what the property returns, as `obj.prop()` does. A variable bound on several
     /// paths has a phi as its binding and holds none. A namespace (`ns = vars(obj)`) is no
     /// callable: calling it raises `TypeError`.
     pub fn held_method<'v>(
@@ -17754,16 +17773,38 @@ impl<'a> TypeCtx<'a> {
         val: &dyn Fn(VarId) -> Option<&'v Val>,
     ) -> Option<HeldMethod> {
         let kind = &shape.inst(shape.copy_root(var))?.kind;
+        let read = self.attr_read_of(kind, &|v| shape.inst(v), types, val)?;
+        let getter =
+            !read.by_getattr && self.resolve_attr_load(val(read.obj), &read.attr).is_some();
+        (!getter).then_some(HeldMethod {
+            recv: read.obj,
+            name: read.attr,
+            default: read.default,
+        })
+    }
+
+    /// The attribute read the instruction `kind` makes (`def` giving each variable's defining
+    /// instruction, `types` the inferred values, `val` what each variable holds there):
+    /// `obj.attr`, or `getattr(obj, "attr"[, default])` with a constant name, which reads the
+    /// attribute as `obj.attr` does and runs the same property getters (a default only stands in
+    /// for a missing attribute). `val` tells the builtin from a name shadowing it.
+    pub fn attr_read_of<'i, 'v>(
+        &self,
+        kind: &InstKind,
+        def: &dyn Fn(VarId) -> Option<&'i Inst>,
+        types: &FxHashMap<VarId, Val>,
+        val: &dyn Fn(VarId) -> Option<&'v Val>,
+    ) -> Option<ReadOfAttr> {
         match kind {
-            InstKind::AttrLoad { obj, attr, .. } => {
-                let getter = self.resolve_attr_load(val(*obj), attr).is_some();
-                (!getter).then(|| HeldMethod {
-                    recv: *obj,
-                    name: attr.clone(),
-                    default: false,
-                })
-            }
+            InstKind::AttrLoad { dst, obj, attr } => Some(ReadOfAttr {
+                dst: *dst,
+                obj: *obj,
+                attr: attr.clone(),
+                by_getattr: false,
+                default: false,
+            }),
             InstKind::Call {
+                dst,
                 callee_var: Some(f),
                 args,
                 star_from: None,
@@ -17771,9 +17812,11 @@ impl<'a> TypeCtx<'a> {
             } if matches!(val(*f), Some(Val::Ref(s)) if s == "builtins.getattr")
                 && (2..=3).contains(&args.len()) =>
             {
-                Some(HeldMethod {
-                    recv: args[0],
-                    name: self.str_constant_in(shape, args[1], types)?,
+                Some(ReadOfAttr {
+                    dst: *dst,
+                    obj: args[0],
+                    attr: self.str_constant_with(args[1], def, types)?,
+                    by_getattr: true,
                     default: args.len() == 3,
                 })
             }
