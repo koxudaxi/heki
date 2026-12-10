@@ -777,7 +777,8 @@ fn diagnostics(config: &str, files: &[(&str, &str)], name: &str) -> Vec<Value> {
     serde_json::from_str(&stdout).unwrap()
 }
 
-/// The lines of `pkg/m.py` with a call the boundary reports heki cannot resolve.
+/// The lines of `pkg/m.py` with a call the boundary reports heki cannot resolve, in its
+/// functions. `pkg.m.*` names the module body too, which is not the subject here.
 fn unresolved_lines(source: &str, name: &str) -> Vec<u64> {
     unresolved_lines_beside(source, &[], name)
 }
@@ -791,7 +792,7 @@ fn unresolved_lines_beside(source: &str, others: &[(&str, &str)], name: &str) ->
     let diags = diagnostics(CONFIG, &files, name);
     let mut lines: Vec<u64> = diags
         .iter()
-        .filter(|d| d["rule_code"] == "EFF201")
+        .filter(|d| d["rule_code"] == "EFF201" && d["qualname"] != "<module>")
         .map(|d| {
             let message = d["message"].as_str().unwrap();
             assert!(message.contains("a call heki cannot resolve"), "{message}");

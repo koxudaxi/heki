@@ -156,30 +156,39 @@ fn the_three_contracts_of_the_request_give_five_reports() {
 }
 
 /// Outside a package, only its public entry: every module but the package's own may import
-/// `app.billing`, and none of its submodules, however the import names them.
+/// `app.billing`, and none of its submodules, however the import names them. `app.billing.*`
+/// names `app.billing` too, so the entry is carved out by `allowed-imports`. Without it, the
+/// imports of the package itself are forbidden as well.
 #[test]
 fn modules_outside_a_package_import_only_its_entry() {
-    let p = project(
-        "imp_entry",
-        r#"
+    let billing = |name: &str, allowed: &str| {
+        let p = project(
+            name,
+            &format!(
+                r#"
 [[tool.heki.import-boundaries]]
 name = "billing-entry"
 exempt-importers = ["app.billing", "app.billing.*"]
 forbidden-imports = ["app.billing.*"]
+{allowed}
 message = "import `app.billing` and use what it exports"
-"#,
-    );
-    p.write("app/__init__.py", "");
-    p.write(
-        "app/billing/__init__.py",
-        "from app.billing.invoice import Invoice\n\n__all__ = [\"Invoice\"]\n",
-    );
-    p.write("app/billing/invoice.py", "class Invoice:\n    pass\n");
-    p.write("app/billing/tax.py", "from app.billing import invoice\n");
-    p.write(
-        "app/orders.py",
-        "import app.billing\nfrom app.billing import Invoice\nfrom app.billing import invoice\nimport app.billing.invoice\nfrom app.billing.invoice import Invoice as Direct\n",
-    );
+"#
+            ),
+        );
+        p.write("app/__init__.py", "");
+        p.write(
+            "app/billing/__init__.py",
+            "from app.billing.invoice import Invoice\n\n__all__ = [\"Invoice\"]\n",
+        );
+        p.write("app/billing/invoice.py", "class Invoice:\n    pass\n");
+        p.write("app/billing/tax.py", "from app.billing import invoice\n");
+        p.write(
+            "app/orders.py",
+            "import app.billing\nfrom app.billing import Invoice\nfrom app.billing import invoice\nimport app.billing.invoice\nfrom app.billing.invoice import Invoice as Direct\n",
+        );
+        p
+    };
+    let p = billing("imp_entry", "allowed-imports = [\"app.billing\"]");
     assert_eq!(
         reports(&p),
         [
@@ -190,6 +199,16 @@ message = "import `app.billing` and use what it exports"
     );
     let d = &diagnostics(&p)[0];
     assert_eq!(d["help"], "import `app.billing` and use what it exports");
+    assert_eq!(
+        reports(&billing("imp_entry_whole", "")),
+        [
+            "app/orders.py:1 IMP201 <module> app.billing",
+            "app/orders.py:2 IMP201 <module> app.billing.Invoice",
+            "app/orders.py:3 IMP201 <module> app.billing.invoice",
+            "app/orders.py:4 IMP201 <module> app.billing.invoice",
+            "app/orders.py:5 IMP201 <module> app.billing.invoice.Invoice",
+        ]
+    );
 }
 
 /// Groups: `<stdlib>`, `<project>`, and `<third-party>`, with a contract allowing no imports at
@@ -2130,20 +2149,32 @@ def make() -> object:
         reports(&p),
         [
             "app/admin.py:2 IMP201 <module> app.domain.orders.models",
+            "app/web/views.py:3 IMP201 <module> app.domain.orders",
+            "app/web/views.py:4 IMP201 <module> app.domain.orders.Order",
             "app/web/views.py:6 IMP201 <module> app.domain.orders.models.Order",
             "app/web/views.py:9 IMP201 <module> app.domain.orders.repository.Repository",
+            "app/web/views.py:13 IMP201 make app.domain.orders",
             "app/web/views.py:13 IMP201 make app.domain.orders.models",
         ]
     );
+    // `app.domain.*` makes `app.domain` an entry package too: the reports name the outermost one.
+    let by_value: Vec<String> = (diagnostics(&p).iter())
+        .filter(|d| d["path"] == "app/web/views.py" && d["line"] == 13)
+        .map(|d| d["message"].as_str().unwrap().to_owned())
+        .collect();
     assert_eq!(
-        message(&p, "app/web/views.py:13"),
-        "`make` reads `app.domain.orders.models` by value, inside `app.domain.orders`, which is \
-         entered through `app.domain.orders` only, a forbidden import of `domain-packages`"
+        by_value,
+        [
+            "`make` reads `app.domain.orders` by value, inside `app.domain`, which is entered \
+             through `app.domain` only, a forbidden import of `domain-packages`",
+            "`make` reads `app.domain.orders.models` by value, inside `app.domain`, which is \
+             entered through `app.domain` only, a forbidden import of `domain-packages`",
+        ]
     );
     let helps: Vec<String> = (diagnostics(&p).iter())
         .map(|d| d["help"].as_str().unwrap().to_owned())
         .collect();
-    assert_eq!(helps, ["import from the package, not from its modules"; 4]);
+    assert_eq!(helps, ["import from the package, not from its modules"; 7]);
 }
 
 /// `entry-packages` beside `<private>` in one contract: an import breaking both is one report,

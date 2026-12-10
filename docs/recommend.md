@@ -330,8 +330,8 @@ forbidding every blocking effect, or forbidding `reads-environment`, covers. A k
 configuration ignores is not proposed either. When the block sets `src`, a new source root renames modules and resolves imports heki does
 not resolve now: the candidates come from the discovery run again with it, and the contract trial,
 the pattern trial, and the verification run analyze the files with it too, so that the block names
-each candidate as `heki check` names it once `src` is set. Each target has the module-part form
-(`app.models:Order.items`), which never matches another project's names.
+each candidate as `heki check` names it once `src` is set. Each target is written with its whole
+module path (`app.models.Order.items`).
 
 The contract trial declares every candidate at once, the ownership contracts with
 `unresolved = "unique"`, and runs their rules (`MUT201` and `MUT205`, `MUT203` and `MUT206`,

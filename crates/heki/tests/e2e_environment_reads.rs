@@ -331,6 +331,9 @@ def is_mac() -> bool:
         format!("`{f}` reads the environment ({what}), which effect boundary `env` forbids")
     };
     let expected = [
+        // `pkg.generate.*` names the module body too, whose imports of `environ` and
+        // `platform` read them.
+        (3, says("<module>", "reads `os.environ`"), 2),
         (10, says("by_imported_environ", "reads `os.environ`"), 1),
         (
             14,

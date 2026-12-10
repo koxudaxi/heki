@@ -149,7 +149,7 @@ fn a_lambda_reading_its_modules_variable_is_reported_unless_allowed() {
 fn a_module_wildcard_judges_function_scopes_through_imports_and_the_module() {
     let p = project(
         "boundary_module_names_functions",
-        "scopes = [\"pkg.run:gate\", \"pkg.tables:fill\", \"pkg.tables:shadowed\"]\nread-universe = [\"pkg.tables:*\"]\nallow-reads = [\"pkg.tables.LIMIT\"]",
+        "scopes = [\"pkg.run.gate\", \"pkg.tables.fill\", \"pkg.tables.shadowed\"]\nread-universe = [\"pkg.tables:*\"]\nallow-reads = [\"pkg.tables.LIMIT\"]",
         "",
     );
     let (found, warnings) = reports(&p);
@@ -217,7 +217,7 @@ fn a_dotted_entry_naming_no_module_name_stays_an_unmatched_class_entry() {
 fn a_rebound_import_is_the_modules_own_variable() {
     let p = project(
         "boundary_module_names_rebound",
-        "scopes = [\"pkg.rebound:scoped\"]\nread-universe = [\"pkg.rebound.REGISTRY\"]",
+        "scopes = [\"pkg.rebound.scoped\"]\nread-universe = [\"pkg.rebound.REGISTRY\"]",
         "",
     );
     p.write("pkg/defaults.py", "REGISTRY = {1: 1}\n").write(
@@ -237,7 +237,7 @@ fn a_rebound_import_is_the_modules_own_variable() {
 fn a_module_part_glob_reports_each_modules_name_separately() {
     let p = project(
         "boundary_module_names_module_glob",
-        "scopes = [\"pkg.run:gate\"]\nread-universe = [\"pkg.*:REGISTRY\"]",
+        "scopes = [\"pkg.run.gate\"]\nread-universe = [\"pkg.*:REGISTRY\"]",
         "",
     );
     let (found, warnings) = reports(&p);

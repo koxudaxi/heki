@@ -24,8 +24,8 @@ forbidden-imports = ["pkg"]
 
 Which modules the modules of `importers` may import, checked by
 [`IMP201`](../rules/import-boundary-violation.md). Its names are module patterns: a whole module name
-or a glob whose `*` spans dots, never a suffix (`pkg.*` names `pkg.facts` and
-`pkg.model.shared`, not `pkg`), or one of the groups `<stdlib>` (the standard library),
+or a glob whose `*` spans dots, never a suffix (`pkg.*` names `pkg`, `pkg.facts` and
+`pkg.model.shared`), or one of the groups `<stdlib>` (the standard library),
 `<project>` (the project's modules), `<third-party>` (every other module), and, in
 `forbidden-imports` only, `<private>` (a private module imported from outside its package,
 [Private modules](#private-modules)). Groups name imported modules only: a group in `importers`,
@@ -143,9 +143,9 @@ package, or add it there.
   only with `type-checking = "report"`, and with `module-reads = "report"` a read by value
   (`app.billing.charges.refund(1)`) counts too. With `reach`, only the importer's own imports
   are judged.
-- An entry is a package or a glob whose `*` spans dots: `"app.domain.*"` makes every package
-  below `app.domain` an entry package, at every depth, so list the packages by name to keep it
-  to them. A module below a name makes it a package: an entry with none below it matches nothing
+- An entry is a package or a glob whose `*` spans dots: `"app.domain.*"` makes `app.domain`
+  and every package below it an entry package, at every depth, so list the packages by name to
+  keep it to some of them. A module below a name makes it a package: an entry with none below it matches nothing
   and is an [entry that matches nothing](governance.md#entries-that-match-nothing) ("names no package with modules
   below it"). A group or a `module:name` in `entry-packages` is a configuration error.
 - The key is a list of forbidden imports: `allowed-imports` carves a module out for every
@@ -153,7 +153,7 @@ package, or add it there.
   `forbidden-imports` beside it forbids its own modules, and an import both forbid is one
   report, by `forbidden-imports`.
 
-Every package of a layer, with one public submodule and one friend:
+A layer and every package in it, with one public submodule and one friend:
 
 ```toml
 [[tool.heki.import-boundaries]]
@@ -165,10 +165,11 @@ module-reads = "report"
 message = "import from the package, not from its modules"
 ```
 
-`from app.domain.orders.models import Order` in `app.web.views` is reported, and
-`from app.domain.orders import Order` and `from app.domain.orders.events import Placed` are not.
+`app.domain` is an entry package too, so `app.web.views` imports the layer through `app.domain`
+only: `from app.domain.orders import Order` and `from app.domain.orders.models import Order`
+are reported, and `from app.domain.orders.events import Placed` is not.
 `app.domain.orders.models.Order()` after `import app.domain.orders` is reported as a read by
-value.
+value. To keep `app.domain` open, list its packages by name (`"app.domain.orders"`).
 
 Only the names a package lists: forbid the names of the package and its modules, and allow the
 listed ones by name.
@@ -177,15 +178,14 @@ listed ones by name.
 [[tool.heki.import-boundaries]]
 name = "billing-exports"
 exempt-importers = ["app.billing", "app.billing.*", "tests", "tests.*"]
-forbidden-imports = ["app.billing.*", "app.billing:*"]
+forbidden-imports = ["app.billing.*"]
 allowed-imports = ["app.billing:Invoice", "app.billing:charge"]
 ```
 
-`from app.billing import refund` is reported, and `from app.billing import Invoice` and
-`import app.billing` are not. `forbidden-imports = ["app.billing"]` in place of
-`"app.billing:*"` would report `import app.billing` too. A name taken through the module
-(`billing.refund()` after `import app.billing as billing`) is no import of a name, and is not
-judged.
+`from app.billing import refund` is reported, and `from app.billing import Invoice` is not.
+`app.billing.*` names the package too, so `import app.billing` is reported as well: a name taken
+through the module (`billing.refund()` after `import app.billing as billing`) is no import of a
+name, and the contract stops it at the import.
 
 ### Private modules
 

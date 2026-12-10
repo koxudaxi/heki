@@ -491,7 +491,8 @@ def test_plain():
 ";
     let p = project("exempt_decorator_nested", CALL_AND_IMPORT, "", source);
     let (code, found, stderr) = check(&p, &["--report-suppressed", "hidden.json"]);
-    assert_eq!(code, 0, "{stderr}");
+    // The call contract fails by default.
+    assert_eq!(code, 1, "{stderr}");
     assert_eq!(found, vec![report(13, "MUT204", "test_plain")], "{stderr}");
     let document: Value = serde_json::from_str(&p.read("hidden.json")).unwrap();
     let hidden: Vec<(&str, &str, u64)> = (document["suppressed"].as_array())
