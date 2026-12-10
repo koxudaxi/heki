@@ -4210,7 +4210,8 @@ impl<'e, 'a> Engine<'e, 'a> {
                 .project
                 .mro_definition(class, "__new__", skip_self)
                 .is_none()
-                && let Some(made) = self.library_allocation(call)?
+                && let Some(&first) = call.args.first()
+                && let Some(made) = self.library_allocation(first)?
             {
                 return Ok(Some(made));
             }
@@ -4231,11 +4232,8 @@ impl<'e, 'a> Engine<'e, 'a> {
     /// The instance a library type's `__new__` allocates when the call passes it a project
     /// class object first. A class past the project's keeps today's answer: its `__new__` may
     /// return what its stub says.
-    fn library_allocation(&self, call: Passed<'_>) -> Step {
-        let Some(&cls) = call.args.first() else {
-            return Ok(None);
-        };
-        let cls = self.need(cls)?;
+    fn library_allocation(&self, first: VarId) -> Step {
+        let cls = self.need(first)?;
         let made = match cls.map(Ty::through_open) {
             Some(Ty::Ref(class) | Ty::Class(class)) if self.cx.project.is_project_class(class) => {
                 Ty::inst(class.as_str())
