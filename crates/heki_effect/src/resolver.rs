@@ -2970,9 +2970,11 @@ impl ModuleDecls {
         match self.global_types.get(object)? {
             Ty::Inst(obj)
                 if !method.contains('.')
-                    && !self
-                        .classes
-                        .contains_key(obj.class.rsplit('.').next().unwrap_or_default()) =>
+                    && obj
+                        .class
+                        .strip_prefix(self.module_name.as_str())
+                        .and_then(|local| local.strip_prefix('.'))
+                        .is_none_or(|local| !self.classes.contains_key(local)) =>
             {
                 Some(format!("{}.{method}", obj.class))
             }
