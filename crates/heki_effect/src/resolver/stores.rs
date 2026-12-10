@@ -2864,7 +2864,8 @@ fn built_end<'i>(
 
 /// The methods Python calls with a class as the first argument although no decorator says so:
 /// the implicit class methods, and `__new__`.
-const CLASS_FIRST_METHODS: &[&str] = &["__init_subclass__", "__class_getitem__", "__new__"];
+pub(crate) const CLASS_FIRST_METHODS: &[&str] =
+    &["__init_subclass__", "__class_getitem__", "__new__"];
 
 /// Most steps [`built_end`] takes through copies and `+` operands from one name.
 const BUILT_STEPS: usize = 16;
@@ -3821,7 +3822,7 @@ impl<'c, 'f> Classifier<'c, 'f> {
     fn may_be_class(&self, obj: VarId) -> bool {
         let selfs = self.s.selfs.as_ref();
         if selfs.is_some_and(|(_, selfs)| selfs.contains(&obj)) {
-            // Inference types the first parameter of every method as an instance.
+            // Inference types the first parameter of a class method as the class object.
             return CLASS_FIRST_METHODS.contains(&self.s.f.name.as_str());
         }
         let project = self.cx.project;

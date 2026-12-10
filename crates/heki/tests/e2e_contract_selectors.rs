@@ -2904,6 +2904,8 @@ targets = [
   { classes = "pkg.model.Field", attributes = "_cache", key = "a", exclude = ['pkg.model.Field._cache["a"]'] },
   { classes = "pkg.model.Field", attributes = "_cache", exclude = [{ classes = "pkg.model.Field", attributes = "_cache", exclude = ['pkg.model.Field._cache["kept"]'] }] },
   { classes = "pkg.loose.Loose", attributes = "_missing" },
+  { classes = "pkg.model.Field", attributes = "{_cache,_cahce}" },
+  { classes = "pkg.model.Field", attributes = "{_cache,name}" },
   "@host-private",
 ]
 
@@ -2934,6 +2936,8 @@ unmatched-contract-entries = "warning"
             // same key removes all, and a table in `exclude` leaves in its own keyed exclusion.
             r#"has an `exclude` entry, `pkg.model.Field._cache["b"]`, that excludes nothing of this table's selection"#,
             "selects nothing after `exclude`",
+            // Each brace alternative names members by itself: a misspelt one is reported.
+            "names no attribute through the `attributes` alternative `_cahce`: no member of the classes it selects is one it names",
             r#"its `classes` table has an `exclude` entry, `{ names = ["*.<locals>.*"] }`, that excludes nothing of this table's selection"#,
         ],
         "{stderr}"
