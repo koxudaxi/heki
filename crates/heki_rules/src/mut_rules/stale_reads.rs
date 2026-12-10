@@ -49,7 +49,7 @@ pub(crate) struct MethodsRun {
     /// ([`heki_effect::ClassDecl::may_chain_to_next`]).
     chains_to_next: FxHashSet<FuncKey>,
     /// The definitions a class outside the project that defines their name comes before along
-    /// the MRO ([`ProjectDecls::external_defines_for`]): `super()` in the definition before
+    /// the MRO ([`ProjectDecls::external_declares`]): `super()` in the definition before
     /// runs the library's, which calls no project definition (`dict.clear` between `Mixin.clear`
     /// and `Base.clear` of `Child(Mixin, dict, Base)`).
     behind_library: FxHashSet<FuncKey>,
@@ -66,7 +66,7 @@ impl MethodsRun {
             if !decls.is_project_class(&c) {
                 let defined = defs
                     .keys()
-                    .filter(|name| decls.external_defines_for(class, &c, name, kb));
+                    .filter(|name| decls.external_declares(&c, name, kb));
                 barred.extend(defined.cloned());
                 continue;
             }

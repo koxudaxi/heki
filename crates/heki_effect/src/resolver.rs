@@ -10274,22 +10274,15 @@ impl ProjectDecls {
         first
     }
 
-    /// Whether heki knows that `base`, a class outside the project along the MRO of the project
-    /// class `class`, defines `name` for its instances ([`Self::inherited_external`]): a
-    /// `super()` call reaching `base` runs that definition, not a project one after it
-    /// (`super().clear()` in `Mixin` of `Child(Mixin, dict, Base)` runs `dict.clear`).
-    pub fn external_defines_for(
-        &self,
-        class: &str,
-        base: &str,
-        name: &str,
-        kb: &EffectiveEcosystemKb,
-    ) -> bool {
-        let mro = [self.canonical(class), base.to_owned()];
-        matches!(
-            self.inherited_external(&mro, name, true, kb),
-            Inherited::External(_)
-        )
+    /// Whether heki knows that `base`, a class outside the project along the MRO of a project
+    /// class, declares `name` ([`library_declares`]): a `super()` call reaching `base` runs that
+    /// definition, not a project one after it (`super().clear()` in `Mixin` of
+    /// `Child(Mixin, dict, Base)` runs `dict.clear`). A member `object` declares is not taken for
+    /// one: `object` comes last along every MRO, while the stubs find it along the base's own.
+    pub fn external_declares(&self, base: &str, name: &str, kb: &EffectiveEcosystemKb) -> bool {
+        !is_unknown_base(base)
+            && library_declares(kb, base, name)
+            && !library_declares(kb, "builtins.object", name)
     }
 
     /// Where a project class with the MRO `mro` takes `name` from, past the class itself with
