@@ -190,7 +190,7 @@ fn call_target_package_star_names_everything_below() {
 #[test]
 fn each_old_form_draws_a_warning_naming_the_new_one() {
     let p = shop("pattern_meaning_warnings");
-    let scopes = "\"shop:*\", \"shop.*:*\", \"shop:<module>\", \"shop.core:sub\", \"shop.web{,.*}\", \"shop.core:[!<]*\", \"shop.core.*\"";
+    let scopes = "\"shop:*\", \"shop.*:*\", \"shop:<module>\", \"shop.core:sub\", \"shop.web{,.*}\", \"shop.core:[!<]*\", \"shop.*:<module>\", \"shop.core.*\"";
     let (_, _, warnings) = run(&p, &boundary(scopes));
     let advice: Vec<&str> = (warnings.iter())
         .map(|w| w.split_once("will be removed: ").unwrap().1)
@@ -204,6 +204,7 @@ fn each_old_form_draws_a_warning_naming_the_new_one() {
             "write `shop.core.sub`",
             "write `shop.web.*`, which names `shop.web` and everything in it (the name of a function alone names the scopes nested in it)",
             "write `shop.core`, which names its module body too, or name its functions",
+            "write `shop.<module>` and `shop.*.<module>`, as `shop.*` names `shop` too",
         ]
     );
     assert!(

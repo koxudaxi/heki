@@ -2414,11 +2414,19 @@ fn dotted_form(entry: &str, code: bool) -> Option<String> {
     }
     let nested = entry.strip_suffix(NESTED_ALTERNATIVE);
     let stem = nested.unwrap_or(entry);
+    let everything = if nested.is_some() { ".*" } else { "" };
     let dotted = match stem.split_once(':') {
-        Some((module, "*")) if code => module.to_owned(),
+        Some((module, "*")) if code || module.ends_with(".*") => module.to_owned(),
         Some((module, "*")) => {
             return Some(format!(
                 "write `{module}.*`, which names the definitions of the modules below `{module}` too, or name the definitions"
+            ));
+        }
+        // `pkg.*` names `pkg` too, so the definitions of `pkg` itself need their own entry.
+        Some((module, qualname)) if module.ends_with(".*") => {
+            let package = &module[..module.len() - 2];
+            return Some(format!(
+                "write `{package}.{qualname}{everything}` and `{module}.{qualname}{everything}`, as `{module}` names `{package}` too"
             ));
         }
         Some((module, qualname)) => format!("{module}.{qualname}"),
@@ -2426,9 +2434,10 @@ fn dotted_form(entry: &str, code: bool) -> Option<String> {
         None => return None,
     };
     Some(match nested {
-        Some(_) => format!(
+        Some(_) if code => format!(
             "write `{dotted}.*`, which names `{dotted}` and everything in it (the name of a function alone names the scopes nested in it)"
         ),
+        Some(_) => format!("write `{dotted}.*`, which names `{dotted}` and everything in it"),
         None => format!("write `{dotted}`"),
     })
 }
