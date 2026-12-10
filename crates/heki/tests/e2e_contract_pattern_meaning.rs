@@ -34,10 +34,14 @@ fn shop(name: &str) -> Project {
 /// The exit code, `(rule, path, line, qualname, severity)` of each report, and the warnings, of
 /// `heki check` under `config`.
 #[allow(clippy::type_complexity)]
-fn run(p: &Project, config: &str) -> (i32, Vec<(String, String, u64, String, String)>, Vec<String>) {
+fn run(
+    p: &Project,
+    config: &str,
+) -> (i32, Vec<(String, String, u64, String, String)>, Vec<String>) {
     p.write("heki.toml", config);
     let (code, stdout, stderr) = p.check(&["--output-format", "json"]);
-    let diags: Vec<Value> = serde_json::from_str(&stdout).unwrap_or_else(|_| panic!("{stdout}{stderr}"));
+    let diags: Vec<Value> =
+        serde_json::from_str(&stdout).unwrap_or_else(|_| panic!("{stdout}{stderr}"));
     let reports = (diags.iter())
         .map(|d| {
             (
@@ -65,7 +69,9 @@ fn boundary(scopes: &str) -> String {
 /// The lines (path and qualname) of the environment reads a boundary reports.
 fn reads(p: &Project, scopes: &str) -> Vec<(String, String)> {
     let (_, reports, _) = run(p, &boundary(scopes));
-    (reports.into_iter()).map(|(_, path, _, q, _)| (path, q)).collect()
+    (reports.into_iter())
+        .map(|(_, path, _, q, _)| (path, q))
+        .collect()
 }
 
 fn at(path: &str, qualname: &str) -> (String, String) {
@@ -88,7 +94,10 @@ fn package_star_names_the_package_its_bodies_and_nested_scopes() {
     // `sub.<locals>.inner`, and only the four patterns together named all four reads.
     assert_eq!(reads(&p, "\"shop.*\""), all);
     assert_eq!(
-        reads(&p, "\"shop.*\", \"shop.*:<module>\", \"shop:<module>\", \"shop:*\""),
+        reads(
+            &p,
+            "\"shop.*\", \"shop.*:<module>\", \"shop:<module>\", \"shop:*\""
+        ),
         all
     );
     assert_eq!(reads(&p, "\"shop.*:*\""), all);
@@ -119,7 +128,9 @@ fn package_star_in_forbidden_imports_names_the_package() {
     let config = "[lint]\nselect = [\"IMP201\"]\n\n[[import-boundaries]]\nname = \"core-not-web\"\nimporters = [\"shop.core.*\"]\nforbidden-imports = [\"shop.web.*\"]\n";
     let (_, reports, _) = run(&p, config);
     // Before, `import shop.web` (line 1) was not reported.
-    let lines: Vec<(String, u64)> = (reports.into_iter()).map(|(_, path, line, ..)| (path, line)).collect();
+    let lines: Vec<(String, u64)> = (reports.into_iter())
+        .map(|(_, path, line, ..)| (path, line))
+        .collect();
     assert_eq!(
         lines,
         vec![
@@ -189,7 +200,8 @@ fn each_old_form_draws_a_warning_naming_the_new_one() {
         ]
     );
     assert!(
-        warnings[0].starts_with("warning: `effect-boundaries.scopes` entry `shop:*` (from heki.toml:6)"),
+        warnings[0]
+            .starts_with("warning: `effect-boundaries.scopes` entry `shop:*` (from heki.toml:6)"),
         "{warnings:#?}"
     );
 }

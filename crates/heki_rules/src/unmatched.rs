@@ -2332,7 +2332,10 @@ pub fn old_forms(config: &HekiConfig) -> Vec<OldForm> {
         let (kind, name) = (key.kind(), key.key());
         for (position, (entry, table)) in key.entries.iter().into_iter().enumerate() {
             let names_in_module = matches!(key.shape, Shape::Attribute) && names_namespace(entry)
-                || matches!(key.shape, Shape::Module | Shape::ModulePair | Shape::Package);
+                || matches!(
+                    key.shape,
+                    Shape::Module | Shape::ModulePair | Shape::Package
+                );
             let dotted = |e: &str| dotted_form(e).filter(|_| !names_in_module || !e.contains(':'));
             let Some(instead) = table.is_none().then(|| dotted(entry)).flatten() else {
                 continue;

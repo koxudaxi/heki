@@ -1692,9 +1692,8 @@ impl<'a> Walls<'a> {
             .zip(callers)
             .map(|((scope, members), callers)| {
                 let holding = holding_tests.contains(scope);
-                let bodies = (wall == Wall::Environment).then_some(
-                    body_reads_no_environment as fn(&&ModuleUse<'_>) -> bool,
-                );
+                let bodies = (wall == Wall::Environment)
+                    .then_some(body_reads_no_environment as fn(&&ModuleUse<'_>) -> bool);
                 let patterns = scope_patterns(scope, &members, holding, bodies);
                 let functions = defined_functions(&members);
                 Candidate {
@@ -1899,7 +1898,11 @@ fn scope_patterns(
     let clean = |m: &&ModuleUse<'_>| bodies.is_none_or(|clean| clean(m));
     let below = members.iter().any(|m| m.module != scope);
     if !holding_tests && members.iter().all(clean) {
-        return vec![if below { format!("{scope}.*") } else { scope.to_owned() }];
+        return vec![if below {
+            format!("{scope}.*")
+        } else {
+            scope.to_owned()
+        }];
     }
     let own = std::iter::once(scope).chain(
         (members.iter())
