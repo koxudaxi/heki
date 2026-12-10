@@ -154,8 +154,9 @@ pub struct GuardedView {
     pub single: BTreeMap<FuncKey, Single>,
     /// What each guarded attribute of an instance holds, when not [`Holds::Handed`].
     pub holds: BTreeMap<StateKey, Holds>,
-    /// The threaded functions whose threads heki knows every start of, each with the innermost
-    /// function scope holding all those starts ([`started_in`]); the others are absent.
+    /// The threaded functions whose threads heki knows every making of, each with the innermost
+    /// function scope making all those threads ([`started_in`]), which starts them there or
+    /// later; the others are absent.
     pub started_in: BTreeMap<FuncKey, FuncKey>,
     /// The functions every call of which is made holding a thread lock, up to [`CALLER_DEPTH`]
     /// calls above; no thread entry is one.
@@ -253,7 +254,7 @@ impl GuardedView {
         let mut forks: FxHashSet<&FuncKey> = FxHashSet::default();
         // The functions handed to a process, which runs them on copies of the parent's state.
         let mut children: FxHashSet<&FuncKey> = FxHashSet::default();
-        // Each thread entry with where its threads start, and how many each start makes.
+        // Each thread entry with where its threads are made, and how many each making makes.
         let mut starts: FxHashMap<&FuncKey, Starts> = FxHashMap::default();
         let mut made: FxHashMap<&FuncKey, Vec<Option<OneStart<'_>>>> = FxHashMap::default();
         // The project functions each function calls, and those handing one to a thread.
@@ -566,7 +567,7 @@ impl GuardedView {
             };
             changed(|v| &v.start_calls).chain(changed(|v| &v.thread_starts))
         };
-        // A write is judged against the scope a guarding writer's threads start in, in that
+        // A write is judged against the scope a guarding writer's threads are made in, in that
         // scope's module.
         let scopes = |a: &'v Self, b: &'v Self| {
             (a.started_in.iter())
@@ -767,8 +768,8 @@ fn encloses(outer: &FuncKey, inner: &FuncKey) -> bool {
             .is_some_and(|rest| rest.is_empty() || rest.starts_with(".<locals>."))
 }
 
-/// Where the threads reaching a function start ([`started_in`]): none reaches it, all start in
-/// one function scope or the scopes nested in it, or heki does not know.
+/// Where the threads reaching a function are made ([`started_in`]): none reaches it, all are made
+/// in one function scope or the scopes nested in it, or heki does not know.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 enum Starts {
     #[default]

@@ -10922,6 +10922,14 @@ fn steps_eff117() -> Vec<Step> {
             "import multiprocessing\n\nfrom pkg.locked_list_clear import clear\n\n\ndef spawn():\n    {call}\n"
         )
     };
+    let kept = LOCKED_BASE.replace(
+        "        self.count = 0\n\n    def start(self):\n        threading.Thread(target=self._tick).start()\n",
+        "        self.count = 0\n        self._t = threading.Thread(target=self._tick)\n\n    def start(self):\n        self._t.start()\n",
+    );
+    let kept_unstarted = kept.replace(
+        "        self._t.start()\n",
+        "        self._t.daemon = True\n",
+    );
     let claim_super = CLAIM_LOCKED.replace(
         "        with self._lock:\n            self.held = False\n",
         "        super().release()\n",
@@ -11044,6 +11052,21 @@ fn steps_eff117() -> Vec<Step> {
         .absent(&[("pkg/locked_init.py", "EFF117")]),
         Step::new(
             "the base class's method in another module starts the thread again",
+            vec![save("pkg/locked_base.py", LOCKED_BASE)],
+        )
+        .present(&[("pkg/locked_init.py", "EFF117")]),
+        Step::new(
+            "the base class's constructor makes the thread and keeps it, and its method starts it",
+            vec![save("pkg/locked_base.py", &kept)],
+        )
+        .present(&[("pkg/locked_init.py", "EFF117")]),
+        Step::new(
+            "the base class's method no longer starts the thread its constructor made",
+            vec![save("pkg/locked_base.py", &kept_unstarted)],
+        )
+        .absent(&[("pkg/locked_init.py", "EFF117")]),
+        Step::new(
+            "the base class's method starts a thread of its own again",
             vec![save("pkg/locked_base.py", LOCKED_BASE)],
         )
         .present(&[("pkg/locked_init.py", "EFF117")]),
