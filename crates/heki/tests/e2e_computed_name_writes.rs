@@ -598,11 +598,13 @@ def f07_held(node: Node) -> object:
 
 /// `getattr(obj, "name")` with a constant name reads the attribute as `obj.name` does, so it
 /// runs a property getter and writes what the getter writes. A name that is no property, and a
-/// name shadowing `getattr`, run none.
+/// name shadowing `getattr`, run none. (Calls heki cannot resolve, of the parameter shadowing
+/// `getattr` and of the getter's value, are reported only under `unresolved = "report"`.)
 #[test]
 fn getattr_with_a_constant_name_runs_the_property_getter() {
     let p = Project::new("computed_name_writes_getattr_getters");
-    p.write("pyproject.toml", CONFIG)
+    let config = CONFIG.replace("unresolved = \"report\"\n", "");
+    p.write("pyproject.toml", &config)
         .write("pkg/__init__.py", "")
         .write("pkg/model.py", GETTERS)
         .write("pkg/m.py", GETTER_READS);
