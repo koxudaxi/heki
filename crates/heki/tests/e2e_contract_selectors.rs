@@ -3038,3 +3038,39 @@ unmatched-contract-entries = "warning"
         "{stderr}"
     );
 }
+
+#[test]
+fn a_list_of_attributes_in_an_array_of_tables_guards_every_attribute() {
+    // The same targets written inline and as `[[...targets]]` tables report the writes to both
+    // attributes of the list.
+    let module = "class Field:\n    def __init__(self) -> None:\n        self.x = 0\n        self.y = 0\n\n    def reset(self) -> None:\n        self.x = 1\n        self.y = 1\n";
+    let build = |name: &str, targets: &str| {
+        let p = Project::new(name);
+        p.write(
+                "pyproject.toml",
+                &format!(
+                    "[project]\nname = \"t\"\n\n[[tool.heki.write-owners]]\nname = \"field-facts\"\nallowed-writers = [\"pkg.model:Field.__init__\"]\n{targets}\n"
+                ),
+            )
+            .write("pkg/__init__.py", "")
+            .write("pkg/model.py", module);
+        p
+    };
+    let inline = build(
+        "selectors_attribute_list_inline",
+        r#"targets = [{ classes = "pkg.model.Field", attributes = ["x", "y"] }]"#,
+    );
+    let tables = build(
+        "selectors_attribute_list_tables",
+        "\n[[tool.heki.write-owners.targets]]\nclasses = \"pkg.model.Field\"\nattributes = [\"x\", \"y\"]",
+    );
+    let inline_reports = reports(&inline, "MUT201");
+    assert_eq!(
+        inline_reports
+            .iter()
+            .map(|r| r.2.as_str())
+            .collect::<Vec<_>>(),
+        ["pkg.model.Field.x", "pkg.model.Field.y"]
+    );
+    assert_eq!(reports(&tables, "MUT201"), inline_reports);
+}

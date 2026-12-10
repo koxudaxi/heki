@@ -588,8 +588,16 @@ fn settings_mut(layout: ConfigLayout, table: &mut toml::Table) -> Option<&mut to
 /// The entries of `item`, of the file at `file`, with their places, when it is an array of
 /// strings and selector tables; `value` is the same array as `toml` reads it.
 fn entries(file: usize, item: &toml_edit::Item, value: &toml::Value) -> Option<Vec<Entry>> {
-    (item.as_array()?.iter().zip(value.as_array()?))
-        .map(|(v, read)| {
+    let read = value.as_array()?;
+    // An array written inline, or as `[[...]]` tables: each element with where it starts.
+    let written: Vec<Option<usize>> = match item.as_array_of_tables() {
+        Some(tables) => tables.iter().map(|t| t.span().map(|s| s.start)).collect(),
+        None => (item.as_array()?.iter())
+            .map(|v| v.span().map(|s| s.start))
+            .collect(),
+    };
+    (written.into_iter().zip(read))
+        .map(|(offset, read)| {
             let table = read.as_table().cloned();
             let text = match &table {
                 Some(table) => selector::written(table),
@@ -599,7 +607,7 @@ fn entries(file: usize, item: &toml_edit::Item, value: &toml::Value) -> Option<V
                 text,
                 table,
                 file,
-                offset: v.span().map(|s| s.start),
+                offset,
                 group: None,
                 reason: None,
             })
