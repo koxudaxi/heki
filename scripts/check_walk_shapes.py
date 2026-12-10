@@ -148,7 +148,6 @@ KNOWN_OVER: dict[tuple[str, str], str] = {
     },
     ("wide_hierarchy", "project"): "each method call walks the whole subclass family of its "
     "receiver's class (`ProjectDecls::definitions`)",
-    ("callers_of_one_helper", "project"): "MUT201 walks the helper's callers again per caller",
 }
 
 # Shapes known to take steps that grow faster than linearly or to spend a budget, with the walk:
