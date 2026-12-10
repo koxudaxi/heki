@@ -5094,7 +5094,8 @@ fn universe_initializer_write<'c>(
     if let Some((r, universe)) = universe_contract(rules, &site.class_qualname)
         && binds
         && site.via_chain.is_empty()
-        && initializes_itself(cx, owner, universe, site.obj_params)
+        && (initializes_itself(cx, owner, universe, site.obj_params)
+            || allocates_itself(cx, owner, site))
         && !named.lists_attr(&site.class_qualname, &site.attr)
     {
         let at = (unit.input.path.as_path(), owner, site.place.span);
@@ -5109,6 +5110,19 @@ fn universe_initializer_write<'c>(
         return true;
     }
     false
+}
+
+/// Whether `owner` is the `__new__` of the class `site` writes an attribute of, on an object that
+/// is no parameter: what `super().__new__(cls)` allocates is the class's own, as `self` is in
+/// `__init__`.
+fn allocates_itself(cx: &CheckContext<'_>, owner: &FuncKey, site: &TypedFieldWriteSite) -> bool {
+    site.obj_params == 0
+        && owner.qualname.rsplit('.').next() == Some("__new__")
+        && cx.index.summary(owner).is_some_and(|s| {
+            s.owner_class_qualname
+                .as_deref()
+                .is_some_and(|c| format!("{}.{c}", owner.module) == site.class_qualname)
+        })
 }
 
 /// The name a report of the write `site` of the target `t` gives the target ([`matched_name`]):

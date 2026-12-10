@@ -4295,14 +4295,24 @@ def each(items: list) -> None:
 
 def stash(obj) -> None:
     obj.__dict__["_seen"] = 1
+
+
+def stamp(obj) -> None:
+    obj.__dict__["_stamp"] = 1
+
+
+def stamp_node(node: Node) -> None:
+    stamp(node)
 "#;
 
 /// `unresolved = "unique"` judges an attribute or `__dict__` key no target names, written on an
 /// object of unknown class, as it judges a target's name: it is reported only when a class it
 /// would be new to has it and no other project class does. `label` is only `Node`'s. `Other`
 /// declares `parent`, so `link` and the loop in `each` may write an `Other`'s, and `MUT201`
-/// reports `link_node` handing `link` a `Node`. No class has `never_declared` or the key
-/// `_seen`, so those objects may be of no project class. `"report"` reports them all.
+/// reports `link_node` handing `link` a `Node`, which is the one report of that write: `link`
+/// itself is not reported under `"report"` either, while a helper no caller reaches with a `Node`
+/// (`relabel`, `fresh`) keeps its own. No class has `never_declared` or the key `_seen`, so those
+/// objects may be of no project class. `"report"` reports them all.
 #[test]
 fn unique_reports_an_unlisted_name_only_the_classes_it_is_new_to_have() {
     let project = |name: &str, mode: &str| {
@@ -4334,12 +4344,12 @@ fn unique_reports_an_unlisted_name_only_the_classes_it_is_new_to_have() {
         found(&diagnostics(&p, &[])),
         vec![
             d(u, 5, "MUT205", "relabel", "label"),
-            d(u, 9, "MUT205", "link", "parent"),
             d(u, 13, "MUT205", "fresh", "never_declared"),
             caller.clone(),
             d(u, 22, "MUT205", "each", "parent"),
             d(u, 23, "MUT205", "each", "label"),
             d(u, 27, "MUT205", "stash", "_seen"),
+            d(u, 35, "MUT201", "stamp_node", "Node._stamp"),
         ]
     );
     let p = project("unique_unlisted", "unique");
@@ -4350,6 +4360,7 @@ fn unique_reports_an_unlisted_name_only_the_classes_it_is_new_to_have() {
             d(u, 5, "MUT205", "relabel", "label"),
             caller,
             d(u, 23, "MUT205", "each", "label"),
+            d(u, 35, "MUT201", "stamp_node", "Node._stamp"),
         ]
     );
     assert_eq!(
@@ -6159,12 +6170,18 @@ fn a_write_on_what_new_allocates_is_one_of_the_class() {
          def link(child, node) -> None:\n    child.parent = node\n",
     );
     let m = "pkg/model.py";
+    let diags = diagnostics(&p, &[]);
     assert_eq!(
-        found(&diagnostics(&p, &[])),
+        found(&diags),
         vec![
             d(m, 4, "MUT201", "Code.__new__", "pkg.model.Code.text"),
             d(m, 11, "MUT201", "Plain.__new__", "Plain.mark"),
             d(m, 23, "MUT205", "link", "parent"),
         ]
+    );
+    // The object `__new__` allocates is the class's own, as `self` is in `__init__`.
+    assert_eq!(
+        message_at(&diags, m, 11),
+        "`Plain.__new__` declares `pkg.model.Plain.mark` (in its own initializer), an attribute no target names, of a class in the universe of `codes`"
     );
 }

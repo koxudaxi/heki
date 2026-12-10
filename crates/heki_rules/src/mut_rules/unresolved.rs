@@ -109,7 +109,6 @@ pub(super) fn mut205(
                     continue;
                 }
                 let writes_target = |class: &str| hits.iter().any(|t| t.classes.contains(class));
-                let may_get_key = |class: &str| unlisted.is_some_and(|(u, _)| u.contains(class));
                 // A computed name may be a class's own initialization (`setattr(self, name, v)`
                 // in `__init__`, also through a helper it hands `self` to), as for `MUT201`: of
                 // a class of the targets it may write, every target for an object of unknown
@@ -118,13 +117,23 @@ pub(super) fn mut205(
                 // name on an object of unknown class is tied to the other classes its callers
                 // bind; `MUT201` sees no name at a caller binding a target class, so such a caller
                 // leaves the write to this rule. A member no target names is new to the
-                // classes `unlisted` holds, and `MUT201` sees no such write at a caller
-                // handing one of them to a helper that never sees its class: such a caller
-                // leaves the write to this rule too, and a class's own initialization through
-                // the helper stays allowed.
+                // classes `unlisted` holds: a caller handing one of them to a helper that never
+                // sees its class is reported by `MUT201` when the helper writes the member
+                // (`caller_reports`), so only another caller leaves the write to this rule,
+                // and a class's own initialization through the helper stays allowed.
+                let may_get_key = |class: &str| unlisted.is_some_and(|(u, _)| u.contains(class));
+                // `MUT201` reports an attribute or a key a helper that never sees the class
+                // writes at the caller handing it an instance: that write is not reported again.
+                let caller_reports = match &w.what {
+                    Unresolved::Receiver(attr) if rule.report_unlisted_attrs => Some(attr.as_str()),
+                    _ => None,
+                };
                 let name_family;
                 let (family, callers): (&FxHashSet<String>, _) = match (&w.what, unlisted) {
-                    (_, Some((classes, _))) => (classes, Callers::LeaveTargetClasses(&may_get_key)),
+                    (_, Some((classes, _))) => (
+                        classes,
+                        Callers::LeaveUncovered(&may_get_key, caller_reports),
+                    ),
                     (Unresolved::Name(_) | Unresolved::Existing(_), None) => {
                         name_family = families(&hits);
                         (&name_family, Callers::Ignored)
@@ -727,6 +736,10 @@ enum Callers<'f> {
     /// type: an object of a class this accepts (one whose access may be of a target) leaves
     /// the access to the strict rule, one of another known class ties it.
     LeaveTargetClasses(&'f dyn Fn(&str) -> bool),
+    /// A write of the attribute or key `.1` that no target names, when `unlisted-attributes` judges it: an object of a class this
+    /// accepts leaves it to this rule only when the helper's callee chain does not write that
+    /// member (`MUT201` reports such a caller), an object of another known class ties it.
+    LeaveUncovered(&'f dyn Fn(&str) -> bool, Option<&'f str>),
     /// A read or a call of a name the targets' classes do not have but an instance of them may
     /// hold ([`Membership::May`]): only an object of a class this accepts, which a caller binds,
     /// makes it one of a target. An object of unknown class does not.
@@ -776,16 +789,21 @@ impl Unseen<'_> {
         {
             return false;
         }
-        let (leave, unknown) = match callers {
+        let (leave, reported_at_caller, unknown) = match callers {
             Callers::Ignored => return true,
-            Callers::TieEveryClass => (None, true),
-            Callers::LeaveTargetClasses(accepts) => (Some(accepts), true),
-            Callers::BindTargetClasses(accepts) => (Some(accepts), false),
+            Callers::TieEveryClass => (None, None, true),
+            Callers::LeaveTargetClasses(accepts) => (Some(accepts), None, true),
+            Callers::LeaveUncovered(accepts, member) => (Some(accepts), member, true),
+            Callers::BindTargetClasses(accepts) => (Some(accepts), None, false),
         };
         if self.obj == 0 {
             return unknown;
         }
-        let ends = Ends { leave, unknown };
+        let ends = Ends {
+            leave,
+            reported_at_caller,
+            unknown,
+        };
         unknown_above(cx, sites, allowance, self.func, self.obj, ends)
     }
 }
@@ -794,6 +812,9 @@ impl Unseen<'_> {
 struct Ends<'f> {
     /// An instance of a class this accepts.
     leave: Option<&'f dyn Fn(&str) -> bool>,
+    /// The member whose write through the callee `MUT201` reports at a caller binding an
+    /// instance, which ends no path in a finding.
+    reported_at_caller: Option<&'f str>,
     /// An object of unknown class.
     unknown: bool,
 }
@@ -854,9 +875,17 @@ fn unknown_above(
                         // heki cannot list: an object of unknown class.
                         let origin = bc.params.get(k).filter(|o| !o.of_unlisted_protocol());
                         if let Some(o) = origin.filter(|o| o.typed_instance.is_some()) {
-                            if ends
-                                .leave
-                                .is_some_and(|l| o.instance_classes().any(|c| l(c)))
+                            let reported = ends.reported_at_caller.is_some_and(|member| {
+                                cx.index.summary(&callee).is_some_and(|s| {
+                                    s.mutated_param_paths
+                                        .get(&(k as u8))
+                                        .is_some_and(|paths| paths.contains(member))
+                                })
+                            });
+                            if !reported
+                                && ends
+                                    .leave
+                                    .is_some_and(|l| o.instance_classes().any(|c| l(c)))
                             {
                                 return true;
                             }
