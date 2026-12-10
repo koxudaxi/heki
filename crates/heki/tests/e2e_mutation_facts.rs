@@ -300,6 +300,57 @@ class Others:
 }
 
 #[test]
+fn a_none_or_falsy_get_test_finds_no_key_missing() {
+    let p = project("memo_get_tests", "");
+    p.write(
+        "app.py",
+        r#"from functools import cached_property
+
+
+class Store:
+    def __init__(self) -> None:
+        self._blobs: dict[str, int] = {"head": 0}
+
+    @cached_property
+    def head(self) -> int:
+        return self._blobs["head"]
+
+    def __hash__(self) -> int:
+        return hash(self._blobs["head"])
+
+    def fill(self, paths: list[str]) -> None:
+        wanted = [p for p in paths if not self._blobs.get(p)]
+        for p in wanted:
+            self._blobs[p] = 1
+
+    def fill_one(self, p: str) -> None:
+        if not self._blobs.get(p):
+            self._blobs[p] = 1
+
+    def fill_none(self, p: str) -> None:
+        if self._blobs.get(p) is None:
+            self._blobs[p] = 1
+
+    def fill_missing(self, p: str) -> None:
+        if p not in self._blobs:
+            self._blobs[p] = 1
+"#,
+    );
+    // `fill(["head"])` replaces the 0 that `head` and the hash read: a `None` or falsy item
+    // makes `get` miss although the key is there. Only the store of a key `not in` found missing
+    // leaves them alone.
+    let expected = vec![
+        at("app.py", 18, "Store.fill"),
+        at("app.py", 22, "Store.fill_one"),
+        at("app.py", 26, "Store.fill_none"),
+    ];
+    let mut found = reports(&p, "MUT101");
+    found.dedup();
+    assert_eq!(found, expected);
+    assert_eq!(reports(&p, "MUT107"), expected);
+}
+
+#[test]
 fn a_store_of_a_key_found_missing_from_a_list_the_function_returns_is_a_change() {
     let p = project("memo_keys_returned", "");
     p.write(
@@ -1267,7 +1318,8 @@ def render_logged(width):
 /// falsy `.get(k)`, the `else` of a `k in` test, a key computed twice by the same expression
 /// (a call, a method, a tuple, an attribute), and a container a helper has as its default. A
 /// store under `except AttributeError` whose `try` body also calls a method of the attribute is
-/// none: the call may raise into the clause after the attribute is set.
+/// none: the call may raise into the clause after the attribute is set. Neither is a store that a
+/// flag also leads to (`or force`): it may replace what is there.
 #[test]
 fn memo_fills_written_by_hand_leave_a_shared_object_alone() {
     let p = project("shared_memo_shapes", "");
@@ -1367,6 +1419,14 @@ class Node:
             if self.name:
                 self._closed = False
 
+    def forced_get(self, key, force=False):
+        if self._index.get(key) is None or force:
+            self._index[key] = 1
+
+    def forced_width(self, force=False):
+        if not hasattr(self, "_width") or force:
+            self._width = len(self.name)
+
 
 KEY = "probe"
 
@@ -1411,19 +1471,77 @@ def changed(name):
     n.bare_except()
     n.other_key()
     n.closes()
+    n.forced_get("k")
+    n.forced_width()
     drain("k", table(name))
 "#,
     );
     assert_eq!(
         reports(&p, "MUT114"),
         vec![
-            at("node.py", 134, "changed"),
-            at("node.py", 135, "changed"),
-            at("node.py", 136, "changed"),
-            at("node.py", 137, "changed"),
-            at("node.py", 138, "changed"),
-            at("node.py", 139, "changed"),
+            at("node.py", 142, "changed"),
+            at("node.py", 143, "changed"),
+            at("node.py", 144, "changed"),
+            at("node.py", 145, "changed"),
+            at("node.py", 146, "changed"),
+            at("node.py", 147, "changed"),
+            at("node.py", 148, "changed"),
+            at("node.py", 149, "changed"),
         ]
+    );
+}
+
+/// A memo fill or lazy initialization whose condition also leads to it on every call (`or True`
+/// left in while debugging) or on any of many missing fields stores whatever is there: it is no
+/// once-only fill, so a call changes the shared object.
+#[test]
+fn a_fill_a_condition_always_leads_to_changes_a_shared_object() {
+    let p = project("always_led_fills", "");
+    p.write(
+        "node.py",
+        r#"from functools import lru_cache
+
+
+class Node:
+    def __init__(self, name):
+        self.name = name
+        self._width = None
+        self._a = self._b = self._c = self._d = self._e = None
+        self._f = self._g = self._h = self._i = None
+
+    def always_width(self):
+        if self._width is None or True:
+            self._width = len(self.name)
+
+    def any_missing(self):
+        if (
+            self._a is None
+            or self._b is None
+            or self._c is None
+            or self._d is None
+            or self._e is None
+            or self._f is None
+            or self._g is None
+            or self._h is None
+            or self._i is None
+        ):
+            self._a = 1
+
+
+@lru_cache(maxsize=None)
+def node(name) -> Node:
+    return Node(name)
+
+
+def changed(name):
+    n = node(name)
+    n.always_width()
+    n.any_missing()
+"#,
+    );
+    assert_eq!(
+        reports(&p, "MUT114"),
+        vec![at("node.py", 37, "changed"), at("node.py", 38, "changed")]
     );
 }
 

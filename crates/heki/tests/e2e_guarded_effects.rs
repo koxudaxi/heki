@@ -1775,6 +1775,127 @@ fn local_and_global_lazy_initialization() {
     );
 }
 
+/// A lazy initialization whose test also takes a flag forcing it (`and not force`, `or
+/// refresh`, `or not use_cache`, `or url is not None`, the flag first, a truthiness test, a
+/// local copy of the global) runs once while the flag is not set: a call leaving the flag at its
+/// default or passing `False` runs it once, one passing `True` or a value heki cannot tell on
+/// every call, and a parameter handed on as the flag is the caller's. A test of anything else
+/// (`or self._reload`) is assumed not to hold, and one testing the attribute twice
+/// (`is None or not`) is a test of the attribute alone.
+const FORCED_LAZY: &str = r#"import requests
+
+_session = None
+_client = None
+_cache = None
+_conn = None
+
+
+def session(force=False):
+    global _session
+    if _session is not None and not force:
+        return _session
+    _session = requests.Session()
+    return _session
+
+
+def session_flag_first(force=False):
+    global _session
+    if not force and _session:
+        return _session
+    _session = requests.Session()
+    return _session
+
+
+def make_client():
+    return requests.Session()
+
+
+def client(refresh=False):
+    global _client
+    found = _client
+    if found is None or refresh:
+        _client = make_client()
+    return _client
+
+
+def passed_on(force=False):
+    return session(force)
+
+
+def cached(use_cache=True):
+    global _cache
+    if _cache is None or not use_cache:
+        _cache = requests.Session()
+    return _cache
+
+
+def connect(url=None):
+    global _conn
+    if _conn is None or url is not None:
+        _conn = requests.Session()
+    return _conn
+
+
+def own_loop(urls, force=False):
+    global _session
+    for u in urls:
+        if _session is None or force:
+            _session = requests.Session()  # EFF102
+
+
+class Api:
+    def __init__(self):
+        self._conn = None
+        self._reload = False
+
+    def conn(self, refresh=False):
+        if self._conn is not None and not refresh:
+            return self._conn
+        self._conn = requests.Session()
+        return self._conn
+
+    def reloading(self):
+        if self._conn is None or self._reload:
+            self._conn = requests.Session()
+            self._reload = False
+        return self._conn
+
+    def ready(self):
+        if self._conn is None or not self._conn:
+            self._conn = requests.Session()
+        return self._conn
+
+
+def run(urls, api: Api, flag):
+    for u in urls:
+        session()
+        session_flag_first(False)
+        client()
+        passed_on()
+        api.conn()
+        api.reloading()
+        api.ready()
+        cached()
+        connect()
+        session(force=True)  # EFF102
+        session(flag)  # EFF102
+        client(True)  # EFF102
+        passed_on(True)  # EFF102
+        api.conn(refresh=True)  # EFF102
+        cached(use_cache=False)  # EFF102
+        connect("https://example.com")  # EFF102
+"#;
+
+#[test]
+fn lazy_initialization_forced_by_a_flag() {
+    check_marks(
+        "guards_forced_lazy",
+        &[("pkg/__init__.py", ""), ("pkg/forced.py", FORCED_LAZY)],
+        &[],
+        &["EFF102"],
+    );
+}
+
 /// A call every way on from which leaves the loop (`return`, `break`, `raise`, also after
 /// other calls) runs at most once per run of the loop; a `break` out of an inner loop still
 /// runs it once per iteration of the outer one, and a handler that goes on with the loop runs

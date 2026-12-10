@@ -160,7 +160,9 @@ It does not report:
   and a store of each element of a fresh list or set filled only with keys that such a test found
   missing (`wanted = [p for p in paths if p not in self._blobs]`, then
   `for p in wanted: self._blobs[p] = ...`). A read of a missing key raises, so no cached value
-  read the key the store adds. A property that tests presence (`key in self._blobs`), takes the
+  read the key the store adds. A `None` or falsy test of `self._blobs.get(key)` finds no key
+  missing: the key may hold such an item, which the property read and the store replaces. A
+  property that tests presence (`key in self._blobs`), takes the
   length, iterates, calls `get`, or catches the `KeyError` sees the new key, and the store is
   reported.
 - constant dictionary keys the property never reads (`self.params["proxy"]` while the property
@@ -179,7 +181,9 @@ It does not report:
   only from reading it), when the cached property reads the attribute only through such
   initializations (`return self._connect().db`): computing the cached value set the
   attribute, so the test cannot find it unset again. A cached property that reads it directly
-  (`return self._conn is not None`) may have cached its unset value and is reported.
+  (`return self._conn is not None`) may have cached its unset value and is reported. A test
+  that also lets another condition in (`or force`, `or self._reload`) may run the write
+  again after the attribute is set, and the write counts.
 - changes made in place (`clear()`, `append()`, item assignment) to an attribute whose object
   the cached value holds itself, when the getter reads it for nothing else: it returns
   `self.items`, or puts it as itself into a display or a container it returns

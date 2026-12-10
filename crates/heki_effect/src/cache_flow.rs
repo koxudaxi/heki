@@ -44,6 +44,10 @@ pub struct SelfAttrWrite {
     /// fresh list or set filled only with such keys (`[k for k in keys if k not in
     /// self.<attr>]`).
     pub memo_shaped: bool,
+    /// [`Self::memo_shaped`] only by a `None` or falsy test of `self.<attr>.get(k)`: the key may
+    /// be there with such an item, which the store replaces.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub missing_by_get: bool,
     /// `self.<attr> = ...` / `del self.<attr>`: the attribute is rebound, not changed in place.
     pub rebinds: bool,
     /// The write runs only where a `None` / falsy test of `self.<attr>` found it unset
@@ -180,13 +184,19 @@ impl SelfAttrWrite {
         self.fills_memo(attr) || self.lazy_init || self.in_lazy_init
     }
 
+    /// [`Self::fills_memo`] without the stores that may replace an item ([`Self::missing_by_get`]):
+    /// what was read of the memo before stays.
+    pub fn adds_to_memo(&self, attr: &str) -> bool {
+        self.memo_shaped && !self.missing_by_get || !self.rebinds && is_memo_name(attr)
+    }
+
     /// Whether the write cannot change what a cached value read of `attr`: a memo fill
     /// ([`Self::fills_memo`]), where a memo-shaped store counts only for a reader that reads
     /// the attribute by item alone (`by_item`, `EffectSummary::item_read_self_attrs`). The store
     /// adds a key an absence test found missing, which no successful item load of the reader
     /// found, while a test of a key's presence, the length, `get`, or an iteration sees it.
     pub fn keeps_read_value(&self, attr: &str, by_item: bool) -> bool {
-        self.memo_shaped && by_item || !self.rebinds && is_memo_name(attr)
+        self.memo_shaped && !self.missing_by_get && by_item || !self.rebinds && is_memo_name(attr)
     }
 }
 
@@ -1104,9 +1114,9 @@ fn write_ops<'f>(
         }
     }
     // The branches finding a key of `<obj>.<attr>` missing, by the block they lead into, with
-    // the key tested: `if k not in <obj>.<attr>:`, the `else` of `if k in <obj>.<attr>:`, and a
-    // `None` or falsy test of `<obj>.<attr>.get(k)`.
-    let mut membership: FxHashMap<BlockId, Vec<(Held<'_>, VarId)>> = FxHashMap::default();
+    // the key tested and whether the test was `get`: `if k not in <obj>.<attr>:`, the `else` of
+    // `if k in <obj>.<attr>:`, and a `None` or falsy test of `<obj>.<attr>.get(k)`.
+    let mut membership: FxHashMap<BlockId, Vec<(Held<'_>, VarId, bool)>> = FxHashMap::default();
     for p in &f.blocks {
         if let Terminator::Branch {
             cond,
@@ -1122,7 +1132,10 @@ fn write_ops<'f>(
             } else {
                 *else_bb
             };
-            membership.entry(missing).or_default().push((held, *lhs));
+            membership
+                .entry(missing)
+                .or_default()
+                .push((held, *lhs, false));
         }
     }
     let def = |v: &VarId| defs.get(v).copied();
@@ -1132,16 +1145,26 @@ fn write_ops<'f>(
         } if method == "get" && args.len() == 1 => Some((*alias.get(recv)?, args[0])),
         _ => None,
     };
-    for t in guards::unset_branches(shape, &def, looked_up) {
-        membership.entry(t.init).or_default().push(t.subject);
+    // A store another test also leads to (`or force`) may replace an item already there.
+    let alone = guards::unset_branches(shape, &def, looked_up).into_iter();
+    for t in alone.filter(guards::StateTest::alone) {
+        let (held, key) = t.subject;
+        membership
+            .entry(t.init)
+            .or_default()
+            .push((held, key, true));
     }
     let budget = Budget::of_function("cache_flow::same_key", f);
+    // Whether a test finds the key `index` stores under missing: `Some(true)` when only `get`
+    // tests do.
     let guarded = |bb: BlockId, held: (u32, &str), index: &VarId| {
-        membership.get(&bb).is_some_and(|tests| {
-            tests
-                .iter()
-                .any(|(h, k)| *h == held && same_key(shape, &budget, *k, *index))
-        })
+        let tests = membership.get(&bb)?;
+        let found = |(h, k, _): &&(Held<'_>, VarId, bool)| {
+            *h == held && same_key(shape, &budget, *k, *index)
+        };
+        let mut by = tests.iter().filter(found).map(|(_, _, by_get)| *by_get);
+        let first = by.next()?;
+        Some(first && by.all(|g| g))
     };
     // A store whose key is an element of a fresh list or set the function filled only with
     // keys an absence test of the same `<obj>.<attr>` found missing:
@@ -1154,18 +1177,17 @@ fn write_ops<'f>(
             _ => None,
         };
         let Some(InstKind::MakeIter { iterable, .. }) = iterated else {
-            return false;
+            return None;
         };
         let fresh = fresh.get_or_init(|| fresh_collections(shape));
-        fresh
-            .get(&shape.copy_root(*iterable))
-            .and_then(Option::as_ref)
-            .is_some_and(|adds: &Vec<(BlockId, VarId)>| {
-                adds.iter().all(|(bb, e)| guarded(*bb, held, e))
-            })
+        let adds: &Vec<(BlockId, VarId)> = fresh.get(&shape.copy_root(*iterable))?.as_ref()?;
+        (adds.iter()).try_fold(false, |by_get, (bb, e)| {
+            Some(by_get | guarded(*bb, held, e)?)
+        })
     };
-    // `(block, index, span, (object, attr), memo_shaped, in_place, key)` of each write (no
-    // `in_place` op: it rebinds or deletes the attribute).
+    // `(block, index, span, (object, attr), missing, in_place, key)` of each write, where
+    // `missing` is `Some(missing_by_get)` for a memo-shaped one (no `in_place` op: it rebinds or
+    // deletes the attribute).
     let mut found = Vec::new();
     for bb in &f.blocks {
         for (index, inst) in bb.insts.iter().enumerate() {
@@ -1176,7 +1198,7 @@ fn write_ops<'f>(
             .filter(|(_, attr)| *attr != "__dict__");
             let w = match &inst.kind {
                 _ if rebound.is_some() => rebound.and_then(|(obj, attr)| {
-                    objects.get(&obj).map(|&o| ((o, attr), false, None, None))
+                    objects.get(&obj).map(|&o| ((o, attr), None, None, None))
                 }),
                 InstKind::SubscriptStore {
                     obj,
@@ -1187,25 +1209,30 @@ fn write_ops<'f>(
                     let op = (*obj, "__setitem__", false);
                     (
                         held,
-                        guarded(bb.id, held, index) || filtered(held, index),
+                        guarded(bb.id, held, index).or_else(|| filtered(held, index)),
                         Some(op),
                         key_const.clone(),
                     )
                 }),
                 InstKind::SubscriptDelete { obj, key_const, .. } => alias.get(obj).map(|&held| {
                     let op = (*obj, "__delitem__", false);
-                    (held, false, Some(op), key_const.clone())
+                    (held, None, Some(op), key_const.clone())
                 }),
                 InstKind::MethodCall { recv, method, .. } if container_mutator(method) => {
                     alias.get(recv).map(|&held| {
                         let op = (*recv, method.as_str(), true);
-                        (held, method == "setdefault", Some(op), None)
+                        (
+                            held,
+                            (method == "setdefault").then_some(false),
+                            Some(op),
+                            None,
+                        )
                     })
                 }
                 _ => None,
             };
-            if let Some((held, memo_shaped, in_place, key)) = w {
-                found.push((bb.id, index, inst.span, held, memo_shaped, in_place, key));
+            if let Some((held, missing, in_place, key)) = w {
+                found.push((bb.id, index, inst.span, held, missing, in_place, key));
             }
         }
     }
@@ -1219,14 +1246,15 @@ fn write_ops<'f>(
     let lazy = lazy_init_blocks(shape, &def, objects, &written);
     let mut out: Vec<WriteOp<'f>> = found
         .into_iter()
-        .map(|(block, index, span, held, memo_shaped, in_place, key)| {
+        .map(|(block, index, span, held, missing, in_place, key)| {
             let inside = |r: &&LazyInitBlocks<'_>| r.blocks[block.0 as usize];
             let write = SelfAttrWrite {
                 attr: 0,
                 span,
                 block,
                 index: u32::try_from(index).unwrap_or(u32::MAX),
-                memo_shaped,
+                memo_shaped: missing.is_some(),
+                missing_by_get: missing == Some(true),
                 rebinds: in_place.is_none(),
                 lazy_init: lazy.iter().filter(inside).any(|r| r.held == held),
                 in_lazy_init: (lazy.iter().filter(inside))

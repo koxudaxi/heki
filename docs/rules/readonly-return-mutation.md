@@ -78,7 +78,10 @@ object's other attributes are a lazy initialization too (`if self._analyzed: ret
 `self.tags = ...` and `self._analyzed = True`). A branch that leaves the attribute unset on some
 way out runs again on the next call, and its other changes count. So does a branch that stores a
 constant the test still finds unset (`self._ready = False` under `if not self._ready:`, `None`
-under `is None`, an empty display under a falsy test).
+under `is None`, an empty display under a falsy test). A branch that another test also leads to
+(`if self._runtime is None or force:`, `or self._reload`) is no lazy initialization: it may run
+again after the attribute is set and replace what was computed, and the same holds for a fill
+under `if self._index.get(k) is None or force:`.
 
 ## What a report states
 

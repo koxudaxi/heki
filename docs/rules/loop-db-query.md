@@ -40,6 +40,10 @@ As for `EFF102`, a query that only runs while an attribute is unset, which the c
 (`if self._columns is None: self._columns = cursor.execute(...)`), runs once per object and is
 not reported when the loop does not construct the object. So does one in a
 `functools.cached_property` getter, and one behind a module global runs once per process. A
+test that also takes a flag forcing the query (`if self._columns is None or refresh:`) counts as
+it does for `EFF102`: once while a parameter flag is left at its default or passed `False`, on
+every call that passes `True` or a value heki cannot tell, and once while any other condition
+(`or self._stale`) is assumed not to hold. A
 query that only runs while a local variable the loop carries is unset or a first-iteration flag
 holds (`if first: cursor.execute(...); first = False`), or that every way on from leaves the
 loop (`cursor.execute(...)` followed by `return`, `break`, or `raise`), runs once per run of the

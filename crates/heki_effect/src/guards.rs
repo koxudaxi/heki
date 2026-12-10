@@ -16,8 +16,11 @@
 //!   (`if not self._sock:`, `if self._sock: return`), when every way out of the branch sets the
 //!   attribute, runs at most once per object. `EffectGuards::once_per` records where the objects
 //!   come from; a loop calling it on objects it does not construct does not run it per
-//!   iteration. The recognition of the branch is shared with `MUT107`
-//!   ([`lazy_init_branches`]), and with it whether every way out sets the attribute
+//!   iteration. A test that also takes other conditions (`if self._sock is None or force:`)
+//!   runs the branch once while they do not hold: a truthiness or `None` test of a parameter is
+//!   decided at each call (`EffectGuards::forced`), and any other is assumed not to hold
+//!   ([`forced`]). The recognition of the branch is shared with `MUT107`
+//!   ([`lazy_init_branches`], without the branches other conditions lead to as well), and with it whether every way out sets the attribute
 //!   ([`initializes`]) with the lazy fills of `MUT114`, `MUT202`, and `MUT115`
 //!   (`cache_flow::SelfAttrWrite::in_lazy_init`). A `functools.cached_property` getter is one
 //!   as a whole ([`kept_per`]), a module global set the same way is set once per process, and a
@@ -49,7 +52,7 @@ use crate::{
     DroppedSlot, EffectGuards, EffectSummary, ExitTests, GuardSubject, GuardTest, InputGuard,
     KeptDrop, KeptSlot, MayGiven, SiteRole, Slot, ValueTest,
 };
-use heki_ir::walk::{Answer, Budget, Closure, Def, FnShape, Or, Visit, reach};
+use heki_ir::walk::{Answer, Budget, Closure, Def, FnShape, Join, Or, Use, Visit, reach};
 use heki_ir::{
     BlockId, BuiltinKind, CompareOpKind, ConstLiteral, DictEntry, Inst, InstKind, IrFunction,
     NaturalLoop, PhiNode, Terminator, UnaryOpKind, VarId,
@@ -68,15 +71,18 @@ impl EffectGuards {
     }
 
     /// The guards of two occurrences together: the tests both need, lazy initialization only
-    /// when both are lazy (from the parameters of either), and a bounded queue only when both
-    /// wait on the same one.
+    /// when both are lazy (from the parameters of either, forced where either is), and a
+    /// bounded queue only when both wait on the same one.
     pub(crate) fn join(&mut self, other: &Self) {
         self.inputs.retain(|g| other.inputs.contains(g));
         self.once_per = self.once_per.zip(other.once_per).map(|(a, b)| a | b);
-        self.kept = match self.once_per {
-            Some(_) => union(&self.kept, &other.kept),
-            None => Vec::new(),
-        };
+        if self.once_per.is_some() {
+            self.kept = union(&self.kept, &other.kept);
+            self.forced.join(&other.forced);
+        } else {
+            self.kept = Vec::new();
+            self.forced = MayGiven::default();
+        }
         self.bounded_queue = self
             .bounded_queue
             .filter(|p| other.bounded_queue == Some(*p));
@@ -102,6 +108,8 @@ pub(crate) fn kept_per(s: &mut EffectSummary, roots: u64, slot: &KeptSlot) {
             Some(m) if m.count_ones() < roots.count_ones() => m,
             _ => roots,
         });
+        // The function itself runs once, whatever forces a branch in it.
+        g.forced = MayGiven::default();
         g.kept = union(&g.kept, std::slice::from_ref(slot));
     }
 }
@@ -811,6 +819,7 @@ pub(crate) fn through_call(
             guards: EffectGuards {
                 inputs: site.guards.iter().cloned().collect(),
                 once_per: site.once_per,
+                forced: site.forced.clone(),
                 bounded_queue: None,
                 kept: site.kept.clone(),
             },
@@ -847,7 +856,17 @@ pub(crate) fn through_call(
             TestAtCall::Holds | TestAtCall::Open => {}
         }
     }
-    if let Some(roots) = callee.once_per {
+    // What forces the callee's lazy initialization, in the caller's terms: a call passing a
+    // flag set, or one heki cannot tell, runs it on every call.
+    let forced = if callee.forced.never() {
+        MayGiven::default()
+    } else {
+        given_at_call(
+            &callee.forced,
+            &CallTests::of_call(&bc.params, &site.guards),
+        )
+    };
+    if let Some(roots) = callee.once_per.filter(|_| !forced.always()) {
         // Per call: the objects come from the arguments, unless one is constructed here.
         // Per iteration of a loop: unless one is constructed inside that loop. Where the
         // callee's facts run elsewhere than at the call (a generator iterated later), the
@@ -884,6 +903,7 @@ pub(crate) fn through_call(
             && site.caught_in_loops == 0
         {
             guards.once_per = per_call;
+            guards.forced = forced.clone();
             guards.kept = callee
                 .kept
                 .iter()
@@ -892,7 +912,9 @@ pub(crate) fn through_call(
             guards.kept.sort();
             guards.kept.dedup();
         }
-        once_loops |= stays & !dropped.unwrap_or(0) & !site.caught_in_loops;
+        if forced.never() {
+            once_loops |= stays & !dropped.unwrap_or(0) & !site.caught_in_loops;
+        }
     }
     Some(Through { guards, once_loops })
 }
@@ -1008,6 +1030,8 @@ pub struct LazyInitBranch {
     pub obj: VarId,
     pub attr: String,
     pub unset: Unset,
+    /// The other tests that lead to `init` whatever the attribute is ([`StateTest::also`]).
+    pub(crate) also: Vec<(VarId, Found)>,
 }
 
 /// What a test finding an attribute unset found it to be, which decides the stores that end
@@ -1023,9 +1047,11 @@ pub enum Unset {
     Falsy,
 }
 
-/// The lazy initialization branches of `f` (`MUT107` and the effect guards). Only a block the
-/// test alone leads to counts: an `if` without `else` falls through to a block that the other
-/// branch reaches too.
+/// The lazy initialization branches of `f` for the mutation rules (`MUT101`, `MUT107`, and the
+/// lazy fills of `MUT114`, `MUT202` and `MUT115`). Only a block the test alone leads to counts: an
+/// `if` without `else` falls through to a block that the other branch reaches too, and a
+/// branch another test also leads to (`or force`, `or self._reload`) may run again after the
+/// attribute is set, replacing what was read of it.
 pub fn lazy_init_branches(shape: &FnShape<'_>) -> Vec<LazyInitBranch> {
     let mut defs: FxHashMap<VarId, &InstKind> = FxHashMap::default();
     for inst in shape.f.blocks.iter().flat_map(|b| &b.insts) {
@@ -1033,7 +1059,9 @@ pub fn lazy_init_branches(shape: &FnShape<'_>) -> Vec<LazyInitBranch> {
             defs.insert(d, &inst.kind);
         }
     }
-    branches(shape, &|v| defs.get(v).copied())
+    let mut out = branches(shape, &|v| defs.get(v).copied());
+    out.retain(|b| b.also.is_empty());
+    out
 }
 
 pub(crate) type DefOf<'d, 'a> = &'d dyn Fn(&VarId) -> Option<&'a InstKind>;
@@ -1055,6 +1083,7 @@ fn branches(shape: &FnShape<'_>, def: DefOf<'_, '_>) -> Vec<LazyInitBranch> {
                 obj,
                 attr,
                 unset,
+                also: t.also,
             }
         })
         .collect()
@@ -1113,6 +1142,7 @@ fn attribute_error_clauses(shape: &FnShape<'_>) -> Vec<StateTest<((VarId, String
             init,
             subject: (subject, true),
             found: Found::None,
+            also: Vec::new(),
         })
         .collect()
 }
@@ -1260,7 +1290,7 @@ pub(crate) fn stored_attr<'f>(
 
 /// What a branch of a `None` or truthiness test finds the tested value to be.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum Found {
+pub(crate) enum Found {
     /// The `then` block of `is None` / `== None`, the `else` block of `is not None` / `!= None`.
     None,
     /// The `then` block of `if not x:`, the `else` block of `if x:`.
@@ -1303,10 +1333,21 @@ pub(crate) struct StateTest<S> {
     pub(crate) init: BlockId,
     pub(crate) subject: S,
     found: Found,
+    /// The other ways the branch is taken, where the condition also tests other values (`if
+    /// x is None or force:`, `if x and not force:`): each a test of one value ([`Found`]) that
+    /// leads to `init` whatever the subject is.
+    pub(crate) also: Vec<(VarId, Found)>,
+}
+
+impl<S> StateTest<S> {
+    /// Only the test of the subject leads to `init`.
+    pub(crate) fn alone(&self) -> bool {
+        self.also.is_empty()
+    }
 }
 
 /// The branches of [`state_tests`] that find the tested value unset (`None` or falsy).
-pub(crate) fn unset_branches<S: Clone>(
+pub(crate) fn unset_branches<S: Clone + PartialEq>(
     shape: &FnShape<'_>,
     def: DefOf<'_, '_>,
     subject: impl Fn(&VarId) -> Option<S>,
@@ -1316,33 +1357,209 @@ pub(crate) fn unset_branches<S: Clone>(
     found
 }
 
-/// The branches of the `None` and truthiness tests of what `subject` takes from the tested
-/// value, each with the block only it leads to: an `if` without `else` falls through to a
-/// block the other branch reaches too, which does not count.
-fn state_tests<S: Clone>(
+/// The most tests of single values a branch condition is read as ([`condition_tests`]): past
+/// it, only a direct test of the subject counts.
+const MAX_CONDITION_TESTS: usize = 8;
+
+/// The tests [`condition_tests`] reads the values a value takes its truthiness from as.
+#[derive(Clone, Default, PartialEq)]
+struct Alternatives {
+    tests: Vec<(VarId, Found)>,
+    /// A constant takes the branch whatever the other values are, or the tests are more than
+    /// [`MAX_CONDITION_TESTS`].
+    any: bool,
+}
+
+impl Join for Alternatives {
+    fn join(&mut self, other: &Self) -> bool {
+        let before = (self.any, self.tests.len());
+        for t in &other.tests {
+            if !self.tests.contains(t) {
+                self.tests.push(*t);
+            }
+        }
+        self.any |= other.any || self.tests.len() > MAX_CONDITION_TESTS;
+        if self.any {
+            self.tests.clear();
+        }
+        (self.any, self.tests.len()) != before
+    }
+
+    fn weight(&self) -> usize {
+        1 + self.tests.len()
+    }
+}
+
+/// How [`condition_tests`] reads one value of a branch condition.
+enum Reading {
+    /// A test of one value.
+    Test(VarId, Found),
+    /// The values it takes its truthiness from, each with the truthiness it needs there.
+    Through(Vec<(VarId, bool)>),
+    /// A constant without the truthiness the branch needs.
+    Never,
+    /// A constant with it, or one of unknown truthiness: the branch is taken whatever the
+    /// other values are.
+    Always,
+}
+
+/// The tests of single values one of which holds wherever the value `cond` has the truthiness
+/// it names: a `None` test of a value, or the truthiness of a value `whole` takes as tested
+/// itself or that is no `not`, copy, `None` comparison or phi. A phi has the value of the edge
+/// taken, and the edge on which an `and` / `or` operand short-circuits fixes that operand's
+/// truthiness, so the alternatives are those of its incoming values (the operands before the
+/// last one are not required to hold: more alternatives, never fewer). A constant decides its
+/// own. `None` when a constant makes the outcome hold whatever the other values are, or past
+/// [`MAX_CONDITION_TESTS`] or the budget. The alternatives of each value are kept in
+/// `read_before`, so the conditions of one function read each value once.
+fn condition_tests(
     shape: &FnShape<'_>,
     def: DefOf<'_, '_>,
-    subject: impl Fn(&VarId) -> Option<S>,
-) -> Vec<StateTest<S>> {
-    let f = shape.f;
+    phis: &FxHashMap<VarId, (BlockId, &PhiNode)>,
+    whole: &dyn Fn(&VarId) -> bool,
+    read_before: &Closure<(VarId, bool), Alternatives>,
+    budget: &Budget,
+    cond: (VarId, bool),
+) -> Option<Vec<(VarId, Found)>> {
     let is_none = |v: &VarId| {
         matches!(
-            def(v),
+            def(&shape.copy_root(*v)),
             Some(InstKind::Const {
                 literal: ConstLiteral::None,
                 ..
             })
         )
     };
-    let none_test = |l: &VarId, r: &VarId| {
-        if is_none(r) {
-            subject(l)
-        } else if is_none(l) {
-            subject(r)
-        } else {
-            None
+    let read = |(v, holds): (VarId, bool)| {
+        if whole(&v) {
+            return Reading::Test(v, if holds { Found::Truthy } else { Found::Falsy });
+        }
+        match def(&v) {
+            Some(InstKind::Copy { src, .. }) => Reading::Through(vec![(*src, holds)]),
+            Some(InstKind::UnaryOp {
+                op: UnaryOpKind::Not,
+                operand,
+                ..
+            }) => Reading::Through(vec![(*operand, !holds)]),
+            Some(InstKind::Compare {
+                op:
+                    op @ (CompareOpKind::Is
+                    | CompareOpKind::Eq
+                    | CompareOpKind::IsNot
+                    | CompareOpKind::NotEq),
+                lhs,
+                rhs,
+                ..
+            }) if is_none(lhs) || is_none(rhs) => {
+                let side = if is_none(rhs) { *lhs } else { *rhs };
+                let none = matches!(op, CompareOpKind::Is | CompareOpKind::Eq) == holds;
+                Reading::Test(side, if none { Found::None } else { Found::NotNone })
+            }
+            Some(InstKind::Const { literal, .. }) => {
+                match ConstArg::of_literal(literal).and_then(|c| c.truthy) {
+                    Some(t) if t != holds => Reading::Never,
+                    _ => Reading::Always,
+                }
+            }
+            _ => match phis.get(&v) {
+                Some((block, phi)) => Reading::Through(
+                    (phi.incoming.iter())
+                        .filter(|(pred, w)| match &shape.f.block(*pred).terminator {
+                            Terminator::Branch {
+                                cond,
+                                then_bb,
+                                else_bb,
+                            } if shape.copy_root(*cond) == shape.copy_root(*w)
+                                && (then_bb == block) != (else_bb == block) =>
+                            {
+                                (then_bb == block) == holds
+                            }
+                            _ => true,
+                        })
+                        .map(|(_, w)| (*w, holds))
+                        .collect(),
+                ),
+                None => Reading::Test(v, if holds { Found::Truthy } else { Found::Falsy }),
+            },
         }
     };
+    let own = |at| match read(at) {
+        Reading::Test(v, found) => Alternatives {
+            tests: vec![(v, found)],
+            any: false,
+        },
+        Reading::Through(_) | Reading::Never => Alternatives::default(),
+        Reading::Always => Alternatives {
+            tests: Vec::new(),
+            any: true,
+        },
+    };
+    let next = |at, on: &mut Vec<(VarId, bool)>| {
+        if let Reading::Through(through) = read(at) {
+            on.extend(through);
+        }
+    };
+    match read_before.ask(budget, cond, own, next) {
+        Answer::Known(found) if !found.any => Some(found.tests.clone()),
+        _ => None,
+    }
+}
+
+/// The branches of the `None` and truthiness tests of what `subject` takes from the tested
+/// value, each with the block only it leads to: an `if` without `else` falls through to a
+/// block the other branch reaches too, which does not count. A condition testing other values
+/// as well (`and` / `or`, [`condition_tests`]) is a test of the subject on a branch when it
+/// tests the subject once there, or more than once and every test finds it unset, and the other
+/// tests are [`StateTest::also`].
+fn state_tests<S: Clone + PartialEq>(
+    shape: &FnShape<'_>,
+    def: DefOf<'_, '_>,
+    subject: impl Fn(&VarId) -> Option<S>,
+) -> Vec<StateTest<S>> {
+    let f = shape.f;
+    let whole = |v: &VarId| subject(v).is_some();
+    let budget = Budget::of_function("lazy tests", f);
+    // A condition tests the subject only where its reading reaches a value the subject takes:
+    // the branches whose condition is such a value or reads one through a copy, a `not`, a
+    // comparison or a phi. The others are not read (most functions test no subject at all).
+    let mut tested: FxHashSet<BlockId> = FxHashSet::default();
+    let starts = (0..f.var_names.len()).map(|i| VarId(i as u32));
+    let follow = |v: VarId, out: &mut Vec<VarId>| {
+        for r in shape.readers(v) {
+            match *r {
+                Use::Phi(b, i) => out.push(f.block(b).phis[i as usize].dst),
+                Use::Inst(b, i) => {
+                    let inst = &f.block(b).insts[i as usize];
+                    let read = match &inst.kind {
+                        InstKind::Copy { .. } => true,
+                        InstKind::UnaryOp { op, .. } => *op == UnaryOpKind::Not,
+                        InstKind::Compare { op, .. } => matches!(
+                            op,
+                            CompareOpKind::Is
+                                | CompareOpKind::Eq
+                                | CompareOpKind::IsNot
+                                | CompareOpKind::NotEq
+                        ),
+                        _ => false,
+                    };
+                    out.extend(inst.kind.dst().filter(|_| read));
+                }
+                Use::Terminator(b) => {
+                    tested.insert(b);
+                }
+            }
+        }
+    };
+    let reached = reach(&budget, starts.filter(whole), follow, |_| {
+        Visit::<()>::Expand
+    });
+    if !matches!(reached, Answer::Known(_)) || tested.is_empty() {
+        return Vec::new();
+    }
+    let phis: FxHashMap<VarId, (BlockId, &PhiNode)> = (f.blocks.iter())
+        .flat_map(|bb| bb.phis.iter().map(move |phi| (phi.dst, (bb.id, phi))))
+        .collect();
+    let read_before = Closure::new();
     let mut found = Vec::new();
     for bb in &f.blocks {
         let Terminator::Branch {
@@ -1353,40 +1570,55 @@ fn state_tests<S: Clone>(
         else {
             continue;
         };
-        // The subject, with what the `then` and the `else` branch find.
-        let test = match def(cond) {
-            Some(InstKind::Compare {
-                op: CompareOpKind::Is | CompareOpKind::Eq,
-                lhs,
-                rhs,
-                ..
-            }) => none_test(lhs, rhs).map(|t| (t, Found::None, Found::NotNone)),
-            Some(InstKind::Compare {
-                op: CompareOpKind::IsNot | CompareOpKind::NotEq,
-                lhs,
-                rhs,
-                ..
-            }) => none_test(lhs, rhs).map(|t| (t, Found::NotNone, Found::None)),
-            Some(InstKind::UnaryOp {
-                op: UnaryOpKind::Not,
-                operand,
-                ..
-            }) => subject(operand).map(|t| (t, Found::Falsy, Found::Truthy)),
-            _ => None,
+        if !tested.contains(&bb.id) {
+            continue;
         }
-        .or_else(|| subject(cond).map(|t| (t, Found::Truthy, Found::Falsy)));
-        if let Some((s, on_then, on_else)) = test {
-            for (init, found_there) in [(*then_bb, on_then), (*else_bb, on_else)] {
+        for (init, holds) in [(*then_bb, true), (*else_bb, false)] {
+            if shape.preds(init) != [bb.id] {
+                continue;
+            }
+            let read = (*cond, holds);
+            let Some(tests) =
+                condition_tests(shape, def, &phis, &whole, &read_before, &budget, read)
+            else {
+                continue;
+            };
+            let mut subjects: Vec<S> = Vec::new();
+            for s in tests.iter().filter_map(|(v, _)| subject(v)) {
+                if !subjects.contains(&s) {
+                    subjects.push(s);
+                }
+            }
+            let found_on = |s: &S| {
+                let founds: Vec<Found> = (tests.iter())
+                    .filter(|(v, _)| subject(v).as_ref() == Some(s))
+                    .map(|&(_, found)| found)
+                    .collect();
+                match founds[..] {
+                    [one] => Some(one),
+                    // Tested more than once (`x is None or not x`): the branch is taken where
+                    // one of them finds it unset, so where it is falsy (`None` is falsy).
+                    _ => founds.iter().all(|f| f.unset()).then_some(Found::Falsy),
+                }
+            };
+            let tested = subjects
+                .into_iter()
+                .filter_map(|s| Some((found_on(&s)?, s)));
+            for (found_there, s) in tested {
+                let also = (tests.iter())
+                    .filter(|(v, _)| subject(v).is_none_or(|t| t != s))
+                    .copied()
+                    .collect();
                 found.push(StateTest {
                     test: bb.id,
                     init,
-                    subject: s.clone(),
+                    subject: s,
                     found: found_there,
+                    also,
                 });
             }
         }
     }
-    found.retain(|t| shape.preds(t.init) == [t.test]);
     found
 }
 
@@ -1401,6 +1633,9 @@ struct LazyRegion {
     root: Option<u64>,
     /// Membership by block id.
     blocks: Vec<bool>,
+    /// Where the branch runs although what it sets is set ([`forced`]): never for a test of
+    /// the state alone.
+    forced: MayGiven,
 }
 
 /// What a lazy initialization leaves set.
@@ -1748,14 +1983,20 @@ impl LocalGuards {
             })
     }
 
-    /// The lazy initialization `bb` runs in (`EffectGuards::once_per`), preferring objects that
-    /// come from fewer parameters.
-    pub(crate) fn once_per_at(&self, cx: &GuardInputs<'_, '_>, bb: BlockId) -> Option<u64> {
+    /// The lazy initialization `bb` runs in (`EffectGuards::once_per`), with where it runs on
+    /// every call all the same (`EffectGuards::forced`): one no parameter forces first, then
+    /// objects that come from fewer parameters.
+    pub(crate) fn once_per_at(
+        &self,
+        cx: &GuardInputs<'_, '_>,
+        bb: BlockId,
+    ) -> Option<(u64, MayGiven)> {
         self.regions(cx)
             .iter()
             .filter(|r| r.blocks[bb.0 as usize])
-            .filter_map(|r| r.root)
-            .min_by_key(|m| (m.count_ones(), *m))
+            .filter_map(|r| Some((r.root?, &r.forced)))
+            .min_by_key(|(m, forced)| (!forced.never(), m.count_ones(), *m))
+            .map(|(m, forced)| (m, forced.clone()))
     }
 
     /// `CallSite::kept` for a site in block `bb`: what the lazy initializations around it keep.
@@ -1838,7 +2079,10 @@ impl LocalGuards {
                 out |= loop_bit(lp);
             }
         }
-        for r in self.regions(cx).iter().filter(|r| r.blocks[bb.0 as usize]) {
+        // A parameter forcing the branch is the same in each iteration: the loop runs it again
+        // where it holds.
+        let around = |r: &&LazyRegion| r.blocks[bb.0 as usize] && r.forced.never();
+        for r in self.regions(cx).iter().filter(around) {
             for lp in loops.iter().filter(|lp| cx.shape.in_body(lp, r.test)) {
                 let once = match r.initialized {
                     // Once per object across `lp` only where heki shows that the loop does not
@@ -1992,9 +2236,11 @@ impl LocalGuards {
 
     /// The guards of an effect site in block `bb`.
     pub(crate) fn occurrence(&self, cx: &GuardInputs<'_, '_>, bb: BlockId) -> EffectGuards {
+        let (once_per, forced) = self.once_per_at(cx, bb).unzip();
         EffectGuards {
             inputs: self.facts_at(cx, bb).into_iter().collect(),
-            once_per: self.once_per_at(cx, bb),
+            once_per,
+            forced: forced.unwrap_or_default(),
             bounded_queue: None,
             kept: self.kept_at(cx, bb),
         }
@@ -2098,6 +2344,7 @@ impl LocalGuards {
             let d = self.derived(cx, b.obj).open_means(Derived::ANY);
             out.push(LazyRegion {
                 test: b.test,
+                forced: forced(cx, &b.also),
                 initialized: Initialized::Attr(b.obj, b.attr),
                 root: (!d.fresh).then_some(d.params),
                 blocks: dominated(cx.shape, b.init, cells),
@@ -2147,6 +2394,7 @@ impl LocalGuards {
                     initialized,
                     root: kept.then_some(objects | keys),
                     blocks: dominated(cx.shape, t.init, cells),
+                    forced: forced(cx, &t.also),
                 });
             }
         }
@@ -2171,8 +2419,10 @@ impl LocalGuards {
                 Initialized::Attr(obj, a) if a == b && root(*obj) == root(*holder)),
             Container::Global(b) => matches!(&r.initialized, Initialized::Global(a) if a == b),
         };
+        // One a parameter forces may run again with the dict there.
         let in_own_init = |b: BlockId| {
-            (slots.iter().copied().flatten()).any(|r| r.blocks[b.0 as usize] && holds_container(r))
+            (slots.iter().copied().flatten())
+                .any(|r| r.blocks[b.0 as usize] && r.forced.never() && holds_container(r))
         };
         (self.function_drops(cx).iter())
             .any(|(b, drop)| self.drops_kept(cx, kept, drop) && !in_own_init(*b))
@@ -2311,6 +2561,8 @@ struct KeyedTest {
     key: VarId,
     /// The lookup is a `None` test of `c.get(key)`, which an item `None` also misses.
     by_get: bool,
+    /// The other tests that lead to `init` whatever the item is ([`StateTest::also`]).
+    also: Vec<(VarId, Found)>,
 }
 
 /// The dict classes whose `in` tests the keys and whose items stay until code removes them. A
@@ -2360,6 +2612,7 @@ fn keyed_tests(cx: &GuardInputs<'_, '_>) -> Vec<KeyedTest> {
                 container,
                 key: *lhs,
                 by_get: false,
+                also: Vec::new(),
             });
         }
     }
@@ -2390,6 +2643,7 @@ fn keyed_tests(cx: &GuardInputs<'_, '_>) -> Vec<KeyedTest> {
                 container: t.subject.0,
                 key: t.subject.1,
                 by_get: true,
+                also: t.also,
             }),
     );
     out.extend(key_error_clauses(cx, memo));
@@ -2426,6 +2680,7 @@ fn key_error_clauses(
                 container: memo(obj)?,
                 key,
                 by_get: false,
+                also: Vec::new(),
             })
         })
         .collect()
@@ -2681,6 +2936,33 @@ fn sets_on_every_way<'f>(
     true
 }
 
+/// Where a lazy initialization's branch runs although what it sets is set, from the other tests
+/// that lead to it ([`StateTest::also`]): a truthiness or `None` test of a parameter itself
+/// (`if _client is None or force:`, `if self._client and not refresh: return self._client`)
+/// runs it again on each call where it holds, which each call decides by what it passes
+/// ([`given_at_call`]). Any other test (`or self._reload`, `or self._client.closed`) is assumed
+/// not to hold: the branch then runs while what it sets is unset.
+fn forced(cx: &GuardInputs<'_, '_>, also: &[(VarId, Found)]) -> MayGiven {
+    let mut out = MayGiven::default();
+    for &(v, found) in also {
+        let none_test = matches!(found, Found::None | Found::NotNone);
+        let holds = matches!(found, Found::None | Found::Truthy);
+        let (test, subject) = if none_test {
+            (GuardTest::IsNone, cx.subject_of(v, &GuardTest::IsNone))
+        } else {
+            (GuardTest::Truthy, cx.entry_subject(v))
+        };
+        if let Some(subject) = subject.filter(|s| s.attr.is_none()) {
+            out.add(vec![InputGuard {
+                subject,
+                test,
+                holds,
+            }]);
+        }
+    }
+    out
+}
+
 /// The lazy initializations of module globals (`global _client` and `if _client is None:
 /// _client = connect()`), when every path from the branch to a normal return, or back to the
 /// test, assigns the global, and no assignment of a constant the test finds unset is followed
@@ -2719,6 +3001,7 @@ fn global_regions(
                 initialized: Initialized::Global(t.subject.clone()),
                 root: Some(0),
                 blocks: dominated(cx.shape, t.init, cells),
+                forced: forced(cx, &t.also),
             });
         }
     }
@@ -2824,6 +3107,7 @@ fn local_regions(
                 initialized: Initialized::Local(carried),
                 root: None,
                 blocks,
+                forced: forced(cx, &t.also),
             });
         }
     }
