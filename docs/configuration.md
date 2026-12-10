@@ -373,9 +373,11 @@ heuristic = true   # also the heuristic reports of the default rules
 
 ## Contracts
 
-Contracts have their own pages, starting with [Contracts](contracts/index.md). Older links to the
-sections of this page that moved there arrive at this table, which links to each section's new
-place.
+Contracts have their own pages, starting with [Contracts](contracts/index.md). A
+[`<kind>-defaults` table](contracts/index.md#defaults-for-the-tables-of-a-kind) sets the keys
+the tables of its kind leave out, and a table adds entries after a list with
+[`extend-<key>`](contracts/index.md#adding-entries-to-a-list). Older links to the sections of
+this page that moved there arrive at this table, which links to each section's new place.
 
 | Section | Page |
 | ------- | ---- |
