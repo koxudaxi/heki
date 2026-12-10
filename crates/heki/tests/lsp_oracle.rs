@@ -1319,6 +1319,14 @@ const ST_ATTR_ACTIVE: &str = "import httpx\n\n\nclass Holder:\n    def __init__(
 const ST_ATTR_STORES: &str = "def configure():\n    return None\n";
 const ST_ATTR_STORES_CLIENT: &str = "import httpx\n\nfrom pkg.st_attr_active import Holder\n\n\ndef configure(holder: Holder):\n    holder.client = httpx.AsyncClient()\n";
 const ST_ATTR_STORES_OTHER: &str = "import httpx\n\nfrom pkg.st_attr_active import Holder\n\n\ndef configure(holder: Holder):\n    holder.other = httpx.AsyncClient()\n";
+// A copy of an attribute between two instances of its class in another module
+// (`second.client = first.client`) keeps the attribute's type, until a third module subclasses
+// the class: through a receiver of the class, a copy may then carry what a subclass stores.
+const ST_COPY_OWNER: &str = "import httpx\n\n\nclass Owner:\n    def __init__(self):\n        self.client = httpx.Client()\n\n    async def handle(self):\n        self.client.get(\"u\")\n";
+const ST_COPY_STORES: &str = "from pkg.st_copy_owner import Owner\n\n\ndef copy(first: Owner, second: Owner):\n    second.client = first.client\n";
+const ST_COPY_SUB: &str = "def unused():\n    return None\n";
+const ST_COPY_SUB_CLASS: &str =
+    "from pkg.st_copy_owner import Owner\n\n\nclass Sub(Owner):\n    pass\n";
 // A store through an instance another module keeps in an attribute or a global, which only the
 // stores of that attribute or global type.
 const ST_KEEPER: &str = "def keep():\n    return None\n";
@@ -2005,6 +2013,9 @@ fn initial_files() -> Vec<(&'static str, String)> {
         ("pkg/st_active_stores.py", ST_ACTIVE_STORES),
         ("pkg/st_attr_active.py", ST_ATTR_ACTIVE),
         ("pkg/st_attr_stores.py", ST_ATTR_STORES),
+        ("pkg/st_copy_owner.py", ST_COPY_OWNER),
+        ("pkg/st_copy_stores.py", ST_COPY_STORES),
+        ("pkg/st_copy_sub.py", ST_COPY_SUB),
         ("pkg/st_keeper.py", ST_KEEPER),
         ("pkg/st_star.py", ST_STAR),
         ("pkg/st_exporting.py", ST_EXPORTING),
@@ -4146,6 +4157,7 @@ fn steps_store_types() -> Vec<Step> {
     const HOLDER: &[(&str, &str)] = &[("pkg/st_holder.py", "EFF101")];
     const ACTIVE: &[(&str, &str)] = &[("pkg/st_active.py", "EFF101")];
     const ATTR_ACTIVE: &[(&str, &str)] = &[("pkg/st_attr_active.py", "EFF101")];
+    const COPY_OWNER: &[(&str, &str)] = &[("pkg/st_copy_owner.py", "EFF101")];
     const STAR: &[(&str, &str)] = &[("pkg/st_star.py", "EFF101")];
     const LITE: &[(&str, &str)] = &[("pkg/st_lite_use.py", "EFF101")];
     const CONN: &[(&str, &str)] = &[("pkg/st_conn_use.py", "EFF101")];
@@ -4276,6 +4288,16 @@ fn steps_store_types() -> Vec<Step> {
             vec![save("pkg/st_attr_stores.py", ST_ATTR_STORES)],
         )
         .present(ATTR_ACTIVE),
+        Step::new(
+            "a third module subclasses the class whose attribute another module copies",
+            vec![save("pkg/st_copy_sub.py", ST_COPY_SUB_CLASS)],
+        )
+        .absent(COPY_OWNER),
+        Step::new(
+            "it stops subclassing the class",
+            vec![save("pkg/st_copy_sub.py", ST_COPY_SUB)],
+        )
+        .present(COPY_OWNER),
         Step::new(
             "a class of another module stores an async client through an instance it keeps",
             vec![save("pkg/st_keeper.py", ST_KEEPER_ATTR)],
