@@ -128,8 +128,7 @@ pub(crate) fn run(cx: &CheckContext<'_>, out: &mut Vec<Diagnostic>) -> Result<()
         let facts = s.set_order.as_deref().expect("filtered above");
         // The flows of one call's result (the whole result, and each item read at a place)
         // meet the output at the call: one report, from the shortest chain among them.
-        let mut found: Vec<(Span, Arc<OrderOrigin>, Option<(&Kept, &AttrRef)>, SharedChain)> =
-            Vec::new();
+        let mut found: Vec<Reported<'_>> = Vec::new();
         let mut result_found: FxHashMap<Span, usize> = FxHashMap::default();
         for (flow, carries) in facts.flows.iter().zip(carried) {
             // A value taken here crosses a boundary only into a call that writes it, and is
@@ -190,6 +189,15 @@ pub(crate) fn run(cx: &CheckContext<'_>, out: &mut Vec<Diagnostic>) -> Result<()
     }
     Ok(())
 }
+
+/// What a flow reports: where the ordered value meets the output, where the order is taken, the
+/// attribute it was kept in on the way, and the calls down to the output ([`Found`]).
+type Reported<'k> = (
+    Span,
+    Arc<OrderOrigin>,
+    Option<(&'k Kept, &'k AttrRef)>,
+    SharedChain,
+);
 
 /// By a class and an attribute's name, the attribute keeping an order a report names there.
 type KeptBy<'k> = FxHashMap<(String, &'k str), (&'k Kept, &'k AttrRef)>;

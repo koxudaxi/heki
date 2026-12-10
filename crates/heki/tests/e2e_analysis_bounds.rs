@@ -8368,6 +8368,29 @@ fn many_comprehensions_over_one_set_share_their_flows() {
     assert_eq!(found, n);
 }
 
+/// Two thousand calls of a function returning a tuple, the set's order at its second place, each
+/// unpacked and both items printed: the reads at a place are found in one pass over the function,
+/// each item is a flow of its own, and each call gives one report.
+#[test]
+fn many_unpacked_tuples_are_read_at_their_places_once_each() {
+    let found = set_order_outputs("bounds_many_unpacked_tuples", 2_000, |n| {
+        let mut lines = vec![SET_ORDER_HEAD.to_owned()];
+        lines.extend([
+            "def pair(table: dict[str, int]):".to_owned(),
+            "    return len(table), [k for k in names(table)]".to_owned(),
+            String::new(),
+            String::new(),
+            "def top(table: dict[str, int]) -> None:".to_owned(),
+        ]);
+        for i in 0..n {
+            lines.push(format!("    a{i}, b{i} = pair(table)"));
+            lines.push(format!("    print(a{i}, b{i})"));
+        }
+        lines.join("\n") + "\n"
+    });
+    assert_eq!(found, 2_000);
+}
+
 /// Two thousand sorts in a row, each by another key that may tie two elements, between a set's
 /// order and the writer: each value of the flow is visited once for the first key on the way,
 /// and each key is named once.

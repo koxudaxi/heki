@@ -255,7 +255,8 @@ impl SetOrderFacts {
     /// Whether the function returns the order of `whose` (its own: `None`, or a parameter's)
     /// as a whole or at place `item` of the tuple it returns ([`Self::returns_places`]).
     fn returns_at(&self, whose: Option<u8>, item: Option<u8>) -> bool {
-        let places = (self.returns_places.iter()).find_map(|(w, places)| (*w == whose).then_some(places));
+        let places =
+            (self.returns_places.iter()).find_map(|(w, places)| (*w == whose).then_some(places));
         match (item, places) {
             (Some(i), Some(places)) => places & (1u64 << i) != 0,
             _ => true,
@@ -740,13 +741,17 @@ struct Sorts {
 type LengthBranch = (BlockId, VarId, BlockId, BlockId);
 
 /// By the copy root of the value read, the reads of a function at a constant place
-/// (`pair[1]`, and each target of an unpacking `a, b = pair`): where, what they define, and
-/// the place (negative from the end). And the copy roots of the values it returns.
+/// (`pair[1]`, and each target of an unpacking `a, b = pair`). And the copy roots of the values
+/// it returns.
 #[derive(Default)]
 struct Places {
-    reads: FxHashMap<VarId, Vec<((BlockId, usize), VarId, i64)>>,
+    reads: FxHashMap<VarId, Vec<PlaceRead>>,
     returned: FxHashSet<VarId>,
 }
+
+/// A read at a constant place: where it is, what it defines, and the place (negative from the
+/// end).
+type PlaceRead = ((BlockId, usize), VarId, i64);
 
 /// The places (block, instruction) of the item reads `obj[index]` of a function, by the copy
 /// root of `obj` and `index`.
@@ -1067,9 +1072,7 @@ impl<'f, 'c> LocalFlow<'f, 'c> {
                 kind: BuiltinKind::Tuple,
                 elems,
                 ..
-            } if elems.len() <= 64 && !elems.iter().any(|&e| self.f.is_unpacked(e)) => {
-                Some(elems)
-            }
+            } if elems.len() <= 64 && !elems.iter().any(|&e| self.f.is_unpacked(e)) => Some(elems),
             _ => None,
         }
     }
@@ -2300,7 +2303,11 @@ impl<'f, 'c> LocalFlow<'f, 'c> {
             return;
         };
         let at_v = |place: i64| {
-            let place = if place < 0 { place + elems.len() as i64 } else { place };
+            let place = if place < 0 {
+                place + elems.len() as i64
+            } else {
+                place
+            };
             usize::try_from(place).is_ok_and(|p| elems.get(p) == Some(&v))
         };
         let places = self.places();
@@ -3017,8 +3024,11 @@ pub(crate) fn propagate<'i>(
     let (returns_attrs, stores_params) = attr_facts(&facts.flows, &carried);
     for (flow, carries) in facts.flows.iter().zip(&carried) {
         let own = carries.origin.is_some() || !carries.attrs.is_empty();
-        let whose = (own.then_some(None).into_iter())
-            .chain((0..64u8).filter(|i| carries.params & (1u64 << i) != 0).map(Some));
+        let whose = (own.then_some(None).into_iter()).chain(
+            (0..64u8)
+                .filter(|i| carries.params & (1u64 << i) != 0)
+                .map(Some),
+        );
         let whose: Vec<Option<u8>> = whose.collect();
         for end in &flow.ends {
             let returned_at = match end {
