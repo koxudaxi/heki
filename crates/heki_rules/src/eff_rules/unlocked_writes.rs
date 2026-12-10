@@ -173,6 +173,10 @@ pub struct GuardedView {
     /// shared. A thread another object's construction starts (`self.journal = Journal()`) is
     /// not handed this object by that.
     start_calls: BTreeMap<FuncKey, BTreeSet<heki_ast::Span>>,
+    /// The functions starting a thread themselves, each with its starts
+    /// ([`guarded::GuardFacts::thread_starts`]): a start of an object loaded from a state counts
+    /// where a call making one thread object keeps it there ([`guarded::holds_thread`]).
+    thread_starts: BTreeMap<FuncKey, BTreeSet<heki_ast::Span>>,
     /// The guarded attributes of instances by name, each with the classes writing it.
     by_attr: BTreeMap<String, Lineage>,
 }
@@ -253,7 +257,8 @@ impl GuardedView {
         let mut made: FxHashMap<&FuncKey, Vec<Option<OneStart<'_>>>> = FxHashMap::default();
         // The project functions each function calls, and those handing one to a thread.
         let mut callees: FxHashMap<&FuncKey, Vec<&FuncKey>> = FxHashMap::default();
-        let mut starters: FxHashSet<&FuncKey> = FxHashSet::default();
+        // The states a call making one thread object keeps it in.
+        let mut kept: Vec<&StateKey> = Vec::new();
         for file in index.files.values() {
             for site in (file.call_sites.iter()).filter(|site| !in_another_process(site)) {
                 let calls = callees.entry(&site.caller).or_default();
@@ -264,8 +269,10 @@ impl GuardedView {
                     match handoff.runs_on {
                         Some(RunsOn::Thread) => {
                             let one = one_start(index, caller, handoff);
+                            kept.extend(
+                                (handoff.one_thread.as_deref()).and_then(|t| t.kept_in.as_ref()),
+                            );
                             for c in handoff.callees.iter().filter(|c| runs_body(index, c)) {
-                                starters.insert(caller);
                                 entries.insert(c);
                                 (starts.entry(c).or_default()).join(&Starts::In(caller.clone()));
                                 made.entry(c).or_default().push(one.clone());
@@ -295,6 +302,21 @@ impl GuardedView {
                 }
             }
         }
+        let holds_thread = |state: &StateKey| {
+            guarded::holds_thread(state, kept.iter().copied(), &|c| decls.mro_of(c))
+        };
+        let mut thread_starts: BTreeMap<FuncKey, BTreeSet<heki_ast::Span>> = BTreeMap::new();
+        let mut starters: FxHashSet<&FuncKey> = FxHashSet::default();
+        for (key, s) in index.files.values().flat_map(|file| &file.functions) {
+            let own = (s.guarded.iter().flat_map(|g| &g.thread_starts))
+                .filter(|t| t.state.as_ref().is_none_or(holds_thread))
+                .map(|t| t.span);
+            let own: BTreeSet<heki_ast::Span> = own.collect();
+            if !own.is_empty() {
+                starters.insert(key);
+                thread_starts.insert(key.clone(), own);
+            }
+        }
         // Index walks expand each function once per run: counted, never limited.
         let steps = Budget::unmetered("heki_rules::eff_rules::unlocked_writes::GuardedView");
         let starts_thread = starts_thread(&callees, &starters, &steps);
@@ -303,11 +325,15 @@ impl GuardedView {
                 let after_start = match site.after.as_deref() {
                     None => false,
                     Some(After::Start) => true,
-                    Some(After::Calls(before)) => before.iter().any(|&i| {
-                        (file.call_sites.get(i as usize)).is_none_or(|before| {
-                            (before.project_callees().iter()).any(|bc| starts_thread(&bc.callee))
-                        })
-                    }),
+                    Some(After::Calls { calls, started }) => {
+                        started.iter().any(holds_thread)
+                            || calls.iter().any(|&i| {
+                                (file.call_sites.get(i as usize)).is_none_or(|before| {
+                                    (before.project_callees().iter())
+                                        .any(|bc| starts_thread(&bc.callee))
+                                })
+                            })
+                    }
                 };
                 let caller_is_method =
                     (index.summary(&site.caller)).is_some_and(|s| s.owner_class_qualname.is_some());
@@ -426,8 +452,18 @@ impl GuardedView {
             held_on,
             setup_only,
             start_calls,
+            thread_starts,
             by_attr,
         }
+    }
+
+    /// The spans of the thread starts `key` or a scope nested in it makes
+    /// ([`Self::thread_starts`]).
+    fn thread_starts_in(&self, key: &FuncKey) -> Vec<heki_ast::Span> {
+        (self.thread_starts.iter())
+            .filter(|(scope, _)| encloses(key, scope))
+            .flat_map(|(_, spans)| spans.iter().copied())
+            .collect()
     }
 
     /// Whether the function runs only while objects are built or after a fork.
@@ -519,9 +555,12 @@ impl GuardedView {
                 .map(|(f, _)| f)
         };
         let start_calls = |a: &'v Self, b: &'v Self| {
-            (a.start_calls.iter())
-                .filter(|(f, calls)| b.start_calls.get(*f) != Some(*calls))
-                .map(|(f, _)| f)
+            let changed = |of: fn(&'v Self) -> &'v BTreeMap<FuncKey, BTreeSet<heki_ast::Span>>| {
+                (of(a).iter())
+                    .filter(move |(f, calls)| of(b).get(*f) != Some(*calls))
+                    .map(|(f, _)| f)
+            };
+            changed(|v| &v.start_calls).chain(changed(|v| &v.thread_starts))
         };
         // A write is judged against the scope a guarding writer's threads start in, in that
         // scope's module.
@@ -1174,7 +1213,7 @@ pub(super) fn run(
         }
         // Code running only while an object is built shares it only after it starts a thread.
         let shared_after = if view.is_setup_only(&key) {
-            match built_starts(cx, view, unit, &key, f) {
+            match built_starts(view, &key, f) {
                 Some(after) => Some(after),
                 None => continue,
             }
@@ -1227,7 +1266,7 @@ pub(super) fn run(
                 let mut before_start = |(_, g): &(&StateKey, &Guard)| {
                     !threaded
                         && (view.started_in.get(&g.writer)).is_some_and(|s| encloses(&key, s))
-                        && !(after_starts.get_or_insert_with(|| after_starts_of(cx, unit, &key, f)))
+                        && !(after_starts.get_or_insert_with(|| after_starts_of(view, &key, f)))
                             .as_ref()
                             .is_none_or(|after| after.after(w.at.0, w.at.1))
                 };
@@ -1294,27 +1333,11 @@ fn one_instance_runs_both(
         })
 }
 
-/// The points of `f` after a thread it or a scope nested in it starts: after an instruction
-/// holding the handoff that makes the thread (a scope nested in `f` runs only after `f` made it).
-/// `None` when such a handoff is in no instruction of `f`.
-fn after_starts_of(
-    cx: &CheckContext<'_>,
-    unit: &ModuleUnit<'_>,
-    key: &FuncKey,
-    f: &IrFunction,
-) -> Option<AfterStarts> {
-    let file = cx.index.files.get(&unit.input.path)?;
-    after_spans(f, &thread_starts(file, key))
-}
-
-/// The spans of the thread starts `key` or a scope nested in it makes in `file`.
-fn thread_starts(file: &heki_effect::FileSummary, key: &FuncKey) -> Vec<heki_ast::Span> {
-    (file.unawaited_handoffs())
-        .filter(|(scope, _)| encloses(key, scope))
-        .flat_map(|(_, handoffs)| handoffs)
-        .filter(|h| h.runs_on == Some(RunsOn::Thread))
-        .map(|h| h.span)
-        .collect()
+/// The points of `f` after a thread it or a scope nested in it starts
+/// ([`GuardedView::thread_starts`]; a scope nested in `f` runs only after `f` made it). `None`
+/// when such a start is in no instruction of `f`.
+fn after_starts_of(view: &GuardedView, key: &FuncKey, f: &IrFunction) -> Option<AfterStarts> {
+    after_spans(f, &view.thread_starts_in(key))
 }
 
 /// The points of `f` after an instruction holding one of `spans`. `None` when a span is in no
@@ -1333,15 +1356,8 @@ fn after_spans(f: &IrFunction, spans: &[heki_ast::Span]) -> Option<AfterStarts> 
 /// its `self` starting one ([`GuardedView::start_calls`]), as for its calls on `self`
 /// ([`CallOf::after_start`]). `None` when it starts none, or heki does not place one: what it
 /// writes is not shared then.
-fn built_starts(
-    cx: &CheckContext<'_>,
-    view: &GuardedView,
-    unit: &ModuleUnit<'_>,
-    key: &FuncKey,
-    f: &IrFunction,
-) -> Option<AfterStarts> {
-    let file = cx.index.files.get(&unit.input.path)?;
-    let mut spans = thread_starts(file, key);
+fn built_starts(view: &GuardedView, key: &FuncKey, f: &IrFunction) -> Option<AfterStarts> {
+    let mut spans = view.thread_starts_in(key);
     spans.extend(view.start_calls.get(key).into_iter().flatten());
     if spans.is_empty() {
         return None;

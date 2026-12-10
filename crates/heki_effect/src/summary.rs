@@ -865,9 +865,10 @@ fn append_state_changes(into: &mut EffectSummary, other: Option<&SharedStateFact
 /// `after` with each call index moved by `offset`.
 fn rebased(after: guarded::After, offset: u32) -> guarded::After {
     match after {
-        guarded::After::Calls(calls) => {
-            guarded::After::Calls(calls.iter().map(|i| i.saturating_add(offset)).collect())
-        }
+        guarded::After::Calls { calls, started } => guarded::After::Calls {
+            calls: calls.iter().map(|i| i.saturating_add(offset)).collect(),
+            started,
+        },
         guarded::After::Start => guarded::After::Start,
     }
 }
@@ -1469,6 +1470,9 @@ struct Extractor<'a> {
     /// The steps of the reads of the threads the function makes ([`guarded::one_thread`]),
     /// shared by all of them.
     one_thread_steps: OnceCell<Budget>,
+    /// The values the function's calls making one thread object give (`EFF117`,
+    /// [`guarded::object_starts`]).
+    thread_objects: Vec<VarId>,
     /// Where the function runs shielded from cancellation (`EFF118`, [`Self::shield_here`]).
     shields: OnceCell<cancellation::ShieldPoints>,
     /// The budget of the walks after the function's re-delivery checkpoints (`EFF118`, its own:
@@ -2078,6 +2082,7 @@ impl<'a> Extractor<'a> {
             lock_held: OnceCell::new(),
             thread_locks: OnceCell::new(),
             one_thread_steps: OnceCell::new(),
+            thread_objects: Vec::new(),
             shields: OnceCell::new(),
             raise_calls: Vec::new(),
             effect_points: Vec::new(),
@@ -11594,6 +11599,9 @@ impl<'a> Extractor<'a> {
                 steps,
             ))
         });
+        if one_thread.is_some() {
+            self.thread_objects.extend(call.dst);
+        }
         self.unawaited.push(UnawaitedHandoff {
             span: call.span,
             api: symbol.to_owned(),
@@ -12298,7 +12306,7 @@ impl<'a> Extractor<'a> {
     /// holding a named one, the attributes it binds through `self`, and what can run before each
     /// of its calls with project callees.
     fn guarded_facts(&mut self) {
-        self.calls_after();
+        let thread_starts = self.calls_after();
         let returns_alive = guarded::returns_alive(self.cx, self.shape, &self.types, &self.live);
         let self_stores = self.self_stores();
         let conditions = guarded::condition_bindings(self.cx, self.shape, &self.types);
@@ -12307,6 +12315,7 @@ impl<'a> Extractor<'a> {
             && returns_alive.is_none()
             && self_stores.is_empty()
             && conditions.is_empty()
+            && thread_starts.is_empty()
         {
             return;
         }
@@ -12347,6 +12356,7 @@ impl<'a> Extractor<'a> {
             returns_alive,
             self_stores,
             conditions,
+            thread_starts,
         };
         if !facts.is_empty() {
             self.summary.guarded = Some(Box::new(facts));
@@ -12406,9 +12416,9 @@ impl<'a> Extractor<'a> {
         out
     }
 
-    /// [`CallSite::after`] of the function's calls with project callees: the thread starts are
-    /// its handoffs to a thread, each at the call making it.
-    fn calls_after(&mut self) {
+    /// The function's thread starts ([`guarded::GuardFacts::thread_starts`]), and
+    /// [`CallSite::after`] of its calls with project callees.
+    fn calls_after(&mut self) -> Vec<guarded::ThreadStart> {
         let mut at_span: FxHashMap<Span, Position> = FxHashMap::default();
         for bb in &self.f.blocks {
             for (i, inst) in bb.insts.iter().enumerate() {
@@ -12424,17 +12434,30 @@ impl<'a> Extractor<'a> {
                 (index, at_span.get(&site.span).copied())
             })
             .collect();
-        if calls.is_empty() {
-            return;
-        }
-        let starts: Vec<Option<Position>> = (self.unawaited.iter())
-            .filter(|h| h.runs_on == Some(heki_kb::RunsOn::Thread))
-            .map(|h| at_span.get(&h.span).copied())
+        let handoffs = (self.unawaited.iter())
+            .filter(|h| h.runs_on == Some(heki_kb::RunsOn::Thread) && h.one_thread.is_none())
+            .map(|h| {
+                let start = guarded::ThreadStart {
+                    span: h.span,
+                    state: None,
+                };
+                (start, at_span.get(&h.span).copied())
+            });
+        let objects =
+            guarded::object_starts(self.cx, self.shape, &self.types, &self.thread_objects);
+        let starts: Vec<(guarded::ThreadStart, Option<Position>)> = handoffs
+            .chain(objects.into_iter().map(|(start, at)| (start, Some(at))))
             .collect();
-        let after = guarded::calls_after(self.shape, &calls, &starts);
-        for (&(i, _), after) in calls.iter().zip(after) {
-            self.sites[i as usize].after = after.map(Box::new);
+        if !calls.is_empty() {
+            let placed: Vec<(Option<Position>, Option<&guarded::StateKey>)> = (starts.iter())
+                .map(|(s, at)| (*at, s.state.as_ref()))
+                .collect();
+            let after = guarded::calls_after(self.shape, &calls, &placed);
+            for (&(i, _), after) in calls.iter().zip(after) {
+                self.sites[i as usize].after = after.map(Box::new);
+            }
         }
+        starts.into_iter().map(|(start, _)| start).collect()
     }
 
     /// Whether the function certainly holds a lock before the instruction at `at`: a `with` or

@@ -373,9 +373,15 @@ pub struct StateWrite {
 #[serde(rename_all = "snake_case")]
 pub enum After {
     /// These calls of the caller with project callees, by their index among the file's call
-    /// sites, and no thread start of the caller.
-    Calls(Box<[u32]>),
-    /// A thread start of the caller, or one of more calls and starts than [`ORDERED_EVENTS`].
+    /// sites (`calls`), and of the caller's thread starts only those of thread objects loaded
+    /// from these states (`started`, [`ThreadStart::state`]).
+    Calls {
+        calls: Box<[u32]>,
+        #[serde(default, skip_serializing_if = "<[_]>::is_empty")]
+        started: Box<[StateKey]>,
+    },
+    /// A thread start of the caller that is one whatever a state holds, or one of more calls
+    /// and starts than [`ORDERED_EVENTS`].
     Start,
 }
 
@@ -385,36 +391,121 @@ pub const ORDERED_EVENTS: usize = 64;
 
 /// For each call of a function with project callees (`calls`: the index [`After::Calls`] names
 /// it by, and its instruction when heki places it), what can run before it ([`After`]): the
-/// other such calls and the thread starts (`starts`) from which a path reaches it. A call or
-/// start heki does not place may run before any. Each call or start is one walk over the
-/// blocks, and there are at most [`ORDERED_EVENTS`] of them.
+/// other such calls and the thread starts (`starts`, each with [`ThreadStart::state`]) from
+/// which a path reaches it. A call or start heki does not place may run before any. Each call
+/// or start is one walk over the blocks, and there are at most [`ORDERED_EVENTS`] of them.
 pub fn calls_after(
     shape: &FnShape<'_>,
     calls: &[(u32, Option<(BlockId, usize)>)],
-    starts: &[Option<(BlockId, usize)>],
+    starts: &[(Option<(BlockId, usize)>, Option<&StateKey>)],
 ) -> Vec<Option<After>> {
     if calls.len() + starts.len() > ORDERED_EVENTS {
         return vec![Some(After::Start); calls.len()];
     }
     let reach_of = |at: &Option<(BlockId, usize)>| at.map(|at| AfterStarts::of(shape, &[at]));
     let from_calls: Vec<Option<AfterStarts>> = calls.iter().map(|(_, at)| reach_of(at)).collect();
-    let from_starts: Vec<Option<AfterStarts>> = starts.iter().map(reach_of).collect();
+    let from_starts: Vec<Option<AfterStarts>> = starts.iter().map(|(at, _)| reach_of(at)).collect();
     let reaches = |from: &Option<AfterStarts>, to: Option<(BlockId, usize)>| match (from, to) {
         (Some(from), Some((b, i))) => from.after(b, i),
         _ => true,
     };
     (calls.iter())
         .map(|&(_, at)| {
-            if from_starts.iter().any(|from| reaches(from, at)) {
-                return Some(After::Start);
+            let mut started: Vec<StateKey> = Vec::new();
+            for ((_, state), from) in starts.iter().zip(&from_starts) {
+                match state {
+                    _ if !reaches(from, at) => {}
+                    None => return Some(After::Start),
+                    Some(state) => started.push((*state).clone()),
+                }
             }
             let before: Vec<u32> = (calls.iter().zip(&from_calls))
                 .filter(|(_, from)| reaches(from, at))
                 .map(|(&(index, _), _)| index)
                 .collect();
-            (!before.is_empty()).then(|| After::Calls(before.into_boxed_slice()))
+            (!before.is_empty() || !started.is_empty()).then(|| After::Calls {
+                calls: before.into_boxed_slice(),
+                started: started.into_boxed_slice(),
+            })
         })
         .collect()
+}
+
+/// A thread start of a function ([`GuardFacts::thread_starts`]): a handoff that starts its
+/// thread at the call (a pool's `submit`, `asyncio.to_thread`), or a `start()` call on a thread
+/// object. Making a `threading.Thread` or `threading.Timer` starts nothing: no other thread
+/// sees what the function does before the `start()`.
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
+pub struct ThreadStart {
+    pub span: Span,
+    /// The state the started object is loaded from (`self._t.start()`): a thread start where a
+    /// call making one thread object keeps it in that state ([`OneThread::kept_in`]). `None`
+    /// for a handoff and for the object a call of the function made
+    /// (`threading.Thread(...).start()`, `t = threading.Timer(...)` then `t.start()`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub state: Option<StateKey>,
+}
+
+/// The `start()` calls (no arguments, not awaited) of the function of `shape` on an object
+/// one of its calls making one thread object gives (`made`), through copies, or on one loaded
+/// from a state ([`ThreadStart::state`]), each at its instruction.
+pub fn object_starts(
+    tcx: &TypeCtx<'_>,
+    shape: &FnShape<'_>,
+    types: &FxHashMap<VarId, Val>,
+    made: &[VarId],
+) -> Vec<(ThreadStart, (BlockId, usize))> {
+    let mut out = Vec::new();
+    for bb in &shape.f.blocks {
+        for (i, inst) in bb.insts.iter().enumerate() {
+            let InstKind::MethodCall {
+                recv,
+                method,
+                args,
+                kwargs,
+                is_awaited: false,
+                ..
+            } = &inst.kind
+            else {
+                continue;
+            };
+            if method != heki_kb::THREAD_START || !args.is_empty() || !kwargs.is_empty() {
+                continue;
+            }
+            let state = if made.contains(&shape.copy_root(*recv)) {
+                None
+            } else {
+                let Some(state) = state_of(tcx, shape, types, *recv) else {
+                    continue;
+                };
+                Some(state)
+            };
+            out.push((
+                ThreadStart {
+                    span: inst.span,
+                    state,
+                },
+                (bb.id, i),
+            ));
+        }
+    }
+    out
+}
+
+/// Whether a thread object loaded from `state` is one a call making one thread object keeps
+/// there (`kept`, [`OneThread::kept_in`]): the same global, or the same attribute of a class
+/// and a class in its MRO (`mro_of`), which name the instance's attribute differently.
+pub fn holds_thread<'k>(
+    state: &StateKey,
+    mut kept: impl Iterator<Item = &'k StateKey>,
+    mro_of: &dyn Fn(&str) -> Vec<String>,
+) -> bool {
+    kept.any(|k| match (state, k) {
+        (StateKey::Attr { class: a, attr: x }, StateKey::Attr { class: b, attr: y }) => {
+            x == y && (a == b || mro_of(a).contains(b) || mro_of(b).contains(a))
+        }
+        _ => state == k,
+    })
 }
 
 /// How many of the named thread locks held at a write ([`LockedWrite::locks`]) or a call
@@ -489,11 +580,15 @@ pub struct GuardFacts {
     /// an object the method makes itself (a new container, an instance a class call makes).
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub self_stores: BTreeMap<String, bool>,
+    /// The function's own thread starts.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub thread_starts: Vec<ThreadStart>,
 }
 
 impl GuardFacts {
     pub fn is_empty(&self) -> bool {
-        self.returns_holding.is_empty()
+        self.thread_starts.is_empty()
+            && self.returns_holding.is_empty()
             && self.locked_writes.is_empty()
             && self.locked_field_writes.is_empty()
             && self.locked_reads.is_empty()
@@ -513,6 +608,9 @@ impl GuardFacts {
         }
         for r in &mut out.locked_reads {
             r.span = Span { start: 0, end: 0 };
+        }
+        for t in &mut out.thread_starts {
+            t.span = Span { start: 0, end: 0 };
         }
         out
     }

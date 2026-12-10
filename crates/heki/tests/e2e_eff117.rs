@@ -1424,6 +1424,160 @@ fn a_write_while_an_object_is_built_after_it_starts_a_thread_is_shared() {
     );
 }
 
+/// Thread objects made while an object is built, each writer beside a thread writing the same
+/// state holding the lock. Making a `threading.Thread` starts nothing: `Worker` only makes its
+/// thread and `start` starts it later, `Local` and `Kept` write before and after the start of
+/// the thread they made, `Deferred` starts its thread in a helper on `self`, `Service` builds a
+/// `Worker` in its base class's constructor, `Pumped` starts a `threading.Thread` subclass, and
+/// `launch` keeps its thread in a global.
+const MADE: &str = r#"import threading
+
+_lock = threading.Lock()
+_worker = None
+count = 0
+
+
+def _run() -> None:
+    global count
+    with _lock:
+        count += 1
+
+
+def launch() -> None:
+    global _worker, count
+    _worker = threading.Thread(target=_run, daemon=True)
+    count = 0
+    _worker.start()
+    count = 1
+
+
+class Worker:
+    def __init__(self) -> None:
+        self.thread = threading.Thread(target=self._loop, daemon=True)
+        self._lock = threading.Lock()
+        self._started = False
+
+    def start(self) -> None:
+        with self._lock:
+            if not self._started:
+                self._started = True
+                self.thread.start()
+
+    def _loop(self) -> None:
+        pass
+
+
+class Local:
+    def __init__(self) -> None:
+        self.lock = threading.Lock()
+        self.items: dict[str, int] = {}
+        t = threading.Thread(target=self._loop, daemon=True)
+        self.items["made"] = 1
+        t.start()
+        self.items["local"] = 1
+
+    def _loop(self) -> None:
+        with self.lock:
+            self.items.clear()
+
+
+class Kept:
+    def __init__(self) -> None:
+        self.lock = threading.Lock()
+        self.items: dict[str, int] = {}
+        self._t = threading.Thread(target=self._loop, daemon=True)
+        self.items["kept"] = 1
+        self._t.start()
+        self.items["started"] = 1
+
+    def _loop(self) -> None:
+        with self.lock:
+            self.items.clear()
+
+
+class Deferred:
+    def __init__(self) -> None:
+        self.lock = threading.Lock()
+        self.items: dict[str, int] = {}
+        self._t = threading.Thread(target=self._loop, daemon=True)
+        self.items["deferred"] = 1
+        self._begin()
+        self.items["begun"] = 1
+
+    def _begin(self) -> None:
+        self._t.start()
+
+    def _loop(self) -> None:
+        with self.lock:
+            self.items.clear()
+
+
+class Base:
+    def __init__(self) -> None:
+        self.worker = Worker()
+
+
+class Service(Base):
+    def __init__(self) -> None:
+        super().__init__()
+        self.lock = threading.Lock()
+        self.items: dict[str, int] = {}
+        self.items["service"] = 1
+
+    def run(self) -> None:
+        threading.Thread(target=self._loop, daemon=True).start()
+
+    def _loop(self) -> None:
+        with self.lock:
+            self.items.clear()
+
+
+class Pump(threading.Thread):
+    def __init__(self, owner: "Pumped") -> None:
+        super().__init__(daemon=True)
+        self.owner = owner
+
+    def run(self) -> None:
+        self.owner.drain()
+
+
+class Pumped:
+    def __init__(self) -> None:
+        self.lock = threading.Lock()
+        self.items: dict[str, int] = {}
+        self._pump = Pump(self)
+        self._pump.start()
+        self.items["pumped"] = 1
+
+    def drain(self) -> None:
+        with self.lock:
+            self.items.clear()
+
+
+def spawn() -> None:
+    threading.Thread(target=lambda: Worker().start()).start()
+    Service().run()
+"#;
+
+#[test]
+fn making_a_thread_object_starts_no_thread() {
+    let p = Project::new("eff117_made_threads");
+    p.write("pkg/__init__.py", "").write("pkg/made.py", MADE);
+    let diags = diagnostics(&p, SELECT);
+    let reported: Vec<(u64, String)> = (found(&diags).into_iter()).map(|f| (f.1, f.2)).collect();
+    let at = |key: &str| line_of(MADE, &format!(r#"self.items["{key}"] = 1"#));
+    assert_eq!(
+        reported,
+        vec![
+            (line_of(MADE, "    count = 1"), "launch".to_owned()),
+            (at("local"), "Local.__init__".to_owned()),
+            (at("started"), "Kept.__init__".to_owned()),
+            (at("begun"), "Deferred.__init__".to_owned()),
+        ],
+        "{diags:#?}"
+    );
+}
+
 /// Two claims whose heartbeat thread runs the subclass's `command`, writing `held` holding its
 /// lock: `LockedClaim` replaces `release` without calling it, `SuperLease` calls it through
 /// `super()`.
