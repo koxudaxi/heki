@@ -1104,8 +1104,8 @@
             "type": "array"
           },
           "fail": {
-            "default": false,
-            "description": "`true`: the reports of this contract make `heki check` fail (exit code 1) whatever their\ntier and severity, apart from the ones a baseline or a suppression hides; `false`\n(default): they fail the run only as `lint.fail-on` says.",
+            "default": true,
+            "description": "`true` (default): the reports of this contract make `heki check` fail (exit code 1)\nwhatever their tier and severity, apart from the ones a baseline or a suppression hides;\n`false`: they fail the run only as `lint.fail-on` says.",
             "type": "boolean"
           },
           "forbidden-callers": {
@@ -2199,8 +2199,8 @@
           "type": "array"
         },
         "fail": {
-          "default": false,
-          "description": "`true`: the reports of this contract make `heki check` fail (exit code 1) whatever their\ntier and severity, apart from the ones a baseline or a suppression hides; `false`\n(default): they fail the run only as `lint.fail-on` says.",
+          "default": true,
+          "description": "`true` (default): the reports of this contract make `heki check` fail (exit code 1)\nwhatever their tier and severity, apart from the ones a baseline or a suppression hides;\n`false`: they fail the run only as `lint.fail-on` says.",
           "type": "boolean"
         },
         "forbidden-callers": {
@@ -2751,8 +2751,8 @@
             "type": "array"
           },
           "fail": {
-            "default": false,
-            "description": "`true`: the reports of this contract make `heki check` fail (exit code 1) whatever their\ntier and severity, apart from the ones a baseline or a suppression hides; `false`\n(default): they fail the run only as `lint.fail-on` says.",
+            "default": true,
+            "description": "`true` (default): the reports of this contract make `heki check` fail (exit code 1)\nwhatever their tier and severity, apart from the ones a baseline or a suppression hides;\n`false`: they fail the run only as `lint.fail-on` says.",
             "type": "boolean"
           },
           "forbid": {
@@ -2981,8 +2981,8 @@
           "type": "array"
         },
         "fail": {
-          "default": false,
-          "description": "`true`: the reports of this contract make `heki check` fail (exit code 1) whatever their\ntier and severity, apart from the ones a baseline or a suppression hides; `false`\n(default): they fail the run only as `lint.fail-on` says.",
+          "default": true,
+          "description": "`true` (default): the reports of this contract make `heki check` fail (exit code 1)\nwhatever their tier and severity, apart from the ones a baseline or a suppression hides;\n`false`: they fail the run only as `lint.fail-on` says.",
           "type": "boolean"
         },
         "forbid": {
@@ -4294,8 +4294,8 @@
             "type": "array"
           },
           "fail": {
-            "default": false,
-            "description": "`true`: the reports of this contract make `heki check` fail (exit code 1) whatever their\ntier and severity, apart from the ones a baseline or a suppression hides; `false`\n(default): they fail the run only as `lint.fail-on` says.",
+            "default": true,
+            "description": "`true` (default): the reports of this contract make `heki check` fail (exit code 1)\nwhatever their tier and severity, apart from the ones a baseline or a suppression hides;\n`false`: they fail the run only as `lint.fail-on` says.",
             "type": "boolean"
           },
           "forbidden-imports": {
@@ -4509,8 +4509,8 @@
           "type": "array"
         },
         "fail": {
-          "default": false,
-          "description": "`true`: the reports of this contract make `heki check` fail (exit code 1) whatever their\ntier and severity, apart from the ones a baseline or a suppression hides; `false`\n(default): they fail the run only as `lint.fail-on` says.",
+          "default": true,
+          "description": "`true` (default): the reports of this contract make `heki check` fail (exit code 1)\nwhatever their tier and severity, apart from the ones a baseline or a suppression hides;\n`false`: they fail the run only as `lint.fail-on` says.",
           "type": "boolean"
         },
         "forbidden-imports": {
@@ -4955,8 +4955,8 @@
             "type": "array"
           },
           "fail": {
-            "default": false,
-            "description": "`true`: the reports of this contract make `heki check` fail (exit code 1) whatever their\ntier and severity, apart from the ones a baseline or a suppression hides; `false`\n(default): they fail the run only as `lint.fail-on` says.",
+            "default": true,
+            "description": "`true` (default): the reports of this contract make `heki check` fail (exit code 1)\nwhatever their tier and severity, apart from the ones a baseline or a suppression hides;\n`false`: they fail the run only as `lint.fail-on` says.",
             "type": "boolean"
           },
           "include-overrides": {
@@ -5493,8 +5493,8 @@
           "type": "array"
         },
         "fail": {
-          "default": false,
-          "description": "`true`: the reports of this contract make `heki check` fail (exit code 1) whatever their\ntier and severity, apart from the ones a baseline or a suppression hides; `false`\n(default): they fail the run only as `lint.fail-on` says.",
+          "default": true,
+          "description": "`true` (default): the reports of this contract make `heki check` fail (exit code 1)\nwhatever their tier and severity, apart from the ones a baseline or a suppression hides;\n`false`: they fail the run only as `lint.fail-on` says.",
           "type": "boolean"
         },
         "include-overrides": {
@@ -6094,8 +6094,8 @@
             "type": "array"
           },
           "fail": {
-            "default": false,
-            "description": "`true`: the reports of this contract make `heki check` fail (exit code 1) whatever their\ntier and severity, apart from the ones a baseline or a suppression hides; `false`\n(default): they fail the run only as `lint.fail-on` says.",
+            "default": true,
+            "description": "`true` (default): the reports of this contract make `heki check` fail (exit code 1)\nwhatever their tier and severity, apart from the ones a baseline or a suppression hides;\n`false`: they fail the run only as `lint.fail-on` says.",
             "type": "boolean"
           },
           "forbid": {
@@ -6185,8 +6185,8 @@
           "type": "array"
         },
         "fail": {
-          "default": false,
-          "description": "`true`: the reports of this contract make `heki check` fail (exit code 1) whatever their\ntier and severity, apart from the ones a baseline or a suppression hides; `false`\n(default): they fail the run only as `lint.fail-on` says.",
+          "default": true,
+          "description": "`true` (default): the reports of this contract make `heki check` fail (exit code 1)\nwhatever their tier and severity, apart from the ones a baseline or a suppression hides;\n`false`: they fail the run only as `lint.fail-on` says.",
           "type": "boolean"
         },
         "forbid": {
@@ -6820,8 +6820,8 @@
             "type": "array"
           },
           "fail": {
-            "default": false,
-            "description": "`true`: the reports of this contract make `heki check` fail (exit code 1) whatever their\ntier and severity, apart from the ones a baseline or a suppression hides; `false`\n(default): they fail the run only as `lint.fail-on` says.",
+            "default": true,
+            "description": "`true` (default): the reports of this contract make `heki check` fail (exit code 1)\nwhatever their tier and severity, apart from the ones a baseline or a suppression hides;\n`false`: they fail the run only as `lint.fail-on` says.",
             "type": "boolean"
           },
           "forbidden-readers": {
@@ -7899,8 +7899,8 @@
           "type": "array"
         },
         "fail": {
-          "default": false,
-          "description": "`true`: the reports of this contract make `heki check` fail (exit code 1) whatever their\ntier and severity, apart from the ones a baseline or a suppression hides; `false`\n(default): they fail the run only as `lint.fail-on` says.",
+          "default": true,
+          "description": "`true` (default): the reports of this contract make `heki check` fail (exit code 1)\nwhatever their tier and severity, apart from the ones a baseline or a suppression hides;\n`false`: they fail the run only as `lint.fail-on` says.",
           "type": "boolean"
         },
         "forbidden-readers": {
@@ -8212,8 +8212,8 @@
             "type": "object"
           },
           "fail": {
-            "default": false,
-            "description": "`true`: the reports of this contract make `heki check` fail (exit code 1) whatever their\ntier and severity, apart from the ones a baseline or a suppression hides; `false`\n(default): they fail the run only as `lint.fail-on` says.",
+            "default": true,
+            "description": "`true` (default): the reports of this contract make `heki check` fail (exit code 1)\nwhatever their tier and severity, apart from the ones a baseline or a suppression hides;\n`false`: they fail the run only as `lint.fail-on` says.",
             "type": "boolean"
           },
           "name": {
@@ -8261,8 +8261,8 @@
           "type": "boolean"
         },
         "fail": {
-          "default": false,
-          "description": "`true`: the reports of this contract make `heki check` fail (exit code 1) whatever their\ntier and severity, apart from the ones a baseline or a suppression hides; `false`\n(default): they fail the run only as `lint.fail-on` says.",
+          "default": true,
+          "description": "`true` (default): the reports of this contract make `heki check` fail (exit code 1)\nwhatever their tier and severity, apart from the ones a baseline or a suppression hides;\n`false`: they fail the run only as `lint.fail-on` says.",
           "type": "boolean"
         },
         "producers": {
@@ -9131,8 +9131,8 @@
             "type": "array"
           },
           "fail": {
-            "default": false,
-            "description": "`true`: the reports of this contract make `heki check` fail (exit code 1) whatever their\ntier and severity, apart from the ones a baseline or a suppression hides; `false`\n(default): they fail the run only as `lint.fail-on` says.",
+            "default": true,
+            "description": "`true` (default): the reports of this contract make `heki check` fail (exit code 1)\nwhatever their tier and severity, apart from the ones a baseline or a suppression hides;\n`false`: they fail the run only as `lint.fail-on` says.",
             "type": "boolean"
           },
           "forbid-cached-property-on": {
@@ -10623,8 +10623,8 @@
           "type": "array"
         },
         "fail": {
-          "default": false,
-          "description": "`true`: the reports of this contract make `heki check` fail (exit code 1) whatever their\ntier and severity, apart from the ones a baseline or a suppression hides; `false`\n(default): they fail the run only as `lint.fail-on` says.",
+          "default": true,
+          "description": "`true` (default): the reports of this contract make `heki check` fail (exit code 1)\nwhatever their tier and severity, apart from the ones a baseline or a suppression hides;\n`false`: they fail the run only as `lint.fail-on` says.",
           "type": "boolean"
         },
         "forbid-cached-property-on": {

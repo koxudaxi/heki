@@ -146,10 +146,10 @@ fn reports(stdout: &str) -> Vec<Value> {
 }
 
 #[test]
-fn a_table_fails_the_run_with_fail_true_and_not_without_it() {
+fn a_table_fails_the_run_unless_it_says_fail_false() {
     for kind in KINDS {
         let key = kind.key;
-        for (fail, expected) in [("", 0), ("fail = false\n", 0), ("fail = true\n", 1)] {
+        for (fail, expected) in [("", 1), ("fail = false\n", 0), ("fail = true\n", 1)] {
             let p = project("fail_kind", kind, fail);
             let (code, out, err) = check(&p, &["--output-format", "json"]);
             assert_eq!(code, expected, "{key} {fail:?}: {out}{err}");
@@ -310,6 +310,7 @@ fail = true
 name = "advice"
 targets = ["Model.other"]
 allowed-writers = ["app.Store.*"]
+fail = false
 "#;
 
 const TWO_TABLES_APP: &str = r#"class Model:
@@ -465,7 +466,13 @@ fn a_producer_with_a_module_part_gates_its_reports() {
 /// Two `readonly-returns` tables over `store.load`: `shallow`, and `deep` with `deep = true`;
 /// `fail` names the one with `fail = true` (`"none"`: neither).
 fn two_readonly_tables(fail: &str) -> String {
-    let line = |name: &str| if name == fail { "fail = true\n" } else { "" };
+    let line = |name: &str| {
+        if name == fail {
+            "fail = true\n"
+        } else {
+            "fail = false\n"
+        }
+    };
     format!(
         "[project]\nname = \"t\"\n\n[[tool.heki.readonly-returns]]\nname = \"shallow\"\nproducers = [\"store.load\"]\n{}\n[[tool.heki.readonly-returns]]\nname = \"deep\"\nproducers = [\"store.load\"]\ndeep = true\n{}",
         line("shallow"),
@@ -564,9 +571,10 @@ fn a_producer_in_a_submodule_is_not_one_of_a_pattern_naming_its_package() {
 fn a_value_from_either_of_two_producers_fails_the_run_when_either_table_says_so() {
     const APP: &str = "def load_a() -> dict[str, int]:\n    return {}\n\n\ndef load_b() -> dict[str, int]:\n    return {}\n\n\ndef change(flag: bool) -> None:\n    if flag:\n        d = load_a()\n    else:\n        d = load_b()\n    d[\"x\"] = 1\n";
     for (fail_a, fail_b, expected) in [
-        ("", "", 0),
-        ("fail = true\n", "", 1),
-        ("", "fail = true\n", 1),
+        ("fail = false\n", "fail = false\n", 0),
+        ("fail = true\n", "fail = false\n", 1),
+        ("fail = false\n", "fail = true\n", 1),
+        ("", "fail = false\n", 1),
     ] {
         let p = Project::new("fail_readonly_either");
         p.write(

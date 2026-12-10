@@ -12,7 +12,8 @@ use common::Project;
 use serde_json::Value;
 
 /// `heki check` on `files` (under `pkg/`) with the `[tool.heki]` tables `config`: the exit
-/// code, the reports as JSON, and the standard error.
+/// code, the reports as JSON, and the standard error without the warnings about entries in a
+/// form that will be removed (the entries here keep the forms they test).
 fn run(files: &[(&str, &str)], config: &str) -> (i32, Vec<Value>, String) {
     let p = Project::new("include_overrides");
     p.write(
@@ -25,6 +26,11 @@ fn run(files: &[(&str, &str)], config: &str) -> (i32, Vec<Value>, String) {
     }
     let (code, stdout, stderr) = p.check(&["--output-format", "json"]);
     assert!(code <= 1, "{stdout}{stderr}");
+    let stderr = (stderr.lines())
+        .filter(|l| !l.contains("is written in a form that will be removed"))
+        .filter(|l| !l.is_empty())
+        .map(|l| format!("{l}\n"))
+        .collect();
     (code, serde_json::from_str(&stdout).unwrap(), stderr)
 }
 

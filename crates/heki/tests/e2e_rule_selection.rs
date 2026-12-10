@@ -318,7 +318,7 @@ fn every_output_labels_a_heuristic_report_and_only_that() {
         "{full}"
     );
     assert!(
-        full.contains("MUT201 (write-owner-violation) [warning, heuristic] "),
+        full.contains("MUT201 (write-owner-violation) [error, heuristic] "),
         "{full}"
     );
     let (_, concise, _) = p.heki(&["check", "--output-format", "concise"]);

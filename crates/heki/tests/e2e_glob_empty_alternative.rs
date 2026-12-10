@@ -1,7 +1,7 @@
 //! An empty alternative in a glob (`{,.*}`) matches as in shell brace expansion, so one pattern
 //! names a function and everything nested in it (`pkg.run:outer{,.*}`) wherever a configured
-//! pattern is a glob. Which keys need the nested scopes named at all depends on the key and on
-//! `attribution`: the pair `outer`, `outer.*` and the one pattern give the same reports.
+//! pattern is a glob. The name of a function names the scopes nested in it too, so the name, the
+//! pair `outer`, `outer.*`, and the one pattern give the same reports.
 
 mod common;
 
@@ -93,25 +93,11 @@ fn reports_of(name: &str, config: &str) -> Vec<String> {
 }
 
 #[test]
-fn allowed_callers_name_nested_defs_only_where_attribution_is_lexical_or_they_escape() {
-    // By the call graph a nested def that only runs inside `outer` is covered by `outer`; one
-    // that is handed on is a function of its own.
-    assert_eq!(
-        reports_of(
-            "empty_alt_graph_plain",
-            &call_owners("allowed-callers = [\"pkg.run:outer\"]", "call-graph")
-        ),
-        ["pkg/run.py:14"]
-    );
-    // With lexical attribution every nested def is judged by itself.
-    assert_eq!(
-        reports_of(
-            "empty_alt_lexical_plain",
-            &call_owners("allowed-callers = [\"pkg.run:outer\"]", "lexical")
-        ),
-        ["pkg/run.py:11", "pkg/run.py:14", "pkg/run.py:8"]
-    );
+fn allowed_callers_name_the_defs_nested_in_a_function_whatever_the_attribution() {
+    // The defs nested in `outer`, one handed on included, are `outer`'s nested scopes.
     for attribution in ["call-graph", "lexical"] {
+        let plain = call_owners("allowed-callers = [\"pkg.run:outer\"]", attribution);
+        assert_eq!(reports_of("empty_alt_plain", &plain), Vec::<String>::new());
         let one = call_owners("allowed-callers = [\"pkg.run:outer{,.*}\"]", attribution);
         let pair = call_owners(
             "allowed-callers = [\"pkg.run:outer\", \"pkg.run:outer.*\"]",
