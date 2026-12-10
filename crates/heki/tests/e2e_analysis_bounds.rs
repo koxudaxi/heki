@@ -3921,14 +3921,14 @@ fn a_source_of_thousands_of_rows_read_by_many_contracts_is_read_linearly() {
 }
 
 /// A function table whose source has a row per class of thousands, each naming the class and the
-/// method of it the table selects, then a row naming every class by a glob: a class is tested
-/// against the rows naming a class of its name, and a row against the classes of the name it
-/// ends in, not every row against every class. A row naming a class without the method is
-/// still left unmatched.
+/// method of it the table selects, then a row naming every class by a glob: a class is looked up
+/// among the names the rows give, and a row's name among the names of the classes holding the
+/// method, not every row tested against every class. The glob alone names one more class, and a
+/// row naming a class without the method is still left unmatched.
 #[test]
 fn rows_naming_thousands_of_classes_are_matched_by_name() {
     let project = |classes: usize| {
-        let mut model = "class Unused:\n    pass\n".to_owned();
+        let mut model = "class Unused:\n    pass\n\n\nclass Extra:\n    def rename(self) -> None:\n        self.k = 1\n".to_owned();
         let mut table = "from pkg.model import Unused\n".to_owned();
         let mut rows = "    (Unused, \"rename\"),\n".to_owned();
         for c in 0..classes {
