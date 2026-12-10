@@ -515,6 +515,11 @@ const PREP_SUB: &str = "from pkg.prepared import Prepared\n\n\nclass Grown(Prepa
 const ADJ_VIEW: &str = "class AdjView:\n    def __init__(self, d):\n        self._d = d\n";
 const ADJ_VIEW_COPYING: &str =
     "class AdjView:\n    def __init__(self, d):\n        self._d = dict(d)\n";
+const ADJ_VIEW_INHERITING: &str =
+    "from pkg.adj_base import AdjBase\n\n\nclass AdjView(AdjBase):\n    pass\n";
+const ADJ_BASE: &str = "class AdjBase:\n    def __init__(self, d):\n        self._d = d\n";
+const ADJ_BASE_COPYING: &str =
+    "class AdjBase:\n    def __init__(self, d):\n        self._d = dict(d)\n";
 const ADJ_GRAPH: &str = "from functools import cached_property\n\nfrom pkg.adj_view import AdjView\n\n\nclass Graph:\n    def __init__(self):\n        self._adj = {}\n\n    @cached_property\n    def adj(self):\n        return AdjView(self._adj)\n\n    def add_node(self, n):\n        self._adj[n] = {}\n";
 const SHAPE: &str = "class Shape:\n    def area(self):\n        return 0\n";
 const SQUARE: &str = "import time\n\nfrom pkg.shape import Shape\n\n\nclass Square(Shape):\n    def side(self):\n        time.sleep(1)\n";
@@ -1668,6 +1673,7 @@ fn initial_files() -> Vec<(&'static str, String)> {
         ("pkg/prepared.py", PREPARED),
         ("pkg/prep_sub.py", PREP_SUB),
         ("pkg/adj_view.py", ADJ_VIEW),
+        ("pkg/adj_base.py", ADJ_BASE),
         ("pkg/adj_graph.py", ADJ_GRAPH),
         ("pkg/shape.py", SHAPE),
         ("pkg/square.py", SQUARE),
@@ -14001,6 +14007,21 @@ fn steps_declarations() -> Vec<Step> {
         Step::new(
             "its `__init__` holds the attribute's object again",
             vec![save("pkg/adj_view.py", ADJ_VIEW)],
+        )
+        .absent(&[("pkg/adj_graph.py", "MUT101")]),
+        Step::new(
+            "the class becomes a subclass running the `__init__` of a base in a third module",
+            vec![save("pkg/adj_view.py", ADJ_VIEW_INHERITING)],
+        )
+        .absent(&[("pkg/adj_graph.py", "MUT101")]),
+        Step::new(
+            "the base's `__init__` starts copying the object",
+            vec![save("pkg/adj_base.py", ADJ_BASE_COPYING)],
+        )
+        .present(&[("pkg/adj_graph.py", "MUT101")]),
+        Step::new(
+            "the base's `__init__` holds it again",
+            vec![save("pkg/adj_base.py", ADJ_BASE)],
         )
         .absent(&[("pkg/adj_graph.py", "MUT101")]),
         Step::new(

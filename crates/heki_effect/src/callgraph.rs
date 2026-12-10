@@ -1737,10 +1737,11 @@ fn drop_attrs_read_by_discarded_calls<'s>(
 
 /// Takes from [`EffectSummary::returns_self_attrs`] of a cached property each attribute whose
 /// object it hands to constructions ([`EffectSummary::self_attrs_held_by_constructions`])
-/// unless each construction of those classes in its body runs only `__init__` methods of the
-/// class itself, each holding ([`EffectSummary::holds_params`]) every parameter the call binds
-/// the attribute's object to. A class without a project `__init__` of its own may copy or read
-/// the object.
+/// unless each construction of those classes in its body runs only project `__init__` methods,
+/// each holding ([`EffectSummary::holds_params`]) every parameter the call binds the attribute's
+/// object to. The `__init__` may be one a subclass inherits: its `holds_params` checks the store
+/// on every class the instance may be, so a subclass binding a hook or descriptor under the
+/// attribute's name clears it.
 fn keep_attrs_constructions_hold(
     index: &ProjectIndex,
     sites: &[(PathBuf, usize)],
@@ -1748,18 +1749,16 @@ fn keep_attrs_constructions_hold(
     s: &mut EffectSummary,
 ) {
     s.self_attrs_held_by_constructions.clear();
-    let held_by = |attr: &str, class: &String, site: &CallSite| {
+    let held_by = |attr: &str, site: &CallSite| {
         let callees = site.project_callees();
         !callees.is_empty()
             && callees.iter().all(|bc| {
                 index.summary(&bc.callee).is_some_and(|init| {
-                    let own = (init.owner_class_qualname.as_deref())
-                        .is_some_and(|o| format!("{}.{o}", bc.callee.module) == *class);
                     let mut bound = (bc.params.iter().enumerate())
                         .filter(|(_, arg)| arg.rare().self_attr.as_deref() == Some(attr))
                         .map(|(p, _)| p)
                         .peekable();
-                    own && bc.callee.qualname.ends_with(".__init__")
+                    bc.callee.qualname.ends_with(".__init__")
                         && bound.peek().is_some()
                         && bound.all(|p| p < 64 && init.holds_params & (1u64 << p) != 0)
                 })
@@ -1777,8 +1776,7 @@ fn keep_attrs_constructions_hold(
     }
     for (attr, classes) in &local.self_attrs_held_by_constructions {
         let holds = classes.iter().all(|class| {
-            (made.get(class))
-                .is_some_and(|sites| sites.iter().all(|site| held_by(attr, class, site)))
+            (made.get(class)).is_some_and(|sites| sites.iter().all(|site| held_by(attr, site)))
         });
         if !holds {
             s.returns_self_attrs.remove(attr);
