@@ -1301,7 +1301,7 @@
           "type": "array"
         },
         "because": {
-          "description": "Why the verdict is `unknown`: `unresolved_calls`, `untracked_writes`, or `no_body`; for `impure`, the evidence found: `effects`, `writes_output`, `changes_params`, `changes_self`, `writes_objects`, or `changes_globals`.",
+          "description": "Why the verdict is `unknown`: `unresolved_calls`, `uncatalogued_calls`, `untracked_writes`, or `no_body`; for `impure`, the evidence found: `effects`, `writes_output`, `changes_params`, `changes_self`, `writes_objects`, or `changes_globals`.",
           "items": {
             "type": "string"
           },
@@ -2166,7 +2166,7 @@
     },
     "UnknownReach": {
       "additionalProperties": false,
-      "description": "The functions heki cannot follow (calls it cannot resolve, or a body only a stub declares)\namong the function and the callees whose facts run in it, nearest first.",
+      "description": "The functions heki cannot follow (calls it cannot resolve, calls of a library function the\ncatalog has no entry for, or a body only a stub declares) among the function and the callees\nwhose facts run in it, nearest first.",
       "properties": {
         "entries": {
           "description": "At most [`MAX_UNKNOWN`].",
