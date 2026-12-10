@@ -2694,6 +2694,38 @@ pub(crate) fn key_name<'i>(
     }
 }
 
+/// The string constants of the display a synchronous loop takes `key` from (`for name in ("a",
+/// "b")`, or a list or set display nothing changes, as [`key_name`] reads it), with the variable
+/// the loop's `IterNext` defines. A loop that runs out of items has taken every one of them.
+pub(crate) fn loop_constant_names<'i>(
+    cx: &TypeCtx<'_>,
+    f: &IrFunction,
+    key: VarId,
+    def: &dyn Fn(VarId) -> Option<&'i Inst>,
+    types: &FxHashMap<VarId, crate::resolver::Val>,
+) -> Option<(VarId, Vec<String>)> {
+    let constant = |v: VarId| cx.str_constant_with(v, def, types);
+    let loops = Iterated {
+        cx,
+        f,
+        def,
+        types,
+        constant: &constant,
+    };
+    let InstKind::IterNext {
+        dst,
+        is_async: false,
+        ..
+    } = loops.def(key)?.kind
+    else {
+        return None;
+    };
+    match loops.loop_items(key)? {
+        Items::Constants(names) => Some((dst, names)),
+        _ => None,
+    }
+}
+
 /// The strings the parameter `key` holds (through copies) may be when its annotation is a
 /// `Literal` of strings (`key: Literal["a", "b"]`): the names the callers may pass.
 fn literal_param_names<'i>(

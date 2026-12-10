@@ -664,3 +664,133 @@ class Check:
         }
     }
 }
+
+/// `set_state` and `set_all` remove the entry of every name of a constant display from the
+/// instance `__dict__` after the write, and `restart` before it: nothing is left stale. Each
+/// writer of `Kept` leaves the value on a path: a `break`, an item the loop skips, names other
+/// than the property's, a read or a `self` call before a later write, a `return`, a name of
+/// unknown value.
+const CLEARED_BY_LOOPS: &str = r#"from functools import cached_property
+
+
+class Hub:
+    def __init__(self):
+        self.state = 0
+
+    @cached_property
+    def is_running(self):
+        return self.state == 1
+
+    def set_state(self, state):
+        self.state = state
+        for attr in ("is_running", "is_stopping"):
+            self.__dict__.pop(attr, None)
+
+    def set_all(self, state):
+        self.state = state
+        cache = vars(self)
+        for attr in ["is_running"]:
+            cache.pop(attr, None)
+        else:
+            pass
+
+    def restart(self, state):
+        for attr in ("is_running",):
+            del self.__dict__[attr]
+        self.state = state
+
+
+def poll(hub: Hub):
+    return hub.is_running
+
+
+class Kept:
+    def __init__(self):
+        self.state = 0
+        self.flag = False
+
+    @cached_property
+    def is_running(self):
+        return self.state == 1
+
+    def log(self):
+        print(self.is_running)
+
+    def stop_early(self, state):
+        self.state = state
+        for attr in ("is_running", "is_stopping"):
+            if self.flag:
+                break
+            self.__dict__.pop(attr, None)
+
+    def skip_one(self, state):
+        self.state = state
+        for attr in ("is_running", "is_stopping"):
+            if attr != "is_running":
+                self.__dict__.pop(attr, None)
+
+    def other_names(self, state):
+        self.state = state
+        for attr in ("is_stopping",):
+            self.__dict__.pop(attr, None)
+
+    def read_between(self, states):
+        for attr in ("is_running", "is_stopping"):
+            self.__dict__.pop(attr, None)
+            print(self.is_running)
+            self.state = states[attr]
+
+    def call_between(self, states):
+        for attr in ("is_running", "is_stopping"):
+            self.__dict__.pop(attr, None)
+            self.log()
+            self.state = states[attr]
+
+    def return_early(self, state):
+        self.state = state
+        for attr in ("is_stopping", "is_running"):
+            if self.flag:
+                return
+            self.__dict__.pop(attr, None)
+
+    def by_name(self, state, attr):
+        self.state = state
+        self.__dict__.pop(attr, None)
+"#;
+
+#[test]
+fn a_loop_over_constant_names_clears_each_entry() {
+    let p = Project::new("mut101_loop_clears");
+    p.write("app.py", CLEARED_BY_LOOPS);
+    let diags = diagnostics(&p, &["--select", "MUT101,MUT111", "--heuristic"]);
+    let writes: Vec<(&str, u64, &str)> = (diags.iter())
+        .filter(|d| d["rule_code"] == "MUT101")
+        .map(|d| {
+            let qualname = d["qualname"].as_str().unwrap();
+            (
+                qualname,
+                d["line"].as_u64().unwrap(),
+                d["certainty"].as_str().unwrap(),
+            )
+        })
+        .collect();
+    assert_eq!(
+        writes,
+        vec![
+            ("Kept.stop_early", 48, "heuristic"),
+            ("Kept.skip_one", 55, "heuristic"),
+            ("Kept.other_names", 61, "heuristic"),
+            ("Kept.read_between", 69, "heuristic"),
+            ("Kept.call_between", 75, "heuristic"),
+            ("Kept.return_early", 78, "heuristic"),
+            ("Kept.by_name", 85, "heuristic"),
+        ],
+        "{diags:#?}"
+    );
+    assert!(
+        reads(&diags)
+            .iter()
+            .all(|(_, _, _, target)| target == "Kept.is_running"),
+        "{diags:#?}"
+    );
+}

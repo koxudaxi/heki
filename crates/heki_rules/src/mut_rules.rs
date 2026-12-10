@@ -601,6 +601,9 @@ struct CacheEvents {
     /// Per block, whether every path from the entry to its start passes an invalidation with no
     /// read of the property after it.
     absent: Vec<bool>,
+    /// Per block, whether the property's entry is gone whenever the block is entered
+    /// ([`heki_effect::FlowBlock::removed_on_entry`]).
+    removed_on_entry: Vec<bool>,
 }
 
 /// The last of a block's events that invalidates the property or reads it.
@@ -633,6 +636,9 @@ impl CacheEvents {
             reads: FxHashSet::default(),
             covered: Vec::new(),
             absent: Vec::new(),
+            removed_on_entry: (flow.blocks.iter())
+                .map(|b| b.removed_on_entry.iter().any(|n| flow.name(*n) == prop))
+                .collect(),
         };
         for (b, block) in flow.blocks.iter().enumerate() {
             let b = BlockId(u32::try_from(b).unwrap_or(u32::MAX));
@@ -677,6 +683,7 @@ impl CacheEvents {
                 }
             })
             .next_back()
+            .or_else(|| self.removed_on_entry[b.0 as usize].then_some(LastEvent::Invalidates))
     }
 
     /// [`Self::covered`] of every block. A block is not covered when it invalidates nothing and
@@ -691,6 +698,7 @@ impl CacheEvents {
                     .events
                     .iter()
                     .any(|(k, _)| self.invalidations.contains(&(block(i), *k)))
+                    || self.removed_on_entry[i]
             })
             .collect();
         let mut preds: Vec<Vec<usize>> = vec![Vec::new(); n];
