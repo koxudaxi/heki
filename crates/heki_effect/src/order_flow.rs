@@ -1091,11 +1091,16 @@ impl<'f, 'c> LocalFlow<'f, 'c> {
 
     /// The place at which `obj[index]` in `block` takes an item of a project call's result,
     /// when it is a pick from a value in order ([`Self::order_uses`]): it is a flow of its own,
-    /// whose item a callee returning a tuple may hold no order in.
+    /// whose item a callee returning a tuple may hold no order in. A result the function sorts
+    /// in place is a list, never a tuple display: the flow of the whole result reads its items,
+    /// as it reads the sort ([`Self::sorted_in_place`], [`Self::tied_in_place`]).
     fn result_item(&self, obj: VarId, index: VarId, block: BlockId) -> Option<u8> {
         let place = u8::try_from(self.shape.int_const(index)?).ok()?;
+        let root = self.shape.copy_root(obj);
         (place < 64
-            && self.results.contains(&self.shape.copy_root(obj))
+            && self.results.contains(&root)
+            && !self.sorts().roots.contains(&root)
+            && !self.sorts().tied.contains_key(&root)
             && !self.looked_up(obj, index)
             && !self.bounded_to_one(obj, block)
             && !self.keyed_attribute_read(obj, index))
