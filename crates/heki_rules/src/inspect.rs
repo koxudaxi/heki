@@ -13,9 +13,9 @@ use crate::{ContractRoles, DottedPattern, ModuleUnit, RunTexts, has_glob_syntax}
 use heki_ast::Span;
 use heki_diagnostics::Diagnostic;
 use heki_effect::{
-    AttrKeyPath, Blind, BlindCall, CallHop, CallSite, CallsByCaller, CellChange, EffectSummary, EntryKey, FuncKey,
-    GuardTest, Need, ParamChange, ProjectDecls, ProjectIndex, SharedState, SiteRole, Slot,
-    TypedFieldWriteSite, func_qualname, is_stub,
+    AttrKeyPath, Blind, BlindCall, CallHop, CallSite, CallsByCaller, CellChange, EffectSummary,
+    EntryKey, FuncKey, GuardTest, Need, ParamChange, ProjectDecls, ProjectIndex, SharedState,
+    SiteRole, Slot, TypedFieldWriteSite, func_qualname, is_stub,
 };
 use heki_ir::IrFunction;
 use heki_kb::{EffectiveEcosystemKb, EffectiveSoundnessKb, ExecEffectKind};
@@ -2171,12 +2171,14 @@ fn purity(
     // The nearest function heki cannot follow: unresolved calls, calls of a library function
     // the catalog has no entry for, or a body only a stub declares.
     let nearest = unknown.first().and_then(|u| u.changed_in.as_ref());
-    let stub_below = nearest
-        .and_then(|k| index.file_of(k))
-        .is_some_and(is_stub);
-    let (unresolved_below, uncatalogued_below) = nearest.map_or((false, false), |k| blind_below(index, k));
+    let stub_below = nearest.and_then(|k| index.file_of(k)).is_some_and(is_stub);
+    let (unresolved_below, uncatalogued_below) =
+        nearest.map_or((false, false), |k| blind_below(index, k));
     let because: Vec<&'static str> = [
-        ("unresolved_calls", unknown_at.is_some() && !stub_below && unresolved_below),
+        (
+            "unresolved_calls",
+            unknown_at.is_some() && !stub_below && unresolved_below,
+        ),
         ("uncatalogued_calls", uncatalogued_below),
         ("untracked_writes", untracked),
         ("no_body", stub || s.is_abstract() || stub_below),
