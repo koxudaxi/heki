@@ -1,7 +1,7 @@
-//! What a contract pattern names, end to end through the real binary: `pkg.*` names `pkg`
-//! itself, every module below it, their bodies and the scopes nested in them, in every key; a
-//! bare module names its own code and not its submodules; a function in a list of code names the
-//! scopes nested in it; a contract fails the run unless it sets `fail = false`. The forms with a
+//! What a contract pattern names, end to end through the real binary. `pkg.*` names `pkg`
+//! itself, every module below it, their bodies and the scopes nested in them, in every key. A
+//! bare module names its own code and not its submodules. A function in a list of code names the
+//! scopes nested in it. A contract fails the run unless it sets `fail = false`. The forms with a
 //! module part, `{,.*}` and `[!<]*` still work and each draws a warning naming what to write.
 
 mod common;

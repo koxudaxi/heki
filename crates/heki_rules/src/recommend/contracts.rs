@@ -1888,8 +1888,8 @@ fn attribute_reports<'d>(
 /// package with every module below it and their bodies, also those added later, or, when test
 /// code lives below the package, the package and each member by its name, which names its own
 /// code and not its submodules. `bodies`: the wall leaves out the module bodies that do what it
-/// forbids (a body reading the environment); a member whose body does is named by its functions
-/// only.
+/// forbids (a body reading the environment), and a member whose body does is named by its
+/// functions only.
 fn scope_patterns(
     scope: &str,
     members: &[&ModuleUse<'_>],

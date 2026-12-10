@@ -8461,6 +8461,8 @@ mod matcher_index_tests {
             "pkg.store:Store.add{,.*}",
             "*.add",
             "pkg.store.Store",
+            "pkg.store",
+            "store",
         ];
         let list: Vec<FunctionMatcher> = (texts.iter())
             .map(|t| FunctionMatcher::place(t, "test", Overrides::Off, false).unwrap())
@@ -8477,13 +8479,15 @@ mod matcher_index_tests {
             ("pkg", "api_commit"),
             ("other", "add"),
             ("other", "Other.add"),
+            ("pkg.store", "<module>"),
+            ("pkg.store.sub", "helper"),
         ] {
             let key = FuncKey {
                 module: module.to_owned(),
                 qualname: qualname.to_owned(),
             };
             let scanned: Vec<usize> = (list.iter().enumerate())
-                .filter(|(_, m)| m.matches(&key))
+                .filter(|(_, m)| m.encloses(&key))
                 .map(|(i, _)| i)
                 .collect();
             assert_eq!(matchers.naming(&key), scanned, "{module}:{qualname}");
