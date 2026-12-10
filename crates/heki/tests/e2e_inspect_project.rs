@@ -404,6 +404,24 @@ fn writes_of_new_and_existing_objects_keep_their_own_calls() {
 }
 
 #[test]
+fn an_initializer_writes_its_own_self_fresh_and_once() {
+    let p = shop();
+    let all = facts(&p, &[]);
+    // `__init__` writes the object it initializes: each attribute is one record, at its place
+    // and fresh, as the summaries count it, with no indirect copy beside it.
+    let init = record(&all, "shop.models.Order.__init__");
+    let writes = init["writes"]["attrs"].as_array().unwrap();
+    assert!(!writes.is_empty(), "{init:#}");
+    for w in writes {
+        assert_eq!(
+            (&w["fresh"], &w["direct"]),
+            (&json!(true), &json!(true)),
+            "{init:#}"
+        );
+    }
+}
+
+#[test]
 fn calls_list_project_and_library_functions() {
     let p = shop();
     let all = facts(&p, &[]);

@@ -779,6 +779,15 @@ pub struct TypedFieldWriteSite {
     pub passed: bool,
 }
 
+impl TypedFieldWriteSite {
+    /// Whether the write's fact is fresh: the object is built here, or `initializes` (the
+    /// site's function is an initializer, [`initializes_own_self`]) and the object may be its
+    /// own `self`.
+    pub fn fresh_in(&self, initializes: bool) -> bool {
+        self.fresh || initializes && self.obj_params & 1 != 0
+    }
+}
+
 /// Where the key of an item write comes from when [`TypedFieldWriteSite::key`] holds no
 /// constant.
 #[derive(
@@ -2749,7 +2758,7 @@ impl EffectSummary {
                 class_qualname: s.class_qualname.clone(),
                 attr: s.attr.clone(),
                 kind: s.kind,
-                fresh: s.fresh || initializes && s.obj_params & 1 != 0,
+                fresh: s.fresh_in(initializes),
                 obj_params: s.obj_params,
             };
             self.typed_field_writes.insert(fact);

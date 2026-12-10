@@ -11,7 +11,7 @@ use heki_ast::{LineIndex, Span};
 use heki_effect::{
     Access, AccessKind, CallSite, EffectSummary, Facts, FileSummary, FuncKey, ProjectIndex,
     TypedFieldWrite, TypedFieldWriteSite, Unresolved, UnresolvedWriteSite, WriteKind,
-    func_qualname,
+    func_qualname, initializes_own_self,
 };
 use rustc_hash::{FxHashMap, FxHashSet};
 use serde::Serialize;
@@ -246,6 +246,9 @@ impl<'s> Scope<'s> {
     ) -> Vec<AttrWrite> {
         let mut own: Vec<&TypedFieldWriteSite> = local.typed_field_write_sites.iter().collect();
         own.sort_by_key(|s| (s.place.span.start, &s.class_qualname, &s.attr));
+        // Freshness as the summary's facts have it, so an initializer's write of `self` is one
+        // record, fresh, and not also an indirect one.
+        let initializes = initializes_own_self(self.key, summary, 1);
         let mut out: Vec<AttrWrite> = own
             .iter()
             .map(|s| AttrWrite {
@@ -253,7 +256,7 @@ impl<'s> Scope<'s> {
                 attr: s.attr.clone(),
                 kind: s.kind.as_str(),
                 key: s.key.clone(),
-                fresh: s.fresh,
+                fresh: s.fresh_in(initializes),
                 direct: true,
                 at: Some((self.at)(s.place.span)),
                 via: Vec::new(),
@@ -264,7 +267,7 @@ impl<'s> Scope<'s> {
             .map(|s| {
                 (
                     (s.class_qualname.as_str(), s.attr.as_str(), s.kind),
-                    s.fresh,
+                    s.fresh_in(initializes),
                 )
             })
             .collect();
