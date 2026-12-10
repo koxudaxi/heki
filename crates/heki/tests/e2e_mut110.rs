@@ -865,6 +865,104 @@ fn mut110_reports_a_read_only_helper_changing_its_parameter_under_a_type_test() 
     );
 }
 
+/// Helpers changing their read-only parameter through another name bound to it, under a type
+/// test: of the name the change goes through, of the parameter with the copy bound under the
+/// test or after an early return, of a copy bound before the test, and of the copy while the
+/// parameter changes.
+const NARROWED_COPIES: &str = r#"from collections.abc import Sequence
+
+
+def tidy(items: Sequence[int]):
+    alias = items
+    if isinstance(items, list):
+        alias.sort()
+
+
+def tidy_tested_copy(items: Sequence[int]):
+    alias = items
+    if isinstance(alias, list):
+        alias.sort()
+
+
+def tidy_copy_under_test(items: Sequence[int]):
+    if isinstance(items, list):
+        alias = items
+        alias.sort()
+
+
+def tidy_original(items: Sequence[int]):
+    alias = items
+    if isinstance(alias, list):
+        items.sort()
+
+
+def tidy_late_copy(items: Sequence[int]):
+    if not isinstance(items, list):
+        return
+    alias = items
+    alias.sort()
+"#;
+
+const NARROWED_COPIES_CALLERS: &str = r#"from collections.abc import Sequence
+
+from pkg.copies import (
+    tidy,
+    tidy_copy_under_test,
+    tidy_late_copy,
+    tidy_original,
+    tidy_tested_copy,
+)
+
+
+def reported(values: Sequence[int]):
+    tidy_tested_copy(values)
+    tidy_copy_under_test(values)
+    tidy_late_copy(values)
+
+
+def not_reported(values: Sequence[int]):
+    tidy(values)
+    tidy_original(values)
+"#;
+
+/// A type checker narrows the name a type test tests, and a name bound to it under the test takes
+/// the narrowed type. A copy bound before the test keeps its read-only type, so a change through
+/// it is the type checker's report in the helper, and so is a change through the parameter when
+/// the test tested the copy: the callers are not reported for them.
+#[test]
+fn mut110_reports_a_change_under_a_type_test_only_through_the_narrowed_name() {
+    let p = Project::new("mut110_narrowed_copies");
+    p.write("pkg/__init__.py", "")
+        .write("pkg/copies.py", NARROWED_COPIES)
+        .write("pkg/callers.py", NARROWED_COPIES_CALLERS);
+    let diags = diagnostics(&p, &[]);
+    let (c, h) = ("pkg/callers.py", "pkg/copies.py");
+    assert_eq!(
+        found(&diags),
+        vec![
+            d(c, 13, "reported", "values"),
+            d(c, 14, "reported", "values"),
+            d(c, 15, "reported", "values"),
+        ]
+    );
+    assert!(
+        diags.iter().all(|d| d["certainty"] == "exact"),
+        "{diags:#?}"
+    );
+    assert_eq!(
+        chain(at(&diags, c, 13)),
+        vec![(c.into(), 13), (h.into(), 13)]
+    );
+    assert_eq!(
+        chain(at(&diags, c, 14)),
+        vec![(c.into(), 14), (h.into(), 19)]
+    );
+    assert_eq!(
+        chain(at(&diags, c, 15)),
+        vec![(c.into(), 15), (h.into(), 32)]
+    );
+}
+
 /// A positional argument binds a positional parameter only: past them it lands in `*args` (a new
 /// tuple holding it), or the call raises `TypeError`; it never binds a keyword-only parameter.
 const PAST_POSITIONALS: &str = r#"from collections.abc import Sequence

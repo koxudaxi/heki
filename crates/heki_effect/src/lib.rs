@@ -1544,9 +1544,10 @@ pub struct EffectSummary {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub retyped_param_changes: Option<Box<BTreeMap<u8, BTreeSet<Span>>>>,
     /// The `param_inplace_sites` of parameters annotated read-only where a type test narrowed
-    /// the changed value (`if isinstance(items, list): items.sort()`): a type checker narrows it
-    /// too, to the mutable class tested, and reports nothing, so a call handing such a function a
-    /// read-only argument is `MUT110`'s report. A local fact, never propagated.
+    /// the name the change goes through (`if isinstance(items, list): items.sort()`): a type
+    /// checker narrows it too, to the mutable class tested, and reports nothing, so a call
+    /// handing such a function a read-only argument is `MUT110`'s report. A copy bound before
+    /// the test keeps its read-only type there (`alias = items`). A local fact, never propagated.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub narrowed_param_changes: Option<Box<BTreeMap<u8, BTreeSet<Span>>>>,
     /// `param index -> slots`: the containers held in these slots of the argument itself

@@ -9622,13 +9622,14 @@ impl<'a> Extractor<'a> {
                         .or_default()
                         .insert(span);
                     // A type checker sees no read-only type at the change when a call handed the
-                    // value back retyped, or when a type test narrowed it: the type checker
-                    // narrows it as well, to the mutable class tested.
+                    // value back retyped, or when a type test narrowed the name the change goes
+                    // through: the type checker narrows that name as well, to the mutable class
+                    // tested, but not a copy bound before the test.
                     let unchecked = if !self.readonly_param(i) {
                         None
                     } else if self.retyped.contains(&var) {
                         Some(&mut self.summary.retyped_param_changes)
-                    } else if matches!(self.narrowed.get(self.pos.0, var), Some(Some(_))) {
+                    } else if self.narrowed.narrows_name(self.shape, self.pos.0, var) {
                         Some(&mut self.summary.narrowed_param_changes)
                     } else {
                         None
