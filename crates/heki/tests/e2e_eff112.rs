@@ -3305,7 +3305,12 @@ fn tuple_items_keep_their_places() {
             d(r, 89, "show_names", "show_names->builtins.print"),
             d(r, 94, "letters", "letters->builtins.print"),
             d(r, 108, "both", "names_list->builtins.print"),
-            d(r, 125, "show_sorted_by_length", "names_list->builtins.print"),
+            d(
+                r,
+                125,
+                "show_sorted_by_length",
+                "names_list->builtins.print"
+            ),
         ]
     );
 }
