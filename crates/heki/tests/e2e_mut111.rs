@@ -762,7 +762,7 @@ class Kept:
 fn a_loop_over_constant_names_clears_each_entry() {
     let p = Project::new("mut101_loop_clears");
     p.write("app.py", CLEARED_BY_LOOPS);
-    let diags = diagnostics(&p, &["--select", "MUT101,MUT111", "--heuristic"]);
+    let diags = diagnostics(&p, &["--select", "MUT101,MUT111"]);
     let writes: Vec<(&str, u64, &str)> = (diags.iter())
         .filter(|d| d["rule_code"] == "MUT101")
         .map(|d| {

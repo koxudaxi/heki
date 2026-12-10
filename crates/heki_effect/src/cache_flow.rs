@@ -1559,11 +1559,10 @@ impl LoopRemovals<'_, '_> {
         if removals.is_empty() {
             return out;
         }
-        let preds = f.predecessors();
         let owner = "heki_effect::cache_flow::LoopRemovals::by_exit";
         crate::paths::with_paths(self.tcx, f, self.types, owner, |paths, _| {
             for (at, key) in removals {
-                if let Some((exit, names)) = self.loop_exit(paths, &preds, at, key) {
+                if let Some((exit, names)) = self.loop_exit(paths, at, key) {
                     out.entry(exit).or_default().extend(names);
                 }
             }
@@ -1576,7 +1575,6 @@ impl LoopRemovals<'_, '_> {
     fn loop_exit(
         &self,
         paths: &heki_ir::Paths<'_, '_>,
-        preds: &[Vec<BlockId>],
         at: (BlockId, usize),
         key: VarId,
     ) -> Option<(BlockId, Vec<String>)> {
@@ -1593,8 +1591,8 @@ impl LoopRemovals<'_, '_> {
                 _ => None,
             }
         })?;
-        let removes_every_item = preds[exit.0 as usize] == [lp.header]
-            && lp.body.contains(&at.0)
+        let removes_every_item = self.shape.preds(exit) == [lp.header]
+            && self.shape.in_loop(li, at.0)
             && !self.body_may_read(lp, &names)
             && paths.on_every_iteration(li, at, Progress::Called) == Answer::Known(Must::Every);
         removes_every_item.then_some((exit, names))
