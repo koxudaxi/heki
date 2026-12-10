@@ -768,6 +768,15 @@ fn watch_compares_with_the_ratchet_baseline_like_check() {
     assert_eq!(out.status.code(), Some(0));
 }
 
+/// The exit status and stdout of a watch that ends on its own, failing the test (and killing the
+/// watch) once it runs past [`common::HANG`].
+fn finish(mut child: std::process::Child) -> (std::process::ExitStatus, String) {
+    let status = common::wait_or_hang(&mut child, "the watch");
+    let mut stdout = String::new();
+    std::io::Read::read_to_string(&mut child.stdout.take().unwrap(), &mut stdout).unwrap();
+    (status, stdout)
+}
+
 /// The stale entries of the baseline decide the result of a report as they decide `heki check`.
 #[test]
 fn watch_judges_stale_baseline_entries_like_check() {
@@ -788,17 +797,16 @@ fn watch_judges_stale_baseline_entries_like_check() {
         1,
         "{out}{err}"
     );
-    let (child, rx) = spawn_watch(&p, &concise, "2");
+    let (child, rx) = spawn_watch(&p, &concise, "1");
     let first = wait_for(&rx, "[heki watch] 0 diagnostic(s) in 1 file(s)").join("\n");
     // The second call makes the entry exact again.
     p.write("a.py", &format!("{blocking}    time.sleep(2)\n"));
     let second = wait_for(&rx, "[heki watch] 0 diagnostic(s) in 1 file(s)").join("\n");
-    let out = child.wait_with_output().unwrap();
-    let stdout = String::from_utf8_lossy(&out.stdout);
+    let (status, stdout) = finish(child);
     let all = format!("{stdout}{first}");
     assert_eq!(all.matches(notice).count(), 1, "{all}");
     assert!(!second.contains(notice), "{second}");
-    assert_eq!(out.status.code(), Some(0));
+    assert_eq!(status.code(), Some(0));
     // An entry that matches no report fails with `lint.report-unused-suppressions` too.
     p.write("a.py", "x = 1\n").write(
         "pyproject.toml",
@@ -808,12 +816,12 @@ fn watch_judges_stale_baseline_entries_like_check() {
     let (code, out, err) = p.check(&concise);
     assert_eq!(code, 1, "{out}{err}");
     assert!(format!("{out}{err}").contains(unused), "{out}{err}");
-    let (child, rx) = spawn_watch(&p, &concise, "1");
+    let (child, rx) = spawn_watch(&p, &concise, "0");
     let first = wait_for(&rx, "[heki watch] 0 diagnostic(s) in 1 file(s)").join("\n");
-    let out = child.wait_with_output().unwrap();
-    let all = format!("{}{first}", String::from_utf8_lossy(&out.stdout));
+    let (status, stdout) = finish(child);
+    let all = format!("{stdout}{first}");
     assert!(all.contains(unused), "{all}");
-    assert_eq!(out.status.code(), Some(1));
+    assert_eq!(status.code(), Some(1));
 }
 
 /// A baseline entry that holds only reports of a contract with `baseline = "never"` fails the
@@ -845,12 +853,12 @@ fn watch_refuses_an_entry_of_a_never_contract_like_check() {
     let (code, out, err) = p.check(&[]);
     assert!(format!("{out}{err}").contains(refused), "{out}{err}");
     assert_ne!(code, 0);
-    let (child, rx) = spawn_watch(&p, &["--output-format", "concise"], "1");
+    let (child, rx) = spawn_watch(&p, &["--output-format", "concise"], "0");
     let first = wait_for(&rx, "[heki watch]").join("\n");
-    let out = child.wait_with_output().unwrap();
-    let all = format!("{}{first}", String::from_utf8_lossy(&out.stdout));
+    let (status, stdout) = finish(child);
+    let all = format!("{stdout}{first}");
     assert!(all.contains(refused), "{all}");
-    assert_eq!(out.status.code(), Some(code));
+    assert_eq!(status.code(), Some(code));
 }
 
 #[test]
