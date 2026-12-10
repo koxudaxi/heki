@@ -6559,14 +6559,12 @@ impl<'a> Extractor<'a> {
         }
         // A read of the attribute a parameter is stored in may copy or derive a value from the
         // parameter's object (`self._snapshot = dict(self._d)` after `self._d = d`), and the
-        // instance may keep that instead. So may code `self` is handed to, a method called on it
-        // included, a read that runs a getter, and a store or delete that runs a setter or
-        // deleter: the parameter is held only when `self` goes to no code, each read finds what
-        // the instance stores, none names the attribute, and every store and delete runs no code.
-        let calls_on_self = (f.blocks.iter().flat_map(|b| &b.insts)).any(|inst| {
-            matches!(&inst.kind, InstKind::MethodCall { recv, .. }
-                if self.self_vars.contains(recv) || matches!(self.val(*recv), Some(Val::Super(_))))
-        });
+        // instance may keep that instead. So may code `self` is handed to, a read that runs a
+        // getter, and a store or delete that runs a setter or deleter: the parameter is held
+        // only when `self` goes to no code but project methods called on it, each read finds
+        // what the instance stores, none names the attribute, and every store and delete runs
+        // no code. What those methods do is decided with their summaries
+        // (`callgraph::apply_edge`).
         let finds_stored = |attr: &str| {
             (self.cx.project).attr_read_finds_stored(&class, attr, |base| self.catalog_stores(base))
         };
@@ -6574,7 +6572,7 @@ impl<'a> Extractor<'a> {
         let stores_run_no_code =
             (self.cx.project)
                 .attr_write_runs_no_code(&class, &stored, |base| self.catalog_stores(base));
-        let self_reads: Option<FxHashSet<&str>> = (!calls_on_self && stores_run_no_code)
+        let self_reads: Option<FxHashSet<&str>> = stores_run_no_code
             .then(|| self.self_attr_loads())
             .flatten()
             .map(|loads| {
