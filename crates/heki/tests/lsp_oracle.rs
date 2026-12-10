@@ -13187,8 +13187,34 @@ fn steps_guarded_effects() -> Vec<Step> {
             ],
         )
         .present(&[("pkg/guard_global_use.py", "EFF102")]),
+        Step::new(
+            "a forced call resets the kept session through a helper of another file",
+            vec![
+                Action::Create("pkg/reset_clear.py", RESET_CLEAR.to_owned()),
+                Action::Create("pkg/reset_pool.py", RESET_POOL.to_owned()),
+                Action::Create("pkg/reset_use.py", RESET_USE.to_owned()),
+            ],
+        )
+        .present(&[("pkg/reset_use.py", "EFF102")]),
+        Step::new(
+            "the helper stops resetting it",
+            vec![save(
+                "pkg/reset_clear.py",
+                &RESET_CLEAR.replace("pool._inner = None", "print(pool)"),
+            )],
+        )
+        .absent(&[("pkg/reset_use.py", "EFF102")]),
+        Step::new(
+            "the helper resets it again",
+            vec![save("pkg/reset_clear.py", RESET_CLEAR)],
+        )
+        .present(&[("pkg/reset_use.py", "EFF102")]),
     ]
 }
+
+const RESET_CLEAR: &str = "def clear(pool):\n    pool._inner = None\n";
+const RESET_POOL: &str = "import requests\n\nfrom pkg.reset_clear import clear\n\n\nclass Pool:\n    def __init__(self):\n        self._inner = None\n        self._outer = None\n\n    def inner(self):\n        if self._inner is None:\n            self._inner = requests.Session()\n        return self._inner\n\n    def outer(self, force=False):\n        if self._outer is None or force:\n            if force:\n                clear(self)\n            self._outer = self.inner()\n        return self._outer\n";
+const RESET_USE: &str = "from pkg.reset_pool import Pool\n\n\ndef run(urls, pool: Pool):\n    for u in urls:\n        pool.outer(True)\n";
 
 /// Contracts: the reports of private helpers move between them and their callers.
 fn steps_contracts() -> Vec<Step> {

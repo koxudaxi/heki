@@ -1916,6 +1916,200 @@ fn lazy_initialization_forced_by_a_flag() {
     );
 }
 
+/// A reset a caller makes through its project calls drops what a callee keeps as one it makes
+/// itself does: setting it to `None` or deleting it, clearing a cache or emptying the container
+/// of a keyed one, one call deep or more. A call it drops runs the callee's effect on each call
+/// that may reset, so a guard the flag forces stays forced. A helper resetting nothing, or
+/// resetting a pool the caller constructs, keeps the callee's own guard.
+const HELPER_RESETS: &str = r#"import functools
+
+import requests
+
+_inner = None
+_outer = None
+
+
+def inner_session():
+    global _inner
+    if _inner is None:
+        _inner = requests.Session()
+    return _inner
+
+
+def _reset_inner():
+    global _inner
+    _inner = None
+
+
+def _reset_deep():
+    _reset_inner()
+
+
+def _touch():
+    print("touched")
+
+
+def outer_helper(force=False):
+    global _outer
+    if _outer is None or force:
+        if force:
+            _reset_inner()
+        _outer = inner_session()
+    return _outer
+
+
+def outer_same_test(force=False):
+    global _outer
+    if _outer is None or force:
+        _reset_inner()
+        _outer = inner_session()
+    return _outer
+
+
+def outer_deep(force=False):
+    global _outer
+    if _outer is None or force:
+        if force:
+            _reset_deep()
+        _outer = inner_session()
+    return _outer
+
+
+def outer_touch(force=False):
+    global _outer
+    if _outer is None or force:
+        if force:
+            _touch()
+        _outer = inner_session()
+    return _outer
+
+
+@functools.cache
+def cached_session():
+    return requests.Session()
+
+
+def _clear_cached():
+    cached_session.cache_clear()
+
+
+def outer_cache(force=False):
+    global _outer
+    if _outer is None or force:
+        if force:
+            _clear_cached()
+        _outer = cached_session()
+    return _outer
+
+
+class Pool:
+    def __init__(self):
+        self._inner = None
+        self._outer = None
+        self._by = {}
+
+    def inner_session(self):
+        if self._inner is None:
+            self._inner = requests.Session()
+        return self._inner
+
+    def keyed(self, k):
+        if k not in self._by:
+            self._by[k] = requests.Session()
+        return self._by[k]
+
+    def _clear(self):
+        self._inner = None
+
+    def _reset_inner(self):
+        self._clear()
+
+    def _drop(self):
+        del self._inner
+
+    def _empty(self):
+        self._by.clear()
+
+    def outer_deep(self, force=False):
+        if self._outer is None or force:
+            if force:
+                self._reset_inner()
+            self._outer = self.inner_session()
+        return self._outer
+
+    def outer_del(self, force=False):
+        if self._outer is None or force:
+            if force:
+                self._drop()
+            self._outer = self.inner_session()
+        return self._outer
+
+    def outer_keyed(self, force=False):
+        if self._outer is None or force:
+            if force:
+                self._empty()
+            self._outer = self.keyed("a")
+        return self._outer
+
+    def outer_shared(self, force=False):
+        if self._outer is None or force:
+            if force:
+                SHARED._clear()
+            self._outer = self.inner_session()
+        return self._outer
+
+    def outer_fresh(self, force=False):
+        if self._outer is None or force:
+            if force:
+                Pool()._clear()
+                _fresh_pool()
+            self._outer = self.inner_session()
+        return self._outer
+
+    def session(self, force=False):
+        if force:
+            self._clear()
+        return self.inner_session()
+
+
+SHARED = Pool()
+
+
+def _fresh_pool():
+    p = Pool()
+    p._inner = None
+    return p
+
+
+def run(urls, pool: Pool):
+    for u in urls:
+        outer_helper(True)  # EFF102
+        outer_same_test(True)  # EFF102
+        outer_deep(True)  # EFF102
+        outer_touch(True)
+        outer_cache(True)  # EFF102
+        pool.outer_deep(True)  # EFF102
+        pool.outer_del(True)  # EFF102
+        pool.outer_keyed(True)  # EFF102
+        pool.outer_shared(True)  # EFF102
+        pool.outer_fresh(True)
+        pool.session(True)  # EFF102
+        pool.session()  # EFF102
+        outer_helper()
+        outer_deep()
+        pool.outer_deep()
+"#;
+
+#[test]
+fn lazy_initialization_reset_through_helpers() {
+    check_marks(
+        "guards_helper_resets",
+        &[("pkg/__init__.py", ""), ("pkg/resets.py", HELPER_RESETS)],
+        &[],
+        &["EFF102"],
+    );
+}
+
 /// A call every way on from which leaves the loop (`return`, `break`, `raise`, also after
 /// other calls) runs at most once per run of the loop; a `break` out of an inner loop still
 /// runs it once per iteration of the outer one, and a handler that goes on with the loop runs

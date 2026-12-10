@@ -236,3 +236,48 @@ def connect_per_item_tp(names: list[str]) -> list[str]:
         # EXPECT: EFF102 (the helper allocates a client on every iteration)
         out.extend(_connect_and_list([item]))
     return out
+
+
+class _KeptConnection:
+    def __init__(self) -> None:
+        self._inner = None
+        self._outer = None
+
+    def inner(self):
+        import sqlite3
+
+        if self._inner is None:
+            self._inner = sqlite3.connect(":memory:")
+        return self._inner
+
+    def _reset_inner(self) -> None:
+        self._inner = None
+
+    def _note(self) -> None:
+        print("forced")
+
+    def outer_reset(self, force: bool = False):
+        if self._outer is None or force:
+            if force:
+                self._reset_inner()
+            self._outer = self.inner()
+        return self._outer
+
+    def outer_note(self, force: bool = False):
+        if self._outer is None or force:
+            if force:
+                self._note()
+            self._outer = self.inner()
+        return self._outer
+
+
+def forced_reset_per_item_tp(conn: _KeptConnection, names: list[str]) -> None:
+    for _ in names:
+        # EXPECT: EFF102 (a helper resets the kept connection, so each forced call connects)
+        conn.outer_reset(True)
+
+
+def forced_note_per_item_tn(conn: _KeptConnection, names: list[str]) -> None:
+    for _ in names:
+        # MUST NOT report EFF102: the helper resets nothing, the callee keeps its connection
+        conn.outer_note(True)

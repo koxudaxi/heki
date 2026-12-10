@@ -1016,10 +1016,14 @@ pub(crate) fn add_drop(drops: &mut Vec<CallDrop>, d: CallDrop) {
 
 /// The drop `d` of a callee in the terms of the caller calling it at `site` bound by `bc`: an
 /// attribute's by the caller's parameters the arguments come from, of any object when one
-/// comes from elsewhere. `None` when every object is one the caller constructs.
+/// comes from elsewhere. `None` when every object is one the caller constructs, as the one a
+/// construction binds to the first parameter of its `__init__`.
 pub(crate) fn drop_in_caller(d: &CallDrop, site: &CallSite, bc: &BoundCallee) -> Option<CallDrop> {
     let mut params = 0;
     for p in (0..64usize).filter(|p| d.params & (1u64 << p) != 0) {
+        if p == 0 && site.constructs.is_some() {
+            continue;
+        }
         match (bc.params.get(p)).and_then(|o| o.binding.as_ref()) {
             Some(b) if b.derived_fresh && b.derived_params == 0 => {}
             Some(b) if b.derived_params != 0 => params |= b.derived_params,
