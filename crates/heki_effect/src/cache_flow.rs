@@ -7,6 +7,7 @@
 //! decided from these facts and the summaries alone, also for a method of a file that is not
 //! checked (the language server checks one file).
 
+use crate::guarded::{self, AfterStarts};
 use crate::readonly::{ContainerKind, ReturnStep, Shared};
 use crate::resolver::namespace_load;
 use crate::{CallSite, FuncKey, TypeCtx, Val, aliases_of, container_mutator, guards, self_aliases};
@@ -1171,7 +1172,9 @@ fn write_ops<'f>(
     // `wanted = [p for p in paths if p not in self._blobs]`, then `for p in wanted:
     // self._blobs[p] = ...`.
     let fresh = std::cell::OnceCell::new();
-    let filtered = |held: (u32, &str), index: &VarId| {
+    // The keys the fresh list or set the store's key `index` iterates was filled with, each
+    // with the block adding it.
+    let filled = |index: &VarId| {
         let iterated = match def(&shape.copy_root(*index)) {
             Some(InstKind::IterNext { iter, .. }) => def(&shape.copy_root(*iter)),
             _ => None,
@@ -1181,7 +1184,10 @@ fn write_ops<'f>(
         };
         let fresh = fresh.get_or_init(|| fresh_collections(shape));
         let adds: &Vec<(BlockId, VarId)> = fresh.get(&shape.copy_root(*iterable))?.as_ref()?;
-        (adds.iter()).try_fold(false, |by_get, (bb, e)| {
+        Some(adds)
+    };
+    let filtered = |held: (u32, &str), index: &VarId| {
+        (filled(index)?.iter()).try_fold(false, |by_get, (bb, e)| {
             Some(by_get | guarded(*bb, held, e)?)
         })
     };
@@ -1189,8 +1195,21 @@ fn write_ops<'f>(
     // `missing` is `Some(missing_by_get)` for a memo-shaped one (no `in_place` op: it rebinds or
     // deletes the attribute).
     let mut found = Vec::new();
+    // The objects the calls of the function are handed (`self.load()`, `helper(self)`), at the
+    // calls, and the writes in `found` whose `get` test only the filter of their keys overrides,
+    // with the blocks the filter adds a key in.
+    let mut handed: Vec<((BlockId, usize), u32)> = Vec::new();
+    let mut by_filter: Vec<(usize, Vec<BlockId>)> = Vec::new();
     for bb in &f.blocks {
         for (index, inst) in bb.insts.iter().enumerate() {
+            if matches!(
+                inst.kind,
+                InstKind::Call { .. } | InstKind::MethodCall { .. }
+            ) {
+                let operands = inst.kind.operands().into_iter();
+                let objects = operands.filter_map(|v| objects.get(&shape.copy_root(v)));
+                handed.extend(objects.map(|&o| ((bb.id, index), o)));
+            }
             let rebound = match &inst.kind {
                 InstKind::AttrDelete { obj, attr } => Some((*obj, attr.as_str())),
                 kind => guards::stored_attr(shape, kind).map(|(obj, attr, _)| (obj, attr)),
@@ -1210,7 +1229,15 @@ fn write_ops<'f>(
                     // A `get` test alone may miss a key holding a falsy item: the membership
                     // test that filtered the keys proves more.
                     let missing = match guarded(bb.id, held, index) {
-                        Some(true) => Some(filtered(held, index).unwrap_or(true)),
+                        Some(true) => {
+                            let filter = filtered(held, index);
+                            if filter == Some(false)
+                                && let Some(adds) = filled(index)
+                            {
+                                by_filter.push((found.len(), adds.iter().map(|a| a.0).collect()));
+                            }
+                            Some(filter.unwrap_or(true))
+                        }
                         found => found.or_else(|| filtered(held, index)),
                     };
                     (held, missing, Some(op), key_const.clone())
@@ -1239,6 +1266,31 @@ fn write_ops<'f>(
     }
     if found.is_empty() {
         return Vec::new();
+    }
+    // The filter found the key missing before the loop, the `get` test at the store. A call
+    // handed the object, or another write of the same dict, that runs after the filter and
+    // before the store may put a falsy item under the key: then the `get` test decides. One
+    // before the filter (`setdefault("head", 0)`, then the filter) the filter has seen. Each is
+    // one walk over the blocks: past [`guarded::ORDERED_EVENTS`] of them, every one counts.
+    for (i, adds) in by_filter {
+        let (store, held) = ((found[i].0, found[i].1), found[i].3);
+        let others = (handed.iter())
+            .filter(|(_, o)| *o == held.0)
+            .map(|(at, _)| *at)
+            .chain(
+                (found.iter().enumerate())
+                    .filter(|(j, w)| *j != i && w.3 == held)
+                    .map(|(_, w)| (w.0, w.1)),
+            )
+            .collect::<Vec<_>>();
+        let after_filter =
+            AfterStarts::of(shape, &adds.iter().map(|&b| (b, 0)).collect::<Vec<_>>());
+        let between = |&(b, at): &(BlockId, usize)| {
+            after_filter.after(b, at) && AfterStarts::of(shape, &[(b, at)]).after(store.0, store.1)
+        };
+        if others.len() > guarded::ORDERED_EVENTS || others.iter().any(between) {
+            found[i].4 = Some(true);
+        }
     }
     let mut written: FxHashMap<&str, FxHashSet<u32>> = FxHashMap::default();
     for (_, _, _, (o, attr), _, _, _) in &found {
