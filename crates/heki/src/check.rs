@@ -140,6 +140,7 @@ pub(crate) fn read(
         ..ProjectOptions::default()
     })?;
     warn_missing_source_roots(&project.env.cfg, &project.env.root, format);
+    warn_old_contract_forms(&project.env.cfg, format);
     crate::library_env::warn(&project.env, format);
     let selection = selection(selectors, &project)?;
     warn_each(format, selection.warnings());
@@ -164,6 +165,21 @@ fn warn_missing_source_roots(cfg: &HekiConfig, root: &Path, format: OutputFormat
                 place.line
             );
         }
+    }
+}
+
+/// A warning for each contract entry written in a form that has a dotted spelling now
+/// ([`heki_rules::unmatched::old_forms`]): the old forms still work and will be removed.
+fn warn_old_contract_forms(cfg: &HekiConfig, format: OutputFormat) {
+    for old in heki_rules::unmatched::old_forms(cfg) {
+        let from = (old.place).map_or_else(String::new, |p| format!(" (from {p})"));
+        log!(
+            format,
+            "warning: `{}` entry `{}`{from} is written in a form that will be removed: {}",
+            old.context,
+            old.entry,
+            old.instead
+        );
     }
 }
 

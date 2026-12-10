@@ -1692,10 +1692,10 @@ impl<'a> Walls<'a> {
             .zip(callers)
             .map(|((scope, members), callers)| {
                 let holding = holding_tests.contains(scope);
-                let mut patterns = scope_patterns(scope, &members, holding);
-                if wall == Wall::Environment {
-                    patterns.extend(body_patterns(scope, &members, holding));
-                }
+                let bodies = (wall == Wall::Environment).then_some(
+                    body_reads_no_environment as fn(&&ModuleUse<'_>) -> bool,
+                );
+                let patterns = scope_patterns(scope, &members, holding, bodies);
                 let functions = defined_functions(&members);
                 Candidate {
                     entry: Entry::Boundary(EffectBoundaryRule {
@@ -1884,42 +1884,34 @@ fn attribute_reports<'d>(
     out
 }
 
-/// The `scopes` of a boundary around `members`, the modules at or below `scope`. A package's
-/// scope names its own module, which a module part names without its submodules, also when it
-/// has no `__init__.py` yet: code added there later is inside the boundary. Below it, the
-/// package's every module, or, when test code lives below the package, each member by name.
-fn scope_patterns(scope: &str, members: &[&ModuleUse<'_>], holding_tests: bool) -> Vec<String> {
-    let mut patterns = vec![format!("{scope}:*")];
-    let below = members.iter().filter(|m| m.module != scope);
-    if members.len() > 1 || members[0].module != scope {
-        if holding_tests {
-            patterns.extend(below.map(|m| format!("{}:*", m.module)));
-        } else {
-            patterns.push(format!("{scope}.*:*"));
-        }
-    }
-    patterns
-}
-
-/// The patterns naming the bodies (`<module>`) of the members of a boundary around `members`,
-/// the modules at or below `scope`, whose body reaches no read of the environment. When every
-/// member's does not, and no test code lives below the package, the package's own body and the
-/// bodies of every module below it, also of those added later. Otherwise each body by its
-/// module.
-fn body_patterns(scope: &str, members: &[&ModuleUse<'_>], holding_tests: bool) -> Vec<String> {
-    let clean: Vec<&str> = (members.iter().copied())
-        .filter(body_reads_no_environment)
-        .map(|m| m.module)
-        .collect();
+/// The `scopes` of a boundary around `members`, the modules at or below `scope`: `scope.*`, the
+/// package with every module below it and their bodies, also those added later, or, when test
+/// code lives below the package, the package and each member by its name, which names its own
+/// code and not its submodules. `bodies`: the wall leaves out the module bodies that do what it
+/// forbids (a body reading the environment); a member whose body does is named by its functions
+/// only.
+fn scope_patterns(
+    scope: &str,
+    members: &[&ModuleUse<'_>],
+    holding_tests: bool,
+    bodies: Option<fn(&&ModuleUse<'_>) -> bool>,
+) -> Vec<String> {
+    let clean = |m: &&ModuleUse<'_>| bodies.is_none_or(|clean| clean(m));
     let below = members.iter().any(|m| m.module != scope);
-    if clean.len() == members.len() && below && !holding_tests {
-        let own = clean.contains(&scope).then(|| format!("{scope}:<module>"));
-        return own
-            .into_iter()
-            .chain([format!("{scope}.*:<module>")])
-            .collect();
+    if !holding_tests && members.iter().all(clean) {
+        return vec![if below { format!("{scope}.*") } else { scope.to_owned() }];
     }
-    clean.iter().map(|m| format!("{m}:<module>")).collect()
+    let own = std::iter::once(scope).chain(
+        (members.iter())
+            .map(|m| m.module)
+            .filter(|&module| module != scope),
+    );
+    let without_body = |module: &str| members.iter().any(|m| m.module == module && !clean(m));
+    own.map(|module| match without_body(module) {
+        true => format!("{module}:[!<]*"),
+        false => module.to_owned(),
+    })
+    .collect()
 }
 
 /// The rules reporting for the contracts `cfg` declares of the kinds candidates are drawn for,

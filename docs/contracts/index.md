@@ -39,7 +39,7 @@ These three settings change what a contract reports more than their names sugges
 | [`path-boundaries`](effects.md#path-boundaries) | yes | yes | yes | yes | yes |
 
 `name` is the contract's name in reports, and `message` the help of every report of the contract.
-`fail = true` makes the reports of the contract fail `heki check` ([Failing on a
+A contract fails `heki check` with its reports unless it sets `fail = false` ([Failing on a
 contract](#failing-on-a-contract)), and `baseline = "never"` keeps them out of a baseline ([Keeping
 a contract out of the baseline](governance.md#keeping-a-contract-out-of-the-baseline)). A [defaults
 table](#defaults-for-the-tables-of-a-kind) sets keys once for every table of its kind.
@@ -53,32 +53,37 @@ table](#defaults-for-the-tables-of-a-kind) sets keys once for every table of its
   `functools.cache` functions, and of functions that keep their results in a memo they fill
   themselves, are checked without one by `MUT114` (`cached-result-mutation`).
 - Declaring a contract selects its rule, whatever its certainty.
-- Their reports are heuristic, so they are warnings for
-  [`fail-on`](../configuration.md#rule-selection-toolhekilint) and do not fail the run by default: to make a broken
-  contract fail `heki check`, the pre-commit hook, and CI, set `fail = true` in its table
-  ([below](#failing-on-a-contract)).
+- A broken contract fails `heki check`, the pre-commit hook, and CI, whatever the tier of its
+  reports. `fail = false` in its table keeps it advisory: its reports are then warnings for
+  [`fail-on`](../configuration.md#rule-selection-toolhekilint) ([below](#failing-on-a-contract)).
 - Every name in a contract but `import-boundaries`, whose names are
   [module patterns](imports.md#import-boundaries), is a dotted pattern. It matches the full name or any dotted suffix
   (`DataModel.fields` matches `pkg.model.DataModel.fields`, not `pkg.BigModel.fields`), and it
-  may be a glob (`*`, `?`, `[...]`, `{a,b}`). An alternative may be empty, as in a shell's brace
-  expansion: `pkg.run:outer{,.*}` names `outer` and every scope nested in it (`outer.<locals>.inner`,
-  a class defined in it, their methods), where `pkg.run:outer` names `outer` alone. It works
-  wherever a configured text is a glob, module patterns, `exclude`, and `per-file-ignores`
+  may be a glob (`*`, `?`, `[...]`, `{a,b}`).
+- `pkg.*` names `pkg` itself, every module below it, every definition, every nested scope, and
+  every module body, as mypy reads `pkg.*`, in every key: scopes, lists of code, module lists,
+  and targets. A bare module, `pkg.mod`, names its own code (its definitions, their nested
+  scopes, and its body), not its submodules. In a list of code (`allowed-writers`, `scopes`, ...)
+  the name of a function or class names the scopes nested in it too (`outer.<locals>.inner`, a
+  class defined in it, their methods).
+- An alternative may be empty, as in a shell's brace expansion: `{a,}` is `a` or nothing. It
+  works wherever a configured text is a glob, module patterns, `exclude`, and `per-file-ignores`
   included.
 - A `{...}` group may hold dotted alternatives, in the holder of a `Class.attr` target too:
   `pkg.{a.Base,a.Sub}.only_sub` is `pkg.a.Base.only_sub` and `pkg.a.Sub.only_sub`, and
   `heki check` judges each of them ([Entries that match nothing](governance.md#entries-that-match-nothing)).
 - A glob's `*` spans dots (`pkg.parser.*` covers the functions of every module under
-  `pkg.parser`), except in the last segment of a target, which names the attribute, function,
+  `pkg.parser`), except in a last segment that is more than `*` in a target, which names the attribute, function,
   method, or class: `pkg.*._*` names the private members of everything in `pkg`, and no function
   of a private module whose own name is public. `pkg.api_*` names `pkg.api_commit`, not
   `pkg.api_helpers.api_reset`.
-- A name with a module part, `module:qualname`, names definitions of the project modules the
-  part names, never of their submodules. The module part matches the whole module name, exactly
+- A name with a module part, `module:qualname`, still works and draws a warning naming its
+  dotted form, as `{,.*}` (now `.*`) and `[!<]*` (now the module's name) do: they will be removed.
+  It names definitions of the project modules the part names, never of their submodules. The module part matches the whole module name, exactly
   or as a glob (`pkg.*:run`), not a suffix. The qualified name after the colon matches the whole
   name inside the module, a `*` spanning dots. `pkg:*` names everything `pkg/__init__.py`
-  defines (its functions, classes, methods, nested functions, and module body `<module>`), where
-  `pkg.*` also covers `pkg.sub.user.sub_user`. `pkg.sub:Store.*` names the methods of `Store` in
+  defines (its functions, classes, methods, nested functions, and module body `<module>`), as
+  `pkg` does, where `pkg.*` also covers `pkg.sub.user.sub_user`. `pkg.sub:Store.*` names the methods of `Store` in
   `pkg.sub`. In a `Class.attr` target the module part belongs to the class
   (`pkg.model:DataModel.fields`), and a call target with one is matched whole (`pkg:*` names
   every function, method, and class of `pkg`). Such a name never matches an external symbol, and
@@ -409,9 +414,9 @@ references = "ignore"
   of no callers). A list is replaced whole, never merged with the default's.
 - `name` and `targets` name one contract, and `source` and `entry-sources` say where one is
   [defined](#where-a-contract-is-defined), so they are errors in a defaults table. Any other key
-  of the kind may be defaulted, `fail` among them: `fail = true` in `[tool.heki.call-owners-defaults]`
-  makes the reports of every `call-owners` table fail the run, and a table with `fail = false`
-  keeps its reports advisory.
+  of the kind may be defaulted, `fail` among them: `fail = false` in `[tool.heki.call-owners-defaults]`
+  keeps the reports of every `call-owners` table advisory, and a table with `fail = true`
+  makes its reports fail the run.
 - A defaults table is one table, not an array of tables. With no table of its kind it changes
   nothing. In a file that is not a `pyproject.toml` it is written without the `tool.heki`
   prefix (`[call-owners-defaults]`).
@@ -454,25 +459,24 @@ entry-sources = { "pkg.model.Model.extra" = "scripts/tables.py:131" }
 
 ## Failing on a contract
 
-`fail = true` in a contract table makes every report of that contract fail `heki check` (and
-`--watch`): exit code 1, whatever the report's tier and severity. A contract without the key, or
-with `fail = false`, keeps the default: its reports are warnings, and fail the run only as
-`fail-on` says. Every kind of contract has the key.
+Every report of a contract fails `heki check` (and `--watch`): exit code 1, whatever the
+report's tier and severity. `fail = false` keeps a contract advisory: its reports are warnings,
+and fail the run only as `fail-on` says. Every kind of contract has the key.
 
 ```toml
 [[tool.heki.write-owners]]
 name = "generation-store"
 targets = ["pkg.model.DataModel.fields"]
 allowed-writers = ["Store.*"]
-fail = true
+fail = false
 ```
 
-- Other warnings stay advisory: `fail = true` does not change `fail-on` or the tier of a
+- Other warnings stay advisory: a failing contract does not change `fail-on` or the tier of a
   report. It makes the severity of the contract's reports `error` in every output, so a
   heuristic report of the contract shows `[error, heuristic]`, and its GitHub annotation is an
   `error` (see [Continuous integration](../adoption.md#continuous-integration)).
 - A report that several contracts find stands for each of them, and fails the run when one of
-  them has `fail = true`. A `MUT202` report is of the `readonly-returns` tables naming a producer
+  them fails. A `MUT202` report is of the `readonly-returns` tables naming a producer
   the changed value may come from: all of them when the change reaches the producer's result
   itself, and only those with `deep = true` when it changes a value below it.
 - A report that a [baseline](../adoption.md#ratchet-baselines) records, or that an inline
@@ -480,7 +484,7 @@ fail = true
   the run shows decide. The note about the ones it does not show says how many would fail it.
 - The closing note of a text run, which counts the reports that do not fail the run, leaves these
   reports out.
-- `fail = true` in a [`<kind>-defaults` table](#defaults-for-the-tables-of-a-kind) applies to
+- `fail = false` in a [`<kind>-defaults` table](#defaults-for-the-tables-of-a-kind) applies to
   every table of the kind that does not set `fail` itself.
 - `fail-on = "warning"` is still there for a project that wants every warning and heuristic
   report to fail the run. To fail the run on the reports of single rules that belong to no

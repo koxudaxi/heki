@@ -343,7 +343,7 @@ impl Key<'_> {
 /// Every key of the contracts of `config` whose entries are judged, in configuration order, of
 /// the kinds whose rules `selection` runs: a contract whose rules do not run guards nothing
 /// either way, and is not validated.
-fn judged_keys<'c>(config: &'c HekiConfig, selection: &RuleSelection) -> Vec<Key<'c>> {
+fn judged_keys<'c>(config: &'c HekiConfig, selection: Option<&RuleSelection>) -> Vec<Key<'c>> {
     use Definition::{CallTarget, Class, Exempt, Function, Scope};
     use Shape::{Attribute, Definition as Def, Module, ModulePair, Package, Producer};
     fn push<'c>(
@@ -367,8 +367,12 @@ fn judged_keys<'c>(config: &'c HekiConfig, selection: &RuleSelection) -> Vec<Key
         }
     }
     // The contracts of a kind, when one of its rules runs.
-    fn running<'c, T>(contracts: &'c [T], codes: &[&str], selection: &RuleSelection) -> &'c [T] {
-        if codes.iter().any(|c| selection.is_enabled(c)) {
+    fn running<'c, T>(
+        contracts: &'c [T],
+        codes: &[&str],
+        selection: Option<&RuleSelection>,
+    ) -> &'c [T] {
+        if selection.is_none_or(|s| codes.iter().any(|c| s.is_enabled(c))) {
             contracts
         } else {
             &[]
@@ -1176,7 +1180,7 @@ fn dotted_parts(path: Cow<'_, str>) -> Vec<Cow<'_, str>> {
 pub(crate) fn unmatched_entries(
     cx: &CheckContext<'_>,
 ) -> Result<Vec<UnmatchedEntry>, RuleConfigError> {
-    let keys = judged_keys(cx.config, cx.selection);
+    let keys = judged_keys(cx.config, Some(cx.selection));
     if keys.iter().all(|k| k.entries.is_empty()) {
         return Ok(Vec::new());
     }
@@ -2306,3 +2310,79 @@ fn split_holder(name: &str) -> (&str, &str) {
 fn looks_like(word: &str, name: &str) -> bool {
     !heki_env::problem::nearest(word, [name]).is_empty()
 }
+
+/// A contract entry written in a form that still parses and has a dotted spelling now: a module
+/// part (`pkg.mod:name`, `pkg:*`, `pkg:<module>`), an empty alternative of nested scopes
+/// (`f{,.*}`), or the class of every name but the module body (`[!<]*`).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct OldForm {
+    /// The key as the rules compile it (`write-owners.allowed-writers`).
+    pub context: &'static str,
+    pub entry: String,
+    /// What to write in its place.
+    pub instead: String,
+    /// Where the entry is written, when the configuration says.
+    pub place: Option<String>,
+}
+
+/// Every entry of the contracts of `config` written in an [`OldForm`], each written place once.
+pub fn old_forms(config: &HekiConfig) -> Vec<OldForm> {
+    let mut out: Vec<OldForm> = Vec::new();
+    for key in judged_keys(config, None) {
+        let (kind, name) = (key.kind(), key.key());
+        for (position, (entry, table)) in key.entries.iter().into_iter().enumerate() {
+            let names_in_module = matches!(key.shape, Shape::Attribute) && names_namespace(entry)
+                || matches!(key.shape, Shape::Module | Shape::ModulePair | Shape::Package);
+            let dotted = |e: &str| dotted_form(e).filter(|_| !names_in_module || !e.contains(':'));
+            let Some(instead) = table.is_none().then(|| dotted(entry)).flatten() else {
+                continue;
+            };
+            let sources = &config.sources;
+            let place = (sources.place(kind, key.index, name, position))
+                .or_else(|| Some(&sources.entry_at(kind, key.index, name, position)?.1.place))
+                .map(|p| format!("{}:{}", p.file, p.line));
+            let seen =
+                |o: &OldForm| o.context == key.context && o.entry == entry && o.place == place;
+            if !out.iter().any(seen) {
+                out.push(OldForm {
+                    context: key.context,
+                    entry: entry.to_owned(),
+                    instead,
+                    place,
+                });
+            }
+        }
+    }
+    out
+}
+
+/// What to write in place of `entry`, an [`OldForm`]; `None` for an entry in the current form.
+/// A form naming lambdas or arguments (`m:f(param)`, `:<lambda>`) is not a name and stays.
+fn dotted_form(entry: &str) -> Option<String> {
+    if entry.contains(['(', '<']) && !entry.contains("<module>") && !entry.contains("[!<]") {
+        return None;
+    }
+    if entry.contains("[!<]") {
+        let module = entry.replace(":[!<]*", "").replace(".[!<]*", "");
+        return Some(format!(
+            "write `{module}`, which names its module body too, or name its functions"
+        ));
+    }
+    let nested = entry.strip_suffix(NESTED_ALTERNATIVE);
+    let stem = nested.unwrap_or(entry);
+    let dotted = match stem.split_once(':') {
+        Some((module, "*")) => module.to_owned(),
+        Some((module, qualname)) => format!("{module}.{qualname}"),
+        None if nested.is_some() => stem.to_owned(),
+        None => return None,
+    };
+    Some(match nested {
+        Some(_) => format!(
+            "write `{dotted}.*`, which names `{dotted}` and everything in it (the name of a function alone names the scopes nested in it)"
+        ),
+        None => format!("write `{dotted}`"),
+    })
+}
+
+/// The empty alternative that named a definition and the scopes nested in it (`f{,.*}`).
+const NESTED_ALTERNATIVE: &str = "{,.*}";
