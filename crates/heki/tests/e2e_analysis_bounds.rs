@@ -16337,3 +16337,31 @@ fn inline_suppression_scopes_take_linear_time() {
         "{without:?} {with:?}"
     );
 }
+
+/// A loop over constant names whose body removes the entry of its item thousands of times
+/// scans its body once and proves the removal once: the check takes about as long as the same
+/// loop removing a constant key, which no loop analysis reads.
+#[test]
+fn removals_of_one_loop_share_its_scan() {
+    let timed = |name: &str, key: &str| {
+        let pops = format!("            self.__dict__.pop({key}, None)\n").repeat(5_000);
+        let p = Project::new(name);
+        p.write("pyproject.toml", "[project]\nname = \"t\"\n").write(
+            "m.py",
+            &format!(
+                "from functools import cached_property\n\n\nclass M:\n    def __init__(self):\n        self.state = 0\n\n    @cached_property\n    def running(self):\n        return self.state == 1\n\n    def set_state(self, s):\n        self.state = s\n        for attr in (\"running\",):\n{pops}\n\ndef poll(m: M):\n    return m.running\n"
+            ),
+        );
+        let started = std::time::Instant::now();
+        let (_, stdout, _) = p.heki(&["check", "--select", "MUT101", "--output-format", "json"]);
+        let diags: Vec<Value> = serde_json::from_str(&stdout).unwrap();
+        (diags.len(), started.elapsed())
+    };
+    let (kept, constant) = timed("bounds_loop_removals_constant", "\"other\"");
+    let (cleared, by_item) = timed("bounds_loop_removals_by_item", "attr");
+    assert_eq!((kept, cleared), (1, 0));
+    assert!(
+        by_item < constant * 3 + std::time::Duration::from_secs(1),
+        "{constant:?} {by_item:?}"
+    );
+}

@@ -944,3 +944,82 @@ fn a_loop_over_constant_names_clears_each_entry() {
         "{diags:#?}"
     );
 }
+
+/// A loop that removes the entry and then puts a value back under it, as an attribute store,
+/// an item store or `setdefault` through the namespace, or `setattr` with the loop's item,
+/// leaves a value computed from the old state: the write after it is reported. Storing another
+/// name, or removing the entry twice, leaves it removed.
+const RESTORED_BY_LOOPS: &str = r#"from functools import cached_property
+
+
+class Restored:
+    def __init__(self):
+        self.state = 0
+
+    @cached_property
+    def is_running(self):
+        return self.state == 1
+
+    def store_again(self, state):
+        for attr in ("is_running",):
+            self.__dict__.pop(attr, None)
+            self.is_running = self.state == 1
+        self.state = state
+
+    def item_again(self, state):
+        for attr in ("is_running",):
+            self.__dict__.pop(attr, None)
+            self.__dict__[attr] = False
+        self.state = state
+
+    def setattr_again(self, state):
+        for attr in ("is_running",):
+            self.__dict__.pop(attr, None)
+            setattr(self, attr, False)
+        self.state = state
+
+    def default_again(self, state):
+        cache = vars(self)
+        for attr in ("is_running",):
+            cache.pop(attr, None)
+            cache.setdefault(attr, False)
+        self.state = state
+
+    def other_name(self, state):
+        for attr in ("is_running",):
+            self.__dict__.pop(attr, None)
+            self.stamp = 1
+            setattr(self, "stamp", 2)
+            print(attr, id(self))
+        self.state = state
+
+    def popped_twice(self, state):
+        for attr in ("is_running",):
+            self.__dict__.pop(attr, None)
+            self.__dict__.pop(attr, None)
+        self.state = state
+
+
+def poll(r: Restored):
+    return r.is_running
+"#;
+
+#[test]
+fn a_loop_that_stores_a_removed_entry_again_keeps_it() {
+    let p = Project::new("mut101_loop_restores");
+    p.write("app.py", RESTORED_BY_LOOPS);
+    let diags = diagnostics(&p, &["--select", "MUT101"]);
+    let writes: Vec<(&str, u64)> = (diags.iter())
+        .map(|d| (d["qualname"].as_str().unwrap(), d["line"].as_u64().unwrap()))
+        .collect();
+    assert_eq!(
+        writes,
+        vec![
+            ("Restored.store_again", 16),
+            ("Restored.item_again", 22),
+            ("Restored.setattr_again", 28),
+            ("Restored.default_again", 35),
+        ],
+        "{diags:#?}"
+    );
+}

@@ -1547,7 +1547,8 @@ impl LoopRemovals<'_, '_> {
     /// removes the entry of its item (the key is the loop's target, with `pop`, `__delitem__`,
     /// or `del` on every path from the header back to it), the block only that end reaches
     /// starts with every item removed. A read of one in the body, or a call on `self` there,
-    /// which may read it, may compute it again before a write later in the body. `key_name` is
+    /// which may read it, may compute it again before a write later in the body, and a store of
+    /// one there puts a value back. `key_name` is
     /// the constant key of a removal, which names one entry itself.
     fn by_exit(
         &self,
@@ -1580,28 +1581,42 @@ impl LoopRemovals<'_, '_> {
             return out;
         }
         let owner = "heki_effect::cache_flow::LoopRemovals::by_exit";
+        // What a loop over constant names decides once, kept by its item variable: removals
+        // of the same loop share the scan of its body, and once one removal is found on every
+        // iteration the others add nothing.
+        let mut loops: FxHashMap<VarId, Option<RemovalLoop>> = FxHashMap::default();
+        let mut proved: FxHashSet<VarId> = FxHashSet::default();
+        let def = |v: VarId| self.shape.inst(v);
         crate::paths::with_paths(self.tcx, f, self.types, owner, |paths, _| {
             for (at, key) in removals {
-                if let Some((exit, names)) = self.loop_exit(paths, at, key) {
-                    out.entry(exit).or_default().extend(names);
+                let Some((item, names)) =
+                    stores::loop_constant_names(self.tcx, f, key, &def, self.types)
+                else {
+                    continue;
+                };
+                if proved.contains(&item) {
+                    continue;
+                }
+                let found = (loops.entry(item)).or_insert_with(|| self.removal_loop(item, &names));
+                if let Some(lp) = found
+                    && self.shape.in_loop(lp.index, at.0)
+                    && paths.on_every_iteration(lp.index, at, Progress::Called)
+                        == Answer::Known(Must::Every)
+                {
+                    proved.insert(item);
+                    out.entry(lp.exit).or_default().extend(names);
                 }
             }
         });
         out
     }
 
-    /// The block only the end of the loop `key` is the target of reaches, and the names of
-    /// its items, when the removal at `at` removes the entry of each.
-    fn loop_exit(
-        &self,
-        paths: &heki_ir::Paths<'_, '_>,
-        at: (BlockId, usize),
-        key: VarId,
-    ) -> Option<(BlockId, Vec<String>)> {
+    /// The loop whose header takes `item` from its iterator, when the block only its end
+    /// reaches is one the loop alone leads to and its body may neither compute one of `names`
+    /// again nor store one back ([`Self::body_may_restore`]).
+    fn removal_loop(&self, item: VarId, names: &[String]) -> Option<RemovalLoop> {
         let f = self.shape.f;
-        let def = |v: VarId| self.shape.inst(v);
-        let (item, names) = stores::loop_constant_names(self.tcx, f, key, &def, self.types)?;
-        let (li, lp, exit) = f.loops.iter().enumerate().find_map(|(li, lp)| {
+        let (index, lp, exit) = f.loops.iter().enumerate().find_map(|(li, lp)| {
             let header = f.block(lp.header);
             match (header.insts.first().map(|i| &i.kind), &header.terminator) {
                 (
@@ -1611,19 +1626,29 @@ impl LoopRemovals<'_, '_> {
                 _ => None,
             }
         })?;
-        let removes_every_item = self.shape.preds(exit) == [lp.header]
-            && self.shape.in_loop(li, at.0)
-            && !self.body_may_read(lp, &names)
-            && paths.on_every_iteration(li, at, Progress::Called) == Answer::Known(Must::Every);
-        removes_every_item.then_some((exit, names))
+        (self.shape.preds(exit) == [lp.header] && !self.body_may_restore(lp, names))
+            .then_some(RemovalLoop { index, exit })
     }
 
-    /// Whether the body of `lp` reads one of `names` on `self`, or calls a method on `self`.
-    fn body_may_read(&self, lp: &heki_ir::NaturalLoop, names: &[String]) -> bool {
+    /// Whether the body of `lp` may compute one of `names` again or store one back after it
+    /// removed it: it reads one on `self`, calls a method on `self`, stores one on `self`
+    /// (`self.name = v`, `setattr(self, attr, v)`), or adds an item to `self.__dict__`.
+    fn body_may_restore(&self, lp: &heki_ir::NaturalLoop, names: &[String]) -> bool {
         let f = self.shape.f;
+        let on_self = |obj: &VarId| self.self_vars.contains(obj);
         (lp.body.iter().flat_map(|b| &f.block(*b).insts)).any(|inst| match &inst.kind {
-            InstKind::AttrLoad { obj, attr, .. } => {
-                self.self_vars.contains(obj) && names.contains(attr)
+            InstKind::AttrLoad { obj, attr, .. } | InstKind::AttrStore { obj, attr, .. } => {
+                on_self(obj) && names.contains(attr)
+            }
+            InstKind::SubscriptStore { obj, .. } => self.dicts.contains(obj),
+            InstKind::MethodCall { recv, method, .. } if self.dicts.contains(recv) => {
+                container_mutator(method)
+                    && !matches!(method.as_str(), "pop" | "popitem" | "clear" | "__delitem__")
+            }
+            // `setattr(self, attr, v)` with the loop's item, or with one of the names.
+            InstKind::Call { callee, args, .. } if callee == "setattr" && args.len() == 3 => {
+                on_self(&args[0])
+                    && (self.shape.str_const(args[1])).is_none_or(|n| names.iter().any(|m| m == n))
             }
             InstKind::MethodCall { .. } | InstKind::Call { .. } => {
                 self.self_calls.contains(&inst.span)
@@ -1631,6 +1656,14 @@ impl LoopRemovals<'_, '_> {
             _ => false,
         })
     }
+}
+
+/// A loop over constant names whose removals may take the entry of each of them out
+/// ([`LoopRemovals::removal_loop`]): its place in `IrFunction::loops` and the block only its
+/// end reaches.
+struct RemovalLoop {
+    index: usize,
+    exit: BlockId,
 }
 
 /// The blocks of `f` (whose variables have `types`) with the points that invalidate or read a
