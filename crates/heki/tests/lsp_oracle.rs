@@ -12129,6 +12129,28 @@ fn steps_blocking_chain() -> Vec<Step> {
         )
         .present(&[("pkg/top.py", "EFF101")])
         .propagates(),
+        // A callee starts a call of a library function the catalog does not list: `heki
+        // inspect` reads the callee's own blind calls for the purity of every caller, so no
+        // summary changes and the diagnostics stay.
+        Step::new(
+            "the helper below the async def starts a call the catalog does not list",
+            vec![save(
+                "pkg/low.py",
+                &format!(
+                    "# network helpers\n{}# done\n",
+                    LOW_BLOCKING.replace("    return", "    requests.not_listed(url)\n    return")
+                ),
+            )],
+        )
+        .present(&[("pkg/top.py", "EFF101")]),
+        Step::new(
+            "the helper stops making the library call",
+            vec![save(
+                "pkg/low.py",
+                &format!("# network helpers\n{LOW_BLOCKING}# done\n"),
+            )],
+        )
+        .present(&[("pkg/top.py", "EFF101")]),
         // 6. A syntax error in the middle of an edit of a callee, saved, then the fix.
         Step::new(
             "the middle callee stops parsing",
