@@ -897,11 +897,10 @@ pub(crate) fn through_call(
         // run the effect again: only the loops that do not drop it run it once. So does a loop
         // that goes round after the call raised, which stored nothing.
         let dropped = dropped_loops(site, bc, &callee.kept);
-        if guards.once_per.is_none()
-            && per_call.is_some()
-            && dropped.is_none()
-            && site.caught_in_loops == 0
-        {
+        // A callee no flag forces runs it once also under a caller's guard a flag may force
+        // (`if _outer is None or force: _outer = inner()`, `inner` caching on its own).
+        let supersedes = guards.once_per.is_none() || forced.never() && !guards.forced.never();
+        if supersedes && per_call.is_some() && dropped.is_none() && site.caught_in_loops == 0 {
             guards.once_per = per_call;
             guards.forced = forced.clone();
             guards.kept = callee
