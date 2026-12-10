@@ -1100,10 +1100,11 @@ impl<'a> Mut202Fn<'a> {
     /// The first of the copies whose parts the object `v` holds may be (`Step::Below`), or that
     /// `v` may be or be below (`Step::Holder`): through copies, phis, in-place operators, plain or other
     /// loads, element accessors, the steps of iterating a part (not a copy: iterating a copy
-    /// is how a container is changed while looping over it), and copies of copies. A load of
-    /// a level the copy was given a value of its own, or that a store into the copy
-    /// dominating the load rebinds, reads no part of it, and neither does an attribute load
-    /// from a builtin container's copy ([`Step::AttrHolder`]). None past the budget.
+    /// is how a container is changed while looping over it, and so is a walk over a sequence
+    /// made of an iterable, [`Self::walks_an_iterable`]), and copies of copies. A load of a
+    /// level the copy was given a value of its own, or that a store into the copy dominating
+    /// the load rebinds, reads no part of it, and neither does an attribute load from a builtin
+    /// container's copy ([`Step::AttrHolder`]). None past the budget.
     fn copies_below(&self, facts: &BelowCopies<'a>, v: VarId, step: Step) -> Option<usize> {
         let shape = &self.ix.shape;
         // A copy of state that may outlive the call is the copy its parts are below; a copy of
@@ -1154,6 +1155,8 @@ impl<'a> Mut202Fn<'a> {
                             out.push((*iterable, Step::Holder));
                         }
                     }
+                    InstKind::SubscriptLoad { obj, index, .. }
+                        if self.walks_an_iterable(facts, *obj, *index) => {}
                     kind => {
                         if let Some((container, level)) = self.load_of(kind)
                             && !self.rebound_before(facts, container, &level, (b, i))
@@ -1177,6 +1180,40 @@ impl<'a> Mut202Fn<'a> {
     /// Whether the value `v` is one of the copies (through copies and phis of it alone).
     fn is_copy(&self, facts: &BelowCopies<'a>, v: VarId) -> bool {
         facts.by_dst.contains_key(&self.ix.shape.copy_root(v))
+    }
+
+    /// Whether the item load `obj[index]` reads an element of a walk over a sequence the
+    /// function made of an iterable, as an iteration over it would: `index` is the target of a
+    /// loop over the builtin `range(...)` (through copies), and `obj` is `list(x)` or
+    /// `tuple(x)` of a value heki does not know to be a list or tuple (an iterable, maybe a
+    /// generator, that the function copies to index it). A copy of a known list or tuple, and a
+    /// copy only a container has (`.copy()`, a slice, `copy.copy`), keeps the original apart.
+    fn walks_an_iterable(&self, facts: &BelowCopies<'a>, obj: VarId, index: VarId) -> bool {
+        let shape = &self.ix.shape;
+        let over_range = (shape.iterated_by(shape.copy_root(index)))
+            .and_then(|iterable| shape.inst(shape.copy_root(iterable)))
+            .is_some_and(|inst| {
+                matches!(&inst.kind, InstKind::Call { callee_var, callee, .. }
+                if self.ix.builtin(*callee_var, callee) == Some("range"))
+            });
+        let Some(&site) = facts
+            .by_dst
+            .get(&shape.copy_root(obj))
+            .filter(|_| over_range)
+        else {
+            return false;
+        };
+        let site = &facts.sites[site];
+        let sequences = ["builtins.list", "builtins.tuple"];
+        let made_by = self.call_of(site.inst).is_some_and(
+            |call| matches!(&call.callee, Callee::External(s) if sequences.contains(&s.as_str())),
+        );
+        let known = (self.class_of(site.copied)).is_some_and(|class| {
+            sequences
+                .iter()
+                .any(|s| self.cx.decls.derives_from(class, s))
+        });
+        made_by && !known
     }
 
     /// The container a load reads from, and the level it reads: an item (`c["k"]`, `c[i]`),

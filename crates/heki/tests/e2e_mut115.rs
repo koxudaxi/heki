@@ -2591,3 +2591,113 @@ class Node:
         "{diags:#?}"
     );
 }
+
+/// An item of `list(x)` or `tuple(x)` of a value heki does not know to be a list or tuple (no
+/// annotation, an `Iterable`, a union), read by the target of a loop over `range(...)`, is an
+/// element of a walk over the sequence the function made of what it was handed, read as an
+/// iteration over it is: no report, also when a helper changes it. Reported: such a walk over
+/// `list(x)` of a known list (a project subclass too) or `tuple(x)` of a known tuple, over a
+/// copy only a container has (`.copy()`, a slice, `copy.copy`), and an item of `list(x)` read by
+/// a constant index or by the target of a loop over another value.
+#[test]
+fn mut115_reads_a_walk_over_a_sequence_made_of_an_iterable_as_an_iteration() {
+    let p = Project::new("mut115_range_walk");
+    p.write(
+        "walks.py",
+        r#"import copy
+from typing import Iterable, Iterator
+
+
+class Ordered(list):
+    def _order(self, index, entity):
+        setattr(entity, "position", index)
+
+    def set_at(self, index, entity):
+        if isinstance(index, slice):
+            entities = list(entity)
+            for i in range(index.start, index.stop):
+                self.set_at(i, entities[i])
+        else:
+            self._order(index, entity)
+            super().__setitem__(index, entity)
+
+
+class Rows(list):
+    pass
+
+
+def iterable(rows: Iterable[list[int]]) -> None:
+    copied = list(rows)
+    for i in range(len(copied)):
+        copied[i].append(1)
+
+
+def either(rows: list[list[int]] | Iterator[list[int]]) -> None:
+    copied = tuple(rows)
+    for i in range(len(copied)):
+        copied[i].append(1)
+
+
+def known_list(rows: list[list[int]]) -> None:
+    copied = list(rows)
+    for i in range(len(copied)):
+        copied[i].append(1)
+
+
+def known_tuple(rows: tuple[list[int], ...]) -> None:
+    copied = tuple(rows)
+    for i in range(len(copied)):
+        copied[i].append(1)
+
+
+def subclass(rows: Rows) -> None:
+    copied = list(rows)
+    for i in range(len(copied)):
+        copied[i].append(1)
+
+
+def copied_method(rows):
+    copied = rows.copy()
+    for i in range(len(copied)):
+        copied[i].append(1)
+
+
+def sliced(rows):
+    copied = rows[:]
+    for i in range(len(copied)):
+        copied[i].append(1)
+
+
+def copy_copy(rows):
+    copied = copy.copy(rows)
+    for i in range(len(copied)):
+        copied[i].append(1)
+
+
+def first(rows):
+    copied = list(rows)
+    copied[0].append(1)
+
+
+def by_positions(rows, positions):
+    copied = list(rows)
+    for i in positions:
+        copied[i].append(1)
+"#,
+    );
+    let diags = diagnostics(&p);
+    assert_eq!(
+        claims(&diags, "walks.py"),
+        vec![
+            (38, true),
+            (44, false),
+            (50, false),
+            (56, false),
+            (62, false),
+            (68, false),
+            (73, false),
+            (79, false)
+        ],
+        "{diags:#?}"
+    );
+}
