@@ -170,6 +170,9 @@ def main() -> int:
     parser.add_argument("--only", help="check the release of this namespace alone")
     args = parser.parse_args()
     sources, rows = read_table()
+    if args.only and not any(s[1] == args.only for s in sources):
+        known = ", ".join(sorted({s[1] for s in sources}))
+        parser.error(f"--only {args.only!r} matches no namespace (known: {known})")
     failures = check_layout(sources, rows)
     if not args.layout_only:
         if args.only:
