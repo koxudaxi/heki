@@ -1491,6 +1491,60 @@ def changed(name):
     );
 }
 
+/// A memo fill or lazy initialization whose condition also leads to it on every call (`or True`
+/// left in while debugging) or on any of many missing fields stores whatever is there: it is no
+/// once-only fill, so a call changes the shared object.
+#[test]
+fn a_fill_a_condition_always_leads_to_changes_a_shared_object() {
+    let p = project("always_led_fills", "");
+    p.write(
+        "node.py",
+        r#"from functools import lru_cache
+
+
+class Node:
+    def __init__(self, name):
+        self.name = name
+        self._width = None
+        self._a = self._b = self._c = self._d = self._e = None
+        self._f = self._g = self._h = self._i = None
+
+    def always_width(self):
+        if self._width is None or True:
+            self._width = len(self.name)
+
+    def any_missing(self):
+        if (
+            self._a is None
+            or self._b is None
+            or self._c is None
+            or self._d is None
+            or self._e is None
+            or self._f is None
+            or self._g is None
+            or self._h is None
+            or self._i is None
+        ):
+            self._a = 1
+
+
+@lru_cache(maxsize=None)
+def node(name) -> Node:
+    return Node(name)
+
+
+def changed(name):
+    n = node(name)
+    n.always_width()
+    n.any_missing()
+"#,
+    );
+    assert_eq!(
+        reports(&p, "MUT114"),
+        vec![at("node.py", 37, "changed"), at("node.py", 38, "changed")]
+    );
+}
+
 /// A lazy initialization that sets a flag of its object on every way out of it (`if
 /// self._analyzed: return`, then the other stores and `self._analyzed = True`, also with a `try`
 /// whose handler raises) changes the object's other attributes once per object, as `__init__`
