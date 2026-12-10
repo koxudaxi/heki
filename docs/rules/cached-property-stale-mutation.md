@@ -190,9 +190,11 @@ It does not report:
   the cached value holds itself, when the getter reads it for nothing else: it returns
   `self.items`, or puts it as itself into a display or a container it returns
   (`{"items": self.items}`, `ctx["k"] = (x, self.items)`), or hands it by position to the
-  construction of a project class named in the call whose own `__init__` stores that parameter
-  into an attribute and uses it for nothing else (`AdjView(self._adj)` with `self._d = d`). The
-  cached value sees those changes.
+  construction of a project class named in the call whose `__init__`, its own or one it
+  inherits from a project base, stores that parameter into an attribute and uses it for nothing
+  else (`AdjView(self._adj)` with `self._d = d`). The cached value sees those changes. A library
+  base before that `__init__` along the MRO, a `__new__`, or a descriptor or hook bound under
+  the stored name by any class the instance may be keeps the change reported.
   Rebinding the attribute (`self.items = []`) is still reported. A getter that also computes
   from it (`len(self.items)`), copies it (`list(self.items)`, `(*self.items,)`), reads it through
   a `self` method or property, or hands `self` to other code is reported as before. A `self`
