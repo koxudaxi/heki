@@ -384,7 +384,8 @@ Missed findings close as heki learns more:
   nothing: what the instance keeps can be replaced.
 - A `write-owners` contract with `unresolved = "report"` reports the writes heki cannot tie to a
   class ([`MUT205`](rules/unresolved-guarded-write.md)). With `"unique"` it leaves out a write of
-  a name a project class outside the targets' classes has too
+  a name a project class outside the targets' classes has too, and of a name no target names
+  that no class it would be new to has
   ([Names other classes have](contracts/ownership.md#names-other-classes-have)).
 - A private helper hands its accesses to the callers heki sees. A helper some code also hands on
   as a value (a table, a class attribute, an argument) has callers heki does not see: an owner

@@ -4268,6 +4268,96 @@ fn an_attribute_listed_for_one_class_stays_unlisted_for_another_through_a_helper
     );
 }
 
+const UNIQUE_UNLISTED_USE: &str = r#"from pkg.model import Node
+
+
+def relabel(obj) -> None:
+    obj.label = "x"
+
+
+def link(child, node) -> None:
+    child.parent = node
+
+
+def fresh(obj) -> None:
+    obj.never_declared = 1
+
+
+def link_node(node: Node) -> None:
+    link(node, None)
+
+
+def each(items: list) -> None:
+    for item in items:
+        item.parent = None
+        item.label = ""
+
+
+def stash(obj) -> None:
+    obj.__dict__["_seen"] = 1
+"#;
+
+/// `unresolved = "unique"` judges an attribute or `__dict__` key no target names, written on an
+/// object of unknown class, as it judges a target's name: it is reported only when a class it
+/// would be new to has it and no other project class does. `label` is only `Node`'s. `Other`
+/// declares `parent`, so `link` and the loop in `each` may write an `Other`'s, and `MUT201`
+/// reports `link_node` handing `link` a `Node`. No class has `never_declared` or the key
+/// `_seen`, so those objects may be of no project class. `"report"` reports them all.
+#[test]
+fn unique_reports_an_unlisted_name_only_the_classes_it_is_new_to_have() {
+    let project = |name: &str, mode: &str| {
+        let p = Project::new(name);
+        p.write(
+            "pyproject.toml",
+            &format!(
+                "[project]\nname = \"t\"\n\n[tool.heki.lint]\nselect = [\"MUT201\", \"MUT205\"]\n\n\
+                 [[tool.heki.write-owners]]\nname = \"nodes\"\n\
+                 targets = [\"pkg.model.Node.name\"]\nallowed-writers = [\"pkg.model:Node.*\"]\n\
+                 unlisted-attributes = \"report\"\nunlisted-dict-keys = \"report\"\n\
+                 unresolved = \"{mode}\"\n"
+            ),
+        )
+        .write("pkg/__init__.py", "")
+        .write(
+            "pkg/model.py",
+            "class Node:\n    def __init__(self) -> None:\n        self.name = \"\"\n        \
+             self.label = \"\"\n\n\nclass Other:\n    def __init__(self) -> None:\n        \
+             self.parent = None\n",
+        )
+        .write("pkg/use.py", UNIQUE_UNLISTED_USE);
+        p
+    };
+    let u = "pkg/use.py";
+    let caller = d(u, 17, "MUT201", "link_node", "Node.parent");
+    let p = project("unique_unlisted_report", "report");
+    assert_eq!(
+        found(&diagnostics(&p, &[])),
+        vec![
+            d(u, 5, "MUT205", "relabel", "label"),
+            d(u, 9, "MUT205", "link", "parent"),
+            d(u, 13, "MUT205", "fresh", "never_declared"),
+            caller.clone(),
+            d(u, 22, "MUT205", "each", "parent"),
+            d(u, 23, "MUT205", "each", "label"),
+            d(u, 27, "MUT205", "stash", "_seen"),
+        ]
+    );
+    let p = project("unique_unlisted", "unique");
+    let diags = diagnostics(&p, &[]);
+    assert_eq!(
+        found(&diags),
+        vec![
+            d(u, 5, "MUT205", "relabel", "label"),
+            caller,
+            d(u, 23, "MUT205", "each", "label"),
+        ]
+    );
+    assert_eq!(
+        message_at(&diags, u, 5),
+        "`relabel` writes `label` (by attribute), an attribute no target names, on an object of unknown class outside the write owners of `nodes`: heki cannot tell whether it writes `pkg.model.Node.label`"
+    );
+}
+
 const LISTED_ELSEWHERE_MODEL: &str = r#"from __future__ import annotations
 
 CACHE_KEY = "_cache_key"

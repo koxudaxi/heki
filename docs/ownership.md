@@ -18,7 +18,7 @@ Some rules belong to your project, not to Python: only `app.store` may append to
 | Nobody changes a shared value that a producer returns | `readonly-returns` | [`MUT202`](rules/readonly-return-mutation.md) | heuristic, contract |
 | Every change of an attribute is followed by a call that announces it | `invalidation` | [`MUT208`](rules/write-without-invalidation.md) | heuristic, contract |
 
-The second rule of each owner contract (`MUT205`, `MUT206`, `MUT207`) is its strict mode. It reports what heki cannot place: an attribute named like a target that is written on an object of unknown class. Set `unresolved = "report"` in the contract to get it, or `"unique"`, which `heki recommend` writes, to leave out the names other project classes have too ([Names other classes have](contracts/ownership.md#names-other-classes-have)).
+The second rule of each owner contract (`MUT205`, `MUT206`, `MUT207`) is its strict mode. It reports what heki cannot place: an attribute named like a target that is written on an object of unknown class. Set `unresolved = "report"` in the contract to get it, or `"unique"`, which `heki recommend` writes, to leave out the names other project classes have too, and a new attribute name no project class has ([Names other classes have](contracts/ownership.md#names-other-classes-have)).
 
 A contract rule is on as soon as a contract table exists. Its reports are warnings until you set `fail = true` in the table. Record today's findings in a [Ratchet baseline](adoption.md#ratchet-baselines) first, so only new breaks fail.
 A contract that lists every allowed site itself can keep its reports out of the baseline with [`baseline = "never"`](contracts/governance.md#keeping-a-contract-out-of-the-baseline).

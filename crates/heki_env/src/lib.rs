@@ -508,7 +508,8 @@ pub struct WriteOwnerRule {
     /// `"report"`: also report (`MUT205`) writes of an attribute named like a target on an
     /// object of unknown class, and computed attribute names written on a target class;
     /// `"unique"`: as `"report"`, but a write on an object of unknown class only of a name no
-    /// project class outside the targets' classes has; `"ignore"` (default) reports neither.
+    /// project class outside the targets' classes has, and of a name no target names, only when
+    /// a class it would be new to has it; `"ignore"` (default) reports neither.
     #[schemars(extend("enum" = modes::UNRESOLVED_OWNERS))]
     pub unresolved: Option<String>,
     /// `"lexical"`: a write is judged in the function that holds it; `"call-graph"` (default):

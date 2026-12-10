@@ -93,7 +93,9 @@ With `unresolved = "unique"`, a write of an attribute named like a target on an 
 class is reported only when no project class outside the targets' classes has the name
 ([configuration](../contracts/ownership.md#names-other-classes-have)). A name another class has
 too (`count` on a `Cart` and on a `Counter`) may be that class's: `MUT201` reports a caller
-handing the write an instance of a target's class.
+handing the write an instance of a target's class. An attribute or `__dict__` key no target names
+is likewise reported only when a class it would be new to has the name and no other project class
+does: a name no project class has may be an attribute of an object of no project class.
 
 The help names up to three allowed writers that write a target of the attribute's name
 themselves, as for `MUT201`, after the contract's `message`:

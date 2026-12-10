@@ -1719,6 +1719,17 @@ impl<'d> MemberNames<'d> {
     pub(crate) fn others_have(&self, name: &str, in_family: impl Fn(&str) -> bool) -> bool {
         (self.classes.get(name)).is_some_and(|classes| classes.iter().any(|c| !in_family(c)))
     }
+
+    /// Whether `name` is a member of only the project classes `in_family` takes (by fqn): no
+    /// other class has it, and unless `named` (a contract names it as theirs), one of them has it.
+    pub(crate) fn only_family_has(
+        &self,
+        name: &str,
+        named: bool,
+        in_family: impl Fn(&str) -> bool,
+    ) -> bool {
+        !self.others_have(name, in_family) && (named || self.classes.contains_key(name))
+    }
 }
 
 /// The targets of one contract `site` writes (by index): the item targets naming the entry it

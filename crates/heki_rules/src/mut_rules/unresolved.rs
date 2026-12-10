@@ -42,8 +42,9 @@ pub(super) fn mut205(
     // unknown class, built once per rule.
     let mut every_family: Vec<Option<FxHashSet<String>>> = vec![None; strict.len()];
     // The classes each rule's attributes and `__dict__` keys no target names may be new
-    // members of, by rule, whether a key, and name, found once rather than once per write.
-    let mut unlisted_by_key: FxHashMap<(usize, bool, &str), Option<FxHashSet<String>>> =
+    // members of, and whether the name is theirs only ([`unique_to`]), by rule, whether a key,
+    // and name, found once rather than once per write.
+    let mut unlisted_by_key: FxHashMap<(usize, bool, &str), Option<(FxHashSet<String>, bool)>> =
         FxHashMap::default();
     // By the place of a target's contract in `rules` and its place there, as `named` keeps them.
     let globs = std::cell::RefCell::new(GlobFamilies::default());
@@ -74,7 +75,7 @@ pub(super) fn mut205(
                             rule.unresolved,
                             &mut globs.borrow_mut(),
                             cx,
-                            attr,
+                            (attr, true),
                             in_family,
                         )
                     })
@@ -86,12 +87,20 @@ pub(super) fn mut205(
                         .entry((r, w.kind == WriteKind::DictDirect, attr.as_str()))
                         .or_insert_with(|| {
                             let mut family = |at, t: &ContractTarget| membership(at, t, attr);
-                            unlisted_key_classes(rule, named, w.kind, attr, &mut family)
+                            let classes =
+                                unlisted_key_classes(rule, named, w.kind, attr, &mut family)?;
+                            let mut globs = globs.borrow_mut();
+                            let ours = |c: &str| classes.contains(c);
+                            let unique =
+                                unique_to(rule.unresolved, &mut globs, cx, (attr, false), ours);
+                            Some((classes, unique))
                         })
                         .as_ref(),
                     _ => None,
                 };
-                if hits.is_empty() && unlisted.is_none()
+                // Likewise of a member no target names that another project class has, or that
+                // none of the classes it would be new to has.
+                if hits.is_empty() && unlisted.is_none_or(|&(_, unique)| !unique)
                     || rule.allow_fresh && w.construction == Construction::Yes
                 {
                     continue;
@@ -103,7 +112,7 @@ pub(super) fn mut205(
                     continue;
                 }
                 let writes_target = |class: &str| hits.iter().any(|t| t.classes.contains(class));
-                let may_get_key = |class: &str| unlisted.is_some_and(|u| u.contains(class));
+                let may_get_key = |class: &str| unlisted.is_some_and(|(u, _)| u.contains(class));
                 // A computed name may be a class's own initialization (`setattr(self, name, v)`
                 // in `__init__`, also through a helper it hands `self` to), as for `MUT201`: of
                 // a class of the targets it may write, every target for an object of unknown
@@ -118,7 +127,7 @@ pub(super) fn mut205(
                 // the helper stays allowed.
                 let name_family;
                 let (family, callers): (&FxHashSet<String>, _) = match (&w.what, unlisted) {
-                    (_, Some(classes)) => (classes, Callers::LeaveTargetClasses(&may_get_key)),
+                    (_, Some((classes, _))) => (classes, Callers::LeaveTargetClasses(&may_get_key)),
                     (Unresolved::Name(_) | Unresolved::Existing(_), None) => {
                         name_family = families(&hits);
                         (&name_family, Callers::Ignored)
@@ -157,7 +166,7 @@ pub(super) fn mut205(
                     Unresolved::AnyModule(name) => name.clone().unwrap_or_else(|| "*".to_owned()),
                 };
                 let guarded = match unlisted {
-                    Some(classes) => listed(
+                    Some((classes, _)) => listed(
                         new_key_targets(cx, classes, &target)
                             .iter()
                             .map(String::as_str),
@@ -350,7 +359,7 @@ pub(super) fn mut206(
                             .flat_map(|t| t.classes.iter().map(String::as_str))
                             .collect();
                         let named = named
-                            && unique_to(rule.unresolved, &mut globs, cx, &a.name, |c| {
+                            && unique_to(rule.unresolved, &mut globs, cx, (&a.name, true), |c| {
                                 family.contains(c)
                             });
                         (hits, family, named)
@@ -476,7 +485,7 @@ pub(super) fn mut207(
                         patterns().any(|p| p.name.names_any_class() || p.family().contains(c))
                     };
                     if !matching.1.is_empty()
-                        && !unique_to(rule.unresolved, &mut globs, cx, &a.name, in_family)
+                        && !unique_to(rule.unresolved, &mut globs, cx, (&a.name, true), in_family)
                     {
                         matching.1.clear();
                     }
@@ -571,7 +580,7 @@ pub(crate) struct GlobFamilies<'a> {
     members: Option<ClassMembers<'a>>,
     families: FxHashMap<(usize, usize), FamilyMembers<'a>>,
     /// The classes having each member name, found the first time a rule with
-    /// `unresolved = "unique"` asks ([`Self::others_have`]).
+    /// `unresolved = "unique"` asks ([`Self::only_family_has`]).
     names: Option<MemberNames<'a>>,
 }
 
@@ -590,12 +599,12 @@ impl<'a> GlobFamilies<'a> {
             .or_insert_with(|| members.of_family(cx.decls, family))
     }
 
-    /// Whether a project class that `in_family` does not take has the member `name` too
-    /// ([`MemberNames::others_have`]).
-    pub(crate) fn others_have(
+    /// Whether the member `name` is only of the project classes `in_family` takes
+    /// ([`MemberNames::only_family_has`]).
+    pub(crate) fn only_family_has(
         &mut self,
         cx: &CheckContext<'a>,
-        name: &str,
+        (name, named): (&str, bool),
         in_family: impl Fn(&str) -> bool,
     ) -> bool {
         let members = self
@@ -603,23 +612,24 @@ impl<'a> GlobFamilies<'a> {
             .get_or_insert_with(|| ClassMembers::new(cx.index));
         let names =
             (self.names).get_or_insert_with(|| MemberNames::new(cx.index, cx.decls, members));
-        names.others_have(name, in_family)
+        names.only_family_has(name, named, in_family)
     }
 }
 
 /// Whether an access of `name` on an object of unknown class may be one of the targets whose
 /// families `in_family` takes, under a rule's `unresolved` mode: under `"unique"`, only when no
-/// project class outside them has the name too. Else the object may be an instance of that
-/// class, and only a path of callers binding it to an instance of a target's class makes the
-/// access one of a target.
+/// project class outside them has the name too, and for a name no target names (`named` false,
+/// a member new to their classes), only when one of their classes has it. Else the object may be
+/// an instance of another class, or of no project class at all, and only a path of callers
+/// binding it to an instance of a target's class makes the access one of a target.
 fn unique_to<'a>(
     mode: UnresolvedMode,
     globs: &mut GlobFamilies<'a>,
     cx: &CheckContext<'a>,
-    name: &str,
+    (name, named): (&str, bool),
     in_family: impl Fn(&str) -> bool,
 ) -> bool {
-    mode != UnresolvedMode::Unique || !globs.others_have(cx, name, in_family)
+    mode != UnresolvedMode::Unique || globs.only_family_has(cx, (name, named), in_family)
 }
 
 /// Whether `allowance` allows an access of `member` through an object typed with `protocol`
