@@ -1831,10 +1831,11 @@ Code actions edit the version of the document their diagnostics were computed on
 - A configuration `heki check` rejects (an unknown rule, a contract target that is not
   `Class.attr`, an invalid pattern) is logged as a warning, and the server analyzes nothing until
   it is fixed.
-- An edit can make an option name what the project no longer holds (a `lambda-parameters`
-  pattern whose classes are gone). `heki check` then fails with the error and reports nothing,
-  and so does the server: it logs the error as a warning, and the folder shows no diagnostics
-  until an edit makes the checks pass again.
+- An option can name what the project does not hold, from the start or after an edit (a
+  `lambda-parameters` pattern whose classes are gone). `heki check` then fails with the error and
+  reports nothing, and so does the server: it logs the error as a warning, also at start when the
+  module that fails is not open, and the folder shows no diagnostics until an edit makes the
+  checks pass again.
 
 One difference is deliberate. When more than ten `async def` boundaries reach the same blocking
 call, `heki check` reports them once, with a count. The server groups them per file, so the file

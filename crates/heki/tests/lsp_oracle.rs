@@ -5920,13 +5920,22 @@ fn steps_lambda_parameter_classes() -> Vec<Step> {
 
 const RO_TABLES: &str = "class LocalParser:\n    config = 1\n    results: list[int] = []\n\n\nGATES = ((\"a\", lambda self: bool(self.results)),)\n";
 
+const RO_FAILURE: &str =
+    "`pkg.ro_tables.Local*` of effect-boundaries `rule-option` names no class in `pkg.ro_tables`";
+
+/// A boundary typing the parameter of the lambdas of `pkg.ro_tables` by the classes there named
+/// `Local*`.
+fn ro_boundary() -> String {
+    format!(
+        "{CONFIG}\n[[tool.heki.effect-boundaries]]\nname = \"rule-option\"\nscopes = [\"pkg.ro_tables:GATES:<lambda>\"]\nlambda-parameters = [\"pkg.ro_tables.Local*\"]\nread-universe = [\"pkg.ro_tables.LocalParser.*\"]\nallow-reads = [\"pkg.ro_tables.LocalParser.config\"]\n"
+    )
+}
+
 /// A boundary types its lambdas' parameter by a pattern of the classes of their module, and an
 /// edit renames the only class the pattern names: `heki check` fails with the error and reports
 /// nothing, and the server shows nothing and logs the error, until the class gets its name back.
 fn steps_rule_option_failures() -> Vec<Step> {
-    let boundary = format!(
-        "{CONFIG}\n[[tool.heki.effect-boundaries]]\nname = \"rule-option\"\nscopes = [\"pkg.ro_tables:GATES:<lambda>\"]\nlambda-parameters = [\"pkg.ro_tables.Local*\"]\nread-universe = [\"pkg.ro_tables.LocalParser.*\"]\nallow-reads = [\"pkg.ro_tables.LocalParser.config\"]\n"
-    );
+    let boundary = ro_boundary();
     let renamed = RO_TABLES.replace("LocalParser", "OtherParser");
     vec![
         Step::new(
@@ -5941,7 +5950,7 @@ fn steps_rule_option_failures() -> Vec<Step> {
             "the only class the pattern names is renamed",
             vec![save("pkg/ro_tables.py", &renamed)],
         )
-        .fails("`pkg.ro_tables.Local*` of effect-boundaries `rule-option` names no class in `pkg.ro_tables`"),
+        .fails(RO_FAILURE),
         Step::new(
             "the class gets its name back",
             vec![save("pkg/ro_tables.py", RO_TABLES)],
@@ -15784,6 +15793,50 @@ fn lsp_diagnostics_equal_a_full_check_when_the_loaded_configuration_is_deleted()
             vec![Action::Write("heki.toml", off.to_owned())],
         )
         .absent(&[("m.py", "EFF101")]),
+    ];
+    run_steps(s, &steps);
+}
+
+// A project whose checks fail on a rule option when the server starts, in a module no one opens:
+// the server logs the error once the folder is loaded and shows nothing in the open module, as
+// `heki check` fails, until the module passes again. A change of the configuration that makes the
+// module fail loads the folder again, with the same result.
+#[test]
+fn lsp_diagnostics_equal_a_full_check_when_a_closed_module_fails_on_a_rule_option_at_start() {
+    let p = Project::new("lsp_oracle_option_failure_at_start");
+    p.write("pyproject.toml", &ro_boundary());
+    p.write("pkg/__init__.py", "");
+    p.write(
+        "pkg/ro_tables.py",
+        &RO_TABLES.replace("LocalParser", "OtherParser"),
+    );
+    let files = vec![("pkg/ro_other.py", GENERATED.to_owned())];
+    let s = Session::start_in(p, None, files, false, &[]);
+    let steps = [
+        Step::new("initial index", Vec::new()).fails(RO_FAILURE),
+        Step::new(
+            "the class the pattern names comes back outside the editor",
+            vec![Action::Write("pkg/ro_tables.py", RO_TABLES.to_owned())],
+        )
+        .present(&[
+            ("pkg/ro_tables.py", "EFF201"),
+            ("pkg/ro_other.py", "EFF101"),
+        ]),
+        Step::new(
+            "the configuration changes to a pattern naming no class there",
+            vec![Action::Configure(
+                ro_boundary().replace("Local*", "Missing*"),
+            )],
+        )
+        .fails("`pkg.ro_tables.Missing*` of effect-boundaries `rule-option` names no class"),
+        Step::new(
+            "the configuration names the class again",
+            vec![Action::Configure(ro_boundary())],
+        )
+        .present(&[
+            ("pkg/ro_tables.py", "EFF201"),
+            ("pkg/ro_other.py", "EFF101"),
+        ]),
     ];
     run_steps(s, &steps);
 }

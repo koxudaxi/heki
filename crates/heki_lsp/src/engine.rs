@@ -1188,6 +1188,27 @@ impl Workspace {
         Some(problem.locate(self.env.config_file.as_deref()))
     }
 
+    /// Check the files whose checks alone can fail on a rule option
+    /// ([`heki_rules::modules_checked_against_options`]): the load fails on every other option
+    /// error, so [`Self::check_failure`] then says whether `heki check` fails, though the
+    /// language server checks only the files it shows.
+    pub fn check_option_modules(&mut self, texts: &RunTexts<'_>) {
+        let modules = heki_rules::modules_checked_against_options(&self.env.cfg, &self.selection);
+        let paths: Vec<PathBuf> = (self.files.iter())
+            .filter(|(_, meta)| modules.contains(&meta.module_name))
+            .map(|(path, _)| path.clone())
+            .collect();
+        for path in paths {
+            // A file that does not parse is a report of its own, as in `heki check`.
+            let parsed = texts
+                .get(&path)
+                .and_then(|f| self.parse(&path, &f.text).ok());
+            if let Some(parsed) = parsed {
+                self.check(&parsed, texts);
+            }
+        }
+    }
+
     /// The summary of the file at `path` in the index.
     pub fn summary(&self, path: &Path) -> Option<&FileSummary> {
         self.index.files.get(path)
