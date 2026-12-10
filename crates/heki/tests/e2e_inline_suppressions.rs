@@ -470,6 +470,48 @@ fn a_pylint_range_of_a_message_about_lines_ends_with_its_statement() {
     );
 }
 
+/// pylint ends a range of a message about nodes opened inside an expression with the expression,
+/// and one opened after the body of a branch, a loop or a `try` where its node ends it: an `else`
+/// that opens with a compound statement measures from that statement, a `try` without an `else`
+/// takes no line there, and a `finally` reaches its first statement from the line right above it
+/// only. A `case` is one block. Each definition pylint 4.1.5 reports `import-error` in is out of
+/// reach. pylint stops on a file whose `else` opens with a `with` and has a range in it: heki reads
+/// the `with` as a statement without an `else`.
+#[test]
+fn a_pylint_range_ends_where_pylint_ends_the_part_of_the_node_holding_it() {
+    // `load` reports: in reach of no comment.
+    let expr = "__all__ = [\n    # pylint: disable=import-error\n    \"load\",\n]\nSETTINGS = dict(\n    paths=[\n        # pylint: disable=import-error\n        \"a\",\n    ],\n)\nNAMES = [\n    name\n    for name in __all__\n    # pylint: disable=import-error\n    if name\n]\n\n\ndef load():\n    import missing_module\n\n    return missing_module, SETTINGS, NAMES\n";
+    // `load`, `read` and `write` report: no comment reaches them.
+    let orelse = "import sys\n\nif sys.platform == \"win32\":\n    pass\nelse:\n    try:\n        import json\n    except ImportError:\n        json = None\n    # pylint: disable=import-error\n\n    def load():\n        import missing_module\n\n        return missing_module, json\n\n\nif sys.platform == \"linux\":\n    pass\nelse:\n    if sys.platform == \"darwin\":\n        pass\n    # pylint: disable=import-error\n\n    def read():\n        import missing_module\n\n        return missing_module\n\n\nif sys.platform == \"cygwin\":\n    pass\nelse:\n    while False:\n        pass\n    # pylint: disable=import-error\n\n    def write():\n        import missing_module\n\n        return missing_module\n";
+    // `load` reports, `close` and `Closer` do not.
+    let last = "try:\n    pass\nfinally:\n    # pylint: disable=import-error\n    import json\n\n    def load():\n        # the module is optional\n        import missing_module\n\n        return missing_module, json\n\n\ntry:\n    pass\nfinally:\n    # pylint: disable=import-error\n    def close():\n        import missing_module\n\n        return missing_module\n\n\ntry:\n    pass\nfinally:\n    # pylint: disable=import-error\n    class Closer:\n        import missing_module\n";
+    // `second` and `fourth` report, `first`, `third` and `fifth` do not.
+    let reach = "import sys\n\nif sys.platform == \"win32\":\n    pass\nelse:\n    # pylint: disable=import-error\n    for name in (\"a\",):\n\n        def first():\n            import missing_module\n\n            return missing_module\n\n    else:\n\n        def second():\n            import missing_module\n\n            return missing_module\n\n\nif sys.platform == \"win32\":\n    pass\n    # pylint: disable=import-error\nelif sys.platform == \"darwin\":\n\n    def third():\n        import missing_module\n\n        return missing_module\n\nelse:\n\n    def fourth():\n        import missing_module\n\n        return missing_module\n\n\nmatch sys.platform:\n    case \"linux\":\n        if sys.maxsize:\n            # pylint: disable=import-error\n            pass\n\n        def fifth():\n            import missing_module\n\n            return missing_module\n";
+    let guard = "import contextlib\nimport sys\n\nif sys.platform == \"win32\":\n    pass\nelse:\n    # pylint: disable=import-error\n    with contextlib.suppress(ImportError):\n\n        def load():\n            import missing_module\n\n            return missing_module\n\n    def read():\n        import missing_module\n\n        return missing_module\n";
+    let lint = "[tool.heki.lint.inline-suppressions]\ndeny = [\"pylint\"]\n\n[[tool.heki.lint.inline-suppressions.allow]]\ntools = [\"pylint\"]\nscopes = [\"pkg.expr:<module>\", \"pkg.orelse:<module>\", \"pkg.last:<module>\", \"pkg.reach:<module>\", \"pkg.reach:first\", \"pkg.reach:third\", \"pkg.guard:<module>\", \"pkg.guard:load\"]\n";
+    let p = project(
+        "inline_pylint_node_parts",
+        lint,
+        &[
+            ("pkg/expr.py", expr),
+            ("pkg/orelse.py", orelse),
+            ("pkg/last.py", last),
+            ("pkg/reach.py", reach),
+            ("pkg/guard.py", guard),
+        ],
+    );
+    let shown: Vec<(String, u64)> = (reports(&p).iter())
+        .map(|d| {
+            (
+                d["path"].as_str().unwrap().to_owned(),
+                d["line"].as_u64().unwrap(),
+            )
+        })
+        .collect();
+    let at = |path: &str, line| (format!("pkg/{path}.py"), line);
+    assert_eq!(shown, [at("last", 17), at("last", 27), at("reach", 43)]);
+}
+
 /// pylint applies the actions of one pragma in order: `enable=all` before a `disable` closes
 /// nothing that is open after it, and after it closes the range it just opened.
 #[test]

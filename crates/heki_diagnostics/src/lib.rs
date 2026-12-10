@@ -3317,6 +3317,17 @@ mod tests {
                 codes(&["async-blocking-call"]),
             ),
             ("# noqa: *  kept", codes(&["*"])),
+            // A malformed code before the note makes Ruff reject the whole comment.
+            ("# noqa: EFF101, F401abc", None),
+            ("# noqa: F401 E501x", None),
+            ("# noqa: EFF101F", None),
+            ("# noqa: F401;", None),
+            ("# noqa: F401, Fx1", codes(&["F401"])),
+            ("# noqa: F401 because F401abc", codes(&["F401"])),
+            (
+                "# noqa: EFF101, async-blocking-call, F401x",
+                codes(&["EFF101", "async-blocking-call"]),
+            ),
             ("# noqa: kept for side effects", None),
             ("# noqa: re-export", None),
             ("# noqa:", None),

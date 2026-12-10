@@ -177,14 +177,15 @@ pub struct Directive {
     /// which reads the line after the comment whatever it holds, and the next line that holds
     /// code for the other tools. Its own line for the other reaches.
     pub judged_line: u32,
-    /// For a [`Reach::Range`], the line it ends before (`None`: the end of the file). A Ruff
-    /// range ends at the `enable` with the same codes and indentation. A pylint range ends where
-    /// its last message ends: at the `enable` at its indentation that turns the message back on,
-    /// or earlier at the end of the block of the module body holding the comment. That block is
-    /// the innermost clause or statement (an `if` branch, a loop, a `try` clause, a `with`, a
-    /// `case`) for a message about a node, and the innermost node of Python's `ast` (a statement,
-    /// an `except` clause, a `case`) for a message about lines, so `line-too-long` in an `if`
-    /// branch reaches the `else`. A comment below the last statement of a block is not in it.
+    /// For a [`Reach::Range`], the line it ends before (`None`: the end of the file, its own line:
+    /// it takes no line). A Ruff range ends at the `enable` with the same codes and indentation.
+    /// A pylint range ends where its last message ends: at the `enable` at its indentation that
+    /// turns the message back on, or earlier where the innermost block of the module body holding
+    /// the comment ends it ([`heki_ast::ParsedModule::module_blocks`]). A message about lines
+    /// ends with the innermost node of Python's `ast` (a statement, an expression, an `except`
+    /// clause, a `case`), so `line-too-long` in an `if` branch reaches the `else`. A message about
+    /// nodes ends where pylint ends the part of the node holding the comment (an `if` branch, the
+    /// `else` of a loop). A comment below the last statement of a block is not in it.
     pub end_line: Option<u32>,
     /// The directive in a normal spelling, the same whatever the blanks and case it is written
     /// with.
@@ -320,41 +321,53 @@ pub fn tool_directives(source: &str, comments: &[Span], blocks: &[ModuleBlock]) 
 
 /// End each pylint range of `out` where its last message ends ([`Directive::end_line`]): its
 /// messages of each scope at the line they are back on at (`back_on`, from [`close_ranges`]), or
-/// after the innermost of `blocks` holding the comment when it ends first, the innermost node
-/// among them for the messages about lines. `blocks` are sorted by their start, each nested in
-/// another or apart from it. A block holds the lines after the one it starts on, up to the one it
-/// ends on. `out` is in the order of the file, so one sweep pairs the ranges with the blocks.
+/// when it comes first, after the line the innermost of `blocks` holding the comment reaches to
+/// for the messages about nodes, and after the innermost node among them for the messages about
+/// lines. `blocks` are sorted by their start, each nested in another or apart from it. A block
+/// holds the lines after the one it starts on, up to the one it ends on. `out` is in the order of
+/// the file, so one sweep pairs the ranges with the blocks.
 fn end_pylint_ranges_at_blocks(
     out: &mut [Directive],
     back_on: &[[u32; 2]],
     index: &LineIndex,
     blocks: &[ModuleBlock],
 ) {
+    /// The lines of a block: the line it starts on, the line it ends on, whether it is a node,
+    /// and the line a range of a message about nodes reaches to from it.
+    struct Lines {
+        from: u32,
+        to: u32,
+        node: bool,
+        reach: u32,
+    }
     let mut blocks = (blocks.iter())
-        .map(|b| (index.line(b.span.start), index.line(b.span.end), b.node))
+        .map(|b| Lines {
+            from: index.line(b.span.start),
+            to: index.line(b.span.end),
+            node: b.node,
+            reach: index.line(b.reach),
+        })
         .peekable();
     // The blocks that may hold the line of the range at hand, each holding the next.
-    let mut open: Vec<(u32, u32, bool)> = Vec::new();
+    let mut open: Vec<Lines> = Vec::new();
     let ranges = (out.iter_mut().zip(back_on))
         .filter(|(d, _)| d.reach == Reach::Range && d.tool() == SuppressionTool::Pylint);
     for (d, back_on) in ranges {
-        while let Some((from, to, node)) = blocks.next_if(|(from, ..)| *from < d.line) {
-            while open.last().is_some_and(|(_, end, _)| *end <= from) {
+        while let Some(block) = blocks.next_if(|b| b.from < d.line) {
+            while open.last().is_some_and(|b| b.to <= block.from) {
                 open.pop();
             }
-            open.push((from, to, node));
+            open.push(block);
         }
-        while open.last().is_some_and(|(_, end, _)| *end < d.line) {
+        while open.last().is_some_and(|b| b.to < d.line) {
             open.pop();
         }
-        let after =
-            |block: Option<&(u32, u32, bool)>| block.map_or(u32::MAX, |(_, end, _)| end + 1);
-        // Each clause is right above its statement, a node, so the search looks at two blocks
-        // at most.
-        let node = after(open.iter().rev().find(|(.., node)| *node));
-        let block = after(open.last());
+        // The parts of a statement are right below it, two deep in a `try`, so the search
+        // looks at three blocks at most.
+        let node = (open.iter().rev().find(|b| b.node)).map_or(u32::MAX, |b| b.to + 1);
+        let block = open.last().map_or(u32::MAX, |b| b.reach + 1);
         let end = (back_on[LINES].min(node)).max(back_on[NODES].min(block));
-        d.end_line = (end != u32::MAX).then_some(end);
+        d.end_line = (end != u32::MAX).then_some(end.max(d.line));
     }
 }
 
@@ -598,15 +611,15 @@ fn words(text: &str, sep: impl Fn(char) -> bool) -> Vec<String> {
         .collect()
 }
 
-/// The codes of a `noqa:` list as Ruff reads them: up to the first word that is no code, each
-/// of several codes written together (`F401F841`) on its own.
+/// The codes of a `noqa:` list as Ruff reads them ([`super::noqa_list`]), each of several codes
+/// written together (`F401F841`) on its own: none when Ruff rejects the list.
 fn ruff_codes(list: &str) -> Vec<String> {
-    words(list, |c| c == ',' || c.is_whitespace())
-        .iter()
-        .take_while(|w| super::is_ruff_code(w))
-        .flat_map(|w| super::ruff_code_parts(w))
-        .map(str::to_owned)
-        .collect()
+    (super::noqa_list(list, |_| false)
+        .unwrap_or_default()
+        .into_iter())
+    .flat_map(super::ruff_code_parts)
+    .map(str::to_owned)
+    .collect()
 }
 
 /// `# ruff: ...` after the colon, and in `ends` an `enable[...]` on a line of its own.
@@ -1167,6 +1180,10 @@ mod tests {
                 &[(1, "# pylint: disable-next=ab", NextLine, 2)],
             ),
             (
+                "# ruff: noqa: F401, Fx1\n",
+                &[(1, "# ruff: noqa: F401", File, 1)],
+            ),
+            (
                 "# ruff: noqa: F401F841\n",
                 &[(1, "# ruff: noqa: F401, F841", File, 1)],
             ),
@@ -1370,6 +1387,9 @@ mod tests {
             "x = 1  # ruff: noqa\n",
             "# ruff: noqanote\n",
             "# ruff: noqa: lower\n",
+            // Ruff rejects a list with a malformed code.
+            "# ruff: noqa: F401abc\n",
+            "# ruff: noqa: F401, E501x\n",
             "# ruff: noqa;\n",
             "# ruff : noqa :\n",
             "x = 1  # ruff: disable[E501]\n",
@@ -1430,7 +1450,8 @@ mod tests {
 
     /// The ranges of `src`.
     fn ranges(src: &str) -> Vec<Ended> {
-        let blocks = heki_ast::parse_module(src).map_or_else(|_| Vec::new(), |m| m.module_blocks());
+        let blocks =
+            heki_ast::parse_module(src).map_or_else(|_| Vec::new(), |m| m.module_blocks(src));
         tool_directives(src, &comments(src), &blocks)
             .into_iter()
             .filter(|d| d.reach == Range)
@@ -1590,6 +1611,371 @@ mod tests {
             (
                 "if x:\n    # pylint: disable=line-too-long,import-error\n    # pylint: enable=all\n    y = 1\nelse:\n    y = 2\n",
                 &[(2, Some(3))],
+            ),
+        ];
+        for (src, expected) in cases {
+            assert_eq!(ranges(src), *expected, "{src:?}");
+        }
+    }
+
+    /// Where pylint 4.1.5 ends a range opened in each shape, for a message about nodes
+    /// (`import-error`) and one about lines (`line-too-long`): the end is the line after the last
+    /// line it turns the message off on, the comment's own line when it turns it off on none.
+    #[test]
+    fn a_pylint_range_ends_where_pylint_ends_the_part_of_the_node_holding_it() {
+        let cases: &[(&str, &[Ended])] = &[
+            // Inside a node spanning lines: an expression or a statement, also in a header.
+            (
+                "__all__ = [\n    # pylint: disable=import-error\n    \"load\",\n]\ndef load(): pass\n",
+                &[(2, Some(5))],
+            ),
+            (
+                "__all__ = [\n    # pylint: disable=line-too-long\n    \"load\",\n]\ndef load(): pass\n",
+                &[(2, Some(5))],
+            ),
+            (
+                "x = call(\n    [\n        # pylint: disable=import-error\n        1,\n    ],\n    lambda: 2,\n)\ndef load(): pass\n",
+                &[(3, Some(6))],
+            ),
+            (
+                "x = call(\n    [\n        # pylint: disable=line-too-long\n        1,\n    ],\n    lambda: 2,\n)\ndef load(): pass\n",
+                &[(3, Some(6))],
+            ),
+            (
+                "setup(\n    # pylint: disable=import-error\n    name=\"x\",\n)\ndef load(): pass\n",
+                &[(2, Some(5))],
+            ),
+            (
+                "setup(\n    # pylint: disable=line-too-long\n    name=\"x\",\n)\ndef load(): pass\n",
+                &[(2, Some(5))],
+            ),
+            (
+                "x = f(\n    k=[\n        # pylint: disable=import-error\n        1,\n    ],\n    j=lambda: 1,\n)\ndef h(): pass\n",
+                &[(3, Some(6))],
+            ),
+            (
+                "x = f(\n    k=[\n        # pylint: disable=line-too-long\n        1,\n    ],\n    j=lambda: 1,\n)\ndef h(): pass\n",
+                &[(3, Some(6))],
+            ),
+            (
+                "from x import (\n    # pylint: disable=import-error\n    a,\n    b,\n)\ndef h(): pass\n",
+                &[(2, Some(6))],
+            ),
+            (
+                "from x import (\n    # pylint: disable=line-too-long\n    a,\n    b,\n)\ndef h(): pass\n",
+                &[(2, Some(6))],
+            ),
+            (
+                "x = dict(\n    a=1,\n    # pylint: disable=import-error\n    b=2,\n)\ndef h(): pass\n",
+                &[(3, Some(6))],
+            ),
+            (
+                "x = dict(\n    a=1,\n    # pylint: disable=line-too-long\n    b=2,\n)\ndef h(): pass\n",
+                &[(3, Some(6))],
+            ),
+            (
+                "if (a or\n    # pylint: disable=import-error\n    b):\n    def f(): pass\ndef h(): pass\n",
+                &[(2, Some(4))],
+            ),
+            (
+                "if (a or\n    # pylint: disable=line-too-long\n    b):\n    def f(): pass\ndef h(): pass\n",
+                &[(2, Some(4))],
+            ),
+            (
+                "for x in [\n    # pylint: disable=import-error\n    1,\n]:\n    def f(): pass\ndef h(): pass\n",
+                &[(2, Some(5))],
+            ),
+            (
+                "for x in [\n    # pylint: disable=line-too-long\n    1,\n]:\n    def f(): pass\ndef h(): pass\n",
+                &[(2, Some(5))],
+            ),
+            (
+                "if a:\n    d = {\n        # pylint: disable=import-error\n        \"k\": 1,\n    }\n    def f(): pass\ndef h(): pass\n",
+                &[(3, Some(6))],
+            ),
+            (
+                "if a:\n    d = {\n        # pylint: disable=line-too-long\n        \"k\": 1,\n    }\n    def f(): pass\ndef h(): pass\n",
+                &[(3, Some(6))],
+            ),
+            (
+                "x = [\n    a\n    for a in b\n    # pylint: disable=import-error\n    if a\n]\ndef h(): pass\n",
+                &[(4, Some(6))],
+            ),
+            (
+                "x = [\n    a\n    for a in b\n    # pylint: disable=line-too-long\n    if a\n]\ndef h(): pass\n",
+                &[(4, Some(6))],
+            ),
+            // In a header with no node on its line: the body, or the `with` and its items.
+            (
+                "if (\n    # pylint: disable=import-error\n    a\n):\n    def f(): pass\nelse:\n    def g(): pass\ndef h(): pass\n",
+                &[(2, Some(6))],
+            ),
+            (
+                "if (\n    # pylint: disable=line-too-long\n    a\n):\n    def f(): pass\nelse:\n    def g(): pass\ndef h(): pass\n",
+                &[(2, Some(8))],
+            ),
+            (
+                "with (\n    # pylint: disable=import-error\n    open(a) as f,\n):\n    def f(): pass\ndef h(): pass\n",
+                &[(2, Some(6))],
+            ),
+            (
+                "with (\n    # pylint: disable=line-too-long\n    open(a) as f,\n):\n    def f(): pass\ndef h(): pass\n",
+                &[(2, Some(6))],
+            ),
+            (
+                "with (\n    open(a)\n    # pylint: disable=import-error\n    as f,\n    open(b) as g,\n):\n    def k(): pass\ndef h(): pass\n",
+                &[(3, Some(8))],
+            ),
+            (
+                "with (\n    open(a)\n    # pylint: disable=line-too-long\n    as f,\n    open(b) as g,\n):\n    def k(): pass\ndef h(): pass\n",
+                &[(3, Some(8))],
+            ),
+            // A `case` is one block: pylint looks at nothing inside it.
+            (
+                "match a:\n    case [\n        # pylint: disable=import-error\n        1,\n    ]:\n        def f(): pass\n    case _:\n        def g(): pass\ndef h(): pass\n",
+                &[(3, Some(7))],
+            ),
+            (
+                "match a:\n    case [\n        # pylint: disable=line-too-long\n        1,\n    ]:\n        def f(): pass\n    case _:\n        def g(): pass\ndef h(): pass\n",
+                &[(3, Some(7))],
+            ),
+            (
+                "match a:\n    case 1:\n        if b:\n            # pylint: disable=import-error\n            x = 1\n        def f(): pass\n    case 2:\n        def g(): pass\ndef h(): pass\n",
+                &[(4, Some(7))],
+            ),
+            (
+                "match a:\n    case 1:\n        if b:\n            # pylint: disable=line-too-long\n            x = 1\n        def f(): pass\n    case 2:\n        def g(): pass\ndef h(): pass\n",
+                &[(4, Some(7))],
+            ),
+            (
+                "match a:\n    case 1:\n        pass\n    # pylint: disable=import-error\n    case 2:\n        def f(): pass\ndef h(): pass\n",
+                &[(4, Some(7))],
+            ),
+            (
+                "match a:\n    case 1:\n        pass\n    # pylint: disable=line-too-long\n    case 2:\n        def f(): pass\ndef h(): pass\n",
+                &[(4, Some(7))],
+            ),
+            (
+                "match a:\n    case 1:\n        x = 1\n        # pylint: disable=import-error\n        def f(): pass\n    case 2:\n        def g(): pass\ndef h(): pass\n",
+                &[(4, Some(6))],
+            ),
+            (
+                "match a:\n    case 1:\n        x = 1\n        # pylint: disable=line-too-long\n        def f(): pass\n    case 2:\n        def g(): pass\ndef h(): pass\n",
+                &[(4, Some(6))],
+            ),
+            // After the body of a branch, the `else` up to its end.
+            (
+                "if a:\n    x = 1\n    # pylint: disable=import-error\nelse:\n    def f(): pass\ndef h(): pass\n",
+                &[(3, Some(6))],
+            ),
+            (
+                "if a:\n    x = 1\n    # pylint: disable=line-too-long\nelse:\n    def f(): pass\ndef h(): pass\n",
+                &[(3, Some(6))],
+            ),
+            (
+                "if a:\n    pass\nelif b:\n    pass\nelse:\n    x = 1\n    # pylint: disable=import-error\n    def f(): pass\ndef h(): pass\n",
+                &[(7, Some(9))],
+            ),
+            (
+                "if a:\n    pass\nelif b:\n    pass\nelse:\n    x = 1\n    # pylint: disable=line-too-long\n    def f(): pass\ndef h(): pass\n",
+                &[(7, Some(9))],
+            ),
+            (
+                "while a:\n    x = 1\n    # pylint: disable=import-error\nelse:\n    def f(): pass\ndef h(): pass\n",
+                &[(3, Some(6))],
+            ),
+            (
+                "while a:\n    x = 1\n    # pylint: disable=line-too-long\nelse:\n    def f(): pass\ndef h(): pass\n",
+                &[(3, Some(6))],
+            ),
+            // An `else` opening with a compound statement: above it, that statement or its body, and
+            // below it, no line.
+            (
+                "if a:\n    x = 1\n    # pylint: disable=import-error\nelif b:\n    def f(): pass\nelse:\n    def g(): pass\ndef h(): pass\n",
+                &[(3, Some(6))],
+            ),
+            (
+                "if a:\n    x = 1\n    # pylint: disable=line-too-long\nelif b:\n    def f(): pass\nelse:\n    def g(): pass\ndef h(): pass\n",
+                &[(3, Some(8))],
+            ),
+            (
+                "if a:\n    pass\nelse:\n    # pylint: disable=import-error\n    try:\n        def f(): pass\n    except E:\n        def g(): pass\n    def k(): pass\ndef h(): pass\n",
+                &[(4, Some(9))],
+            ),
+            (
+                "if a:\n    pass\nelse:\n    # pylint: disable=line-too-long\n    try:\n        def f(): pass\n    except E:\n        def g(): pass\n    def k(): pass\ndef h(): pass\n",
+                &[(4, Some(10))],
+            ),
+            (
+                "if a:\n    pass\nelse:\n    # pylint: disable=import-error\n    for i in b:\n        def f(): pass\n    else:\n        def g(): pass\n    def k(): pass\ndef h(): pass\n",
+                &[(4, Some(7))],
+            ),
+            (
+                "if a:\n    pass\nelse:\n    # pylint: disable=line-too-long\n    for i in b:\n        def f(): pass\n    else:\n        def g(): pass\n    def k(): pass\ndef h(): pass\n",
+                &[(4, Some(10))],
+            ),
+            (
+                "if a:\n    pass\nelse:\n    try:\n        pass\n    except E:\n        pass\n    # pylint: disable=import-error\n    def f(): pass\ndef h(): pass\n",
+                &[(8, Some(8))],
+            ),
+            (
+                "if a:\n    pass\nelse:\n    try:\n        pass\n    except E:\n        pass\n    # pylint: disable=line-too-long\n    def f(): pass\ndef h(): pass\n",
+                &[(8, Some(10))],
+            ),
+            (
+                "if a:\n    pass\nelse:\n    if b:\n        pass\n    # pylint: disable=import-error\n    def f(): pass\ndef h(): pass\n",
+                &[(6, Some(6))],
+            ),
+            (
+                "if a:\n    pass\nelse:\n    if b:\n        pass\n    # pylint: disable=line-too-long\n    def f(): pass\ndef h(): pass\n",
+                &[(6, Some(8))],
+            ),
+            (
+                "if a:\n    pass\nelse:\n    for i in b:\n        pass\n    else:\n        pass\n    # pylint: disable=import-error\n    def f(): pass\ndef h(): pass\n",
+                &[(8, Some(8))],
+            ),
+            (
+                "if a:\n    pass\nelse:\n    for i in b:\n        pass\n    else:\n        pass\n    # pylint: disable=line-too-long\n    def f(): pass\ndef h(): pass\n",
+                &[(8, Some(10))],
+            ),
+            (
+                "for i in a:\n    pass\nelse:\n    if b:\n        pass\n    # pylint: disable=import-error\n    def f(): pass\ndef h(): pass\n",
+                &[(6, Some(6))],
+            ),
+            (
+                "for i in a:\n    pass\nelse:\n    if b:\n        pass\n    # pylint: disable=line-too-long\n    def f(): pass\ndef h(): pass\n",
+                &[(6, Some(8))],
+            ),
+            (
+                "try:\n    pass\nexcept E:\n    pass\nelse:\n    if b:\n        pass\n    # pylint: disable=import-error\n    def f(): pass\ndef h(): pass\n",
+                &[(8, Some(8))],
+            ),
+            (
+                "try:\n    pass\nexcept E:\n    pass\nelse:\n    if b:\n        pass\n    # pylint: disable=line-too-long\n    def f(): pass\ndef h(): pass\n",
+                &[(8, Some(10))],
+            ),
+            (
+                "while a:\n    pass\nelse:\n    try:\n        pass\n    finally:\n        pass\n    # pylint: disable=import-error\n    def f(): pass\ndef h(): pass\n",
+                &[(8, Some(8))],
+            ),
+            (
+                "while a:\n    pass\nelse:\n    try:\n        pass\n    finally:\n        pass\n    # pylint: disable=line-too-long\n    def f(): pass\ndef h(): pass\n",
+                &[(8, Some(10))],
+            ),
+            (
+                "if a:\n    pass\nelse:\n    try:\n        pass\n    except E:\n        pass\n    else:\n        pass\n    # pylint: disable=import-error\n    def f(): pass\ndef h(): pass\n",
+                &[(10, Some(10))],
+            ),
+            (
+                "if a:\n    pass\nelse:\n    try:\n        pass\n    except E:\n        pass\n    else:\n        pass\n    # pylint: disable=line-too-long\n    def f(): pass\ndef h(): pass\n",
+                &[(10, Some(12))],
+            ),
+            // After the body of a `try` with no `else`, outside its `except` clauses: no line.
+            (
+                "try:\n    import foo\n    # pylint: disable=import-error\nexcept ImportError:\n    def f(): pass\ndef h(): pass\n",
+                &[(3, Some(3))],
+            ),
+            (
+                "try:\n    import foo\n    # pylint: disable=line-too-long\nexcept ImportError:\n    def f(): pass\ndef h(): pass\n",
+                &[(3, Some(6))],
+            ),
+            (
+                "try:\n    import foo\n    # pylint: disable=import-error\nexcept ImportError:\n    def f(): pass\nelse:\n    def g(): pass\nfinally:\n    def k(): pass\ndef h(): pass\n",
+                &[(3, Some(8))],
+            ),
+            (
+                "try:\n    import foo\n    # pylint: disable=line-too-long\nexcept ImportError:\n    def f(): pass\nelse:\n    def g(): pass\nfinally:\n    def k(): pass\ndef h(): pass\n",
+                &[(3, Some(10))],
+            ),
+            (
+                "try:\n    pass\nexcept A:\n    pass\n# pylint: disable=import-error\nexcept B:\n    def f(): pass\ndef h(): pass\n",
+                &[(5, Some(5))],
+            ),
+            (
+                "try:\n    pass\nexcept A:\n    pass\n# pylint: disable=line-too-long\nexcept B:\n    def f(): pass\ndef h(): pass\n",
+                &[(5, Some(8))],
+            ),
+            (
+                "try:\n    pass\nexcept A:\n    pass\n# pylint: disable=import-error\nexcept B:\n    def f(): pass\nelse:\n    def g(): pass\ndef h(): pass\n",
+                &[(5, Some(10))],
+            ),
+            (
+                "try:\n    pass\nexcept A:\n    pass\n# pylint: disable=line-too-long\nexcept B:\n    def f(): pass\nelse:\n    def g(): pass\ndef h(): pass\n",
+                &[(5, Some(10))],
+            ),
+            (
+                "try:\n    pass\nexcept A:\n    x = 1\n    # pylint: disable=import-error\n    def f(): pass\nexcept B:\n    def g(): pass\ndef h(): pass\n",
+                &[(5, Some(7))],
+            ),
+            (
+                "try:\n    pass\nexcept A:\n    x = 1\n    # pylint: disable=line-too-long\n    def f(): pass\nexcept B:\n    def g(): pass\ndef h(): pass\n",
+                &[(5, Some(7))],
+            ),
+            (
+                "try:\n    pass\nexcept E:\n    if b:\n        # pylint: disable=import-error\n        x = 1\n    def f(): pass\ndef h(): pass\n",
+                &[(5, Some(7))],
+            ),
+            (
+                "try:\n    pass\nexcept E:\n    if b:\n        # pylint: disable=line-too-long\n        x = 1\n    def f(): pass\ndef h(): pass\n",
+                &[(5, Some(7))],
+            ),
+            (
+                "try:\n    pass\nexcept E:\n    pass\nelse:\n    x = 1\n    # pylint: disable=import-error\n    def f(): pass\nfinally:\n    def g(): pass\ndef h(): pass\n",
+                &[(7, Some(9))],
+            ),
+            (
+                "try:\n    pass\nexcept E:\n    pass\nelse:\n    x = 1\n    # pylint: disable=line-too-long\n    def f(): pass\nfinally:\n    def g(): pass\ndef h(): pass\n",
+                &[(7, Some(11))],
+            ),
+            // In a `finally`: right above its first statement, that statement, and higher up, no line.
+            (
+                "try:\n    pass\nfinally:\n    # pylint: disable=import-error\n    import json\n    def f(): pass\ndef h(): pass\n",
+                &[(4, Some(6))],
+            ),
+            (
+                "try:\n    pass\nfinally:\n    # pylint: disable=line-too-long\n    import json\n    def f(): pass\ndef h(): pass\n",
+                &[(4, Some(7))],
+            ),
+            (
+                "try:\n    pass\nfinally:\n    # pylint: disable=import-error\n\n    import json\n    def f(): pass\ndef h(): pass\n",
+                &[(4, Some(4))],
+            ),
+            (
+                "try:\n    pass\nfinally:\n    # pylint: disable=line-too-long\n\n    import json\n    def f(): pass\ndef h(): pass\n",
+                &[(4, Some(8))],
+            ),
+            (
+                "try:\n    pass\nfinally:\n    import json\n    # pylint: disable=import-error\n    def f(): pass\ndef h(): pass\n",
+                &[(5, Some(7))],
+            ),
+            (
+                "try:\n    pass\nfinally:\n    import json\n    # pylint: disable=line-too-long\n    def f(): pass\ndef h(): pass\n",
+                &[(5, Some(7))],
+            ),
+            (
+                "try:\n    pass\nexcept* E:\n    pass\nfinally:\n    # pylint: disable=import-error\n    import json\n    def f(): pass\ndef h(): pass\n",
+                &[(6, Some(8))],
+            ),
+            (
+                "try:\n    pass\nexcept* E:\n    pass\nfinally:\n    # pylint: disable=line-too-long\n    import json\n    def f(): pass\ndef h(): pass\n",
+                &[(6, Some(9))],
+            ),
+            (
+                "try:\n    pass\nfinally:\n    # pylint: disable=import-error\n    @dec\n    def f(): pass\n    def g(): pass\ndef h(): pass\n",
+                &[(4, Some(4))],
+            ),
+            (
+                "try:\n    pass\nfinally:\n    # pylint: disable=line-too-long\n    @dec\n    def f(): pass\n    def g(): pass\ndef h(): pass\n",
+                &[(4, Some(8))],
+            ),
+            // In the module body, to the end of the file.
+            (
+                "x = 1\n# pylint: disable=import-error\ndef f(): pass\n",
+                &[(2, None)],
+            ),
+            (
+                "x = 1\n# pylint: disable=line-too-long\ndef f(): pass\n",
+                &[(2, None)],
             ),
         ];
         for (src, expected) in cases {

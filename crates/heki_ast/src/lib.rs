@@ -170,14 +170,21 @@ pub struct ParsedModule {
     parsed: ruff_python_parser::Parsed<ruff_python_ast::ModModule>,
 }
 
-/// A compound statement or a clause of one ([`ParsedModule::module_blocks`]).
+/// A node of the module body, or a part of a compound statement, that holds a comment
+/// ([`ParsedModule::module_blocks`]).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct ModuleBlock {
+    /// It holds the lines after the one its start is on, up to the one its end is on.
     pub span: Span,
-    /// Python's `ast` has a node for the block: a statement, an `except` clause, or a `case`. The
-    /// other clauses are lists of statements in the node of their statement, and an `elif` opens
-    /// an `if` nested in it that ends where it ends.
+    /// Python's `ast` has a node for the block: a statement, an expression, an `except` clause, a
+    /// keyword argument, a comprehension, or a `case`. The other blocks are parts of a compound
+    /// statement, and an `elif` opens an `if` nested in it that ends where it ends.
     pub node: bool,
+    /// An offset on the last line a pylint range of a message about nodes reaches when it is
+    /// opened in the block and in no block inside it: the end of a node, and for a part of a
+    /// compound statement the end pylint takes for that part, above the comment when the range
+    /// takes no line.
+    pub reach: u32,
 }
 
 /// Dropping a tree as it is recurses once per level, past a thread's stack for a chain of
@@ -281,68 +288,187 @@ impl ParsedModule {
             .collect()
     }
 
-    /// The compound statements of the module body outside functions and classes, nested ones
-    /// included, and their clauses, sorted by their start: an `if`, `elif`, or `else` branch,
-    /// the body and the `else` of a loop, each clause of a `try`, a `with` body, and a `case`.
-    /// A clause runs from the start of the statement or clause opening it to the end of its last
-    /// statement. An `else` of a loop or a `try` and a `finally` have no node of their own and
-    /// start at the end of the clause before them. A comment between two clauses is in the
-    /// statement and in neither clause.
-    pub fn module_blocks(&self) -> Vec<ModuleBlock> {
-        use ruff_python_ast::{ExceptHandler, Stmt};
-        let mut out = Vec::new();
-        let mut suites: Vec<&[Stmt]> = vec![self.suite()];
-        while let Some(suite) = suites.pop() {
-            for stmt in suite {
-                // Each clause of `stmt` with what opens it, in order (`None` for a clause that
-                // starts where the one before it ends), and whether it is a node.
-                let mut clauses: Vec<(Option<TextSize>, &[Stmt], bool)> = Vec::new();
-                match stmt {
-                    Stmt::If(s) => {
-                        clauses.push((Some(s.start()), &s.body, false));
-                        let branches = s.elif_else_clauses.iter();
-                        clauses.extend(branches.map(|c| (Some(c.start()), &c.body[..], false)));
-                    }
-                    Stmt::For(s) => clauses.extend([
-                        (Some(s.start()), &s.body[..], false),
-                        (None, &s.orelse[..], false),
-                    ]),
-                    Stmt::While(s) => clauses.extend([
-                        (Some(s.start()), &s.body[..], false),
-                        (None, &s.orelse[..], false),
-                    ]),
-                    Stmt::With(s) => clauses.push((Some(s.start()), &s.body, false)),
-                    Stmt::Try(s) => {
-                        clauses.push((Some(s.start()), &s.body, false));
-                        for ExceptHandler::ExceptHandler(h) in &s.handlers {
-                            clauses.push((Some(h.start()), &h.body, true));
-                        }
-                        clauses.extend([
-                            (None, &s.orelse[..], false),
-                            (None, &s.finalbody[..], false),
-                        ]);
-                    }
-                    Stmt::Match(s) => {
-                        clauses
-                            .extend(s.cases.iter().map(|c| (Some(c.start()), &c.body[..], true)));
-                    }
-                    _ => {}
+    /// The blocks of the module body outside functions and classes that hold a comment of
+    /// `source`, sorted by their start: each node spanning lines, and the parts of a compound
+    /// statement where pylint ends a range of a message about nodes. A comprehension and a `case`
+    /// have no position in Python's `ast`, and pylint looks at no node inside them, so they are
+    /// one block each.
+    ///
+    /// The parts: an `if`, `elif`, or loop header with its body, and a `try` with its body, end
+    /// with the body. After the body, an `else` ends with its last statement, and a `try` without
+    /// one takes no line. When the `else` opens with a compound statement that can have one
+    /// (`if`, `for`, `while`, `try`, `with`), pylint measures from that statement: a comment above
+    /// it reaches the end of its body when it has an `else` (an `elif` is one), its end otherwise,
+    /// and a comment below it takes no line. In a `finally`, a comment on the line right above
+    /// the first statement (the line of a `def` or `class`) reaches that statement, one between
+    /// its statements the end of the `finally`, and one higher up no line.
+    pub fn module_blocks(&self, source: &str) -> Vec<ModuleBlock> {
+        use ruff_python_ast::visitor::source_order::{SourceOrderVisitor, TraversalSignal};
+        use ruff_python_ast::{AnyNodeRef, Stmt, StmtIf, StmtTry};
+
+        struct Blocks<'s> {
+            source: &'s [u8],
+            /// The start of each comment, in order.
+            comments: Vec<TextSize>,
+            out: Vec<ModuleBlock>,
+        }
+
+        impl Blocks<'_> {
+            fn push(&mut self, from: TextSize, to: TextSize, node: bool, reach: TextSize) {
+                if from < to {
+                    let span = Span::from(TextRange::new(from, to));
+                    let reach = reach.to_u32();
+                    self.out.push(ModuleBlock { span, node, reach });
                 }
-                if !clauses.is_empty() {
-                    let span = Span::from(stmt.range());
-                    out.push(ModuleBlock { span, node: true });
+            }
+
+            /// The start of the line holding byte `at`.
+            fn line_start(&self, at: usize) -> usize {
+                (0..at)
+                    .rev()
+                    .find(|&i| ends_line(self.source, i))
+                    .map_or(0, |i| i + 1)
+            }
+
+            /// The part of a statement after its body, from `after` to `end`, outside the clauses
+            /// of its own there: `orelse` ends it.
+            fn after_body(&mut self, after: TextSize, end: TextSize, orelse: &[Stmt]) {
+                let (Some(first), Some(last)) = (orelse.first(), orelse.last()) else {
+                    self.push(after, end, false, after);
+                    return;
+                };
+                let body_end = |body: &[Stmt], has_else: bool| {
+                    body.last()
+                        .filter(|_| has_else)
+                        .map_or(first.end(), Ranged::end)
+                };
+                let reach = match first {
+                    Stmt::If(s) => body_end(&s.body, !s.elif_else_clauses.is_empty()),
+                    Stmt::For(s) => body_end(&s.body, !s.orelse.is_empty()),
+                    Stmt::While(s) => body_end(&s.body, !s.orelse.is_empty()),
+                    Stmt::Try(s) => body_end(&s.body, !s.orelse.is_empty()),
+                    Stmt::With(_) => first.end(),
+                    _ => {
+                        self.push(after, end, false, last.end());
+                        return;
+                    }
+                };
+                self.push(after, first.start(), false, reach);
+                self.push(first.end(), end, false, first.end());
+            }
+
+            fn if_parts(&mut self, s: &StmtIf) {
+                let mut branch = (s.start(), s.body.last());
+                let mut clauses = s.elif_else_clauses.iter().peekable();
+                while let (opens, Some(last)) = branch {
+                    self.push(opens, last.end(), false, last.end());
+                    let Some(clause) = clauses.next() else { return };
+                    if clause.test.is_none() {
+                        self.after_body(last.end(), s.end(), &clause.body);
+                        return;
+                    }
+                    // In Python's `ast`, an `elif` is an `if` opening the `else` of the branch
+                    // above it, with an `else` of its own when a clause follows.
+                    let reach = (clause.body.last())
+                        .filter(|_| clauses.peek().is_some())
+                        .map_or(s.end(), Ranged::end);
+                    self.push(last.end(), clause.start(), false, reach);
+                    branch = (clause.start(), clause.body.last());
                 }
-                let mut before = stmt.start();
-                for (opens, body, node) in clauses {
-                    let Some(last) = body.last() else { continue };
-                    let span = Span::from(TextRange::new(opens.unwrap_or(before), last.end()));
-                    out.push(ModuleBlock { span, node });
-                    before = last.end();
-                    suites.push(body);
+            }
+
+            fn loop_parts(&mut self, range: TextRange, body: &[Stmt], orelse: &[Stmt]) {
+                let Some(last) = body.last() else { return };
+                self.push(range.start(), last.end(), false, last.end());
+                self.after_body(last.end(), range.end(), orelse);
+            }
+
+            fn try_parts(&mut self, s: &StmtTry) {
+                let Some(last) = s.body.last() else { return };
+                self.push(s.start(), last.end(), false, last.end());
+                self.after_body(last.end(), s.end(), &s.orelse);
+                let (Some(first), Some(final_last)) = (s.finalbody.first(), s.finalbody.last())
+                else {
+                    return;
+                };
+                let keyword = match first {
+                    Stmt::FunctionDef(f) => f.name.start(),
+                    Stmt::ClassDef(c) => c.name.start(),
+                    _ => first.start(),
+                };
+                // The line above the keyword's: from the line break ending the line above it to
+                // its own.
+                let below = self.line_start(keyword.to_usize());
+                let above = self.line_start(below.saturating_sub(1));
+                let at = |i: usize| TextSize::try_from(i).unwrap_or_default();
+                let (from, to) = (above.saturating_sub(1), below.saturating_sub(1));
+                self.push(at(from), at(to), false, first.end());
+                self.push(first.start(), final_last.end(), false, final_last.end());
+            }
+        }
+
+        impl<'a> SourceOrderVisitor<'a> for Blocks<'_> {
+            fn enter_node(&mut self, node: AnyNodeRef<'a>) -> TraversalSignal {
+                let range = node.range();
+                let after = self.comments.partition_point(|&c| c <= range.start());
+                if self.comments.get(after).is_none_or(|&c| c >= range.end()) {
+                    return TraversalSignal::Skip;
+                }
+                let one_block = match node {
+                    // Its comments are judged in its own scope.
+                    AnyNodeRef::StmtFunctionDef(_) | AnyNodeRef::StmtClassDef(_) => {
+                        return TraversalSignal::Skip;
+                    }
+                    AnyNodeRef::Comprehension(_) | AnyNodeRef::MatchCase(_) => true,
+                    AnyNodeRef::StmtIf(s) => {
+                        self.if_parts(s);
+                        false
+                    }
+                    AnyNodeRef::StmtFor(s) => {
+                        self.loop_parts(s.range, &s.body, &s.orelse);
+                        false
+                    }
+                    AnyNodeRef::StmtWhile(s) => {
+                        self.loop_parts(s.range, &s.body, &s.orelse);
+                        false
+                    }
+                    AnyNodeRef::StmtTry(s) => {
+                        self.try_parts(s);
+                        false
+                    }
+                    _ => false,
+                };
+                if one_block
+                    || node.is_statement()
+                    || node.is_expression()
+                    || matches!(
+                        node,
+                        AnyNodeRef::ExceptHandlerExceptHandler(_) | AnyNodeRef::Keyword(_)
+                    )
+                {
+                    self.push(range.start(), range.end(), true, range.end());
+                }
+                if one_block {
+                    TraversalSignal::Skip
+                } else {
+                    TraversalSignal::Traverse
                 }
             }
         }
-        // A statement before a clause with the same span, which it holds.
+
+        let comments = self
+            .comment_spans()
+            .iter()
+            .map(|c| TextSize::new(c.start))
+            .collect();
+        let mut blocks = Blocks {
+            source: source.as_bytes(),
+            comments,
+            out: Vec::new(),
+        };
+        blocks.visit_body(self.suite());
+        let mut out = blocks.out;
+        // A statement before a part with the same span, which it holds.
         out.sort_unstable_by_key(|b| (b.span.start, std::cmp::Reverse(b.span.end), !b.node));
         out
     }

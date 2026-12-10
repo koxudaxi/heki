@@ -1098,11 +1098,12 @@ impl ProjectFile<()> {
         let semantic =
             heki_semantic::analyze_module_as(&parsed, &self.source, runtime, Some(identity));
         let ir = heki_ir::build_module_ir(&parsed, &self.source, &semantic, runtime);
+        let blocks = parsed.module_blocks(&self.source);
         Ok(self.map_analysis(|()| ParsedModule {
             semantic,
             ir,
             comments: parsed.comment_spans(),
-            blocks: parsed.module_blocks(),
+            blocks,
         }))
     }
 }

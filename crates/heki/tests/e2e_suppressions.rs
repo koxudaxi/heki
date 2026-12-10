@@ -296,6 +296,32 @@ async def handler():
     assert_eq!(lines, [5, 7], "{stdout}");
 }
 
+/// Ruff rejects a whole `# noqa:` list when the first word that is no code opens as one does
+/// (uppercase letters, then a digit), so the codes before it suppress nothing either. A word that
+/// does not open as a code ends the list as a note.
+#[test]
+fn a_noqa_list_with_a_malformed_code_suppresses_nothing() {
+    let source = "\
+import time
+
+
+async def handler():
+    time.sleep(1)  # noqa: EFF101, F401abc
+    time.sleep(2)  # noqa: EFF101 E501x
+    time.sleep(3)  # noqa: EFF101F
+    time.sleep(4)  # noqa: EFF101, Fx1
+    time.sleep(5)  # noqa: EFF101 because F401abc
+";
+    let p = project("noqa_malformed_code", "", source);
+    let (code, stdout, stderr) = p.heki(&["check", "--output-format", "json"]);
+    assert_eq!(code, 1, "{stderr}");
+    let lines: Vec<u64> = json_reports(&stdout)
+        .iter()
+        .map(|d| d["line"].as_u64().unwrap())
+        .collect();
+    assert_eq!(lines, [5, 6, 7], "{stdout}");
+}
+
 /// What follows `noqa` is read as Ruff reads it: a note after a blank leaves the comment bare,
 /// blanks may come before the colon of a list, and another word right after `noqa` (line 9) or a
 /// list without a code (line 10) suppresses nothing. The reports on the comments and the hidden
