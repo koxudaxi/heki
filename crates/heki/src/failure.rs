@@ -41,8 +41,14 @@ impl Failures {
                 a.output_format,
                 project(&a.paths, a.analysis.config.as_ref()),
             ),
+            // The records of `--project` are the only lines on its stream: its failures go to
+            // stderr as text.
             Commands::Inspect(a) => (
-                report(a.output_format.unwrap_or(ReportFormat::Text)),
+                report(if a.project {
+                    ReportFormat::Text
+                } else {
+                    a.output_format.unwrap_or(ReportFormat::Text)
+                }),
                 project(&a.analyzed().analyzed, a.analysis.config.as_ref()),
             ),
             Commands::Recommend(a) => (

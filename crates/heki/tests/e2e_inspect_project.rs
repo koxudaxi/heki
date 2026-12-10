@@ -27,6 +27,9 @@ const MODELS: &str = r#"class Order:
     @state.setter
     def state(self, value):
         self._state = value
+
+    def reset(self):
+        self._state = "new"
 "#;
 
 const STORE: &str = r#"import sqlite3
@@ -70,6 +73,23 @@ def anything(box, name):
     box.save()
     box.label = box.name
     setattr(box, name, 1)
+
+
+def touch(order: Order):
+    order._token = None
+    yield order
+
+
+def preview(order: Order):
+    touch(order)
+    for _ in touch(order):
+        pass
+
+
+def renew(old: Order):
+    new = Order("t")
+    old.reset()
+    return new
 
 
 by_state = lambda o: o.state
@@ -153,6 +173,15 @@ fn every_scope_has_one_record_with_its_file_and_line() {
     // A property's getter and setter are one function, at the getter's `def` after its decorator.
     let state = ("shop/models.py".to_owned(), line_of(MODELS, "def state"));
     assert_eq!(place("shop.models.Order.state"), state);
+    let setter = line_of(MODELS, "def state(self, value)");
+    assert_eq!(
+        record(&all, "shop.models.Order.state")["other_lines"],
+        json!([setter])
+    );
+    assert_eq!(
+        record(&all, "shop.store.checkout")["other_lines"],
+        json!([])
+    );
     // A class body runs in the scope defining the class: it has no record of its own.
     assert!(all.iter().all(|r| r["fqn"] != "shop.models.Order"));
     // Every argument is a path: a directory is analyzed alone, and a file names its project.
@@ -289,6 +318,32 @@ fn writes_are_own_at_their_place_or_reached_through_calls() {
             json!([])
         )])
     );
+    // A generator's body runs where it is iterated, not at the call that makes it.
+    let preview = record(&all, "shop.store.preview");
+    let reached = &preview["writes"]["attrs"][0];
+    assert_eq!(
+        (&reached["attr"], &reached["direct"]),
+        (&json!("_token"), &json!(false))
+    );
+    let via: Vec<(&str, u64)> = (reached["via"].as_array().unwrap().iter())
+        .map(|c| {
+            (
+                c["callee"].as_str().unwrap(),
+                c["at"]["line"].as_u64().unwrap(),
+            )
+        })
+        .collect();
+    assert_eq!(
+        via,
+        [("shop.store.touch", line_of(STORE, "for _ in touch"))]
+    );
+    // The writes of an object under construction and of an existing one are apart.
+    let renew = record(&all, "shop.store.renew");
+    let state: Vec<&Value> = (renew["writes"]["attrs"].as_array().unwrap().iter())
+        .filter(|w| w["attr"] == "_state")
+        .map(|w| &w["fresh"])
+        .collect();
+    assert_eq!(state, [&json!(false), &json!(true)], "{renew:#}");
     // Module names written: one the function declares `global`, one through the module.
     let reset = record(&all, "shop.store.reset");
     assert_eq!(
@@ -375,8 +430,16 @@ fn the_records_go_to_a_file_and_errors_exit_with_two() {
         "{err}"
     );
 
-    let (code, _, err) = p.heki(&["inspect", "--project", "--output", "missing/facts.jsonl"]);
-    assert_eq!(code, 2);
+    // A failure is no line of the records, also with `--output-format json`.
+    let (code, out, err) = p.heki(&[
+        "inspect",
+        "--project",
+        "--output-format",
+        "json",
+        "--output",
+        "missing/facts.jsonl",
+    ]);
+    assert_eq!((code, out.as_str()), (2, ""));
     assert!(err.contains("cannot write the file"), "{err}");
 
     // A file that does not parse is named, and the other files' records are still written.

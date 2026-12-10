@@ -9,7 +9,7 @@ use crate::ModuleUnit;
 use heki_ast::{LineIndex, Span};
 
 use heki_effect::{
-    Access, AccessKind, CallSite, EffectSummary, FileSummary, FuncKey, ProjectIndex,
+    Access, AccessKind, CallSite, EffectSummary, Facts, FileSummary, FuncKey, ProjectIndex,
     TypedFieldWrite, TypedFieldWriteSite, Unresolved, UnresolvedWriteSite, WriteKind,
     func_qualname,
 };
@@ -35,6 +35,10 @@ pub struct ScopeFacts {
     pub path: String,
     /// The line of the definition (1 for the module body).
     pub line: u32,
+    /// The lines of the other definitions of the same name in the scope that holds it (a
+    /// property's setter, sibling lambdas, a `def` in each branch of an `if`): heki keeps one
+    /// set of facts for them, and each fact's `at` says where it is.
+    pub other_lines: Vec<u32>,
     pub reads: Reads,
     pub writes: Writes,
     /// The calls of the scope's own body, in the order of the code: one entry per project
@@ -144,12 +148,14 @@ pub fn file_facts(index: &ProjectIndex, unit: &ModuleUnit<'_>) -> Vec<ScopeFacts
         let (line, column) = lines.line_col(span.start);
         At { line, column }
     };
+    // Every site of a caller, those of the objects its calls return (where a generator's body
+    // runs) included: `calls` lists the calls themselves.
     let mut sites: FxHashMap<&FuncKey, Vec<&CallSite>> = FxHashMap::default();
-    for site in file.call_sites.iter().filter(|s| s.made_by.is_none()) {
+    for site in &file.call_sites {
         sites.entry(&site.caller).or_default().push(site);
     }
-    let mut seen = FxHashSet::default();
-    let mut out = Vec::new();
+    let mut recorded: FxHashMap<FuncKey, usize> = FxHashMap::default();
+    let mut out: Vec<ScopeFacts> = Vec::new();
     for f in &input.ir.functions {
         let key = FuncKey {
             module: input.module_name.clone(),
@@ -158,9 +164,13 @@ pub fn file_facts(index: &ProjectIndex, unit: &ModuleUnit<'_>) -> Vec<ScopeFacts
         let (Some(summary), Some(local)) = (index.summary(&key), index.local_summary(&key)) else {
             continue;
         };
-        if !seen.insert(key.clone()) {
+        // Definitions of one name (a property's setter, sibling lambdas, a `def` in each branch
+        // of an `if`) share one summary: one record, with the lines of the others.
+        if let Some(&first) = recorded.get(&key) {
+            out[first].other_lines.push(definition_line(lines, f));
             continue;
         }
+        recorded.insert(key.clone(), out.len());
         let sites = sites.get(&key).map_or(&[][..], Vec::as_slice);
         let scope = Scope {
             index,
@@ -172,6 +182,7 @@ pub fn file_facts(index: &ProjectIndex, unit: &ModuleUnit<'_>) -> Vec<ScopeFacts
             schema: FACTS_SCHEMA,
             fqn: key.fqn(),
             line: definition_line(lines, f),
+            other_lines: Vec::new(),
             reads: Reads {
                 attrs: scope.attr_reads(local),
                 globals: scope.names(|k| {
@@ -244,16 +255,23 @@ impl<'s> Scope<'s> {
                 via: Vec::new(),
             })
             .collect();
-        let made_here: FxHashSet<WriteOf<'_>> = own
+        let made_here: FxHashSet<(WriteOf<'_>, bool)> = own
             .iter()
-            .map(|s| (s.class_qualname.as_str(), s.attr.as_str(), s.kind))
+            .map(|s| {
+                (
+                    (s.class_qualname.as_str(), s.attr.as_str(), s.kind),
+                    s.fresh,
+                )
+            })
             .collect();
         let via = self.writes_via(sites);
-        let mut reached: BTreeSet<WriteOf<'_>> = BTreeSet::new();
+        // The facts differ in the objects written too, which are not shown.
+        let mut reached: BTreeSet<(WriteOf<'_>, bool)> = BTreeSet::new();
         for w in &summary.typed_field_writes {
             let of = write_of(w);
             let calls = via.get(&of).cloned().unwrap_or_default();
-            if (calls.is_empty() && made_here.contains(&of)) || !reached.insert(of) {
+            let own_only = calls.is_empty() && made_here.contains(&(of, w.fresh));
+            if own_only || !reached.insert((of, w.fresh)) {
                 continue;
             }
             out.push(AttrWrite {
@@ -270,14 +288,18 @@ impl<'s> Scope<'s> {
         out
     }
 
-    /// By write, the scope's calls whose functions make or reach it.
+    /// By write, the scope's calls whose functions make or reach it: the sites where a callee's
+    /// body runs in the scope's ([`ProjectIndex::delivery`]), a generator's where it is iterated.
     fn writes_via(&self, sites: &[&CallSite]) -> FxHashMap<WriteOf<'s>, BTreeSet<CallFact>> {
         let mut out: FxHashMap<WriteOf<'s>, BTreeSet<CallFact>> = FxHashMap::default();
         for site in sites {
             let callees = site.project_callees();
-            let summarized = callees
-                .iter()
-                .filter_map(|bc| Some((bc, self.index.summary(&bc.callee)?)));
+            let runs_here = |callee: &EffectSummary| {
+                (self.index.delivery(site, callee)).is_some_and(|d| d.into == Facts::Body)
+            };
+            let summarized = (callees.iter())
+                .filter_map(|bc| Some((bc, self.index.summary(&bc.callee)?)))
+                .filter(|(_, callee)| runs_here(callee));
             for (bc, callee) in summarized {
                 let call = CallFact {
                     callee: bc.callee.fqn(),
@@ -312,7 +334,8 @@ impl<'s> Scope<'s> {
     }
 
     fn calls(&self, sites: &[&CallSite]) -> Vec<CallFact> {
-        let project = sites.iter().flat_map(|site| {
+        let calls = sites.iter().filter(|s| s.made_by.is_none());
+        let project = calls.flat_map(|site| {
             let callees = site.project_callees();
             callees.iter().map(move |bc| CallFact {
                 callee: bc.callee.fqn(),
