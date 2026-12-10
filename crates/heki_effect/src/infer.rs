@@ -432,6 +432,8 @@ impl Inferred {
             tested,
             scope_of,
             scopes: scopes.len() + 1,
+            copies_narrowed: FxHashMap::default(),
+            steps: OnceCell::new(),
         }
     }
 
@@ -486,6 +488,9 @@ impl Inferred {
     }
 }
 
+/// The owner of the steps of [`NarrowedVals::narrows_name`].
+const NARROWS_NAME_OWNER: &str = "heki_effect::infer::NarrowedVals::narrows_name";
+
 /// What `isinstance` checks give variables in the blocks they guard, as consumers see it.
 pub(crate) struct NarrowedVals {
     /// By block and the variable naming the value ([`values_named`]), `None` where the checks
@@ -499,6 +504,11 @@ pub(crate) struct NarrowedVals {
     scope_of: FxHashMap<BlockId, usize>,
     /// [`Self::scopes`].
     scopes: usize,
+    /// By each copy [`Self::narrows_name`] walked past, whether the name it copies is narrowed
+    /// in the block the copy is bound in: the answer for a narrowed copy that no check tests.
+    copies_narrowed: FxHashMap<VarId, bool>,
+    /// The steps of [`Self::narrows_name`]'s walks, counted once one is asked.
+    steps: OnceCell<Budget>,
 }
 
 impl NarrowedVals {
@@ -514,21 +524,34 @@ impl NarrowedVals {
     /// other names bound to its value, and a name bound to a narrowed one takes the narrowed type:
     /// `var` is a name a check tests, or a copy bound where its source is narrowed so. A copy
     /// bound before the check (`alias = items`, then `isinstance(items, list)`) is not.
-    pub(crate) fn narrows_name(&self, shape: &FnShape<'_>, bb: BlockId, var: VarId) -> bool {
+    pub(crate) fn narrows_name(&mut self, shape: &FnShape<'_>, bb: BlockId, var: VarId) -> bool {
+        let steps = (self.steps).get_or_init(|| Budget::unmetered(NARROWS_NAME_OWNER));
         let (mut bb, mut var) = (bb, var);
-        // Copies of an SSA variable form a tree, so the walk ends.
-        loop {
+        let mut passed = Vec::new();
+        // Copies of an SSA variable form a tree, so the walk ends. Each copy passed answers as
+        // the walk does.
+        let narrows = loop {
+            steps.take(1);
             if !matches!(self.get(bb, var), Some(Some(_))) {
-                return false;
+                break false;
             }
             if self.tested.contains(&var) {
-                return true;
+                break true;
             }
             match shape.defining(var).map(|(at, inst)| (at, &inst.kind)) {
-                Some((at, InstKind::Copy { src, .. })) => (bb, var) = (at, *src),
-                _ => return false,
+                Some((at, InstKind::Copy { src, .. })) => {
+                    if let Some(&known) = self.copies_narrowed.get(&var) {
+                        break known;
+                    }
+                    passed.push(var);
+                    (bb, var) = (at, *src);
+                }
+                _ => break false,
             }
-        }
+        };
+        self.copies_narrowed
+            .extend(passed.into_iter().map(|copy| (copy, narrows)));
+        narrows
     }
 
     /// The narrowing scope of block `bb`, below [`Self::scopes`]: blocks share one when the

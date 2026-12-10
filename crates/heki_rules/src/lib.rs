@@ -3020,6 +3020,13 @@ impl DottedPattern {
         &self.name
     }
 
+    /// The text of a pattern that is one literal name without a module part (`pkg.model.Model`,
+    /// `Model`): it names a definition when it is one of the names the definition answers to
+    /// ([`suffix_names`]).
+    pub fn literal_name(&self) -> Option<&str> {
+        (self.module.is_none() && self.name.glob.is_none()).then_some(self.name.text.as_str())
+    }
+
     /// Whether the pattern's text names a module body (`<module>`: `pkg.gen:<module>`,
     /// `pkg.*:<module>`, `pkg.gen.<module>`). A glob that only matches it (`pkg:*`) does not.
     pub fn names_module_bodies(&self) -> bool {
@@ -3081,6 +3088,18 @@ impl DottedPattern {
             }
         })
     }
+}
+
+/// The names a pattern of one literal name ([`DottedPattern::literal_name`]) names the project
+/// definition `qualname` of `fqn` by ([`DottedPattern::matches_def`]): each spelling of its fqn
+/// and each of its dotted suffixes.
+pub(crate) fn suffix_names(fqn: &str, qualname: &str) -> Vec<String> {
+    let mut out = Vec::new();
+    for (fqn, _) in def_spellings(fqn, qualname) {
+        out.extend(fqn.match_indices('.').map(|(i, _)| fqn[i + 1..].to_owned()));
+        out.push(fqn.into_owned());
+    }
+    out
 }
 
 /// `(fqn, qualname)` of a project definition or attribute, then the same path with its class

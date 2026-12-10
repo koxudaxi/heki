@@ -11,7 +11,8 @@
 //! calls once per item, contracts with many call targets and argument lists, the names offered for
 //! contract entries that match nothing, the mappings a call unpacks, the walk to the uses handing a
 //! reference to a call target on, the locks `EFF109` follows, the thread locks and guarded writes
-//! `EFF117` follows, the shields and re-delivered cancellations `EFF118` follows, the values class statements pass as bases, the bindings the deque rewrite's
+//! `EFF117` follows, the shields and re-delivered cancellations `EFF118` follows, the copies a
+//! type test narrows, the rows of a function table naming thousands of classes, the values class statements pass as bases, the bindings the deque rewrite's
 //! candidates check, the star imports a name is bound through, many or nested deep, the names a
 //! long `__all__` lists, the sizes of a
 //! thousand lists each extending the next or of one list extending many deep chains, the walks over
@@ -2222,6 +2223,40 @@ fn branches_on_a_long_copy_chain_of_an_is_test_read_it_once() {
     });
 }
 
+/// A helper changing its read-only parameter through each copy of a long chain bound under an
+/// `isinstance` test of it (`a1 = a0`, then `a1.append(0)`): whether a type checker narrows the
+/// name a change goes through is walked once per copy, not down the chain at every change.
+#[test]
+fn changes_through_a_long_chain_of_narrowed_copies_walk_each_copy_once() {
+    let found = check_linear(5_000, |copies| {
+        let mut lines = vec![
+            "from collections.abc import Sequence".to_owned(),
+            String::new(),
+            String::new(),
+            "def tidy(items: Sequence[int]) -> None:".to_owned(),
+            "    if isinstance(items, list):".to_owned(),
+            "        a0 = items".to_owned(),
+        ];
+        for i in 0..copies {
+            lines.push(format!("        a{} = a{i}", i + 1));
+            lines.push(format!("        a{}.append({i})", i + 1));
+        }
+        lines.extend([
+            String::new(),
+            String::new(),
+            "def caller(values: Sequence[int]) -> None:".to_owned(),
+            "    tidy(values)".to_owned(),
+        ]);
+        let p = Project::new(&format!("bounds_narrowed_copy_chain_{copies}"));
+        p.write("m.py", &(lines.join("\n") + "\n"));
+        p
+    });
+    let codes: Vec<&str> = (found.iter())
+        .map(|d| d["rule_code"].as_str().unwrap())
+        .collect();
+    assert_eq!(codes, ["MUT110"], "{found:#?}");
+}
+
 /// A function returning the last of a long chain of conditional expressions, each choosing
 /// between a new list and the previous value under a test of a parameter: the returned phis are
 /// expanded once each into the values their edges bring, grouped by the tests holding there,
@@ -3882,6 +3917,53 @@ fn a_source_of_thousands_of_rows_read_by_many_contracts_is_read_linearly() {
     assert!(
         big < small * 30 + std::time::Duration::from_secs(5),
         "{small:?} {big:?}"
+    );
+}
+
+/// A function table whose source has a row per class of thousands, each naming the class and the
+/// method of it the table selects, then a row naming every class by a glob: a class is looked up
+/// among the names the rows give, and a row's name among the names of the classes holding the
+/// method, not every row tested against every class. The glob alone names one more class, and a
+/// row naming a class without the method is still left unmatched.
+#[test]
+fn rows_naming_thousands_of_classes_are_matched_by_name() {
+    let project = |classes: usize| {
+        let mut model = "class Unused:\n    pass\n\n\nclass Extra:\n    def rename(self) -> None:\n        self.k = 1\n".to_owned();
+        let mut table = "from pkg.model import Unused\n".to_owned();
+        let mut rows = "    (Unused, \"rename\"),\n".to_owned();
+        for c in 0..classes {
+            model.push_str(&format!(
+                "\n\nclass C{c}:\n    def __init__(self) -> None:\n        self.k = 0\n\n    def rename(self) -> None:\n        self.k = {c}\n"
+            ));
+            table.push_str(&format!("from pkg.model import C{c}\n"));
+            rows.push_str(&format!("    (C{c}, \"rename\"),\n"));
+        }
+        table.push_str(&format!(
+            "\n\nPAIRS = (\n{rows}    (\"pkg.model.*\", \"rename\"),\n)\n"
+        ));
+        let config = "[project]\nname = \"t\"\n\n[tool.heki.lint]\nselect = [\"MUT201\"]\nunmatched-contract-entries = \"warning\"\n\n[[tool.heki.write-owners]]\nname = \"k\"\ntargets = [\"pkg.model:*.k\"]\nallowed-writers = [{ source = \"pairs\", classes = { field = \"owner\" }, methods = { field = \"name\" } }]\n\n[tool.heki.sources.pairs]\ntable = \"pkg.archive.PAIRS\"\nfields = [\"owner\", \"name\"]\n";
+        let p = Project::new(&format!("bounds_rows_by_class_name_{classes}"));
+        p.write("pyproject.toml", config)
+            .write("pkg/__init__.py", "")
+            .write("pkg/model.py", &model)
+            .write("pkg/archive.py", &table)
+            .write(
+                "pkg/poke.py",
+                "from pkg.model import C0\n\n\ndef poke(c: C0) -> None:\n    c.k = 1\n",
+            );
+        p
+    };
+    // The one write outside the owners.
+    let found = check_linear(3_000, project);
+    let codes: Vec<&str> = (found.iter())
+        .map(|d| d["rule_code"].as_str().unwrap())
+        .collect();
+    assert_eq!(codes, ["MUT201"], "{found:#?}");
+    // The one row whose class has no such method.
+    let (_, _, said) = project(20).check(&["--output-format", "json"]);
+    assert!(
+        said.contains("rows naming `pkg.model.Unused.rename`"),
+        "{said}"
     );
 }
 
