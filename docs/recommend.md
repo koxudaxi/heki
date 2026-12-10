@@ -622,7 +622,7 @@ reads. What a suggestion states:
   replaced**, **Annotations stay unread** (every decorator in heki's table, of a `cached_property`
   the `functools` one only, no class machinery or base the catalog does not know, no use of the
   function as a value, no `dataclass` without a docstring for a constructor: it writes one from
-  the constructor's signature), **A name for the type** (an import of the module is reused when
+  the constructor's signature; a decorator the catalog says reads the annotations later, when the application runs, as Typer's `@app.command()`, counts as a reader), **A name for the type** (an import of the module is reused when
   it runs before the annotation is evaluated: above the `def`, or anywhere under `from __future__
   import annotations`; on a Python 3.14 target, whose annotations are deferred without it, an
   import below the `def` still leaves the premise open).
