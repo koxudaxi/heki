@@ -855,12 +855,10 @@ pub(crate) fn attribute_tables(table: &toml::Table) -> u64 {
 /// `table` written out as one table for each entry of its list of `attributes`, each naming
 /// that entry alone. A table without a list, or with an empty one (which reading the table
 /// refuses), is itself.
-pub(crate) fn one_per_attribute(mut table: toml::Table) -> Vec<toml::Table> {
-    if !matches!(table.get(ATTRIBUTES), Some(toml::Value::Array(l)) if !l.is_empty()) {
-        return vec![table];
-    }
-    let Some(toml::Value::Array(listed)) = table.remove(ATTRIBUTES) else {
-        return vec![table];
+pub(crate) fn one_per_attribute(table: toml::Table) -> Vec<toml::Table> {
+    let listed = match table.get(ATTRIBUTES) {
+        Some(toml::Value::Array(listed)) if !listed.is_empty() => listed.clone(),
+        _ => return vec![table],
     };
     (listed.into_iter())
         .map(|name| {
