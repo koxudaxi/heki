@@ -1653,6 +1653,82 @@ class CountedView(Mapping):
         return len(self._d)
 
 
+class CalledView(Mapping):
+    def __init__(self, d):
+        self._d = d
+        self.noop()
+
+    def noop(self):
+        pass
+
+    def __getitem__(self, k):
+        return self._d[k]
+
+    def __iter__(self):
+        return iter(self._d)
+
+    def __len__(self):
+        return len(self._d)
+
+
+class CheckedView:
+    def __init__(self, d):
+        self._d = d
+        self._validate()
+        self._setup()
+        self._setup()
+
+    def _validate(self):
+        if not isinstance(self._d, dict):
+            raise TypeError("a dict is needed")
+
+    def _setup(self):
+        self._cache = {}
+
+    def __getitem__(self, k):
+        return self._d[k]
+
+
+class ResetView:
+    def __init__(self, d):
+        self._d = d
+        self._reset()
+
+    def _reset(self):
+        self._d = {}
+
+    def __getitem__(self, k):
+        return self._d[k]
+
+
+def reset(view):
+    view._d = dict(view._d)
+
+
+class HelperResetView:
+    def __init__(self, d):
+        self._d = d
+        self._reset()
+
+    def _reset(self):
+        reset(self)
+
+    def __getitem__(self, k):
+        return self._d[k]
+
+
+class CopyCallView:
+    def __init__(self, d):
+        self._d = d
+        self._snapshot = self._copy()
+
+    def _copy(self):
+        return dict(self._d)
+
+    def __getitem__(self, k):
+        return self._snapshot[k]
+
+
 class MethodSnapView:
     def __init__(self, d):
         self._d = d
@@ -1670,18 +1746,22 @@ fn mut101_cached_views_deriving_from_the_collection_abcs() {
     let p = Project::new("regr_mut101_abc_views");
     let in_place = "        self._adj[n] = {}";
     let mut graph = String::from(
-        "from functools import cached_property\n\nfrom pkg.views import AbcView, AliasSnapView, ContView, CopyMapView, DeepMapView, DictMapView, EqMapView, CountedView, GenericView, HookMapView, IterView, LenView, MapView, MethodSnapView, MutMapView, MutSeqView, MutSetView, NewMapView, PlainSnapView, PropertySnapView, SeqView, SetView, SetterSnapView, SlotMapView, SnapMapView, SubHookMapView, SubMapView, TypingView\n",
+        "from functools import cached_property\n\nfrom pkg.views import AbcView, AliasSnapView, CalledView, CheckedView, ContView, CopyCallView, CopyMapView, DeepMapView, DictMapView, EqMapView, CountedView, GenericView, HelperResetView, HookMapView, IterView, LenView, MapView, MethodSnapView, MutMapView, MutSeqView, MutSetView, NewMapView, PlainSnapView, PropertySnapView, ResetView, SeqView, SetView, SetterSnapView, SlotMapView, SnapMapView, SubHookMapView, SubMapView, TypingView\n",
     );
     let classes = [
         "AbcView",
         "AliasSnapView",
+        "CalledView",
+        "CheckedView",
         "ContView",
+        "CopyCallView",
         "CopyMapView",
         "CountedView",
         "DeepMapView",
         "DictMapView",
         "EqMapView",
         "GenericView",
+        "HelperResetView",
         "HookMapView",
         "IterView",
         "LenView",
@@ -1693,6 +1773,7 @@ fn mut101_cached_views_deriving_from_the_collection_abcs() {
         "NewMapView",
         "PlainSnapView",
         "PropertySnapView",
+        "ResetView",
         "SeqView",
         "SetView",
         "SetterSnapView",
@@ -1718,17 +1799,24 @@ fn mut101_cached_views_deriving_from_the_collection_abcs() {
     // instances too. Reported as well, with a collection ABC or no base: an `__init__` that
     // reads the attribute it stored the argument in and keeps a copy (`dict(self._d)`), also
     // through an alias of `self` in a comprehension, a method it calls, a property it reads, or
-    // a property setter it stores through.
-    // A read of another attribute that finds what the instance stores keeps it held.
+    // a property setter it stores through. A method called on the instance that rebinds the
+    // attribute, reads it and keeps something (its result is used), or hands the instance to a
+    // function that rebinds it, drops the holding too.
+    // A read of another attribute that finds what the instance stores keeps it held, and so do
+    // methods that only read or only store other attributes (`noop()`, `_validate()`,
+    // `_setup()`).
     let expected = [
         "AliasSnapView",
+        "CopyCallView",
         "CopyMapView",
         "DictMapView",
+        "HelperResetView",
         "HookMapView",
         "MethodSnapView",
         "NewMapView",
         "PlainSnapView",
         "PropertySnapView",
+        "ResetView",
         "SetterSnapView",
         "SnapMapView",
         "SubHookMapView",
