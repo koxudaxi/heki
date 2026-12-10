@@ -1207,12 +1207,13 @@ fn write_ops<'f>(
                     ..
                 } => alias.get(obj).map(|&held| {
                     let op = (*obj, "__setitem__", false);
-                    (
-                        held,
-                        guarded(bb.id, held, index).or_else(|| filtered(held, index)),
-                        Some(op),
-                        key_const.clone(),
-                    )
+                    // A `get` test alone may miss a key holding a falsy item: the membership
+                    // test that filtered the keys proves more.
+                    let missing = match guarded(bb.id, held, index) {
+                        Some(true) => Some(filtered(held, index).unwrap_or(true)),
+                        found => found.or_else(|| filtered(held, index)),
+                    };
+                    (held, missing, Some(op), key_const.clone())
                 }),
                 InstKind::SubscriptDelete { obj, key_const, .. } => alias.get(obj).map(|&held| {
                     let op = (*obj, "__delitem__", false);
