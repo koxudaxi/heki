@@ -550,3 +550,62 @@ fn changes_in_place_through_a_project_class_object_are_write_owner_sites() {
     wanted.sort();
     assert_eq!(found, wanted);
 }
+
+const GETTERS: &str = r#"class Node:
+    def __init__(self) -> None:
+        self.flag = False
+        self.plain = 0
+
+    @property
+    def touched(self) -> bool:
+        self.flag = True
+        return self.flag
+"#;
+
+const GETTER_READS: &str = r#"from pkg.model import Node
+
+TOUCHED = "touched"
+
+
+def f01_attribute(node: Node) -> object:
+    return node.touched  # write:flag
+
+
+def f02_getattr(node: Node) -> object:
+    return getattr(node, "touched")  # write:flag
+
+
+def f03_getattr_with_default(node: Node) -> object:
+    return getattr(node, "touched", None)  # write:flag
+
+
+def f04_module_constant(node: Node) -> object:
+    return getattr(node, TOUCHED)  # write:flag
+
+
+def f05_plain_attribute(node: Node) -> object:
+    return getattr(node, "plain")
+
+
+def f06_shadowed(node: Node, getattr) -> object:
+    return getattr(node, "touched")
+
+
+def f07_held(node: Node) -> object:
+    held = getattr(node, "touched")  # write:flag
+    return held()
+"#;
+
+/// `getattr(obj, "name")` with a constant name reads the attribute as `obj.name` does, so it
+/// runs a property getter and writes what the getter writes. A name that is no property, and a
+/// name shadowing `getattr`, run none.
+#[test]
+fn getattr_with_a_constant_name_runs_the_property_getter() {
+    let p = Project::new("computed_name_writes_getattr_getters");
+    p.write("pyproject.toml", CONFIG)
+        .write("pkg/__init__.py", "")
+        .write("pkg/model.py", GETTERS)
+        .write("pkg/m.py", GETTER_READS);
+    let diags = diagnostics(&p);
+    assert_eq!(reported(&diags), expected(GETTER_READS), "{diags:#?}");
+}
