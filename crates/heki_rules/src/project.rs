@@ -847,7 +847,7 @@ fn paths_left_out_rel<T, C>(
     max_entries: usize,
 ) -> Result<(Vec<(PathBuf, String)>, bool), ProjectError> {
     let env = &project.env;
-    if project.covered()("") {
+    if project.scope().covered()("") {
         return Ok((Vec::new(), true));
     }
     let analyzed: FxHashSet<String> = project
@@ -1698,11 +1698,55 @@ impl<T, C> Project<T, C> {
         }
     }
 
+    /// The path a Ratchet baseline keys a report by ([`baseline_key`]): project-relative, for
+    /// the reports of the files that do not parse or decode too ([`FileError::diagnostic`]).
+    pub fn baseline_key(&self) -> impl Fn(&Path) -> String + '_ {
+        let files = baseline_key(&self.files);
+        let unparsed: FxHashMap<&Path, String> = (self.errors.iter())
+            .map(|e| (e.path.as_path(), rel_posix(&e.path, &self.env.root)))
+            .collect();
+        move |p: &Path| unparsed.get(p).cloned().unwrap_or_else(|| files(p))
+    }
+
+    /// What the run covers ([`RunScope`]).
+    pub fn scope(&self) -> RunScope<'_> {
+        let files = (self.files.iter()).map(|f| (f.rel.as_str(), f.module_name.as_str()));
+        RunScope::new(&self.env.root, &self.paths, files)
+    }
+}
+
+/// What a run covers: the project root, the paths the run was given, and the analyzed files as
+/// project-relative path and module. It decides which baseline entries and summary snapshot
+/// records the run alone judges, for `heki check` ([`Project::scope`]) and a watch alike.
+pub struct RunScope<'a> {
+    root: &'a Path,
+    paths: &'a [PathBuf],
+    files: Vec<(&'a str, &'a str)>,
+}
+
+impl<'a> RunScope<'a> {
+    pub fn new(
+        root: &'a Path,
+        paths: &'a [PathBuf],
+        files: impl IntoIterator<Item = (&'a str, &'a str)>,
+    ) -> Self {
+        Self {
+            root,
+            paths,
+            files: files.into_iter().collect(),
+        }
+    }
+
+    /// The project-relative paths of the analyzed files, the files a run checked.
+    pub fn checked(&self) -> FxHashSet<&'a str> {
+        self.files.iter().map(|(rel, _)| *rel).collect()
+    }
+
     /// Whether the file at a project-relative path (one that exists or not) is in what the
     /// paths of the run cover: below one of its directories, or one of its files. A run over
     /// part of the project says nothing about the other files.
-    pub fn covered(&self) -> impl Fn(&str) -> bool + '_ {
-        let root = self.env.root.as_path();
+    pub fn covered(&self) -> impl Fn(&str) -> bool + 'a {
+        let root = self.root;
         let mut whole = false;
         // A file outside the root is keyed by the path as the run was given it ([`rel_posix`]):
         // each walked path takes the form of the keys of the files below it.
@@ -1726,30 +1770,23 @@ impl<T, C> Project<T, C> {
         }
     }
 
-    /// The path a Ratchet baseline keys a report by ([`baseline_key`]): project-relative, for
-    /// the reports of the files that do not parse or decode too ([`FileError::diagnostic`]).
-    pub fn baseline_key(&self) -> impl Fn(&Path) -> String + '_ {
-        let files = baseline_key(&self.files);
-        let unparsed: FxHashMap<&Path, String> = (self.errors.iter())
-            .map(|e| (e.path.as_path(), rel_posix(&e.path, &self.env.root)))
-            .collect();
-        move |p: &Path| unparsed.get(p).cloned().unwrap_or_else(|| files(p))
-    }
-
     /// The analyzed files a baseline entry or report is about: the file of a key, and for a
     /// group key, which is of no one file, the files of the modules its target lists. Also
     /// whether every module of the group is one of them: one that is not is deleted, or left
     /// out of a run over part of the project.
-    pub fn entry_files<'a>(&'a self, key: &'a BaselineKey) -> (Vec<&'a str>, bool) {
+    pub fn entry_files<'k>(&self, key: &'k BaselineKey) -> (Vec<&'k str>, bool)
+    where
+        'a: 'k,
+    {
         if !key.is_group() {
             return (vec![key.path.as_str()], true);
         }
         let members = key.members();
         let listed: Vec<_> = (self.files.iter())
-            .filter(|f| members.contains(f.module_name.as_str()))
+            .filter(|(_, module)| members.contains(module))
             .collect();
-        let found: FxHashSet<&str> = listed.iter().map(|f| f.module_name.as_str()).collect();
-        let files = listed.into_iter().map(|f| f.rel.as_str()).collect();
+        let found: FxHashSet<&str> = listed.iter().map(|(_, module)| *module).collect();
+        let files = listed.into_iter().map(|(rel, _)| *rel).collect();
         (files, found.len() == members.len())
     }
 
@@ -1757,15 +1794,12 @@ impl<T, C> Project<T, C> {
     /// summary snapshot record): the run covers every analyzed file of `module`, and there is
     /// one. A module that is no analyzed file is deleted, or left out of a run over part of the
     /// project: only a run over the whole project decides it.
-    pub fn covers_module(&self) -> impl Fn(&str) -> bool + '_ {
+    pub fn covers_module(&self) -> impl Fn(&str) -> bool + 'a {
         let covered = self.covered();
         let whole = covered("");
         let mut files_of: FxHashMap<&str, Vec<&str>> = FxHashMap::default();
-        for f in &self.files {
-            files_of
-                .entry(f.module_name.as_str())
-                .or_default()
-                .push(f.rel.as_str());
+        for &(rel, module) in &self.files {
+            files_of.entry(module).or_default().push(rel);
         }
         move |module| {
             let files = files_of.get(module).map_or(&[][..], Vec::as_slice);
@@ -1775,7 +1809,7 @@ impl<T, C> Project<T, C> {
 
     /// Whether the run covers every file of the entry `key`: it alone decides the entry. A
     /// group, which is of no one file, is decided module by module ([`Self::covers_module`]).
-    pub fn covers_entry(&self) -> impl Fn(&BaselineKey) -> bool + '_ {
+    pub fn covers_entry(&self) -> impl Fn(&BaselineKey) -> bool + 'a {
         let covered = self.covered();
         let covers_module = self.covers_module();
         move |key| {

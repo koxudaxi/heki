@@ -446,6 +446,10 @@ pub struct Workspace {
     snapshot: Option<SummarySnapshot>,
     /// The Ratchet baseline the diagnostics are compared with, and its file.
     baseline: Option<(PathBuf, RatchetBaseline)>,
+    /// Set when the caller compares every report of the project with the baseline
+    /// ([`Self::compare_baseline_by_project`]): the heuristic reports the latest check of each
+    /// file withheld, which still match their entries.
+    baseline_withheld: Option<FxHashMap<PathBuf, Vec<Diagnostic>>>,
     /// The directories discovery walks (`ProjectOptions::paths`).
     walked: Vec<PathBuf>,
     exclude: ExcludeSet,
@@ -989,6 +993,7 @@ impl Workspace {
                 example_owners,
                 example_reports: FxHashSet::default(),
                 withheld: FxHashMap::default(),
+                baseline_withheld: None,
                 check_reads: CheckReads::default(),
                 patching_builtins,
                 stale_writes,
@@ -1099,6 +1104,7 @@ impl Workspace {
             example_owners,
             example_reports: FxHashSet::default(),
             withheld: FxHashMap::default(),
+            baseline_withheld: None,
             check_reads: CheckReads::default(),
             patching_builtins,
             stale_writes: tables.stale_writes,
@@ -1357,6 +1363,58 @@ impl Workspace {
         self.files.keys()
     }
 
+    /// Compare every report of the project with the Ratchet baseline, as `heki check` does,
+    /// instead of each file's reports with its entries: the checks from now on give their reports
+    /// as found, and the workspace keeps the reports they withhold ([`Self::withheld_reports`]).
+    pub fn compare_baseline_by_project(&mut self) {
+        self.baseline_withheld = Some(FxHashMap::default());
+    }
+
+    /// The Ratchet baseline each file's reports are compared with: none when the caller compares
+    /// the whole project ([`Self::compare_baseline_by_project`]).
+    fn file_baseline(&self) -> Option<&RatchetBaseline> {
+        (self.baseline.as_ref())
+            .filter(|_| self.baseline_withheld.is_none())
+            .map(|(_, baseline)| baseline)
+    }
+
+    /// The Ratchet baseline and its file.
+    pub fn baseline(&self) -> Option<(&Path, &RatchetBaseline)> {
+        (self.baseline.as_ref()).map(|(path, baseline)| (path.as_path(), baseline))
+    }
+
+    /// The heuristic reports the latest checks of the files withheld, kept while the caller
+    /// compares the whole project with the baseline ([`Self::compare_baseline_by_project`]).
+    pub fn withheld_reports(&self) -> impl Iterator<Item = &Diagnostic> {
+        (self.baseline_withheld.iter()).flat_map(|kept| kept.values().flatten())
+    }
+
+    /// The rules the checks run, and the settings that judge their reports.
+    pub fn rules_run(&self) -> RulesRun<'_> {
+        RulesRun {
+            selection: &self.selection,
+            snapshot: self.snapshot.is_some(),
+            lint: &self.env.cfg.lint,
+        }
+    }
+
+    /// The paths discovery walks.
+    pub fn walked(&self) -> &[PathBuf] {
+        &self.walked
+    }
+
+    /// Each file of the workspace with the module it defines, and whether it was read and
+    /// parsed.
+    pub fn modules(&self) -> impl Iterator<Item = (&Path, &str, bool)> {
+        (self.files.iter()).map(|(path, meta)| {
+            (
+                path.as_path(),
+                meta.module_name.as_str(),
+                meta.text_digest.is_some(),
+            )
+        })
+    }
+
     /// The Ratchet baseline file the diagnostics are compared with: a change of it changes them
     /// all.
     pub fn baseline_path(&self) -> Option<&Path> {
@@ -1416,12 +1474,7 @@ impl Workspace {
                 &self.selection,
                 &extras,
             )?;
-            let run = RulesRun {
-                selection: &self.selection,
-                snapshot: self.snapshot.is_some(),
-                lint: &self.env.cfg.lint,
-            };
-            retain_unsuppressed(&mut diags, [parsed], &run);
+            retain_unsuppressed(&mut diags, [parsed], &self.rules_run());
             Ok(diags)
         });
         let (mut diags, failure) = match checked {
@@ -1443,7 +1496,7 @@ impl Workspace {
             .map(|r| r.path.clone())
             .collect();
         // Baseline keys name the file, so the counts of one file are the counts of its keys.
-        if let Some((_, baseline)) = &self.baseline {
+        if let Some(baseline) = self.file_baseline() {
             baseline.keep_file_regressions(&mut diags, &|_| parsed.rel.clone());
         }
         Checked {
@@ -1485,6 +1538,13 @@ impl Workspace {
         } else {
             self.withheld
                 .insert(path.to_path_buf(), FoldedCount::of(&withheld));
+        }
+        if let Some(kept) = &mut self.baseline_withheld {
+            if withheld.is_empty() {
+                kept.remove(path);
+            } else {
+                kept.insert(path.to_path_buf(), withheld.clone());
+            }
         }
         self.shown.insert(path.to_path_buf(), shown);
         self.check_reads.insert(path.to_path_buf(), reads);
@@ -1612,7 +1672,7 @@ impl Workspace {
     /// be read.
     pub fn file_report(&self, error: &FileError) -> Vec<Diagnostic> {
         let mut diags: Vec<Diagnostic> = error.diagnostic().into_iter().collect();
-        if let Some((_, baseline)) = &self.baseline {
+        if let Some(baseline) = self.file_baseline() {
             let rel = rel_posix(&error.path, &self.env.root);
             baseline.keep_file_regressions(&mut diags, &|_| rel.clone());
         }
@@ -2592,6 +2652,9 @@ impl Workspace {
         self.chain_reports.remove(path);
         self.example_reports.remove(path);
         self.withheld.remove(path);
+        if let Some(kept) = &mut self.baseline_withheld {
+            kept.remove(path);
+        }
         self.check_reads.remove(path);
         self.check_failures.remove(path);
         self.unknown_reads.remove(path);
