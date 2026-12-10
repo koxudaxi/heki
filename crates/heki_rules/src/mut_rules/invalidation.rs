@@ -258,8 +258,8 @@ fn reported_names(contract: &str, target: &str, class: &str, attr: &str) -> (Str
 /// distant caller). The walk goes breadth first over the written object as each function sees
 /// it (where it comes from, and the parameters it may be), like `MUT201`'s allowed-context walk:
 /// a function without project callers ends a path unannounced, and paths that only cycle
-/// announce nothing. Once every path is announced, the entries that make the exempt callers
-/// the paths end in exempt writers are marked.
+/// announce nothing. Once every path is announced, the entries are marked that make an exempt
+/// writer of each exempt caller a path ends in unannounced.
 fn announced_by_callers<'i>(
     cx: &CheckContext<'i>,
     (sites, covers): (&SitesByCaller<'i>, &CoveredAfter<'i>),
@@ -287,11 +287,12 @@ fn announced_by_callers<'i>(
         let mut callers: Vec<&FuncKey> = callers.iter().collect();
         callers.sort();
         for caller in callers {
-            if exempt.exempts_writer(cx, caller) {
-                exempt_callers.push(caller);
-                announced = true;
-                continue;
-            }
+            let exempt_caller = exempt.exempts_writer(cx, caller);
+            // An exempt caller ends its paths. Its exemption allowed the write only where one
+            // of its calls leaves the write unannounced, or where none runs the body: a call it
+            // announces, or that builds the object, needed no exemption.
+            let mut calls_announce = true;
+            let mut runs = false;
             for (path, site) in sites.get(caller).into_iter().flatten() {
                 // The callee's body runs here: a coroutine where it is awaited or driven, a
                 // generator where it is iterated.
@@ -303,6 +304,7 @@ fn announced_by_callers<'i>(
                     .iter()
                     .filter(|bc| bc.callee == callee)
                 {
+                    runs = true;
                     // The caller builds the written object (its own initialization, or one it
                     // constructs, copies, or gets from a call): nothing to announce on this path.
                     let caller_reach = reach_across(reach, bc);
@@ -314,9 +316,17 @@ fn announced_by_callers<'i>(
                         .is_some_and(|f| covers.after(path, &f, bit) & bit != 0);
                     if builds || covered {
                         announced = true;
+                    } else if exempt_caller {
+                        calls_announce = false;
                     } else if visited.insert((caller.clone(), caller_reach, caller_obj)) {
                         queue.push_back((caller.clone(), caller_reach, caller_obj));
                     }
+                }
+            }
+            if exempt_caller {
+                announced = true;
+                if !(calls_announce && runs) {
+                    exempt_callers.push(caller);
                 }
             }
         }

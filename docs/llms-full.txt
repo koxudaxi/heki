@@ -6456,7 +6456,8 @@ unseen. `unused-allowances` on a `write-owners`, `read-owners`, `call-owners`,
 (`allowed-writers`, `allowed-readers`, `allowed-callers`, `exempt-methods`, `allowed-protocols`,
 `exempt-decorators`, `allowed-imports`, `exempt-importers`, `ignored-imports`, `exempt-writers`,
 `allowed-callees`, `allow-writes`, `allow-reads`) that allowed no access the contract would
-report without them:
+report without them, and for an `ignored-imports` pair that also stopped no step of a `reach`
+walk:
 
 ```toml
 [[tool.heki.write-owners]]
@@ -6492,8 +6493,9 @@ error: `allowed-writers` entry `app.old.migrate` of write-owners `config-writes`
   not mark them: an entry is used when its probe finds something to report or runs out of its
   own budget, and an entry that matched nothing is still reported.
 - An `exempt-writers` entry allowed a write that a function it names leaves unannounced on some
-  path, or the call of an exempt writer that announces a write for a function it calls. A
-  private helper counts whether or not its callers announce the change.
+  path: its own, or that of a function it calls where the call leaves the write unannounced. A
+  call followed by an invalidator on every path, or on an object the exempt writer builds,
+  needed no entry. A private helper counts whether or not its callers announce the change.
 - An `effect-boundaries` entry allowed an effect the boundary would report with its allowing
   keys empty: an `allow-writes` or `allow-reads` entry, a reached write or read of the universe
   or the targets it names (also on an object of unknown class, with `unresolved = "report"`).

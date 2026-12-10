@@ -570,7 +570,79 @@ fn invalidation_judges_its_exempt_writers() {
     );
     assert_eq!(code, 0, "{stderr}");
     assert!(!stdout.contains("MUT208"), "{stdout}");
+
+    // An exempt caller of a public writer allowed the write only where its call leaves it
+    // unannounced: not where an invalidator follows the call on every path, also of a caller
+    // further up, or where it builds the object.
+    p.write(
+        "pyproject.toml",
+        "[project]\nname = \"t\"\n\n[tool.heki.lint]\nselect = [\"MUT208\"]\n\n\
+         [[tool.heki.invalidation]]\nname = \"index\"\ntargets = [\"pkg.model.Model.items\"]\n\
+         invalidators = [\"pkg.model:Store.changed\"]\n\
+         exempt-writers = [\"pkg.ops:bulk_load\", \"pkg.ops:migrate\", \"pkg.bulk:builds\", \"pkg.bulk:announces\", \"pkg.bulk:announces_one\", \"pkg.bulk:deep\"]\n\
+         exempt-decorators = [{ name = \"pytest.mark.allow_write\" }]\n\
+         unused-allowances = \"warning\"\n",
+    )
+    .write("pkg/bulk.py", BULK);
+    let (code, stdout, stderr) = p.heki(&["check"]);
+    assert_eq!(
+        unused(&stderr),
+        [
+            "warning: `exempt-writers` entry `pkg.bulk:builds` of invalidation `index` allowed no access",
+            "warning: `exempt-writers` entry `pkg.bulk:announces` of invalidation `index` allowed no access",
+            "warning: `exempt-writers` entry `pkg.bulk:deep` of invalidation `index` allowed no access",
+            "warning: `exempt-decorators` entry `pytest.mark.allow_write` of invalidation `index` (contract at pyproject.toml:7) allowed no access in the analyzed files",
+        ],
+        "{stderr}"
+    );
+    assert_eq!(code, 0, "{stderr}");
+    assert!(!stdout.contains("MUT208"), "{stdout}");
 }
+
+/// Exempt callers of the public writer `save`: `builds` builds the object, `announces`,
+/// `deep` (through `middle`) and the decorated test announce after the call, and
+/// `announces_one` leaves its second call unannounced.
+const BULK: &str = "\
+import pytest
+
+from pkg.model import Model, Store
+
+
+def save(m: Model) -> None:
+    m.items = [4]
+
+
+def builds() -> Model:
+    m = Model()
+    save(m)
+    return m
+
+
+def announces(m: Model, s: Store) -> None:
+    save(m)
+    s.changed()
+
+
+def announces_one(m: Model, s: Store) -> None:
+    save(m)
+    s.changed()
+    save(m)
+
+
+def middle(m: Model) -> None:
+    save(m)
+
+
+def deep(m: Model, s: Store) -> None:
+    middle(m)
+    s.changed()
+
+
+@pytest.mark.allow_write(\"bulk\")
+def test_announces(m: Model, s: Store) -> None:
+    save(m)
+    s.changed()
+";
 
 /// A function table in `invalidators` names the announcing method, and one in `exempt-writers` is
 /// an entry as well: a table whose functions allowed something is not reported, one whose
