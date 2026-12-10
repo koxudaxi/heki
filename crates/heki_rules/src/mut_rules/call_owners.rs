@@ -8,11 +8,11 @@
 
 use super::{
     ANY_RECEIVER, AccessGroups, Allowance, AllowanceKeys, CallTargetText, ContractClasses,
-    DelegatedReport, FunctionMatcher, InsideAllowed, MemberPattern, MergedReports, Named,
-    Overrides, References, Sites, UnresolvedMode, allows_own_receiver, attribution, binds_receiver,
-    counts_references, decorated_for, delegated_reports, escaping_for, implemented_within,
-    matched_name, named_protocols, owner_unresolved, placed_functions, project_classes,
-    targets_call_each_other,
+    DelegatedReport, Delegations, FunctionMatcher, InsideAllowed, MemberPattern, MergedReports,
+    Named, Overrides, References, Sites, UnresolvedMode, allows_own_receiver, attribution,
+    binds_receiver, counts_references, decorated_for, delegated_reports, escaping_for,
+    implemented_within, matched_name, named_protocols, owner_unresolved, placed_functions,
+    project_classes, targets_call_each_other,
 };
 use crate::allowance_uses::AllowanceUses;
 use crate::allowance_uses::par;
@@ -1264,6 +1264,8 @@ pub(crate) fn mut204<'c>(
         return Ok(());
     }
     let sites = cx.sites_by_caller();
+    // Asked once per run, as `mut203` does.
+    let delegations = Delegations::default();
     let references = if rules.iter().any(|r| r.references != References::Ignored) {
         cx.reference_sites_by_caller()
     } else {
@@ -1310,7 +1312,7 @@ pub(crate) fn mut204<'c>(
                     let walk = || {
                         delegated_reports(
                             cx,
-                            &sites,
+                            (&sites, &delegations),
                             (&allowance, &family),
                             (owner, obj, looked_up),
                             inside,
@@ -1381,7 +1383,13 @@ pub(crate) fn mut204<'c>(
                 let allowance = rule.allowance_for(&[t]);
                 let owner = cx.index.owner_at(key, a.span);
                 let walk = || {
-                    delegated_reports(cx, &sites, (&allowance, &no_family), (owner, 0, 0), inside)
+                    delegated_reports(
+                        cx,
+                        (&sites, &delegations),
+                        (&allowance, &no_family),
+                        (owner, 0, 0),
+                        inside,
+                    )
                 };
                 let add = |reports: &mut MergedReports<'c, usize>, r: &DelegatedReport, sites| {
                     add_call_report(cx, reports, rule, &call, r, sites);
@@ -1413,7 +1421,7 @@ pub(crate) fn mut204<'c>(
                     let walk = || {
                         delegated_reports(
                             cx,
-                            &sites,
+                            (&sites, &delegations),
                             (&allowance, &no_family),
                             (owner, 0, 0),
                             inside,
