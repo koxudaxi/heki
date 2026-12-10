@@ -701,10 +701,11 @@ MADE = make()
 }
 
 /// A decorator called on a module global that holds an instance of a library class is the
-/// class's method: `@app.command()` after `app = typer.Typer()` reads the annotations of the
-/// function as the catalog row of `typer.Typer.command` says, as does a route of a `FastAPI`
-/// object. A method of a class the project defines is no library decorator, and neither is a
-/// method of an object the module does not hold in a global.
+/// class's method: a route of a `FastAPI` object reads the annotations of the function as the
+/// decorator runs, while `@app.command()` after `app = typer.Typer()` only registers the
+/// function, as the catalog row of `typer.Typer.command` says (`when = "call"`). A method of a
+/// class the project defines is no library decorator, and neither is a method of an object the
+/// module does not hold in a global.
 #[test]
 fn decorators_called_on_a_global_instance_are_methods_of_its_class() {
     let p = Project::new("imports_lazy_global_instance_decorators");
@@ -754,7 +755,7 @@ def local():
     assert_eq!(
         sites(&report, "cli")[2..],
         strings(&[
-            "3 import open always -> mod_a",
+            "3 import lazy always -> mod_a",
             "4 import open always -> mod_b",
             "5 import lazy always -> mod_c",
             "6 import lazy always -> mod_d",

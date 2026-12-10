@@ -344,6 +344,22 @@ fn each_premise_keeps_a_parameter_or_leaves_it_out() {
     );
 }
 
+/// A parameter whose annotation a library reads at run time is left out, whether the library
+/// reads it as the decorator runs (a `FastAPI` route) or when the application runs (a `Typer`
+/// command): a function no decorator reads stays a suggestion.
+#[test]
+fn annotations_a_library_reads_later_leave_the_parameter_out() {
+    let p = Project::new("recommend_types_read_later");
+    p.write("pyproject.toml", "[project]\nname = \"t\"\n")
+        .write(
+            "cli.py",
+            "import typer\nfrom fastapi import FastAPI\n\napp = typer.Typer()\nweb = FastAPI()\n\n\n@app.command()\ndef command(rows: list[int]) -> bool:\n    return 1 in rows\n\n\n@web.get(\"/\")\ndef route(rows: list[int]) -> bool:\n    return 1 in rows\n\n\ndef plain(rows: list[int]) -> bool:\n    return 1 in rows\n",
+        );
+    let (report, _) = recommend(&p, &["--all"]);
+    let found = groups(&report);
+    assert_eq!(found.keys().collect::<Vec<_>>(), ["cli:plain:rows"]);
+}
+
 #[test]
 fn the_trial_withholds_a_group_whose_edit_changes_what_heki_knows() {
     let p = project("recommend_types_trial");

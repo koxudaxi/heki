@@ -731,7 +731,8 @@ fn function_readers<'m>(
         .iter()
         .filter_map(|d| decorator_symbol(cx, f, d, &functions));
     let symbols = symbols
-        .filter(|s| cx.kb.decorator_reads_annotations(s) == Some(AnnotationsRead::Functions));
+        .filter(|s| cx.kb.decorator_reads_annotations(s) == Some(AnnotationsRead::Functions))
+        .filter(|s| !cx.kb.decorator_reads_at_call(s));
     symbols
         .map(|s| match cx.kb.annotation_strings(&s) {
             Some(strings) => Reader::AsDefined(Some(strings)),
