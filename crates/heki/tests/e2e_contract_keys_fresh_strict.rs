@@ -6044,3 +6044,37 @@ fn a_universe_scopes_the_writes_of_unlisted_attributes() {
         "`untyped` writes `alias` (by attribute), an attribute no target names, on an object of unknown class outside the write owners of `fields`: heki cannot tell whether it writes `pkg.model.Sub.alias`"
     );
 }
+
+/// Inside `__new__`, what `super().__new__(cls, ...)`, `object.__new__(cls)` and a library
+/// type's `Base.__new__(cls, ...)` give is an instance of the class: a write on it is the
+/// class's own, judged as a write of that class, not one on an object of unknown class. A write
+/// on an untyped parameter stays unresolved.
+#[test]
+fn a_write_on_what_new_allocates_is_one_of_the_class() {
+    let p = Project::new("new_allocation");
+    p.write(
+        "pyproject.toml",
+        "[project]\nname = \"t\"\n\n[tool.heki.lint]\nselect = [\"MUT201\", \"MUT205\"]\n\n\
+         [[tool.heki.write-owners]]\nname = \"codes\"\n\
+         universe = [\"pkg.model.Code\", \"pkg.model.Plain\"]\n\
+         targets = [\"pkg.model.Code.text\"]\nallowed-writers = [\"pkg.store.*\"]\n\
+         unlisted-attributes = \"inventory\"\nunresolved = \"report\"\n",
+    )
+    .write("pkg/__init__.py", "")
+    .write(
+        "pkg/model.py",
+        "class Code(str):\n    def __new__(cls, text: str) -> \"Code\":\n        obj = super().__new__(cls, text)\n        obj.text = text\n        return obj\n\n\n\
+         class Plain:\n    def __new__(cls) -> \"Plain\":\n        obj = object.__new__(cls)\n        obj.mark = 1\n        return obj\n\n\n\
+         class Pair(tuple):\n    def __new__(cls, items: tuple) -> \"Pair\":\n        made = tuple.__new__(cls, items)\n        made.mark = 2\n        return made\n\n\n\
+         def link(child, node) -> None:\n    child.parent = node\n",
+    );
+    let m = "pkg/model.py";
+    assert_eq!(
+        found(&diagnostics(&p, &[])),
+        vec![
+            d(m, 4, "MUT201", "Code.__new__", "pkg.model.Code.text"),
+            d(m, 11, "MUT201", "Plain.__new__", "Plain.mark"),
+            d(m, 23, "MUT205", "link", "parent"),
+        ]
+    );
+}

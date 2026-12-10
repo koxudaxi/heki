@@ -31,7 +31,7 @@
 use crate::invokes;
 use crate::ownership::CASTS;
 use crate::partial::Partial;
-use crate::resolver::stores::Read;
+use crate::resolver::stores::{CLASS_FIRST_METHODS, Read};
 use crate::resolver::{
     self, BoundArg, CalledThrough, Callee, CopyMade, FieldHeld, InstReach, LocalNames, LookupOn,
     ProjectDecls, TypeCtx, TypePredicate, Val,
@@ -2167,7 +2167,10 @@ impl<'e, 'a> Engine<'e, 'a> {
     fn seed_params(&mut self) {
         let (cx, f) = (self.cx, self.f);
         let is_static = f.has_decorator(&["staticmethod"]);
-        let is_classmethod = f.has_decorator(&["classmethod"]);
+        // Python hands `__new__` and the implicit class methods the class object first, as it
+        // does a decorated class method.
+        let is_classmethod =
+            f.has_decorator(&["classmethod"]) || CLASS_FIRST_METHODS.contains(&f.name.as_str());
         for (i, p) in f.params.iter().enumerate() {
             // A registration context types the parameter it binds the registering object to as
             // that object's class, whatever the annotation says. It binds a named parameter
@@ -4192,17 +4195,29 @@ impl<'e, 'a> Engine<'e, 'a> {
         let r = self.need(recv)?;
         let followed = self.followed(r, method);
         let r = followed.as_ref().or(r);
-        if let Some(member) = self.module_member(r, method) {
-            return self.call_named(&member, CalledThrough::Name, call);
-        }
-        // `Model.__new__(Model)`, `super().__new__(cls)`: what `object.__new__` allocates.
         if method == "__new__"
             && let Some(Ty::Ref(class) | Ty::Class(class) | Ty::Super(class)) = r
-            && cx
-                .project
-                .new_is_object_new(class, matches!(r, Some(Ty::Super(_))), cx.kb)
         {
-            return self.call_named("builtins.object.__new__", CalledThrough::Name, call);
+            let skip_self = matches!(r, Some(Ty::Super(_)));
+            // `Model.__new__(Model)`, `super().__new__(cls)`: what `object.__new__` allocates.
+            if cx.project.new_is_object_new(class, skip_self, cx.kb) {
+                return self.call_named("builtins.object.__new__", CalledThrough::Name, call);
+            }
+            // `super().__new__(cls, text)` of a `str` subclass: the `__new__` of a library type
+            // allocates an instance of the class it is passed, as `object.__new__` does. A
+            // project `__new__` returns what it declares.
+            if cx
+                .project
+                .mro_definition(class, "__new__", skip_self)
+                .is_none()
+                && let Some(&first) = call.args.first()
+                && let Some(made) = self.library_allocation(first)?
+            {
+                return Ok(Some(made));
+            }
+        }
+        if let Some(member) = self.module_member(r, method) {
+            return self.call_named(&member, CalledThrough::Name, call);
         }
         if let Some(o) = r.and_then(Ty::obj)
             && let Some(item) = self
@@ -4212,6 +4227,20 @@ impl<'e, 'a> Engine<'e, 'a> {
             return item_ty(item);
         }
         Ok(r.and_then(|recv| self.member_call(recv, method, call)))
+    }
+
+    /// The instance a library type's `__new__` allocates when the call passes it a project
+    /// class object first. A class past the project's keeps today's answer: its `__new__` may
+    /// return what its stub says.
+    fn library_allocation(&self, first: VarId) -> Step {
+        let cls = self.need(first)?;
+        let made = match cls.map(Ty::through_open) {
+            Some(Ty::Ref(class) | Ty::Class(class)) if self.cx.project.is_project_class(class) => {
+                Ty::inst(class.as_str())
+            }
+            _ => return Ok(None),
+        };
+        Ok(Self::opened_by(cls, Some(made)))
     }
 
     /// What calling `method` on `o`, a holder whose value its type argument names

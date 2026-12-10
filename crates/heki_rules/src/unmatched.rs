@@ -1342,6 +1342,30 @@ fn unmatched_names<'a>(
     Ok(out)
 }
 
+/// The alternatives of the brace groups of an `attributes` glob that name no member the table
+/// selects, as written (their first form). Each alternative names members by itself, as a
+/// scope's alternatives do ([`unmatched_names`]): one naming none is a misspelt name the others
+/// hide.
+fn lacking_alternatives(
+    glob: Option<&str>,
+    writes: &[(&ContractTarget, &str, &str, Option<&str>)],
+) -> Vec<String> {
+    let Some(listed) = glob.and_then(heki_env::glob::alternatives) else {
+        return Vec::new();
+    };
+    if listed.len() < 2 {
+        return Vec::new();
+    }
+    let names_some = |form: &String| {
+        heki_env::glob::AnyGlob::new(form)
+            .is_ok_and(|glob| writes.iter().any(|&(_, _, name, _)| glob.is_match(name)))
+    };
+    (listed.into_iter())
+        .filter(|forms| !forms.iter().any(names_some))
+        .map(|mut forms| forms.swap_remove(0))
+        .collect()
+}
+
 /// Why the selector table `table` of the list of classes `context` selects nothing, or one of
 /// its `exclude` entries removes nothing.
 fn unmatched_classes(
@@ -1518,6 +1542,17 @@ fn unmatched_attributes<'a>(
     }
     if named_at_run_time {
         return Ok(Vec::new());
+    }
+    let lacking = lacking_alternatives(table.attributes_glob(), &writes);
+    if !lacking.is_empty() {
+        let (alternatives, them) = match lacking.len() {
+            1 => ("alternative", "it names"),
+            _ => ("alternatives", "they name"),
+        };
+        let quoted = listed(&lacking, |a| format!("`{a}`"));
+        return Ok(found(format!(
+            "names no attribute through the `attributes` {alternatives} {quoted}: no member of the classes it selects is one {them}"
+        )));
     }
     // Each target holds the table's `exclude` entries, in order.
     for (j, written) in table.exclude.iter().enumerate() {
