@@ -841,7 +841,7 @@ struct RemovedRecord {
     /// the name.
     name: Option<&'static str>,
     /// What became of it.
-    how: Removed,
+    how: Fate,
     /// The code of the rule that has its reports now, or none when no rule has them.
     now: Option<&'static str>,
     /// What became of it, as `heki check` says when a configuration names it.
@@ -851,7 +851,7 @@ struct RemovedRecord {
 /// What became of a rule code heki no longer has.
 #[derive(serde::Serialize, schemars::JsonSchema)]
 #[serde(rename_all = "lowercase")]
-enum Removed {
+enum Fate {
     /// The rule has another code now: write that code instead.
     Renamed,
     /// Its reports are the heuristic reports of another rule: write that rule's code instead.
@@ -867,9 +867,9 @@ impl RemovedRecord {
             code: r.code,
             name: r.slug,
             how: match r.fate {
-                Removal::Renamed(_) => Removed::Renamed,
-                Removal::Folded(_) => Removed::Folded,
-                Removal::Removed(_) => Removed::Removed,
+                Removal::Renamed(_) => Fate::Renamed,
+                Removal::Folded(_) => Fate::Folded,
+                Removal::Removed(_) => Fate::Removed,
             },
             now: r.now(),
             note: r.note(),

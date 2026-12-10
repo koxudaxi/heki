@@ -202,6 +202,26 @@
         }
       ]
     },
+    "Fate": {
+      "description": "What became of a rule code heki no longer has.",
+      "oneOf": [
+        {
+          "const": "renamed",
+          "description": "The rule has another code now: write that code instead.",
+          "type": "string"
+        },
+        {
+          "const": "folded",
+          "description": "Its reports are the heuristic reports of another rule: write that rule's code instead.",
+          "type": "string"
+        },
+        {
+          "const": "removed",
+          "description": "No rule has its reports: the code can be dropped.",
+          "type": "string"
+        }
+      ]
+    },
     "Harm": {
       "additionalProperties": false,
       "description": "The right reports of a run by class (docs/precision.md): confirmed, plausible, and benign, and\nthose the run left without a class.",
@@ -353,26 +373,6 @@
       ],
       "type": "object"
     },
-    "Removed": {
-      "description": "What became of a rule code heki no longer has.",
-      "oneOf": [
-        {
-          "const": "renamed",
-          "description": "The rule has another code now: write that code instead.",
-          "type": "string"
-        },
-        {
-          "const": "folded",
-          "description": "Its reports are the heuristic reports of another rule: write that rule's code instead.",
-          "type": "string"
-        },
-        {
-          "const": "removed",
-          "description": "No rule has its reports: the code can be dropped.",
-          "type": "string"
-        }
-      ]
-    },
     "RemovedRecord": {
       "additionalProperties": false,
       "description": "A rule code heki no longer has, as `heki rule --removed --output-format json` lists it and\nthe `replaces` of the rule that has its reports names it.",
@@ -382,7 +382,7 @@
           "type": "string"
         },
         "how": {
-          "$ref": "#/$defs/Removed",
+          "$ref": "#/$defs/Fate",
           "description": "What became of it."
         },
         "name": {
