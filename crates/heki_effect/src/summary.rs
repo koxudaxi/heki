@@ -12456,7 +12456,7 @@ impl<'a> Extractor<'a> {
             .chain(objects.into_iter().map(|(start, at)| (start, Some(at))))
             .collect();
         if !calls.is_empty() {
-            let placed: Vec<(Option<Position>, Option<&guarded::StateKey>)> = (starts.iter())
+            let placed: Vec<guarded::PlacedStart<'_>> = (starts.iter())
                 .map(|(s, at)| (*at, s.state.as_ref()))
                 .collect();
             let after = guarded::calls_after(self.shape, &calls, &placed);

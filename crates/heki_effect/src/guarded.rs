@@ -389,6 +389,10 @@ pub enum After {
 /// may come after a start.
 pub const ORDERED_EVENTS: usize = 64;
 
+/// A thread start [`calls_after`] orders: its instruction when heki places it, and
+/// [`ThreadStart::state`].
+pub type PlacedStart<'s> = (Option<(BlockId, usize)>, Option<&'s StateKey>);
+
 /// For each call of a function with project callees (`calls`: the index [`After::Calls`] names
 /// it by, and its instruction when heki places it), what can run before it ([`After`]): the
 /// other such calls and the thread starts (`starts`, each with [`ThreadStart::state`]) from
@@ -397,7 +401,7 @@ pub const ORDERED_EVENTS: usize = 64;
 pub fn calls_after(
     shape: &FnShape<'_>,
     calls: &[(u32, Option<(BlockId, usize)>)],
-    starts: &[(Option<(BlockId, usize)>, Option<&StateKey>)],
+    starts: &[PlacedStart<'_>],
 ) -> Vec<Option<After>> {
     if calls.len() + starts.len() > ORDERED_EVENTS {
         return vec![Some(After::Start); calls.len()];
