@@ -11,7 +11,9 @@
 //!   own facts come with it. A call whose argument decides such a test against the effect (a
 //!   constant, a value whose exact class the caller knows, the literal default of an omitted
 //!   parameter, a test the caller has already made on the same input) does not reach the
-//!   effect; an undecided test on a caller input becomes the caller's guard.
+//!   effect; an undecided test on a caller input becomes the caller's guard. An effect reached
+//!   in several branches under different tests keeps the tests of each (`EffectGuards::paths`):
+//!   a call reaches it unless it decides every branch against it.
 //! - **Lazy initialization**: an effect inside the branch that only an unset attribute leads to
 //!   (`if not self._sock:`, `if self._sock: return`), when every way out of the branch sets the
 //!   attribute, runs at most once per object. `EffectGuards::once_per` records where the objects
