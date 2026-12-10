@@ -18,7 +18,8 @@
 //! thousand lists each extending the next or of one list extending many deep chains, the walks over
 //! the import graph (`heki inspect --imports`), the import cycle groups a baseline matches, the ends of the handler bodies around imports, the `except*` groups of many sibling `try` statements, the
 //! tests of their arguments that helpers hand on to their callers, through a long chain of helpers,
-//! for many parameters, or from many implementations of one call, and the type expressions aliases
+//! for many parameters, or from many implementations of one call, the ways to one effect under
+//! different tests of a function's parameters, and the type expressions aliases
 //! and casts spell, the names a module `__getattr__` serves, and the parameters functions return
 //! through calls of each other, down a long chain, around a cycle, or across many modules, and
 //! the instance a model's `save` hands `super()` through the copies a loop carries, the calls
@@ -2446,6 +2447,39 @@ fn comparisons_with_literals_past_the_tracked_atoms_decide_nothing() {
         reported(check_linear(n, shape)),
         [(call, "EFF101 [heuristic]".to_owned())]
     );
+}
+
+/// A helper sleeping in many branches, each under a test of one of its parameters (`if p3 is
+/// not None: time.sleep(1)`), called with every parameter omitted: the guards keep the tests of
+/// each way to the sleep up to the bound of `EffectGuards::paths` (four), so the call rules all
+/// of them out and does not wait. Past the bound they fold into the tests every way needs, here
+/// none, and the call waits on a heuristic report. Each branch is one more occurrence joined
+/// once, so the cost grows with the branches.
+#[test]
+fn ways_to_one_effect_past_the_paths_bound_fold_into_their_common_tests() {
+    let source = |params: usize, branches: usize| {
+        let names: Vec<String> = (0..params).map(|i| format!("p{i}=None")).collect();
+        let mut text = format!("import time\n\n\ndef pause({}):\n", names.join(", "));
+        for i in 0..branches {
+            text += &format!("    if p{} is not None:\n        time.sleep(1)\n", i % params);
+        }
+        text + "\n\nasync def other():\n    pause()\n"
+    };
+    let shape = |params: usize, branches: usize| {
+        let p = Project::new(&format!("bounds_guarded_ways_{params}_{branches}"));
+        p.write("m.py", &source(params, branches));
+        p
+    };
+    let reported = |found: Vec<Value>| -> Vec<String> {
+        (found.iter())
+            .filter(|d| d["rule_code"] == "EFF101")
+            .map(|d| common::tiered_code(d).to_owned())
+            .collect()
+    };
+    assert_eq!(reported(check(&shape(4, 4))), Vec::<String>::new());
+    assert_eq!(reported(check(&shape(5, 5))), ["EFF101 [heuristic]"]);
+    let found = check_linear(800, |branches| shape(8, branches));
+    assert_eq!(reported(found), ["EFF101 [heuristic]"]);
 }
 
 /// A function returning the last of a long chain of conditional expressions, each choosing
