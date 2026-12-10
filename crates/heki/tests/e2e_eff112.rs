@@ -3154,7 +3154,8 @@ fn a_pick_handed_to_a_project_writer_is_reported() {
 /// the callers of one returning it (two calls deep, the order at one place and a parameter at
 /// another). An item read at another place than the order's is silent, and the order's item,
 /// the whole tuple, a pick from a list, a tuple returned as a list on another path, and text
-/// holding the set's letters are reported.
+/// holding the set's letters are reported. A call's result written whole through a writer and
+/// read item by item gives one report, by the shortest way to an output.
 const RECORDS: &str = r#"from pathlib import Path
 
 SYMBOLS = frozenset("abcdefgh")
@@ -3251,6 +3252,23 @@ def letters(used: str, other: set[str]) -> None:
     unused = list(SYMBOLS - set(used))
     axes = "".join(unused[:2])
     print(axes + "".join(sorted(other)))
+
+
+def ignore(names: list[str]) -> None:
+    return None
+
+
+def write(path: Path, value: object) -> None:
+    path.write_text(str(value))
+
+
+def both(used: str, path: Path) -> None:
+    names = names_list(used)
+    ignore(names)
+    write(path, names)
+    first, second = names
+    print(first)
+    print(second)
 "#;
 
 #[test]
@@ -3271,6 +3289,7 @@ fn tuple_items_keep_their_places() {
             d(r, 75, "show_mixed", "mixed->builtins.print"),
             d(r, 89, "show_names", "show_names->builtins.print"),
             d(r, 94, "letters", "letters->builtins.print"),
+            d(r, 108, "both", "names_list->builtins.print"),
         ]
     );
 }

@@ -557,7 +557,7 @@ pub(crate) fn local_facts(
         // An item read at a place of the result is a flow of its own: it holds the order only
         // when a callee returns it as a whole (a pick) or at that place of a tuple.
         let items: Vec<(VarId, u8)> = (flow.places().reads.get(&c.dst).into_iter().flatten())
-            .filter_map(|&(at, dst, _)| Some((dst, flow.result_item(at)?)))
+            .filter_map(|r| Some((r.dst, flow.result_item(r.obj, r.index, r.block)?)))
             .collect();
         let result = |item| OrderSource::Result {
             span: c.span,
@@ -749,9 +749,15 @@ struct Places {
     returned: FxHashSet<VarId>,
 }
 
-/// A read at a constant place: where it is, what it defines, and the place (negative from the
-/// end).
-type PlaceRead = ((BlockId, usize), VarId, i64);
+/// A read `dst = obj[index]` in `block` at the constant `place` (negative from the end).
+#[derive(Clone, Copy)]
+struct PlaceRead {
+    block: BlockId,
+    dst: VarId,
+    obj: VarId,
+    index: VarId,
+    place: i64,
+}
 
 /// The places (block, instruction) of the item reads `obj[index]` of a function, by the copy
 /// root of `obj` and `index`.
@@ -1039,7 +1045,7 @@ impl<'f, 'c> LocalFlow<'f, 'c> {
         self.places.get_or_init(|| {
             let mut places = Places::default();
             for bb in &self.f.blocks {
-                for (i, inst) in bb.insts.iter().enumerate() {
+                for inst in &bb.insts {
                     if let InstKind::SubscriptLoad {
                         dst,
                         obj,
@@ -1050,7 +1056,13 @@ impl<'f, 'c> LocalFlow<'f, 'c> {
                     } = &inst.kind
                         && let Some(place) = self.shape.int_const(*index)
                     {
-                        let read = ((bb.id, i), *dst, place);
+                        let read = PlaceRead {
+                            block: bb.id,
+                            dst: *dst,
+                            obj: *obj,
+                            index: *index,
+                            place,
+                        };
                         let root = self.shape.copy_root(*obj);
                         places.reads.entry(root).or_default().push(read);
                     }
@@ -1077,18 +1089,15 @@ impl<'f, 'c> LocalFlow<'f, 'c> {
         }
     }
 
-    /// The place at which the read at `at` takes an item of a project call's result, when it
-    /// is a pick from a value in order ([`Self::order_uses`]): it is a flow of its own, whose
-    /// item a callee returning a tuple may hold no order in.
-    fn result_item(&self, at: (BlockId, usize)) -> Option<u8> {
-        let InstKind::SubscriptLoad { obj, index, .. } = self.inst_at(at).kind else {
-            return None;
-        };
+    /// The place at which `obj[index]` in `block` takes an item of a project call's result,
+    /// when it is a pick from a value in order ([`Self::order_uses`]): it is a flow of its own,
+    /// whose item a callee returning a tuple may hold no order in.
+    fn result_item(&self, obj: VarId, index: VarId, block: BlockId) -> Option<u8> {
         let place = u8::try_from(self.shape.int_const(index)?).ok()?;
         (place < 64
             && self.results.contains(&self.shape.copy_root(obj))
             && !self.looked_up(obj, index)
-            && !self.bounded_to_one(obj, at.0)
+            && !self.bounded_to_one(obj, block)
             && !self.keyed_attribute_read(obj, index))
         .then_some(place)
     }
@@ -2178,7 +2187,7 @@ impl<'f, 'c> LocalFlow<'f, 'c> {
                 let at_place = !*is_slice && self.shape.int_const(*index).is_some();
                 if *obj == v
                     && (at_place && self.record(v).is_some()
-                        || !element && self.result_item(at).is_some())
+                        || !element && self.result_item(v, *index, at.0).is_some())
                 {
                     return;
                 }
@@ -2311,9 +2320,9 @@ impl<'f, 'c> LocalFlow<'f, 'c> {
             usize::try_from(place).is_ok_and(|p| elems.get(p) == Some(&v))
         };
         let places = self.places();
-        for &(_, dst, place) in places.reads.get(&display).into_iter().flatten() {
-            if at_v(place) {
-                out.push(Step::Same(dst));
+        for read in places.reads.get(&display).into_iter().flatten() {
+            if at_v(read.place) {
+                out.push(Step::Same(read.dst));
             }
         }
         if places.returned.contains(&display) {
