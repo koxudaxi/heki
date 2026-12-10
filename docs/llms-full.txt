@@ -2657,6 +2657,8 @@ Every `at` is `{"line": ..., "column": ...}` in the record's file, the column in
 
 - Each list holds the scope's own facts, those of `writes.attrs` with `via` aside. Join the
   records by `fqn` to follow a call: the record of the callee holds its own facts.
+- A stub beside its module (`m.pyi` next to `m.py`) has records of its own under the same `fqn`,
+  with the facts its own file states: leave out the `.pyi` paths before joining by `fqn`.
 - The facts are those the contracts judge, with every access a contract could name kept: a test
   over them is as heuristic as a contract (receivers whose class heki guesses included).
 - The records come out file by file, in the order `heki check` reads the files, and each file's
@@ -2679,7 +2681,8 @@ def facts():
     out = subprocess.run(
         ["heki", "inspect", "--project", "src"], check=True, capture_output=True, text=True
     ).stdout
-    return {r["fqn"]: r for r in map(json.loads, out.splitlines())}
+    records = map(json.loads, out.splitlines())
+    return {r["fqn"]: r for r in records if not r["path"].endswith(".pyi")}
 
 
 def test_only_the_store_writes_order_status():

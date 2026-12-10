@@ -2791,8 +2791,7 @@ fn transfer_typed_writes(
     // iterating a plain function's result runs (`rewrite`) runs nowhere in the function, so its
     // sites go to whoever iterates.
     for w in &facts.typed_field_writes {
-        let obj_params = bound_params(w.obj_params, bc);
-        let fresh = w.fresh || crate::initializes_own_self(caller, t, obj_params);
+        let (obj_params, fresh) = w.in_caller(caller, t, bc);
         if fresh == w.fresh && obj_params == w.obj_params {
             if !t.typed_field_writes.contains(w) {
                 t.typed_field_writes.insert(w.clone());

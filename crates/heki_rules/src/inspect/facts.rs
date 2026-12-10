@@ -161,7 +161,11 @@ pub fn file_facts(index: &ProjectIndex, unit: &ModuleUnit<'_>) -> Vec<ScopeFacts
             module: input.module_name.clone(),
             qualname: func_qualname(f).to_owned(),
         };
-        let (Some(summary), Some(local)) = (index.summary(&key), index.local_summary(&key)) else {
+        // The file's own summaries: a stub beside its module (`m.pyi` and `m.py`) defines the
+        // same names, and the index answers a name with the module's file.
+        let (Some(summary), Some(local)) =
+            (file.functions.get(&key), file.local_functions.get(&key))
+        else {
             continue;
         };
         // Definitions of one name (a property's setter, sibling lambdas, a `def` in each branch
@@ -255,7 +259,7 @@ impl<'s> Scope<'s> {
                 via: Vec::new(),
             })
             .collect();
-        let made_here: FxHashSet<(WriteOf<'_>, bool)> = own
+        let made_here: FxHashSet<WriteIn<'_>> = own
             .iter()
             .map(|s| {
                 (
@@ -264,14 +268,14 @@ impl<'s> Scope<'s> {
                 )
             })
             .collect();
-        let via = self.writes_via(sites);
+        let via = self.writes_via(summary, sites);
         // The facts differ in the objects written too, which are not shown.
-        let mut reached: BTreeSet<(WriteOf<'_>, bool)> = BTreeSet::new();
+        let mut reached: BTreeSet<WriteIn<'_>> = BTreeSet::new();
         for w in &summary.typed_field_writes {
-            let of = write_of(w);
+            let of = (write_of(w), w.fresh);
             let calls = via.get(&of).cloned().unwrap_or_default();
-            let own_only = calls.is_empty() && made_here.contains(&(of, w.fresh));
-            if own_only || !reached.insert((of, w.fresh)) {
+            let own_only = calls.is_empty() && made_here.contains(&of);
+            if own_only || !reached.insert(of) {
                 continue;
             }
             out.push(AttrWrite {
@@ -288,27 +292,36 @@ impl<'s> Scope<'s> {
         out
     }
 
-    /// By write, the scope's calls whose functions make or reach it: the sites where a callee's
-    /// body runs in the scope's ([`ProjectIndex::delivery`]), a generator's where it is iterated.
-    fn writes_via(&self, sites: &[&CallSite]) -> FxHashMap<WriteOf<'s>, BTreeSet<CallFact>> {
-        let mut out: FxHashMap<WriteOf<'s>, BTreeSet<CallFact>> = FxHashMap::default();
+    /// By write, as the scope keeps it, the scope's calls whose functions make or reach it: the
+    /// sites where a callee's facts run in the scope's body ([`ProjectIndex::delivery`]), a
+    /// generator's where it is iterated, each with the facts propagation takes from it.
+    fn writes_via(
+        &self,
+        summary: &EffectSummary,
+        sites: &[&CallSite],
+    ) -> FxHashMap<WriteIn<'s>, BTreeSet<CallFact>> {
+        let mut out: FxHashMap<WriteIn<'s>, BTreeSet<CallFact>> = FxHashMap::default();
         for site in sites {
             let callees = site.project_callees();
-            let runs_here = |callee: &EffectSummary| {
-                (self.index.delivery(site, callee)).is_some_and(|d| d.into == Facts::Body)
+            let delivered = |callee: &'s EffectSummary| {
+                let d = self.index.delivery(site, callee)?;
+                (d.into == Facts::Body)
+                    .then(|| callee.facts(d.from))
+                    .flatten()
             };
             let summarized = (callees.iter())
-                .filter_map(|bc| Some((bc, self.index.summary(&bc.callee)?)))
-                .filter(|(_, callee)| runs_here(callee));
-            for (bc, callee) in summarized {
+                .filter_map(|bc| Some((bc, delivered(self.index.summary(&bc.callee)?)?)));
+            for (bc, facts) in summarized {
                 let call = CallFact {
                     callee: bc.callee.fqn(),
                     library: false,
                     candidates: callees.len(),
                     at: (self.at)(site.span),
                 };
-                for w in &callee.typed_field_writes {
-                    out.entry(write_of(w)).or_default().insert(call.clone());
+                for w in &facts.typed_field_writes {
+                    let (_, fresh) = w.in_caller(self.key, summary, bc);
+                    let calls = out.entry((write_of(w), fresh)).or_default();
+                    calls.insert(call.clone());
                 }
             }
         }
@@ -393,6 +406,9 @@ impl<'s> Scope<'s> {
 
 /// A write by class, attribute, and kind: the objects written are not shown.
 type WriteOf<'w> = (&'w str, &'w str, WriteKind);
+
+/// A write as a scope keeps it: whether the object written is one under construction there.
+type WriteIn<'w> = (WriteOf<'w>, bool);
 
 fn write_of(w: &TypedFieldWrite) -> WriteOf<'_> {
     (w.class_qualname.as_str(), w.attr.as_str(), w.kind)

@@ -169,6 +169,22 @@ pub struct TypedFieldWrite {
     pub obj_params: u64,
 }
 
+impl TypedFieldWrite {
+    /// The write as `caller` (summarized by `caller_summary`) keeps it through the call `bc`:
+    /// the objects written, as the caller's parameters, and whether the object is one under
+    /// construction there (an initializer handing its own `self` to a helper).
+    pub fn in_caller(
+        &self,
+        caller: &FuncKey,
+        caller_summary: &EffectSummary,
+        bc: &BoundCallee,
+    ) -> (u64, bool) {
+        let obj_params = callgraph::bound_params(self.obj_params, bc);
+        let fresh = self.fresh || initializes_own_self(caller, caller_summary, obj_params);
+        (obj_params, fresh)
+    }
+}
+
 /// The objects (`obj_params`) [`EffectSummary::typed_field_writes`] keeps apart for one write
 /// (field, kind, and freshness). A call can hand a helper a choice of its parameters (`h(p0 if
 /// flag else p1)`), so each level of a chain of helpers calling the one below twice could double

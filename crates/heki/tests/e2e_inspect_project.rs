@@ -86,6 +86,15 @@ def preview(order: Order):
         pass
 
 
+def wrap(order: Order):
+    return touch(order)
+
+
+def walk(order: Order):
+    for _ in wrap(order):
+        pass
+
+
 def renew(old: Order):
     new = Order("t")
     old.reset()
@@ -337,13 +346,6 @@ fn writes_are_own_at_their_place_or_reached_through_calls() {
         via,
         [("shop.store.touch", line_of(STORE, "for _ in touch"))]
     );
-    // The writes of an object under construction and of an existing one are apart.
-    let renew = record(&all, "shop.store.renew");
-    let state: Vec<&Value> = (renew["writes"]["attrs"].as_array().unwrap().iter())
-        .filter(|w| w["attr"] == "_state")
-        .map(|w| &w["fresh"])
-        .collect();
-    assert_eq!(state, [&json!(false), &json!(true)], "{renew:#}");
     // Module names written: one the function declares `global`, one through the module.
     let reset = record(&all, "shop.store.reset");
     assert_eq!(
@@ -352,6 +354,52 @@ fn writes_are_own_at_their_place_or_reached_through_calls() {
             {"module": "shop.store", "name": "REGISTRY", "at": {"line": line_of(STORE, "    REGISTRY = {}"), "column": 5}},
             {"module": "shop.settings", "name": "LIMIT", "at": at(STORE, "settings.LIMIT = 5")},
         ])
+    );
+}
+
+#[test]
+fn a_generator_a_function_returns_writes_where_its_result_is_iterated() {
+    let p = shop();
+    let all = facts(&p, &[]);
+    // A generator a function returns runs where the function's result is iterated.
+    let walk = record(&all, "shop.store.walk");
+    let reached = &walk["writes"]["attrs"][0];
+    assert_eq!(reached["attr"], "_token");
+    let via: Vec<(&str, u64)> = (reached["via"].as_array().unwrap().iter())
+        .map(|c| {
+            (
+                c["callee"].as_str().unwrap(),
+                c["at"]["line"].as_u64().unwrap(),
+            )
+        })
+        .collect();
+    assert_eq!(via, [("shop.store.wrap", line_of(STORE, "for _ in wrap"))]);
+}
+
+#[test]
+fn writes_of_new_and_existing_objects_keep_their_own_calls() {
+    let p = shop();
+    let all = facts(&p, &[]);
+    // The writes of an object under construction and of an existing one are apart, each with
+    // the calls that make it.
+    let renew = record(&all, "shop.store.renew");
+    let state: Vec<(&Value, Vec<&str>)> = (renew["writes"]["attrs"].as_array().unwrap().iter())
+        .filter(|w| w["attr"] == "_state")
+        .map(|w| {
+            let via = w["via"].as_array().unwrap().iter();
+            (
+                &w["fresh"],
+                via.map(|c| c["callee"].as_str().unwrap()).collect(),
+            )
+        })
+        .collect();
+    assert_eq!(
+        state,
+        [
+            (&json!(false), vec!["shop.models.Order.reset"]),
+            (&json!(true), vec!["shop.models.Order.__init__"]),
+        ],
+        "{renew:#}"
     );
 }
 
@@ -412,6 +460,25 @@ fn accesses_on_objects_of_unknown_class_are_listed() {
         lambda["unresolved"],
         json!([{"at": at(STORE, "o.state"), "name": "state", "access": "read"}])
     );
+}
+
+#[test]
+fn a_stub_beside_its_module_has_none_of_the_module_s_facts() {
+    let p = shop();
+    let imports = "from shop.models import Order\n\n\n";
+    let stamp = "def stamp(order: Order):\n    order._token = None\n";
+    let stub = "def stamp(order: Order) -> None: ...\n";
+    p.write("shop/util.py", &format!("{imports}{stamp}"))
+        .write("shop/util.pyi", &format!("{imports}{stub}"));
+    let all = facts(&p, &[]);
+    let of = |path: &str| -> &Value {
+        let mut found = (all.iter()).filter(|r| r["fqn"] == "shop.util.stamp" && r["path"] == path);
+        found
+            .next()
+            .unwrap_or_else(|| panic!("no record of stamp in {path}: {all:#?}"))
+    };
+    assert_eq!(of("shop/util.py")["writes"]["attrs"][0]["attr"], "_token");
+    assert_eq!(of("shop/util.pyi")["writes"]["attrs"], json!([]));
 }
 
 #[test]
