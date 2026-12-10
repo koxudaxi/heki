@@ -2843,22 +2843,6 @@ mod tests {
     };
 
     #[test]
-    fn container_abcs_store_on_the_instance() {
-        let kb = EffectiveEcosystemKb::load_builtin(&[]).unwrap();
-        for class in CONTAINER_ABCS {
-            let row = kb.lookup(&format!("{class}.__setattr__"));
-            assert!(row.is_some_and(|e| e.stores_on_instance), "{class}");
-        }
-        // Every such row of the two modules names a class of the list.
-        let rows = (kb.entries.iter())
-            .filter(|(s, e)| e.stores_on_instance && s.ends_with(".__setattr__"))
-            .filter_map(|(s, _)| s.strip_suffix(".__setattr__"))
-            .filter(|c| c.starts_with("collections.abc.") || c.starts_with("typing."));
-        let listed: BTreeSet<&str> = CONTAINER_ABCS.iter().copied().collect();
-        assert_eq!(rows.collect::<BTreeSet<_>>(), listed);
-    }
-
-    #[test]
     fn literals_order_by_kind_then_value_and_agree_with_equality() {
         use LiteralValue::{Bool, Float, Int, Str};
         let mut literals = vec![
@@ -4074,6 +4058,7 @@ mod tests {
             output_writes(),
             unawaited_calls(),
             pydantic_models(),
+            container_abcs(),
             llm_requests(),
             file_process_and_network_rows(),
             cancellation_rows(),
@@ -5223,6 +5208,17 @@ mod tests {
                 async_safe(entry(&[])),
             ),
         ]
+    }
+
+    /// How an instance of a class deriving from a collection ABC stores its attributes.
+    fn container_abcs() -> Vec<(Vec<String>, EcosystemEntry)> {
+        vec![(
+            with_prefix_all(CONTAINER_ABCS, &["__setattr__"]),
+            EcosystemEntry {
+                stores_on_instance: true,
+                ..entry(&[])
+            },
+        )]
     }
 
     /// How a pydantic model stores and deletes its attributes, and what a field left out at

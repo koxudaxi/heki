@@ -1277,6 +1277,353 @@ fn mut101_cached_values_constructed_with_the_attribute_itself() {
     assert_eq!(readers, wanted);
 }
 
+/// View classes deriving from the collection ABCs, `abc.ABC` and `Generic`, which define no
+/// `__new__`, `__setattr__` or descriptor of the stored name, and counter-shapes.
+const ABC_VIEWS: &str = r#"import abc
+import typing
+from collections.abc import (
+    Container,
+    Iterable,
+    Mapping,
+    MutableMapping,
+    MutableSequence,
+    MutableSet,
+    Sequence,
+    Set,
+    Sized,
+)
+
+K = typing.TypeVar("K")
+V = typing.TypeVar("V")
+
+
+class MapView(Mapping):
+    def __init__(self, d):
+        self._d = d
+
+    def __getitem__(self, k):
+        return self._d[k]
+
+    def __iter__(self):
+        return iter(self._d)
+
+    def __len__(self):
+        return len(self._d)
+
+
+class SlotMapView(Mapping):
+    __slots__ = ("_d",)
+
+    def __init__(self, d):
+        self._d = d
+
+    def __getitem__(self, k):
+        return self._d[k]
+
+    def __iter__(self):
+        return iter(self._d)
+
+    def __len__(self):
+        return len(self._d)
+
+
+class SubMapView(SlotMapView):
+    __slots__ = ()
+
+    def first(self):
+        return next(iter(self._d))
+
+
+class DeepMapView(SubMapView):
+    __slots__ = ()
+
+
+class EqMapView(MapView):
+    def __eq__(self, other):
+        return self._d == other
+
+    def __hash__(self):
+        return id(self._d)
+
+
+class MutMapView(MutableMapping):
+    def __init__(self, d):
+        self._d = d
+
+    def __getitem__(self, k):
+        return self._d[k]
+
+    def __setitem__(self, k, v):
+        self._d[k] = v
+
+    def __delitem__(self, k):
+        del self._d[k]
+
+    def __iter__(self):
+        return iter(self._d)
+
+    def __len__(self):
+        return len(self._d)
+
+
+class SeqView(Sequence):
+    def __init__(self, items):
+        self._items = items
+
+    def __getitem__(self, i):
+        return self._items[i]
+
+    def __len__(self):
+        return len(self._items)
+
+
+class MutSeqView(MutableSequence):
+    def __init__(self, items):
+        self._items = items
+
+    def __getitem__(self, i):
+        return self._items[i]
+
+    def __setitem__(self, i, v):
+        self._items[i] = v
+
+    def __delitem__(self, i):
+        del self._items[i]
+
+    def __len__(self):
+        return len(self._items)
+
+    def insert(self, i, v):
+        self._items.insert(i, v)
+
+
+class SetView(Set):
+    def __init__(self, s):
+        self._s = s
+
+    def __contains__(self, x):
+        return x in self._s
+
+    def __iter__(self):
+        return iter(self._s)
+
+    def __len__(self):
+        return len(self._s)
+
+
+class MutSetView(MutableSet):
+    def __init__(self, s):
+        self._s = s
+
+    def __contains__(self, x):
+        return x in self._s
+
+    def __iter__(self):
+        return iter(self._s)
+
+    def __len__(self):
+        return len(self._s)
+
+    def add(self, x):
+        self._s.add(x)
+
+    def discard(self, x):
+        self._s.discard(x)
+
+
+class IterView(Iterable):
+    def __init__(self, items):
+        self._items = items
+
+    def __iter__(self):
+        return iter(self._items)
+
+
+class ContView(Container):
+    def __init__(self, items):
+        self._items = items
+
+    def __contains__(self, x):
+        return x in self._items
+
+
+class LenView(Sized):
+    def __init__(self, items):
+        self._items = items
+
+    def __len__(self):
+        return len(self._items)
+
+
+class TypingView(typing.Mapping[str, int]):
+    def __init__(self, d):
+        self._d = d
+
+    def __getitem__(self, k):
+        return self._d[k]
+
+    def __iter__(self):
+        return iter(self._d)
+
+    def __len__(self):
+        return len(self._d)
+
+
+class GenericView(Mapping, typing.Generic[K, V]):
+    def __init__(self, d):
+        self._d = d
+
+    def __getitem__(self, k):
+        return self._d[k]
+
+    def __iter__(self):
+        return iter(self._d)
+
+    def __len__(self):
+        return len(self._d)
+
+
+class AbcView(abc.ABC):
+    def __init__(self, d):
+        self._d = d
+
+
+class CopyMapView(Mapping):
+    def __init__(self, d):
+        self._d = dict(d)
+
+    def __getitem__(self, k):
+        return self._d[k]
+
+    def __iter__(self):
+        return iter(self._d)
+
+    def __len__(self):
+        return len(self._d)
+
+
+class HookMapView(Mapping):
+    def __init__(self, d):
+        self._d = d
+
+    def __setattr__(self, name, value):
+        object.__setattr__(self, name, dict(value))
+
+    def __getitem__(self, k):
+        return self._d[k]
+
+    def __iter__(self):
+        return iter(self._d)
+
+    def __len__(self):
+        return len(self._d)
+
+
+class SubHookMapView(HookMapView):
+    pass
+
+
+class NewBaseView(Mapping):
+    def __init__(self, d):
+        self._d = d
+
+    def __getitem__(self, k):
+        return self._d[k]
+
+    def __iter__(self):
+        return iter(self._d)
+
+    def __len__(self):
+        return len(self._d)
+
+
+class NewMapView(NewBaseView):
+    def __new__(cls, d):
+        d.setdefault("seen", True)
+        return super().__new__(cls)
+
+
+class DictBaseView(Mapping):
+    def __init__(self, d):
+        self._d = d
+
+    def __getitem__(self, k):
+        return self._d[k]
+
+    def __iter__(self):
+        return iter(self._d)
+
+    def __len__(self):
+        return len(self._d)
+
+
+class DictMapView(dict, DictBaseView):
+    pass
+"#;
+
+#[test]
+fn mut101_cached_views_deriving_from_the_collection_abcs() {
+    let p = Project::new("regr_mut101_abc_views");
+    let in_place = "        self._adj[n] = {}";
+    let mut graph = String::from(
+        "from functools import cached_property\n\nfrom pkg.views import AbcView, ContView, CopyMapView, DeepMapView, DictMapView, EqMapView, GenericView, HookMapView, IterView, LenView, MapView, MutMapView, MutSeqView, MutSetView, NewMapView, SeqView, SetView, SlotMapView, SubHookMapView, SubMapView, TypingView\n",
+    );
+    let classes = [
+        "AbcView",
+        "ContView",
+        "CopyMapView",
+        "DeepMapView",
+        "DictMapView",
+        "EqMapView",
+        "GenericView",
+        "HookMapView",
+        "IterView",
+        "LenView",
+        "MapView",
+        "MutMapView",
+        "MutSeqView",
+        "MutSetView",
+        "NewMapView",
+        "SeqView",
+        "SetView",
+        "SlotMapView",
+        "SubHookMapView",
+        "SubMapView",
+        "TypingView",
+    ];
+    for view in classes {
+        let getter = format!("        return {view}(self._adj)");
+        graph.push_str(&view_getter(&format!("{view}Graph"), &getter, in_place));
+    }
+    p.write("pkg/__init__.py", "")
+        .write("pkg/views.py", ABC_VIEWS)
+        .write("pkg/graph.py", &graph);
+    // Not reported: a view deriving from a collection ABC (or its `typing` alias, with
+    // `Generic` along the MRO), `abc.ABC` or `Generic` that stores the object it is handed,
+    // with `__slots__`, through subclasses, and with `__eq__` and `__hash__` of its own.
+    // Reported: an `__init__` that copies, a `__setattr__` that stores a copy (also inherited),
+    // a `__new__` that reads the argument, and `dict` before the view along the MRO. Each of
+    // those derives from a base of its own: a subclass's hook is taken to run on its bases'
+    // instances too.
+    let expected = [
+        "CopyMapView",
+        "DictMapView",
+        "HookMapView",
+        "NewMapView",
+        "SubHookMapView",
+    ];
+    for (code, method) in [("MUT101", "add_node"), ("MUT111", "edges")] {
+        let found: Vec<(u64, String)> =
+            [lines(&p, code), lines(&p, &format!("{code} [heuristic]"))].concat();
+        let mut found: Vec<String> = found.into_iter().map(|(_, q)| q).collect();
+        found.sort();
+        let wanted: Vec<String> = (expected.iter())
+            .map(|c| format!("{c}Graph.{method}"))
+            .collect();
+        assert_eq!(found, wanted, "{code}");
+    }
+}
+
 // ========================================================== MUT101 / MUT107: custom metaclasses
 
 /// A metaclass other than `type` / `abc.ABCMeta` may replace attributes with descriptors when it
