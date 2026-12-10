@@ -6560,16 +6560,25 @@ impl<'a> Extractor<'a> {
         // A read of the attribute a parameter is stored in may copy or derive a value from the
         // parameter's object (`self._snapshot = dict(self._d)` after `self._d = d`), and the
         // instance may keep that instead. So may code `self` is handed to, a method called on it
-        // included: the parameter is held only when `self` goes to no code and none of its reads
-        // names the attribute.
+        // included, and a read that runs a getter: the parameter is held only when `self` goes to
+        // no code, each read finds what the instance stores, and none names the attribute.
         let calls_on_self = (f.blocks.iter().flat_map(|b| &b.insts)).any(|inst| {
             matches!(&inst.kind, InstKind::MethodCall { recv, .. }
                 if self.self_vars.contains(recv) || matches!(self.val(*recv), Some(Val::Super(_))))
         });
+        let finds_stored = |attr: &str| {
+            (self.cx.project).attr_read_finds_stored(&class, attr, |base| self.catalog_stores(base))
+        };
         let self_reads: Option<FxHashSet<&str>> = (!calls_on_self)
             .then(|| self.self_attr_loads())
             .flatten()
-            .map(|loads| loads.into_iter().map(|(_, attr)| attr).collect());
+            .map(|loads| {
+                loads
+                    .into_iter()
+                    .map(|(_, attr)| attr)
+                    .collect::<FxHashSet<_>>()
+            })
+            .filter(|reads| reads.iter().all(|attr| finds_stored(attr)));
         let mut held = 0u64;
         for (i, p) in f.params.iter().enumerate().skip(1).take(63) {
             if p.is_vararg || p.is_kwarg || merged_or_tested.contains(&p.var) {
