@@ -1032,20 +1032,18 @@ impl<'de> Deserialize<'de> for GroupEntry {
                 // A table only an attribute list takes is an attribute table, one only a
                 // function list takes a function table, any other a class table: a key none
                 // takes is reported in the words of a class table.
-                let only = |kind: &str, key: &String| {
-                    let kinds = KEYS.iter().find(|(known, _)| known == key);
+                let only = |kind: &str, key: &str| {
+                    let kinds = KEYS.iter().find(|(known, _)| *known == key);
                     kinds.is_some_and(|(_, kinds)| {
                         !kinds.contains(&"class") && kinds.iter().all(|k| *k == kind)
                     })
                 };
-                if table.keys().any(|key| only(PAIR, key)) {
+                let keys = kind_keys(&table);
+                if keys.iter().any(|&key| only(PAIR, key)) {
                     pair_table(&table).map(GroupEntry::Pair)
-                } else if table.keys().any(|key| only("attribute", key)) {
+                } else if keys.iter().any(|&key| only("attribute", key)) {
                     attribute_table(&table).map(GroupEntry::Attribute)
-                } else if table
-                    .keys()
-                    .any(|key| only("function", key) || key == "classes")
-                {
+                } else if keys.iter().any(|&key| only("function", key) || key == CLASSES) {
                     function_table(&table).map(GroupEntry::Function)
                 } else {
                     class_table(&table).map(GroupEntry::Class)
@@ -1055,6 +1053,17 @@ impl<'de> Deserialize<'de> for GroupEntry {
         }
         deserializer.deserialize_any(Entry)
     }
+}
+
+/// The keys of `table` and of the tables of its `exclude`, at any depth: an `exclude` holds
+/// entries of the table's own list, so their keys say its kind as its own keys do.
+fn kind_keys(table: &toml::Table) -> Vec<&str> {
+    let excluded = (table.get(EXCLUDE).and_then(toml::Value::as_array).into_iter())
+        .flatten()
+        .filter_map(toml::Value::as_table);
+    (table.keys().map(String::as_str))
+        .chain(excluded.flat_map(kind_keys))
+        .collect()
 }
 
 /// Whether `table` is a selector table of a list of `kind`: each of its keys is one such a
