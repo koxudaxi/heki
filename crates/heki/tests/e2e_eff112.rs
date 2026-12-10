@@ -3149,3 +3149,128 @@ fn a_pick_handed_to_a_project_writer_is_reported() {
         )]
     );
 }
+
+/// Tuple displays are records: each item keeps its place, in the function building one and in
+/// the callers of one returning it (two calls deep, the order at one place and a parameter at
+/// another). An item read at another place than the order's is silent, and the order's item,
+/// the whole tuple, a pick from a list, a tuple returned as a list on another path, and text
+/// holding the set's letters are reported.
+const RECORDS: &str = r#"from pathlib import Path
+
+SYMBOLS = frozenset("abcdefgh")
+
+
+def parse(used: str, operands: list[int]):
+    unused = list(SYMBOLS - set(used))
+    subs = "".join(unused)[-2:] + used
+    return subs, used, operands
+
+
+def path_of(used: str, operands: list[int]):
+    subs, _, ops = parse(used, operands)
+    steps = subs.split(",")
+    return (ops, steps)
+
+
+def run(operands: list[int]) -> int:
+    ops, steps = path_of("ij", operands)
+    return ops[0]
+
+
+def show(operands: list[int]) -> None:
+    print(run(operands))
+
+
+def show_steps(operands: list[int]) -> None:
+    ops, steps = path_of("ij", operands)
+    print(steps)
+
+
+def show_subs(operands: list[int]) -> None:
+    print(parse("ij", operands)[0])
+
+
+def show_used(operands: list[int]) -> None:
+    print(parse("ij", operands)[1])
+
+
+def show_whole(operands: list[int]) -> None:
+    print(parse("ij", operands))
+
+
+def local_other(used: str, operands: list[int]) -> None:
+    unused = list(SYMBOLS - set(used))
+    record = ("".join(unused), operands)
+    names, ops = record
+    print(ops, record[1], record[-1])
+
+
+def local_names(used: str, operands: list[int]) -> None:
+    unused = list(SYMBOLS - set(used))
+    record = ("".join(unused), operands)
+    names, ops = record
+    Path("names.txt").write_text(record[0] + names)
+
+
+def names_list(used: str) -> list[str]:
+    return list(SYMBOLS - set(used))
+
+
+def show_first(used: str) -> None:
+    first, second = names_list(used)
+    print(second)
+
+
+def mixed(used: str, flat: bool):
+    unused = list(SYMBOLS - set(used))
+    if flat:
+        return unused
+    return unused, used
+
+
+def show_mixed(used: str) -> None:
+    a, b = mixed(used, True)
+    print(b)
+
+
+def pair(names: list[str], count: int):
+    return names, count
+
+
+def show_count(used: str) -> None:
+    names, count = pair(list(SYMBOLS - set(used)), 2)
+    print(count)
+
+
+def show_names(used: str) -> None:
+    names, count = pair(list(SYMBOLS - set(used)), 2)
+    print(names)
+
+
+def letters(used: str, other: set[str]) -> None:
+    unused = list(SYMBOLS - set(used))
+    axes = "".join(unused[:2])
+    print(axes + "".join(sorted(other)))
+"#;
+
+#[test]
+fn tuple_items_keep_their_places() {
+    let p = Project::new("eff112_records");
+    p.write("pkg/__init__.py", "")
+        .write("pkg/records.py", RECORDS);
+    let diags = diagnostics(&p, &["--extend-select", "EFF112"]);
+    let r = "pkg/records.py";
+    assert_eq!(
+        found(&diags),
+        vec![
+            d(r, 28, "show_steps", "parse->builtins.print"),
+            d(r, 33, "show_subs", "parse->builtins.print"),
+            d(r, 41, "show_whole", "parse->builtins.print"),
+            d(r, 52, "local_names", "local_names->pathlib.Path.write_text"),
+            d(r, 63, "show_first", "names_list->builtins.print"),
+            d(r, 75, "show_mixed", "mixed->builtins.print"),
+            d(r, 89, "show_names", "show_names->builtins.print"),
+            d(r, 94, "letters", "letters->builtins.print"),
+        ]
+    );
+}
