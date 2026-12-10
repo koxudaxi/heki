@@ -133,6 +133,8 @@ the package, in one block for the whole project ([Private modules](contracts/imp
 `entry-packages = ["app.billing", "app.shipping"]` makes each listed package entered from outside
 only through its `__init__.py`
 ([Packages entered through their `__init__`](contracts/imports.md#packages-entered-through-their-__init__)).
+A glob names the package too: `"app.domain.*"` is `app.domain` and every package below it, as in
+every module list of a contract.
 
 A `import-boundaries` contract that lists every allowed site itself can keep its reports out of a Ratchet baseline with [`baseline = "never"`](contracts/governance.md#keeping-a-contract-out-of-the-baseline).
 
