@@ -817,7 +817,7 @@ enum HoldingClasses {
 #[allow(dead_code)]
 enum AttributeNames {
     One(NameText),
-    Listed(Vec<ListedName>),
+    Listed(#[schemars(length(min = 1))] Vec<ListedName>),
 }
 
 // An entry of a list of `attributes`.
@@ -825,7 +825,7 @@ enum AttributeNames {
 #[serde(untagged)]
 #[allow(dead_code)]
 enum ListedName {
-    Glob(String),
+    Glob(#[schemars(length(min = 1))] String),
     Constant(ConstantName),
 }
 
@@ -844,16 +844,28 @@ pub(crate) fn lists_attributes(table: &toml::Table) -> bool {
         .any(lists_attributes)
 }
 
+/// How many tables [`one_per_attribute`] writes `table` out as.
+pub(crate) fn attribute_tables(table: &toml::Table) -> u64 {
+    match table.get(ATTRIBUTES) {
+        Some(toml::Value::Array(listed)) if !listed.is_empty() => listed.len() as u64,
+        _ => 1,
+    }
+}
+
 /// `table` written out as one table for each entry of its list of `attributes`, each naming
-/// that entry alone. A table without a list is itself.
-pub(crate) fn one_per_attribute(table: toml::Table) -> Vec<toml::Table> {
-    let Some(toml::Value::Array(listed)) = table.get(ATTRIBUTES) else {
+/// that entry alone. A table without a list, or with an empty one (which reading the table
+/// refuses), is itself.
+pub(crate) fn one_per_attribute(mut table: toml::Table) -> Vec<toml::Table> {
+    if !matches!(table.get(ATTRIBUTES), Some(toml::Value::Array(l)) if !l.is_empty()) {
+        return vec![table];
+    }
+    let Some(toml::Value::Array(listed)) = table.remove(ATTRIBUTES) else {
         return vec![table];
     };
-    (listed.iter())
+    (listed.into_iter())
         .map(|name| {
             let mut one = table.clone();
-            one.insert(ATTRIBUTES.to_owned(), name.clone());
+            one.insert(ATTRIBUTES.to_owned(), name);
             one
         })
         .collect()

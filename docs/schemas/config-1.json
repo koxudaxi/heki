@@ -57,6 +57,7 @@
               "items": {
                 "anyOf": [
                   {
+                    "minLength": 1,
                     "type": "string"
                   },
                   {
@@ -76,6 +77,7 @@
                   }
                 ]
               },
+              "minItems": 1,
               "type": "array"
             }
           ],
@@ -3494,6 +3496,7 @@
                           "items": {
                             "anyOf": [
                               {
+                                "minLength": 1,
                                 "type": "string"
                               },
                               {
@@ -3513,6 +3516,7 @@
                               }
                             ]
                           },
+                          "minItems": 1,
                           "type": "array"
                         }
                       ],
@@ -4056,6 +4060,7 @@
                               "items": {
                                 "anyOf": [
                                   {
+                                    "minLength": 1,
                                     "type": "string"
                                   },
                                   {
@@ -4075,6 +4080,7 @@
                                   }
                                 ]
                               },
+                              "minItems": 1,
                               "type": "array"
                             }
                           ],
@@ -7213,6 +7219,7 @@
                           "items": {
                             "anyOf": [
                               {
+                                "minLength": 1,
                                 "type": "string"
                               },
                               {
@@ -7232,6 +7239,7 @@
                               }
                             ]
                           },
+                          "minItems": 1,
                           "type": "array"
                         }
                       ],
@@ -9644,6 +9652,7 @@
                           "items": {
                             "anyOf": [
                               {
+                                "minLength": 1,
                                 "type": "string"
                               },
                               {
@@ -9663,6 +9672,7 @@
                               }
                             ]
                           },
+                          "minItems": 1,
                           "type": "array"
                         }
                       ],

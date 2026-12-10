@@ -798,7 +798,10 @@ impl<'s> Groups<'s> {
             let at = |problem| files[entry.file].error(entry.offset, problem);
             let references = entry.references();
             // A table is one entry, into which the groups it names are written out.
-            if entry.table.is_some() || references.is_empty() {
+            // A list of `attributes` is written out as a table for each of its entries.
+            if let Some(table) = &entry.table {
+                size = size.saturating_add(selector::attribute_tables(table));
+            } else if references.is_empty() {
                 size = size.saturating_add(1);
             }
             let names = |groups: &[usize]| -> Vec<String> {
@@ -873,11 +876,15 @@ impl<'s> Groups<'s> {
             (Some(table), _) => {
                 let table = self.expand_table(files, entry, table, used)?;
                 for table in selector::one_per_attribute(table) {
+                    // Not `..entry.clone()`: that would copy the whole list of `attributes` once
+                    // for each table written out.
                     out.push(Entry {
                         text: selector::written(&table),
                         table: Some(table),
+                        file: entry.file,
+                        offset: entry.offset,
+                        group: entry.group.clone(),
                         reason: reason.map(str::to_owned),
-                        ..entry.clone()
                     });
                 }
             }
