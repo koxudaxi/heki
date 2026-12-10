@@ -946,9 +946,9 @@ fn a_loop_over_constant_names_clears_each_entry() {
 }
 
 /// A loop that removes the entry and then puts a value back under it, as an attribute store,
-/// an item store or `setdefault` through the namespace, or `setattr` with the loop's item,
-/// leaves a value computed from the old state: the write after it is reported. Storing another
-/// name, or removing the entry twice, leaves it removed.
+/// an item store, `setdefault`, or `update` through the namespace, or `setattr` with the loop's
+/// item, leaves a value computed from the old state: the write after it is reported. Storing
+/// another constant name, by any of these, or removing the entry twice, leaves it removed.
 const RESTORED_BY_LOOPS: &str = r#"from functools import cached_property
 
 
@@ -985,11 +985,19 @@ class Restored:
             cache.setdefault(attr, False)
         self.state = state
 
+    def update_again(self, state, values):
+        for attr in ("is_running",):
+            self.__dict__.pop(attr, None)
+            self.__dict__.update(values)
+        self.state = state
+
     def other_name(self, state):
         for attr in ("is_running",):
             self.__dict__.pop(attr, None)
             self.stamp = 1
             setattr(self, "stamp", 2)
+            self.__dict__["stamp"] = 3
+            vars(self).setdefault("stamp", 4)
             print(attr, id(self))
         self.state = state
 
@@ -1019,6 +1027,7 @@ fn a_loop_that_stores_a_removed_entry_again_keeps_it() {
             ("Restored.item_again", 22),
             ("Restored.setattr_again", 28),
             ("Restored.default_again", 35),
+            ("Restored.update_again", 41),
         ],
         "{diags:#?}"
     );

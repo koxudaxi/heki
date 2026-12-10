@@ -1636,19 +1636,26 @@ impl LoopRemovals<'_, '_> {
     fn body_may_restore(&self, lp: &heki_ir::NaturalLoop, names: &[String]) -> bool {
         let f = self.shape.f;
         let on_self = |obj: &VarId| self.self_vars.contains(obj);
+        let named = |name: Option<&str>| name.is_none_or(|n| names.iter().any(|m| m == n));
         (lp.body.iter().flat_map(|b| &f.block(*b).insts)).any(|inst| match &inst.kind {
             InstKind::AttrLoad { obj, attr, .. } | InstKind::AttrStore { obj, attr, .. } => {
                 on_self(obj) && names.contains(attr)
             }
-            InstKind::SubscriptStore { obj, .. } => self.dicts.contains(obj),
-            InstKind::MethodCall { recv, method, .. } if self.dicts.contains(recv) => {
-                container_mutator(method)
-                    && !matches!(method.as_str(), "pop" | "popitem" | "clear" | "__delitem__")
+            InstKind::SubscriptStore { obj, key_const, .. } => {
+                self.dicts.contains(obj) && named(key_const.as_deref())
             }
+            InstKind::MethodCall {
+                recv, method, args, ..
+            } if self.dicts.contains(recv) => match method.as_str() {
+                "pop" | "popitem" | "clear" | "__delitem__" => false,
+                "setdefault" | "__setitem__" => {
+                    named(args.first().and_then(|a| self.shape.str_const(*a)))
+                }
+                _ => container_mutator(method),
+            },
             // `setattr(self, attr, v)` with the loop's item, or with one of the names.
             InstKind::Call { callee, args, .. } if callee == "setattr" && args.len() == 3 => {
-                on_self(&args[0])
-                    && (self.shape.str_const(args[1])).is_none_or(|n| names.iter().any(|m| m == n))
+                on_self(&args[0]) && named(self.shape.str_const(args[1]))
             }
             InstKind::MethodCall { .. } | InstKind::Call { .. } => {
                 self.self_calls.contains(&inst.span)
