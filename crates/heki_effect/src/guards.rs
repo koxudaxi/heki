@@ -51,8 +51,8 @@ use crate::handlers::Clause;
 use crate::resolver::{ProjectDecls, Val, aliases_of};
 use crate::{
     ArgBinding, ArgOrigin, ArgView, BoundCallee, CallDrop, CallSite, CallTests, ConstArg,
-    ConstClass, DroppedSlot, EffectGuards, EffectSummary, ExitTests, GuardSubject, GuardTest, InputGuard,
-    KeptDrop, KeptSlot, MayGiven, SiteRole, Slot, ValueTest,
+    ConstClass, DroppedSlot, EffectGuards, EffectSummary, ExitTests, GuardSubject, GuardTest,
+    InputGuard, KeptDrop, KeptSlot, MayGiven, SiteRole, Slot, ValueTest,
 };
 use heki_ir::walk::{Answer, Budget, Closure, Def, FnShape, Join, Or, Use, Visit, reach};
 use heki_ir::{
@@ -859,9 +859,7 @@ pub(crate) fn through_call(
         mut guards,
         mut once_loops,
     } = match handed {
-        Some((helper, calls)) => {
-            through_call(site, helper, Some(calls), None, capacities, drops)?
-        }
+        Some((helper, calls)) => through_call(site, helper, Some(calls), None, capacities, drops)?,
         None => Through {
             guards: EffectGuards {
                 inputs: site.guards.iter().cloned().collect(),
@@ -1077,7 +1075,9 @@ fn dropped_loops(
         });
     (site.kept_drops.iter().enumerate())
         .filter(|(i, d)| kept.is_empty() || kept.iter().any(|k| drops_kept(k, *i, d)))
-        .fold(by_calls.then_some(0), |m, (_, d)| Some(m.unwrap_or(0) | d.loops))
+        .fold(by_calls.then_some(0), |m, (_, d)| {
+            Some(m.unwrap_or(0) | d.loops)
+        })
 }
 
 /// Give `site`, made from the call making an object (an awaited coroutine, an iterated
@@ -2345,7 +2345,10 @@ impl LocalGuards {
     pub(crate) fn own_drops(&self, cx: &GuardInputs<'_, '_>) -> Vec<CallDrop> {
         let mut out = Vec::new();
         for (_, d) in self.function_drops(cx).iter().filter(|(_, d)| d.to_callers) {
-            let params = match d.holder.map(|h| self.derived(cx, h).open_means(Derived::ANY)) {
+            let params = match d
+                .holder
+                .map(|h| self.derived(cx, h).open_means(Derived::ANY))
+            {
                 Some(o) if o.fresh && o.params == 0 => continue,
                 Some(o) => o.params,
                 None => 0,

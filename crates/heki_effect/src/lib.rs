@@ -4949,7 +4949,9 @@ impl ProjectIndex {
                 }
             }
             CallTarget::Project(callees) => {
-                let caller_drops = self.summary(&site.caller).map_or(&[][..], EffectSummary::drops);
+                let caller_drops = self
+                    .summary(&site.caller)
+                    .map_or(&[][..], EffectSummary::drops);
                 for bc in callees {
                     // Facts handed to whoever iterates the caller's result do not run here.
                     let Some((callee, d, facts)) = self.summary(&bc.callee).and_then(|callee| {

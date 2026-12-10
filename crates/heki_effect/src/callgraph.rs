@@ -15,12 +15,12 @@ use crate::scc::tarjan_scc;
 use crate::task_scopes::{HoldsScope, TaskScopeFacts};
 use crate::witness;
 use crate::{
-    ArgOrigin, AttrKeyPath, BoundCallee, CallCycle, CallDrop, CallHop, CallSite, CallTarget, CallTests,
-    CellChange, ClassLine, Construction, Delivery, EffectSummary, EntryKey, Facts, FuncKey, KeptBy,
-    LocalOrigins, MayGiven, Need, NewArg, NewCond, NewFrom, NewKind, Origins, PROVIDED_CHAIN_LIMIT,
-    PROVIDED_LIMIT, ParamCall, ProjectIndex, ProtectedReturn, ReturnsNew, Runner, SharedChain,
-    SharedState, SiteRole, Slot, TypedFieldWrite, TypedFieldWriteSite, UnresolvedWriteSite,
-    WayFact, WriteKind, cache_flow, readonly,
+    ArgOrigin, AttrKeyPath, BoundCallee, CallCycle, CallDrop, CallHop, CallSite, CallTarget,
+    CallTests, CellChange, ClassLine, Construction, Delivery, EffectSummary, EntryKey, Facts,
+    FuncKey, KeptBy, LocalOrigins, MayGiven, Need, NewArg, NewCond, NewFrom, NewKind, Origins,
+    PROVIDED_CHAIN_LIMIT, PROVIDED_LIMIT, ParamCall, ProjectIndex, ProtectedReturn, ReturnsNew,
+    Runner, SharedChain, SharedState, SiteRole, Slot, TypedFieldWrite, TypedFieldWriteSite,
+    UnresolvedWriteSite, WayFact, WriteKind, cache_flow, readonly,
 };
 use heki_ast::{Place, Span};
 use heki_ir::walk::{Answer, Budget, Join, Sparse, fixpoint};
