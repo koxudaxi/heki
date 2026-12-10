@@ -951,6 +951,13 @@ fn merged_or_tested(f: &IrFunction) -> FxHashSet<VarId> {
 fn merge_duplicate(into: &mut EffectSummary, other: EffectSummary, func: &FuncKey) {
     // A name defined twice is not followed by the registration contexts.
     into.dispatch = None;
+    // The threads either definition starts.
+    if let Some(starts) = (other.guarded.as_deref()).map(|g| &g.thread_starts)
+        && !starts.is_empty()
+    {
+        let guarded = into.guarded.get_or_insert_with(Box::default);
+        guarded.thread_starts.extend(starts.iter().cloned());
+    }
     into.environment_types |= other.environment_types;
     for p in (0..64u8).filter(|p| other.retains_params & (1u64 << p) != 0) {
         into.keep_params(1u64 << p, &other.retained_given(p));
