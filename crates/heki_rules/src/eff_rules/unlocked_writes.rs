@@ -156,7 +156,7 @@ pub struct GuardedView {
     pub holds: BTreeMap<StateKey, Holds>,
     /// The threaded functions whose threads heki knows every making of, each with the innermost
     /// function scope making all those threads ([`started_in`]), which starts them there or
-    /// later; the others are absent.
+    /// later. The others are absent.
     pub started_in: BTreeMap<FuncKey, FuncKey>,
     /// The functions every call of which is made holding a thread lock, up to [`CALLER_DEPTH`]
     /// calls above; no thread entry is one.
