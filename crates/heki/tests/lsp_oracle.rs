@@ -7667,6 +7667,57 @@ fn steps_unique_names() -> Vec<Step> {
     ]
 }
 
+/// `unresolved = "unique"` on an unlisted attribute (`MemberNames::unique_to`): the helper's write of
+/// a name no target names is reported only while a covered class has it and no other project class
+/// does, so a covered class and an unrelated class gaining and losing the name change the report
+/// of the helper in another file.
+fn steps_unique_unlisted_names() -> Vec<Step> {
+    let contract = format!(
+        "{CONFIG}\n[[tool.heki.write-owners]]\nname = \"uql\"\ntargets = [\"pkg.uql_model.Model.fields\"]\nallowed-writers = [\"pkg.uql_model:*\"]\nunlisted-attributes = \"report\"\nunresolved = \"unique\"\n"
+    );
+    let model = |extra: &str| {
+        format!("class Model:\n    def __init__(self) -> None:\n        self.fields = 1\n{extra}")
+    };
+    let has_name = "        self.uql_extra = 2\n";
+    let tag = "def tag(obj) -> None:\n    obj.uql_extra = 1\n";
+    let other = |body: &str| {
+        format!("class Other:\n    pass\n\n\ndef mark(other: Other) -> None:\n    {body}\n")
+    };
+    let reported: &[(&str, &str)] = &[("pkg/uql_tag.py", "MUT205")];
+    vec![
+        Step::new(
+            "a covered class has the unlisted name, no other class does",
+            vec![
+                Action::Configure(contract),
+                Action::Create("pkg/uql_model.py", model(has_name)),
+                Action::Create("pkg/uql_tag.py", tag.to_owned()),
+                Action::Create("pkg/uql_other.py", other("return None")),
+            ],
+        )
+        .present(reported),
+        Step::new(
+            "an unrelated class gains the name",
+            vec![save("pkg/uql_other.py", &other("other.uql_extra = 0"))],
+        )
+        .absent(reported),
+        Step::new(
+            "it loses the name again",
+            vec![save("pkg/uql_other.py", &other("return None"))],
+        )
+        .present(reported),
+        Step::new(
+            "the covered class loses the name",
+            vec![save("pkg/uql_model.py", &model(""))],
+        )
+        .absent(reported),
+        Step::new(
+            "it has the name again",
+            vec![save("pkg/uql_model.py", &model(has_name))],
+        )
+        .present(reported),
+    ]
+}
+
 /// An effect boundary reporting what it cannot judge, with a `read-universe` and
 /// `allowed-callees`: a call through a table of more functions than heki follows is judged
 /// while `allowed-callees` names each of them (`heki_effect::Blind::Unresolved::values`, kept
@@ -15363,6 +15414,7 @@ sessions!(editing, Session::start, {
     outside_targets: steps_outside_targets,
     glob_members: steps_glob_members,
     unique_names: steps_unique_names,
+    unique_unlisted_names: steps_unique_unlisted_names,
     boundary_reads_and_callees: steps_boundary_reads_and_callees,
     module_keys: steps_module_keys,
     class_keys: steps_class_keys,
