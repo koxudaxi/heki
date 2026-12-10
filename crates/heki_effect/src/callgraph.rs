@@ -15,7 +15,7 @@ use crate::scc::tarjan_scc;
 use crate::task_scopes::{HoldsScope, TaskScopeFacts};
 use crate::witness;
 use crate::{
-    ArgOrigin, AttrKeyPath, BoundCallee, CallCycle, CallHop, CallSite, CallTarget, CallTests,
+    ArgOrigin, AttrKeyPath, BoundCallee, CallCycle, CallDrop, CallHop, CallSite, CallTarget, CallTests,
     CellChange, ClassLine, Construction, Delivery, EffectSummary, EntryKey, Facts, FuncKey, KeptBy,
     LocalOrigins, MayGiven, Need, NewArg, NewCond, NewFrom, NewKind, Origins, PROVIDED_CHAIN_LIMIT,
     PROVIDED_LIMIT, ParamCall, ProjectIndex, ProtectedReturn, ReturnsNew, Runner, SharedChain,
@@ -623,6 +623,35 @@ fn body_runs_on_stack(site: &CallSite, callee: &EffectSummary) -> bool {
         }
 }
 
+/// [`EffectSummary::drops`] of the function calling at `sites`: its own (`local`), and those of
+/// the callees whose bodies the calls run in its body, in its terms. They are gathered before
+/// any edge is applied, since the guards each edge maps read the drops of the other calls. A
+/// worker in another process drops only its own copies.
+fn drops_through_calls(
+    index: &ProjectIndex,
+    sites: &[(PathBuf, usize)],
+    local: &EffectSummary,
+) -> Vec<CallDrop> {
+    let mut out = local.drops().to_vec();
+    let sites = (sites.iter())
+        .map(|(path, i)| &index.files[path].call_sites[*i])
+        .filter(|site| !site.passes_copies());
+    for site in sites {
+        for bc in site.project_callees() {
+            let facts = index.summary(&bc.callee).and_then(|callee| {
+                let d = delivery(|k| index.summary(k), site, callee)?;
+                callee.facts(d.from).filter(|_| d.into == Facts::Body)
+            });
+            for d in facts.map_or(&[][..], EffectSummary::drops) {
+                if let Some(d) = guards::drop_in_caller(d, site, bc) {
+                    guards::add_drop(&mut out, d);
+                }
+            }
+        }
+    }
+    out
+}
+
 /// Final summary of `func` = its local facts joined with every outgoing edge's transfer;
 /// `on_cycle`: whether `func` is on a call cycle ([`on_call_cycles`]).
 fn recompute(
@@ -657,6 +686,8 @@ fn recompute(
     let resolver = Resolver { index, in_scc };
     // The local facts first: the sites the edges add are resolved already.
     resolver.resolve_own(&mut s);
+    let sites = out.get(func).map_or(&[][..], Vec::as_slice);
+    let drops = drops_through_calls(index, sites, local);
     // The callees of the `self` calls of a getter holding attributes by reference.
     let mut self_calls: Vec<(&CallSite, &EffectSummary)> = Vec::new();
     for (site_path, i) in out.get(func).into_iter().flatten() {
@@ -681,7 +712,7 @@ fn recompute(
                 self_calls.push((site, callee));
             }
             let here = apply_edge(
-                index, &mut s, local, func, site, bc, callee, site_path, &resolver,
+                index, &mut s, local, func, site, bc, callee, site_path, &resolver, &drops,
             );
             if !callee.is_abstract() {
                 consumed = Some(consumed.map_or(here, |c| c & here));
@@ -690,6 +721,7 @@ fn recompute(
         }
         s.consumes_params |= consumed.unwrap_or(0) & s.unconditional_forwards;
     }
+    s.drops = (!drops.is_empty()).then(|| Box::new(drops));
     param_calls_through_hand_ons(
         index,
         out.get(func).map(Vec::as_slice).unwrap_or(&[]),
@@ -1051,6 +1083,7 @@ fn through_hand_ons(
                         Some(&theirs.guards),
                         None,
                         &index.param_capacities,
+                        &[],
                     ) else {
                         continue;
                     };
@@ -2170,6 +2203,8 @@ struct Edge<'e> {
     bc: &'e BoundCallee,
     callee: &'e EffectSummary,
     facts: &'e EffectSummary,
+    /// The caller's drops ([`drops_through_calls`]).
+    drops: &'e [CallDrop],
 }
 
 /// Transfer the facts of one resolved callee across one call site into the caller: the facts
@@ -2188,6 +2223,7 @@ fn apply_edge(
     callee: &EffectSummary,
     path: &Path,
     resolver: &Resolver<'_>,
+    drops: &[CallDrop],
 ) -> u64 {
     keep_bound(s, site, bc, callee);
     let Some(d) = delivery(|k| index.summary(k), site, callee) else {
@@ -2216,6 +2252,7 @@ fn apply_edge(
         bc,
         callee,
         facts,
+        drops,
     };
     transfer(index, target, local, &edge, &lead, rewrite);
     target.join_removes_kept(facts.removes_kept());
@@ -2336,6 +2373,7 @@ fn transfer(
         bc,
         callee,
         facts,
+        drops,
     } = *edge;
     let origin = |k: usize| bc.params.get(k);
 
@@ -2386,6 +2424,7 @@ fn transfer(
             facts.exec_guards.get(e),
             handed.map(|(by, call)| (&by.helper, &call.guards)),
             &index.param_capacities,
+            drops,
         ) else {
             continue;
         };

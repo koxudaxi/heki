@@ -1641,6 +1641,12 @@ pub struct EffectSummary {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub iterations: Option<Box<IterationFacts>>,
     pub invalidates_cached: BTreeSet<String>,
+    /// The drops of what a cache or a lazy initialization may keep that the function makes, in
+    /// its body and through the project functions its calls run ([`CallDrop`]; read through
+    /// [`Self::drops`]). A caller's call of another function does not run once per call of the
+    /// caller by what the caller's other calls drop.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub drops: Option<Box<Vec<CallDrop>>>,
     /// What `MUT101`'s exact claim reads of the function ([`KeptFacts`]), boxed as it is
     /// computed only while an enabled rule reads it ([`OptInFacts::kept_values`]; `MUT101`).
     /// `None` when every fact is empty, so that two summaries of the same facts are equal.
@@ -2124,6 +2130,25 @@ pub enum DroppedSlot {
     Cache(Option<String>),
 }
 
+/// A drop of what a cache or a lazy initialization of another function may keep, which the
+/// function makes itself or through the project functions its calls run
+/// ([`EffectSummary::drops`]): an attribute or a global set to `None` or deleted, a cache
+/// cleared (`f.cache_clear()`), or the container an attribute or a global holds emptied
+/// (`clear()`).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct CallDrop {
+    pub slot: DroppedSlot,
+    pub resets: bool,
+    /// For an attribute: the parameters (bit `i`) whose objects may hold it, none for an object
+    /// the function cannot name by a parameter.
+    #[serde(default, skip_serializing_if = "no_params")]
+    pub params: u64,
+    /// The call at this span is the only way the function makes it: a call there drops nothing
+    /// of its own callee's other calls ([`guards::through_call`]).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub only_via: Option<Span>,
+}
+
 /// The exact class of a value a function knows: a constant, a display or comprehension, or a
 /// buffer it constructs.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
@@ -2319,6 +2344,11 @@ impl EffectSummary {
                 self.retains_given = None;
             }
         }
+    }
+
+    /// [`Self::drops`] (none when the function drops nothing).
+    pub fn drops(&self) -> &[CallDrop] {
+        self.drops.as_deref().map_or(&[], Vec::as_slice)
     }
 
     /// [`KeptFacts::must_read_self_attrs`] (none while the facts are not computed).
@@ -4919,6 +4949,7 @@ impl ProjectIndex {
                 }
             }
             CallTarget::Project(callees) => {
+                let caller_drops = self.summary(&site.caller).map_or(&[][..], EffectSummary::drops);
                 for bc in callees {
                     // Facts handed to whoever iterates the caller's result do not run here.
                     let Some((callee, d, facts)) = self.summary(&bc.callee).and_then(|callee| {
@@ -4950,6 +4981,7 @@ impl ProjectIndex {
                             facts.exec_guards.get(&e),
                             (self.handed_call(site)).map(|(by, call)| (&by.helper, &call.guards)),
                             &self.param_capacities,
+                            caller_drops,
                         ) else {
                             continue;
                         };
