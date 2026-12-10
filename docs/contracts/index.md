@@ -61,7 +61,7 @@ table](#defaults-for-the-tables-of-a-kind) sets keys once for every table of its
   (`DataModel.fields` matches `pkg.model.DataModel.fields`, not `pkg.BigModel.fields`), and it
   may be a glob (`*`, `?`, `[...]`, `{a,b}`).
 - `pkg.*` names `pkg` itself, every module below it, every definition, every nested scope, and
-  every module body, as mypy reads `pkg.*`, in every key: scopes, lists of code, module lists,
+  every module body, in every key: scopes, lists of code, module lists,
   and targets. A bare module, `pkg.mod`, names its own code (its definitions, their nested
   scopes, and its body), not its submodules. In a list of code (`allowed-writers`,
   `forbidden-callers`, ...) the name of a function names the scopes nested in it too
