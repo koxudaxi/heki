@@ -576,8 +576,56 @@ def tests_a_returned_value(text):
     if plain(text):  # DATA103
         return 1
     return 0
+
+
+def load_all(lines):
+    out = []
+    for line in lines:
+        out.append(json.loads(line))
+    return out
+
+
+def first_set(xs):
+    for x in xs:
+        if x:
+            return x
+    return None
+
+
+def tests_items_of_a_returned_list(lines):
+    return first_set(load_all(lines))  # DATA103
+
+
+def nonempty(xs):
+    return bool(xs)
+
+
+def tests_a_returned_list_in_a_callee(lines):
+    return nonempty(load_all(lines))
+
+
+def handed_on(xs):
+    return first_set(xs)
+
+
+def tests_items_through_a_helper(lines):
+    return handed_on(load_all(lines))  # DATA103
+
+
+def nonzero(x):
+    return bool(x)
+
+
+def head_flag(xs):
+    return nonzero(xs[0])
+
+
+def tests_the_head_through_a_helper(text):
+    return head_flag(wrap(text))  # DATA103
 "#;
 
+/// A list of JSON values a callee returns is tested as one by a callee testing the list
+/// (`bool(xs)`), and as JSON values by one testing its items, also through another call.
 #[test]
 fn a_returned_sequence_or_opened_value_keeps_its_kind_in_the_caller() {
     let p = Project::new("data103_returns");
