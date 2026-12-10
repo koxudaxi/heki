@@ -728,13 +728,17 @@ const NEAREST_COMPARISONS_PER_DEFINITION: usize = 64;
 const MIN_NEAREST_COMPARISONS: usize = 4_096;
 
 /// The comparisons left to find names like the entries ([`NEAREST_COMPARISONS_PER_DEFINITION`]).
-struct NearestBudget(usize);
+pub(crate) struct NearestBudget(usize);
 
 impl NearestBudget {
     /// The names `nearest` finds by `comparisons` more, when they fit the budget, which they then
     /// take; else none. Comparisons that do not fit take nothing, so a later entry with fewer
     /// names one part away may still get its names.
-    fn offer<T>(&mut self, comparisons: usize, nearest: impl FnOnce() -> Vec<T>) -> Vec<T> {
+    pub(crate) fn offer<T>(
+        &mut self,
+        comparisons: usize,
+        nearest: impl FnOnce() -> Vec<T>,
+    ) -> Vec<T> {
         let Some(left) = self.0.checked_sub(comparisons) else {
             return Vec::new();
         };
@@ -1420,7 +1424,7 @@ fn unmatched_attributes<'a>(
     let constants = [table.attributes_constant(), table.key_constant()];
     for fqn in constants.into_iter().flatten() {
         if constant_text(cx.decls, fqn).is_none() {
-            let (why, nearest) = no_constant(cx.decls, fqn);
+            let (why, nearest) = no_constant(cx.decls, fqn, &mut names.nearest_left);
             let nearest = existing(&nearest);
             return Ok(found(format!(
                 "selects nothing: `{fqn}` is no string constant ({why}){nearest}"
@@ -1557,8 +1561,8 @@ fn unmatched_functions(
     if let Some(why) = selector.unmatched(cx.decls, &names.functions) {
         return found(why);
     }
-    // Each method a row names must name a function, as each method of a braces entry must.
-    let unnamed = selector.unnamed_methods(cx.decls, &names.functions);
+    // Each row must name a function, as each method of a braces entry must.
+    let unnamed = selector.unnamed_rows(cx.decls, &names.functions);
     if !unnamed.is_empty() {
         return found(format!(
             "selects no function for the rows naming {}",

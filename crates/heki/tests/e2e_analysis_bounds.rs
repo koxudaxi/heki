@@ -5857,6 +5857,59 @@ fn names_like_entries_that_match_nothing_are_found_under_a_budget() {
     assert_eq!(named(12_000), few);
 }
 
+/// The names offered for an entry naming a string constant heki cannot read come under the same
+/// budget: each entry naming a constant a module of a thousand constants lacks is compared with
+/// every one of them, and two hundred such entries get names for as many entries as twenty do,
+/// the first ones. Every entry is still reported with the reason the constant cannot be read.
+#[test]
+fn names_like_constants_entries_name_are_found_under_the_same_budget() {
+    let keys: String = (0..1_000)
+        .map(|i| format!("KEY_{i} = \"k{i}\"\n"))
+        .collect();
+    let named = |entries: usize| {
+        let targets: Vec<String> = (0..entries)
+            .map(|i| {
+                format!(
+                    "  {{ classes = \"pkg.model.Field\", attributes = {{ attr = \"pkg.keys.KEY_{i}X\" }} }},"
+                )
+            })
+            .collect();
+        let p = Project::new(&format!("bounds_nearest_constants_{entries}"));
+        p.write(
+            "pyproject.toml",
+            &format!(
+                "[project]\nname = \"t\"\n\n[[tool.heki.write-owners]]\nname = \"field\"\ntargets = [\n{}\n]\nallowed-writers = [\"pkg.model:Field.__init__\"]\n\n[tool.heki.lint]\nunmatched-contract-entries = \"warning\"\n",
+                targets.join("\n")
+            ),
+        )
+        .write("pkg/__init__.py", "")
+        .write("pkg/keys.py", &keys)
+        .write(
+            "pkg/model.py",
+            "class Field:\n    def __init__(self) -> None:\n        self.k0 = 0\n",
+        );
+        let (code, stdout, stderr) = p.heki(&["check", "."]);
+        assert!(matches!(code, 0 | 1), "{stdout}{stderr}");
+        let offers: Vec<bool> = (stderr.lines())
+            .filter(|l| l.starts_with("warning: `targets` entry"))
+            .map(|l| {
+                assert!(
+                    l.contains("is no string constant (its module binds no such name)"),
+                    "{l}"
+                );
+                l.ends_with(" exist") || l.ends_with(" exists")
+            })
+            .collect();
+        assert_eq!(offers.len(), entries, "{stderr}");
+        let named = offers.iter().take_while(|&&offered| offered).count();
+        assert!(offers[named..].iter().all(|&offered| !offered), "{stderr}");
+        named
+    };
+    let few = named(20);
+    assert!((1..20).contains(&few), "{few}");
+    assert_eq!(named(200), few);
+}
+
 /// A long chain of mappings, each merging the one before it (`f2 = {**f1, "kind": True}`) or
 /// a phi of it and a display merging it (`f3 = f2 if flag else {**f2}`), each unpacked into a
 /// call matching an argument list: the ways of each mapping are decided once and kept, so the

@@ -6707,7 +6707,10 @@ warning: `targets` entry `pkg.model.Field._gone_cache` of write-owners `field-ca
   table's selection, and when `exclude` removes all of it (selects nothing after `exclude`).
 - A [function table](https://heki.koxudaxi.dev/contracts/#function-tables) is judged as a whole in the same way: it warns
   when the table selects no function, naming the first key that leaves none, when an `exclude`
-  entry removes nothing of the selection, and when `exclude` removes all of it.
+  entry removes nothing of the selection, and when `exclude` removes all of it. A table reading a
+  source also names each row whose method, of the class the row names, is no function the table
+  selects (`pkg.store.Archive.save`), even when another row names the same method of a class that
+  has it.
 - An [attribute table](https://heki.koxudaxi.dev/contracts/#attribute-tables) warns when its `classes` selects no class (a
   class table there is judged as above), when no class it selects has a member its `attributes`
   glob names (selects no attribute: `classes` names 3 classes, `attributes = _cache*` none of
