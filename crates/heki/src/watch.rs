@@ -8,6 +8,7 @@
 //! reload that fails, a path that disappears, and a check that fails on a rule option are
 //! reported while the watch goes on.
 
+use crate::check::{BaselineRun, Notices, Unparsed};
 use crate::{CheckArgs, OutputFormat};
 use anyhow::Result;
 use heki_diagnostics::{Diagnostic, Stylesheet, render, sort_diagnostics};
@@ -15,7 +16,8 @@ use heki_env::{LintConfig, Problem};
 use heki_lsp::{EditOutcome, Source, Workspace};
 use heki_rules::RunTexts;
 use heki_rules::project::{
-    Facts, FileError, ProjectEnv, ProjectOptions, collect_files, display_path, exclude_set,
+    Facts, FileError, ProjectEnv, ProjectOptions, RunScope, collect_files, display_path,
+    exclude_set, rel_posix,
 };
 use std::collections::{BTreeMap, BTreeSet};
 use std::hash::{Hash, Hasher};
@@ -180,13 +182,14 @@ impl Watcher<'_> {
         // The workspace loads the catalogs again: kept through its analysis, these would be a
         // second copy at the peak.
         drop(env);
-        let (ws, errors) = Workspace::load(
+        let (mut ws, errors) = Workspace::load(
             &self.opts(),
             &crate::check::selectors(&self.args.analysis),
             self.args.analysis.baseline.as_deref(),
             Facts::Check,
             &RunTexts::new(&Source::read_text),
         )?;
+        ws.compare_baseline_by_project();
         Ok(Loaded {
             ws,
             errors,
@@ -214,17 +217,25 @@ impl Watcher<'_> {
         Ok(stamps_of(&files, earlier))
     }
 
-    /// Print `report`; returns whether its reports would make the run fail (exit code 1), as
-    /// they make `heki check` fail.
-    fn print(&self, report: &Report, ws: Option<&Workspace>) -> bool {
-        let mut all: Vec<Diagnostic> = report.diags.values().flatten().cloned().collect();
+    /// Print `report`, of which `all` are the reports the run shows, and the `notices` of the
+    /// run. Returns whether they would make the run fail (exit code 1), as they make `heki check`
+    /// fail.
+    fn print(
+        &self,
+        report: &Report,
+        mut all: Vec<Diagnostic>,
+        notices: Notices,
+        ws: Option<&Workspace>,
+    ) -> bool {
         // The paths `heki check` prints.
         let base = crate::check::output_base(self.args.output_format);
         crate::check::show_paths(&mut all, &base);
         sort_diagnostics(&mut all);
         // As `heki check` prints them: across every file.
         heki_rules::fold_root_causes(&mut all);
-        let failures = crate::check::shown_failures(report.errors.values(), &base);
+        let failed = notices.fail();
+        let mut failures = notices.found;
+        failures.extend(crate::check::shown_failures(report.errors.values(), &base));
         let no_config = LintConfig::default();
         let lint = ws.map_or(&no_config, |ws| &ws.env.cfg.lint);
         let fail_on = crate::check::fail_on(self.args, lint);
@@ -264,24 +275,64 @@ impl Watcher<'_> {
         if matches!(self.args.output_format, OutputFormat::Full) {
             crate::check::rule_pages(&all, &crate::color::stderr_styles(self.args.color));
         }
-        crate::check::any_failing(&all, fail_on)
+        failed || crate::check::any_failing(&all, fail_on)
     }
 
     /// Print `report` of `ws` and return the exit code the watch ends with after it. While a
     /// check fails on a rule option ([`Workspace::check_failure`]), the error is printed alone,
     /// as a configuration that fails to load is: `heki check` fails with it and reports nothing.
     fn show(&self, report: &Report, ws: Option<&Workspace>) -> ExitCode {
-        match ws.and_then(Workspace::check_failure) {
-            Some(failure) => {
+        let format = self.args.output_format;
+        let mut notices = Notices::new(format);
+        let shown = match ws {
+            Some(ws) => match ws.check_failure() {
+                Some(failure) => Err(failure),
+                None => (judged(report, ws, &mut notices)).map_err(|e| crate::failure::explain(&e)),
+            },
+            None => Ok(report.diags.values().flatten().cloned().collect()),
+        };
+        match shown {
+            Ok(all) => report.exit_code(self.print(report, all, notices, ws)),
+            Err(failure) => {
                 let failed = Report {
                     failure: Some(failure),
                     ..Report::default()
                 };
-                failed.exit_code(self.print(&failed, None))
+                failed.exit_code(self.print(&failed, Vec::new(), Notices::new(format), None))
             }
-            None => report.exit_code(self.print(report, ws)),
         }
     }
+}
+
+/// The reports of `report` the run shows, compared as one project with the Ratchet baseline of
+/// `ws` and its entries judged into `notices`, as `heki check` compares and judges them.
+fn judged(report: &Report, ws: &Workspace, notices: &mut Notices) -> Result<Vec<Diagnostic>> {
+    let mut all: Vec<Diagnostic> = report.diags.values().flatten().cloned().collect();
+    let Some((bp, baseline)) = ws.baseline() else {
+        return Ok(all);
+    };
+    let root = &ws.env.root;
+    let key_path = |p: &Path| rel_posix(p, root);
+    let (cmp, _) = crate::check::compare_with_baseline(bp, baseline, &mut all, &key_path)?;
+    // A file that cannot be read fails the run: only one that does not parse is a report.
+    let (parsed, unparsed): (Vec<_>, Vec<_>) = (ws.modules())
+        .filter(|(path, _, _)| !report.errors.contains_key(*path))
+        .map(|(path, module, read)| (rel_posix(path, root), module, read))
+        .partition(|(_, _, read)| *read);
+    let files = (parsed.iter()).map(|(rel, module, _)| (rel.as_str(), *module));
+    let scope = RunScope::new(root, ws.walked(), files);
+    let unparsed = (unparsed.into_iter()).map(|(rel, module, _)| (module.to_owned(), rel));
+    let withheld: Vec<Diagnostic> = ws.withheld_reports().cloned().collect();
+    let run = BaselineRun {
+        path: bp,
+        baseline,
+        key_path: &key_path,
+        run: ws.rules_run(),
+        scope: &scope,
+        unparsed: &Unparsed::new(unparsed),
+    };
+    run.judge(&cmp, &withheld, &|_, _| true, notices);
+    Ok(all)
 }
 
 /// The error of each file that could not be read, parsed, or checked when it was last looked at:

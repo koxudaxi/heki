@@ -768,6 +768,99 @@ fn watch_compares_with_the_ratchet_baseline_like_check() {
     assert_eq!(out.status.code(), Some(0));
 }
 
+/// The exit status and stdout of a watch that ends on its own, failing the test (and killing the
+/// watch) once it runs past [`common::HANG`].
+fn finish(mut child: std::process::Child) -> (std::process::ExitStatus, String) {
+    let status = common::wait_or_hang(&mut child, "the watch");
+    let mut stdout = String::new();
+    std::io::Read::read_to_string(&mut child.stdout.take().unwrap(), &mut stdout).unwrap();
+    (status, stdout)
+}
+
+/// The stale entries of the baseline decide the result of a report as they decide `heki check`.
+#[test]
+fn watch_judges_stale_baseline_entries_like_check() {
+    let p = Project::new("watch_baseline_exact");
+    let blocking = "import time\n\n\nasync def handler():\n    time.sleep(1)\n";
+    p.write("a.py", &format!("{blocking}    time.sleep(2)\n"));
+    assert_eq!(p.check(&["--baseline", "b.toml", "--update-baseline"]).0, 0);
+    p.write("a.py", blocking).write(
+        "pyproject.toml",
+        "[project]\nname = \"t\"\n\n[tool.heki.lint]\nbaseline-exact = true\n",
+    );
+    let concise = ["--baseline", "b.toml", "--output-format", "concise"];
+    let notice = "can shrink 2 -> 1";
+    let (code, out, err) = p.check(&concise);
+    assert_eq!(code, 1, "{out}{err}");
+    assert_eq!(
+        format!("{out}{err}").matches(notice).count(),
+        1,
+        "{out}{err}"
+    );
+    let (child, rx) = spawn_watch(&p, &concise, "1");
+    let first = wait_for(&rx, "[heki watch] 0 diagnostic(s) in 1 file(s)").join("\n");
+    // The second call makes the entry exact again.
+    p.write("a.py", &format!("{blocking}    time.sleep(2)\n"));
+    let second = wait_for(&rx, "[heki watch] 0 diagnostic(s) in 1 file(s)").join("\n");
+    let (status, stdout) = finish(child);
+    let all = format!("{stdout}{first}");
+    assert_eq!(all.matches(notice).count(), 1, "{all}");
+    assert!(!second.contains(notice), "{second}");
+    assert_eq!(status.code(), Some(0));
+    // An entry that matches no report fails with `lint.report-unused-suppressions` too.
+    p.write("a.py", "x = 1\n").write(
+        "pyproject.toml",
+        "[project]\nname = \"t\"\n\n[tool.heki.lint]\nreport-unused-suppressions = true\n",
+    );
+    let unused = "matched no report (`--update-baseline` removes it)";
+    let (code, out, err) = p.check(&concise);
+    assert_eq!(code, 1, "{out}{err}");
+    assert!(format!("{out}{err}").contains(unused), "{out}{err}");
+    let (child, rx) = spawn_watch(&p, &concise, "0");
+    let first = wait_for(&rx, "[heki watch] 0 diagnostic(s) in 1 file(s)").join("\n");
+    let (status, stdout) = finish(child);
+    let all = format!("{stdout}{first}");
+    assert!(all.contains(unused), "{all}");
+    assert_eq!(status.code(), Some(1));
+}
+
+/// A baseline entry that holds only reports of a contract with `baseline = "never"` fails the
+/// watch as it fails `heki check`.
+#[test]
+fn watch_refuses_an_entry_of_a_never_contract_like_check() {
+    let p = Project::new("watch_baseline_never");
+    let config = |never: &str| {
+        format!(
+            "[project]\nname = \"t\"\n\n[tool.heki]\nbaseline = \"base.toml\"\n\n\
+             [tool.heki.lint]\nselect = [\"MUT201\"]\n\n[[tool.heki.write-owners]]\n\
+             name = \"guard\"\ntargets = [\"pkg.model.Model.alpha\"]\n\
+             allowed-writers = [\"pkg.store:*\"]\n{never}"
+        )
+    };
+    p.write("pyproject.toml", &config(""))
+        .write("pkg/__init__.py", "")
+        .write(
+            "pkg/model.py",
+            "class Model:\n    def __init__(self) -> None:\n        self.alpha = 1\n",
+        )
+        .write(
+            "pkg/views.py",
+            "from pkg.model import Model\n\n\ndef touch(m: Model) -> None:\n    m.alpha = 5\n",
+        );
+    assert_eq!(p.check(&["--update-baseline"]).0, 0);
+    p.write("pyproject.toml", &config("baseline = \"never\"\n"));
+    let refused = "holds only reports of contracts with `baseline = \"never\"`";
+    let (code, out, err) = p.check(&[]);
+    assert!(format!("{out}{err}").contains(refused), "{out}{err}");
+    assert_ne!(code, 0);
+    let (child, rx) = spawn_watch(&p, &["--output-format", "concise"], "0");
+    let first = wait_for(&rx, "[heki watch]").join("\n");
+    let (status, stdout) = finish(child);
+    let all = format!("{stdout}{first}");
+    assert!(all.contains(refused), "{all}");
+    assert_eq!(status.code(), Some(code));
+}
+
 #[test]
 fn watch_resumes_when_the_baseline_the_configuration_names_is_created() {
     let p = Project::new("watch_missing_baseline");

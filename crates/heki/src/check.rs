@@ -24,8 +24,9 @@ use heki_env::{
 };
 use heki_rules::project::{
     CommandPaths, Facts, FileError, Hidden, IndexFacts, Indexed, LeftOutImport, ParsedModule,
-    Project, ProjectEnv, ProjectFile, ProjectOptions, ProjectSources, RulesRun, canonical,
-    canonical_allowing_missing, imports_left_out, loaded_left_out, paths_leave_out, rel_posix,
+    Project, ProjectEnv, ProjectFile, ProjectOptions, ProjectSources, RulesRun, RunScope,
+    canonical, canonical_allowing_missing, imports_left_out, loaded_left_out, paths_leave_out,
+    rel_posix,
 };
 use heki_rules::{
     RuleSelection, SNAPSHOT_FILE, Selectors, SummarySnapshot, find_rule, fixes_unconditionally,
@@ -611,14 +612,22 @@ pub(crate) fn shown_failures<'a>(
 /// The notices of a run besides its file errors: the configuration and baseline entries its
 /// settings judge, and a refused baseline update. Each is written to stderr as it is found, in
 /// every format; GitHub and SARIF output carry them too, and an `error` among them fails the run.
-struct Notices {
+pub(crate) struct Notices {
     format: OutputFormat,
     /// The directory the notices' paths are relative to ([`output_base`]).
     base: PathBuf,
-    found: Vec<RunNotice>,
+    pub(crate) found: Vec<RunNotice>,
 }
 
 impl Notices {
+    pub(crate) fn new(format: OutputFormat) -> Self {
+        Self {
+            format,
+            base: output_base(format),
+            found: Vec::new(),
+        }
+    }
+
     /// A notice of an entry `setting` judges, at the entry's `place` (relative to `root`).
     fn entry(
         &mut self,
@@ -652,7 +661,7 @@ impl Notices {
     }
 
     /// Whether one of them fails the run.
-    fn fail(&self) -> bool {
+    pub(crate) fn fail(&self) -> bool {
         self.found.iter().any(RunNotice::fails)
     }
 }
@@ -1428,7 +1437,7 @@ fn recording(args: &CheckArgs) -> &'static str {
 
 /// The files of a run that do not parse or decode: the module each would define, and its
 /// baseline path.
-struct Unparsed(Vec<(String, String)>);
+pub(crate) struct Unparsed(Vec<(String, String)>);
 
 impl Unparsed {
     fn of<T, C>(project: &Project<T, C>, key_path: &dyn Fn(&Path) -> String) -> Self {
@@ -1439,7 +1448,12 @@ impl Unparsed {
         let files = (project.unread.iter())
             .filter(|m| reported.contains(m.path.as_path()))
             .map(|m| (m.module_name.clone(), key_path(&m.path)));
-        Self(files.collect())
+        Self::new(files)
+    }
+
+    /// The files that do not parse or decode, as module and baseline path.
+    pub(crate) fn new(files: impl IntoIterator<Item = (String, String)>) -> Self {
+        Self(files.into_iter().collect())
     }
 
     /// The files that do not parse whose reports the entry `key` holds: its own file, other
@@ -1500,9 +1514,10 @@ fn narrowed_out<'b, T, C>(
         snapshot: run.snapshot || project.env.root.join(SNAPSHOT_FILE).exists(),
         lint: run.lint,
     };
+    let scope = project.scope();
     Ok((baseline.counts.keys())
         .filter(|key| {
-            let files = project.entry_files(key).0;
+            let files = scope.entry_files(key).0;
             configured.runs_entry_rule(key, &files) && !run.runs_entry_rule(key, &files)
         })
         .collect())
@@ -1532,7 +1547,7 @@ fn upgradable<T, C>(
         .docs(Docs::Baselines)
         .into());
     }
-    let covered = project.covers_entry();
+    let covered = project.scope().covers_entry();
     let left_out: Vec<&BaselineKey> = (baseline.counts.keys()).filter(|k| !covered(k)).collect();
     if !left_out.is_empty() {
         return Err(leaves_out(
@@ -1732,10 +1747,7 @@ impl RunBaseline {
     ) -> Result<Option<(RatchetComparison, usize)>> {
         let compared = match (&self.path, &self.recorded) {
             (Some(bp), Some(baseline)) => {
-                never_entries_refused(bp, baseline, diags, key_path)?;
-                let found = diags.len();
-                let cmp = baseline.keep_regressions(diags, key_path);
-                Some((cmp, found - diags.len()))
+                Some(compare_with_baseline(bp, baseline, diags, key_path)?)
             }
             _ => None,
         };
@@ -1743,6 +1755,119 @@ impl RunBaseline {
             touched.keep(diags, compared.is_some());
         }
         Ok(compared)
+    }
+}
+
+/// Keep the reports of `diags`, every report of a run, that the Ratchet baseline `baseline` (read
+/// from `bp`) lets the run show: those of the keys past their entries and those a baseline never
+/// holds. Returns the comparison, with the number of reports its entries hold back.
+pub(crate) fn compare_with_baseline(
+    bp: &Path,
+    baseline: &RatchetBaseline,
+    diags: &mut Vec<Diagnostic>,
+    key_path: &dyn Fn(&Path) -> String,
+) -> Result<(RatchetComparison, usize)> {
+    never_entries_refused(bp, baseline, diags, key_path)?;
+    let found = diags.len();
+    let cmp = baseline.keep_regressions(diags, key_path);
+    Ok((cmp, found - diags.len()))
+}
+
+/// What judges the entries of a run's Ratchet baseline once every report of the run was compared
+/// with it ([`compare_with_baseline`]), for `heki check` and `--watch` alike.
+pub(crate) struct BaselineRun<'a> {
+    pub(crate) path: &'a Path,
+    pub(crate) baseline: &'a RatchetBaseline,
+    pub(crate) key_path: &'a dyn Fn(&Path) -> String,
+    pub(crate) run: RulesRun<'a>,
+    pub(crate) scope: &'a RunScope<'a>,
+    pub(crate) unparsed: &'a Unparsed,
+}
+
+impl BaselineRun<'_> {
+    /// The notes and notices of the entries after the comparison `cmp`: an outdated version, the
+    /// entries of no group under `lint.baseline-reasons = "required"`, and the stale entries the
+    /// run judges, which `lint.baseline-exact` and `lint.report-unused-suppressions` fail.
+    /// `withheld` are the reports the run withheld, and `shown` says which stale entries a run
+    /// judges of those it covers.
+    pub(crate) fn judge(
+        &self,
+        cmp: &RatchetComparison,
+        withheld: &[Diagnostic],
+        shown: &dyn Fn(&BaselineKey, &[BaselineKey]) -> bool,
+        notices: &mut Notices,
+    ) {
+        let Self {
+            path: bp,
+            baseline,
+            key_path,
+            run,
+            scope,
+            unparsed,
+        } = self;
+        let fmt = notices.format;
+        outdated_baseline_note(bp, baseline.version, fmt);
+        if run.lint.baseline_reasons == Some(Reasons::Required) {
+            for key in baseline.ungrouped() {
+                notices.baseline_entry(
+                    "baseline-reasons",
+                    bp,
+                    format!("baseline entry {key} is in no group (`lint.baseline-reasons = \"required\"`)"),
+                );
+            }
+        }
+        // An entry counts every report of its key, so the baseline compares all of them. Every
+        // report is on a file the run covers. An entry is judged by a run covering its file: one
+        // of a group, of no one file, by a run over the whole project, whose root its empty path
+        // names.
+        let covered = scope.covers_entry();
+        let checked = scope.checked();
+        let withheld = baseline.counts_of(withheld, key_path);
+        let withheld = KeyCounts::of(&withheld);
+        // A report withheld because `lint.heuristic` is off still matches its entry. An entry
+        // that waits for a file that does not parse is judged by a run that reads the file, as
+        // `--update-baseline` keeps it.
+        let judged = (cmp.stale_entries.iter())
+            .filter(|e| covered(&e.key) && shown(&e.key, &e.within) && !unparsed.waits(&e.key));
+        for entry in judged {
+            let StaleEntry {
+                key,
+                allowed,
+                found,
+                within,
+            } = entry;
+            let (files, _) = scope.entry_files(key);
+            let matched = *found + withheld.found(key);
+            if run.unused_entry(key, matched.count, &files, &checked) {
+                notices.baseline_entry(
+                    "report-unused-suppressions",
+                    bp,
+                    format!(
+                        "baseline entry {key} matched no report (`--update-baseline` removes it)"
+                    ),
+                );
+                continue;
+            }
+            // An exact baseline holds every report of the key, the withheld ones among them.
+            let fails = run.shrinking_entry_fails(key, &files, &checked)
+                && baseline.shrinks(entry, matched);
+            let message = if within.is_empty() {
+                let (allowed, found) = tallies(*allowed, if fails { matched } else { *found }, "");
+                format!(
+                    "baseline entry {key} can shrink {allowed} -> {found} (`--update-baseline`)"
+                )
+            } else {
+                format!(
+                    "baseline entry {key} can shrink to {} (`--update-baseline`)",
+                    targets(within)
+                )
+            };
+            if fails {
+                notices.baseline_entry("baseline-exact", bp, message);
+            } else {
+                log!(fmt, "note: {message}");
+            }
+        }
     }
 }
 
@@ -1834,87 +1959,29 @@ fn report(
     let left_out = diags.iter().filter(|d| d.baseline_never).count();
     let found = diags.len() - left_out;
     let mut regressions = 0;
-    let mut notices = Notices {
-        format: fmt,
-        base: output_base(fmt),
-        found: Vec::new(),
-    };
+    let mut notices = Notices::new(fmt);
     // A run over part of the project knows nothing of the other files' reports: it leaves their
     // entries as they are.
-    let covered = project.covers_entry();
+    let scope = project.scope();
+    let covered = scope.covers_entry();
     let compared = baseline.keep_shown(&mut diags, &key_path, touched)?;
     let held = compared.as_ref().map_or(0, |(_, held)| *held);
     if let (Some(bp), Some(baseline), Some((cmp, _))) = (baseline_path, recorded, compared) {
-        // An entry counts every report of its key, so the baseline compares all of them; a
-        // `--touched` run judges only the stale entries in view. Every report is on a file the run
-        // covers. An entry is judged by a run covering its file: one of a group, of no one
-        // file, by a run over the whole project, whose root its empty path names.
-        let shown = |key: &BaselineKey, within: &[BaselineKey]| {
-            in_view.as_ref().is_none_or(|v| v.shows(key, within))
-        };
         let unit = baseline.version.unit();
         if !args.update_baseline {
-            outdated_baseline_note(bp, baseline.version, fmt);
-            if project.env.cfg.lint.baseline_reasons == Some(Reasons::Required) {
-                for key in baseline.ungrouped() {
-                    notices.baseline_entry(
-                        "baseline-reasons",
-                        bp,
-                        format!("baseline entry {key} is in no group (`lint.baseline-reasons = \"required\"`)"),
-                    );
-                }
-            }
-        }
-        if !args.update_baseline {
-            let run = analyzed.rules_run();
-            let checked = project.files.iter().map(|f| f.rel.as_str()).collect();
-            let withheld = baseline.counts_of(&analyzed.found.withheld, &key_path);
-            let withheld = KeyCounts::of(&withheld);
-            // A report withheld because `lint.heuristic` is off still matches its entry. An entry
-            // that waits for a file that does not parse is judged by a run that reads the file,
-            // as `--update-baseline` keeps it.
-            let judged = (cmp.stale_entries.iter())
-                .filter(|e| covered(&e.key) && shown(&e.key, &e.within) && !unparsed.waits(&e.key));
-            for entry in judged {
-                let StaleEntry {
-                    key,
-                    allowed,
-                    found,
-                    within,
-                } = entry;
-                let (files, _) = project.entry_files(key);
-                let matched = *found + withheld.found(key);
-                if run.unused_entry(key, matched.count, &files, &checked) {
-                    notices.baseline_entry(
-                        "report-unused-suppressions",
-                        bp,
-                        format!(
-                            "baseline entry {key} matched no report (`--update-baseline` removes it)"
-                        ),
-                    );
-                    continue;
-                }
-                // An exact baseline holds every report of the key, the withheld ones among them.
-                let fails = run.shrinking_entry_fails(key, &files, &checked)
-                    && baseline.shrinks(entry, matched);
-                let message = if within.is_empty() {
-                    let (allowed, found) =
-                        tallies(*allowed, if fails { matched } else { *found }, "");
-                    format!(
-                        "baseline entry {key} can shrink {allowed} -> {found} (`--update-baseline`)"
-                    )
-                } else {
-                    format!(
-                        "baseline entry {key} can shrink to {} (`--update-baseline`)",
-                        targets(within)
-                    )
-                };
-                if fails {
-                    notices.baseline_entry("baseline-exact", bp, message);
-                } else {
-                    log!(fmt, "note: {message}");
-                }
-            }
+            let judged = BaselineRun {
+                path: bp,
+                baseline,
+                key_path: &key_path,
+                run: analyzed.rules_run(),
+                scope: &scope,
+                unparsed: &unparsed,
+            };
+            // A `--touched` run judges only the stale entries in view.
+            let shown = |key: &BaselineKey, within: &[BaselineKey]| {
+                in_view.as_ref().is_none_or(|v| v.shows(key, within))
+            };
+            judged.judge(&cmp, &analyzed.found.withheld, &shown, &mut notices);
         }
         // An upgrade records the regressions.
         if upgrade.is_none() {
@@ -1939,7 +2006,7 @@ fn report(
         // A syntax error while recording loses no entry.
         let decided = |key: &BaselineKey| {
             covered(key)
-                && run.runs_entry_rule(key, &project.entry_files(key).0)
+                && run.runs_entry_rule(key, &scope.entry_files(key).0)
                 && !unparsed.waits(key)
         };
         let kept: Vec<(&BaselineKey, Tally)> = (left_to_own_code.into_iter())
@@ -2402,10 +2469,13 @@ pub(crate) fn run_snapshot(args: &SnapshotArgs) -> Result<ExitCode> {
         let written = snap.functions.len();
         // A run over part of the project knows nothing of the other modules' functions: it
         // decides the records of the modules it analyzed and keeps the others.
-        let snap = if project.covered()("") || !path.exists() {
+        let snap = if project.scope().covered()("") || !path.exists() {
             snap
         } else {
-            snap.keeping(SummarySnapshot::load(&path)?, project.covers_module())
+            snap.keeping(
+                SummarySnapshot::load(&path)?,
+                project.scope().covers_module(),
+            )
         };
         snap.save(&path)?;
         eprintln!(
