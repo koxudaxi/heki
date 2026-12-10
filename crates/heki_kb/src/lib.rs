@@ -249,6 +249,10 @@ pub const THREAD_LOCAL_CLASSES: &[&str] = &["threading.local", "_threading_local
 /// before `start()` and after the thread ends (`EFF117`).
 pub const THREAD_IS_ALIVE: &str = "is_alive";
 
+/// The method of `threading.Thread` starting the thread an object made: making the object
+/// starts nothing (`EFF117`).
+pub const THREAD_START: &str = "start";
+
 /// Execution Effect tags owned exclusively by Layer 2 (`heki_effect`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]

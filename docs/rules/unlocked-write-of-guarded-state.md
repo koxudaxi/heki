@@ -77,7 +77,12 @@ function or a generator function handed to a thread is no entry (the thread only
 object). A function handed to a process (`multiprocessing.Process(target=...)`, the `submit` and
 `map` of a process pool, `loop.run_in_executor` with a process pool) runs there on copies of the
 parent's state: its writes, and those of the functions only it calls, meet no write of the
-parent. A function a thread
+parent. A thread of a `threading.Thread` or a `threading.Timer` starts at a `start()` of the
+object the call made (`threading.Thread(...).start()`, `t = threading.Timer(...)` and then
+`t.start()`), or of an attribute or a global where a function making such a thread keeps it
+(`self._t = threading.Thread(...)`, then `self._t.start()` in a method of that class or of a
+class in its MRO). Making the object starts nothing: a constructor that only makes a thread
+shares nothing with it. The other APIs start their thread at the call. A function a thread
 runs is not taken for one that only construction runs, even when a constructor calls it too. A
 call on `self` made only while the object is built, before every thread start that the building
 function makes there or through the project functions it calls, runs the callee then, not later
@@ -99,9 +104,10 @@ It does not report:
   (`self.journal = Journal()`) does not make the write shared. Nor does a write there make the state one a lock
   guards.
 - a write made before every thread that runs the other writer is started, in the function that
-  starts all of them: no path from such a start (a `threading.Thread(target=...)`, an executor's
-  `submit`, or the like, made there or in a scope nested there) reaches the write, and the
-  function itself runs on no thread heki resolves. A thread object whose start heki does not tie
+  makes all of them: no path from a thread start (a `start()` of a `threading.Thread`, an
+  executor's `submit`, or the like, there or in a scope nested there, or a call of a method of
+  `self` starting one) reaches the write, and the function itself runs on no thread heki
+  resolves. A thread object whose start heki does not tie
   to its making (the `run` of a `threading.Thread` subclass) leaves the write reported.
 - a write and a write holding the lock that run only on the threads of one entry with at most
   one live thread at a time for the state. Such an entry is a `threading.Thread` or
