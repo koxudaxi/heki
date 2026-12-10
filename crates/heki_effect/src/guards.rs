@@ -52,7 +52,7 @@ use crate::{
     DroppedSlot, EffectGuards, EffectSummary, ExitTests, GuardSubject, GuardTest, InputGuard,
     KeptDrop, KeptSlot, MayGiven, SiteRole, Slot, ValueTest,
 };
-use heki_ir::walk::{Answer, Budget, Closure, Def, FnShape, Join, Or, Visit, reach};
+use heki_ir::walk::{Answer, Budget, Closure, Def, FnShape, Join, Or, Use, Visit, reach};
 use heki_ir::{
     BlockId, BuiltinKind, CompareOpKind, ConstLiteral, DictEntry, Inst, InstKind, IrFunction,
     NaturalLoop, PhiNode, Terminator, UnaryOpKind, VarId,
@@ -1517,11 +1517,48 @@ fn state_tests<S: Clone + PartialEq>(
     subject: impl Fn(&VarId) -> Option<S>,
 ) -> Vec<StateTest<S>> {
     let f = shape.f;
+    let whole = |v: &VarId| subject(v).is_some();
+    let budget = Budget::of_function("lazy tests", f);
+    // A condition tests the subject only where its reading reaches a value the subject takes:
+    // the branches whose condition is such a value or reads one through a copy, a `not`, a
+    // comparison or a phi. The others are not read (most functions test no subject at all).
+    let mut tested: FxHashSet<BlockId> = FxHashSet::default();
+    let starts = (0..f.var_names.len()).map(|i| VarId(i as u32));
+    let follow = |v: VarId, out: &mut Vec<VarId>| {
+        for r in shape.readers(v) {
+            match *r {
+                Use::Phi(b, i) => out.push(f.block(b).phis[i as usize].dst),
+                Use::Inst(b, i) => {
+                    let inst = &f.block(b).insts[i as usize];
+                    let read = match &inst.kind {
+                        InstKind::Copy { .. } => true,
+                        InstKind::UnaryOp { op, .. } => *op == UnaryOpKind::Not,
+                        InstKind::Compare { op, .. } => matches!(
+                            op,
+                            CompareOpKind::Is
+                                | CompareOpKind::Eq
+                                | CompareOpKind::IsNot
+                                | CompareOpKind::NotEq
+                        ),
+                        _ => false,
+                    };
+                    out.extend(inst.kind.dst().filter(|_| read));
+                }
+                Use::Terminator(b) => {
+                    tested.insert(b);
+                }
+            }
+        }
+    };
+    let reached = reach(&budget, starts.filter(whole), follow, |_| {
+        Visit::<()>::Expand
+    });
+    if !matches!(reached, Answer::Known(_)) || tested.is_empty() {
+        return Vec::new();
+    }
     let phis: FxHashMap<VarId, (BlockId, &PhiNode)> = (f.blocks.iter())
         .flat_map(|bb| bb.phis.iter().map(move |phi| (phi.dst, (bb.id, phi))))
         .collect();
-    let whole = |v: &VarId| subject(v).is_some();
-    let budget = Budget::of_function("lazy tests", f);
     let read_before = Closure::new();
     let mut found = Vec::new();
     for bb in &f.blocks {
@@ -1533,6 +1570,9 @@ fn state_tests<S: Clone + PartialEq>(
         else {
             continue;
         };
+        if !tested.contains(&bb.id) {
+            continue;
+        }
         for (init, holds) in [(*then_bb, true), (*else_bb, false)] {
             if shape.preds(init) != [bb.id] {
                 continue;
