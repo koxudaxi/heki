@@ -2953,10 +2953,30 @@ impl ModuleDecls {
         let first = head.split('.').next().unwrap_or(head);
         if self.imports.contains_key(first) || self.aliases.contains_key(first) {
             self.resolve_dotted(head, false)
+        } else if let Some(method) = self.instance_method(head) {
+            Some(method)
         } else if self.binds(first) {
             None
         } else {
             Some(format!("builtins.{head}"))
+        }
+    }
+
+    /// The method of a class outside this module that the decorator head `object.method` names,
+    /// when `object` is a module global holding an instance of the class (`app.command` after
+    /// `app = typer.Typer()` is `typer.Typer.command`).
+    fn instance_method(&self, head: &str) -> Option<String> {
+        let (object, method) = head.split_once('.')?;
+        match self.global_types.get(object)? {
+            Ty::Inst(obj)
+                if !method.contains('.')
+                    && !self
+                        .classes
+                        .contains_key(obj.class.rsplit('.').next().unwrap_or_default()) =>
+            {
+                Some(format!("{}.{method}", obj.class))
+            }
+            _ => None,
         }
     }
 
