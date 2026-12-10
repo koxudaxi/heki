@@ -68,7 +68,7 @@ pub(super) fn chained_methods(
             && is_summarized_function(f)
             && f.decorators.is_empty()
             && calls_next_on_every_return(&ix, &calls, this.var);
-        if let Some(class) = decls.classes.get_mut(owner) {
+        for class in decls.classes.get_mut(owner).into_iter() {
             class.may_chain_to_next.insert(f.name.clone());
             if chains {
                 class.chains_to_next.insert(f.name.clone());
