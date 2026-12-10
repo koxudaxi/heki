@@ -18,39 +18,70 @@
         "attributes": {
           "anyOf": [
             {
-              "type": "string"
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "additionalProperties": false,
+                  "description": "`{ attr = \"MODULE.NAME\" }`: a string constant of the code, by its module and name\n(`pkg.keys.KEY`, `pkg.model.Model.KEY` for a class-level one).",
+                  "properties": {
+                    "attr": {
+                      "description": "The module and name of the constant: a name bound once to a string literal (or\ndeclared `Final`), at module level or as a class's `ClassVar` or `Final`, or a\nre-export of one.",
+                      "pattern": "^[^.]+(\\.[^.]+)+$",
+                      "type": "string"
+                    }
+                  },
+                  "required": [
+                    "attr"
+                  ],
+                  "type": "object"
+                },
+                {
+                  "additionalProperties": false,
+                  "description": "`{ field = \"NAME\" }`: the value each row of the table's `source` gives in that field, one of\nthe source's `fields`.",
+                  "properties": {
+                    "field": {
+                      "minLength": 1,
+                      "type": "string"
+                    }
+                  },
+                  "required": [
+                    "field"
+                  ],
+                  "type": "object"
+                }
+              ]
             },
             {
-              "additionalProperties": false,
-              "description": "`{ attr = \"MODULE.NAME\" }`: a string constant of the code, by its module and name\n(`pkg.keys.KEY`, `pkg.model.Model.KEY` for a class-level one).",
-              "properties": {
-                "attr": {
-                  "description": "The module and name of the constant: a name bound once to a string literal (or\ndeclared `Final`), at module level or as a class's `ClassVar` or `Final`, or a\nre-export of one.",
-                  "pattern": "^[^.]+(\\.[^.]+)+$",
-                  "type": "string"
-                }
+              "items": {
+                "anyOf": [
+                  {
+                    "minLength": 1,
+                    "type": "string"
+                  },
+                  {
+                    "additionalProperties": false,
+                    "description": "`{ attr = \"MODULE.NAME\" }`: a string constant of the code, by its module and name\n(`pkg.keys.KEY`, `pkg.model.Model.KEY` for a class-level one).",
+                    "properties": {
+                      "attr": {
+                        "description": "The module and name of the constant: a name bound once to a string literal (or\ndeclared `Final`), at module level or as a class's `ClassVar` or `Final`, or a\nre-export of one.",
+                        "pattern": "^[^.]+(\\.[^.]+)+$",
+                        "type": "string"
+                      }
+                    },
+                    "required": [
+                      "attr"
+                    ],
+                    "type": "object"
+                  }
+                ]
               },
-              "required": [
-                "attr"
-              ],
-              "type": "object"
-            },
-            {
-              "additionalProperties": false,
-              "description": "`{ field = \"NAME\" }`: the value each row of the table's `source` gives in that field, one of\nthe source's `fields`.",
-              "properties": {
-                "field": {
-                  "minLength": 1,
-                  "type": "string"
-                }
-              },
-              "required": [
-                "field"
-              ],
-              "type": "object"
+              "minItems": 1,
+              "type": "array"
             }
           ],
-          "description": "A glob of the attribute names (`_cache`, `_[!_]*`): the members so named. Or\n`{ attr = \"MODULE.NAME\" }`: the member named by the text of that string constant of the\ncode, matched literally. Or `{ field = \"NAME\" }`: the member each row of `source` names\nin that field.",
+          "description": "A glob of the attribute names (`_cache`, `_[!_]*`): the members so named. Or\n`{ attr = \"MODULE.NAME\" }`: the member named by the text of that string constant of the\ncode, matched literally. Or `{ field = \"NAME\" }`: the member each row of `source` names\nin that field. Or a list of globs and `{ attr = \"MODULE.NAME\" }` constants: each names\nmembers as the same table naming it alone would, and is judged by itself.",
           "minLength": 1
         },
         "classes": {
@@ -3426,39 +3457,70 @@
                     "attributes": {
                       "anyOf": [
                         {
-                          "type": "string"
+                          "anyOf": [
+                            {
+                              "type": "string"
+                            },
+                            {
+                              "additionalProperties": false,
+                              "description": "`{ attr = \"MODULE.NAME\" }`: a string constant of the code, by its module and name\n(`pkg.keys.KEY`, `pkg.model.Model.KEY` for a class-level one).",
+                              "properties": {
+                                "attr": {
+                                  "description": "The module and name of the constant: a name bound once to a string literal (or\ndeclared `Final`), at module level or as a class's `ClassVar` or `Final`, or a\nre-export of one.",
+                                  "pattern": "^[^.]+(\\.[^.]+)+$",
+                                  "type": "string"
+                                }
+                              },
+                              "required": [
+                                "attr"
+                              ],
+                              "type": "object"
+                            },
+                            {
+                              "additionalProperties": false,
+                              "description": "`{ field = \"NAME\" }`: the value each row of the table's `source` gives in that field, one of\nthe source's `fields`.",
+                              "properties": {
+                                "field": {
+                                  "minLength": 1,
+                                  "type": "string"
+                                }
+                              },
+                              "required": [
+                                "field"
+                              ],
+                              "type": "object"
+                            }
+                          ]
                         },
                         {
-                          "additionalProperties": false,
-                          "description": "`{ attr = \"MODULE.NAME\" }`: a string constant of the code, by its module and name\n(`pkg.keys.KEY`, `pkg.model.Model.KEY` for a class-level one).",
-                          "properties": {
-                            "attr": {
-                              "description": "The module and name of the constant: a name bound once to a string literal (or\ndeclared `Final`), at module level or as a class's `ClassVar` or `Final`, or a\nre-export of one.",
-                              "pattern": "^[^.]+(\\.[^.]+)+$",
-                              "type": "string"
-                            }
+                          "items": {
+                            "anyOf": [
+                              {
+                                "minLength": 1,
+                                "type": "string"
+                              },
+                              {
+                                "additionalProperties": false,
+                                "description": "`{ attr = \"MODULE.NAME\" }`: a string constant of the code, by its module and name\n(`pkg.keys.KEY`, `pkg.model.Model.KEY` for a class-level one).",
+                                "properties": {
+                                  "attr": {
+                                    "description": "The module and name of the constant: a name bound once to a string literal (or\ndeclared `Final`), at module level or as a class's `ClassVar` or `Final`, or a\nre-export of one.",
+                                    "pattern": "^[^.]+(\\.[^.]+)+$",
+                                    "type": "string"
+                                  }
+                                },
+                                "required": [
+                                  "attr"
+                                ],
+                                "type": "object"
+                              }
+                            ]
                           },
-                          "required": [
-                            "attr"
-                          ],
-                          "type": "object"
-                        },
-                        {
-                          "additionalProperties": false,
-                          "description": "`{ field = \"NAME\" }`: the value each row of the table's `source` gives in that field, one of\nthe source's `fields`.",
-                          "properties": {
-                            "field": {
-                              "minLength": 1,
-                              "type": "string"
-                            }
-                          },
-                          "required": [
-                            "field"
-                          ],
-                          "type": "object"
+                          "minItems": 1,
+                          "type": "array"
                         }
                       ],
-                      "description": "A glob of the attribute names (`_cache`, `_[!_]*`): the members so named. Or\n`{ attr = \"MODULE.NAME\" }`: the member named by the text of that string constant of the\ncode, matched literally. Or `{ field = \"NAME\" }`: the member each row of `source` names\nin that field.",
+                      "description": "A glob of the attribute names (`_cache`, `_[!_]*`): the members so named. Or\n`{ attr = \"MODULE.NAME\" }`: the member named by the text of that string constant of the\ncode, matched literally. Or `{ field = \"NAME\" }`: the member each row of `source` names\nin that field. Or a list of globs and `{ attr = \"MODULE.NAME\" }` constants: each names\nmembers as the same table naming it alone would, and is judged by itself.",
                       "minLength": 1
                     },
                     "classes": {
@@ -3959,39 +4021,70 @@
                         "attributes": {
                           "anyOf": [
                             {
-                              "type": "string"
+                              "anyOf": [
+                                {
+                                  "type": "string"
+                                },
+                                {
+                                  "additionalProperties": false,
+                                  "description": "`{ attr = \"MODULE.NAME\" }`: a string constant of the code, by its module and name\n(`pkg.keys.KEY`, `pkg.model.Model.KEY` for a class-level one).",
+                                  "properties": {
+                                    "attr": {
+                                      "description": "The module and name of the constant: a name bound once to a string literal (or\ndeclared `Final`), at module level or as a class's `ClassVar` or `Final`, or a\nre-export of one.",
+                                      "pattern": "^[^.]+(\\.[^.]+)+$",
+                                      "type": "string"
+                                    }
+                                  },
+                                  "required": [
+                                    "attr"
+                                  ],
+                                  "type": "object"
+                                },
+                                {
+                                  "additionalProperties": false,
+                                  "description": "`{ field = \"NAME\" }`: the value each row of the table's `source` gives in that field, one of\nthe source's `fields`.",
+                                  "properties": {
+                                    "field": {
+                                      "minLength": 1,
+                                      "type": "string"
+                                    }
+                                  },
+                                  "required": [
+                                    "field"
+                                  ],
+                                  "type": "object"
+                                }
+                              ]
                             },
                             {
-                              "additionalProperties": false,
-                              "description": "`{ attr = \"MODULE.NAME\" }`: a string constant of the code, by its module and name\n(`pkg.keys.KEY`, `pkg.model.Model.KEY` for a class-level one).",
-                              "properties": {
-                                "attr": {
-                                  "description": "The module and name of the constant: a name bound once to a string literal (or\ndeclared `Final`), at module level or as a class's `ClassVar` or `Final`, or a\nre-export of one.",
-                                  "pattern": "^[^.]+(\\.[^.]+)+$",
-                                  "type": "string"
-                                }
+                              "items": {
+                                "anyOf": [
+                                  {
+                                    "minLength": 1,
+                                    "type": "string"
+                                  },
+                                  {
+                                    "additionalProperties": false,
+                                    "description": "`{ attr = \"MODULE.NAME\" }`: a string constant of the code, by its module and name\n(`pkg.keys.KEY`, `pkg.model.Model.KEY` for a class-level one).",
+                                    "properties": {
+                                      "attr": {
+                                        "description": "The module and name of the constant: a name bound once to a string literal (or\ndeclared `Final`), at module level or as a class's `ClassVar` or `Final`, or a\nre-export of one.",
+                                        "pattern": "^[^.]+(\\.[^.]+)+$",
+                                        "type": "string"
+                                      }
+                                    },
+                                    "required": [
+                                      "attr"
+                                    ],
+                                    "type": "object"
+                                  }
+                                ]
                               },
-                              "required": [
-                                "attr"
-                              ],
-                              "type": "object"
-                            },
-                            {
-                              "additionalProperties": false,
-                              "description": "`{ field = \"NAME\" }`: the value each row of the table's `source` gives in that field, one of\nthe source's `fields`.",
-                              "properties": {
-                                "field": {
-                                  "minLength": 1,
-                                  "type": "string"
-                                }
-                              },
-                              "required": [
-                                "field"
-                              ],
-                              "type": "object"
+                              "minItems": 1,
+                              "type": "array"
                             }
                           ],
-                          "description": "A glob of the attribute names (`_cache`, `_[!_]*`): the members so named. Or\n`{ attr = \"MODULE.NAME\" }`: the member named by the text of that string constant of the\ncode, matched literally. Or `{ field = \"NAME\" }`: the member each row of `source` names\nin that field.",
+                          "description": "A glob of the attribute names (`_cache`, `_[!_]*`): the members so named. Or\n`{ attr = \"MODULE.NAME\" }`: the member named by the text of that string constant of the\ncode, matched literally. Or `{ field = \"NAME\" }`: the member each row of `source` names\nin that field. Or a list of globs and `{ attr = \"MODULE.NAME\" }` constants: each names\nmembers as the same table naming it alone would, and is judged by itself.",
                           "minLength": 1
                         },
                         "classes": {
@@ -7087,39 +7180,70 @@
                     "attributes": {
                       "anyOf": [
                         {
-                          "type": "string"
+                          "anyOf": [
+                            {
+                              "type": "string"
+                            },
+                            {
+                              "additionalProperties": false,
+                              "description": "`{ attr = \"MODULE.NAME\" }`: a string constant of the code, by its module and name\n(`pkg.keys.KEY`, `pkg.model.Model.KEY` for a class-level one).",
+                              "properties": {
+                                "attr": {
+                                  "description": "The module and name of the constant: a name bound once to a string literal (or\ndeclared `Final`), at module level or as a class's `ClassVar` or `Final`, or a\nre-export of one.",
+                                  "pattern": "^[^.]+(\\.[^.]+)+$",
+                                  "type": "string"
+                                }
+                              },
+                              "required": [
+                                "attr"
+                              ],
+                              "type": "object"
+                            },
+                            {
+                              "additionalProperties": false,
+                              "description": "`{ field = \"NAME\" }`: the value each row of the table's `source` gives in that field, one of\nthe source's `fields`.",
+                              "properties": {
+                                "field": {
+                                  "minLength": 1,
+                                  "type": "string"
+                                }
+                              },
+                              "required": [
+                                "field"
+                              ],
+                              "type": "object"
+                            }
+                          ]
                         },
                         {
-                          "additionalProperties": false,
-                          "description": "`{ attr = \"MODULE.NAME\" }`: a string constant of the code, by its module and name\n(`pkg.keys.KEY`, `pkg.model.Model.KEY` for a class-level one).",
-                          "properties": {
-                            "attr": {
-                              "description": "The module and name of the constant: a name bound once to a string literal (or\ndeclared `Final`), at module level or as a class's `ClassVar` or `Final`, or a\nre-export of one.",
-                              "pattern": "^[^.]+(\\.[^.]+)+$",
-                              "type": "string"
-                            }
+                          "items": {
+                            "anyOf": [
+                              {
+                                "minLength": 1,
+                                "type": "string"
+                              },
+                              {
+                                "additionalProperties": false,
+                                "description": "`{ attr = \"MODULE.NAME\" }`: a string constant of the code, by its module and name\n(`pkg.keys.KEY`, `pkg.model.Model.KEY` for a class-level one).",
+                                "properties": {
+                                  "attr": {
+                                    "description": "The module and name of the constant: a name bound once to a string literal (or\ndeclared `Final`), at module level or as a class's `ClassVar` or `Final`, or a\nre-export of one.",
+                                    "pattern": "^[^.]+(\\.[^.]+)+$",
+                                    "type": "string"
+                                  }
+                                },
+                                "required": [
+                                  "attr"
+                                ],
+                                "type": "object"
+                              }
+                            ]
                           },
-                          "required": [
-                            "attr"
-                          ],
-                          "type": "object"
-                        },
-                        {
-                          "additionalProperties": false,
-                          "description": "`{ field = \"NAME\" }`: the value each row of the table's `source` gives in that field, one of\nthe source's `fields`.",
-                          "properties": {
-                            "field": {
-                              "minLength": 1,
-                              "type": "string"
-                            }
-                          },
-                          "required": [
-                            "field"
-                          ],
-                          "type": "object"
+                          "minItems": 1,
+                          "type": "array"
                         }
                       ],
-                      "description": "A glob of the attribute names (`_cache`, `_[!_]*`): the members so named. Or\n`{ attr = \"MODULE.NAME\" }`: the member named by the text of that string constant of the\ncode, matched literally. Or `{ field = \"NAME\" }`: the member each row of `source` names\nin that field.",
+                      "description": "A glob of the attribute names (`_cache`, `_[!_]*`): the members so named. Or\n`{ attr = \"MODULE.NAME\" }`: the member named by the text of that string constant of the\ncode, matched literally. Or `{ field = \"NAME\" }`: the member each row of `source` names\nin that field. Or a list of globs and `{ attr = \"MODULE.NAME\" }` constants: each names\nmembers as the same table naming it alone would, and is judged by itself.",
                       "minLength": 1
                     },
                     "classes": {
@@ -9489,39 +9613,70 @@
                     "attributes": {
                       "anyOf": [
                         {
-                          "type": "string"
+                          "anyOf": [
+                            {
+                              "type": "string"
+                            },
+                            {
+                              "additionalProperties": false,
+                              "description": "`{ attr = \"MODULE.NAME\" }`: a string constant of the code, by its module and name\n(`pkg.keys.KEY`, `pkg.model.Model.KEY` for a class-level one).",
+                              "properties": {
+                                "attr": {
+                                  "description": "The module and name of the constant: a name bound once to a string literal (or\ndeclared `Final`), at module level or as a class's `ClassVar` or `Final`, or a\nre-export of one.",
+                                  "pattern": "^[^.]+(\\.[^.]+)+$",
+                                  "type": "string"
+                                }
+                              },
+                              "required": [
+                                "attr"
+                              ],
+                              "type": "object"
+                            },
+                            {
+                              "additionalProperties": false,
+                              "description": "`{ field = \"NAME\" }`: the value each row of the table's `source` gives in that field, one of\nthe source's `fields`.",
+                              "properties": {
+                                "field": {
+                                  "minLength": 1,
+                                  "type": "string"
+                                }
+                              },
+                              "required": [
+                                "field"
+                              ],
+                              "type": "object"
+                            }
+                          ]
                         },
                         {
-                          "additionalProperties": false,
-                          "description": "`{ attr = \"MODULE.NAME\" }`: a string constant of the code, by its module and name\n(`pkg.keys.KEY`, `pkg.model.Model.KEY` for a class-level one).",
-                          "properties": {
-                            "attr": {
-                              "description": "The module and name of the constant: a name bound once to a string literal (or\ndeclared `Final`), at module level or as a class's `ClassVar` or `Final`, or a\nre-export of one.",
-                              "pattern": "^[^.]+(\\.[^.]+)+$",
-                              "type": "string"
-                            }
+                          "items": {
+                            "anyOf": [
+                              {
+                                "minLength": 1,
+                                "type": "string"
+                              },
+                              {
+                                "additionalProperties": false,
+                                "description": "`{ attr = \"MODULE.NAME\" }`: a string constant of the code, by its module and name\n(`pkg.keys.KEY`, `pkg.model.Model.KEY` for a class-level one).",
+                                "properties": {
+                                  "attr": {
+                                    "description": "The module and name of the constant: a name bound once to a string literal (or\ndeclared `Final`), at module level or as a class's `ClassVar` or `Final`, or a\nre-export of one.",
+                                    "pattern": "^[^.]+(\\.[^.]+)+$",
+                                    "type": "string"
+                                  }
+                                },
+                                "required": [
+                                  "attr"
+                                ],
+                                "type": "object"
+                              }
+                            ]
                           },
-                          "required": [
-                            "attr"
-                          ],
-                          "type": "object"
-                        },
-                        {
-                          "additionalProperties": false,
-                          "description": "`{ field = \"NAME\" }`: the value each row of the table's `source` gives in that field, one of\nthe source's `fields`.",
-                          "properties": {
-                            "field": {
-                              "minLength": 1,
-                              "type": "string"
-                            }
-                          },
-                          "required": [
-                            "field"
-                          ],
-                          "type": "object"
+                          "minItems": 1,
+                          "type": "array"
                         }
                       ],
-                      "description": "A glob of the attribute names (`_cache`, `_[!_]*`): the members so named. Or\n`{ attr = \"MODULE.NAME\" }`: the member named by the text of that string constant of the\ncode, matched literally. Or `{ field = \"NAME\" }`: the member each row of `source` names\nin that field.",
+                      "description": "A glob of the attribute names (`_cache`, `_[!_]*`): the members so named. Or\n`{ attr = \"MODULE.NAME\" }`: the member named by the text of that string constant of the\ncode, matched literally. Or `{ field = \"NAME\" }`: the member each row of `source` names\nin that field. Or a list of globs and `{ attr = \"MODULE.NAME\" }` constants: each names\nmembers as the same table naming it alone would, and is judged by itself.",
                       "minLength": 1
                     },
                     "classes": {

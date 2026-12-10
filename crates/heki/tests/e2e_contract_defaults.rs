@@ -1135,6 +1135,35 @@ fn groups_that_double_write_out_only_what_a_list_uses_and_stop_at_the_limit() {
 }
 
 #[test]
+fn a_list_of_attributes_counts_each_name_against_the_group_limit() {
+    // `g0` is one selector table naming 100 attributes, so it writes out 100 tables. Each later
+    // group names the one before twice: `@g6` writes 6,400 tables, `@g7` 12,800.
+    let names: Vec<String> = (0..100).map(|n| format!("\"_a{n}\"")).collect();
+    let doubling: String = (1..=7)
+        .map(|n| format!("g{n} = [\"@g{}\", \"@g{}\"]\n", n - 1, n - 1))
+        .collect();
+    let groups = format!(
+        "[tool.heki.groups]\ng0 = [{{ classes = \"pkg.m.Model\", attributes = [{}] }}]\n{doubling}",
+        names.join(", ")
+    );
+    let contract = |group: &str| {
+        format!(
+            "{groups}\n[[tool.heki.write-owners]]\nname = \"w\"\ntargets = [\"@{group}\"]\nallowed-writers = [\"pkg.m:ok_write\"]\n"
+        )
+    };
+    let over = project("fold_attributes_over", &contract("g7"));
+    let (code, stdout, stderr) = over.check(&[]);
+    assert_eq!(code, 2, "{stdout}{stderr}");
+    assert!(
+        stderr.contains("`@g7` writes more than 10000 entries from groups into one list"),
+        "{stderr}"
+    );
+    let within = project("fold_attributes_within", &contract("g6"));
+    let (code, stdout, stderr) = within.check(&[]);
+    assert!(code == 0 || code == 1, "{stdout}{stderr}");
+}
+
+#[test]
 fn a_touched_included_file_shows_every_report_and_other_toml_files_are_passed_over() {
     let p = project(
         "fold_touched",

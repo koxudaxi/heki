@@ -411,7 +411,9 @@ warning: `targets` entry `pkg.model.Field._gone_cache` of write-owners `field-ca
   warning lists those that name nothing (`pkg.store:Base.c` when the class has no `c`), in one
   line for each kind of name they name none of (no class, no attribute of a class). The
   `attributes` glob of a selector table is judged the same way: `attributes = "{default,typo}"`
-  warns about `typo` when no class the table selects has a member it names. A group
+  warns about `typo` when no class the table selects has a member it names. An entry of a list
+  of `attributes` is an entry of its own: `attributes = ["default", "typo"]` warns about the
+  table naming `typo`. A group
   with an empty alternative is one name with its extensions, which names something when
   one of them does: `pkg.run:outer{,.*}` when `outer` or a scope inside it does, and
   `pkg.zz{,.*}:*` when `pkg.zz` or a module below it does, so a namespace package without

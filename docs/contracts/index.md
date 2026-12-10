@@ -237,7 +237,11 @@ forbidden-readers = [{ modules = ["@concerns"] }]
   members. Their subclasses are included, as for a `Class.attr` target, and the class table's
   `exclude` applies after.
 - `attributes`: a glob of the member names (`_cache`, `_[!_]*`), or a
-  [string constant of the code](#keys-named-through-a-constant).
+  [string constant of the code](#keys-named-through-a-constant), or a list of both
+  (`attributes = ["data_type", "default", { attr = "pkg.keys.CACHE" }]`). A list stands for the
+  same table written once for each entry: each entry names members by itself and is
+  [judged by itself](governance.md#entries-that-match-nothing), so a misspelt name is reported
+  alone. `{ field = "NAME" }` names the member of each row and is not taken in a list.
 - `key`: the key of the entry the attribute holds, as `Class.attr["key"]` names it
   (`write-owners` only), or a [string constant of the code](#keys-named-through-a-constant).
 - `exclude`: targets or attribute tables whose members the table leaves out. An entry with a key
