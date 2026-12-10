@@ -55,7 +55,10 @@ The rule reports the write itself, once per method and attribute. It does not re
   `memo` word in its name, and stores of a key `if key not in` found missing. Rebinding it
   (`self.cache_size = n`) and names such as `memory_limit` are no memo operation, and a store
   under a `None` or falsy test of `get(key)` is reported: the key may hold such an item, which
-  the store replaces.
+  the store replaces. Such a test also decides a store of a key a `not in` filter found
+  missing (`wanted = [k for k in keys if k not in self._memo]`, then a store of each) when a
+  call handed `self` or another write of the same dict may run between the filter and the
+  store, which may put a falsy item under the key.
 - constant dictionary keys `__hash__` never reads (`self.meta["note"]` while `__hash__` reads
   `self.meta["id"]`).
 - the hash's own cache: an attribute the hash computation writes itself (`self._hash = ...`

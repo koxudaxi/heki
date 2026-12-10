@@ -49,6 +49,25 @@ class DisjointKeysAndTwoPhaseInitTN:
         self._cache[k] = v
 
 
+class RemovalLoops:
+    @cached_property
+    def is_running(self) -> bool:
+        return self.state == "run"
+
+    def reset_and_restore(self, state: str) -> None:
+        for attr in ("is_running",):
+            self.__dict__.pop(attr, None)
+            self.__dict__[attr] = False
+        # EXPECT: MUT101 (the loop stores the entry again, so it holds a value of the old state)
+        self.state = state
+
+    def reset_only(self, state: str) -> None:
+        for attr in ("is_running",):
+            self.__dict__.pop(attr, None)
+        # MUST NOT report MUT101: the loop clears the entry and nothing stores it again
+        self.state = state
+
+
 # ==============================================================================
 # MUT201: Declarative Write Ownership
 # Targets: Model.fields | Allowed writers: Store.*

@@ -103,12 +103,13 @@ fn semantic_fixtures_gate_json() {
     got.sort();
     let expected: Vec<(u64, String)> = [
         (27, "MUT101"),
-        (73, "MUT201"),
-        (76, "MUT201"),
-        (78, "MUT201"),
-        (92, "MUT114"),
-        (108, "EFF101"),
-        (143, "EFF102"),
+        (62, "MUT101"),
+        (92, "MUT201"),
+        (95, "MUT201"),
+        (97, "MUT201"),
+        (111, "MUT114"),
+        (127, "EFF101"),
+        (162, "EFF102"),
     ]
     .iter()
     .map(|(l, c)| (*l, (*c).to_owned()))

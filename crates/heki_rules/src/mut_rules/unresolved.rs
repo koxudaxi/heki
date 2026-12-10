@@ -124,8 +124,15 @@ pub(super) fn mut205(
                 let may_get_key = |class: &str| unlisted.is_some_and(|(u, _)| u.contains(class));
                 // `MUT201` reports an attribute or a key a helper that never sees the class
                 // writes at the caller handing it an instance: that write is not reported again.
+                // It judges the caller's write as an attribute write through the helper, which
+                // a name the class or a base declares leaves unreported
+                // ([`NamedMembers::lists_attr`]), also for a `__dict__` key this rule judges
+                // by the targets' names alone.
+                let reported_on = |class: &str, attr: &str| !named.lists_attr(class, attr);
                 let caller_reports = match &w.what {
-                    Unresolved::Receiver(attr) if rule.report_unlisted_attrs => Some(attr.as_str()),
+                    Unresolved::Receiver(attr) if rule.report_unlisted_attrs => {
+                        Some((attr.as_str(), &reported_on as &dyn Fn(&str, &str) -> bool))
+                    }
                     _ => None,
                 };
                 let name_family;
@@ -737,9 +744,9 @@ enum Callers<'f> {
     /// the access to the strict rule, one of another known class ties it.
     LeaveTargetClasses(&'f dyn Fn(&str) -> bool),
     /// A write of the attribute or key `.1` that no target names, when `unlisted-attributes` judges it: an object of a class this
-    /// accepts leaves it to this rule only when the helper's callee chain does not write that
-    /// member (`MUT201` reports such a caller), an object of another known class ties it.
-    LeaveUncovered(&'f dyn Fn(&str) -> bool, Option<&'f str>),
+    /// accepts leaves it to this rule unless the helper's callee chain writes that member and
+    /// `MUT201` reports it on the class (`.1`'s test), an object of another known class ties it.
+    LeaveUncovered(&'f dyn Fn(&str) -> bool, Option<ReportedAtCaller<'f>>),
     /// A read or a call of a name the targets' classes do not have but an instance of them may
     /// hold ([`Membership::May`]): only an object of a class this accepts, which a caller binds,
     /// makes it one of a target. An object of unknown class does not.
@@ -808,13 +815,17 @@ impl Unseen<'_> {
     }
 }
 
+/// A member a helper writes and whether `MUT201` reports its write through the helper at a
+/// caller handing it an instance of a class (by the class and the member).
+type ReportedAtCaller<'f> = (&'f str, &'f dyn Fn(&str, &str) -> bool);
+
 /// What ends a path of callers in a finding ([`unknown_above`]).
 struct Ends<'f> {
     /// An instance of a class this accepts.
     leave: Option<&'f dyn Fn(&str) -> bool>,
     /// The member whose write through the callee `MUT201` reports at a caller binding an
-    /// instance, which ends no path in a finding.
-    reported_at_caller: Option<&'f str>,
+    /// instance of a class the test accepts, which ends no path in a finding.
+    reported_at_caller: Option<ReportedAtCaller<'f>>,
     /// An object of unknown class.
     unknown: bool,
 }
@@ -875,17 +886,19 @@ fn unknown_above(
                         // heki cannot list: an object of unknown class.
                         let origin = bc.params.get(k).filter(|o| !o.of_unlisted_protocol());
                         if let Some(o) = origin.filter(|o| o.typed_instance.is_some()) {
-                            let reported = ends.reported_at_caller.is_some_and(|member| {
+                            let written = ends.reported_at_caller.filter(|(member, _)| {
                                 cx.index.summary(&callee).is_some_and(|s| {
                                     s.mutated_param_paths
                                         .get(&(k as u8))
-                                        .is_some_and(|paths| paths.contains(member))
+                                        .is_some_and(|paths| paths.contains(*member))
                                 })
                             });
-                            if !reported
-                                && ends
-                                    .leave
-                                    .is_some_and(|l| o.instance_classes().any(|c| l(c)))
+                            let reported = |class: &str| {
+                                written.is_some_and(|(member, reports)| reports(class, member))
+                            };
+                            if ends
+                                .leave
+                                .is_some_and(|l| o.instance_classes().any(|c| l(c) && !reported(c)))
                             {
                                 return true;
                             }
