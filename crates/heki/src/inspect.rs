@@ -16,6 +16,7 @@ use heki_diagnostics::{Diagnostic, path_text};
 use heki_effect::{FuncKey, ProjectDecls, ProjectIndex};
 use heki_env::{Docs, Problem};
 use heki_rules::import_view::{ImportsFailure, imports_report, render_imports_text};
+use heki_rules::inspect::facts::file_facts;
 use heki_rules::inspect::{
     Functions, GlobMatches, InspectInputs, InspectQuery, InspectReport, Inspector, MAX_CALLERS,
     MAX_CANDIDATES, Resolution, Symbol, render_text, resolve_line,
@@ -27,7 +28,8 @@ use rustc_hash::{FxHashMap, FxHashSet};
 use schemars::JsonSchema;
 use serde::Serialize;
 use std::cell::OnceCell;
-use std::io::Read;
+use std::fs::File;
+use std::io::{BufWriter, Read, Write};
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 
@@ -83,9 +85,38 @@ pub(crate) enum Entry {
     Error(Box<InspectError>),
 }
 
+impl InspectArgs {
+    /// The symbol, which every mode but `--project` requires.
+    fn symbol(&self) -> &str {
+        self.symbol
+            .as_deref()
+            .expect("clap requires a symbol without --project")
+    }
+
+    /// The paths to analyze: with `--project`, the symbol is the first.
+    pub(crate) fn analyzed(&self) -> CommandPaths {
+        let symbol = self
+            .symbol
+            .iter()
+            .filter(|_| self.project)
+            .map(PathBuf::from);
+        let mut paths: Vec<PathBuf> = symbol.chain(self.paths.iter().cloned()).collect();
+        if paths.is_empty() {
+            paths.push(PathBuf::from("."));
+        }
+        CommandPaths::of(&paths)
+    }
+
+    fn json(&self) -> bool {
+        self.output_format == Some(ReportFormat::Json)
+    }
+}
+
 pub(crate) fn run(args: &InspectArgs) -> Result<ExitCode> {
     crate::check::recording_steps(args.walk_steps.as_deref(), || {
-        if args.imports {
+        if args.project {
+            run_project(args)
+        } else if args.imports {
             run_imports(args)
         } else {
             run_function(args)
@@ -93,12 +124,59 @@ pub(crate) fn run(args: &InspectArgs) -> Result<ExitCode> {
     })
 }
 
+/// `--project`: the facts of every scope of the project as JSON Lines
+/// ([`heki_rules::inspect::facts`]), written file by file, each file's IR dropped once its
+/// records are out. Exit codes as for a function: 2 when a file could not be read or parsed
+/// (the records of the others are still written).
+fn run_project(args: &InspectArgs) -> Result<ExitCode> {
+    if args.output_format == Some(ReportFormat::Text) {
+        let problem = Problem::new("`--project` writes JSON Lines, not text")
+            .docs(Docs::InspectProject)
+            .help("leave `--output-format` out, or give `json`");
+        return Err(problem.into());
+    }
+    let paths = args.analyzed();
+    let format = OutputFormat::Full;
+    let mut indexed = load_and_index(
+        &paths.analyzed,
+        &args.analysis,
+        &selectors(&args.analysis),
+        format,
+        None,
+        Facts::Project,
+    )?;
+    warn_files_not_analyzed(&paths, &indexed.project, format);
+    let problems = crate::failure::of_unanalyzed(&indexed.project.errors);
+    // A file heki could not analyze has no records: a project test must not take the records
+    // of the others for the whole project's.
+    let code = if indexed.project.errors.is_empty() {
+        ExitCode::SUCCESS
+    } else {
+        ExitCode::from(2)
+    };
+    let mut out: Box<dyn Write> = match &args.output {
+        Some(path) => {
+            let file = File::create(path).map_err(|e| crate::failure::unwritable(path, &e))?;
+            Box::new(BufWriter::new(file))
+        }
+        None => Box::new(BufWriter::new(std::io::stdout().lock())),
+    };
+    for file in std::mem::take(&mut indexed.project.files) {
+        for record in file_facts(&indexed.index, &file.unit()) {
+            serde_json::to_writer(&mut out, &record)?;
+            out.write_all(b"\n")?;
+        }
+    }
+    out.flush()?;
+    crate::check::finish(format, &problems, code)
+}
+
 /// `--imports`: the import facts of the modules the symbol names, the module of a file that does
 /// not parse among them (its imports unknown). Exit codes as for a function: 2 when it names no
 /// module of the project, or a file could not be read.
 fn run_imports(args: &InspectArgs) -> Result<ExitCode> {
-    let json = args.output_format == ReportFormat::Json;
-    let paths = CommandPaths::of(&args.paths);
+    let json = args.json();
+    let paths = args.analyzed();
     let indexed = load_and_index(
         &paths.analyzed,
         &args.analysis,
@@ -110,7 +188,7 @@ fn run_imports(args: &InspectArgs) -> Result<ExitCode> {
     warn_files_not_analyzed(&paths, &indexed.project, OutputFormat::Full);
     let errors = shown_errors(&indexed.project.errors);
     let problems = crate::failure::of_unanalyzed(&indexed.project.errors);
-    let report = match imports_report(&indexed, &args.symbol) {
+    let report = match imports_report(&indexed, args.symbol()) {
         Ok(report) => report,
         Err(failure) => {
             let kind = match failure {
@@ -123,7 +201,7 @@ fn run_imports(args: &InspectArgs) -> Result<ExitCode> {
                 listed: None,
             };
             if json {
-                let error = error_object(&args.symbol, &failure, &[], &errors);
+                let error = error_object(args.symbol(), &failure, &[], &errors);
                 println!("{}", serde_json::to_string_pretty(&error)?);
             }
             print_failure(&failure, &[]);
@@ -142,11 +220,11 @@ fn run_imports(args: &InspectArgs) -> Result<ExitCode> {
 }
 
 fn run_function(args: &InspectArgs) -> Result<ExitCode> {
-    let each = args.symbol == FROM_STDIN;
+    let each = args.symbol() == FROM_STDIN;
     let queries = if each {
         symbols_from_stdin()?
     } else {
-        vec![args.symbol.clone()]
+        vec![args.symbol().to_owned()]
     };
     let symbols: Vec<_> = queries.iter().map(|q| Symbol::parse(q)).collect();
     // A symbol that does not parse names nothing to analyze the project for.
@@ -155,7 +233,7 @@ fn run_function(args: &InspectArgs) -> Result<ExitCode> {
         .any(std::result::Result::is_ok)
         .then(|| {
             let format = OutputFormat::Full;
-            let paths = CommandPaths::of(&args.paths);
+            let paths = args.analyzed();
             let indexed = load_and_index(
                 &paths.analyzed,
                 &args.analysis,
@@ -242,7 +320,7 @@ fn print(
     files: Option<&Files<'_>>,
     errors: &[String],
 ) -> Result<bool> {
-    let json = args.output_format == ReportFormat::Json;
+    let json = args.json();
     let mut reports = reports.into_iter();
     let mut entries = Vec::new();
     let mut sections = false;

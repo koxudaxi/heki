@@ -42,8 +42,8 @@ impl Failures {
                 project(&a.paths, a.analysis.config.as_ref()),
             ),
             Commands::Inspect(a) => (
-                report(a.output_format),
-                project(&a.paths, a.analysis.config.as_ref()),
+                report(a.output_format.unwrap_or(ReportFormat::Text)),
+                project(&a.analyzed().analyzed, a.analysis.config.as_ref()),
             ),
             Commands::Recommend(a) => (
                 report(a.output_format),

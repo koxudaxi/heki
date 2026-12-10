@@ -4,6 +4,7 @@
 //! it, what `heki check` reports in it, and the contracts naming it. [`Functions`] resolves the
 //! symbols of a run and [`Inspector`] builds a report on each function from one analysis.
 
+pub mod facts;
 mod text;
 
 pub use text::render_text;
