@@ -949,9 +949,18 @@ fn mut110_reports_a_change_under_a_type_test_only_through_the_narrowed_name() {
         diags.iter().all(|d| d["certainty"] == "exact"),
         "{diags:#?}"
     );
-    assert_eq!(chain(at(&diags, c, 13)), vec![(c.into(), 13), (h.into(), 13)]);
-    assert_eq!(chain(at(&diags, c, 14)), vec![(c.into(), 14), (h.into(), 19)]);
-    assert_eq!(chain(at(&diags, c, 15)), vec![(c.into(), 15), (h.into(), 32)]);
+    assert_eq!(
+        chain(at(&diags, c, 13)),
+        vec![(c.into(), 13), (h.into(), 13)]
+    );
+    assert_eq!(
+        chain(at(&diags, c, 14)),
+        vec![(c.into(), 14), (h.into(), 19)]
+    );
+    assert_eq!(
+        chain(at(&diags, c, 15)),
+        vec![(c.into(), 15), (h.into(), 32)]
+    );
 }
 
 /// A positional argument binds a positional parameter only: past them it lands in `*args` (a new
