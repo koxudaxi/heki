@@ -104,7 +104,7 @@ struct ContractCount {
     #[serde(skip_serializing_if = "Option::is_none")]
     position: Option<u32>,
     /// `true` for the entries whose target is `*` (a name computed at run time, or a module
-    /// heki cannot name), which may be of any contract of the kind and name none; left out for
+    /// heki cannot name), which may be of any contract of the kind and name none. Left out for
     /// the other rows.
     #[serde(skip_serializing_if = "std::ops::Not::not")]
     any_contract: bool,

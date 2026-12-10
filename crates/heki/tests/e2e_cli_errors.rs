@@ -1032,7 +1032,7 @@ fn the_removed_codes_are_listed_with_the_rule_that_has_their_reports() {
         "`MUT109` is now `MUT208` (write-without-invalidation): write `MUT208`"
     );
 
-    // The rule that has the reports of a removed code names it; the others name none.
+    // The rule that has the reports of a removed code names it, and the others name none.
     let (_, out, _) = p.heki(&["rule", "--all", "--output-format", "json"]);
     let rules: Vec<Value> = serde_json::from_str(&out).unwrap();
     let replaces = |code: &str| -> Vec<_> {

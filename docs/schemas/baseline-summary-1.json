@@ -5,7 +5,7 @@
       "description": "The entries of one contract, of the entries of a kind that may be of any of its contracts,\nor of the entries of a kind that name no contract.",
       "properties": {
         "any_contract": {
-          "description": "`true` for the entries whose target is `*` (a name computed at run time, or a module\nheki cannot name), which may be of any contract of the kind and name none; left out for\nthe other rows.",
+          "description": "`true` for the entries whose target is `*` (a name computed at run time, or a module\nheki cannot name), which may be of any contract of the kind and name none. Left out for\nthe other rows.",
           "type": "boolean"
         },
         "entries": {

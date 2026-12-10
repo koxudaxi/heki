@@ -386,7 +386,7 @@
           "description": "What became of it."
         },
         "name": {
-          "description": "Its name, when no rule has that name now; none when the rule that has its reports kept\nthe name.",
+          "description": "Its name, when no rule has that name now. None when the rule that has its reports kept\nthe name.",
           "type": [
             "string",
             "null"
@@ -397,7 +397,7 @@
           "type": "string"
         },
         "now": {
-          "description": "The code of the rule that has its reports now; none when no rule has them.",
+          "description": "The code of the rule that has its reports now, or none when no rule has them.",
           "type": [
             "string",
             "null"

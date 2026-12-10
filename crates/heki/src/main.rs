@@ -837,12 +837,12 @@ struct RuleRecord {
 struct RemovedRecord {
     /// The code (`MUT109`). Naming it in a selection or a suppression comment is an unknown rule.
     code: &'static str,
-    /// Its name, when no rule has that name now; none when the rule that has its reports kept
+    /// Its name, when no rule has that name now. None when the rule that has its reports kept
     /// the name.
     name: Option<&'static str>,
     /// What became of it.
     how: Removed,
-    /// The code of the rule that has its reports now; none when no rule has them.
+    /// The code of the rule that has its reports now, or none when no rule has them.
     now: Option<&'static str>,
     /// What became of it, as `heki check` says when a configuration names it.
     note: String,
