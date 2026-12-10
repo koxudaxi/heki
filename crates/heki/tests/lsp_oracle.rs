@@ -250,7 +250,7 @@ const READER: &str =
     "from pkg.remote import Client\n\n\nasync def load(c: Client):\n    return c.data\n";
 
 // Guarded effects (`EFF102`): loops in other modules call a helper with a constant argument
-// and with its default; the helper gains the `if cache:` guard the constant switches off, then a
+// and with its default. The helper gains the `if cache:` guard the constant switches off, then a
 // second branch under a test the omitted argument switches off, its default changes, and it
 // loses the guard again. A connection class gains, then loses, a lazy
 // initialization that a loop calls on one object: of an attribute, of an item of a dict it
