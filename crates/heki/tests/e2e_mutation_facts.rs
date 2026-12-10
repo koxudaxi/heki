@@ -364,13 +364,35 @@ class Store:
         for p in wanted:
             if not self._blobs.get(p):
                 self._blobs[p] = 1
+
+    def fill_after_early_store(self, paths: list[str]) -> None:
+        self._blobs.setdefault("head", 0)
+        wanted = [p for p in paths if p not in self._blobs]
+        for p in wanted:
+            if not self._blobs.get(p):
+                self._blobs[p] = 1
+
+    def fill_after_early_call(self, paths: list[str]) -> None:
+        self.zero_head()
+        wanted = [p for p in paths if p not in self._blobs]
+        for p in wanted:
+            if not self._blobs.get(p):
+                self._blobs[p] = 1
+
+    def fill_before_late_store(self, paths: list[str]) -> None:
+        wanted = [p for p in paths if p not in self._blobs]
+        for p in wanted:
+            if not self._blobs.get(p):
+                self._blobs[p] = 1
+        self._blobs.setdefault("tail", 0)
 "#,
     );
     // `fill(["head"])` replaces the 0 that `head` and the hash read: a `None` or falsy item
     // makes `get` miss although the key is there. Only the store of a key `not in` found missing
     // leaves them alone, also where a `get` test checks it again. A call handed `self` or another
-    // change of the dict in the function may put a falsy item under a key the filter found
-    // missing: there the `get` test decides.
+    // change of the dict between the filter and the store may put a falsy item under a key the
+    // filter found missing: there the `get` test decides. One before the filter, which the
+    // filter sees, or after the last store, changes nothing the stores replace.
     let expected = vec![
         at("app.py", 18, "Store.fill"),
         at("app.py", 22, "Store.fill_one"),

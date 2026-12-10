@@ -16,6 +16,7 @@ use heki_ast::{Place, Span};
 use heki_diagnostics::{Diagnostic, FoldKey};
 use heki_effect::Asker;
 use heki_effect::{FuncKey, ProjectDecls, ProjectIndex, TypedFieldReadSite};
+use heki_kb::EffectiveEcosystemKb;
 use heki_semantic::mangling;
 use rustc_hash::{FxHashMap, FxHashSet};
 use std::collections::{BTreeMap, BTreeSet};
@@ -47,13 +48,28 @@ pub(crate) struct MethodsRun {
     /// The definitions that may call the next one of their name along the MRO through `super()`
     /// ([`heki_effect::ClassDecl::may_chain_to_next`]).
     chains_to_next: FxHashSet<FuncKey>,
+    /// The definitions a class outside the project that defines their name comes before along
+    /// the MRO ([`ProjectDecls::external_declares`]): `super()` in the definition before
+    /// runs the library's, which calls no project definition (`dict.clear` between `Mixin.clear`
+    /// and `Base.clear` of `Child(Mixin, dict, Base)`).
+    behind_library: FxHashSet<FuncKey>,
 }
 
 impl MethodsRun {
-    pub(crate) fn of(decls: &ProjectDecls, class: &str) -> Self {
+    pub(crate) fn of(decls: &ProjectDecls, kb: &EffectiveEcosystemKb, class: &str) -> Self {
         let mut defs: FxHashMap<String, Vec<FuncKey>> = FxHashMap::default();
         let mut chains_to_next = FxHashSet::default();
-        for c in std::iter::once(class.to_owned()).chain(decls.ancestors_of(class)) {
+        let mut behind_library = FxHashSet::default();
+        // The names a class outside the project defines after the last project definition.
+        let mut barred: FxHashSet<String> = FxHashSet::default();
+        for c in decls.mro_of(class) {
+            if !decls.is_project_class(&c) {
+                let defined = defs
+                    .keys()
+                    .filter(|name| decls.external_declares(&c, name, kb));
+                barred.extend(defined.cloned());
+                continue;
+            }
             let chains = decls.class_decl(&c).map(|d| &d.may_chain_to_next);
             for key in decls.methods_of(&c) {
                 let own = key.qualname.rsplit_once('.').map_or("", |(_, own)| own);
@@ -61,12 +77,16 @@ impl MethodsRun {
                     chains_to_next.insert(key.clone());
                 }
                 let name = mangling::member_name(&key.qualname).into_owned();
+                if barred.remove(&name) {
+                    behind_library.insert(key.clone());
+                }
                 defs.entry(name).or_default().push(key);
             }
         }
         Self {
             defs,
             chains_to_next,
+            behind_library,
         }
     }
 
@@ -93,14 +113,15 @@ impl MethodsRun {
     /// `method` is the first definition of its name along the MRO, else each definition before
     /// it, each calling the next one: through `super()` or `super(Owner, obj)`, which along the
     /// instance's MRO is the next definition whatever class its own bases put after it
-    /// ([`heki_effect::ClassDecl::may_chain_to_next`]), or by naming it on `self`. `None` when an
+    /// ([`heki_effect::ClassDecl::may_chain_to_next`]) unless a library class defining the name
+    /// comes between ([`Self::behind_library`]), or by naming it on `self`. `None` when an
     /// instance does not run it: a definition before it replaces it without calling the next
     /// one, or it is no definition along the MRO.
     pub(crate) fn runs_after(&self, index: &ProjectIndex, method: &FuncKey) -> Option<&[FuncKey]> {
         let defs = self.defs_of(method)?;
         let at = defs.iter().position(|d| d == method)?;
         let calls_next = |pair: &[FuncKey]| {
-            self.chains_to_next.contains(&pair[0])
+            self.chains_to_next.contains(&pair[0]) && !self.behind_library.contains(&pair[1])
                 || index.file_of(&pair[0]).is_some_and(|path| {
                     index.files[path].call_sites.iter().any(|site| {
                         site.caller == pair[0]
@@ -138,6 +159,7 @@ impl MethodsRun {
 pub(super) fn classes_running(
     index: &ProjectIndex,
     decls: &ProjectDecls,
+    kb: &EffectiveEcosystemKb,
     writer: &FuncKey,
     prop: &str,
     asker: Asker,
@@ -149,7 +171,7 @@ pub(super) fn classes_running(
     class
         .into_iter()
         .flat_map(|class| std::iter::once(class.clone()).chain(decls.subclasses_of(&class, asker)))
-        .filter(|c| MethodsRun::of(decls, c).runs_stale(index, writer, prop))
+        .filter(|c| MethodsRun::of(decls, kb, c).runs_stale(index, writer, prop))
         .collect()
 }
 
@@ -218,14 +240,15 @@ impl<'a> CachedReads<'a> {
             .chain(cx.decls.subclasses_of(class, asker))
             .collect();
         if site.obj_params == 1 {
-            classes.retain(|c| self.lineage(cx.decls, c).may_run(cx.index, reader));
+            classes.retain(|c| self.lineage(cx, c).may_run(cx.index, reader));
         }
         classes
     }
 
     /// What an instance of `class` runs, read once.
-    fn lineage(&mut self, decls: &ProjectDecls, class: &str) -> &MethodsRun {
-        (self.lineages.entry(class.to_owned())).or_insert_with(|| MethodsRun::of(decls, class))
+    fn lineage(&mut self, cx: &CheckContext<'_>, class: &str) -> &MethodsRun {
+        (self.lineages.entry(class.to_owned()))
+            .or_insert_with(|| MethodsRun::of(cx.decls, cx.kb, class))
     }
 
     /// The `@cached_property` getters an instance of each of `classes` runs for the attribute
@@ -238,7 +261,7 @@ impl<'a> CachedReads<'a> {
     ) -> Vec<(String, FuncKey)> {
         let mut out = Vec::new();
         for c in classes {
-            let lineage = self.lineage(cx.decls, c);
+            let lineage = self.lineage(cx, c);
             if let Some(getter) = lineage.first(attr)
                 && cx
                     .index

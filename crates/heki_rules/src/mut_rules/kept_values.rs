@@ -59,7 +59,7 @@ pub(super) fn established(
     kept: &KeptAfterWrites,
     asker: Asker,
 ) -> bool {
-    let classes = stale_reads::classes_running(index, decls, writer, prop, asker);
+    let classes = stale_reads::classes_running(index, decls, kb, writer, prop, asker);
     let read = AttrKeyPath {
         attr: attr.to_owned(),
         const_key: written_key(w).map(str::to_owned),

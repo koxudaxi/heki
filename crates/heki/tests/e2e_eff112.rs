@@ -3155,7 +3155,8 @@ fn a_pick_handed_to_a_project_writer_is_reported() {
 /// another). An item read at another place than the order's is silent, and the order's item,
 /// the whole tuple, a pick from a list, a tuple returned as a list on another path, and text
 /// holding the set's letters are reported. A call's result written whole through a writer and
-/// read item by item gives one report, by the shortest way to an output.
+/// read item by item gives one report, by the shortest way to an output. The items of a result
+/// sorted in place hold no order, and those of one sorted by a key that may tie keep a tie's.
 const RECORDS: &str = r#"from pathlib import Path
 
 SYMBOLS = frozenset("abcdefgh")
@@ -3269,6 +3270,20 @@ def both(used: str, path: Path) -> None:
     first, second = names
     print(first)
     print(second)
+
+
+def show_sorted(used: str) -> None:
+    names = names_list(used)
+    names.sort()
+    print(names[0])
+    first, second = names
+    print(second)
+
+
+def show_sorted_by_length(used: str) -> None:
+    names = names_list(used)
+    names.sort(key=len)
+    print(names[0])
 "#;
 
 #[test]
@@ -3290,6 +3305,12 @@ fn tuple_items_keep_their_places() {
             d(r, 89, "show_names", "show_names->builtins.print"),
             d(r, 94, "letters", "letters->builtins.print"),
             d(r, 108, "both", "names_list->builtins.print"),
+            d(
+                r,
+                125,
+                "show_sorted_by_length",
+                "names_list->builtins.print"
+            ),
         ]
     );
 }
