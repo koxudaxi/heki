@@ -49,6 +49,51 @@ class DisjointKeysAndTwoPhaseInitTN:
         self._cache[k] = v
 
 
+class FilteredKeyStores:
+    def __init__(self) -> None:
+        self._blobs: dict[str, int] = {"head": 0}
+
+    @cached_property
+    def head(self) -> int:
+        return self._blobs["head"]
+
+    def zero_head(self) -> None:
+        # EXPECT: MUT101 (a key store that may replace a falsy item under `head`)
+        self._blobs["head"] = 0
+
+    def fill_after_call(self, paths: list[str]) -> None:
+        wanted = [p for p in paths if p not in self._blobs]
+        self.zero_head()
+        for p in wanted:
+            if not self._blobs.get(p):
+                # EXPECT: MUT101 (the call handed `self` may put a falsy item under a filtered key)
+                self._blobs[p] = 1
+
+    def fill_after_store(self, paths: list[str]) -> None:
+        wanted = [p for p in paths if p not in self._blobs]
+        self._blobs.setdefault("head", 0)
+        for p in wanted:
+            if not self._blobs.get(p):
+                # EXPECT: MUT101 (another write of the dict between the filter and the store)
+                self._blobs[p] = 1
+
+    def fill_filtered(self, paths: list[str]) -> None:
+        wanted = [p for p in paths if p not in self._blobs]
+        print(len(paths))
+        for p in wanted:
+            if self._blobs.get(p) is None:
+                # MUST NOT report MUT101: the call is not handed the owner, `not in` found the key missing
+                self._blobs[p] = 1
+
+    def fill_after_early_store(self, paths: list[str]) -> None:
+        self._blobs.setdefault("head", 0)
+        wanted = [p for p in paths if p not in self._blobs]
+        for p in wanted:
+            if not self._blobs.get(p):
+                # MUST NOT report MUT101: the other write comes before the filter, which sees it
+                self._blobs[p] = 1
+
+
 class RemovalLoops:
     @cached_property
     def is_running(self) -> bool:
