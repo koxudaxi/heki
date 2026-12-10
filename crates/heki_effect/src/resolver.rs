@@ -10291,7 +10291,8 @@ impl ProjectDecls {
     /// nothing of may, else none does. A `typing` base with a builtin in its place
     /// ([`runtime_builtin`]) is followed by that builtin: a `TypedDict` base gives an instance
     /// nothing of its own, a `NamedTuple` base what the catalog lists of it. Every class takes
-    /// `__new__` from `object` when no base outside the project but builtin types may define it.
+    /// `__new__` from `object` when no base outside the project but builtin types may define it,
+    /// and a base that defines none ([`defines_no_new`]) passes it on.
     fn inherited_external(
         &self,
         mro: &[String],
@@ -10300,7 +10301,7 @@ impl ProjectDecls {
         kb: &EffectiveEcosystemKb,
     ) -> Inherited {
         for c in mro.iter().skip(usize::from(skip_self)) {
-            if self.is_project_class(c) {
+            if self.is_project_class(c) || (name == "__new__" && defines_no_new(c)) {
                 continue;
             }
             let builtin = runtime_builtin(c);
@@ -13166,6 +13167,14 @@ fn len_cap<'c>(
     (caps.into_iter().filter(|(a, _)| *a == attr))
         .map(|(_, cap)| cap)
         .reduce(CheckedLen::both)
+}
+
+/// Whether the class `c` outside the project defines no `__new__` (CPython 3.9 to 3.15): `abc.ABC`,
+/// `Generic`, and the collection ABCs ([`heki_kb::CONTAINER_ABCS`]). A `NamedTuple` base is a
+/// tuple, made by `tuple.__new__`.
+fn defines_no_new(c: &str) -> bool {
+    (PLAIN_BASES.contains(&c) && !NAMED_TUPLE_BASES.contains(&c))
+        || heki_kb::CONTAINER_ABCS.contains(&c)
 }
 
 /// External bases whose instances read the attributes of their subclasses as plain ones: a

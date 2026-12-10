@@ -2436,6 +2436,28 @@ fn transfer(
             t.returns_self_attrs
                 .retain(|a| !facts.reads_self_attrs.iter().any(|r| r.attr == *a));
         }
+        // An `__init__` holding a parameter's object stops holding it where a `self` method or
+        // property it calls may replace an attribute the `__init__` itself stores, or reads one
+        // and keeps something: it writes an attribute of `self` or its result is used
+        // (`self._refresh()` storing `dict(self._d)`, `self._snapshot = self._copy()`). So does
+        // one handing `self` to code that changes it or that heki does not follow, which may
+        // read anything first. One that only reads (`self._validate()`) or stores attributes the
+        // `__init__` does not (`self._setup()`) leaves the object held.
+        if t.holds_params != 0 {
+            let stored = |a: &str| local.mutates_self_attrs.iter().any(|w| w.attr == a);
+            let direct = |a: &str| facts.mutates_self_attrs.iter().any(|w| w.attr == a);
+            let through_self = (facts.mutated_param_paths.get(&0).into_iter().flatten())
+                .map(|path| path.split(['.', '[']).next().unwrap_or_default());
+            let handed = facts.escapes_params & 1 != 0
+                || through_self.clone().any(|a| a.is_empty() || !direct(a));
+            let replaces = (facts.mutates_self_attrs.iter()).any(|w| stored(&w.attr))
+                || through_self.into_iter().any(stored);
+            let reads = facts.reads_self_attrs.iter().any(|r| stored(&r.attr));
+            let keeps = !facts.mutates_self_attrs.is_empty() || !site.result_discarded;
+            if handed || replaces || (reads && keeps) {
+                t.holds_params = 0;
+            }
+        }
         t.add_self_reads(facts, true);
         t.mutates_self_attrs
             .extend(facts.mutates_self_attrs.iter().cloned());

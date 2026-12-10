@@ -245,6 +245,39 @@ pub const FUTURE_CLASSES: &[&str] = &[
 /// `return_type` may name it with no member catalogued.
 pub const THREAD_LOCAL_CLASSES: &[&str] = &["threading.local", "_threading_local.local"];
 
+/// The collection ABCs of `collections.abc` and their `typing` aliases, which a class statement
+/// puts in the MRO in their place. They define no `__new__`, so a subclass's instance is made by
+/// `object.__new__`, and the catalog's `<class>.__setattr__` rows say that storing an attribute
+/// on an instance stores it on the instance (`Lib/_collections_abc.py`, CPython 3.9 to 3.15).
+pub const CONTAINER_ABCS: &[&str] = &[
+    "collections.abc.Collection",
+    "collections.abc.Container",
+    "collections.abc.Hashable",
+    "collections.abc.Iterable",
+    "collections.abc.Iterator",
+    "collections.abc.Mapping",
+    "collections.abc.MutableMapping",
+    "collections.abc.MutableSequence",
+    "collections.abc.MutableSet",
+    "collections.abc.Reversible",
+    "collections.abc.Sequence",
+    "collections.abc.Set",
+    "collections.abc.Sized",
+    "typing.AbstractSet",
+    "typing.Collection",
+    "typing.Container",
+    "typing.Hashable",
+    "typing.Iterable",
+    "typing.Iterator",
+    "typing.Mapping",
+    "typing.MutableMapping",
+    "typing.MutableSequence",
+    "typing.MutableSet",
+    "typing.Reversible",
+    "typing.Sequence",
+    "typing.Sized",
+];
+
 /// The method of `threading.Thread` telling whether the thread an object made still runs: false
 /// before `start()` and after the thread ends (`EFF117`).
 pub const THREAD_IS_ALIVE: &str = "is_alive";
@@ -4025,6 +4058,7 @@ mod tests {
             output_writes(),
             unawaited_calls(),
             pydantic_models(),
+            container_abcs(),
             llm_requests(),
             file_process_and_network_rows(),
             cancellation_rows(),
@@ -5174,6 +5208,17 @@ mod tests {
                 async_safe(entry(&[])),
             ),
         ]
+    }
+
+    /// How an instance of a class deriving from a collection ABC stores its attributes.
+    fn container_abcs() -> Vec<(Vec<String>, EcosystemEntry)> {
+        vec![(
+            with_prefix_all(CONTAINER_ABCS, &["__setattr__"]),
+            EcosystemEntry {
+                stores_on_instance: true,
+                ..entry(&[])
+            },
+        )]
     }
 
     /// How a pydantic model stores and deletes its attributes, and what a field left out at
@@ -8686,11 +8731,7 @@ mod tests {
         let kb = EffectiveEcosystemKb::load_builtin(&[]).unwrap();
         for (symbol, e) in &kb.entries {
             if let Some(class) = e.return_type_in(None) {
-                assert!(
-                    types_a_result(&kb, class)
-                        || (e.returns_receiver_items_in(None) && class.starts_with("typing.")),
-                    "{symbol} -> {class}"
-                );
+                assert!(types_a_result(&kb, class), "{symbol} -> {class}");
                 let name = symbol.rsplit('.').next().unwrap_or(symbol);
                 assert!(!name.starts_with(char::is_uppercase), "{symbol}");
             }
@@ -9602,7 +9643,6 @@ mod tests {
                     || kb.attributes.keys().any(|k| k.starts_with(&members))
                     || kb.patches.keys().any(|k| k.starts_with(&members))
                     || class.starts_with("builtins.")
-                    || class.starts_with("typing.")
             };
             assert!(known(class), "{symbol} -> {class}");
             assert!(items.named().is_none_or(known), "{symbol} -> {t}");

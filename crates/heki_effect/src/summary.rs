@@ -6557,6 +6557,31 @@ impl<'a> Extractor<'a> {
                 *binds.entry(attr.as_str()).or_default() += 1;
             }
         }
+        // A read of the attribute a parameter is stored in may copy or derive a value from the
+        // parameter's object (`self._snapshot = dict(self._d)` after `self._d = d`), and the
+        // instance may keep that instead. So may code `self` is handed to, a read that runs a
+        // getter, and a store or delete that runs a setter or deleter: the parameter is held
+        // only when `self` goes to no code but project methods called on it, each read finds
+        // what the instance stores, none names the attribute, and every store and delete runs
+        // no code. What those methods do is decided with their summaries
+        // (`callgraph::apply_edge`).
+        let finds_stored = |attr: &str| {
+            (self.cx.project).attr_read_finds_stored(&class, attr, |base| self.catalog_stores(base))
+        };
+        let stored: Vec<&str> = binds.keys().copied().collect();
+        let stores_run_no_code =
+            (self.cx.project)
+                .attr_write_runs_no_code(&class, &stored, |base| self.catalog_stores(base));
+        let self_reads: Option<FxHashSet<&str>> = stores_run_no_code
+            .then(|| self.self_attr_loads())
+            .flatten()
+            .map(|loads| {
+                loads
+                    .into_iter()
+                    .map(|(_, attr)| attr)
+                    .collect::<FxHashSet<_>>()
+            })
+            .filter(|reads| reads.iter().all(|attr| finds_stored(attr)));
         let mut held = 0u64;
         for (i, p) in f.params.iter().enumerate().skip(1).take(63) {
             if p.is_vararg || p.is_kwarg || merged_or_tested.contains(&p.var) {
@@ -6572,6 +6597,7 @@ impl<'a> Extractor<'a> {
                         && *obj != p.var
                         && self.self_vars.contains(obj)
                         && binds.get(attr.as_str()) == Some(&1)
+                        && self_reads.as_ref().is_some_and(|r| !r.contains(attr.as_str()))
                         // The store binds the object itself: no hook, property or other
                         // descriptor (`__set__` may store a copy) takes it.
                         && (self.cx.project).attr_write_stores_value(
