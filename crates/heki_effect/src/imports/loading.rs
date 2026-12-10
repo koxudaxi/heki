@@ -771,7 +771,7 @@ fn decorator_symbol<'m>(
             .map(|symbol| format!("{symbol}.{attr}"))
             .find(|symbol| cx.kb.decorator_reads_annotations(symbol).is_some())
     };
-    attribute().or_else(|| cx.module.decorator_symbol(text))
+    attribute().or_else(|| cx.decorator_symbol(f, text))
 }
 
 /// The names the annotation `text` (its source) reads when `reader` reads it, each with whether
