@@ -928,6 +928,7 @@ const HEADLINE: &str = "from pkg.journal import Journal\nfrom pkg.safe_journal i
 // in a second module takes it as a field default, a third module tests the field against it,
 // and a fourth deep-copies the dataclass.
 const MARKS: &str = "MISSING = object()\n";
+const MARKS_MOCKED: &str = "from unittest.mock import sentinel\n\nMISSING = object()\n";
 const MARKS_SENTINEL: &str =
     "from typing_extensions import Sentinel\n\nMISSING = Sentinel(\"MISSING\")\n";
 const MARKED_SPEC: &str = "from dataclasses import dataclass\n\nfrom pkg.marks import MISSING\n\n\n@dataclass\nclass Spec:\n    name: str\n    value: object = MISSING\n";
@@ -10138,9 +10139,16 @@ fn steps_container_abcs() -> Vec<Step> {
 /// the class gains a copy hook and loses it, the test goes and comes back a line lower (its
 /// related location moves), a new module deep-copies an instance of a subclass, and another
 /// deep-copies a holder whose typed attribute keeps the dataclass while the dataclass gains a
-/// copy hook and loses it, then a third a list of the dataclass, the same way.
+/// copy hook and loses it, then a third a list of the dataclass, the same way. For a Python
+/// 3.15 target, the help names `builtins.sentinel` while the sentinel's module binds `sentinel`
+/// itself.
 fn steps_mut118() -> Vec<Step> {
     let lower = MARK_TESTS.replace("def given", "# The field was given.\ndef given");
+    let py315 = CONFIG.replacen(
+        "name = \"t\"\n",
+        "name = \"t\"\nrequires-python = \">=3.15\"\n",
+        1,
+    );
     vec![
         Step::new(
             "a deep copy of a dataclass whose default is a sentinel another module tests",
@@ -10230,6 +10238,23 @@ fn steps_mut118() -> Vec<Step> {
             vec![save("pkg/marked_spec.py", MARKED_SPEC)],
         )
         .present(&[("pkg/mark_list.py", "MUT118")]),
+        Step::new(
+            "the target becomes Python 3.15",
+            vec![Action::Configure(py315)],
+        )
+        .present(&[("pkg/mark_copies.py", "MUT118")]),
+        Step::new(
+            "the sentinel's module imports a `sentinel` of its own",
+            vec![save("pkg/marks.py", MARKS_MOCKED)],
+        )
+        .present(&[("pkg/mark_copies.py", "MUT118")]),
+        Step::new("and drops it", vec![save("pkg/marks.py", MARKS)])
+            .present(&[("pkg/mark_copies.py", "MUT118")]),
+        Step::new(
+            "the target is the default again",
+            vec![Action::Configure(CONFIG.to_owned())],
+        )
+        .present(&[("pkg/mark_copies.py", "MUT118")]),
     ]
 }
 

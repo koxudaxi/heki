@@ -37,7 +37,9 @@ $ heki check --fix --unsafe-fixes                # also the unsafe fixes
 - An unsafe fix may change what the program does, and applies only with `--unsafe-fixes`. One
   rule has one: a [`MUT118`](rules/sentinel-lost-in-deepcopy.md) report for a Python 3.15
   target replaces the `object()` sentinel with `sentinel("NAME")`, whose type, repr, and
-  pickling differ ([Fix safety](rules/sentinel-lost-in-deepcopy.md#fix-safety)).
+  pickling differ ([Fix safety](rules/sentinel-lost-in-deepcopy.md#fix-safety)). Where the sentinel's
+  module binds the name `sentinel` itself, the help names `builtins.sentinel` and there is no fix,
+  and an import of `sentinel` that only `TYPE_CHECKING` sees does not give one either.
 - `--diff` takes the same flags as `--fix` and writes nothing. As in Ruff, its exit code says
   whether something would change. A file that does not parse has no fix: `--diff` shows its
   `invalid-syntax` report on stderr, as `heki check` shows it, and it does not fail the preview.

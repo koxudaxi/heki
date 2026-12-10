@@ -2856,6 +2856,13 @@ impl ModuleDecls {
             || (self.unknown_globals.contains(name) && !self.type_checking_only.contains(name))
     }
 
+    /// Whether the module's code reads its global `name` as the builtin of that name: no
+    /// statement of the module binds the name at run time ([`Self::binds`]), and no star
+    /// import may.
+    pub fn reads_builtin(&self, name: &str) -> bool {
+        !self.unread && self.star_imports.is_none() && !self.binds(name)
+    }
+
     /// What the `if TYPE_CHECKING:` import of `name` binds when no statement of the module binds
     /// the name at run time: a type checker reads `from module import name` elsewhere as that
     /// ([`Chase::reads_type_checking`]).

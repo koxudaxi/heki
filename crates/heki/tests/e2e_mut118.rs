@@ -1030,7 +1030,9 @@ fn the_unsafe_fix_binds_the_sentinel_to_sentinel() {
 }
 
 /// The fix is not offered where `sentinel` would not read as the builtin (the module binds the
-/// name), nor for a sentinel another file binds: a fix edits the file of its report.
+/// name), nor for a sentinel another file binds: a fix edits the file of its report. The help
+/// names `builtins.sentinel` where the sentinel's module binds `sentinel` itself, by an import
+/// in the report's file, then by a `def` in another file.
 #[test]
 fn no_fix_where_the_builtin_sentinel_cannot_replace_the_object() {
     let p = Project::new("mut118_no_fix");
@@ -1072,4 +1074,30 @@ def isolated(option: Option) -> Option:
         ]
     );
     assert!(diags.iter().all(|d| d["fix"].is_null()), "{diags:#?}");
+    let help = |name: &str, call: &str| {
+        format!(
+            "bind `{name}` to `{call}(\"{name}\")` instead of `object()`: a copy keeps it as the same object"
+        )
+    };
+    let helps = |diags: &[serde_json::Value]| -> Vec<String> {
+        diags
+            .iter()
+            .map(|d| d["help"].as_str().unwrap().to_owned())
+            .collect()
+    };
+    assert_eq!(
+        helps(&diags),
+        vec![
+            help("UNSET", "sentinel"),
+            help("MISSING", "builtins.sentinel"),
+            help("MISSING", "builtins.sentinel"),
+        ]
+    );
+    p.write(
+        "pkg/marks.py",
+        "def sentinel(name):\n    return object()\n\n\nUNSET = object()\n",
+    );
+    let diags = diagnostics(&p, &["--target-version", "py315"]);
+    assert_eq!(reported(&diags)[0], ("elsewhere.py".to_owned(), 17));
+    assert_eq!(helps(&diags)[0], help("UNSET", "builtins.sentinel"));
 }

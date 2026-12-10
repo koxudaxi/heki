@@ -37,16 +37,14 @@ pub(super) fn object_sentinels(input: &ModuleInput<'_>, decls: &ModuleDecls) -> 
 }
 
 /// The `object()` calls the module body stores in globals outside a loop, by name, that a call
-/// of the builtin `sentinel` (PEP 661) can replace: none when the module binds a global named
-/// `sentinel`, which such a call would read instead. The module's
-/// [`ModuleDecls::object_sentinels`] are among the names.
+/// `sentinel(...)` (PEP 661) can replace where the module reads `sentinel` as the builtin
+/// ([`ModuleDecls::reads_builtin`]). The module's [`ModuleDecls::object_sentinels`] are among
+/// the names.
 pub fn object_sentinel_calls(ir: &ModuleIr) -> FxHashMap<String, Span> {
     let mut out = FxHashMap::default();
-    if !GlobalStores::of(&ir.functions).binds("sentinel") {
-        object_calls(ir, |name, call| {
-            out.insert(name.to_owned(), call);
-        });
-    }
+    object_calls(ir, |name, call| {
+        out.insert(name.to_owned(), call);
+    });
     out
 }
 
