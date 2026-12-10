@@ -199,10 +199,10 @@ Options:
           - baseline-6:          A Ratchet baseline file, version 6 (version 5 that names the heki release that wrote it)
           - baseline-7:          A Ratchet baseline file, version 7 (version 6 that names the contracts of entries)
           - baseline-upgrade-1:  The output of `heki baseline upgrade --output-format json`
-          - baseline-summary-1:  The output of `heki baseline summary --output-format json`
+          - baseline-summary-2:  The output of `heki baseline summary --output-format json`
           - inspect-1:           The output of `heki inspect --output-format json`
           - inspect-imports-1:   The output of `heki inspect --imports --output-format json`
-          - rule-2:              The output of `heki rule --output-format json`
+          - rule-3:              The output of `heki rule --output-format json`
           - assumptions-1:       The output of `heki assumptions --json`
           - error-1:             What a failed command writes to stdout with `--output-format json`
           - config-1:            The configuration, `heki.toml` or `[tool.heki]`: its keys, and the default of each key that has a fixed one
@@ -830,7 +830,7 @@ Arguments:
 
 Options:
       --config <CONFIG>                Explicit configuration file whose `baseline` names the file: a `pyproject.toml` (its `[tool.heki]` table) or a file with the keys at its top level, like `heki.toml`
-      --output-format <OUTPUT_FORMAT>  `text`, a table of the rules and one of the contracts, or `json`, one object (schema `baseline-summary-1`) [default: text] [possible values: text, json]
+      --output-format <OUTPUT_FORMAT>  `text`, a table of the rules and one of the contracts, or `json`, one object (schema `baseline-summary-2`) [default: text] [possible values: text, json]
       --color <WHEN>                   When to color the text output, as `heki check --color` decides it: `auto` colors it on a terminal unless `NO_COLOR` is set (`FORCE_COLOR` or `CLICOLOR_FORCE` color it anywhere), `always`, or `never`. JSON output is never colored [default: auto] [possible values: auto, always, never]
   -h, --help                           Print help
 ```

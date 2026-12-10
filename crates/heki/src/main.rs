@@ -123,8 +123,8 @@ enum JsonSchemaTarget {
     #[value(name = "baseline-upgrade-1")]
     BaselineUpgrade1,
     /// The output of `heki baseline summary --output-format json`.
-    #[value(name = "baseline-summary-1")]
-    BaselineSummary1,
+    #[value(name = "baseline-summary-2")]
+    BaselineSummary2,
     /// The output of `heki inspect --output-format json`.
     #[value(name = "inspect-1")]
     Inspect1,
@@ -132,8 +132,8 @@ enum JsonSchemaTarget {
     #[value(name = "inspect-imports-1")]
     InspectImports1,
     /// The output of `heki rule --output-format json`.
-    #[value(name = "rule-2")]
-    Rule2,
+    #[value(name = "rule-3")]
+    Rule3,
     /// The output of `heki assumptions --json`.
     #[value(name = "assumptions-1")]
     Assumptions1,
@@ -420,7 +420,7 @@ struct BaselineSummaryArgs {
     #[arg(long)]
     config: Option<PathBuf>,
     /// `text`, a table of the rules and one of the contracts, or `json`, one object (schema
-    /// `baseline-summary-1`).
+    /// `baseline-summary-2`).
     #[arg(long, value_enum, default_value_t = ReportFormat::Text)]
     output_format: ReportFormat,
     #[command(flatten)]

@@ -169,7 +169,7 @@ fn entries_name_their_contracts_and_the_summary_counts_them() {
     let (code, summary, err) = summary_json(&p, &[]);
     assert_eq!((code, err.as_str()), (0, ""));
     let mut expected = json!({
-        "version": 1,
+        "version": 2,
         "baseline": "base.toml",
         "baseline_version": 7,
         "written_by": RUNNING,
@@ -234,7 +234,7 @@ fn entries_name_their_contracts_and_the_summary_counts_them() {
     let (code, summary, _) = summary_json(&p, &["hand.toml"]);
     assert_eq!(code, 0);
     expected = json!({
-        "version": 1,
+        "version": 2,
         "baseline": "hand.toml",
         "baseline_version": 7,
         "total": count(2, 3, 3, 0),

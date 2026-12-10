@@ -67,7 +67,7 @@ pub(crate) fn json_schema(target: JsonSchemaTarget) -> String {
             "baseline-upgrade-1",
             "heki baseline upgrade --output-format json",
         ),
-        T::BaselineSummary1 => crate::baseline::schema(),
+        T::BaselineSummary2 => crate::baseline::schema(),
         T::Inspect1 => {
             published_schema::<InspectOutput>("inspect-1", "heki inspect --output-format json")
         }
@@ -75,7 +75,7 @@ pub(crate) fn json_schema(target: JsonSchemaTarget) -> String {
             "inspect-imports-1",
             "heki inspect --imports --output-format json",
         ),
-        T::Rule2 => published_schema::<RuleOutput>("rule-2", "heki rule --output-format json"),
+        T::Rule3 => published_schema::<RuleOutput>("rule-3", "heki rule --output-format json"),
         T::Assumptions1 => {
             published_schema::<Vec<AssumptionRecord>>("assumptions-1", "heki assumptions --json")
         }

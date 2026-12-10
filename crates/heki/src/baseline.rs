@@ -13,15 +13,15 @@ use std::collections::BTreeMap;
 use std::path::PathBuf;
 use std::process::ExitCode;
 
-/// The version of the object; it changes only when a field is removed or changes meaning.
-const SUMMARY_VERSION: u32 = 1;
+/// The version of the object; it changes when a field is added, removed or changes meaning (a closed schema breaks a reader otherwise).
+const SUMMARY_VERSION: u32 = 2;
 
 /// What `heki baseline summary --output-format json` prints.
 #[derive(Serialize, JsonSchema)]
 #[schemars(deny_unknown_fields)]
 pub(crate) struct BaselineSummary {
-    /// The version of this object: 1.
-    #[schemars(extend("const" = 1))]
+    /// The version of this object: 2.
+    #[schemars(extend("const" = 2))]
     version: u32,
     /// The baseline file, as reports print paths.
     baseline: String,
@@ -180,10 +180,10 @@ fn summarize(path: &str, baseline: &RatchetBaseline) -> BaselineSummary {
     }
 }
 
-/// The JSON Schema of the object, as `docs/schemas/baseline-summary-1.json` publishes it.
+/// The JSON Schema of the object, as `docs/schemas/baseline-summary-2.json` publishes it.
 pub(crate) fn schema() -> serde_json::Value {
     heki_env::published_schema::<BaselineSummary>(
-        "baseline-summary-1",
+        "baseline-summary-2",
         "heki baseline summary --output-format json",
     )
 }

@@ -202,26 +202,6 @@
         }
       ]
     },
-    "Fate": {
-      "description": "What became of a rule code heki no longer has.",
-      "oneOf": [
-        {
-          "const": "renamed",
-          "description": "The rule has another code now: write that code instead.",
-          "type": "string"
-        },
-        {
-          "const": "folded",
-          "description": "Its reports are the heuristic reports of another rule: write that rule's code instead.",
-          "type": "string"
-        },
-        {
-          "const": "removed",
-          "description": "No rule has its reports: the code can be dropped.",
-          "type": "string"
-        }
-      ]
-    },
     "Harm": {
       "additionalProperties": false,
       "description": "The right reports of a run by class (docs/precision.md): confirmed, plausible, and benign, and\nthose the run left without a class.",
@@ -373,46 +353,6 @@
       ],
       "type": "object"
     },
-    "RemovedRecord": {
-      "additionalProperties": false,
-      "description": "A rule code heki no longer has, as `heki rule --removed --output-format json` lists it and\nthe `replaces` of the rule that has its reports names it.",
-      "properties": {
-        "code": {
-          "description": "The code (`MUT109`). Naming it in a selection or a suppression comment is an unknown rule.",
-          "type": "string"
-        },
-        "how": {
-          "$ref": "#/$defs/Fate",
-          "description": "What became of it."
-        },
-        "name": {
-          "description": "Its name, when no rule has that name now. None when the rule that has its reports kept\nthe name.",
-          "type": [
-            "string",
-            "null"
-          ]
-        },
-        "note": {
-          "description": "What became of it, as `heki check` says when a configuration names it.",
-          "type": "string"
-        },
-        "now": {
-          "description": "The code of the rule that has its reports now, or none when no rule has them.",
-          "type": [
-            "string",
-            "null"
-          ]
-        }
-      },
-      "required": [
-        "code",
-        "name",
-        "how",
-        "now",
-        "note"
-      ],
-      "type": "object"
-    },
     "RuleFamily": {
       "description": "The family a rule belongs to, which its code starts with.",
       "oneOf": [
@@ -534,13 +474,6 @@
           },
           "type": "array"
         },
-        "replaces": {
-          "description": "The codes heki no longer has whose reports this rule has now, oldest first.",
-          "items": {
-            "$ref": "#/$defs/RemovedRecord"
-          },
-          "type": "array"
-        },
         "size_dependent_fix": {
           "description": "A proven-safe rewrite that pays off with size: the rule is opt-in, and `--fix` applies the\nrewrite when a selection names the rule.",
           "type": "boolean"
@@ -577,8 +510,7 @@
         "premises",
         "certification",
         "measurement",
-        "contract_kind",
-        "replaces"
+        "contract_kind"
       ],
       "type": "object"
     },
@@ -602,14 +534,8 @@
         "$ref": "#/$defs/RuleRecord"
       },
       "type": "array"
-    },
-    {
-      "items": {
-        "$ref": "#/$defs/RemovedRecord"
-      },
-      "type": "array"
     }
   ],
-  "description": "`heki rule` prints one rule, or an array of every rule, or with `--removed` an array of the\nrule codes heki no longer has.",
+  "description": "`heki rule` prints one rule, or an array of every rule.",
   "title": "heki rule --output-format json"
 }

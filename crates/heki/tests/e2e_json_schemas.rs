@@ -705,8 +705,8 @@ fn every_baseline_version_heki_reads_meets_its_schema() {
 
 #[test]
 fn the_baseline_summary_meets_its_schema() {
-    let schema = schema("baseline-summary-1");
-    assert_closed_and_described("baseline-summary-1", &schema);
+    let schema = schema("baseline-summary-2");
+    assert_closed_and_described("baseline-summary-2", &schema);
     let p = project("schema_baseline_summary", "", &[]);
     // An entry of no contract, one of a named contract and of one by position, one of a
     // contract rule that names none, and one of any contract.
@@ -1221,8 +1221,8 @@ fn the_inspect_imports_output_meets_its_schema() {
 
 #[test]
 fn the_rule_output_meets_its_schema() {
-    let schema = schema("rule-2");
-    assert_closed_and_described("rule-2", &schema);
+    let schema = schema("rule-3");
+    assert_closed_and_described("rule-3", &schema);
     let p = Project::new("schema_rule");
     let (code, out, _) = p.heki(&["rule", "--all", "--output-format", "json"]);
     assert_eq!(code, 0);

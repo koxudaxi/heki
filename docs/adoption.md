@@ -405,11 +405,11 @@ call-owners  `commits`              1      1      1          0
 ```
 
 A ratchet per rule or per contract, such as a CI step that fails when a count grows, reads
-`--output-format json` (schema [baseline-summary-1](schemas/baseline-summary-1.json)):
+`--output-format json` (schema [baseline-summary-2](schemas/baseline-summary-2.json)):
 
 ```json
 {
-  "version": 1,
+  "version": 2,
   "baseline": "heki-baseline.toml",
   "baseline_version": 7,
   "total": {"entries": 3, "sites": 4, "exact": 3, "heuristic": 1},
