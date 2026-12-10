@@ -350,6 +350,8 @@ pub(crate) struct Inferred {
     narrowed: FxHashMap<(BlockId, VarId), Option<Ty>>,
     /// [`Narrowing::value_of`].
     value_of: FxHashMap<VarId, VarId>,
+    /// [`Narrowing::tested`].
+    tested: FxHashSet<VarId>,
     /// The variables holding an instance of exactly their class ([`exact_instances`]).
     exact: FxHashSet<VarId>,
     /// The variables holding the type heki guessed for a parameter (a `lambda-parameters`
@@ -408,10 +410,10 @@ impl Inferred {
                 None => Some((*k, None)),
             })
             .collect();
-        let value_of = if by_value.is_empty() {
-            FxHashMap::default()
+        let (value_of, tested) = if by_value.is_empty() {
+            (FxHashMap::default(), FxHashSet::default())
         } else {
-            self.value_of.clone()
+            (self.value_of.clone(), self.tested.clone())
         };
         let mut by_block: FxHashMap<BlockId, Vec<(VarId, Option<Val>)>> = FxHashMap::default();
         for (&(bb, value), val) in &by_value {
@@ -427,6 +429,7 @@ impl Inferred {
         NarrowedVals {
             by_value,
             value_of,
+            tested,
             scope_of,
             scopes: scopes.len() + 1,
         }
@@ -490,6 +493,8 @@ pub(crate) struct NarrowedVals {
     by_value: FxHashMap<(BlockId, VarId), Option<Val>>,
     /// [`Narrowing::value_of`].
     value_of: FxHashMap<VarId, VarId>,
+    /// [`Narrowing::tested`].
+    tested: FxHashSet<VarId>,
     /// [`Self::scope`] of each block the checks narrow a value in.
     scope_of: FxHashMap<BlockId, usize>,
     /// [`Self::scopes`].
@@ -502,6 +507,28 @@ impl NarrowedVals {
     pub(crate) fn get(&self, bb: BlockId, var: VarId) -> Option<Option<&Val>> {
         let value = self.value_of.get(&var).copied().unwrap_or(var);
         self.by_value.get(&(bb, value)).map(Option::as_ref)
+    }
+
+    /// Whether the checks guarding block `bb` narrow the name `var` binds for a type checker too,
+    /// to a known class ([`Self::get`]). A type checker narrows the name a check tests, not the
+    /// other names bound to its value, and a name bound to a narrowed one takes the narrowed type:
+    /// `var` is a name a check tests, or a copy bound where its source is narrowed so. A copy
+    /// bound before the check (`alias = items`, then `isinstance(items, list)`) is not.
+    pub(crate) fn narrows_name(&self, shape: &FnShape<'_>, bb: BlockId, var: VarId) -> bool {
+        let (mut bb, mut var) = (bb, var);
+        // Copies of an SSA variable form a tree, so the walk ends.
+        loop {
+            if !matches!(self.get(bb, var), Some(Some(_))) {
+                return false;
+            }
+            if self.tested.contains(&var) {
+                return true;
+            }
+            match shape.defining(var).map(|(at, inst)| (at, &inst.kind)) {
+                Some((at, InstKind::Copy { src, .. })) => (bb, var) = (at, *src),
+                _ => return false,
+            }
+        }
     }
 
     /// The narrowing scope of block `bb`, below [`Self::scopes`]: blocks share one when the
@@ -2050,6 +2077,9 @@ struct Narrowing<'e> {
     /// the value its source holds, so a check of one narrows them all (`isinstance(v := x.f,
     /// C)` tests the value the walrus copies into `v`).
     value_of: FxHashMap<VarId, VarId>,
+    /// The variables the checks that narrow a value test (`items` of `isinstance(items, list)`,
+    /// a class pattern's subject): the names a type checker narrows ([`NarrowedVals::narrows_name`]).
+    tested: RefCell<FxHashSet<VarId>>,
     /// Each phi with its block.
     phis: FxHashMap<VarId, (BlockId, &'e PhiNode)>,
     entry: Vec<Option<Narrowed>>,
@@ -2268,6 +2298,7 @@ impl<'e, 'a> Engine<'e, 'a> {
             self.narrowing = Some(Narrowing {
                 defs,
                 value_of,
+                tested: RefCell::default(),
                 phis,
                 entry: vec![None; f.blocks.len()],
             });
@@ -2439,6 +2470,7 @@ impl<'e, 'a> Engine<'e, 'a> {
             .collect();
         let mut narrowed = FxHashMap::default();
         let mut value_of = FxHashMap::default();
+        let mut tested = FxHashSet::default();
         if let Some(n) = self.narrowing.take() {
             for (b, entry) in (0u32..).zip(&n.entry) {
                 for (v, t) in entry.iter().flatten() {
@@ -2453,6 +2485,7 @@ impl<'e, 'a> Engine<'e, 'a> {
             }
             if !narrowed.is_empty() {
                 value_of = n.value_of;
+                tested = n.tested.into_inner();
             }
         }
         let exact = exact_instances(self.f, shape, &facts, self.cx);
@@ -2473,6 +2506,7 @@ impl<'e, 'a> Engine<'e, 'a> {
             cells,
             narrowed,
             value_of,
+            tested,
             exact,
             guessed,
         }
@@ -2847,6 +2881,7 @@ impl<'e, 'a> Engine<'e, 'a> {
         };
         if let Some(t) = self.narrow(current, classes, truth) {
             out.insert(x, t);
+            n.tested.borrow_mut().insert(value);
         }
     }
 
