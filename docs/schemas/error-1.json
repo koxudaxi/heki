@@ -51,6 +51,7 @@
         "https://heki.koxudaxi.dev/cli-reference/#heki-skill-install",
         "https://heki.koxudaxi.dev/cli-reference/#heki-version",
         "https://heki.koxudaxi.dev/coding-agents/#what-a-function-does-heki-inspect-experimental",
+        "https://heki.koxudaxi.dev/coding-agents/#facts-of-every-function-for-project-tests-experimental",
         "https://heki.koxudaxi.dev/getting-started/#set-up-a-repository-heki-init"
       ],
       "type": "string"
