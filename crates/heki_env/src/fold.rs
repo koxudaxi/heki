@@ -500,14 +500,6 @@ enum Field {
 }
 
 impl Field {
-    /// The entries of a list of strings and selector tables, none for any other value.
-    fn entries(&self) -> &[Entry] {
-        match self {
-            Self::List(entries) => entries,
-            Self::Value(_) => &[],
-        }
-    }
-
     /// The values of the list the key holds.
     fn values(&self) -> Vec<toml::Value> {
         match self {
@@ -1160,8 +1152,8 @@ fn merge(files: &[File], settings: &[Settings], groups: &Groups) -> Result<Merge
                 });
                 let more_scopes = expanded.get(&format!("{PREFIX}{SCOPES}")).cloned();
                 let scope_texts: Vec<String> = (scopes.iter().chain(&more_scopes))
-                    .flat_map(Field::entries)
-                    .map(|e| e.text.clone())
+                    .flat_map(Field::values)
+                    .filter_map(|scope| scope.as_str().map(str::to_owned))
                     .collect();
                 for keys in defaults_of_table.into_iter().flatten() {
                     for (key, (field, groups_of_key)) in keys {
@@ -1202,9 +1194,9 @@ fn with_extended_lists(mut table: Table) -> Table {
                 Field::List(entries)
             }
             // A list with a table in a key that takes no selector table is a value as written.
-            (Some(base), more) => {
-                Field::Value(toml::Value::Array([base, more].iter().flat_map(Field::values).collect()))
-            }
+            (Some(base), more) => Field::Value(toml::Value::Array(
+                [base, more].iter().flat_map(Field::values).collect(),
+            )),
         };
         table.insert(listed, joined);
     }
@@ -1400,7 +1392,9 @@ fn value_of(table: &Table) -> toml::Table {
         .iter()
         .map(|(key, field)| {
             let value = match field {
-                Field::List(entries) => toml::Value::Array(entries.iter().map(Entry::value).collect()),
+                Field::List(entries) => {
+                    toml::Value::Array(entries.iter().map(Entry::value).collect())
+                }
                 Field::Value(v) => v.clone(),
             };
             (key.clone(), value)

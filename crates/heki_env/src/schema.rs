@@ -48,10 +48,13 @@ fn contract_keys<T: Default + Serialize>() -> Option<Vec<String>> {
 
 /// The `extend-` keys of a table of the contract kind `kind`.
 pub(crate) fn extend_keys(kind: &str) -> Vec<String> {
-    (table(kind).and_then(|t| t.keys.as_ref()).into_iter().flatten())
-        .filter(|key| crate::extend::extended(key).is_some())
-        .cloned()
-        .collect()
+    (table(kind)
+        .and_then(|t| t.keys.as_ref())
+        .into_iter()
+        .flatten())
+    .filter(|key| crate::extend::extended(key).is_some())
+    .cloned()
+    .collect()
 }
 
 pub(crate) fn tables() -> &'static [Table] {

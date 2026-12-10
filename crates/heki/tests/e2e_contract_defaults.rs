@@ -507,6 +507,10 @@ fn an_extend_key_is_read_as_its_list_and_a_defaults_table_has_none() {
             && out.contains("for example: `extend-allowed-writers = ["),
         "{out}"
     );
+    // A contract is a table, whatever keys it extends.
+    let (code, out) = checked("[tool.heki]\nwrite-owners = [1]\n");
+    assert_eq!(code, 2, "{out}");
+    assert!(out.contains("expected a table"), "{out}");
     // A key that holds no list has no `extend-` key.
     let (code, out) = checked(
         "[[tool.heki.write-owners]]\nname = \"w\"\ntargets = [\"pkg.m:Model.fields\"]\nextend-name = [\"x\"]\n",

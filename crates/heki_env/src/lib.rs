@@ -3,8 +3,8 @@
 mod config_schema;
 mod declared;
 mod defaults;
-mod extend;
 pub mod environment;
+mod extend;
 pub mod flags;
 mod fold;
 pub mod glob;

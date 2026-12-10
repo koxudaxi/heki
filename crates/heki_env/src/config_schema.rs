@@ -112,9 +112,7 @@ fn drop_items_default(schema: &mut Value) {
 fn describe_extend_keys(schema: &mut Value) {
     for kind in HekiConfig::CONTRACT_KEYS {
         let keys = &mut schema["properties"][*kind]["items"]["properties"];
-        let Some(keys) = keys.as_object_mut() else {
-            continue;
-        };
+        let keys = (keys.as_object_mut()).expect("a contract kind is an array of tables");
         // A reference to the list's own schema, so the file does not hold each list twice.
         let extended: Vec<(String, Value)> = (crate::schema::extend_keys(kind).iter())
             .filter_map(|key| {

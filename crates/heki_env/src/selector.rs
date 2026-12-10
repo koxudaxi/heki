@@ -835,9 +835,13 @@ const ATTRIBUTES: &str = "attributes";
 /// Whether `table`, or a table of its `exclude`, names its members by a list of `attributes`.
 pub(crate) fn lists_attributes(table: &toml::Table) -> bool {
     table.get(ATTRIBUTES).is_some_and(toml::Value::is_array)
-        || (table.get(EXCLUDE).and_then(toml::Value::as_array).into_iter().flatten())
-            .filter_map(toml::Value::as_table)
-            .any(lists_attributes)
+        || (table
+            .get(EXCLUDE)
+            .and_then(toml::Value::as_array)
+            .into_iter()
+            .flatten())
+        .filter_map(toml::Value::as_table)
+        .any(lists_attributes)
 }
 
 /// `table` written out as one table for each entry of its list of `attributes`, each naming
