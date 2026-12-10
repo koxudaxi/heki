@@ -41,11 +41,8 @@ pub(super) fn mut205(
     // The classes of every target of each rule, the family of a computed name on an object of
     // unknown class, built once per rule.
     let mut every_family: Vec<Option<FxHashSet<String>>> = vec![None; strict.len()];
-    // The classes each rule's attributes and `__dict__` keys no target names may be new
-    // members of, and whether the name is theirs only ([`unique_to`]), by rule, whether a key,
-    // and name, found once rather than once per write.
-    let mut unlisted_by_key: FxHashMap<(usize, bool, &str), Option<(FxHashSet<String>, bool)>> =
-        FxHashMap::default();
+    // Found once per rule, whether a key, and name rather than once per write.
+    let mut unlisted_by_key: UnlistedByKey<'_> = FxHashMap::default();
     // By the place of a target's contract in `rules` and its place there, as `named` keeps them.
     let globs = std::cell::RefCell::new(GlobFamilies::default());
     let membership = |at: (usize, usize), t: &ContractTarget, member: &str| {
@@ -295,6 +292,11 @@ fn families(targets: &[&ContractTarget]) -> FxHashSet<String> {
         .flat_map(|t| t.classes.iter().cloned())
         .collect()
 }
+
+/// The classes an attribute or a `__dict__` key no target of a rule names may be new members of
+/// on an object of unknown class ([`unlisted_key_classes`]), and whether the name is theirs only
+/// ([`unique_to`]), by the rule, whether a key, and the name.
+type UnlistedByKey<'k> = FxHashMap<(usize, bool, &'k str), Option<(FxHashSet<String>, bool)>>;
 
 /// The targets of a rule an access of an attribute name on an object of unknown class may be
 /// one of ([`ContractTarget::matches_on_unknown`]), the classes they cover, and whether an object
