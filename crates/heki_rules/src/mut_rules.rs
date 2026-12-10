@@ -1896,10 +1896,8 @@ impl ContractClasses {
     pub(crate) fn new(list: Vec<ContractClass>) -> Self {
         let mut by_last: FxHashMap<String, Vec<usize>> = FxHashMap::default();
         for (i, c) in list.iter().enumerate() {
-            let qualname = c.qualname.as_deref().unwrap_or(&c.fqn);
-            for (_, spelled) in def_spellings(&c.fqn, qualname) {
-                let last = spelled.rsplit('.').next().unwrap_or(&spelled);
-                let classes = by_last.entry(last.to_owned()).or_default();
+            for last in spelled_lasts(c) {
+                let classes = by_last.entry(last).or_default();
                 if classes.last() != Some(&i) {
                     classes.push(i);
                 }
@@ -1968,6 +1966,16 @@ impl ContractClasses {
     pub(crate) fn any_named_by(&self, pattern: &DottedPattern) -> bool {
         self.named_by(pattern).next().is_some()
     }
+}
+
+/// The last name of each spelling of the class's qualname ([`def_spellings`]): a pattern whose
+/// text ends in a literal name ([`crate::NamePart::literal_last`]) names the class only when it
+/// is one of them.
+pub(crate) fn spelled_lasts(class: &ContractClass) -> Vec<String> {
+    let qualname = class.qualname.as_deref().unwrap_or(&class.fqn);
+    def_spellings(&class.fqn, qualname)
+        .map(|(_, spelled)| spelled.rsplit('.').next().unwrap_or(&spelled).to_owned())
+        .collect()
 }
 
 /// The project classes (fqn) of `all` that `pattern` names, plus all their subclasses when
