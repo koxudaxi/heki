@@ -1144,7 +1144,7 @@ fn an_effect_boundary_counts_references_for_calls_only_with_the_key() {
     assert_eq!(code, 1, "{stdout}{stderr}");
     assert!(
         stdout.contains(
-            "pkg/pure.py:5:12: EFF201 [warning, heuristic] `render` hands on `pkg.core.decide` (via `pkg.pure_ops.helper`), which effect boundary `pure` forbids"
+            "pkg/pure.py:5:12: EFF201 [error, heuristic] `render` hands on `pkg.core.decide` (via `pkg.pure_ops.helper`), which effect boundary `pure` forbids"
         ),
         "{stdout}"
     );
@@ -1178,7 +1178,7 @@ fn an_effect_boundary_counts_class_bases_with_calls_and_bases() {
     assert_eq!(code, 1, "{stdout}{stderr}");
     assert!(
         stdout.contains(
-            "pkg/pure.py:5:5: EFF201 [warning, heuristic] `render` subclasses `pkg.core.Rule` (via `pkg.pure_ops.helper`), which effect boundary `pure` forbids"
+            "pkg/pure.py:5:5: EFF201 [error, heuristic] `render` subclasses `pkg.core.Rule` (via `pkg.pure_ops.helper`), which effect boundary `pure` forbids"
         ),
         "{stdout}"
     );
@@ -1299,7 +1299,7 @@ fn an_effect_boundary_counts_a_class_outside_the_project_as_a_base() {
     assert_eq!(code, 1, "{stdout}{stderr}");
     assert!(
         stdout.contains(
-            "pkg/pure.py:5:17: EFF201 [warning, heuristic] `render` subclasses `unittest.TestCase`, which effect boundary `pure` forbids"
+            "pkg/pure.py:5:17: EFF201 [error, heuristic] `render` subclasses `unittest.TestCase`, which effect boundary `pure` forbids"
         ),
         "{stdout}"
     );
@@ -1333,7 +1333,7 @@ fn an_effect_boundary_counts_reads_with_reads() {
     assert_eq!(code, 1, "{stdout}{stderr}");
     assert!(
         stdout.contains(
-            "pkg/pure.py:5:12: EFF201 [warning, heuristic] `render` reads `pkg.core.Keys` (via `pkg.pure_ops.helper`), which effect boundary `pure` forbids"
+            "pkg/pure.py:5:12: EFF201 [error, heuristic] `render` reads `pkg.core.Keys` (via `pkg.pure_ops.helper`), which effect boundary `pure` forbids"
         ),
         "{stdout}"
     );

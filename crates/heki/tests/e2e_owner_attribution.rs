@@ -1159,10 +1159,7 @@ fn the_code_of_a_class_statement_the_module_body_runs_is_the_classs() {
         run(lexical, allowed),
         with(&[(6, "MUT203", "_peek"), (26, "MUT203", "Cls.Inner")])
     );
-    let call_graph_allowed = [
-        (26, "MUT203", "Cls.Inner"),
-        (34, "MUT203", "<module>"),
-        lambda,
-    ];
+    // `pkg.m:Cls` names the class body and the lambda nested in it, not its nested class.
+    let call_graph_allowed = [(26, "MUT203", "Cls.Inner"), (34, "MUT203", "<module>")];
     assert_eq!(run("", allowed), with(&call_graph_allowed));
 }

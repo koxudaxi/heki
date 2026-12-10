@@ -80,7 +80,7 @@ impl Explain for SelectionError {
                     ..Setting::default()
                 }),
             Self::InlineScope { pattern, .. } => problem
-                .help("write a scope as a contract's `allowed-*` entries name places: a module (`\"app.legacy:*\"`), a class or a function (`\"app.io:load_untyped\"`)")
+                .help("write a scope as a contract's `allowed-*` entries name places: a module (`\"app.legacy\"`), a class or a function (`\"app.io.load_untyped\"`)")
                 .docs(Docs::InlineSuppressions)
                 .setting(Setting {
                     table: "lint.inline-suppressions.allow".to_owned(),

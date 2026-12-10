@@ -287,7 +287,7 @@ Candidates are drawn from what the code does, never from names:
   counts as one from its own module.
 - `effect-boundaries`: a module whose functions reach no blocking call, with
   `forbid = ["blocking"]`; a package whose every module qualifies is one scope, which names the
-  package's own module and the modules below it (`["pkg:*", "pkg.*:*"]`), also when it has no
+  package's own module and the modules below it (`pkg.*`), also when it has no
   `__init__.py` yet. A scope has at least three functions. A package holding test code names its
   other modules one by one, not by a wildcard. A module each function of which reaches code heki
   does not see (a facade over a native extension, for one) does not qualify: nothing heki saw
@@ -298,8 +298,9 @@ Candidates are drawn from what the code does, never from names:
   reaches what the ecosystem catalog tags as a read of the environment (`os.environ`, `os.getenv`,
   `sys.platform`, `importlib.import_module` of a module that is not the project's, see
   [`reads-environment`](contracts/effects.md#effect-boundaries)), grouped into scopes as above, sync
-  code included. The scopes also name the body of each member module whose body reads nothing
-  (`app.core:<module>`, or `["pkg:<module>", "pkg.*:<module>"]` when every member's body is such).
+  code included. A scope names a module with its body, so a member whose body reads the
+  environment is named by the functions and classes it defines (`app.core.rules.allowed`), and
+  its body stays outside the wall.
   These boundaries are proposed only when
   some module of the program's code does read the environment, so that the wall keeps something
   apart, and the output counts the functions that do: a wall over them would need a baseline, and

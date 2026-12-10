@@ -68,7 +68,7 @@ fn project(name: &str, key: &str, lint: &str) -> Project {
              [tool.heki.groups]\nold = {{ reason = \"Kept for the 1.x data.\", entries = [\"pkg.setup:migrate\"] }}\n\n\
              [[tool.heki.write-owners]]\nname = \"config-writes\"\ntargets = [\"pkg.config.Config.debug\"]\n\
              allowed-writers = [\"pkg.setup:load\", \"pkg.setup:main\", \"@old\", \"pkg.setup:audit\"]\n\
-             exempt-methods = [\"reset\", \"Config.reset\", \"__deepcopy__\"]\n{key}\n"
+             exempt-methods = [\"reset\", \"Config.reset\", \"__deepcopy__\"]\nfail = false\n{key}\n"
         ),
     )
     .write("pkg/__init__.py", "")
@@ -185,7 +185,7 @@ fn only_a_run_over_the_whole_project_judges() {
     let (code, _, stderr) = p.heki(&["check", "--touched", "pkg/other/tool.py"]);
     assert_eq!(unused(&stderr).len(), 3, "{stderr}");
     assert!(
-        !stderr.contains("`pkg.setup:load`"),
+        !(stderr.lines()).any(|l| l.contains("`pkg.setup:load`") && !l.contains("will be removed")),
         "load writes in a file outside --touched: {stderr}"
     );
     assert_eq!(code, 1, "{stderr}");
@@ -1275,7 +1275,7 @@ fn effect_boundary_entries_are_used_where_they_stop_a_report() {
         ],
         "{stderr}"
     );
-    assert_eq!(code, 0, "{stderr}");
+    assert_eq!(code, 1, "{stderr}");
     // Only the read of the container itself, which no entry allows, is reported.
     let reports: Vec<&str> = stdout.lines().filter(|l| l.contains("EFF201 (")).collect();
     assert_eq!(reports.len(), 1, "{stdout}");

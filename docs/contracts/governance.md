@@ -12,24 +12,24 @@ group stands for the entries of the group, in order, at its place:
 
 ```toml
 [tool.heki.groups]
-parser = ["pkg.parser.*", "pkg.cli:parse"]
+parser = ["pkg.parser.*", "pkg.cli.parse"]
 writers = ["@parser", "pkg.store.*"]
 
 [[tool.heki.write-owners]]
 name = "fields"
-targets = ["pkg.model:Model.fields"]
+targets = ["pkg.model.Model.fields"]
 allowed-writers = ["@writers"]
 
 [[tool.heki.call-owners]]
 name = "parse"
-targets = ["pkg.parser:Parser.parse"]
+targets = ["pkg.parser.Parser.parse"]
 allowed-callers = ["@parser", "tests.*"]
 ```
 
 - The entries are written out before the tables are read, as the defaults are, so each key reads
   them in its own grammar (module patterns in `import-boundaries`, dotted patterns elsewhere). The
   configuration reports, and keys a baseline, exactly as the lists written out do:
-  `allowed-writers` above is `["pkg.parser.*", "pkg.cli:parse", "pkg.store.*"]`.
+  `allowed-writers` above is `["pkg.parser.*", "pkg.cli.parse", "pkg.store.*"]`.
 - A group is a list of strings, or a table of them with the reason they are listed
   (`{ reason = "...", entries = [...] }`, [below](#reasons-for-allowances)). Its entries are
   neither sorted nor merged: an entry listed twice stays twice.
@@ -55,7 +55,7 @@ what the contracts using it would report.
 
 ```toml
 [tool.heki.groups]
-fixtures-as-user-code = { reason = "Modules that stand in for user code inside a fixture.", entries = ["tests.data.plugin:*", "tests.fixtures.loader"] }
+fixtures-as-user-code = { reason = "Modules that stand in for user code inside a fixture.", entries = ["tests.data.plugin", "tests.fixtures.loader"] }
 
 [tool.heki.groups.legacy-writers]
 reason = "Writers from before the store; remove with the old loader."
@@ -66,7 +66,7 @@ allowance-reasons = "required"
 
 [[tool.heki.write-owners]]
 name = "fields"
-targets = ["pkg.model:Model.fields"]
+targets = ["pkg.model.Model.fields"]
 allowed-writers = ["@legacy-writers", "pkg.store.*"]   # an error: `pkg.store.*` has no reason
 ```
 
@@ -280,7 +280,7 @@ message = "write it through the store"
 
 [[write-owners]]
 name = "fields"
-targets = ["pkg.model:Model.fields"]
+targets = ["pkg.model.Model.fields"]
 allowed-writers = ["@store"]
 ```
 

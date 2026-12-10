@@ -10,7 +10,7 @@ use common::Project;
 use serde_json::Value;
 
 /// `shop` and `shop.core` read the environment in their bodies and in a function each (the
-/// one of `shop.core` nested in another); `shop.core.uses` imports `shop.web` both ways.
+/// one of `shop.core` nested in another). `shop.core.uses` imports `shop.web` both ways.
 fn shop(name: &str) -> Project {
     let p = Project::new(name);
     p.write(
@@ -39,7 +39,7 @@ fn run(
     config: &str,
 ) -> (i32, Vec<(String, String, u64, String, String)>, Vec<String>) {
     p.write("heki.toml", config);
-    let (code, stdout, stderr) = p.check(&["--output-format", "json"]);
+    let (code, stdout, stderr) = p.heki(&["check", "--heuristic", "--output-format", "json"]);
     let diags: Vec<Value> =
         serde_json::from_str(&stdout).unwrap_or_else(|_| panic!("{stdout}{stderr}"));
     let reports = (diags.iter())
@@ -154,6 +154,13 @@ fn function_in_a_list_of_code_names_its_nested_scopes() {
     let qualnames: Vec<&str> = reports.iter().map(|r| r.3.as_str()).collect();
     assert_eq!(qualnames, ["reset"]);
     assert_eq!(code, 1);
+    // A class names its body, not its methods.
+    let (_, reports, _) = run(
+        &p,
+        &write_owners("\"shop.core.store.Store\", \"Order.__init__\"", ""),
+    );
+    let qualnames: Vec<&str> = reports.iter().map(|r| r.3.as_str()).collect();
+    assert_eq!(qualnames, ["Store.save.<locals>.mark", "reset"]);
     // A bare module names its functions and the scopes nested in them.
     let (_, reports, _) = run(&p, &write_owners("\"shop.core.store\"", ""));
     assert_eq!(reports, []);

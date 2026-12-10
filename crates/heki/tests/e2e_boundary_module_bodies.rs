@@ -1,7 +1,7 @@
-//! Effect boundaries on module bodies, end to end through the real binary: a scope naming
-//! `<module>` checks the body of the modules it names, as a scope function is checked, with
-//! what the bodies of its classes take from outside the project; a scope naming only the module
-//! leaves its body out.
+//! Effect boundaries on module bodies, end to end through the real binary: a scope naming a
+//! module (`pkg.gen`, `pkg.*`) or its body (`pkg.gen.<module>`) checks the body, as a scope
+//! function is checked, with what the bodies of its classes take from outside the project. A
+//! scope naming another module or a function leaves the body out.
 
 mod common;
 
@@ -94,12 +94,10 @@ fn a_scope_naming_module_bodies_checks_them_as_functions() {
 }
 
 #[test]
-fn a_scope_naming_only_the_module_leaves_its_body_out() {
+fn a_scope_naming_another_module_or_a_function_leaves_the_body_out() {
     for (i, scopes) in [
-        "[\"pkg.*\"]",
-        "[\"pkg.gen:*\"]",
-        "[\"pkg.gen\"]",
-        "[\"pkg.gen:<*>\"]",
+        "[\"pkg.other\"]",
+        "[\"pkg.gen.two_reads\"]",
         "[\"pkg.other:<module>\"]",
     ]
     .into_iter()
@@ -119,6 +117,7 @@ fn a_scope_naming_only_the_module_leaves_its_body_out() {
 #[test]
 fn every_form_naming_module_bodies() {
     for (i, scopes) in [
+        "[\"pkg.gen:<*>\"]",
         "[\"pkg.gen:<module>\"]",
         "[\"pkg.gen.<module>\"]",
         "[\"pkg.*:<module>\"]",
@@ -134,6 +133,25 @@ fn every_form_naming_module_bodies() {
             &[("pkg/gen.py", GEN)],
         );
         assert_eq!(lines(&found), [(11, "<module>", 3)], "{scopes}");
+    }
+}
+
+#[test]
+fn a_scope_naming_the_module_checks_its_body_with_its_functions() {
+    for (i, scopes) in ["[\"pkg.*\"]", "[\"pkg.gen\"]", "[\"pkg.gen:*\"]"]
+        .into_iter()
+        .enumerate()
+    {
+        let found = reports(
+            &format!("boundary_module_body_module_{i}"),
+            scopes,
+            ENVIRONMENT,
+            &[("pkg/gen.py", GEN)],
+        );
+        let module_bodies: Vec<_> = (lines(&found).into_iter())
+            .filter(|l| l.1 == "<module>")
+            .collect();
+        assert_eq!(module_bodies, [(11, "<module>", 3)], "{scopes}");
     }
 }
 

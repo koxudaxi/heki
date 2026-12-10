@@ -311,7 +311,7 @@ fail = true
 [[call-owners]]
 name = "process-and-sleep"
 targets = ["time.sleep", "subprocess.*"]
-allowed-callers = ["app.system:*"]
+allowed-callers = ["app.system"]
 message = "run commands with app.system.run_command() and wait with app.system.wait()"
 fail = true
 

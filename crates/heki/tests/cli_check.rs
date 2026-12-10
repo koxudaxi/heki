@@ -545,7 +545,7 @@ fn slower_code_defaults_to_warning_and_a_blocked_event_loop_to_error() {
 /// A write of `Model.fields` outside the functions its contract ([`WRITE_OWNERS`]) allows:
 /// `MUT201`, an `error` (a broken contract).
 const CONTRACT_BREACH: &str = "class Model:\n    def __init__(self):\n        self.fields = []\n\n\ndef add(m: Model):\n    m.fields.append(1)\n";
-const WRITE_OWNERS: &str = "[[write-owners]]\nname = \"store\"\ntargets = [\"models.Model.fields\"]\nallowed-writers = [\"store.*\"]\n";
+const WRITE_OWNERS: &str = "[[write-owners]]\nname = \"store\"\ntargets = [\"models.Model.fields\"]\nallowed-writers = [\"store.*\"]\nfail = false\n";
 const FORMATS: [&str; 5] = ["full", "concise", "json", "github", "sarif"];
 
 #[test]
@@ -590,8 +590,8 @@ fn warnings_do_not_fail_the_check_unless_fail_on_says_so() {
         let (code, _, _) = p.heki(&["--output-format", format, "--fail-on", "warning"]);
         assert_eq!(code, 1, "{format}");
     }
-    // A heuristic report is a warning, whatever its rule's default severity: a broken contract
-    // (an `error` rule the registry keeps heuristic) fails the run only at `warning`.
+    // A heuristic report is a warning, whatever its rule's default severity: a broken advisory
+    // contract (an `error` rule the registry keeps heuristic) fails the run only at `warning`.
     p.write("models.py", CONTRACT_BREACH)
         .write("heki.toml", WRITE_OWNERS);
     for format in FORMATS {
@@ -609,7 +609,10 @@ fn warnings_do_not_fail_the_check_unless_fail_on_says_so() {
     );
     // With `fail = true` the contract's reports are errors that fail the run at either setting,
     // and a heuristic one says so.
-    p.write("heki.toml", &format!("{WRITE_OWNERS}fail = true\n"));
+    p.write(
+        "heki.toml",
+        &WRITE_OWNERS.replace("fail = false", "fail = true"),
+    );
     for format in FORMATS {
         for fail_on in ["error", "warning"] {
             let (code, stdout, _) = p.heki(&["--output-format", format, "--fail-on", fail_on]);
@@ -2242,7 +2245,7 @@ fn naming_a_configuration_file_shows_every_report() {
         );
         assert!(stdout.contains("EFF201"), "{named:?}: {stdout}");
         assert!(
-            stderr.contains("Found 1 error(s) and 2 warning(s) in 6 file(s) (1 heuristic)."),
+            stderr.contains("Found 2 error(s) and 1 warning(s) in 6 file(s) (1 heuristic)."),
             "{named:?}: {stderr}"
         );
         assert!(!stderr.contains("warning:"), "{named:?}: {stderr}");

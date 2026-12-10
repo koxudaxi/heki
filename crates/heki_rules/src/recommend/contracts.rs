@@ -669,6 +669,8 @@ struct Candidate {
     name: String,
     /// The name with the module part, which the project has once.
     full_name: String,
+    /// The module of its targets, or its scopes' package or module.
+    module: String,
     seen: Seen,
     /// An ownership candidate's class and attribute, and the project classes the class derives
     /// from: a candidate of a base class covers its subclasses.
@@ -740,7 +742,7 @@ impl ClassFacts {
         } else {
             "*"
         };
-        format!("{}:{}.{last}", self.module, self.qualname)
+        format!("{}.{}.{last}", self.module, self.qualname)
     }
 
     /// The accesses the pattern of a `kind` block judges.
@@ -831,10 +833,9 @@ fn is_private_attribute(attr: &str) -> bool {
     chars.next() == Some('_') && chars.next().is_some_and(|c| c != '_')
 }
 
-/// The smallest pattern with a module part naming every function of `module` in `qualnames`:
-/// `module:Class.*` when they are all methods of one class `is_class` names (or functions
-/// nested in them), else `module:*`. A pattern with a module part never matches a dotted suffix
-/// of another project's names.
+/// The smallest pattern naming every function of `module` in `qualnames`: `module.Class.*` when
+/// they are all methods of one class `is_class` names (or functions nested in them), else the
+/// module, which names its own code and not its submodules.
 pub fn allowed_pattern(
     module: &str,
     qualnames: &[&str],
@@ -858,11 +859,11 @@ pub fn allowed_pattern(
     while !common.is_empty() {
         let class = common.join(".");
         if is_class(&class) {
-            return format!("{module}:{class}.*");
+            return format!("{module}.{class}.*");
         }
         common.pop();
     }
-    format!("{module}:*")
+    module.to_owned()
 }
 
 /// The candidates of the project `index` analyzes, the census's (judged by the catalog `kb`),
@@ -1289,7 +1290,7 @@ fn write_owner(
         return None;
     }
     let attr = attribute.attr;
-    let target = format!("{module}:{qualname}.{attr}");
+    let target = format!("{module}.{qualname}.{attr}");
     let in_place = (family.iter())
         .flat_map(|a| &a.writers)
         .any(|w| !w.fresh && w.in_place);
@@ -1308,6 +1309,7 @@ fn write_owner(
         }),
         name: format!("{qualname}.{attr} writers"),
         full_name: format!("{target} writers"),
+        module: module.to_owned(),
         seen: Seen {
             functions: owners.functions.iter().map(|f| f.fqn()).collect(),
             modules,
@@ -1352,7 +1354,7 @@ fn read_owner(
         return None;
     }
     let attr = attribute.attr;
-    let target = format!("{module}:{qualname}.{attr}");
+    let target = format!("{module}.{qualname}.{attr}");
     Some(Candidate {
         entry: Entry::Read(ReadOwnerRule {
             targets: vec![target.clone().into()],
@@ -1362,6 +1364,7 @@ fn read_owner(
         }),
         name: format!("{qualname}.{attr} readers"),
         full_name: format!("{target} readers"),
+        module: module.to_owned(),
         seen: Seen {
             functions: readers.iter().map(|(r, _)| r.function.fqn()).collect(),
             modules: (readers.iter())
@@ -1398,7 +1401,7 @@ impl<'a> Calls<'a> {
     /// [`MIN_CLASS_MODULES`] modules that changes its object, that a call resolves to, and that
     /// only functions of its class's module call, but for methods calling it through their own
     /// receiver (a subclass's `self.add(x)`), which may be anywhere. The candidates of one class
-    /// allow the same callers: the smallest of `module:Class.*` and `module:*` naming every
+    /// allow the same callers: the smallest of `module.Class.*` and `module` naming every
     /// function calling one of them there, and `own-receiver = "allow"` when a method calls one
     /// through its own receiver from elsewhere. A method a configured target names is left out.
     fn candidates(&self, mutators: &BTreeMap<&'a str, Vec<&'a FuncKey>>) -> Vec<Candidate> {
@@ -1481,7 +1484,7 @@ impl<'a> Calls<'a> {
                 Reverse(methods.len()),
             );
             for (method, calls) in methods {
-                let target = format!("{module}:{}", method.qualname);
+                let target = format!("{module}.{}", method.qualname);
                 let name = method.qualname.rsplit('.').next().unwrap_or_default();
                 out.push(Candidate {
                     entry: Entry::Call(CallOwnerRule {
@@ -1492,6 +1495,7 @@ impl<'a> Calls<'a> {
                     }),
                     name: format!("{} callers", method.qualname),
                     full_name: format!("{target} callers"),
+                    module: module.to_owned(),
                     seen: Seen {
                         functions: calls.iter().map(|c| c.function.fqn()).collect(),
                         modules: calls.iter().map(|c| c.function.module.clone()).collect(),
@@ -1704,6 +1708,7 @@ impl<'a> Walls<'a> {
                     }),
                     name: name(scope),
                     full_name: name(scope),
+                    module: scope.to_owned(),
                     seen: Seen {
                         functions: functions.iter().map(|f| f.fqn()).collect(),
                         modules: members.iter().map(|m| m.module.to_owned()).collect(),
@@ -1788,6 +1793,8 @@ struct Block {
     /// with a pattern to try where the census sees no access of its family the block would not
     /// allow.
     classes: BTreeMap<String, Vec<String>>,
+    /// The module of the targets, when the members share one.
+    module: Option<String>,
     patterns: Vec<Pattern>,
     /// The order within the kind: the least first.
     rank: (bool, Reverse<usize>, Reverse<usize>),
@@ -1887,8 +1894,8 @@ fn attribute_reports<'d>(
 /// package with every module below it and their bodies, also those added later, or, when test
 /// code lives below the package, the package and each member by its name, which names its own
 /// code and not its submodules. `bodies`: the wall leaves out the module bodies that do what it
-/// forbids (a body reading the environment), and a member whose body does is named by its
-/// functions only.
+/// forbids (a body reading the environment), and a member whose body does is named by the
+/// functions and classes it defines, each of which names the code nested in it.
 fn scope_patterns(
     scope: &str,
     members: &[&ModuleUse<'_>],
@@ -1909,10 +1916,20 @@ fn scope_patterns(
             .map(|m| m.module)
             .filter(|&module| module != scope),
     );
-    let without_body = |module: &str| members.iter().any(|m| m.module == module && !clean(m));
-    own.map(|module| match without_body(module) {
-        true => format!("{module}:[!<]*"),
-        false => module.to_owned(),
+    let without_body = |module: &str| members.iter().find(|m| m.module == module && !clean(m));
+    own.flat_map(|module| match without_body(module) {
+        // The module's own definitions, each of which names the code nested in it.
+        Some(m) => {
+            let defined: BTreeSet<&str> = (m.functions.iter())
+                .filter_map(|f| f.qualname.split('.').next())
+                .filter(|name| !name.starts_with('<'))
+                .collect();
+            defined
+                .into_iter()
+                .map(|name| format!("{module}.{name}"))
+                .collect()
+        }
+        None => vec![module.to_owned()],
     })
     .collect()
 }
@@ -2446,6 +2463,9 @@ impl Block {
             shared,
             caveats,
             classes,
+            module: (members.iter().map(|m| &m.candidate.module))
+                .all(|m| *m == members[0].candidate.module)
+                .then(|| members[0].candidate.module.clone()),
             patterns: Vec::new(),
         }
     }
@@ -2461,7 +2481,9 @@ impl Block {
     /// its scopes are.
     fn names(&self) -> (String, String) {
         let one = |subject: &str, what: &str| {
-            let local = subject.split_once(':').map_or(subject, |(_, q)| q);
+            let local = (self.module.as_deref())
+                .and_then(|m| subject.strip_prefix(m)?.strip_prefix('.'))
+                .unwrap_or(subject);
             (format!("{local} {what}"), format!("{subject} {what}"))
         };
         let merged = match &self.entry {
@@ -3096,14 +3118,21 @@ pub(super) fn kept_out(
 fn evidence_line(c: &ContractAdvice) -> String {
     let e = &c.evidence;
     let own_receiver = c.entry.get("own-receiver").and_then(|v| v.as_str()) == Some("allow");
-    let allowed = |key: &str| -> Option<String> {
-        let first = c.entry.get(key)?.as_array()?.first()?.as_str()?;
-        Some(first.split_once(':').map_or(first, |(m, _)| m).to_owned())
-    };
     // The functions, named within the owner's module when they all are there.
     let module = (e.modules.count == 1)
         .then(|| e.modules.items.first().map(String::as_str))
         .flatten();
+    // The first allowed entry: the module when it names code of that module, else the module or
+    // class it names the code of.
+    let allowed = |key: &str| -> Option<String> {
+        let first = c.entry.get(key)?.as_array()?.first()?.as_str()?;
+        let within =
+            |m: &str| (first.strip_prefix(m)).is_some_and(|r| r.is_empty() || r.starts_with('.'));
+        Some(match module {
+            Some(m) if within(m) => m.to_owned(),
+            _ => first.strip_suffix(".*").unwrap_or(first).to_owned(),
+        })
+    };
     let named: Vec<String> = (e.functions.items.iter())
         .map(|f| {
             module
@@ -3187,22 +3216,22 @@ mod tests {
         let classes = ["Store", "Store.Inner", "Other"];
         let is_class = |q: &str| classes.contains(&q);
         for (qualnames, expected) in [
-            (&["Store.add", "Store.clear"][..], "app.store:Store.*"),
+            (&["Store.add", "Store.clear"][..], "app.store.Store.*"),
             // A function nested in a method is the class's too.
-            (&["Store.add", "Store.add.fill"], "app.store:Store.*"),
+            (&["Store.add", "Store.add.fill"], "app.store.Store.*"),
             // The innermost class enclosing them all.
             (
                 &["Store.Inner.put", "Store.Inner.take"],
-                "app.store:Store.Inner.*",
+                "app.store.Store.Inner.*",
             ),
-            (&["Store.Inner.put", "Store.add"], "app.store:Store.*"),
+            (&["Store.Inner.put", "Store.add"], "app.store.Store.*"),
             // Methods of two classes, a module-level function, the module body.
-            (&["Store.add", "Other.add"], "app.store:*"),
-            (&["Store.add", "reset"], "app.store:*"),
-            (&["reset"], "app.store:*"),
-            (&["<module>"], "app.store:*"),
+            (&["Store.add", "Other.add"], "app.store"),
+            (&["Store.add", "reset"], "app.store"),
+            (&["reset"], "app.store"),
+            (&["<module>"], "app.store"),
             // A function enclosing another is no class.
-            (&["build.fill", "build.empty"], "app.store:*"),
+            (&["build.fill", "build.empty"], "app.store"),
         ] {
             assert_eq!(
                 allowed_pattern("app.store", qualnames, is_class),

@@ -1065,8 +1065,36 @@ impl<'a> ProjectNames<'a> {
     /// one ([`DottedPattern::names_within`]). `part`, when known, is a dotted part every name
     /// the pattern matches ends in: only the functions with that part are tried.
     fn names_within(&self, pattern: &DottedPattern, part: Option<&str>) -> bool {
-        let names =
-            |&at: &usize| pattern.names_within(&self.fqns[at], &self.functions[at].qualname);
+        self.within(pattern, part, DottedPattern::names_within)
+    }
+
+    /// Whether `pattern`, a dotted name without a module part, names a module of the project
+    /// that holds a function: a bare module in a list of code names the module's own code.
+    fn names_module_code(&self, pattern: &DottedPattern) -> bool {
+        let Some(last) = pattern
+            .name()
+            .literal_last()
+            .filter(|_| pattern.module().is_none())
+        else {
+            return false;
+        };
+        (self.functions_within.get(last).into_iter().flatten())
+            .any(|&at| pattern.name().matches_suffix(&self.functions[at].module))
+    }
+
+    /// [`Self::names_within`] by [`DottedPattern::holds`]: a package holds the functions of its
+    /// submodules.
+    fn holds(&self, pattern: &DottedPattern, part: Option<&str>) -> bool {
+        self.within(pattern, part, DottedPattern::holds)
+    }
+
+    fn within(
+        &self,
+        pattern: &DottedPattern,
+        part: Option<&str>,
+        test: fn(&DottedPattern, &str, &str) -> bool,
+    ) -> bool {
+        let names = |&at: &usize| test(pattern, &self.fqns[at], &self.functions[at].qualname);
         match part {
             Some(part) => (self.functions_within.get(part)).is_some_and(|at| at.iter().any(names)),
             None => (0..self.functions.len()).any(|at| names(&at)),
@@ -1876,7 +1904,9 @@ fn names_definition<'a>(
             };
             let a = Allowance::new(&keys, Overrides::Off)?;
             let p = DottedPattern::new(name, context)?;
-            functions.iter().any(|k| a.names_allowed(k)) || classes().any(|c| p.matches_class(c))
+            functions.iter().any(|k| a.names_allowed(k))
+                || classes().any(|c| p.matches_class(c))
+                || names.names_module_code(&p)
         }
         Definition::Exempt => {
             let keys = AllowanceKeys {
@@ -2080,7 +2110,7 @@ fn glob_holder_named(
     };
     let p = DottedPattern::new(holder, context)?;
     Ok(Some(
-        names.names_within(&p, Some(last_name(holder)))
+        names.holds(&p, Some(last_name(holder)))
             || names.candidate_classes(holder).any(|c| p.matches_class(c)),
     ))
 }
@@ -2336,7 +2366,17 @@ pub fn old_forms(config: &HekiConfig) -> Vec<OldForm> {
                     key.shape,
                     Shape::Module | Shape::ModulePair | Shape::Package
                 );
-            let dotted = |e: &str| dotted_form(e).filter(|_| !names_in_module || !e.contains(':'));
+            let code = matches!(
+                key.shape,
+                Shape::Definition(
+                    Definition::Function
+                        | Definition::Scope
+                        | Definition::Exempt
+                        | Definition::Marked(_)
+                )
+            );
+            let dotted =
+                |e: &str| dotted_form(e, code).filter(|_| !names_in_module || !e.contains(':'));
             let Some(instead) = table.is_none().then(|| dotted(entry)).flatten() else {
                 continue;
             };
@@ -2359,9 +2399,10 @@ pub fn old_forms(config: &HekiConfig) -> Vec<OldForm> {
     out
 }
 
-/// What to write in place of `entry`, an [`OldForm`]; `None` for an entry in the current form.
+/// What to write in place of `entry`, an [`OldForm`], or `None` for an entry in the current form.
 /// A form naming lambdas or arguments (`m:f(param)`, `:<lambda>`) is not a name and stays.
-fn dotted_form(entry: &str) -> Option<String> {
+/// `code`: the key lists code, where a bare module names the module's own code.
+fn dotted_form(entry: &str, code: bool) -> Option<String> {
     if entry.contains(['(', '<']) && !entry.contains("<module>") && !entry.contains("[!<]") {
         return None;
     }
@@ -2374,7 +2415,12 @@ fn dotted_form(entry: &str) -> Option<String> {
     let nested = entry.strip_suffix(NESTED_ALTERNATIVE);
     let stem = nested.unwrap_or(entry);
     let dotted = match stem.split_once(':') {
-        Some((module, "*")) => module.to_owned(),
+        Some((module, "*")) if code => module.to_owned(),
+        Some((module, "*")) => {
+            return Some(format!(
+                "write `{module}.*`, which names the definitions of the modules below `{module}` too, or name the definitions"
+            ));
+        }
         Some((module, qualname)) => format!("{module}.{qualname}"),
         None if nested.is_some() => stem.to_owned(),
         None => return None,

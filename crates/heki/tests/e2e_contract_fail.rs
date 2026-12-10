@@ -213,7 +213,7 @@ fn without_severities(format: &str, out: &str) -> (Vec<Value>, Value) {
 fn fail_true_changes_only_the_severity_of_the_reports() {
     for kind in KINDS {
         for format in ["json", "sarif", "concise"] {
-            let without = project("fail_same", kind, "");
+            let without = project("fail_same", kind, "fail = false\n");
             let with = project("fail_same", kind, "fail = true\n");
             let (_, plain, _) = check(&without, &["--output-format", format]);
             let (_, failing, _) = check(&with, &["--output-format", format]);
@@ -266,7 +266,7 @@ fn a_github_annotation_of_a_failing_contract_is_an_error() {
     };
     for kind in KINDS {
         let key = kind.key;
-        let without = project("fail_github", kind, "");
+        let without = project("fail_github", kind, "fail = false\n");
         let with = project("fail_github", kind, "fail = true\n");
         let (_, plain, _) = check(&without, &["--output-format", "github"]);
         let (_, failing, _) = check(&with, &["--output-format", "github"]);
@@ -429,7 +429,11 @@ fn fail_takes_a_boolean() {
 
 #[test]
 fn watch_exits_with_1_on_a_report_of_a_table_with_fail_true() {
-    for (fail, expected) in [("", Some(0)), ("fail = true\n", Some(1))] {
+    for (fail, expected) in [
+        ("fail = false\n", Some(0)),
+        ("", Some(1)),
+        ("fail = true\n", Some(1)),
+    ] {
         let p = project("fail_watch", &KINDS[0], fail);
         let out = common::heki_command()
             .args(["check", "--watch"])
@@ -534,7 +538,7 @@ fn a_producer_in_a_submodule_is_not_one_of_a_pattern_naming_its_package() {
     let p = Project::new("fail_readonly_submodule");
     p.write(
         "pyproject.toml",
-        "[project]\nname = \"t\"\n\n[[tool.heki.readonly-returns]]\nname = \"package\"\nproducers = [\"pkg:*\"]\nfail = true\n\n[[tool.heki.readonly-returns]]\nname = \"sub\"\nproducers = [\"pkg.sub:load\"]\n",
+        "[project]\nname = \"t\"\n\n[[tool.heki.readonly-returns]]\nname = \"package\"\nproducers = [\"pkg:*\"]\nfail = true\n\n[[tool.heki.readonly-returns]]\nname = \"sub\"\nproducers = [\"pkg.sub:load\"]\nfail = false\n",
     )
     .write(
         "pkg/__init__.py",

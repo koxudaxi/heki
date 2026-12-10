@@ -210,7 +210,7 @@ fn reports_now_are_what_heki_check_shows_and_withholds() {
          \n\
          \x20 [[tool.heki.effect-boundaries]]\n\
          \x20 name = \"app.lists without blocking calls\"\n\
-         \x20 scopes = [\"app.lists:*\"]\n\
+         \x20 scopes = [\"app.lists\"]\n\
          \x20 forbid = [\"blocking\"]\n\
          \x20 message = \"no function here reaches a blocking call: await an async client or move \
          the call out of these modules, or ask a maintainer to change this contract\"\n\
@@ -323,12 +323,12 @@ fn the_json_object_names_the_project_and_its_run() {
             &json!([exit_notes(1, 1), vec![common::recommend_candidates_note()]].concat()),
             &json!({"lint": {"extend-select": ["EFF101"]},
                     "effect-boundaries": [{"name": "app.lists without blocking calls",
-                                           "scopes": ["app.lists:*"], "forbid": ["blocking"],
+                                           "scopes": ["app.lists"], "forbid": ["blocking"],
                                            "message": common::RECOMMEND_BLOCKING_MESSAGE, "fail": true}]}),
             &json!(format!(
                 "[tool.heki.lint]\nextend-select = [\"EFF101\"]  # adds the heuristic reports of EFF101 (on already)\n\n\
                  [[tool.heki.effect-boundaries]]\nname = \"app.lists without blocking calls\"\n\
-                 scopes = [\"app.lists:*\"]\nforbid = [\"blocking\"]\nmessage = \"{}\"\n\
+                 scopes = [\"app.lists\"]\nforbid = [\"blocking\"]\nmessage = \"{}\"\n\
                  fail = true\n",
                 common::RECOMMEND_BLOCKING_MESSAGE
             ))
@@ -510,7 +510,7 @@ fn the_configuration_file_decides_where_the_keys_go() {
     assert!(
         out.ends_with(&format!(
             "\nheki.toml: keys to add or change\n  [[effect-boundaries]]\n  name = \"app.lists \
-             without blocking calls\"\n  scopes = [\"app.lists:*\"]\n  forbid = [\"blocking\"]\n  \
+             without blocking calls\"\n  scopes = [\"app.lists\"]\n  forbid = [\"blocking\"]\n  \
              message = \"{}\"\n  fail = true\n",
             common::RECOMMEND_BLOCKING_MESSAGE
         )),

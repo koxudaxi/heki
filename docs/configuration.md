@@ -760,7 +760,7 @@ deny = "all"
 message = "fix the code, or ask a maintainer to allow the comment"
 
 [[tool.heki.lint.inline-suppressions.allow]]
-scopes = ["app.legacy:*", "app.io:load_untyped"]
+scopes = ["app.legacy", "app.io.load_untyped"]
 tools = ["type-checkers"]
 codes = ["import-untyped"]
 ```
@@ -864,13 +864,13 @@ it. A decorator and the `def` line, a multi-line signature included, are in the 
 define, so `# noqa: PLR0913` on a `def` line is judged in that function. `scopes` entries name
 places as a contract's `allowed-*` entries do:
 
-- `app.legacy:*`: the module `app.legacy`, its body included, and none of its submodules.
-- `app.legacy`, without a colon, is a dotted pattern that matches any dotted suffix, as in
-  contracts: it covers `app.legacy` and its submodules (`app.legacy.new`) too.
-- `app.io:load_untyped`: the function and everything nested in it.
-- `app.models:Store`: the class body and its methods. `app.models:Store.save`: that method.
-- `app.legacy:<module>`: the module body alone, outside every function and class.
-- Globs work as in contracts.
+- `app.legacy`: the module's own code, its body included, and none of its submodules.
+- `app.legacy.*`: the module and every module below it (`app.legacy.new`), bodies included.
+- `app.io.load_untyped`: the function and everything nested in it.
+- `app.models.Store`: the class body and its methods. `app.models.Store.save`: that method.
+- `app.legacy.<module>`: the module body alone, outside every function and class.
+- A dotted name also matches any dotted suffix (`legacy` names `app.legacy`), and globs work as
+  in contracts. The forms with a colon (`app.legacy:*`, `app.io:load_untyped`) still work.
 
 The reports, with the table above, for this `app/io.py`:
 

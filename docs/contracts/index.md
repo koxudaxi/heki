@@ -63,9 +63,10 @@ table](#defaults-for-the-tables-of-a-kind) sets keys once for every table of its
 - `pkg.*` names `pkg` itself, every module below it, every definition, every nested scope, and
   every module body, as mypy reads `pkg.*`, in every key: scopes, lists of code, module lists,
   and targets. A bare module, `pkg.mod`, names its own code (its definitions, their nested
-  scopes, and its body), not its submodules. In a list of code (`allowed-writers`, `scopes`, ...)
-  the name of a function or class names the scopes nested in it too (`outer.<locals>.inner`, a
-  class defined in it, their methods).
+  scopes, and its body), not its submodules. In a list of code (`allowed-writers`,
+  `forbidden-callers`, ...) the name of a function names the scopes nested in it too
+  (`outer.<locals>.inner`, a class defined in it, their methods), and the name of a class names
+  its body, not its methods. In `scopes`, a class covers its methods too.
 - An alternative may be empty, as in a shell's brace expansion: `{a,}` is `a` or nothing. It
   works wherever a configured text is a glob, module patterns, `exclude`, and `per-file-ignores`
   included.
@@ -196,7 +197,7 @@ The lists of functions, `allowed-writers`, `allowed-readers`, `allowed-callers`,
 ```toml
 allowed-writers = [
   { classes = "pkg.store.Store", methods = "bump" },
-  { modules = ["pkg.users"], names = ["reset_*"], exclude = ["pkg.users:poke"] },
+  { modules = ["pkg.users"], names = ["reset_*"], exclude = ["pkg.users.poke"] },
 ]
 ```
 
@@ -280,7 +281,7 @@ targets = [
   { classes = "pkg.model.Field", attributes = { attr = "pkg.keys.CACHE_KEY" } },          # obj.__dict__[CACHE_KEY]
   { classes = "pkg.model.Field", attributes = "extras", key = { attr = "pkg.keys.INIT" } }, # field.extras[INIT]
 ]
-allowed-writers = ["pkg.model:Field.*"]
+allowed-writers = ["pkg.model.Field.*"]
 ```
 
 `{ attr = "MODULE.NAME" }` stands for the text of the constant, matched literally, not as a
@@ -314,7 +315,7 @@ targets = [
   { source = "facts", where = { kind = ["FACT", "PRESENTATION"] },
     classes = { field = "owner" }, attributes = { field = "name" } },
 ]
-allowed-writers = ["pkg.model:*"]
+allowed-writers = ["pkg.model"]
 ```
 
 `{ field = "NAME" }` stands for the value of that field in each row: `classes` takes a class

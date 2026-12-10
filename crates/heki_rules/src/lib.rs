@@ -3073,9 +3073,41 @@ impl DottedPattern {
     /// function containing it. A module names its own code, not that of its submodules: of a
     /// project definition, only the prefixes at or below its module are tried.
     pub fn names_within(&self, fqn: &str, qualname: &str) -> bool {
+        self.within(fqn, qualname, true)
+    }
+
+    /// Whether the pattern names the definition or a package, module, class, or function holding
+    /// it, a package holding the definitions of its submodules too.
+    pub fn holds(&self, fqn: &str, qualname: &str) -> bool {
+        self.within(fqn, qualname, false)
+    }
+
+    /// [`Self::matches_def`] and [`Self::names_within`], with a name without a module part read
+    /// as a full name, as Python imports it, not as a dotted suffix.
+    pub fn names_as_imported(&self, fqn: &str, qualname: &str) -> (bool, bool) {
+        if self.module.is_some() {
+            return (
+                self.matches_def(fqn, qualname),
+                self.names_within(fqn, qualname),
+            );
+        }
+        def_spellings(fqn, qualname).fold((false, false), |(def, within), (fqn, qualname)| {
+            let floor = module_of(&fqn, &qualname).map_or(0, str::len);
+            (
+                def || self.name.is_match(&fqn),
+                within
+                    || with_prefixes(&fqn)
+                        .filter(|n| n.len() >= floor)
+                        .any(|n| self.name.is_match(n)),
+            )
+        })
+    }
+
+    /// [`Self::names_within`], or with `own_code` false [`Self::holds`].
+    fn within(&self, fqn: &str, qualname: &str, own_code: bool) -> bool {
         def_spellings(fqn, qualname).any(|(fqn, qualname)| match &self.module {
             None => {
-                let floor = module_of(&fqn, &qualname).map_or(0, str::len);
+                let floor = (module_of(&fqn, &qualname).filter(|_| own_code)).map_or(0, str::len);
                 with_prefixes(&fqn)
                     .filter(|n| n.len() >= floor)
                     .any(|n| self.name.matches_suffix(n))
@@ -3242,20 +3274,27 @@ mod registry_tests {
             ("pkg:_*", "pkg", "Store._add", false, false),
             ("pkg:Store.*", "pkg", "Store.add", true, true),
             ("pkg.sub:Store.*", "pkg.sub", "Store.add", true, true),
-            ("pkg.sub:Store.*", "pkg.sub", "Store", false, false),
+            ("pkg.sub:Store.*", "pkg.sub", "Store", true, true),
             ("pkg.sub:Store", "pkg.sub", "Store.add", false, true),
             ("pkg.sub:Store", "pkg", "sub.Store", false, false),
             ("pkg.*:run", "pkg.jobs.nightly", "run", true, true),
-            ("pkg.*:run", "pkg", "run", false, false),
+            ("pkg.*:run", "pkg", "run", true, true),
             ("pkg.*:run", "pkg.jobs", "Job.run", false, false),
             ("decide", "pkg", "decide", true, true),
-            ("pkg", "pkg.sub", "f", false, true),
+            // A bare module names its own code, not that of its submodules, which it holds.
+            ("pkg", "pkg.sub", "f", false, false),
+            ("pkg", "pkg", "f", false, true),
         ] {
             let p = DottedPattern::new(pattern, "test").unwrap();
             let fqn = format!("{module}.{qualname}");
             assert_eq!(p.matches_def(&fqn, qualname), def, "{pattern} {fqn}");
             assert_eq!(p.names_within(&fqn, qualname), within, "{pattern} {fqn}");
         }
+        assert!(
+            DottedPattern::new("pkg", "test")
+                .unwrap()
+                .holds("pkg.sub.f", "f")
+        );
         // An external symbol, and a name known only as a whole, have no module.
         let p = DottedPattern::new("os.path:join", "test").unwrap();
         assert!(!p.matches_def("os.path.join", "os.path.join"));

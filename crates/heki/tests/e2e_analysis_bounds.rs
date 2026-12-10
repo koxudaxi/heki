@@ -10260,7 +10260,7 @@ fn an_ownership_candidate_of_a_class_with_thousands_of_subclasses_reads_each_onc
         .as_array()
         .unwrap()
         .iter()
-        .find(|c| c["entry"]["allowed-writers"] == json!(["app.store:*"]))
+        .find(|c| c["entry"]["allowed-writers"] == json!(["app.store"]))
         .unwrap_or_else(|| panic!("{report:#}"));
     assert_eq!(
         (&base["candidates"], &base["evidence"]["audience"]["items"]),
@@ -10371,7 +10371,7 @@ fn call_owner_candidates_of_thousands_of_classes_are_one_pass_over_the_calls() {
             &blocks[0]["candidates"],
             &blocks[0]["entry"]["allowed-callers"]
         ),
-        (&json!(32), &json!(["app.models:*"]))
+        (&json!(32), &json!(["app.models"]))
     );
 }
 
@@ -16201,7 +16201,7 @@ fn entry_packages_judge_a_deep_chain_of_packages_per_import() {
         .collect();
     assert_eq!(reports.len(), importers);
     let message = reports[0]["message"].as_str().unwrap();
-    assert!(message.contains(", inside `d.p0`, "), "{message}");
+    assert!(message.contains(", inside `d`, "), "{message}");
 }
 
 /// A hub module and `leaves` modules importing it, calling its blocking function.

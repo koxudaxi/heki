@@ -30,7 +30,7 @@ unresolved = "report"
 | `exempt-methods` | `[]` | Construction and copy methods allowed to write the targets. A plain name (`__deepcopy__`) matches any method of that name. A name with a dot or a glob (`DataModel.copy_deep`, `create_*`) is a pattern, as in `allowed-writers`. |
 | `forbid-cached-property-on` | `[]` | [Selector tables](index.md#selector-tables) or class patterns (subclasses included): classes on which defining a `@cached_property` is itself reported. |
 | `message` | none | The help of every report of the contract: where to write instead. |
-| `fail` | `true` | `true`: the reports of this contract make `heki check` (and `--watch`) exit with code 1, whatever their tier and severity; `false` keeps the contract advisory. See [Failing on a contract](index.md#failing-on-a-contract). |
+| `fail` | `true` | `true`: the reports of this contract make `heki check` (and `--watch`) exit with code 1, whatever their tier and severity. `false` keeps the contract advisory. See [Failing on a contract](index.md#failing-on-a-contract). |
 | `baseline` | `"allow"` | `"never"`: a [baseline](../adoption.md#ratchet-baselines) holds none of the reports of this contract. See [Keeping a contract out of the baseline](governance.md#keeping-a-contract-out-of-the-baseline). |
 | `allowance-reasons` | `"optional"` | `"required"`: every entry of `allowed-writers`, `exempt-methods`, and `allowed-protocols` comes from a group with a reason. See [Reasons for allowances](governance.md#reasons-for-allowances). |
 | `unused-allowances` | `"ignore"` | `"warning"` or `"error"`: `heki check` over the whole project reports each entry of `allowed-writers`, `exempt-methods`, `allowed-protocols`, and `exempt-decorators` that allowed no write. See [Unused allowances](governance.md#unused-allowances). |
@@ -480,7 +480,7 @@ typed with it included (see [How contracts report](#how-contracts-report)).
 | `forbidden-readers` | `[]` | When set, only reads by these functions are reported. |
 | `exempt-methods` | `[]` | Methods allowed to read the targets, matched as in `write-owners`. |
 | `message` | none | The help of every report of the contract. |
-| `fail` | `true` | `true`: the reports of this contract make `heki check` (and `--watch`) exit with code 1, whatever their tier and severity; `false` keeps the contract advisory. See [Failing on a contract](index.md#failing-on-a-contract). |
+| `fail` | `true` | `true`: the reports of this contract make `heki check` (and `--watch`) exit with code 1, whatever their tier and severity. `false` keeps the contract advisory. See [Failing on a contract](index.md#failing-on-a-contract). |
 | `baseline` | `"allow"` | `"never"`: a [baseline](../adoption.md#ratchet-baselines) holds none of the reports of this contract. See [Keeping a contract out of the baseline](governance.md#keeping-a-contract-out-of-the-baseline). |
 | `allowance-reasons` | `"optional"` | `"required"`: every entry of `allowed-readers`, `exempt-methods`, and `allowed-protocols` comes from a group with a reason. See [Reasons for allowances](governance.md#reasons-for-allowances). |
 | `unused-allowances` | `"ignore"` | `"warning"` or `"error"`: `heki check` over the whole project reports each entry of `allowed-readers`, `exempt-methods`, `allowed-protocols`, and `exempt-decorators` that allowed no read. See [Unused allowances](governance.md#unused-allowances). |
@@ -519,7 +519,7 @@ The call side of `write-owners`.
 | `forbidden-callers` | `[]` | When set, only calls by these functions are reported. |
 | `exempt-methods` | `[]` | Methods allowed to call the targets, matched as in `write-owners`. |
 | `message` | none | The help of every report of the contract. |
-| `fail` | `true` | `true`: the reports of this contract make `heki check` (and `--watch`) exit with code 1, whatever their tier and severity; `false` keeps the contract advisory. See [Failing on a contract](index.md#failing-on-a-contract). |
+| `fail` | `true` | `true`: the reports of this contract make `heki check` (and `--watch`) exit with code 1, whatever their tier and severity. `false` keeps the contract advisory. See [Failing on a contract](index.md#failing-on-a-contract). |
 | `baseline` | `"allow"` | `"never"`: a [baseline](../adoption.md#ratchet-baselines) holds none of the reports of this contract. See [Keeping a contract out of the baseline](governance.md#keeping-a-contract-out-of-the-baseline). |
 | `allowance-reasons` | `"optional"` | `"required"`: every entry of `allowed-callers`, `exempt-methods`, and `allowed-protocols` comes from a group with a reason. See [Reasons for allowances](governance.md#reasons-for-allowances). |
 | `unused-allowances` | `"ignore"` | `"warning"` or `"error"`: `heki check` over the whole project reports each entry of `allowed-callers`, `exempt-methods`, `allowed-protocols`, and `exempt-decorators` that allowed no call. See [Unused allowances](governance.md#unused-allowances). |
@@ -543,7 +543,7 @@ reading a `[sources]` table names the methods its rows name:
 [[tool.heki.call-owners]]
 name = "store-effects"
 targets = [{ source = "effects", classes = "pkg.store.Store", methods = { field = "key" } }]
-allowed-callers = ["pkg.store:*"]
+allowed-callers = ["pkg.store"]
 ```
 
 A row naming no method of the class leaves the entry unmatched (`unmatched-contract-entries`). With
@@ -938,8 +938,8 @@ targets it matches has the name, counting the names the classes have as globs co
 
 ```toml
 [[tool.heki.read-owners]]
-targets = ["app.cache:Cache._entries"]
-allowed-readers = ["app.cache:Cache.*"]
+targets = ["app.cache.Cache._entries"]
+allowed-readers = ["app.cache.Cache.*"]
 unresolved = "unique"
 ```
 
@@ -1032,8 +1032,8 @@ allowed-readers = ["pkg.parser.index.*"]
   ```toml
   [[tool.heki.call-owners]]
   name = "hook"
-  targets = ["pkg.store:Store.op"]
-  allowed-callers = ["pkg.hooks:Base.hook{,.*}"]  # and every override of `hook`, nested scopes included
+  targets = ["pkg.store.Store.op"]
+  allowed-callers = ["pkg.hooks.Base.hook"]  # and every override of `hook`, nested scopes included
   include-overrides = true
   ```
 - An access counts as one by a forbidden function when the function that is reported, a private
@@ -1061,7 +1061,7 @@ deep = true
 | `name` | `""` | The contract's name. |
 | `producers` | `[]` | Functions, methods, external symbols, or attributes (`Class.attr`) whose result every caller shares. |
 | `deep` | `false` | Protect the values below the result too: its attributes, items, and elements. |
-| `fail` | `true` | `true`: the reports of this contract make `heki check` (and `--watch`) exit with code 1, whatever their tier and severity; `false` keeps the contract advisory. See [Failing on a contract](index.md#failing-on-a-contract). |
+| `fail` | `true` | `true`: the reports of this contract make `heki check` (and `--watch`) exit with code 1, whatever their tier and severity. `false` keeps the contract advisory. See [Failing on a contract](index.md#failing-on-a-contract). |
 | `baseline` | `"allow"` | `"never"`: a [baseline](../adoption.md#ratchet-baselines) holds none of the reports of this contract. See [Keeping a contract out of the baseline](governance.md#keeping-a-contract-out-of-the-baseline). |
 
 - Functions decorated with `@lru_cache` / `@cache` are protected without configuration, also
@@ -1088,7 +1088,7 @@ message = "tell the store which models changed"
 | `exempt-writers` | `[]` | Functions whose writes need no announcement of their own: the owner's operations, which announce or batch the change themselves, and construction methods. |
 | `include-overrides` | `false` | `true`: an `invalidators` or `exempt-writers` entry naming a method (`Class.method`, `module:Class.method`) also names the methods of that name in the project subclasses of `Class`. See [Allowed and forbidden functions](#allowed-and-forbidden-functions). |
 | `message` | none | The help of every report of the contract. |
-| `fail` | `true` | `true`: the reports of this contract make `heki check` (and `--watch`) exit with code 1, whatever their tier and severity; `false` keeps the contract advisory. See [Failing on a contract](index.md#failing-on-a-contract). |
+| `fail` | `true` | `true`: the reports of this contract make `heki check` (and `--watch`) exit with code 1, whatever their tier and severity. `false` keeps the contract advisory. See [Failing on a contract](index.md#failing-on-a-contract). |
 | `baseline` | `"allow"` | `"never"`: a [baseline](../adoption.md#ratchet-baselines) holds none of the reports of this contract. See [Keeping a contract out of the baseline](governance.md#keeping-a-contract-out-of-the-baseline). |
 | `unused-allowances` | `"ignore"` | `"warning"` or `"error"`: `heki check` over the whole project reports each entry of `exempt-writers` and `exempt-decorators` that let no write go unannounced. See [Unused allowances](governance.md#unused-allowances). |
 | `exempt-decorators` | `[]` | Decorators (`{ name = "pytest.mark.allow_fail", reasons = "required" }`) that exempt the functions they mark when they state a reason: they are exempt writers. See [Exempting decorators](governance.md#exempting-decorators). |
@@ -1156,7 +1156,7 @@ holds for `invalidation` too:
   function running the class statement, and a nested
   `def` a function of its own. The code of a class statement the module body runs (its bases,
   keywords, and body outside its methods) is the class's, a nested class's included (`Outer.Inner`),
-  so `allowed-callers = ["pkg.m:Cls"]` allows it. Its decorators stay with the module body, and a
+  so `allowed-callers = ["pkg.m.Cls"]` allows it. Its decorators stay with the module body, and a
   class made in a function stays that function's. The parameters of the function a lambda, comprehension, or generator
   expression reads are the function's, wherever it runs. For `write-owners`, a call handing a
   typed object to a helper that changes it without knowing its class is the caller's write.

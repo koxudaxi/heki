@@ -108,8 +108,8 @@ fn class_body_calls_are_judged_as_the_class() {
 }
 
 /// A class statement the module body runs is judged as its class (a nested class by its own
-/// qualname), so the module body allowed does not allow it; a class in an allowed function is that
-/// function's code; a method's body is the method's.
+/// qualname), so the module body allowed does not allow it. A class in an allowed function, and
+/// the methods of that class, are that function's nested code. A method's body is the method's.
 #[test]
 fn class_body_calls_follow_the_code_running_the_class_statement() {
     let allowed_module = final_facts(
@@ -145,16 +145,7 @@ class Pass:
     );
     assert_eq!(
         found(&in_function),
-        vec![
-            d(
-                "src/pkg/body.py",
-                9,
-                20,
-                "MUT204",
-                "build.<locals>.Local.make"
-            ),
-            d("src/pkg/body.py", 16, 16, "MUT204", "Pass.make"),
-        ]
+        vec![d("src/pkg/body.py", 16, 16, "MUT204", "Pass.make")]
     );
 }
 

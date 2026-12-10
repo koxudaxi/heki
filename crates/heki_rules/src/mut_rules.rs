@@ -2269,15 +2269,16 @@ impl Matchers {
         out
     }
 
-    /// Whether an entry names `key`, or a function, class, or module holding it.
+    /// Whether an entry names `key`, or a function or module holding it.
     fn any(&self, key: &FuncKey) -> bool {
-        (self.candidates(key).into_iter()).any(|i| self.list[i].encloses(key))
+        (self.candidates(key).into_iter()).any(|i| self.list[i].names_code(key))
     }
 
-    /// The positions of the entries naming `key` or what holds it, each once, ascending.
+    /// The positions of the entries naming `key` or a function or module holding it, each once,
+    /// ascending.
     fn naming(&self, key: &FuncKey) -> Vec<usize> {
         let mut out: Vec<usize> = (self.candidates(key).into_iter())
-            .filter(|&i| self.list[i].encloses(key))
+            .filter(|&i| self.list[i].names_code(key))
             .collect();
         out.sort_unstable();
         out.dedup();
@@ -2872,6 +2873,18 @@ impl FunctionMatcher {
     /// in one), as the project's classes list it.
     fn in_method_family(&self, key: &FuncKey) -> bool {
         (self.method.as_ref()).is_some_and(|m| m.has_method(key, |owner| m.classes.contains(owner)))
+    }
+
+    /// Whether the entry of a list of code names `key` ([`Self::matches`]), a function `key` is
+    /// nested in (`outer` of `outer.<locals>.inner`), or, without a module part, the module
+    /// whose own code `key` is. A class names its body, not its methods: a method is not nested
+    /// in the class's scope.
+    pub(crate) fn names_code(&self, key: &FuncKey) -> bool {
+        self.matches(key)
+            || (key.qualname.match_indices(".<locals>"))
+                .any(|(i, _)| self.names_parts(Some(&key.module), &key.qualname[..i]))
+            || (self.whole.module().is_none() && self.table.is_none() && self.outside.is_none())
+                && self.whole.name().matches_suffix(&key.module)
     }
 
     /// Whether the text names `key` or a module, class, or function containing it
@@ -8480,6 +8493,7 @@ mod matcher_index_tests {
             ("other", "add"),
             ("other", "Other.add"),
             ("pkg.store", "<module>"),
+            ("pkg.store", "Store.add.<locals>.inner"),
             ("pkg.store.sub", "helper"),
         ] {
             let key = FuncKey {
@@ -8487,7 +8501,7 @@ mod matcher_index_tests {
                 qualname: qualname.to_owned(),
             };
             let scanned: Vec<usize> = (list.iter().enumerate())
-                .filter(|(_, m)| m.encloses(&key))
+                .filter(|(_, m)| m.names_code(&key))
                 .map(|(i, _)| i)
                 .collect();
             assert_eq!(matchers.naming(&key), scanned, "{module}:{qualname}");

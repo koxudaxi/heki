@@ -298,15 +298,21 @@ fn a_module_part_in_effect_boundaries() {
         boundary("pkg:*", "pkg:decide", ""),
         vec![d(PKG_PY, 12, "root_user", t)]
     );
-    // A scope without a module part names the functions of `pkg` and of its submodules.
+    // A bare module names its own code, as `pkg:*` does, and `pkg.*` its submodules' too, their
+    // module bodies included.
     assert_eq!(
         boundary("pkg", "pkg:decide", ""),
+        vec![d(PKG_PY, 12, "root_user", t)]
+    );
+    assert_eq!(
+        boundary("pkg.*", "pkg:decide", ""),
         vec![
             d(PKG_PY, 12, "root_user", t),
             d(NIGHTLY_PY, 5, "run", t),
             d(NIGHTLY_PY, 10, "Job.run", t),
             d(USER_PY, 10, "sub_user", t),
             d(USER_PY, 14, "run", t),
+            d(USER_PY, 35, "<module>", t),
         ]
     );
     // `allowed-callees` names a constructed class by its module.

@@ -619,7 +619,7 @@ fn a_clean_text_run_of_a_project_nobody_set_heki_up_in_points_to_recommend() {
     // Not once a contract is declared.
     p.write(
         "pyproject.toml",
-        "[project]\nname = \"t\"\n\n[[tool.heki.effect-boundaries]]\nname = \"pure\"\nscopes = [\"app.util:*\"]\nforbid = [\"blocking\"]\n",
+        "[project]\nname = \"t\"\n\n[[tool.heki.effect-boundaries]]\nname = \"pure\"\nscopes = [\"app.util\"]\nforbid = [\"blocking\"]\n",
     );
     assert_eq!(
         stderr(&[]),

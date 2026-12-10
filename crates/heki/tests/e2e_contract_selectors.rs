@@ -2366,7 +2366,7 @@ unmatched-contract-entries = "warning"
 /// The `unmatched-contract-entries` warnings of a check, past the entry's name.
 fn unmatched_said(stderr: &str) -> Vec<String> {
     (stderr.lines())
-        .filter(|l| l.starts_with("warning: `"))
+        .filter(|l| l.starts_with("warning: `") && !l.contains("will be removed"))
         .map(|l| l.split_once(") ").map_or(l, |(_, said)| said).to_owned())
         .collect()
 }

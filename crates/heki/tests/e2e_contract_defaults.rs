@@ -613,17 +613,28 @@ fn a_split_configuration_with_groups_reports_and_keys_a_baseline_as_its_one_file
     let (code, expected, err) = longhand.check(&args);
     assert_eq!(code, 1, "{expected}{err}");
     let (found_code, found, found_err) = shorthand.check(&args);
+    // The warnings about entries in a form that will be removed name the file they are in.
+    let current = |stderr: &str| -> String {
+        (stderr.lines())
+            .filter(|l| !l.contains("is written in a form that will be removed"))
+            .map(|l| format!("{l}\n"))
+            .collect()
+    };
     assert_eq!(
-        (found_code, without_places(&found), found_err),
-        (code, without_places(&expected), err)
+        (found_code, without_places(&found), current(&found_err)),
+        (code, without_places(&expected), current(&err))
     );
     for code in ["MUT201", "MUT203", "EFF201", "IMP201", "EFF202"] {
         let found: Vec<Value> = serde_json::from_str(&expected).unwrap();
         assert!(!of_rule(&found, code).is_empty(), "{code}: {expected}");
     }
     let update = ["--baseline", "heki-baseline.toml", "--update-baseline"];
-    let expected = longhand.check(&update);
-    assert_eq!(shorthand.check(&update), expected);
+    let (code, stdout, stderr) = longhand.check(&update);
+    let (found_code, found, found_err) = shorthand.check(&update);
+    assert_eq!(
+        (found_code, found, current(&found_err)),
+        (code, stdout, current(&stderr))
+    );
     assert_eq!(
         shorthand.read("heki-baseline.toml"),
         longhand.read("heki-baseline.toml")

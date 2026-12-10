@@ -141,8 +141,8 @@ fn forbidden_callers_with_an_empty_alternative_equal_the_pair() {
             ),
         );
         assert_eq!(one, pair, "{attribution}");
-        // The nested defs are forbidden only where the pattern names them.
-        assert!(one.len() > plain.len(), "{attribution}: {one:?} {plain:?}");
+        // The name of a function names the defs nested in it too.
+        assert_eq!(one, plain, "{attribution}");
     }
 }
 

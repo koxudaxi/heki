@@ -57,10 +57,15 @@ const REPRO_ENTRIES: [&str; 3] = [
 ];
 
 /// The lines of `stderr` that start with `prefix`, without it and without the places of the
+/// The warning about an entry written in a form that will be removed, which
+/// `e2e_contract_pattern_meaning` tests: the entries here keep the forms they judge.
+const OLD_FORM: &str = "is written in a form that will be removed";
+
 /// entry and its contracts (`a_warning_names_where_the_entry_and_its_contracts_are`).
 fn lines(stderr: &str, prefix: &str) -> Vec<String> {
     stderr
         .lines()
+        .filter(|l| !l.contains(OLD_FORM))
         .filter_map(|l| l.strip_prefix(prefix))
         .map(|l| match (l.find(" (from "), l.find(") ")) {
             (Some(start), Some(end)) if start < end => format!("{}{}", &l[..start], &l[end + 1..]),
@@ -73,6 +78,7 @@ fn lines(stderr: &str, prefix: &str) -> Vec<String> {
 fn lines_as_written<'s>(stderr: &'s str, prefix: &str) -> Vec<&'s str> {
     stderr
         .lines()
+        .filter(|l| !l.contains(OLD_FORM))
         .filter_map(|l| l.strip_prefix(prefix))
         .collect()
 }
@@ -82,10 +88,7 @@ fn lines_as_written<'s>(stderr: &'s str, prefix: &str) -> Vec<&'s str> {
 fn a_warning_names_where_the_entry_and_its_contracts_are() {
     let p = repro("unmatched_places", "");
     let (_, stdout, stderr) = p.heki(&["check"]);
-    let warned: Vec<&str> = stderr
-        .lines()
-        .filter_map(|l| l.strip_prefix("warning: "))
-        .collect();
+    let warned = lines_as_written(&stderr, "warning: ");
     assert_eq!(
         warned[2],
         "`targets` entry `pkg.model.Field.removed_method` of call-owners `store-calls` (from pyproject.toml:15; contract at pyproject.toml:13) names no function, method, or class in the analyzed files",
@@ -1752,7 +1755,7 @@ fn allowed_writers_can_be_restricted_to_marked_functions() {
                 allowed-writers-decorated-by = [\"pkg.ops.store_operation\"]\n";
     let p = marked_writers("marked_writers", keys, writers);
     let (code, stdout, stderr) = p.heki(&["check"]);
-    assert_eq!(code, 0, "{stdout}{stderr}");
+    assert_eq!(code, 1, "{stdout}{stderr}");
     let got = lines(&stderr, "warning: ");
     let marked = "function or method marked by `allowed-writers-marked-by` or `allowed-writers-decorated-by`";
     assert_eq!(
@@ -1805,7 +1808,7 @@ def set_kind(field) -> None:
 ",
     );
     let (code, stdout, stderr) = p.heki(&["check"]);
-    assert_eq!(code, 0, "{stdout}{stderr}");
+    assert_eq!(code, 1, "{stdout}{stderr}");
     let got = lines(&stderr, "warning: ");
     assert_eq!(got.len(), 1, "{stderr}");
     assert!(got[0].contains("`pkg.own.set_kind`"), "{stderr}");
