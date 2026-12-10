@@ -607,6 +607,13 @@ fn a_group_table_lands_only_where_tables_are_taken() {
             "pyproject.toml:12:",
             "`allowed-writers-decorated-by` takes no selector tables, and the group `family` holds one",
         ),
+        // Its own keys make it a function table, so its `exclude` tables are read as function
+        // tables too.
+        (
+            "[\"pkg.model.Base\"]\nallowed-writers = [\"@family\"]\n\n[tool.heki.groups]\nfamily = [{ methods = \"bump\", exclude = [{ attributes = \"x\" }] }]\n",
+            "pyproject.toml:12:",
+            "a function table does not take `attributes`, a key of attribute tables",
+        ),
     ];
     for (i, (universe, at, said)) in cases.iter().enumerate() {
         let p = universe_project(&format!("selectors_group_error_{i}"), universe);
