@@ -442,6 +442,11 @@ fn the_records_go_to_a_file_and_errors_exit_with_two() {
     assert_eq!((code, out.as_str()), (2, ""));
     assert!(err.contains("cannot write the file"), "{err}");
 
+    // A path that does not exist stops the run before any record.
+    let (code, out, err) = p.heki(&["inspect", "--project", "nowhere"]);
+    assert_eq!((code, out.as_str()), (2, ""));
+    assert!(err.contains("path `nowhere` does not exist"), "{err}");
+
     // A file that does not parse is named, and the other files' records are still written.
     p.write("shop/broken.py", "def broken(:\n");
     let (code, out, err) = p.heki(&["inspect", "--project"]);
