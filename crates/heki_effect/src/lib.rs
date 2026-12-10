@@ -2147,6 +2147,10 @@ pub struct CallDrop {
     /// of its own callee's other calls ([`guards::through_call`]).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub only_via: Option<Span>,
+    /// For a global: the module of the function storing it, whose global it is. A global of
+    /// another module with the same name is another one.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub module: Option<String>,
 }
 
 /// The exact class of a value a function knows: a constant, a display or comprehension, or a

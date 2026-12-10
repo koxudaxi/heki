@@ -4533,7 +4533,7 @@ impl<'a> Extractor<'a> {
         }
         self.keep_returned_tuples();
         self.keep_exit_tests();
-        let drops = self.guards.own_drops(&self.guard_inputs());
+        let drops = (self.guards).own_drops(&self.guard_inputs(), &self.key.module);
         self.summary.drops = (!drops.is_empty()).then(|| Box::new(drops));
         self.summary.refresh_typed_field_writes(self.key);
         self.add_object_changes();

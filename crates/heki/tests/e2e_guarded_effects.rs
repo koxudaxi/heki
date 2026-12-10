@@ -1920,10 +1920,13 @@ fn lazy_initialization_forced_by_a_flag() {
 /// itself does: setting it to `None` or deleting it, clearing a cache or emptying the container
 /// of a keyed one, one call deep or more. A call it drops runs the callee's effect on each call
 /// that may reset, so a guard the flag forces stays forced. A helper resetting nothing, or
-/// resetting a pool the caller constructs, keeps the callee's own guard.
+/// resetting a pool the caller constructs or a global of another module with the same name,
+/// keeps the callee's own guard.
 const HELPER_RESETS: &str = r#"import functools
 
 import requests
+
+from pkg.other import reset_other
 
 _inner = None
 _outer = None
@@ -1971,6 +1974,15 @@ def outer_deep(force=False):
     if _outer is None or force:
         if force:
             _reset_deep()
+        _outer = inner_session()
+    return _outer
+
+
+def outer_other(force=False):
+    global _outer
+    if _outer is None or force:
+        if force:
+            reset_other()
         _outer = inner_session()
     return _outer
 
@@ -2087,6 +2099,7 @@ def run(urls, pool: Pool):
         outer_same_test(True)  # EFF102
         outer_deep(True)  # EFF102
         outer_touch(True)
+        outer_other(True)
         outer_cache(True)  # EFF102
         pool.outer_deep(True)  # EFF102
         pool.outer_del(True)  # EFF102
@@ -2100,11 +2113,18 @@ def run(urls, pool: Pool):
         pool.outer_deep()
 "#;
 
+const OTHER_RESET: &str =
+    "_inner = None\n\n\ndef reset_other():\n    global _inner\n    _inner = None\n";
+
 #[test]
 fn lazy_initialization_reset_through_helpers() {
     check_marks(
         "guards_helper_resets",
-        &[("pkg/__init__.py", ""), ("pkg/resets.py", HELPER_RESETS)],
+        &[
+            ("pkg/__init__.py", ""),
+            ("pkg/other.py", OTHER_RESET),
+            ("pkg/resets.py", HELPER_RESETS),
+        ],
         &[],
         &["EFF102"],
     );

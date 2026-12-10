@@ -1002,12 +1002,21 @@ fn kept_by_caller(slot: &KeptSlot, bc: &BoundCallee) -> Vec<KeptSlot> {
         .collect()
 }
 
-/// Add `d` to the drops of a function ([`EffectSummary::drops`]): one entry per slot, kind and
-/// parameters, made only through one call while no other way makes it.
+/// The most drops a function's summary keeps ([`EffectSummary::drops`]): its own first, then
+/// those of its calls in their order. A drop past them is not seen, and a call it would drop
+/// keeps its callee's guard.
+pub(crate) const DROPS_LIMIT: usize = 32;
+
+/// Add `d` to the drops of a function ([`EffectSummary::drops`]): one entry per slot, kind,
+/// parameters and module, made only through one call while no other way makes it.
 pub(crate) fn add_drop(drops: &mut Vec<CallDrop>, d: CallDrop) {
-    let same = |k: &&mut CallDrop| k.slot == d.slot && k.resets == d.resets && k.params == d.params;
+    let same = |k: &&mut CallDrop| {
+        k.slot == d.slot && k.resets == d.resets && k.params == d.params && k.module == d.module
+    };
+    let full = drops.len() >= DROPS_LIMIT;
     match drops.iter_mut().find(same) {
         Some(k) => k.only_via = k.only_via.filter(|via| d.only_via == Some(*via)),
+        None if full => {}
         None => drops.push(d),
     }
 }
@@ -1039,6 +1048,7 @@ impl CallDrop {
             resets: self.resets,
             params,
             only_via: Some(site.span),
+            module: self.module.clone(),
         }
     }
 }
@@ -1069,6 +1079,7 @@ fn dropped_loops(
     };
     let by_calls = (drops.iter())
         .filter(|d| d.only_via != Some(site.span))
+        .filter(|d| (d.module.as_ref()).is_none_or(|m| *m == bc.callee.module))
         .any(|d| {
             kept.is_empty()
                 || (kept.iter()).any(|k| may_drop(k, &d.slot, d.resets, |p| other(p, d)))
@@ -2339,10 +2350,10 @@ impl LocalGuards {
         })
     }
 
-    /// [`EffectSummary::drops`] of the function's own instructions: the drops its callers see,
-    /// an attribute's by the parameters whose objects may hold it. An object the function
-    /// constructs is no caller's.
-    pub(crate) fn own_drops(&self, cx: &GuardInputs<'_, '_>) -> Vec<CallDrop> {
+    /// [`EffectSummary::drops`] of the function's own instructions in `module`: the drops its
+    /// callers see, an attribute's by the parameters whose objects may hold it, a global's by
+    /// the module. An object the function constructs is no caller's.
+    pub(crate) fn own_drops(&self, cx: &GuardInputs<'_, '_>, module: &str) -> Vec<CallDrop> {
         let mut out = Vec::new();
         for (_, d) in self.function_drops(cx).iter().filter(|(_, d)| d.to_callers) {
             let params = match d
@@ -2353,11 +2364,13 @@ impl LocalGuards {
                 Some(o) => o.params,
                 None => 0,
             };
+            let global = matches!(d.slot, DroppedSlot::Global(_));
             let d = CallDrop {
                 slot: d.slot.clone(),
                 resets: d.resets,
                 params,
                 only_via: None,
+                module: global.then(|| module.to_owned()),
             };
             add_drop(&mut out, d);
         }
