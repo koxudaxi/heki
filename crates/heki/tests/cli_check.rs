@@ -108,7 +108,7 @@ fn fixture_markers(src: &str) -> (Vec<Marker>, Vec<Marker>) {
             })
             .last()
             .unwrap();
-        set.push((code, (i as u64 + 1)..=(last as u64 + 1)));
+        set.push((code, (i as u64 + 2)..=(last as u64 + 1)));
     }
     (tp, tn)
 }
