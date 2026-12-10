@@ -1050,8 +1050,8 @@ impl<'de> Deserialize<'de> for GroupEntry {
 
 /// The kind of list that alone takes the selector table `table` of a group: the kind of a key
 /// only that kind's tables take (`classes` among the function keys), else the kind a table of
-/// its `exclude` says, as those are entries of the same list. `None` for a table a class list
-/// may take, read as a class table, which reports a key no table takes in its words.
+/// its `exclude` says, as those are entries of the same list. `None` for any other table, which
+/// is read as a class table: a key no table takes is reported in a class table's words.
 fn table_kind(table: &toml::Table) -> Option<&'static str> {
     let only = |kind: &str, key: &str| {
         let kinds = KEYS.iter().find(|(known, _)| *known == key);

@@ -1665,8 +1665,8 @@ fn judge<'a>(
         Definition::CallTarget => split_arguments(entry, context)?,
         _ => (entry, None),
     };
-    // An entry of a key naming classes names the classes it matches, a glob one too: a module
-    // holding other code holds none of them.
+    // An entry of a key naming classes is judged by the classes it matches, a glob one too: the
+    // module before the glob may hold other code and none of them.
     let held = match definition {
         Definition::Class => None,
         _ => glob_holder_named(names, name, context)?,
