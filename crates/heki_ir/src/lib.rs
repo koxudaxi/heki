@@ -621,6 +621,9 @@ pub enum InstKind {
     CatchException {
         dst: Option<VarId>,
         exc_types: Option<CaughtTypes>,
+        /// An `except*` clause, which takes the matching part of an exception group.
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        is_star: bool,
     },
     Import {
         dst: VarId,

@@ -563,8 +563,9 @@ fn reads_the_cancellation_classes_and_the_scopes_that_may_shield() {
     p.write("pkg/__init__.py", "")
         .write("pkg/handlers.py", HANDLERS)
         .write("pkg/scopes.py", SCOPES);
+    let diags = diagnostics(&p, SELECT);
     assert_eq!(
-        found(&diagnostics(&p, SELECT)),
+        found(&diags),
         vec![
             d(
                 "pkg/handlers.py",
@@ -594,6 +595,15 @@ fn reads_the_cancellation_classes_and_the_scopes_that_may_shield() {
             ),
             d("pkg/scopes.py", 37, "star", "anyio.sleep->anyio.sleep"),
         ]
+    );
+    // An `except*` clause is named as written.
+    let star = diags.iter().find(|d| d["qualname"] == "star").unwrap();
+    assert!(
+        star["message"]
+            .as_str()
+            .unwrap()
+            .contains("in an `except*` clause taking the cancellation"),
+        "{star}"
     );
 }
 

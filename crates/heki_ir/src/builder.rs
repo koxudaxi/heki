@@ -3012,6 +3012,7 @@ impl<'m, 'a> FnBuilder<'m, 'a> {
                 InstKind::CatchException {
                     dst: exc_var,
                     exc_types,
+                    is_star: t.is_star,
                 },
                 span,
             );
