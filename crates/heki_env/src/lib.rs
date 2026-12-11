@@ -412,7 +412,7 @@ pub const ALLOWING_KEYS: [&str; 11] = [
     "allowed-callers",
     "allowed-imports",
     "allowed-protocols",
-    "allowed-callees",
+    "allow-calls",
     "exempt-importers",
     "ignored-imports",
     "allow-writes",
@@ -802,6 +802,10 @@ pub struct EffectBoundaryRule {
     /// (`{ modules = ["pkg.*"], exclude = ["pkg.settings"] }`), each selecting the code nested
     /// in what it selects, and passed-to tables naming the functions and lambdas calls pass.
     pub scopes: Vec<ScopeEntry>,
+    /// Entries (patterns or function tables) whose code every entry of `scopes` leaves out, with
+    /// the code nested in it, as the `exclude` of a table of `scopes` does. An `@name` entry
+    /// stands for the entries of a group.
+    pub exclude: Vec<FunctionEntry>,
     /// The classes of the parameters of the lambdas the passed-to tables of `scopes` select, by
     /// position: a class or protocol as their module names it or by its full dotted name, or
     /// `MODULE.GLOB`, any class of `MODULE` whose name the glob matches; `_` or an empty entry
@@ -825,9 +829,9 @@ pub struct EffectBoundaryRule {
     pub allow_writes: Vec<String>,
     /// `Class.attr` reads the boundary allows of those `forbid-reads` names.
     pub allow_reads: Vec<String>,
-    /// Callees (dotted patterns) whose effects are allowed: paths through them are not
-    /// followed.
-    pub allowed_callees: Vec<String>,
+    /// Callees (dotted patterns) whose effects are allowed: calls of them are no `forbid-calls`
+    /// violation, and paths through them are not followed.
+    pub allow_calls: Vec<String>,
     /// `"allow"` (default) or `"report"`, as for `write-owners`: whether writes that construct
     /// the object they write count as writes of the boundary.
     #[schemars(extend("enum" = modes::FRESH_OBJECTS))]
@@ -2075,13 +2079,14 @@ message = "announce the change to the store"
 [[tool.heki.effect-boundaries]]
 name = "pure-render"
 scopes = ["*.render"]
+exclude = ["pkg.legacy"]
 forbid = ["blocking", "import-probes"]
 forbid-writes = ["DataModel.*"]
 forbid-reads = ["DataType.*"]
 forbid-calls = ["FinalFacts"]
 allow-writes = ["DataModel.base_classes"]
 allow-reads = ["DataType.is_optional"]
-allowed-callees = ["pkg.logging.*"]
+allow-calls = ["pkg.logging.*"]
 message = "render must not mutate model state"
 fresh-objects = "allow"
 references = "calls"
@@ -2153,6 +2158,7 @@ references = "calls"
             EffectBoundaryRule {
                 name: "pure-render".into(),
                 scopes: vec!["*.render".into()],
+                exclude: vec!["pkg.legacy".into()],
                 lambda_parameters: Vec::new(),
                 forbid: vec!["blocking".into(), "import-probes".into()],
                 forbid_writes: vec!["DataModel.*".into()],
@@ -2160,7 +2166,7 @@ references = "calls"
                 forbid_calls: vec!["FinalFacts".into()],
                 allow_writes: vec!["DataModel.base_classes".into()],
                 allow_reads: vec!["DataType.is_optional".into()],
-                allowed_callees: vec!["pkg.logging.*".into()],
+                allow_calls: vec!["pkg.logging.*".into()],
                 message: Some("render must not mutate model state".into()),
                 fresh_objects: Some("allow".into()),
                 references: Some("calls".into()),

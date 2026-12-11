@@ -837,7 +837,7 @@ forbidden-callers = ["m.render"]
 name = "pure-render"
 scopes = ["m.render"]
 forbid = ["blocking"]
-allowed-callees = ["m.Store.read"]
+allow-calls = ["m.Store.read"]
 
 [[tool.heki.readonly-returns]]
 name = "shared"

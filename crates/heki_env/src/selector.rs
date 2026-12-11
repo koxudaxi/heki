@@ -85,7 +85,7 @@ const CLASS_LISTS: [(&str, &str); 3] = [
 ];
 
 /// The keys of the contracts whose entries are functions, by contract kind.
-const FUNCTION_LISTS: [(&str, &str); 10] = [
+const FUNCTION_LISTS: [(&str, &str); 11] = [
     ("write-owners", "allowed-writers"),
     ("write-owners", "forbidden-writers"),
     ("read-owners", "allowed-readers"),
@@ -96,6 +96,7 @@ const FUNCTION_LISTS: [(&str, &str); 10] = [
     ("invalidation", "invalidators"),
     ("invalidation", "exempt-writers"),
     ("effect-boundaries", "scopes"),
+    ("effect-boundaries", "exclude"),
 ];
 
 /// The keys of the contracts whose entries are attributes of classes, by contract kind.

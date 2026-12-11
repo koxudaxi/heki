@@ -1,7 +1,7 @@
 //! The lists of what an effect boundary forbids, end to end through the real binary:
 //! `forbid-writes` with `allow-writes`, `forbid-reads` with `allow-reads` (attributes, names of
 //! a project module, attributes of a module outside the project), `forbid-calls` with
-//! `allowed-callees`, and the `forbid` token `import-probes`, alone and with
+//! `allow-calls`, and the `forbid` token `import-probes`, alone and with
 //! `reads-environment`.
 
 mod common;
@@ -199,9 +199,9 @@ fn forbid_reads_and_allow_reads_name_attributes_outside_the_project() {
 }
 
 /// `forbid-calls` lists the callees the scopes must not reach, outside the project too, and
-/// `allowed-callees` the ones whose calls are not followed.
+/// `allow-calls` the ones whose calls are not followed.
 #[test]
-fn forbid_calls_reports_the_calls_allowed_callees_does_not_stop() {
+fn forbid_calls_reports_the_calls_allow_calls_does_not_stop() {
     let none = boundary(
         "pricing-calls-no-report",
         "scopes = [\"shop.core.pricing\"]\nforbid-calls = [\"shop.core.report.summary\"]\n",
@@ -224,7 +224,7 @@ fn forbid_calls_reports_the_calls_allowed_callees_does_not_stop() {
             "shop/env.py:10:12: EFF201 [error, heuristic] `via` calls `os.getenv` (via `shop.env.home`), which effect boundary `b` forbids"
         ]
     );
-    let allowed = format!("{getenv}allowed-callees = [\"shop.env.home\"]\n");
+    let allowed = format!("{getenv}allow-calls = [\"shop.env.home\"]\n");
     assert!(reports("forbid_keys_calls_allowed", &boundary("b", &allowed)).is_empty());
 }
 

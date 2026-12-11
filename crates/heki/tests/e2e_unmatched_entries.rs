@@ -1199,7 +1199,7 @@ name = "pure"
 scopes = ["pkg.store"]
 forbid-reads = ["pkg.store.Base.a", "sys.platform", "Absent.nothing", "pkg.store.Base.gone"]
 forbid-calls = ["pkg.store.run", "os.getenv", "pkg.store.gone"]
-allowed-callees = ["pkg.store", "json.*", "pkg.gone"]
+allow-calls = ["pkg.store", "json.*", "pkg.gone"]
 
 [[tool.heki.readonly-returns]]
 name = "shared"
@@ -1254,7 +1254,7 @@ fn entries_whose_first_name_is_a_project_module_are_judged() {
     let expected = [
         "`forbid-reads` entry `pkg.store.Base.gone` of effect-boundaries `pure` names no attribute, method, or `__dict__` key of `pkg.store.Base` in the analyzed files",
         "`forbid-calls` entry `pkg.store.gone` of effect-boundaries `pure` names no function, method, or class in the analyzed files",
-        "`allowed-callees` entry `pkg.gone` of effect-boundaries `pure` names no module, class, or function in the analyzed files",
+        "`allow-calls` entry `pkg.gone` of effect-boundaries `pure` names no module, class, or function in the analyzed files",
         "`producers` entry `pkg.store.Base.gone` of readonly-returns `shared` names no function, method, or attribute in the analyzed files",
         "`producers` entry `pkg.gone` of readonly-returns `shared` names no function, method, or attribute in the analyzed files",
         "`producers` entry `pkg.store.gone` of readonly-returns `shared` names no function, method, or attribute in the analyzed files",
@@ -1311,7 +1311,7 @@ name = "pure"
 scopes = ["pkg.store"]
 forbid-reads = ["Base.a", "Base.nothing", "Outer.Inner.nothing", "Absent.nothing"]
 forbid-calls = ["Base.op", "Base.gone", "Outer.Inner.run", "Outer.Inner.gone", "Absent.gone"]
-allowed-callees = ["Base.op", "Base.gone", "store.run", "store.gone", "Absent.gone"]
+allow-calls = ["Base.op", "Base.gone", "store.run", "store.gone", "Absent.gone"]
 
 [[tool.heki.readonly-returns]]
 name = "shared"
@@ -1371,9 +1371,9 @@ fn short_class_entries_are_judged_like_full_names() {
             "`forbid-reads` entry `Outer.Inner.nothing` of effect-boundaries `pure` names no attribute, method, or `__dict__` key of `Outer.Inner` in the analyzed files",
             "`forbid-calls` entry `Base.gone` of effect-boundaries `pure` names no function, method, or class in the analyzed files",
             "`forbid-calls` entry `Outer.Inner.gone` of effect-boundaries `pure` names no function, method, or class in the analyzed files",
-            "`allowed-callees` entry `Base.gone` of effect-boundaries `pure` names no module, class, or function in the analyzed files",
-            "`allowed-callees` entry `store.run` of effect-boundaries `pure` names no module, class, or function in the analyzed files",
-            "`allowed-callees` entry `store.gone` of effect-boundaries `pure` names no module, class, or function in the analyzed files",
+            "`allow-calls` entry `Base.gone` of effect-boundaries `pure` names no module, class, or function in the analyzed files",
+            "`allow-calls` entry `store.run` of effect-boundaries `pure` names no module, class, or function in the analyzed files",
+            "`allow-calls` entry `store.gone` of effect-boundaries `pure` names no module, class, or function in the analyzed files",
             "`producers` entry `Base.gone` of readonly-returns `shared` names no function, method, or attribute in the analyzed files",
             "`producers` entry `Base.nope_attr` of readonly-returns `shared` names no function, method, or attribute in the analyzed files; `Base.op` exists",
             "`producers` entry `Outer.Inner.gone` of readonly-returns `shared` names no function, method, or attribute in the analyzed files",

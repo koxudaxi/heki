@@ -809,7 +809,7 @@ struct ContractReach {
     calls: bool,
     /// An effect boundary: a scope function's report names the ecosystem calls and the
     /// accesses outside the project it reaches any number of calls below (which
-    /// `allowed-callees` may allow one by one) and counts them, while the summaries keep the
+    /// `allow-calls` may allow one by one) and counts them, while the summaries keep the
     /// effects with one chain each and no such access.
     ecosystem_calls: bool,
     /// An `import-boundaries` contract walking what its importers import (`reach`), judged by a

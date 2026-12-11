@@ -487,10 +487,10 @@ fn every_function_but_the_module_body_is_a_scope_table() {
         // The table selects the functions of the modules, not their bodies.
         assert_eq!(run(&p, &boundary(table)).1, expected, "{table}");
     }
-    // Where no function table is taken (`allowed-callees`, the scopes of an inline-suppression
+    // Where no function table is taken (`allow-calls`, the scopes of an inline-suppression
     // allow table), the form stays as written.
     let kept = format!(
-        "{}allowed-callees = [\"shop.core:[!<]*\"]\n\n[[lint.inline-suppressions.allow]]\nscopes = [\"shop.core:[!<]*\"]\ntools = [\"ruff\"]\n",
+        "{}allow-calls = [\"shop.core:[!<]*\"]\n\n[[lint.inline-suppressions.allow]]\nscopes = [\"shop.core:[!<]*\"]\ntools = [\"ruff\"]\n",
         boundary("\"shop.*\"")
     );
     let (code, stderr, _) = check_config(&p, &kept, "concise");
@@ -678,7 +678,7 @@ fn a_removed_form_is_written_as_what_selects_the_same_code() {
     };
     let callees = |allowed: &str| {
         format!(
-            "[lint]\nselect = [\"EFF201\"]\n\n[[effect-boundaries]]\nname = \"b\"\nscopes = [\"app.user\"]\nforbid-calls = [\"app.model.impl.act\"]\nallowed-callees = [{allowed}]\n"
+            "[lint]\nselect = [\"EFF201\"]\n\n[[effect-boundaries]]\nname = \"b\"\nscopes = [\"app.user\"]\nforbid-calls = [\"app.model.impl.act\"]\nallow-calls = [{allowed}]\n"
         )
     };
     let producers = |producers: &str| {
@@ -1287,4 +1287,83 @@ fn a_scope_table_naming_nothing_is_warned() {
             )
         );
     }
+}
+
+/// `boundary(scopes)` with `extra` after the boundary's keys.
+fn boundary_with(scopes: &str, extra: &str) -> String {
+    format!("{}{extra}", boundary(scopes))
+}
+
+/// `exclude` beside `scopes` takes what it names out of every entry of `scopes`, patterns and
+/// tables, with the code nested in it, as the `exclude` of a table does: no entry puts it back.
+/// A table's own `exclude` takes code out of that table only.
+#[test]
+fn a_boundary_exclude_leaves_its_entries_out_of_every_scope() {
+    let p = settings_shop("pattern_meaning_boundary_exclude");
+    let mut outside_settings = store_reads().to_vec();
+    outside_settings.push(env("shop/core/tax.py", 5, "tax"));
+    let settings = "exclude = [\"shop.settings\"]\n";
+    assert_eq!(
+        run(&p, &boundary_with("\"shop.*\"", settings)).1,
+        outside_settings
+    );
+    let table = "{ modules = [\"shop.*\"], exclude = [\"shop.settings\"] }";
+    assert_eq!(run(&p, &boundary(table)).1, outside_settings);
+    // An entry of `scopes` naming excluded code, a pattern or a table, does not put it back,
+    // and a table in `exclude` selects by its keys.
+    let [base_close, ..] = store_reads();
+    let scopes = "{ modules = [\"shop.core.*\"] }, \"shop.settings\", \"shop.core.store.Store\"";
+    let exclude = "exclude = [\"shop.settings\", { classes = \"shop.core.store.Store\" }]\n";
+    assert_eq!(
+        run(&p, &boundary_with(scopes, exclude)).1,
+        vec![base_close, env("shop/core/tax.py", 5, "tax")]
+    );
+    // The `exclude` of a table leaves `load_rate` to another entry, the boundary's does not.
+    let load_rate = format!("{table}, \"shop.settings.load_rate\"");
+    let mut with_load_rate = store_reads().to_vec();
+    with_load_rate.push(env("shop/settings.py", 7, "load_rate"));
+    assert_eq!(run(&p, &boundary(&load_rate)).1, with_load_rate);
+    assert_eq!(
+        run(&p, &boundary_with(&load_rate, settings)).1,
+        outside_settings
+    );
+    // `shop.settings.<module>` takes out the body alone.
+    let body = "exclude = [\"shop.settings.<module>\"]\n";
+    assert_eq!(
+        run(&p, &boundary_with("\"shop.*\"", body)).1,
+        with_load_rate
+    );
+}
+
+/// The defaults table gives `exclude` to a boundary that leaves it out, and an `@name` entry
+/// stands for the entries of a group.
+#[test]
+fn a_boundary_exclude_takes_defaults_and_groups() {
+    let p = settings_shop("pattern_meaning_boundary_exclude_defaults");
+    let mut outside_settings = store_reads().to_vec();
+    outside_settings.push(env("shop/core/tax.py", 5, "tax"));
+    let defaults = "\n[effect-boundaries-defaults]\nexclude = [\"shop.settings\"]\n";
+    assert_eq!(
+        run(&p, &boundary_with("\"shop.*\"", defaults)).1,
+        outside_settings
+    );
+    let group = "exclude = [\"@config\"]\n\n[groups]\nconfig = [\"shop.settings\"]\n";
+    assert_eq!(
+        run(&p, &boundary_with("\"shop.*\"", group)).1,
+        outside_settings
+    );
+}
+
+/// An `exclude` entry beside `scopes` that names no code is named by
+/// `unmatched-contract-entries`.
+#[test]
+fn a_boundary_exclude_naming_nothing_is_warned() {
+    let p = settings_shop("pattern_meaning_boundary_exclude_unmatched");
+    let config = boundary_with("\"shop.*\"", "exclude = [\"shop.nothing\"]\n");
+    let (code, stderr, _) = check_config(&p, &config, "concise");
+    assert_eq!(code, 1);
+    assert_eq!(
+        stderr.lines().next().unwrap_or_default(),
+        "warning: `exclude` entry `shop.nothing` of effect-boundaries `no-env` (from heki.toml:8; contract at heki.toml:4) names no module, class, or function in the analyzed files"
+    );
 }

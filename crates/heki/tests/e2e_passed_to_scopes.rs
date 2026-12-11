@@ -425,3 +425,23 @@ fn a_selected_lambda_of_an_exempt_function_is_exempt() {
     assert_eq!(found, ["m.py:16 plain.<locals>.<lambda>"]);
     assert!(warnings.is_empty(), "{warnings:?}");
 }
+
+/// `exclude` beside `scopes` takes its code out of a passed-to table too: the functions and
+/// lambdas the calls pass that it names, with the code nested in it, are not judged.
+#[test]
+fn a_boundary_exclude_leaves_out_what_a_passed_to_table_selects() {
+    let module = "exclude = [\"shop.rules\"]\n";
+    let (found, warnings) = reports(&project("passed_to_exclude_module", SCOPE, module));
+    assert_eq!(found, ["shop/passes.py:14 <module>.<locals>.<lambda>"]);
+    assert!(warnings.is_empty(), "{warnings:?}");
+    let function = "exclude = [\"shop.rules.is_big\"]\n";
+    let (found, warnings) = reports(&project("passed_to_exclude_function", SCOPE, function));
+    assert_eq!(
+        found,
+        [
+            "shop/passes.py:14 <module>.<locals>.<lambda>",
+            "shop/rules.py:12 <module>.<locals>.<lambda>",
+        ]
+    );
+    assert!(warnings.is_empty(), "{warnings:?}");
+}

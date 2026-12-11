@@ -583,9 +583,9 @@ fn a_group_table_lands_only_where_tables_are_taken() {
             "expected a pattern, or a selector table",
         ),
         (
-            "[\"pkg.model.Base\"]\n\n[[tool.heki.effect-boundaries]]\nname = \"b\"\nscopes = [\"pkg\"]\nforbid = [\"sleep\"]\nallowed-callees = [\"@family\"]\n\n[tool.heki.groups]\nfamily = [{ names = [\"Base\"] }]\n",
+            "[\"pkg.model.Base\"]\n\n[[tool.heki.effect-boundaries]]\nname = \"b\"\nscopes = [\"pkg\"]\nforbid = [\"sleep\"]\nallow-calls = [\"@family\"]\n\n[tool.heki.groups]\nfamily = [{ names = [\"Base\"] }]\n",
             "pyproject.toml:17:",
-            "`allowed-callees` takes no selector tables, and the group `family` holds one",
+            "`allow-calls` takes no selector tables, and the group `family` holds one",
         ),
         // Its own keys make it a function table, so its `exclude` tables are read as function
         // tables too.

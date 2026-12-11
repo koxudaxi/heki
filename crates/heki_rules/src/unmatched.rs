@@ -218,7 +218,7 @@ const JUDGED_BY_FIRST_NAME: [&str; 11] = [
     "effect-boundaries.forbid-reads",
     "effect-boundaries.allow-reads",
     "effect-boundaries.forbid-calls",
-    "effect-boundaries.allowed-callees",
+    "effect-boundaries.allow-calls",
     "readonly-returns.producers",
     "import-boundaries.importers",
     "import-boundaries.exempt-importers",
@@ -567,6 +567,11 @@ fn judged_keys<'c>(config: &'c HekiConfig, selection: Option<&RuleSelection>) ->
                 Def(Scope),
             ),
             (
+                "effect-boundaries.exclude",
+                Listed::Functions(&r.exclude),
+                Def(Scope),
+            ),
+            (
                 "effect-boundaries.forbid-writes",
                 Listed::Texts(&r.forbid_writes),
                 Attribute,
@@ -592,8 +597,8 @@ fn judged_keys<'c>(config: &'c HekiConfig, selection: Option<&RuleSelection>) ->
                 Def(CallTarget),
             ),
             (
-                "effect-boundaries.allowed-callees",
-                Listed::Texts(&r.allowed_callees),
+                "effect-boundaries.allow-calls",
+                Listed::Texts(&r.allow_calls),
                 Def(Scope),
             ),
         ];
@@ -2348,7 +2353,7 @@ enum Reading {
     /// an inline-suppression allow table), with whether it takes function tables: `module:*`
     /// named the module's code, its body included.
     Code { tables: bool },
-    /// `scopes` (which takes function tables) or `allowed-callees` of an effect boundary:
+    /// `scopes` (which takes function tables) or `allow-calls` of an effect boundary:
     /// `module:*` named the module's functions and classes, not its body.
     Scopes { tables: bool },
     /// The targets of `call-owners` (which take function tables) or `forbid-calls`: what the

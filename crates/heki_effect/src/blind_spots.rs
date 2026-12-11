@@ -53,7 +53,7 @@ pub enum Blind {
         reason: UnresolvedReason,
         /// The project functions a call past the cap may run, when heki lists them all
         /// ([`crate::resolver::Callee::TooMany`]): an effect boundary naming each of them in
-        /// `allowed-callees` judges the call without a summary of them.
+        /// `allow-calls` judges the call without a summary of them.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         values: Option<Arc<[FuncKey]>>,
     },

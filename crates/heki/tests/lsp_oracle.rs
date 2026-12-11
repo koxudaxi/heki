@@ -88,7 +88,7 @@ forbid-writes = ["Ledger.*"]
 name = "render"
 scopes = ["pkg.gate.render", "pkg.walk_b.walk"]
 forbid = ["blocking-net", "sleep"]
-allowed-callees = ["requests.get"]
+allow-calls = ["requests.get"]
 [[tool.heki.ecosystem]]
 symbol = "pkg.natives.fetch"
 effects = ["blocking_net"]
@@ -157,13 +157,13 @@ forbid = ["reads-environment", "writes-environment", "nondeterminism"]
 name = "rack-view"
 scopes = ["pkg.rack_view"]
 forbid-writes = ["Rack.items"]
-allowed-callees = ["pkg.rack_ops.empty"]
+allow-calls = ["pkg.rack_ops.empty"]
 
 [[tool.heki.effect-boundaries]]
 name = "extras-pass"
 scopes = ["pkg.extras_pass"]
 forbid-writes = ['Extras.values["init"]']
-allowed-callees = ["pkg.extras.trusted_value"]
+allow-calls = ["pkg.extras.trusted_value"]
 
 [[tool.heki.effect-boundaries]]
 name = "slot-pass"
@@ -7497,14 +7497,14 @@ fn steps_unique_names() -> Vec<Step> {
 }
 
 /// An effect boundary reporting what it cannot judge, with a `forbid-reads` and
-/// `allowed-callees`: a call through a table of more functions than heki follows is judged
-/// while `allowed-callees` names each of them (`heki_effect::Blind::Unresolved::values`, kept
+/// `allow-calls`: a call through a table of more functions than heki follows is judged
+/// while `allow-calls` names each of them (`heki_effect::Blind::Unresolved::values`, kept
 /// with the calling file), so the table's module gaining a value from elsewhere reports the
 /// call; a helper in another file reading a universe object's attribute under a computed name
 /// (`EffectSummary::computed_reads`) reports the scope function calling it.
 fn steps_boundary_reads_and_callees() -> Vec<Step> {
     let contract = format!(
-        "{CONFIG}\n[[tool.heki.effect-boundaries]]\nname = \"glue\"\nscopes = [\"pkg.glue\"]\nforbid-reads = [\"Knob.*\"]\nallowed-callees = [\"pkg.knob_steps\"]\nunresolved = \"report\"\n"
+        "{CONFIG}\n[[tool.heki.effect-boundaries]]\nname = \"glue\"\nscopes = [\"pkg.glue\"]\nforbid-reads = [\"Knob.*\"]\nallow-calls = [\"pkg.knob_steps\"]\nunresolved = \"report\"\n"
     );
     let model = "class Knob:\n    def __init__(self) -> None:\n        self.level = 0\n";
     let steps: String = (0..10)
@@ -15343,7 +15343,7 @@ extend-select = ["MUT103", "MUT113"]
 name = "net"
 scopes = ["app.render.render"]
 forbid = ["blocking-net"]
-allowed-callees = ["requests.get"]
+allow-calls = ["requests.get"]
 "#;
 
 // An effect boundary allowing one blocking API of a kind it forbids, reached through a helper.
