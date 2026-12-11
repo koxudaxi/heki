@@ -6653,10 +6653,7 @@ fn reads_on_instances<'s, 'k>(
     let binders = Binders::new(decls, mro.iter().chain(&below));
     self_reads_through(index, sites, prop, |site, out| {
         let callees = site.project_callees().iter().map(|bc| &bc.callee);
-        let first = (callees.clone())
-            .filter_map(|k| Some((binders.first_along(k, &mro)?, k)))
-            .min_by_key(|(at, _)| *at);
-        out.extend(first.map(|(_, k)| k));
+        out.extend(binders.found_first(site.project_callees(), &mro));
         out.extend(callees.filter(|k| binders.of(k).any(|c| below.contains(c.as_ref()))));
     })
 }
@@ -6693,6 +6690,23 @@ impl Binders {
             .filter_map(|c| mro.iter().position(|m| *m == *c))
             .min()
     }
+
+    /// The callees an instance whose MRO is `mro` runs: those of the first class along it that
+    /// binds one, which binds more than one when its body binds the name differently on different
+    /// paths (a `def` on one, `read = Source.read` on another).
+    fn found_first<'k>(
+        &self,
+        callees: &'k [BoundCallee],
+        mro: &[String],
+    ) -> impl Iterator<Item = &'k FuncKey> {
+        let at: Vec<Option<usize>> = (callees.iter())
+            .map(|bc| self.first_along(&bc.callee, mro))
+            .collect();
+        let first = at.iter().flatten().min().copied();
+        (callees.iter().zip(at))
+            .filter(move |(_, at)| at.is_some() && *at == first)
+            .map(|(bc, _)| &bc.callee)
+    }
 }
 
 /// The class `method` is defined in, as the declarations name it.
@@ -6720,10 +6734,7 @@ fn self_reads_on<'s, 'k>(
         .collect();
     let binders = Binders::new(decls, mro.iter());
     self_reads_through(index, sites, method, |site, out| {
-        let runs = (site.project_callees().iter())
-            .filter_map(|bc| Some((binders.first_along(&bc.callee, &mro)?, &bc.callee)))
-            .min_by_key(|(at, _)| *at);
-        out.extend(runs.map(|(_, callee)| callee));
+        out.extend(binders.found_first(site.project_callees(), &mro));
     })
 }
 
