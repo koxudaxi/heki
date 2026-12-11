@@ -179,10 +179,7 @@ fn class_in_a_list_of_code_names_its_methods_and_their_nested_scopes() {
         "Store.save.<locals>.mark",
         "reset",
     ];
-    assert_eq!(
-        qualnames(&p, &write_owners("\"Order.__init__\"", "")),
-        all
-    );
+    assert_eq!(qualnames(&p, &write_owners("\"Order.__init__\"", "")), all);
     // By its full name or its last name, a nested class and a class defined in a function too.
     let allowed = "\"Order.__init__\", \"shop.core.store.Store\", \"Admin\", \"Probe\"";
     assert_eq!(qualnames(&p, &write_owners(allowed, "")), ["reset"]);
@@ -209,7 +206,10 @@ fn class_in_a_list_of_code_names_its_methods_and_their_nested_scopes() {
         .filter(|l| l.ends_with("allowed no access in the analyzed files"))
         .collect();
     assert_eq!(unused.len(), 1, "{stderr}");
-    assert!(unused[0].contains("entry `shop.web.views.view`"), "{stderr}");
+    assert!(
+        unused[0].contains("entry `shop.web.views.view`"),
+        "{stderr}"
+    );
 }
 
 #[test]
@@ -232,7 +232,11 @@ fn class_in_exempt_writers_names_its_methods() {
     );
     assert_eq!(
         qualnames(&p, &config("\"Order.__init__\", \"shop.core.admin.Admin\"")),
-        ["audit.<locals>.Probe.poke", "Store.save.<locals>.mark", "reset"]
+        [
+            "audit.<locals>.Probe.poke",
+            "Store.save.<locals>.mark",
+            "reset"
+        ]
     );
 }
 
