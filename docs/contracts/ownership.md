@@ -49,7 +49,8 @@ A container entry (`Class.attr["key"]`):
 ### Removed keys
 
 A configuration that sets one of these keys is an error (exit code 2), and the error says what
-to write instead.
+to write instead. [Moving to the dotted notation](migrating.md) lists them with every other
+removed form and key.
 
 - In place of `exempt-methods` (also of `read-owners` and `call-owners`), list the methods in
   `allowed-writers` (`allowed-readers`, `allowed-callers`). A function table
