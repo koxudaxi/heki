@@ -2130,6 +2130,129 @@ fn lazy_initialization_reset_through_helpers() {
     );
 }
 
+/// A global a callee keeps is its module's, also through a wrapper of another module: a reset
+/// of the wrapper's own global with the same name, a local of that name, or emptying the
+/// wrapper's own container keeps the callee's guard. The callee module's own reset or
+/// container emptied through a helper, and its global set through the module, drop it.
+const KEPT_MODULE: &str = r#"import requests
+
+_session = None
+_cache = {}
+
+
+def get():
+    global _session
+    if _session is None:
+        _session = requests.Session()
+    return _session
+
+
+def keyed(k):
+    if k not in _cache:
+        _cache[k] = requests.Session()
+    return _cache[k]
+
+
+def reset():
+    global _session
+    _session = None
+
+
+def empty():
+    _cache.clear()
+"#;
+
+const WRAPPER_MODULE: &str = r#"from pkg import kept
+
+_session = None
+_cache = {}
+
+
+def wrapped():
+    return kept.get()
+
+
+def wrapped_keyed():
+    return kept.keyed("a")
+
+
+def reset():
+    global _session
+    _session = None
+
+
+def empty():
+    _cache.clear()
+
+
+def outer(force=False):
+    if force:
+        reset()
+    return wrapped()
+
+
+def outer_inline(force=False):
+    global _session
+    if force:
+        _session = None
+    return wrapped()
+
+
+def outer_local(force=False):
+    if force:
+        _session = None
+    return wrapped()
+
+
+def outer_empty(force=False):
+    if force:
+        empty()
+    return wrapped_keyed()
+
+
+def outer_kept(force=False):
+    if force:
+        kept.reset()
+    return wrapped()
+
+
+def outer_kept_empty(force=False):
+    if force:
+        kept.empty()
+    return wrapped_keyed()
+
+
+def outer_attr(force=False):
+    if force:
+        kept._session = None
+    return wrapped()
+
+
+def run(items):
+    for _ in items:
+        outer(True)
+        outer_inline(True)
+        outer_local(True)
+        outer_empty(True)
+        outer_kept(True)  # EFF102
+        outer_kept_empty(True)  # EFF102
+        outer_attr(True)  # EFF102
+"#;
+
+#[test]
+fn lazy_initialization_reset_of_another_module() {
+    check_marks(
+        "guards_kept_module",
+        &[
+            ("pkg/__init__.py", ""),
+            ("pkg/kept.py", KEPT_MODULE),
+            ("pkg/wrapper.py", WRAPPER_MODULE),
+        ],
+        &[],
+        &["EFF102"],
+    );
+}
+
 /// A call every way on from which leaves the loop (`return`, `break`, `raise`, also after
 /// other calls) runs at most once per run of the loop; a `break` out of an inner loop still
 /// runs it once per iteration of the outer one, and a handler that goes on with the loop runs
