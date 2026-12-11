@@ -5513,7 +5513,8 @@ that name on the class, a project subclass, or an instance of one, as heki types
 (`registry.register("done", on=save)`, `self.register(...)` in a subclass). An argument counts
 for the parameter every method the call may run on such a receiver binds it to, past the
 receiver, when the method `passed-to` names has that parameter. A receiver typed as a base of the
-class may be another class's instance, so its calls are not selected. The parameters of a lambda
+class may be another class's instance, so its calls are not selected, and a call heki does not
+resolve (more overrides of the method than it follows) passes nothing. The parameters of a lambda
 passed to a method take their classes from `lambda-parameters`, not from the method's
 annotation. A lambda bound to a local first counts when the call passes that local. The boundary
 judges the selected functions and lambdas as it judges a scope function, and the other arguments

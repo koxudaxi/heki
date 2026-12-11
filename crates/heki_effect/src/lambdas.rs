@@ -4,8 +4,7 @@
 //! lambda of one function shares one key (`<module>.<locals>.<lambda>`), so a lambda is told
 //! apart by its definition's span.
 
-use crate::FuncKey;
-use crate::resolver::{ArgSlot, Callee, ModuleDecls, ProjectDecls, TypeCtx};
+use crate::resolver::{ArgSlot, Callee, ModuleDecls, ProjectDecls, TypeCtx, Val};
 use crate::types::Elem;
 use crate::types::Ty;
 use heki_ast::Span;
@@ -99,10 +98,11 @@ pub struct PassedArgument {
 ///
 /// A callee naming a method through its class (`pkg.events.Registry.register`,
 /// [`ProjectDecls::class_and_method`]) is called by a call of a method of that name on a
-/// receiver whose type ([`receiver_classes`]) is the class, a project subclass of it, or an
-/// instance of one. Its argument counts for the parameter every method the call runs
-/// ([`TypeCtx::resolve_method_of`]) binds it to, past the receiver the call binds
-/// ([`ProjectDecls::bound_parameter`]).
+/// receiver whose type ([`receiver_members`]) is the class, a project subclass of it, or an
+/// instance of one. Its argument counts for the parameter every method the call runs on such a
+/// receiver ([`TypeCtx::resolve_method_of`], each member of a union apart when only some
+/// select the callee) binds it to, past the receiver the call binds
+/// ([`ProjectDecls::bound_parameter`]), when the method the callee names has that parameter.
 pub fn passed_arguments(
     cx: &TypeCtx<'_>,
     callees: &FxHashSet<String>,
@@ -123,7 +123,7 @@ pub fn passed_arguments(
         }
     }
     // What each receiver class gives the calls of each method, found once per module.
-    let mut receivers: FxHashMap<&str, FxHashMap<String, Receiver<'_, '_>>> = FxHashMap::default();
+    let mut receivers: ReceiverTables<'_, '_> = FxHashMap::default();
     for f in &ir.functions {
         let insts = || f.blocks.iter().flat_map(|b| &b.insts);
         let mut made: FxHashMap<VarId, FunctionId> = FxHashMap::default();
@@ -217,54 +217,73 @@ pub fn passed_arguments(
             };
             let types = types.get_or_insert_with(|| cx.infer_types(f));
             let ty = types.ty(callee);
-            let classes: Vec<String> = (ty.map_or_else(Vec::new, receiver_classes).into_iter())
-                .map(|class| project.canonical(class))
-                .collect();
+            let (classes, members) = ty.map_or_else(Default::default, receiver_members);
+            let classes: Vec<String> = classes.into_iter().map(|c| project.canonical(c)).collect();
             let by_receiver = receivers.entry(method).or_default();
             for class in &classes {
                 if !by_receiver.contains_key(class) {
-                    let receiver = Receiver::new(project, by_class, class, method);
-                    by_receiver.insert(class.clone(), receiver);
+                    let tables = (project.mro_of(class).iter())
+                        .filter_map(|c| by_class.get(c.as_str()))
+                        .flatten()
+                        .collect();
+                    by_receiver.insert(class.clone(), tables);
                 }
             }
             // The tables naming the method through a receiver's class or a base of one, each
-            // once, with the receivers that select it.
-            let mut tied: Vec<(&MethodTable<'_>, Vec<&Receiver<'_, '_>>)> = Vec::new();
+            // once, with the receivers that select it, by position.
+            let mut tied: Vec<(&MethodTable<'_>, Vec<usize>)> = Vec::new();
             let mut at: FxHashMap<&str, usize> = FxHashMap::default();
-            for receiver in classes.iter().filter_map(|class| by_receiver.get(class)) {
-                for &table in &receiver.tables {
-                    let i = *at.entry(table.callee).or_insert_with(|| {
+            for (i, class) in classes.iter().enumerate() {
+                for &table in by_receiver.get(class).into_iter().flatten() {
+                    let t = *at.entry(table.callee).or_insert_with(|| {
                         tied.push((table, Vec::new()));
                         tied.len() - 1
                     });
-                    tied[i].1.push(receiver);
+                    tied[t].1.push(i);
                 }
             }
             if tied.is_empty() {
                 continue;
             }
-            // A call heki resolves to no project method (past the candidates it lists) binds
-            // nothing it can read.
-            if let Callee::Project(keys, binds_recv) =
-                cx.resolve_method_of(types.seen_val(callee).as_ref(), ty, method)
-            {
-                for (table, selecting) in tied {
-                    // The parameter every method the call may run on a receiver that selects the
-                    // table binds the argument to, when the table's method has it.
-                    let run: Vec<&FuncKey> = (keys.iter())
-                        .filter(|k| selecting.iter().any(|r| r.may_run(project, k)))
-                        .collect();
-                    let bound = |slot: ArgSlot<'_>| {
-                        let mut found =
-                            (run.iter()).map(|k| project.bound_parameter(k, binds_recv, slot));
-                        let first = found.next()??;
-                        let agreed = found.all(|p| p == Some(first));
-                        (agreed && table.params.iter().any(|p| p == first)).then_some(first)
-                    };
-                    for (slot, value) in values.clone() {
-                        if let Some(param) = bound(slot) {
-                            push(table.callee, param, value);
-                        }
+            // What the call runs, and, where some receivers select a table and others do not,
+            // what it runs on each, as the resolver takes the receivers one by one.
+            let whole = cx.resolve_method_of(types.seen_val(callee).as_ref(), ty, method);
+            let partial = (tied.iter()).any(|(_, selecting)| selecting.len() < classes.len());
+            let on_member: Vec<Callee> = if partial {
+                (members.iter())
+                    .map(|m| cx.resolve_method(Some(m), method))
+                    .collect()
+            } else {
+                Vec::new()
+            };
+            for (table, selecting) in tied {
+                // The parameter every method the call may run on a receiver that selects the
+                // table binds the argument to, when the table's method has it. A call heki
+                // resolves to no project method (past the candidates it lists) binds nothing it
+                // can read.
+                let callees: Vec<&Callee> = if selecting.len() == classes.len() {
+                    vec![&whole]
+                } else {
+                    selecting.iter().map(|&i| &on_member[i]).collect()
+                };
+                let bound = |slot: ArgSlot<'_>| {
+                    let mut params = Vec::new();
+                    for callee in &callees {
+                        let Callee::Project(keys, binds_recv) = callee else {
+                            return None;
+                        };
+                        let bound = keys
+                            .iter()
+                            .map(|k| project.bound_parameter(k, *binds_recv, slot));
+                        params.extend(bound);
+                    }
+                    let first = (*params.first()?)?;
+                    let agreed = params.iter().all(|p| *p == Some(first));
+                    (agreed && table.params.iter().any(|p| p == first)).then_some(first)
+                };
+                for (slot, value) in values.clone() {
+                    if let Some(param) = bound(slot) {
+                        push(table.callee, param, value);
                     }
                 }
             }
@@ -273,16 +292,21 @@ pub fn passed_arguments(
     out
 }
 
-/// The classes the type `ty` of a method call's receiver gives the call: the class of an
-/// instance (each member of a union), or a class object's (each of several). Any other receiver
+/// The classes the type `ty` of a method call's receiver gives the call, and, for several, the
+/// value of each, as the resolver takes them one by one: the class of an instance (each member
+/// of a union), or of a class object (each of several named objects). Any other receiver
 /// (`super()`, a `functools.partial` object) is no instance of a class a passed-to table names.
-fn receiver_classes(ty: &Ty) -> Vec<&str> {
+fn receiver_members(ty: &Ty) -> (Vec<&str>, Vec<Val>) {
     match ty.through_open() {
-        Ty::Inst(o) => vec![o.class.as_str()],
-        Ty::Union(members) => members.iter().map(|o| o.class.as_str()).collect(),
-        Ty::Ref(class) | Ty::Class(class) => vec![class.as_str()],
-        Ty::OneOf(named) => named.iter().map(String::as_str).collect(),
-        _ => Vec::new(),
+        Ty::Inst(o) => (vec![o.class.as_str()], Vec::new()),
+        Ty::Union(members) => (members.iter())
+            .filter_map(|o| Some((o.class.as_str(), Ty::Inst(o.clone()).val()?)))
+            .unzip(),
+        Ty::Ref(class) | Ty::Class(class) => (vec![class.as_str()], Vec::new()),
+        Ty::OneOf(named) => (named.iter())
+            .map(|name| (name.as_str(), Val::Ref(name.clone())))
+            .unzip(),
+        _ => Default::default(),
     }
 }
 
@@ -296,44 +320,9 @@ struct MethodTable<'c> {
     params: Vec<String>,
 }
 
-/// What a receiver class gives the calls of one method: the tables naming the method through
-/// the class or a base of it, and the method the class runs, its own or the one its method
-/// resolution order gives.
-struct Receiver<'t, 'c> {
-    class: String,
-    tables: Vec<&'t MethodTable<'c>>,
-    runs: Option<FuncKey>,
-}
-
-impl<'t, 'c> Receiver<'t, 'c> {
-    fn new(
-        project: &ProjectDecls,
-        by_class: &'t FxHashMap<String, Vec<MethodTable<'c>>>,
-        class: &str,
-        method: &str,
-    ) -> Self {
-        let tables = (project.mro_of(class).iter())
-            .filter_map(|c| by_class.get(c.as_str()))
-            .flatten()
-            .collect();
-        let runs = project.mro_method(class, method);
-        Receiver {
-            class: class.to_owned(),
-            tables,
-            runs,
-        }
-    }
-
-    /// Whether a call on an instance of the class may run the project method `key`: the method
-    /// the class runs, or an override in a subclass. A method another member of a union of
-    /// receivers runs binds its arguments its own way.
-    fn may_run(&self, project: &ProjectDecls, key: &FuncKey) -> bool {
-        self.runs.as_ref() == Some(key)
-            || key.qualname.rsplit_once('.').is_some_and(|(owner, _)| {
-                project.derives_from(&format!("{}.{owner}", key.module), &self.class)
-            })
-    }
-}
+/// The passed-to tables each receiver class gives the calls of a method: those naming it through
+/// the class or a base of it, by the method's name and the class.
+type ReceiverTables<'t, 'c> = FxHashMap<&'c str, FxHashMap<String, Vec<&'t MethodTable<'c>>>>;
 
 /// The project class a call through a subscript of it constructs (`PassSpec[Parser, State](...)`
 /// constructs `PassSpec`): a class's subscript is its generic alias, while a subscript of

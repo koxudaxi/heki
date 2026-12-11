@@ -605,13 +605,22 @@ class Hooks:
 
 class MixedRegistry(Hooks, Registry):
     pass
+
+
+class Alternates(Registry):
+    def register_later(self, name, on, cleanup=None):
+        pass
+
+
+class AliasRegistry(Alternates):
+    register = Alternates.register_later
 ";
 
 const SUBCLASS_HOOKS: &str = "\
 import time
 
 from fleet.events import Registry
-from fleet.more import AuditRegistry, MixedRegistry, QuietRegistry, RenamedRegistry
+from fleet.more import AliasRegistry, AuditRegistry, MixedRegistry, QuietRegistry, RenamedRegistry
 
 
 def audited(event):
@@ -655,11 +664,19 @@ def mixed(event):
 
 
 MixedRegistry().register(\"mixed\", on=mixed)
+
+
+def aliased(event):
+    time.sleep(8)
+
+
+AliasRegistry().register(\"alias\", aliased)
 ";
 
 /// The calls on an instance of a project subclass are calls of the method, whether the subclass
 /// overrides it (`AuditRegistry`, bound by the override's signature), keeps it
-/// (`QuietRegistry`), or runs a mixin's method of the name (`MixedRegistry`). `RenamedRegistry`'s override takes the callback as `callback`, which the
+/// (`QuietRegistry`), runs a mixin's method of the name (`MixedRegistry`), or names a base's
+/// other method (`AliasRegistry`, bound by that method's signature). `RenamedRegistry`'s override takes the callback as `callback`, which the
 /// table's method does not have: the table names no `callback`, and its `on` is not what that
 /// override's calls pass. A subclass's method named through the subclass
 /// (`QuietRegistry.register`, defined on `Registry`) selects the calls on the subclass only: a
@@ -676,6 +693,7 @@ fn a_method_selects_the_calls_on_a_subclass_instance() {
                 "fleet/hooks.py:12 quiet",
                 "fleet/hooks.py:16 plain",
                 "fleet/hooks.py:44 mixed",
+                "fleet/hooks.py:51 aliased",
                 "fleet/hooks.py:8 audited",
                 "fleet/more.py:7 through_self",
             ][..],
@@ -753,4 +771,32 @@ fn a_method_no_call_uses_selects_nothing() {
             "{passed_to}: {warnings:?}"
         );
     }
+}
+
+/// A call on a receiver typed as the class whose subclasses override the method more times than
+/// heki follows a call's candidates: heki does not resolve what the call runs, as for any other
+/// rule, so it binds nothing and the table warns that no call passes a function there.
+#[test]
+fn a_call_running_more_overrides_than_heki_follows_selects_nothing() {
+    let mut plugins = String::from(
+        "import time\n\nfrom fleet.events import Registry\n\n\ndef crowded(event):\n    time.sleep(1)\n\n\ndef wire(registry: Registry) -> None:\n    registry.register(\"crowded\", on=crowded)\n",
+    );
+    for i in 0..9 {
+        plugins.push_str(&format!(
+            "\n\nclass Plugin{i}(Registry):\n    def register(self, name, on, cleanup=None):\n        pass\n"
+        ));
+    }
+    let p = registry_project(
+        "passed_to_method_crowded",
+        ("fleet.events.Registry.register", "on"),
+        &[("fleet/plugins.py", &plugins)],
+    );
+    let (found, warnings) = reports(&p);
+    assert_eq!(found, Vec::<String>::new());
+    assert!(
+        warnings.len() == 1
+            && warnings[0]
+                .contains("names no function or lambda passed there by a call of the method"),
+        "{warnings:?}"
+    );
 }

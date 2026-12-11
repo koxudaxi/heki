@@ -5841,7 +5841,8 @@ fn reg_events(parameter: &str) -> String {
 /// the call is on an instance of a subclass another file declares, so changing that class's base
 /// to another class with a method of the name takes the report in the callback's file away, and
 /// changing it back brings it back. So do an override in the subclass's file that takes the
-/// callback under another name, and renaming the parameter in the registry's file.
+/// callback under another name, renaming the parameter of a mixin of a third file the subclass
+/// derives from first, and renaming the parameter in the registry's file.
 fn steps_method_passed_to() -> Vec<Step> {
     let config = format!(
         "{CONFIG}\n[[tool.heki.effect-boundaries]]\nname = \"callbacks\"\nscopes = [{{ passed-to = \"pkg.reg_events.Registry.register\", parameter = \"on\" }}]\nforbid = [\"sleep\"]\n"
@@ -5850,6 +5851,12 @@ fn steps_method_passed_to() -> Vec<Step> {
         format!("from pkg.reg_events import Other, Registry\n\n\nclass Quiet({base}):\n    pass\n")
     };
     let renamed = "from pkg.reg_events import Other, Registry\n\n\nclass Quiet(Registry):\n    def register(self, name: str, callback) -> None:\n        pass\n";
+    let mixin = |parameter: &str| {
+        format!(
+            "class Hooks:\n    def register(self, name: str, {parameter}) -> None:\n        pass\n"
+        )
+    };
+    let mixed = "from pkg.reg_events import Registry\nfrom pkg.reg_mixin import Hooks\n\n\nclass Quiet(Hooks, Registry):\n    pass\n";
     let hooks = "import time\n\nfrom pkg.reg_sub import Quiet\n\n\ndef slow(event) -> None:\n    time.sleep(1)\n\n\ndef wire() -> None:\n    Quiet().register(\"a\", on=slow)\n";
     vec![
         Step::new(
@@ -5879,6 +5886,29 @@ fn steps_method_passed_to() -> Vec<Step> {
         .absent(&[("pkg/reg_hooks.py", "EFF201")]),
         Step::new(
             "the override goes",
+            vec![save("pkg/reg_sub.py", &sub("Registry"))],
+        )
+        .present(&[("pkg/reg_hooks.py", "EFF201")]),
+        Step::new(
+            "the subclass derives from a mixin of a third file first, whose method runs",
+            vec![
+                Action::Create("pkg/reg_mixin.py", mixin("on")),
+                save("pkg/reg_sub.py", mixed),
+            ],
+        )
+        .present(&[("pkg/reg_hooks.py", "EFF201")]),
+        Step::new(
+            "the mixin's file renames the parameter of the method that runs",
+            vec![save("pkg/reg_mixin.py", &mixin("callback"))],
+        )
+        .absent(&[("pkg/reg_hooks.py", "EFF201")]),
+        Step::new(
+            "the mixin's parameter gets its name back",
+            vec![save("pkg/reg_mixin.py", &mixin("on"))],
+        )
+        .present(&[("pkg/reg_hooks.py", "EFF201")]),
+        Step::new(
+            "the subclass derives from the registry alone again",
             vec![save("pkg/reg_sub.py", &sub("Registry"))],
         )
         .present(&[("pkg/reg_hooks.py", "EFF201")]),
