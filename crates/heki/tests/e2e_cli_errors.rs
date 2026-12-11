@@ -1073,7 +1073,7 @@ fn the_removed_codes_are_listed_with_the_rule_that_has_their_reports() {
     let (code, text, _) = p.heki(&["rule", "--removed", "--color", "never"]);
     assert_eq!(code, 0);
     let lines: Vec<&str> = text.lines().map(str::trim_end).collect();
-    assert_eq!(lines.len(), 5, "{text}");
+    assert_eq!(lines.len(), 6, "{text}");
     for (line, words) in lines.iter().zip([
         &["Code", "Name", "Now", "What became of it"][..],
         &["MUT109", "MUT208", "`MUT109` is now `MUT208`"],
@@ -1093,6 +1093,11 @@ fn the_removed_codes_are_listed_with_the_rule_that_has_their_reports() {
             "IMP301",
             "development-dependency-at-import-time",
             "was removed: ty's",
+        ],
+        &[
+            "EFF202",
+            "path-boundary-violation",
+            "`EFF202` (path-boundary-violation) was removed: a project test or a fixture",
         ],
     ]) {
         for word in words {
@@ -1128,9 +1133,15 @@ fn the_removed_codes_are_listed_with_the_rule_that_has_their_reports() {
         some("removed"),
         None,
     );
+    let eff202 = (
+        some("EFF202"),
+        some("path-boundary-violation"),
+        some("removed"),
+        None,
+    );
     assert_eq!(
         rows,
-        [mut109.clone(), eff111.clone(), eff113.clone(), imp301]
+        [mut109.clone(), eff111.clone(), eff113.clone(), imp301, eff202]
     );
     let note = removed[0]["note"].as_str().unwrap();
     assert_eq!(
