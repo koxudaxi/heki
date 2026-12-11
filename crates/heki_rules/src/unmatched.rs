@@ -2262,6 +2262,8 @@ pub enum OldFormKind {
     NestedAlternative,
     /// `module:F(param)` in `scopes`, with `<lambda>` or an argument filter or without.
     PassedTo,
+    /// `module:receiver.method(param)` in `scopes`: a callable called through a receiver.
+    PassedToMethod,
     /// `module:<lambda>` and `module:VALUE:<lambda>` in `scopes`.
     Lambdas,
     /// `module:[!<]*`.
@@ -2290,6 +2292,9 @@ impl OldFormKind {
                 "a module part with a glob, as in `pkg.*:name`, which left `pkg` out, is written `{ modules = [\"pkg.?*\"], names = [\"name\"] }` where the key takes tables, and `pkg.*.name` elsewhere"
             }
             Self::NestedAlternative => "`name{,.*}` is written `name.*`",
+            Self::PassedToMethod => {
+                "`module:receiver.method(param)` is written with the callable where it is defined: `{ passed-to = \"pkg.Class.method\", parameter = \"param\" }` for a method called on an instance, `{ passed-to = \"pkg.mod.function\", parameter = \"param\" }` for a function called through its module"
+            }
             Self::PassedTo => {
                 "`module:F(param)` is written `{ passed-to = \"module.F\", parameter = \"param\" }`, which names `F` where it is defined"
             }
@@ -2672,6 +2677,12 @@ fn lambda_form(entry: &str) -> Option<NewForm> {
         .split_once(',')
         .map_or(arguments, |(p, _)| p)
         .trim();
+    // A call through a receiver (`registry.register`) is a method of the receiver's class when the
+    // receiver is an instance, and a function of another module when it is a module. Only the
+    // project's facts tell which, so the help names both forms and the entry gets no table.
+    if callable.contains('.') && !module.is_empty() {
+        return Some(NewForm::same(OldFormKind::PassedToMethod, Vec::new()));
+    }
     let named = !callable.is_empty() && !parameter.is_empty();
     let callable = format!("{module}.{callable}");
     let differs = format!(

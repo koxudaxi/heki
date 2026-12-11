@@ -336,6 +336,28 @@ fn a_call_argument_scope_string_naming_no_callable_or_parameter_is_a_removed_for
     );
 }
 
+/// A call through a receiver (`registry.register`) names a method of the receiver's class or a
+/// function of the module the receiver names, which only the project's facts tell: the help names
+/// both forms, with no table.
+#[test]
+fn a_call_argument_scope_through_a_receiver_is_written_with_the_callable_where_it_is_defined() {
+    let p = project(
+        "passed_to_removed_receiver",
+        "[\"shop.rules:registry.register(on)\"]",
+        "",
+    );
+    let (code, stdout, stderr) = p.check(&["--no-cache"]);
+    assert_eq!(code, 2, "{stdout}{stderr}");
+    let expected = "help: `module:receiver.method(param)` is written with the callable where it is defined: `{ passed-to = \"pkg.Class.method\", parameter = \"param\" }` for a method called on an instance, `{ passed-to = \"pkg.mod.function\", parameter = \"param\" }` for a function called through its module (1): pyproject.toml:9 `shop.rules:registry.register(on)`\n";
+    assert!(stderr.contains(expected), "{expected}\n{stderr}");
+    let (_, stdout, _) = p.check(&["--no-cache", "--output-format", "json"]);
+    let error: Value = serde_json::from_str(&stdout).unwrap();
+    let entries = error["error"]["entries"].as_array().unwrap();
+    assert_eq!(entries.len(), 1, "{stdout}");
+    assert_eq!(entries[0]["instead"], serde_json::json!([]), "{stdout}");
+    assert!(entries[0].get("differs").is_none(), "{stdout}");
+}
+
 /// A table selects what a call passes to the parameter as the signature binds it. `callback` is
 /// positional-only: the first position binds it, a second lands in `*args`, and the keyword
 /// `callback` lands in `**kwargs`.

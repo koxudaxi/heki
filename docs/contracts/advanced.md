@@ -108,7 +108,9 @@ These three settings change what a contract reports more than their names sugges
   `m:f(param)<lambda>`, `m:<lambda>`) are removed too: a
   [passed-to table](effects.md#functions-and-lambdas-a-call-passes) selects what the calls of
   every module pass, functions and lambdas alike, with no argument filter, and `m:<lambda>` has
-  no new form.
+  no new form. A call through a receiver (`m:registry.register(on)`) is written with the callable
+  where it is defined: the method in its class (`pkg.Registry.register`) for an instance, the
+  function in its module for a module.
 - A name the project reads two ways is a configuration error that shows both readings: the
   package `pkg` binds `api` to an object (a class it defines, an assignment, an import of
   another name) and `pkg.api` is also a module, so `pkg.api` names both. Name the definition by
