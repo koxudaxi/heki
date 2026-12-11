@@ -157,14 +157,9 @@ pub trait Contracts: Debug + Send + Sync {
     /// the call binds.
     fn marked_params(&self) -> &FxHashSet<String>;
 
-    /// The decorators some contract's `exempt-decorators` lists (`pytest.mark.allow_fail`): the
-    /// summaries keep the functions marked with one ([`crate::OptInTables::exempt_marks`]).
+    /// The decorators some contract's `allowed-writers-decorated-by` lists: the summaries keep
+    /// the functions marked with one ([`crate::OptInTables::exempt_marks`]).
     fn exempt_decorators(&self) -> &FxHashSet<String>;
-
-    /// The roles a function carrying `marks` has by them: the bits of [`Self::writer_contexts`]
-    /// of the `write-owners` contracts and those of [`Self::exempt_writer`] of the
-    /// `invalidation` contracts whose `exempt-decorators` exempts it.
-    fn decorated_roles(&self, marks: &[crate::exempt_marks::ExemptMark]) -> OverrideRoles;
 
     /// The effect boundaries' passed-to tables, each with its boundary's classes of the lambdas'
     /// parameters (`lambda-parameters`), in configuration order: the summaries record what the

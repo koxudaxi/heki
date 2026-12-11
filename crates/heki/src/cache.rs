@@ -16,7 +16,6 @@ use heki_env::{CACHE_DIR_NAME, HekiConfig};
 use heki_kb::{EnvironmentReads, EnvironmentRows};
 use heki_rules::SummarySnapshot;
 use heki_rules::allowance_uses::UnusedAllowance;
-use heki_rules::exempted::DecoratorAt;
 use heki_rules::project::{
     CatalogInputs, FileError, FileErrorKind, Indexed, ProjectEnv, ProjectOptions, ProjectSources,
 };
@@ -87,8 +86,6 @@ pub(crate) struct Findings {
     /// The heuristic reports of exact rules withheld because `lint.heuristic` is off.
     #[serde(with = "heki_diagnostics::stored")]
     pub withheld: Vec<Diagnostic>,
-    /// The exempting decorators that hid no report (`lint.report-unused-suppressions`).
-    pub unused_decorators: Vec<DecoratorAt>,
     /// The allowance entries that allowed no access, when a contract judges its allowances
     /// (`unused-allowances`).
     pub unused_allowances: Option<Vec<UnusedAllowance>>,

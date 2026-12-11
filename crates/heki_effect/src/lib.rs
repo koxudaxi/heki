@@ -1848,9 +1848,9 @@ pub struct EffectSummary {
     /// as most functions, and while no rule reads them: [`OptInFacts::data_values`]).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub data_values: Option<Box<data_values::DataValueFacts>>,
-    /// What the contracts with `include-overrides` say of the function as an override
-    /// ([`Contracts::override_roles`]), and the roles its exempting decorators give
-    /// ([`Contracts::decorated_roles`]); a local fact, `None` while they say nothing.
+    /// What the contracts whose function tables select methods with their overrides say of the
+    /// function as an override ([`Contracts::override_roles`]); a local fact, `None` while they
+    /// say nothing.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub override_roles: Option<Box<OverrideRoles>>,
     /// What the function may raise ([`raises::MayRaise`]); `None` when it raises nothing heki
@@ -3870,9 +3870,8 @@ pub struct OptInTables {
     /// one needs besides its summary ([`OptInFacts::suggestions`]; [`AnnotationFacts`]).
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub annotation_facts: BTreeMap<String, AnnotationFacts>,
-    /// The decorators an `exempt-decorators` entry lists that each function carries
-    /// ([`Contracts::exempt_decorators`]; local, IR-free). The contracts read them across files:
-    /// a helper that only runs inside exempt functions is allowed.
+    /// The decorators an `allowed-writers-decorated-by` entry lists that each function carries
+    /// ([`Contracts::exempt_decorators`]; local, IR-free).
     #[serde(default, skip_serializing_if = "FxHashMap::is_empty")]
     pub exempt_marks: FxHashMap<FuncKey, Vec<exempt_marks::ExemptMark>>,
     /// The parameters of callables the module's lambdas are passed to that a passed-to table of

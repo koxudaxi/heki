@@ -1205,7 +1205,7 @@ pub(crate) fn mut204<'c>(
     }
     let all_classes = project_classes(cx);
     let mut rules = Vec::new();
-    let (escaping, decorated) = (std::cell::OnceCell::new(), std::sync::OnceLock::new());
+    let escaping = std::cell::OnceCell::new();
     for (index, rule) in cx.config.call_owners.iter().enumerate() {
         let unresolved = owner_unresolved(rule.unresolved.as_deref(), "call-owners", &rule.name)?;
         let context = "call-owners.targets";
@@ -1224,7 +1224,7 @@ pub(crate) fn mut204<'c>(
                     forbidden: (&rule.forbidden_callers, "call-owners.forbidden-callers"),
                     exempt: (&rule.exempt_methods, "call-owners.exempt-methods"),
                 },
-                Overrides::of(rule.include_overrides, cx, &all_classes),
+                Overrides::Project(cx),
             )?
             .with_targets(guarded)
             .with_attribution(attribution(
@@ -1244,10 +1244,6 @@ pub(crate) fn mut204<'c>(
                 "call-owners.allowed-protocols",
             )?)
             .with_escaping(escaping_for(cx, unresolved.is_strict(), &escaping))
-            .with_exempt_decorators(
-                &rule.exempt_decorators,
-                decorated_for(cx, &rule.exempt_decorators, &decorated),
-            )
             .with_marks(AllowanceUses::owner(
                 cx.allowance_uses,
                 "call-owners",

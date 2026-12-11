@@ -1,4 +1,4 @@
-//! The decorators an `exempt-decorators` entry lists that each function carries
+//! The decorators an `allowed-writers-decorated-by` entry lists that each function carries
 //! ([`crate::OptInTables::exempt_marks`]): its own, and the marks pytest applies to it from the
 //! class bodies around it (their decorators and `pytestmark`) and from its module's
 //! `pytestmark`. A function nested in another function's body carries only its own: pytest
@@ -6,7 +6,6 @@
 
 use crate::ModuleDecls;
 use heki_ast::Span;
-use heki_env::ExemptDecorator;
 use heki_ir::{IrFunction, Mark, ModuleIr};
 use rustc_hash::FxHashSet;
 use serde::{Deserialize, Serialize};
@@ -92,21 +91,6 @@ impl<'m> ScopeMarks<'m> {
             })
             .collect()
     }
-}
-
-/// The positions of the `entries` (one contract's `exempt-decorators`) that exempt a function
-/// carrying `marks`: the entry names a mark's decorator, and the mark states a reason or the
-/// entry asks for none.
-pub fn exempting<'e>(
-    entries: &'e [ExemptDecorator],
-    marks: &'e [ExemptMark],
-) -> impl Iterator<Item = usize> + 'e {
-    let exempts = |e: &ExemptDecorator, m: &ExemptMark| {
-        m.decorator == e.name && (m.states_reason || !e.requires_reason())
-    };
-    (entries.iter().enumerate())
-        .filter(move |(_, e)| marks.iter().any(|m| exempts(e, m)))
-        .map(|(i, _)| i)
 }
 
 fn own(f: &IrFunction) -> impl Iterator<Item = (&str, Mark)> {

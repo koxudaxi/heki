@@ -175,8 +175,7 @@ pub struct MarkedBy {
 
 /// A contract kind whose allowances a run judges: its section, the rule that judges its
 /// accesses, and its allowing keys (an owner contract's: the functions allowed, the exempt
-/// methods, the protocols accesses through which are allowed, and the decorators that exempt
-/// the functions they mark).
+/// methods, and the protocols accesses through which are allowed).
 struct Kind {
     kind: &'static str,
     rule: &'static str,
@@ -191,7 +190,6 @@ const KINDS: [Kind; 6] = [
             "allowed-writers",
             "exempt-methods",
             "allowed-protocols",
-            "exempt-decorators",
         ],
     },
     Kind {
@@ -201,7 +199,6 @@ const KINDS: [Kind; 6] = [
             "allowed-readers",
             "exempt-methods",
             "allowed-protocols",
-            "exempt-decorators",
         ],
     },
     Kind {
@@ -211,7 +208,6 @@ const KINDS: [Kind; 6] = [
             "allowed-callers",
             "exempt-methods",
             "allowed-protocols",
-            "exempt-decorators",
         ],
     },
     Kind {
@@ -221,13 +217,12 @@ const KINDS: [Kind; 6] = [
             "allowed-imports",
             "exempt-importers",
             "ignored-imports",
-            "exempt-decorators",
         ],
     },
     Kind {
         kind: "invalidation",
         rule: "MUT208",
-        keys: &["exempt-writers", "exempt-decorators"],
+        keys: &["exempt-writers"],
     },
     Kind {
         kind: "effect-boundaries",
@@ -236,7 +231,6 @@ const KINDS: [Kind; 6] = [
             "allowed-callees",
             "allow-writes",
             "allow-reads",
-            "exempt-decorators",
         ],
     },
 ];
@@ -247,8 +241,7 @@ struct Contract<'c> {
     index: usize,
     name: &'c str,
     judged: Option<UnusedAllowances>,
-    /// The entries of each of the kind's keys, in the order of [`Kind::keys`] (an
-    /// `exempt-decorators` entry by its decorator's name).
+    /// The entries of each of the kind's keys, in the order of [`Kind::keys`].
     lists: Vec<Vec<&'c str>>,
 }
 
@@ -262,11 +255,6 @@ fn functions(entries: &[FunctionEntry]) -> Vec<&str> {
 
 fn classes(entries: &[heki_env::ClassEntry]) -> Vec<&str> {
     entries.iter().map(heki_env::ClassEntry::text).collect()
-}
-
-/// The `exempt-decorators` entries by their decorators' names.
-fn names(entries: &[heki_env::ExemptDecorator]) -> Vec<&str> {
-    entries.iter().map(|e| e.name.as_str()).collect()
 }
 
 fn contracts(config: &HekiConfig) -> Vec<Contract<'_>> {
@@ -286,7 +274,6 @@ fn contracts(config: &HekiConfig) -> Vec<Contract<'_>> {
             functions(&r.allowed_writers),
             functions(&r.exempt_methods),
             classes(&r.allowed_protocols),
-            names(&r.exempt_decorators),
         ];
         add(write, i, &r.name, r.unused_allowances, lists);
     }
@@ -295,7 +282,6 @@ fn contracts(config: &HekiConfig) -> Vec<Contract<'_>> {
             functions(&r.allowed_readers),
             functions(&r.exempt_methods),
             classes(&r.allowed_protocols),
-            names(&r.exempt_decorators),
         ];
         add(read, i, &r.name, r.unused_allowances, lists);
     }
@@ -304,7 +290,6 @@ fn contracts(config: &HekiConfig) -> Vec<Contract<'_>> {
             functions(&r.allowed_callers),
             functions(&r.exempt_methods),
             classes(&r.allowed_protocols),
-            names(&r.exempt_decorators),
         ];
         add(call, i, &r.name, r.unused_allowances, lists);
     }
@@ -313,7 +298,6 @@ fn contracts(config: &HekiConfig) -> Vec<Contract<'_>> {
             texts(&r.allowed_imports),
             texts(&r.exempt_importers),
             r.ignored_imports.iter().map(IgnoredImport::text).collect(),
-            names(&r.exempt_decorators),
         ];
         add(import, i, &r.name, r.unused_allowances, lists);
     }
@@ -323,7 +307,7 @@ fn contracts(config: &HekiConfig) -> Vec<Contract<'_>> {
             i,
             &r.name,
             r.unused_allowances,
-            vec![functions(&r.exempt_writers), names(&r.exempt_decorators)],
+            vec![functions(&r.exempt_writers)],
         );
     }
     for (i, r) in config.effect_boundaries.iter().enumerate() {
@@ -331,7 +315,6 @@ fn contracts(config: &HekiConfig) -> Vec<Contract<'_>> {
             texts(&r.allowed_callees),
             texts(&r.allow_writes),
             texts(&r.allow_reads),
-            names(&r.exempt_decorators),
         ];
         add(effect, i, &r.name, r.unused_allowances, lists);
     }
@@ -396,7 +379,6 @@ pub(crate) struct OwnerMarks {
     pub allowed: EntryMarks,
     pub exempt: EntryMarks,
     pub protocols: EntryMarks,
-    pub decorators: EntryMarks,
 }
 
 impl OwnerMarks {
@@ -404,7 +386,6 @@ impl OwnerMarks {
         self.allowed.is_on()
             || self.exempt.is_on()
             || self.protocols.is_on()
-            || self.decorators.is_on()
     }
 }
 
@@ -540,7 +521,6 @@ impl AllowanceUses {
             allowed: marks(0),
             exempt: marks(1),
             protocols: marks(2),
-            decorators: marks(3),
         }
     }
 

@@ -18,8 +18,6 @@ pub mod census;
 mod contracts;
 mod data_rules;
 mod eff_rules;
-mod exempt_scopes;
-pub mod exempted;
 pub mod experimental;
 mod gates;
 mod imp_rules;
@@ -1353,8 +1351,6 @@ pub enum RuleConfigError {
         "the `forbid-calls` entry `{entry}` of effect-boundaries `{boundary}` has an argument list: an entry names a callee, and heki matches no argument values"
     )]
     CalleeArguments { boundary: String, entry: String },
-    #[error("effect-boundaries `{boundary}` has a `scopes` table reading a source, `{entry}`")]
-    ScopeReadsSource { boundary: String, entry: String },
     #[error(
         "effect-boundaries `{0}` sets `lambda-parameters` but has no passed-to table in `scopes`"
     )]
@@ -1466,14 +1462,6 @@ pub enum RuleConfigError {
         target: String,
         context: &'static str,
     },
-    /// An entry reading the rows of a source the configuration does not define, or a field the
-    /// source does not list.
-    #[error("invalid {context} entry `{target}`: {why}")]
-    Source {
-        target: String,
-        context: &'static str,
-        why: String,
-    },
     /// A dotted entry the project reads two ways, as Python reads a dotted name: through the
     /// module `{package}.{name}`, which is a module of the project, and through the object the
     /// package `{package}` binds to `{name}` (a class it defines, or a name it binds again).
@@ -1584,10 +1572,6 @@ impl Explain for RuleConfigError {
                 let problem = problem.help(format!("write the callee alone (`{callee}`), and check the argument values in a test that reads the calls with `ast`"));
                 return problem.docs(Docs::Inspect).setting(boundary(name, "forbid-calls", Some(entry)));
             }
-            Self::ScopeReadsSource { boundary: name, entry } => (
-                problem.help("a table of `scopes` names code directly: select it with `modules`, `names`, `classes`, `methods`, or `subclasses-of`, and leave out what it should not hold with `exclude`"),
-                boundary(name, "scopes", Some(entry)),
-            ),
             Self::LambdaTypesWithoutLambdas(name) => (
                 problem.help("`lambda-parameters` types parameters of the lambdas the boundary's passed-to tables select: add one (`{ passed-to = \"pkg.passes.PassSpec\", parameter = \"when\" }`), or remove `lambda-parameters`"),
                 boundary(name, "lambda-parameters", None),
@@ -1642,10 +1626,6 @@ impl Explain for RuleConfigError {
             ),
             Self::AnyReceiver { target, context } => (
                 problem.help("write `<any>.`, the attribute's name, and the arguments in `call-owners.targets`: `\"<any>.split(\\\"#\\\")\"`"),
-                Setting::of_context(context, Some(target)),
-            ),
-            Self::Source { target, context, .. } => (
-                problem.help("define the source under `[sources]`, and read only the fields its `fields` lists"),
                 Setting::of_context(context, Some(target)),
             ),
             Self::ModulePattern { pattern, context } => (
@@ -2363,7 +2343,6 @@ pub fn check_project(
         if let Some(entries) = &entries {
             eff_rules::eff121(&cx, entries, u, &mut d);
         }
-        project::exemption_without_reason(&cx, u, &mut d);
         mut_rules::mut106(&cx, u, &mut d);
         mut_rules::mut202(&cx, u, readonly, &mut d);
         mut_rules::mut119(&cx, u, &mut d);
@@ -2712,18 +2691,6 @@ impl<'a> CheckContext<'a> {
             .filter(|site| !site.is_read)
             .flat_map(|site| site.project_callees())
             .map(|bc| bc.callee.clone())
-            .collect()
-    }
-
-    /// The listed decorators each project function carries (`FileSummary::exempt_marks`), for
-    /// the contracts' `exempt-decorators`; empty while no contract lists one.
-    pub fn decorated_functions(
-        &self,
-    ) -> FxHashMap<FuncKey, Vec<heki_effect::exempt_marks::ExemptMark>> {
-        let files = self.index.files.values();
-        let marks = files.flat_map(|file| file.exempt_marks());
-        marks
-            .map(|(key, marks)| (key.clone(), marks.to_vec()))
             .collect()
     }
 

@@ -338,8 +338,6 @@ fn extract_module(
             Some(scopes) if !f.is_module_body => scopes.of(f),
             _ => Vec::new(),
         };
-        let decorated = (contracts.filter(|_| !marks.is_empty()))
-            .map_or_else(OverrideRoles::default, |c| c.decorated_roles(&marks));
         let shape = FnShape::new(f);
         let Extracted {
             mut summary,
@@ -369,7 +367,6 @@ fn extract_module(
             opt_in,
             &cell_aliases,
         )
-        .with_decorated_roles(decorated)
         .with_passed_values(passed_values(f.id))
         .with_forwarding(passed_lambdas.contains(&f.id))
         .run();
@@ -1897,18 +1894,6 @@ impl Extractor<'_> {
 }
 
 impl<'a> Extractor<'a> {
-    /// The extractor, with the roles the function's exempting decorators give it
-    /// ([`Contracts::decorated_roles`]) joined into its override roles before its writes are
-    /// judged.
-    fn with_decorated_roles(mut self, decorated: OverrideRoles) -> Self {
-        if decorated != OverrideRoles::default() {
-            let roles = self.summary.override_roles.get_or_insert_with(Box::default);
-            roles.exempt_writer |= decorated.exempt_writer;
-            roles.writer_contexts |= decorated.writer_contexts;
-        }
-        self
-    }
-
     /// The extractor, resolving the functions the arguments `values` of the function's calls
     /// hold ([`Extracted::passed_functions`]).
     fn with_passed_values(mut self, values: Vec<VarId>) -> Self {

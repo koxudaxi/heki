@@ -11,7 +11,6 @@ use crate::{
 };
 use heki_ast::Span;
 use heki_diagnostics::{Certainty, Diagnostic, OpenPremise, OpenRecord};
-use heki_effect::exempt_marks::ExemptMark;
 use heki_effect::guarded::StateKey;
 use heki_effect::readonly::{
     self, Derivation, ItemPath, ProtectedReturn, ReturnOrigin, ReturnedItems,
@@ -2156,12 +2155,6 @@ pub(crate) struct Allowance {
     protocols: FxHashSet<String>,
     /// The protocols of each `allowed-protocols` entry, in list order.
     protocol_entries: Vec<FxHashSet<String>>,
-    /// `exempt-decorators`, in list order: a function carrying one of them (with a reason
-    /// where the entry asks for one) is allowed like an `allowed-*` function.
-    decorators: Vec<heki_env::ExemptDecorator>,
-    /// The listed decorators each project function carries ([`CheckContext::decorated_functions`]);
-    /// `None` while `decorators` is empty.
-    decorated: Option<DecoratedFunctions>,
     /// Where an access an entry allows is marked (`unused-allowances`).
     marks: OwnerMarks,
     /// With `unresolved = "report"`: the functions some code hands on as values
@@ -2304,13 +2297,8 @@ pub(crate) struct FunctionMatcher {
     /// The text split at its last dot when the last segment is a glob and the text has no module
     /// part: what holds the member (none for a text without a dot), and the member's name.
     member: Option<(Option<DottedPattern>, DottedPattern)>,
-    /// The class families of `Class.method`: two for a text ending in `.*` ([`Self::place`]).
-    method: Vec<MethodFamily<FxHashSet<String>>>,
-    /// With `include-overrides` in a declared contract the summaries read, the methods of
-    /// `Class.method` in the subclasses of what the class part names, told by the bases of a
-    /// method's class: the summaries are built before the project's classes are listed
-    /// ([`Self::overrides_in`]).
-    by_bases: Vec<MethodFamily<DottedPattern>>,
+    /// The class family of a `call-owners` target `Class.method` ([`Self::new`]).
+    method: Vec<MethodFamily>,
     /// `<external>.<name>`: the last name of the symbols outside the project the text names,
     /// whatever module or class holds them ([`Self::names_external`]).
     outside: Option<DottedPattern>,
@@ -2335,16 +2323,12 @@ enum TableMatch {
     Unknown,
 }
 
-/// The methods a `Class.method` text names in the subclasses of what its class part names: the
-/// overrides of a call target, or of a place or callee entry with `include-overrides`.
-/// `classes`: the classes the class part names and their subclasses (fqn), or the class part.
+/// The methods a `Class.method` call target names in the subclasses of what its class part
+/// names: `classes` holds the classes the class part names and their subclasses (fqn).
 #[derive(Debug, Clone, PartialEq)]
-struct MethodFamily<C> {
-    classes: C,
+struct MethodFamily {
+    classes: FxHashSet<String>,
     name: DottedPattern,
-    /// The scopes nested in the methods count too (a key covering nested scopes, a text ending
-    /// in [`NESTED_SCOPES`]).
-    nested: bool,
 }
 
 /// What the matcher of a selector table holds as its whole text: a name no definition has.
@@ -2368,53 +2352,17 @@ fn expanded_names<'e>(
     (targets.iter()).map(|t| by_text[t.text.as_str()]).collect()
 }
 
-/// The suffix of an entry that also names the scopes nested in what it names (`m:f{,.*}`).
-const NESTED_SCOPES: &str = "{,.*}";
-
-/// What an entry of a key naming places or callees (`allowed-*`, `scopes`, ...) takes the
-/// overrides of its methods from with `include-overrides` ([`FunctionMatcher::place`]).
+/// Where an entry of a key naming places or callees (`allowed-*`, `scopes`, ...) takes the
+/// functions of its selector tables from ([`FunctionMatcher::entry`]).
 #[derive(Clone, Copy)]
 pub(crate) enum Overrides<'a, 'c> {
-    /// `include-overrides` is off, and the project is not known: a selector table names
-    /// nothing.
+    /// The project is not known: a selector table names nothing.
     Off,
-    /// `include-overrides` is off: the project lists the functions a selector table selects.
+    /// The project lists the functions a selector table selects.
     Project(&'a CheckContext<'c>),
-    /// The project classes, whose subclasses the declarations list.
-    Listed(&'a CheckContext<'c>, &'a ContractClasses),
-    /// The bases of the class of each method ([`FunctionMatcher::overrides_in`]), with
-    /// `include-overrides` (`methods`) or without it: the declarations judge a selector table
-    /// per function either way.
-    ByBases {
-        methods: bool,
-        sources: &'a std::collections::BTreeMap<String, heki_env::SourceTable>,
-    },
-}
-
-impl<'a, 'c> Overrides<'a, 'c> {
-    /// [`Self::Listed`] when `include-overrides` is `true`.
-    pub(crate) fn of(
-        include: Option<bool>,
-        cx: &'a CheckContext<'c>,
-        all: &'a ContractClasses,
-    ) -> Self {
-        if include.unwrap_or(flags::INCLUDE_OVERRIDES) {
-            Self::Listed(cx, all)
-        } else {
-            Self::Project(cx)
-        }
-    }
-
-    /// [`Self::ByBases`], naming the overrides of methods when `include-overrides` is `true`.
-    pub(crate) fn by_bases(
-        include: Option<bool>,
-        sources: &'a std::collections::BTreeMap<String, heki_env::SourceTable>,
-    ) -> Self {
-        Self::ByBases {
-            methods: include.unwrap_or(flags::INCLUDE_OVERRIDES),
-            sources,
-        }
-    }
+    /// The declarations judge a selector table per function ([`FunctionMatcher::overrides_in`]):
+    /// the summaries are built before the project's functions are listed.
+    ByBases,
 }
 
 /// The holder standing for every module and class outside the project (`<external>._*`).
@@ -2554,7 +2502,6 @@ impl FunctionMatcher {
                 out.method.push(MethodFamily {
                     classes: owners,
                     name: DottedPattern::new(last, context)?,
-                    nested: false,
                 });
             }
         }
@@ -2563,65 +2510,16 @@ impl FunctionMatcher {
 
     /// The matcher of an entry of a key naming places or callees (`allowed-*`, `forbidden-*`,
     /// `exempt-methods` patterns, an effect boundary's `scopes` and `allowed-callees`, and
-    /// `invalidation`'s `invalidators` and `exempt-writers`): the whole text as a dotted pattern
-    /// and, with `include-overrides`, for `Class.method`, the methods of that name in the class
-    /// family the class part names. `nested`: the key covers the scopes nested in what it names
-    /// (`scopes`), which a text ending in [`NESTED_SCOPES`] does too. A text ending in `.*` names
-    /// what its stem names too, so `Class.method.*` takes the family of `Class.method` with the
-    /// scopes nested in its methods, as well as the members of a family `Class.method` names.
-    pub(crate) fn place(
-        text: &str,
-        context: &'static str,
-        overrides: Overrides<'_, '_>,
-        nested: bool,
-    ) -> Result<Self, RuleConfigError> {
-        let whole = DottedPattern::new(text, context)?;
-        let stems = std::iter::once(
-            text.strip_suffix(NESTED_SCOPES)
-                .map_or((text, nested), |stem| (stem, true)),
-        )
-        .chain((text.strip_suffix(".*")).map(|stem| (stem, true)));
-        let mut out = Self {
-            whole,
+    /// `invalidation`'s `invalidators` and `exempt-writers`): the whole text as a dotted pattern.
+    pub(crate) fn place(text: &str, context: &'static str) -> Result<Self, RuleConfigError> {
+        Ok(Self {
+            whole: DottedPattern::new(text, context)?,
             member: None,
             method: Vec::new(),
-            by_bases: Vec::new(),
             outside: None,
             guards: true,
             table: None,
-        };
-        for (stem, nested) in stems {
-            // A class part the whole text compiles but its own glob does not (`Base.{a,b.c}`)
-            // names no class family.
-            let parts = split_last_dot(stem).and_then(|(holder, last)| {
-                let holder = DottedPattern::new(holder, context).ok()?;
-                Some((holder, DottedPattern::new(last, context).ok()?))
-            });
-            let Some((holder, name)) = parts else {
-                continue;
-            };
-            match overrides {
-                Overrides::Off
-                | Overrides::Project(_)
-                | Overrides::ByBases { methods: false, .. } => {}
-                Overrides::Listed(cx, all) => {
-                    let classes = class_set(cx, &holder, all, Subclasses::Covered);
-                    out.method.push(MethodFamily {
-                        classes,
-                        name,
-                        nested,
-                    });
-                }
-                Overrides::ByBases { methods: true, .. } => {
-                    out.by_bases.push(MethodFamily {
-                        classes: holder,
-                        name,
-                        nested,
-                    });
-                }
-            }
-        }
-        Ok(out)
+        })
     }
 
     /// The matcher of an entry of a key naming places, as [`Self::place`] takes a pattern; a
@@ -2635,39 +2533,34 @@ impl FunctionMatcher {
         nested: bool,
     ) -> Result<Self, RuleConfigError> {
         let FunctionEntry::Table(table) = entry else {
-            return Self::place(entry.text(), context, overrides, nested);
+            return Self::place(entry.text(), context);
         };
-        let selector = |sources| {
-            let selector = FunctionSelector::new(table, sources, context)?;
+        let selector = || {
+            let selector = FunctionSelector::new(table, context)?;
             Ok::<_, RuleConfigError>(if nested {
                 selector.covering_nested()
             } else {
                 selector
             })
         };
-        // The sources a table may read: none when the project is not known, where a table
-        // names nothing.
         let table = match overrides {
             Overrides::Off => {
-                selector(None)?;
+                selector()?;
                 TableMatch::Unknown
             }
-            Overrides::Project(cx) | Overrides::Listed(cx, _) => {
-                let selector = selector(Some(&cx.config.table_sources))?;
+            Overrides::Project(cx) => {
+                let selector = selector()?;
                 let all: Vec<&FuncKey> = (cx.index.files.values())
                     .flat_map(|f| f.local_functions.keys())
                     .collect();
                 TableMatch::Listed(Arc::new(selector.selected(cx.decls, &all)))
             }
-            Overrides::ByBases { sources, .. } => {
-                TableMatch::ByDecls(Arc::new(selector(Some(sources))?))
-            }
+            Overrides::ByBases => TableMatch::ByDecls(Arc::new(selector()?)),
         };
         Ok(Self {
             whole: DottedPattern::new(TABLE_TEXT, context)?,
             member: None,
             method: Vec::new(),
-            by_bases: Vec::new(),
             outside: None,
             guards: true,
             table: Some(table),
@@ -2692,8 +2585,7 @@ impl FunctionMatcher {
                 whole,
                 member: None,
                 method: Vec::new(),
-                by_bases: Vec::new(),
-                outside: Some(DottedPattern::new(last, context)?),
+                    outside: Some(DottedPattern::new(last, context)?),
                 guards: true,
                 table: None,
             });
@@ -2712,7 +2604,6 @@ impl FunctionMatcher {
             whole,
             member,
             method: Vec::new(),
-            by_bases: Vec::new(),
             outside: None,
             guards: true,
             table: None,
@@ -2864,8 +2755,8 @@ impl FunctionMatcher {
         matches!(&self.table, Some(TableMatch::Listed(keys)) if keys.contains(key))
     }
 
-    /// Whether `key` is a method of the class family of `Class.method` (or, with nested scopes,
-    /// in one), as the project's classes list it.
+    /// Whether `key` is a method of the class family of `Class.method`, as the project's classes
+    /// list it.
     fn in_method_family(&self, key: &FuncKey) -> bool {
         (self.method.iter()).any(|m| m.has_method(key, |owner| m.classes.contains(owner)))
     }
@@ -2891,31 +2782,18 @@ impl FunctionMatcher {
     }
 
     /// Whether the text names `key` or a module, class, or function containing it
-    /// ([`DottedPattern::names_within`]), or, with `include-overrides`, `key` is in a method of
-    /// the class family the text names ([`Self::place`] with nested scopes).
+    /// ([`DottedPattern::names_within`]), or `key` is a method of the class family of a call
+    /// target, or a function its selector table lists.
     pub(crate) fn encloses(&self, key: &FuncKey) -> bool {
         self.whole.names_within(&key.fqn(), &key.qualname)
             || self.in_method_family(key)
             || self.lists(key)
     }
 
-    /// Whether the project function `key` is a method of the class family the text names with
-    /// `include-overrides` ([`Overrides::ByBases`]), by the bases of its class in `project`.
-    /// A selector table judged by the declarations selects it here too.
+    /// Whether the selector table of the entry, judged by the declarations
+    /// ([`Overrides::ByBases`]), selects the project function `key`.
     pub(crate) fn overrides_in(&self, project: &ProjectDecls, key: &FuncKey) -> bool {
-        if let Some(TableMatch::ByDecls(selector)) = &self.table {
-            return selector.selects(project, key);
-        }
-        self.by_bases.iter().any(|m| {
-            m.has_method(key, |owner| {
-                project.is_project_class(owner)
-                    && std::iter::once(owner.to_owned())
-                        .chain(project.ancestors_of(owner))
-                        .any(|c| {
-                            (m.classes).matches_class(&ContractClass::with_qualname(project, c))
-                        })
-            })
-        })
+        matches!(&self.table, Some(TableMatch::ByDecls(selector)) if selector.selects(project, key))
     }
 
     /// The class family of `Class.method` (empty for a function).
@@ -2929,20 +2807,16 @@ impl FunctionMatcher {
     }
 }
 
-impl<C> MethodFamily<C> {
+impl MethodFamily {
     /// Whether `key` is a method of a class `in_family` (by its fqn) whose name the family's
-    /// name matches or, with nested scopes, a scope inside such a method.
+    /// name matches.
     fn has_method(&self, key: &FuncKey, in_family: impl Fn(&str) -> bool) -> bool {
         let q = key.qualname.as_str();
-        let scopes = std::iter::once(q)
-            .chain((q.match_indices('.').map(|(i, _)| &q[..i])).filter(|_| self.nested));
-        scopes.into_iter().any(|scope| {
-            scope.rsplit_once('.').is_some_and(|(owner, _)| {
-                // A method overrides by the name its class holds it under: a private name
-                // (`__run`, held as `_Sub__run`) is its own class's, and overrides nothing.
-                self.name.matches_whole(&mangling::member_name(scope))
-                    && in_family(&format!("{}.{owner}", key.module))
-            })
+        q.rsplit_once('.').is_some_and(|(owner, _)| {
+            // A method overrides by the name its class holds it under: a private name
+            // (`__run`, held as `_Sub__run`) is its own class's, and overrides nothing.
+            self.name.matches_whole(&mangling::member_name(q))
+                && in_family(&format!("{}.{owner}", key.module))
         })
     }
 }
@@ -2990,8 +2864,6 @@ impl Allowance {
             guarded_by: None,
             protocols: FxHashSet::default(),
             protocol_entries: Vec::new(),
-            decorators: Vec::new(),
-            decorated: None,
             marks: OwnerMarks::default(),
             escaping: None,
         };
@@ -3031,23 +2903,9 @@ impl Allowance {
         self.exempts(key)
             || self.names_allowed(key)
             || self.targets.as_ref().is_some_and(|t| t.any(key))
-            || self.decorates(key)
     }
 
-    /// Whether an `exempt-decorators` entry exempts `key`.
-    pub(crate) fn decorates(&self, key: &FuncKey) -> bool {
-        self.exempting_decorators(key).next().is_some()
-    }
-
-    /// The positions of the `exempt-decorators` entries that exempt `key`.
-    fn exempting_decorators(&self, key: &FuncKey) -> impl Iterator<Item = usize> + '_ {
-        let marks = self.decorated.as_ref().and_then(|d| d.get(key));
-        let marks = marks.map_or(&[][..], Vec::as_slice);
-        heki_effect::exempt_marks::exempting(&self.decorators, marks)
-    }
-
-    /// Mark the entries of `allowed-*`, `exempt-methods`, and `exempt-decorators` that name or
-    /// exempt `key`.
+    /// Mark the entries of `allowed-*` and `exempt-methods` that name or exempt `key`.
     pub(crate) fn mark(&self, key: &FuncKey) {
         if !self.marks.is_on() {
             return;
@@ -3065,9 +2923,6 @@ impl Allowance {
                 self.marks.exempt.set(position);
             }
         }
-        for position in self.exempting_decorators(key) {
-            self.marks.decorators.set(position);
-        }
     }
 
     /// The same allowance, marking the entries that allow an access in `marks`.
@@ -3075,16 +2930,15 @@ impl Allowance {
         Self { marks, ..self }
     }
 
-    /// Whether the contract only narrows where it applies (`forbidden-*` without any `allowed-*`,
-    /// `exempt-methods`, or `exempt-decorators`): it allows no function, so it judges no write outside the
-    /// forbidden ones.
+    /// Whether the contract only narrows where it applies (`forbidden-*` without any `allowed-*`
+    /// or `exempt-methods`): it allows no function, so it judges no write outside the forbidden
+    /// ones.
     pub(crate) fn only_forbids(&self) -> bool {
         !self.forbidden.is_empty()
             && self.allowed.is_empty()
             && self.exempt_names.is_empty()
             && self.exempt_patterns.is_empty()
             && self.targets.is_none()
-            && self.decorators.is_empty()
     }
 
     /// Whether `exempt-methods` names `key`.
@@ -3155,21 +3009,6 @@ impl Allowance {
         Self {
             protocols,
             protocol_entries: by_entry,
-            ..self
-        }
-    }
-
-    /// The same allowance, allowing the functions that carry a decorator of `entries`
-    /// (`exempt-decorators`); `decorated` says which ones each function carries
-    /// ([`decorated_for`]).
-    pub(crate) fn with_exempt_decorators(
-        self,
-        entries: &[heki_env::ExemptDecorator],
-        decorated: Option<DecoratedFunctions>,
-    ) -> Self {
-        Self {
-            decorators: entries.to_vec(),
-            decorated,
             ..self
         }
     }
@@ -4414,20 +4253,6 @@ pub(crate) fn escaping_for(
     strict.then(|| std::sync::Arc::clone(known.get_or_init(|| cx.escaping_functions().into())))
 }
 
-/// The listed decorators each project function carries ([`CheckContext::decorated_functions`]).
-pub(crate) type DecoratedFunctions = Arc<FxHashMap<FuncKey, Vec<ExemptMark>>>;
-
-/// [`DecoratedFunctions`], for a contract with `exempt-decorators` `entries`, computed at most
-/// once per check (`known`).
-pub(crate) fn decorated_for(
-    cx: &CheckContext<'_>,
-    entries: &[heki_env::ExemptDecorator],
-    known: &std::sync::OnceLock<DecoratedFunctions>,
-) -> Option<DecoratedFunctions> {
-    (!entries.is_empty())
-        .then(|| std::sync::Arc::clone(known.get_or_init(|| cx.decorated_functions().into())))
-}
-
 /// What a contract does with the accesses heki cannot tie to a class (`unresolved`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum UnresolvedMode {
@@ -5348,7 +5173,7 @@ fn parse_owner_rules(cx: &CheckContext<'_>) -> Result<Vec<OwnerRule>, RuleConfig
     );
     let all_classes = project_classes(cx);
     let mut rules = Vec::new();
-    let (escaping, decorated) = (std::cell::OnceCell::new(), std::sync::OnceLock::new());
+    let escaping = std::cell::OnceCell::new();
     for (index, rule) in cx.config.write_owners.iter().enumerate() {
         let unresolved = owner_unresolved(rule.unresolved.as_deref(), "write-owners", &rule.name)?;
         let targets = parse_targets(
@@ -5366,7 +5191,7 @@ fn parse_owner_rules(cx: &CheckContext<'_>) -> Result<Vec<OwnerRule>, RuleConfig
             forbidden: (&rule.forbidden_writers, "write-owners.forbidden-writers"),
             exempt: (&rule.exempt_methods, "write-owners.exempt-methods"),
         };
-        let overrides = Overrides::of(rule.include_overrides, cx, &all_classes);
+        let overrides = Overrides::Project(cx);
         let allowance = Allowance::new(&keys, overrides)?
             .with_attribution(attribution(
                 rule.attribution.as_deref(),
@@ -5392,10 +5217,6 @@ fn parse_owner_rules(cx: &CheckContext<'_>) -> Result<Vec<OwnerRule>, RuleConfig
                 "write-owners.allowed-protocols",
             )?)
             .with_escaping(escaping_for(cx, unresolved.is_strict(), &escaping))
-            .with_exempt_decorators(
-                &rule.exempt_decorators,
-                decorated_for(cx, &rule.exempt_decorators, &decorated),
-            )
             .with_marks(AllowanceUses::owner(
                 cx.allowance_uses,
                 "write-owners",
@@ -7858,7 +7679,7 @@ pub(crate) fn mut203<'c>(
     }
     let all_classes = project_classes(cx);
     let mut rules = Vec::new();
-    let (escaping, decorated) = (std::cell::OnceCell::new(), std::sync::OnceLock::new());
+    let escaping = std::cell::OnceCell::new();
     for (index, rule) in cx.config.read_owners.iter().enumerate() {
         let unresolved = owner_unresolved(rule.unresolved.as_deref(), "read-owners", &rule.name)?;
         let context = "read-owners.targets";
@@ -7881,7 +7702,7 @@ pub(crate) fn mut203<'c>(
                     forbidden: (&rule.forbidden_readers, "read-owners.forbidden-readers"),
                     exempt: (&rule.exempt_methods, "read-owners.exempt-methods"),
                 },
-                Overrides::of(rule.include_overrides, cx, &all_classes),
+                Overrides::Project(cx),
             )?
             .with_attribution(attribution(
                 rule.attribution.as_deref(),
@@ -7907,10 +7728,6 @@ pub(crate) fn mut203<'c>(
                 "read-owners.allowed-protocols",
             )?)
             .with_escaping(escaping_for(cx, unresolved.is_strict(), &escaping))
-            .with_exempt_decorators(
-                &rule.exempt_decorators,
-                decorated_for(cx, &rule.exempt_decorators, &decorated),
-            )
             .with_marks(AllowanceUses::owner(
                 cx.allowance_uses,
                 "read-owners",

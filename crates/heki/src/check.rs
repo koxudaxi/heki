@@ -428,19 +428,13 @@ fn find(
     judges_unmatched: bool,
 ) -> Result<(Findings, Vec<Hidden>)> {
     let env = &indexed.project.env;
-    let (diags, withheld, hidden, unused_decorators) =
-        if args.report_suppressed.is_some() || judges_decorators(&env.cfg) {
-            let found = indexed.diagnose_recording_hidden()?;
-            let hidden = if args.report_suppressed.is_some() {
-                found.hidden
-            } else {
-                Vec::new()
-            };
-            (found.diags, found.withheld, hidden, found.unused_decorators)
-        } else {
-            let (diags, withheld) = indexed.diagnose()?;
-            (diags, withheld, Vec::new(), Vec::new())
-        };
+    let (diags, withheld, hidden) = if args.report_suppressed.is_some() {
+        let found = indexed.diagnose_recording_hidden()?;
+        (found.diags, found.withheld, found.hidden)
+    } else {
+        let (diags, withheld) = indexed.diagnose()?;
+        (diags, withheld, Vec::new())
+    };
     let unmatched_entries = (judges_unmatched)
         .then(|| {
             let (index, decls) = (&indexed.index, &indexed.decls);
@@ -455,7 +449,6 @@ fn find(
         imports,
         diags,
         withheld,
-        unused_decorators,
         unused_allowances,
         unmatched_entries,
         functions: (indexed.project.files.iter())
@@ -463,13 +456,6 @@ fn find(
             .sum(),
     };
     Ok((found, hidden))
-}
-
-/// Whether the run judges which exempting decorators hid no report: which decorators hid
-/// nothing is known from what they hid, with `lint.report-unused-suppressions`.
-fn judges_decorators(cfg: &HekiConfig) -> bool {
-    cfg.lint.report_unused_suppressions.unwrap_or(false)
-        && heki_env::exempt_decorators(cfg).next().is_some()
 }
 
 /// Whether the run reports the contract entries that match nothing
@@ -2090,7 +2076,6 @@ fn report(
 
     report_unmatched_entries(analyzed, &mut notices);
     report_unused_allowances(analyzed, &mut notices)?;
-    report_unused_decorators(analyzed, &mut notices)?;
     if !analyzed.whole_project {
         note_imports_left_out(project, &analyzed.found.imports, fmt)?;
     }
@@ -2307,36 +2292,6 @@ fn note_allowances_unjudged<T, C>(
         "note: `unused-allowances` judged no entry: {why}, and code there may use an entry. Check the project root `{}`, or exclude the files no contract is about (`extend-exclude`)",
         shown_root(root)
     );
-}
-
-/// The exempting decorators that hid no report (`lint.report-unused-suppressions`), in a run
-/// over the whole project only: a file the paths leave out may hold the report a decorator
-/// hides. Each fails the run, as an unused suppression does.
-fn report_unused_decorators(analyzed: &Analyzed, notices: &mut Notices) -> Result<()> {
-    if analyzed.found.unused_decorators.is_empty() || !analyzed.whole_project {
-        return Ok(());
-    }
-    let files: FxHashMap<&Path, &ProjectFile<_>> = (analyzed.project.files.iter())
-        .map(|f| (f.path.as_path(), f))
-        .collect();
-    let found = (analyzed.found.unused_decorators.iter())
-        .filter_map(|at| files.get(at.path.as_path()).map(|file| (at, file)));
-    for (at, file) in found {
-        let (line, column) = LineIndex::from_source(&file.source).line_col(at.span.start);
-        let notice = RunNotice {
-            kind: NoticeKind::Configuration("report-unused-suppressions"),
-            level: Severity::Error,
-            path: Some(shown_path_from(&file.path, &notices.base)),
-            position: Some((line, column)),
-            message: format!(
-                "`{}` at {}:{line}:{column} exempted no report of a contract that lists it (`lint.report-unused-suppressions`)",
-                at.decorator, file.rel
-            ),
-        };
-        log_line(notices.format, &notice.line());
-        notices.found.push(notice);
-    }
-    Ok(())
 }
 
 /// Whether the run analyzes every Python file of the project: its paths leave none out, and

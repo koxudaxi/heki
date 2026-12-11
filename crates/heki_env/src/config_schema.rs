@@ -150,7 +150,6 @@ mod tests {
         "select",
         "message",
         "guarded-by",
-        "source",
         "importers",
         "python",
         "reason",
@@ -252,7 +251,6 @@ mod tests {
     const READ_UNSET: &[(&str, bool, usize)] = &[
         ("protocol-subclasses", flags::PROTOCOL_SUBCLASSES, 6),
         ("subclasses", flags::SUBCLASSES, 2),
-        ("include-overrides", flags::INCLUDE_OVERRIDES, 10),
         ("relax-async-in-tests", flags::RELAX_ASYNC_IN_TESTS, 1),
         ("relax-slowdown-in-tests", flags::RELAX_SLOWDOWN_IN_TESTS, 1),
     ];

@@ -85,8 +85,6 @@ pub(crate) fn tables() -> &'static [Table] {
             ),
             defaults("path-boundaries-defaults", keys_of::<PathBoundaryRule>()),
             table("groups", None),
-            // A source's table is read whole with its own errors (`SourceTable`).
-            table("sources", None),
             table(GROUP_TABLE, keys_of::<GroupTable>()),
             table("imports", keys_of::<ImportsConfig>()),
             table("imports.module-distributions", None),
@@ -185,7 +183,6 @@ const EXAMPLES: &[(&str, &str)] = &[
     ),
     ("lint.unmatched-paths", r#""error""#),
     ("lint.unmatched-contract-entries", r#""error""#),
-    ("lint.inherited-contract-entries", "true"),
     ("lint.set-order-output-warnings", "true"),
     ("lint.baseline-exact", "true"),
     ("lint.baseline-reasons", r#""required""#),
@@ -203,18 +200,8 @@ const EXAMPLES: &[(&str, &str)] = &[
     ("invalidation.baseline", r#""never""#),
     ("import-boundaries.baseline", r#""never""#),
     ("path-boundaries.baseline", r#""never""#),
-    ("source", r#""scripts/tables.py:120""#),
-    (
-        "entry-sources",
-        r#"{ "pkg.model.DataModel.fields" = "scripts/tables.py:131" }"#,
-    ),
     ("exempt-methods", r#"["__deepcopy__"]"#),
-    ("allowance-reasons", r#""required""#),
     ("unused-allowances", r#""error""#),
-    (
-        "exempt-decorators",
-        r#"[{ name = "pytest.mark.allow_fail", reasons = "required" }]"#,
-    ),
     ("fresh-objects", r#""allow""#),
     ("unresolved", r#""report""#),
     ("attribution", r#""lexical""#),
@@ -222,7 +209,6 @@ const EXAMPLES: &[(&str, &str)] = &[
     ("allowed-protocols", r#"["pkg.protocols.Writable"]"#),
     ("protocol-subclasses", "false"),
     ("references", r#""calls""#),
-    ("include-overrides", "true"),
     (
         "write-owners.allowed-writers",
         r#"["pkg.parser.generation.*"]"#,
@@ -306,7 +292,7 @@ const EXAMPLES: &[(&str, &str)] = &[
     ),
     (
         "import-boundaries.ignored-imports",
-        r#"["pkg.model.legacy -> pkg.backends.sql"]"#,
+        r#"[{ importer = "pkg.model.legacy", imported = "pkg.backends.sql" }]"#,
     ),
     ("import-boundaries.type-checking", r#""report""#),
     ("import-boundaries.reach", r#""import-time""#),
@@ -633,6 +619,16 @@ const KEY_HELP: &[(&str, &str, &str)] = &[
     ),
     (
         "lint",
+        "inherited-contract-entries",
+        "`inherited-contract-entries` is removed: a project test over the configuration can require that a `Class.attr` entry names the class that declares `attr`",
+    ),
+    (
+        "",
+        "sources",
+        "`[sources]` is removed: list the entries in the contract, or check the rows of the code's table in a project test over `heki inspect --project`",
+    ),
+    (
+        "lint",
         "measured-heuristic",
         "`measured-heuristic` is removed: `MUT107`, `OPT103`, `OPT110`, `OPT111`, `OPT121`, and `OPT130` are opt-in, so name the ones to run in `extend-select`",
     ),
@@ -640,6 +636,31 @@ const KEY_HELP: &[(&str, &str, &str)] = &[
         "lint",
         "preview",
         "`preview` is removed: no rule is a preview rule, and a rule runs when `select` or `extend-select` names its code or name",
+    ),
+];
+
+/// The keys every contract kind took that a release removed, with no new spelling, and what to
+/// write instead: a contract table or its defaults table does not know them.
+const CONTRACT_KEY_HELP: &[(&str, &str)] = &[
+    (
+        "allowance-reasons",
+        "`allowance-reasons` is removed: a group's `reason` (`name = { reason = \"...\", entries = [...] }`) is still shown with the reports of its entries, and a project test over the configuration can require one for each allowance",
+    ),
+    (
+        "exempt-decorators",
+        "`exempt-decorators` is removed: list the exempted functions in an allowing key of the contract, or suppress a report on its line with `# heki: ignore[CODE]`, which `--report-suppressed` lists",
+    ),
+    (
+        "include-overrides",
+        "`include-overrides` is removed: a function table names a method and its overrides, `{ subclasses-of = [\"pkg.Base\"], methods = \"run\" }`",
+    ),
+    (
+        "source",
+        "`source` is removed: write the contract in the configuration, where its reports point",
+    ),
+    (
+        "entry-sources",
+        "`entry-sources` is removed: write the entries in the configuration, where their reports point",
     ),
 ];
 
@@ -657,6 +678,11 @@ pub(crate) fn explain_unknown_key(
     let kind = table.strip_suffix(SUFFIX).unwrap_or(table);
     if let Some((_, _, help)) =
         (KEY_HELP.iter()).find(|(t, removed, _)| *t == kind && *removed == key)
+    {
+        return problem.help(*help).docs(Docs::of_table(kind));
+    }
+    if let Some((_, help)) = (CONTRACT_KEY_HELP.iter()).find(|(removed, _)| *removed == key)
+        && HekiConfig::CONTRACT_KEYS.contains(&kind)
     {
         return problem.help(*help).docs(Docs::of_table(kind));
     }

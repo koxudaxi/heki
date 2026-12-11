@@ -516,7 +516,6 @@ pub(crate) fn warm(run: &WarmRun<'_>, sources: &mut ProjectSources) -> Result<Fi
         imports,
         diags,
         withheld,
-        unused_decorators: Vec::new(),
         unused_allowances,
         unmatched_entries,
         functions,

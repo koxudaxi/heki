@@ -717,7 +717,7 @@ fn marked_writers(
             forbidden: (&[], context),
             exempt: (&[], context),
         };
-        let overrides = Overrides::of(rule.include_overrides, cx, classes);
+        let overrides = Overrides::Project(cx);
         let by_name = Allowance::new(&keys, overrides)?;
         // The decorators `allowed-writers-decorated-by` lists are among those the summaries
         // record ([`heki_effect::exempt_marks`]).

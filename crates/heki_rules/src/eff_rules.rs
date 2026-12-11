@@ -6,7 +6,7 @@ use crate::allowance_uses::{AllowanceUses, EntryMarks};
 use crate::mut_rules::{
     CallTargetText, CallTargets, ClassMembers, ContractTarget, FunctionMatcher, FunctionMatchers,
     GlobNames, MemberHolder, Membership, Overrides, References, SiteId, Subclasses, allows_fresh,
-    call_verb, contract_places, counts_references, decorated_for, group_texts,
+    call_verb, contract_places, counts_references, group_texts,
     helper_changes_field, initializes_itself, parse_call_targets, parse_read_targets,
     parse_targets, project_classes, reports_unresolved, site_callee, split_item, write_hits,
 };
@@ -1397,9 +1397,6 @@ pub(crate) struct BoundaryAllowances {
     /// `allow-reads` as names of module attributes outside the project, by the same index.
     external_allow_reads: Vec<FunctionMatcher>,
     allowed_callees: Vec<FunctionMatcher>,
-    /// `exempt-decorators`: a function carrying one is an allowed callee, and a scope function
-    /// carrying one (or nested in one that does) is not searched.
-    exempt: crate::exempt_scopes::ExemptScopes,
 }
 
 /// One `[[tool.heki.effect-boundaries]]` contract as parsed once per state of the index and the
@@ -1638,10 +1635,9 @@ impl Boundary {
         self.scopes_held.scope_holds(self.place, key)
     }
 
-    /// Whether `allowed-callees` names the project function `key`, or an `exempt-decorators`
-    /// entry exempts it.
+    /// Whether `allowed-callees` names the project function `key`.
     fn allows_callee(&self, key: &FuncKey) -> bool {
-        names_function(&self.allowances.allowed_callees, key) || self.allowances.exempt.exempts(key)
+        names_function(&self.allowances.allowed_callees, key)
     }
 
     /// A Layer 2 symbol (or one of its modules / classes) that `allowed-callees` names.
@@ -1696,14 +1692,12 @@ impl Boundary {
         (self.search_budget.as_ref()).is_none_or(|budget| budget.take(steps))
     }
 
-    /// Mark the `allowed-callees` entries naming the project function `key` and the
-    /// `exempt-decorators` entries exempting it ([`Self::allows_callee`]).
+    /// Mark the `allowed-callees` entries naming the project function `key`
+    /// ([`Self::allows_callee`]).
     fn mark_callee(&self, key: &FuncKey) {
         let named =
             (self.allowances.allowed_callees.iter().enumerate()).filter(|(_, p)| p.encloses(key));
         named.for_each(|(position, _)| self.marks.callees.set(position));
-        let exempting = self.allowances.exempt.exempting(key).into_iter();
-        exempting.for_each(|position| self.marks.decorators.set(position));
     }
 
     /// Mark the `allowed-callees` entries naming `name` within `qualname`: a Layer 2 symbol
@@ -2160,7 +2154,6 @@ pub(crate) fn passed_functions<'i>(
 
 fn parse_boundaries(cx: &CheckContext<'_>) -> Result<Vec<ParsedBoundary>, RuleConfigError> {
     let all_classes = project_classes(cx);
-    let decorated = std::sync::OnceLock::new();
     let members = std::sync::OnceLock::new();
     // Each contract is parsed on its own, on every thread: they are parsed before any check
     // records what it reads ([`prepare_boundaries`]). The first bad one in the order of the
@@ -2200,7 +2193,7 @@ fn parse_boundaries(cx: &CheckContext<'_>) -> Result<Vec<ParsedBoundary>, RuleCo
             let entries: Vec<AttributeEntry> = texts.iter().map(|t| t.as_str().into()).collect();
             parse_targets(cx, &all_classes, &entries, context, context)
         };
-        let overrides = Overrides::of(b.include_overrides, cx, &all_classes);
+        let overrides = Overrides::Project(cx);
         let (passed_to, places) = split_scopes(&b.scopes);
         let passed_functions = (passed_to.iter())
             .flat_map(|to| passed_functions(cx, to))
@@ -2208,15 +2201,6 @@ fn parse_boundaries(cx: &CheckContext<'_>) -> Result<Vec<ParsedBoundary>, RuleCo
             .collect();
         if !b.lambda_parameters.is_empty() && passed_to.is_empty() {
             return Err(RuleConfigError::LambdaTypesWithoutLambdas(b.name.clone()));
-        }
-        // A scope names code: a table reading the rows of a source names methods by data.
-        if let Some(table) = (places.iter())
-            .find(|e| matches!(e, FunctionEntry::Table(t) if t.source.is_some()))
-        {
-            return Err(RuleConfigError::ScopeReadsSource {
-                boundary: b.name.clone(),
-                entry: table.text().to_owned(),
-            });
         }
         // Parsed in the order of the keys, so the first bad entry is the one reported.
         let scopes = scope_entries(&places, "effect-boundaries.scopes", overrides)?;
@@ -2290,10 +2274,6 @@ fn parse_boundaries(cx: &CheckContext<'_>) -> Result<Vec<ParsedBoundary>, RuleCo
                 allow_reads,
                 external_allow_reads,
                 allowed_callees,
-                exempt: crate::exempt_scopes::ExemptScopes::new(
-                    &b.exempt_decorators,
-                    decorated_for(cx, &b.exempt_decorators, &decorated),
-                ),
             }),
         })
     };
