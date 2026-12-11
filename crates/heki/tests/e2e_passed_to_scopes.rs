@@ -267,3 +267,22 @@ fn the_lambda_and_call_argument_scope_strings_are_removed_forms() {
     assert_eq!(lambdas.len(), 1, "{stdout}");
     assert_eq!(lambdas[0]["instead"], serde_json::json!([]));
 }
+
+/// A table selects what a call passes to the parameter as the signature binds it. `callback` is
+/// positional-only: the first position binds it, a second lands in `*args`, and the keyword
+/// `callback` lands in `**kwargs`.
+#[test]
+fn a_positional_only_parameter_is_passed_by_position_only() {
+    let p = Project::new("passed_to_positional_only");
+    p.write(
+        "pyproject.toml",
+        "[project]\nname = \"m\"\n\n[tool.heki.lint]\nselect = [\"EFF201\"]\n\n[[tool.heki.effect-boundaries]]\nname = \"callbacks-read-no-environment\"\nscopes = [{ passed-to = \"m.register\", parameter = \"callback\" }]\nforbid = [\"reads-environment\"]\n",
+    )
+    .write(
+        "m.py",
+        "import os\n\n\ndef register(callback=None, /, *args, **kwargs):\n    return callback, args, kwargs\n\n\ndef by_position():\n    register(lambda: os.getenv(\"A\"))\n\n\ndef into_args():\n    register(None, lambda: os.getenv(\"B\"))\n\n\ndef into_kwargs():\n    register(callback=lambda: os.getenv(\"C\"))\n",
+    );
+    let (found, warnings) = reports(&p);
+    assert_eq!(found, ["m.py:9 by_position.<locals>.<lambda>"]);
+    assert!(warnings.is_empty(), "{warnings:?}");
+}
