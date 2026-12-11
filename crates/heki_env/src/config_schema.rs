@@ -170,6 +170,10 @@ mod tests {
         "scopes",
         "codes",
         "tools",
+        // A `lambda-parameters` table: all three keys are required.
+        "passed-to",
+        "parameter",
+        "classes",
     ];
 
     /// The table of the schema at `path`, a dotted path of the configuration.

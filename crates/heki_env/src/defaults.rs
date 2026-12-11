@@ -5,7 +5,7 @@
 //! `name` and `targets` identify one contract, and `source` and `entry-sources` say where it is
 //! defined: they cannot be defaulted. The defaults are folded into the text before the tables
 //! are read ([`crate::fold`]), so each reader (a check, `heki inspect`) sees the effective
-//! values; a tool that adds a table to the configuration (`heki recommend` trying a candidate)
+//! values. A tool that adds a table to the configuration (`heki recommend` trying a candidate)
 //! takes them through [`with_defaults`].
 
 use serde::Serialize;

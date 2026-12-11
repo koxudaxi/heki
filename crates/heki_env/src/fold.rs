@@ -520,7 +520,7 @@ fn included_file_key(key: &str) -> bool {
 }
 
 /// An included file holds contract tables, their defaults tables, `lambda-parameters` tables,
-/// and groups, each of which reads as in the main file; every other setting belongs to the main
+/// and groups, each of which reads as in the main file. Every other setting belongs to the main
 /// file.
 fn check_included(file: &File, root: &Path) -> Result<(), ConfigError> {
     if let Ok(doc) = toml_edit::Document::parse(file.text.as_str()) {

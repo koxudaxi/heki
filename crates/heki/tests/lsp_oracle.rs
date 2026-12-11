@@ -5883,7 +5883,7 @@ fn steps_lambda_parameter_classes() -> Vec<Step> {
             "the other file declares no class: the pattern names none",
             vec![save("pkg/gate_states.py", "WITH_IMPORT = True\n")],
         )
-        .fails("`pkg.gate_states.*` of effect-boundaries `gate` names no class"),
+        .fails("`lambda-parameters` class `pkg.gate_states.*` for parameter `when` of `pkg.pass_spec.PassSpec` names no class in `pkg.passes`"),
         Step::new(
             "the class comes back: the checks pass again",
             vec![save("pkg/gate_states.py", &gate_states(""))],
