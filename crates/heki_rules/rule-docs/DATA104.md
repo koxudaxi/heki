@@ -10,7 +10,9 @@ built, which is usually when its module is imported.
 The configuration is read along the model's bases: the class keywords and the `model_config` of
 each project class (a dict display or a `ConfigDict(...)` call), merged as pydantic merges it. A
 class's own setting decides, else its direct bases' merged configurations in the order the class
-statement names them, a later base overriding an earlier one. A model whose configuration
+statement names them, a later base overriding an earlier one. A base that is no pydantic model
+(a mixin) gives the `model_config` of the first class along its own MRO that binds one, as an
+attribute lookup does, and its bases are not merged. A model whose configuration
 chooses `"python-re"` is not checked here.
 
 This rule is opt-in: select it by its code.

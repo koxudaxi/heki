@@ -7642,13 +7642,18 @@ impl ProjectDecls {
             if is_model_base(c) {
                 return Visit::Prune;
             }
+            // Pydantic reads a plain base's configuration as the attribute `model_config`: the
+            // first class along the base's own MRO that binds it, bases not merged.
+            if id != 0 && !self.mro(c).iter().any(|m| is_model_base(m)) {
+                return self.plain_base_setting(c, &pick);
+            }
             self.read(|k| k.note(KeyKind::ClassFact, c));
-            match self.class(c).map(&pick) {
-                Some(ModelSetting::Unset) => Visit::Expand,
-                Some(ModelSetting::Literal(v)) => Visit::Stop(MergedSetting::Set(Some(v))),
-                Some(ModelSetting::Open) => Visit::Stop(MergedSetting::Open),
-                None if c.starts_with("builtins.") || heki_env::is_stdlib_module(c) => Visit::Prune,
-                None => Visit::Stop(MergedSetting::Open),
+            // Every other base outside the project is plain (above), so a class without a
+            // declaration here is the one being built or a model of the project.
+            match self.class(c).map_or(&ModelSetting::Open, &pick) {
+                ModelSetting::Unset => Visit::Expand,
+                ModelSetting::Literal(v) => Visit::Stop(MergedSetting::Set(Some(v))),
+                ModelSetting::Open => Visit::Stop(MergedSetting::Open),
             }
         };
         // Unmetered: the walk ends, visiting each base once.
@@ -7661,6 +7666,40 @@ impl ProjectDecls {
             _ if !self.mro(class).iter().any(|c| is_model_base(c)) => MergedSetting::NotAModel,
             merged => merged,
         }
+    }
+
+    /// What a base that is no pydantic model gives a model's configuration: the key from the
+    /// first class along the base's MRO whose body binds `model_config`, whatever the bases of
+    /// that class bind. A library class ahead of it may bind it to anything.
+    fn plain_base_setting<'a>(
+        &'a self,
+        base: &str,
+        pick: &impl Fn(&ClassDecl) -> &ModelSetting,
+    ) -> Visit<MergedSetting<'a>> {
+        for m in self.mro(base).iter() {
+            self.read(|k| k.note(KeyKind::ClassFact, m));
+            let Some(decl) = self.class(m) else {
+                if m.starts_with("builtins.") || heki_env::is_stdlib_module(m) {
+                    continue;
+                }
+                return Visit::Stop(MergedSetting::Open);
+            };
+            // Only a binding of the class's own namespace (`ClassDecl::body_attrs`): neither an
+            // annotation without a value nor a store on `self` gives the class the attribute.
+            if decl
+                .body_attrs
+                .binary_search_by(|a| (**a).cmp("model_config"))
+                .is_err()
+            {
+                continue;
+            }
+            return match pick(decl) {
+                ModelSetting::Unset => Visit::Prune,
+                ModelSetting::Literal(v) => Visit::Stop(MergedSetting::Set(Some(v))),
+                ModelSetting::Open => Visit::Stop(MergedSetting::Open),
+            };
+        }
+        Visit::Prune
     }
 
     pub fn is_project_class(&self, fqn: &str) -> bool {
