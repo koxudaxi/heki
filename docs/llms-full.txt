@@ -7182,7 +7182,7 @@ Contract names are written in one dotted notation, read as Python reads a dotted
 `pkg.*` names a package with everything below it. An effect boundary lists what it forbids in
 `forbid-writes`, `forbid-reads` and `forbid-calls`, with the exceptions beside them. The forms
 with a module part (`pkg.mod:name`) and the keys that a project test checks better are removed,
-and a configuration that still writes one fails every command with exit code 2.
+and a configuration that still writes one fails every command that reads it with exit code 2.
 
 ## Steps
 
@@ -7202,8 +7202,9 @@ and a configuration that still writes one fails every command with exit code 2.
 
 The help of each error writes the old forms with the names below, `module` for a module, `pkg`
 for a package, `name` for a name in it, `F` for a callable and `param` for its parameter. The
-lists of code are `scopes`, `allowed-writers`, `allowed-readers`, `allowed-callers`, the
-`forbidden-*` lists, `exempt-writers`, `allowed-callees`, and the `scopes` of an
+lists of code are `scopes`, `allowed-writers`, `allowed-readers`, `allowed-callers`,
+`forbidden-writers`, `forbidden-readers`, `forbidden-callers`, `exempt-writers`,
+`allowed-callees`, and the `scopes` of an
 [inline-suppression allow table](https://heki.koxudaxi.dev/configuration/#denying-inline-suppressions). A key of
 a [defaults table](https://heki.koxudaxi.dev/contracts/advanced/#defaults-for-the-tables-of-a-kind) gives the same error as in a
 contract table.
@@ -7216,26 +7217,34 @@ contract table.
 | `module:*` | another key, such as `targets`, `call-owners.targets`, `forbid-reads`, `allowed-protocols`, `producers`, `invalidators` and `forbidden-imports` | `module.*` |
 | `pkg.*:*` | a key naming code, classes or modules, such as `scopes`, `allowed-writers`, `call-owners.targets`, `forbid-calls` and `forbidden-imports` | `pkg.*` |
 | `pkg.*:name` | a key naming code, classes or modules, such as `scopes`, `allowed-writers`, `call-owners.targets` and `forbid-calls` | `pkg.name` and `pkg.*.name` |
-| `name{,.*}`, `module:name{,.*}` | every key, such as `targets`, `scopes` and `allowed-writers` | `name.*`, `module.name.*` |
-| `module:[!<]*`, `pkg.*:[!<]*` | a key that takes [function tables](https://heki.koxudaxi.dev/contracts/advanced/#function-tables), such as `scopes`, `allowed-writers`, `exempt-writers` and `invalidators` | `{ modules = ["module"], exclude = ["module.<module>"] }`, `{ modules = ["pkg.*"], exclude = ["<module>"] }` |
+| `name{,.*}` | every key, such as `targets`, `scopes` and `allowed-writers` | `name.*` |
+| `module:name{,.*}` | every key, such as `targets`, `scopes` and `allowed-writers` | `module.name.*` |
+| `module:[!<]*` | a key that takes [function tables](https://heki.koxudaxi.dev/contracts/advanced/#function-tables), such as `scopes`, `allowed-writers`, `exempt-writers` and `invalidators` | `{ modules = ["module"], exclude = ["module.<module>"] }` |
+| `pkg.*:[!<]*` | a key that takes function tables, such as `scopes`, `allowed-writers`, `exempt-writers` and `invalidators` | `{ modules = ["pkg.*"], exclude = ["<module>"] }` |
 | `module:F(param)`, `module:F(param)<lambda>`, `module:F(param, KEY="GLOB")` | `scopes` | `{ passed-to = "module.F", parameter = "param" }`, a [passed-to table](https://heki.koxudaxi.dev/contracts/effects/#functions-and-lambdas-a-call-passes) that names the callable where it is defined. It selects the functions and lambdas its calls pass in every module, with no argument filter. |
 | `module:<lambda>`, `module:VALUE:<lambda>` | `scopes` | a passed-to table for the call the lambdas are passed to, `{ passed-to = "module.F", parameter = "param" }` |
 | `F(key="v")`, `*(stacklevel>2)`, `<any>.split("#")` | `call-owners.targets`, `forbid-calls` | the callee without its arguments, and a [project test](https://heki.koxudaxi.dev/contracts/project-checks/#a-test-over-the-records) that checks the arguments with `ast` at the calls `heki inspect --project` lists (`calls`), or over every call for `*(...)` and `<any>` |
 | `write-targets`, `write-universe` | `effect-boundaries` | `forbid-writes`, with the exceptions in `allow-writes` |
 | `read-targets`, `read-universe` | `effect-boundaries` | `forbid-reads`, with the exceptions in `allow-reads` |
 | `call-targets` | `effect-boundaries` | `forbid-calls` |
-| `writes-targets`, `reads-targets`, `calls` | `forbid` | nothing, as `forbid-writes`, `forbid-reads` and `forbid-calls` forbid what they list by themselves |
+| `writes-targets` | `forbid` | nothing, as `forbid-writes` forbids what it lists by itself |
+| `reads-targets` | `forbid` | nothing, as `forbid-reads` forbids what it lists by itself |
+| `calls` | `forbid` | nothing, as `forbid-calls` forbids what it lists by itself |
 | `import-probes` | `effect-boundaries` | `"import-probes"` in `forbid` for `"report"`, and nothing for `"allow"`, the default |
 | `exempt-methods` | `write-owners`, `read-owners`, `call-owners` | the methods in `allowed-writers`, `allowed-readers` or `allowed-callers`, by name as a function table (`{ methods = "__deepcopy__" }`) |
 | `protocol-subclasses` | `write-owners`, `read-owners`, `call-owners` | nothing, as an `allowed-protocols` entry takes in the subclasses of the protocols it matches. A selector table leaves classes out with `exclude` (`{ names = ["*Host"], exclude = ["pkg.Impl"] }`). |
 | `allowed-writers-marked-by` | `write-owners` | a [project test](https://heki.koxudaxi.dev/contracts/migrating/#checks-that-move-to-a-project-test) that reads the configuration and checks what `allowed-writers` names |
 | `allowed-writers-decorated-by` | `write-owners` | a [project test](https://heki.koxudaxi.dev/contracts/migrating/#checks-that-move-to-a-project-test) that reads the configuration and the code with `ast` and checks the decorators of the functions `allowed-writers` names |
 | `forbid-cached-property-on` | `write-owners` | a [project test](https://heki.koxudaxi.dev/contracts/migrating/#checks-that-move-to-a-project-test) that finds no `functools.cached_property` in `vars(cls)` of the classes and of their subclasses (`cls.__subclasses__()`) |
-| `unlisted-attributes`, `universe`, `unlisted-dict-keys` | `write-owners` | a [project test](https://heki.koxudaxi.dev/contracts/project-checks/#a-test-over-the-records) over the writes `heki inspect --project` lists (`writes.attrs`), which checks the attributes and the `__dict__` keys the code writes |
+| `unlisted-attributes`, `universe` | `write-owners` | a [project test](https://heki.koxudaxi.dev/contracts/project-checks/#a-test-over-the-records) over the writes `heki inspect --project` lists (`writes.attrs`), which checks the attributes the code writes |
+| `unlisted-dict-keys` | `write-owners` | a [project test](https://heki.koxudaxi.dev/contracts/project-checks/#a-test-over-the-records) over the writes `heki inspect --project` lists (`writes.attrs`), which checks the `__dict__` keys the code writes |
 | `path-boundaries`, `path-boundaries-defaults` | `[tool.heki]` | a [project test](https://heki.koxudaxi.dev/contracts/project-checks/) or a fixture that keeps the tests off the files below a directory |
 | `EFF202`, `path-boundary-violation` | `lint.select`, `lint.extend-select`, `lint.ignore`, `lint.per-file-ignores` | the same project test or fixture, as the rule `EFF202` is gone with its contract |
 
 <!-- The rows of exempt-decorators, allowance-reasons, include-overrides, source, entry-sources, [sources], where, { field = ... }, { attr = ... }, the ignored-imports pair "a -> b" and lint.inherited-contract-entries go above this line. -->
+
+A lambda that no call receives is a scope nested in the code that holds it. The name of that
+code covers it, and `module.<module>.<locals>.<lambda>` names the lambdas of the body of a module.
 
 Two colon forms stay. `pkg.*:NAME` in a key that names attributes (`targets`, `forbid-writes`,
 `forbid-reads`) names `NAME` in the namespace of each module the glob names, and `module:[!<]*`

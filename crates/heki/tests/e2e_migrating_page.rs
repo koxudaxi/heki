@@ -1,8 +1,9 @@
 //! The table of removed forms and keys in `docs/contracts/migrating.md`, read against the real
 //! binary. Each form a row writes before, put in each place its `Where` cell names, fails
 //! `heki check` with exit code 2, and the help of the error names the code of the row's
-//! `Write now` cell: each place's help names a part of it, and together they name all of it. A
-//! help text that changes without the page fails here, at the line of its row.
+//! `Write now` cell: the help in each place names a part of it, and the helps of one form in all
+//! the places name all of it. A help text that changes without the page fails here, at the line
+//! of its row.
 
 mod common;
 
@@ -12,13 +13,12 @@ use common::{Project, repo_file};
 
 const PAGE: &str = "docs/contracts/migrating.md";
 
-/// The heading the table follows.
 const HEADING: &str = "## Removed forms and keys";
 
-/// A row of the table: its line in the page and the code of its cells.
+/// The code spans of a row's cells: every span of `Written before` is a form, and every span
+/// of `Where` a place the form is written in.
 struct Row {
     line: usize,
-    /// The old forms, each written in each of `places`.
     written: Vec<String>,
     places: Vec<String>,
     now: Vec<String>,
@@ -234,7 +234,16 @@ fn each_removed_form_has_the_help_its_row_shows() {
     let mut failures = Vec::new();
     for row in &rows {
         let at = format!("{PAGE}:{}", row.line);
-        if row.written.is_empty() || row.places.is_empty() {
+        let mut places = Vec::new();
+        for place in &row.places {
+            match configuration(place) {
+                Some((slot, config)) => places.push((place, slot, config)),
+                None => failures.push(format!(
+                    "{at}: no configuration writes a form in `{place}` (add it to `configuration`)"
+                )),
+            }
+        }
+        if row.written.is_empty() || places.is_empty() {
             failures.push(format!(
                 "{at}: the row names no old form or no place in code"
             ));
@@ -244,15 +253,9 @@ fn each_removed_form_has_the_help_its_row_shows() {
             .map(String::as_str)
             .filter(|c| !old.contains(c))
             .collect();
-        let mut named: BTreeSet<String> = BTreeSet::new();
-        for place in &row.places {
-            let Some((slot, config)) = configuration(place) else {
-                failures.push(format!(
-                    "{at}: no configuration writes a form in `{place}` (add it to `configuration`)"
-                ));
-                continue;
-            };
-            for form in &row.written {
+        for form in &row.written {
+            let mut named: BTreeSet<String> = BTreeSet::new();
+            for (place, slot, config) in &places {
                 let case = format!("{at}: `{form}` in `{place}`");
                 let config = config.replace('@', &slot.write(form));
                 p.write(
@@ -279,12 +282,12 @@ fn each_removed_form_has_the_help_its_row_shows() {
                     Err(why) => failures.push(format!("{case}: {why}\n{stderr}")),
                 }
             }
-        }
-        let unnamed: Vec<&&str> = now.iter().filter(|c| !named.contains(**c)).collect();
-        if !unnamed.is_empty() {
-            failures.push(format!(
-                "{at}: `Write now` names {unnamed:?}, which no help of the row names"
-            ));
+            let unnamed: Vec<&&str> = now.iter().filter(|c| !named.contains(**c)).collect();
+            if !unnamed.is_empty() {
+                failures.push(format!(
+                    "{at}: `Write now` names {unnamed:?}, which no help of `{form}` names"
+                ));
+            }
         }
     }
     assert!(failures.is_empty(), "{}", failures.join("\n\n"));
