@@ -6183,3 +6183,43 @@ fn a_write_on_what_new_allocates_is_one_of_the_class() {
         "`Plain.__new__` declares `pkg.model.Plain.mark` (in its own initializer), an attribute no target names, of a class in the universe of `codes`"
     );
 }
+
+/// A helper writing a `__dict__` key on an object of unknown class, handed a `Node` by a typed
+/// caller: `MUT201` judges the caller's write as an attribute written through the helper, which
+/// a `ClassVar` of the class leaves unreported, so `MUT205` keeps the helper's key write of
+/// `version`. A key the class does not declare (`stamp`) is `MUT201`'s report at the caller,
+/// and an attribute write of the `ClassVar` (`set_version`) is listed for both rules.
+#[test]
+fn a_helper_key_write_of_a_class_level_name_stays_unresolved() {
+    let p = Project::new("unlisted_key_class_level");
+    p.write(
+        "pyproject.toml",
+        "[project]\nname = \"t\"\n\n[tool.heki.lint]\nselect = [\"MUT201\", \"MUT205\"]\n\n\
+         [[tool.heki.write-owners]]\nname = \"nodes\"\ntargets = [\"pkg.model.Node.name\"]\n\
+         allowed-writers = [\"pkg.model.Node.*\"]\nunlisted-attributes = \"report\"\n\
+         unlisted-dict-keys = \"report\"\nunresolved = \"report\"\n",
+    )
+    .write("pkg/__init__.py", "")
+    .write(
+        "pkg/model.py",
+        "from typing import ClassVar\n\n\nclass Node:\n    version: ClassVar[int] = 0\n\n    \
+         def __init__(self) -> None:\n        self.name = \"\"\n",
+    )
+    .write(
+        "pkg/use.py",
+        "from pkg.model import Node\n\n\ndef bump(obj) -> None:\n    obj.__dict__[\"version\"] = 1\n\n\n\
+         def bump_node(node: Node) -> None:\n    bump(node)\n\n\n\
+         def stamp(obj) -> None:\n    obj.__dict__[\"stamp\"] = 1\n\n\n\
+         def stamp_node(node: Node) -> None:\n    stamp(node)\n\n\n\
+         def set_version(obj) -> None:\n    obj.version = 2\n\n\n\
+         def set_node(node: Node) -> None:\n    set_version(node)\n",
+    );
+    let u = "pkg/use.py";
+    assert_eq!(
+        found(&diagnostics(&p, &[])),
+        vec![
+            d(u, 5, "MUT205", "bump", "version"),
+            d(u, 17, "MUT201", "stamp_node", "Node.stamp"),
+        ]
+    );
+}

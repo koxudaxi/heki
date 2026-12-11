@@ -190,6 +190,11 @@ pub(crate) struct ConfigContracts {
     judges_handed_objects: bool,
     /// [`Contracts::passed_scopes`].
     passed_scopes: Vec<(PassedTo, Vec<String>)>,
+    /// The summaries keep every access a contract could name, as if one named it: the
+    /// attribute reads, calls, and writes on objects of unknown class, the reads and writes of
+    /// module names, the calls of library functions, and the facts an ownership contract turns
+    /// on (`heki inspect --project`, [`observing_contracts`]).
+    observes_every_access: bool,
 }
 
 /// What the contracts name outside the project ([`Contracts::external_call`],
@@ -516,6 +521,7 @@ impl ConfigContracts {
                         .map(move |to| (to.clone(), classes.clone()))
                 })
                 .collect(),
+            observes_every_access: false,
         })
     }
 }
@@ -706,7 +712,7 @@ impl Contracts for ConfigContracts {
     }
 
     fn unresolved_read(&self, attr: &str) -> bool {
-        self.unresolved_reads.iter().any(|p| p.matches(attr))
+        self.observes_every_access || self.unresolved_reads.iter().any(|p| p.matches(attr))
     }
 
     fn guarded_read(&self, name: &str) -> bool {
@@ -718,10 +724,13 @@ impl Contracts for ConfigContracts {
     }
 
     fn unresolved_call(&self, name: &str) -> bool {
-        self.unresolved_calls.iter().any(|p| p.matches(name))
+        self.observes_every_access || self.unresolved_calls.iter().any(|p| p.matches(name))
     }
 
     fn external_call(&self, symbol: &str) -> bool {
+        if self.observes_every_access {
+            return true;
+        }
         let names = |m: &Option<FunctionMatchers>| {
             m.as_ref()
                 .is_some_and(|m| !m.naming_external(symbol).is_empty())
@@ -763,12 +772,16 @@ impl Contracts for ConfigContracts {
     }
 
     fn names_namespaces(&self) -> bool {
-        !self.namespaces.is_empty()
+        self.observes_every_access
+            || !self.namespaces.is_empty()
             || !self.boundary_reads.is_empty()
             || !self.boundary_writes.is_empty()
     }
 
     fn names_namespace(&self, module: &str, name: &str) -> bool {
+        if self.observes_every_access {
+            return true;
+        }
         let fqn = format!("{module}.{name}");
         (self.namespaces.iter().chain(&self.boundary_reads))
             .chain(&self.boundary_writes)
@@ -776,6 +789,9 @@ impl Contracts for ConfigContracts {
     }
 
     fn names_own_global(&self, module: &str, name: &str) -> bool {
+        if self.observes_every_access {
+            return true;
+        }
         let fqn = format!("{module}.{name}");
         self.boundary_reads
             .iter()
@@ -900,6 +916,20 @@ pub fn summary_contracts(
         return Ok(None);
     }
     Ok(Some(Arc::new(contracts)))
+}
+
+/// The contracts of `config`, with summaries that keep every access a contract could name
+/// (`ConfigContracts::observes_every_access`): the facts `heki inspect --project` writes. The
+/// contracts' own judgments are those of `config`.
+pub(crate) fn observing_contracts(
+    config: &HekiConfig,
+    kb: &EffectiveEcosystemKb,
+) -> Result<Arc<dyn Contracts>, RuleConfigError> {
+    Ok(Arc::new(ConfigContracts {
+        ownership: true,
+        observes_every_access: true,
+        ..ConfigContracts::new(config, kb)?
+    }))
 }
 
 /// [`Contracts::ownership`] of `config`: an ownership contract is declared.

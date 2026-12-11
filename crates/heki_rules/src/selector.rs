@@ -9,11 +9,12 @@ use crate::mut_rules::{
     class_set, parse_targets, with_subclasses, written_name,
 };
 use crate::unmatched::NearestBudget;
-use crate::{CheckContext, DottedPattern, NamePart, RuleConfigError, module_of};
+use crate::{CheckContext, DottedPattern, NamePart, RuleConfigError, module_of, suffix_names};
 use heki_effect::resolver::ClassDecl;
 use heki_effect::resolver::{RowFields, RowValue};
 use heki_effect::{Asker, ContractClass, FuncKey, ProjectDecls};
 use heki_env::{AttributeTable, ClassEntry, ClassTable, FunctionEntry, FunctionTable, SourceTable};
+use heki_ir::walk::Budget;
 use heki_semantic::mangling;
 use rustc_hash::{FxHashMap, FxHashSet};
 use std::borrow::Cow;
@@ -820,8 +821,48 @@ struct SourceMethods {
 /// `classes` (or any class) holds the method.
 #[derive(Debug, PartialEq)]
 struct NamedMethods {
-    by_name: FxHashMap<String, Vec<usize>>,
-    classes: Vec<(String, ClassTest)>,
+    by_name: FxHashMap<String, MethodRows>,
+    classes: Vec<(String, DottedPattern)>,
+}
+
+/// The owner of the steps testing classes against the class patterns of a source's rows
+/// ([`MethodRows`]): one per name looked up and per pattern tested.
+const ROW_CLASS_TESTS: &str = "heki_rules::selector::MethodRows";
+
+/// The classes of the rows naming one method, as positions in [`NamedMethods::classes`].
+#[derive(Debug, Default, PartialEq)]
+struct MethodRows {
+    /// The class of each row, in order.
+    at: Vec<usize>,
+    /// The classes of `at` that are one literal name ([`DottedPattern::literal_name`]): a class
+    /// is looked up by the names it answers to ([`suffix_names`]), not tested against each.
+    names: FxHashSet<String>,
+    /// The other classes of `at`, in order.
+    patterns: Vec<usize>,
+}
+
+impl MethodRows {
+    fn push(&mut self, at: usize, pattern: &DottedPattern) {
+        self.at.push(at);
+        match pattern.literal_name() {
+            Some(name) => _ = self.names.insert(name.to_owned()),
+            None => self.patterns.push(at),
+        }
+    }
+
+    /// Whether the class of a row names the project class `fqn` or one of its bases.
+    fn row_names_class(
+        &self,
+        classes: &[(String, DottedPattern)],
+        project: &ProjectDecls,
+        fqn: &str,
+    ) -> bool {
+        let lineage = lineage_classes(project, fqn);
+        let steps = Budget::unmetered(ROW_CLASS_TESTS);
+        let answers = |name: &String| steps.take(1) && self.names.contains(name);
+        (!self.names.is_empty() && lineage_names(&lineage).iter().any(answers))
+            || (self.patterns.iter()).any(|&i| steps.take(1) && named_in(&classes[i].1, &lineage))
+    }
 }
 
 impl SourceMethods {
@@ -864,10 +905,9 @@ impl SourceMethods {
                 let at = self.table.classes_field().map(|field| {
                     let class = text(field);
                     *class_at.entry(class.clone()).or_insert_with(|| {
-                        let test =
-                            ClassTest::new(&ClassEntry::Pattern(class.clone()), self.context);
-                        test.ok().map(|test| {
-                            out.classes.push((class, test));
+                        let pattern = DottedPattern::new(&class, self.context);
+                        pattern.ok().map(|pattern| {
+                            out.classes.push((class, pattern));
                             out.classes.len() - 1
                         })
                     })
@@ -876,7 +916,10 @@ impl SourceMethods {
                 if at == Some(None) {
                     continue;
                 }
-                out.by_name.entry(method).or_default().extend(at.flatten());
+                let rows = out.by_name.entry(method).or_default();
+                if let Some(at) = at.flatten() {
+                    rows.push(at, &out.classes[at].1);
+                }
             }
             out
         }
@@ -921,6 +964,25 @@ fn lineage_of(project: &ProjectDecls, fqn: &str) -> Vec<String> {
         .collect()
 }
 
+/// [`lineage_of`], as class patterns match them.
+fn lineage_classes(project: &ProjectDecls, fqn: &str) -> Vec<ContractClass> {
+    (lineage_of(project, fqn).into_iter())
+        .map(|c| ContractClass::with_qualname(project, c))
+        .collect()
+}
+
+/// Whether `pattern` names a class of `lineage` ([`lineage_classes`]).
+fn named_in(pattern: &DottedPattern, lineage: &[ContractClass]) -> bool {
+    lineage.iter().any(|c| pattern.matches_class(c))
+}
+
+/// The names the classes of `lineage` answer to ([`suffix_names`]).
+fn lineage_names(lineage: &[ContractClass]) -> FxHashSet<String> {
+    (lineage.iter())
+        .flat_map(|c| suffix_names(&c.fqn, c.qualname.as_deref().unwrap_or(&c.fqn)))
+        .collect()
+}
+
 impl ClassTest {
     fn new(entry: &ClassEntry, context: &'static str) -> Result<Self, RuleConfigError> {
         Ok(match entry {
@@ -939,12 +1001,12 @@ impl ClassTest {
 
     /// Whether the entry selects the project class `fqn`: it or one of its bases is named.
     fn holds(&self, project: &ProjectDecls, fqn: &str) -> bool {
-        let lineage = lineage_of(project, fqn);
         match self {
-            Self::Pattern(pattern) => (lineage.iter())
-                .any(|c| pattern.matches_class(&ContractClass::with_qualname(project, c.clone()))),
+            Self::Pattern(pattern) => named_in(pattern, &lineage_classes(project, fqn)),
             Self::Table(keys) => {
-                lineage.iter().any(|c| keys.describes(project, c))
+                lineage_of(project, fqn)
+                    .iter()
+                    .any(|c| keys.describes(project, c))
                     && !keys.exclude.iter().any(|e| e.holds(project, fqn))
             }
         }
@@ -1100,11 +1162,9 @@ impl FunctionKeys {
             let by_rows = source.table.classes_field().is_some();
             let test = move |p: &ProjectDecls, k: &FuncKey| {
                 let named = source.named(p);
-                let at = named.by_name.get(&*mangling::member_name(&k.qualname));
+                let rows = named.by_name.get(&*mangling::member_name(&k.qualname));
                 owner_class(p, k).is_some_and(|c| {
-                    at.is_some_and(|at| {
-                        !by_rows || at.iter().any(|&i| named.classes[i].1.holds(p, &c))
-                    })
+                    rows.is_some_and(|rows| !by_rows || rows.row_names_class(&named.classes, p, &c))
                 })
             };
             out.push(("source", source.name().to_owned(), Box::new(test)));
@@ -1132,15 +1192,34 @@ impl FunctionKeys {
         let named = source.named(project);
         let by_rows = source.table.classes_field().is_some();
         let mut out: Vec<String> = Vec::new();
-        for (method, at) in &named.by_name {
+        for (method, rows) in &named.by_name {
             let held = holders.get(method.as_str());
             if !by_rows {
                 out.extend(held.is_none().then(|| method.clone()));
                 continue;
             }
-            for &i in at {
-                let (class, test) = &named.classes[i];
-                if !held.is_some_and(|held| held.iter().any(|c| test.holds(project, c))) {
+            let held: Vec<&String> = held.into_iter().flatten().collect();
+            let steps = Budget::unmetered(ROW_CLASS_TESTS);
+            // The names the held classes and their bases answer to, read once a row is a name.
+            let mut answered: Option<FxHashSet<String>> = None;
+            for &i in &rows.at {
+                let (class, pattern) = &named.classes[i];
+                let found = match pattern.literal_name() {
+                    Some(name) => answered
+                        .get_or_insert_with(|| {
+                            (held.iter())
+                                .flat_map(|c| {
+                                    steps.take(1);
+                                    lineage_names(&lineage_classes(project, c))
+                                })
+                                .collect()
+                        })
+                        .contains(name),
+                    None => (held.iter())
+                        .any(|c| steps.take(1) && named_in(pattern, &lineage_classes(project, c))),
+                };
+                steps.take(1);
+                if !found {
                     out.push(format!("{class}.{method}"));
                 }
             }

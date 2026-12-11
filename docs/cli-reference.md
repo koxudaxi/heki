@@ -199,10 +199,10 @@ Options:
           - baseline-6:          A Ratchet baseline file, version 6 (version 5 that names the heki release that wrote it)
           - baseline-7:          A Ratchet baseline file, version 7 (version 6 that names the contracts of entries)
           - baseline-upgrade-1:  The output of `heki baseline upgrade --output-format json`
-          - baseline-summary-1:  The output of `heki baseline summary --output-format json`
+          - baseline-summary-2:  The output of `heki baseline summary --output-format json`
           - inspect-1:           The output of `heki inspect --output-format json`
           - inspect-imports-1:   The output of `heki inspect --imports --output-format json`
-          - rule-2:              The output of `heki rule --output-format json`
+          - rule-3:              The output of `heki rule --output-format json`
           - assumptions-1:       The output of `heki assumptions --json`
           - error-1:             What a failed command writes to stdout with `--output-format json`
           - config-1:            The configuration, `heki.toml` or `[tool.heki]`: its keys, and the default of each key that has a fixed one
@@ -301,6 +301,9 @@ Arguments:
 Options:
       --all
           
+
+      --removed
+          List the rule codes heki no longer has, with their old names and the rule that has their reports now, so that old suppression comments and selections can be mapped
 
       --output-format <OUTPUT_FORMAT>
           `text`, or `json` with each rule's metadata and documentation
@@ -454,23 +457,26 @@ Output for programs:
 ```text
 Experimental: what heki knows about one function (its effects, what it changes, keeps, and returns, whether it is pure, the functions it calls, its callers, reports, and contracts)
 
-Usage: heki inspect [OPTIONS] <SYMBOL> [PATHS]...
+Usage: heki inspect [OPTIONS] [SYMBOL] [PATHS]...
 
 Arguments:
-  <SYMBOL>
-          A dotted name (`pkg.mod.Class.method`, a dotted suffix such as `Class.method`, or a glob), `module:Class.method`, `path.py:LINE`, or `path.py::NAME`. `-` reads such symbols from standard input, one per line, and reports on every function they name, a glob on each function it matches, from one analysis: a JSON array, or one text section per function
+  [SYMBOL]
+          A dotted name (`pkg.mod.Class.method`, a dotted suffix such as `Class.method`, or a glob), `module:Class.method`, `path.py:LINE`, or `path.py::NAME`. `-` reads such symbols from standard input, one per line, and reports on every function they name, a glob on each function it matches, from one analysis: a JSON array, or one text section per function. With `--project` there is no symbol: every argument is a path
 
   [PATHS]...
-          The project to analyze, as for `heki check`
-          
-          [default: .]
+          The project to analyze, as for `heki check` (default: `.`)
 
 Options:
       --output-format <OUTPUT_FORMAT>
-          `text`, or `json`
+          `text` (the default), or `json`. `--project` writes JSON Lines only
           
-          [default: text]
           [possible values: text, json]
+
+      --project
+          Preview: write the facts of every function, method, lambda, and module body of the project as JSON Lines, one record per scope, file by file: its reads of class attributes and module names, its writes with the calls that reach them, its calls (library functions included), and its accesses on objects of unknown class
+
+      --output <FILE>
+          With `--project`, write the records to this file instead of standard output
 
       --callers
           List the callers transitively, and the reports above the function
@@ -824,7 +830,7 @@ Arguments:
 
 Options:
       --config <CONFIG>                Explicit configuration file whose `baseline` names the file: a `pyproject.toml` (its `[tool.heki]` table) or a file with the keys at its top level, like `heki.toml`
-      --output-format <OUTPUT_FORMAT>  `text`, a table of the rules and one of the contracts, or `json`, one object (schema `baseline-summary-1`) [default: text] [possible values: text, json]
+      --output-format <OUTPUT_FORMAT>  `text`, a table of the rules and one of the contracts, or `json`, one object (schema `baseline-summary-2`) [default: text] [possible values: text, json]
       --color <WHEN>                   When to color the text output, as `heki check --color` decides it: `auto` colors it on a terminal unless `NO_COLOR` is set (`FORCE_COLOR` or `CLICOLOR_FORCE` color it anywhere), `always`, or `never`. JSON output is never colored [default: auto] [possible values: auto, always, never]
   -h, --help                           Print help
 ```

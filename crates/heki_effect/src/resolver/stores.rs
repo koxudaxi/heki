@@ -812,6 +812,8 @@ struct ForeignStore {
     deleted: bool,
     /// A store gets past the instance's `__setattr__` ([`StoredElsewhere::past_guard`]).
     past_guard: bool,
+    /// A store copies the name from another instance of the class ([`StoredElsewhere::copied`]).
+    copied: bool,
 }
 
 impl ForeignStore {
@@ -834,16 +836,16 @@ impl Foreign {
     fn into_decl(self) -> Option<StoresElsewhere> {
         let stored = |s: ForeignStore| {
             let ty = s.stored.elsewhere();
-            (ty.is_some() || s.in_place || s.changed.is_some() || s.none || s.deleted).then_some(
-                StoredElsewhere {
-                    ty,
-                    in_place: s.in_place,
-                    changed: s.changed,
-                    none: s.none,
-                    deleted: s.deleted,
-                    past_guard: s.past_guard,
-                },
-            )
+            let binds = ty.is_some() || s.in_place || s.none || s.copied;
+            (binds || s.changed.is_some() || s.deleted).then_some(StoredElsewhere {
+                ty,
+                in_place: s.in_place,
+                changed: s.changed,
+                none: s.none,
+                deleted: s.deleted,
+                past_guard: s.past_guard,
+                copied: s.copied,
+            })
         };
         let out = StoresElsewhere {
             globals: self
@@ -3918,11 +3920,46 @@ impl<'c, 'f> Classifier<'c, 'f> {
     /// A store of `value` in the attribute `attr` of what `obj` holds.
     fn named(&self, out: &mut Sink<'_>, obj: VarId, attr: &str, value: VarId, guarded: Guard) {
         let global = self.global_value(attr, value, self.unfixed.dynamic);
+        let copy = self.copies_own(obj, attr, value);
         let stored = StoredValue {
-            ty: self.types.stored(value),
+            ty: if copy { None } else { self.types.stored(value) },
             may_be_none: self.may_be_none(value),
+            copy,
         };
         self.store_through(out, obj, attr, stored, global, guarded);
+    }
+
+    /// Whether `value` reads `attr` on a receiver of the one class `obj` holds
+    /// (`second.client = first.client`): the copy binds a value of a type the stores of the
+    /// class give, so it widens nothing, as a set joined with itself is itself. Only for a
+    /// class with no project subclass, a name no project property has, and no read through
+    /// `super()`: through a receiver of a base the value may be what a sibling class stores, a
+    /// getter computes its value, and `super()` reads what the bases bind.
+    fn copies_own(&self, obj: VarId, attr: &str, value: VarId) -> bool {
+        let shape = &self.s.shape;
+        let Some(InstKind::AttrLoad {
+            obj: from,
+            attr: read,
+            ..
+        }) = shape.inst(shape.copy_root(value)).map(|i| &i.kind)
+        else {
+            return false;
+        };
+        let class = |v: VarId| match self.holders(v).as_slice() {
+            [Holder::Own { class, .. }] => Some(format!("{}.{class}", self.cx.module_name())),
+            [Holder::Class(class)] => Some(class.clone()),
+            _ => None,
+        };
+        let project = self.cx.project;
+        // `super().client` looks the name up past the instance's class, not in the instance.
+        let past_own_class = matches!(self.types.ty(*from), Some(Ty::Super(_)));
+        read == attr
+            && !past_own_class
+            && class(obj).is_some_and(|c| {
+                class(*from).is_some_and(|f| f == c)
+                    && project.direct_subclasses(&c, Asker::Tests).is_empty()
+            })
+            && !project.names_property(attr)
     }
 
     /// Whether `value` may be `None`, which its type leaves out: the `None` constant reaches it
@@ -3985,9 +4022,10 @@ impl<'c, 'f> Classifier<'c, 'f> {
         let StoredValue {
             ty: value,
             may_be_none,
+            copy,
         } = value;
-        // A store of `None` itself binds no type.
-        let may_be_none = may_be_none || value.is_none();
+        // A store of `None` itself binds no type, and neither does a copy (`copy`).
+        let may_be_none = may_be_none || (value.is_none() && !copy);
         for holder in holders {
             match holder {
                 Holder::Own { class, own_self } => {
@@ -4024,6 +4062,7 @@ impl<'c, 'f> Classifier<'c, 'f> {
                     stored.stored.add(value);
                     stored.none |= may_be_none;
                     stored.past_guard |= guarded == Guard::Skipped;
+                    stored.copied |= copy;
                 }
                 Holder::AnyModule => {
                     out.foreign.any_module_globals.insert(attr.to_owned());
@@ -4391,6 +4430,9 @@ struct StoredValue<'t> {
     ty: Option<Option<&'t Ty>>,
     /// The value may be `None`, which `ty` leaves out ([`Classifier::may_be_none`]).
     may_be_none: bool,
+    /// The value is the attribute's own on another instance ([`Classifier::copies_own`]),
+    /// and `ty` is `None`.
+    copy: bool,
 }
 
 /// Most names [`exported_names`] reads from an `__all__`: each name a star import of the module
@@ -5536,7 +5578,8 @@ impl Elsewhere {
 impl StoredElsewhere {
     /// Whether every store binds `None` or deletes the name, which adds nothing to its type.
     fn binds_no_value(&self) -> bool {
-        (self.none || self.deleted) && self.ty.is_none() && !self.in_place && self.changed.is_none()
+        let binds = self.ty.is_some() || self.in_place || self.copied;
+        (self.none || self.deleted) && !binds && self.changed.is_none()
     }
 
     /// Join what another module's stores bind.
@@ -5545,6 +5588,7 @@ impl StoredElsewhere {
         self.none |= other.none;
         self.deleted |= other.deleted;
         self.past_guard |= other.past_guard;
+        self.copied |= other.copied;
         if let Some(added) = &other.changed {
             join_added(&mut self.changed, added);
         }

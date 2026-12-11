@@ -169,6 +169,22 @@ pub struct TypedFieldWrite {
     pub obj_params: u64,
 }
 
+impl TypedFieldWrite {
+    /// The write as `caller` (summarized by `caller_summary`) keeps it through the call `bc`:
+    /// the objects written, as the caller's parameters, and whether the object is one under
+    /// construction there (an initializer handing its own `self` to a helper).
+    pub fn in_caller(
+        &self,
+        caller: &FuncKey,
+        caller_summary: &EffectSummary,
+        bc: &BoundCallee,
+    ) -> (u64, bool) {
+        let obj_params = callgraph::bound_params(self.obj_params, bc);
+        let fresh = self.fresh || initializes_own_self(caller, caller_summary, obj_params);
+        (obj_params, fresh)
+    }
+}
+
 /// The objects (`obj_params`) [`EffectSummary::typed_field_writes`] keeps apart for one write
 /// (field, kind, and freshness). A call can hand a helper a choice of its parameters (`h(p0 if
 /// flag else p1)`), so each level of a chain of helpers calling the one below twice could double
@@ -761,6 +777,15 @@ pub struct TypedFieldWriteSite {
     /// hit, which the callee's own site leaves to its callers.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub passed: bool,
+}
+
+impl TypedFieldWriteSite {
+    /// Whether the write's fact is fresh: the object is built here, or `initializes` (the
+    /// site's function is an initializer, [`initializes_own_self`]) and the object may be its
+    /// own `self`.
+    pub fn fresh_in(&self, initializes: bool) -> bool {
+        self.fresh || initializes && self.obj_params & 1 != 0
+    }
 }
 
 /// Where the key of an item write comes from when [`TypedFieldWriteSite::key`] holds no
@@ -1616,6 +1641,12 @@ pub struct EffectSummary {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub iterations: Option<Box<IterationFacts>>,
     pub invalidates_cached: BTreeSet<String>,
+    /// The drops of what a cache or a lazy initialization may keep that the function makes, in
+    /// its body and through the project functions its calls run ([`CallDrop`]; read through
+    /// [`Self::drops`]). A caller's call of another function does not run once per call of the
+    /// caller by what the caller's other calls drop.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub drops: Option<Box<Vec<CallDrop>>>,
     /// What `MUT101`'s exact claim reads of the function ([`KeptFacts`]), boxed as it is
     /// computed only while an enabled rule reads it ([`OptInFacts::kept_values`]; `MUT101`).
     /// `None` when every fact is empty, so that two summaries of the same facts are equal.
@@ -2021,11 +2052,16 @@ pub struct InputGuard {
     pub holds: bool,
 }
 
-/// The guards common to every occurrence of one execution effect in a function.
+/// The guards of the occurrences of one execution effect in a function.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct EffectGuards {
     /// Tests of the function's inputs that every occurrence needs.
     pub inputs: BTreeSet<InputGuard>,
+    /// Where occurrences need different tests of the function's inputs, the tests of each (each
+    /// among them those of `inputs`): the effect runs only where the tests of one hold. Empty
+    /// for one occurrence and past the bounds of [`MayGiven`], where `inputs` alone stands.
+    #[serde(default, skip_serializing_if = "MayGiven::never")]
+    pub paths: MayGiven,
     /// Lazy initialization: every occurrence runs only while an attribute of an object (or a
     /// module global) is unset, and the function then sets it, or in a
     /// `functools.cached_property` getter, so it runs at most once per object. The objects come
@@ -2059,7 +2095,8 @@ pub enum KeptSlot {
         attr: String,
         container: bool,
     },
-    /// A module global set once, or a container held there whose items are kept.
+    /// A module global set once, or a container held there whose items are kept, by its fully
+    /// qualified name: a global of another module with the same name is another one.
     Global { name: String, container: bool },
     /// The results a `functools` cache keeps for the function of this fully qualified name.
     Cache { function: String },
@@ -2085,13 +2122,33 @@ pub enum DroppedSlot {
     /// An attribute of an object. The call's arguments that may be that object have this
     /// drop's bit in [`ArgBinding::holds_dropped`].
     Attr(String),
-    /// A module global, or an attribute of an object a module global holds (it may be a module).
+    /// A module global, or an attribute of an object a module global holds (it may be a module),
+    /// by its fully qualified name (`pkg.mod._session`, `pkg.mod.HOLDER._session`).
     Global(String),
     /// A container heki cannot tell apart from one whose items a memo keeps.
     Container,
     /// `f.cache_clear()`: the fully qualified name of the function `f` is, `None` when heki
     /// cannot tell which function it is.
     Cache(Option<String>),
+}
+
+/// A drop of what a cache or a lazy initialization of another function may keep, which the
+/// function makes itself or through the project functions its calls run
+/// ([`EffectSummary::drops`]): an attribute or a global set to `None` or deleted, a cache
+/// cleared (`f.cache_clear()`), or the container an attribute or a global holds emptied
+/// (`clear()`).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct CallDrop {
+    pub slot: DroppedSlot,
+    pub resets: bool,
+    /// For an attribute: the parameters (bit `i`) whose objects may hold it, none for an object
+    /// the function cannot name by a parameter.
+    #[serde(default, skip_serializing_if = "no_params")]
+    pub params: u64,
+    /// The call at this span is the only way the function makes it: a call there drops nothing
+    /// of its own callee's other calls ([`guards::through_call`]).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub only_via: Option<Span>,
 }
 
 /// The exact class of a value a function knows: a constant, a display or comprehension, or a
@@ -2289,6 +2346,11 @@ impl EffectSummary {
                 self.retains_given = None;
             }
         }
+    }
+
+    /// [`Self::drops`] (none when the function drops nothing).
+    pub fn drops(&self) -> &[CallDrop] {
+        self.drops.as_deref().map_or(&[], Vec::as_slice)
     }
 
     /// [`KeptFacts::must_read_self_attrs`] (none while the facts are not computed).
@@ -2733,7 +2795,7 @@ impl EffectSummary {
                 class_qualname: s.class_qualname.clone(),
                 attr: s.attr.clone(),
                 kind: s.kind,
-                fresh: s.fresh || initializes && s.obj_params & 1 != 0,
+                fresh: s.fresh_in(initializes),
                 obj_params: s.obj_params,
             };
             self.typed_field_writes.insert(fact);
@@ -4867,6 +4929,9 @@ impl ProjectIndex {
                 }
             }
             CallTarget::Project(callees) => {
+                let caller_drops = self
+                    .summary(&site.caller)
+                    .map_or(&[][..], EffectSummary::drops);
                 for bc in callees {
                     // Facts handed to whoever iterates the caller's result do not run here.
                     let Some((callee, d, facts)) = self.summary(&bc.callee).and_then(|callee| {
@@ -4898,6 +4963,7 @@ impl ProjectIndex {
                             facts.exec_guards.get(&e),
                             (self.handed_call(site)).map(|(by, call)| (&by.helper, &call.guards)),
                             &self.param_capacities,
+                            caller_drops,
                         ) else {
                             continue;
                         };

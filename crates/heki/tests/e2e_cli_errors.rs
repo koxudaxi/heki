@@ -1078,3 +1078,108 @@ fn version_prints_the_changelog_of_the_release() {
         out
     );
 }
+
+/// `heki rule --removed` lists every code heki no longer has, with its old name, what became of
+/// it and the rule that has its reports now, as a table and as JSON, and the JSON of the rule
+/// that has them lists them in `replaces`: a project maps old suppression comments and
+/// selections from it.
+#[test]
+fn the_removed_codes_are_listed_with_the_rule_that_has_their_reports() {
+    let p = project("removed_rules_listed", "");
+    let (code, text, _) = p.heki(&["rule", "--removed", "--color", "never"]);
+    assert_eq!(code, 0);
+    let lines: Vec<&str> = text.lines().map(str::trim_end).collect();
+    assert_eq!(lines.len(), 5, "{text}");
+    for (line, words) in lines.iter().zip([
+        &["Code", "Name", "Now", "What became of it"][..],
+        &["MUT109", "MUT208", "`MUT109` is now `MUT208`"],
+        &[
+            "EFF111",
+            "async-possibly-blocking-call",
+            "EFF101",
+            "heuristic tier of `EFF101`",
+        ],
+        &[
+            "EFF113",
+            "loop-possible-db-query",
+            "EFF103",
+            "heuristic tier of `EFF103`",
+        ],
+        &[
+            "IMP301",
+            "development-dependency-at-import-time",
+            "was removed: ty's",
+        ],
+    ]) {
+        for word in words {
+            assert!(line.contains(word), "{word}: {line}");
+        }
+    }
+
+    let (code, out, _) = p.heki(&["rule", "--removed", "--output-format", "json"]);
+    assert_eq!(code, 0);
+    let removed: Value = serde_json::from_str(&out).unwrap();
+    let row = |r: &Value| {
+        let s = |k: &str| r[k].as_str().map(str::to_owned);
+        (s("code"), s("name"), s("how"), s("now"))
+    };
+    let some = |s: &str| Some(s.to_owned());
+    let rows: Vec<_> = removed.as_array().unwrap().iter().map(row).collect();
+    let mut109 = (some("MUT109"), None, some("renamed"), some("MUT208"));
+    let eff111 = (
+        some("EFF111"),
+        some("async-possibly-blocking-call"),
+        some("folded"),
+        some("EFF101"),
+    );
+    let eff113 = (
+        some("EFF113"),
+        some("loop-possible-db-query"),
+        some("folded"),
+        some("EFF103"),
+    );
+    let imp301 = (
+        some("IMP301"),
+        some("development-dependency-at-import-time"),
+        some("removed"),
+        None,
+    );
+    assert_eq!(
+        rows,
+        [mut109.clone(), eff111.clone(), eff113.clone(), imp301]
+    );
+    let note = removed[0]["note"].as_str().unwrap();
+    assert_eq!(
+        note,
+        "`MUT109` is now `MUT208` (write-without-invalidation): write `MUT208`"
+    );
+
+    // The rule that has the reports of a removed code names it, and the others name none.
+    let (_, out, _) = p.heki(&["rule", "--all", "--output-format", "json"]);
+    let rules: Vec<Value> = serde_json::from_str(&out).unwrap();
+    let replaces = |code: &str| -> Vec<_> {
+        let rule = rules.iter().find(|r| r["code"] == code).unwrap();
+        rule["replaces"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(row)
+            .collect()
+    };
+    assert_eq!(replaces("MUT208"), [mut109]);
+    assert_eq!(replaces("EFF101"), [eff111]);
+    assert_eq!(replaces("EFF103"), [eff113]);
+    let others = (rules.iter())
+        .filter(|r| !["MUT208", "EFF101", "EFF103"].contains(&r["code"].as_str().unwrap()));
+    assert!(others.clone().count() > 50);
+    assert!(
+        others
+            .into_iter()
+            .all(|r| r["replaces"] == Value::Array(Vec::new()))
+    );
+
+    // `--removed` lists, it names no rule.
+    let (code, _, stderr) = p.heki(&["rule", "--removed", "--all"]);
+    assert_eq!(code, 2);
+    assert!(stderr.contains("cannot be used with"), "{stderr}");
+}

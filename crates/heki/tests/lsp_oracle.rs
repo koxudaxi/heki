@@ -248,12 +248,14 @@ const READER: &str =
     "from pkg.remote import Client\n\n\nasync def load(c: Client):\n    return c.data\n";
 
 // Guarded effects (`EFF102`): loops in other modules call a helper with a constant argument
-// and with its default; the helper gains the `if cache:` guard the constant switches off, its
-// default changes, and it loses the guard again. A connection class gains, then loses, a lazy
+// and with its default. The helper gains the `if cache:` guard the constant switches off, then a
+// second branch under a test the omitted argument switches off, its default changes, and it
+// loses the guard again. A connection class gains, then loses, a lazy
 // initialization that a loop calls on one object: of an attribute, of an item of a dict it
 // holds, and by a `functools` cache.
 const GUARD_NET: &str = "from urllib.request import urlopen\n\n\ndef fetch(url, cache=True):\n    return urlopen(url)\n";
 const GUARD_NET_GUARDED: &str = "from urllib.request import urlopen\n\n\ndef fetch(url, cache=True):\n    if cache:\n        return urlopen(url)\n    return None\n";
+const GUARD_NET_TWO_WAYS: &str = "from urllib.request import urlopen\n\n\ndef fetch(url, cache=True, mirror=None):\n    if cache:\n        return urlopen(url)\n    if mirror is not None:\n        return urlopen(mirror)\n    return None\n";
 const GUARD_USE: &str = "from pkg.guard_net import fetch\n\n\ndef sync(urls):\n    for u in urls:\n        fetch(u, cache=False)\n";
 const GUARD_DEFAULT_USE: &str =
     "from pkg.guard_net import fetch\n\n\ndef sync(urls):\n    for u in urls:\n        fetch(u)\n";
@@ -518,6 +520,12 @@ const ADJ_VIEW_INHERITING: &str =
 const ADJ_BASE: &str = "class AdjBase:\n    def __init__(self, d):\n        self._d = d\n";
 const ADJ_BASE_COPYING: &str =
     "class AdjBase:\n    def __init__(self, d):\n        self._d = dict(d)\n";
+// The base's `__init__` calls a method of a mixin in a fourth module after storing the object:
+// the object stays held while that method only reads, and not once it rebinds the attribute.
+const ADJ_BASE_CHECKING: &str = "from pkg.adj_helper import AdjHelper\n\n\nclass AdjBase(AdjHelper):\n    def __init__(self, d):\n        self._d = d\n        self._check()\n";
+const ADJ_HELPER: &str = "class AdjHelper:\n    def _check(self):\n        if not isinstance(self._d, dict):\n            raise TypeError(\"d\")\n";
+const ADJ_HELPER_REBINDING: &str =
+    "class AdjHelper:\n    def _check(self):\n        self._d = dict(self._d)\n";
 const ADJ_GRAPH: &str = "from functools import cached_property\n\nfrom pkg.adj_view import AdjView\n\n\nclass Graph:\n    def __init__(self):\n        self._adj = {}\n\n    @cached_property\n    def adj(self):\n        return AdjView(self._adj)\n\n    def add_node(self, n):\n        self._adj[n] = {}\n";
 const SHAPE: &str = "class Shape:\n    def area(self):\n        return 0\n";
 const SQUARE: &str = "import time\n\nfrom pkg.shape import Shape\n\n\nclass Square(Shape):\n    def side(self):\n        time.sleep(1)\n";
@@ -777,6 +785,16 @@ const STAMP: &str = "class Stamp:\n    def __init__(self, parts):\n        self.
 const STAMP_MIDDLE: &str = "from pkg.stamp import Stamp\n\n\nclass Middle(Stamp):\n    def _prepare(self, parts):\n        self._decode(parts)\n";
 const STAMP_MIDDLE_EQ: &str = "from pkg.stamp import Stamp\n\n\nclass Middle(Stamp):\n    def __eq__(self, other):\n        return self is other\n\n    def _prepare(self, parts):\n        self._decode(parts)\n";
 const STAMPED: &str = "from pkg.stamp_middle import Middle\n\n\nclass Stamped(Middle):\n    def add(self, part):\n        self.parts.append(part)\n\n    def _decode(self, parts):\n        self.name = str(parts)\n";
+
+// Self reads on the writer's instances (`MUT101`): a mixin's cached property reads
+// `getattr(self, "model", None)`, and a view naming `model = None` changes what the `model`
+// property of a sibling view in another module reads.
+const LOCALE_MIXIN: &str = "from functools import cached_property\n\n\nclass LocaleMixin:\n    @cached_property\n    def enabled(self):\n        return getattr(self, \"model\", None) is not None\n";
+const LOCALE_VIEWS: &str = "from pkg.locale_mixin import LocaleMixin\n\n\nclass View:\n    def __init__(self, **kwargs):\n        self.kwargs = kwargs\n\n\nclass DeleteView(LocaleMixin, View):\n    model = None\n\n    def get_object(self):\n        self.kwargs[\"pk\"] = 2\n";
+const LOCALE_SIBLING: &str = "from pkg.locale_mixin import LocaleMixin\nfrom pkg.locale_views import View\n\n\nclass EditTask(LocaleMixin, View):\n    @property\n    def model(self):\n        return self.kwargs.get(\"model\")\n";
+const LOCALE_TASK: &str = "from pkg.locale_views import DeleteView\n\n\nclass DeleteTask(DeleteView):\n    @property\n    def model(self):\n        return self.kwargs.get(\"model\")\n";
+const LOCALE_TASK_PLAIN: &str =
+    "from pkg.locale_views import DeleteView\n\n\nclass DeleteTask(DeleteView):\n    pass\n";
 
 // Lazy initialization (`MUT101`): a cached property reads a connection only through a mixin
 // helper in another module that initializes it lazily, so the lazy initialization of a
@@ -1299,6 +1317,14 @@ const ST_ATTR_ACTIVE: &str = "import httpx\n\n\nclass Holder:\n    def __init__(
 const ST_ATTR_STORES: &str = "def configure():\n    return None\n";
 const ST_ATTR_STORES_CLIENT: &str = "import httpx\n\nfrom pkg.st_attr_active import Holder\n\n\ndef configure(holder: Holder):\n    holder.client = httpx.AsyncClient()\n";
 const ST_ATTR_STORES_OTHER: &str = "import httpx\n\nfrom pkg.st_attr_active import Holder\n\n\ndef configure(holder: Holder):\n    holder.other = httpx.AsyncClient()\n";
+// A copy of an attribute between two instances of its class in another module
+// (`second.client = first.client`) keeps the attribute's type, until a third module subclasses
+// the class: through a receiver of the class, a copy may then carry what a subclass stores.
+const ST_COPY_OWNER: &str = "import httpx\n\n\nclass Owner:\n    def __init__(self):\n        self.client = httpx.Client()\n\n    async def handle(self):\n        self.client.get(\"u\")\n";
+const ST_COPY_STORES: &str = "from pkg.st_copy_owner import Owner\n\n\ndef copy(first: Owner, second: Owner):\n    second.client = first.client\n";
+const ST_COPY_SUB: &str = "def unused():\n    return None\n";
+const ST_COPY_SUB_CLASS: &str =
+    "from pkg.st_copy_owner import Owner\n\n\nclass Sub(Owner):\n    pass\n";
 // A store through an instance another module keeps in an attribute or a global, which only the
 // stores of that attribute or global type.
 const ST_KEEPER: &str = "def keep():\n    return None\n";
@@ -1672,6 +1698,7 @@ fn initial_files() -> Vec<(&'static str, String)> {
         ("pkg/prep_sub.py", PREP_SUB),
         ("pkg/adj_view.py", ADJ_VIEW),
         ("pkg/adj_base.py", ADJ_BASE),
+        ("pkg/adj_helper.py", ADJ_HELPER),
         ("pkg/adj_graph.py", ADJ_GRAPH),
         ("pkg/shape.py", SHAPE),
         ("pkg/square.py", SQUARE),
@@ -1828,6 +1855,10 @@ fn initial_files() -> Vec<(&'static str, String)> {
         ("pkg/rack_ops.py", RACK_OPS),
         ("pkg/rack_view.py", RACK_VIEW),
         ("pkg/named.py", NAMED),
+        ("pkg/locale_mixin.py", LOCALE_MIXIN),
+        ("pkg/locale_views.py", LOCALE_VIEWS),
+        ("pkg/locale_sibling.py", LOCALE_SIBLING),
+        ("pkg/locale_task.py", LOCALE_TASK_PLAIN),
         ("pkg/labeled.py", LABELED),
         ("pkg/sheet.py", SHEET),
         ("pkg/grid.py", GRID),
@@ -1980,6 +2011,9 @@ fn initial_files() -> Vec<(&'static str, String)> {
         ("pkg/st_active_stores.py", ST_ACTIVE_STORES),
         ("pkg/st_attr_active.py", ST_ATTR_ACTIVE),
         ("pkg/st_attr_stores.py", ST_ATTR_STORES),
+        ("pkg/st_copy_owner.py", ST_COPY_OWNER),
+        ("pkg/st_copy_stores.py", ST_COPY_STORES),
+        ("pkg/st_copy_sub.py", ST_COPY_SUB),
         ("pkg/st_keeper.py", ST_KEEPER),
         ("pkg/st_star.py", ST_STAR),
         ("pkg/st_exporting.py", ST_EXPORTING),
@@ -4121,6 +4155,7 @@ fn steps_store_types() -> Vec<Step> {
     const HOLDER: &[(&str, &str)] = &[("pkg/st_holder.py", "EFF101")];
     const ACTIVE: &[(&str, &str)] = &[("pkg/st_active.py", "EFF101")];
     const ATTR_ACTIVE: &[(&str, &str)] = &[("pkg/st_attr_active.py", "EFF101")];
+    const COPY_OWNER: &[(&str, &str)] = &[("pkg/st_copy_owner.py", "EFF101")];
     const STAR: &[(&str, &str)] = &[("pkg/st_star.py", "EFF101")];
     const LITE: &[(&str, &str)] = &[("pkg/st_lite_use.py", "EFF101")];
     const CONN: &[(&str, &str)] = &[("pkg/st_conn_use.py", "EFF101")];
@@ -4251,6 +4286,16 @@ fn steps_store_types() -> Vec<Step> {
             vec![save("pkg/st_attr_stores.py", ST_ATTR_STORES)],
         )
         .present(ATTR_ACTIVE),
+        Step::new(
+            "a third module subclasses the class whose attribute another module copies",
+            vec![save("pkg/st_copy_sub.py", ST_COPY_SUB_CLASS)],
+        )
+        .absent(COPY_OWNER),
+        Step::new(
+            "it stops subclassing the class",
+            vec![save("pkg/st_copy_sub.py", ST_COPY_SUB)],
+        )
+        .present(COPY_OWNER),
         Step::new(
             "a class of another module stores an async client through an instance it keeps",
             vec![save("pkg/st_keeper.py", ST_KEEPER_ATTR)],
@@ -7687,6 +7732,57 @@ fn steps_unique_names() -> Vec<Step> {
     ]
 }
 
+/// `unresolved = "unique"` on an unlisted attribute (`MemberNames::unique_to`): the helper's write of
+/// a name no target names is reported only while a covered class has it and no other project class
+/// does, so a covered class and an unrelated class gaining and losing the name change the report
+/// of the helper in another file.
+fn steps_unique_unlisted_names() -> Vec<Step> {
+    let contract = format!(
+        "{CONFIG}\n[[tool.heki.write-owners]]\nname = \"uql\"\ntargets = [\"pkg.uql_model.Model.fields\"]\nallowed-writers = [\"pkg.uql_model\"]\nunlisted-attributes = \"report\"\nunresolved = \"unique\"\n"
+    );
+    let model = |extra: &str| {
+        format!("class Model:\n    def __init__(self) -> None:\n        self.fields = 1\n{extra}")
+    };
+    let has_name = "        self.uql_extra = 2\n";
+    let tag = "def tag(obj) -> None:\n    obj.uql_extra = 1\n";
+    let other = |body: &str| {
+        format!("class Other:\n    pass\n\n\ndef mark(other: Other) -> None:\n    {body}\n")
+    };
+    let reported: &[(&str, &str)] = &[("pkg/uql_tag.py", "MUT205")];
+    vec![
+        Step::new(
+            "a covered class has the unlisted name, no other class does",
+            vec![
+                Action::Configure(contract),
+                Action::Create("pkg/uql_model.py", model(has_name)),
+                Action::Create("pkg/uql_tag.py", tag.to_owned()),
+                Action::Create("pkg/uql_other.py", other("return None")),
+            ],
+        )
+        .present(reported),
+        Step::new(
+            "an unrelated class gains the name",
+            vec![save("pkg/uql_other.py", &other("other.uql_extra = 0"))],
+        )
+        .absent(reported),
+        Step::new(
+            "it loses the name again",
+            vec![save("pkg/uql_other.py", &other("return None"))],
+        )
+        .present(reported),
+        Step::new(
+            "the covered class loses the name",
+            vec![save("pkg/uql_model.py", &model(""))],
+        )
+        .absent(reported),
+        Step::new(
+            "it has the name again",
+            vec![save("pkg/uql_model.py", &model(has_name))],
+        )
+        .present(reported),
+    ]
+}
+
 /// An effect boundary reporting what it cannot judge, with a `forbid-reads` and
 /// `allowed-callees`: a call through a table of more functions than heki follows is judged
 /// while `allowed-callees` names each of them (`heki_effect::Blind::Unresolved::values`, kept
@@ -9871,6 +9967,25 @@ fn steps_receiver_changes() -> Vec<Step> {
             vec![save("pkg/rack.py", reading)],
         )
         .absent(writes),
+    ]
+}
+
+/// A cached property of a mixin reads, on the instances running a writer, what the definitions
+/// their MRO finds read: a `model` property of a sibling view leaves `DeleteView`'s write
+/// silent, one of a subclass of `DeleteView` in another module makes it a report, and removing
+/// that property silences it again.
+fn steps_self_reads_on_instances() -> Vec<Step> {
+    vec![
+        Step::new(
+            "a subclass of the writer's class in another module defines the property read",
+            vec![save("pkg/locale_task.py", LOCALE_TASK)],
+        )
+        .present(&[("pkg/locale_views.py", "MUT101")]),
+        Step::new(
+            "the subclass drops the property, and only a sibling view defines it",
+            vec![save("pkg/locale_task.py", LOCALE_TASK_PLAIN)],
+        )
+        .absent(&[("pkg/locale_views.py", "MUT101")]),
     ]
 }
 
@@ -12790,6 +12905,12 @@ fn steps_guarded_effects() -> Vec<Step> {
         .present(&[("pkg/guard_default_use.py", "EFF102")])
         .absent(&[("pkg/guard_use.py", "EFF102")]),
         Step::new(
+            "the helper opens a URL under a second test the caller's omitted argument switches off",
+            vec![save("pkg/guard_net.py", GUARD_NET_TWO_WAYS)],
+        )
+        .present(&[("pkg/guard_default_use.py", "EFF102")])
+        .absent(&[("pkg/guard_use.py", "EFF102")]),
+        Step::new(
             "the guarded parameter's default becomes falsy",
             vec![save(
                 "pkg/guard_net.py",
@@ -13086,8 +13207,86 @@ fn steps_guarded_effects() -> Vec<Step> {
             ],
         )
         .present(&[("pkg/guard_global_use.py", "EFF102")]),
+        Step::new(
+            "a forced call resets the kept session through a helper of another file",
+            vec![
+                Action::Create("pkg/reset_clear.py", RESET_CLEAR.to_owned()),
+                Action::Create("pkg/reset_pool.py", RESET_POOL.to_owned()),
+                Action::Create("pkg/reset_use.py", RESET_USE.to_owned()),
+            ],
+        )
+        .present(&[("pkg/reset_use.py", "EFF102")]),
+        Step::new(
+            "the helper stops resetting it",
+            vec![save(
+                "pkg/reset_clear.py",
+                &RESET_CLEAR.replace("pool._inner = None", "print(pool)"),
+            )],
+        )
+        .absent(&[("pkg/reset_use.py", "EFF102")]),
+        Step::new(
+            "the helper resets it again",
+            vec![save("pkg/reset_clear.py", RESET_CLEAR)],
+        )
+        .present(&[("pkg/reset_use.py", "EFF102")]),
+        Step::new(
+            "a helper of another file resets its own global of the kept global's name",
+            vec![
+                Action::Create("pkg/glob_kept.py", GLOB_KEPT.to_owned()),
+                Action::Create("pkg/glob_reset.py", GLOB_RESET.to_owned()),
+                Action::Create("pkg/glob_use.py", GLOB_USE.to_owned()),
+            ],
+        )
+        .absent(&[("pkg/glob_use.py", "EFF102")]),
+        Step::new(
+            "the helper resets the kept module's global",
+            vec![save(
+                "pkg/glob_reset.py",
+                &GLOB_RESET.replace("    global _session\n    _session", "    glob_kept._session"),
+            )],
+        )
+        .present(&[("pkg/glob_use.py", "EFF102")]),
+        Step::new(
+            "the helper resets its own global again",
+            vec![save("pkg/glob_reset.py", GLOB_RESET)],
+        )
+        .absent(&[("pkg/glob_use.py", "EFF102")]),
+        Step::new(
+            "the helper resets the kept module's global another file re-exports",
+            vec![
+                Action::Create("pkg/glob_other.py", "_session = None\n".to_owned()),
+                Action::Create("pkg/glob_bridge.py", GLOB_BRIDGE.to_owned()),
+                save("pkg/glob_reset.py", GLOB_RESET_BRIDGED),
+            ],
+        )
+        .present(&[("pkg/glob_use.py", "EFF102")]),
+        Step::new(
+            "the re-export names another module",
+            vec![save(
+                "pkg/glob_bridge.py",
+                &GLOB_BRIDGE.replace("glob_kept", "glob_other"),
+            )],
+        )
+        .absent(&[("pkg/glob_use.py", "EFF102")]),
+        Step::new(
+            "the re-export names the kept module again",
+            vec![save("pkg/glob_bridge.py", GLOB_BRIDGE)],
+        )
+        .present(&[("pkg/glob_use.py", "EFF102")]),
     ]
 }
+
+const GLOB_BRIDGE: &str = "from pkg import glob_kept as target\n";
+const GLOB_RESET_BRIDGED: &str =
+    "from pkg.glob_bridge import target\n\n\ndef reset():\n    target._session = None\n";
+
+const GLOB_KEPT: &str = "import requests\n\n_session = None\n\n\ndef get():\n    global _session\n    if _session is None:\n        _session = requests.Session()\n    return _session\n";
+const GLOB_RESET: &str = "from pkg import glob_kept\n\n_session = None\n\n\ndef reset():\n    global _session\n    _session = None\n";
+const GLOB_USE: &str = "from pkg import glob_kept\nfrom pkg.glob_reset import reset\n\n\ndef wrapped():\n    return glob_kept.get()\n\n\ndef outer(force=False):\n    if force:\n        reset()\n    return wrapped()\n\n\ndef run(urls):\n    for u in urls:\n        outer(True)\n";
+
+const RESET_CLEAR: &str = "def clear(pool):\n    pool._inner = None\n";
+const RESET_POOL: &str = "import requests\n\nfrom pkg.reset_clear import clear\n\n\nclass Pool:\n    def __init__(self):\n        self._inner = None\n        self._outer = None\n\n    def inner(self):\n        if self._inner is None:\n            self._inner = requests.Session()\n        return self._inner\n\n    def outer(self, force=False):\n        if self._outer is None or force:\n            if force:\n                clear(self)\n            self._outer = self.inner()\n        return self._outer\n";
+const RESET_USE: &str = "from pkg.reset_pool import Pool\n\n\ndef run(urls, pool: Pool):\n    for u in urls:\n        pool.outer(True)\n";
 
 /// Contracts: the reports of private helpers move between them and their callers.
 fn steps_contracts() -> Vec<Step> {
@@ -14041,6 +14240,26 @@ fn steps_declarations() -> Vec<Step> {
         .present(&[("pkg/adj_graph.py", "MUT101")]),
         Step::new(
             "the base's `__init__` holds it again",
+            vec![save("pkg/adj_base.py", ADJ_BASE)],
+        )
+        .absent(&[("pkg/adj_graph.py", "MUT101")]),
+        Step::new(
+            "the base's `__init__` calls a mixin's method that only reads the attribute",
+            vec![save("pkg/adj_base.py", ADJ_BASE_CHECKING)],
+        )
+        .absent(&[("pkg/adj_graph.py", "MUT101")]),
+        Step::new(
+            "the mixin's method starts rebinding the attribute to a copy",
+            vec![save("pkg/adj_helper.py", ADJ_HELPER_REBINDING)],
+        )
+        .present(&[("pkg/adj_graph.py", "MUT101")]),
+        Step::new(
+            "the mixin's method only reads it again",
+            vec![save("pkg/adj_helper.py", ADJ_HELPER)],
+        )
+        .absent(&[("pkg/adj_graph.py", "MUT101")]),
+        Step::new(
+            "the base's `__init__` stops calling it",
             vec![save("pkg/adj_base.py", ADJ_BASE)],
         )
         .absent(&[("pkg/adj_graph.py", "MUT101")]),
@@ -15289,6 +15508,7 @@ sessions!(editing, Session::start, {
     receiver_changes: steps_receiver_changes,
     captured_parameters: steps_captured_parameters,
     inherited_writers: steps_inherited_writers,
+    self_reads_on_instances: steps_self_reads_on_instances,
     hash_writers: steps_hash_writers,
     mut111: steps_mut111,
     container_abcs: steps_container_abcs,
@@ -15383,6 +15603,7 @@ sessions!(editing, Session::start, {
     outside_targets: steps_outside_targets,
     glob_members: steps_glob_members,
     unique_names: steps_unique_names,
+    unique_unlisted_names: steps_unique_unlisted_names,
     boundary_reads_and_callees: steps_boundary_reads_and_callees,
     module_keys: steps_module_keys,
     class_keys: steps_class_keys,

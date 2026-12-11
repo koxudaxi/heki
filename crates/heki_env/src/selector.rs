@@ -898,10 +898,11 @@ pub struct AttributeTable {
     /// A glob of the attribute names (`_cache`, `_[!_]*`): the members so named. Or
     /// `{ attr = "MODULE.NAME" }`: the member named by the text of that string constant of the
     /// code, matched literally. Or `{ field = "NAME" }`: the member each row of `source` names
-    /// in that field.
+    /// in that field. Or a list of globs and `{ attr = "MODULE.NAME" }` constants: each names
+    /// members as the same table naming it alone would, and is judged by itself.
     #[serde(skip_serializing_if = "Option::is_none")]
-    // `minLength` applies to the text form alone: a validator ignores it on the table form.
-    #[schemars(extend("minLength" = 1))]
+    // `minLength` applies to the text form alone: a validator ignores it on the other forms.
+    #[schemars(with = "Option<AttributeNames>", extend("minLength" = 1))]
     attributes: Option<NameText>,
     /// The key of the entry the attribute holds, as `Class.attr["key"]` names it: the table
     /// names that entry only. Or `{ attr = "MODULE.NAME" }`: the key that string constant of
@@ -969,6 +970,95 @@ impl AttributeTable {
 enum HoldingClasses {
     Entry(ClassEntry),
     Field(FieldName),
+}
+
+// The schema of `attributes`: a name, or a list of globs and constants (the fold writes the
+// table out once for each, [`one_per_attribute`]). A plain comment, so the schema describes the
+// key by its field's own words.
+#[derive(schemars::JsonSchema)]
+#[serde(untagged)]
+#[allow(dead_code)]
+enum AttributeNames {
+    One(NameText),
+    Listed(#[schemars(length(min = 1))] Vec<ListedName>),
+}
+
+// An entry of a list of `attributes`.
+#[derive(schemars::JsonSchema)]
+#[serde(untagged)]
+#[allow(dead_code)]
+enum ListedName {
+    Glob(#[schemars(length(min = 1))] String),
+    Constant(ConstantName),
+}
+
+/// The key of an attribute table naming its members.
+const ATTRIBUTES: &str = "attributes";
+
+/// Whether `table`, or a table of its `exclude`, names its members by a list of `attributes`.
+pub(crate) fn lists_attributes(table: &toml::Table) -> bool {
+    table.get(ATTRIBUTES).is_some_and(toml::Value::is_array)
+        || (table
+            .get(EXCLUDE)
+            .and_then(toml::Value::as_array)
+            .into_iter()
+            .flatten())
+        .filter_map(toml::Value::as_table)
+        .any(lists_attributes)
+}
+
+/// How many tables [`one_per_attribute`] writes `table` out as.
+pub(crate) fn attribute_tables(table: &toml::Table) -> u64 {
+    match table.get(ATTRIBUTES) {
+        Some(toml::Value::Array(listed)) if !listed.is_empty() => listed.len() as u64,
+        _ => 1,
+    }
+}
+
+/// `table` written out as one table for each entry of its list of `attributes`, each naming
+/// that entry alone. A table without a list, or with an empty one (which reading the table
+/// refuses), is itself.
+pub(crate) fn one_per_attribute(mut table: toml::Table) -> Vec<toml::Table> {
+    // Take the list out first, so each table written out copies the other keys only.
+    let listed = match table.remove(ATTRIBUTES) {
+        Some(toml::Value::Array(listed)) if !listed.is_empty() => listed,
+        other => {
+            if let Some(value) = other {
+                table.insert(ATTRIBUTES.to_owned(), value);
+            }
+            return vec![table];
+        }
+    };
+    (listed.into_iter())
+        .map(|name| {
+            let mut one = table.clone();
+            one.insert(ATTRIBUTES.to_owned(), name);
+            one
+        })
+        .collect()
+}
+
+/// The attribute table `table`, whose `attributes` is the list `listed`, with each entry checked
+/// as the table naming it alone. The fold writes those tables out before the contracts are read
+/// ([`one_per_attribute`]), so the first stands for the list here.
+fn listed_attributes(
+    table: &toml::Table,
+    listed: &[toml::Value],
+) -> Result<AttributeTable, String> {
+    let single = |name: &toml::Value| match name {
+        toml::Value::String(_) => true,
+        toml::Value::Table(inner) => !inner.contains_key("field"),
+        _ => false,
+    };
+    if listed.is_empty() || !listed.iter().all(single) {
+        return Err(format!(
+            "a list of `{ATTRIBUTES}` holds at least one glob or `{{ attr = \"MODULE.NAME\" }}` constant, and no `{{ field = \"NAME\" }}`, which names the members of a row alone"
+        ));
+    }
+    let mut tables = (one_per_attribute(table.clone()).into_iter()).map(|t| attribute_table(&t));
+    let first = tables.next().expect("a list of at least one entry")?;
+    tables.try_for_each(|t| t.map(drop))?;
+    Ok(first)
 }
 
 // A name or key an attribute table gives: as text, or as the text of a string constant of the
@@ -1124,6 +1214,9 @@ fn source_keys(table: &toml::Table) -> Result<SourceKeys, String> {
 /// The attribute table `table` writes, or why it is none.
 fn attribute_table(table: &toml::Table) -> Result<AttributeTable, String> {
     check_keys(Kind::Attribute, table)?;
+    if let Some(toml::Value::Array(listed)) = table.get(ATTRIBUTES) {
+        return listed_attributes(table, listed);
+    }
     let (source, where_) = source_keys(table)?;
     let classes_field = row_field(table, CLASSES)?;
     let classes = match classes_field {

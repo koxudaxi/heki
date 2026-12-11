@@ -11,13 +11,15 @@
 //! calls once per item, contracts with many call targets and argument lists, the names offered for
 //! contract entries that match nothing, the mappings a call unpacks, the walk to the uses handing a
 //! reference to a call target on, the locks `EFF109` follows, the thread locks and guarded writes
-//! `EFF117` follows, the shields and re-delivered cancellations `EFF118` follows, the values class statements pass as bases, the bindings the deque rewrite's
+//! `EFF117` follows, the shields and re-delivered cancellations `EFF118` follows, the copies a
+//! type test narrows, the rows of a function table naming thousands of classes, the values class statements pass as bases, the bindings the deque rewrite's
 //! candidates check, the star imports a name is bound through, many or nested deep, the names a
 //! long `__all__` lists, the sizes of a
 //! thousand lists each extending the next or of one list extending many deep chains, the walks over
 //! the import graph (`heki inspect --imports`), the import cycle groups a baseline matches, the ends of the handler bodies around imports, the `except*` groups of many sibling `try` statements, the
 //! tests of their arguments that helpers hand on to their callers, through a long chain of helpers,
-//! for many parameters, or from many implementations of one call, and the type expressions aliases
+//! for many parameters, or from many implementations of one call, the ways to one effect under
+//! different tests of a function's parameters, and the type expressions aliases
 //! and casts spell, the names a module `__getattr__` serves, and the parameters functions return
 //! through calls of each other, down a long chain, around a cycle, or across many modules, and
 //! the instance a model's `save` hands `super()` through the copies a loop carries, the calls
@@ -2222,6 +2224,40 @@ fn branches_on_a_long_copy_chain_of_an_is_test_read_it_once() {
     });
 }
 
+/// A helper changing its read-only parameter through each copy of a long chain bound under an
+/// `isinstance` test of it (`a1 = a0`, then `a1.append(0)`): whether a type checker narrows the
+/// name a change goes through is walked once per copy, not down the chain at every change.
+#[test]
+fn changes_through_a_long_chain_of_narrowed_copies_walk_each_copy_once() {
+    let found = check_linear(5_000, |copies| {
+        let mut lines = vec![
+            "from collections.abc import Sequence".to_owned(),
+            String::new(),
+            String::new(),
+            "def tidy(items: Sequence[int]) -> None:".to_owned(),
+            "    if isinstance(items, list):".to_owned(),
+            "        a0 = items".to_owned(),
+        ];
+        for i in 0..copies {
+            lines.push(format!("        a{} = a{i}", i + 1));
+            lines.push(format!("        a{}.append({i})", i + 1));
+        }
+        lines.extend([
+            String::new(),
+            String::new(),
+            "def caller(values: Sequence[int]) -> None:".to_owned(),
+            "    tidy(values)".to_owned(),
+        ]);
+        let p = Project::new(&format!("bounds_narrowed_copy_chain_{copies}"));
+        p.write("m.py", &(lines.join("\n") + "\n"));
+        p
+    });
+    let codes: Vec<&str> = (found.iter())
+        .map(|d| d["rule_code"].as_str().unwrap())
+        .collect();
+    assert_eq!(codes, ["MUT110"], "{found:#?}");
+}
+
 /// A function returning the last of a long chain of conditional expressions, each choosing
 /// between a new list and the previous value under a test of a parameter: the returned phis are
 /// expanded once each into the values their edges bring, grouped by the tests holding there,
@@ -2411,6 +2447,57 @@ fn comparisons_with_literals_past_the_tracked_atoms_decide_nothing() {
         reported(check_linear(n, shape)),
         [(call, "EFF101 [heuristic]".to_owned())]
     );
+}
+
+/// A helper sleeping in many branches, each under a test of one of its parameters (`if p3 is
+/// not None: time.sleep(1)`), called with every parameter omitted: the guards keep the tests of
+/// each way to the sleep up to the bound of `EffectGuards::paths` (four), so the call rules all
+/// of them out and does not wait. Past the bound they fold into the tests every way needs, here
+/// none, and the call waits on a heuristic report. Each branch is one more occurrence joined
+/// once, so the cost grows with the branches.
+#[test]
+fn ways_to_one_effect_past_the_paths_bound_fold_into_their_common_tests() {
+    let source = |params: usize, branches: usize| {
+        let names: Vec<String> = (0..params).map(|i| format!("p{i}=None")).collect();
+        let mut text = format!("import time\n\n\ndef pause({}):\n", names.join(", "));
+        for i in 0..branches {
+            text += &format!(
+                "    if p{} is not None:\n        time.sleep(1)\n",
+                i % params
+            );
+        }
+        text + "\n\nasync def other():\n    pause()\n"
+    };
+    let shape = |params: usize, branches: usize| {
+        let p = Project::new(&format!("bounds_guarded_ways_{params}_{branches}"));
+        p.write("m.py", &source(params, branches));
+        p
+    };
+    let reported = |found: Vec<Value>| -> Vec<String> {
+        (found.iter())
+            .filter(|d| d["rule_code"] == "EFF101")
+            .map(|d| common::tiered_code(d).to_owned())
+            .collect()
+    };
+    assert_eq!(reported(check(&shape(4, 4))), Vec::<String>::new());
+    assert_eq!(reported(check(&shape(5, 5))), ["EFF101 [heuristic]"]);
+    // A way under more than four tests folds the same way.
+    let tests = |n: usize| {
+        let p = Project::new(&format!("bounds_guarded_way_tests_{n}"));
+        let all: Vec<String> = (0..n).map(|i| format!("p{i} is not None")).collect();
+        p.write("m.py", &source(n + 1, 0).replace(
+            "\n\n\nasync",
+            &format!(
+                "\n    if {}:\n        time.sleep(1)\n    if p{n} is not None:\n        time.sleep(2)\n\n\nasync",
+                all.join(" and ")
+            ),
+        ));
+        p
+    };
+    assert_eq!(reported(check(&tests(4))), Vec::<String>::new());
+    assert_eq!(reported(check(&tests(5))), ["EFF101 [heuristic]"]);
+    let found = check_linear(800, |branches| shape(8, branches));
+    assert_eq!(reported(found), ["EFF101 [heuristic]"]);
 }
 
 /// A function returning the last of a long chain of conditional expressions, each choosing
@@ -3187,6 +3274,77 @@ fn conditions_sharing_a_forcing_flag_are_read_once_per_value() {
     assert_eq!(lines(check_linear(n, shape)), BTreeSet::from([forced_call]));
 }
 
+/// A chain of `n` functions, each resetting a global of its own and calling the next, two
+/// lazy initializations keeping the second global and the last one, and forced calls resetting
+/// through the chain before calling each.
+fn resets_through_a_chain(n: usize) -> String {
+    let mut lines = vec!["import requests".to_owned(), String::new()];
+    lines.extend((0..n).map(|i| format!("_g{i} = None")));
+    for i in 0..n {
+        lines.extend([
+            String::new(),
+            String::new(),
+            format!("def f{i}():"),
+            format!("    global _g{i}"),
+            format!("    _g{i} = None"),
+        ]);
+        if i + 1 < n {
+            lines.push(format!("    f{}()", i + 1));
+        }
+    }
+    for (name, global) in [("near", 1), ("far", n - 1)] {
+        lines.extend([
+            String::new(),
+            String::new(),
+            format!("def inner_{name}():"),
+            format!("    global _g{global}"),
+            format!("    if _g{global} is None:"),
+            format!("        _g{global} = requests.Session()"),
+            format!("    return _g{global}"),
+            String::new(),
+            String::new(),
+            format!("def outer_{name}(force=False):"),
+            "    if force:".to_owned(),
+            "        f0()".to_owned(),
+            format!("    return inner_{name}()"),
+        ]);
+    }
+    lines.extend(
+        [
+            "",
+            "",
+            "def run(urls):",
+            "    for u in urls:",
+            "        outer_near(True)",
+            "        outer_far(True)",
+        ]
+        .map(str::to_owned),
+    );
+    lines.join("\n") + "\n"
+}
+
+/// A function keeps at most `DROPS_LIMIT` resets, its own and then those of its calls in their
+/// order, so the resets a chain of helpers makes grow with the chain, not with its square. A
+/// reset past the limit is not seen: the forced call resetting the last global keeps the guard
+/// of the lazy initialization keeping it, and the one resetting the second global reports.
+#[test]
+fn resets_through_calls_are_kept_up_to_a_limit() {
+    let shape = |n: usize| {
+        let p = Project::new(&format!("bounds_reset_chain_{n}"));
+        p.write("m.py", &resets_through_a_chain(n));
+        p
+    };
+    let n = 400;
+    let text = resets_through_a_chain(n);
+    let line_of = |call: &str| (text.lines().position(|l| l == call)).map(|i| i as u64 + 1);
+    let found: BTreeSet<u64> = (check_linear(n, shape).iter())
+        .filter(|d| d["rule_code"] == "EFF102")
+        .map(|d| d["line"].as_u64().unwrap())
+        .collect();
+    let near = line_of("        outer_near(True)").unwrap();
+    assert_eq!(found, BTreeSet::from([near]));
+}
+
 /// A ladder of `n` mixins, each deriving from the two before it, under a pydantic model with a
 /// look-around pattern.
 fn model_config_ladder(n: usize) -> String {
@@ -3882,6 +4040,53 @@ fn a_source_of_thousands_of_rows_read_by_many_contracts_is_read_linearly() {
     assert!(
         big < small * 30 + std::time::Duration::from_secs(5),
         "{small:?} {big:?}"
+    );
+}
+
+/// A function table whose source has a row per class of thousands, each naming the class and the
+/// method of it the table selects, then a row naming every class by a glob: a class is looked up
+/// among the names the rows give, and a row's name among the names of the classes holding the
+/// method, not every row tested against every class. The glob alone names one more class, and a
+/// row naming a class without the method is still left unmatched.
+#[test]
+fn rows_naming_thousands_of_classes_are_matched_by_name() {
+    let project = |classes: usize| {
+        let mut model = "class Unused:\n    pass\n\n\nclass Extra:\n    def rename(self) -> None:\n        self.k = 1\n".to_owned();
+        let mut table = "from pkg.model import Unused\n".to_owned();
+        let mut rows = "    (Unused, \"rename\"),\n".to_owned();
+        for c in 0..classes {
+            model.push_str(&format!(
+                "\n\nclass C{c}:\n    def __init__(self) -> None:\n        self.k = 0\n\n    def rename(self) -> None:\n        self.k = {c}\n"
+            ));
+            table.push_str(&format!("from pkg.model import C{c}\n"));
+            rows.push_str(&format!("    (C{c}, \"rename\"),\n"));
+        }
+        table.push_str(&format!(
+            "\n\nPAIRS = (\n{rows}    (\"pkg.model.*\", \"rename\"),\n)\n"
+        ));
+        let config = "[project]\nname = \"t\"\n\n[tool.heki.lint]\nselect = [\"MUT201\"]\nunmatched-contract-entries = \"warning\"\n\n[[tool.heki.write-owners]]\nname = \"k\"\ntargets = [\"pkg.model.*.k\"]\nallowed-writers = [{ source = \"pairs\", classes = { field = \"owner\" }, methods = { field = \"name\" } }]\n\n[tool.heki.sources.pairs]\ntable = \"pkg.archive.PAIRS\"\nfields = [\"owner\", \"name\"]\n";
+        let p = Project::new(&format!("bounds_rows_by_class_name_{classes}"));
+        p.write("pyproject.toml", config)
+            .write("pkg/__init__.py", "")
+            .write("pkg/model.py", &model)
+            .write("pkg/archive.py", &table)
+            .write(
+                "pkg/poke.py",
+                "from pkg.model import C0\n\n\ndef poke(c: C0) -> None:\n    c.k = 1\n",
+            );
+        p
+    };
+    // The one write outside the owners.
+    let found = check_linear(3_000, project);
+    let codes: Vec<&str> = (found.iter())
+        .map(|d| d["rule_code"].as_str().unwrap())
+        .collect();
+    assert_eq!(codes, ["MUT201"], "{found:#?}");
+    // The one row whose class has no such method.
+    let (_, _, said) = project(20).check(&["--output-format", "json"]);
+    assert!(
+        said.contains("rows naming `pkg.model.Unused.rename`"),
+        "{said}"
     );
 }
 
@@ -16302,5 +16507,33 @@ fn inline_suppression_scopes_take_linear_time() {
     assert!(
         with < without * 3 + std::time::Duration::from_secs(1),
         "{without:?} {with:?}"
+    );
+}
+
+/// A loop over constant names whose body removes the entry of its item thousands of times
+/// scans its body once and proves the removal once: the check takes about as long as the same
+/// loop removing a constant key, which no loop analysis reads.
+#[test]
+fn removals_of_one_loop_share_its_scan() {
+    let timed = |name: &str, key: &str| {
+        let pops = format!("            self.__dict__.pop({key}, None)\n").repeat(5_000);
+        let p = Project::new(name);
+        p.write("pyproject.toml", "[project]\nname = \"t\"\n").write(
+            "m.py",
+            &format!(
+                "from functools import cached_property\n\n\nclass M:\n    def __init__(self):\n        self.state = 0\n\n    @cached_property\n    def running(self):\n        return self.state == 1\n\n    def set_state(self, s):\n        self.state = s\n        for attr in (\"running\",):\n{pops}\n\ndef poll(m: M):\n    return m.running\n"
+            ),
+        );
+        let started = std::time::Instant::now();
+        let (_, stdout, _) = p.heki(&["check", "--select", "MUT101", "--output-format", "json"]);
+        let diags: Vec<Value> = serde_json::from_str(&stdout).unwrap();
+        (diags.len(), started.elapsed())
+    };
+    let (kept, constant) = timed("bounds_loop_removals_constant", "\"other\"");
+    let (cleared, by_item) = timed("bounds_loop_removals_by_item", "attr");
+    assert_eq!((kept, cleared), (1, 0));
+    assert!(
+        by_item < constant * 3 + std::time::Duration::from_secs(1),
+        "{constant:?} {by_item:?}"
     );
 }

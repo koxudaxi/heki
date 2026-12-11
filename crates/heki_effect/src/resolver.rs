@@ -921,7 +921,7 @@ where
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct StoredElsewhere {
     /// The join of the values' types, `Some(None)` when one is unknown or no tracked type covers
-    /// them; `None` when every store rebinds the name in place.
+    /// them; `None` when every store rebinds the name in place or copies it ([`Self::copied`]).
     #[serde(
         default,
         skip_serializing_if = "Option::is_none",
@@ -950,13 +950,17 @@ pub struct StoredElsewhere {
     /// dataclass does not reject ([`ProjectDecls::field_holds_given`]).
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub past_guard: bool,
+    /// A store binds the name to its value on another instance of the class
+    /// (`second.client = first.client`), which adds no type to what the stores give.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub copied: bool,
 }
 
 impl StoredElsewhere {
     /// Whether a store binds the name to an object: what a change in place alone leaves is the
     /// object the name held.
     pub(crate) fn binds(&self) -> bool {
-        self.ty.is_some() || self.in_place || self.none
+        self.ty.is_some() || self.in_place || self.none || self.copied
     }
 }
 
@@ -7614,13 +7618,18 @@ impl ProjectDecls {
             if is_model_base(c) {
                 return Visit::Prune;
             }
+            // Pydantic reads a plain base's configuration as the attribute `model_config`: the
+            // first class along the base's own MRO that binds it, bases not merged.
+            if id != 0 && !self.mro(c).iter().any(|m| is_model_base(m)) {
+                return self.plain_base_setting(c, &pick);
+            }
             self.read(|k| k.note(KeyKind::ClassFact, c));
-            match self.class(c).map(&pick) {
-                Some(ModelSetting::Unset) => Visit::Expand,
-                Some(ModelSetting::Literal(v)) => Visit::Stop(MergedSetting::Set(Some(v))),
-                Some(ModelSetting::Open) => Visit::Stop(MergedSetting::Open),
-                None if c.starts_with("builtins.") || heki_env::is_stdlib_module(c) => Visit::Prune,
-                None => Visit::Stop(MergedSetting::Open),
+            // Every other base outside the project is plain (above), so a class without a
+            // declaration here is the one being built or a model of the project.
+            match self.class(c).map_or(&ModelSetting::Open, &pick) {
+                ModelSetting::Unset => Visit::Expand,
+                ModelSetting::Literal(v) => Visit::Stop(MergedSetting::Set(Some(v))),
+                ModelSetting::Open => Visit::Stop(MergedSetting::Open),
             }
         };
         // Unmetered: the walk ends, visiting each base once.
@@ -7633,6 +7642,40 @@ impl ProjectDecls {
             _ if !self.mro(class).iter().any(|c| is_model_base(c)) => MergedSetting::NotAModel,
             merged => merged,
         }
+    }
+
+    /// What a base that is no pydantic model gives a model's configuration: the key from the
+    /// first class along the base's MRO whose body binds `model_config`, whatever the bases of
+    /// that class bind. A library class ahead of it may bind it to anything.
+    fn plain_base_setting<'a>(
+        &'a self,
+        base: &str,
+        pick: &impl Fn(&ClassDecl) -> &ModelSetting,
+    ) -> Visit<MergedSetting<'a>> {
+        for m in self.mro(base).iter() {
+            self.read(|k| k.note(KeyKind::ClassFact, m));
+            let Some(decl) = self.class(m) else {
+                if m.starts_with("builtins.") || heki_env::is_stdlib_module(m) {
+                    continue;
+                }
+                return Visit::Stop(MergedSetting::Open);
+            };
+            // Only a binding of the class's own namespace (`ClassDecl::body_attrs`): neither an
+            // annotation without a value nor a store on `self` gives the class the attribute.
+            if decl
+                .body_attrs
+                .binary_search_by(|a| (**a).cmp("model_config"))
+                .is_err()
+            {
+                continue;
+            }
+            return match pick(decl) {
+                ModelSetting::Unset => Visit::Prune,
+                ModelSetting::Literal(v) => Visit::Stop(MergedSetting::Set(Some(v))),
+                ModelSetting::Open => Visit::Stop(MergedSetting::Open),
+            };
+        }
+        Visit::Prune
     }
 
     pub fn is_project_class(&self, fqn: &str) -> bool {
@@ -10263,7 +10306,8 @@ impl ProjectDecls {
     /// nothing of may, else none does. A `typing` base with a builtin in its place
     /// ([`runtime_builtin`]) is followed by that builtin: a `TypedDict` base gives an instance
     /// nothing of its own, a `NamedTuple` base what the catalog lists of it. Every class takes
-    /// `__new__` from `object` when no base outside the project but builtin types may define it.
+    /// `__new__` from `object` when no base outside the project but builtin types may define it,
+    /// and a base that defines none ([`defines_no_new`]) passes it on.
     fn inherited_external(
         &self,
         mro: &[String],
@@ -10272,7 +10316,7 @@ impl ProjectDecls {
         kb: &EffectiveEcosystemKb,
     ) -> Inherited {
         for c in mro.iter().skip(usize::from(skip_self)) {
-            if self.is_project_class(c) {
+            if self.is_project_class(c) || (name == "__new__" && defines_no_new(c)) {
                 continue;
             }
             let builtin = runtime_builtin(c);
@@ -13157,6 +13201,14 @@ fn len_cap<'c>(
     (caps.into_iter().filter(|(a, _)| *a == attr))
         .map(|(_, cap)| cap)
         .reduce(CheckedLen::both)
+}
+
+/// Whether the class `c` outside the project defines no `__new__` (CPython 3.9 to 3.15): `abc.ABC`,
+/// `Generic`, and the collection ABCs ([`heki_kb::CONTAINER_ABCS`]). A `NamedTuple` base is a
+/// tuple, made by `tuple.__new__`.
+fn defines_no_new(c: &str) -> bool {
+    (PLAIN_BASES.contains(&c) && !NAMED_TUPLE_BASES.contains(&c))
+        || heki_kb::CONTAINER_ABCS.contains(&c)
 }
 
 /// External bases whose instances read the attributes of their subclasses as plain ones: a
@@ -18836,6 +18888,46 @@ impl<'a> TypeCtx<'a> {
             Some(BoundArg::Unpacked) => return None,
         };
         self.project.names_module(&module).then_some(module)
+    }
+
+    /// The symbol the head of the decorator `text` of `f` (a function or a class body) is bound
+    /// to ([`ModuleDecls::decorator_symbol`]), or, for `object.method` where `object` is a
+    /// module global holding an instance of a library class, the method of that class
+    /// (`app.command` after `app = typer.Typer()` is `typer.Typer.command`). A class the project
+    /// defines and a name a function around `f` binds are not taken: the global is not the
+    /// receiver there.
+    pub(crate) fn decorator_symbol(&self, f: &IrFunction, text: &str) -> Option<String> {
+        self.library_instance_method(f, text)
+            .or_else(|| self.module.decorator_symbol(text))
+    }
+
+    fn library_instance_method(&self, f: &IrFunction, text: &str) -> Option<String> {
+        let (head, _) = decorator_parts(text);
+        let (object, method) = head.split_once('.')?;
+        if method.contains('.')
+            || self.module.imports.contains_key(object)
+            || self.module.aliases.contains_key(object)
+        {
+            return None;
+        }
+        let Some(Ty::Inst(obj)) = self
+            .project
+            .global_type(self.module, object, Asker::Production)
+        else {
+            return None;
+        };
+        if self.project.is_project_class(&obj.class) {
+            return None;
+        }
+        let mut scope = f.enclosing;
+        while let Some(id) = scope {
+            let g = self.ir().function(id);
+            if !g.is_class_body && !g.is_module_body && self.local_names(g).shadows(object) {
+                return None;
+            }
+            scope = g.enclosing;
+        }
+        Some(format!("{}.{method}", obj.class))
     }
 
     /// The names the function `f` binds itself ([`LocalNames`]), which shadow the module's names

@@ -606,7 +606,9 @@ types nothing making thousands of strict accesses of one name that one caller ca
 helper that types nothing reading, calling, or writing one strict target name thousands of times,
 which a caller calls as many times, a class whose initializer calls a thousand methods, each running
 a helper that accesses its own `self` a thousand times, many `is` tests each followed by a conditional expression on the
-tested parameter, many branches on a long chain of copies of one `is` test,
+tested parameter, many branches on a long chain of copies of one `is` test, changes of a read-only
+parameter through each copy of a long chain bound under an `isinstance` test of it, a function
+table whose source names thousands of classes, a row for each,
 thousands of tests of an object's state before thousands of acquisitions of its lock, thousands of
 locks held at once over thousands of blocks, thousands of fan-outs of one session in one function,
 hundreds of comprehension fan-outs, thousands of tasks a task group starts in one loop, a long chain

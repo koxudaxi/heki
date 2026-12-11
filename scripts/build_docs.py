@@ -15,7 +15,7 @@
   versions 1 and 2).
 - `docs/schemas/<name>.json`: the JSON Schema of every other JSON format heki writes
   (`heki check --output-format-json-schema <name>`), listed in `docs/output-formats.md`
-  (`rule-1.json` stays published, unchanged, for the rule metadata of heki 0.24.0 and before).
+  (`rule-1.json`, `rule-2.json` and `baseline-summary-1.json` stay published, unchanged, for the objects of the older versions).
 - `docs/index.md`: the README, with its link line and badges turned into the site's buttons and
   its links to the site and to its images turned into links between the pages.
 - `docs/assets/example-check.svg`: `heki check --color always` on the README's example, drawn

@@ -1108,6 +1108,99 @@ attribution = "lexical"
     );
 }
 
+/// A write-owners contract on `Field` with `targets` written as given, in a project with string
+/// constants naming members. No group or defaults table: the list alone makes the fold write
+/// the configuration out.
+fn listed_project(name: &str, targets: &str) -> Project {
+    let p = Project::new(name);
+    p.write(
+        "pyproject.toml",
+        &format!(
+            r#"[project]
+name = "t"
+
+[[tool.heki.write-owners]]
+name = "field-facts"
+targets = {targets}
+allowed-writers = ["pkg.model.Field.__init__"]
+
+[tool.heki.lint]
+unmatched-contract-entries = "warning"
+"#
+        ),
+    )
+    .write("pkg/__init__.py", "")
+    .write("pkg/model.py", FIELD)
+    .write("pkg/keys.py", "OTHER = \"_other\"\n");
+    p
+}
+
+#[test]
+fn a_list_of_attributes_is_one_table_for_each_entry() {
+    // Each entry of the list names members as the same table naming it alone, in `targets` and
+    // in an `exclude` table, and is judged by itself: a misspelt name and a missing constant are
+    // each reported, which a brace glob or one table of several names would hide.
+    let listed = listed_project(
+        "selectors_attribute_list",
+        r#"[{ classes = "pkg.model.Field", attributes = "_[!_]*", exclude = [{ classes = "pkg.model.Field", attributes = ["_other", "_gone"] }] }, { classes = "pkg.model.Field", attributes = ["_cache", "name", "_cahce", { attr = "pkg.keys.OTHER" }, { attr = "pkg.keys.GONE" }] }]"#,
+    );
+    let written_out = listed_project(
+        "selectors_attribute_tables",
+        r#"[{ classes = "pkg.model.Field", attributes = "_[!_]*", exclude = [{ classes = "pkg.model.Field", attributes = "_other" }, { classes = "pkg.model.Field", attributes = "_gone" }] }, { classes = "pkg.model.Field", attributes = "_cache" }, { classes = "pkg.model.Field", attributes = "name" }, { classes = "pkg.model.Field", attributes = "_cahce" }, { classes = "pkg.model.Field", attributes = { attr = "pkg.keys.OTHER" } }, { classes = "pkg.model.Field", attributes = { attr = "pkg.keys.GONE" } }]"#,
+    );
+    let (_, _, stderr) = listed.check(&["--select", "MUT201"]);
+    let (_, _, written_stderr) = written_out.check(&["--select", "MUT201"]);
+    assert_eq!(stderr, written_stderr);
+    assert_eq!(reports(&listed, "MUT201"), reports(&written_out, "MUT201"));
+    assert_eq!(
+        reports(&listed, "MUT201"),
+        [(
+            "pkg/model.py".to_owned(),
+            8,
+            "pkg.model.Field._cache".to_owned()
+        )]
+    );
+    let warned: Vec<&str> = (stderr.lines())
+        .filter(|l| l.starts_with("warning: `targets` entry"))
+        .collect();
+    assert_eq!(warned.len(), 3, "{stderr}");
+    for (entry, why) in [
+        (
+            r#"`{ classes = "pkg.model.Field", attributes = "_cahce" }`"#,
+            "`attributes = _cahce` none of their members",
+        ),
+        (
+            r#"`{ classes = "pkg.model.Field", attributes = { attr = "pkg.keys.GONE" } }`"#,
+            "`pkg.keys.GONE` is no string constant",
+        ),
+        (
+            r#"`{ classes = "pkg.model.Field", attributes = "_[!_]*", exclude = [{ classes = "pkg.model.Field", attributes = "_other" }, { classes = "pkg.model.Field", attributes = "_gone" }] }`"#,
+            "excludes nothing of this table's selection",
+        ),
+    ] {
+        assert!(
+            warned.iter().any(|l| l.contains(entry) && l.contains(why)),
+            "{entry}: {stderr}"
+        );
+    }
+    // A list holds globs and constants: a row's field names one member, and a list names some.
+    for (attributes, line) in [
+        (r#"["_cache", { field = "name" }]"#, 6),
+        ("[]", 6),
+        ("[[\"_cache\"]]", 6),
+    ] {
+        let targets = format!(r#"[{{ classes = "pkg.model.Field", attributes = {attributes} }}]"#);
+        let p = listed_project("selectors_attribute_list_error", &targets);
+        let (code, _, stderr) = p.check(&[]);
+        assert_eq!(code, 2, "{stderr}");
+        assert!(
+            stderr.contains(&format!("pyproject.toml:{line}:"))
+                && stderr.contains("a list of `attributes` holds at least one glob"),
+            "{stderr}"
+        );
+    }
+}
+
 #[test]
 fn an_attribute_table_excludes_within_itself_and_writes_follow_it() {
     let p = hosts_project(
@@ -2944,4 +3037,40 @@ unmatched-contract-entries = "warning"
         ],
         "{stderr}"
     );
+}
+
+#[test]
+fn a_list_of_attributes_in_an_array_of_tables_guards_every_attribute() {
+    // The same targets written inline and as `[[...targets]]` tables report the writes to both
+    // attributes of the list.
+    let module = "class Field:\n    def __init__(self) -> None:\n        self.x = 0\n        self.y = 0\n\n    def reset(self) -> None:\n        self.x = 1\n        self.y = 1\n";
+    let build = |name: &str, targets: &str| {
+        let p = Project::new(name);
+        p.write(
+                "pyproject.toml",
+                &format!(
+                    "[project]\nname = \"t\"\n\n[[tool.heki.write-owners]]\nname = \"field-facts\"\nallowed-writers = [\"pkg.model.Field.__init__\"]\n{targets}\n"
+                ),
+            )
+            .write("pkg/__init__.py", "")
+            .write("pkg/model.py", module);
+        p
+    };
+    let inline = build(
+        "selectors_attribute_list_inline",
+        r#"targets = [{ classes = "pkg.model.Field", attributes = ["x", "y"] }]"#,
+    );
+    let tables = build(
+        "selectors_attribute_list_tables",
+        "\n[[tool.heki.write-owners.targets]]\nclasses = \"pkg.model.Field\"\nattributes = [\"x\", \"y\"]",
+    );
+    let inline_reports = reports(&inline, "MUT201");
+    assert_eq!(
+        inline_reports
+            .iter()
+            .map(|r| r.2.as_str())
+            .collect::<Vec<_>>(),
+        ["pkg.model.Field.x", "pkg.model.Field.y"]
+    );
+    assert_eq!(reports(&tables, "MUT201"), inline_reports);
 }

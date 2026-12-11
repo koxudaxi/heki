@@ -963,6 +963,10 @@ older than version 7: an `EFF201` target starts with the name of its effect boun
 an effect boundary gives its `EFF201` reports new keys. They are new findings, which
 `--update-baseline` does not record: record them on purpose as below the table. Files before
 version 7 name no contracts, and `--update-baseline` rewrites a version 5 or 6 file as version 7.
+An entry whose target is `*` (a name computed at run time, or a module heki cannot name) may be
+of any contract of its kind and names none, so adding or renaming a contract never rewrites it.
+Such an entry that an older release wrote with `contracts` still matches, and the next write
+leaves the list out.
 
 The recorded set can only shrink:
 
@@ -1074,11 +1078,11 @@ call-owners  `commits`              1      1      1          0
 ```
 
 A ratchet per rule or per contract, such as a CI step that fails when a count grows, reads
-`--output-format json` (schema [baseline-summary-1](https://heki.koxudaxi.dev/schemas/baseline-summary-1.json)):
+`--output-format json` (schema [baseline-summary-2](https://heki.koxudaxi.dev/schemas/baseline-summary-2.json)):
 
 ```json
 {
-  "version": 1,
+  "version": 2,
   "baseline": "heki-baseline.toml",
   "baseline_version": 7,
   "total": {"entries": 3, "sites": 4, "exact": 3, "heuristic": 1},
@@ -1100,8 +1104,10 @@ A ratchet per rule or per contract, such as a CI step that fails when a count gr
   others).
 - `contracts` has a row per contract the entries name, by `kind` and `name`, or `position` for a
   contract without a name, with its rows per rule. An entry of two contracts counts in each.
-  A row with neither `name` nor `position` counts the entries of the kind that name no contract,
-  those of a file before version 7, and the command notes it on stderr.
+  A row with `"any_contract": true` counts the entries of the kind whose target is `*`, which
+  may be of any of its contracts (`any contract` in the text). A row with neither `name` nor
+  `position` nor `any_contract` counts the entries of the kind that name no contract, those of a
+  file before version 7, and the command notes it on stderr.
 - A file before version 3 is refused (exit code 2): it does not record which sites are
   heuristic.
 
@@ -2658,6 +2664,72 @@ To see what an edit changed in a function, inspect it before and after the edit 
 is a parameter leaving `only_reads.params`. Fact keys carry no line numbers, so a diff of the two
 JSON objects shows only what changed.
 
+## Facts of every function for project tests (experimental)
+
+`heki inspect --project` writes what heki knows of every function, method, lambda, and module body
+of the project, one JSON object per line, for project tests that check who reads, writes, and calls
+what. It is a preview: the fields can still change until the format is frozen as `facts-1`, and
+every record names its format in `schema` (now `facts-preview-1`).
+
+```console
+$ heki inspect --project > facts.jsonl
+$ heki inspect --project src --output facts.jsonl
+```
+
+| Field | Content |
+| ----- | ------- |
+| `schema` | the format of the record: `facts-preview-1` |
+| `fqn`, `module`, `qualname` | the scope: `pkg.mod.Class.method`, `pkg.mod.<module>` for the module body, `pkg.mod.f.<locals>.<lambda>` for a lambda. A class body runs in the scope that defines the class and has no record of its own |
+| `path`, `line` | the file, relative to the project root, and the line of the `def` or `lambda` (after its decorators), 1 for a module body |
+| `other_lines` | the lines of the other definitions of the same name in the same scope (a property's setter, sibling lambdas, a `def` in each branch of an `if`): heki keeps one set of facts for them, and each fact's `at` says where it is |
+| `reads.attrs` | its own reads of attributes of project classes: `class`, `attr`, `kind` (`direct_attr`, `get_attr`, `has_attr`, `dict_direct`), `class_object` for a read through the class (`Order.KIND`), `through_protocol` for a read through a project protocol that declares the attribute, and `at` |
+| `reads.globals` | its own reads of names of project modules (`module`, `name`, `at`): its own module's globals, the names it imports, at the import and at each use, and names read through a module object (`settings.LIMIT` reads `settings`, then `LIMIT`) |
+| `writes.attrs` | the attributes of project classes it writes: `class`, `attr`, `kind`, `key` (the constant key of the entry written in the container the attribute holds, `obj.extras["init"] = v` or a `Final` string constant), and `fresh` for an object under construction. Its own writes have `direct` true and `at`. A write the functions its calls run make or reach has `direct` false and `via`, the calls of this scope whose functions make or reach a write of that attribute, each as in `calls` (a generator's at the place it is iterated) |
+| `writes.globals` | its own writes of names of project modules: a name it declares `global`, and names written through a module object |
+| `calls` | its own calls, in the order of the code: one entry per project function a call may run (`candidates` says how many it may run) and one per library function heki resolves a call to (`library` true: `sqlite3.connect`, `sqlite3.Connection.commit`, `builtins.len`) |
+| `unresolved` | the attributes it reads, calls, or writes on objects heki cannot tie to a class (`name`, `access`: `read`, `call`, or `write`, `at`). A name heki cannot read (`setattr(obj, name, v)`) is not listed |
+
+Every `at` is `{"line": ..., "column": ...}` in the record's file, the column in bytes from 1.
+
+- Each list holds the scope's own facts, those of `writes.attrs` with `via` aside. Join the
+  records by `fqn` to follow a call: the record of the callee holds its own facts.
+- A stub beside its module (`m.pyi` next to `m.py`) has records of its own under the same `fqn`,
+  with the facts its own file states: leave out the `.pyi` paths before joining by `fqn`.
+- The facts are those the contracts judge, with every access a contract could name kept: a test
+  over them is as heuristic as a contract (receivers whose class heki guesses included).
+- The records come out file by file, in the order `heki check` reads the files, and each file's
+  analysis is dropped once its records are written: the peak memory stays that of `heki check`
+  on the same project, however large the output. A directory among the paths is analyzed alone,
+  and a file names its whole project, as for `heki inspect`.
+- The exit code is 2 when a file could not be read or parsed: it is named on stderr, and the
+  records of the other files are still written. A project test should fail then, or it would
+  pass on a part of the project.
+
+A test over the records, run by the project's CI and owned in `CODEOWNERS` like the
+configuration, can check what a contract does not say:
+
+```python
+import json
+import subprocess
+
+
+def facts():
+    out = subprocess.run(
+        ["heki", "inspect", "--project", "src"], check=True, capture_output=True, text=True
+    ).stdout
+    records = map(json.loads, out.splitlines())
+    return {r["fqn"]: r for r in records if not r["path"].endswith(".pyi")}
+
+
+def test_only_the_store_writes_order_status():
+    writers = {
+        fqn
+        for fqn, r in facts().items()
+        if any(w["attr"] == "status" and w["direct"] for w in r["writes"]["attrs"])
+    }
+    assert writers <= {"shop.core.store.Store.pay"}
+```
+
 ## Ask a model: `heki check --generate-prompt` (experimental)
 
 To ask a model in a chat that cannot read the repository, print a prompt that holds what it
@@ -3122,13 +3194,15 @@ heki reports: `Subscriptions._cycle` suspends at a `yield` while iterating `self
 
 `MUT112` takes a parameter the caller hands on as itself to be of the class its annotation names, unless the annotation allows `None` (also through a nullable type alias or a renamed `Optional`), and an `isinstance` test of a container ABC to hold for a container of its family (`isinstance(x, Mapping)` for a `dict`): a callee that copies a `Mapping` and returns anything else as it is returns a new object for a `dict` parameter. A return under more than four tests of parameters keeps the tests of the outermost branches around it, at most four, so a call that decides only the inner tests of such a return (the last `elif` of a long chain) still gets its value. It does not report a value whose only borrowed state is a parameter the function has already changed in place itself on every path to the change, as the function changes the caller's object on purpose. `MUT120` reports a change of the container a property returns only when the property is annotated with a read-only container type (`Sequence`, `Mapping`, `AbstractSet`) and a helper that does not see the view's type makes the change: a property annotated with a mutable container type hands out a container meant to be changed. Tier: heuristic, experimental, opt-in.
 
+A store of a key that a `not in` test found missing changes no item a `@cached_property` or `__hash__` read, also for each key of a fresh list filled only with such keys (`wanted = [p for p in paths if p not in self._blobs]`, then `for p in wanted: self._blobs[p] = v`), so `MUT101` and `MUT107` leave it. When a call handed the object (`self.refresh()`, `helper(self)`) or another write of the same dict may run between that filter and the store, a `None` or falsy test of `get(key)` at the store decides instead, and the store is reported: the key may then hold a falsy item, which the store replaces. Tier: unchanged.
+
 A write is a plain store, one premise of an exact `MUT101` or `MUT111` report, only when every base of the class is a project class, a plain one, or a library base the ecosystem catalog lists as keeping what its subclasses' code stores in the instance. Django's `models.Model` is one: neither it nor its metaclass defines attribute hooks, so a write of an attribute a model's code sets (in `__init__` or a method) is a plain store, and a stale `@cached_property` over it is an exact report once the rules are switched on. A class-body field (`expires = models.DateTimeField()`, which Django replaces with a descriptor) and `pk` (a property of `Model`) keep the report heuristic.
 
 A `__setattr__` or `__delattr__` bound on a class after its body drops the writes of that class and its subclasses only, in `MUT101` and `MUT111`: a store through the class object (`Parser.__setattr__ = hook`, `setattr(Parser, name, hook)`, `cls` in a class method or an `__init_subclass__`), or through a parameter of a function that a class decorator of the class names or that a call of the project hands the class (`install(Parser)`). Every such store keeps the reports of the other classes, heuristic, as code outside the project may hand the parameter any class. A store in a test module, or through a parameter only test modules hand a class, counts only for the writes of test modules. `heki check` prints a note for each store that drops reports, naming the classes and the place, one for the classes whose writes every module sees hooked and one for those only test modules see hooked, and `heki assumptions` lists every such store. Tier: exact and opt-in, and `MUT111` is experimental. The reports such a store keeps are heuristic.
 
 A loop over a display of string constants that removes the entry of its item from the instance `__dict__` on every iteration (`for name in ("is_running", "is_stopping"): self.__dict__.pop(name, None)`) invalidates each of those cached properties when it runs out of items, in `MUT101` and `MUT111`, as a removal under each constant name does. A loop with a `break`, or with a read of the property or a `self` call in its body, still leaves them on a path. Tier: unchanged.
 
-A cached value that holds the attribute's object itself sees the changes made to it in place, so `MUT101` and `MUT111` do not report them: the getter returns the object, puts it into a display or container it returns, or hands it to the construction of a project class whose `__init__`, its own or one inherited from a project base, only stores it (`AdjView(self._adj)`). More than ten `MUT111` readers of one property after the same writes are shown as one report with a count.
+A cached value that holds the attribute's object itself sees the changes made to it in place, so `MUT101` and `MUT111` do not report them: the getter returns the object, puts it into a display or container it returns, or hands it to the construction of a project class whose `__init__`, its own or one inherited from a project base, only stores it and does not read it back (`AdjView(self._adj)`), also when the class derives from a collection ABC such as `Mapping`, `abc.ABC`, or `Generic`. More than ten `MUT111` readers of one property after the same writes are shown as one report with a count.
 
 `MUT111` counts a method only on the instances that run it. A method that a subclass replaces runs on the subclass's instances when the replacing method calls it through `super()`, which follows the MRO of the instance (a mixin's `super()` reaches the class after the mixin there), or through `super(Cls, obj)` naming its own class. `EFF117` compares two writers of an attribute on the same terms. Tier: unchanged.
 
@@ -3214,7 +3288,7 @@ A loop over data steps through items. A retry or a poll is not one, so it is rep
 
 A loop whose size the code fixes at 16 or fewer is not a loop over data either: a small display, also through a module constant nothing grows or a tuple a class body binds without an annotation that no code of the project stores through the class, an instance or a subclass (`for t in self.TABLES`), a constant `range`, or a slice with a constant bound. [`EFF102`](https://heki.koxudaxi.dev/rules/loop-unpooled-client/) lists the shapes.
 
-A client or a query under a cache that keeps it runs once per key, so a loop that calls it with the same key is not reported. Only a cache heki can prove counts: a function decorated with `functools.cache` or `functools.lru_cache(maxsize=None)`, and a dict held by an attribute or a module global that the function looks the key up in (`key in d`, `key not in d`, `d.get(key) is None`, or `except KeyError:` around a `try` that only reads `d[key]`) and stores the made object under on a miss (`d[key] = v`, or `d.setdefault(key, v)` after an `in` test). A bounded `lru_cache` (the bare decorator keeps 128) may evict the entry before its key comes again and stays reported. A loop that invalidates the entry runs the call again in each iteration and keeps the report: `cache_clear()` on the function, the dict emptied, rebound, or given `None` under a key, an item popped or deleted, also in a wrapper the loop calls. A lazy initialization in an `except AttributeError:` clause counts the same way: only when the `try` body can raise `AttributeError` from reading the attribute alone (`try: self._x.ping(); return self._x` stays reported). This only removes heuristic reports: an exact `EFF102` or `EFF103` report does not change. [`EFF102`](https://heki.koxudaxi.dev/rules/loop-unpooled-client/) lists the shapes.
+A client or a query under a cache that keeps it runs once per key, so a loop that calls it with the same key is not reported. Only a cache heki can prove counts: a function decorated with `functools.cache` or `functools.lru_cache(maxsize=None)`, and a dict held by an attribute or a module global that the function looks the key up in (`key in d`, `key not in d`, `d.get(key) is None`, or `except KeyError:` around a `try` that only reads `d[key]`) and stores the made object under on a miss (`d[key] = v`, or `d.setdefault(key, v)` after an `in` test). A bounded `lru_cache` (the bare decorator keeps 128) may evict the entry before its key comes again and stays reported. A loop that invalidates the entry runs the call again in each iteration and keeps the report: `cache_clear()` on the function, the dict emptied, rebound, or given `None` under a key, an item popped or deleted, also in a wrapper the loop calls. A forced call that resets what a callee keeps through a project helper (`if force: self._reset_inner()`) runs it again on each call in the same way, and a global of another module with the same name is another global. A lazy initialization in an `except AttributeError:` clause counts the same way: only when the `try` body can raise `AttributeError` from reading the attribute alone (`try: self._x.ping(); return self._x` stays reported). This only removes heuristic reports: an exact `EFF102` or `EFF103` report does not change. [`EFF102`](https://heki.koxudaxi.dev/rules/loop-unpooled-client/) lists the shapes.
 
 `EFF103` knows Django's model managers from the ecosystem catalog. `Model.objects`, read on a model class or on `cls`, is the `Manager` Django adds, or the manager the model's body declares (`objects = StreamManager()`, a project subclass of `models.Manager`). Its query methods (`get`, `count`, `create`, `get_or_create`, `update`, ...) send a statement on every call, so calling one per item of a loop over data is an exact, default `EFF103` report; `filter`, `exclude`, and `all` only build a `QuerySet`. A method the manager adds is followed as project code. Some managers keep the report heuristic (with `--heuristic`) or unknown:
 
@@ -3318,7 +3392,7 @@ The first page of the docs shows [`EFF101` two helpers below an `async def` and 
 
 The chain a blocking-call report shows (`EFF101`, both tiers, and `EFF105`) is one real path to the call, chosen in this order: a path the call's arguments allow (a helper that dispatches on `isinstance(item, Response)` shows the branch an argument of known class takes), then a path on the normal flow before one through cleanup code (an `except` handler or a `finally` body), then the shortest. Which path is shown never decides whether the report exists or its tier. Output folds many reports into one (`(+N more)`) only when they reach the same blocking call through the same helper: sites that call one API directly still fold together, and sites that reach different blocking calls through different helpers stay separate groups.
 
-A test in a helper that an argument decides (`isinstance`, `hasattr`, a `None` test) follows the argument when the caller knows its exact class: a constant, a literal default of an omitted argument, a display or comprehension, an `io.StringIO` or `io.BytesIO` it constructs, or the result of a call of plain project functions whose every return is a constant or display of one class (`snapshot = permission_snapshot()`, where every return is a dict). An `async def` returns a coroutine, so its returns decide nothing, unless an override in a subclass may run instead. An instance of a subclass does not count. An `isinstance` test also follows the caller's own parameter passed on as itself. `self` is an instance of its method's class or of a subclass, and so is a parameter annotated with one class, without `Optional` or a `None` default, of the class it names (R2). A test of that class or of a base of it holds (`infer_model(model)` in `def wrap(model: Model)` takes the branch of `isinstance(model, Model)`), and a test of another class stays open, since a subclass may derive from both. A call's result or a loop's item decides no such test, since one typed `Model` may be `None`. A comparison of the parameter with literals (`selection == "python"`, `!=`, `in` or `not in` a tuple, list or set display of literals, a `match` case) follows a string, number or `None` argument: strings equal by their text, and numbers by their value (`True == 1`, `2.0 == 2`). A float with a fraction decides no comparison. A branch the argument rules out reaches nothing, so the effects behind it are not reported for that call.
+A test in a helper that an argument decides (`isinstance`, `hasattr`, a `None` test) follows the argument when the caller knows its exact class: a constant, a literal default of an omitted argument, a display or comprehension, an `io.StringIO` or `io.BytesIO` it constructs, or the result of a call of plain project functions whose every return is a constant or display of one class (`snapshot = permission_snapshot()`, where every return is a dict). An `async def` returns a coroutine, so its returns decide nothing, unless an override in a subclass may run instead. An instance of a subclass does not count. An `isinstance` test also follows the caller's own parameter passed on as itself. `self` is an instance of its method's class or of a subclass, and so is a parameter annotated with one class, without `Optional` or a `None` default, of the class it names (R2). A test of that class or of a base of it holds (`infer_model(model)` in `def wrap(model: Model)` takes the branch of `isinstance(model, Model)`), and a test of another class stays open, since a subclass may derive from both. A call's result or a loop's item decides no such test, since one typed `Model` may be `None`. A comparison of the parameter with literals (`selection == "python"`, `!=`, `in` or `not in` a tuple, list or set display of literals, a `match` case) follows a string, number or `None` argument: strings equal by their text, and numbers by their value (`True == 1`, `2.0 == 2`). A float with a fraction decides no comparison. A branch the argument rules out reaches nothing, so the effects behind it are not reported for that call. A helper that reaches one effect in several branches under different tests (`if delay is not None: time.sleep(delay)`, then the same for `backoff`) reaches it at a call unless the arguments rule out every branch, so `pause()` does not wait. With more than four such branches, or more than four tests in one, only the tests every branch needs count.
 
 The async rules `EFF101`, `EFF105`, and `EFF106` skip test code as pytest finds it (`relax-async-in-tests`, on by default): the functions of `test_*.py` and `*_test.py` files, `conftest.py`, files under `test/` or `tests/`, an app's `tests.py` (Django's test runner), and the files the `python_files` setting of the pytest settings file in use names (`pytest.toml`, `.pytest.toml`, `pytest.ini`, `.pytest.ini`, `pyproject.toml`, `tox.ini`, `setup.cfg`, the first one pytest takes). When `testpaths` is set, a configured name counts only below those directories, so `python_files = *.py` with `testpaths = tests` leaves `app/models.py` production code. Tier: unchanged; only which files are skipped changes. The rules that report slower code (`EFF102`, `EFF103`, `EFF105`, `DATA101`, and the `OPT` rules) skip the same test code under `relax-slowdown-in-tests`, on by default; a report of `EFF105` in test code needs both settings set to `false`. Test code is decided by the file: a `test_*` function in any other file (a statistical `test_causality`, an endpoint `test_connection`, a benchmark in `examples/`) is production code, as pytest collects tests only from the files its `python_files` names.
 
@@ -3344,7 +3418,7 @@ extend-select = ["EFF105", "EFF107"]
 
 `EFF112` follows the order through formatting, string concatenation, the iteration of an ordered value, the calls of the project, the places of a tuple (`text, count = parse(source)` takes the order only in the item holding it), and attributes of objects: an attribute keeps the order stored in it for every function reading it on an instance of the class, of a class derived from it, or of a class it derives from, in any module. It also follows template strings: a template holds the values of its replacement fields in order, and `string.templatelib.convert` formats one as `repr()` does. A sort ends the order only when its key tells every pair apart: no key, a lambda each of whose values is the element or a tuple holding it at any place (`key=lambda n: (n.lower(), n)`, `key=lambda n: (n, len(n))`, also a conditional `key=lambda n: (alias[n], n) if n in alias else (n, "")`), the key of a mapping's items, or the name of an entry listed from one directory. A sort by any other key (`key=str.lower`, `key=len`, a named function) keeps the elements of a tie in the set's or the listing's order, and the report names the key. Tier: heuristic, experimental, opt-in.
 
-`DATA104` reads the model's configuration along its bases, in other modules too: the class keywords and the `model_config` of each project class, merged as pydantic merges them: the class's own setting, else its direct bases in the order the class statement names them, a later base winning. A model choosing `"python-re"` is not checked yet. Tier: heuristic, opt-in.
+`DATA104` reads the model's configuration along its bases, in other modules too: the class keywords and the `model_config` of each project class, merged as pydantic merges them: the class's own setting, else its direct bases in the order the class statement names them, a later base winning. A base that is no pydantic model gives the `model_config` of the first class along its own MRO that binds one. A model choosing `"python-re"` is not checked yet. Tier: heuristic, opt-in.
 
 Experimental rules can change or go away between releases. [Experimental Features](https://heki.koxudaxi.dev/experimental/) says why each one is marked.
 
@@ -3699,7 +3773,7 @@ This output is from heki 0.9.0. The full format adds the source line and a `help
   = help: every import cycle of these modules goes through this import: move it into the functions that use it, or make it `lazy`
 ```
 
-heki names an import only after one search of the import graph without it finds the cycle gone, and only a change that takes it out of what the rule counts: `lazy` from Python 3.15 on, where Python allows the keyword, and neither change for a class of imports `cycle-edges` counts. It names no import whose name code running while its module loads may read: the module body with its class bodies, decorators, defaults, bases, and the annotations the target version evaluates in place or a decorator or base class reads as it defines the class or function (`@dataclass`, `NamedTuple` as a base the class names itself, `TypedDict`, the `register` of a `singledispatch` function: one its `def` makes, not one an assignment binds, such as `show = singledispatch(f)`), the module's functions these call or apply as decorators, and its `__all__`. Moved into a function, such an import leaves that read unbound, and made `lazy`, it loads at the read, still while the module loads. Nor does it name one whose name another project module takes while that module loads: by `from m import name`, a star import of the module (for a public name), an attribute read off the module object (`import m`, then `m.name`), or the module object passed anywhere else (for any name, private ones too), also through a package that re-exports the name. A later statement of the module rebinding the name takes the import out of this only when no code runs between them (no other import, no call), so that no other module can see the import's binding. Moved, the import leaves the module without the name, so the move is offered only while no other module reads it at all. A read in a function leaves `lazy`, which loads at that read. Otherwise the help names the general ways out: import the name inside the function that uses it, import the module and read the name where it is used, or bind the name before the import of the cycle. `IMP302` names the one import every chain from the package to the reported module goes through, and `IMP201` with `reach = "import-time"` the one every chain to the forbidden module goes through, each checked the same way.
+heki names an import only after one search of the import graph without it finds the cycle gone, and only a change that takes it out of what the rule counts: `lazy` from Python 3.15 on, where Python allows the keyword, and neither change for a class of imports `cycle-edges` counts. It names no import whose name code running while its module loads may read: the module body with its class bodies, decorators, defaults, bases, and the annotations the target version evaluates in place or a decorator or base class reads as it defines the class or function (`@dataclass`, `NamedTuple` as a base the class names itself, `TypedDict`, the `register` of a `singledispatch` function: one its `def` makes, not one an assignment binds, such as `show = singledispatch(f)`; a decorator called on a module global that holds an instance of a library class, as `@web.get("/")` after `web = FastAPI()`, is that class's method unless a function around the decorator binds the name itself, and one the catalog says reads the annotations only when the registered function is used, as Typer's `@app.command()`, reads nothing here), the module's functions these call or apply as decorators, and its `__all__`. Moved into a function, such an import leaves that read unbound, and made `lazy`, it loads at the read, still while the module loads. Nor does it name one whose name another project module takes while that module loads: by `from m import name`, a star import of the module (for a public name), an attribute read off the module object (`import m`, then `m.name`), or the module object passed anywhere else (for any name, private ones too), also through a package that re-exports the name. A later statement of the module rebinding the name takes the import out of this only when no code runs between them (no other import, no call), so that no other module can see the import's binding. Moved, the import leaves the module without the name, so the move is offered only while no other module reads it at all. A read in a function leaves `lazy`, which loads at that read. Otherwise the help names the general ways out: import the name inside the function that uses it, import the module and read the name where it is used, or bind the name before the import of the cycle. `IMP302` names the one import every chain from the package to the reported module goes through, and `IMP201` with `reach = "import-time"` the one every chain to the forbidden module goes through, each checked the same way.
 
 A report claims the failure only from premises heki can establish, and `heki dump-open-premises` lists the ones a report leaves open ([`IMP102`](https://heki.koxudaxi.dev/rules/circular-import-failure/) lists them all). What the report rests on depends on the project. In a distribution (a `pyproject.toml` with a `[build-system]` or `[project]` table, a `setup.py`, or a `setup.cfg` that configures setuptools), every module the report names is package code, where heki's module names are the ones an installation gives, and the check for dynamic loading starts from the package's modules. A module outside the package leaves "Installed names" open (`not-package-code`). A project without packaging metadata is an application, and its own imports give the names. An absolute import of a module of a top-level package somewhere in the project's files (`from app.models import User`, also in a script, a test, or a function) works only when the directory heki derives the name from is on `sys.path`, so the modules of that package have heki's names. A module no such import fixes, or one another import of the project reaches under a second name (`import utils` in a script inside `app/`, beside `app/utils.py`), leaves "Spelled names" open (`not-spelled`), and so does a test module (`test-module`), which a test runner may import under a name of its own. The check for dynamic loading then starts from the modules those imports fix, since a script nothing imports runs only when it is run itself. In both kinds of project the rule stays heuristic, experimental, and opt-in until a review of its reports certifies the claim.
 
@@ -6622,7 +6696,9 @@ warning: `targets` entry `pkg.model.Field._gone_cache` of write-owners `field-ca
   warning lists those that name nothing (`pkg.store.Base.c` when the class has no `c`), in one
   line for each kind of name they name none of (no class, no attribute of a class). The
   `attributes` glob of a selector table is judged the same way: `attributes = "{default,typo}"`
-  warns about `typo` when no class the table selects has a member it names. A group
+  warns about `typo` when no class the table selects has a member it names. An entry of a list
+  of `attributes` is an entry of its own: `attributes = ["default", "typo"]` warns about the
+  table naming `typo`. A group
   with an empty alternative is one name with its extensions, which names something when
   one of them does: `pkg.run.outer{,_v2}` when `outer` or `outer_v2` does.
 - Each entry is matched as its rule matches it, against the definitions of the analyzed files:
@@ -6962,7 +7038,11 @@ forbidden-readers = [{ modules = ["@concerns"] }]
   members. Their subclasses are included, as for a `Class.attr` target, and the class table's
   `exclude` applies after.
 - `attributes`: a glob of the member names (`_cache`, `_[!_]*`), or a
-  [string constant of the code](https://heki.koxudaxi.dev/contracts/advanced/#keys-named-through-a-constant).
+  [string constant of the code](https://heki.koxudaxi.dev/contracts/advanced/#keys-named-through-a-constant), or a list of both
+  (`attributes = ["data_type", "default", { attr = "pkg.keys.CACHE" }]`). A list stands for the
+  same table written once for each entry: each entry names members by itself and is
+  [judged by itself](https://heki.koxudaxi.dev/contracts/governance/#entries-that-match-nothing), so a misspelt name is reported
+  alone. `{ field = "NAME" }` names the member of each row and is not taken in a list.
 - `key`: the key of the entry the attribute holds, as `Class.attr["key"]` names it
   (`write-owners` only), or a [string constant of the code](https://heki.koxudaxi.dev/contracts/advanced/#keys-named-through-a-constant).
 - `exclude`: targets or attribute tables whose members the table leaves out. An entry with a key
@@ -8278,7 +8358,7 @@ reads. What a suggestion states:
   replaced**, **Annotations stay unread** (every decorator in heki's table, of a `cached_property`
   the `functools` one only, no class machinery or base the catalog does not know, no use of the
   function as a value, no `dataclass` without a docstring for a constructor: it writes one from
-  the constructor's signature), **A name for the type** (an import of the module is reused when
+  the constructor's signature; a decorator the catalog says reads the annotations later, when the application runs, as Typer's `@app.command()`, counts as a reader), **A name for the type** (an import of the module is reused when
   it runs before the annotation is evaluated: above the `def`, or anywhere under `from __future__
   import annotations`; on a Python 3.14 target, whose annotations are deferred without it, an
   import below the `def` still leaves the premise open).
@@ -8709,7 +8789,9 @@ of PATHS, prints that report byte for byte without analyzing the project. It loo
 
 - A rule is named by its code (`EFF101`), its name (`async-blocking-call`), a code prefix
   (`EFF`, `MUT2`), or `ALL`. An unknown rule is a configuration error. Its help offers the nearest
-  rule, or, for a code heki no longer has, says what became of the rule.
+  rule, or, for a code heki no longer has, says what became of the rule. `heki rule --removed`
+  lists those codes with their old names and the rule that has their reports now, and its
+  `--output-format json` lets a script map old selections and suppression comments.
 - Every rule is exact or heuristic ([Rule Precision](https://heki.koxudaxi.dev/precision/)), and its activation is
   `default`, `opt-in`, or `contract` (`heki rule --all` lists it). The default rules are exact.
   A heuristic rule is opt-in or a contract rule.
@@ -9620,10 +9702,10 @@ Options:
           - baseline-6:          A Ratchet baseline file, version 6 (version 5 that names the heki release that wrote it)
           - baseline-7:          A Ratchet baseline file, version 7 (version 6 that names the contracts of entries)
           - baseline-upgrade-1:  The output of `heki baseline upgrade --output-format json`
-          - baseline-summary-1:  The output of `heki baseline summary --output-format json`
+          - baseline-summary-2:  The output of `heki baseline summary --output-format json`
           - inspect-1:           The output of `heki inspect --output-format json`
           - inspect-imports-1:   The output of `heki inspect --imports --output-format json`
-          - rule-2:              The output of `heki rule --output-format json`
+          - rule-3:              The output of `heki rule --output-format json`
           - assumptions-1:       The output of `heki assumptions --json`
           - error-1:             What a failed command writes to stdout with `--output-format json`
           - config-1:            The configuration, `heki.toml` or `[tool.heki]`: its keys, and the default of each key that has a fixed one
@@ -9722,6 +9804,9 @@ Arguments:
 Options:
       --all
           
+
+      --removed
+          List the rule codes heki no longer has, with their old names and the rule that has their reports now, so that old suppression comments and selections can be mapped
 
       --output-format <OUTPUT_FORMAT>
           `text`, or `json` with each rule's metadata and documentation
@@ -9875,23 +9960,26 @@ Output for programs:
 ```text
 Experimental: what heki knows about one function (its effects, what it changes, keeps, and returns, whether it is pure, the functions it calls, its callers, reports, and contracts)
 
-Usage: heki inspect [OPTIONS] <SYMBOL> [PATHS]...
+Usage: heki inspect [OPTIONS] [SYMBOL] [PATHS]...
 
 Arguments:
-  <SYMBOL>
-          A dotted name (`pkg.mod.Class.method`, a dotted suffix such as `Class.method`, or a glob), `module:Class.method`, `path.py:LINE`, or `path.py::NAME`. `-` reads such symbols from standard input, one per line, and reports on every function they name, a glob on each function it matches, from one analysis: a JSON array, or one text section per function
+  [SYMBOL]
+          A dotted name (`pkg.mod.Class.method`, a dotted suffix such as `Class.method`, or a glob), `module:Class.method`, `path.py:LINE`, or `path.py::NAME`. `-` reads such symbols from standard input, one per line, and reports on every function they name, a glob on each function it matches, from one analysis: a JSON array, or one text section per function. With `--project` there is no symbol: every argument is a path
 
   [PATHS]...
-          The project to analyze, as for `heki check`
-          
-          [default: .]
+          The project to analyze, as for `heki check` (default: `.`)
 
 Options:
       --output-format <OUTPUT_FORMAT>
-          `text`, or `json`
+          `text` (the default), or `json`. `--project` writes JSON Lines only
           
-          [default: text]
           [possible values: text, json]
+
+      --project
+          Preview: write the facts of every function, method, lambda, and module body of the project as JSON Lines, one record per scope, file by file: its reads of class attributes and module names, its writes with the calls that reach them, its calls (library functions included), and its accesses on objects of unknown class
+
+      --output <FILE>
+          With `--project`, write the records to this file instead of standard output
 
       --callers
           List the callers transitively, and the reports above the function
@@ -10245,7 +10333,7 @@ Arguments:
 
 Options:
       --config <CONFIG>                Explicit configuration file whose `baseline` names the file: a `pyproject.toml` (its `[tool.heki]` table) or a file with the keys at its top level, like `heki.toml`
-      --output-format <OUTPUT_FORMAT>  `text`, a table of the rules and one of the contracts, or `json`, one object (schema `baseline-summary-1`) [default: text] [possible values: text, json]
+      --output-format <OUTPUT_FORMAT>  `text`, a table of the rules and one of the contracts, or `json`, one object (schema `baseline-summary-2`) [default: text] [possible values: text, json]
       --color <WHEN>                   When to color the text output, as `heki check --color` decides it: `auto` colors it on a terminal unless `NO_COLOR` is set (`FORCE_COLOR` or `CLICOLOR_FORCE` color it anywhere), `always`, or `never`. JSON output is never colored [default: auto] [possible values: auto, always, never]
   -h, --help                           Print help
 ```
@@ -10404,10 +10492,10 @@ and coding agents can check what they read. The schemas are in
 | Ratchet baseline, version 6 | files that name their writer | [baseline-6](https://heki.koxudaxi.dev/schemas/baseline-6.json) |
 | Ratchet baseline, version 7 | `heki check --baseline FILE --update-baseline` and `heki baseline upgrade`, for a new file and a version 5, 6, or 7 file | [baseline-7](https://heki.koxudaxi.dev/schemas/baseline-7.json) |
 | Baseline upgrade changes | `heki baseline upgrade --output-format json` | [baseline-upgrade-1](https://heki.koxudaxi.dev/schemas/baseline-upgrade-1.json) |
-| Baseline counts per rule and contract | `heki baseline summary --output-format json` | [baseline-summary-1](https://heki.koxudaxi.dev/schemas/baseline-summary-1.json) |
+| Baseline counts per rule and contract | `heki baseline summary --output-format json` | [baseline-summary-2](https://heki.koxudaxi.dev/schemas/baseline-summary-2.json), and [version 1](https://heki.koxudaxi.dev/schemas/baseline-summary-1.json) |
 | Function facts | `heki inspect SYMBOL --output-format json` | [inspect-1](https://heki.koxudaxi.dev/schemas/inspect-1.json) |
 | Import facts | `heki inspect --imports MODULE --output-format json` | [inspect-imports-1](https://heki.koxudaxi.dev/schemas/inspect-imports-1.json) |
-| Rule metadata | `heki rule [CODE] --output-format json` | [rule-2](https://heki.koxudaxi.dev/schemas/rule-2.json), and [version 1](https://heki.koxudaxi.dev/schemas/rule-1.json) |
+| Rule metadata | `heki rule [CODE] --output-format json`, and the codes heki no longer has with `--removed` | [rule-3](https://heki.koxudaxi.dev/schemas/rule-3.json), and [version 1](https://heki.koxudaxi.dev/schemas/rule-1.json) and [2](https://heki.koxudaxi.dev/schemas/rule-2.json) |
 | Assumption A1 hazards | `heki assumptions --json` | [assumptions-1](https://heki.koxudaxi.dev/schemas/assumptions-1.json) |
 | Failure of a command | any command, with `--output-format json` | [error-1](https://heki.koxudaxi.dev/schemas/error-1.json) |
 | Configuration | `heki.toml` and `[tool.heki]` | [config-1](https://heki.koxudaxi.dev/schemas/config-1.json) |
@@ -10529,6 +10617,7 @@ heki is pre-1.0, and any release can change what it reports, its options, and it
 | -- | ---- | ------ | ----- | -------- |
 | `cli-option.generate-prompt` | cli-option | `heki check --generate-prompt` | 0.2.2 | - |
 | `cli-option.init-contracts` | cli-option | `heki init --contracts` | 0.27.0 | - |
+| `cli-option.inspect-project` | cli-option | `heki inspect --project` | 0.29.0 | - |
 | `command.inspect` | command | `heki inspect` | 0.2.1 | - |
 | `command.recommend` | command | `heki recommend` | 0.2.2 | - |
 | `command.skill` | command | `heki skill` | 0.2.5 | - |
@@ -10563,6 +10652,14 @@ What the prompt holds and how it says it can still change as it is tried with mo
 - **Since:** 0.27.0
 
 The contracts it enables are those `heki recommend`, which is experimental, keeps with high confidence: which contracts it proposes and when it is sure of one can still change.
+
+## `cli-option.inspect-project`
+
+- **Kind:** cli-option
+- **Target:** `heki inspect --project`
+- **Since:** 0.29.0
+
+A preview of the facts project tests read: the fields of its records can still change until the format is frozen as `facts-1`. Every record names its format in `schema`, now `facts-preview-1`.
 
 ## `command.inspect`
 
@@ -12059,7 +12156,11 @@ Missed findings close as heki learns more:
   app.state.client = ...`, where `App`'s module types `state`), and a receiver kept in an
   attribute or a global of the storing module has the type that module's stores give it: when
   yet another module stores an instance of another class there (`owner.base = Other()`), a store
-  through it is not joined into that class.
+  through it is not joined into that class. A store copying the attribute from another instance
+  of the class (`second.client = first.client`, in any module) adds nothing to the join when the
+  class has no project subclass. Through a class with subclasses, or read through `super()`, the
+  copy binds what the read gives, which for an attribute of another module's class is of unknown
+  type.
 - The items of a container an attribute or a global holds are those of the values its stores
   bind (`self.clients = [httpx.Client()]`): what another function adds to the container
   (`self.clients.append(client)`, `self.clients += [client]`) is not joined, so a loop over it

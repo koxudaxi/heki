@@ -3042,6 +3042,13 @@ impl DottedPattern {
         &self.name
     }
 
+    /// The text of a pattern that is one literal name without a module part (`pkg.model.Model`,
+    /// `Model`): it names a definition when it is one of the names the definition answers to
+    /// ([`suffix_names`]).
+    pub fn literal_name(&self) -> Option<&str> {
+        (self.module.is_none() && self.name.glob.is_none()).then_some(self.name.text.as_str())
+    }
+
     /// Whether the pattern names `name`, which heki knows only as a whole (an attribute, an
     /// external symbol), or one of its dotted suffixes. A pattern with a module part names
     /// project definitions only.
@@ -3151,6 +3158,24 @@ impl DottedPattern {
             }
         })
     }
+}
+
+/// The names a pattern of one literal name ([`DottedPattern::literal_name`]) names the project
+/// definition `qualname` of `fqn` by ([`DottedPattern::matches_def`]), for each of its
+/// spellings: the whole fqn and each dotted suffix of the qualname
+/// ([`NamePart::matches_suffix_of`]); of an external symbol, each dotted suffix of its name.
+pub(crate) fn suffix_names(fqn: &str, qualname: &str) -> Vec<String> {
+    let mut out = Vec::new();
+    for (fqn, qualname) in def_spellings(fqn, qualname) {
+        let suffixed = match module_of(&fqn, &qualname) {
+            Some(_) => &*qualname,
+            None => &*fqn,
+        };
+        out.extend(suffixed.match_indices('.').map(|(i, _)| suffixed[i + 1..].to_owned()));
+        out.push(suffixed.to_owned());
+        out.push(fqn.into_owned());
+    }
+    out
 }
 
 /// `(fqn, qualname)` of a project definition or attribute, then the same path with its class

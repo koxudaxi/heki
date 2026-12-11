@@ -15,12 +15,12 @@ use crate::scc::tarjan_scc;
 use crate::task_scopes::{HoldsScope, TaskScopeFacts};
 use crate::witness;
 use crate::{
-    ArgOrigin, AttrKeyPath, BoundCallee, CallCycle, CallHop, CallSite, CallTarget, CallTests,
-    CellChange, ClassLine, Construction, Delivery, EffectSummary, EntryKey, Facts, FuncKey, KeptBy,
-    LocalOrigins, MayGiven, Need, NewArg, NewCond, NewFrom, NewKind, Origins, PROVIDED_CHAIN_LIMIT,
-    PROVIDED_LIMIT, ParamCall, ProjectIndex, ProtectedReturn, ReturnsNew, Runner, SharedChain,
-    SharedState, SiteRole, Slot, TypedFieldWrite, TypedFieldWriteSite, UnresolvedWriteSite,
-    WayFact, WriteKind, cache_flow, readonly,
+    ArgOrigin, AttrKeyPath, BoundCallee, CallCycle, CallDrop, CallHop, CallSite, CallTarget,
+    CallTests, CellChange, ClassLine, Construction, Delivery, EffectSummary, EntryKey, Facts,
+    FuncKey, KeptBy, LocalOrigins, MayGiven, Need, NewArg, NewCond, NewFrom, NewKind, Origins,
+    PROVIDED_CHAIN_LIMIT, PROVIDED_LIMIT, ParamCall, ProjectIndex, ProtectedReturn, ReturnsNew,
+    Runner, SharedChain, SharedState, SiteRole, Slot, TypedFieldWrite, TypedFieldWriteSite,
+    UnresolvedWriteSite, WayFact, WriteKind, cache_flow, readonly,
 };
 use heki_ast::{Place, Span};
 use heki_ir::walk::{Answer, Budget, Join, Sparse, fixpoint};
@@ -623,6 +623,35 @@ fn body_runs_on_stack(site: &CallSite, callee: &EffectSummary) -> bool {
         }
 }
 
+/// [`EffectSummary::drops`] of the function calling at `sites`: its own (`local`), and those of
+/// the callees whose bodies the calls run in its body, in its terms. They are gathered before
+/// any edge is applied, since the guards each edge maps read the drops of the other calls. A
+/// worker in another process drops only its own copies.
+fn drops_through_calls(
+    index: &ProjectIndex,
+    sites: &[(PathBuf, usize)],
+    local: &EffectSummary,
+) -> Vec<CallDrop> {
+    let mut out = local.drops().to_vec();
+    let sites = (sites.iter())
+        .map(|(path, i)| &index.files[path].call_sites[*i])
+        .filter(|site| !site.passes_copies());
+    for site in sites {
+        for bc in site.project_callees() {
+            let facts = index.summary(&bc.callee).and_then(|callee| {
+                let d = delivery(|k| index.summary(k), site, callee)?;
+                callee.facts(d.from).filter(|_| d.into == Facts::Body)
+            });
+            for d in facts.map_or(&[][..], EffectSummary::drops) {
+                if let Some(d) = guards::drop_in_caller(d, site, bc) {
+                    guards::add_drop(&mut out, d);
+                }
+            }
+        }
+    }
+    out
+}
+
 /// Final summary of `func` = its local facts joined with every outgoing edge's transfer;
 /// `on_cycle`: whether `func` is on a call cycle ([`on_call_cycles`]).
 fn recompute(
@@ -657,6 +686,8 @@ fn recompute(
     let resolver = Resolver { index, in_scc };
     // The local facts first: the sites the edges add are resolved already.
     resolver.resolve_own(&mut s);
+    let sites = out.get(func).map_or(&[][..], Vec::as_slice);
+    let drops = drops_through_calls(index, sites, local);
     // The callees of the `self` calls of a getter holding attributes by reference.
     let mut self_calls: Vec<(&CallSite, &EffectSummary)> = Vec::new();
     for (site_path, i) in out.get(func).into_iter().flatten() {
@@ -681,7 +712,7 @@ fn recompute(
                 self_calls.push((site, callee));
             }
             let here = apply_edge(
-                index, &mut s, local, func, site, bc, callee, site_path, &resolver,
+                index, &mut s, local, func, site, bc, callee, site_path, &resolver, &drops,
             );
             if !callee.is_abstract() {
                 consumed = Some(consumed.map_or(here, |c| c & here));
@@ -690,6 +721,7 @@ fn recompute(
         }
         s.consumes_params |= consumed.unwrap_or(0) & s.unconditional_forwards;
     }
+    s.drops = (!drops.is_empty()).then(|| Box::new(drops));
     param_calls_through_hand_ons(
         index,
         out.get(func).map(Vec::as_slice).unwrap_or(&[]),
@@ -1051,6 +1083,7 @@ fn through_hand_ons(
                         Some(&theirs.guards),
                         None,
                         &index.param_capacities,
+                        &[],
                     ) else {
                         continue;
                     };
@@ -2170,6 +2203,8 @@ struct Edge<'e> {
     bc: &'e BoundCallee,
     callee: &'e EffectSummary,
     facts: &'e EffectSummary,
+    /// The caller's drops ([`drops_through_calls`]).
+    drops: &'e [CallDrop],
 }
 
 /// Transfer the facts of one resolved callee across one call site into the caller: the facts
@@ -2188,6 +2223,7 @@ fn apply_edge(
     callee: &EffectSummary,
     path: &Path,
     resolver: &Resolver<'_>,
+    drops: &[CallDrop],
 ) -> u64 {
     keep_bound(s, site, bc, callee);
     let Some(d) = delivery(|k| index.summary(k), site, callee) else {
@@ -2216,6 +2252,7 @@ fn apply_edge(
         bc,
         callee,
         facts,
+        drops,
     };
     transfer(index, target, local, &edge, &lead, rewrite);
     target.join_removes_kept(facts.removes_kept());
@@ -2336,6 +2373,7 @@ fn transfer(
         bc,
         callee,
         facts,
+        drops,
     } = *edge;
     let origin = |k: usize| bc.params.get(k);
 
@@ -2386,10 +2424,11 @@ fn transfer(
             facts.exec_guards.get(e),
             handed.map(|(by, call)| (&by.helper, &call.guards)),
             &index.param_capacities,
+            drops,
         ) else {
             continue;
         };
-        through.guards.inputs.retain(|g| {
+        through.guards.retain_inputs(|g| {
             g.subject.attr.as_ref().is_none_or(|a| {
                 !local
                     .mutated_param_paths
@@ -2435,6 +2474,28 @@ fn transfer(
         if !t.returns_self_attrs.is_empty() && !site.result_discarded {
             t.returns_self_attrs
                 .retain(|a| !facts.reads_self_attrs.iter().any(|r| r.attr == *a));
+        }
+        // An `__init__` holding a parameter's object stops holding it where a `self` method or
+        // property it calls may replace an attribute the `__init__` itself stores, or reads one
+        // and keeps something: it writes an attribute of `self` or its result is used
+        // (`self._refresh()` storing `dict(self._d)`, `self._snapshot = self._copy()`). So does
+        // one handing `self` to code that changes it or that heki does not follow, which may
+        // read anything first. One that only reads (`self._validate()`) or stores attributes the
+        // `__init__` does not (`self._setup()`) leaves the object held.
+        if t.holds_params != 0 {
+            let stored = |a: &str| local.mutates_self_attrs.iter().any(|w| w.attr == a);
+            let direct = |a: &str| facts.mutates_self_attrs.iter().any(|w| w.attr == a);
+            let through_self = (facts.mutated_param_paths.get(&0).into_iter().flatten())
+                .map(|path| path.split(['.', '[']).next().unwrap_or_default());
+            let handed = facts.escapes_params & 1 != 0
+                || through_self.clone().any(|a| a.is_empty() || !direct(a));
+            let replaces = (facts.mutates_self_attrs.iter()).any(|w| stored(&w.attr))
+                || through_self.into_iter().any(stored);
+            let reads = facts.reads_self_attrs.iter().any(|r| stored(&r.attr));
+            let keeps = !facts.mutates_self_attrs.is_empty() || !site.result_discarded;
+            if handed || replaces || (reads && keeps) {
+                t.holds_params = 0;
+            }
         }
         t.add_self_reads(facts, true);
         t.mutates_self_attrs
@@ -2791,8 +2852,7 @@ fn transfer_typed_writes(
     // iterating a plain function's result runs (`rewrite`) runs nowhere in the function, so its
     // sites go to whoever iterates.
     for w in &facts.typed_field_writes {
-        let obj_params = bound_params(w.obj_params, bc);
-        let fresh = w.fresh || crate::initializes_own_self(caller, t, obj_params);
+        let (obj_params, fresh) = w.in_caller(caller, t, bc);
         if fresh == w.fresh && obj_params == w.obj_params {
             if !t.typed_field_writes.contains(w) {
                 t.typed_field_writes.insert(w.clone());

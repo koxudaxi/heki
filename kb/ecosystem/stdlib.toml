@@ -5491,3 +5491,141 @@ opaque_to_layer3 = true
 symbol = "builtins.bytes.decode"
 raises = [{ class = "builtins.UnicodeError", on = "input" }, { class = "builtins.LookupError", on = "input" }]
 opaque_to_layer3 = true
+
+# --- Container ABCs: attribute stores ---
+# The collection ABCs of `collections.abc` define `__slots__ = ()` and no `__setattr__`,
+# `__delattr__`, `__getattribute__` or `__getattr__`, bind no data descriptor (their mixin
+# methods are plain functions), and their metaclass `abc.ABCMeta` keeps a class-body object as it
+# is: storing an attribute on an instance of a subclass stores it on the instance, and reading it
+# back finds the stored value (checked in CPython 3.9 to 3.15, `Lib/_collections_abc.py`). A
+# `typing` alias as a base gives the same class (`__mro_entries__`).
+
+[[entries]]
+symbol = "collections.abc.Container.__setattr__"
+stores_on_instance = true
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "typing.Container.__setattr__"
+stores_on_instance = true
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "collections.abc.Hashable.__setattr__"
+stores_on_instance = true
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "typing.Hashable.__setattr__"
+stores_on_instance = true
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "collections.abc.Iterable.__setattr__"
+stores_on_instance = true
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "typing.Iterable.__setattr__"
+stores_on_instance = true
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "collections.abc.Iterator.__setattr__"
+stores_on_instance = true
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "typing.Iterator.__setattr__"
+stores_on_instance = true
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "collections.abc.Reversible.__setattr__"
+stores_on_instance = true
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "typing.Reversible.__setattr__"
+stores_on_instance = true
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "collections.abc.Sized.__setattr__"
+stores_on_instance = true
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "typing.Sized.__setattr__"
+stores_on_instance = true
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "collections.abc.Collection.__setattr__"
+stores_on_instance = true
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "typing.Collection.__setattr__"
+stores_on_instance = true
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "collections.abc.Sequence.__setattr__"
+stores_on_instance = true
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "typing.Sequence.__setattr__"
+stores_on_instance = true
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "collections.abc.MutableSequence.__setattr__"
+stores_on_instance = true
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "typing.MutableSequence.__setattr__"
+stores_on_instance = true
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "collections.abc.Set.__setattr__"
+stores_on_instance = true
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "typing.AbstractSet.__setattr__"
+stores_on_instance = true
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "collections.abc.MutableSet.__setattr__"
+stores_on_instance = true
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "typing.MutableSet.__setattr__"
+stores_on_instance = true
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "collections.abc.Mapping.__setattr__"
+stores_on_instance = true
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "typing.Mapping.__setattr__"
+stores_on_instance = true
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "collections.abc.MutableMapping.__setattr__"
+stores_on_instance = true
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "typing.MutableMapping.__setattr__"
+stores_on_instance = true
+opaque_to_layer3 = true

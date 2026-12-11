@@ -13,15 +13,15 @@ use std::collections::BTreeMap;
 use std::path::PathBuf;
 use std::process::ExitCode;
 
-/// The version of the object; it changes only when a field is removed or changes meaning.
-const SUMMARY_VERSION: u32 = 1;
+/// The version of the object; it changes when a field is added, removed or changes meaning (a closed schema breaks a reader otherwise).
+const SUMMARY_VERSION: u32 = 2;
 
 /// What `heki baseline summary --output-format json` prints.
 #[derive(Serialize, JsonSchema)]
 #[schemars(deny_unknown_fields)]
 pub(crate) struct BaselineSummary {
-    /// The version of this object: 1.
-    #[schemars(extend("const" = 1))]
+    /// The version of this object: 2.
+    #[schemars(extend("const" = 2))]
     version: u32,
     /// The baseline file, as reports print paths.
     baseline: String,
@@ -35,8 +35,8 @@ pub(crate) struct BaselineSummary {
     /// The entries of each rule, sorted by code.
     rules: Vec<RuleCount>,
     /// The entries of each contract, sorted by kind, then the contracts by name, those without
-    /// a name by position, and last the entries of the kind that name no contract. An entry of
-    /// several contracts counts in each.
+    /// a name by position, then the entries of any contract of the kind, and last the entries
+    /// of the kind that name no contract. An entry of several contracts counts in each.
     contracts: Vec<ContractCount>,
 }
 
@@ -88,7 +88,8 @@ struct RuleCount {
     count: Count,
 }
 
-/// The entries of one contract, or of the entries of a kind that name no contract.
+/// The entries of one contract, of the entries of a kind that may be of any of its contracts,
+/// or of the entries of a kind that name no contract.
 #[derive(Serialize, JsonSchema)]
 #[schemars(deny_unknown_fields)]
 struct ContractCount {
@@ -102,17 +103,24 @@ struct ContractCount {
     /// for the others, and for the entries that name no contract.
     #[serde(skip_serializing_if = "Option::is_none")]
     position: Option<u32>,
+    /// `true` for the entries whose target is `*` (a name computed at run time, or a module
+    /// heki cannot name), which may be of any contract of the kind and name none. Left out for
+    /// the other rows.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    any_contract: bool,
     #[serde(flatten)]
     count: Count,
     /// The entries of the contract of each rule, sorted by code.
     rules: Vec<RuleCount>,
 }
 
-/// A contract row of a kind: a contract the entries name, then the entries that name none (an
+/// A contract row of a kind: a contract the entries name, then the entries of any contract
+/// ([`heki_diagnostics::BaselineKey::of_any_contract`]), then the entries that name none (an
 /// entry of a file before version 7, or one a run kept from such a file).
 #[derive(Clone, PartialEq, Eq, PartialOrd, Ord)]
 enum Row {
     Contract(EntryContract),
+    AnyContract,
     NoneNamed,
 }
 
@@ -125,6 +133,7 @@ fn summarize(path: &str, baseline: &RatchetBaseline) -> BaselineSummary {
         total.record(allowed);
         rules.entry(&key.rule_code).or_default().record(allowed);
         let rows: Vec<Row> = match baseline.contracts.get(key) {
+            _ if key.of_any_contract() => vec![Row::AnyContract],
             Some(named) => named.iter().cloned().map(Row::Contract).collect(),
             None => vec![Row::NoneNamed],
         };
@@ -145,15 +154,16 @@ fn summarize(path: &str, baseline: &RatchetBaseline) -> BaselineSummary {
     };
     let contracts = (contracts.into_iter())
         .map(|((kind, row), of_rule)| {
-            let (name, position) = match row {
-                Row::Contract(EntryContract::Name(name)) => (Some(name), None),
+            let (name, position) = match &row {
+                Row::Contract(EntryContract::Name(name)) => (Some(name.clone()), None),
                 Row::Contract(EntryContract::Position(position)) => (None, Some(position.get())),
-                Row::NoneNamed => (None, None),
+                Row::AnyContract | Row::NoneNamed => (None, None),
             };
             ContractCount {
                 kind,
                 name,
                 position,
+                any_contract: row == Row::AnyContract,
                 count: of_rule.values().copied().sum(),
                 rules: rule_rows(of_rule),
             }
@@ -170,10 +180,10 @@ fn summarize(path: &str, baseline: &RatchetBaseline) -> BaselineSummary {
     }
 }
 
-/// The JSON Schema of the object, as `docs/schemas/baseline-summary-1.json` publishes it.
+/// The JSON Schema of the object, as `docs/schemas/baseline-summary-2.json` publishes it.
 pub(crate) fn schema() -> serde_json::Value {
     heki_env::published_schema::<BaselineSummary>(
-        "baseline-summary-1",
+        "baseline-summary-2",
         "heki baseline summary --output-format json",
     )
 }
@@ -223,7 +233,7 @@ pub(crate) fn run(args: &BaselineSummaryArgs) -> Result<ExitCode> {
         ),
     }
     let unnamed: u64 = (summary.contracts.iter())
-        .filter(|c| c.name.is_none() && c.position.is_none())
+        .filter(|c| c.name.is_none() && c.position.is_none() && !c.any_contract)
         .map(|c| c.count.entries)
         .sum();
     if unnamed > 0 {
@@ -275,6 +285,7 @@ fn text(summary: &BaselineSummary, styles: &Stylesheet) -> String {
             let name = match (&c.name, c.position) {
                 (Some(name), _) => format!("`{name}`"),
                 (None, Some(position)) => format!("at position {position}"),
+                (None, None) if c.any_contract => "any contract".to_owned(),
                 (None, None) => "no contract named".to_owned(),
             };
             [(Cell::Plain, c.kind.to_owned()), (Cell::Plain, name)]

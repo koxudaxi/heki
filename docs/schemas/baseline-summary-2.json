@@ -1,0 +1,219 @@
+{
+  "$defs": {
+    "ContractCount": {
+      "additionalProperties": false,
+      "description": "The entries of one contract, of the entries of a kind that may be of any of its contracts,\nor of the entries of a kind that name no contract.",
+      "properties": {
+        "any_contract": {
+          "description": "`true` for the entries whose target is `*` (a name computed at run time, or a module\nheki cannot name), which may be of any contract of the kind and name none. Left out for\nthe other rows.",
+          "type": "boolean"
+        },
+        "entries": {
+          "description": "How many entries.",
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "exact": {
+          "description": "The sites of `sites` recorded as exact reports.",
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "heuristic": {
+          "description": "The sites of `sites` recorded as heuristic reports.",
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "kind": {
+          "description": "The configuration table of the contract (`call-owners`).",
+          "type": "string"
+        },
+        "name": {
+          "description": "The `name` of the contract; left out for a contract without one, and for the entries\nthat name no contract.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "position": {
+          "description": "The position of a contract without a `name` in the array of its kind, from 1; left out\nfor the others, and for the entries that name no contract.",
+          "format": "uint32",
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "rules": {
+          "description": "The entries of the contract of each rule, sorted by code.",
+          "items": {
+            "$ref": "#/$defs/RuleCount"
+          },
+          "type": "array"
+        },
+        "sites": {
+          "description": "The violation sites they allow.",
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        }
+      },
+      "required": [
+        "kind",
+        "entries",
+        "sites",
+        "exact",
+        "heuristic",
+        "rules"
+      ],
+      "type": "object"
+    },
+    "Count": {
+      "additionalProperties": false,
+      "description": "What a set of entries allows.",
+      "properties": {
+        "entries": {
+          "description": "How many entries.",
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "exact": {
+          "description": "The sites of `sites` recorded as exact reports.",
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "heuristic": {
+          "description": "The sites of `sites` recorded as heuristic reports.",
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "sites": {
+          "description": "The violation sites they allow.",
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        }
+      },
+      "required": [
+        "entries",
+        "sites",
+        "exact",
+        "heuristic"
+      ],
+      "type": "object"
+    },
+    "RuleCount": {
+      "additionalProperties": false,
+      "description": "The entries of one rule.",
+      "properties": {
+        "contract_kind": {
+          "description": "The configuration table of the contracts the rule reports for (`call-owners`), as\n`heki rule --output-format json` gives it; none for the other rules.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "entries": {
+          "description": "How many entries.",
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "exact": {
+          "description": "The sites of `sites` recorded as exact reports.",
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "heuristic": {
+          "description": "The sites of `sites` recorded as heuristic reports.",
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "rule_code": {
+          "description": "The code of the rule (`MUT204`).",
+          "type": "string"
+        },
+        "sites": {
+          "description": "The violation sites they allow.",
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        }
+      },
+      "required": [
+        "rule_code",
+        "contract_kind",
+        "entries",
+        "sites",
+        "exact",
+        "heuristic"
+      ],
+      "type": "object"
+    }
+  },
+  "$id": "https://heki.koxudaxi.dev/schemas/baseline-summary-2.json",
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "additionalProperties": false,
+  "description": "What `heki baseline summary --output-format json` prints.",
+  "properties": {
+    "baseline": {
+      "description": "The baseline file, as reports print paths.",
+      "type": "string"
+    },
+    "baseline_version": {
+      "description": "The `version` of the baseline file: 3 or later.",
+      "format": "uint32",
+      "minimum": 0,
+      "type": "integer"
+    },
+    "contracts": {
+      "description": "The entries of each contract, sorted by kind, then the contracts by name, those without\na name by position, then the entries of any contract of the kind, and last the entries\nof the kind that name no contract. An entry of several contracts counts in each.",
+      "items": {
+        "$ref": "#/$defs/ContractCount"
+      },
+      "type": "array"
+    },
+    "rules": {
+      "description": "The entries of each rule, sorted by code.",
+      "items": {
+        "$ref": "#/$defs/RuleCount"
+      },
+      "type": "array"
+    },
+    "total": {
+      "$ref": "#/$defs/Count",
+      "description": "Every entry of the file."
+    },
+    "version": {
+      "const": 2,
+      "description": "The version of this object: 2.",
+      "format": "uint32",
+      "minimum": 0,
+      "type": "integer"
+    },
+    "written_by": {
+      "description": "The heki release that wrote the file; left out when the file does not say.",
+      "type": [
+        "string",
+        "null"
+      ]
+    }
+  },
+  "required": [
+    "version",
+    "baseline",
+    "baseline_version",
+    "total",
+    "rules",
+    "contracts"
+  ],
+  "title": "heki baseline summary --output-format json",
+  "type": "object"
+}

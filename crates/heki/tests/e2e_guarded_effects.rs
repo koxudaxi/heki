@@ -1916,6 +1916,535 @@ fn lazy_initialization_forced_by_a_flag() {
     );
 }
 
+/// A reset a caller makes through its project calls drops what a callee keeps as one it makes
+/// itself does: setting it to `None` or deleting it, clearing a cache or emptying the container
+/// of a keyed one, one call deep or more. A call it drops runs the callee's effect on each call
+/// that may reset, so a guard the flag forces stays forced. A helper resetting nothing, or
+/// resetting a pool the caller constructs or a global of another module with the same name,
+/// keeps the callee's own guard.
+const HELPER_RESETS: &str = r#"import functools
+
+import requests
+
+from pkg.other import reset_other
+
+_inner = None
+_outer = None
+
+
+def inner_session():
+    global _inner
+    if _inner is None:
+        _inner = requests.Session()
+    return _inner
+
+
+def _reset_inner():
+    global _inner
+    _inner = None
+
+
+def _reset_deep():
+    _reset_inner()
+
+
+def _touch():
+    print("touched")
+
+
+def outer_helper(force=False):
+    global _outer
+    if _outer is None or force:
+        if force:
+            _reset_inner()
+        _outer = inner_session()
+    return _outer
+
+
+def outer_same_test(force=False):
+    global _outer
+    if _outer is None or force:
+        _reset_inner()
+        _outer = inner_session()
+    return _outer
+
+
+def outer_deep(force=False):
+    global _outer
+    if _outer is None or force:
+        if force:
+            _reset_deep()
+        _outer = inner_session()
+    return _outer
+
+
+def outer_other(force=False):
+    global _outer
+    if _outer is None or force:
+        if force:
+            reset_other()
+        _outer = inner_session()
+    return _outer
+
+
+def outer_touch(force=False):
+    global _outer
+    if _outer is None or force:
+        if force:
+            _touch()
+        _outer = inner_session()
+    return _outer
+
+
+@functools.cache
+def cached_session():
+    return requests.Session()
+
+
+def _clear_cached():
+    cached_session.cache_clear()
+
+
+def outer_cache(force=False):
+    global _outer
+    if _outer is None or force:
+        if force:
+            _clear_cached()
+        _outer = cached_session()
+    return _outer
+
+
+class Pool:
+    def __init__(self):
+        self._inner = None
+        self._outer = None
+        self._by = {}
+
+    def inner_session(self):
+        if self._inner is None:
+            self._inner = requests.Session()
+        return self._inner
+
+    def keyed(self, k):
+        if k not in self._by:
+            self._by[k] = requests.Session()
+        return self._by[k]
+
+    def _clear(self):
+        self._inner = None
+
+    def _reset_inner(self):
+        self._clear()
+
+    def _drop(self):
+        del self._inner
+
+    def _empty(self):
+        self._by.clear()
+
+    def outer_deep(self, force=False):
+        if self._outer is None or force:
+            if force:
+                self._reset_inner()
+            self._outer = self.inner_session()
+        return self._outer
+
+    def outer_del(self, force=False):
+        if self._outer is None or force:
+            if force:
+                self._drop()
+            self._outer = self.inner_session()
+        return self._outer
+
+    def outer_keyed(self, force=False):
+        if self._outer is None or force:
+            if force:
+                self._empty()
+            self._outer = self.keyed("a")
+        return self._outer
+
+    def outer_shared(self, force=False):
+        if self._outer is None or force:
+            if force:
+                SHARED._clear()
+            self._outer = self.inner_session()
+        return self._outer
+
+    def outer_fresh(self, force=False):
+        if self._outer is None or force:
+            if force:
+                Pool()._clear()
+                _fresh_pool()
+            self._outer = self.inner_session()
+        return self._outer
+
+    def session(self, force=False):
+        if force:
+            self._clear()
+        return self.inner_session()
+
+
+SHARED = Pool()
+
+
+def _fresh_pool():
+    p = Pool()
+    p._inner = None
+    return p
+
+
+def run(urls, pool: Pool):
+    for u in urls:
+        outer_helper(True)  # EFF102
+        outer_same_test(True)  # EFF102
+        outer_deep(True)  # EFF102
+        outer_touch(True)
+        outer_other(True)
+        outer_cache(True)  # EFF102
+        pool.outer_deep(True)  # EFF102
+        pool.outer_del(True)  # EFF102
+        pool.outer_keyed(True)  # EFF102
+        pool.outer_shared(True)  # EFF102
+        pool.outer_fresh(True)
+        pool.session(True)  # EFF102
+        pool.session()  # EFF102
+        outer_helper()
+        outer_deep()
+        pool.outer_deep()
+"#;
+
+const OTHER_RESET: &str =
+    "_inner = None\n\n\ndef reset_other():\n    global _inner\n    _inner = None\n";
+
+#[test]
+fn lazy_initialization_reset_through_helpers() {
+    check_marks(
+        "guards_helper_resets",
+        &[
+            ("pkg/__init__.py", ""),
+            ("pkg/other.py", OTHER_RESET),
+            ("pkg/resets.py", HELPER_RESETS),
+        ],
+        &[],
+        &["EFF102"],
+    );
+}
+
+/// A global a callee keeps is its module's, also through a wrapper of another module: a reset
+/// of the wrapper's own global with the same name or of a third module's, of an attribute of an
+/// object a global holds, a local of that name, or emptying the wrapper's own container keeps
+/// the callee's guard. The callee module's own reset or container emptied through a helper, its
+/// global set through the module, also one a third module re-exports, and its container
+/// emptied by the name an import binds drop it, as a container a function imports and empties
+/// itself drops its own memo, or one emptied through the module that imports it. A module that
+/// imports the callee's global by value binds a name of its own: setting or deleting that name
+/// through the module keeps the guard, emptying the container it holds drops the memo.
+const KEPT_MODULE: &str = r#"import requests
+
+from pkg.storage import _store
+
+_session = None
+_cache = {}
+
+
+def get():
+    global _session
+    if _session is None:
+        _session = requests.Session()
+    return _session
+
+
+def keyed(k):
+    if k not in _cache:
+        _cache[k] = requests.Session()
+    return _cache[k]
+
+
+def reset():
+    global _session
+    _session = None
+
+
+def empty():
+    _cache.clear()
+
+
+def keyed_store(k):
+    if k not in _store:
+        _store[k] = requests.Session()
+    return _store[k]
+
+
+def keyed_cleared(k):
+    _store.clear()
+    if k not in _store:
+        _store[k] = requests.Session()
+    return _store[k]
+"#;
+
+const WRAPPER_MODULE: &str = r#"from pkg import kept, other, value_bridge
+from pkg.bridge import kept as reset_target
+from pkg.kept import _cache as kept_cache
+
+_session = None
+_cache = {}
+
+
+class _Holder:
+    pass
+
+
+HOLDER = _Holder()
+
+
+def wrapped():
+    return kept.get()
+
+
+def wrapped_keyed():
+    return kept.keyed("a")
+
+
+def reset():
+    global _session
+    _session = None
+
+
+def empty():
+    _cache.clear()
+
+
+def reset_other():
+    other._session = None
+    HOLDER._session = None
+
+
+def empty_alias():
+    kept_cache.clear()
+
+
+def outer(force=False):
+    if force:
+        reset()
+    return wrapped()
+
+
+def outer_inline(force=False):
+    global _session
+    if force:
+        _session = None
+    return wrapped()
+
+
+def outer_local(force=False):
+    if force:
+        _session = None
+    return wrapped()
+
+
+def outer_empty(force=False):
+    if force:
+        empty()
+    return wrapped_keyed()
+
+
+def outer_kept(force=False):
+    if force:
+        kept.reset()
+    return wrapped()
+
+
+def outer_kept_empty(force=False):
+    if force:
+        kept.empty()
+    return wrapped_keyed()
+
+
+def outer_attr(force=False):
+    if force:
+        kept._session = None
+    return wrapped()
+
+
+def outer_other(force=False):
+    if force:
+        reset_other()
+    return wrapped()
+
+
+def outer_bridge(force=False):
+    if force:
+        reset_target._session = None
+    return wrapped()
+
+
+def outer_held_store(force=False):
+    if force:
+        kept._store.clear()
+    return kept.keyed_store("a")
+
+
+def outer_alias(force=False):
+    if force:
+        empty_alias()
+    return wrapped_keyed()
+
+
+def reset_value_bridge():
+    value_bridge._session = None
+
+
+def outer_value_bridge(force=False):
+    if force:
+        reset_value_bridge()
+    return wrapped()
+
+
+def outer_value_bridge_del(force=False):
+    if force:
+        del value_bridge._session
+    return wrapped()
+
+
+def outer_value_bridge_rebind(force=False):
+    if force:
+        value_bridge._cache = {}
+    return wrapped_keyed()
+
+
+def outer_value_bridge_empty(force=False):
+    if force:
+        value_bridge._cache.clear()
+    return wrapped_keyed()
+
+
+def run(items):
+    for _ in items:
+        outer(True)
+        outer_inline(True)
+        outer_local(True)
+        outer_empty(True)
+        outer_kept(True)  # EFF102
+        outer_kept_empty(True)  # EFF102
+        outer_attr(True)  # EFF102
+        outer_other(True)
+        outer_bridge(True)  # EFF102
+        outer_alias(True)  # EFF102
+        kept.keyed_cleared("a")  # EFF102
+        outer_held_store(True)  # EFF102
+        outer_value_bridge(True)
+        outer_value_bridge_del(True)
+        outer_value_bridge_rebind(True)
+        outer_value_bridge_empty(True)  # EFF102
+"#;
+
+#[test]
+fn lazy_initialization_reset_of_another_module() {
+    check_marks(
+        "guards_kept_module",
+        &[
+            ("pkg/__init__.py", ""),
+            ("pkg/kept.py", KEPT_MODULE),
+            ("pkg/other.py", "_session = None\n"),
+            ("pkg/bridge.py", "from pkg import kept\n"),
+            ("pkg/storage.py", "_store = {}\n"),
+            (
+                "pkg/value_bridge.py",
+                "from pkg.kept import _cache, _session\n",
+            ),
+            ("pkg/wrapper.py", WRAPPER_MODULE),
+        ],
+        &[],
+        &["EFF102"],
+    );
+}
+
+/// A lazy initialization that sets its connection back to `None` in its own failure handler
+/// only undoes what that call set: a caller reaching it through two calls keeps it. A helper
+/// that closes the kept connection still drops it, by a global or by an attribute.
+const FAILED_INIT_RESET: &str = r#"import sqlite3
+
+_conn = None
+
+
+def connect():
+    global _conn
+    if _conn is None:
+        try:
+            _conn = sqlite3.connect("app.db")
+            _conn.execute("PRAGMA journal_mode=WAL")
+        except sqlite3.OperationalError:
+            _conn = None
+            raise
+    return _conn
+
+
+def close():
+    global _conn
+    _conn = None
+
+
+def execute(sql):
+    return connect().execute(sql)
+
+
+def record(item):
+    execute("CREATE TABLE IF NOT EXISTS t (x)")
+    connect().execute("INSERT INTO t VALUES (?)", (item,))
+
+
+def record_after_close(item):
+    close()
+    connect().execute("INSERT INTO t VALUES (?)", (item,))
+
+
+class Store:
+    def __init__(self):
+        self._conn = None
+
+    def connect(self):
+        if self._conn is None:
+            try:
+                self._conn = sqlite3.connect("app.db")
+                self._conn.execute("PRAGMA journal_mode=WAL")
+            except sqlite3.OperationalError:
+                self._conn = None
+                raise
+        return self._conn
+
+    def close(self):
+        self._conn = None
+
+    def execute(self, sql):
+        return self.connect().execute(sql)
+
+    def record(self, item):
+        self.execute("CREATE TABLE IF NOT EXISTS t (x)")
+        self.connect().execute("INSERT INTO t VALUES (?)", (item,))
+
+    def record_after_close(self, item):
+        self.close()
+        self.connect().execute("INSERT INTO t VALUES (?)", (item,))
+
+
+def run(store: Store, items):
+    for item in items:
+        record(item)
+        record_after_close(item)  # EFF102
+        store.record(item)
+        store.record_after_close(item)  # EFF102
+"#;
+
+#[test]
+fn lazy_initialization_reset_in_its_own_failure_handler() {
+    check_marks(
+        "guards_failed_init_reset",
+        &[("pkg/__init__.py", ""), ("pkg/db.py", FAILED_INIT_RESET)],
+        &[],
+        &["EFF102"],
+    );
+}
+
 /// A call every way on from which leaves the loop (`return`, `break`, `raise`, also after
 /// other calls) runs at most once per run of the loop; a `break` out of an inner loop still
 /// runs it once per iteration of the outer one, and a handler that goes on with the loop runs
@@ -2633,6 +3162,80 @@ fn catalog_arguments_switch_helper_waits_off() {
         &[
             ("pkg/__init__.py", ""),
             ("pkg/helpers.py", CATALOG_ARGUMENTS),
+        ],
+        &["--select", "EFF101"],
+        &["EFF101"],
+    );
+}
+
+// ========================================================= one effect under different guards
+
+/// Helpers that sleep in two branches under different tests of their parameters: a call
+/// whose arguments switch both branches off does not wait, also through a helper passing its
+/// own parameters on, and one that switches a branch on does.
+const DIFFERENT_GUARDS: &str = r#"import time
+
+
+def pause(delay=None, backoff=None):
+    if delay is not None:
+        time.sleep(delay)
+    if backoff is not None:
+        time.sleep(backoff)
+
+
+def wait_for(x):
+    if isinstance(x, str):
+        time.sleep(1)
+    elif isinstance(x, bytes):
+        time.sleep(2)
+
+
+def wait_in(mode):
+    if mode == "slow":
+        time.sleep(1)
+    if mode == "slower":
+        time.sleep(2)
+
+
+def pause_on(delay=None, backoff=None):
+    pause(delay, backoff)
+
+
+async def no_delay() -> None:
+    pause()
+
+
+async def a_number() -> None:
+    wait_for(3)
+
+
+async def fast() -> None:
+    wait_in("fast")
+
+
+async def passed_on() -> None:
+    pause_on()
+
+
+async def backoff() -> None:
+    pause(backoff=1)  # EFF101 [heuristic]
+
+
+async def slower() -> None:
+    wait_in("slower")  # EFF101 [heuristic]
+
+
+async def backoff_passed_on() -> None:
+    pause_on(backoff=2)  # EFF101 [heuristic]
+"#;
+
+#[test]
+fn arguments_switch_each_guarded_way_off() {
+    check_marks(
+        "guards_different_ways",
+        &[
+            ("pkg/__init__.py", ""),
+            ("pkg/helpers.py", DIFFERENT_GUARDS),
         ],
         &["--select", "EFF101"],
         &["EFF101"],
