@@ -1544,3 +1544,23 @@ def refused(key, more):
         "{diags:#?}"
     );
 }
+
+/// A decorator called on a global instance of a class the project defines in another module is no
+/// `functools` cache, whatever its method is named.
+#[test]
+fn mut114_takes_no_method_of_a_project_instance_as_a_cache() {
+    let p = Project::new("mut114_project_instance_decorator");
+    p.write(
+        "other.py",
+        "class Hooks:\n    def cache(self, fn):\n        return fn\n",
+    )
+    .write(
+        "producers.py",
+        "from other import Hooks\n\nhooks = Hooks()\n\n\n@hooks.cache\ndef table(key):\n    return {\"a\": key}\n",
+    )
+    .write(
+        "uses.py",
+        "from producers import table\n\n\ndef use():\n    t = table(1)\n    t[\"b\"] = 2\n    return t\n",
+    );
+    assert!(claims(&diagnostics(&p, &["--select", "MUT114"])).is_empty());
+}

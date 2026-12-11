@@ -622,7 +622,7 @@ impl AnnotationReads {
 fn annotation_reads(cx: &TypeCtx<'_>, f: &IrFunction) -> AnnotationReads {
     let mut reads = AnnotationReads::Unread;
     for d in &f.decorators {
-        reads = reads.or(decorator_reads(cx, d));
+        reads = reads.or(decorator_reads(cx, f, d));
     }
     let Some(owner) = &f.owner_class_qualname else {
         return reads;
@@ -633,7 +633,7 @@ fn annotation_reads(cx: &TypeCtx<'_>, f: &IrFunction) -> AnnotationReads {
     for body in class_bodies {
         let signature_read = constructor && !has_docstring(body);
         for d in &body.decorators {
-            reads = reads.or(decorator_reads(cx, d));
+            reads = reads.or(decorator_reads(cx, body, d));
             let documents = |e: &decorators::Decorator| {
                 e.annotations == ReadsAnnotations::ConstructorWithoutDocstring
             };
@@ -673,13 +673,13 @@ fn has_docstring(body: &IrFunction) -> bool {
 
 /// What the decorator `text` (its source) reads of what it decorates, besides a constructor's
 /// signature ([`annotation_reads`]).
-fn decorator_reads(cx: &TypeCtx<'_>, text: &str) -> AnnotationReads {
+fn decorator_reads(cx: &TypeCtx<'_>, f: &IrFunction, text: &str) -> AnnotationReads {
     if decorators::is(text, cx.module, |d| {
         d.annotations != ReadsAnnotations::Unknown
     }) {
         return AnnotationReads::Unread;
     }
-    let symbol = cx.module.decorator_symbol(text);
+    let symbol = cx.decorator_symbol(f, text);
     let read = (symbol.as_deref()).and_then(|s| cx.kb.decorator_reads_annotations(s));
     let by = symbol.unwrap_or_else(|| text.to_owned());
     read.map_or(AnnotationReads::Unknown(by.as_str().into()), |r| {

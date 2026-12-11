@@ -705,7 +705,8 @@ MADE = make()
 /// decorator runs, while `@app.command()` after `app = typer.Typer()` only registers the
 /// function, as the catalog row of `typer.Typer.command` says (`when = "call"`). A method of a
 /// class the project defines is no library decorator, and neither is a method of an object the
-/// module does not hold in a global.
+/// module does not hold in a global, or one a function around the decorator binds itself
+/// (`def register(web)` beside a global `web`).
 #[test]
 fn decorators_called_on_a_global_instance_are_methods_of_its_class() {
     let p = Project::new("imports_lazy_global_instance_decorators");
@@ -718,6 +719,7 @@ lazy import mod_a
 lazy import mod_b
 lazy import mod_c
 lazy import mod_d
+lazy import mod_e
 
 app = typer.Typer()
 web = FastAPI()
@@ -748,6 +750,14 @@ def local():
 
     @inner.command()
     def run(value: mod_d): ...
+
+
+def register(web):
+    @web.get(\"/\")
+    def route(value: mod_e): ...
+
+
+register(own)
 ",
     );
     let (code, report, err) = imports(&p, "cli", &["--target-version", "py315"]);
@@ -759,6 +769,7 @@ def local():
             "4 import open always -> mod_b",
             "5 import lazy always -> mod_c",
             "6 import lazy always -> mod_d",
+            "7 import lazy always -> mod_e",
         ])
     );
 }
