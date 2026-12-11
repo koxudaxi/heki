@@ -299,6 +299,28 @@ fn json_lists_every_removed_entry() {
     );
 }
 
+/// `module:*` with a glob in its module part, in the scopes of an inline-suppression allow table
+/// (a list of code that takes no function tables), is written as the dotted modules with
+/// everything below them, and the entry says what that adds.
+#[test]
+fn a_glob_module_in_inline_scopes_says_what_its_dotted_form_adds() {
+    let p = shop("pattern_meaning_inline_glob_module");
+    let config = "[lint.inline-suppressions]\ndeny = [\"all\"]\n\n[[lint.inline-suppressions.allow]]\ntools = [\"all\"]\nscopes = [\"shop.co?:*\"]\n";
+    let (code, _, stdout) = check_config(&p, config, "json");
+    assert_eq!(code, 2, "{stdout}");
+    let error: Value = serde_json::from_str(&stdout).unwrap();
+    assert_eq!(
+        error["error"]["entries"],
+        serde_json::json!([{
+            "key": "lint.inline-suppressions.allow.scopes",
+            "entry": "shop.co?:*",
+            "instead": ["shop.co?.*"],
+            "differs": "also names the code of the modules below the modules `shop.co?` names",
+            "place": {"file": "heki.toml", "line": 6},
+        }])
+    );
+}
+
 #[test]
 fn a_dotted_call_target_names_the_name_its_module_binds() {
     // Read as Python reads it, `shop.run` is the module `shop` (the longest prefix that is a
