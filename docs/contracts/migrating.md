@@ -35,20 +35,26 @@ lists of code are `scopes`, `allowed-writers`, `allowed-readers`, `allowed-calle
 `allow-calls`, and the `scopes` of an
 [inline-suppression allow table](../configuration.md#denying-inline-suppressions). A key of
 a [defaults table](advanced.md#defaults-for-the-tables-of-a-kind) gives the same error as in a
-contract table.
+contract table. Where the new form does not select the same code in every project, the help says
+how it differs after the form.
 
 | Written before | Where | Write now |
 | -------------- | ----- | --------- |
 | `module:name` | every key, such as `targets`, `scopes`, `allowed-writers`, `guarded-by`, `forbidden-imports` and the scopes of `lint.inline-suppressions` | `module.name` |
 | `module:<module>` | a list of code, such as `scopes` and `allowed-writers` | `module.<module>` |
-| `module:*` | a list of code, such as `scopes`, `allowed-writers`, `exempt-writers` and `allow-calls` | `module` |
-| `module:*` | another key, such as `targets`, `call-owners.targets`, `forbid-reads`, `allowed-protocols`, `producers`, `invalidators` and `forbidden-imports` | `module.*` |
-| `pkg.*:*` | a key naming code, classes or modules, such as `scopes`, `allowed-writers`, `call-owners.targets`, `forbid-calls` and `forbidden-imports` | `pkg.*` |
-| `pkg.*:name` | a key naming code, classes or modules, such as `scopes`, `allowed-writers`, `call-owners.targets` and `forbid-calls` | `pkg.name` and `pkg.*.name` |
+| `module:*` | a list of code, such as `allowed-writers`, `exempt-writers` and the scopes of `lint.inline-suppressions` | `module` |
+| `module:*` | `scopes` and `allow-calls`, where it left the module body out but not the code nested in it | `{ modules = ["module"], exclude = ["module.<module>"] }` and `module.<module>.<locals>.*` |
+| `module:*` | another key, such as `targets`, `guarded-by`, `call-owners.targets`, `forbid-reads`, `forbid-calls`, `allowed-protocols`, `producers`, `invalidators` and `forbidden-imports` | what it named there: `module.?*`, the names the module binds, or `{ modules = ["module"] }`, a table of its functions or classes |
+| `pkg.*:*` | `scopes` and `allow-calls` | `{ modules = ["pkg.?*"], exclude = ["<module>"] }` and `pkg.*.<module>.<locals>.*` |
+| `pkg.*:*` | a key that takes function or class tables, such as `allowed-writers`, `exempt-writers`, `invalidators`, `allowed-protocols` and `call-owners.targets` | `{ modules = ["pkg.?*"] }` |
+| `pkg.*:*` | `producers` and `forbidden-imports` | `pkg.?*.?*` |
+| `pkg.*:*` | `forbid-calls` and the scopes of `lint.inline-suppressions` | `pkg.*` |
+| `pkg.*:name` | a key that takes function or class tables, such as `scopes`, `allow-calls`, `allowed-writers`, `exempt-writers`, `invalidators`, `allowed-protocols` and `call-owners.targets` | `{ modules = ["pkg.?*"], names = ["name"] }` |
+| `pkg.*:name` | another key naming code or modules, such as `producers`, `forbid-calls`, `forbidden-imports` and the scopes of `lint.inline-suppressions` | `pkg.*.name` |
 | `name{,.*}` | every key, such as `targets`, `scopes` and `allowed-writers` | `name.*` |
 | `module:name{,.*}` | every key, such as `targets`, `scopes` and `allowed-writers` | `module.name.*` |
 | `module:[!<]*` | a key that takes [function tables](advanced.md#function-tables), such as `scopes`, `allowed-writers`, `exempt-writers`, `invalidators` and `allow-calls` | `{ modules = ["module"], exclude = ["module.<module>"] }` |
-| `pkg.*:[!<]*` | a key that takes function tables, such as `scopes`, `allowed-writers`, `exempt-writers`, `invalidators` and `allow-calls` | `{ modules = ["pkg.*"], exclude = ["<module>"] }` |
+| `pkg.*:[!<]*` | a key that takes function tables, such as `scopes`, `allowed-writers`, `exempt-writers`, `invalidators` and `allow-calls` | `{ modules = ["pkg.?*"], exclude = ["<module>"] }` |
 | `module:F(param)`, `module:F(param)<lambda>`, `module:F(param, KEY="GLOB")` | `scopes` | `{ passed-to = "module.F", parameter = "param" }`, a [passed-to table](effects.md#functions-and-lambdas-a-call-passes) that names the callable where it is defined. It selects the functions and lambdas its calls pass in every module, with no argument filter. |
 | `module:<lambda>`, `module:VALUE:<lambda>` | `scopes` | a passed-to table for the call the lambdas are passed to, `{ passed-to = "module.F", parameter = "param" }` |
 | `F(key="v")`, `*(stacklevel>2)`, `<any>.split("#")` | `call-owners.targets`, `forbid-calls` | a [project test](project-checks.md#a-test-over-the-records) that checks the arguments with `ast` at the calls `heki inspect --project` lists (`calls`), or over every call for `*(...)` and `<any>`. The callee alone stays in the key only when every call of it is forbidden. |

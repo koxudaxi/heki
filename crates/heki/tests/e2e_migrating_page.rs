@@ -168,7 +168,8 @@ fn configuration(place: &str) -> Option<(Slot, String)> {
 }
 
 /// The code the first help line of `stderr` names as what to write in place of `form`. In the
-/// list of removed entries, that is the forms after the arrow of the entry `form`. A form with
+/// list of removed entries, that is the forms after the arrow of the entry `form`, up to how
+/// they differ from it (` (not the same: ...)`) where they do. A form with
 /// no new spelling has no arrow, and a removed key is no entry: then it is the code of the help
 /// after `removed: `, up to the list of entries.
 fn named_instead(stderr: &str, form: &str) -> Result<BTreeSet<String>, String> {
@@ -190,6 +191,8 @@ fn named_instead(stderr: &str, form: &str) -> Result<BTreeSet<String>, String> {
                 Some(" and ") => at += 2,
                 None | Some("") => return Ok(instead),
                 Some(next) if next.starts_with(", ") => return Ok(instead),
+                // Where the new form differs, the help says how after it.
+                Some(next) if next.starts_with(" (not the same: ") => return Ok(instead),
                 Some(next) => return Err(format!("text after the new form: `{next}`")),
             }
         }

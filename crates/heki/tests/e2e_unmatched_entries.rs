@@ -1385,6 +1385,45 @@ fn short_class_entries_are_judged_like_full_names() {
     );
 }
 
+/// An `invalidators` entry names a call outside the project as a `call-owners` target does: a
+/// function of the standard library (`importlib.invalidate_caches`) announces the change and is
+/// not judged, while a misspelled project function (`pkg.store.refrsh`) still names nothing, and
+/// so does `<external>.invalidate_caches`, a form of the owner targets that no call announces.
+#[test]
+fn an_invalidator_outside_the_project_names_its_calls() {
+    let p = Project::new("unmatched_outside_invalidator");
+    p.write(
+        "pyproject.toml",
+        "[project]\nname = \"t\"\n\n[tool.heki.lint]\nselect = [\"MUT208\"]\n\n\
+         [[tool.heki.invalidation]]\nname = \"finder\"\ntargets = [\"Finder.paths\"]\n\
+         invalidators = [\"importlib.invalidate_caches\", \"pkg.store.refrsh\", \
+         \"<external>.invalidate_caches\"]\n",
+    )
+    .write("pkg/__init__.py", "")
+    .write(
+        "pkg/store.py",
+        "import importlib\n\n\nclass Finder:\n    def __init__(self) -> None:\n        self.paths: list[str] = []\n\n\n\
+         def refresh() -> None:\n    pass\n\n\n\
+         def add(f: Finder) -> None:\n    f.paths.append(\"x\")\n    importlib.invalidate_caches()\n\n\n\
+         def add_silently(f: Finder) -> None:\n    f.paths.append(\"y\")\n",
+    );
+    let (code, stdout, stderr) = p.heki(&["check", "--output-format", "concise"]);
+    assert_eq!(code, 1, "{stdout}{stderr}");
+    assert_eq!(
+        lines(&stderr, "warning: "),
+        [
+            "`invalidators` entry `pkg.store.refrsh` of invalidation `finder` names no function or method in the analyzed files; `pkg.store.refresh` exists",
+            "`invalidators` entry `<external>.invalidate_caches` of invalidation `finder` names no function or method in the analyzed files",
+        ],
+        "{stdout}{stderr}"
+    );
+    assert!(
+        stdout.contains("`add_silently` writes `Finder.paths`"),
+        "{stdout}"
+    );
+    assert!(!stdout.contains("`add` writes"), "{stdout}");
+}
+
 /// An entry many contracts hold is one line, naming the first three contracts and counting the
 /// others.
 #[test]

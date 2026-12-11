@@ -2350,9 +2350,7 @@ pub(crate) fn call_owner_targets(
     entries: &[FunctionEntry],
     context: &'static str,
 ) -> Result<Vec<CallTargetText>, RuleConfigError> {
-    let all: Vec<&FuncKey> = (cx.index.files.values())
-        .flat_map(|f| f.local_functions.keys())
-        .collect();
+    let all = cx.code_keys();
     let mut texts = Vec::new();
     for entry in entries {
         let FunctionEntry::Table(table) = entry else {
@@ -2438,10 +2436,7 @@ impl FunctionMatcher {
             }
             Overrides::Project(cx) => {
                 let selector = selector()?;
-                let all: Vec<&FuncKey> = (cx.index.files.values())
-                    .flat_map(|f| f.local_functions.keys())
-                    .collect();
-                TableMatch::Listed(Arc::new(selector.selected(cx.decls, &all)))
+                TableMatch::Listed(Arc::new(selector.selected(cx.decls, &cx.code_keys())))
             }
             Overrides::ByBases => TableMatch::ByDecls(Arc::new(selector()?)),
         };

@@ -633,8 +633,8 @@ pub struct FunctionTable {
     /// selecting classes.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub classes: Option<ClassEntry>,
-    /// Module globs (`*` spans dots): the functions defined in one of these modules. An `@name`
-    /// entry stands for the entries of a group.
+    /// Module globs (`*` spans dots): the code of these modules, their functions, class bodies,
+    /// and module bodies. An `@name` entry stands for the entries of a group.
     #[serde(skip_serializing_if = "Vec::is_empty")]
     #[schemars(length(min = 1))]
     pub modules: Vec<String>,

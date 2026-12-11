@@ -4565,7 +4565,7 @@ The call side of `write-owners`.
 | Key | Default | Meaning |
 | --- | ------- | ------- |
 | `name` | `""` | The contract's name in reports. |
-| `targets` | `[]` | Functions, methods, or classes. A `Class.method` target covers the method's overrides in subclasses. A class target means constructing the class or a subclass, also by raising it (`raise Error`, and the cause of `raise ... from Error`, which Python calls with no arguments), through a `functools.partial` object holding it, and through a library method building an instance of its receiver's class (a pydantic model's `model_construct`, `model_validate` of a dict, `model_copy`). A target read as a module and a name (`pkg.Kind`, `pkg.*`) also names the names the module imports, read or called through the module object (`pkg.Kind.A`, below). An entry can also name functions and classes outside the project ([below](https://heki.koxudaxi.dev/contracts/ownership/#symbols-outside-the-project)). A selector table, as `allowed-callers` takes it, makes each function it selects a target (below). |
+| `targets` | `[]` | Functions, methods, or classes. A `Class.method` target covers the method's overrides in subclasses. A class target means constructing the class or a subclass, also by raising it (`raise Error`, and the cause of `raise ... from Error`, which Python calls with no arguments), through a `functools.partial` object holding it, and through a library method building an instance of its receiver's class (a pydantic model's `model_construct`, `model_validate` of a dict, `model_copy`). A target read as a module and a name (`pkg.Kind`, `pkg.*`) also names the names the module imports, read or called through the module object (`pkg.Kind.A`, below). An entry can also name functions and classes outside the project ([below](https://heki.koxudaxi.dev/contracts/ownership/#symbols-outside-the-project)). A selector table, as `allowed-callers` takes it, makes each function and class it selects a target (below). |
 | `subclasses` | `true` | `false`: a class target means constructing exactly the class, not a subclass (an exception class whose subclasses anyone may raise). `Class.method` targets keep covering overrides. |
 | `allowed-callers` | `[]` | Functions allowed to call the targets. |
 | `forbidden-callers` | `[]` | When set, only calls by these functions are reported. |
@@ -4580,10 +4580,11 @@ The call side of `write-owners`.
 | `targets-call-each-other` | `"allow"` | `"allow"` or `"report"`: whether a target may call the other targets of the contract. `"report"` judges each target like the one target of a contract with the same keys, so one contract listing independent targets reports what one contract per target reports for every call whose candidates all belong to one target. A call that may reach several targets (`obj.reset()` on `obj: Base` with `A.reset` and `B.reset` listed) is judged once for each target it may reach, with only that target guarded, and is reported when any of those judgements reports it. No contract of one target judges that call whole. |
 | `allowed-protocols` | `[]` | As in `write-owners`, for a read or a call through the protocol. |
 
-A `targets` entry may also be a selector table, as `allowed-callers` takes it. Each function the
-table selects is a target by itself, named by its dotted name in reports and baselines. A method
-does not bring the overrides the table leaves out (by `exclude` or `modules`), and a call through
-a base class is a call of the targets only when each method it may run is selected. With
+A `targets` entry may also be a selector table, as `allowed-callers` takes it. Each function and
+class the table selects is a target by itself (a class means constructing it, as a class target
+does), named by its dotted name in reports and baselines. A method does not bring the overrides
+the table leaves out (by `exclude` or `modules`), and a call through a base class is a call of the
+targets only when each method it may run is selected. With
 `unresolved = "report"`, a call on an object of unknown class is reported when its name is one of
 the methods the table selects.
 
@@ -5005,7 +5006,7 @@ message = "tell the store which models changed"
 | --- | ------- | ------- |
 | `name` | `""` | The contract's name in reports. |
 | `targets` | `[]` | `Class.attr` attributes whose writes must be announced. |
-| `invalidators` | `[]` | Functions or methods whose call announces the change. |
+| `invalidators` | `[]` | Functions or methods whose call announces the change, also outside the project by full name (`importlib.invalidate_caches`). |
 | `exempt-writers` | `[]` | Functions whose writes need no announcement of their own: the owner's operations, which announce or batch the change themselves, and construction methods. |
 | `message` | none | The help of every report of the contract. |
 | `fail` | `true` | `true`: the reports of this contract make `heki check` (and `--watch`) exit with code 1, whatever their tier and severity. `false` keeps the contract advisory. See [Failing on a contract](https://heki.koxudaxi.dev/contracts/#failing-on-a-contract). |
@@ -6203,11 +6204,12 @@ warning: `targets` entry `pkg.model.Field._gone_cache` of write-owners `field-ca
 - An `entry-packages` entry of `import-boundaries` names project packages, and is judged
   whatever its first name: it needs a package of the analyzed files with a module below it
   ("names no package with modules below it").
-- A `call-owners` or `read-owners` target whose first name is no module of the project may name
-  code outside it. It is matched when the analyzed files call or read a symbol outside the
-  project it names, and it is not judged when it is an `<external>` entry or its first name is a
-  module outside the project (one of the standard library, or one a module of the analyzed files
-  imports at module level): it is a rule about any use of that code, now or later, and heki
+- A `call-owners` or `read-owners` target, or an `invalidators` entry of `invalidation`, whose
+  first name is no module of the project may name code outside it (`importlib.invalidate_caches`).
+  It is matched when the analyzed files call or read a symbol outside the project it names, and
+  it is not judged when it is an `<external>` target or its first name is a module outside the
+  project (one of the standard library, or one a module of the analyzed files imports at module
+  level): it is a rule about any use of that code, now or later, and heki
   cannot list what such a module has. A `read-owners` target without a glob that the analyzed
   files only call (`pytest.skip`) can never match, since a call reads a name only where a library
   `__getattr__` serves it: with `unmatched-contract-entries = "error"` it is reported as naming
@@ -6385,15 +6387,33 @@ These three settings change what a contract reports more than their names sugges
   method, or class: `pkg.*._*` names the private members of everything in `pkg`, and no function
   of a private module whose own name is public. `pkg.api_*` names `pkg.api_commit`, not
   `pkg.api_helpers.api_reset`.
-- A name with a module part, `module:qualname`, is a configuration error where a dotted name
-  says the same (`pkg.mod:run` is `pkg.mod.run`, `pkg.mod:*` is `pkg.mod` in a list of code and
-  `pkg.mod.*` elsewhere), as `{,.*}` (now `.*`) is: a target naming a name of a module's
-  namespace (`pkg.api:LIMIT` is `pkg.api.LIMIT`), a call target (`pkg:run`), `guarded-by`, and a
-  name of a module in `import-boundaries` (`app.billing:Invoice`) too. The error counts them by
-  form, and `--output-format json` lists each entry with its dotted spelling. The lambda and
-  argument scopes (`m:f(param)`, `:<lambda>`) keep their module part. `module:[!<]*` (every
-  function of a module but its body) is the function table
-  `{ modules = ["module"], exclude = ["module.<module>"] }`.
+- A name with a module part, `module:qualname`, is a configuration error, as `{,.*}` (now `.*`) is,
+  in every key and inside the tables, except a name of the namespaces of the modules a glob names
+  (`pkg.*:REGISTRY` in a target or a read or write list), which has no dotted spelling yet. The
+  error names each entry with what selects the same code now, reading the module part and the name
+  apart as the colon form did, `pkg.*` as the modules below `pkg` without it. A plain module and
+  name are the dotted name (`pkg.mod:run` is `pkg.mod.run`, `pkg.api:LIMIT` is `pkg.api.LIMIT`,
+  `app.billing:Invoice` is `app.billing.Invoice`). `pkg.mod:*` is `pkg.mod` in a list of code. In
+  `scopes` it named the code nested in the module body (a lambda the body passes), not the body
+  itself: it is `{ modules = ["pkg.mod"], exclude = ["pkg.mod.<module>"] }` and
+  `pkg.mod.<module>.<locals>.*`. In the other keys it is what it named there: `pkg.mod.?*` (the
+  names `pkg.mod` binds) in targets and import lists, with `{ modules = ["pkg.mod"] }` (its
+  functions and classes) beside it in call targets, and a table in the lists of classes.
+  `pkg.mod:[!<]*` (every function of a module but its body) is
+  `{ modules = ["pkg.mod"], exclude = ["pkg.mod.<module>"] }`. A glob in the module part or the
+  name (`pkg.*:run`, `pkg.mod:_*`) is a table where the key takes one
+  (`{ modules = ["pkg.?*"], names = ["run"] }`), and the dotted name elsewhere. A name ending in
+  `.*` named what is below the name, not the name itself, which is `.?*` now (`pkg.mod:Cfg.*` is
+  `{ modules = ["pkg.mod"], names = ["Cfg.?*"] }`). Where nothing the key takes selects the same
+  (an import list reads a glob as modules and names alike), the error says how the new entry
+  differs, and `--output-format json` lists each entry with `instead`, and `differs` where it
+  differs. The scopes naming lambdas or what a call passes (`m:f(param)`, `m:f(param)<lambda>`,
+  `m:<lambda>`) are removed too: a
+  [passed-to table](https://heki.koxudaxi.dev/contracts/effects/#functions-and-lambdas-a-call-passes) selects what the calls of every
+  module pass, functions and lambdas alike, with no argument filter, and `m:<lambda>` has no new
+  form. A call through a receiver (`m:registry.register(on)`) is written with the callable where it
+  is defined: the method in its class (`pkg.Registry.register`) for an instance, the function in
+  its module for a module, each with no argument filter.
 - A name the project reads two ways is a configuration error that shows both readings: the
   package `pkg` binds `api` to an object (a class it defines, an assignment, an import of
   another name) and `pkg.api` is also a module, so `pkg.api` names both. Name the definition by
@@ -6504,7 +6524,8 @@ allowed-writers = [
 ]
 ```
 
-- `modules`: module globs, the functions defined in one of these modules (`*` spans dots).
+- `modules`: module globs, the code of these modules: their functions, class bodies, and module
+  bodies (`*` spans dots).
 - `names`: globs of the qualified name inside the module (`reset_*`, `Store.*`).
 - `subclasses-of`: classes by their full name, the methods of the project classes with one of
   them in their MRO, the named class included.
@@ -6926,20 +6947,26 @@ lists of code are `scopes`, `allowed-writers`, `allowed-readers`, `allowed-calle
 `allow-calls`, and the `scopes` of an
 [inline-suppression allow table](https://heki.koxudaxi.dev/configuration/#denying-inline-suppressions). A key of
 a [defaults table](https://heki.koxudaxi.dev/contracts/advanced/#defaults-for-the-tables-of-a-kind) gives the same error as in a
-contract table.
+contract table. Where the new form does not select the same code in every project, the help says
+how it differs after the form.
 
 | Written before | Where | Write now |
 | -------------- | ----- | --------- |
 | `module:name` | every key, such as `targets`, `scopes`, `allowed-writers`, `guarded-by`, `forbidden-imports` and the scopes of `lint.inline-suppressions` | `module.name` |
 | `module:<module>` | a list of code, such as `scopes` and `allowed-writers` | `module.<module>` |
-| `module:*` | a list of code, such as `scopes`, `allowed-writers`, `exempt-writers` and `allow-calls` | `module` |
-| `module:*` | another key, such as `targets`, `call-owners.targets`, `forbid-reads`, `allowed-protocols`, `producers`, `invalidators` and `forbidden-imports` | `module.*` |
-| `pkg.*:*` | a key naming code, classes or modules, such as `scopes`, `allowed-writers`, `call-owners.targets`, `forbid-calls` and `forbidden-imports` | `pkg.*` |
-| `pkg.*:name` | a key naming code, classes or modules, such as `scopes`, `allowed-writers`, `call-owners.targets` and `forbid-calls` | `pkg.name` and `pkg.*.name` |
+| `module:*` | a list of code, such as `allowed-writers`, `exempt-writers` and the scopes of `lint.inline-suppressions` | `module` |
+| `module:*` | `scopes` and `allow-calls`, where it left the module body out but not the code nested in it | `{ modules = ["module"], exclude = ["module.<module>"] }` and `module.<module>.<locals>.*` |
+| `module:*` | another key, such as `targets`, `guarded-by`, `call-owners.targets`, `forbid-reads`, `forbid-calls`, `allowed-protocols`, `producers`, `invalidators` and `forbidden-imports` | what it named there: `module.?*`, the names the module binds, or `{ modules = ["module"] }`, a table of its functions or classes |
+| `pkg.*:*` | `scopes` and `allow-calls` | `{ modules = ["pkg.?*"], exclude = ["<module>"] }` and `pkg.*.<module>.<locals>.*` |
+| `pkg.*:*` | a key that takes function or class tables, such as `allowed-writers`, `exempt-writers`, `invalidators`, `allowed-protocols` and `call-owners.targets` | `{ modules = ["pkg.?*"] }` |
+| `pkg.*:*` | `producers` and `forbidden-imports` | `pkg.?*.?*` |
+| `pkg.*:*` | `forbid-calls` and the scopes of `lint.inline-suppressions` | `pkg.*` |
+| `pkg.*:name` | a key that takes function or class tables, such as `scopes`, `allow-calls`, `allowed-writers`, `exempt-writers`, `invalidators`, `allowed-protocols` and `call-owners.targets` | `{ modules = ["pkg.?*"], names = ["name"] }` |
+| `pkg.*:name` | another key naming code or modules, such as `producers`, `forbid-calls`, `forbidden-imports` and the scopes of `lint.inline-suppressions` | `pkg.*.name` |
 | `name{,.*}` | every key, such as `targets`, `scopes` and `allowed-writers` | `name.*` |
 | `module:name{,.*}` | every key, such as `targets`, `scopes` and `allowed-writers` | `module.name.*` |
 | `module:[!<]*` | a key that takes [function tables](https://heki.koxudaxi.dev/contracts/advanced/#function-tables), such as `scopes`, `allowed-writers`, `exempt-writers`, `invalidators` and `allow-calls` | `{ modules = ["module"], exclude = ["module.<module>"] }` |
-| `pkg.*:[!<]*` | a key that takes function tables, such as `scopes`, `allowed-writers`, `exempt-writers`, `invalidators` and `allow-calls` | `{ modules = ["pkg.*"], exclude = ["<module>"] }` |
+| `pkg.*:[!<]*` | a key that takes function tables, such as `scopes`, `allowed-writers`, `exempt-writers`, `invalidators` and `allow-calls` | `{ modules = ["pkg.?*"], exclude = ["<module>"] }` |
 | `module:F(param)`, `module:F(param)<lambda>`, `module:F(param, KEY="GLOB")` | `scopes` | `{ passed-to = "module.F", parameter = "param" }`, a [passed-to table](https://heki.koxudaxi.dev/contracts/effects/#functions-and-lambdas-a-call-passes) that names the callable where it is defined. It selects the functions and lambdas its calls pass in every module, with no argument filter. |
 | `module:<lambda>`, `module:VALUE:<lambda>` | `scopes` | a passed-to table for the call the lambdas are passed to, `{ passed-to = "module.F", parameter = "param" }` |
 | `F(key="v")`, `*(stacklevel>2)`, `<any>.split("#")` | `call-owners.targets`, `forbid-calls` | a [project test](https://heki.koxudaxi.dev/contracts/project-checks/#a-test-over-the-records) that checks the arguments with `ast` at the calls `heki inspect --project` lists (`calls`), or over every call for `*(...)` and `<any>`. The callee alone stays in the key only when every call of it is forbidden. |

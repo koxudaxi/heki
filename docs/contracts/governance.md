@@ -297,11 +297,12 @@ warning: `targets` entry `pkg.model.Field._gone_cache` of write-owners `field-ca
 - An `entry-packages` entry of `import-boundaries` names project packages, and is judged
   whatever its first name: it needs a package of the analyzed files with a module below it
   ("names no package with modules below it").
-- A `call-owners` or `read-owners` target whose first name is no module of the project may name
-  code outside it. It is matched when the analyzed files call or read a symbol outside the
-  project it names, and it is not judged when it is an `<external>` entry or its first name is a
-  module outside the project (one of the standard library, or one a module of the analyzed files
-  imports at module level): it is a rule about any use of that code, now or later, and heki
+- A `call-owners` or `read-owners` target, or an `invalidators` entry of `invalidation`, whose
+  first name is no module of the project may name code outside it (`importlib.invalidate_caches`).
+  It is matched when the analyzed files call or read a symbol outside the project it names, and
+  it is not judged when it is an `<external>` target or its first name is a module outside the
+  project (one of the standard library, or one a module of the analyzed files imports at module
+  level): it is a rule about any use of that code, now or later, and heki
   cannot list what such a module has. A `read-owners` target without a glob that the analyzed
   files only call (`pytest.skip`) can never match, since a call reads a name only where a library
   `__getattr__` serves it: with `unmatched-contract-entries = "error"` it is reported as naming

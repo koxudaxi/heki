@@ -406,6 +406,10 @@ pub struct RemovedEntry {
     pub entry: String,
     /// The entries to write in its place.
     pub instead: Vec<String>,
+    /// How what `instead` selects differs from what the entry selected, when no entry of the
+    /// key selects the same: `instead` is then the closest spelling.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub differs: Option<String>,
     /// Where it is written, when the configuration says.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub place: Option<crate::EntryPlace>,
