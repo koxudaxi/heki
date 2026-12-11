@@ -15,7 +15,7 @@ user documentation (`docs/`) and the rule pages (`crates/heki_rules/rule-docs/`)
      (Layer 1) and `RuntimeProfile`.
 2. Parser isolation.
    - Only `crates/heki_ast` depends on `ruff_python_parser` / `ruff_python_ast` /
-     `ruff_text_size` (pinned to `tag = "0.17.6"`, which parses Python 3.15 PEP 810
+     `ruff_text_size` (pinned to `tag = "0.17.7"`, which parses Python 3.15 PEP 810
      `lazy import`).
 3. A pure Layer 1, and no analysis inside known packages.
    - `kb/soundness/` never holds advisory effects.
