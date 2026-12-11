@@ -680,13 +680,9 @@ mod tests {
             found(&Setting::of_context("ecosystem", None)),
             Some((2, 16))
         );
-        assert_eq!(
-            locate_settings("[", ConfigLayout::TopLevel, &Setting::default()),
-            []
-        );
-        assert_eq!(
-            locate_settings("x = 1\n", ConfigLayout::PyProject, &Setting::default()),
-            []
+        assert!(locate_settings("[", ConfigLayout::TopLevel, &Setting::default()).is_empty());
+        assert!(
+            locate_settings("x = 1\n", ConfigLayout::PyProject, &Setting::default()).is_empty()
         );
     }
 
