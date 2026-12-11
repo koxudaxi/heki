@@ -53,10 +53,9 @@ pub fn passed_entry(callee: &str, param: &str) -> String {
 pub fn passed_lambdas(cx: &TypeCtx<'_>, callees: &FxHashSet<String>) -> Vec<PassedLambda> {
     let ir = cx.ir();
     let mut passed: FxHashMap<FunctionId, Vec<(String, String)>> = FxHashMap::default();
-    for argument in passed_arguments(cx, callees, false) {
-        let Some(lambda) = argument.lambda else {
-            continue;
-        };
+    // Without `every`, each argument is a lambda.
+    let arguments = passed_arguments(cx, callees, false).into_iter();
+    for (lambda, argument) in arguments.filter_map(|a| Some((a.lambda?, a))) {
         let found = passed.entry(lambda).or_default();
         let entry = (argument.callee, argument.param);
         if !found.contains(&entry) {

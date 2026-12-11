@@ -1444,13 +1444,11 @@ impl<'c> ContractRoles<'c> {
             .iter()
             .map(|rule| {
                 let overrides = Overrides::of(rule.include_overrides, cx, &all_classes);
+                let scopes = "effect-boundaries.scopes";
                 let callees = "effect-boundaries.allowed-callees";
+                let (_, code) = split_scopes(&rule.scopes);
                 Ok((
-                    scope_entries(
-                        &split_scopes(&rule.scopes).1,
-                        "effect-boundaries.scopes",
-                        overrides,
-                    )?,
+                    scope_entries(&code, scopes, overrides)?,
                     scope_entries(&rule.allowed_callees, callees, overrides)?,
                 ))
             })
