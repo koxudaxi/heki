@@ -13033,11 +13033,17 @@ const PURSE: &str = "class Purse:\n    def __init__(self):\n        self.__count
 const PURSE_WRITING: &str = "class Purse:\n    def __init__(self):\n        self.__count = []\n        self.__seal = 0\n\n    def add(self, x):\n        self.__count.append(x)\n\n    def seal(self):\n        return 0\n";
 const PURSE_READING: &str = "class Purse:\n    def __init__(self):\n        self.__count = []\n        self.__seal = 0\n\n    def add(self, x):\n        return x\n\n    def seal(self):\n        print(self.__seal)\n        return 0\n";
 const PURSE_USE: &str = "from pkg.purse import Purse\n\n\ndef poke(t: Purse):\n    t._Purse__count.append(1)\n\n\ndef peek(t: Purse):\n    return t._Purse__seal\n";
+// An `invalidation` contract whose `exempt-writers` names a class: the writes of its methods
+// are allowed, and the help of a report in another file names the method writing the target.
+const KEEPER_CONTRACT: &str = "\n[[tool.heki.invalidation]]\nname = \"kept\"\ntargets = [\"Node.kids\"]\ninvalidators = [\"Index.refresh\"]\nexempt-writers = [\"pkg.keeper.Keeper\"]\n";
+const KEEPER: &str = "from pkg.nodes import Node\n\n\nclass Keeper:\n    def prune(self, node: Node):\n        return node\n";
+const KEEPER_WRITING: &str = "from pkg.nodes import Node\n\n\nclass Keeper:\n    def prune(self, node: Node):\n        node.kids.clear()\n";
 
 /// The help of a contract report names the allowed functions of other files that do what it
 /// shows: a function starts and stops writing the target, constructing a subclass of a call
-/// target, or calling a call target by name, a module with another one comes and goes, and a
-/// line added above one changes nothing the help names.
+/// target, or calling a call target by name, a module with another one comes and goes, a line
+/// added above one changes nothing the help names, and a method of a class an invalidation
+/// contract exempts starts and stops writing the target.
 fn steps_allowed_examples() -> Vec<Step> {
     vec![
         Step::new(
@@ -13163,6 +13169,24 @@ fn steps_allowed_examples() -> Vec<Step> {
             ("pkg/purse_use.py", "MUT201"),
             ("pkg/purse_use.py", "MUT203"),
         ]),
+        Step::new(
+            "an invalidation contract exempts a class of a new module",
+            vec![
+                Action::Configure(format!("{CONFIG}{KEEPER_CONTRACT}")),
+                Action::Create("pkg/keeper.py", KEEPER.to_owned()),
+            ],
+        )
+        .present(&[("pkg/careless.py", "MUT208")]),
+        Step::new(
+            "a method of the exempt class starts writing the target",
+            vec![save("pkg/keeper.py", KEEPER_WRITING)],
+        )
+        .present(&[("pkg/careless.py", "MUT208")]),
+        Step::new(
+            "the method stops writing it",
+            vec![save("pkg/keeper.py", KEEPER)],
+        )
+        .present(&[("pkg/careless.py", "MUT208")]),
     ]
 }
 

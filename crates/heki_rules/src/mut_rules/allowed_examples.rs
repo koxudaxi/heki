@@ -8,12 +8,12 @@
 //! names the same ones as `heki check`. They carry no line: a line of another file moves with
 //! every edit above it, which leaves the facts the help names the same.
 
-use super::{Allowance, AllowanceKeys, Named, Overrides, items_target, patterns};
+use super::{Allowance, AllowanceKeys, FunctionMatcher, Named, Overrides, items_target, places};
 use crate::allowance_uses::par;
 use crate::{CheckContext, DottedPattern, last_name};
 use heki_diagnostics::AllowedExample;
 use heki_effect::{EffectSummary, FileSummary, FuncKey, ProjectIndex, SiteRole};
-use heki_env::{AttributeEntry, HekiConfig};
+use heki_env::{AttributeEntry, FunctionEntry, HekiConfig};
 use heki_semantic::mangling::unmangled;
 use rustc_hash::FxHashMap;
 use std::cell::LazyCell;
@@ -292,7 +292,7 @@ pub struct ExampleOwners {
     writers: OwnedNames,
     readers: OwnedNames,
     callers: OwnedNames,
-    exempt_writers: Vec<DottedPattern>,
+    exempt_writers: Vec<FunctionMatcher>,
     /// An `invalidation` contract has `include-overrides`: every function may be an exempt
     /// writer ([`OwnedNames::overrides`]).
     exempt_overrides: bool,
@@ -331,10 +331,9 @@ impl ExampleOwners {
             (keys, targets, r.include_overrides)
         });
         let calls = "call-owners.targets";
-        let exempt = config.invalidation.iter().flat_map(|r| &r.exempt_writers);
-        // A selector table gives no example of a place.
-        let exempt: Vec<String> = exempt
-            .filter_map(|e| e.pattern().map(str::to_owned))
+        // A selector table gives no example of a place: without the project it names nothing.
+        let exempt: Vec<FunctionEntry> = (config.invalidation.iter())
+            .flat_map(|r| r.exempt_writers.iter().cloned())
             .collect();
         let out = Self {
             // A text that may name items (whether it does depends on the classes) may be the
@@ -347,7 +346,7 @@ impl ExampleOwners {
             })?,
             readers: OwnedNames::new(readers, "read-owners.targets", last_name)?,
             callers: OwnedNames::new(callers, calls, last_name)?,
-            exempt_writers: patterns(&exempt, "invalidation.exempt-writers").ok()?,
+            exempt_writers: places(&exempt, "invalidation.exempt-writers", Overrides::Off).ok()?,
             exempt_overrides: (config.invalidation.iter())
                 .any(|r| r.include_overrides == Some(true)),
             invalidation: !config.invalidation.is_empty(),
@@ -357,9 +356,7 @@ impl ExampleOwners {
     }
 
     fn exempt_writer(&self, func: &FuncKey) -> bool {
-        let fqn = func.fqn();
-        self.exempt_overrides
-            || (self.exempt_writers.iter()).any(|p| p.matches_def(&fqn, &func.qualname))
+        self.exempt_overrides || (self.exempt_writers.iter()).any(|p| p.names_code(func))
     }
 }
 

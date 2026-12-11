@@ -151,6 +151,13 @@ fn function_in_a_list_of_code_names_its_nested_scopes() {
     // A bare module names its functions and the scopes nested in them.
     let (_, reports) = run(&p, &write_owners("\"shop.core.store\"", ""));
     assert_eq!(reports, []);
+    // `save.<locals>` is no definition, so it names nothing nested in `save`.
+    let (_, reports) = run(
+        &p,
+        &write_owners("\"Store.save.<locals>\", \"Order.__init__\"", ""),
+    );
+    let qualnames: Vec<&str> = reports.iter().map(|r| r.3.as_str()).collect();
+    assert_eq!(qualnames, ["Store.save.<locals>.mark", "reset"]);
 }
 
 /// `shop.core.admin` writes `Order.status` in a method, a method of a nested class, and a
@@ -216,15 +223,21 @@ fn class_in_a_list_of_code_names_its_methods_and_their_nested_scopes() {
 fn class_in_the_exclude_of_a_table_in_a_list_of_code_names_its_methods() {
     let p = admin_shop("pattern_meaning_class_table");
     let table = |exclude: &str| {
-        let allowed =
-            format!("{{ modules = [\"shop.core.admin\"], exclude = [{exclude}] }}, \"Order.__init__\"");
+        let allowed = format!(
+            "{{ modules = [\"shop.core.admin\"], exclude = [{exclude}] }}, \"Order.__init__\""
+        );
         write_owners(&allowed, "")
     };
     // The table selects the functions of the module, the methods of its classes, and the class
     // defined in `audit`. Excluding a class takes out its methods and its nested class too.
     assert_eq!(
         qualnames(&p, &table("\"shop.core.admin.Admin\"")),
-        ["Admin.Desk.close", "Admin.cancel", "Store.save.<locals>.mark", "reset"]
+        [
+            "Admin.Desk.close",
+            "Admin.cancel",
+            "Store.save.<locals>.mark",
+            "reset"
+        ]
     );
     // Excluding a method takes out that method only.
     assert_eq!(
