@@ -178,11 +178,7 @@ pub(super) fn contract_help(
     let listed: Vec<String> = examples.iter().map(|e| format!("`{}`", e.fqn)).collect();
     let examples_text =
         (!listed.is_empty()).then(|| format!("{who} of {named}: {}", listed.join(", ")));
-    let help = match (note, examples_text) {
-        (Some(note), Some(text)) => Some(format!("{note}; {text}")),
-        (note, text) => note.map(str::to_owned).or(text),
-    };
-    (help, examples)
+    (crate::message_then_help(note, examples_text), examples)
 }
 
 /// Whether a report can name `func` as a function doing what it shows: a public function or a

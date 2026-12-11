@@ -3213,6 +3213,20 @@ pub(crate) fn last_name(text: &str) -> &str {
     text.rsplit(['.', ':']).next().unwrap_or(text)
 }
 
+/// The help of a contract report: the contract's `message`, then heki's own `help`. After a
+/// message ending a sentence the help starts one of its own, after another message it follows
+/// a semicolon.
+pub(crate) fn message_then_help(message: Option<&str>, help: Option<String>) -> Option<String> {
+    match (message, help) {
+        (Some(message), Some(help)) if message.ends_with(['.', '!', '?']) => {
+            let (first, rest) = help.split_at(help.chars().next().map_or(0, char::len_utf8));
+            Some(format!("{message} {}{rest}", first.to_uppercase()))
+        }
+        (Some(message), Some(help)) => Some(format!("{message}; {help}")),
+        (message, help) => message.map(str::to_owned).or(help),
+    }
+}
+
 #[cfg(test)]
 mod tests;
 
