@@ -27,7 +27,7 @@
 //! names from, the methods and parameters a private class's attributes are joined through, over a
 //! wide class graph, a long chain of bases, or hundreds of parameters, the classes thousands of
 //! `raise` statements construct, the marks the class bodies around many nested methods pass on
-//! to them, the receivers constructors inject, handed down a long chain of helpers, and the
+//! to them, the facts of thousands of class statements a module body runs, each class a scope, the receivers constructors inject, handed down a long chain of helpers, and the
 //! re-exports and bases the declaration reader follows through library stubs, the namespaces
 //! of a Python environment library types read, and the files a run restoring a kept analysis
 //! analyzes again.
@@ -4645,6 +4645,48 @@ fn initializers_handing_self_down_a_helper_chain_reach_each_helper_at_most_twice
         .map(|d| (&d["qualname"], &d["target"]))
         .collect();
     assert_eq!(found, [(&json!("build"), &json!("build:Node.optional"))]);
+}
+
+/// A module of two thousand class statements, each class body reading the environment, calling an
+/// unknown function, and reading its own namespace (`vars()`, code heki does not model), under a
+/// boundary scoping the module: the module body's summary holds the facts of every class body,
+/// and each class is a scope searched from the module body. Each fact is given its class once,
+/// so the searches take the class's own facts, linear in the classes, never the module's.
+#[test]
+fn the_class_bodies_of_a_module_are_searched_from_their_own_facts() {
+    let module = |size: usize| {
+        let mut lines = vec!["import os".to_owned()];
+        for c in 0..size {
+            lines.extend([
+                String::new(),
+                String::new(),
+                format!("class C{c}:"),
+                "    MODE = os.getenv(\"MODE\")".to_owned(),
+                "    made = make()".to_owned(),
+                "    names = vars()".to_owned(),
+            ]);
+        }
+        lines.join("\n") + "\n"
+    };
+    let found = check_linear(2_000, |size| {
+        let p = Project::new(&format!("bounds_class_bodies_{size}"));
+        p.write(
+            "pyproject.toml",
+            "[project]\nname = \"t\"\n\n[tool.heki.lint]\nselect = [\"EFF201\"]\n\n[[tool.heki.effect-boundaries]]\nname = \"env\"\nscopes = [\"m\"]\nforbid = [\"reads-environment\"]\nunresolved = \"report\"\n",
+        )
+        .write("m.py", &module(size));
+        p
+    });
+    let classes = |target: &str| -> BTreeSet<&str> {
+        (found.iter())
+            .filter(|d| d["rule_code"] == "EFF201" && d["target"] == target)
+            .map(|d| d["qualname"].as_str().unwrap())
+            .collect()
+    };
+    let all: BTreeSet<String> = (0..2_000).map(|c| format!("C{c}")).collect();
+    let all: BTreeSet<&str> = all.iter().map(String::as_str).collect();
+    assert_eq!(classes("env:reads-environment"), all);
+    assert_eq!(classes("env:unresolved-calls"), all);
 }
 
 /// A boundary's scopes handing a new object down a chain of a thousand public helpers, the last

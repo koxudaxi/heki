@@ -26,11 +26,12 @@ use heki_effect::guards::{loop_bit, per_item_bit};
 use heki_effect::resolver::{NoItems, PassedArgument};
 use heki_effect::with_paths;
 use heki_effect::{
-    Access, AccessKind, BLOCKING_EFFECTS, BoundCallee, BoundaryReport, CallHop, CallSite,
-    CallTarget, ClassOwner, Construction, Delivery, EffectSummary, EntryKey, ExternalAccess, Facts,
-    FileSummary, FuncKey, HopGap, MustGap, PerItem, ReadKind, Runner, SiteEffect, SiteMust,
-    TypeCtx, TypedFieldWriteSite, Unresolved, UnresolvedWriteSite, anchors_call_site,
-    boundary_reports_in, initializes_own_self,
+    Access, AccessKind, BLOCKING_EFFECTS, BlindCall, BoundCallee, BoundaryReport, CallHop,
+    CallSite, CallTarget, ClassOwner, ComputedRead, Construction, Delivery, EffectSummary,
+    EntryKey, ExternalAccess, Facts, FuncKey, HopGap, MustGap, PerItem, ReadKind, Runner,
+    SiteEffect, SiteMust, TypeCtx, TypedFieldReadSite, TypedFieldWriteSite, Unresolved,
+    UnresolvedAccessSite, UnresolvedWriteSite, anchors_call_site, boundary_reports_in,
+    initializes_own_self,
 };
 use heki_env::{
     AttributeEntry, EffectBoundaryRule, FunctionEntry, HekiConfig, PassedTo, ScopeEntry,
@@ -1787,7 +1788,7 @@ impl Boundary {
     fn finds<'s>(
         &self,
         cx: &CheckContext<'_>,
-        (sites, bare): ((&SitesByCaller<'s>, &SitesByCaller<'_>), &Self),
+        (sites, bare): ((&SitesByCaller<'s>, &SitesByCaller<'s>), &Self),
         node: (FuncKey, Facts, Place),
         span: Span,
     ) -> BareFound {
@@ -1795,7 +1796,13 @@ impl Boundary {
             return found;
         }
         let found = Self::bare_search(cx, bare, |bare| {
-            Reach::search_from(cx, sites, bare, (node.clone(), span), RootCode::default())
+            Reach::search_from(
+                cx,
+                sites,
+                bare,
+                (node.clone(), span),
+                (RootCode::Whole, None),
+            )
         });
         self.bare_finds.borrow_mut().insert(node, found);
         found
@@ -1816,14 +1823,14 @@ impl Boundary {
     }
 
     /// Judge the scope `key` that an `exempt-decorators` entry exempts, searched from `start`
-    /// over its code `root` ([`RootCode`]): when the bare contract finds anything searching it,
-    /// the entries exempting it are used.
+    /// over its code `root` ([`RootCode`], in the code of its module `module`): when the bare
+    /// contract finds anything searching it, the entries exempting it are used.
     fn judge_exempt(
         &self,
         cx: &CheckContext<'_>,
         sites: (&SitesByCaller<'_>, &SitesByCaller<'_>),
         key: &FuncKey,
-        (start, root): ((&FuncKey, Span), RootCode),
+        (start, root): ((&FuncKey, Span), (RootCode, Option<&ModuleCode<'_>>)),
     ) {
         let Some(bare) = self.bare.as_deref() else {
             return;
@@ -2438,9 +2445,10 @@ pub(crate) fn eff201(
     };
     for (searched, unit) in searched.into_iter().zip(cx.units) {
         let _judging = crate::allowance_uses::Judging::file(&unit.input.path);
-        let unit = searched?;
-        out.extend(unit.reports);
-        for later in unit.later {
+        let module = LazyCell::new(|| ModuleCode::of_unit(cx, unit, sites_pair));
+        let searched = searched?;
+        out.extend(searched.reports);
+        for later in searched.later {
             match later {
                 Later::Exempt {
                     place,
@@ -2449,6 +2457,8 @@ pub(crate) fn eff201(
                     span,
                     root,
                 } => {
+                    let module = matches!(root, RootCode::Owner(_)).then(|| (*module).as_ref());
+                    let root = (root, module.flatten());
                     boundaries[place].judge_exempt(cx, sites_pair, &key, ((&start, span), root));
                 }
                 Later::Refused { place, refused } => {
@@ -2495,8 +2505,10 @@ fn search_unit<'c>(
 ) -> Result<UnitSearches, RuleConfigError> {
     let _judging = crate::allowance_uses::Judging::file(&unit.input.path);
     let mut judged = UnitSearches::default();
-    let mut done: FxHashSet<(FuncKey, usize)> = FxHashSet::default();
-    let file = cx.index.files.get(&unit.input.path);
+    // By key, whether a class body, and boundary: a class and a function may share a name, each
+    // defined in one branch of an `if`.
+    let mut done: FxHashSet<(FuncKey, bool, usize)> = FxHashSet::default();
+    let module = LazyCell::new(|| ModuleCode::of_unit(cx, unit, (sites, references)));
     for f in &unit.input.ir.functions {
         let key = CheckContext::key(unit, f);
         // The code of a class statement the module body runs is the class's, a scope searched
@@ -2514,10 +2526,13 @@ fn search_unit<'c>(
         if (cx.index.file_of(&start)).is_some_and(|path| path != unit.input.path) {
             continue;
         }
-        let root = LazyCell::new(|| match file {
-            Some(file) if f.is_class_body || f.is_module_body => RootCode::of_owner(file, &key)
-                .map(|code| code.with_hazards(&unit.input.ir.functions, file.class_owners())),
-            _ => (!f.is_class_body).then(RootCode::default),
+        let root = LazyCell::new(|| match (*module).as_ref() {
+            Some(m) if f.is_class_body || f.is_module_body => m
+                .owners
+                .by_key
+                .get(&key)
+                .map(|&owner| RootCode::Owner(owner)),
+            _ => (!f.is_class_body).then_some(RootCode::Whole),
         });
         for (bi, b) in boundaries.iter().enumerate() {
             if !b.in_scope(&key) {
@@ -2535,9 +2550,9 @@ fn search_unit<'c>(
                     span: f.span,
                     root: root.clone(),
                 });
-            } else if done.insert((key.clone(), bi)) {
-                let reach =
-                    Reach::search(cx, (sites, references), b, (&start, f.span), root.clone());
+            } else if done.insert((key.clone(), f.is_class_body, bi)) {
+                let root = (root.clone(), (*module).as_ref());
+                let reach = Reach::search(cx, (sites, references), b, (&start, f.span), root);
                 reach.report(cx, b, unit, f, &key, &mut judged.reports);
                 judged.later.push(Later::Refused {
                     place: bi,
@@ -2566,7 +2581,7 @@ fn search_unit<'c>(
             }
             let f = unit.input.ir.function(lambda.func);
             let key = CheckContext::key(unit, f);
-            if done.contains(&(key.clone(), bi)) || b.scopes.leaves_out(&key) {
+            if done.contains(&(key.clone(), false, bi)) || b.scopes.leaves_out(&key) {
                 continue;
             }
             if b.allowances.exempt.exempts(&key) {
@@ -2575,7 +2590,7 @@ fn search_unit<'c>(
                     key: key.clone(),
                     start: key.clone(),
                     span: f.span,
-                    root: RootCode::lambdas(vec![lambda.span]),
+                    root: RootCode::Lambdas(vec![lambda.span]),
                 });
             } else {
                 (selected.entry(key).or_insert_with(|| (f, Vec::new())).1).push(lambda.span);
@@ -2601,7 +2616,8 @@ fn search_unit<'c>(
         }
         for (key, (f, spans)) in selected {
             let start = (&key, f.span);
-            let reach = Reach::search(cx, (sites, references), b, start, RootCode::lambdas(spans));
+            let root = (RootCode::Lambdas(spans), None);
+            let reach = Reach::search(cx, (sites, references), b, start, root);
             reach.report(cx, b, unit, f, &key, &mut judged.reports);
             judged.later.push(Later::Refused {
                 place: bi,
@@ -3125,8 +3141,10 @@ struct Reach<'a> {
     cut: bool,
     /// The scope function's definition.
     start_span: Span,
-    /// The code of the start the search counts ([`Self::outside_root`]).
+    /// The code of the start the search counts ([`Self::facts`]), and the code of its module by
+    /// owner when it is one owner's.
     root: RootCode,
+    module: Option<&'a ModuleCode<'a>>,
 }
 
 /// Whether one of `spans` holds `span`.
@@ -3134,76 +3152,235 @@ fn within(spans: &[Span], span: Span) -> bool {
     (spans.iter()).any(|s| s.start <= span.start && span.end <= s.end)
 }
 
-/// The code of the function a search starts from that the search counts ([`Reach::outside_root`]):
-/// all of it, the lambdas it starts from, when they share their key with lambdas no scope
-/// selects, or the code of a class statement the module body runs or of the module body
-/// itself. The code of such a class statement is the class's
-/// ([`heki_effect::ProjectIndex::owner_at`]), searched from the module body as a scope of its
-/// own.
-#[derive(Clone, Default)]
-struct RootCode {
-    /// The spans holding the code (`None`: the whole function).
-    within: Option<Vec<Span>>,
-    /// The spans in it holding the code of the classes whose statements the module body runs.
-    holes: Vec<Span>,
-    /// For the code of a class statement or of the module body, whose facts the module body's
-    /// summary holds together: whether it runs code heki does not model (`eval`, `vars()`),
-    /// which the summary says only of all of them ([`Self::with_hazards`]).
-    unmodeled: Option<bool>,
+/// The code of the function a search starts from that the search counts ([`Reach::facts`]): all
+/// of it, the lambdas it starts from, when they share their key with lambdas no scope selects,
+/// or the code of one owner of a module's code ([`ModuleCode`]).
+#[derive(Clone)]
+enum RootCode {
+    Whole,
+    /// The lambdas of a key at these spans.
+    Lambdas(Vec<Span>),
+    /// The code of the module body (`0`) or of a class whose statement it runs, by its place in
+    /// [`Owners::keys`].
+    Owner(u32),
 }
 
-impl RootCode {
-    /// The lambdas of a key at `spans`.
-    fn lambdas(spans: Vec<Span>) -> Self {
-        Self {
-            within: Some(spans),
-            ..Self::default()
+/// The owners of a module's code ([`ModuleCode`]): the module body and the classes whose
+/// statements it runs.
+struct Owners {
+    /// The module body (`0`), then each class once.
+    keys: Vec<FuncKey>,
+    by_key: FxHashMap<FuncKey, u32>,
+    /// The class statements by start: span, owner, and the innermost statement around it.
+    statements: Vec<(Span, u32, Option<usize>)>,
+    /// The statements of the class bodies heki does not model: such a body is one call of an
+    /// unknown callable at the whole statement, decorators included ([`heki_ir::UNMODELED`]).
+    opaque: Vec<(Span, u32)>,
+    /// By owner: whether its code runs code heki does not model (`eval`, `vars()`), from the A1
+    /// hazards of the module body and of the class bodies, which the summary
+    /// (`EffectSummary::unknown_calls`) has only for all of them.
+    unmodeled: Vec<bool>,
+    /// One step per fact given its owner, and per fact a search takes ([`Reach::facts`]).
+    steps: Budget,
+}
+
+impl Owners {
+    /// The owners of the code of the module body `module` that runs the class statements
+    /// `classes`, among the functions `ir` of the module.
+    fn new(module: FuncKey, classes: &[ClassOwner], ir: &[IrFunction]) -> Self {
+        let mut owners = Self {
+            keys: vec![module.clone()],
+            by_key: FxHashMap::from_iter([(module, 0)]),
+            statements: Vec::with_capacity(classes.len()),
+            opaque: Vec::new(),
+            unmodeled: Vec::new(),
+            steps: Budget::unmetered("eff_rules::ModuleCode"),
+        };
+        owners.place_statements(classes);
+        owners.read_hazards(ir);
+        owners
+    }
+
+    fn place_statements(&mut self, classes: &[ClassOwner]) {
+        let mut sorted: Vec<&ClassOwner> = classes.iter().collect();
+        sorted.sort_by_key(|c| c.span.start);
+        // The statements holding the one placed last, innermost last.
+        let mut around: Vec<usize> = Vec::new();
+        for c in sorted {
+            let next = self.keys.len() as u32;
+            let owner = *self.by_key.entry(c.class.clone()).or_insert(next);
+            if owner == next {
+                self.keys.push(c.class.clone());
+            }
+            while let Some(&k) = around.last()
+                && self.statements[k].0.end < c.span.end
+            {
+                around.pop();
+            }
+            self.statements
+                .push((c.span, owner, around.last().copied()));
+            around.push(self.statements.len() - 1);
+        }
+        self.unmodeled = vec![false; self.keys.len()];
+    }
+
+    /// [`Self::opaque`] and [`Self::unmodeled`]. A hazard of a class body is the class's wherever
+    /// it is: the hazard of a body heki does not model spans the whole statement.
+    fn read_hazards(&mut self, ir: &[IrFunction]) {
+        for g in ir
+            .iter()
+            .filter(|g| g.is_class_body && !g.a1_hazards.is_empty())
+        {
+            let Some(owner) = self.statement_at(g.undecorated) else {
+                continue;
+            };
+            self.unmodeled[owner as usize] = true;
+            if (g.a1_hazards.iter()).any(|h| h.kind == heki_ir::UNMODELED) {
+                self.opaque.push((g.span, owner));
+            }
+        }
+        for g in ir.iter().filter(|g| g.is_module_body) {
+            for h in &g.a1_hazards {
+                let owner = self.owner_of(h.span);
+                self.unmodeled[owner as usize] = true;
+            }
         }
     }
 
-    /// The code of `owner`, the module body or a class whose statement the module body runs
-    /// ([`heki_effect::FileSummary::class_owners`]), in the module body of `file`: `None` for a
-    /// class the module body does not run, whose code is the function's running it.
-    fn of_owner(file: &FileSummary, owner: &FuncKey) -> Option<Self> {
-        let classes = file.class_owners();
-        if owner.qualname == "<module>" {
-            return Some(Self {
-                holes: classes.iter().map(|c| c.span).collect(),
-                ..Self::default()
-            });
+    /// The owner of the class statement at `span`.
+    fn statement_at(&self, span: Span) -> Option<u32> {
+        let k = self.statements.partition_point(|s| s.0.start < span.start);
+        (self.statements.get(k)).and_then(|s| (s.0 == span).then_some(s.1))
+    }
+
+    /// The owner of the code at `span`: the class of the innermost class statement holding it,
+    /// else the module body.
+    fn owner_of(&self, span: Span) -> u32 {
+        if let Some(&(_, owner)) = self.opaque.iter().find(|(s, _)| *s == span) {
+            return owner;
         }
-        let spans: Vec<Span> = (classes.iter())
-            .filter(|c| c.class == *owner)
-            .map(|c| c.span)
+        // Statements are nested or apart, so the one holding `span` is the last one starting
+        // before it or a statement around that one.
+        let starting = self.statements.partition_point(|s| s.0.start <= span.start);
+        let mut at = starting.checked_sub(1);
+        while let Some(k) = at {
+            let (statement, owner, around) = self.statements[k];
+            if span.end <= statement.end {
+                return owner;
+            }
+            at = around;
+        }
+        0
+    }
+}
+
+/// The facts of one list of a module's code by owner ([`ModuleCode`]): those of owner `o` are
+/// `facts[starts[o]..starts[o + 1]]`, in the order of the list.
+struct ByOwner<T> {
+    facts: Vec<T>,
+    starts: Vec<usize>,
+}
+
+impl<T: Copy> ByOwner<T> {
+    fn new(owners: &Owners, all: impl IntoIterator<Item = T>, span: impl Fn(T) -> Span) -> Self {
+        let mut owned: Vec<(u32, T)> = (all.into_iter())
+            .map(|f| (owners.owner_of(span(f)), f))
             .collect();
-        let inner = |c: &&ClassOwner| c.class != *owner && within(&spans, c.span);
-        let holes = classes.iter().filter(inner).map(|c| c.span).collect();
-        (!spans.is_empty()).then_some(Self {
-            within: Some(spans),
-            holes,
-            unmodeled: None,
+        owners.steps.take(owned.len());
+        owned.sort_by_key(|(o, _)| *o);
+        let mut starts = vec![0; owners.keys.len() + 1];
+        for (o, _) in &owned {
+            starts[*o as usize + 1] += 1;
+        }
+        for o in 1..starts.len() {
+            starts[o] += starts[o - 1];
+        }
+        let facts = owned.into_iter().map(|(_, f)| f).collect();
+        Self { facts, starts }
+    }
+
+    fn of(&self, owner: u32) -> &[T] {
+        let o = owner as usize;
+        &self.facts[self.starts[o]..self.starts[o + 1]]
+    }
+}
+
+/// The code of a module whose module body runs class statements
+/// ([`heki_effect::FileSummary::class_owners`]). The module body's summary holds the facts of
+/// those class bodies too, and the code of such a statement is the class's
+/// ([`heki_effect::ProjectIndex::owner_at`]), a scope of its own searched from the module body.
+/// Each fact is given its owner once per module, so that the searches of a module of many
+/// classes take time linear in its facts.
+struct ModuleCode<'a> {
+    owners: Owners,
+    sites: ByOwner<(&'a Path, &'a CallSite)>,
+    references: ByOwner<(&'a Path, &'a CallSite)>,
+    external: ByOwner<(&'a Path, &'a ExternalAccess)>,
+    blind: ByOwner<&'a BlindCall>,
+    field_writes: ByOwner<&'a TypedFieldWriteSite>,
+    field_reads: ByOwner<&'a TypedFieldReadSite>,
+    unresolved_writes: ByOwner<&'a UnresolvedWriteSite>,
+    unresolved_accesses: ByOwner<&'a UnresolvedAccessSite>,
+    computed_reads: ByOwner<&'a ComputedRead>,
+}
+
+impl<'a> ModuleCode<'a> {
+    /// The code of `unit`'s module, when its module body runs class statements.
+    fn of_unit<'c: 'a, 's: 'a, 'r: 'a>(
+        cx: &CheckContext<'c>,
+        unit: &ModuleUnit<'_>,
+        (sites, references): (&SitesByCaller<'s>, &SitesByCaller<'r>),
+    ) -> Option<Self> {
+        let index: &'c heki_effect::ProjectIndex = cx.index;
+        let file = index.files.get(&unit.input.path)?;
+        let classes = file.class_owners();
+        if classes.is_empty() {
+            return None;
+        }
+        let ir = &unit.input.ir.functions;
+        let module = CheckContext::key(unit, ir.iter().find(|f| f.is_module_body)?);
+        let owners = Owners::new(module.clone(), classes, ir);
+        let sites = sites.get(&module).into_iter().flatten().copied();
+        let references = references.get(&module).into_iter().flatten().copied();
+        let external = cx.external_accesses(&module);
+        let lists = index.summary(&module).into_iter();
+        let field_writes = lists.clone().flat_map(|s| &s.typed_field_write_sites);
+        let field_reads = lists.clone().flat_map(|s| &s.typed_field_read_sites);
+        let unresolved_writes = lists.clone().flat_map(|s| &s.unresolved_write_sites);
+        let unresolved_accesses = lists.clone().flat_map(|s| &s.unresolved_access_sites);
+        let computed_reads = lists.flat_map(|s| s.computed_reads.iter().flat_map(|c| c.iter()));
+        Some(Self {
+            sites: ByOwner::new(&owners, sites, |(_, s)| s.span),
+            references: ByOwner::new(&owners, references, |(_, s)| s.span),
+            external: ByOwner::new(&owners, external, |(_, a)| a.span),
+            blind: ByOwner::new(&owners, file.blind_calls_of(&module), |c| c.span),
+            field_writes: ByOwner::new(&owners, field_writes, |w| w.place.span),
+            field_reads: ByOwner::new(&owners, field_reads, |r| r.span),
+            unresolved_writes: ByOwner::new(&owners, unresolved_writes, |w| w.span),
+            unresolved_accesses: ByOwner::new(&owners, unresolved_accesses, |a| a.span),
+            computed_reads: ByOwner::new(&owners, computed_reads, |c| c.span),
+            owners,
         })
     }
+}
 
-    /// The code with [`Self::unmodeled`] read from the A1 hazards of the module body of `ir`
-    /// and of the class bodies it runs (`classes`) that the code holds.
-    fn with_hazards(self, ir: &[IrFunction], classes: &[ClassOwner]) -> Self {
-        let summarized = |g: &&IrFunction| {
-            g.is_module_body || g.is_class_body && classes.iter().any(|c| c.span == g.undecorated)
-        };
-        let mut hazards = ir.iter().filter(summarized).flat_map(|g| &g.a1_hazards);
-        let unmodeled = Some(hazards.any(|h| self.holds(h.span)));
-        Self { unmodeled, ..self }
-    }
+/// The facts of a node [`Reach::facts`] counts.
+#[derive(Clone)]
+enum StartFacts<'r, T, I> {
+    Own(std::iter::Copied<std::slice::Iter<'r, T>>),
+    Within(std::vec::IntoIter<T>),
+    All(I),
+}
 
-    fn is_whole(&self) -> bool {
-        self.within.is_none() && self.holes.is_empty()
-    }
+impl<T: Copy, I: Iterator<Item = T>> Iterator for StartFacts<'_, T, I> {
+    type Item = T;
 
-    /// Whether the code holds the fact at `span`.
-    fn holds(&self, span: Span) -> bool {
-        (self.within.as_deref()).is_none_or(|spans| within(spans, span))
-            && !within(&self.holes, span)
+    fn next(&mut self) -> Option<T> {
+        match self {
+            Self::Own(facts) => facts.next(),
+            Self::Within(facts) => facts.next(),
+            Self::All(facts) => facts.next(),
+        }
     }
 }
 
@@ -3231,10 +3408,10 @@ impl<'a> Reach<'a> {
     /// sites, which count as calls of `forbid-calls` entries with `references = "calls"`.
     fn search<'c>(
         cx: &CheckContext<'c>,
-        sites: (&SitesByCaller<'a>, &SitesByCaller<'_>),
+        sites: (&SitesByCaller<'a>, &SitesByCaller<'a>),
         b: &Boundary,
         (start, start_span): (&FuncKey, Span),
-        root: RootCode,
+        root: (RootCode, Option<&'a ModuleCode<'a>>),
     ) -> Self {
         let start_facts = cx
             .index
@@ -3247,10 +3424,10 @@ impl<'a> Reach<'a> {
     /// Search from the node `start` on, as [`Self::search`] does from a scope function.
     fn search_from<'c>(
         cx: &CheckContext<'c>,
-        sites: (&SitesByCaller<'a>, &SitesByCaller<'_>),
+        sites: (&SitesByCaller<'a>, &SitesByCaller<'a>),
         b: &Boundary,
         ((start, start_facts, start_place), start_span): ((FuncKey, Facts, Place), Span),
-        root: RootCode,
+        (root, module): (RootCode, Option<&'a ModuleCode<'a>>),
     ) -> Self {
         let (sites, references) = sites;
         let mut reach = Self {
@@ -3274,9 +3451,10 @@ impl<'a> Reach<'a> {
             cut: false,
             start_span,
             root,
+            module,
         };
         let mut index_of = NodeIndex::default();
-        if reach.root.is_whole() {
+        if matches!(reach.root, RootCode::Whole) {
             index_of.plain.insert((start, start_facts, start_place), 0);
         }
         // By node: whether it runs its function's body.
@@ -3296,7 +3474,8 @@ impl<'a> Reach<'a> {
                 Facts::Result
             };
             bodies.push(runs_body);
-            let own: &[(&'a Path, &'a CallSite)] = sites.get(&func).map_or(&[], Vec::as_slice);
+            let all = sites.get(&func).map_or(&[][..], Vec::as_slice);
+            let own = reach.own_sites(i, all, |m| &m.sites);
             // The node's steps: itself, its call sites, and each project callee they may call,
             // checked whether the search follows it or not.
             let callees: usize = own.iter().map(|(_, s)| s.project_callees().len()).sum();
@@ -3311,6 +3490,7 @@ impl<'a> Reach<'a> {
             if runs_body {
                 reach.collect_external(cx, b, i, &func);
             }
+            let named = reach.name_of(i, &func).clone();
             for &(path, site) in own {
                 if reach.outside_root(i, site.span) {
                     continue;
@@ -3341,7 +3521,7 @@ impl<'a> Reach<'a> {
                             let nodes = &reach.nodes;
                             note(&mut reach.exec, *e, (func.fqn(), site.span), || {
                                 let mut chain = chain_to(nodes, i);
-                                chain.push(hop(&func, symbol.clone()));
+                                chain.push(hop(&named, symbol.clone()));
                                 (chain, site.span, "")
                             });
                         }
@@ -3355,7 +3535,7 @@ impl<'a> Reach<'a> {
                             };
                             let initializing = held.and_then(|h| initializing_at(h, bc));
                             let node = (bc.callee.clone(), d.from, place);
-                            let hops = call_hops(&func, (path, site.span), d.via, &bc.callee);
+                            let hops = call_hops(&named, (path, site.span), d.via, &bc.callee);
                             let j = reach.node(&mut index_of, node, initializing, (i, hops));
                             reach.edges.push(Followed {
                                 from: i,
@@ -3370,8 +3550,8 @@ impl<'a> Reach<'a> {
                 }
             }
             if b.calls && runs_body {
-                let handed = references.get(&func).map_or(&[][..], Vec::as_slice);
-                for &entry in handed {
+                let all = references.get(&func).map_or(&[][..], Vec::as_slice);
+                for &entry in reach.own_sites(i, all, |m| &m.references) {
                     // A reference in a lambda the search does not start from stops nothing, so
                     // its place comes first, as for a call: it marks no entry.
                     let site = entry.1;
@@ -3409,7 +3589,8 @@ impl<'a> Reach<'a> {
                 reach.collect_keyed_names(cx, i, &func);
             }
             if b.checks_writes() && changes_here {
-                let own = sites.get(&func).map_or(&[][..], Vec::as_slice);
+                let all = sites.get(&func).map_or(&[][..], Vec::as_slice);
+                let own = reach.own_sites(i, all, |m| &m.sites);
                 reach.collect_writes(cx, sites, b, i, &func, own);
                 reach.collect_name_writes(cx, b, i, &func);
             }
@@ -3431,7 +3612,81 @@ impl<'a> Reach<'a> {
     /// others, and the module body one with the class statements it runs. A call reaching that
     /// key is a node of its own, which runs all of it, as a call from any other function does.
     fn outside_root(&self, i: usize, span: Span) -> bool {
-        i == 0 && !self.root.holds(span)
+        i == 0
+            && match (&self.root, self.module) {
+                (RootCode::Lambdas(spans), _) => !within(spans, span),
+                (RootCode::Owner(owner), Some(m)) => m.owners.owner_of(span) != *owner,
+                _ => false,
+            }
+    }
+
+    /// The code of one owner of a module's code node `i` stands for, at the start of a search
+    /// from it, with the facts of the module's code.
+    fn owner_at(&self, i: usize) -> Option<(&'a ModuleCode<'a>, u32)> {
+        match (&self.root, self.module) {
+            (RootCode::Owner(owner), Some(m)) if i == 0 => Some((m, *owner)),
+            _ => None,
+        }
+    }
+
+    /// The facts of node `i` among `all`, those of its function's summary (`own`: the same list
+    /// of a module's code by owner, [`ModuleCode`]), that the search counts
+    /// ([`Self::outside_root`]): at the start of a search from part of the code the summary
+    /// holds, those of that code alone.
+    fn facts<'r, T: Copy + 'r, I: IntoIterator<Item = T>>(
+        &self,
+        i: usize,
+        own: impl FnOnce(&'r ModuleCode<'r>) -> &'r ByOwner<T>,
+        all: I,
+        span: impl Fn(T) -> Span,
+    ) -> StartFacts<'r, T, I::IntoIter>
+    where
+        'a: 'r,
+    {
+        if let Some((m, owner)) = self.owner_at(i) {
+            let facts = own(m).of(owner);
+            m.owners.steps.take(facts.len());
+            return StartFacts::Own(facts.iter().copied());
+        }
+        match &self.root {
+            RootCode::Lambdas(spans) if i == 0 => {
+                let held = all.into_iter().filter(|f| within(spans, span(*f)));
+                StartFacts::Within(held.collect::<Vec<T>>().into_iter())
+            }
+            _ => StartFacts::All(all.into_iter()),
+        }
+    }
+
+    /// [`Self::facts`] of the call sites `all` of node `i`, which the search walks in order
+    /// (`own`: [`ModuleCode::sites`] or [`ModuleCode::references`]). The sites of lambdas the
+    /// search does not start from are all there: the search skips them where it walks them.
+    fn own_sites<'s>(
+        &self,
+        i: usize,
+        all: &'s [(&'a Path, &'a CallSite)],
+        own: impl FnOnce(&'a ModuleCode<'a>) -> &'a ByOwner<(&'a Path, &'a CallSite)>,
+    ) -> &'s [(&'a Path, &'a CallSite)]
+    where
+        'a: 's,
+    {
+        let Some((m, owner)) = self.owner_at(i) else {
+            return all;
+        };
+        let sites = own(m).of(owner);
+        m.owners.steps.take(sites.len());
+        sites
+    }
+
+    /// The name of node `i`'s function in what the search reports: at the start of a search
+    /// from the code of a class statement, the class.
+    fn name_of<'k>(&self, i: usize, func: &'k FuncKey) -> &'k FuncKey
+    where
+        'a: 'k,
+    {
+        match self.owner_at(i) {
+            Some((m, owner)) => &m.owners.keys[owner as usize],
+            None => func,
+        }
     }
 
     /// The parameters of node `i`'s function that hold an initializer's own `self`
@@ -3520,12 +3775,13 @@ impl<'a> Reach<'a> {
         (path, site): (&Path, &CallSite),
         reference: bool,
     ) {
+        let caller = self.name_of(i, func).clone();
         for group in b.forbid_calls.called(cx.decls, site) {
             let nodes = &self.nodes;
             note(&mut self.calls, group, (func.fqn(), site.span), || {
                 let mut chain = chain_to(nodes, i);
                 chain.push(CallHop {
-                    caller: func.clone(),
+                    caller: caller.clone(),
                     callee: site_callee(site),
                     span: site.span,
                     path: path.to_path_buf(),
@@ -3553,15 +3809,8 @@ impl<'a> Reach<'a> {
             cx.index.propagates_typed_writes(),
             "`typed_writes` decides for EFF201"
         );
-        let writes = cx
-            .index
-            .summary(func)
-            .into_iter()
-            .flat_map(|s| &s.typed_field_write_sites);
-        for w in writes {
-            if self.outside_root(i, w.place.span) {
-                continue;
-            }
+        let all = (cx.index.summary(func).into_iter()).flat_map(|s| &s.typed_field_write_sites);
+        for w in self.facts(i, |m| &m.field_writes, all, |w| w.place.span) {
             let route = match self.handed(i, &w.construction) {
                 Some(Handed::New) => continue,
                 Some(Handed::OtherBy(route)) => Some(route.clone()),
@@ -3634,9 +3883,20 @@ impl<'a> Reach<'a> {
             let Some(s) = cx.index.summary(func).filter(|_| bodies[i]) else {
                 continue;
             };
-            let typed = s.typed_field_write_sites.iter().map(|w| &w.construction);
-            let unresolved = s.unresolved_write_sites.iter().map(|w| &w.construction);
-            for construction in typed.chain(unresolved) {
+            let typed = self.facts(
+                i,
+                |m| &m.field_writes,
+                &s.typed_field_write_sites,
+                |w| w.place.span,
+            );
+            let unresolved = self.facts(
+                i,
+                |m| &m.unresolved_writes,
+                &s.unresolved_write_sites,
+                |w| w.span,
+            );
+            let typed = typed.map(|w| &w.construction);
+            for construction in typed.chain(unresolved.map(|w| &w.construction)) {
                 if let Construction::Param { param, own, .. } = construction {
                     wanted[usize::from(*own)].push((i, *param));
                 }
@@ -4042,16 +4302,9 @@ impl<'a> Reach<'a> {
     /// that `allow-reads` does not name. A class's own initialization reading its instance is no
     /// read.
     fn collect_reads(&mut self, cx: &CheckContext<'_>, b: &Boundary, i: usize, func: &FuncKey) {
-        let reads = cx
-            .index
-            .summary(func)
-            .into_iter()
-            .flat_map(|s| &s.typed_field_read_sites)
-            .filter(|r| r.counts_for_contracts());
-        for r in reads {
-            if self.outside_root(i, r.span) {
-                continue;
-            }
+        let all = (cx.index.summary(func).into_iter()).flat_map(|s| &s.typed_field_read_sites);
+        let reads = self.facts(i, |m| &m.field_reads, all, |r| r.span);
+        for r in reads.filter(|r| r.counts_for_contracts()) {
             let allowed = b
                 .allowances
                 .allow_reads
@@ -4126,8 +4379,9 @@ impl<'a> Reach<'a> {
             marks: &b.marks.writes,
             forbidden: ("forbid-writes", &b.forbid_writes),
         };
-        for (_, a) in cx.external_accesses(func) {
-            if !matches!(a.kind, AccessKind::NamespaceWrite(_)) || self.outside_root(i, a.span) {
+        let all = cx.external_accesses(func);
+        for (_, a) in self.facts(i, |m| &m.external, all, |(_, a)| a.span) {
+            if !matches!(a.kind, AccessKind::NamespaceWrite(_)) {
                 continue;
             }
             if let Some((text, entry)) = forbidden_name(&a.name, &entries) {
@@ -4158,10 +4412,8 @@ impl<'a> Reach<'a> {
     ) {
         let summary = cx.index.summary(func);
         let mut unjudged: Vec<UnjudgedRead<'_>> = Vec::new();
-        for a in summary.iter().flat_map(|s| &s.unresolved_access_sites) {
-            if self.outside_root(i, a.span) {
-                continue;
-            }
+        let all = summary.iter().flat_map(|s| &s.unresolved_access_sites);
+        for a in self.facts(i, |m| &m.unresolved_accesses, all, |a| a.span) {
             if let Access::Read(kind) = a.access {
                 unjudged.push(UnjudgedRead {
                     name: Some(&a.name),
@@ -4173,10 +4425,8 @@ impl<'a> Reach<'a> {
                 });
             }
         }
-        for c in (summary.iter()).flat_map(|s| s.computed_reads.iter().flat_map(|c| c.iter())) {
-            if self.outside_root(i, c.span) {
-                continue;
-            }
+        let all = (summary.iter()).flat_map(|s| s.computed_reads.iter().flat_map(|c| c.iter()));
+        for c in self.facts(i, |m| &m.computed_reads, all, |c| c.span) {
             let entries = (b.read_entries())
                 .map(|(_, t)| t)
                 .filter(|t| {
@@ -4194,6 +4444,7 @@ impl<'a> Reach<'a> {
                 obj_params: c.obj_params,
             });
         }
+        let named = self.name_of(i, func).clone();
         for read in unjudged {
             let initializes =
                 |t: &&ContractTarget| self.initializes(cx, i, &t.classes, read.obj_params);
@@ -4218,7 +4469,7 @@ impl<'a> Reach<'a> {
                 || Listed {
                     path: (cx.index.file_of(func).expect("summarized")).to_path_buf(),
                     span: read.span,
-                    function: func.fqn(),
+                    function: named.fqn(),
                     what: ListedWhat::Read {
                         attribute,
                         kind: read.kind.as_str(),
@@ -4315,9 +4566,9 @@ impl<'a> Reach<'a> {
         let path = cx.index.file_of(func).expect("summarized");
         let summary = cx.index.summary(func);
         let blind = cx.index.files[path].blind_calls_of(func);
-        let mut unresolved = false;
+        let named = self.name_of(i, func).clone();
         let mut unresolved_here = false;
-        for call in blind {
+        for call in self.facts(i, |m| &m.blind, blind, |c| c.span) {
             let heki_effect::Blind::Unresolved {
                 name,
                 reason,
@@ -4326,12 +4577,6 @@ impl<'a> Reach<'a> {
             else {
                 continue;
             };
-            // Such a call is why the function has `unknown_calls`, judged or not, also in a
-            // lambda sharing the start's key.
-            unresolved = true;
-            if self.outside_root(i, call.span) {
-                continue;
-            }
             unresolved_here = true;
             let judged = |params: u64, bound: u64| params != 0 && params & !bound == 0;
             if judged(call.params, bound) || judged(call.receiver_params, modules) {
@@ -4351,7 +4596,7 @@ impl<'a> Reach<'a> {
                 || {
                     let mut chain = chain_to(nodes, i);
                     chain.push(CallHop {
-                        caller: func.clone(),
+                        caller: named.clone(),
                         callee: name
                             .clone()
                             .unwrap_or_else(|| "a value computed in place".to_owned()),
@@ -4363,7 +4608,7 @@ impl<'a> Reach<'a> {
                 || Listed {
                     path: path.to_path_buf(),
                     span: call.span,
-                    function: func.fqn(),
+                    function: named.fqn(),
                     what: ListedWhat::Call {
                         callee: name.clone(),
                         reason: reason.as_str(),
@@ -4373,9 +4618,15 @@ impl<'a> Reach<'a> {
             );
         }
         let stub = heki_effect::is_stub(path);
-        let unmodeled = match self.root.unmodeled.filter(|_| i == 0) {
-            Some(own) => own && !unresolved_here,
-            None => summary.is_some_and(|s| s.unknown_calls) && !unresolved,
+        let unmodeled = match self.owner_at(i) {
+            Some((m, owner)) => m.owners.unmodeled[owner as usize] && !unresolved_here,
+            // Such a call is why the function has `unknown_calls`, judged or not, also in a
+            // lambda sharing the start's key.
+            None => {
+                let unresolved =
+                    |c: &&BlindCall| matches!(c.blind, heki_effect::Blind::Unresolved { .. });
+                summary.is_some_and(|s| s.unknown_calls) && !blind.iter().any(|c| unresolved(&c))
+            }
         };
         if stub || unmodeled {
             let nodes = &self.nodes;
@@ -4398,9 +4649,9 @@ impl<'a> Reach<'a> {
                 || Listed {
                     path: reaching.map_or(path, |h| &h.path).to_path_buf(),
                     span,
-                    function: holder.map_or(func, |h| &h.caller).fqn(),
+                    function: holder.map_or(&named, |h| &h.caller).fqn(),
                     what: ListedWhat::Call {
-                        callee: Some(func.fqn()),
+                        callee: Some(named.fqn()),
                         reason,
                         parameter: None,
                     },
@@ -4418,12 +4669,11 @@ impl<'a> Reach<'a> {
         i: usize,
         func: &FuncKey,
     ) {
-        let writes = (cx.index.summary(func).into_iter()).flat_map(|s| &s.unresolved_write_sites);
-        for w in writes {
-            if self.outside_root(i, w.span) || w.name_param.is_some() {
-                continue;
+        let all = (cx.index.summary(func).into_iter()).flat_map(|s| &s.unresolved_write_sites);
+        for w in self.facts(i, |m| &m.unresolved_writes, all, |w| w.span) {
+            if w.name_param.is_none() {
+                self.judge_unjudged_write(cx, i, func, w, b, None);
             }
-            self.judge_unjudged_write(cx, i, func, w, b, None);
         }
     }
 
@@ -4431,10 +4681,9 @@ impl<'a> Reach<'a> {
     /// ([`Self::keyed_names`]), judged under each name the followed calls pass. A write on an
     /// object the route makes new is construction, as for every other write.
     fn collect_keyed_names(&mut self, cx: &CheckContext<'_>, i: usize, func: &FuncKey) {
-        let writes = (cx.index.summary(func).into_iter()).flat_map(|s| &s.unresolved_write_sites);
-        for w in writes {
+        let all = (cx.index.summary(func).into_iter()).flat_map(|s| &s.unresolved_write_sites);
+        for w in self.facts(i, |m| &m.unresolved_writes, all, |w| w.span) {
             if let Some(p) = w.name_param
-                && !self.outside_root(i, w.span)
                 && !matches!(self.handed(i, &w.construction), Some(Handed::New))
             {
                 self.keyed_names.push((i, p, w.clone()));
@@ -4486,10 +4735,11 @@ impl<'a> Reach<'a> {
             return;
         }
         let nodes = &self.nodes;
+        let named = self.name_of(i, func);
         let listed = || Listed {
             path: (cx.index.file_of(func).expect("summarized")).to_path_buf(),
             span: w.span,
-            function: func.fqn(),
+            function: named.fqn(),
             what: ListedWhat::Write {
                 attribute: attr.clone(),
                 kind: w.kind.as_str(),
@@ -4523,10 +4773,9 @@ impl<'a> Reach<'a> {
     /// environment reads of `reads-environment` and `import-probes` and writes of
     /// `writes-environment`. A call `allow-calls` names is allowed.
     fn collect_external(&mut self, cx: &CheckContext<'_>, b: &Boundary, i: usize, func: &FuncKey) {
-        for (path, a) in cx.external_accesses(func) {
-            if self.outside_root(i, a.span) {
-                continue;
-            }
+        let named = self.name_of(i, func).clone();
+        let all = cx.external_accesses(func);
+        for (path, a) in self.facts(i, |m| &m.external, all, |(_, a)| a.span) {
             let call = a.kind == AccessKind::Call;
             if call && b.allows_symbol(&a.name) {
                 let noted = b.calls && !b.forbid_calls.calling_external(a).is_empty()
@@ -4548,7 +4797,7 @@ impl<'a> Reach<'a> {
             let chain = || {
                 let mut chain = chain_to(nodes, i);
                 chain.extend(call.then(|| CallHop {
-                    caller: func.clone(),
+                    caller: named.clone(),
                     callee: a.name.clone(),
                     span: a.span,
                     path: path.to_path_buf(),
@@ -4679,7 +4928,7 @@ impl<'a> Reach<'a> {
                     .filter(|&span| !self.outside_root(i, span))
                     .collect();
                 // The lambdas sharing the start's key, and so its summary, change their own.
-                if changes.is_empty() && i == 0 && !self.root.is_whole() {
+                if changes.is_empty() && i == 0 && !matches!(self.root, RootCode::Whole) {
                     continue;
                 }
                 let (full, below) = holds_of(found, i, k);

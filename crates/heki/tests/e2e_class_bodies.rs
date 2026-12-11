@@ -704,6 +704,144 @@ forbid-calls = ["pkg.store.load"]
     assert_eq!(found(&p), []);
 }
 
+/// `heki.toml` of an effect boundary `env` over `scope` forbidding environment reads, which
+/// reports what it cannot judge.
+fn environment_boundary(scope: &str) -> String {
+    format!(
+        "[[effect-boundaries]]\nname = \"env\"\nscopes = [\"{scope}\"]\nforbid = [\"reads-environment\"]\nunresolved = \"report\"\n"
+    )
+}
+
+/// A class and a function of one name, each defined in one branch of an `if`, are two scopes
+/// the entry naming them holds: the function is searched beside the class.
+#[test]
+fn a_class_and_a_function_of_one_name_are_each_a_scope() {
+    let p = Project::new("class_bodies_name_shared_with_function");
+    p.write("src/pkg/__init__.py", "")
+        .write(
+            "src/pkg/build.py",
+            r#"import os
+
+if os.environ.get("NEW"):
+    class Build:
+        pass
+else:
+    def Build():
+        return os.getenv("MODE")
+"#,
+        )
+        .write("heki.toml", &environment_boundary("pkg.build.Build"));
+    assert_eq!(
+        found(&p),
+        vec![d("src/pkg/build.py", 8, 16, "EFF201", "Build")]
+    );
+}
+
+/// A class body past its IR budget is one call of an unknown callable at the whole class
+/// statement, which starts before the class's name: that call is still the class's code,
+/// reported under the class and left out of the module body.
+#[test]
+fn a_class_body_heki_does_not_model_is_the_class() {
+    let mut lines = vec![
+        "import os".to_owned(),
+        String::new(),
+        String::new(),
+        "class Huge:".to_owned(),
+        "    for x in range(3):".to_owned(),
+    ];
+    // Each `finally` body is copied once per way out of its `try`, past the budget.
+    let mut pad = "        ".to_owned();
+    for i in 0..14 {
+        lines.extend([
+            format!("{pad}try:"),
+            format!("{pad}    if x:"),
+            format!("{pad}        break"),
+            format!("{pad}    g{i}(x)"),
+            format!("{pad}finally:"),
+        ]);
+        pad.push_str("    ");
+    }
+    lines.extend([
+        format!("{pad}os.getenv(\"MODE\")"),
+        String::new(),
+        String::new(),
+        "TOP = missing()".to_owned(),
+    ]);
+    let top = lines.len() as u64;
+    let p = Project::new("class_bodies_unmodeled");
+    p.write("src/pkg/__init__.py", "")
+        .write("src/pkg/body.py", &(lines.join("\n") + "\n"))
+        .write("heki.toml", &environment_boundary("pkg.body.Huge"));
+    assert_eq!(
+        found(&p),
+        vec![d("src/pkg/body.py", 4, 1, "EFF201", "Huge")]
+    );
+    p.write("heki.toml", &environment_boundary("pkg.body.<module>"));
+    assert_eq!(
+        found(&p),
+        vec![d("src/pkg/body.py", top, 7, "EFF201", "<module>")]
+    );
+}
+
+/// What a class body reaches, and what a boundary cannot judge there, is named with the class:
+/// the call of each related location, and the function holding each site the report lists.
+#[test]
+fn what_a_class_body_reaches_is_named_with_the_class() {
+    let p = Project::new("class_bodies_named_reach");
+    p.write("src/pkg/__init__.py", "")
+        .write(
+            "src/pkg/build.py",
+            r#"import os
+
+
+def helper():
+    return os.getenv("MODE")
+
+
+class Build:
+    result = missing()
+    mode = helper()
+"#,
+        )
+        .write("heki.toml", &environment_boundary("pkg.build.Build"));
+    let (code, stdout, stderr) = p.check(&["--output-format", "json", "src"]);
+    assert_eq!(code, 1, "{stdout}{stderr}");
+    let diags: Vec<Value> = serde_json::from_str(&stdout).unwrap();
+    let texts = |d: &Value, list: &str, field: &str| -> Vec<String> {
+        (d[list].as_array().into_iter().flatten())
+            .map(|v| v[field].as_str().unwrap().to_owned())
+            .collect()
+    };
+    let named: Vec<(u64, Vec<String>, Vec<String>)> = diags
+        .iter()
+        .map(|d| {
+            (
+                d["line"].as_u64().unwrap(),
+                texts(d, "related", "message"),
+                texts(d, "unresolved_sites", "function"),
+            )
+        })
+        .collect();
+    assert_eq!(
+        named,
+        [
+            (
+                9,
+                vec!["`Build` calls `missing`".to_owned()],
+                vec!["pkg.build.Build".to_owned()]
+            ),
+            (
+                10,
+                vec![
+                    "`Build` calls `pkg.build.helper`".to_owned(),
+                    "`helper` calls `os.getenv`".to_owned()
+                ],
+                Vec::new()
+            ),
+        ]
+    );
+}
+
 /// A class only a project stub declares, next to an implementation without it: the declarations
 /// of the module are the implementation's, so the code of the class body is judged in the
 /// class's own name, and each report is in the stub, at the access.
