@@ -3457,7 +3457,8 @@ async def readers(p: object, q: object):
     kind({1}, q)
     kind({"a": 1}, q)
     kind(..., q)  # EFF105
-    thing("s")  # EFF105
+    thing("s")
+    thing(Thing())  # EFF105
 "#;
 
 #[test]
