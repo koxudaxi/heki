@@ -2261,6 +2261,175 @@ fn a_key_whose_every_value_holds_the_element_ends_the_order() {
     }
 }
 
+/// Sort keys named by a function of the module: heki reads the function's body as a lambda's.
+/// One whose every value holds the element tells every pair apart, as does one returning the
+/// name of an entry of one directory. A key that may tie stays: a value without the element,
+/// a path returning `None`, a name another module binds to another object, a function or class
+/// of another module, a class, and a parameter or local of the key's name.
+const NAMED_KEYS: &str = r#"import json
+from pathlib import Path
+
+from pkg.other import Version as OtherVersion
+from pkg.other import depth_key as imported_key
+
+
+def depth_key(name):
+    return (name.count("/"), name)
+
+
+def same(name):
+    return name
+
+
+def folded(name):
+    return name.lower()
+
+
+def maybe(name):
+    if name:
+        return (name.lower(), name)
+
+
+def patched(name):
+    return (len(name), name)
+
+
+def entry_name(p):
+    return p.name
+
+
+def dir_name(p):
+    if p.is_dir():
+        return p.name
+
+
+def by_item_key(kv):
+    return kv[0]
+
+
+class Version:
+    def __init__(self, text):
+        self.parts = text.split(".")
+
+
+def by_depth(names: set[str]) -> str:
+    return json.dumps(sorted(names, key=depth_key))
+
+
+def by_same(names: set[str]) -> str:
+    return json.dumps(sorted(names, key=same))
+
+
+def deepest(names: set[str]) -> str:
+    return json.dumps(max(names, key=depth_key))
+
+
+def counts(names: set[str]) -> str:
+    sizes = {n: len(n) for n in names}
+    return json.dumps(sorted(sizes.items(), key=by_item_key))
+
+
+def entries(root: Path) -> str:
+    return json.dumps([str(p) for p in sorted(root.iterdir(), key=entry_name)])
+
+
+def by_folded(names: set[str]) -> str:
+    return json.dumps(sorted(names, key=folded))
+
+
+def by_maybe(names: set[str]) -> str:
+    return json.dumps(sorted(names, key=maybe))
+
+
+def by_patched(names: set[str]) -> str:
+    return json.dumps(sorted(names, key=patched))
+
+
+def dirs(root: Path) -> str:
+    return json.dumps([str(p) for p in sorted(root.iterdir(), key=dir_name)])
+
+
+def by_imported(names: set[str]) -> str:
+    return json.dumps(sorted(names, key=imported_key))
+
+
+def by_class(names: set[str]) -> str:
+    return json.dumps(sorted(names, key=Version))
+
+
+def by_other_class(names: set[str]) -> str:
+    return json.dumps(sorted(names, key=OtherVersion))
+
+
+def by_parameter(names: set[str], depth_key) -> str:
+    return json.dumps(sorted(names, key=depth_key))
+
+
+def by_local(names: set[str]) -> str:
+    depth_key = str.lower
+    return json.dumps(sorted(names, key=depth_key))
+"#;
+
+const NAMED_KEYS_OTHER: &str = r#"def depth_key(name):
+    return (name.count("/"), name)
+
+
+class Version:
+    def __init__(self, text):
+        self.parts = text.split(".")
+"#;
+
+const NAMED_KEYS_PATCH: &str = r#"from pkg import named
+
+named.patched = str.lower
+"#;
+
+#[test]
+fn a_key_named_by_a_function_of_the_module_is_read_like_a_lambda() {
+    let p = Project::new("eff112_named_keys");
+    p.write("pkg/__init__.py", "")
+        .write("pkg/named.py", NAMED_KEYS)
+        .write("pkg/other.py", NAMED_KEYS_OTHER)
+        .write("pkg/patch.py", NAMED_KEYS_PATCH);
+    let diags = diagnostics(&p, &["--extend-select", "EFF112"]);
+    assert_eq!(
+        found(&diags),
+        vec![
+            d("pkg/named.py", 69, "by_folded", "by_folded->json.dumps"),
+            d("pkg/named.py", 73, "by_maybe", "by_maybe->json.dumps"),
+            d("pkg/named.py", 77, "by_patched", "by_patched->json.dumps"),
+            d("pkg/named.py", 81, "dirs", "dirs->json.dumps"),
+            d("pkg/named.py", 85, "by_imported", "by_imported->json.dumps"),
+            d("pkg/named.py", 89, "by_class", "by_class->json.dumps"),
+            d(
+                "pkg/named.py",
+                93,
+                "by_other_class",
+                "by_other_class->json.dumps"
+            ),
+            d(
+                "pkg/named.py",
+                97,
+                "by_parameter",
+                "by_parameter->json.dumps"
+            ),
+            d("pkg/named.py", 102, "by_local", "by_local->json.dumps"),
+        ]
+    );
+    let messages: Vec<&str> = (diags.iter())
+        .filter(|d| d["rule_code"] == "EFF112")
+        .filter_map(|d| d["message"].as_str())
+        .collect();
+    assert!(
+        messages[0].contains("ties of `folded` keep the set's order"),
+        "{messages:?}"
+    );
+    assert!(
+        messages[3].contains("ties of `dir_name` keep the listing's order"),
+        "{messages:?}"
+    );
+}
+
 /// A container the function stores items into at keys that are no position (an entry listed
 /// or a set's element, text, a text constant) is a mapping, even when it comes in as a parameter
 /// or by a choice: an item read from it at another key is looked up by key, whatever order the

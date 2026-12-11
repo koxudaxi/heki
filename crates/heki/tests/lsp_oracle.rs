@@ -1476,6 +1476,12 @@ const ORDER_TIES_SRC_LOWER: &str =
     "def ranked(d: dict[str, int]) -> list[str]:\n    return sorted(set(d), key=str.lower)\n";
 const ORDER_TIES_SRC_TOTAL: &str = "def ranked(d: dict[str, int]) -> list[str]:\n    return sorted(set(d), key=lambda n: (len(n), n))\n";
 const ORDER_TIES_USE: &str = "import json\nfrom pathlib import Path\n\nfrom pkg.order_ties_src import ranked\n\n\ndef save(d: dict[str, int], path: Path) -> None:\n    path.write_text(json.dumps(ranked(d)))\n";
+/// A set sorted by a function of its own module whose every value holds the element, and a
+/// module that binds that function's name to a key that may tie two elements, then only reads it.
+const ORDER_KEY: &str = "import json\nfrom pathlib import Path\n\n\ndef rank(name):\n    return (len(name), name)\n\n\ndef save(names: set[str], path: Path) -> None:\n    path.write_text(json.dumps(sorted(names, key=rank)))\n";
+const ORDER_KEY_READ: &str =
+    "from pkg import order_key\n\n\ndef ranking():\n    return order_key.rank\n";
+const ORDER_KEY_REBOUND: &str = "from pkg import order_key\n\norder_key.rank = str.lower\n";
 const ORDER_SRC: &str =
     "def table(d: dict[str, int]) -> dict[str, int]:\n    return {k: d[k] for k in set(d)}\n";
 const ORDER_SRC_SORTED: &str = "def table(d: dict[str, int]) -> dict[str, int]:\n    return {k: d[k] for k in sorted(set(d))}\n";
@@ -1739,6 +1745,8 @@ fn initial_files() -> Vec<(&'static str, String)> {
         ("pkg/fan_use.py", FAN_USE),
         ("pkg/order_ties_src.py", ORDER_TIES_SRC),
         ("pkg/order_ties_use.py", ORDER_TIES_USE),
+        ("pkg/order_key.py", ORDER_KEY),
+        ("pkg/order_key_patch.py", ORDER_KEY_READ),
         ("pkg/order_src.py", ORDER_SRC),
         ("pkg/order_use.py", ORDER_USE),
         ("pkg/order_keep.py", ORDER_KEEP),
@@ -10455,7 +10463,8 @@ fn steps_eff110() -> Vec<Step> {
 /// builder in another module sorts and stops sorting, the writer sorts the keys and stops. An
 /// attribute holds the order stored in it for the readers of every module: the module storing
 /// it sorts and stops sorting, which no summary of the reader's calls shows. The place of a
-/// returned tuple holding the order comes from the callee's summary too.
+/// returned tuple holding the order comes from the callee's summary too. A sort's key named by
+/// a function of the module is read only while no module binds the name to another object.
 fn steps_eff112() -> Vec<Step> {
     vec![
         Step::new(
@@ -10473,6 +10482,16 @@ fn steps_eff112() -> Vec<Step> {
             vec![save("pkg/order_ties_src.py", ORDER_TIES_SRC)],
         )
         .present(&[("pkg/order_ties_use.py", "EFF112")]),
+        Step::new(
+            "another module binds the sort's key function to a key that may tie",
+            vec![save("pkg/order_key_patch.py", ORDER_KEY_REBOUND)],
+        )
+        .present(&[("pkg/order_key.py", "EFF112")]),
+        Step::new(
+            "it only reads the key function again",
+            vec![save("pkg/order_key_patch.py", ORDER_KEY_READ)],
+        )
+        .absent(&[("pkg/order_key.py", "EFF112")]),
         Step::new(
             "the module storing the attribute sorts the set first",
             vec![save("pkg/order_keep.py", ORDER_KEEP_SORTED)],
