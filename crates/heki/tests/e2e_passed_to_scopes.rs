@@ -166,6 +166,39 @@ fn a_passed_to_table_naming_nothing_is_unmatched() {
     }
 }
 
+/// A table whose calls pass no lambda and no function heki can tie selects nothing: an
+/// `unmatched-contract-entries` warning saying how many values passed there heki cannot tie.
+/// `PlainSpec` is called once, with a string as `name`, and `is_big` is never called. A table
+/// whose calls pass a lambda (`NAMED` passes one as `name`) is no warning.
+#[test]
+fn a_passed_to_table_whose_calls_pass_nothing_heki_can_tie_is_unmatched() {
+    for (scope, expected) in [
+        (
+            "[{ passed-to = \"shop.passes.PlainSpec\", parameter = \"name\" }]",
+            Some(
+                "names no function heki can tie to the values passed there (1 untied) in the analyzed files",
+            ),
+        ),
+        (
+            "[{ passed-to = \"shop.rules.is_big\", parameter = \"order\" }]",
+            Some("names no function or lambda passed there in the analyzed files"),
+        ),
+        (
+            "[{ passed-to = \"shop.passes.PassSpec\", parameter = \"name\" }]",
+            None,
+        ),
+    ] {
+        let (_, warnings) = reports(&project("passed_to_untied", scope, ""));
+        match expected {
+            Some(expected) => assert!(
+                warnings.len() == 1 && warnings[0].ends_with(expected),
+                "{scope}: {warnings:?}"
+            ),
+            None => assert!(warnings.is_empty(), "{scope}: {warnings:?}"),
+        }
+    }
+}
+
 /// Each table written wrong is a configuration error naming what the table takes.
 #[test]
 fn a_passed_to_table_written_wrong_is_a_configuration_error() {
@@ -274,6 +307,33 @@ fn the_lambda_and_call_argument_scope_strings_are_removed_forms() {
         .find(|e| e["entry"] == "shop.passes:PassSpec(when, name=\"t*\")")
         .unwrap();
     assert_eq!(filtered["differs"], broader, "{stdout}");
+}
+
+/// A call-argument scope string naming no callable or no parameter, with or without `<lambda>`,
+/// is a removed form too: the error lists it under the passed-to table's help, with no table of
+/// its own.
+#[test]
+fn a_call_argument_scope_string_naming_no_callable_or_parameter_is_a_removed_form() {
+    let scopes = "[\"shop.passes:PassSpec()<lambda>\", \"shop.passes:(when)<lambda>\", \"shop.passes:PassSpec()\", \"shop.passes:(when)\"]";
+    let p = project("passed_to_removed_malformed", scopes, "");
+    let (code, stdout, stderr) = p.check(&["--no-cache"]);
+    assert_eq!(code, 2, "{stdout}{stderr}");
+    for expected in [
+        "4 configuration entries are written in a form heki no longer reads",
+        "help: `module:F(param)` is written `{ passed-to = \"module.F\", parameter = \"param\" }`, which names `F` where it is defined (4): pyproject.toml:9 `shop.passes:PassSpec()<lambda>`, pyproject.toml:9 `shop.passes:(when)<lambda>`, pyproject.toml:9 `shop.passes:PassSpec()`, and 1 more\n",
+    ] {
+        assert!(stderr.contains(expected), "{expected}\n{stderr}");
+    }
+    let (code, stdout, _) = p.check(&["--no-cache", "--output-format", "json"]);
+    assert_eq!(code, 2);
+    let error: Value = serde_json::from_str(&stdout).unwrap();
+    let entries = error["error"]["entries"].as_array().unwrap();
+    assert_eq!(entries.len(), 4, "{stdout}");
+    assert!(
+        (entries.iter())
+            .all(|e| e["instead"] == serde_json::json!([]) && e.get("differs").is_none()),
+        "{stdout}"
+    );
 }
 
 /// A table selects what a call passes to the parameter as the signature binds it. `callback` is

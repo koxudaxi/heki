@@ -228,8 +228,12 @@ fn a_lock_that_is_no_attribute_or_module_name_is_a_configuration_error() {
         assert_eq!(code, 2, "{lock}: {stdout}{stderr}");
         assert!(
             stderr.contains(&format!(
-                "invalid write-owners `registry` guarded-by `{lock}`"
+                "invalid write-owners `registry` guarded-by `{lock}` (expected `Class.attr` or `module.NAME`)"
             )),
+            "{stderr}"
+        );
+        assert!(
+            stderr.contains("or as a module's name, `\"pkg.state._LOCK\"`"),
             "{stderr}"
         );
     }

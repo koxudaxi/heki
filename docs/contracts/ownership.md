@@ -10,9 +10,7 @@ that must be announced. [Contracts](index.md) lists every kind and the keys they
 [[tool.heki.write-owners]]
 name = "generation-store"
 targets = ["pkg.model.DataModel.fields", "DataType.data_types", 'DataModelFieldBase.extras["init"]']
-allowed-writers = ["pkg.parser.generation.*", "Store.*"]
-exempt-methods = ["__deepcopy__", "copy_deep"]
-forbid-cached-property-on = ["DataModel"]
+allowed-writers = ["pkg.parser.generation.*", "Store.*", "DataModel.copy_deep", { methods = "__deepcopy__" }]
 message = "use GenerationStore.set_fields() instead"
 fresh-objects = "allow"
 unresolved = "report"
@@ -23,28 +21,20 @@ unresolved = "report"
 | `name` | `""` | The contract's name in reports. |
 | `targets` | `[]` | `Class.attr` attributes, `Class.attr["key"]` for one entry of the container an attribute holds, or `Class[*]` / `Class["key"]` for the items of the instances of a class deriving from a builtin `dict`, `list`, or `set` ([below](#items-of-a-container-class)). An entry can also name the names of a module's namespace (`pkg.api.run`, [below](#names-of-a-modules-namespace)) and attributes of modules and classes outside the project (`sys.stdin`, `sys.modules["pkg.*"]`, `pathlib.Path.*`, [below](#symbols-outside-the-project)). [Attribute tables](advanced.md#attribute-tables) name members of the classes a class pattern or table selects (`{ classes = { modules = ["pkg.*"] }, attributes = "_[!_]*" }`). A table can also take its classes, members and keys from the rows of a table in the code that a `[sources.NAME]` table names (`{ source = "facts", classes = { field = "owner" }, attributes = { field = "name" } }`, [Members named by the rows of a table](advanced.md#members-named-by-the-rows-of-a-table)). |
 | `allowed-writers` | `[]` | Functions allowed to write the targets. A [function table](advanced.md#function-tables) can take the methods from the rows of a table in the code that a `[sources.NAME]` table names (`{ source = "writers", classes = { field = "owner" }, methods = { field = "name" } }`, [Members named by the rows of a table](advanced.md#members-named-by-the-rows-of-a-table)). |
-| `allowed-writers-marked-by` | `[]` | Function patterns and tables, as `allowed-writers` takes them, so the methods the rows of a table in the code name can mark the writers (`{ source = "effects", classes = "pkg.store.Store", methods = { field = "key" } }`). With this or `allowed-writers-decorated-by`, `heki check` over the whole project reports an `allowed-writers` entry that names no function one of them marks, with the entries that match nothing: only store operations can be allowed writers. See [Restricting the allowed writers](#restricting-the-allowed-writers). |
-| `allowed-writers-decorated-by` | `[]` | Decorators that mark the functions `allowed-writers` may name, written as `exempt-decorators` entries are (the object the decorator is bound to, `pkg.store.store_operation`). See [Restricting the allowed writers](#restricting-the-allowed-writers). |
 | `guarded-by` | none | The thread lock every write of the targets holds: `Class.attr` for the lock an attribute holds on the object the write goes through, or `module.NAME` for a module's lock. A write holding it is allowed, and `allowed-writers` names the functions that may write without it. See [Locks](#locks). |
 | `forbidden-writers` | `[]` | When set, only writes by these functions are reported: see [Allowed and forbidden functions](#allowed-and-forbidden-functions). |
-| `exempt-methods` | `[]` | Construction and copy methods allowed to write the targets. A plain name (`__deepcopy__`) matches any method of that name. A name with a dot or a glob (`DataModel.copy_deep`, `create_*`) is a pattern, as in `allowed-writers`. |
-| `forbid-cached-property-on` | `[]` | [Selector tables](advanced.md#selector-tables) or class patterns (subclasses included): classes on which defining a `@cached_property` is itself reported. |
 | `message` | none | The help of every report of the contract: where to write instead. |
 | `fail` | `true` | `true`: the reports of this contract make `heki check` (and `--watch`) exit with code 1, whatever their tier and severity. `false` keeps the contract advisory. See [Failing on a contract](index.md#failing-on-a-contract). |
 | `baseline` | `"allow"` | `"never"`: a [baseline](../adoption.md#ratchet-baselines) holds none of the reports of this contract. See [Keeping a contract out of the baseline](governance.md#keeping-a-contract-out-of-the-baseline). |
-| `allowance-reasons` | `"optional"` | `"required"`: every entry of `allowed-writers`, `exempt-methods`, and `allowed-protocols` comes from a group with a reason. See [Reasons for allowances](governance.md#reasons-for-allowances). |
-| `unused-allowances` | `"ignore"` | `"warning"` or `"error"`: `heki check` over the whole project reports each entry of `allowed-writers`, `exempt-methods`, `allowed-protocols`, and `exempt-decorators` that allowed no write. See [Unused allowances](governance.md#unused-allowances). |
+| `allowance-reasons` | `"optional"` | `"required"`: every entry of `allowed-writers` and `allowed-protocols` comes from a group with a reason. See [Reasons for allowances](governance.md#reasons-for-allowances). |
+| `unused-allowances` | `"ignore"` | `"warning"` or `"error"`: `heki check` over the whole project reports each entry of `allowed-writers`, `allowed-protocols`, and `exempt-decorators` that allowed no write. See [Unused allowances](governance.md#unused-allowances). |
 | `exempt-decorators` | `[]` | Decorators (`{ name = "pytest.mark.allow_fail", reasons = "required" }`) that exempt the functions they mark when they state a reason. See [Exempting decorators](governance.md#exempting-decorators). |
 | `fresh-objects` | `"allow"` | `"allow"` or `"report"`: whether a write that constructs the object it writes is reported. |
 | `unresolved` | `"ignore"` | `"ignore"`, `"report"`, or `"unique"`: whether the writes the contract cannot tie to a class are reported under [`MUT205`](../rules/unresolved-guarded-write.md). `"unique"` reports a write of an attribute name on an object of unknown class only when no project class outside the targets' classes has the name, and a name no target names only when a class it would be new to has it ([below](#names-other-classes-have)). A target ending in a glob (`Context._*`) matches on an object of unknown class only the names a class it names, or a project subclass, has from project code ([below](#globs-on-objects-of-unknown-class)). |
 | `attribution` | `"call-graph"` | `"call-graph"` or `"lexical"`: which function a write is judged in. See [How contracts report](#how-contracts-report). |
 | `own-receiver` | `"report"` | `"report"` or `"allow"`: whether a write through the receiver of the method it is judged in (`self`, `cls`, `super()`) is allowed. See [How contracts report](#how-contracts-report). |
 | `allowed-protocols` | `[]` | Project protocols, as [selector tables](advanced.md#selector-tables) (`{ subclasses-of = ["typing.Protocol"], names = ["*Host"] }`) or class patterns (their subclasses included): a write through a value typed with one that declares the attribute, itself or through its protocol bases, is allowed. See [How contracts report](#how-contracts-report). |
-| `protocol-subclasses` | `true` | `false`: an `allowed-protocols` pattern names the protocols it matches, not their subprotocols (a protocol deriving from an allowed one stays judged). |
-| `include-overrides` | `false` | `true`: an entry naming a method (`Class.method`, `module.Class.method`) in `allowed-writers`, `forbidden-writers`, and the `exempt-methods` patterns also names the methods of that name in the project subclasses of `Class`. See [Allowed and forbidden functions](#allowed-and-forbidden-functions). |
-| `unlisted-dict-keys` | `"ignore"` | `"ignore"` or `"report"`: whether a `__dict__` key of a target's class that no `write-owners` target names is reported when it is written, and with `unresolved = "report"`, also on an object of unknown class (`MUT205`). |
-| `unlisted-attributes` | `"ignore"` | `"ignore"`, `"report"`, or `"inventory"`: whether an attribute of a target's class that no `write-owners` target names is reported when it is written (any write but a `__dict__` key, which is `unlisted-dict-keys`'s), and with `unresolved = "report"`, also on an object of unknown class (`MUT205`). `"inventory"` also reports the attributes the class body declares and the class's own initializers set. A class variable (a name annotated `ClassVar`, on the class or a base), a name a base outside the project declares, and a special name (`__dict__`) are never unlisted attributes. |
-| `universe` | `[]` | [Selector tables](advanced.md#selector-tables) (`{ modules = ["pkg.parser.*"], exclude = ["pkg.parser.Host"] }`) or class patterns (subclasses included, so no `+` suffix): with `unlisted-attributes = "report"` or `"inventory"`, each attribute one of these classes declares itself that no `write-owners` target names is reported (`MUT201`), and unlisted attributes are judged on these classes only, whoever writes them. See [Unlisted attributes of a universe](#unlisted-attributes-of-a-universe). |
+| `include-overrides` | `false` | `true`: an entry naming a method (`Class.method`, `module.Class.method`) in `allowed-writers` and `forbidden-writers` also names the methods of that name in the project subclasses of `Class`. See [Allowed and forbidden functions](#allowed-and-forbidden-functions). |
 
 A container entry (`Class.attr["key"]`):
 
@@ -55,6 +45,25 @@ A container entry (`Class.attr["key"]`):
 - is reported once, under the entry, when its container is a target too.
 - in an effect boundary, makes a write of the container under a key heki cannot tell a report of
   its own ("under a key heki cannot tell"), unless the boundary allows the whole container.
+
+### Removed keys
+
+A configuration that sets one of these keys is an error (exit code 2), and the error says what
+to write instead.
+
+- In place of `exempt-methods` (also of `read-owners` and `call-owners`), list the methods in
+  `allowed-writers` (`allowed-readers`, `allowed-callers`). A function table
+  `{ methods = "__deepcopy__" }` names every method of that name, and a module-level function is
+  listed by its qualified name.
+- `protocol-subclasses` is gone because an `allowed-protocols` entry always takes in the
+  subclasses of the protocols it matches. A [selector table](advanced.md#selector-tables) leaves
+  classes out with `exclude`.
+- `allowed-writers-marked-by`, `allowed-writers-decorated-by`, `forbid-cached-property-on`,
+  `unlisted-dict-keys`, `unlisted-attributes`, and `universe` become checks in a
+  [project test](project-checks.md). The attributes and `__dict__` keys a function writes are in
+  the `writes.attrs` of its record from `heki inspect --project`. A test that imports the classes
+  reads what each class and its subclasses declare (`__annotations__`, `vars(cls)`), a
+  `functools.cached_property` or the cached property decorator the project uses among them.
 
 ## Locks
 
@@ -298,61 +307,7 @@ nothing kept yet, as the same write in the caller would: `set_flag(copy.copy(nod
 `def set_flag(node): node.flag = True`. A call handing it the scope function's input, or any
 other object, is reported, at that call.
 
-With `unlisted-dict-keys = "report"`, `MUT201` also reports a constant key written through the
-namespace of an object of a class a target covers (`field.__dict__[KEY] = v`,
-`field.__dict__.setdefault("_cache", v)`, `del vars(field)["k"]`) when no target covering that
-class names the key, in this contract or in any other `write-owners` contract, so a new cache key
-needs a target first. A target names the keys its attribute pattern matches (`Field._*` names
-`_cache`), and an entry target names its container. A key another contract names is that
-contract's to guard: its writes are judged by that contract's allowance alone. A contract with only
-`forbidden-writers` allows no writer, so it names no key. The contract's
-allowance applies to an unlisted key as to a target write. A key a loop takes from a tuple,
-list, or set of string constants, or from a module's tuple of them, writes each of them, and so
-does the key of each pair a generator of them gives `update`. A key computed at run time has no
-name to check (`MUT205`, with `unresolved = "report"`), nor has a copy of the keys of an instance's
-namespace or of the fields its class declares, whose keys exist already, and neither has a
-write on an object heki cannot type, a helper's parameter that no annotation types included:
-with `unresolved = "report"` too, `MUT205` reports such a key (below). A key every function may
-write is listed by a contract that allows every writer:
-
-```toml
-[[tool.heki.write-owners]]
-name = "bookkeeping"
-targets = ["pkg.model.Field._derived_from", "pkg.model.Field._seen_*"]
-allowed-writers = ["*"]
-```
-
-With `unlisted-attributes = "report"`, `MUT201` likewise reports an attribute of an object of a
-class a target covers that no target covering the class names, in any `write-owners` contract:
-rebinding or deleting it (`field.alias = v`, `del field.alias`), `setattr` with a constant name,
-and changing its container in place (`field.tags.append(v)`). The contract's allowance, the
-class's own initialization, and `fresh-objects` apply as to a target write. A `__dict__` key is
-`unlisted-dict-keys`'s, and the items of an instance are no attribute.
-
-With `unlisted-attributes = "inventory"`, a project that keeps one table of every attribute of
-its contract classes can check the table is complete: `MUT201` also reports
-
-- an attribute the body of a class a target covers declares, with a value or without
-  (`seed: int = 0`, `seed = 0`, `seed: int`), at the declaration, as a write of the class body
-  judged by the contract's allowance (a class body belongs to the function running the class
-  statement, so the module's functions are not allowed writers by being in the module).
-- an attribute the class's own initializers (`__init__`, `__post_init__`, `__new__`, ...) set on
-  `self`, also through a helper they hand `self` to, which `"report"` and a target write leave
-  out as the class's own initialization.
-
-A class covered by the targets includes its subclasses, whose own declarations count. A base
-class the targets do not cover is not inventoried. Methods and nested classes, dunder names
-(`__slots__`), class variables, an attribute some target of any contract names, and writes by
-allowed writers are not reported. Writes of an object the writer just built (`fresh-objects`)
-stay allowed.
-
-A class variable is a name the class body, or the body of a base, annotates `ClassVar`
-(`typing.ClassVar`, an alias of it, or a bare `ClassVar`), also when a subclass binds the name
-again without the annotation. No instance sets it, so it is no attribute a table of instance
-attributes lists, and `unlisted-attributes` never reports it: not its declaration, and not a
-store of it (`Node.LIMIT = 4`). A target that names it is judged as any other target.
-
-A property is no attribute either. A change in place of what a property returns is a write of
+A property is no attribute. A change in place of what a property returns is a write of
 the attribute its getter returns (`self.kids.append(n)` where `kids` returns `self.children`
 writes `children`, and the report names `children`), also when a helper that never sees the
 class makes it. The getters are those the writing code may run: a subclass in a test module
@@ -367,50 +322,6 @@ write of that class's attribute, also where a caller reaches the method through 
 typed with a union of project classes or a constrained type variable and hands it an instance
 of a base class.
 
-A name a base outside the project declares is the base's, so `unlisted-attributes` never reports
-it on a project subclass either, `ClassVar` or not: a member the base's stubs declare (the
-standard library's, a bundled library's, or with `--discover-python` the environment's), or one
-the catalog lists (`pydantic.BaseModel.model_config`). A special name (`__dict__`,
-`__pydantic_fields_set__`) is never an unlisted attribute: the interpreter or the library fixes
-it, and the keys of `__dict__` stay with `unlisted-dict-keys`. A base heki knows nothing of
-declares no name it can see, so the attributes written on its subclasses are still reported.
-
-### Unlisted attributes of a universe
-
-A project that keeps one table of the attributes of a set of classes can ask for every attribute
-those classes declare that the table lacks. `universe` lists the classes. With
-`unlisted-attributes = "report"` or `"inventory"`, `MUT201` reports, at its declaration, each
-attribute a universe class declares itself (a class body name, or an attribute the class's own
-initializer sets on `self`, or by a constant `setattr`) that no target of any `write-owners`
-contract names:
-
-```toml
-[tool.heki.write-owners-defaults]
-universe = ["pkg.model.Field"]
-unlisted-attributes = "report"
-
-[[tool.heki.write-owners]]
-name = "fields"
-targets = ["pkg.model.Field.listed"]
-allowed-writers = ["pkg.model.Field.__init__"]
-```
-
-An attribute a base class outside the universe declares is not reported, and a declaration in
-a subclass of a universe class counts as the subclass's own. An attribute declared in the class
-body and again in `__init__` is reported at each declaration. A declaration is reported once, by
-the first contract whose universe holds the class. A write of an unlisted attribute outside the
-initializer is reported only on a class of the universe: the universe is the set of classes
-`unlisted-attributes` judges. On such a class the attribute is new whoever writes it: the
-contract's allowed writers, exempt methods and decorators, allowed protocols, `own-receiver`,
-and `fresh-objects` allow writes of the targets only, so an allowed writer `Node.store_op` that
-sets `self.added_later = 1` on a universe class `pkg.graph.Node` is reported
-(`` `Node.store_op` writes `pkg.graph.Node.added_later` (by attribute), an attribute no target names, of a class in the universe of `facts` ``). In the defaults table
-both keys apply to every contract, so a contract whose targets cover other classes reports no
-unlisted attribute there (`MUT201`, nor `MUT205` for a write on an object of unknown class).
-`unlisted-dict-keys` is not scoped by the universe, and a `targets` entry is an
-[entry that matches nothing](governance.md#entries-that-match-nothing) just as in a contract
-without one.
-
 With `unresolved = "report"`, `MUT205` reports:
 
 - an attribute named like a target, written on an object of unknown class (for a glob target, a
@@ -424,14 +335,6 @@ With `unresolved = "report"`, `MUT205` reports:
 - a name computed at run time written in a project module's namespace (`vars(api).clear()`,
   `api.__dict__.update(other)`, `setattr(api, name, v)`), where it may be any target naming a
   name of that module.
-- with `unlisted-dict-keys = "report"`, a constant `__dict__` key that no target names for some
-  class the contract's targets cover, written on an object of unknown class, where it may be a
-  new key of that class. A helper whose callers hand it only objects of classes no target covers
-  is not reported, and neither is a class's own initialization through a helper it passes `self`
-  to.
-- with `unlisted-attributes = "report"`, likewise an attribute written on an object of unknown
-  class that no target names for some class the contract's targets cover and that is no class
-  variable of that class.
 
 ## `read-owners`
 
@@ -439,8 +342,7 @@ With `unresolved = "report"`, `MUT205` reports:
 [[tool.heki.read-owners]]
 name = "reference-children"
 targets = ["pkg.reference.Reference.children"]
-allowed-readers = ["*GenerationIndex*", "*GenerationStore*"]
-exempt-methods = ["__deepcopy__"]
+allowed-readers = ["*GenerationIndex*", "*GenerationStore*", { methods = "__deepcopy__" }]
 message = "read children through GenerationIndex instead"
 unresolved = "report"
 ```
@@ -478,19 +380,17 @@ typed with it included (see [How contracts report](#how-contracts-report)).
 | `allowed-readers` | `[]` | Functions allowed to read the targets. |
 | `guarded-by` | none | The thread lock every read of the targets holds, named as in `write-owners`. A read holding it is allowed, and `allowed-readers` names the functions that may read without it. See [Reads under a lock](#reads-under-a-lock). |
 | `forbidden-readers` | `[]` | When set, only reads by these functions are reported. |
-| `exempt-methods` | `[]` | Methods allowed to read the targets, matched as in `write-owners`. |
 | `message` | none | The help of every report of the contract. |
 | `fail` | `true` | `true`: the reports of this contract make `heki check` (and `--watch`) exit with code 1, whatever their tier and severity. `false` keeps the contract advisory. See [Failing on a contract](index.md#failing-on-a-contract). |
 | `baseline` | `"allow"` | `"never"`: a [baseline](../adoption.md#ratchet-baselines) holds none of the reports of this contract. See [Keeping a contract out of the baseline](governance.md#keeping-a-contract-out-of-the-baseline). |
-| `allowance-reasons` | `"optional"` | `"required"`: every entry of `allowed-readers`, `exempt-methods`, and `allowed-protocols` comes from a group with a reason. See [Reasons for allowances](governance.md#reasons-for-allowances). |
-| `unused-allowances` | `"ignore"` | `"warning"` or `"error"`: `heki check` over the whole project reports each entry of `allowed-readers`, `exempt-methods`, `allowed-protocols`, and `exempt-decorators` that allowed no read. See [Unused allowances](governance.md#unused-allowances). |
+| `allowance-reasons` | `"optional"` | `"required"`: every entry of `allowed-readers` and `allowed-protocols` comes from a group with a reason. See [Reasons for allowances](governance.md#reasons-for-allowances). |
+| `unused-allowances` | `"ignore"` | `"warning"` or `"error"`: `heki check` over the whole project reports each entry of `allowed-readers`, `allowed-protocols`, and `exempt-decorators` that allowed no read. See [Unused allowances](governance.md#unused-allowances). |
 | `exempt-decorators` | `[]` | Decorators (`{ name = "pytest.mark.allow_fail", reasons = "required" }`) that exempt the functions they mark when they state a reason. See [Exempting decorators](governance.md#exempting-decorators). |
 | `unresolved` | `"ignore"` | `"ignore"`, `"report"`, or `"unique"`: whether the reads of a target's attribute name on an object of unknown class are reported under [`MUT206`](../rules/unresolved-guarded-read.md). `"unique"` reports a read of a name another project class has too only where a caller binds the object to an instance of a target's class ([below](#names-other-classes-have)). A target ending in a glob (`Context._*`) matches only the names a class it names, or a project subclass, has from project code ([below](#globs-on-objects-of-unknown-class)). |
 | `attribution` | `"call-graph"` | `"call-graph"` or `"lexical"`, as in `write-owners`. |
 | `own-receiver` | `"report"` | `"report"` or `"allow"`, as in `write-owners`. |
 | `allowed-protocols` | `[]` | As in `write-owners`, for a read or a call through the protocol. |
-| `protocol-subclasses` | `true` | As in `write-owners`. |
-| `include-overrides` | `false` | As in `write-owners`, for `allowed-readers`, `forbidden-readers`, and the `exempt-methods` patterns. |
+| `include-overrides` | `false` | As in `write-owners`, for `allowed-readers` and `forbidden-readers`. |
 
 `MUT203` does not see a read through a parameter without a project-class annotation. With
 `unresolved = "report"`, `MUT206` reports it unless every caller binds the parameter to an
@@ -502,8 +402,7 @@ instance of a project class outside the targets' classes.
 [[tool.heki.call-owners]]
 name = "reference-mutators"
 targets = ["DataType.replace_reference", "pkg.util.reset_cache", "FinalFacts"]
-allowed-callers = ["pkg.parser.generation.*"]
-exempt-methods = ["__deepcopy__"]
+allowed-callers = ["pkg.parser.generation.*", { methods = "__deepcopy__" }]
 message = "use a GenerationStore operation instead"
 unresolved = "report"
 ```
@@ -513,16 +412,15 @@ The call side of `write-owners`.
 | Key | Default | Meaning |
 | --- | ------- | ------- |
 | `name` | `""` | The contract's name in reports. |
-| `targets` | `[]` | Functions, methods, or classes. A `Class.method` target covers the method's overrides in subclasses. A class target means constructing the class or a subclass, also by raising it (`raise Error`, and the cause of `raise ... from Error`, which Python calls with no arguments), through a `functools.partial` object holding it, and through a library method building an instance of its receiver's class (a pydantic model's `model_construct`, `model_validate` of a dict, `model_copy`). A target may end in an argument list (`DataType(is_dict=True)`, `builtins.str.split("#")`, below), and `*` with an argument list names every call passing its constants, whatever it calls (`*(module="pkg.backend.*")`, `*(0="#")`). `<any>.split("#")` names the calls written as calls of the attribute `split` on any receiver ([below](#calls-of-an-attribute-on-any-receiver)). A target read as a module and a name (`pkg.Kind`, `pkg.*`) also names the names the module imports, read or called through the module object (`pkg.Kind.A`, below). An entry can also name functions and classes outside the project ([below](#symbols-outside-the-project)). A selector table, as `allowed-callers` takes it, makes each function and class it selects a target (below). |
+| `targets` | `[]` | Functions, methods, or classes. A `Class.method` target covers the method's overrides in subclasses. A class target means constructing the class or a subclass, also by raising it (`raise Error`, and the cause of `raise ... from Error`, which Python calls with no arguments), through a `functools.partial` object holding it, and through a library method building an instance of its receiver's class (a pydantic model's `model_construct`, `model_validate` of a dict, `model_copy`). A target read as a module and a name (`pkg.Kind`, `pkg.*`) also names the names the module imports, read or called through the module object (`pkg.Kind.A`, below). An entry can also name functions and classes outside the project ([below](#symbols-outside-the-project)). A selector table, as `allowed-callers` takes it, makes each function and class it selects a target (below). |
 | `subclasses` | `true` | `false`: a class target means constructing exactly the class, not a subclass (an exception class whose subclasses anyone may raise). `Class.method` targets keep covering overrides. |
 | `allowed-callers` | `[]` | Functions allowed to call the targets. |
 | `forbidden-callers` | `[]` | When set, only calls by these functions are reported. |
-| `exempt-methods` | `[]` | Methods allowed to call the targets, matched as in `write-owners`. |
 | `message` | none | The help of every report of the contract. |
 | `fail` | `true` | `true`: the reports of this contract make `heki check` (and `--watch`) exit with code 1, whatever their tier and severity. `false` keeps the contract advisory. See [Failing on a contract](index.md#failing-on-a-contract). |
 | `baseline` | `"allow"` | `"never"`: a [baseline](../adoption.md#ratchet-baselines) holds none of the reports of this contract. See [Keeping a contract out of the baseline](governance.md#keeping-a-contract-out-of-the-baseline). |
-| `allowance-reasons` | `"optional"` | `"required"`: every entry of `allowed-callers`, `exempt-methods`, and `allowed-protocols` comes from a group with a reason. See [Reasons for allowances](governance.md#reasons-for-allowances). |
-| `unused-allowances` | `"ignore"` | `"warning"` or `"error"`: `heki check` over the whole project reports each entry of `allowed-callers`, `exempt-methods`, `allowed-protocols`, and `exempt-decorators` that allowed no call. See [Unused allowances](governance.md#unused-allowances). |
+| `allowance-reasons` | `"optional"` | `"required"`: every entry of `allowed-callers` and `allowed-protocols` comes from a group with a reason. See [Reasons for allowances](governance.md#reasons-for-allowances). |
+| `unused-allowances` | `"ignore"` | `"warning"` or `"error"`: `heki check` over the whole project reports each entry of `allowed-callers`, `allowed-protocols`, and `exempt-decorators` that allowed no call. See [Unused allowances](governance.md#unused-allowances). |
 | `exempt-decorators` | `[]` | Decorators (`{ name = "pytest.mark.allow_fail", reasons = "required" }`) that exempt the functions they mark when they state a reason. See [Exempting decorators](governance.md#exempting-decorators). |
 | `unresolved` | `"ignore"` | `"ignore"`, `"report"`, or `"unique"`: whether the calls of a method named like a target (its last name) on an object of unknown class are reported under [`MUT207`](../rules/unresolved-guarded-call.md). `"unique"` reports a call of a name another project class has too only where a caller binds the receiver to an instance of a target's class ([below](#names-other-classes-have)). A target ending in a glob matches only the names a class it names, or a project subclass, has from project code ([below](#globs-on-objects-of-unknown-class)). |
 | `references` | `"ignore"` | `"ignore"`, `"calls"`, `"calls-and-bases"`, or `"reads"`: whether a reference handing a target on to be called later counts as a call of it (`[decide]`, `return decide`, `partial(decide)`, `field(default_factory=Rule)`, `obj.callback = self.decide`), with `"calls-and-bases"` a class statement naming a class target among its bases too (`class Derived(Base)`), and with `"reads"` every other use of a target's value as well (`Keys.of(...)`, `Code.OK`, `isinstance(x, Keys)`, `case Keys():`, `tuple[Keys, int]`). |
@@ -530,8 +428,7 @@ The call side of `write-owners`.
 | `own-receiver` | `"report"` | `"report"` or `"allow"`, as in `write-owners`. |
 | `targets-call-each-other` | `"allow"` | `"allow"` or `"report"`: whether a target may call the other targets of the contract. `"report"` judges each target like the one target of a contract with the same keys, so one contract listing independent targets reports what one contract per target reports for every call whose candidates all belong to one target. A call that may reach several targets (`obj.reset()` on `obj: Base` with `A.reset` and `B.reset` listed) is judged once for each target it may reach, with only that target guarded, and is reported when any of those judgements reports it. No contract of one target judges that call whole. |
 | `allowed-protocols` | `[]` | As in `write-owners`, for a read or a call through the protocol. |
-| `protocol-subclasses` | `true` | As in `write-owners`. |
-| `include-overrides` | `false` | As in `write-owners`, for `allowed-callers`, `forbidden-callers`, and the `exempt-methods` patterns (the `targets` cover the overrides of a `Class.method` target always). |
+| `include-overrides` | `false` | As in `write-owners`, for `allowed-callers` and `forbidden-callers` (the `targets` cover the overrides of a `Class.method` target always). |
 
 A `targets` entry may also be a selector table, as `allowed-callers` takes it. Each function and
 class the table selects is a target by itself (a class means constructing it, as a class target
@@ -574,108 +471,11 @@ the methods the table selects.
   annotation of a function, a subscript (`Optional[Rule]`), a comparison, a receiver
   (`Rule.of(...)`), and a module binding another name to it (an import, `run = core.decide`). A
   callable a builtin calls once per item (`sorted(xs, key=decide)`) is a call already.
-- A target ending in an argument list, `name(parameter=value, ...)`, names the calls of `name`
-  that pass each value: `"DataType(is_dict=True)"`, `'container_flags(kind="dict")'`. An entry
-  can name a position instead of a parameter, `position=value` (`0="#"`, the receiver of a method
-  not counted), or be a bare value, which names the next position (`'builtins.str.split("#")'`
-  is `'builtins.str.split(0="#")'`). Bare values come first, as in a call. A position is the
-  parameter the callee's signature has there where heki knows it (a project function, or a
-  library function whose typeshed stubs declare its positional parameters), so a constant passed
-  by position and one passed by keyword to that parameter match the same target:
-  `'builtins.str.split("#")'` and `'builtins.str.split(sep="#")'` both match `text.split("#")`,
-  `text.split(sep="#")`, and `str.split(text, "#")` with `text: str`. Where heki knows no
-  signature, a position is the one written. Positions past the named parameters count on into
-  `*args` (`print("#")` passes `"#"` at position 0). A value is
-  `True`, `False`, `None`, an integer, or a string in single or double quotes (no escapes). A
-  string holding `*`, `?`, `[`, or `{` is a glob matched against the whole string constant
-  passed, dots included: `'make(module="pkg.backend.*")'` matches `"pkg.backend.dataclass"`. Write
-  one of these characters in brackets to match it literally (`[*]`, `[?]`, `[[]`, `[{]`):
-  `'make(module="pkg[*]")'` matches `"pkg*"` only. A call
-  passes it when heki establishes that the argument bound to the parameter is that constant (a
-  literal, a string constant bound once, such as a module's `Final` name, or a module's number or
-  boolean bound once, as `EFF101` evaluates them: `LIMIT = 0`, also imported (by the module or by
-  a function) or read as an attribute of its module (`settings.LIMIT`), unless a module rebinds
-  it. An imported name the importing module binds again in a function declaring it
-  `global`, in another module-level store, or with `del`, or that a star import may rebind, is no
-  constant there): passed by keyword (also to a class without a project `__init__`, a dataclass or a
-  pydantic model), by position where every function the call may run binds that position to the
-  parameter, or left out where every such function's default is the value and only `True`,
-  `False`, `None`, `0`, or `""` (heki keeps defaults by class and truthiness). A keyword binds as
-  Python binds it: never a positional-only parameter (with `def f(kind=False, /, **kwargs)`,
-  `f(kind=True)` leaves `kind` false), and a keyword naming no parameter passes its value under its
-  name into `**kwargs`. The receiver of a method call is its first position. A `**` operand that is
-  a mapping the function builds, which nothing changes (a name holding it is only unpacked with
-  `**`, merged into another mapping, bound to another name, tested, or returned), passes its
-  entries as keywords: a dict display with string constant keys (literals, or string constants as
-  above), `DataType(**{"is_dict": True})`, `flags = {"is_dict": True}; DataType(**flags)`. A merge
-  of mappings (`{**a, **b}`, `dict(a, is_dict=True)`, `a | b` of two mappings the function builds),
-  which passes the last entry of each key, a mapping heki does not build (a parameter) replacing
-  every key before it. A mapping built on several paths (`flags = a if c else b`), which passes
-  a key where every path passes the same constant for it. Calling a `functools.partial` object the
-  function makes (through copies) calls what it holds, with the positions it holds first and its
-  keywords, which a keyword the call writes replaces: after `make = partial(DataType,
-  is_dict=True)`, `make()` constructs `DataType(is_dict=True)`, reported at `make()`, where the
-  class is constructed (a call unpacking a mapping with `**` over keywords the object holds is not
-  followed). A `functools.partial` object read from a table, a module global, or a class
-  attribute passes the constants it holds the same way. A pydantic model's `model_construct` passes its keywords to the fields,
-  `model_validate` the entries of the dict it is passed, and `model_copy` those of `update`. A
-  call that raises `TypeError` instead of running the function passes nothing: two keywords of one
-  name (written and in such a display, or in two displays), a keyword binding a parameter a
-  position or the receiver binds too, a keyword naming no parameter of a function without
-  `**kwargs`, a position (the receiver included) past the parameters of a function without
-  `*args`, or a parameter without a default left unbound where no `*` unpacking or `**` unpacking
-  of another mapping may bind it. Any other argument (a variable, a call, `*` unpacking, `**`
-  unpacking of another mapping) is not established, and the call is not reported. A reference passes no arguments, so it never matches.
-  An entry can also name values beyond one constant: `key=<dynamic>` matches a value heki
-  cannot bound (a variable, a call such as `max(depth, 3)`, `depth + 2`, or constants that
-  differ between the paths building a `**` mapping or between the functions the call may run),
-  `key>n`, `key>=n`, `key<n`, and `key<=n` an integer constant on that side of `n`, and
-  `key!=a,b` every constant but these (constants or string globs, up to the next keyed entry):
-  `targets = ["*(stacklevel>2)", "*(stacklevel=<dynamic>)"]` reports `warnings.warn("x",
-  stacklevel=3)`, `stacklevel=max(depth, 3)`, and `stacklevel=depth + 2`. An integer expression
-  the code fixes (`LEVEL + 1` of literals and the module's integer constants, with `+`, `-`, `*`)
-  is its value for every entry. A comparison or an exclusion judges constants only, and none of
-  these matches a call passing nothing for the key, a default heki cannot decide, or a constant
-  of another kind (a float). A target with an argument list
-  naming a function outside the project binds its arguments as the stubs declare the function's
-  positional parameters (a keyword naming a positional-only one binds nothing, and a method
-  called through its class takes its receiver first). Without such a declaration, by keyword and
-  by the position written. `unresolved = "report"` matches its last name before the list,
-  whatever the arguments of a call on an object of unknown class.
-- `*` followed by an argument list names every call passing its constants, whatever it calls:
-  `targets = ['*(module="pkg.backend.*")']` reports `factory(module=BACKEND)` for a parameter
-  `factory`, `loader.build(module=BACKEND)` on an object of unknown class, and
-  `dict(module=BACKEND)`, with `BACKEND = "pkg.backend.dataclass"`, whatever `unresolved` says,
-  and `MUT207` leaves the target out. A call of project code passes its constants as above. A
-  call heki binds to no project function or class (a function or class outside the project, or
-  a value of unknown class) passes the constants it writes as keywords, or as entries of a
-  `**` mapping the function builds (`factory(**{"module": BACKEND})`), and at the positions it
-  writes them. A library function whose stubs declare its positional parameters binds them as
-  above (`*(sep="#")` and `*(0="#")` match `text.split("#")`). heki cannot tell which parameter
-  a default binds there. No function is part of the operation such a
-  target guards, so the functions making the calls may not make them unless `allowed-callers`
-  names them.
-- <a id="calls-of-an-attribute-on-any-receiver"></a>`<any>.` followed by one attribute name, with
-  or without an argument list, names the calls written as calls of that attribute
-  (`obj.split(...)`), whatever the receiver is: `targets = ['<any>.split("#")']` reports
-  `reference.split("#")` for a `reference` typed `str`, untyped, typed `Any`, an attribute of an
-  `Any` value, an instance of a project class with or without a `split` method, and a module
-  object (`tools.split("#")` after `from pkg import tools`), whatever `unresolved` says, and
-  `MUT207` leaves the target out. The match is made at the call, with no resolution of the
-  receiver. The constants are bound as for `*` above (by the project function or the stubs where
-  heki binds the call, else as written: `sep` of `str.partition` is positional-only, so
-  `<any>.partition(sep="#")` matches only a keyword on a receiver heki cannot type). A call not
-  written as a call of the attribute is no match: a function called by its name
-  (`split("#")`), `getattr(obj, "split")("#")`, or a name bound to the method (`cut =
-  obj.split; cut("#")`). `<any>.split` without a list names every call of `split`. As for `*`,
-  no function is part of the operation such a target guards. `<any>` names calls only: in the
-  targets of `read-owners` or `write-owners`, or in any other form (`<any>.a.b`, a glob after
-  it), it is a configuration error.
-- An argument list naming a parameter that no function or class the target names takes (no
-  parameter of the name and no `**kwargs`. A class may take a name it declares, and one whose
-  initializer is not project code any keyword) matches no call, since the call raises
-  `TypeError`: `lint.unmatched-contract-entries` warns about it ("names no function, method, or
-  class taking `kind`").
+- A target names a callee, with no argument list. A target with one (`DataType(is_dict=True)`,
+  `*(stacklevel>2)`) or on any receiver (`<any>.split("#")`) is a configuration error, which
+  lists each such entry. Check the values a call passes in a [project test](project-checks.md).
+  The `calls` of the records `heki inspect --project` writes give the place of each call to read
+  with `ast`, and a test over every call of the code (`ast.walk`) finds the calls of any callee.
 - A target read as a module and a name (`pkg.Kind`, the module `pkg` and its name `Kind`) also
   names what that module binds the name to from other modules (`from pkg.enums import Kind` in
   `pkg`), read or called through the module object, judged at the access, not at the definition
@@ -768,8 +568,8 @@ forbidden-writers = ["tests.*"]
   `unresolved = "report"` for each namespace target naming the name, never a `Class.attr` target.
 - A report names the target as configured (`pkg.api.run`), or for a glob the name accessed
   (`pkg.api.run` for `pkg.api.*`). The rest of the contract applies as for attributes: the allowed and
-  forbidden functions, the exempt methods, `attribution`, and the reports of private helpers at
-  their callers. `own-receiver` and `fresh-objects` allow none of these accesses.
+  forbidden functions, `attribution`, and the reports of private helpers at their callers.
+  `own-receiver` and `fresh-objects` allow none of these accesses.
 - A target naming no name the analyzed modules bind is an unmatched entry
   ([Entries that match nothing](governance.md#entries-that-match-nothing)).
 
@@ -846,12 +646,10 @@ forbidden-readers = ["pkg.parser.*"]
 - A dotted name starting with the top-level module names that symbol: `sys._getframe` matches a
   call of `sys._getframe`, also through `from sys import _getframe`, an alias, or a project
   module re-exporting it (an access is judged at the symbol heki resolves it to). A glob in the
-  last name names the members it matches (`sys._*`), and an argument list the calls passing its
-  constants (`'os.getenv("HOME")'`). A dotted suffix (`_getframe`), a leading glob
+  last name names the members it matches (`sys._*`). A dotted suffix (`_getframe`), a leading glob
   (`*._getframe`), or a module part names project code only. A leading glob names project
   definitions by their qualified names (`*.split` names `pkg.refs.split` and
-  `pkg.refs.Cutter.split`), and `<any>.split` the attribute `split` called on any receiver
-  ([call targets](#calls-of-an-attribute-on-any-receiver)).
+  `pkg.refs.Cutter.split`).
 - `<external>.<name>` names the members of every module and class outside the project whose last
   name `<name>` matches: `<external>._*` the private ones. A glob there leaves out the names that
   are public API although they start with an underscore: dunder (`__name__`) and sunder
@@ -892,7 +690,7 @@ forbidden-readers = ["pkg.parser.*"]
   entry matches nothing on an object of unknown class. A written last name (`sys._getframe`)
   matches its name there, as any target's last name does.
 - The rest of the contract applies as for project targets: the allowed and forbidden functions,
-  the exempt methods, `attribution`, and the reports of private helpers at their callers. A
+  `attribution`, and the reports of private helpers at their callers. A
   class's own initialization and `own-receiver` allow none of these accesses: an outside symbol
   is no member of the class making them.
 
@@ -927,9 +725,6 @@ is that base's API, which any object may have: with `targets = ["Context._*"]` a
   project class. One naming only modules (`pkg.util.*`) or symbols outside the project matches
   none: no object of unknown class has them as members.
 - A written-out last name (`Context._replace`) matches by name.
-- A write of a name the classes do not have adds a new attribute: with `unlisted-attributes =
-  "report"` (`unlisted-dict-keys` for a `__dict__` key), `MUT205` reports it on an object of
-  unknown class as a member no target names, as it does for written-out targets.
 
 ### Names other classes have
 
@@ -968,13 +763,6 @@ def cache_size(cache: Cache) -> int:
   reported.
 - A target naming no class (`reset` among the `call-owners` targets) names the method of every
   class, so no class is outside it, and its calls are reported as with `"report"`.
-- An attribute or a `__dict__` key no target names (with `unlisted-attributes` or
-  `unlisted-dict-keys`) is judged against the classes it would be new to: its write is reported
-  only when one of them has the name and no other project class does. A name no project class
-  has may be an attribute of an object of no project class (a mock, another library's object),
-  so `child.parent = node` in a helper no caller types is not reported when no class has
-  `parent`, or when a class outside the targets' classes has it. `MUT201` reports a caller
-  handing the helper an instance of a target's class.
 - Protocols and `TypedDict` classes have no members here: a name they declare is the API of the
   classes that implement them.
 
@@ -1004,8 +792,8 @@ allowed-readers = ["pkg.parser.index.*"]
   - `scopes` and `allowed-callees` of an effect boundary name a function, class, or module and
     everything nested in it: `pkg.run.outer` covers `outer.<locals>.inner`, and `pkg.run.outer.*`
     adds nothing.
-  - `allowed-writers`, `allowed-readers`, `allowed-callers`, `forbidden-*`, `exempt-methods`, and
-    the `invalidation` functions name the functions they match and no others. With `attribution =
+  - `allowed-writers`, `allowed-readers`, `allowed-callers`, `forbidden-*`, and the
+    `invalidation` functions name the functions they match and no others. With `attribution =
     "call-graph"` (the default) a lambda, a comprehension, a generator expression, and a nested
     `def` that only runs inside the function are judged where the function is, so `allowed-*`
     naming `outer` covers them. A nested `def` that is handed on (returned, stored, passed) is a
@@ -1019,7 +807,7 @@ allowed-readers = ["pkg.parser.index.*"]
   `attribution` does not attribute to `outer`, and in `targets` for nested definitions.
 - With `include-overrides = true` on a contract (or in its [defaults table](advanced.md#defaults-for-the-tables-of-a-kind)),
   an entry naming a method, `Class.method` or `module.Class.method`, in the keys that name places
-  or callees (`allowed-*`, `forbidden-*`, the `exempt-methods` patterns, an effect boundary's
+  or callees (`allowed-*`, `forbidden-*`, an effect boundary's
   `scopes` and `allowed-callees`, and the `invalidators` and `exempt-writers` of `invalidation`)
   also names the methods of that name in the project subclasses of `Class`, in any module: the
   family a `call-owners` target `Class.method` covers. Where the key covers nested scopes
@@ -1042,7 +830,7 @@ allowed-readers = ["pkg.parser.index.*"]
 - An access counts as one by a forbidden function when the function that is reported, a private
   helper it hands the access through, or the function making the access is forbidden (with
   `attribution = "lexical"`, the function holding the access).
-- `allowed-*` and `exempt-methods` win wherever they apply on that path, as does the rule for
+- `allowed-*` win wherever they apply on that path, as does the rule for
   functions that [only run inside allowed functions](#how-contracts-report).
 - A whole module is allowed with its name: in `allowed-writers`, `allowed-readers`, and
   `allowed-callers`, `module` names every function of the module and its body (`<module>`). An
@@ -1148,7 +936,7 @@ holds for `invalidation` too:
   unpacking, `list(x)`, and `in` on a class without `__contains__`), the reflected method of a
   comparison's right operand, operators, f-strings, and `async with`.
 - **A function that only runs inside allowed functions is allowed.** Every path of project
-  callers above it starts in an allowed function, an exempt method, or such an initialization.
+  callers above it starts in an allowed function or such an initialization.
 - **A private helper reports at its callers.** An access in a private helper (`_name`) with
   project callers is reported at the call sites of its first non-private callers. A private
   function called only by its own recursion reports its accesses itself.
@@ -1166,8 +954,7 @@ holds for `invalidation` too:
   With `unresolved = "report"`, the callers binding a parameter only tell its object's class,
   allowed callers included. A class's own initialization stays allowed, a helper it passes
   `self` to included when every path of project callers above the helper starts in such an
-  initialization. So do `exempt-methods`, `fresh-objects`, and the targets of a call contract
-  calling each other. Effect boundaries have no such key: they judge what their scope functions
+  initialization. So do `fresh-objects` and the targets of a call contract calling each other. Effect boundaries have no such key: they judge what their scope functions
   reach through any number of calls.
 - **`own-receiver = "allow"` allows the accesses through a method's own receiver.** An access is
   allowed when the function it is judged in (the function reported, or with `attribution =
@@ -1192,11 +979,7 @@ holds for `invalidation` too:
   through a protocol whose implementations heki cannot list, also where heki cannot tie the
   object to a class (`MUT205`, `MUT206`, `MUT207`): `allowed-protocols = ["*Host"]` allows `parser._flag` with `parser: RenderHost` and
   `class RenderHost(RuntimeFlags, Protocol)` when `RuntimeFlags` declares `_flag`, while the same
-  read through `flags: RuntimeFlags` stays reported. With `protocol-subclasses = false`, a
-  pattern names the protocols it matches only, not their subprotocols: with
-  `class RuntimeExpressionFlags(GraphBuilderHost, Protocol)`, `allowed-protocols = ["*Host"]`
-  allows the accesses through `GraphBuilderHost`, and those through `RuntimeExpressionFlags`
-  stay judged, also of the members it inherits from `GraphBuilderHost`. A write through the
+  read through `flags: RuntimeFlags` stays reported. A write through the
   protocol is allowed for the protocol's member and for each implementation's attribute alike.
   Accesses through a
   protocol that does not declare the member, through an implementation's class, through a value
@@ -1210,31 +993,5 @@ holds for `invalidation` too:
   `forbidden-*` patterns leave them out. For `invalidation`, the functions announcing every
   write of the target on every path and the `exempt-writers`), by fully qualified name:
   ``add entries through `Store`; allowed writers of `Registry.entries`: `pkg.store.Store.add` ``.
-  Private functions (`_name`), special methods (`__init__`), and the exempt methods are not named.
+  Private functions (`_name`) and special methods (`__init__`) are not named.
   JSON output gives them with their files as `allowed_examples` (`fqn`, `path`).
-
-## Restricting the allowed writers
-
-An `allowed-writers` entry that names a function or method that exists passes whatever the
-function is. A project whose writers must be its store operations says so with
-`allowed-writers-marked-by` (function patterns) and `allowed-writers-decorated-by` (decorators):
-
-```toml
-[[tool.heki.write-owners]]
-name = "generation-store"
-targets = ["pkg.model.DataModel.fields"]
-allowed-writers = ["pkg.store.GenerationStore.set_fields", "pkg.store.GenerationStore.model_key"]
-allowed-writers-marked-by = ["pkg.store.GenerationStore.set_*"]
-allowed-writers-decorated-by = ["pkg.store.store_operation"]
-```
-
-`heki check` over the whole project then reports each entry that names no marked function
-(`names no function or method marked by ...`), with the entries that match nothing, at the severity of
-`unmatched-contract-entries`. When tables of `allowed-writers-marked-by` read sources, the
-report names those sources too. An entry naming several functions passes when one of them is marked, and
-an entry that names a class or a glob is judged by the functions it matches. A decorator is
-resolved as in `exempt-decorators`: the object it is bound to, which a project function
-imported where it is used gives (`pkg.store.store_operation`). A decorator defined in the
-module of the functions it marks marks nothing there, as for `exempt-decorators`: put it in a
-module of its own. The keys judge the entries only. The writes are judged by `allowed-writers`
-as before.

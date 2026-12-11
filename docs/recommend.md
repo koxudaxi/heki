@@ -340,10 +340,7 @@ The contract trial declares every candidate at once, the ownership contracts wit
 `per-file-ignores` apply, and the reports inline suppressions drop are counted apart (a rule
 `per-file-ignores` turns off for a file reports nothing there). A candidate the rule of its
 contract (`MUT201`, `MUT203`, `MUT204`, `EFF201`) reports is rejected and listed with the first
-report, and so is one that hides a report the configuration's own contracts make now: a target lists its `__dict__` key, on its class and the
-subclasses, for every contract, so a contract with `unlisted-dict-keys = "report"` stops
-reporting a write of that key on an object of either (`Store.b` hides the report of a write of
-`Child.b` when `Child` derives from `Store`). Reports of `MUT205`, `MUT206`, or `MUT207`, accesses
+report. Reports of `MUT205`, `MUT206`, or `MUT207`, accesses
 on objects of unknown class (for `MUT207`, calls of a method named like a target on such an
 object), reject no candidate: they make it medium (below). Of each kind, the trial declares the
 first 32 candidates: `write-owners` with the attributes changed in place first, then by the

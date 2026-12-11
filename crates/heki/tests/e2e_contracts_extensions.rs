@@ -68,8 +68,7 @@ name = "t"
 [[tool.heki.call-owners]]
 name = "reference-mutators"
 targets = ["DataType.replace_reference", "FinalFacts", "Session", "pkg.util.reset_cache"]
-allowed-callers = ["pkg.store.*"]
-exempt-methods = ["__deepcopy__"]
+allowed-callers = ["pkg.store.*", { methods = "__deepcopy__" }]
 message = "use a GenerationStore operation instead"
 "#;
 
@@ -247,7 +246,7 @@ fn mut204_calls_constructions_and_delegation() {
     // Not reported: the allowed callers (`pkg.store.*`); `swap_base`, whose receiver class
     // `Base` may run `Base.replace_reference`, which is no target; `str.replace` (`rename`); a
     // computed `getattr` name; an unannotated receiver (`untyped`); `only_from_store`, which only
-    // the store calls; `DataType.__init__` on its own `self`; the exempt `__deepcopy__`; an
+    // the store calls; `DataType.__init__` on its own `self`; the allowed `__deepcopy__`; an
     // override calling the base implementation (targets may call each other); and
     // `FinalFacts.empty`, which only the store calls.
     assert_eq!(
@@ -816,7 +815,7 @@ allowed-writers = ["pkg.parser.store.*"]
 name = "backend-inspection"
 targets = ["Model.backend_data"]
 forbidden-readers = ["pkg.parser.*"]
-exempt-methods = ["Model._set_backend"]
+allowed-readers = ["Model._set_backend"]
 
 [[tool.heki.call-owners]]
 name = "backend-calls"
@@ -1041,7 +1040,7 @@ fn forbidden_scopes_restrict_owner_contracts() {
     let (pp, rh) = ("pkg/parser/passes.py", "pkg/render/helpers.py");
     // Not reported: every access outside `pkg.parser` (`r_write`, `r_read`, `r_call`, the model's
     // own methods); the allowed writer `pkg.parser.store.save` inside the forbidden scope; the
-    // exempt accessor `Model._set_backend`.
+    // allowed reader `Model._set_backend`.
     assert_eq!(
         found(&diags),
         vec![
@@ -1391,10 +1390,6 @@ fn extension_configuration_errors_exit_2() {
         "invalid glob `p.[q` in call-owners.forbidden-callers",
     );
     fails(
-        &owners("targets = [\"Store.save\"]\nexempt-methods = [\"Store.[z\"]\n"),
-        "invalid glob `Store.[z` in call-owners.exempt-methods",
-    );
-    fails(
         "[[tool.heki.write-owners]]\nname = \"w\"\ntargets = [\"Model.fields\"]\nforbidden-writers = [\"[w\"]\n",
         "invalid glob `[w` in write-owners.forbidden-writers",
     );
@@ -1450,12 +1445,7 @@ fn mut204_rule_doc() {
             && at("## Fix safety\n") < at("## Options\n"),
         "{doc}"
     );
-    for key in [
-        "allowed-callers",
-        "forbidden-callers",
-        "exempt-methods",
-        "message",
-    ] {
+    for key in ["allowed-callers", "forbidden-callers", "message"] {
         assert!(doc.contains(key), "{key}: {doc}");
     }
     let (_, eff201, _) = p.heki(&["rule", "EFF201"]);

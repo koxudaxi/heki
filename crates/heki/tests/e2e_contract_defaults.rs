@@ -10,7 +10,6 @@ use serde_json::Value;
 
 const MODULE: &str = r#"import json
 import time
-from pathlib import Path
 
 
 class Model:
@@ -79,17 +78,6 @@ def bump(m: Model) -> None:
 
 def dump(x: object) -> str:
     return json.dumps(x)
-
-
-DATA = Path(__file__).parent / "data"
-
-
-def peek() -> str:
-    return (DATA / "a.txt").read_text()
-
-
-def peek_too() -> list[Path]:
-    return list(DATA.glob("*"))
 "#;
 
 const OTHER: &str = "import json\n\n\ndef load(x: str) -> object:\n    return json.loads(x)\n";
@@ -187,22 +175,6 @@ const KINDS: &[Kind] = &[
         tables: &[
             &[("name", r#""i1""#), ("importers", r#"["pkg.m"]"#)],
             &[("name", r#""i2""#), ("importers", r#"["pkg.n"]"#)],
-        ],
-    },
-    Kind {
-        key: "path-boundaries",
-        defaults: &[
-            ("roots", r#"["pkg/data"]"#),
-            ("forbid", r#"["read", "list"]"#),
-            ("message", r#""read the stored copy""#),
-        ],
-        tables: &[
-            &[("name", r#""p1""#), ("scopes", r#"["pkg.m.peek"]"#)],
-            &[
-                ("name", r#""p2""#),
-                ("scopes", r#"["pkg.m.peek_too"]"#),
-                ("message", r#""p2 has its own help""#),
-            ],
         ],
     },
 ];
@@ -314,7 +286,7 @@ fn every_contract_kind_has_a_defaults_table_and_the_reports_are_the_expanded_tab
     let shorthand = reports(&project("defaults_table", &with_defaults));
     assert_eq!(shorthand, longhand);
     for code in [
-        "MUT201", "MUT203", "MUT204", "EFF201", "MUT202", "MUT208", "IMP201", "EFF202",
+        "MUT201", "MUT203", "MUT204", "EFF201", "MUT202", "MUT208", "IMP201",
     ] {
         assert!(
             !of_rule(&longhand, code).is_empty(),
@@ -564,18 +536,8 @@ fn tables_from(kind: &Kind, from: usize) -> String {
 /// `write-owners` (with the main file's defaults) and two more kinds, and a third file the other
 /// kinds and the group `napper`, which the second file uses.
 fn split_project(name: &str) -> Project {
-    let [
-        write,
-        read,
-        call,
-        effect,
-        readonly,
-        invalidation,
-        import,
-        path,
-    ] = KINDS
-    else {
-        panic!("eight contract kinds");
+    let [write, read, call, effect, readonly, invalidation, import] = KINDS else {
+        panic!("seven contract kinds");
     };
     let main = format!(
         "[tool.heki]\ninclude = [\"contracts/owners.toml\", \"contracts/./boundaries.toml\"]\n\n\
@@ -592,11 +554,10 @@ fn split_project(name: &str) -> Project {
         with_defaults_table(effect).replace("[\"pkg.m.napper\"]", "[\"@napper\"]"),
     ));
     let boundaries = at_top_level(&format!(
-        "[tool.heki.groups]\nnapper = [\"pkg.m.napper\"]\nok-readers = [\"pkg.m.ok_read\"]\n\n{}{}{}{}",
+        "[tool.heki.groups]\nnapper = [\"pkg.m.napper\"]\nok-readers = [\"pkg.m.ok_read\"]\n\n{}{}{}",
         with_defaults_table(readonly),
         with_defaults_table(invalidation),
         with_defaults_table(import),
-        with_defaults_table(path),
     ));
     let p = project(name, &main);
     p.write("contracts/owners.toml", &owners);
@@ -624,7 +585,7 @@ fn a_split_configuration_with_groups_reports_and_keys_a_baseline_as_its_one_file
         (found_code, without_places(&found), current(&found_err)),
         (code, without_places(&expected), current(&err))
     );
-    for code in ["MUT201", "MUT203", "EFF201", "IMP201", "EFF202"] {
+    for code in ["MUT201", "MUT203", "EFF201", "IMP201"] {
         let found: Vec<Value> = serde_json::from_str(&expected).unwrap();
         assert!(!of_rule(&found, code).is_empty(), "{code}: {expected}");
     }

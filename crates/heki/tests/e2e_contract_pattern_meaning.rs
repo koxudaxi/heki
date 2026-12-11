@@ -223,7 +223,7 @@ fn removed_forms_of_two_kinds_get_a_line_each_with_their_count() {
 #[test]
 fn json_lists_every_removed_entry() {
     let p = shop("pattern_meaning_removed_json");
-    let config = "[[effect-boundaries]]\nname = \"no-env\"\nscopes = [\"shop:*\", \"shop.*:<module>\"]\nforbid = [\"reads-environment\"]\n\n[[write-owners]]\ntargets = [\"Order.status\", \"Order.tags['a:b']\", \"shop.core:Order.tags['k:v']\"]\nuniverse = [\"shop.core.store:*\"]\nallowed-writers = [\"shop.core.store:reset{,.*}\", \"shop.core.store:Store.save\", \"shop.web{,.*}:*\"]\n\n[lint.inline-suppressions]\ndeny = [\"all\"]\n\n[[lint.inline-suppressions.allow]]\ntools = [\"all\"]\nscopes = [\"shop.web:*\"]\n\n[[lint.inline-suppressions.allow]]\ntools = [\"type-checkers\"]\nscopes = [\"shop.web:*\"]\n";
+    let config = "[[effect-boundaries]]\nname = \"no-env\"\nscopes = [\"shop:*\", \"shop.*:<module>\"]\nforbid = [\"reads-environment\"]\n\n[[write-owners]]\ntargets = [\"Order.status\", \"Order.tags['a:b']\", \"shop.core:Order.tags['k:v']\"]\nallowed-protocols = [\"shop.core.store:*\"]\nallowed-writers = [\"shop.core.store:reset{,.*}\", \"shop.core.store:Store.save\", \"shop.web{,.*}:*\"]\n\n[lint.inline-suppressions]\ndeny = [\"all\"]\n\n[[lint.inline-suppressions.allow]]\ntools = [\"all\"]\nscopes = [\"shop.web:*\"]\n\n[[lint.inline-suppressions.allow]]\ntools = [\"type-checkers\"]\nscopes = [\"shop.web:*\"]\n";
     let (code, _, stdout) = check_config(&p, config, "json");
     assert_eq!(code, 2, "{stdout}");
     let error: Value = serde_json::from_str(&stdout).unwrap();
@@ -256,7 +256,7 @@ fn json_lists_every_removed_entry() {
                 7,
             ),
             entry(
-                "write-owners.universe",
+                "write-owners.allowed-protocols",
                 "shop.core.store:*",
                 &["{ modules = [\"shop.core.store\"] }"],
                 8
@@ -497,6 +497,44 @@ fn every_function_but_the_module_body_is_a_scope_table() {
     assert_eq!(code, 1, "{stderr}");
 }
 
+/// Where no function table is taken, the forms with a module part that have no dotted spelling
+/// yet stay as written: in an effect boundary's `forbid-calls`, every function but the module
+/// body of a module (`shop.core:[!<]*`) or of the modules a glob names (`shop.*:[!<]*`) is
+/// forbidden, called by an imported name or through the module object, and a nested function a
+/// module does not define (`shop.core:sub.<locals>.gone`) is an entry that names nothing.
+#[test]
+fn a_forbidden_call_with_a_module_part_names_the_functions_of_its_modules() {
+    let p = shop("pattern_meaning_forbidden_calls");
+    p.write(
+        "shop/web/views.py",
+        "import shop.core\nfrom shop import top\nfrom shop.core import sub\n\n\n\
+         def direct():\n    return sub()\n\n\n\
+         def through_the_module():\n    return shop.core.sub()\n\n\n\
+         def of_the_package():\n    return top()\n",
+    );
+    let forbid = |targets: &str| {
+        format!(
+            "[lint]\nselect = [\"EFF201\"]\n\n[[effect-boundaries]]\nname = \"no-core\"\nscopes = [\"shop.web.views\"]\nforbid-calls = [\"{targets}\"]\n"
+        )
+    };
+    let lines = |targets: &str| -> Vec<u64> {
+        let (code, reports) = run(&p, &forbid(targets));
+        assert_eq!(code, 1, "{targets}");
+        reports.into_iter().map(|r| r.2).collect()
+    };
+    assert_eq!(lines("shop.core:[!<]*"), [7, 11]);
+    assert_eq!(lines("shop.*:[!<]*"), [7, 11, 15]);
+    let gone = "shop.core:sub.<locals>.gone";
+    let (code, stderr, _) = check_config(&p, &forbid(gone), "concise");
+    assert_eq!(code, 0, "{stderr}");
+    assert!(
+        stderr.contains(&format!(
+            "warning: `forbid-calls` entry `{gone}` of effect-boundaries `no-core` (from heki.toml:7; contract at heki.toml:4) names no function, method, or class in the analyzed files"
+        )),
+        "{stderr}"
+    );
+}
+
 /// The `exclude` entries of a table are entries of its list: a removed form there, in a table
 /// nested in `exclude` too, and in a class table, joins the same error, at the table's line.
 #[test]
@@ -505,7 +543,7 @@ fn a_removed_form_inside_a_table_fails_the_run_like_one_of_the_list() {
     // that class table.
     let p = shop("pattern_meaning_removed_in_exclude");
     let config = format!(
-        "{}\n[[write-owners]]\nname = \"w\"\ntargets = [\"shop.core.store.Order.status\"]\nunlisted-attributes = \"inventory\"\nuniverse = [{{ modules = [\"shop.*\"], exclude = [\"shop.core.store:Store\"] }}]\nallowed-writers = [{{ classes = \"shop.core.store:Store\", methods = \"save\" }}, {{ classes = {{ modules = [\"shop.*\"], exclude = [\"shop.core.store:Order\"] }}, methods = \"*\" }}]\n",
+        "{}\n[[write-owners]]\nname = \"w\"\ntargets = [\"shop.core.store.Order.status\"]\nallowed-protocols = [{{ modules = [\"shop.*\"], exclude = [\"shop.core.store:Store\"] }}]\nallowed-writers = [{{ classes = \"shop.core.store:Store\", methods = \"save\" }}, {{ classes = {{ modules = [\"shop.*\"], exclude = [\"shop.core.store:Order\"] }}, methods = \"*\" }}]\n",
         boundary(
             "{ modules = [\"shop.*\"], exclude = [\"shop.core:[!<]*\", { modules = [\"shop\"], exclude = [\"shop:top\"] }] }"
         )
@@ -515,7 +553,7 @@ fn a_removed_form_inside_a_table_fails_the_run_like_one_of_the_list() {
     let lines: Vec<&str> = stderr.lines().collect();
     for expected in [
         "error: heki.toml:6:1: 5 configuration entries are written in a form heki no longer reads",
-        "  = help: `module:name` is written `module.name` (4): heki.toml:6 `shop:top` -> `shop.top`, heki.toml:13 `shop.core.store:Store` -> `shop.core.store.Store`, heki.toml:14 `shop.core.store:Store` -> `shop.core.store.Store`, and 1 more",
+        "  = help: `module:name` is written `module.name` (4): heki.toml:6 `shop:top` -> `shop.top`, heki.toml:12 `shop.core.store:Store` -> `shop.core.store.Store`, heki.toml:13 `shop.core.store:Store` -> `shop.core.store.Store`, and 1 more",
         "  = help: `module:[!<]*` is written `{ modules = [\"module\"], exclude = [\"module.<module>\"] }` (1): heki.toml:6 `shop.core:[!<]*` -> `{ modules = [\"shop.core\"], exclude = [\"shop.core.<module>\"] }`",
     ] {
         assert!(lines.contains(&expected), "{expected}\n{stderr}");
@@ -525,7 +563,7 @@ fn a_removed_form_inside_a_table_fails_the_run_like_one_of_the_list() {
 /// The project the removed forms are rewritten on: `app` reads the working directory through
 /// `act` (functions, a class body, a method, a nested function, a private one), `pkg` sleeps
 /// in functions, methods, and module bodies at every depth, registers callbacks in two modules,
-/// and is imported by name and as modules.
+/// and is imported by name and as modules. `app.consumer` changes the dict `app.settings` shares.
 fn migration_project(name: &str) -> Project {
     let p = Project::new(name);
     p.write(
@@ -572,7 +610,15 @@ fn migration_project(name: &str) -> Project {
     )
     .write("client_mod.py", "import pkg.api\n")
     .write("client_name.py", "from pkg.api import VALUE\n")
-    .write("client_sub.py", "from pkg.api.impl import thing\n");
+    .write("client_sub.py", "from pkg.api.impl import thing\n")
+    .write(
+        "app/settings.py",
+        "_SETTINGS = {\"debug\": False}\n\n\ndef load_settings():\n    return _SETTINGS\n",
+    )
+    .write(
+        "app/consumer.py",
+        "from app import settings\n\n\ndef mutates_settings():\n    s = settings.load_settings()\n    s[\"debug\"] = True\n",
+    );
     p
 }
 
@@ -627,9 +673,14 @@ fn a_removed_form_is_written_as_what_selects_the_same_code() {
             "[lint]\nselect = [\"IMP201\"]\n\n[[import-boundaries]]\nname = \"i\"\nimporters = [\"client_*\"]\nforbidden-imports = [{forbidden}]\n"
         )
     };
-    let universe = |classes: &str| {
+    let callees = |allowed: &str| {
         format!(
-            "[lint]\nselect = [\"MUT201\"]\n\n[[write-owners]]\nname = \"w\"\ntargets = [\"app.model.impl.Thing.other\"]\nallowed-writers = [\"app.user\"]\nunlisted-attributes = \"report\"\nuniverse = [{classes}]\n"
+            "[lint]\nselect = [\"EFF201\"]\n\n[[effect-boundaries]]\nname = \"b\"\nscopes = [\"app.user\"]\nforbid-calls = [\"app.model.impl.act\"]\nallowed-callees = [{allowed}]\n"
+        )
+    };
+    let producers = |producers: &str| {
+        format!(
+            "[lint]\nselect = [\"MUT202\"]\n\n[[readonly-returns]]\nname = \"r\"\nproducers = [{producers}]\n"
         )
     };
     // (configuration, the removed entry, its `instead`, v0.28.0's reports, the reports of
@@ -808,7 +859,7 @@ fn a_removed_form_is_written_as_what_selects_the_same_code() {
             None,
             false,
         ),
-        // callers module:Class.*: the class body calls too, and `Cfg.*` names it now
+        // callers module:Class.*
         (
             owners("\"app.model.impl.act\"", "\"app.sub.mod:Cfg.*\""),
             "app.sub.mod:Cfg.*",
@@ -854,6 +905,180 @@ fn a_removed_form_is_written_as_what_selects_the_same_code() {
             None,
             true,
         ),
+        // callers glob module:*
+        (
+            owners("\"app.model.impl.act\"", "\"app.sub.m*:*\""),
+            "app.sub.m*:*",
+            &["{ modules = [\"app.sub.m*\"] }"],
+            &[
+                "app/sub/mod.py:3 <module>",
+                "app/sub/mod.py:7 Cfg",
+                "app/sub/mod.py:10 Cfg.method",
+                "app/sub/mod.py:15 below.<locals>.nested",
+                "app/user.py:28 calls_private",
+            ],
+            None,
+            false,
+        ),
+        // callers module:glob{,.*}
+        (
+            owners("\"app.model.impl.act\"", "\"app.sub.mod:_*{,.*}\""),
+            "app.sub.mod:_*{,.*}",
+            &["{ modules = [\"app.sub.mod\"], names = [\"_*\", \"_*.*\"] }"],
+            &["app/user.py:28 calls_private"],
+            None,
+            false,
+        ),
+        // callers class pattern glob
+        (
+            owners(
+                "\"app.model.impl.act\"",
+                "{ classes = \"app.sub.mod:Cf*\", methods = \"*\" }",
+            ),
+            "app.sub.mod:Cf*",
+            &["{ modules = [\"app.sub.mod\"], names = [\"Cf*\"] }"],
+            &["app/sub/mod.py:10 Cfg.method"],
+            None,
+            false,
+        ),
+        // callers class pattern module:*
+        (
+            owners(
+                "\"app.model.impl.act\"",
+                "{ classes = \"app.sub.mod:*\", methods = \"*\" }",
+            ),
+            "app.sub.mod:*",
+            &["{ modules = [\"app.sub.mod\"] }"],
+            &["app/sub/mod.py:10 Cfg.method"],
+            None,
+            false,
+        ),
+        // callees pkg.*:*
+        (
+            callees("\"app.sub.*:*\""),
+            "app.sub.*:*",
+            &["app.sub.*"],
+            &[
+                "app/user.py:20 calls_reexport_root",
+                "app/user.py:32 calls_definition",
+            ],
+            None,
+            true,
+        ),
+        // callees glob module:*
+        (
+            callees("\"app.su?:*\""),
+            "app.su?:*",
+            &["app.su?.*"],
+            &[
+                "app/user.py:20 calls_reexport_root",
+                "app/user.py:24 calls_below",
+                "app/user.py:28 calls_private",
+                "app/user.py:32 calls_definition",
+            ],
+            Some(&[
+                "app/user.py:20 calls_reexport_root",
+                "app/user.py:32 calls_definition",
+            ]),
+            true,
+        ),
+        // forbid-calls module:glob
+        (
+            calls("\"app.sub.mod:_*\""),
+            "app.sub.mod:_*",
+            &["app.sub.mod._*"],
+            &["app/user.py:28 calls_private"],
+            None,
+            true,
+        ),
+        // forbid-calls pkg.*:*
+        (
+            calls("\"app.sub.*:*\""),
+            "app.sub.*:*",
+            &["app.sub.*"],
+            &["app/user.py:24 calls_below", "app/user.py:28 calls_private"],
+            None,
+            true,
+        ),
+        // targets module:glob
+        (
+            owners("\"app.sub.mod:_*\"", "\"app.user\""),
+            "app.sub.mod:_*",
+            &[
+                "app.sub.mod._*",
+                "{ modules = [\"app.sub.mod\"], names = [\"_*\"] }",
+            ],
+            &["app/user.py:28 calls_private"],
+            None,
+            false,
+        ),
+        // targets pkg{,.*}:*
+        (
+            owners("\"app{,.*}:*\"", "\"app.user\""),
+            "app{,.*}:*",
+            &["app.*"],
+            &[],
+            None,
+            false,
+        ),
+        // targets pkg.*:*
+        (
+            owners("\"app.sub.*:*\"", "\"app.user\""),
+            "app.sub.*:*",
+            &["{ modules = [\"app.sub.?*\"] }"],
+            &["app/user.py:24 calls_below", "app/user.py:28 calls_private"],
+            None,
+            true,
+        ),
+        // imports pkg{,.*}:name
+        (
+            imports("\"pkg{,.*}:thing\""),
+            "pkg{,.*}:thing",
+            &["pkg.thing", "pkg.*.thing"],
+            &["client_sub.py:1 <module>"],
+            None,
+            true,
+        ),
+        // producers module:*
+        (
+            producers("\"app.settings:*\""),
+            "app.settings:*",
+            &["app.settings.?*"],
+            &["app/consumer.py:6 mutates_settings"],
+            None,
+            true,
+        ),
+        // producers pkg.*:*
+        (
+            producers("\"app.*:*\""),
+            "app.*:*",
+            &["app.?*.?*"],
+            &["app/consumer.py:6 mutates_settings"],
+            None,
+            false,
+        ),
+        // imports pkg.*:*
+        (
+            imports("\"pkg.*:*\""),
+            "pkg.*:*",
+            &["pkg.?*.?*"],
+            &["client_name.py:1 <module>", "client_sub.py:1 <module>"],
+            None,
+            true,
+        ),
+        // imports pkg{,.*}:*
+        (
+            imports("\"pkg{,.*}:*\""),
+            "pkg{,.*}:*",
+            &["pkg.?*"],
+            &["client_name.py:1 <module>", "client_sub.py:1 <module>"],
+            Some(&[
+                "client_mod.py:1 <module>",
+                "client_name.py:1 <module>",
+                "client_sub.py:1 <module>",
+            ]),
+            true,
+        ),
         // forbid-reads module:*
         (
             reads("\"app.sub.mod:*\""),
@@ -872,7 +1097,7 @@ fn a_removed_form_is_written_as_what_selects_the_same_code() {
             Some(&["client_name.py:1 <module>", "client_sub.py:1 <module>"]),
             true,
         ),
-        // imports pkg.*:name: the dotted glob names a module `thing` below `pkg` too
+        // imports pkg.*:name
         (
             imports("\"pkg.*:thing\""),
             "pkg.*:thing",
@@ -880,28 +1105,6 @@ fn a_removed_form_is_written_as_what_selects_the_same_code() {
             &["client_sub.py:1 <module>"],
             None,
             true,
-        ),
-        // universe module:*
-        (
-            universe("\"app.model.impl:*\""),
-            "app.model.impl:*",
-            &["{ modules = [\"app.model.impl\"] }"],
-            &["app/model/impl.py:9 Thing", "app/sub/mod.py:25 grow"],
-            None,
-            false,
-        ),
-        // universe pkg.*:*
-        (
-            universe("\"app.*:*\""),
-            "app.*:*",
-            &["{ modules = [\"app.?*\"] }"],
-            &[
-                "app/model/impl.py:9 Thing",
-                "app/sub/mod.py:7 Cfg",
-                "app/sub/mod.py:25 grow",
-            ],
-            None,
-            false,
         ),
     ];
     for (config, entry, instead, old, new, differs) in arms {
@@ -1079,41 +1282,6 @@ fn a_scope_table_naming_nothing_is_warned() {
             format!(
                 "warning: `scopes` entry `{table}` of effect-boundaries `no-env` (from heki.toml:6; contract at heki.toml:4) {why}"
             )
-        );
-    }
-}
-
-/// A call target with arguments keeps its module part, which names calls: a glob module part
-/// (`pkg.*:*(flag=True)`) the functions of the modules below `pkg`, and a literal one
-/// (`pkg:*(flag=True)`) a name the module binds, called through the module object.
-#[test]
-fn the_module_part_of_a_call_target_with_arguments_names_calls() {
-    for (target, init, app, called) in [
-        (
-            "pkg.*:*(flag=True)",
-            "",
-            "from pkg.impl import run\n\n\ndef go():\n    run(flag=True)\n",
-            "pkg.impl.run(flag=True)",
-        ),
-        (
-            "pkg:*(flag=True)",
-            "from .impl import run\n",
-            "import pkg\n\n\ndef go():\n    pkg.run(flag=True)\n",
-            "pkg.run(flag=True)",
-        ),
-    ] {
-        let p = Project::new("pattern_meaning_kept_calls");
-        p.write("pkg/__init__.py", init)
-            .write("pkg/impl.py", "def run(flag=False):\n    pass\n")
-            .write("app.py", app);
-        let config = format!(
-            "[[call-owners]]\nname = \"c\"\ntargets = [\"{target}\"]\nallowed-callers = [\"pkg.*\"]\n"
-        );
-        let (code, stderr, stdout) = check_config(&p, &config, "concise");
-        assert_eq!(code, 1, "{stderr}");
-        assert!(
-            stdout.starts_with(&format!("app.py:5:5: MUT204 [error, heuristic] `go` calls `{called}` outside the call owners of `c`\n")),
-            "{target}: {stdout}"
         );
     }
 }

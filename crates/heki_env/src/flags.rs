@@ -3,9 +3,6 @@
 //! take it from here, so they cannot differ, and a contract kind that needed another value would
 //! get its own constant here.
 
-/// `protocol-subclasses`: `allowed-protocols` also covers the subprotocols of what it matches.
-pub const PROTOCOL_SUBCLASSES: bool = true;
-
 /// `subclasses` of `call-owners`: a class target also names the subclasses.
 pub const SUBCLASSES: bool = true;
 

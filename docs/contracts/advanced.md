@@ -138,13 +138,13 @@ These three settings change what a contract reports more than their names sugges
   a name of a module's namespace in `write-owners` and `read-owners`), an
   invalid glob, a name with more than one colon or an empty module or qualified name, call
   targets whose globs are too many to match together (tens of thousands of complex ones), an
-  argument list heki cannot read, an invalid glob in `allowed-protocols`, an unknown group, a
+  invalid glob in `allowed-protocols`, an unknown group, a
   group in `relative-imports` or on the importing side of `import-boundaries`, a group or a
   `module:name` in `entry-packages`, an `ignored-imports` entry that is not an import pair or has an
   empty side in `import-boundaries`, or
   an unknown value of `forbid`,
-  `fresh-objects`, `unresolved`, `references`, `attribution`, `own-receiver`,
-  `unlisted-dict-keys`, `unlisted-attributes`, `type-checking`, or `reach`.
+  `fresh-objects`, `unresolved`, `references`, `attribution`, `own-receiver`, `type-checking`,
+  or `reach`.
 - With `unresolved = "report"`, a contract also reports the accesses it cannot tie to a class,
   each under its own rule (`MUT205` writes, `MUT206` reads, `MUT207` calls): an attribute or
   method named like a target, accessed on an object of unknown class (an unannotated parameter,
@@ -163,17 +163,15 @@ These three settings change what a contract reports more than their names sugges
 
 ## Selector tables
 
-The keys that list classes, `universe`, `allowed-protocols` and `forbid-cached-property-on`,
-take an inline table beside a class pattern:
+`allowed-protocols`, the key that lists classes, takes an inline table beside a class pattern:
 
 ```toml
 [[tool.heki.write-owners]]
 name = "parser-state"
 targets = ["pkg.parser.base.Parser._items"]
-unlisted-attributes = "report"
-universe = [
-  { modules = ["pkg.parser", "pkg.parser._*"], exclude = [{ names = ["*Host"] }] },
-  { subclasses-of = ["pkg.model.Base"], decorated-with = ["pkg.store.register"] },
+allowed-protocols = [
+  { modules = ["pkg.parser", "pkg.parser._*"], names = ["*Host"], exclude = ["pkg.parser.LegacyHost"] },
+  { subclasses-of = ["pkg.model.StoreHost"] },
 ]
 ```
 
@@ -195,10 +193,9 @@ table, and a table with `exclude` alone are configuration errors at the line of 
 [`unmatched-contract-entries`](governance.md#entries-that-match-nothing) names a table that
 selects no class.
 
-A key means the same for both forms: where its class patterns take in subclasses (`universe`,
-`forbid-cached-property-on`, and `allowed-protocols` unless `protocol-subclasses = false`), the
-classes a table selects take in theirs too, and `exclude` applies after, so excluding a class
-excludes its subclasses there.
+A key means the same for both forms: the class patterns of `allowed-protocols` take in
+subclasses, so the classes a table selects take in theirs too, and `exclude` applies after, so
+excluding a class excludes its subclasses there.
 
 | table key | Ruff | mypy |
 |---|---|---|
@@ -211,8 +208,7 @@ excludes its subclasses there.
 ## Function tables
 
 The lists of functions, `allowed-writers`, `allowed-readers`, `allowed-callers`, the
-`forbidden-*` lists, `exempt-methods`, `allowed-writers-marked-by`, the `invalidators` and
-`exempt-writers` of `invalidation`, and the `scopes` of `effect-boundaries`, take an inline table
+`forbidden-*` lists, the `invalidators` and `exempt-writers` of `invalidation`, and the `scopes` of `effect-boundaries`, take an inline table
 beside a function pattern:
 
 ```toml
@@ -382,8 +378,8 @@ it left out. An edit of the table's module, or of a module that starts or stops 
 table, reloads the contracts.
 
 A [function table](#function-tables) of a list of functions (`allowed-writers`,
-`allowed-readers`, `allowed-callers`, the `forbidden-*` lists, `exempt-methods`,
-`allowed-writers-marked-by`, and the `invalidators` and `exempt-writers` of `invalidation`)
+`allowed-readers`, `allowed-callers`, the `forbidden-*` lists, and the `invalidators` and
+`exempt-writers` of `invalidation`)
 reads a source the same way. `methods = { field = "NAME" }` names a method in each row, of the classes `classes`
 names: a row's field (`classes = { field = "owner" }`, read as a class pattern is, its
 subclasses included) or a class entry (`classes = "pkg.store.Store"`):
@@ -396,8 +392,7 @@ fields = ["key", "effect"]
 [[tool.heki.write-owners]]
 name = "store"
 targets = ["pkg.store.Store.nodes"]
-allowed-writers = ["pkg.store.Store.append"]
-allowed-writers-marked-by = [
+allowed-writers = [
   { source = "effects", classes = "pkg.store.Store", methods = { field = "key" } },
 ]
 ```
@@ -415,8 +410,7 @@ configuration.
 A configuration with many tables of one kind repeats the same values in each. A defaults table
 per kind, named `<kind>-defaults` (`[tool.heki.call-owners-defaults]`,
 `[tool.heki.effect-boundaries-defaults]`, and one for each of `write-owners`, `read-owners`,
-`call-owners`, `effect-boundaries`, `readonly-returns`, `invalidation`, `import-boundaries`, and
-`path-boundaries`),
+`call-owners`, `effect-boundaries`, `readonly-returns`, `invalidation`, and `import-boundaries`),
 sets the keys that every table of its kind takes when it does not set them:
 
 ```toml

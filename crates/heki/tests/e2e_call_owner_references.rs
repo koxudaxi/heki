@@ -385,6 +385,53 @@ fn references_handing_a_target_on_count_as_calls_only_with_the_key() {
     );
 }
 
+/// A `functools.partial` object the function makes and calls, and one it returns uncalled.
+const PARTIAL_CALLED: &str = r#"import functools
+
+from pkg.core import decide
+
+
+def called_where_made() -> int:
+    make = functools.partial(decide)
+    return make()
+
+
+def returned() -> object:
+    return functools.partial(decide)
+"#;
+
+/// Calling a `functools.partial` object calls the callable it holds where the object is called:
+/// the `partial(...)` call making an object the function calls hands nothing on, while one
+/// making an object the function returns does.
+#[test]
+fn a_partial_object_called_where_it_is_made_is_no_reference() {
+    let p = Project::new("references_partial_called");
+    p.write(
+        "pyproject.toml",
+        "[project]\nname = \"t\"\n\n[tool.heki.lint]\nselect = [\"MUT204\"]\n\n[[tool.heki.call-owners]]\nname = \"home\"\ntargets = [\"pkg.core.decide\"]\nallowed-callers = [\"pkg.core.*\"]\nreferences = \"calls\"\n",
+    )
+    .write("pkg/__init__.py", "")
+    .write("pkg/core.py", CORE)
+    .write("pkg/site.py", PARTIAL_CALLED);
+    assert_eq!(
+        reports(&p),
+        [
+            (
+                8,
+                12,
+                "`called_where_made` calls `pkg.core.decide` outside the call owners of `home`"
+                    .to_owned()
+            ),
+            (
+                12,
+                30,
+                "`returned` hands on `pkg.core.decide` outside the call owners of `home`"
+                    .to_owned()
+            ),
+        ]
+    );
+}
+
 const BASES: &str = r#"from dataclasses import dataclass
 
 import pkg.core as core

@@ -21,8 +21,7 @@ extend-select = [\"MUT101\", \"MUT111\", \"MUT201\", \"MUT203\", \"MUT204\"]
 [[tool.heki.write-owners]]
 name = \"config-writes\"
 targets = [\"pkg.config.Config.debug\", \"pkg.config.Config.gone\"]
-allowed-writers = [\"pkg.setup.load\", \"pkg.setup.main\", \"pkg.setup.audit\"]
-exempt-methods = [\"reset\"]
+allowed-writers = [\"pkg.setup.load\", \"pkg.setup.main\", \"pkg.setup.audit\", { methods = \"reset\" }]
 unused-allowances = \"warning\"
 ";
 

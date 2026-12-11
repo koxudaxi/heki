@@ -191,7 +191,7 @@ fn a_module_names_its_own_code_without_its_submodules() {
         callers("\"pkg.decide\"", "allowed-callers = [\"nowhere\"]"),
         everyone
     );
-    // `forbidden-callers`, and an `exempt-methods` entry that is a pattern by its colon alone.
+    // `forbidden-callers`, and the allowed callers with the module function added.
     assert_eq!(
         callers(
             "\"pkg.decide\"",
@@ -207,7 +207,7 @@ fn a_module_names_its_own_code_without_its_submodules() {
     assert_eq!(
         callers(
             "\"pkg.decide\"",
-            &format!("{others}\nexempt-methods = [\"pkg.root_user\"]")
+            &others.replace("]", ", \"pkg.root_user\"]")
         ),
         vec![]
     );

@@ -319,9 +319,8 @@ select = ["MUT201", "MUT205"]
 
 [[tool.heki.write-owners]]
 name = "cache"
-targets = ["pkg.model.Node._cache"]
+targets = ["pkg.model.Node._cache", "pkg.model.Node._mark"]
 allowed-writers = ["pkg.store"]
-unlisted-dict-keys = "report"
 unresolved = "report"
 "#;
 
@@ -443,7 +442,7 @@ fn a_dict_alias_a_nested_function_captures_keeps_its_object() {
     );
     assert!(
         message_at(&diags, u, 13).contains(
-            "writes `pkg.model.Node._mark` (as a `__dict__` item), a `__dict__` key no target names"
+            "writes `pkg.model.Node._mark` (as a `__dict__` item) outside the write owners"
         ),
         "{diags:#?}"
     );

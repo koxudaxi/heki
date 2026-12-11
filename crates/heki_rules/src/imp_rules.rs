@@ -1970,10 +1970,7 @@ impl<'r, 'g> Run<'r, '_, 'g> {
         let entries: Vec<ContractEntry> = (entry.into_iter())
             .map(|(list, position)| ContractEntry::new(c, list, position))
             .collect();
-        let help = match (help, cut) {
-            (Some(note), Some(cut)) => Some(format!("{note}; {cut}")),
-            (note, cut) => note.or(cut),
-        };
+        let help = crate::message_then_help(help.as_deref(), cut);
         let (span, qualname) = (site.span, site.qualname.as_str());
         let cx = self.cx;
         if let Some(d) = cx.emit(

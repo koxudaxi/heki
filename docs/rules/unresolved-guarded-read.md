@@ -27,7 +27,7 @@ function that a nested scope rebinds (`nonlocal`). `obj.children`, a local alias
 `getattr(obj, "children")` and `hasattr(obj, "children")` with a constant name, and `obj.__dict__["children"]` (also
 `vars(obj)["children"]`) count, as for `MUT203`.
 
-The rules of `MUT203` for what is allowed apply: allowed readers, exempt methods, functions that
+The rules of `MUT203` for what is allowed apply: allowed readers, functions that
 only run inside allowed readers, `forbidden-readers` (the reading function must be one), and
 `allowed-protocols`, also for an object heki cannot tie to a class that is typed with a named
 protocol declaring the attribute: a class object typed `type[P]` (a parameter, a local, or an
@@ -121,5 +121,5 @@ No automatic fix.
 ## Options
 - `[[tool.heki.read-owners]]`:
   - `unresolved`: `"ignore"` (default), `"report"`, or `"unique"`.
-  - `targets`, `allowed-readers`, `forbidden-readers`, `exempt-methods`, `attribution`,
+  - `targets`, `allowed-readers`, `forbidden-readers`, `attribution`,
     `message`: as for `MUT203`.

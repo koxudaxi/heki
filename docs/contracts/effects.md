@@ -1,8 +1,7 @@
-# Effect and path boundaries
+# Effect boundaries
 
 `effect-boundaries` lists the I/O, writes, reads, and calls the code its `scopes` name must not
-reach, and `path-boundaries` the files below a directory that code must not read, copy, or list.
-[Contracts](index.md) lists every kind and the keys they share.
+reach. [Contracts](index.md) lists every kind and the keys they share.
 
 ## `effect-boundaries`
 
@@ -41,7 +40,7 @@ forbid = ["reads-environment", "import-probes"]
 | `lambda-parameters` | `[]` | The classes of the parameters of the lambdas the passed-to tables of `scopes` select, by position: a class or protocol as their module names it or by its full dotted name, or a pattern of the classes of a module (`pkg.state.*`). `_` or `""` leaves a position as it is. The types belong to the lambdas, not to the boundary: every contract kind reads them ([below](#types-of-the-lambdas-parameters)). A defaults table gives it only to the boundaries with a passed-to table in `scopes`. |
 | `forbid-writes` | `[]` | `Class.attr` entries (and `Class[*]` items) whose writes the scope functions must not reach: a reached write of one that `allow-writes` does not name is reported, once per written `Class.attr`. `Class.attr["key"]` names one entry, `Class[*]` / `Class["key"]` the items of a container class, and `pkg.api.HANDLERS` a name of a module's namespace, as in `write-owners`. An attribute pattern (`Class.*`) does not name the items. |
 | `forbid-reads` | `[]` | `Class.attr` entries whose reads the scope functions must not reach: a reached read of one that `allow-reads` does not name is reported, once per read `Class.attr` or name. Reads as `read-owners` sees them, also inside property getters. A container entry or items target is a configuration error. An entry can also name an attribute of a module outside the project by its full name (`sys.platform`, `os.environ`, below), or a name of a project module ([below](#names-of-a-project-module-in-read-entries)). |
-| `forbid-calls` | `[]` | Functions, methods, or classes the scope functions must not call, matched as the `targets` of `call-owners` without an argument list (an entry with one is a configuration error: heki matches no argument values). An entry can also name a function or class outside the project by its full name (`os.getenv`, `platform.*`, below). |
+| `forbid-calls` | `[]` | Functions, methods, or classes the scope functions must not call, matched as the `targets` of `call-owners`. An entry can also name a function or class outside the project by its full name (`os.getenv`, `platform.*`, below). |
 | `allow-writes` | `[]` | `Class.attr` writes (and `Class[*]` items) the boundary allows of those `forbid-writes` names. Needs `forbid-writes`. |
 | `allow-reads` | `[]` | `Class.attr` reads, names of a project module, or attributes of a module outside the project, the boundary allows of those `forbid-reads` names. Needs `forbid-reads`. |
 | `allowed-callees` | `[]` | Functions, classes, modules, or ecosystem symbols whose effects are allowed: paths through them are not followed, and calls of them are no `forbid-calls` violation. |
@@ -419,7 +418,8 @@ row of a table of calls to its own rule, check its argument values in a test tha
 with `ast`. A passed-to table takes `passed-to` and `parameter` only, each a string. One whose
 `passed-to` names no class or function of the project, or whose `parameter` the callable does not
 have (the warning names the parameters it has), matches nothing ([Entries that match
-nothing](governance.md#entries-that-match-nothing)). A scope string naming lambdas
+nothing](governance.md#entries-that-match-nothing)). So does one whose calls pass no function or
+lambda heki can tie there: the warning says how many values passed there it cannot tie. A scope string naming lambdas
 (`"pkg.gates:<lambda>"`, `"pkg.gates:GATES:<lambda>"`) or what a call passes
 (`"pkg.passes:PassSpec(when)"`, with `<lambda>` or an argument filter) is a configuration error:
 lambdas are named through the call they are passed to.
@@ -479,30 +479,7 @@ of the class, or a metaclass), which may return another class. A subscript of an
 
 ## `path-boundaries`
 
-```toml
-[[tool.heki.path-boundaries]]
-name = "expected-outputs"
-roots = ["tests/data/expected"]
-scopes = ["tests.*"]
-exempt-scopes = ["tests.conftest.*"]
-forbid = ["read", "copy", "list"]
-sanitizers = ["tests.conftest.stored_expected"]
-```
-
-Which files and directories below `roots` the functions of `scopes` must not read, copy, or list,
-checked by [`EFF202`](../rules/path-boundary-violation.md) (experimental: the table's keys and what
-it counts can still change). A call is reported when heki builds its path from a constant path at
-or below a root: `__file__`, module constants (also imported ones), locals, `/`, `joinpath`,
-`os.path.join`, `.parent`, a loop over a tuple or list display.
-
-| Key | Default | Meaning |
-| --- | ------- | ------- |
-| `roots` | `[]` | directories relative to the project root, with `/` between their names |
-| `scopes` | `[]` | the functions checked (dotted patterns, as for `effect-boundaries`) |
-| `exempt-scopes` | `[]` | the functions of `scopes` that are not checked |
-| `forbid` | `[]` | the operations reported: `read`, `copy`, `list` |
-| `sanitizers` | `[]` | project functions whose result may be read or copied, though it names a file below a root. Listing it is reported |
-| `unresolved` | `"ignore"` | `"report"`: also report a call on a path heki cannot place (a parameter, another call's result, a path relative to the working directory) |
-| `message` | none | the help of every report |
-| `fail` | `true` | as for the other contracts ([below](index.md#failing-on-a-contract)) |
-| `baseline` | `"allow"` | as for the other contracts ([below](governance.md#keeping-a-contract-out-of-the-baseline)) |
+The `path-boundaries` contract and its rule `EFF202` were removed. A configuration with a
+`path-boundaries` table is an error (exit code 2). A fixture that is the only code reading the
+files below a directory, and a [project test](project-checks.md) over the code of the tests, keep
+the tests off them.
