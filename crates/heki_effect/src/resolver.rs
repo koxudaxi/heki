@@ -7669,8 +7669,8 @@ impl ProjectDecls {
     }
 
     /// What a base that is no pydantic model gives a model's configuration: the key from the
-    /// first class along the base's MRO that binds `model_config`, whatever the bases of that
-    /// class bind. A library class ahead of it may bind it to anything.
+    /// first class along the base's MRO whose body binds `model_config`, whatever the bases of
+    /// that class bind. A library class ahead of it may bind it to anything.
     fn plain_base_setting<'a>(
         &'a self,
         base: &str,
@@ -7684,7 +7684,13 @@ impl ProjectDecls {
                 }
                 return Visit::Stop(MergedSetting::Open);
             };
-            if !decl.members.contains("model_config") {
+            // Only a binding of the class's own namespace (`ClassDecl::body_attrs`): neither an
+            // annotation without a value nor a store on `self` gives the class the attribute.
+            if decl
+                .body_attrs
+                .binary_search_by(|a| (**a).cmp("model_config"))
+                .is_err()
+            {
                 continue;
             }
             return match pick(decl) {
