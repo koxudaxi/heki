@@ -255,8 +255,8 @@ functions that may change the target without the call.
   functions and lambdas nested in them. It does not name the modules below it.
 - `shop.*` names `shop` itself and every module below it, at any depth, with all their code.
 - `Store.*` names every method and attribute of `Store`. In a list of functions such as
-  `allowed-writers`, the class name alone (`shop.core.store.Store`) names only the class body,
-  not its methods. In `scopes` it names the methods too.
+  `allowed-writers`, and in `scopes`, the class name alone (`shop.core.store.Store`) names the
+  class body, its methods, and the functions nested in them.
 - The names of `import-boundaries` are module names and module patterns (`shop.web.*`), never a
   class.
 - A name may be a glob with `*`, `?`, `[...]`, or `{a,b}`. A project name that matches nothing in
@@ -285,7 +285,8 @@ that code must not reach or import. A list that several contracts share goes int
 
 Every report of a contract fails `heki check` (and `--watch`): exit code 1, whatever the
 report's tier and severity. `fail = false` keeps a contract advisory: its reports are warnings,
-and fail the run only as `fail-on` says. Every kind of contract has the key.
+and fail the run only as the lint settings say (`fail-on`, and `fail` naming the rule). Every
+kind of contract has the key.
 
 ```toml
 [[tool.heki.write-owners]]

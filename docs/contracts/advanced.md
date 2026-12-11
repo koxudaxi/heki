@@ -13,7 +13,7 @@ gives every key with its default and the cases it covers.
 | `own-receiver` | owners | `"report"` | `"allow"` allows an access through the method's own `self`, `cls`, or `super()` ([How contracts report](ownership.md#how-contracts-report)). |
 | `allowed-protocols` | owners | `[]` | Project protocols. An access through a value annotated with one of them is allowed ([How contracts report](ownership.md#how-contracts-report)). |
 | `guarded-by` | `write-owners`, `read-owners` | none | The thread lock every access of the targets holds, named as the attribute or module global that holds it (`"pkg.cache.Cache._lock"`). An access that holds it is allowed ([Locks](ownership.md#locks)). |
-| `fresh-objects` | `write-owners`, `effect-boundaries` | `"allow"` | `"report"` also counts a write to an object under construction, such as `self` in `__init__` or an object the same call chain created and nothing holds yet ([`write-owners`](ownership.md#write-owners)). |
+| `fresh-objects` | `write-owners`, `effect-boundaries` | `"allow"` | `"report"` also counts a write that constructs the object it writes, one the same call chain created and nothing holds yet. A class's own initialization (`__init__` through `self`) stays allowed ([`write-owners`](ownership.md#write-owners)). |
 | `references` | `call-owners`, `effect-boundaries` | `"ignore"` | `"calls"` counts a reference that hands a target on to be called later (`[decide]`, `return decide`, `partial(decide)`) as a call of it. `"calls-and-bases"` also counts a class statement naming a class target as a base, and `"reads"` every other use of a target's value ([`call-owners`](ownership.md#call-owners)). |
 | `subclasses` | `call-owners` | `true` | `false` makes a class target mean the class itself, not its subclasses ([`call-owners`](ownership.md#call-owners)). |
 | `targets-call-each-other` | `call-owners` | `"allow"` | `"report"` judges each target as the only target of its own contract, so the targets may not call each other ([`call-owners`](ownership.md#call-owners)). |
@@ -72,7 +72,7 @@ These three settings change what a contract reports more than their names sugges
   scopes, and its body), not its submodules. In a list of code (`allowed-writers`,
   `forbidden-callers`, ...) the name of a function names the scopes nested in it too
   (`outer.<locals>.inner`, a class defined in it, their methods), and the name of a class names
-  its body, not its methods. In `scopes`, a class covers its methods too.
+  its body, its methods, and the scopes nested in them, as in `scopes`.
 - An alternative may be empty, as in a shell's brace expansion: `{a,}` is `a` or nothing. It
   works wherever a configured text is a glob, module patterns, `exclude`, and `per-file-ignores`
   included.
@@ -110,7 +110,10 @@ These three settings change what a contract reports more than their names sugges
   module pass, functions and lambdas alike, with no argument filter, and `m:<lambda>` has no new
   form. A call through a receiver (`m:registry.register(on)`) is written with the callable where it
   is defined: the method in its class (`pkg.Registry.register`) for an instance, the function in
-  its module for a module, each with no argument filter.
+  its module for a module, each with no argument filter. A scope that held only some of the calls
+  (the lambdas, the calls of its own module, or the calls whose other arguments match a filter)
+  has no equivalent table: a project test that reads the calls with `ast` can check their
+  arguments.
 - A name the project reads two ways is a configuration error that shows both readings: the
   package `pkg` binds `api` to an object (a class it defines, an assignment, an import of
   another name) and `pkg.api` is also a module, so `pkg.api` names both. Name the definition by
@@ -231,10 +234,12 @@ allowed-writers = [
 - `exclude`: function patterns or tables whose functions the table leaves out.
 
 The keys of one table must all hold (AND), the entries of a list add up (OR), and `exclude`
-removes from its own table only. In `scopes`, `exclude`, and `allow-calls` a table also selects the code
-nested in what it selects, and its `exclude` entries name code as a scope does: `exclude = ["pkg.settings"]` takes
-out the body and the functions of `pkg.settings`, also those added later
-([Leaving part of a scope out](effects.md#leaving-part-of-a-scope-out)). A group may hold function tables, and `@name` stands for a
+removes from its own table only. In `scopes`, `exclude`, and the lists of code a table also
+selects the code nested in what it selects, and its `exclude` entries name code as a scope does:
+`exclude = ["pkg.settings"]` takes out the body and the functions of `pkg.settings`, also those
+added later ([Leaving part of a scope out](effects.md#leaving-part-of-a-scope-out)), and
+`exclude = ["pkg.store.Store"]` the class body and its methods. In `invalidators` and the
+`targets` of `call-owners` a table selects the functions it matches and no others. A group may hold function tables, and `@name` stands for a
 group's entries inside `modules` and `exclude`. `decorated-with` is a configuration error in a
 function table for now. An unknown key, a key a
 function table does not take, an empty table, `exclude` alone, and a bad `classes` or `methods`

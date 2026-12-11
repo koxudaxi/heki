@@ -223,7 +223,7 @@ No automatic fix.
     `allowed-readers` then names the functions that may read without it
     ([configuration](../contracts/ownership.md#reads-under-a-lock)).
   - `message`: the help of every report of the contract.
-  - `fail`: `true` makes every report of the contract fail `heki check` (exit code 1), whatever its tier and severity (default `false`).
+  - `fail`: `true` (default) makes every report of the contract fail `heki check` (exit code 1), whatever its tier and severity, and `false` leaves them to the lint settings (`fail-on`, and `fail` naming the rule).
   - `unresolved`: `"ignore"` (default) or `"report"`: also report the reads the contract cannot
     tie to a class, under `MUT206`. A function some code hands
     on as a value (a display, a class attribute, an argument, a return: `HANDLERS = [helper]`,

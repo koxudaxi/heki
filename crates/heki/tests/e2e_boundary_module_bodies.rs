@@ -1,7 +1,8 @@
 //! Effect boundaries on module bodies, end to end through the real binary: a scope naming a
 //! module (`pkg.gen`, `pkg.*`) or its body (`pkg.gen.<module>`) checks the body, as a scope
-//! function is checked, with what the bodies of its classes take from outside the project. A
-//! scope naming another module or a function leaves the body out.
+//! function is checked. The code of a class statement the body runs is the class's, checked
+//! where a scope names the class or its module. A scope naming another module or a function
+//! leaves the body out.
 
 mod common;
 
@@ -156,9 +157,9 @@ fn a_scope_naming_the_module_checks_its_body_with_its_functions() {
 }
 
 #[test]
-fn the_bodies_of_its_classes_read_with_the_module_body() {
+fn the_bodies_of_its_classes_are_the_classes() {
     // A class body runs where its `class` statement runs, at import; a method runs only when it
-    // is called.
+    // is called. The code of the class statement is the class's, a nested class's its own.
     let settings = r#"import os
 import sys
 
@@ -172,13 +173,18 @@ class Settings:
     def later(self) -> str | None:
         return os.getenv("LATER")
 "#;
-    let found = reports(
-        "boundary_module_body_classes",
-        "[\"pkg.settings.<module>\"]",
-        ENVIRONMENT,
-        &[("pkg/settings.py", settings)],
-    );
-    assert_eq!(lines(&found), [(6, "<module>", 2)]);
+    let found = |i: usize, scopes: &str| {
+        let name = format!("boundary_module_body_classes_{i}");
+        reports(&name, scopes, ENVIRONMENT, &[("pkg/settings.py", settings)])
+    };
+    assert_eq!(lines(&found(0, "[\"pkg.settings.<module>\"]")), []);
+    let classes = [
+        (6, "Settings", 1),
+        (9, "Settings.Inner", 1),
+        (12, "Settings.later", 1),
+    ];
+    assert_eq!(lines(&found(1, "[\"pkg.settings\"]")), classes);
+    assert_eq!(lines(&found(2, "[\"pkg.settings.Settings\"]")), classes);
 }
 
 #[test]

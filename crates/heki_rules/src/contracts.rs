@@ -12,8 +12,9 @@ use crate::inspect::ContractRole;
 use crate::mut_rules::{
     Allowance, AllowanceKeys, ContractClasses, ContractTarget, EXTERNAL, FunctionMatcher,
     FunctionMatchers, MemberPattern, Overrides, ReadOnlyProducers, References, UnresolvedMode,
-    call_owner_targets, named_part, namespace_form, overrides_in, parse_read_targets,
-    parse_targets, patterns, places, project_classes, split_item, summary_call_target,
+    call_owner_targets, entry_matchers, named_part, namespace_form, overrides_in,
+    parse_read_targets, parse_targets, patterns, places, project_classes, split_item,
+    summary_call_target,
 };
 use crate::{
     CheckContext, DottedPattern, RuleConfigError, RuleSelection, last_name, split_last_dot,
@@ -53,8 +54,8 @@ impl InvalidationNames {
     }
 
     /// Whether `exempt-writers` names the function as written (`fqn`, and `qualname` for a
-    /// project function), as a list of code names it: by a function or module holding it too
-    /// ([`FunctionMatcher::names_code`]).
+    /// project function), as a list of code names it: by a function, class, or module holding it
+    /// too ([`FunctionMatcher::names_code`]).
     pub(crate) fn names_exempt_writer(&self, fqn: &str, qualname: &str) -> bool {
         let Some(module) =
             crate::module_of(fqn, qualname).filter(|_| !self.exempt_writers.is_empty())
@@ -370,7 +371,12 @@ impl ConfigContracts {
             let overrides = Overrides::ByBases;
             invalidations.push(InvalidationNames {
                 targets,
-                invalidators: places(&rule.invalidators, "invalidation.invalidators", overrides)?,
+                invalidators: entry_matchers(
+                    &rule.invalidators,
+                    "invalidation.invalidators",
+                    overrides,
+                    false,
+                )?,
                 exempt_writers: places(
                     &rule.exempt_writers,
                     "invalidation.exempt-writers",

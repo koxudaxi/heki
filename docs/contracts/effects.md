@@ -35,7 +35,7 @@ forbid = ["reads-environment", "import-probes"]
 | Key | Default | Meaning |
 | --- | ------- | ------- |
 | `name` | `""` | The boundary's name in reports. |
-| `scopes` | `[]` | Modules, classes, or functions whose functions must stay inside the boundary. Nested functions are included, and so is the body of a module a pattern names (`pkg.gen`, `pkg.*`, below). A [function table](advanced.md#function-tables) selects code by its keys and leaves out what its `exclude` names (`{ modules = ["shop.*"], exclude = ["shop.settings"] }`, [Leaving part of a scope out](#leaving-part-of-a-scope-out)). A passed-to table names the functions and lambdas the calls of a callable pass to one of its parameters (`{ passed-to = "pkg.passes.PassSpec", parameter = "when" }`, [Functions and lambdas a call passes](#functions-and-lambdas-a-call-passes)). |
+| `scopes` | `[]` | Modules, classes, or functions whose functions must stay inside the boundary. Nested functions are included, and so are the body of a class a pattern names and the body of a module a pattern names (`pkg.gen`, `pkg.*`, below). A [function table](advanced.md#function-tables) selects code by its keys and leaves out what its `exclude` names (`{ modules = ["shop.*"], exclude = ["shop.settings"] }`, [Leaving part of a scope out](#leaving-part-of-a-scope-out)). A passed-to table names the functions and lambdas the calls of a callable pass to one of its parameters (`{ passed-to = "pkg.passes.PassSpec", parameter = "when" }`, [Functions and lambdas a call passes](#functions-and-lambdas-a-call-passes)). |
 | `exclude` | `[]` | Patterns or [function tables](advanced.md#function-tables) whose code every entry of `scopes` leaves out, with the code nested in it, as the `exclude` of a table does (`exclude = ["shop.settings"]`, [Leaving part of a scope out](#leaving-part-of-a-scope-out)). |
 | `forbid` | `[]` | What the scope functions must not reach (tokens below). |
 | `forbid-writes` | `[]` | `Class.attr` entries (and `Class[*]` items) whose writes the scope functions must not reach: a reached write of one that `allow-writes` does not name is reported, once per written `Class.attr`. `Class.attr["key"]` names one entry, `Class[*]` / `Class["key"]` the items of a container class, and `pkg.api.HANDLERS` a name of a module's namespace, as in `write-owners`. An attribute pattern (`Class.*`) does not name the items. |
@@ -198,13 +198,17 @@ allow-calls = ["app.proc.run_child"]
 
 - Each scope function is checked through any number of calls.
 - A module body, what runs when the module is imported, is checked where a scope names the
-  module: `pkg.gen` (the functions and the body of `pkg.gen`, not its submodules), `pkg.*` (of
-  `pkg` and every module under it), or the body alone, `pkg.gen.<module>`. The body is checked as a scope function is (its
-  module-level reads, calls, import probes, and writes), and the bodies of its classes, which
-  run with it, count for what they take from outside the project (environment reads and
-  writes, import probes, and the external `forbid-calls` and `forbid-reads`) and for their reads
-  of the project's globals that `forbid-reads` names, not for their other effects.
+  module: `pkg.gen` (the functions, the classes, and the body of `pkg.gen`, not its submodules),
+  `pkg.*` (of `pkg` and every module under it), or the body alone, `pkg.gen.<module>`. The body
+  is checked as a scope function is (its module-level reads, calls, import probes, and writes).
   Reports name it `<module>`.
+- The code of a `class` statement the module body runs (its bases, keywords, and body, not its
+  decorators) is the class's, not the module body's. It is checked as a scope function is
+  where a scope names the class or its module, and reports name the class (`Legacy`, or
+  `Legacy.Inner` for a class nested in it), also for a body too large for heki to model. An
+  `exclude` entry naming the class takes it out with its methods. A class a function makes is
+  the code of that function. A class and a function of one name (one in each branch of an `if`)
+  are both checked where a scope names that name.
 - A violation inside another scope function is reported there only, once.
 - One report per scope function and forbidden kind (or target) stands for every distinct site of
   it that the function reaches.
@@ -337,15 +341,24 @@ function of the scope, which reports its own read, so it is not reported again. 
 ### Functions and lambdas a call passes
 
 A passed-to table in `scopes`, `{ passed-to = "pkg.passes.PassSpec", parameter = "when" }`, names
-every function and lambda the calls of the class or function `passed-to` pass to its parameter
-`parameter`, by keyword or at the position the callable's signature gives it, in every module of
-the project and wherever in the module the call is (in a display, a module constant, a loop, a
-function). `passed-to` names the callable where it is defined, by its full dotted name, and a name
-a module re-exports (`pkg.PassSpec` when `pkg/__init__.py` imports it) names the same callable.
-The calls may name it as their module imports it (`PassSpec`, `specs.PassSpec`). A lambda bound to
-a local first counts when the call passes that local. The boundary judges the selected functions
-and lambdas as it judges a scope function, and the other arguments of the call (`run` below) are
-not in the scope:
+every function and lambda the calls of the class, function, or method `passed-to` pass to its
+parameter `parameter`, by keyword or at the position the callable's signature gives it, in every
+module of the project and wherever in the module the call is (in a display, a module constant, a
+loop, a function). `passed-to` names the callable where it is defined, by its full dotted name, and
+a name a module re-exports (`pkg.PassSpec` when `pkg/__init__.py` imports it) names the same
+callable. The calls may name it as their module imports it (`PassSpec`, `specs.PassSpec`). A method
+is named through its class (`pkg.events.Registry.register`): its calls are the calls of a method of
+that name on the class, a project subclass, or an instance of one, as heki types the receiver
+(`registry.register("done", on=save)`, `self.register(...)` in a subclass). An argument counts
+for the parameter every method the call may run on such a receiver binds it to, past the
+receiver, when the method `passed-to` names has that parameter. A receiver typed as a base of the
+class may be another class's instance, so its calls are not selected, and a call heki does not
+resolve (more overrides of the method than it follows) passes nothing. The parameters of a lambda
+passed to a method take their classes from a `lambda-parameters` table naming the method and the
+parameter, not from the method's annotation ([below](#types-of-the-lambdas-parameters)). A
+lambda bound to a local first counts when the call passes that local. The boundary
+judges the selected functions and lambdas as it judges a scope function, and the other arguments
+of the call (`run` below) are not in the scope:
 
 ```toml
 [[tool.heki.effect-boundaries]]
@@ -415,10 +428,12 @@ PASSES = (
 The table selects every call of the callable: it has no filter on the other arguments. To hold one
 row of a table of calls to its own rule, check its argument values in a test that reads the calls
 with `ast`. A passed-to table takes `passed-to` and `parameter` only, each a string. One whose
-`passed-to` names no class or function of the project, or whose `parameter` the callable does not
-have (the warning names the parameters it has), matches nothing ([Entries that match
+`passed-to` names no class, function, or method of the project, or whose `parameter` the callable
+does not have (the warning names the parameters it has), matches nothing ([Entries that match
 nothing](governance.md#entries-that-match-nothing)). So does one whose calls pass no function or
-lambda heki can tie there: the warning says how many values passed there it cannot tie. A scope string naming lambdas
+lambda heki can tie there: the warning says how many values passed there it cannot tie. A method
+named through a module-level instance (`pkg.events.registry.register`) matches nothing either: the
+warning names it through its class. A scope string naming lambdas
 (`"pkg.gates:<lambda>"`, `"pkg.gates:GATES:<lambda>"`) or what a call passes
 (`"pkg.passes:PassSpec(when)"`, with `<lambda>` or an argument filter) is a configuration error:
 lambdas are named through the call they are passed to.
@@ -436,8 +451,10 @@ naming the callable and the parameter types the parameters instead.
 A `[[tool.heki.lambda-parameters]]` table gives the classes of the parameters of the lambdas the
 calls of a callable, in any module, pass to one of its parameters, by position, for an annotation
 that gives them none, such as the type variables of a generic class (`Callable[[P, S], bool]` in a
-`PassSpec(Generic[P, S])`). `passed-to` and `parameter` name the callable and its parameter as a
-passed-to table of `scopes` names them, and `classes` lists the classes. Each entry of `classes`
+`PassSpec(Generic[P, S])`), and for the lambdas passed to a method, which only a table types.
+`passed-to` and `parameter` name the callable and its parameter as a passed-to table of `scopes`
+names them (a method through its class, `pkg.events.Registry.register`), and `classes` lists the
+classes. Each entry of `classes`
 is a class or protocol, as the lambdas' module names it or by its full dotted name, or
 `MODULE.GLOB`, every class the module `MODULE` declares whose name the glob matches
 (`pkg.state.*`, `pkg.state.*State`). `_` or `""` leaves its position as it is. A parameter is

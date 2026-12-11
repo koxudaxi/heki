@@ -777,7 +777,8 @@ fn diagnostics(config: &str, files: &[(&str, &str)], name: &str) -> Vec<Value> {
 }
 
 /// The lines of `pkg/m.py` with a call the boundary reports heki cannot resolve, in its
-/// functions. `pkg.m.*` names the module body too, which is not the subject here.
+/// functions. `pkg.m.*` names the module body and the class bodies too, which are not the
+/// subject here (`vars()` in a class body is a body heki does not model).
 fn unresolved_lines(source: &str, name: &str) -> Vec<u64> {
     unresolved_lines_beside(source, &[], name)
 }
@@ -789,9 +790,14 @@ fn unresolved_lines_beside(source: &str, others: &[(&str, &str)], name: &str) ->
         .chain(others.iter().copied())
         .collect();
     let diags = diagnostics(CONFIG, &files, name);
+    let classes: Vec<&str> = (source.lines())
+        .filter_map(|line| line.strip_prefix("class "))
+        .filter_map(|line| line.split(['(', ':']).next())
+        .collect();
+    let body = |qualname: &str| qualname == "<module>" || classes.contains(&qualname);
     let mut lines: Vec<u64> = diags
         .iter()
-        .filter(|d| d["rule_code"] == "EFF201" && d["qualname"] != "<module>")
+        .filter(|d| d["rule_code"] == "EFF201" && !body(d["qualname"].as_str().unwrap()))
         .map(|d| {
             let message = d["message"].as_str().unwrap();
             assert!(message.contains("a call heki cannot resolve"), "{message}");

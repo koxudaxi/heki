@@ -2065,14 +2065,27 @@ pub(crate) fn overrides_in(
     entries.iter().any(|p| p.overrides_in(project, key))
 }
 
-/// The matchers of the entries `texts` of a key naming places ([`FunctionMatcher::place`]).
+/// The matchers of the `entries` of a list of code ([`FunctionMatcher::names_code`]):
+/// each names the scopes nested in what it names, a function table and a class family included
+/// ([`FunctionMatcher::entry`] covering nested scopes), as a scope does.
 pub(crate) fn places(
     entries: &[FunctionEntry],
     context: &'static str,
     overrides: Overrides<'_, '_>,
 ) -> Result<Vec<FunctionMatcher>, RuleConfigError> {
+    entry_matchers(entries, context, overrides, true)
+}
+
+/// The matchers of the `entries` of a key naming functions ([`FunctionMatcher::entry`]),
+/// covering the scopes nested in what they name when `nested` is set.
+pub(crate) fn entry_matchers(
+    entries: &[FunctionEntry],
+    context: &'static str,
+    overrides: Overrides<'_, '_>,
+    nested: bool,
+) -> Result<Vec<FunctionMatcher>, RuleConfigError> {
     (entries.iter())
-        .map(|e| FunctionMatcher::entry(e, context, overrides, false))
+        .map(|e| FunctionMatcher::entry(e, context, overrides, nested))
         .collect()
 }
 
@@ -2633,22 +2646,18 @@ impl FunctionMatcher {
         (self.method.iter()).any(|m| m.has_method(key, |owner| m.classes.contains(owner)))
     }
 
-    /// Whether the entry of a list of code names `key` ([`Self::matches`]), a function `key` is
-    /// nested in (`outer` of `outer.<locals>.inner`, an override or a table's method included),
-    /// or, without a module part, the module
-    /// whose own code `key` is. A class names its body, not its methods: a method is not nested
-    /// in the class's scope.
+    /// Whether the entry of a list of code ([`places`]) names `key` ([`Self::matches`], an
+    /// override or a table's function with the scopes nested in it), a function or class `key`
+    /// is nested in (`outer` of `outer.<locals>.inner`, `Store` of `Store.save`), or, without a
+    /// module part, the module whose own code `key` is. A class names its body, its methods,
+    /// and the scopes nested in them, as a scope does ([`Self::encloses`]).
     pub(crate) fn names_code(&self, key: &FuncKey) -> bool {
+        // `outer.<locals>` names no definition: `inner` is nested in `outer` itself.
         self.matches(key)
-            || (key.qualname.match_indices(".<locals>")).any(|(i, _)| {
-                let outer = &key.qualname[..i];
-                self.names_parts(Some(&key.module), outer)
-                    || (!self.method.is_empty() || self.table.is_some())
-                        && self.matches(&FuncKey {
-                            module: key.module.clone(),
-                            qualname: outer.to_owned(),
-                        })
-            })
+            || (key.qualname.match_indices('.'))
+                .map(|(i, _)| &key.qualname[..i])
+                .filter(|outer| !outer.ends_with(".<locals>"))
+                .any(|outer| self.names_parts(Some(&key.module), outer))
             || (self.whole.module().is_none() && self.table.is_none() && self.outside.is_none())
                 && self.whole.name().is_match(&key.module)
     }

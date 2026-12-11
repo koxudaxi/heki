@@ -632,22 +632,40 @@ fn contract_errors_point_at_the_value() {
 }
 
 /// The effect-boundary keys the `forbid-*` lists replaced, and `allowed-callees`, now
-/// `allow-calls`, are unknown keys whose help says what to write. A near miss of a key gets the
-/// nearest keys.
+/// `allow-calls`, are unknown keys whose help says what to write. A `*-targets` list forbade
+/// what it listed only with its `forbid` token, so its help moves it on that condition. A near
+/// miss of a key gets the nearest keys.
 #[test]
 fn removed_and_near_miss_boundary_keys_say_what_to_write() {
     let writes = "list the attributes whose writes the boundary forbids in `forbid-writes`, and keep the exceptions in `allow-writes`";
     let reads = "list the attributes whose reads the boundary forbids in `forbid-reads`, and keep the exceptions in `allow-reads`";
+    let targets = |key: &str, token: &str, list: &str| {
+        format!(
+            "  = help: `{key}` is removed: with `\"{token}\"` in `forbid`, move its entries to `{list}`, and without that token, where the list forbade nothing, drop the key"
+        )
+    };
     let callees = "  = help: `allowed-callees` is now `allow-calls`: rename the key, its entries are the same";
     let probes = "  = help: `import-probes` is removed: for `\"report\"`, add `\"import-probes\"` to `forbid`, and for `\"allow\"`, the default, drop the key";
     let cases: Vec<(&str, String)> = vec![
-        ("write-targets = [\"M.a\"]", format!("  = help: `write-targets` is removed: {writes}")),
-        ("write-universe = [\"M.a\"]", format!("  = help: `write-universe` is removed: {writes}")),
-        ("read-targets = [\"M.a\"]", format!("  = help: `read-targets` is removed: {reads}")),
-        ("read-universe = [\"M.a\"]", format!("  = help: `read-universe` is removed: {reads}")),
+        (
+            "write-targets = [\"M.a\"]",
+            targets("write-targets", "writes-targets", "forbid-writes"),
+        ),
+        (
+            "write-universe = [\"M.a\"]",
+            format!("  = help: `write-universe` is removed: {writes}"),
+        ),
+        (
+            "read-targets = [\"M.a\"]",
+            targets("read-targets", "reads-targets", "forbid-reads"),
+        ),
+        (
+            "read-universe = [\"M.a\"]",
+            format!("  = help: `read-universe` is removed: {reads}"),
+        ),
         (
             "call-targets = [\"m.f\"]",
-            "  = help: `call-targets` is removed: list the callees the boundary forbids in `forbid-calls`".to_owned(),
+            targets("call-targets", "calls", "forbid-calls"),
         ),
         ("import-probes = \"report\"", probes.to_owned()),
         ("import-probes = \"allow\"", probes.to_owned()),
@@ -660,13 +678,22 @@ fn removed_and_near_miss_boundary_keys_say_what_to_write() {
             "allow-callees = [\"m.f\"]",
             "  = help: did you mean `allow-calls` or `allow-reads`?".to_owned(),
         ),
-        ("forbid-write = [\"M.a\"]", "  = help: did you mean `forbid-writes` or `forbid`?".to_owned()),
+        (
+            "forbid-write = [\"M.a\"]",
+            "  = help: did you mean `forbid-writes` or `forbid`?".to_owned(),
+        ),
         (
             "forbidden-writes = [\"M.a\"]",
             "  = help: did you mean `forbid-writes` or `forbid-reads`?".to_owned(),
         ),
-        ("forbid-read = [\"M.a\"]", "  = help: did you mean `forbid-reads` or `forbid`?".to_owned()),
-        ("forbid-call = [\"m.f\"]", "  = help: did you mean `forbid-calls` or `forbid`?".to_owned()),
+        (
+            "forbid-read = [\"M.a\"]",
+            "  = help: did you mean `forbid-reads` or `forbid`?".to_owned(),
+        ),
+        (
+            "forbid-call = [\"m.f\"]",
+            "  = help: did you mean `forbid-calls` or `forbid`?".to_owned(),
+        ),
     ];
     let section = docs("configuration/#effect-boundaries");
     for (i, (line, help)) in cases.iter().enumerate() {

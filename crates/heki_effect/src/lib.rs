@@ -3954,21 +3954,19 @@ impl FileSummary {
             .map(|(f, handoffs)| (f, handoffs.as_slice()))
     }
 
-    /// The classes of [`OptInTables::class_owners`]: the owners of the code of their bodies.
-    pub fn class_owners(&self) -> impl Iterator<Item = &FuncKey> {
-        (self.opt_in_tables.iter())
-            .flat_map(|t| &t.class_owners)
-            .map(|c| &c.class)
-    }
-
     /// The innermost class of [`OptInTables::class_owners`] whose statement holds `span`, the
     /// code of the module body at `span` belongs to.
     pub fn class_owner_at(&self, span: Span) -> Option<&FuncKey> {
-        let owners = self.opt_in_tables.iter().flat_map(|t| &t.class_owners);
-        owners
+        self.class_owners()
+            .iter()
             .filter(|c| c.span.start <= span.start && span.end <= c.span.end)
             .min_by_key(|c| c.span.end - c.span.start)
             .map(|c| &c.class)
+    }
+
+    /// [`OptInTables::class_owners`].
+    pub fn class_owners(&self) -> &[ClassOwner] {
+        (self.opt_in_tables.as_ref()).map_or(&[], |t| &t.class_owners)
     }
 
     /// [`OptInTables::main_guards`].

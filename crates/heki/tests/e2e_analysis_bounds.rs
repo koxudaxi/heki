@@ -27,7 +27,7 @@
 //! names from, the methods and parameters a private class's attributes are joined through, over a
 //! wide class graph, a long chain of bases, or hundreds of parameters, the classes thousands of
 //! `raise` statements construct, the marks the class bodies around many nested methods pass on
-//! to them, the receivers constructors inject, handed down a long chain of helpers, and the
+//! to them, the facts of thousands of class statements a module body runs, each class a scope, the receivers constructors inject, handed down a long chain of helpers, and the
 //! re-exports and bases the declaration reader follows through library stubs, the namespaces
 //! of a Python environment library types read, and the files a run restoring a kept analysis
 //! analyzes again.
@@ -4545,6 +4545,48 @@ fn initializers_handing_self_down_a_helper_chain_reach_each_helper_at_most_twice
         .map(|d| (&d["qualname"], &d["target"]))
         .collect();
     assert_eq!(found, [(&json!("build"), &json!("build:Node.optional"))]);
+}
+
+/// A module of two thousand class statements, each class body reading the environment, calling an
+/// unknown function, and reading its own namespace (`vars()`, code heki does not model), under a
+/// boundary scoping the module: the module body's summary holds the facts of every class body,
+/// and each class is a scope searched from the module body. Each fact is given its class once,
+/// so the searches take the class's own facts, linear in the classes, never the module's.
+#[test]
+fn the_class_bodies_of_a_module_are_searched_from_their_own_facts() {
+    let module = |size: usize| {
+        let mut lines = vec!["import os".to_owned()];
+        for c in 0..size {
+            lines.extend([
+                String::new(),
+                String::new(),
+                format!("class C{c}:"),
+                "    MODE = os.getenv(\"MODE\")".to_owned(),
+                "    made = make()".to_owned(),
+                "    names = vars()".to_owned(),
+            ]);
+        }
+        lines.join("\n") + "\n"
+    };
+    let found = check_linear(2_000, |size| {
+        let p = Project::new(&format!("bounds_class_bodies_{size}"));
+        p.write(
+            "pyproject.toml",
+            "[project]\nname = \"t\"\n\n[tool.heki.lint]\nselect = [\"EFF201\"]\n\n[[tool.heki.effect-boundaries]]\nname = \"env\"\nscopes = [\"m\"]\nforbid = [\"reads-environment\"]\nunresolved = \"report\"\n",
+        )
+        .write("m.py", &module(size));
+        p
+    });
+    let classes = |target: &str| -> BTreeSet<&str> {
+        (found.iter())
+            .filter(|d| d["rule_code"] == "EFF201" && d["target"] == target)
+            .map(|d| d["qualname"].as_str().unwrap())
+            .collect()
+    };
+    let all: BTreeSet<String> = (0..2_000).map(|c| format!("C{c}")).collect();
+    let all: BTreeSet<&str> = all.iter().map(String::as_str).collect();
+    assert_eq!(classes("env:reads-environment"), all);
+    assert_eq!(classes("env:unresolved-calls"), all);
 }
 
 /// A boundary's scopes handing a new object down a chain of a thousand public helpers, the last
@@ -14858,6 +14900,63 @@ fn the_functions_many_rows_pass_are_found_in_one_pass() {
         (diags.iter()).any(|d| d["rule_code"] == "EFF201" && d["qualname"] == "step"),
         "{diags:?}"
     );
+}
+
+/// `classes` registries, each with its own `register` method and a passed-to table naming it,
+/// one function calling each registry's method with a function that sleeps, and a function for
+/// each registry calling it on a union of the registry and another class with the method: the
+/// configuration and the module.
+fn many_registries(classes: usize) -> (String, String) {
+    let scopes: Vec<String> = (0..classes)
+        .map(|i| format!("{{ passed-to = \"m.R{i}.register\", parameter = \"on\" }}"))
+        .collect();
+    let config = format!(
+        "[project]\nname = \"t\"\n\n[tool.heki.lint]\nselect = [\"EFF201\"]\n\n[[tool.heki.effect-boundaries]]\nname = \"registries\"\nscopes = [{}]\nforbid = [\"sleep\"]\n",
+        scopes.join(", ")
+    );
+    let mut text = String::from(
+        "import time\n\n\ndef step(event) -> None:\n    time.sleep(1)\n\n\nclass Other:\n    def register(self, callback) -> None:\n        pass\n\n\n",
+    );
+    for i in 0..classes {
+        text.push_str(&format!(
+            "class R{i}:\n    def register(self, on) -> None:\n        pass\n\n\n"
+        ));
+    }
+    text.push_str("def wire() -> None:\n");
+    for i in 0..classes {
+        text.push_str(&format!("    R{i}().register(step)\n"));
+    }
+    for i in 0..classes {
+        text.push_str(&format!(
+            "\n\ndef either{i}(r: R{i} | Other) -> None:\n    r.register(step)\n"
+        ));
+    }
+    (config, text)
+}
+
+/// The tables naming a method through its class are looked up by the method's name and the
+/// class of each call's receiver, once per receiver class, and a call on a union resolves each
+/// member once: trying every table at every call grows with the calls times the tables. The walk budgets do not count the lookup, so the time
+/// of ten times the size grows about linearly, as in the source-rows shape.
+#[test]
+fn many_method_tables_are_looked_up_by_the_receivers_class() {
+    const N: usize = 2000;
+    let timed = |n: usize| {
+        let (config, source) = many_registries(n);
+        let p = module_project(&format!("bounds_method_tables_{n}"), &config, &source);
+        let started = std::time::Instant::now();
+        let (_, stdout, _) = p.check(&["--output-format", "json"]);
+        let elapsed = started.elapsed();
+        let diags: Vec<Value> = serde_json::from_str(&stdout).unwrap();
+        let found = (diags.iter()).any(|d| d["rule_code"] == "EFF201" && d["qualname"] == "step");
+        (found, elapsed)
+    };
+    let ((small_found, small), (found, big)) = (timed(N / 10), timed(N));
+    assert!(
+        big < small * 30 + std::time::Duration::from_secs(5),
+        "{small:?} {big:?}"
+    );
+    assert!(small_found && found);
 }
 
 /// One call passing a function and `fields` string keyword arguments.

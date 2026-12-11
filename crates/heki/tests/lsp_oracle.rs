@@ -313,6 +313,14 @@ const PORTABLE_OPS: &str = "import os\nimport sys\n\n\ndef choose():\n    return
 const PORTABLE: &str =
     "from pkg.portable_ops import choose\n\n\ndef build():\n    return choose()\n";
 const PORTABLE_BOOT: &str = "from pkg.portable_ops import choose\n\nMODE = choose()\n";
+// The modules with class bodies calling the helper: a class of a module the boundary names is in
+// it, a class of a module whose body alone it names is not.
+const PORTABLE_CLASSLESS: &str =
+    "from pkg.portable_ops import choose\n\n\ndef build():\n    return \"posix\"\n";
+const PLATFORM: &str = "\n\nclass Platform:\n    NAME = choose()\n";
+const BOOT_CLASS: &str = "\n\nclass Boot:\n    MODE = choose()\n";
+const PORTABLE_BOOT_CLASS: &str =
+    "from pkg.portable_ops import choose\n\n\nclass Boot:\n    MODE = choose()\n";
 const PURE: &str = "from pkg.ledger import Ledger\nfrom pkg.model import Vault\nfrom pkg.pure_ops import grow, helper\n\n\ndef decide(v: Vault, l: Ledger):\n    return helper(v, l)\n\n\ndef tidy(l: Ledger):\n    grow(l)\n";
 const LAYER_OPS: &str = "from pkg.ledger import Ledger\n\n\ndef _bal(l: Ledger):\n    return 0\n";
 const LAYER_VIEW: &str = "from pkg.layer_ops import _bal\nfrom pkg.ledger import Ledger\n\n\ndef show(l: Ledger):\n    return _bal(l)\n";
@@ -5554,6 +5562,147 @@ fn steps_call_argument_scopes() -> Vec<Step> {
     ]
 }
 
+/// The registry file of [`steps_method_passed_to`], its `register` taking the callback as
+/// `parameter`.
+fn reg_events(parameter: &str) -> String {
+    format!(
+        "class Registry:\n    def register(self, name: str, {parameter}) -> None:\n        pass\n\n\nclass Other:\n    def register(self, name: str, on) -> None:\n        pass\n"
+    )
+}
+
+/// A boundary over what the calls of a method pass, `passed-to` naming it through its class:
+/// the call is on an instance of a subclass another file declares, so changing that class's base
+/// to another class with a method of the name takes the report in the callback's file away, and
+/// changing it back brings it back. So do an override in the subclass's file that takes the
+/// callback under another name, renaming the parameter of a mixin of a third file the subclass
+/// derives from first, and renaming the parameter in the registry's file.
+fn steps_method_passed_to() -> Vec<Step> {
+    let config = format!(
+        "{CONFIG}\n[[tool.heki.effect-boundaries]]\nname = \"callbacks\"\nscopes = [{{ passed-to = \"pkg.reg_events.Registry.register\", parameter = \"on\" }}]\nforbid = [\"sleep\"]\n"
+    );
+    let sub = |base: &str| {
+        format!("from pkg.reg_events import Other, Registry\n\n\nclass Quiet({base}):\n    pass\n")
+    };
+    let renamed = "from pkg.reg_events import Other, Registry\n\n\nclass Quiet(Registry):\n    def register(self, name: str, callback) -> None:\n        pass\n";
+    let mixin = |parameter: &str| {
+        format!(
+            "class Hooks:\n    def register(self, name: str, {parameter}) -> None:\n        pass\n"
+        )
+    };
+    let mixed = "from pkg.reg_events import Registry\nfrom pkg.reg_mixin import Hooks\n\n\nclass Quiet(Hooks, Registry):\n    pass\n";
+    let hooks = "import time\n\nfrom pkg.reg_sub import Quiet\n\n\ndef slow(event) -> None:\n    time.sleep(1)\n\n\ndef wire() -> None:\n    Quiet().register(\"a\", on=slow)\n";
+    vec![
+        Step::new(
+            "a boundary over the callbacks a method's calls pass, on a subclass of another file",
+            vec![
+                Action::Create("pkg/reg_events.py", reg_events("on")),
+                Action::Create("pkg/reg_sub.py", sub("Registry")),
+                Action::Create("pkg/reg_hooks.py", hooks.to_owned()),
+                Action::Configure(config),
+            ],
+        )
+        .present(&[("pkg/reg_hooks.py", "EFF201")]),
+        Step::new(
+            "the subclass's file derives it from another class with the method",
+            vec![save("pkg/reg_sub.py", &sub("Other"))],
+        )
+        .absent(&[("pkg/reg_hooks.py", "EFF201")]),
+        Step::new(
+            "the subclass derives from the registry again",
+            vec![save("pkg/reg_sub.py", &sub("Registry"))],
+        )
+        .present(&[("pkg/reg_hooks.py", "EFF201")]),
+        Step::new(
+            "the subclass overrides the method, taking the callback under another name",
+            vec![save("pkg/reg_sub.py", renamed)],
+        )
+        .absent(&[("pkg/reg_hooks.py", "EFF201")]),
+        Step::new(
+            "the override goes",
+            vec![save("pkg/reg_sub.py", &sub("Registry"))],
+        )
+        .present(&[("pkg/reg_hooks.py", "EFF201")]),
+        Step::new(
+            "the subclass derives from a mixin of a third file first, whose method runs",
+            vec![
+                Action::Create("pkg/reg_mixin.py", mixin("on")),
+                save("pkg/reg_sub.py", mixed),
+            ],
+        )
+        .present(&[("pkg/reg_hooks.py", "EFF201")]),
+        Step::new(
+            "the mixin's file renames the parameter of the method that runs",
+            vec![save("pkg/reg_mixin.py", &mixin("callback"))],
+        )
+        .absent(&[("pkg/reg_hooks.py", "EFF201")]),
+        Step::new(
+            "the mixin's parameter gets its name back",
+            vec![save("pkg/reg_mixin.py", &mixin("on"))],
+        )
+        .present(&[("pkg/reg_hooks.py", "EFF201")]),
+        Step::new(
+            "the subclass derives from the registry alone again",
+            vec![save("pkg/reg_sub.py", &sub("Registry"))],
+        )
+        .present(&[("pkg/reg_hooks.py", "EFF201")]),
+        Step::new(
+            "the registry's file renames the parameter the table names",
+            vec![save("pkg/reg_events.py", &reg_events("handler"))],
+        )
+        .absent(&[("pkg/reg_hooks.py", "EFF201")]),
+        Step::new(
+            "the parameter gets its name back",
+            vec![save("pkg/reg_events.py", &reg_events("on"))],
+        )
+        .present(&[("pkg/reg_hooks.py", "EFF201")]),
+    ]
+}
+
+fn cap_plugins(overrides: usize) -> String {
+    let mut text = String::from("from pkg.cap_events import Registry\n");
+    for i in 0..overrides {
+        text.push_str(&format!(
+            "\n\nclass Plugin{i}(Registry):\n    def register(self, on) -> None:\n        pass\n"
+        ));
+    }
+    text
+}
+
+/// A boundary over what the calls of a method pass, the call on a union of the class and
+/// another class with a method of the name, while another file declares overrides: with eight
+/// methods the call may run the report is in the call's file, a ninth override in the other
+/// file leaves the call past what heki follows and takes it away, and removing the override
+/// brings it back.
+fn steps_method_passed_to_cap() -> Vec<Step> {
+    let config = format!(
+        "{CONFIG}\n[[tool.heki.effect-boundaries]]\nname = \"callbacks\"\nscopes = [{{ passed-to = \"pkg.cap_events.Registry.register\", parameter = \"on\" }}]\nforbid = [\"sleep\"]\n"
+    );
+    let events = "class Registry:\n    def register(self, on) -> None:\n        pass\n\n\nclass Other:\n    def register(self, callback) -> None:\n        pass\n";
+    let hooks = "import time\n\nfrom pkg.cap_events import Other, Registry\n\n\ndef slow(event) -> None:\n    time.sleep(1)\n\n\ndef wire(registry: Registry | Other) -> None:\n    registry.register(slow)\n";
+    vec![
+        Step::new(
+            "a call on a union may run the method, six overrides of another file, and another",
+            vec![
+                Action::Create("pkg/cap_events.py", events.to_owned()),
+                Action::Create("pkg/cap_plugins.py", cap_plugins(6)),
+                Action::Create("pkg/cap_hooks.py", hooks.to_owned()),
+                Action::Configure(config),
+            ],
+        )
+        .present(&[("pkg/cap_hooks.py", "EFF201")]),
+        Step::new(
+            "the other file declares a seventh override",
+            vec![save("pkg/cap_plugins.py", &cap_plugins(7))],
+        )
+        .absent(&[("pkg/cap_hooks.py", "EFF201")]),
+        Step::new(
+            "the seventh override goes",
+            vec![save("pkg/cap_plugins.py", &cap_plugins(6))],
+        )
+        .present(&[("pkg/cap_hooks.py", "EFF201")]),
+    ]
+}
+
 fn gate_states(extra: &str) -> String {
     format!("class State:\n    with_import = True\n    models: list[int] = []\n{extra}")
 }
@@ -7256,7 +7405,8 @@ fn steps_boundary_reads_and_callees() -> Vec<Step> {
 /// names, follows the helper's own accesses: a read of `sys.platform`, a call of `os.getenv`
 /// (whose call site the report's chain shows), the call moving down a line, an import of a module
 /// that is the project's only while its file exists, an `os.environ.update`, a call of
-/// `os.putenv`, a call of `time.time`, and none.
+/// `os.putenv`, a call of `time.time`, and none. A class body calling the helper is in the
+/// boundary where a scope names its module, not where a scope names the module body alone.
 fn steps_environment() -> Vec<Step> {
     let choose = |body: &str| PORTABLE_OPS.replace("    return \"posix\"\n", body);
     vec![
@@ -7334,6 +7484,33 @@ fn steps_environment() -> Vec<Step> {
         Step::new(
             "the helper stops using the environment",
             vec![save("pkg/portable_ops.py", PORTABLE_OPS)],
+        )
+        .absent(&[("pkg/portable.py", "EFF201"), ("pkg/portable_boot.py", "EFF201")]),
+        Step::new(
+            "the helper reads `sys.platform` again, called in class bodies only",
+            vec![
+                Action::Save("pkg/portable_ops.py", choose("    return sys.platform\n")),
+                Action::Save("pkg/portable.py", format!("{PORTABLE_CLASSLESS}{PLATFORM}")),
+                Action::Save("pkg/portable_boot.py", PORTABLE_BOOT_CLASS.to_owned()),
+            ],
+        )
+        .present(&[("pkg/portable.py", "EFF201")])
+        .absent(&[("pkg/portable_boot.py", "EFF201")]),
+        Step::new(
+            "the module body the boundary names calls the helper again",
+            vec![Action::Save(
+                "pkg/portable_boot.py",
+                format!("{PORTABLE_BOOT}{BOOT_CLASS}"),
+            )],
+        )
+        .present(&[("pkg/portable.py", "EFF201"), ("pkg/portable_boot.py", "EFF201")]),
+        Step::new(
+            "the classes go, and the helper stops using the environment",
+            vec![
+                save("pkg/portable_ops.py", PORTABLE_OPS),
+                save("pkg/portable.py", PORTABLE),
+                save("pkg/portable_boot.py", PORTABLE_BOOT),
+            ],
         )
         .absent(&[("pkg/portable.py", "EFF201"), ("pkg/portable_boot.py", "EFF201")]),
     ]
@@ -12757,11 +12934,17 @@ const PURSE: &str = "class Purse:\n    def __init__(self):\n        self.__count
 const PURSE_WRITING: &str = "class Purse:\n    def __init__(self):\n        self.__count = []\n        self.__seal = 0\n\n    def add(self, x):\n        self.__count.append(x)\n\n    def seal(self):\n        return 0\n";
 const PURSE_READING: &str = "class Purse:\n    def __init__(self):\n        self.__count = []\n        self.__seal = 0\n\n    def add(self, x):\n        return x\n\n    def seal(self):\n        print(self.__seal)\n        return 0\n";
 const PURSE_USE: &str = "from pkg.purse import Purse\n\n\ndef poke(t: Purse):\n    t._Purse__count.append(1)\n\n\ndef peek(t: Purse):\n    return t._Purse__seal\n";
+// An `invalidation` contract whose `exempt-writers` names a class: the writes of its methods
+// are allowed, and the help of a report in another file names the method writing the target.
+const KEEPER_CONTRACT: &str = "\n[[tool.heki.invalidation]]\nname = \"kept\"\ntargets = [\"Node.kids\"]\ninvalidators = [\"Index.refresh\"]\nexempt-writers = [\"pkg.keeper.Keeper\"]\n";
+const KEEPER: &str = "from pkg.nodes import Node\n\n\nclass Keeper:\n    def prune(self, node: Node):\n        return node\n";
+const KEEPER_WRITING: &str = "from pkg.nodes import Node\n\n\nclass Keeper:\n    def prune(self, node: Node):\n        node.kids.clear()\n";
 
 /// The help of a contract report names the allowed functions of other files that do what it
 /// shows: a function starts and stops writing the target, constructing a subclass of a call
-/// target, or calling a call target by name, a module with another one comes and goes, and a
-/// line added above one changes nothing the help names.
+/// target, or calling a call target by name, a module with another one comes and goes, a line
+/// added above one changes nothing the help names, and a method of a class an invalidation
+/// contract exempts starts and stops writing the target.
 fn steps_allowed_examples() -> Vec<Step> {
     vec![
         Step::new(
@@ -12887,6 +13070,24 @@ fn steps_allowed_examples() -> Vec<Step> {
             ("pkg/purse_use.py", "MUT201"),
             ("pkg/purse_use.py", "MUT203"),
         ]),
+        Step::new(
+            "an invalidation contract exempts a class of a new module",
+            vec![
+                Action::Configure(format!("{CONFIG}{KEEPER_CONTRACT}")),
+                Action::Create("pkg/keeper.py", KEEPER.to_owned()),
+            ],
+        )
+        .present(&[("pkg/careless.py", "MUT208")]),
+        Step::new(
+            "a method of the exempt class starts writing the target",
+            vec![save("pkg/keeper.py", KEEPER_WRITING)],
+        )
+        .present(&[("pkg/careless.py", "MUT208")]),
+        Step::new(
+            "the method stops writing it",
+            vec![save("pkg/keeper.py", KEEPER)],
+        )
+        .present(&[("pkg/careless.py", "MUT208")]),
     ]
 }
 
@@ -14969,6 +15170,8 @@ sessions!(editing, Session::start, {
     boundary_module_names: steps_boundary_module_names,
     lambda_parameter_scopes: steps_lambda_parameter_scopes,
     call_argument_scopes: steps_call_argument_scopes,
+    method_passed_to: steps_method_passed_to,
+    method_passed_to_cap: steps_method_passed_to_cap,
     lambda_parameter_classes: steps_lambda_parameter_classes,
     rule_option_failures: steps_rule_option_failures,
     bases_and_attribution: steps_bases_and_attribution,

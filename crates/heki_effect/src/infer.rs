@@ -471,20 +471,20 @@ impl Inferred {
     /// The values consumers see, by variable: an instance of exactly its class says so.
     pub(crate) fn vals(&self) -> FxHashMap<VarId, Val> {
         (0u32..)
-            .zip(&self.facts)
-            .filter_map(|(i, f)| match f {
-                Fact::Known(t) => {
-                    let v = VarId(i);
-                    match t.val()? {
-                        Val::Inst(class, _) if self.exact.contains(&v) => {
-                            Some((v, Val::Inst(class, InstReach::Exact)))
-                        }
-                        val => Some((v, val)),
-                    }
-                }
-                Fact::Unset | Fact::Unknown => None,
-            })
+            .take(self.facts.len())
+            .filter_map(|i| Some((VarId(i), self.seen_val(VarId(i))?)))
             .collect()
+    }
+
+    /// The value consumers see of `var` ([`Self::vals`]): an instance the function constructs
+    /// by calling its class by name is exactly that class.
+    pub(crate) fn seen_val(&self, var: VarId) -> Option<Val> {
+        match self.ty(var)?.val()? {
+            Val::Inst(class, _) if self.exact.contains(&var) => {
+                Some(Val::Inst(class, InstReach::Exact))
+            }
+            val => Some(val),
+        }
     }
 }
 

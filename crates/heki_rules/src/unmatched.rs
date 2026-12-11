@@ -1522,9 +1522,13 @@ fn unmatched_functions(
     table: &FunctionTable,
 ) -> Result<Vec<(Option<String>, Missing)>, RuleConfigError> {
     let selector = FunctionSelector::new(table, context)?;
-    // A table of `scopes` selects the code nested in what it selects, as a scope pattern does.
+    // A table of `scopes` or of a list of code selects the code nested in what it selects, as a
+    // scope pattern does.
     let selector = match shape {
         Shape::Definition(Definition::Scope) => selector.covering_nested(),
+        Shape::Definition(Definition::Function) if lists_code(context) => {
+            selector.covering_nested()
+        }
         _ => selector,
     };
     let found = |why: String| {
@@ -1628,18 +1632,40 @@ fn judge<'a>(
     )))
 }
 
-/// What the passed-to table `to` names none of: the project class or module function its
-/// `passed-to` names, its parameter `parameter`, with the parameters like it, or a function or
-/// lambda the calls in every module pass there ([`passes_nothing`]).
+/// What the passed-to table `to` names none of: the project class, method or module function
+/// its `passed-to` names ([`heki_effect::ProjectDecls::parameter_names`]), its parameter
+/// `parameter`, with the parameters like it, or a function or lambda the calls in every module
+/// pass there ([`passes_nothing`]). A method named through a module global holding an instance
+/// (`pkg.events.registry.register`) is named through its class instead.
 fn unmatched_passed_to(cx: &CheckContext<'_>, to: &PassedTo) -> Vec<(Option<String>, Missing)> {
     let callable = cx.decls.canonical(&to.passed_to);
+    let method = cx.decls.class_and_method(&callable);
     let missing = match cx.decls.parameter_names(&callable) {
-        None => Missing::new("class or function".to_owned(), Vec::new()),
+        None => match method {
+            Some((class, method)) => {
+                Missing::new(format!("method `{method}` of `{class}`"), Vec::new())
+            }
+            None => {
+                let missing = Missing::new("class, function, or method".to_owned(), Vec::new());
+                match cx.decls.method_through_class(&callable) {
+                    Some(through_class) => Missing {
+                        selection: Some(format!(
+                            "names a method through an instance: a passed-to table names it through its class, `{through_class}`"
+                        )),
+                        ..missing
+                    },
+                    None => missing,
+                }
+            }
+        },
         Some(names) if names.contains(&to.parameter) => {
             let Some(names_no) = passes_nothing(cx, to, &callable) else {
                 return Vec::new();
             };
-            Missing::new(names_no, Vec::new())
+            match method {
+                Some(_) => Missing::new(format!("{names_no} by a call of the method"), Vec::new()),
+                None => Missing::new(names_no, Vec::new()),
+            }
         }
         Some(names) => {
             let near = heki_env::problem::nearest(&to.parameter, names.iter().map(String::as_str));

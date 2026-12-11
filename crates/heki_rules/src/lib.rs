@@ -2585,7 +2585,9 @@ impl<'a> CheckContext<'a> {
     /// module does.
     pub(crate) fn code_keys(&self) -> Vec<&'a FuncKey> {
         (self.index.files.values())
-            .flat_map(|f| f.local_functions.keys().chain(f.class_owners()))
+            .flat_map(|f| {
+                (f.local_functions.keys()).chain(f.class_owners().iter().map(|c| &c.class))
+            })
             .collect()
     }
 

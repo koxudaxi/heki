@@ -570,7 +570,7 @@ const KEY_HELP: &[(&str, &str, &str)] = &[
     (
         "effect-boundaries",
         "write-targets",
-        "`write-targets` is removed: list the attributes whose writes the boundary forbids in `forbid-writes`, and keep the exceptions in `allow-writes`",
+        "`write-targets` is removed: with `\"writes-targets\"` in `forbid`, move its entries to `forbid-writes`, and without that token, where the list forbade nothing, drop the key",
     ),
     (
         "effect-boundaries",
@@ -580,7 +580,7 @@ const KEY_HELP: &[(&str, &str, &str)] = &[
     (
         "effect-boundaries",
         "read-targets",
-        "`read-targets` is removed: list the attributes whose reads the boundary forbids in `forbid-reads`, and keep the exceptions in `allow-reads`",
+        "`read-targets` is removed: with `\"reads-targets\"` in `forbid`, move its entries to `forbid-reads`, and without that token, where the list forbade nothing, drop the key",
     ),
     (
         "effect-boundaries",
@@ -590,7 +590,7 @@ const KEY_HELP: &[(&str, &str, &str)] = &[
     (
         "effect-boundaries",
         "call-targets",
-        "`call-targets` is removed: list the callees the boundary forbids in `forbid-calls`",
+        "`call-targets` is removed: with `\"calls\"` in `forbid`, move its entries to `forbid-calls`, and without that token, where the list forbade nothing, drop the key",
     ),
     (
         "effect-boundaries",

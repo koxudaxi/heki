@@ -11253,10 +11253,12 @@ impl ProjectDecls {
         Some((name.to_owned(), classes))
     }
 
-    /// The names of the parameters of the project class or module function `callee` a call can
-    /// bind ([`Self::callable_parameter`]): a class's constructor fields, or the parameters of
-    /// its `__init__` past the receiver (none without one in the project), or the function's.
-    /// `None` when `callee` names no project class or module function.
+    /// The names of the parameters of the project class, method or module function `callee` a
+    /// call can bind ([`Self::callable_parameter`], [`Self::bound_parameter`]): a class's
+    /// constructor fields, or the parameters of its `__init__` past the receiver (none without
+    /// one in the project), a method's past the receiver, as a call through an instance binds
+    /// them ([`Self::class_and_method`], the definition the class's MRO finds), or the
+    /// function's. `None` when `callee` names none of these.
     pub fn parameter_names(&self, callee: &str) -> Option<Vec<String>> {
         let callee = self.canonical(callee);
         if self.class(&callee).is_some() {
@@ -11267,9 +11269,51 @@ impl ProjectDecls {
             let decl = init.and_then(|i| self.module(&i.module)?.functions.get(&i.qualname));
             return Some(decl.map_or_else(Vec::new, |d| d.named_parameters(1)));
         }
+        if let Some((class, method)) = self.class_and_method(&callee) {
+            let decl = self.function_decl(&self.mro_method(&class, method)?)?;
+            return Some(decl.named_parameters(u8::from(!decl.is_staticmethod)));
+        }
         let (module, qualname) = self.split_module(&callee)?;
         let decl = module.functions.get(qualname).filter(|d| !d.is_method)?;
         Some(decl.named_parameters(0))
+    }
+
+    /// The project class and the method name `callee` (canonical) names when it names a method
+    /// through the class (`pkg.events.Registry.register`), the class canonical: a passed-to
+    /// table naming it selects the calls of the method on the class and its subclasses and on
+    /// their instances ([`crate::lambdas::passed_arguments`]). `None` for anything else, a class
+    /// included.
+    pub fn class_and_method<'c>(&self, callee: &'c str) -> Option<(String, &'c str)> {
+        let (holder, method) = callee.rsplit_once('.')?;
+        let class = self.canonical(holder);
+        (self.class(callee).is_none() && self.class(&class).is_some()).then_some((class, method))
+    }
+
+    /// The parameter of the project function `key` that a call binds its argument at `slot` to,
+    /// where the call binds a receiver to the first parameter when `binds_recv` (a static
+    /// method takes none), as [`Callee::Project`] says.
+    pub(crate) fn bound_parameter(
+        &self,
+        key: &FuncKey,
+        binds_recv: bool,
+        slot: ArgSlot<'_>,
+    ) -> Option<&str> {
+        let decl = self.function_decl(key)?;
+        decl.parameter(u8::from(binds_recv && !decl.is_staticmethod), slot)
+    }
+
+    /// The method `callee` names through a module global holding an instance of a project class
+    /// (`pkg.events.registry.register`), named through its class instead
+    /// (`pkg.events.Registry.register`), as code of the project reads the global
+    /// ([`Self::global_type`]): what a passed-to table names in place of the instance.
+    pub fn method_through_class(&self, callee: &str) -> Option<String> {
+        let (holder, method) = callee.rsplit_once('.')?;
+        let holder = self.canonical(holder);
+        let (module, name) = self.split_module(&holder)?;
+        let held = self.declared_ty(&self.global_type(module, name, Asker::Production)?)?;
+        let class = &held.obj()?.class;
+        self.mro_method(class, method)?;
+        Some(format!("{class}.{method}"))
     }
 
     /// The classes the `Callable[[A, B], R]` annotation of the constructor field `field` of
@@ -16601,6 +16645,17 @@ pub enum Callee {
     /// not resolve, a class past [`DISPATCH_CLASS_LIMIT`]).
     TooMany(Option<Arc<[FuncKey]>>),
     Unresolved,
+}
+
+impl Callee {
+    /// The project functions the call runs and whether the receiver binds to their first
+    /// parameter, when heki resolves it to project functions only.
+    pub(crate) fn into_project(self) -> Option<(Vec<FuncKey>, bool)> {
+        match self {
+            Callee::Project(keys, binds_recv) => Some((keys, binds_recv)),
+            _ => None,
+        }
+    }
 }
 
 /// Per-module receiver type inference and call resolution (Advisory lane).

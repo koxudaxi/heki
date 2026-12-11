@@ -1,7 +1,7 @@
 //! What a contract pattern names, end to end through the real binary. `pkg.*` names `pkg`
 //! itself, every module below it, their bodies and the scopes nested in them, in every key. A
 //! bare module names its own code and not its submodules. A function in a list of code names the
-//! scopes nested in it. A contract fails the run unless it sets `fail = false`. The forms with a
+//! scopes nested in it, and a class its body, its methods, and theirs. A contract fails the run unless it sets `fail = false`. The forms with a
 //! module part that have a dotted spelling and `{,.*}` fail the run with one configuration error
 //! that says how each is written now, `module:[!<]*` among them: a function table in `scopes`
 //! writes it, `exclude` taking out what its entries name inside its own table.
@@ -141,16 +141,159 @@ fn function_in_a_list_of_code_names_its_nested_scopes() {
     let qualnames: Vec<&str> = reports.iter().map(|r| r.3.as_str()).collect();
     assert_eq!(qualnames, ["reset"]);
     assert_eq!(code, 1);
-    // A class names its body, not its methods.
+    // A class names its body, its methods, and the scopes nested in them.
     let (_, reports) = run(
         &p,
         &write_owners("\"shop.core.store.Store\", \"Order.__init__\"", ""),
     );
     let qualnames: Vec<&str> = reports.iter().map(|r| r.3.as_str()).collect();
-    assert_eq!(qualnames, ["Store.save.<locals>.mark", "reset"]);
+    assert_eq!(qualnames, ["reset"]);
     // A bare module names its functions and the scopes nested in them.
     let (_, reports) = run(&p, &write_owners("\"shop.core.store\"", ""));
     assert_eq!(reports, []);
+    // `save.<locals>` is no definition, so it names nothing nested in `save`.
+    let (_, reports) = run(
+        &p,
+        &write_owners("\"Store.save.<locals>\", \"Order.__init__\"", ""),
+    );
+    let qualnames: Vec<&str> = reports.iter().map(|r| r.3.as_str()).collect();
+    assert_eq!(qualnames, ["Store.save.<locals>.mark", "reset"]);
+}
+
+/// `shop.core.admin` writes `Order.status` in a method, a method of a nested class, and a
+/// method of a class defined in a function.
+fn admin_shop(name: &str) -> Project {
+    let p = shop(name);
+    p.write(
+        "shop/core/admin.py",
+        "from shop.core.store import Order\n\n\nclass Admin:\n    class Desk:\n        def close(self, o: Order) -> None:\n            o.status = 3\n\n    def cancel(self, o: Order) -> None:\n        o.status = 4\n\n\ndef audit(o: Order) -> None:\n    class Probe:\n        def poke(self) -> None:\n            o.status = 5\n\n    Probe().poke()\n",
+    );
+    p
+}
+
+/// The qualnames of the reports of `heki check` under `config`.
+fn qualnames(p: &Project, config: &str) -> Vec<String> {
+    (run(p, config).1.into_iter()).map(|r| r.3).collect()
+}
+
+#[test]
+fn class_in_a_list_of_code_names_its_methods_and_their_nested_scopes() {
+    let p = admin_shop("pattern_meaning_class");
+    let all = [
+        "Admin.Desk.close",
+        "Admin.cancel",
+        "audit.<locals>.Probe.poke",
+        "Store.save.<locals>.mark",
+        "reset",
+    ];
+    assert_eq!(qualnames(&p, &write_owners("\"Order.__init__\"", "")), all);
+    // By its full name or its last name, a nested class and a class defined in a function too.
+    let allowed = "\"Order.__init__\", \"shop.core.store.Store\", \"Admin\", \"Probe\"";
+    assert_eq!(qualnames(&p, &write_owners(allowed, "")), ["reset"]);
+    // A nested class names its own methods, not those of the class holding it.
+    assert_eq!(
+        qualnames(&p, &write_owners("\"Order.__init__\", \"Admin.Desk\"", "")),
+        all[1..]
+    );
+    // A forbidden class narrows the contract to its methods.
+    let forbidden = write_owners("\"Order.__init__\"", "forbidden-writers = [\"Admin\"]\n");
+    assert_eq!(qualnames(&p, &forbidden), all[..2]);
+    // Each class entry allowed the writes of its methods: only the function writing nothing is
+    // reported as unused.
+    let used = write_owners(
+        "\"Order.__init__\", \"Admin.Desk\", \"Probe\", \"shop.web.views.view\"",
+        "unused-allowances = \"warning\"\n",
+    );
+    assert_eq!(
+        qualnames(&p, &used),
+        ["Admin.cancel", "Store.save.<locals>.mark", "reset"]
+    );
+    let (_, _, stderr) = p.heki(&["check"]);
+    let unused: Vec<&str> = (stderr.lines())
+        .filter(|l| l.ends_with("allowed no access in the analyzed files"))
+        .collect();
+    assert_eq!(unused.len(), 1, "{stderr}");
+    assert!(
+        unused[0].contains("entry `shop.web.views.view`"),
+        "{stderr}"
+    );
+}
+
+#[test]
+fn class_in_the_exclude_of_a_table_in_a_list_of_code_names_its_methods() {
+    let p = admin_shop("pattern_meaning_class_table");
+    let table = |exclude: &str| {
+        let allowed = format!(
+            "{{ modules = [\"shop.core.admin\"], exclude = [{exclude}] }}, \"Order.__init__\""
+        );
+        write_owners(&allowed, "")
+    };
+    // The table selects the functions of the module, the methods of its classes, and the class
+    // defined in `audit`. Excluding a class takes out its methods and its nested class too.
+    assert_eq!(
+        qualnames(&p, &table("\"shop.core.admin.Admin\"")),
+        [
+            "Admin.Desk.close",
+            "Admin.cancel",
+            "Store.save.<locals>.mark",
+            "reset"
+        ]
+    );
+    // Excluding a method takes out that method only.
+    assert_eq!(
+        qualnames(&p, &table("\"shop.core.admin.Admin.cancel\"")),
+        ["Admin.cancel", "Store.save.<locals>.mark", "reset"]
+    );
+    // The class excludes something of the selection, a module outside it nothing.
+    let config = table("\"shop.core.admin.Admin\", \"shop.web\"");
+    let (_, stderr, _) = check_config(&p, &config, "concise");
+    let warned: Vec<&str> = (stderr.lines())
+        .filter(|l| l.contains("excludes nothing"))
+        .collect();
+    assert_eq!(warned.len(), 1, "{stderr}");
+    assert!(
+        warned[0].contains("`exclude` entry, `shop.web`,"),
+        "{stderr}"
+    );
+}
+
+#[test]
+fn class_in_exempt_writers_names_its_methods() {
+    let p = admin_shop("pattern_meaning_class_exempt");
+    let config = |exempt: &str| {
+        format!(
+            "[lint]\nselect = [\"MUT208\"]\n\n[[invalidation]]\nname = \"status\"\ntargets = [\"Order.status\"]\ninvalidators = [\"shop.core.store.reset\"]\nexempt-writers = [{exempt}]\n"
+        )
+    };
+    assert_eq!(
+        qualnames(&p, &config("\"Order.__init__\"")),
+        [
+            "Admin.Desk.close",
+            "Admin.cancel",
+            "audit.<locals>.Probe.poke",
+            "Store.save.<locals>.mark",
+            "reset",
+        ]
+    );
+    assert_eq!(
+        qualnames(&p, &config("\"Order.__init__\", \"shop.core.admin.Admin\"")),
+        [
+            "audit.<locals>.Probe.poke",
+            "Store.save.<locals>.mark",
+            "reset"
+        ]
+    );
+    // A table's `exclude` names the class with its methods here too.
+    let table = "\"Order.__init__\", { modules = [\"shop.core.admin\"], exclude = [\"shop.core.admin.Admin\"] }";
+    assert_eq!(
+        qualnames(&p, &config(table)),
+        [
+            "Admin.Desk.close",
+            "Admin.cancel",
+            "Store.save.<locals>.mark",
+            "reset",
+        ]
+    );
 }
 
 #[test]
@@ -1391,5 +1534,46 @@ fn a_boundary_exclude_naming_nothing_is_warned() {
     assert_eq!(
         stderr.lines().next().unwrap_or_default(),
         "warning: `exclude` entry `shop.nothing` of effect-boundaries `no-env` (from heki.toml:8; contract at heki.toml:4) names no module, class, or function in the analyzed files"
+    );
+}
+
+/// A module whose class bodies read the environment: `Legacy`'s, its nested `Inner`'s, and a
+/// class made per call in `make`.
+const LEGACY: &str = "import os\n\n\nclass Legacy:\n    MODE = os.environ.get(\"MODE\")\n\n    class Inner:\n        LEVEL = os.getenv(\"LEVEL\")\n\n    def run(self):\n        return os.getenv(\"RUN\")\n\n\nTOP = os.getenv(\"TOP\")\n\n\ndef make():\n    class Local:\n        SEEN = os.getenv(\"SEEN\")\n\n    return Local\n";
+
+/// In `scopes` and `exclude` a class names its class body with its methods. The code of a
+/// `class` statement the module body runs is the class's (a nested class's its own), reported
+/// as the class's, and the module body keeps the rest. A class made per call stays the code of
+/// the function making it.
+#[test]
+fn a_class_in_scopes_and_exclude_names_its_class_body() {
+    let p = settings_shop("pattern_meaning_boundary_class_body");
+    p.write("shop/core/legacy.py", LEGACY);
+    let legacy = |line, qualname| env("shop/core/legacy.py", line, qualname);
+    let class = [
+        legacy(5, "Legacy"),
+        legacy(8, "Legacy.Inner"),
+        legacy(11, "Legacy.run"),
+    ];
+    assert_eq!(run(&p, &boundary("\"shop.core.legacy.Legacy\"")).1, class);
+    let mut module = class.to_vec();
+    module.extend([legacy(14, "<module>"), legacy(19, "make")]);
+    assert_eq!(run(&p, &boundary("\"shop.core.legacy\"")).1, module);
+    // `exclude` takes the class out with its body, and a nested class with its own.
+    let without = |exclude: &str| {
+        let exclude = format!("exclude = [\"shop.core.legacy.{exclude}\"]\n");
+        run(&p, &boundary_with("\"shop.core.legacy\"", &exclude)).1
+    };
+    assert_eq!(
+        without("Legacy"),
+        [legacy(14, "<module>"), legacy(19, "make")]
+    );
+    let mut outside_inner = module.clone();
+    outside_inner.remove(1);
+    assert_eq!(without("Legacy.Inner"), outside_inner);
+    // The module body is its code outside the classes.
+    assert_eq!(
+        run(&p, &boundary("\"shop.core.legacy.<module>\"")).1,
+        [legacy(14, "<module>")]
     );
 }

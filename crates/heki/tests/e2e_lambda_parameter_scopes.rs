@@ -320,7 +320,10 @@ fn a_passed_to_table_naming_no_field_is_unmatched() {
             passed("pkg.m.PassSpec", "skip"),
             "parameter `skip` of `pkg.m.PassSpec`",
         ),
-        (passed("pkg.m.Missing", "when"), "class or function"),
+        (
+            passed("pkg.m.Missing", "when"),
+            "class, function, or method",
+        ),
     ] {
         assert!(
             warnings
