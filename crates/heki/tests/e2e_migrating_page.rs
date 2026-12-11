@@ -16,13 +16,18 @@ const PAGE: &str = "docs/contracts/migrating.md";
 const HEADING: &str = "## Removed forms and keys";
 
 /// The code spans of a row's cells: every span of `Written before` is a form, and every span
-/// of `Where` a place the form is written in.
+/// of `Where` a place the form is written in. `every_contract` is whether `Where` says the form
+/// was written in every contract table, whose spans are then examples.
 struct Row {
     line: usize,
     written: Vec<String>,
     places: Vec<String>,
+    every_contract: bool,
     now: Vec<String>,
 }
+
+/// How `Where` begins for a form every contract table took.
+const EVERY_CONTRACT: &str = "every contract table";
 
 /// The rows of the first table after [`HEADING`].
 fn rows(page: &str) -> Vec<Row> {
@@ -37,7 +42,9 @@ fn rows(page: &str) -> Vec<Row> {
     (table.enumerate().skip(2))
         .map(|(i, line)| {
             let at = start + i + 1;
-            let [written, places, now]: [Vec<String>; 3] = (cells(line).into_iter())
+            let cells = cells(line);
+            let every_contract = (cells.get(1)).is_some_and(|w| w.starts_with(EVERY_CONTRACT));
+            let [written, places, now]: [Vec<String>; 3] = (cells.into_iter())
                 .map(code_spans)
                 .collect::<Vec<_>>()
                 .try_into()
@@ -46,6 +53,7 @@ fn rows(page: &str) -> Vec<Row> {
                 line: at,
                 written,
                 places,
+                every_contract,
                 now,
             }
         })
@@ -339,25 +347,29 @@ fn each_removed_form_has_the_help_its_row_shows() {
 /// Every key heki removed from a contract table, a defaults table, a selector table, or the
 /// settings about contracts ([`heki_env::removed_contract_keys`]) is the old form of a row, as
 /// written or as a table (`[sources]`), whose `Where` names where it was written: a key removed
-/// later is not left off the page, nor is a key removed from two places in one of them.
+/// later is not left off the page, nor is a key removed from two places in one of them, nor a
+/// key every contract table took left at the kinds a row names as examples.
 #[test]
 fn every_removed_contract_key_has_a_row() {
     use heki_env::RemovedFrom;
     let page = repo_file(PAGE);
     let rows = rows(&page);
-    // The places of `Where` that name where a key was written.
-    let names = |from: RemovedFrom, place: &str| match from {
-        RemovedFrom::Table("") => place == "[tool.heki]",
-        RemovedFrom::Table("lint") => place == "[tool.heki.lint]",
-        RemovedFrom::Table(kind) => place == kind,
-        RemovedFrom::Contract => heki_env::HekiConfig::CONTRACT_KEYS.contains(&place),
-        RemovedFrom::Selector => place == "{ ... }",
+    let written_where = |r: &Row, from: RemovedFrom| {
+        // A setting is named by its table's header, a contract kind by its key.
+        let names = |place: &str| r.places.iter().any(|p| p == place);
+        match from {
+            RemovedFrom::Table("") => names("[tool.heki]"),
+            RemovedFrom::Table("lint") => names("[tool.heki.lint]"),
+            RemovedFrom::Table(kind) => names(kind),
+            RemovedFrom::Contract => r.every_contract,
+            RemovedFrom::Selector => names("{ ... }"),
+        }
     };
     let missing: Vec<(RemovedFrom, &str)> = (heki_env::removed_contract_keys().into_iter())
         .filter(|&(from, key)| {
             !rows.iter().any(|r| {
                 let written = |w: &String| *w == key || *w == format!("[{key}]");
-                r.written.iter().any(written) && r.places.iter().any(|p| names(from, p))
+                r.written.iter().any(written) && written_where(r, from)
             })
         })
         .collect();
