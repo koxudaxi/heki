@@ -4884,6 +4884,18 @@ impl ProjectIndex {
         callgraph::delivery(|k| self.summary(k), site, callee)
     }
 
+    /// The facts of the project callee summarized by `callee` whose changes `site` hands its
+    /// caller's body: those its [`Self::delivery`] runs there, and none from a worker in another
+    /// process, which changes copies of the arguments and module state of its own
+    /// ([`CallSite::passes_copies`]), as propagation takes them.
+    pub fn changes_in_body<'i>(
+        &'i self,
+        site: &CallSite,
+        callee: &'i EffectSummary,
+    ) -> Option<&'i EffectSummary> {
+        callgraph::changes_in_body(|k| self.summary(k), site, callee)
+    }
+
     /// The construction, in the caller, of a write the callee `bc.callee` makes to the object
     /// bound to its parameter `param` (`Construction::Param`; `own`: an in-place change), at the
     /// call `site` delivering its facts `d`: `Yes` when the call hands it a new object nothing

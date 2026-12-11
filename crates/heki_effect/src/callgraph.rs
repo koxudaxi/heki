@@ -626,22 +626,19 @@ fn body_runs_on_stack(site: &CallSite, callee: &EffectSummary) -> bool {
 /// [`EffectSummary::drops`] of the function calling at `sites`: its own (`local`), and those of
 /// the callees whose bodies the calls run in its body, in its terms. They are gathered before
 /// any edge is applied, since the guards each edge maps read the drops of the other calls. A
-/// worker in another process drops only its own copies.
+/// worker in another process drops only its own copies ([`changes_in_body`]).
 fn drops_through_calls(
     index: &ProjectIndex,
     sites: &[(PathBuf, usize)],
     local: &EffectSummary,
 ) -> Vec<CallDrop> {
     let mut out = local.drops().to_vec();
-    let sites = (sites.iter())
-        .map(|(path, i)| &index.files[path].call_sites[*i])
-        .filter(|site| !site.passes_copies());
+    let sites = (sites.iter()).map(|(path, i)| &index.files[path].call_sites[*i]);
     for site in sites {
         for bc in site.project_callees() {
-            let facts = index.summary(&bc.callee).and_then(|callee| {
-                let d = delivery(|k| index.summary(k), site, callee)?;
-                callee.facts(d.from).filter(|_| d.into == Facts::Body)
-            });
+            let facts = index
+                .summary(&bc.callee)
+                .and_then(|callee| changes_in_body(|k| index.summary(k), site, callee));
             for d in facts.map_or(&[][..], EffectSummary::drops) {
                 if let Some(d) = guards::drop_in_caller(d, site, bc) {
                     guards::add_drop(&mut out, d);
@@ -3493,6 +3490,19 @@ pub(crate) fn construction_at_call(
 /// where the coroutine's own boundary reports it.
 pub(crate) fn runs_at_call(callee: &EffectSummary, site: &CallSite) -> bool {
     !callee.is_generator && (!callee.is_async || site.is_awaited || site.drives_coroutine_manually)
+}
+
+/// [`ProjectIndex::changes_in_body`] with the summaries `summary_of` gives.
+pub(crate) fn changes_in_body<'i>(
+    summary_of: impl Fn(&FuncKey) -> Option<&'i EffectSummary>,
+    site: &CallSite,
+    callee: &'i EffectSummary,
+) -> Option<&'i EffectSummary> {
+    if site.passes_copies() {
+        return None;
+    }
+    let d = delivery(summary_of, site, callee)?;
+    callee.facts(d.from).filter(|_| d.into == Facts::Body)
 }
 
 /// [`ProjectIndex::delivery`] with the summaries `summary_of` gives (the current finals during

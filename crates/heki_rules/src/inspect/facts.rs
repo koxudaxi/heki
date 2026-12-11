@@ -9,7 +9,7 @@ use crate::ModuleUnit;
 use heki_ast::{LineIndex, Span};
 
 use heki_effect::{
-    Access, AccessKind, CallSite, EffectSummary, Facts, FileSummary, FuncKey, ProjectIndex,
+    Access, AccessKind, CallSite, EffectSummary, FileSummary, FuncKey, ProjectIndex,
     TypedFieldWrite, TypedFieldWriteSite, Unresolved, UnresolvedWriteSite, WriteKind,
     func_qualname, initializes_own_self,
 };
@@ -296,8 +296,8 @@ impl<'s> Scope<'s> {
     }
 
     /// By write, as the scope keeps it, the scope's calls whose functions make or reach it: the
-    /// sites where a callee's facts run in the scope's body ([`ProjectIndex::delivery`]), a
-    /// generator's where it is iterated, each with the facts propagation takes from it.
+    /// sites whose callees' changes reach the scope's body ([`ProjectIndex::changes_in_body`]),
+    /// a generator's where it is iterated, each with the facts propagation takes from it.
     fn writes_via(
         &self,
         summary: &EffectSummary,
@@ -306,12 +306,7 @@ impl<'s> Scope<'s> {
         let mut out: FxHashMap<WriteIn<'s>, BTreeSet<CallFact>> = FxHashMap::default();
         for site in sites {
             let callees = site.project_callees();
-            let delivered = |callee: &'s EffectSummary| {
-                let d = self.index.delivery(site, callee)?;
-                (d.into == Facts::Body)
-                    .then(|| callee.facts(d.from))
-                    .flatten()
-            };
+            let delivered = |callee: &'s EffectSummary| self.index.changes_in_body(site, callee);
             let summarized = (callees.iter())
                 .filter_map(|bc| Some((bc, delivered(self.index.summary(&bc.callee)?)?)));
             for (bc, facts) in summarized {
