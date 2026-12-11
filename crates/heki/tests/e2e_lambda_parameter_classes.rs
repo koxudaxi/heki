@@ -1,5 +1,5 @@
 //! `lambda-parameters` of an effect boundary end to end through the real binary: the classes of
-//! the parameters of the lambdas its lambda scopes select, by position (a class, a protocol, or
+//! the parameters of the lambdas its passed-to tables select, by position (a class, a protocol, or
 //! the classes of a module by a pattern), where the callable's annotation gives them none (the
 //! type variables of a generic class), and a call through a subscripted class
 //! (`PassSpec[Parser, State](...)`) selected like a plain call.
@@ -80,11 +80,14 @@ HANDLERS = {\"spec\": PassSpec}
 ITEM = HANDLERS[\"spec\"](\"item\", run_pass, when=lambda self, _: bool(self.results))
 ";
 
+/// The gates of the tables: the lambdas passed to `when` of `PassSpec`.
+const SCOPE: &str = "[{ passed-to = \"pkg.pipeline.PassSpec\", parameter = \"when\" }]";
+
 const UNIVERSE: &str = "forbid-reads = [\"pkg.host.Parser.*\", \"pkg.host.HostLike.*\", \"pkg.state.State.*\", \"pkg.state.Snapshot.*\"]\nallow-reads = [\"pkg.host.Parser.config\", \"pkg.host.HostLike.config\", \"pkg.state.State.with_import\", \"pkg.state.Snapshot.with_import\"]\nunresolved = \"report\"\n";
 
 fn config(extra: &str) -> String {
     format!(
-        "[project]\nname = \"t\"\n\n[tool.heki.lint]\nselect = [\"EFF201\"]\n\n[[tool.heki.effect-boundaries]]\nname = \"gate\"\nscopes = [\"pkg.tables:PassSpec(when)<lambda>\"]\n{UNIVERSE}{extra}"
+        "[project]\nname = \"t\"\n\n[tool.heki.lint]\nselect = [\"EFF201\"]\n\n[[tool.heki.effect-boundaries]]\nname = \"gate\"\nscopes = {SCOPE}\n{UNIVERSE}{extra}"
     )
 }
 
@@ -196,7 +199,7 @@ fn untyped_gates_and_a_pattern_of_too_many_classes_cannot_tell() {
     }
 }
 
-/// Configuration errors: the key on a boundary without a lambda scope, and an entry or a
+/// Configuration errors: the key on a boundary without a passed-to table, and an entry or a
 /// pattern naming no class of the lambdas' module.
 #[test]
 fn lambda_parameters_configuration_errors() {
@@ -205,25 +208,25 @@ fn lambda_parameters_configuration_errors() {
         (
             "[\"pkg.tables.*\"]",
             "lambda-parameters = [\"Parser\"]\n",
-            "effect-boundaries `gate` sets `lambda-parameters` but has no lambda scope",
+            "effect-boundaries `gate` sets `lambda-parameters` but has no passed-to table in `scopes`",
         ),
         (
-            "[\"pkg.tables:PassSpec(when)<lambda>\"]",
+            SCOPE,
             "lambda-parameters = [\"_\", \"Parsr\"]\n",
             "`lambda-parameters` `Parsr` of effect-boundaries `gate` names no class in `pkg.tables`",
         ),
         (
-            "[\"pkg.tables:PassSpec(when)<lambda>\"]",
+            SCOPE,
             "lambda-parameters = [\"pkg.state.Missing*\"]\n",
             "`lambda-parameters` `pkg.state.Missing*` of effect-boundaries `gate` names no class in `pkg.tables`",
         ),
         (
-            "[\"pkg.tables:PassSpec(when)<lambda>\"]",
+            SCOPE,
             "lambda-parameters = [\"pkg.nowhere.*\"]\n",
             "`lambda-parameters` `pkg.nowhere.*` of effect-boundaries `gate` names no class in `pkg.tables`",
         ),
     ] {
-        let config = config(extra).replace("[\"pkg.tables:PassSpec(when)<lambda>\"]", scopes);
+        let config = config(extra).replace(SCOPE, scopes);
         p.write("pyproject.toml", &config);
         let (code, stdout, stderr) = p.check(&[]);
         assert_eq!(code, 2, "{stdout}{stderr}");
@@ -277,37 +280,48 @@ GATES = (
 #[test]
 fn a_subscript_the_project_defines_selects_nothing() {
     let p = project("lambda_parameter_classes_subscript_override", "");
-    let scopes = "[\"pkg.odd:Swapped(when)<lambda>\", \"pkg.odd:Indexed(when)<lambda>\"]";
-    let config = config("lambda-parameters = [\"Parser\"]\n")
-        .replace("[\"pkg.tables:PassSpec(when)<lambda>\"]", scopes);
+    let scopes = "[{ passed-to = \"pkg.odd.Swapped\", parameter = \"when\" }, { passed-to = \"pkg.odd.Indexed\", parameter = \"when\" }]";
+    let config = config("lambda-parameters = [\"Parser\"]\n").replace(SCOPE, scopes);
     p.write("pyproject.toml", &config)
         .write("pkg/odd.py", SUBSCRIPTED);
     assert_eq!(reports(&p), vec![read(33, "pkg.host.Parser.results", 2)]);
 }
 
-const HELD: &str = "\
+const ANNOTATED: &str = "\
 from collections.abc import Callable
 from typing import Optional
 
 from pkg.host import Parser
 
 
-LISTS: tuple[Callable[[list[Parser]], bool], ...] = (lambda xs: bool(xs[0].results),)
-OPTIONAL: tuple[Callable[[Optional[Parser]], bool], ...] = (lambda p: bool(p.results),)
-DICTS: tuple[Callable[[dict[str, Parser]], bool], ...] = (lambda d: bool(d[\"k\"].results),)
+def lists(when: Callable[[list[Parser]], bool]) -> None:
+    pass
+
+
+def optional(when: Callable[[Optional[Parser]], bool]) -> None:
+    pass
+
+
+def dicts(when: Callable[[dict[str, Parser]], bool]) -> None:
+    pass
+
+
+lists(lambda xs: bool(xs[0].results))
+optional(lambda p: bool(p.results))
+dicts(lambda d: bool(d[\"k\"].results))
 ";
 
-/// The annotation of the value holding the lambdas types their first parameter as an
-/// annotation, its subscripts included, not as a pattern of `lambda-parameters`: the three
-/// gates read `Parser.results`, three sites of one report.
+/// The `Callable` annotation of the parameter a lambda is passed to types the lambda's first
+/// parameter as an annotation, its subscripts included, not as a pattern of
+/// `lambda-parameters`: the three gates read `Parser.results`, three sites of one report.
 #[test]
-fn a_holder_annotation_with_subscripts_types_the_parameter() {
+fn a_parameter_annotation_with_subscripts_types_the_lambda() {
     let p = project("lambda_parameter_classes_held_annotation", "");
-    let scopes = "[\"pkg.gates:LISTS:<lambda>\", \"pkg.gates:OPTIONAL:<lambda>\", \"pkg.gates:DICTS:<lambda>\"]";
-    let config = config("").replace("[\"pkg.tables:PassSpec(when)<lambda>\"]", scopes);
+    let scopes = "[{ passed-to = \"pkg.gates.lists\", parameter = \"when\" }, { passed-to = \"pkg.gates.optional\", parameter = \"when\" }, { passed-to = \"pkg.gates.dicts\", parameter = \"when\" }]";
+    let config = config("").replace(SCOPE, scopes);
     p.write("pyproject.toml", &config)
-        .write("pkg/gates.py", HELD);
-    assert_eq!(reports(&p), vec![read(7, "pkg.host.Parser.results", 3)]);
+        .write("pkg/gates.py", ANNOTATED);
+    assert_eq!(reports(&p), vec![read(19, "pkg.host.Parser.results", 3)]);
 }
 
 const BASES: &str =
