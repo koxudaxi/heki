@@ -1945,7 +1945,7 @@ fn binds_imported_name(cx: &CheckContext<'_>, m: &FunctionMatcher) -> bool {
     let bound = decls.imports.keys().chain(decls.aliases.keys());
     bound
         .into_iter()
-        .any(|name| m.names_def(&format!("{module}.{name}"), name))
+        .any(|name| m.names_member(&format!("{module}.{name}"), name))
 }
 
 /// [`judge_attribute`] for a target naming the items of the instances of `class_part`

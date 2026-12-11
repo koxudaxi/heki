@@ -2700,12 +2700,30 @@ impl FunctionMatcher {
 
     /// Whether the whole text names the name `qualname` a project module binds (`fqn` is
     /// `module.qualname`): by its module part, or by the whole dotted name, as Python reads
-    /// `pkg.run` (the module `pkg`, then its name `run`).
+    /// `pkg.run` (the module `pkg`, then its name `run`), never by a suffix
+    /// ([`Self::names_whole_name`]). What it names [`Self::names_def`] names too, so a report
+    /// of a glob target names the binding it matched.
     pub(crate) fn names_member(&self, fqn: &str, qualname: &str) -> bool {
         match self.whole.module() {
             Some(_) => self.names_def(fqn, qualname),
-            None => self.whole.matches_whole(fqn),
+            None => self.names_whole_name(fqn),
         }
+    }
+
+    /// Whether the text, which has no module part, names all of `name`, a full dotted name: as
+    /// one glob, or, with a glob in its last segment, the last name of `name` by that segment and
+    /// what holds it by the rest of the text. `pkg.api_*` names `pkg.api_commit`, not
+    /// `pkg.api_helpers.api_reset`, and a text of one segment names no full name.
+    fn names_whole_name(&self, name: &str) -> bool {
+        self.member.as_ref().map_or_else(
+            || self.whole.matches_whole(name),
+            |(holder, member)| {
+                name.rsplit_once('.').is_some_and(|(held_by, last)| {
+                    member.matches_whole(last)
+                        && holder.as_ref().is_some_and(|h| h.matches_whole(held_by))
+                })
+            },
+        )
     }
 
     /// Whether the text names `symbol`, a function, class, or module attribute outside the
@@ -2723,16 +2741,7 @@ impl FunctionMatcher {
             });
         }
         let text = self.whole.name().text();
-        !has_glob_syntax(text.split('.').next().unwrap_or(text))
-            && self.member.as_ref().map_or_else(
-                || self.whole.matches_whole(symbol),
-                |(holder, member)| {
-                    symbol.rsplit_once('.').is_some_and(|(held_by, last)| {
-                        member.matches_whole(last)
-                            && holder.as_ref().is_some_and(|h| h.matches_whole(held_by))
-                    })
-                },
-            )
+        !has_glob_syntax(text.split('.').next().unwrap_or(text)) && self.names_whole_name(symbol)
     }
 
     pub(crate) fn matches(&self, key: &FuncKey) -> bool {
@@ -2747,10 +2756,12 @@ impl FunctionMatcher {
     /// Whether the whole text names the definition `qualname` of the project module `module`,
     /// or the external symbol `qualname` (`module` is `None`), without building its fqn unless
     /// a glob reads the whole name or a holder pattern what holds the member in it. A glob in
-    /// the last segment matches the last name only, and the rest of the text what holds it:
-    /// `pkg.api_*` names `pkg.api_commit`, not `pkg.api_helpers.api_reset`. A class member is
-    /// named either way it is spelled ([`crate::def_spellings`]); an external symbol has one
-    /// spelling.
+    /// the last segment matches the last name only, and the rest of the text what holds it, read
+    /// as a dotted name is ([`DottedPattern::names_scope`]): `pkg.api_*` names `pkg.api_commit`,
+    /// not `pkg.api_helpers.api_reset` nor `vendor.pkg.api_commit`. What holds an external
+    /// symbol is no scope of the project ([`Self::names_external`] reads those by their whole
+    /// name). A class member is named either way it is spelled ([`crate::def_spellings`]); an
+    /// external symbol has one spelling.
     fn names_parts(&self, module: Option<&str>, qualname: &str) -> bool {
         if self.outside.is_some() {
             return false;
@@ -2769,15 +2780,14 @@ impl FunctionMatcher {
                     (qualname.rsplit_once('.')).map_or((None, &*qualname), |(h, l)| (Some(h), l));
                 DottedPattern::matches(member, last)
                     && holder.as_ref().is_none_or(|holder| {
-                        // What holds the member in the fqn (`module.head`, or the module; an
-                        // external symbol is its own fqn), and in the qualname.
-                        let in_fqn = module.map(|module| {
-                            head.map_or(Cow::Borrowed(module), |head| {
+                        // What holds the member (the module, or the class or function `head` of
+                        // it) is a scope of a project module.
+                        module.is_some_and(|module| {
+                            let scope = head.map_or(Cow::Borrowed(module), |head| {
                                 Cow::Owned(format!("{module}.{head}"))
-                            })
-                        });
-                        in_fqn.is_some_and(|in_fqn| DottedPattern::matches(holder, &in_fqn))
-                            || head.is_some_and(|head| DottedPattern::matches(holder, head))
+                            });
+                            holder.names_scope(module, &scope)
+                        })
                     })
             })
     }
