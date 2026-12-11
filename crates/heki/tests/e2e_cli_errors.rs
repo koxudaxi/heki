@@ -670,7 +670,7 @@ fn removed_and_near_miss_boundary_keys_say_what_to_write() {
             "  = help: `{key}` is removed: with `\"{token}\"` in `forbid`, move its entries to `{list}`, and without that token, where the list forbade nothing, drop the key"
         )
     };
-    let callees = "  = help: `allowed-callees` is now `allow-calls`: rename the key, its entries are the same";
+    let callees = "  = help: `allowed-callees` is now `allow-calls`: rename the key and keep what its entries name, in the forms heki reads now (`module:name` is written `module.name`)";
     let probes = "  = help: `import-probes` is removed: for `\"report\"`, add `\"import-probes\"` to `forbid`, and for `\"allow\"`, the default, drop the key";
     let cases: Vec<(&str, String)> = vec![
         (

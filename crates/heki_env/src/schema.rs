@@ -674,7 +674,7 @@ const KEY_HELP: &[(&str, &str, &str)] = &[
     (
         "effect-boundaries",
         "allowed-callees",
-        "`allowed-callees` is now `allow-calls`: rename the key, its entries are the same",
+        "`allowed-callees` is now `allow-calls`: rename the key and keep what its entries name, in the forms heki reads now (`module:name` is written `module.name`)",
     ),
     (
         "lint",

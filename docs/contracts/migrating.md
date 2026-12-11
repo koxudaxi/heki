@@ -67,7 +67,7 @@ how it differs after the form.
 | `writes-targets` | `forbid` | nothing, as `forbid-writes` forbids what it lists by itself |
 | `reads-targets` | `forbid` | nothing, as `forbid-reads` forbids what it lists by itself |
 | `calls` | `forbid` | nothing, as `forbid-calls` forbids what it lists by itself |
-| `allowed-callees` | `effect-boundaries`, `effect-boundaries-defaults` | `allow-calls`, with the same entries and meaning |
+| `allowed-callees` | `effect-boundaries`, `effect-boundaries-defaults` | `allow-calls`, with the same meaning, its entries in the forms heki reads now (`module:name` is written `module.name`, as the rows above show) |
 | `import-probes` | `effect-boundaries` | `"import-probes"` in `forbid` for `"report"`, and nothing for `"allow"`, the default |
 | `exempt-methods` | `write-owners`, `read-owners`, `call-owners` | the methods in `allowed-writers`, `allowed-readers` or `allowed-callers`, by name as a function table (`{ methods = "__deepcopy__" }`) |
 | `protocol-subclasses` | `write-owners`, `read-owners`, `call-owners` | nothing, as an `allowed-protocols` entry takes in the subclasses of the protocols it matches. A selector table leaves classes out with `exclude` (`{ names = ["*Host"], exclude = ["pkg.Impl"] }`). |
