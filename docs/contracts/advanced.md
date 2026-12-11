@@ -90,10 +90,17 @@ These three settings change what a contract reports more than their names sugges
   `pkg.mod.*` elsewhere), as `{,.*}` (now `.*`) is: a target naming a name of a module's
   namespace (`pkg.api:LIMIT` is `pkg.api.LIMIT`), a call target (`pkg:run`), `guarded-by`, and a
   name of a module in `import-boundaries` (`app.billing:Invoice`) too. The error counts them by
-  form, and `--output-format json` lists each entry with its dotted spelling. The lambda and
-  argument scopes (`m:f(param)`, `:<lambda>`) keep their module part. `module:[!<]*` (every
+  form, and `--output-format json` lists each entry with its dotted spelling. `module:[!<]*` (every
   function of a module but its body) is the function table
   `{ modules = ["module"], exclude = ["module.<module>"] }`.
+- A scope naming lambdas (`m:<lambda>`, `m:VALUE:<lambda>`) or what a call passes
+  (`m:register(cb)`, `m:register(cb, name="strict*")`) is a configuration error with no dotted
+  spelling: a passed-to table names the parameter instead
+  ([Functions and lambdas a call passes](effects.md#functions-and-lambdas-a-call-passes)). The
+  table selects what every call of the callable passes there, in every module, functions and
+  lambdas alike, so a scope that held only some of them (the lambdas, the calls of its own
+  module, or the calls whose other arguments match a filter) has no equivalent table: a project
+  test that reads the calls with `ast` can check their arguments.
 - A name the project reads two ways is a configuration error that shows both readings: the
   package `pkg` binds `api` to an object (a class it defines, an assignment, an import of
   another name) and `pkg.api` is also a module, so `pkg.api` names both. Name the definition by
