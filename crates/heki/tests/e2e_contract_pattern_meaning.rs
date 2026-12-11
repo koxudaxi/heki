@@ -379,18 +379,21 @@ fn json_lists_every_removed_entry() {
     let scopes = "effect-boundaries.scopes";
     let writers = "write-owners.allowed-writers";
     let inline = "lint.inline-suppressions.allow.scopes";
+    // The table of `shop:*` in `scopes` checks the class bodies, which the colon form left out.
+    let mut module_star = entry(
+        scopes,
+        "shop:*",
+        &[
+            "{ modules = [\"shop\"], exclude = [\"shop.<module>\"] }",
+            "shop.<module>.<locals>.*",
+        ],
+        3,
+    );
+    module_star["differs"] = "also checks the class bodies, which the colon form left out: `{ modules = [\"shop\"], names = [\"C\"], exclude = [\"shop.C.?*\"] }` in the table's `exclude` leaves out the body of a class `C` and keeps its methods".into();
     assert_eq!(
         error["error"]["entries"],
         serde_json::json!([
-            entry(
-                scopes,
-                "shop:*",
-                &[
-                    "{ modules = [\"shop\"], exclude = [\"shop.<module>\"] }",
-                    "shop.<module>.<locals>.*"
-                ],
-                3
-            ),
+            module_star,
             entry(scopes, "shop.*:<module>", &["shop.*.<module>"], 3),
             entry(
                 "write-owners.targets",
@@ -1002,7 +1005,9 @@ fn a_removed_form_is_written_as_what_selects_the_same_code() {
             ]),
             true,
         ),
-        // scopes module:* with a lambda in its body
+        // scopes module:* with a lambda in its body. The module has no class, and the error says
+        // what the table does with class bodies all the same: the configuration is read before
+        // the code.
         (
             sleeps("\"pkg.hooks:*\""),
             "pkg.hooks:*",
@@ -1015,7 +1020,7 @@ fn a_removed_form_is_written_as_what_selects_the_same_code() {
                 "pkg/hooks.py:13 <module>.<locals>.<lambda>",
             ],
             None,
-            false,
+            true,
         ),
         // forbid-calls module:*
         (
