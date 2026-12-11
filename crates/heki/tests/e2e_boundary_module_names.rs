@@ -199,7 +199,7 @@ fn read_targets_name_module_names_and_read_owners_skip_the_modules_own_reads() {
 fn a_dotted_entry_naming_no_module_name_is_warned() {
     let p = project(
         "boundary_module_names_unmatched",
-        "scopes = [\"pkg.tables:GATES:<lambda>\"]\nread-universe = [\"pkg.tables.MISSING\", \"pkg.gone.REGISTRY\"]",
+        "scopes = [\"pkg.tables:GATES:<lambda>\"]\nread-universe = [\"pkg.tables.MISSING\", \"pkg.gone.REGISTRY\", \"pkg.zz.*:REGISTRY\"]",
         "",
     );
     let (found, warnings) = reports(&p);
@@ -209,6 +209,7 @@ fn a_dotted_entry_naming_no_module_name_is_warned() {
         [
             "`read-universe` entry `pkg.tables.MISSING` of effect-boundaries `gate` (from pyproject.toml:10; contract at pyproject.toml:7) names no name of `pkg.tables` in the analyzed files",
             "`read-universe` entry `pkg.gone.REGISTRY` of effect-boundaries `gate` (from pyproject.toml:10; contract at pyproject.toml:7) names no class in the analyzed files",
+            "`read-universe` entry `pkg.zz.*:REGISTRY` of effect-boundaries `gate` (from pyproject.toml:10; contract at pyproject.toml:7) names no project module in the analyzed files",
         ]
     );
 }

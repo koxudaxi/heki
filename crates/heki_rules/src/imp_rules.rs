@@ -878,8 +878,9 @@ impl<'c> ImportContracts<'c> {
         let contract = &self.contracts[c];
         let listed = (contract.allowed.patterns.iter().enumerate()).filter(|(_, p)| match p {
             ImportPattern::Group(g) => g.matches(module),
-            ImportPattern::Name { .. } | ImportPattern::Module(_) => p.names(module),
-            ImportPattern::Entry(_) => false,
+            ImportPattern::Name { .. } | ImportPattern::Module(_) | ImportPattern::Entry(_) => {
+                p.names(module)
+            }
         });
         let indexed = (matched.iter()).filter(|m| m.contract == c && m.side == Side::Allowed);
         let mut allowing =

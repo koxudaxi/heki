@@ -450,3 +450,38 @@ fn every_function_but_the_module_body_stays_with_a_warning() {
     assert!(!stdout.contains("shop/core/__init__.py:2:"), "{stdout}");
     assert_eq!(code, 1);
 }
+
+/// The kept `module:[!<]*` form names calls through its module part: a glob module part
+/// (`pkg.*:[!<]*`) the functions of the modules below `pkg`, and a literal one (`pkg:[!<]*`) a
+/// name the module binds, called through the module object.
+#[test]
+fn the_kept_module_part_forms_name_calls() {
+    for (target, init, app, called) in [
+        (
+            "pkg.*:[!<]*",
+            "",
+            "from pkg.impl import run\n\n\ndef go():\n    run()\n",
+            "pkg.impl.run",
+        ),
+        (
+            "pkg:[!<]*",
+            "from .impl import run\n",
+            "import pkg\n\n\ndef go():\n    pkg.run()\n",
+            "pkg.run",
+        ),
+    ] {
+        let p = Project::new("pattern_meaning_kept_calls");
+        p.write("pkg/__init__.py", init)
+            .write("pkg/impl.py", "def run():\n    pass\n")
+            .write("app.py", app);
+        let config = format!(
+            "[[call-owners]]\nname = \"c\"\ntargets = [\"{target}\"]\nallowed-callers = [\"pkg.*\"]\n"
+        );
+        let (code, stderr, stdout) = check_config(&p, &config, "concise");
+        assert_eq!(code, 1, "{stderr}");
+        assert!(
+            stdout.starts_with(&format!("app.py:5:5: MUT204 [error, heuristic] `go` calls `{called}` outside the call owners of `c`\n")),
+            "{target}: {stdout}"
+        );
+    }
+}

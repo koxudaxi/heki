@@ -621,13 +621,15 @@ fn a_head_is_open_unless_the_allowed_imports_cover_it() {
 }
 
 /// A forbidden list none of whose patterns can match under a head leaves the by-name import
-/// unreported: a literal outside the head, a glob whose literal start leaves it.
+/// unreported: a literal outside the head, a glob whose literal start leaves it, a name of a
+/// module (a by-name import takes no name).
 #[test]
 fn a_head_no_forbidden_pattern_can_match_is_no_report() {
     for (forbidden, reported) in [
         (r#""pkg.db""#, false),
         (r#""pkg.plugins""#, false),
         (r#""pkg.plugins.alpha""#, true),
+        (r#""pkg.db.Session""#, false),
         (r#""pkg.db.*""#, false),
         (r#""pkg.*""#, true),
         (r#""<project>""#, true),
@@ -639,7 +641,7 @@ fn a_head_no_forbidden_pattern_can_match_is_no_report() {
             ),
         );
         p.write("pkg/__init__.py", "");
-        p.write("pkg/db.py", "");
+        p.write("pkg/db.py", "class Session:\n    pass\n");
         p.write("pkg/plugins/__init__.py", "");
         p.write(
             "app.py",
@@ -651,6 +653,34 @@ fn a_head_no_forbidden_pattern_can_match_is_no_report() {
             vec![]
         };
         assert_eq!(reports(&p), expected, "{forbidden}");
+    }
+}
+
+/// A by-name import of a module heki cannot name breaks no forbidden list of names only, as it
+/// takes no name: it is open only where the rest of the contract may break, a module of
+/// `relative-imports` written in full.
+#[test]
+fn an_unknown_by_name_import_breaks_no_list_of_names() {
+    for (relative, expected) in [
+        ("", vec![]),
+        (
+            "relative-imports = [\"pkg.db\"]\n",
+            vec!["app.py:5 IMP202 named *"],
+        ),
+    ] {
+        let p = project(
+            "imp_unknown_names_only",
+            &format!(
+                "[[tool.heki.import-boundaries]]\nname = \"names\"\nimporters = [\"app\"]\nforbidden-imports = [\"pkg.db.Session\"]\n{relative}unresolved = \"report\"\n"
+            ),
+        );
+        p.write("pkg/__init__.py", "");
+        p.write("pkg/db.py", "class Session:\n    pass\n");
+        p.write(
+            "app.py",
+            "import importlib\n\n\ndef named(name: str) -> object:\n    return importlib.import_module(name)\n",
+        );
+        assert_eq!(reports(&p), expected, "{relative}");
     }
 }
 
