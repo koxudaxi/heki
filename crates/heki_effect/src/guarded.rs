@@ -495,12 +495,7 @@ pub fn object_starts(
     };
     for &(b, i) in calls {
         let inst = &shape.f.block(b).insts[i];
-        let (InstKind::Call { args, kwargs, .. } | InstKind::MethodCall { args, kwargs, .. }) =
-            &inst.kind
-        else {
-            continue;
-        };
-        if args.iter().chain(kwargs.iter().map(|(_, v)| v)).any(handed) {
+        if inst.kind.operands().iter().any(handed) {
             let start = ThreadStart {
                 span: inst.span,
                 state: None,
