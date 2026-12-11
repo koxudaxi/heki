@@ -286,3 +286,32 @@ fn a_positional_only_parameter_is_passed_by_position_only() {
     assert_eq!(found, ["m.py:9 by_position.<locals>.<lambda>"]);
     assert!(warnings.is_empty(), "{warnings:?}");
 }
+
+/// A passed-to table written as an array of tables (`[[effect-boundaries.scopes]]`) is the
+/// scope its inline table is: it takes the `lambda-parameters` of the defaults, in
+/// pyproject.toml and in heki.toml. `register` has no annotation, so only the default types
+/// the lambda's `state`.
+#[test]
+fn a_passed_to_table_in_an_array_of_tables_takes_the_lambda_parameters_default() {
+    let module = "class State:\n    def __init__(self):\n        self.flag = False\n\n\ndef register(callback):\n    return callback\n\n\nregister(lambda state: state.flag)\n";
+    for (file, head, prefix) in [
+        (
+            "pyproject.toml",
+            "[project]\nname = \"m\"\n\n",
+            "tool.heki.",
+        ),
+        ("heki.toml", "", ""),
+    ] {
+        let p = Project::new(&format!("passed_to_array_of_tables_{}", &file[..4]));
+        p.write(
+            file,
+            &format!(
+                "{head}[{prefix}lint]\nselect = [\"EFF201\"]\n\n[{prefix}effect-boundaries-defaults]\nlambda-parameters = [\"m.State\"]\n\n[[{prefix}effect-boundaries]]\nname = \"callbacks-read-no-flag\"\nforbid-reads = [\"m.State.flag\"]\n\n[[{prefix}effect-boundaries.scopes]]\npassed-to = \"m.register\"\nparameter = \"callback\"\n"
+            ),
+        )
+        .write("m.py", module);
+        let (found, warnings) = reports(&p);
+        assert_eq!(found, ["m.py:10 <module>.<locals>.<lambda>"], "{file}");
+        assert!(warnings.is_empty(), "{file}: {warnings:?}");
+    }
+}
