@@ -7,32 +7,29 @@
 //! facts.
 
 use super::{
-    ANY_RECEIVER, AccessGroups, Allowance, AllowanceKeys, CallTargetText, ContractClasses,
-    DelegatedReport, Delegations, FunctionMatcher, InsideAllowed, MemberPattern, MergedReports,
-    Named, Overrides, References, Sites, UnresolvedMode, allows_own_receiver, attribution,
-    binds_receiver, counts_references, decorated_for, delegated_reports, escaping_for,
-    implemented_within, matched_name, named_protocols, owner_unresolved, placed_functions,
-    project_classes, targets_call_each_other,
+    AccessGroups, Allowance, AllowanceKeys, CallTargetText, ContractClasses, DelegatedReport,
+    Delegations, FunctionMatcher, InsideAllowed, MemberPattern, MergedReports, Named, Overrides,
+    References, Sites, UnresolvedMode, allows_own_receiver, attribution, binds_receiver,
+    counts_references, decorated_for, delegated_reports, escaping_for, implemented_within,
+    matched_name, named_protocols, owner_unresolved, placed_functions, project_classes,
+    targets_call_each_other,
 };
 use crate::allowance_uses::AllowanceUses;
 use crate::allowance_uses::par;
 use crate::patterns::{ModuleIndex, PartIndex};
 use crate::{
-    CheckContext, DottedPattern, RuleConfigError, SitesByCaller, def_spellings, has_glob_syntax,
-    last_name, module_of, split_last_dot,
+    CheckContext, DottedPattern, RuleConfigError, SitesByCaller, def_spellings, last_name,
+    module_of, split_last_dot,
 };
 use heki_ast::Span;
 use heki_diagnostics::Diagnostic;
 use heki_effect::Asker;
 use heki_effect::{
-    AccessKind, ArgValue, CallHop, CallSite, ContractClass, ExternalAccess, FuncKey, ProjectDecls,
-    SiteRole, UnboundCall,
+    AccessKind, CallHop, CallSite, ContractClass, ExternalAccess, FuncKey, ProjectDecls, SiteRole,
 };
 use heki_env::flags;
-use heki_env::glob::AnyGlob;
 use rustc_hash::{FxHashMap, FxHashSet};
 use std::borrow::Cow;
-use std::cmp::Ordering;
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;
 use std::rc::Rc;
@@ -51,16 +48,6 @@ pub(crate) struct CallTargetPattern {
     /// The last name of the text (`replace_reference` of `DataType.replace_reference`): what a
     /// call on an object of unknown class names (`MUT207`).
     pub name: MemberPattern,
-    /// The argument list of the text (`(is_dict=True)`, empty without one), as configured.
-    list: String,
-    /// The constants the list names: a call matches only when it passes each.
-    arguments: Arguments,
-    /// The text is an argument list after the bare glob `*` ([`names_every_callee`]): it names
-    /// every call passing the constants, whatever it calls.
-    any_callee: bool,
-    /// The attribute the text names on any receiver (`split` of `<any>.split("#")`,
-    /// [`any_receiver_member`]): it names the calls written as calls of it, at their sites.
-    any_receiver: Option<String>,
 }
 
 /// The call targets of one contract (`call-owners.targets`, `effect-boundaries.forbid-calls`),
@@ -94,16 +81,11 @@ impl CallTargets {
         }
         let mut out = if let Some(class) = &site.constructs {
             let hits = self.constructors.get(class).map_or(&[][..], Vec::as_slice);
-            let passing = hits.iter().filter(|&&i| self.passed(i, site));
-            let mut out: Vec<Vec<usize>> = passing.map(|&i| vec![i]).collect();
+            let mut out: Vec<Vec<usize>> = hits.iter().map(|&i| vec![i]).collect();
             add_alone(&mut out, self.subclassed(decls, site));
             out
         } else {
-            let mut per_callee = self.functions.judging(decls, site);
-            for matching in &mut per_callee {
-                matching.retain(|&i| self.passed(i, site));
-            }
-            groups(&per_callee)
+            groups(&self.functions.judging(decls, site))
         };
         add_alone(&mut out, self.module_members(site));
         out
@@ -117,59 +99,27 @@ impl CallTargets {
         let Some(class) = site.constructs.as_deref().filter(|_| site.is_base) else {
             return Vec::new();
         };
-        let mut found = if decls.is_project_class(class) {
+        if decls.is_project_class(class) {
             (self.outside_subclasses.get(class)).map_or_else(Vec::new, Vec::clone)
         } else {
             self.functions.naming_external(class)
-        };
-        found.retain(|&i| self.passed(i, site));
-        found
-    }
-
-    /// Whether `site` passes a value each entry of the argument list of target `i` matches (a
-    /// target without one: always).
-    fn passed(&self, i: usize, site: &CallSite) -> bool {
-        self.passes(i, |name| site.argument(name))
-    }
-
-    /// Whether a call passing `argument` for each parameter passes a value each entry of the
-    /// argument list of target `i` matches; a parameter it passes nothing for matches none.
-    fn passes<'v>(&self, i: usize, argument: impl Fn(&str) -> Option<&'v ArgValue>) -> bool {
-        (self.patterns[i].arguments.iter())
-            .all(|(name, value)| argument(name).is_some_and(|passed| value.matches(passed)))
+        }
     }
 
     /// The targets `access`, a call of a function or class outside the project, calls: those
-    /// naming it ([`FunctionMatchers::naming_external`]) whose constants it passes, ascending.
+    /// naming it ([`FunctionMatchers::naming_external`]), ascending.
     pub(crate) fn calling_external(&self, access: &ExternalAccess) -> Vec<usize> {
-        let mut found = self.functions.naming_external(&access.name);
-        found.retain(|&i| self.passes(i, |n| access.argument(n)));
-        found
-    }
-
-    /// The targets naming every callee that `call`, which heki binds to no project code,
-    /// passes the constants of, and those naming the attribute it calls on any receiver whose
-    /// constants it passes, ascending.
-    pub(crate) fn called_unbound(&self, call: &UnboundCall) -> Vec<usize> {
-        let named = |p: &CallTargetPattern| match &p.any_receiver {
-            Some(member) => call.member.as_ref() == Some(member),
-            None => p.any_callee && !call.binds_project,
-        };
-        (0..self.patterns.len())
-            .filter(|&i| named(&self.patterns[i]) && self.passes(i, |n| call.arguments.get(n)))
-            .collect()
+        self.functions.naming_external(&access.name)
     }
 
     /// The targets with a module part that the name `site` loads its target by names
-    /// ([`CallSite::module_member`]) and whose constants it passes, ascending: such a target
-    /// judges the access, whatever the name resolves to.
+    /// ([`CallSite::module_member`]), ascending: such a target judges the access, whatever the
+    /// name resolves to.
     fn module_members(&self, site: &CallSite) -> Vec<usize> {
         let Some(member) = site.module_member.as_deref() else {
             return Vec::new();
         };
-        let mut found = self.functions.naming_module_member(member);
-        found.retain(|&i| self.passed(i, site));
-        found
+        self.functions.naming_module_member(member)
     }
 
     /// What `site` calls of target `i`: the method the protocol typing the receiver declares
@@ -353,14 +303,11 @@ impl<'t> ContractCalls<'t> {
         })
     }
 
-    /// The `(contract, target)` pairs `access`, a call outside the project, calls
-    /// ([`CallTargets::calling_external`]), ascending.
+    /// The `(contract, target)` pairs `access`, a call outside the project, calls (those naming
+    /// it, [`FunctionMatchers::naming_external`]), ascending.
     fn naming_external(&self, access: &ExternalAccess) -> Vec<(usize, usize)> {
         let found = self.functions.naming_external(&access.name).into_iter();
-        let found = found.map(|m| self.owners[m]);
-        found
-            .filter(|&(c, t)| self.contracts[c].passes(t, |n| access.argument(n)))
-            .collect()
+        found.map(|m| self.owners[m]).collect()
     }
 
     /// [`CallTargets::called`] of every contract `site` calls a target of, by contract.
@@ -369,20 +316,13 @@ impl<'t> ContractCalls<'t> {
             return Vec::new();
         }
         let mut by_contract: BTreeMap<usize, Vec<Vec<usize>>> = BTreeMap::new();
-        let passed = |&(c, t): &(usize, usize)| self.contracts[c].passed(t, site);
         let members = || {
             (self.contracts.iter().enumerate())
                 .map(|(c, targets)| (c, targets.module_members(site)))
                 .filter(|(_, found)| !found.is_empty())
         };
         if let Some(class) = &site.constructs {
-            for &(c, t) in self
-                .constructors
-                .get(class)
-                .into_iter()
-                .flatten()
-                .filter(|p| passed(p))
-            {
+            for &(c, t) in self.constructors.get(class).into_iter().flatten() {
                 by_contract.entry(c).or_default().push(vec![t]);
             }
             if site.is_base {
@@ -402,9 +342,6 @@ impl<'t> ContractCalls<'t> {
         for (k, matching) in judged.iter().enumerate() {
             for &m in matching {
                 let (c, t) = self.owners[m];
-                if !passed(&(c, t)) {
-                    continue;
-                }
                 let per_callee = by_contract
                     .entry(c)
                     .or_insert_with(|| vec![Vec::new(); judged.len()]);
@@ -573,11 +510,6 @@ impl FunctionMatchers {
         self.matchers.is_empty()
     }
 
-    /// [`FunctionMatcher::guards`] of matcher `i`.
-    pub(crate) fn guards(&self, i: usize) -> bool {
-        self.matchers[i].guards()
-    }
-
     /// The last names of the whole texts that may name a project definition, when each ends in
     /// a literal name ([`crate::NamePart::literal_last`]): a definition one of them names ends in
     /// one of these names, spelled either way.
@@ -621,12 +553,7 @@ pub(crate) fn group_texts(
     for &i in group {
         let pattern = &targets.patterns[i];
         let names = match site {
-            Some(site) if super::names_members(pattern.name_part()) => {
-                let called = targets.called_at(i, site).into_iter();
-                called
-                    .map(|name| format!("{name}{}", pattern.list))
-                    .collect()
-            }
+            Some(site) if super::names_members(&pattern.text) => targets.called_at(i, site),
             _ => vec![text(i).to_owned()],
         };
         for name in names {
@@ -660,266 +587,11 @@ impl Subclasses {
 }
 
 impl CallTargetPattern {
-    /// The text without its argument list: the name of what it calls.
-    fn name_part(&self) -> &str {
-        &self.text[..self.text.len() - self.list.len()]
-    }
-
     /// The classes whose methods the text names, with their subclasses, and the classes it
     /// names.
     pub(crate) fn family(&self) -> &FxHashSet<String> {
         &self.family
     }
-
-    /// Whether the text names every callee ([`names_every_callee`]): it names calls by their
-    /// arguments, never by a name an object of unknown class is called by.
-    pub(crate) fn names_every_callee(&self) -> bool {
-        self.any_callee
-    }
-
-    /// Whether the text names the calls of an attribute on any receiver ([`ANY_RECEIVER`]):
-    /// it names them at their sites, never by resolution.
-    pub(crate) fn names_any_receiver(&self) -> bool {
-        self.any_receiver.is_some()
-    }
-}
-
-/// The values an argument list names, by parameter or by position ([`is_position`]).
-pub(crate) type Arguments = Vec<(String, ArgPattern)>;
-
-/// Whether `key` of [`Arguments`] is a position (`0` of `*(0="#")`, the receiver not counted),
-/// which no parameter name is.
-pub(crate) fn is_position(key: &str) -> bool {
-    !key.is_empty() && key.bytes().all(|b| b.is_ascii_digit())
-}
-
-/// An entry of an argument list: the values a call may pass for its key.
-#[derive(Debug, Clone, PartialEq)]
-pub(crate) enum ArgPattern {
-    /// `=value`: that constant.
-    Value(ArgValue),
-    /// `="pkg.backend.*"`: every string constant the glob matches whole, dots included.
-    Glob(AnyGlob),
-    /// `=<dynamic>`: a value heki cannot bound ([`ArgValue::Dynamic`]).
-    Dynamic,
-    /// `>n` (`Greater`), `<n` (`Less`), and with `or_equal` `>=n`, `<=n`: every integer
-    /// constant on that side of `bound`.
-    Compare {
-        side: Ordering,
-        or_equal: bool,
-        bound: i64,
-    },
-    /// `!=a,b`: every constant none of these [`Self::Value`] or [`Self::Glob`] entries match.
-    Except(Vec<ArgPattern>),
-}
-
-impl ArgPattern {
-    fn matches(&self, passed: &ArgValue) -> bool {
-        match (self, passed) {
-            (Self::Dynamic, passed) => *passed == ArgValue::Dynamic,
-            // A value heki cannot bound is judged by no comparison.
-            (_, ArgValue::Dynamic) => false,
-            (Self::Value(value), passed) => value == passed,
-            (Self::Glob(glob), ArgValue::Str(text)) => glob.is_match(text),
-            (
-                Self::Compare {
-                    side,
-                    or_equal,
-                    bound,
-                },
-                ArgValue::Int(n),
-            ) => n.cmp(bound) == *side || (*or_equal && n == bound),
-            (Self::Glob(_) | Self::Compare { .. }, _) => false,
-            (Self::Except(excluded), passed) => !excluded.iter().any(|e| e.matches(passed)),
-        }
-    }
-}
-
-/// Whether the call target `text` is an argument list after the bare glob `*`
-/// (`*(module="pkg.backend.*")`): it names every call passing the constants, whatever it calls,
-/// a function or class of the project or outside it, or a value of unknown class.
-pub(crate) fn names_every_callee(text: &str) -> bool {
-    text.strip_prefix('*')
-        .is_some_and(|rest| rest.starts_with('('))
-}
-
-/// The attribute the call target `name` (its text without the argument list) names on any
-/// receiver (`split` of `<any>.split`); `None` for a target not naming [`ANY_RECEIVER`].
-pub(crate) fn any_receiver_member<'t>(
-    name: &'t str,
-    context: &'static str,
-) -> Result<Option<&'t str>, RuleConfigError> {
-    if !name.contains(ANY_RECEIVER) {
-        return Ok(None);
-    }
-    let member = (name.strip_prefix(ANY_RECEIVER))
-        .and_then(|rest| rest.strip_prefix('.'))
-        .filter(|member| is_identifier(member));
-    member
-        .map(Some)
-        .ok_or_else(|| RuleConfigError::AnyReceiver {
-            target: name.to_owned(),
-            context,
-        })
-}
-
-/// A call target's text split into the name it matches and the values its argument list
-/// names (`pkg.types.DataType(is_dict=True)`; none for a text without a list). The name never
-/// holds a parenthesis (no dotted name or glob does), so the list starts at the first one. An
-/// entry names a parameter (`sep="#"`), a position (`0="#"`), or, as a bare constant, the
-/// position after the bare constants before it (`str.split("#")`), which come first, as in a
-/// call. A keyed entry may also be `key=<dynamic>`, a comparison with an integer
-/// (`stacklevel>2`, `>=`, `<`, `<=`), or an exclusion (`stacklevel!=1,2`), whose constants
-/// run up to the next keyed entry.
-pub(crate) fn split_arguments<'t>(
-    text: &'t str,
-    context: &'static str,
-) -> Result<(&'t str, Option<Arguments>), RuleConfigError> {
-    let Some(open) = text.find('(') else {
-        return Ok((text, None));
-    };
-    let invalid = |reason: &'static str| RuleConfigError::InvalidArguments {
-        target: text.to_owned(),
-        context,
-        reason,
-    };
-    let mut rest = text[open + 1..]
-        .strip_suffix(')')
-        .ok_or_else(|| invalid("the list does not end the text"))?
-        .trim_start();
-    let constant = |value: ArgValue| match value {
-        ArgValue::Str(text) if has_glob_syntax(&text) => Ok(ArgPattern::Glob(
-            AnyGlob::new(&text).map_err(|_| invalid("a string glob is not valid"))?,
-        )),
-        value => Ok(ArgPattern::Value(value)),
-    };
-    let mut arguments: Arguments = Vec::new();
-    let mut named = false;
-    loop {
-        let (name, relation, after) = match keyed_entry(rest) {
-            Some((name, relation, after)) => {
-                named = true;
-                (name.to_owned(), relation, after.trim_start())
-            }
-            None if named => return Err(invalid("a bare constant follows a named entry")),
-            None if equal_prefix(rest).is_some() => {
-                (arguments.len().to_string(), Relation::Equal, rest)
-            }
-            None => return Err(invalid("an entry is not `parameter=value` or a constant")),
-        };
-        if arguments.iter().any(|(n, _)| *n == name) {
-            return Err(invalid("a parameter or position is named twice"));
-        }
-        let no_constant = || invalid("a value is no constant");
-        let (value, after) = match relation {
-            Relation::Equal => match equal_prefix(after).ok_or_else(no_constant)? {
-                (Some(value), after) => (constant(value)?, after),
-                (None, after) => (ArgPattern::Dynamic, after),
-            },
-            Relation::Compare(side, or_equal) => match literal_prefix(after) {
-                Some((ArgValue::Int(bound), after)) => (
-                    ArgPattern::Compare {
-                        side,
-                        or_equal,
-                        bound,
-                    },
-                    after,
-                ),
-                _ => return Err(invalid("a comparison is not with an integer")),
-            },
-            Relation::Except => {
-                let (value, mut after) = literal_prefix(after).ok_or_else(no_constant)?;
-                let mut excluded = vec![constant(value)?];
-                // A constant after a comma, not a keyed entry, is excluded too.
-                while let Some(next) = (after.trim_start().strip_prefix(','))
-                    .map(str::trim_start)
-                    .filter(|next| keyed_entry(next).is_none())
-                {
-                    let (value, rest) = literal_prefix(next).ok_or_else(no_constant)?;
-                    excluded.push(constant(value)?);
-                    after = rest;
-                }
-                (ArgPattern::Except(excluded), after)
-            }
-        };
-        arguments.push((name, value));
-        let after = after.trim_start();
-        if after.is_empty() {
-            return Ok((&text[..open], Some(arguments)));
-        }
-        rest = after
-            .strip_prefix(',')
-            .ok_or_else(|| invalid("entries are not separated by commas"))?
-            .trim_start();
-    }
-}
-
-/// How a keyed entry of an argument list relates its key to its values.
-#[derive(Debug, Clone, Copy)]
-enum Relation {
-    /// `=`
-    Equal,
-    /// `!=`
-    Except,
-    /// `>`, `<`, and with `true` `>=`, `<=`.
-    Compare(Ordering, bool),
-}
-
-/// The key and relation an entry of an argument list starts with (`stacklevel>=`, `0=`), and
-/// what follows them; `None` for a bare constant.
-fn keyed_entry(text: &str) -> Option<(&str, Relation, &str)> {
-    let end = (text.find(|c: char| !(c.is_ascii_alphanumeric() || c == '_'))).unwrap_or(text.len());
-    let (key, after) = text.split_at(end);
-    if !(is_identifier(key) || is_position(key)) {
-        return None;
-    }
-    let after = after.trim_start();
-    let relations = [
-        ("!=", Relation::Except),
-        (">=", Relation::Compare(Ordering::Greater, true)),
-        ("<=", Relation::Compare(Ordering::Less, true)),
-        ("=", Relation::Equal),
-        (">", Relation::Compare(Ordering::Greater, false)),
-        ("<", Relation::Compare(Ordering::Less, false)),
-    ];
-    let (rest, relation) = (relations.into_iter())
-        .find_map(|(token, relation)| Some((after.strip_prefix(token)?, relation)))?;
-    Some((key, relation, rest))
-}
-
-/// The value of an `=` entry at the start of `text` and what follows it: a constant
-/// ([`literal_prefix`]), or `None` for `<dynamic>`.
-fn equal_prefix(text: &str) -> Option<(Option<ArgValue>, &str)> {
-    match text.strip_prefix("<dynamic>") {
-        Some(rest) => Some((None, rest)),
-        None => literal_prefix(text).map(|(value, rest)| (Some(value), rest)),
-    }
-}
-
-/// Whether `name` is an identifier of ASCII letters, digits, and underscores.
-fn is_identifier(name: &str) -> bool {
-    name.starts_with(|c: char| c.is_ascii_alphabetic() || c == '_')
-        && name.chars().all(|c| c.is_ascii_alphanumeric() || c == '_')
-}
-
-/// The constant at the start of `text` and what follows it: `True`, `False`, `None`, an integer,
-/// or a string in single or double quotes without a backslash.
-fn literal_prefix(text: &str) -> Option<(ArgValue, &str)> {
-    if let Some(quote) = text.chars().next().filter(|c| matches!(c, '"' | '\'')) {
-        let (value, rest) = text[1..].split_once(quote)?;
-        return (!value.contains('\\')).then(|| (ArgValue::Str(value.to_owned()), rest));
-    }
-    let end = text
-        .find(|c: char| !(c.is_ascii_alphanumeric() || c == '_' || c == '-'))
-        .unwrap_or(text.len());
-    let (word, rest) = text.split_at(end);
-    let value = match word {
-        "True" => ArgValue::Bool(true),
-        "False" => ArgValue::Bool(false),
-        "None" => ArgValue::None,
-        _ => ArgValue::Int(word.parse().ok()?),
-    };
-    Some((value, rest))
 }
 
 /// The last name of the call target `text` as a member of the classes the rest names.
@@ -947,20 +619,11 @@ pub(crate) fn parse_call_targets(
     let mut matchers = Vec::new();
     for target in targets {
         let text = &target.text;
-        let (name, arguments) = split_arguments(text, context)?;
-        let any_receiver = any_receiver_member(name, context)?;
-        let mut functions = target.matcher(cx, all_classes, context)?;
-        if names_every_callee(text) || any_receiver.is_some() {
-            functions = functions.naming_calls_only();
-        }
+        let functions = target.matcher(cx, all_classes, context)?;
         patterns.push(CallTargetPattern {
             text: text.clone(),
             family: functions.method_family().cloned().unwrap_or_default(),
-            name: member_name(name, all_classes, context)?,
-            list: text[name.len()..].to_owned(),
-            any_callee: names_every_callee(text),
-            any_receiver: any_receiver.map(str::to_owned),
-            arguments: arguments.unwrap_or_default(),
+            name: member_name(text, all_classes, context)?,
         });
         matchers.push(functions);
     }
@@ -1222,7 +885,6 @@ pub(crate) fn mut204<'c>(
                 &AllowanceKeys {
                     allowed: (&rule.allowed_callers, "call-owners.allowed-callers"),
                     forbidden: (&rule.forbidden_callers, "call-owners.forbidden-callers"),
-                    exempt: (&rule.exempt_methods, "call-owners.exempt-methods"),
                 },
                 Overrides::of(rule.include_overrides, cx, &all_classes),
             )?
@@ -1240,7 +902,7 @@ pub(crate) fn mut204<'c>(
             .with_protocols(named_protocols(
                 cx,
                 &all_classes,
-                (&rule.allowed_protocols, rule.protocol_subclasses),
+                &rule.allowed_protocols,
                 "call-owners.allowed-protocols",
             )?)
             .with_escaping(escaping_for(cx, unresolved.is_strict(), &escaping))
@@ -1403,45 +1065,6 @@ pub(crate) fn mut204<'c>(
                 access_groups.report(&mut reports, group, site_id, walk, add);
             }
         }
-        // A call heki binds to no project code is a call of each target naming every callee
-        // whose constants it passes, judged as a call outside the project is.
-        for (path, u) in cx.unbound_calls(key) {
-            for (c, rule) in rules.iter().enumerate() {
-                for t in rule.targets.called_unbound(u) {
-                    let target = rule.targets.patterns[t].text.as_str();
-                    let called = format!("`{target}`");
-                    let callee = || target.to_owned();
-                    let call = CallMade {
-                        caller: key,
-                        at: (path, u.span),
-                        group: (c, t),
-                        texts: (target, &called),
-                        verb: "calls",
-                        callee: &callee,
-                    };
-                    let inside = &mut outside[c][t];
-                    let allowance = rule.allowance_for(&[t]);
-                    let owner = cx.index.owner_at(key, u.span);
-                    let walk = || {
-                        delegated_reports(
-                            cx,
-                            (&sites, &delegations),
-                            (&allowance, &no_family),
-                            (owner, 0, 0),
-                            inside,
-                        )
-                    };
-                    let add =
-                        |reports: &mut MergedReports<'c, usize>, r: &DelegatedReport, sites| {
-                            add_call_report(cx, reports, rule, &call, r, sites);
-                        };
-                    let site_id = (key.fqn(), u.span);
-                    let group = (owner, c, t, called.clone());
-
-                    access_groups.report(&mut reports, group, site_id, walk, add);
-                }
-            }
-        }
     }
     reports.emit(cx, ("MUT204", "allowed callers"), out, |examples| {
         let allowances = rules.iter().map(|r| &r.allowance).enumerate();
@@ -1487,153 +1110,4 @@ pub(crate) fn mut204<'c>(
         }
     });
     Ok(())
-}
-
-#[cfg(test)]
-mod tests {
-    use super::{ArgPattern, split_arguments};
-    use heki_effect::ArgValue;
-
-    #[test]
-    fn an_argument_list_names_constants_by_parameter() {
-        let text = |t: &str| ArgValue::Str(t.to_owned());
-        for (target, name, arguments) in [
-            ("pkg.DataType", "pkg.DataType", None),
-            ("pkg:*", "pkg:*", None),
-            (
-                "pkg.DataType(is_dict=True)",
-                "pkg.DataType",
-                Some(vec![("is_dict", ArgValue::Bool(true))]),
-            ),
-            (
-                "f( a = False , b=None,c=-3, d=42 )",
-                "f",
-                Some(vec![
-                    ("a", ArgValue::Bool(false)),
-                    ("b", ArgValue::None),
-                    ("c", ArgValue::Int(-3)),
-                    ("d", ArgValue::Int(42)),
-                ]),
-            ),
-            (
-                r#"f(kind="a, b=(c)", other='say "x"')"#,
-                "f",
-                Some(vec![
-                    ("kind", text("a, b=(c)")),
-                    ("other", text(r#"say "x""#)),
-                ]),
-            ),
-            (
-                r#"pkg.*_flags(_kind="")"#,
-                "pkg.*_flags",
-                Some(vec![("_kind", text(""))]),
-            ),
-            // A string glob is no constant value.
-            (
-                r#"*(module="pkg.*", n=1)"#,
-                "*",
-                Some(vec![("n", ArgValue::Int(1))]),
-            ),
-            // A bare constant names the next position, and `0=` a position.
-            (
-                r##"builtins.str.split("#")"##,
-                "builtins.str.split",
-                Some(vec![("0", text("#"))]),
-            ),
-            (
-                r#"f("a=b", -1, sep="c")"#,
-                "f",
-                Some(vec![
-                    ("0", text("a=b")),
-                    ("1", ArgValue::Int(-1)),
-                    ("sep", text("c")),
-                ]),
-            ),
-            (
-                r##"*(0="#", 2=None)"##,
-                "*",
-                Some(vec![("0", text("#")), ("2", ArgValue::None)]),
-            ),
-        ] {
-            let expected = arguments.map(|list| {
-                list.into_iter()
-                    .map(|(n, v)| (n.to_owned(), v))
-                    .collect::<Vec<_>>()
-            });
-            let (split, patterns) = split_arguments(target, "call-owners.targets").unwrap();
-            let values = patterns.map(|list| {
-                list.into_iter()
-                    .filter_map(|(n, p)| match p {
-                        ArgPattern::Value(v) => Some((n, v)),
-                        _ => None,
-                    })
-                    .collect::<Vec<_>>()
-            });
-            assert_eq!((split, values), (name, expected), "{target}");
-        }
-        for invalid in [
-            r#"f(sep="a", "b")"#,
-            r#"f("a", 0="b")"#,
-            "f(x)",
-            r#"f(n>"a")"#,
-            "f(n<=None)",
-            "f(n!=<dynamic>)",
-            "f(n!=1,x)",
-            "f(n>1, n<5)",
-            "f(n==1)",
-        ] {
-            assert!(
-                split_arguments(invalid, "call-owners.targets").is_err(),
-                "{invalid}"
-            );
-        }
-    }
-
-    #[test]
-    fn an_entry_matches_the_values_it_names() {
-        use ArgValue::{Bool, Dynamic, Int, None as NoneValue, Str};
-        let values = [
-            Int(1),
-            Int(2),
-            Int(3),
-            Bool(true),
-            NoneValue,
-            Str("pkg.a".to_owned()),
-            Dynamic,
-        ];
-        for (entry, matched) in [
-            ("n=2", vec![Int(2)]),
-            (r#"n="pkg.*""#, vec![Str("pkg.a".to_owned())]),
-            ("n=<dynamic>", vec![Dynamic]),
-            ("<dynamic>", vec![Dynamic]),
-            ("n>2", vec![Int(3)]),
-            ("n >= 2", vec![Int(2), Int(3)]),
-            ("n<2", vec![Int(1)]),
-            ("n<=2", vec![Int(1), Int(2)]),
-            ("n>-1", vec![Int(1), Int(2), Int(3)]),
-            (
-                "n!=1,2",
-                vec![Int(3), Bool(true), NoneValue, Str("pkg.a".to_owned())],
-            ),
-            (
-                r#"n!="pkg.*", None"#,
-                vec![Int(1), Int(2), Int(3), Bool(true)],
-            ),
-        ] {
-            let target = format!("f({entry})");
-            let (_, arguments) = split_arguments(&target, "call-owners.targets").unwrap();
-            let arguments = arguments.unwrap();
-            assert_eq!(arguments.len(), 1, "{target}");
-            let pattern = &arguments[0].1;
-            let found: Vec<_> = (values.iter())
-                .filter(|v| pattern.matches(v))
-                .cloned()
-                .collect();
-            assert_eq!(found, matched, "{target}");
-        }
-        // An exclusion ends at the next keyed entry.
-        let (_, arguments) = split_arguments("f(n!=1, 2, m>0)", "call-owners.targets").unwrap();
-        let keys: Vec<_> = arguments.unwrap().into_iter().map(|(k, _)| k).collect();
-        assert_eq!(keys, ["n", "m"]);
-    }
 }

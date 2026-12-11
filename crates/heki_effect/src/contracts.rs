@@ -151,12 +151,6 @@ pub trait Contracts: Debug + Send + Sync {
     /// (`CallSite::is_read`).
     fn reference_reads(&self) -> bool;
 
-    /// The parameters and positions the argument lists of call targets name
-    /// (`DataType(is_dict=True)`, `builtins.str.split("#")`): the summaries then keep the
-    /// constants each call passes for them (`CallSite::arguments`), looking up the parameters
-    /// the call binds.
-    fn marked_params(&self) -> &FxHashSet<String>;
-
     /// The decorators some contract's `exempt-decorators` lists (`pytest.mark.allow_fail`): the
     /// summaries keep the functions marked with one ([`crate::OptInTables::exempt_marks`]).
     fn exempt_decorators(&self) -> &FxHashSet<String>;
@@ -171,16 +165,6 @@ pub trait Contracts: Debug + Send + Sync {
     /// calls pass there and type the parameters of the lambdas they select
     /// ([`crate::lambdas::lambda_param_types`]).
     fn passed_scopes(&self) -> &[(heki_env::PassedTo, Vec<String>)];
-
-    /// Whether a call target with an argument list names every callee (`*(module="pkg.*")`):
-    /// the calls heki binds to no project function or class then keep the constants they pass
-    /// for the marked parameters and positions (`FileSummary::unbound_calls`).
-    fn any_callee_arguments(&self) -> bool;
-
-    /// Whether a call target names the attribute `name` on any receiver (`<any>.split("#")`):
-    /// an attribute call of that name then keeps its constants, whatever heki binds it to
-    /// (`FileSummary::unbound_calls`, [`crate::UnboundCall::member`]).
-    fn any_receiver_call(&self, name: &str) -> bool;
 
     /// Whether a call target has a module part (`pkg:Kind`): the call and reference sites then
     /// keep the name they load a definition of another module by from a project module object
