@@ -2136,7 +2136,9 @@ fn lazy_initialization_reset_through_helpers() {
 /// the callee's guard. The callee module's own reset or container emptied through a helper, its
 /// global set through the module, also one a third module re-exports, and its container
 /// emptied by the name an import binds drop it, as a container a function imports and empties
-/// itself drops its own memo, or one emptied through the module that imports it.
+/// itself drops its own memo, or one emptied through the module that imports it. A module that
+/// imports the callee's global by value binds a name of its own: setting or deleting that name
+/// through the module keeps the guard, emptying the container it holds drops the memo.
 const KEPT_MODULE: &str = r#"import requests
 
 from pkg.storage import _store
@@ -2180,7 +2182,7 @@ def keyed_cleared(k):
     return _store[k]
 "#;
 
-const WRAPPER_MODULE: &str = r#"from pkg import kept, other
+const WRAPPER_MODULE: &str = r#"from pkg import kept, other, value_bridge
 from pkg.bridge import kept as reset_target
 from pkg.kept import _cache as kept_cache
 
@@ -2288,6 +2290,34 @@ def outer_alias(force=False):
     return wrapped_keyed()
 
 
+def reset_value_bridge():
+    value_bridge._session = None
+
+
+def outer_value_bridge(force=False):
+    if force:
+        reset_value_bridge()
+    return wrapped()
+
+
+def outer_value_bridge_del(force=False):
+    if force:
+        del value_bridge._session
+    return wrapped()
+
+
+def outer_value_bridge_rebind(force=False):
+    if force:
+        value_bridge._cache = {}
+    return wrapped_keyed()
+
+
+def outer_value_bridge_empty(force=False):
+    if force:
+        value_bridge._cache.clear()
+    return wrapped_keyed()
+
+
 def run(items):
     for _ in items:
         outer(True)
@@ -2302,6 +2332,10 @@ def run(items):
         outer_alias(True)  # EFF102
         kept.keyed_cleared("a")  # EFF102
         outer_held_store(True)  # EFF102
+        outer_value_bridge(True)
+        outer_value_bridge_del(True)
+        outer_value_bridge_rebind(True)
+        outer_value_bridge_empty(True)  # EFF102
 "#;
 
 #[test]
@@ -2314,6 +2348,10 @@ fn lazy_initialization_reset_of_another_module() {
             ("pkg/other.py", "_session = None\n"),
             ("pkg/bridge.py", "from pkg import kept\n"),
             ("pkg/storage.py", "_store = {}\n"),
+            (
+                "pkg/value_bridge.py",
+                "from pkg.kept import _cache, _session\n",
+            ),
             ("pkg/wrapper.py", WRAPPER_MODULE),
         ],
         &[],

@@ -2625,20 +2625,28 @@ struct SlotDrop {
 /// `popitem`, `remove`, `discard`, `del c[k]`), or given `None` under a key (`c[k] = None`),
 /// which a lookup by `c.get(k) is None` misses; an attribute or a global stored or deleted,
 /// which rebinds a container held there. A global is named by its fully qualified name: the
-/// attribute of an object a module global holds is a global when that object is a module.
+/// attribute of an object a module global holds is a global when that object is a module, the
+/// module's own binding when stored or deleted, the object it holds when emptied.
 fn drops_of(cx: &GuardInputs<'_, '_>, kind: &InstKind) -> Vec<(DroppedSlot, bool, Option<VarId>)> {
-    // What an import binds to a name of the function's module, by its fully qualified name.
-    let attr = |obj: VarId, a: &str, resets: bool| {
+    // What an import binds to a name of the function's module, by its fully qualified name. A
+    // store or a delete rebinds the module's own name (`bridge._session = None` leaves the global
+    // `bridge` imported by value as it was), emptying reaches the object it holds, re-exports
+    // chased.
+    let attr = |obj: VarId, a: &str, resets: bool, rebinds: bool| {
         let mut out = vec![(DroppedSlot::Attr(a.to_owned()), resets, Some(obj))];
         if let Some(InstKind::LoadGlobal { name, .. }) = cx.def(cx.shape.copy_root(obj)) {
-            let held = format!("{}.{a}", global_read(cx, name));
-            let slot = DroppedSlot::Global(cx.project.canonical(&held));
-            out.push((slot, resets, None));
+            let binding = format!("{}.{a}", global_read(cx, name));
+            let held = if rebinds {
+                binding
+            } else {
+                cx.project.canonical(&binding)
+            };
+            out.push((DroppedSlot::Global(held), resets, None));
         }
         out
     };
     let emptied = |c: VarId| match container_of(cx, c) {
-        Some(Container::Attr(obj, a)) => attr(obj, &a, false),
+        Some(Container::Attr(obj, a)) => attr(obj, &a, false, false),
         Some(Container::Global(name)) => {
             vec![(DroppedSlot::Global(global_read(cx, &name)), false, None)]
         }
@@ -2662,12 +2670,12 @@ fn drops_of(cx: &GuardInputs<'_, '_>, kind: &InstKind) -> Vec<(DroppedSlot, bool
         }
         InstKind::SubscriptDelete { obj, .. } => emptied(*obj),
         InstKind::SubscriptStore { obj, value, .. } if is_none(cx, value) => emptied(*obj),
-        InstKind::AttrDelete { obj, attr: a } => attr(*obj, a, true),
+        InstKind::AttrDelete { obj, attr: a } => attr(*obj, a, true, true),
         InstKind::AttrStore {
             obj,
             attr: a,
             value,
-        } => attr(*obj, a, is_none(cx, value)),
+        } => attr(*obj, a, is_none(cx, value), true),
         InstKind::StoreGlobal { name, value } => {
             let slot = DroppedSlot::Global(format!("{}.{name}", cx.module));
             vec![(slot, is_none(cx, value), None)]
