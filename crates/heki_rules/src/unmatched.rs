@@ -295,20 +295,21 @@ enum TableOf<'c> {
 impl<'c> TableOf<'c> {
     /// The names written inside the table, which the list holding it reads as `shape`: its
     /// `exclude` entries, entries of that list, and the classes of its `classes`, a class
-    /// pattern or a class table. Each comes with the selector table it is and its shape.
-    fn inner(self, shape: Shape) -> Vec<(&'c str, Option<TableOf<'c>>, Shape)> {
+    /// pattern or a class table. Each comes with the selector table it is, its shape, and
+    /// whether it is an `exclude` entry.
+    fn inner(self, shape: Shape) -> Vec<(&'c str, Option<TableOf<'c>>, Shape, bool)> {
         let with = |entries: Vec<(&'c str, Option<TableOf<'c>>)>| {
             entries
                 .into_iter()
-                .map(move |(text, table)| (text, table, shape))
+                .map(move |(text, table)| (text, table, shape, true))
         };
         let class = Shape::Definition(Definition::Class);
         let classes = |entry: &'c Option<ClassEntry>| {
             entry.iter().map(move |e| match e {
-                ClassEntry::Pattern(pattern) => (pattern.as_str(), None, class),
+                ClassEntry::Pattern(pattern) => (pattern.as_str(), None, class, false),
                 ClassEntry::Table(table) => {
                     let of = TableOf::Class(table, Subclasses::Covered);
-                    (e.text(), Some(of), class)
+                    (e.text(), Some(of), class, false)
                 }
             })
         };
@@ -338,6 +339,9 @@ struct Written<'c> {
     table: Option<TableOf<'c>>,
     /// How it is read: the key's shape, or a class pattern's inside a table.
     shape: Shape,
+    /// Whether it takes code out of what the key selects: an entry of an odd number of nested
+    /// `exclude` lists.
+    taken_out: bool,
 }
 
 impl<'c> Listed<'c> {
@@ -410,6 +414,7 @@ impl<'c> Key<'c> {
                 text,
                 table,
                 shape: self.shape,
+                taken_out: false,
             });
             while let Some(&holder) = out.get(next) {
                 next += 1;
@@ -418,11 +423,12 @@ impl<'c> Key<'c> {
                     inner
                         .into_iter()
                         .flatten()
-                        .map(|(text, table, shape)| Written {
+                        .map(|(text, table, shape, excluded)| Written {
                             position,
                             text,
                             table,
                             shape,
+                            taken_out: holder.taken_out != excluded,
                         }),
                 );
             }
@@ -2429,7 +2435,14 @@ pub fn old_forms(config: &HekiConfig) -> Vec<OldForm> {
                     })
                 }
                 Some(_) => None,
-                None => pattern_form(written.text, written.shape, key.context),
+                None => {
+                    pattern_form(written.text, written.shape, key.context).map(|form| {
+                        match key.context == SCOPES && !written.taken_out {
+                            true => with_class_bodies(form, written.text),
+                            false => form,
+                        }
+                    })
+                }
             };
             let Some(form) = form else {
                 continue;
@@ -2489,6 +2502,30 @@ fn pattern_form(entry: &str, shape: Shape, context: &'static str) -> Option<NewF
         }
         _ => dotted_form(entry, reading).filter(|_| !names_in_module || !entry.contains(':')),
     }
+}
+
+/// `form` for `entry`, an entry that puts code in the `scopes` of an effect boundary, saying
+/// where its table of a module's code but the body checks the class bodies too. A class body
+/// was in no scope when the colon forms were read, and the code of a class statement is the
+/// class's now, not the module body's, so a table leaving out `<module>` keeps the class
+/// bodies. The help names the table that leaves one out again. In an `exclude` the table
+/// leaves the class bodies out, as before.
+fn with_class_bodies(form: NewForm, entry: &str) -> NewForm {
+    if !matches!(
+        form.kind,
+        OldFormKind::ScopeModule | OldFormKind::AllButBody
+    ) {
+        return form;
+    }
+    let part = ModulePart::of(entry.split_once(':').map_or(entry, |(module, _)| module));
+    let (module, of) = match part {
+        ModulePart::Named(module) if part.plain() => (module, ""),
+        _ => ("M", ", where `M` is the module of `C`"),
+    };
+    let differs = format!(
+        "also checks the class bodies, which the colon form left out: `{{ modules = [\"{module}\"], names = [\"C\"], exclude = [\"{module}.C.?*\"] }}` in the table's `exclude` leaves out the body of a class `C` and keeps its methods{of}"
+    );
+    NewForm::differing(form.kind, form.instead, differs)
 }
 
 /// Whether the module part `module` and the name `name` of a colon form name every name of a
