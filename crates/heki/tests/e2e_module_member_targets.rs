@@ -292,3 +292,41 @@ fn an_effect_boundary_last_segment_glob_names_the_names_its_holder_binds() {
         [("pkg/user.py", 6, "EFF201"), ("pkg/user.py", 14, "EFF201")]
     );
 }
+
+#[test]
+fn what_holds_a_last_segment_glob_is_anchored_at_its_top_level_module() {
+    // The holder of a glob in the last segment is read as a literal name is: `pkg` names the
+    // top-level package, never `vendor.pkg`, and `impl.C` is no part of `pkg.impl.C`, where
+    // `C` and `pkg.impl.C` name the class.
+    let p = Project::new("module_member_anchored_holder");
+    p.write("pkg/__init__.py", "def top():\n    return 1\n")
+        .write("pkg/impl.py", "class C:\n    def run(self):\n        return 2\n")
+        .write("vendor/__init__.py", "")
+        .write("vendor/pkg/__init__.py", "def top():\n    return 3\n")
+        .write(
+            "app.py",
+            "import pkg\nimport vendor.pkg\nfrom pkg.impl import C\n\n\ndef own():\n    return pkg.top()\n\n\ndef vendored():\n    return vendor.pkg.top()\n\n\ndef method():\n    return C().run()\n",
+        );
+    let own = (7, "own", "pkg.top");
+    let method = (15, "method", "pkg.impl.C.run");
+    for (target, named) in [
+        ("pkg.?*", &[own][..]),
+        ("pkg.t*", &[own][..]),
+        ("pkg.top", &[own][..]),
+        ("C.r*", &[method][..]),
+        ("pkg.impl.C.r*", &[method][..]),
+        ("impl.C.r*", &[][..]),
+    ] {
+        p.write(
+            "pyproject.toml",
+            &format!("[project]\nname = \"t\"\n\n[tool.heki.lint]\nselect = [\"MUT204\"]\n\n[[tool.heki.call-owners]]\nname = \"root-name\"\ntargets = [\"{target}\"]\nforbidden-callers = [\"app\"]\n"),
+        );
+        let (reports, warnings) = run(&p);
+        let expected: Vec<Report> = (named.iter())
+            .map(|&(line, caller, called)| report("app.py", line, caller, "calls", called))
+            .collect();
+        assert_eq!(reports, expected, "{target}");
+        let unmatched = named.is_empty().then(|| format!("warning: `targets` entry `{target}` of call-owners `root-name` (from pyproject.toml:9; contract at pyproject.toml:7) names no function, method, or class in the analyzed files"));
+        assert_eq!(warnings, Vec::from_iter(unmatched), "{target}");
+    }
+}

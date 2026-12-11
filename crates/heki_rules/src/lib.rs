@@ -3125,6 +3125,20 @@ impl DottedPattern {
         self.within(fqn, qualname, false, false)
     }
 
+    /// Whether the name part names `scope`, which holds a definition of the project module
+    /// `module`: the module, a package holding it (`scope` no longer than `module`), or a class
+    /// or function of it (`module.qualname`). A module or package is named by its whole name, a
+    /// class or function as a definition is ([`NamePart::matches_suffix_of`]), so the name is
+    /// anchored at its top-level module: `pkg` names neither `vendor.pkg` nor what it holds.
+    pub(crate) fn names_scope(&self, module: &str, scope: &str) -> bool {
+        if scope.len() > module.len() {
+            self.name
+                .matches_suffix_of(module, &scope[module.len() + 1..])
+        } else {
+            self.name.is_match(scope)
+        }
+    }
+
     /// [`Self::matches_def`] and [`Self::names_within`], with a name without a module part read
     /// as a full name, as Python imports it, not as a dotted suffix.
     pub fn names_as_imported(&self, fqn: &str, qualname: &str) -> (bool, bool) {
@@ -3141,12 +3155,8 @@ impl DottedPattern {
             None => {
                 let module = module_of(&fqn, &qualname);
                 let floor = (module.filter(|_| own_code)).map_or(0, str::len);
-                // A module or package holding the definition is named by its whole name, a
-                // class or function holding it as the definition is.
                 let named = |n: &str| match module {
-                    Some(m) if !whole && n.len() > m.len() => {
-                        self.name.matches_suffix_of(m, &n[m.len() + 1..])
-                    }
+                    Some(m) if !whole => self.names_scope(m, n),
                     Some(_) => self.name.is_match(n),
                     None => self.names_name(n, whole),
                 };
