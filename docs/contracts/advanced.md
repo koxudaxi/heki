@@ -73,7 +73,7 @@ These three settings change what a contract reports more than their names sugges
   scopes, and its body), not its submodules. In a list of code (`allowed-writers`,
   `forbidden-callers`, ...) the name of a function names the scopes nested in it too
   (`outer.<locals>.inner`, a class defined in it, their methods), and the name of a class names
-  its body, not its methods. In `scopes`, a class covers its methods too.
+  its body, its methods, and the scopes nested in them, as in `scopes`.
 - An alternative may be empty, as in a shell's brace expansion: `{a,}` is `a` or nothing. It
   works wherever a configured text is a glob, module patterns, `exclude`, and `per-file-ignores`
   included.
@@ -235,10 +235,12 @@ allowed-writers = [
 - `exclude`: function patterns or tables whose functions the table leaves out.
 
 The keys of one table must all hold (AND), the entries of a list add up (OR), and `exclude`
-removes from its own table only. In `scopes`, `exclude`, and `allow-calls` a table also selects the code
-nested in what it selects, and its `exclude` entries name code as a scope does: `exclude = ["pkg.settings"]` takes
-out the body and the functions of `pkg.settings`, also those added later
-([Leaving part of a scope out](effects.md#leaving-part-of-a-scope-out)). A group may hold function tables, and `@name` stands for a
+removes from its own table only. In `scopes`, `exclude`, and the lists of code a table also
+selects the code nested in what it selects, and its `exclude` entries name code as a scope does:
+`exclude = ["pkg.settings"]` takes out the body and the functions of `pkg.settings`, also those
+added later ([Leaving part of a scope out](effects.md#leaving-part-of-a-scope-out)), and
+`exclude = ["pkg.store.Store"]` the class body and its methods. In `invalidators` and the
+`targets` of `call-owners` a table selects the functions it matches and no others. A group may hold function tables, and `@name` stands for a
 group's entries inside `modules` and `exclude`. `decorated-with` is a configuration error in a
 function table for now. An unknown key, a key a
 function table does not take, an empty table, `exclude` alone, and a bad `classes` or `methods`

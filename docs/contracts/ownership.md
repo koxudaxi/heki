@@ -771,28 +771,22 @@ allowed-readers = ["pkg.parser.index.*"]
 | set | set | accesses by the forbidden functions, except the allowed ones |
 
 - Which keys need a function's nested scopes named:
-  - `scopes` and `allow-calls` of an effect boundary name a function, class, or module and
-    everything nested in it: `pkg.run.outer` covers `outer.<locals>.inner`, and `pkg.run.outer.*`
-    adds nothing.
-  - `allowed-writers`, `allowed-readers`, `allowed-callers`, `forbidden-*`, and the
-    `invalidation` functions name the functions they match and no others. With `attribution =
-    "call-graph"` (the default) a lambda, a comprehension, a generator expression, and a nested
-    `def` that only runs inside the function are judged where the function is, so `allowed-*`
-    naming `outer` covers them. A nested `def` that is handed on (returned, stored, passed) is a
-    function of its own and needs its own entry, and `forbidden-*` names only the functions it
-    matches. With `attribution = "lexical"` a lambda, comprehension, or generator expression
-    still belongs to its function, and every nested `def` is judged by itself.
+  - `scopes`, `exclude`, and `allow-calls` of an effect boundary, and the lists of code
+    (`allowed-writers`, `allowed-readers`, `allowed-callers`, `forbidden-*`, and the
+    `exempt-writers` of `invalidation`), name a function, class, or module and everything nested
+    in it: `pkg.run.outer` covers `outer.<locals>.inner`, `pkg.run.Store` covers the class body,
+    `Store.save`, and the functions nested in it, and `pkg.run.outer.*` adds nothing.
+  - The `invalidators` of `invalidation` name the functions they match and no others.
   - `targets` name the function, method, or class they match. A nested function is a target only
     where an entry names it.
 
-  So `outer.*` is needed in `allowed-*` and `forbidden-*` only for nested `def`s that
-  `attribution` does not attribute to `outer`, and in `targets` for nested definitions.
+  So `outer.*` is needed only in `targets` and `invalidators`, for nested definitions.
 - An entry naming a method, `Class.method` or `module.Class.method`, names that method only. A
   [function table](advanced.md#function-tables) names a method and its overrides in the project
   subclasses of a class, in any module: `{ subclasses-of = ["pkg.hooks.Base"], methods = "hook" }`
   names `hook` of `Base` and of every project subclass, also one written later, which a project
-  using the configuration as a review wall should know. In `scopes`, `exclude`, and `allow-calls`
-  the table also selects the code nested in them.
+  using the configuration as a review wall should know. In `scopes`, `exclude`, and the lists of
+  code the table also selects the code nested in them.
 
   ```toml
   [[tool.heki.call-owners]]
