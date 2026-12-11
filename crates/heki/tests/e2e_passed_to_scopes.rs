@@ -1,7 +1,7 @@
 //! Passed-to tables in the `scopes` of an effect boundary end to end through the real binary
 //! (`{ passed-to = "shop.passes.PassSpec", parameter = "when" }`): the functions and lambdas
 //! the calls of a callable pass to one of its parameters, by keyword or by position, in every
-//! module, with the callable named where it is defined or where a module re-exports it; the
+//! module, with the callable named where it is defined or where a module re-exports it. The
 //! entries that name nothing, the tables written wrong, and the removed scope strings.
 
 mod common;
