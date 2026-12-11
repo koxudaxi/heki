@@ -2469,11 +2469,13 @@ pub fn old_forms(config: &HekiConfig) -> Vec<OldForm> {
 /// a removed form.
 fn pattern_form(entry: &str, shape: Shape, context: &'static str) -> Option<NewForm> {
     // An `entry-packages` entry names packages: one with a colon is its rule's error. A name of
-    // the namespaces of the modules a glob names (`pkg.*:REGISTRY`) has no dotted spelling yet.
+    // the namespaces of the modules a glob names (`pkg.*:REGISTRY`) has no dotted spelling yet,
+    // but every name of a package and the modules below it has one, `pkg.*`.
     let names_in_module = matches!(shape, Shape::Package)
         || matches!(shape, Shape::Attribute)
-            && (entry.split_once(':'))
-                .is_some_and(|(m, name)| has_glob_syntax(m) && !name.contains('.'));
+            && (entry.split_once(':')).is_some_and(|(m, name)| {
+                has_glob_syntax(m) && !name.contains('.') && !names_a_package(m, name)
+            });
     let reading = Reading::of(shape, context);
     match shape {
         // A call target with an argument list or on any receiver: removed, with no new form.
@@ -2487,6 +2489,16 @@ fn pattern_form(entry: &str, shape: Shape, context: &'static str) -> Option<NewF
         }
         _ => dotted_form(entry, reading).filter(|_| !names_in_module || !entry.contains(':')),
     }
+}
+
+/// Whether the module part `module` and the name `name` of a colon form name every name of a
+/// package and of the modules below it (`pkg.*:*`, `pkg{,.*}:*`), which `pkg.*` names.
+fn names_a_package(module: &str, name: &str) -> bool {
+    let package = match ModulePart::of(module) {
+        ModulePart::Below(package) | ModulePart::AndBelow(package) => package,
+        ModulePart::Named(_) => return false,
+    };
+    name == "*" && !package.is_empty() && !has_glob_syntax(package)
 }
 
 /// The error for the removed entries of `forms` (at least one), with a configuration rooted at `root`
@@ -2819,7 +2831,18 @@ fn module_star(part: ModulePart<'_>, reading: Reading) -> NewForm {
                 format!("also names the definitions of `{package}` itself"),
             ),
         },
-        (Reading::Names, _) => NewForm::same(ModuleDefinitions, vec![format!("{modules}.?*")]),
+        (Reading::Names, ModulePart::Named(module)) => {
+            NewForm::same(ModuleDefinitions, vec![format!("{module}.?*")])
+        }
+        // `pkg.*` names every name of `pkg` and of the modules below it.
+        (Reading::Names, ModulePart::AndBelow(package)) => {
+            NewForm::same(ModuleDefinitions, vec![format!("{package}.*")])
+        }
+        (Reading::Names, ModulePart::Below(package)) => NewForm::differing(
+            ModuleDefinitions,
+            vec![format!("{package}.*")],
+            format!("also names the names `{package}` binds"),
+        ),
         (Reading::Producers, ModulePart::Named(module)) => NewForm::differing(
             ModuleDefinitions,
             vec![format!("{module}.?*")],

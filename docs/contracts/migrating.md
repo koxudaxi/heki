@@ -50,6 +50,7 @@ how it differs after the form.
 | `pkg.*:*` | a key that takes function or class tables, such as `allowed-writers`, `exempt-writers`, `invalidators`, `allowed-protocols` and `call-owners.targets` | `{ modules = ["pkg.?*"] }` |
 | `pkg.*:*` | `producers` and `forbidden-imports` | `pkg.?*.?*` |
 | `pkg.*:*` | `forbid-calls` and the scopes of `lint.inline-suppressions` | `pkg.*` |
+| `pkg.*:*`, `pkg{,.*}:*` | a key that names attributes and names of modules, such as `targets` and `forbid-reads`, and the other read and write lists of a boundary | `pkg.*`, every name of the package and of the modules below it. It names the names the package binds too, which `pkg.*:*` left out. |
 | `pkg.*:name` | a key that takes function or class tables, such as `scopes`, `allow-calls`, `allowed-writers`, `exempt-writers`, `invalidators`, `allowed-protocols` and `call-owners.targets` | `{ modules = ["pkg.?*"], names = ["name"] }` |
 | `pkg.*:name` | another key naming code or modules, such as `producers`, `forbid-calls`, `forbidden-imports` and the scopes of `lint.inline-suppressions` | `pkg.*.name` |
 | `name{,.*}` | every key, such as `targets`, `scopes` and `allowed-writers` | `name.*` |
@@ -102,7 +103,8 @@ code covers it, and `module.<module>.<locals>.<lambda>` names the lambdas of the
 Two colon forms stay. `pkg.*:NAME` in a key that names attributes (`targets`, `forbid-writes`,
 `forbid-reads`) names `NAME` in the namespace of each module the glob names, and `module:[!<]*`
 names every function of a module but its body in the `scopes` of an inline-suppression allow
-table, which takes no function tables.
+table, which takes no function tables. Where `NAME` is `*` and the glob is a package and the
+modules below it, the dotted `pkg.*` names the same, and the colon form is removed.
 
 `heki rule --removed` lists `EFF202` with the other rule codes heki no longer has. A
 `# heki: ignore[EFF202]` comment suppresses nothing now.

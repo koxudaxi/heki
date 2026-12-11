@@ -1260,6 +1260,33 @@ fn a_removed_form_is_written_as_what_selects_the_same_code() {
             None,
             false,
         ),
+        // forbid-reads pkg.*:*, every name of the modules below `app`. One report per name now:
+        // `reads_load` reads the module object `mod` its import binds and `LOAD` in it.
+        (
+            reads("\"app.*:*\""),
+            "app.*:*",
+            &["app.*"],
+            &["app/reader.py:11 reads_load"],
+            Some(&[
+                "app/reader.py:7 reads_limit",
+                "app/reader.py:11 reads_load",
+                "app/reader.py:11 reads_load",
+            ]),
+            true,
+        ),
+        // forbid-reads pkg{,.*}:*, with `app` itself
+        (
+            reads("\"app{,.*}:*\""),
+            "app{,.*}:*",
+            &["app.*"],
+            &["app/reader.py:7 reads_limit", "app/reader.py:11 reads_load"],
+            Some(&[
+                "app/reader.py:7 reads_limit",
+                "app/reader.py:11 reads_load",
+                "app/reader.py:11 reads_load",
+            ]),
+            false,
+        ),
         // imports module:*
         (
             imports("\"pkg.api:*\""),
@@ -1304,6 +1331,28 @@ fn a_removed_form_is_written_as_what_selects_the_same_code() {
             "{entry} -> {instead:?}"
         );
     }
+}
+
+/// A name of the namespaces of the modules a glob names stays as written where no dotted name
+/// names the same: one name in each module below a package (`app.*:LOAD`), and every name of the
+/// modules a glob of their own name matches (`app.su*:*`: `app.sub` and the modules below it,
+/// not `app`).
+#[test]
+fn a_glob_module_name_with_no_dotted_spelling_stays() {
+    let p = migration_project("pattern_meaning_glob_module_names");
+    let reads = |entry: &str| {
+        format!(
+            "[lint]\nselect = [\"EFF201\"]\n\n[[effect-boundaries]]\nname = \"b\"\nscopes = [\"app.reader.reads_load\", \"app.reader.reads_limit\"]\nforbid-reads = [\"{entry}\"]\n"
+        )
+    };
+    assert_eq!(
+        rows_of(&p, &reads("app.*:LOAD")),
+        ["app/reader.py:11 reads_load"]
+    );
+    assert_eq!(
+        rows_of(&p, &reads("app.su*:*")),
+        ["app/reader.py:11 reads_load", "app/reader.py:11 reads_load"]
+    );
 }
 
 /// An EFF201 report of a read of the environment at `path:line` in `qualname`.
