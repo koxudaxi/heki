@@ -2066,9 +2066,162 @@
           },
           "allowed-callees": {
             "default": [],
-            "description": "Callees (dotted patterns) whose effects are allowed: paths through them are not\nfollowed.",
+            "description": "Callees (dotted patterns, or function tables) whose effects are allowed: paths through\nthem are not followed.",
             "items": {
-              "type": "string"
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "additionalProperties": false,
+                  "anyOf": [
+                    {
+                      "required": [
+                        "modules"
+                      ]
+                    },
+                    {
+                      "required": [
+                        "names"
+                      ]
+                    },
+                    {
+                      "required": [
+                        "subclasses-of"
+                      ]
+                    },
+                    {
+                      "required": [
+                        "classes"
+                      ]
+                    },
+                    {
+                      "required": [
+                        "methods"
+                      ]
+                    }
+                  ],
+                  "description": "A selector table of a list of functions: the project functions and methods every key of it\nselects, apart from those its `exclude` entries select.",
+                  "properties": {
+                    "classes": {
+                      "anyOf": [
+                        {
+                          "type": "string"
+                        },
+                        {
+                          "additionalProperties": false,
+                          "anyOf": [
+                            {
+                              "required": [
+                                "modules"
+                              ]
+                            },
+                            {
+                              "required": [
+                                "names"
+                              ]
+                            },
+                            {
+                              "required": [
+                                "subclasses-of"
+                              ]
+                            },
+                            {
+                              "required": [
+                                "decorated-with"
+                              ]
+                            }
+                          ],
+                          "description": "A selector table of a list of classes: the project classes every key of it selects, apart\nfrom those its `exclude` entries select. In a key whose patterns take in subclasses, so do\nthe classes a table selects, before `exclude` applies.",
+                          "properties": {
+                            "decorated-with": {
+                              "description": "Decorators by the object they are bound to (`pkg.store.register`), as\n`exempt-decorators` names them: the classes carrying one.",
+                              "items": {
+                                "type": "string"
+                              },
+                              "minItems": 1,
+                              "type": "array"
+                            },
+                            "exclude": {
+                              "description": "Entries of the list (patterns or tables) whose classes the table leaves out. An\n`@name` entry stands for the entries of a group.",
+                              "items": {
+                                "$ref": "#/$defs/ClassEntry"
+                              },
+                              "minItems": 1,
+                              "type": "array"
+                            },
+                            "modules": {
+                              "description": "Module globs (`*` spans dots): the classes defined in one of these modules. An `@name`\nentry stands for the entries of a group.",
+                              "items": {
+                                "type": "string"
+                              },
+                              "minItems": 1,
+                              "type": "array"
+                            },
+                            "names": {
+                              "description": "Qualname globs (`Outer.Inner`, `*Host`, `*.<locals>.*`): the classes whose qualname\ninside their module matches one.",
+                              "items": {
+                                "type": "string"
+                              },
+                              "minItems": 1,
+                              "type": "array"
+                            },
+                            "subclasses-of": {
+                              "description": "Classes by their full dotted name (`typing.Protocol`, `pkg.model.Base`): the project\nclasses with one of them in their MRO, directly or not, as `issubclass` tells.",
+                              "items": {
+                                "type": "string"
+                              },
+                              "minItems": 1,
+                              "type": "array"
+                            }
+                          },
+                          "type": "object"
+                        }
+                      ],
+                      "description": "An entry of a list of classes: a class pattern, as the list takes it, or a selector table."
+                    },
+                    "exclude": {
+                      "description": "Entries of the list (patterns or tables) whose functions the table leaves out. An\n`@name` entry stands for the entries of a group.",
+                      "items": {
+                        "$ref": "#/$defs/FunctionEntry"
+                      },
+                      "minItems": 1,
+                      "type": "array"
+                    },
+                    "methods": {
+                      "description": "A glob of the method names (`run`, `_[!_]*`): the methods so named.",
+                      "minLength": 1,
+                      "type": "string"
+                    },
+                    "modules": {
+                      "description": "Module globs (`*` spans dots): the functions defined in one of these modules. An `@name`\nentry stands for the entries of a group.",
+                      "items": {
+                        "type": "string"
+                      },
+                      "minItems": 1,
+                      "type": "array"
+                    },
+                    "names": {
+                      "description": "Qualname globs (`run_*`, `Store.*`, `*.<locals>.*`): the functions whose qualname inside\ntheir module matches one.",
+                      "items": {
+                        "type": "string"
+                      },
+                      "minItems": 1,
+                      "type": "array"
+                    },
+                    "subclasses-of": {
+                      "description": "Classes by their full dotted name (`pkg.model.Base`): the methods of the project classes\nwith one of them in their MRO, directly or not, as `issubclass` tells.",
+                      "items": {
+                        "type": "string"
+                      },
+                      "minItems": 1,
+                      "type": "array"
+                    }
+                  },
+                  "type": "object"
+                }
+              ],
+              "description": "An entry of a list of functions: a function pattern, as the list takes it, or a selector\ntable."
             },
             "type": "array"
           },
@@ -2403,9 +2556,162 @@
         },
         "allowed-callees": {
           "default": [],
-          "description": "Callees (dotted patterns) whose effects are allowed: paths through them are not\nfollowed.",
+          "description": "Callees (dotted patterns, or function tables) whose effects are allowed: paths through\nthem are not followed.",
           "items": {
-            "type": "string"
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "additionalProperties": false,
+                "anyOf": [
+                  {
+                    "required": [
+                      "modules"
+                    ]
+                  },
+                  {
+                    "required": [
+                      "names"
+                    ]
+                  },
+                  {
+                    "required": [
+                      "subclasses-of"
+                    ]
+                  },
+                  {
+                    "required": [
+                      "classes"
+                    ]
+                  },
+                  {
+                    "required": [
+                      "methods"
+                    ]
+                  }
+                ],
+                "description": "A selector table of a list of functions: the project functions and methods every key of it\nselects, apart from those its `exclude` entries select.",
+                "properties": {
+                  "classes": {
+                    "anyOf": [
+                      {
+                        "type": "string"
+                      },
+                      {
+                        "additionalProperties": false,
+                        "anyOf": [
+                          {
+                            "required": [
+                              "modules"
+                            ]
+                          },
+                          {
+                            "required": [
+                              "names"
+                            ]
+                          },
+                          {
+                            "required": [
+                              "subclasses-of"
+                            ]
+                          },
+                          {
+                            "required": [
+                              "decorated-with"
+                            ]
+                          }
+                        ],
+                        "description": "A selector table of a list of classes: the project classes every key of it selects, apart\nfrom those its `exclude` entries select. In a key whose patterns take in subclasses, so do\nthe classes a table selects, before `exclude` applies.",
+                        "properties": {
+                          "decorated-with": {
+                            "description": "Decorators by the object they are bound to (`pkg.store.register`), as\n`exempt-decorators` names them: the classes carrying one.",
+                            "items": {
+                              "type": "string"
+                            },
+                            "minItems": 1,
+                            "type": "array"
+                          },
+                          "exclude": {
+                            "description": "Entries of the list (patterns or tables) whose classes the table leaves out. An\n`@name` entry stands for the entries of a group.",
+                            "items": {
+                              "$ref": "#/$defs/ClassEntry"
+                            },
+                            "minItems": 1,
+                            "type": "array"
+                          },
+                          "modules": {
+                            "description": "Module globs (`*` spans dots): the classes defined in one of these modules. An `@name`\nentry stands for the entries of a group.",
+                            "items": {
+                              "type": "string"
+                            },
+                            "minItems": 1,
+                            "type": "array"
+                          },
+                          "names": {
+                            "description": "Qualname globs (`Outer.Inner`, `*Host`, `*.<locals>.*`): the classes whose qualname\ninside their module matches one.",
+                            "items": {
+                              "type": "string"
+                            },
+                            "minItems": 1,
+                            "type": "array"
+                          },
+                          "subclasses-of": {
+                            "description": "Classes by their full dotted name (`typing.Protocol`, `pkg.model.Base`): the project\nclasses with one of them in their MRO, directly or not, as `issubclass` tells.",
+                            "items": {
+                              "type": "string"
+                            },
+                            "minItems": 1,
+                            "type": "array"
+                          }
+                        },
+                        "type": "object"
+                      }
+                    ],
+                    "description": "An entry of a list of classes: a class pattern, as the list takes it, or a selector table."
+                  },
+                  "exclude": {
+                    "description": "Entries of the list (patterns or tables) whose functions the table leaves out. An\n`@name` entry stands for the entries of a group.",
+                    "items": {
+                      "$ref": "#/$defs/FunctionEntry"
+                    },
+                    "minItems": 1,
+                    "type": "array"
+                  },
+                  "methods": {
+                    "description": "A glob of the method names (`run`, `_[!_]*`): the methods so named.",
+                    "minLength": 1,
+                    "type": "string"
+                  },
+                  "modules": {
+                    "description": "Module globs (`*` spans dots): the functions defined in one of these modules. An `@name`\nentry stands for the entries of a group.",
+                    "items": {
+                      "type": "string"
+                    },
+                    "minItems": 1,
+                    "type": "array"
+                  },
+                  "names": {
+                    "description": "Qualname globs (`run_*`, `Store.*`, `*.<locals>.*`): the functions whose qualname inside\ntheir module matches one.",
+                    "items": {
+                      "type": "string"
+                    },
+                    "minItems": 1,
+                    "type": "array"
+                  },
+                  "subclasses-of": {
+                    "description": "Classes by their full dotted name (`pkg.model.Base`): the methods of the project classes\nwith one of them in their MRO, directly or not, as `issubclass` tells.",
+                    "items": {
+                      "type": "string"
+                    },
+                    "minItems": 1,
+                    "type": "array"
+                  }
+                },
+                "type": "object"
+              }
+            ],
+            "description": "An entry of a list of functions: a function pattern, as the list takes it, or a selector\ntable."
           },
           "type": "array"
         },

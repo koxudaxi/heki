@@ -821,6 +821,14 @@ fn removed_contract_keys_say_what_to_write() {
             docs("configuration/#import-boundaries"),
             "",
         ),
+        // In a defaults table too, with no contract taking it.
+        (
+            "[tool.heki.groups]\npairs = [\"pkg.cli -> pkg.db\"]\n\n[tool.heki.import-boundaries-defaults]\nignored-imports = [\"@pairs\"]\n",
+            "error: pyproject.toml:5:10: `ignored-imports` takes import pair tables, and the group `pairs` holds `pkg.cli -> pkg.db`",
+            format!("  = help: the arrow shorthand `pkg.cli -> pkg.db` is removed: {pair}"),
+            docs("configuration/#import-boundaries"),
+            "",
+        ),
     ];
     for (i, (config, error, help, section, included)) in cases.iter().enumerate() {
         let p = project(&format!("removed_contract_key_{i}"), config);

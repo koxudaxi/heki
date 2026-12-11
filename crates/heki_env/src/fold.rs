@@ -941,27 +941,7 @@ pub(crate) fn fold(files: &[File], root: &Path) -> Result<Folded, ConfigError> {
                 let Field::List(entries) = field else {
                     continue;
                 };
-                if let Some(entry) = entries.iter().find(|e| e.table.is_some())
-                    && !selector::takes_tables_in(kinds[k], key)
-                {
-                    let problem = FoldProblem::TableNotTaken {
-                        key: key.clone(),
-                        group: entry.group.clone().unwrap_or_default(),
-                    };
-                    return Err(files[entry.file].error(entry.offset, problem));
-                }
-                // A group's string written into a list of import pairs, which the reader takes
-                // as tables only: said at the group's entry, as the folded text has no place.
-                if let Some(entry) = entries.iter().find(|e| e.table.is_none())
-                    && selector::takes_pairs(kinds[k], key)
-                {
-                    let problem = FoldProblem::PairNotTable {
-                        key: key.clone(),
-                        group: entry.group.clone().unwrap_or_default(),
-                        entry: entry.text.clone(),
-                    };
-                    return Err(files[entry.file].error(entry.offset, problem));
-                }
+                taken(files, kinds[k], key, entries)?;
                 let places: Vec<Option<EntryPlace>> = entries
                     .iter()
                     .map(|e| (e.file != 0 || e.group.is_some()).then(|| defined.entry(e).place))
@@ -980,6 +960,32 @@ pub(crate) fn fold(files: &[File], root: &Path) -> Result<Folded, ConfigError> {
             .any(|s| !s.groups.is_empty() || s.defaults.iter().any(Option::is_some));
     let text = folds.then(|| written_out(&files[0], &merged, &main_defaults));
     Ok(Folded { text, sources })
+}
+
+/// Whether the key `key` of a `kind` table (or its defaults table) takes the written-out
+/// `entries`, said at the group's entry, as the folded text has no place: a selector table
+/// where the key takes none, or a string where it takes import pair tables only.
+fn taken(files: &[File], kind: &str, key: &str, entries: &[Entry]) -> Result<(), ConfigError> {
+    if let Some(entry) = entries.iter().find(|e| e.table.is_some())
+        && !selector::takes_tables_in(kind, key)
+    {
+        let problem = FoldProblem::TableNotTaken {
+            key: key.to_owned(),
+            group: entry.group.clone().unwrap_or_default(),
+        };
+        return Err(files[entry.file].error(entry.offset, problem));
+    }
+    if let Some(entry) = entries.iter().find(|e| e.table.is_none())
+        && selector::takes_pairs(kind, key)
+    {
+        let problem = FoldProblem::PairNotTable {
+            key: key.to_owned(),
+            group: entry.group.clone().unwrap_or_default(),
+            entry: entry.text.clone(),
+        };
+        return Err(files[entry.file].error(entry.offset, problem));
+    }
+    Ok(())
 }
 
 /// The contract tables of every file with their lists written out.
@@ -1001,11 +1007,14 @@ fn merge(files: &[File], settings: &[Settings], groups: &Groups) -> Result<Merge
     // it uses, which a table that takes the key uses.
     let mut defaults: Vec<Vec<Option<Defaults>>> = Vec::new();
     for s in settings {
-        let of_file = (s.defaults.iter().map(|table| {
+        let of_file = (s.defaults.iter().zip(kinds).map(|(table, kind)| {
             let Some(table) = table else { return Ok(None) };
             let keys = table.iter().map(|(key, field)| {
                 let mut used = BTreeSet::new();
                 let field = groups.expand_field(files, field, &mut used)?;
+                if let Field::List(entries) = &field {
+                    taken(files, kind, key, entries)?;
+                }
                 Ok((key.clone(), (field, used)))
             });
             keys.collect::<Result<Defaults, ConfigError>>().map(Some)

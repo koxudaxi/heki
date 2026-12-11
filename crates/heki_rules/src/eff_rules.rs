@@ -1509,7 +1509,7 @@ pub(crate) fn split_scopes(scopes: &[ScopeEntry]) -> (Vec<&PassedTo>, Vec<Functi
 }
 
 /// The matchers of the entries of a key covering the scopes nested in what it names (`scopes`,
-/// `allowed-callees`; [`FunctionMatcher::entry`]): patterns, and in `scopes` function tables.
+/// `allowed-callees`; [`FunctionMatcher::entry`]): patterns and function tables.
 pub(crate) fn scope_entries<E: Clone + Into<FunctionEntry>>(
     entries: &[E],
     context: &'static str,

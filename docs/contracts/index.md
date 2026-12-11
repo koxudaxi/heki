@@ -196,8 +196,8 @@ excludes its subclasses there.
 
 The lists of functions, `allowed-writers`, `allowed-readers`, `allowed-callers`, the
 `forbidden-*` lists, `exempt-methods`, `allowed-writers-marked-by`, the `invalidators` and
-`exempt-writers` of `invalidation`, and the `scopes` of `effect-boundaries`, take an inline table
-beside a function pattern:
+`exempt-writers` of `invalidation`, and the `scopes` and `allowed-callees` of `effect-boundaries`,
+take an inline table beside a function pattern:
 
 ```toml
 allowed-writers = [
@@ -215,8 +215,8 @@ allowed-writers = [
 - `exclude`: function patterns or tables whose functions the table leaves out.
 
 The keys of one table must all hold (AND), the entries of a list add up (OR), and `exclude`
-removes from its own table only. In `scopes` a table also selects the code nested in what it
-selects, and its `exclude` entries name code as a scope does: `exclude = ["pkg.settings"]` takes
+removes from its own table only. In `scopes` and `allowed-callees` a table also selects the code
+nested in what it selects, and its `exclude` entries name code as a scope does: `exclude = ["pkg.settings"]` takes
 out the body and the functions of `pkg.settings`, also those added later
 ([Leaving part of a scope out](effects.md#leaving-part-of-a-scope-out)). A group may hold function tables, and `@name` stands for a
 group's entries inside `modules` and `exclude`. `decorated-with` is a configuration error in a

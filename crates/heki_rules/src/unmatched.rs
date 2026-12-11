@@ -537,7 +537,7 @@ fn judged_keys<'c>(config: &'c HekiConfig, selection: Option<&RuleSelection>) ->
             ),
             (
                 "effect-boundaries.allowed-callees",
-                Listed::Texts(&r.allowed_callees),
+                Listed::Functions(&r.allowed_callees),
                 Def(Scope),
             ),
         ];

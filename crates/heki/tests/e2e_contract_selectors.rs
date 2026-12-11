@@ -848,6 +848,71 @@ fn subclasses_of_takes_a_base_outside_the_project() {
 /// A group holds function tables, and expands inside the class table of `classes`.
 /// A group holds function tables, also one whose own keys a class table takes too while a
 /// table of its `exclude`, at any depth, has a key only function tables take.
+const PAUSE: &str = r#"import time
+
+
+class Pause:
+    def wait(self) -> None:
+        time.sleep(1)
+"#;
+
+const PAGE: &str = r#"import time
+
+from pkg.pause import Pause
+
+
+class Nap(Pause):
+    def wait(self) -> None:
+        def inner() -> None:
+            time.sleep(2)
+
+        inner()
+
+
+def show(nap: Nap, pause: Pause) -> None:
+    pause.wait()
+    nap.wait()
+"#;
+
+/// A function table in `allowed-callees` names a method and its overrides in the project
+/// subclasses of a class, as listing each override does, so a subclass written later is allowed
+/// with no change of the configuration. A group may hold the table.
+#[test]
+fn allowed_callees_take_function_tables() {
+    let table = r#"{ subclasses-of = ["pkg.pause.Pause"], methods = "wait" }"#;
+    let cases = [
+        (
+            r#"["Pause.wait"]"#.to_owned(),
+            "",
+            vec![("pkg/page.py".to_owned(), 15)],
+        ),
+        (r#"["Pause.wait", "Nap.wait"]"#.to_owned(), "", vec![]),
+        (format!("[{table}]"), "", vec![]),
+        (r#"["@waits"]"#.to_owned(), table, vec![]),
+    ];
+    for (i, (callees, group, expected)) in cases.into_iter().enumerate() {
+        let groups = if group.is_empty() {
+            String::new()
+        } else {
+            format!("\n[tool.heki.groups]\nwaits = [{group}]\n")
+        };
+        let p = Project::new(&format!("selectors_allowed_callees_{i}"));
+        p.write(
+            "pyproject.toml",
+            &format!(
+                "[project]\nname = \"t\"\n\n[[tool.heki.effect-boundaries]]\nname = \"show\"\nscopes = [\"pkg.page.show\"]\nforbid = [\"sleep\"]\nallowed-callees = {callees}\n{groups}"
+            ),
+        )
+        .write("pkg/__init__.py", "")
+        .write("pkg/pause.py", PAUSE)
+        .write("pkg/page.py", PAGE);
+        let lines: Vec<(String, u64)> = (reports(&p, "EFF201").into_iter())
+            .map(|(file, line, _)| (file, line))
+            .collect();
+        assert_eq!(lines, expected, "{callees}");
+    }
+}
+
 #[test]
 fn groups_hold_function_tables() {
     let cases = [

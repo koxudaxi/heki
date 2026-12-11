@@ -706,9 +706,9 @@ pub struct EffectBoundaryRule {
     pub allow_writes: Vec<String>,
     /// `Class.attr` reads the boundary allows of those `forbid-reads` names.
     pub allow_reads: Vec<String>,
-    /// Callees (dotted patterns) whose effects are allowed: paths through them are not
-    /// followed.
-    pub allowed_callees: Vec<String>,
+    /// Callees (dotted patterns, or function tables) whose effects are allowed: paths through
+    /// them are not followed.
+    pub allowed_callees: Vec<FunctionEntry>,
     /// `"allow"` (default) or `"report"`, as for `write-owners`: whether writes that construct
     /// the object they write count as writes of the boundary.
     #[schemars(extend("enum" = modes::FRESH_OBJECTS))]

@@ -292,7 +292,7 @@ fn contracts(config: &HekiConfig) -> Vec<Contract<'_>> {
     }
     for (i, r) in config.effect_boundaries.iter().enumerate() {
         let lists = vec![
-            texts(&r.allowed_callees),
+            functions(&r.allowed_callees),
             texts(&r.allow_writes),
             texts(&r.allow_reads),
         ];

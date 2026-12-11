@@ -1220,7 +1220,7 @@ pub(crate) fn configured_names(config: &HekiConfig) -> Vec<ConfiguredName<'_>> {
             ("forbid-calls", texts(&r.forbid_calls)),
             ("allow-writes", texts(&r.allow_writes)),
             ("allow-reads", texts(&r.allow_reads)),
-            ("allowed-callees", texts(&r.allowed_callees)),
+            ("allowed-callees", functions(&r.allowed_callees)),
         ];
         add(&mut out, "effect-boundaries", &r.name, &lists);
     }

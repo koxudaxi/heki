@@ -459,10 +459,23 @@ fn every_function_but_the_module_body_is_a_scope_table() {
         // The table selects the functions of the modules, not their bodies.
         assert_eq!(run(&p, &boundary(table)).1, expected, "{table}");
     }
-    // Where no function table is taken (`allowed-callees`, the scopes of an inline-suppression
-    // allow table), the form stays as written.
+    // `allowed-callees` takes function tables too, so the form is written as one there.
+    let callees = format!(
+        "{}allowed-callees = [\"shop.core:[!<]*\"]\n",
+        boundary("\"shop.*\"")
+    );
+    let (code, stderr, _) = check_config(&p, &callees, "concise");
+    assert_eq!(code, 2, "{stderr}");
+    assert!(
+        stderr.contains(
+            "heki.toml:8 `shop.core:[!<]*` -> `{ modules = [\"shop.core\"], exclude = [\"shop.core.<module>\"] }`"
+        ),
+        "{stderr}"
+    );
+    // Where no function table is taken (the scopes of an inline-suppression allow table), the
+    // form stays as written.
     let kept = format!(
-        "{}allowed-callees = [\"shop.core:[!<]*\"]\n\n[[lint.inline-suppressions.allow]]\nscopes = [\"shop.core:[!<]*\"]\ntools = [\"ruff\"]\n",
+        "{}\n[[lint.inline-suppressions.allow]]\nscopes = [\"shop.core:[!<]*\"]\ntools = [\"ruff\"]\n",
         boundary("\"shop.*\"")
     );
     let (code, stderr, _) = check_config(&p, &kept, "concise");
