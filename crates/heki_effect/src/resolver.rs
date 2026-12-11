@@ -18856,6 +18856,46 @@ impl<'a> TypeCtx<'a> {
         self.project.names_module(&module).then_some(module)
     }
 
+    /// The symbol the head of the decorator `text` of `f` (a function or a class body) is bound
+    /// to ([`ModuleDecls::decorator_symbol`]), or, for `object.method` where `object` is a
+    /// module global holding an instance of a library class, the method of that class
+    /// (`app.command` after `app = typer.Typer()` is `typer.Typer.command`). A class the project
+    /// defines and a name a function around `f` binds are not taken: the global is not the
+    /// receiver there.
+    pub(crate) fn decorator_symbol(&self, f: &IrFunction, text: &str) -> Option<String> {
+        self.library_instance_method(f, text)
+            .or_else(|| self.module.decorator_symbol(text))
+    }
+
+    fn library_instance_method(&self, f: &IrFunction, text: &str) -> Option<String> {
+        let (head, _) = decorator_parts(text);
+        let (object, method) = head.split_once('.')?;
+        if method.contains('.')
+            || self.module.imports.contains_key(object)
+            || self.module.aliases.contains_key(object)
+        {
+            return None;
+        }
+        let Some(Ty::Inst(obj)) = self
+            .project
+            .global_type(self.module, object, Asker::Production)
+        else {
+            return None;
+        };
+        if self.project.is_project_class(&obj.class) {
+            return None;
+        }
+        let mut scope = f.enclosing;
+        while let Some(id) = scope {
+            let g = self.ir().function(id);
+            if !g.is_class_body && !g.is_module_body && self.local_names(g).shadows(object) {
+                return None;
+            }
+            scope = g.enclosing;
+        }
+        Some(format!("{}.{method}", obj.class))
+    }
+
     /// The names the function `f` binds itself ([`LocalNames`]), which shadow the module's names
     /// in the annotations of its locals. The parameters' annotations are read in the scope
     /// around the function, and a module or class body's bindings are the module's own.

@@ -731,7 +731,8 @@ fn function_readers<'m>(
         .iter()
         .filter_map(|d| decorator_symbol(cx, f, d, &functions));
     let symbols = symbols
-        .filter(|s| cx.kb.decorator_reads_annotations(s) == Some(AnnotationsRead::Functions));
+        .filter(|s| cx.kb.decorator_reads_annotations(s) == Some(AnnotationsRead::Functions))
+        .filter(|s| !cx.kb.decorator_reads_at_call(s));
     symbols
         .map(|s| match cx.kb.annotation_strings(&s) {
             Some(strings) => Reader::AsDefined(Some(strings)),
@@ -770,7 +771,7 @@ fn decorator_symbol<'m>(
             .map(|symbol| format!("{symbol}.{attr}"))
             .find(|symbol| cx.kb.decorator_reads_annotations(symbol).is_some())
     };
-    attribute().or_else(|| cx.module.decorator_symbol(text))
+    attribute().or_else(|| cx.decorator_symbol(f, text))
 }
 
 /// The names the annotation `text` (its source) reads when `reader` reads it, each with whether

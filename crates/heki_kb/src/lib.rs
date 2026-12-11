@@ -1900,6 +1900,12 @@ pub struct AnnotationReaders {
     #[serde(default)]
     pub functions: Vec<String>,
     pub reads: AnnotationsRead,
+    /// When the `decorators` read them: as the decorator runs (the default), or later, when the
+    /// function it registered is used (`call`: Typer reads a command's annotations as the
+    /// application runs). Either way the annotations are evaluated at run time, but only the
+    /// first reads them while the module loads.
+    #[serde(default, skip_serializing_if = "AnnotationsWhen::is_decoration")]
+    pub when: AnnotationsWhen,
     /// The `bases` read the annotations only of a class naming one of them among its own bases,
     /// none of a class deriving from that class: the class they make keeps no metaclass that
     /// reads them again (`NamedTuple` makes a plain `tuple` subclass). Without the key, every
@@ -1930,6 +1936,24 @@ pub enum StringAnnotations {
     LeadingName,
     /// As an expression, the strings nested in it included (`typing.get_type_hints`).
     Evaluated,
+}
+
+/// When the decorators of a row of [`AnnotationReaders`] read the annotations
+/// ([`AnnotationReaders::when`]).
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum AnnotationsWhen {
+    /// As the decorator runs.
+    #[default]
+    Decoration,
+    /// When the registered function is used, after the decorator has run.
+    Call,
+}
+
+impl AnnotationsWhen {
+    fn is_decoration(&self) -> bool {
+        *self == Self::Decoration
+    }
 }
 
 /// Which annotations a row of [`AnnotationReaders`] reads.
@@ -2588,6 +2612,14 @@ impl EffectiveEcosystemKb {
     /// it decorates at run time, when the catalog lists it ([`AnnotationReaders`]).
     pub fn decorator_reads_annotations(&self, decorator: &str) -> Option<AnnotationsRead> {
         self.annotations_read(|row| row.decorators.iter().any(|d| d == decorator))
+    }
+
+    /// Whether the catalog says the library decorator `decorator` reads the annotations only
+    /// when the function it registered is used ([`AnnotationsWhen::Call`]), not as it runs.
+    pub fn decorator_reads_at_call(&self, decorator: &str) -> bool {
+        (self.annotation_readers.iter()).any(|row| {
+            row.when == AnnotationsWhen::Call && row.decorators.iter().any(|d| d == decorator)
+        })
     }
 
     /// How the library decorator or base `symbol` reads a string annotation, when the catalog
