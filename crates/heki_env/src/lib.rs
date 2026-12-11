@@ -1302,7 +1302,7 @@ pub enum ConfigError {
         /// The keys below the key, when it opens a table.
         keys_inside: Vec<String>,
         /// What to write instead of a removed key, when that depends on the values around it.
-        instead: Vec<String>,
+        instead: Box<[String]>,
     },
     /// A value of the wrong type, or not one the key takes.
     #[error("{}{message}", key.as_ref().map(|(table, key)| format!("invalid `{key}` in {}: ", problem::table_name(*layout, table))).unwrap_or_default())]

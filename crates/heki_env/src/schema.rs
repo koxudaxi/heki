@@ -444,7 +444,7 @@ pub(crate) fn check_keys(
             path: path.to_path_buf(),
             layout,
             position: at(unknown.span),
-            instead: Vec::new(),
+            instead: Box::default(),
             table: unknown.table,
             key: unknown.key,
             keys_inside: unknown.keys_inside,

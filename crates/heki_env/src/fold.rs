@@ -447,7 +447,7 @@ pub(crate) fn with_lambda_tables(
     {
         let header = crate::problem::table_name(*at, LAMBDA_PARAMETERS);
         let tables = removed_lambda_tables(layout, path, text, root, key).unwrap_or_default();
-        *instead = (tables.iter())
+        let mut lines: Vec<String> = (tables.iter())
             .map(|(passed_to, parameter, classes)| {
                 let classes: Vec<String> = classes.iter().map(|c| format!("{c:?}")).collect();
                 format!(
@@ -456,11 +456,12 @@ pub(crate) fn with_lambda_tables(
                 )
             })
             .collect();
-        if instead.is_empty() {
-            instead.push(format!(
+        if lines.is_empty() {
+            lines.push(format!(
                 "`{header}` with `passed-to` and `parameter` naming the callable and the parameter the lambdas are passed to, and `classes` the classes of their parameters"
             ));
         }
+        *instead = lines.into_boxed_slice();
     }
     error
 }
