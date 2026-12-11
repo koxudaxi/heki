@@ -12,7 +12,8 @@ and a configuration that still writes one fails every command that reads it with
 ## Steps
 
 1. Rewrite the configuration with the [table below](#removed-forms-and-keys), and read the
-   [names that still parse but read differently](#names-that-read-differently).
+   [names that still parse but read differently](#names-that-read-differently), and
+   [class names and `exclude`](#class-names-and-exclude).
 2. Run `heki check`. A removed key is an unknown key, and its error says what to write instead,
    one key at a time. Once no removed key is left, the removed forms of names come out in one
    error. It counts the entries of each form and names the first three of each with how each is
@@ -66,6 +67,7 @@ how it differs after the form.
 | `writes-targets` | `forbid` | nothing, as `forbid-writes` forbids what it lists by itself |
 | `reads-targets` | `forbid` | nothing, as `forbid-reads` forbids what it lists by itself |
 | `calls` | `forbid` | nothing, as `forbid-calls` forbids what it lists by itself |
+| `allowed-callees` | `effect-boundaries`, `effect-boundaries-defaults` | `allow-calls`, with the same entries and meaning |
 | `import-probes` | `effect-boundaries` | `"import-probes"` in `forbid` for `"report"`, and nothing for `"allow"`, the default |
 | `exempt-methods` | `write-owners`, `read-owners`, `call-owners` | the methods in `allowed-writers`, `allowed-readers` or `allowed-callers`, by name as a function table (`{ methods = "__deepcopy__" }`) |
 | `protocol-subclasses` | `write-owners`, `read-owners`, `call-owners` | nothing, as an `allowed-protocols` entry takes in the subclasses of the protocols it matches. A selector table leaves classes out with `exclude` (`{ names = ["*Host"], exclude = ["pkg.Impl"] }`). |
@@ -116,6 +118,28 @@ These names still parse, so no error points at them.
   `Order.status` and `Order.total`). `write-targets` and `read-targets` gave one report per
   entry, so the baseline entries of such a boundary change their keys in `heki baseline upgrade`
   ([Steps](#steps)).
+
+## Class names and `exclude`
+
+These change what a name selects, or add a form. No error points at them.
+
+- A class name in a list of code names the class body, its methods and the scopes nested in
+  them, as a function name names its nested scopes. `allowed-writers = ["pkg.mod:Store"]` named
+  the class body alone, and `["pkg.mod.Store"]` names the methods too. The class body alone has
+  no spelling now, and `pkg.mod:Store.*` is `pkg.mod.Store` as well.
+- `exclude` in a function table of a list of code names code as in `scopes`.
+  `{ modules = ["pkg.mod"], exclude = ["pkg.mod:Store"] }` left the methods of `Store` in. Write
+  `exclude = ["pkg.mod.Store"]` to leave out the class body, its methods and the scopes nested in
+  them. A function in `exclude` takes out its nested functions too.
+- The code of a class statement that the module body runs is the class's. `<module>` no longer
+  holds it, and a report names the class. To keep a class body in the `scopes` of an effect
+  boundary, write `scopes = ["pkg.mod.<module>", "pkg.mod.Legacy"]`, or `scopes = ["pkg.mod"]`
+  for the module with all its classes. A class in `scopes` checks its body, and in `exclude` takes
+  it out.
+- Not a removal: an effect boundary can take `exclude` beside `scopes`. It takes its entries out
+  of every entry of `scopes`, and no entry puts them back. The `exclude` of a table in `scopes`
+  takes them out of that table only. `scopes = ["pkg.*"]` with `exclude = ["pkg.settings"]`
+  leaves out what `scopes = [{ modules = ["pkg.*"], exclude = ["pkg.settings"] }]` left out.
 
 ## Checks that move to a project test
 
