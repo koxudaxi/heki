@@ -1505,7 +1505,14 @@ impl PassedScopes {
 /// entries naming places ([`scope_entries`]), each in the order of the list.
 pub(crate) fn split_scopes(scopes: &[ScopeEntry]) -> (Vec<&PassedTo>, Vec<FunctionEntry>) {
     let passed = scopes.iter().filter_map(ScopeEntry::passed_to).collect();
-    (passed, scopes.iter().filter_map(ScopeEntry::code).cloned().collect())
+    (
+        passed,
+        scopes
+            .iter()
+            .filter_map(ScopeEntry::code)
+            .cloned()
+            .collect(),
+    )
 }
 
 /// The matchers of the entries of a key covering the scopes nested in what it names (`scopes`,

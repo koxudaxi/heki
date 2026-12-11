@@ -1161,7 +1161,9 @@ pub(crate) fn configured_names(config: &HekiConfig) -> Vec<ConfiguredName<'_>> {
         entries.iter().map(String::as_str).collect()
     }
     fn scopes(entries: &[ScopeEntry]) -> Vec<&str> {
-        (entries.iter()).filter_map(|e| e.code()?.pattern()).collect()
+        (entries.iter())
+            .filter_map(|e| e.code()?.pattern())
+            .collect()
     }
     fn targets(entries: &[AttributeEntry]) -> Vec<&str> {
         entries.iter().filter_map(AttributeEntry::pattern).collect()
