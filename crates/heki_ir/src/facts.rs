@@ -503,10 +503,10 @@ pub struct ModuleConstants {
     /// (`RECORDS = (OTHER, "_number")`).
     #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
     pub imported: BTreeSet<String>,
-    /// Names fixed as those of the tables above are, bound to a tuple, list, set, or dict
-    /// display (`FACTS = (Fact("a", 1), Fact("b", 2))`), or to the builtin `frozenset` of a set
-    /// display or `types.MappingProxyType` of a dict display, that nothing in the module
-    /// changes, through any name bound to it (an item added, removed or replaced, the order
+    /// Names fixed as those of the tables above are, bound on every path that finishes the module
+    /// body to a tuple, list, set, or dict display (`FACTS = (Fact("a", 1), Fact("b", 2))`), or
+    /// to the builtin `frozenset` of a set display or `types.MappingProxyType` of a dict display,
+    /// that nothing in the module changes, through any name bound to it (an item added, removed or replaced, the order
     /// changed): the display's items are what the name holds.
     #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
     pub tables: BTreeSet<String>,
@@ -4284,6 +4284,7 @@ fn module_constants(
     // Tables by name, with the value stored and whether the display is a list or dict, which
     // the module may change.
     let mut tables: Vec<(String, VarId, bool)> = Vec::new();
+    let bound_always = std::cell::OnceCell::new();
     for bb in &module.blocks {
         if ix.shape.loop_depth(bb.id) > 0 {
             continue;
@@ -4328,12 +4329,18 @@ fn module_constants(
             } else if let Some(d) = ix.stored_display(*value, (bb.id, i)) {
                 candidates.push((name.clone(), d));
             }
-            if let Some(grows) = table_display(&ix, *value) {
+            // A table is bound on every path that finishes the body
+            // ([`LastBindings::always_runs`]): each read of it the body makes later is the value
+            // stored. Bound on some paths only, a read after they join may find no binding.
+            if let Some(grows) = table_display(&ix, *value)
+                && (bound_always.get_or_init(|| LastBindings::of(&ix.shape)))
+                    .always_runs(&ix.shape, bb.id)
+            {
                 tables.push((name.clone(), *value, grows));
             }
         }
     }
-    // The store binding a list or dict table is no place it escapes to: the loads of its name
+    // The store binding a list or dict table is no place it escapes to: the uses of its value
     // are checked below, in the body and in the module's functions.
     let bound: FxHashSet<&str> = (tables.iter())
         .filter(|(_, _, grows)| *grows)
@@ -4342,33 +4349,15 @@ fn module_constants(
     let grown_tables: FxHashSet<&str> = match bound.is_empty() {
         true => FxHashSet::default(),
         false => {
-            // The loads of those names in the body, and the tables' values: the body grows a
-            // table when it grows either.
-            let loads: Vec<(VarId, &str)> = (module.blocks.iter().flat_map(|b| &b.insts))
-                .filter_map(|inst| match &inst.kind {
-                    InstKind::LoadGlobal { dst, name, .. } | InstKind::LoadName { dst, name }
-                        if bound.contains(name.as_str()) =>
-                    {
-                        Some((*dst, name.as_str()))
-                    }
-                    _ => None,
-                })
-                .collect();
+            // The tables' values: the body's reads of a table are its value.
             let targets: FxHashSet<VarId> = (tables.iter())
                 .filter(|(_, _, grows)| *grows)
                 .map(|(_, value, _)| *value)
-                .chain(loads.iter().map(|(dst, _)| *dst))
                 .collect();
             let grown = ix.changed_of(&bound, &targets);
             (tables.iter())
                 .filter(|(_, value, grows)| *grows && grown.contains(value))
                 .map(|(name, _, _)| name.as_str())
-                .chain(
-                    loads
-                        .iter()
-                        .filter(|(dst, _)| grown.contains(dst))
-                        .map(|(_, n)| *n),
-                )
                 .collect()
         }
     };
