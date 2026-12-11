@@ -223,8 +223,8 @@ mod tests {
     fn write_owner() -> WriteOwnerRule {
         WriteOwnerRule {
             name: "Order.items writers".into(),
-            targets: vec!["app.models:Order.items".into()],
-            allowed_writers: vec!["app.store:*".into()],
+            targets: vec!["app.models.Order.items".into()],
+            allowed_writers: vec!["app.store".into()],
             unresolved: Some("report".into()),
             fail: Some(true),
             ..WriteOwnerRule::default()
@@ -234,8 +234,8 @@ mod tests {
     fn read_owner() -> ReadOwnerRule {
         ReadOwnerRule {
             name: "Cache._entries readers".into(),
-            targets: vec!["app.cache:Cache._entries".into()],
-            allowed_readers: vec!["app.cache:*".into()],
+            targets: vec!["app.cache.Cache._entries".into()],
+            allowed_readers: vec!["app.cache".into()],
             ..ReadOwnerRule::default()
         }
     }
@@ -243,7 +243,7 @@ mod tests {
     fn boundary() -> EffectBoundaryRule {
         EffectBoundaryRule {
             name: "app.domain without I/O".into(),
-            scopes: vec!["app.domain:*".into(), "app.domain.*:*".into()],
+            scopes: vec!["app.domain.*".into()],
             forbid: vec!["blocking".into()],
             ..EffectBoundaryRule::default()
         }
@@ -364,8 +364,8 @@ mod tests {
                 config["write-owners"][0],
                 serde_json::json!({
                     "name": "Order.items writers",
-                    "targets": ["app.models:Order.items"],
-                    "allowed-writers": ["app.store:*"],
+                    "targets": ["app.models.Order.items"],
+                    "allowed-writers": ["app.store"],
                     "unresolved": "report",
                     "fail": true,
                 })

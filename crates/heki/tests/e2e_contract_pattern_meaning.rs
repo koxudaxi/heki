@@ -222,7 +222,7 @@ fn removed_forms_of_two_kinds_get_a_line_each_with_their_count() {
 #[test]
 fn json_lists_every_removed_entry() {
     let p = shop("pattern_meaning_removed_json");
-    let config = "[[effect-boundaries]]\nname = \"no-env\"\nscopes = [\"shop:*\", \"shop.*:<module>\"]\nforbid = [\"reads-environment\"]\n\n[[write-owners]]\ntargets = [\"Order.status\"]\nuniverse = [\"shop.core.store:*\"]\nallowed-writers = [\"shop.core.store:reset{,.*}\", \"shop.core.store:Store.save\", \"shop.web{,.*}:*\"]\n\n[lint.inline-suppressions]\ndeny = [\"all\"]\n\n[[lint.inline-suppressions.allow]]\ntools = [\"all\"]\nscopes = [\"shop.web:*\"]\n";
+    let config = "[[effect-boundaries]]\nname = \"no-env\"\nscopes = [\"shop:*\", \"shop.*:<module>\"]\nforbid = [\"reads-environment\"]\n\n[[write-owners]]\ntargets = [\"Order.status\", \"Order.tags['a:b']\", \"shop.core:Order.tags['k:v']\"]\nuniverse = [\"shop.core.store:*\"]\nallowed-writers = [\"shop.core.store:reset{,.*}\", \"shop.core.store:Store.save\", \"shop.web{,.*}:*\"]\n\n[lint.inline-suppressions]\ndeny = [\"all\"]\n\n[[lint.inline-suppressions.allow]]\ntools = [\"all\"]\nscopes = [\"shop.web:*\"]\n\n[[lint.inline-suppressions.allow]]\ntools = [\"type-checkers\"]\nscopes = [\"shop.web:*\"]\n";
     let (code, _, stdout) = check_config(&p, config, "json");
     assert_eq!(code, 2, "{stdout}");
     let error: Value = serde_json::from_str(&stdout).unwrap();
@@ -234,21 +234,49 @@ fn json_lists_every_removed_entry() {
     };
     let scopes = "effect-boundaries.scopes";
     let writers = "write-owners.allowed-writers";
+    let inline = "lint.inline-suppressions.allow.scopes";
     assert_eq!(
         error["error"]["entries"],
         serde_json::json!([
             entry(scopes, "shop:*", &["shop"], 3),
-            entry(scopes, "shop.*:<module>", &["shop.<module>", "shop.*.<module>"], 3),
-            entry("write-owners.universe", "shop.core.store:*", &["shop.core.store.*"], 8),
-            entry(writers, "shop.core.store:reset{,.*}", &["shop.core.store.reset.*"], 9),
-            entry(writers, "shop.core.store:Store.save", &["shop.core.store.Store.save"], 9),
+            entry(
+                scopes,
+                "shop.*:<module>",
+                &["shop.<module>", "shop.*.<module>"],
+                3
+            ),
+            entry(
+                "write-owners.targets",
+                "shop.core:Order.tags['k:v']",
+                &["shop.core.Order.tags['k:v']"],
+                7,
+            ),
+            entry(
+                "write-owners.universe",
+                "shop.core.store:*",
+                &["shop.core.store.*"],
+                8
+            ),
+            entry(
+                writers,
+                "shop.core.store:reset{,.*}",
+                &["shop.core.store.reset.*"],
+                9
+            ),
+            entry(
+                writers,
+                "shop.core.store:Store.save",
+                &["shop.core.store.Store.save"],
+                9
+            ),
             entry(writers, "shop.web{,.*}:*", &["shop.web.*"], 9),
-            entry("lint.inline-suppressions.allow.scopes", "shop.web:*", &["shop.web"], 16),
+            entry(inline, "shop.web:*", &["shop.web"], 16),
+            entry(inline, "shop.web:*", &["shop.web"], 20),
         ])
     );
     assert_eq!(
         error["error"]["message"],
-        "7 configuration entries are written in a form heki no longer reads"
+        "9 configuration entries are written in a form heki no longer reads"
     );
     let help = error["error"]["help"].as_array().unwrap();
     let rules: Vec<&str> = (help.iter())

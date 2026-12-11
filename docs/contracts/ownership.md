@@ -1041,8 +1041,8 @@ allowed-readers = ["pkg.parser.index.*"]
   `attribution = "lexical"`, the function holding the access).
 - `allowed-*` and `exempt-methods` win wherever they apply on that path, as does the rule for
   functions that [only run inside allowed functions](#how-contracts-report).
-- A whole module is allowed with `module:*`: in `allowed-writers`, `allowed-readers`, and
-  `allowed-callers` it names every function of the module and its body (`<module>`). An
+- A whole module is allowed with its name: in `allowed-writers`, `allowed-readers`, and
+  `allowed-callers`, `module` names every function of the module and its body (`<module>`). An
   `import-boundaries` contract takes modules in `exempt-importers`, and
   [`per-file-ignores`](../configuration.md#rule-selection-toolhekilint) turns a rule off for files across every
   contract.

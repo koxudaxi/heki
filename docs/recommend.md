@@ -252,7 +252,7 @@ Candidates are drawn from what the code does, never from names:
 
 - `write-owners`: an attribute of a project class written after its object is constructed only
   by functions of one module, and read in at least two other modules. The entry allows the
-  smallest of `module:Class.*` and `module:*` that covers the writers. An attribute written
+  smallest of `module.Class.*` and `module` that covers the writers. An attribute written
   only while its objects are constructed (by an initializer, or by a function filling the object
   it constructs) gets an entry that allows no writer.
 - `read-owners`: a private attribute (`_name`) read only by functions of its class's module,
@@ -280,7 +280,7 @@ Candidates are drawn from what the code does, never from names:
   methods, properties and other methods a decorator replaces, class methods, and static methods
   are left out. A method no call heki resolves reaches (one only `getattr` or a table of handlers
   runs) is not proposed. The candidates of one class allow the same callers: the smallest of
-  `module:Class.*` and `module:*` that covers every function calling one of them. A method calling
+  `module.Class.*` and `module` that covers every function calling one of them. A method calling
   one through its own receiver (`self.add(x)` in a subclass) may be in any module: when one is
   outside the class's module, the entry sets `own-receiver = "allow"`. A private method is not
   such a method: the rule judges its calls where it is called, on whatever object, so its call
@@ -308,7 +308,7 @@ Candidates are drawn from what the code does, never from names:
 
 Each table the block writes sets `message`, the help of every report of the contract: what it
 keeps and how to make the change without crossing it, or to ask a maintainer to change it (an
-ownership table names the functions it allows: "only the functions of `app.store:*` change these
+ownership table names the functions it allows: "only the functions of `app.store` change these
 attributes after their object is constructed: change them there, or ask a maintainer to change
 this contract"). It also sets `fail = true`, so that a report of the contract fails `heki check`
 whatever the rule's tier and the `fail-on` setting. A table of high confidence (below) is ready to
@@ -388,7 +388,7 @@ when every candidate in it does, and `"ignore"` otherwise): its targets are thei
 contract reports every access of one of its targets that it does not allow, whichever target it
 is, so the block reports what its candidates do. A block's confidence is the lowest of its
 candidates', and it is named after its one target or scope, or else after what accesses its
-targets (`attributes written by app.store:Store.*`, `methods called by app.ledger:*`) or where its
+targets (`attributes written by app.store.Store.*`, `methods called by app.ledger`) or where its
 scopes are.
 
 Where the census sees no function writing an attribute of a class or its subclasses (for

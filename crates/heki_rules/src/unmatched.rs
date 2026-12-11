@@ -40,8 +40,8 @@ use schemars::JsonSchema;
 use serde::Serialize;
 use std::borrow::Cow;
 use std::collections::hash_map::Entry;
-use std::path::Path;
 use std::fmt::Write as _;
+use std::path::Path;
 use std::sync::Arc;
 
 /// The most contracts, and the most names of a `{...}` group, the message of an entry names.
@@ -2406,7 +2406,7 @@ impl OldFormKind {
 const INLINE_SCOPES: &str = "lint.inline-suppressions.allow.scopes";
 
 /// Every entry of the contracts of `config`, and every scope of its inline-suppression allow
-/// tables, written in an [`OldForm`], each written place once.
+/// tables, written in an [`OldForm`], each written place once: a scope once for each table.
 pub fn old_forms(config: &HekiConfig) -> Vec<OldForm> {
     let mut out: Vec<OldForm> = Vec::new();
     let mut push = |key: &str, entry: &str, (kind, instead), place: Option<EntryPlace>| {
@@ -2460,9 +2460,19 @@ pub fn old_forms(config: &HekiConfig) -> Vec<OldForm> {
         }
     }
     let tables = config.lint.inline_suppression_table();
-    for scope in tables.iter().flat_map(|t| &t.allow).flat_map(|a| a.scopes.iter().flatten()) {
-        if let Some(form) = dotted_form(scope, true) {
-            push(INLINE_SCOPES, scope, form, None);
+    for scope in tables
+        .iter()
+        .flat_map(|t| &t.allow)
+        .flat_map(|a| a.scopes.iter().flatten())
+    {
+        if let Some((kind, instead)) = dotted_form(scope, true) {
+            let entry = RemovedEntry {
+                key: INLINE_SCOPES.to_owned(),
+                entry: scope.clone(),
+                instead,
+                place: None,
+            };
+            out.push(OldForm { kind, entry });
         }
     }
     out
@@ -2474,7 +2484,9 @@ pub fn old_forms(config: &HekiConfig) -> Vec<OldForm> {
 pub fn removed_forms(forms: Vec<OldForm>, root: &Path, config_file: Option<&Path>) -> Problem {
     let mut forms = forms;
     // An entry the configuration keeps no place of (a scope of an inline-suppression table) is
-    // found in the configuration file by its value.
+    // found in the configuration file by its value: the n-th of one value at the n-th table
+    // writing it.
+    let mut located: Vec<(String, String)> = Vec::new();
     for removed in forms.iter_mut().map(|f| &mut f.entry) {
         let (table, key) = removed.key.rsplit_once('.').unwrap_or_default();
         let setting = Setting {
@@ -2483,8 +2495,14 @@ pub fn removed_forms(forms: Vec<OldForm>, root: &Path, config_file: Option<&Path
             key: Some(key.to_owned()),
             value: Some(removed.entry.clone()),
         };
-        let found = (config_file.filter(|_| removed.place.is_none()))
-            .and_then(|main| heki_env::problem::find_setting(main, &setting));
+        let written = (removed.key.clone(), removed.entry.clone());
+        let nth = located.iter().filter(|w| **w == written).count();
+        let found = (config_file.filter(|_| removed.place.is_none())).and_then(|main| {
+            located.push(written);
+            heki_env::problem::find_settings(main, &setting)
+                .into_iter()
+                .nth(nth)
+        });
         if let Some((path, (line, _))) = found {
             removed.place = Some(EntryPlace {
                 file: heki_env::shown_path(&path, root),
@@ -2530,9 +2548,8 @@ pub fn removed_forms(forms: Vec<OldForm>, root: &Path, config_file: Option<&Path
 /// `file:line `entry` -> `instead``, as a help line names a removed entry.
 fn removed_entry(removed: &RemovedEntry) -> String {
     let instead: Vec<String> = removed.instead.iter().map(|i| format!("`{i}`")).collect();
-    let place = (removed.place.as_ref()).map_or_else(String::new, |p| {
-        format!("{}:{} ", p.file, p.line)
-    });
+    let place =
+        (removed.place.as_ref()).map_or_else(String::new, |p| format!("{}:{} ", p.file, p.line));
     format!("{place}`{}` -> {}", removed.entry, instead.join(" and "))
 }
 
@@ -2540,6 +2557,20 @@ fn removed_entry(removed: &RemovedEntry) -> String {
 /// A form naming lambdas or arguments (`m:f(param)`, `:<lambda>`) is not a name and stays.
 /// `code`: the key lists code, where a bare module names the module's own code.
 fn dotted_form(entry: &str, code: bool) -> Option<(OldFormKind, Vec<String>)> {
+    // An item key is kept as written: a colon in it is no module part (`Store.data["a:b"]`).
+    let Some((name, _)) = crate::mut_rules::split_item(entry) else {
+        return dotted_name(entry, code);
+    };
+    let item = &entry[name.len()..];
+    let (kind, instead) = dotted_name(name, code)?;
+    Some((
+        kind,
+        instead.into_iter().map(|d| format!("{d}{item}")).collect(),
+    ))
+}
+
+/// [`dotted_form`] of an entry without an item key.
+fn dotted_name(entry: &str, code: bool) -> Option<(OldFormKind, Vec<String>)> {
     use OldFormKind::{
         AllButBody, BelowPackages, ModuleCode, ModuleDefinitions, ModulePart, NestedAlternative,
     };

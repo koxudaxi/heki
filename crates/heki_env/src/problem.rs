@@ -380,15 +380,23 @@ impl Problem {
 /// Where `main`, a configuration file, or a file its `include` lists writes `setting`, else the
 /// group a list took it from: the file, and the line and column.
 pub fn find_setting(main: &Path, setting: &Setting) -> Option<(PathBuf, (u32, u32))> {
+    (find_settings(main, setting).into_iter().next())
+        .or_else(|| crate::fold::group_origin(main, setting))
+}
+
+/// Every place `main` and the files its `include` lists write `setting`, in their order: one for
+/// each table that writes it.
+pub fn find_settings(main: &Path, setting: &Setting) -> Vec<(PathBuf, (u32, u32))> {
     let included = crate::included_files(main);
     (std::iter::once((main.to_path_buf(), ConfigLayout::of(main))))
         .chain(included.into_iter().map(|p| (p, ConfigLayout::TopLevel)))
-        .find_map(|(path, layout)| {
-            let text = std::fs::read_to_string(&path).ok()?;
-            let at = locate_setting(&text, layout, setting)?;
-            Some((path, line_column(&text, at.start)))
+        .flat_map(|(path, layout)| {
+            let text = std::fs::read_to_string(&path).unwrap_or_default();
+            (locate_settings(&text, layout, setting).into_iter())
+                .map(|at| (path.clone(), line_column(&text, at.start)))
+                .collect::<Vec<_>>()
         })
-        .or_else(|| crate::fold::group_origin(main, setting))
+        .collect()
 }
 
 /// An entry of the configuration written in a form heki no longer reads, and how it is written
@@ -474,24 +482,32 @@ fn to_u32(n: usize) -> u32 {
 /// The span of `setting` in the configuration `text`: in its own table, else, for a key an
 /// entry of a contract leaves to its defaults, in the contract's defaults table.
 fn locate_setting(text: &str, layout: ConfigLayout, setting: &Setting) -> Option<Range<usize>> {
-    let doc = toml_edit::Document::parse(text).ok()?;
-    let root = settings_root(doc.as_table(), layout)?;
-    locate_in(root, &setting.table, setting.entry.as_deref(), setting).or_else(|| {
-        let defaults = format!("{}{}", setting.table, crate::defaults::SUFFIX);
-        // Only a key can be defaulted: a setting without one is not found in the defaults.
-        setting.key.as_ref()?;
-        locate_in(root, &defaults, None, setting)
-    })
+    locate_settings(text, layout, setting).into_iter().next()
 }
 
-/// The span of the key and value of `setting` in the tables of `table`, those of the entry named
-/// `entry` only when there is one.
+/// The spans of `setting` in `text`, one for each table that writes it.
+fn locate_settings(text: &str, layout: ConfigLayout, setting: &Setting) -> Vec<Range<usize>> {
+    let doc = toml_edit::Document::parse(text).ok();
+    let Some(root) = (doc.as_ref()).and_then(|doc| settings_root(doc.as_table(), layout)) else {
+        return Vec::new();
+    };
+    let found = locate_in(root, &setting.table, setting.entry.as_deref(), setting);
+    // Only a key can be defaulted: a setting without one is not found in the defaults.
+    if !found.is_empty() || setting.key.is_none() {
+        return found;
+    }
+    let defaults = format!("{}{}", setting.table, crate::defaults::SUFFIX);
+    locate_in(root, &defaults, None, setting)
+}
+
+/// The span of the key and value of `setting` in each of the tables of `table` that writes it,
+/// those of the entry named `entry` only when there is one.
 fn locate_in(
     root: &dyn toml_edit::TableLike,
     table: &str,
     entry: Option<&str>,
     setting: &Setting,
-) -> Option<Range<usize>> {
+) -> Vec<Range<usize>> {
     let mut tables = vec![root];
     for part in table.split('.').filter(|p| !p.is_empty()) {
         tables = tables
@@ -505,7 +521,7 @@ fn locate_in(
         .filter(|t| {
             entry.is_none_or(|name| t.get("name").and_then(toml_edit::Item::as_str) == Some(name))
         })
-        .find_map(|t| {
+        .filter_map(|t| {
             let keys: Vec<&str> = t.iter().map(|(k, _)| k).collect();
             keys.into_iter()
                 .filter(|k| setting.key.as_deref().is_none_or(|wanted| wanted == *k))
@@ -517,6 +533,7 @@ fn locate_in(
                     }
                 })
         })
+        .collect()
 }
 
 /// The table that holds the settings in a file of `layout`.
