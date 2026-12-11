@@ -962,8 +962,9 @@ impl<'f, 'c> LocalFlow<'f, 'c> {
 
     /// The function the key `key` runs, whose body heki reads: a lambda or a function defined in
     /// the function, or one function of this module the key names (`key=sort_key`), when
-    /// nothing in the project binds the name to another object. A function of another module
-    /// is not read: its body is in another file.
+    /// nothing in the project binds the name to another object and calling it returns what its
+    /// body returns (a plain `def` no decorator replaces). A function of another module is not
+    /// read: its body is in another file.
     fn key_function(&self, key: VarId) -> Option<heki_ir::FunctionId> {
         if let Some(InstKind::MakeClosure {
             func_id: Some(id), ..
@@ -977,6 +978,8 @@ impl<'f, 'c> LocalFlow<'f, 'c> {
             && let [function] = keys.as_slice()
             && function.module == self.cx.module.module_name
             && self.cx.call_targets_complete(value, &callee)
+            && (self.cx.project.function_decl(function))
+                .is_some_and(|d| d.called_as_defined && !d.is_async && !d.is_generator)
         {
             return (self.cx.ir().functions.iter())
                 .find(|g| func_qualname(g) == function.qualname)

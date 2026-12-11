@@ -2263,10 +2263,12 @@ fn a_key_whose_every_value_holds_the_element_ends_the_order() {
 
 /// Sort keys named by a function of the module: heki reads the function's body as a lambda's.
 /// One whose every value holds the element tells every pair apart, as does one returning the
-/// name of an entry of one directory. A key that may tie stays: a value without the element,
-/// a path returning `None`, a name another module binds to another object, a function or class
-/// of another module, a class, and a parameter or local of the key's name.
+/// name of an entry of one directory. A key that may tie stays: a value without the element, a
+/// path returning `None`, a name another module binds to another object or the module binds on
+/// two paths, a function a decorator replaces, a function or class of another module, a class,
+/// and a parameter or local of the key's name.
 const NAMED_KEYS: &str = r#"import json
+import sys
 from pathlib import Path
 
 from pkg.other import Version as OtherVersion
@@ -2305,6 +2307,29 @@ def dir_name(p):
 
 def by_item_key(kv):
     return kv[0]
+
+
+def lowered(f):
+    def wrapper(name):
+        return f(name)[1].lower()
+
+    return wrapper
+
+
+@lowered
+def replaced(name):
+    return (len(name), name)
+
+
+if sys.platform == "win32":
+
+    def twice(name):
+        return name.lower()
+
+else:
+
+    def twice(name):
+        return (len(name), name)
 
 
 class Version:
@@ -2368,6 +2393,14 @@ def by_parameter(names: set[str], depth_key) -> str:
 def by_local(names: set[str]) -> str:
     depth_key = str.lower
     return json.dumps(sorted(names, key=depth_key))
+
+
+def by_replaced(names: set[str]) -> str:
+    return json.dumps(sorted(names, key=replaced))
+
+
+def by_twice(names: set[str]) -> str:
+    return json.dumps(sorted(names, key=twice))
 "#;
 
 const NAMED_KEYS_OTHER: &str = r#"def depth_key(name):
@@ -2395,25 +2428,37 @@ fn a_key_named_by_a_function_of_the_module_is_read_like_a_lambda() {
     assert_eq!(
         found(&diags),
         vec![
-            d("pkg/named.py", 69, "by_folded", "by_folded->json.dumps"),
-            d("pkg/named.py", 73, "by_maybe", "by_maybe->json.dumps"),
-            d("pkg/named.py", 77, "by_patched", "by_patched->json.dumps"),
-            d("pkg/named.py", 81, "dirs", "dirs->json.dumps"),
-            d("pkg/named.py", 85, "by_imported", "by_imported->json.dumps"),
-            d("pkg/named.py", 89, "by_class", "by_class->json.dumps"),
+            d("pkg/named.py", 93, "by_folded", "by_folded->json.dumps"),
+            d("pkg/named.py", 97, "by_maybe", "by_maybe->json.dumps"),
+            d("pkg/named.py", 101, "by_patched", "by_patched->json.dumps"),
+            d("pkg/named.py", 105, "dirs", "dirs->json.dumps"),
             d(
                 "pkg/named.py",
-                93,
+                109,
+                "by_imported",
+                "by_imported->json.dumps"
+            ),
+            d("pkg/named.py", 113, "by_class", "by_class->json.dumps"),
+            d(
+                "pkg/named.py",
+                117,
                 "by_other_class",
                 "by_other_class->json.dumps"
             ),
             d(
                 "pkg/named.py",
-                97,
+                121,
                 "by_parameter",
                 "by_parameter->json.dumps"
             ),
-            d("pkg/named.py", 102, "by_local", "by_local->json.dumps"),
+            d("pkg/named.py", 126, "by_local", "by_local->json.dumps"),
+            d(
+                "pkg/named.py",
+                130,
+                "by_replaced",
+                "by_replaced->json.dumps"
+            ),
+            d("pkg/named.py", 134, "by_twice", "by_twice->json.dumps"),
         ]
     );
     let messages: Vec<&str> = (diags.iter())
