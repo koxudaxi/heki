@@ -774,8 +774,9 @@ pub(crate) struct FunctionSelector {
     /// Each `exclude` entry as written, with its last node in `nodes`.
     exclude: Vec<(String, usize)>,
     nodes: Vec<FunctionNode>,
-    /// The table is an entry of `scopes` ([`Self::covering_nested`]): it and its `exclude`
-    /// entries select the code nested in what they select, as a scope pattern does.
+    /// The table is an entry of `scopes` or of a list of code ([`Self::covering_nested`]): it
+    /// and its `exclude` entries select the code nested in what they select, as a scope pattern
+    /// does.
     nested: bool,
 }
 
@@ -1264,9 +1265,9 @@ impl FunctionSelector {
         })
     }
 
-    /// The selector of an entry of a key covering the scopes nested in what it names
-    /// (`scopes`): a function is selected when it or a module, class, or function holding it is,
-    /// and an `exclude` entry names the code nested in what it names
+    /// The selector of an entry of a key covering the scopes nested in what it names (`scopes`,
+    /// a list of code): a function is selected when it or a module, class, or function holding
+    /// it is, and an `exclude` entry names the code nested in what it names
     /// ([`FunctionMatcher::encloses`]).
     pub(crate) fn covering_nested(mut self) -> Self {
         self.nested = true;
