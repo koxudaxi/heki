@@ -3932,8 +3932,9 @@ impl<'c, 'f> Classifier<'c, 'f> {
     /// Whether `value` reads `attr` on a receiver of the one class `obj` holds
     /// (`second.client = first.client`): the copy binds a value of a type the stores of the
     /// class give, so it widens nothing, as a set joined with itself is itself. Only for a
-    /// class with no project subclass and a name no project property has: through a receiver
-    /// of a base the value may be what a sibling class stores, and a getter computes its value.
+    /// class with no project subclass, a name no project property has, and no read through
+    /// `super()`: through a receiver of a base the value may be what a sibling class stores, a
+    /// getter computes its value, and `super()` reads what the bases bind.
     fn copies_own(&self, obj: VarId, attr: &str, value: VarId) -> bool {
         let shape = &self.s.shape;
         let Some(InstKind::AttrLoad {
@@ -3950,7 +3951,10 @@ impl<'c, 'f> Classifier<'c, 'f> {
             _ => None,
         };
         let project = self.cx.project;
+        // `super().client` looks the name up past the instance's class, not in the instance.
+        let past_own_class = matches!(self.types.ty(*from), Some(Ty::Super(_)));
         read == attr
+            && !past_own_class
             && class(obj).is_some_and(|c| {
                 class(*from).is_some_and(|f| f == c)
                     && project.direct_subclasses(&c, Asker::Tests).is_empty()
