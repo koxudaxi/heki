@@ -84,7 +84,7 @@ fn code_spans(text: &str) -> Vec<String> {
 enum Slot {
     /// An entry of the list of a key (or the value of `guarded-by`), as a TOML string.
     Entry,
-    /// A key of a table, set to an empty list.
+    /// A key of a table, set to an empty list, or a table (`[sources]`), set to an empty one.
     Key,
     /// The form as it is, where the configuration gives the rest of its line.
     Bare,
@@ -97,7 +97,10 @@ impl Slot {
                 assert!(!form.contains('\''), "`{form}` fits no TOML literal string");
                 format!("'{form}'")
             }
-            Self::Key => format!("{form} = []"),
+            Self::Key => match form.strip_prefix('[').and_then(|f| f.strip_suffix(']')) {
+                Some(table) => format!("{table} = {{}}"),
+                None => format!("{form} = []"),
+            },
             Self::Bare => form.to_owned(),
         }
     }
@@ -113,6 +116,12 @@ fn configuration(place: &str) -> Option<(Slot, String)> {
     let attribute = || owners("write-owners", "pkg.mod.Store.items");
     let invalidation = || owners("invalidation", "pkg.mod.Store.items");
     let boundary = "[[tool.heki.effect-boundaries]]\nname = \"b\"\nscopes = [\"pkg\"]\n";
+    let imports = "[[tool.heki.import-boundaries]]\nname = \"c\"\nimporters = [\"pkg.*\"]\n";
+    let writers = |table: &str| {
+        owners("write-owners", "pkg.mod.Store.items") + &format!("allowed-writers = [{table}]\n")
+    };
+    let targets =
+        |table: &str| format!("[[tool.heki.write-owners]]\nname = \"c\"\ntargets = [{table}]\n");
     Some(match place {
         "targets" => (Entry, "[[tool.heki.write-owners]]\nname = \"c\"\ntargets = [@]\n".into()),
         "call-owners.targets" => (
@@ -140,11 +149,14 @@ fn configuration(place: &str) -> Option<(Slot, String)> {
             format!("{boundary}forbid = [\"blocking\"]\nallow-calls = [@]\n"),
         ),
         "forbid-reads" | "forbid-calls" | "forbid" => (Entry, format!("{boundary}{place} = [@]\n")),
-        "forbidden-imports" => (
-            Entry,
-            "[[tool.heki.import-boundaries]]\nname = \"c\"\nimporters = [\"pkg.*\"]\nforbidden-imports = [@]\n"
-                .into(),
-        ),
+        "forbidden-imports" | "ignored-imports" => (Entry, format!("{imports}{place} = [@]\n")),
+        "import-boundaries" => (Key, format!("{imports}@\n")),
+        // A key of a selector table, and the values of its keys.
+        "{ ... }" => (Key, writers("{ classes = \"pkg.M\", @ }")),
+        "classes" => (Bare, writers("{ classes = @, methods = \"run\" }")),
+        "methods" => (Bare, writers("{ classes = \"pkg.M\", methods = @ }")),
+        "key" => (Bare, targets("{ classes = \"pkg.M\", attributes = \"_x\", key = @ }")),
+        "attributes" => (Bare, targets("{ classes = \"pkg.M\", attributes = [@] }")),
         "lint.inline-suppressions" => (
             Entry,
             "[[tool.heki.lint.inline-suppressions.allow]]\ntools = [\"heki\"]\nscopes = [@]\n"
@@ -167,19 +179,34 @@ fn configuration(place: &str) -> Option<(Slot, String)> {
         "write-owners" | "read-owners" => (Key, owners(place, "pkg.mod.Store.items") + "@\n"),
         "call-owners" => (Key, owners(place, "pkg.mod.run") + "@\n"),
         "[tool.heki]" => (Key, "[tool.heki]\n@\n".into()),
+        "[tool.heki.lint]" => (Key, "[tool.heki.lint]\n@\n".into()),
         _ => return None,
     })
 }
 
-/// The code the first help line of `stderr` names as what to write in place of `form`. In the
-/// list of removed entries, that is the forms after the arrow of the entry `form`, up to how
-/// they differ from it (` (not the same: ...)`) where they do. A form with
-/// no new spelling has no arrow, and a removed key is no entry: then it is the code of the help
-/// after `removed: `, up to the list of entries.
+/// The code the first help line of `stderr` names as what to write in place of `form`, or the
+/// error itself where its value is a removed form (a key of a selector table, an import pair
+/// written with an arrow) and the help says what the key takes. In the list of removed entries,
+/// that is the forms after the arrow of the entry `form`, up to how they differ from it
+/// (` (not the same: ...)`) where they do. A form with no new spelling has no arrow, and a
+/// removed key is no entry: then it is the code of the help after the colon that follows
+/// `removed`, up to the list of entries, and of the help lines after it that write out the
+/// tables to add (`[[tool.heki.lambda-parameters]]`).
 fn named_instead(stderr: &str, form: &str) -> Result<BTreeSet<String>, String> {
-    let help = (stderr.lines())
-        .find_map(|l| l.strip_prefix("  = help: "))
-        .ok_or("the error has no help")?;
+    let helps: Vec<&str> = (stderr.lines())
+        .filter_map(|l| l.strip_prefix("  = help: "))
+        .collect();
+    let removed_value = (stderr.lines())
+        .find_map(|l| l.strip_prefix("error: "))
+        .and_then(|e| e.split_once("]: "))
+        .map(|(_, why)| why)
+        .filter(|why| why.contains(" removed"));
+    let (help, tables) = match removed_value {
+        Some(why) => (why, &[][..]),
+        None => (helps.split_first())
+            .map(|(first, rest)| (*first, rest))
+            .ok_or("the error has no help")?,
+    };
     // Text and code alternate, starting with text.
     let parts: Vec<&str> = help.split('`').collect();
     let entry = (1..parts.len())
@@ -202,8 +229,13 @@ fn named_instead(stderr: &str, form: &str) -> Result<BTreeSet<String>, String> {
         }
     }
     let rule = &help[..entries_start(help).unwrap_or(help.len())];
-    let instead = rule.split_once("removed: ").map_or(rule, |(_, rest)| rest);
-    Ok(code_spans(instead).into_iter().collect())
+    let instead = (rule.find(" removed"))
+        .and_then(|at| rule[at..].split_once(": "))
+        .map_or(rule, |(_, rest)| rest);
+    let written_out = tables.iter().filter(|t| t.starts_with("`["));
+    Ok((std::iter::once(instead).chain(written_out.copied()))
+        .flat_map(code_spans)
+        .collect())
 }
 
 /// Where the count of a kind of removed form (` (3): `) starts in a help line, before the list

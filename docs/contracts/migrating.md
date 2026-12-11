@@ -78,8 +78,23 @@ how it differs after the form.
 | `unlisted-dict-keys` | `write-owners` | a [project test](project-checks.md#a-test-over-the-records) over the writes `heki inspect --project` lists (`writes.attrs`), which checks the `__dict__` keys the code writes |
 | `path-boundaries`, `path-boundaries-defaults` | `[tool.heki]` | a [project test](project-checks.md) or a fixture that keeps the tests off the files below a directory |
 | `EFF202`, `path-boundary-violation` | `lint.select`, `lint.extend-select`, `lint.ignore`, `lint.per-file-ignores`, `lint.severity` | the same project test or fixture, as the rule `EFF202` is gone with its contract |
+| `lambda-parameters` | `effect-boundaries`, `effect-boundaries-defaults` | a top-level `[[tool.heki.lambda-parameters]]` table for each passed-to table of the boundary's scopes, with its `passed-to` and `parameter`, and the classes in `classes` |
+| `self-type` | `effect-boundaries` | a `[[tool.heki.lambda-parameters]]` table with the `passed-to` and `parameter` of the boundary's passed-to table, and the class as the first entry of `classes` |
+| `allowance-reasons` | every contract table, such as `write-owners`, `effect-boundaries` and `import-boundaries` | nothing, as a group's `reason` (`name = { reason = "...", entries = [...] }`) is still shown with the reports of its entries. A [project test](#checks-that-move-to-a-project-test) over the configuration can require one for each allowance. |
+| `exempt-decorators` | every contract table, such as `write-owners` and `effect-boundaries` | the exempted functions in an allowing key of the contract, or a `# heki: ignore[CODE]` comment on the line of a report, which `--report-suppressed` lists |
+| `include-overrides` | every contract table, such as `write-owners` and `call-owners` | a [function table](advanced.md#function-tables) naming a method and its overrides, `{ subclasses-of = ["pkg.Base"], methods = "run" }` |
+| `source`, `entry-sources` | every contract table, such as `read-owners` and `import-boundaries` | the contract and its entries written in the configuration, where their reports point |
+| `[sources]` | `[tool.heki]`, and the top level of an included file | the entries listed in the contract, or a [project test](project-checks.md#a-test-over-the-records) over `heki inspect --project` that checks the rows of the code's table |
+| `source`, `where` | a [selector table](advanced.md#selector-tables), `{ ... }` | the entries the rows named, or a project test over `heki inspect --project` that checks the rows |
+| `{ field = "NAME" }` | `classes` and `methods` of a selector table | the names written in the table, or a project test over `heki inspect --project` that checks the rows |
+| `{ attr = "MODULE.NAME" }` | `key` and `attributes` of an [attribute table](advanced.md#attribute-tables) | the text of the constant, `key = "..."` or `attributes = "..."`. `unmatched-contract-entries` names an entry that matches nothing. |
+| `importer -> imported` | `ignored-imports` | a pair table, `{ importer = "importer", imported = "imported" }` |
+| `inherited-contract-entries` | `[tool.heki.lint]` | a [project test](#checks-that-move-to-a-project-test) over the configuration that requires a `Class.attr` entry to name the class that declares `attr` |
 
-<!-- The rows of the keys removed next go above this line. -->
+The help of `lambda-parameters` writes out each table from the configuration as heki reads it,
+the included files and the defaults table taken in. Where two boundaries type one passed-to
+table, the table takes the first boundary's classes, as the first table selecting a lambda types
+it. A boundary whose scopes hold no passed-to table typed nothing and needs no table.
 
 A lambda that no call receives is a scope nested in the code that holds it. The name of that
 code covers it, and `module.<module>.<locals>.<lambda>` names the lambdas of the body of a module.
