@@ -466,7 +466,6 @@ pub fn recommend(request: Request<'_>) -> Result<Advice, RecommendError> {
         &diags,
         (fail_on, shown),
     );
-    let configured_now = contracts::configured_reports(&discovery.project.env.cfg, &diags);
     let env = &discovery.project.env;
     let (index, completed) = (&discovery.index, &discovery.decls);
     let unmatched_entries = crate::unmatched_entries(env, index, completed, &current)?;
@@ -522,7 +521,7 @@ pub fn recommend(request: Request<'_>) -> Result<Advice, RecommendError> {
     // A source root the block sets renames modules and resolves imports the discovery run did
     // not: the contracts are drawn, tried, and verified with it, so that the block names them as
     // `heki check` will once it is set.
-    let (mut project, generated, configured_now, decls) = match &src {
+    let (mut project, generated, decls) = match &src {
         Some(roots) => {
             phase("Searching contract candidates under the source roots");
             runs.push(Run {
@@ -530,7 +529,7 @@ pub fn recommend(request: Request<'_>) -> Result<Advice, RecommendError> {
             });
             under_source_roots(project.with_src(roots.clone()), &current)?
         }
-        None => (project, generated, configured_now, decls),
+        None => (project, generated, decls),
     };
     // The configuration as the trials and the verification run apply it, `src` included.
     let tried = project.env.cfg.clone();
@@ -552,7 +551,6 @@ pub fn recommend(request: Request<'_>) -> Result<Advice, RecommendError> {
             generated,
             &tried,
             (&kept, &suppressed),
-            &configured_now,
             (&left_out, project.errors.len()),
             shown,
             all,
@@ -569,7 +567,7 @@ pub fn recommend(request: Request<'_>) -> Result<Advice, RecommendError> {
         runs.push(Run {
             label: RunLabel::PatternTrial,
         });
-        section.judge_patterns(&tried, (&kept, &suppressed), &configured_now, shown);
+        section.judge_patterns(&tried, (&kept, &suppressed), shown);
     }
     // The verification run: `heki check` with the block's rules and contracts applied, which
     // gives the counts the block promises. One run suffices: discovery ran every rule, so it has
@@ -781,15 +779,9 @@ fn candidates(
 }
 
 /// The discovery run of `project` named under the source roots the block sets
-/// ([`Project::with_src`]): the project, its contract candidates, the reports the
-/// configuration's own contracts make on it, and its declarations, which the later runs are
-/// summarized against.
-type UnderSourceRoots = (
-    Project,
-    contracts::Generated,
-    Vec<Diagnostic>,
-    ProjectDeclarations,
-);
+/// ([`Project::with_src`]): the project, its contract candidates, and its declarations, which
+/// the later runs are summarized against.
+type UnderSourceRoots = (Project, contracts::Generated, ProjectDeclarations);
 
 /// [`UnderSourceRoots`] of `project`, every rule selected as for the discovery run, so that the
 /// census is the one a run with the source roots set has.
@@ -799,23 +791,11 @@ fn under_source_roots(
 ) -> Result<UnderSourceRoots, RecommendError> {
     let decls = project.declarations();
     let selection = discovery_selection(&project.env.cfg.lint, current)?;
-    let mut discovery =
-        Indexed::build_declared(project, selection, None, Facts::Recommend, &decls)?;
+    let discovery = Indexed::build_declared(project, selection, None, Facts::Recommend, &decls)?;
     let generated = candidates(&discovery, current)?;
-    // A rule's reports do not depend on which other rules run: those of the contracts the
-    // configuration declares are all a candidate must leave reported.
-    let rules = contracts::configured_rules(&discovery.project.env.cfg);
-    let configured_now = if rules.is_empty() {
-        Vec::new()
-    } else {
-        let codes = rules.iter().map(|r| (*r).to_owned()).collect();
-        discovery.selection = selection_of(&discovery.project.env.cfg.lint, codes)?;
-        let (diags, _) = discovery.diagnose_units(&discovery.project.units(), false)?;
-        contracts::configured_reports(&discovery.project.env.cfg, &diags)
-    };
     let Indexed { project, index, .. } = discovery;
     drop(index);
-    Ok((project, generated, configured_now, decls))
+    Ok((project, generated, decls))
 }
 
 /// What the block adds: the rules section 2 enables, the contracts section 3 keeps, each marked
