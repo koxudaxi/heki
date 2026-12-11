@@ -1010,8 +1010,7 @@ pub(crate) const DROPS_LIMIT: usize = 32;
 /// Add `d` to the drops of a function ([`EffectSummary::drops`]): one entry per slot, kind and
 /// parameters, made only through one call while no other way makes it.
 pub(crate) fn add_drop(drops: &mut Vec<CallDrop>, d: CallDrop) {
-    let same =
-        |k: &&mut CallDrop| k.slot == d.slot && k.resets == d.resets && k.params == d.params;
+    let same = |k: &&mut CallDrop| k.slot == d.slot && k.resets == d.resets && k.params == d.params;
     let full = drops.len() >= DROPS_LIMIT;
     match drops.iter_mut().find(same) {
         Some(k) => k.only_via = k.only_via.filter(|via| d.only_via == Some(*via)),
