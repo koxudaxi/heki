@@ -60,7 +60,7 @@ name = "checks"
 scopes = ["pkg.checks.*"]
 forbid-writes = ["Field.required"]
 allow-writes = []
-allowed-callees = ["pkg.helpers.allowed"]
+allow-calls = ["pkg.helpers.allowed"]
 unresolved = "report"
 
 [[tool.heki.effect-boundaries]]

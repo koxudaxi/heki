@@ -396,7 +396,7 @@ def home() -> str:
     // An allowed callee's calls are allowed.
     let allowed = reports(
         "env_call_allowed",
-        "forbid = [\"reads-environment\"]\nallowed-callees = [\"os.getenv\"]\n",
+        "forbid = [\"reads-environment\"]\nallow-calls = [\"os.getenv\"]\n",
         &tree,
     );
     assert_eq!(allowed, Vec::new());

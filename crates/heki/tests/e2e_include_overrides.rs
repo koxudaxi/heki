@@ -422,12 +422,12 @@ select = ["EFF201"]
 name = "render"
 scopes = ["View.render", "pkg.view.View.draw", "pkg.page.show"]
 forbid = ["sleep"]
-allowed-callees = ["Pause.wait"]
+allow-calls = ["Pause.wait"]
 KEY
 "#;
 
 #[test]
-fn boundary_scopes_and_allowed_callees_name_the_overrides() {
+fn boundary_scopes_and_allow_calls_name_the_overrides() {
     let files = [("pkg/view.py", VIEW), ("pkg/page.py", PAGE)];
     let render = "pkg/view.py:6:9: EFF201 `View.render` reaches sleep (`time.sleep`), which effect boundary `render` forbids";
     let draw = "pkg/view.py:10:13: EFF201 `View.draw.<locals>.inner` reaches sleep (`time.sleep`), which effect boundary `render` forbids";

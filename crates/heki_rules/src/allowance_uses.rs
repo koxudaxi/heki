@@ -218,7 +218,7 @@ const KINDS: [Kind; 6] = [
         kind: "effect-boundaries",
         rule: "EFF201",
         keys: &[
-            "allowed-callees",
+            "allow-calls",
             "allow-writes",
             "allow-reads",
             "exempt-decorators",
@@ -310,7 +310,7 @@ fn contracts(config: &HekiConfig) -> Vec<Contract<'_>> {
     }
     for (i, r) in config.effect_boundaries.iter().enumerate() {
         let lists = vec![
-            texts(&r.allowed_callees),
+            texts(&r.allow_calls),
             texts(&r.allow_writes),
             texts(&r.allow_reads),
             names(&r.exempt_decorators),
@@ -633,7 +633,7 @@ unused-allowances = "warning"
 name = "quiet"
 scopes = ["pkg.scope"]
 forbid = ["sleep"]
-allowed-callees = ["pkg.helpers", "pkg.users"]
+allow-calls = ["pkg.helpers", "pkg.users"]
 unused-allowances = "warning"
 
 [[tool.heki.import-boundaries]]
@@ -703,7 +703,7 @@ unused-allowances = "warning"
         let by = uses.marked_by().unwrap();
         let files: BTreeSet<&Path> = by.files.keys().map(PathBuf::as_path).collect();
         // `pkg.store.Store.bump` is used by the check of the file writing, `pkg.helpers` of
-        // `allowed-callees` and `pkg.helpers` of `allowed-imports` by the check of the file in
+        // `allow-calls` and `pkg.helpers` of `allowed-imports` by the check of the file in
         // the scope and importing.
         let (scope, store) = (dir.join("pkg/scope.py"), dir.join("pkg/store.py"));
         assert_eq!(

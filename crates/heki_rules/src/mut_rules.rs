@@ -2528,7 +2528,7 @@ impl FunctionMatcher {
     }
 
     /// The matcher of an entry of a key naming places or callees (`allowed-*`, `forbidden-*`,
-    /// an effect boundary's `scopes` and `allowed-callees`, and
+    /// an effect boundary's `scopes` and `allow-calls`, and
     /// `invalidation`'s `invalidators` and `exempt-writers`): the whole text as a dotted pattern
     /// and, with `include-overrides`, for `Class.method`, the methods of that name in the class
     /// family the class part names. `nested`: the key covers the scopes nested in what it names
