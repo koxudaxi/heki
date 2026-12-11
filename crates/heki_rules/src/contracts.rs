@@ -14,7 +14,7 @@ use crate::mut_rules::{
     Allowance, AllowanceKeys, ContractClasses, ContractTarget, EXTERNAL, FunctionMatcher,
     FunctionMatchers, MemberPattern, Overrides, ReadOnlyProducers, References, UnresolvedMode,
     call_owner_targets, named_part, namespace_form, overrides_in, parse_read_targets,
-    parse_targets, patterns, places, project_classes, split_item, summary_call_target,
+    functions, parse_targets, patterns, places, project_classes, split_item, summary_call_target,
 };
 use crate::{
     CheckContext, DottedPattern, RuleConfigError, RuleSelection, last_name, split_last_dot,
@@ -382,7 +382,12 @@ impl ConfigContracts {
             let overrides = Overrides::by_bases(rule.include_overrides, &config.table_sources);
             invalidations.push(InvalidationNames {
                 targets,
-                invalidators: places(&rule.invalidators, "invalidation.invalidators", overrides)?,
+                invalidators: functions(
+                    &rule.invalidators,
+                    "invalidation.invalidators",
+                    overrides,
+                    false,
+                )?,
                 exempt_writers: places(
                     &rule.exempt_writers,
                     "invalidation.exempt-writers",

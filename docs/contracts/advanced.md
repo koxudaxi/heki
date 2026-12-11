@@ -212,10 +212,12 @@ allowed-writers = [
 - `exclude`: function patterns or tables whose functions the table leaves out.
 
 The keys of one table must all hold (AND), the entries of a list add up (OR), and `exclude`
-removes from its own table only. In `scopes` a table also selects the code nested in what it
-selects, and its `exclude` entries name code as a scope does: `exclude = ["pkg.settings"]` takes
-out the body and the functions of `pkg.settings`, also those added later
-([Leaving part of a scope out](effects.md#leaving-part-of-a-scope-out)). A group may hold function tables, and `@name` stands for a
+removes from its own table only. In `scopes` and in the lists of code a table also selects the
+code nested in what it selects, and its `exclude` entries name code as a scope does:
+`exclude = ["pkg.settings"]` takes out the body and the functions of `pkg.settings`, also those
+added later ([Leaving part of a scope out](effects.md#leaving-part-of-a-scope-out)), and
+`exclude = ["pkg.store.Store"]` the class body and its methods. In `invalidators` and the
+`targets` of `call-owners` a table selects the functions it matches and no others. A group may hold function tables, and `@name` stands for a
 group's entries inside `modules` and `exclude`. `decorated-with` is a configuration error in a
 function table for now: use `exempt-decorators` for the plain case. An unknown key, a key a
 function table does not take, an empty table, `exclude` alone, and a bad `classes` or `methods`

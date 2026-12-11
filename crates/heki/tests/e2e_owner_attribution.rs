@@ -1152,14 +1152,23 @@ fn the_code_of_a_class_statement_the_module_body_runs_is_the_classs() {
     };
     assert_eq!(run(lexical, ""), all(&lexical_peek));
     assert_eq!(run("", ""), all(&call_graph_peek));
-    // Naming the class allows the code of its statement, and neither the module body's nor its
-    // methods'.
+    // Naming the class allows the code of its statement, the lambda in it, its nested class, and
+    // its methods, not the module body's.
     let allowed = ", \"pkg.m.Cls\"";
+    let outside_class = |extra: &[(u64, &'static str, &'static str)]| {
+        let rows: Vec<_> = (module_and_functions.iter())
+            .filter(|(_, _, owner)| !owner.starts_with("Cls."))
+            .chain(extra)
+            .copied()
+            .collect();
+        owned(&rows)
+    };
     assert_eq!(
         run(lexical, allowed),
-        with(&[(6, "MUT203", "_peek"), (26, "MUT203", "Cls.Inner")])
+        outside_class(&[(6, "MUT203", "_peek")])
     );
-    // `pkg.m.Cls` names the class body and the lambda nested in it, not its nested class.
-    let call_graph_allowed = [(26, "MUT203", "Cls.Inner"), (34, "MUT203", "<module>")];
-    assert_eq!(run("", allowed), with(&call_graph_allowed));
+    assert_eq!(
+        run("", allowed),
+        outside_class(&[(34, "MUT203", "<module>")])
+    );
 }

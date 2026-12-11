@@ -2129,14 +2129,27 @@ pub(crate) fn overrides_in(
     entries.iter().any(|p| p.overrides_in(project, key))
 }
 
-/// The matchers of the entries `texts` of a key naming places ([`FunctionMatcher::place`]).
+/// The matchers of the entries `texts` of a list of code ([`FunctionMatcher::names_code`]):
+/// each names the scopes nested in what it names, a function table and a class family included
+/// ([`FunctionMatcher::entry`] covering nested scopes), as a scope does.
 pub(crate) fn places(
     entries: &[FunctionEntry],
     context: &'static str,
     overrides: Overrides<'_, '_>,
 ) -> Result<Vec<FunctionMatcher>, RuleConfigError> {
+    functions(entries, context, overrides, true)
+}
+
+/// The matchers of the entries `texts` of a key naming functions ([`FunctionMatcher::entry`]),
+/// covering the scopes nested in what they name when `nested` is set.
+pub(crate) fn functions(
+    entries: &[FunctionEntry],
+    context: &'static str,
+    overrides: Overrides<'_, '_>,
+    nested: bool,
+) -> Result<Vec<FunctionMatcher>, RuleConfigError> {
     (entries.iter())
-        .map(|e| FunctionMatcher::entry(e, context, overrides, false))
+        .map(|e| FunctionMatcher::entry(e, context, overrides, nested))
         .collect()
 }
 
@@ -2532,7 +2545,7 @@ impl FunctionMatcher {
     /// `invalidation`'s `invalidators` and `exempt-writers`): the whole text as a dotted pattern
     /// and, with `include-overrides`, for `Class.method`, the methods of that name in the class
     /// family the class part names. `nested`: the key covers the scopes nested in what it names
-    /// (`scopes`), which a text ending in [`NESTED_SCOPES`] does too. A text ending in `.*` names
+    /// (`scopes`, a list of code), which a text ending in [`NESTED_SCOPES`] does too. A text ending in `.*` names
     /// what its stem names too, so `Class.method.*` takes the family of `Class.method` with the
     /// scopes nested in its methods, as well as the members of a family `Class.method` names.
     pub(crate) fn place(
@@ -2817,22 +2830,15 @@ impl FunctionMatcher {
         (self.method.iter()).any(|m| m.has_method(key, |owner| m.classes.contains(owner)))
     }
 
-    /// Whether the entry of a list of code names `key` ([`Self::matches`]), a function or class
-    /// `key` is nested in (`outer` of `outer.<locals>.inner`, `Store` of `Store.save`, an
-    /// override or a table's method included), or, without a module part, the module whose own
-    /// code `key` is. A class names its body, its methods, and the scopes nested in them, as a
-    /// scope does ([`Self::encloses`]).
+    /// Whether the entry of a list of code ([`places`]) names `key` ([`Self::matches`], an
+    /// override or a table's function with the scopes nested in it), a function or class `key`
+    /// is nested in (`outer` of `outer.<locals>.inner`, `Store` of `Store.save`), or, without a
+    /// module part, the module whose own code `key` is. A class names its body, its methods,
+    /// and the scopes nested in them, as a scope does ([`Self::encloses`]).
     pub(crate) fn names_code(&self, key: &FuncKey) -> bool {
         self.matches(key)
-            || (key.qualname.match_indices('.')).any(|(i, _)| {
-                let outer = &key.qualname[..i];
-                self.names_parts(Some(&key.module), outer)
-                    || (!self.method.is_empty() || self.table.is_some())
-                        && self.matches(&FuncKey {
-                            module: key.module.clone(),
-                            qualname: outer.to_owned(),
-                        })
-            })
+            || (key.qualname.match_indices('.'))
+                .any(|(i, _)| self.names_parts(Some(&key.module), &key.qualname[..i]))
             || (self.whole.module().is_none() && self.table.is_none() && self.outside.is_none())
                 && self.whole.name().is_match(&key.module)
     }

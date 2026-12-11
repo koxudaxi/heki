@@ -213,6 +213,27 @@ fn class_in_a_list_of_code_names_its_methods_and_their_nested_scopes() {
 }
 
 #[test]
+fn class_in_the_exclude_of_a_table_in_a_list_of_code_names_its_methods() {
+    let p = admin_shop("pattern_meaning_class_table");
+    let table = |exclude: &str| {
+        let allowed =
+            format!("{{ modules = [\"shop.core.admin\"], exclude = [{exclude}] }}, \"Order.__init__\"");
+        write_owners(&allowed, "")
+    };
+    // The table selects the functions of the module, the methods of its classes, and the class
+    // defined in `audit`. Excluding a class takes out its methods and its nested class too.
+    assert_eq!(
+        qualnames(&p, &table("\"shop.core.admin.Admin\"")),
+        ["Admin.Desk.close", "Admin.cancel", "Store.save.<locals>.mark", "reset"]
+    );
+    // Excluding a method takes out that method only.
+    assert_eq!(
+        qualnames(&p, &table("\"shop.core.admin.Admin.cancel\"")),
+        ["Admin.cancel", "Store.save.<locals>.mark", "reset"]
+    );
+}
+
+#[test]
 fn class_in_exempt_writers_names_its_methods() {
     let p = admin_shop("pattern_meaning_class_exempt");
     let config = |exempt: &str| {
@@ -236,6 +257,17 @@ fn class_in_exempt_writers_names_its_methods() {
             "audit.<locals>.Probe.poke",
             "Store.save.<locals>.mark",
             "reset"
+        ]
+    );
+    // A table's `exclude` names the class with its methods here too.
+    let table = "\"Order.__init__\", { modules = [\"shop.core.admin\"], exclude = [\"shop.core.admin.Admin\"] }";
+    assert_eq!(
+        qualnames(&p, &config(table)),
+        [
+            "Admin.Desk.close",
+            "Admin.cancel",
+            "Store.save.<locals>.mark",
+            "reset",
         ]
     );
 }
