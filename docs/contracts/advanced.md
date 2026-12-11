@@ -73,7 +73,7 @@ These three settings change what a contract reports more than their names sugges
   scopes, and its body), not its submodules. In a list of code (`allowed-writers`,
   `forbidden-callers`, ...) the name of a function names the scopes nested in it too
   (`outer.<locals>.inner`, a class defined in it, their methods), and the name of a class names
-  its body, not its methods. In `scopes`, a class covers its methods too.
+  its body, its methods, and the scopes nested in them, as in `scopes`.
 - An alternative may be empty, as in a shell's brace expansion: `{a,}` is `a` or nothing. It
   works wherever a configured text is a glob, module patterns, `exclude`, and `per-file-ignores`
   included.

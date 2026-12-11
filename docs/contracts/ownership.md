@@ -788,22 +788,16 @@ allowed-readers = ["pkg.parser.index.*"]
 | set | set | accesses by the forbidden functions, except the allowed ones |
 
 - Which keys need a function's nested scopes named:
-  - `scopes` and `allowed-callees` of an effect boundary name a function, class, or module and
-    everything nested in it: `pkg.run.outer` covers `outer.<locals>.inner`, and `pkg.run.outer.*`
-    adds nothing.
-  - `allowed-writers`, `allowed-readers`, `allowed-callers`, `forbidden-*`, and the
-    `invalidation` functions name the functions they match and no others. With `attribution =
-    "call-graph"` (the default) a lambda, a comprehension, a generator expression, and a nested
-    `def` that only runs inside the function are judged where the function is, so `allowed-*`
-    naming `outer` covers them. A nested `def` that is handed on (returned, stored, passed) is a
-    function of its own and needs its own entry, and `forbidden-*` names only the functions it
-    matches. With `attribution = "lexical"` a lambda, comprehension, or generator expression
-    still belongs to its function, and every nested `def` is judged by itself.
+  - `scopes` and `allowed-callees` of an effect boundary, and the lists of code
+    (`allowed-writers`, `allowed-readers`, `allowed-callers`, `forbidden-*`, and the
+    `exempt-writers` of `invalidation`), name a function, class, or module and everything nested
+    in it: `pkg.run.outer` covers `outer.<locals>.inner`, `pkg.run.Store` covers the class body,
+    `Store.save`, and the functions nested in it, and `pkg.run.outer.*` adds nothing.
+  - The `invalidators` of `invalidation` name the functions they match and no others.
   - `targets` name the function, method, or class they match. A nested function is a target only
     where an entry names it.
 
-  So `outer.*` is needed in `allowed-*` and `forbidden-*` only for nested `def`s that
-  `attribution` does not attribute to `outer`, and in `targets` for nested definitions.
+  So `outer.*` is needed only in `targets` and `invalidators`, for nested definitions.
 - With `include-overrides = true` on a contract (or in its [defaults table](advanced.md#defaults-for-the-tables-of-a-kind)),
   an entry naming a method, `Class.method` or `module.Class.method`, in the keys that name places
   or callees (`allowed-*`, `forbidden-*`, an effect boundary's

@@ -1,7 +1,7 @@
 //! What a contract pattern names, end to end through the real binary. `pkg.*` names `pkg`
 //! itself, every module below it, their bodies and the scopes nested in them, in every key. A
 //! bare module names its own code and not its submodules. A function in a list of code names the
-//! scopes nested in it. A contract fails the run unless it sets `fail = false`. The forms with a
+//! scopes nested in it, and a class its body, its methods, and theirs. A contract fails the run unless it sets `fail = false`. The forms with a
 //! module part that have a dotted spelling and `{,.*}` fail the run with one configuration error
 //! that says how each is written now, `module:[!<]*` among them: a function table in `scopes`
 //! writes it, `exclude` taking out what its entries name inside its own table.
@@ -141,16 +141,83 @@ fn function_in_a_list_of_code_names_its_nested_scopes() {
     let qualnames: Vec<&str> = reports.iter().map(|r| r.3.as_str()).collect();
     assert_eq!(qualnames, ["reset"]);
     assert_eq!(code, 1);
-    // A class names its body, not its methods.
+    // A class names its body, its methods, and the scopes nested in them.
     let (_, reports) = run(
         &p,
         &write_owners("\"shop.core.store.Store\", \"Order.__init__\"", ""),
     );
     let qualnames: Vec<&str> = reports.iter().map(|r| r.3.as_str()).collect();
-    assert_eq!(qualnames, ["Store.save.<locals>.mark", "reset"]);
+    assert_eq!(qualnames, ["reset"]);
     // A bare module names its functions and the scopes nested in them.
     let (_, reports) = run(&p, &write_owners("\"shop.core.store\"", ""));
     assert_eq!(reports, []);
+}
+
+/// `shop.core.admin` writes `Order.status` in a method, a method of a nested class, and a
+/// method of a class defined in a function.
+fn admin_shop(name: &str) -> Project {
+    let p = shop(name);
+    p.write(
+        "shop/core/admin.py",
+        "from shop.core.store import Order\n\n\nclass Admin:\n    class Desk:\n        def close(self, o: Order) -> None:\n            o.status = 3\n\n    def cancel(self, o: Order) -> None:\n        o.status = 4\n\n\ndef audit(o: Order) -> None:\n    class Probe:\n        def poke(self) -> None:\n            o.status = 5\n\n    Probe().poke()\n",
+    );
+    p
+}
+
+/// The qualnames of the reports of `heki check` under `config`.
+fn qualnames(p: &Project, config: &str) -> Vec<String> {
+    (run(p, config).1.into_iter()).map(|r| r.3).collect()
+}
+
+#[test]
+fn class_in_a_list_of_code_names_its_methods_and_their_nested_scopes() {
+    let p = admin_shop("pattern_meaning_class");
+    let all = [
+        "Admin.Desk.close",
+        "Admin.cancel",
+        "audit.<locals>.Probe.poke",
+        "Store.save.<locals>.mark",
+        "reset",
+    ];
+    assert_eq!(
+        qualnames(&p, &write_owners("\"Order.__init__\"", "")),
+        all
+    );
+    // By its full name or its last name, a nested class and a class defined in a function too.
+    let allowed = "\"Order.__init__\", \"shop.core.store.Store\", \"Admin\", \"Probe\"";
+    assert_eq!(qualnames(&p, &write_owners(allowed, "")), ["reset"]);
+    // A nested class names its own methods, not those of the class holding it.
+    assert_eq!(
+        qualnames(&p, &write_owners("\"Order.__init__\", \"Admin.Desk\"", "")),
+        all[1..]
+    );
+    // A forbidden class narrows the contract to its methods.
+    let forbidden = write_owners("\"Order.__init__\"", "forbidden-writers = [\"Admin\"]\n");
+    assert_eq!(qualnames(&p, &forbidden), all[..2]);
+    // Every class entry allowed a write: none is reported as unused.
+    let used = write_owners(
+        "\"Order.__init__\", \"Admin.Desk\", \"Probe\"",
+        "unused-allowances = \"warning\"\n",
+    );
+    assert_eq!(
+        qualnames(&p, &used),
+        ["Admin.cancel", "Store.save.<locals>.mark", "reset"]
+    );
+}
+
+#[test]
+fn class_in_exempt_writers_names_its_methods() {
+    let p = admin_shop("pattern_meaning_class_exempt");
+    let config = |exempt: &str| {
+        format!(
+            "[lint]\nselect = [\"MUT208\"]\n\n[[invalidation]]\nname = \"status\"\ntargets = [\"Order.status\"]\ninvalidators = [\"shop.core.store.reset\"]\nexempt-writers = [{exempt}]\n"
+        )
+    };
+    let reported = qualnames(&p, &config("\"Order.__init__\""));
+    assert!(reported.iter().any(|q| q.starts_with("Admin.")), "{reported:?}");
+    let exempt = qualnames(&p, &config("\"Order.__init__\", \"shop.core.admin.Admin\""));
+    let kept: Vec<&String> = (reported.iter()).filter(|q| !q.starts_with("Admin.")).collect();
+    assert_eq!(exempt.iter().collect::<Vec<_>>(), kept);
 }
 
 #[test]
