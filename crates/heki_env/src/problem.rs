@@ -291,6 +291,9 @@ pub struct Problem {
     pub docs: Option<Docs>,
     /// The names it might have meant, the closest first.
     pub candidates: Vec<String>,
+    /// Every entry of the configuration it is about, when the help names only the first ones.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub entries: Vec<RemovedEntry>,
     /// The value of the configuration it is about, until [`Problem::locate`] finds it.
     #[serde(skip)]
     #[schemars(skip)]
@@ -364,22 +367,44 @@ impl Problem {
     /// it from.
     pub fn locate(self, config_file: Option<&Path>) -> Self {
         let wanted = self.setting.as_ref().filter(|_| self.location.is_none());
-        let found = wanted.zip(config_file).and_then(|(setting, main)| {
-            let included = crate::included_files(main);
-            (std::iter::once((main.to_path_buf(), ConfigLayout::of(main))))
-                .chain(included.into_iter().map(|p| (p, ConfigLayout::TopLevel)))
-                .find_map(|(path, layout)| {
-                    let text = std::fs::read_to_string(&path).ok()?;
-                    let at = locate_setting(&text, layout, setting)?;
-                    Some((path, line_column(&text, at.start)))
-                })
-                .or_else(|| crate::fold::group_origin(main, setting))
-        });
+        let found = wanted
+            .zip(config_file)
+            .and_then(|(setting, main)| find_setting(main, setting));
         match found {
             Some((path, (line, column))) => self.at(&path, line, column),
             None => self,
         }
     }
+}
+
+/// Where `main`, a configuration file, or a file its `include` lists writes `setting`, else the
+/// group a list took it from: the file, and the line and column.
+pub fn find_setting(main: &Path, setting: &Setting) -> Option<(PathBuf, (u32, u32))> {
+    let included = crate::included_files(main);
+    (std::iter::once((main.to_path_buf(), ConfigLayout::of(main))))
+        .chain(included.into_iter().map(|p| (p, ConfigLayout::TopLevel)))
+        .find_map(|(path, layout)| {
+            let text = std::fs::read_to_string(&path).ok()?;
+            let at = locate_setting(&text, layout, setting)?;
+            Some((path, line_column(&text, at.start)))
+        })
+        .or_else(|| crate::fold::group_origin(main, setting))
+}
+
+/// An entry of the configuration written in a form heki no longer reads, and how it is written
+/// now.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, JsonSchema)]
+#[schemars(deny_unknown_fields)]
+pub struct RemovedEntry {
+    /// The key that lists it, as `table.key` (`write-owners.allowed-writers`).
+    pub key: String,
+    /// The entry as it is written.
+    pub entry: String,
+    /// The entries to write in its place.
+    pub instead: Vec<String>,
+    /// Where it is written, when the configuration says.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub place: Option<crate::EntryPlace>,
 }
 
 /// An error that says what to do about it.

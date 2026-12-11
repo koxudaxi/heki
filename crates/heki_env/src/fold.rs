@@ -1346,7 +1346,7 @@ fn value_of(table: &Table) -> toml::Table {
 
 /// `path` relative to `root` in POSIX form, as warnings name a file; as given when it is not
 /// below the root.
-pub(crate) fn shown_path(path: &Path, root: &Path) -> String {
+pub fn shown_path(path: &Path, root: &Path) -> String {
     let resolved = std::fs::canonicalize(path).unwrap_or_else(|_| path.to_path_buf());
     let root = std::fs::canonicalize(root).unwrap_or_else(|_| root.to_path_buf());
     let rel = resolved.strip_prefix(&root).unwrap_or(path);

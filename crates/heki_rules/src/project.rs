@@ -82,6 +82,10 @@ pub enum ProjectError {
     Walk { path: PathBuf, cause: ignore::Error },
     #[error("the Python environment of `[tool.heki.library-types]`: {0}")]
     Environment(String),
+    /// Entries of the configuration written in forms heki no longer reads
+    /// ([`crate::unmatched::old_forms`]).
+    #[error("{0}")]
+    RemovedForms(Box<Problem>),
 }
 
 impl Explain for ProjectError {
@@ -119,6 +123,7 @@ impl Explain for ProjectError {
             Self::Environment(_) => problem
                 .help("`python` and `--python` name a virtual environment, a prefix, or a Python executable inside one")
                 .docs(Docs::LibraryTypes),
+            Self::RemovedForms(removed) => (**removed).clone(),
         }
     }
 }
@@ -1280,6 +1285,11 @@ impl<C> ProjectEnv<C> {
 impl ProjectEnv<CatalogInputs> {
     fn read(opts: &ProjectOptions<'_>) -> Result<Self, ProjectError> {
         let (root, config_file, cfg) = opts.settings()?;
+        let removed = crate::unmatched::old_forms(&cfg);
+        if !removed.is_empty() {
+            let problem = crate::unmatched::removed_forms(removed, &root, config_file.as_deref());
+            return Err(ProjectError::RemovedForms(Box::new(problem)));
+        }
         let cfg = HekiConfig {
             test_files: heki_env::TestFiles::read(&root),
             ..cfg

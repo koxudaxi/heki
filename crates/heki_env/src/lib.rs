@@ -24,12 +24,14 @@ pub use declared::{
     setup_cfg_builds,
 };
 pub use defaults::with_defaults;
-pub use fold::{ConfigSources, DefinedAt, EntryPlace, FoldProblem, UnusedGroup, included_files};
+pub use fold::{
+    ConfigSources, DefinedAt, EntryPlace, FoldProblem, UnusedGroup, included_files, shown_path,
+};
 pub use inline_suppressions::{
     AllowTable, DeniedTools, EveryTool, InlineSuppressionTable, InlineSuppressionWord,
     InlineSuppressions, SuppressionTool, SuppressionTools, ToolGroup, ToolSet,
 };
-pub use problem::{Docs, Explain, Problem, Setting};
+pub use problem::{Docs, Explain, Problem, RemovedEntry, Setting};
 pub use published::{SCHEMA_SITE, published_schema};
 pub use pytest_settings::{PYTEST_SETTINGS_FILES, TestFiles, pytest_discovery_open};
 pub use selector::{
