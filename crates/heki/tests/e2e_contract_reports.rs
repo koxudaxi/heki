@@ -69,7 +69,7 @@ const MODEL_VALUE: &str = "class Model:\n    def __init__(self) -> None:\n      
 fn a_boundary_forbidding_reads_and_writes_of_one_field_reports_both() {
     let p = project(
         "boundary_read_and_write",
-        "[[tool.heki.effect-boundaries]]\nname = \"pure\"\nscopes = [\"app.render\"]\nforbid = [\"reads-targets\", \"writes-targets\"]\nread-targets = [\"Model.value\"]\nwrite-targets = [\"Model.value\"]\n",
+        "[[tool.heki.effect-boundaries]]\nname = \"pure\"\nscopes = [\"app.render\"]\nforbid-reads = [\"Model.value\"]\nforbid-writes = [\"Model.value\"]\n",
     );
     p.write(
         "app.py",
@@ -175,7 +175,7 @@ def render_holder_own(m: Model) -> None:
 fn a_helper_handed_a_field_writes_it_only_where_no_allowed_callee_does() {
     let p = project(
         "boundary_allowed_helper",
-        "[[tool.heki.effect-boundaries]]\nname = \"pure\"\nscopes = [\"app.render*\"]\nforbid = [\"writes-targets\"]\nwrite-targets = [\"Model.items\"]\nallowed-callees = [\"app.clear_allowed\"]\n",
+        "[[tool.heki.effect-boundaries]]\nname = \"pure\"\nscopes = [\"app.render*\"]\nforbid-writes = [\"Model.items\"]\nallow-calls = [\"app.clear_allowed\"]\n",
     );
     p.write("app.py", HANDED_FIELD);
     let target = || "pure:Model.items".to_owned();
@@ -374,7 +374,7 @@ fn a_call_whose_candidates_are_all_targets_of_one_contract_is_reported_once() {
     // The `calls` form of an effect boundary shares the matcher.
     let p = project(
         "boundary_call_union",
-        "[[tool.heki.effect-boundaries]]\nname = \"pure\"\nscopes = [\"app.on_base\"]\nforbid = [\"calls\"]\ncall-targets = [\"A.reset\", \"B.reset\", \"C.reset\"]\n",
+        "[[tool.heki.effect-boundaries]]\nname = \"pure\"\nscopes = [\"app.on_base\"]\nforbid-calls = [\"A.reset\", \"B.reset\", \"C.reset\"]\n",
     );
     p.write("app.py", RESETS);
     assert_eq!(
@@ -495,7 +495,7 @@ fn a_report_at_a_call_counts_each_access_the_helper_hands_over_once() {
 fn a_mutates_params_report_counts_every_change_it_reaches() {
     let p = project(
         "boundary_param_changes",
-        "[[tool.heki.effect-boundaries]]\nname = \"pure\"\nscopes = [\"app.scope\"]\nforbid = [\"mutates-params\"]\nallowed-callees = [\"app.allowed\"]\n",
+        "[[tool.heki.effect-boundaries]]\nname = \"pure\"\nscopes = [\"app.scope\"]\nforbid = [\"mutates-params\"]\nallow-calls = [\"app.allowed\"]\n",
     );
     let src = "def helper(ys):\n    ys.pop()\n\n\ndef allowed(ys):\n    ys.sort()\n\n\ndef scope(xs):\n    xs.append(1)\n    helper(xs)\n    allowed(xs)\n";
     p.write("app.py", src);
@@ -604,7 +604,7 @@ fn a_contract_without_a_name_is_named_by_its_position() {
 fn an_effect_boundary_without_a_name_is_named_by_its_position() {
     let p = project(
         "unnamed_boundary",
-        "[[tool.heki.effect-boundaries]]\nname = \"first\"\nscopes = [\"pkg.other\"]\nforbid = [\"calls\"]\ncall-targets = [\"Store.*\"]\n\n[[tool.heki.effect-boundaries]]\nscopes = [\"pkg.render\"]\nforbid = [\"calls\"]\ncall-targets = [\"Store.*\"]\n",
+        "[[tool.heki.effect-boundaries]]\nname = \"first\"\nscopes = [\"pkg.other\"]\nforbid-calls = [\"Store.*\"]\n\n[[tool.heki.effect-boundaries]]\nscopes = [\"pkg.render\"]\nforbid-calls = [\"Store.*\"]\n",
     );
     p.write("pkg/__init__.py", "")
         .write(

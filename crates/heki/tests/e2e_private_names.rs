@@ -83,14 +83,14 @@ fn parser_contracts(targets: &str) -> String {
         r#"[[call-owners]]
 name = "parser-mangled"
 targets = {targets}
-allowed-callers = ["pkg.base:Parser", "pkg.base:Parser.*"]
+allowed-callers = ["pkg.base.Parser", "pkg.base.Parser.*"]
 attribution = "lexical"
 unresolved = "report"
 
 [[read-owners]]
 name = "parser-mangled-read"
 targets = {targets}
-allowed-readers = ["pkg.base:Parser", "pkg.base:Parser.*"]
+allowed-readers = ["pkg.base.Parser", "pkg.base.Parser.*"]
 attribution = "lexical"
 unresolved = "report"
 "#
@@ -138,7 +138,7 @@ fn a_target_names_a_private_member_either_way() {
         ),
         (
             "private_names_module_part",
-            r#"["pkg.base:Parser.__runner", "pkg.base:Parser._Parser__postprocess"]"#,
+            r#"["pkg.base.Parser.__runner", "pkg.base.Parser._Parser__postprocess"]"#,
         ),
     ] {
         let p = parser_project(name, targets);
@@ -194,7 +194,7 @@ def plain(p: _) -> int:
             r#"[[call-owners]]
 name = "runner"
 targets = ["pkg.base.Parser.__runner", "pkg.base._.__runner"]
-allowed-callers = ["pkg.base:Parser.*"]
+allowed-callers = ["pkg.base.Parser.*"]
 attribution = "lexical"
 "#,
         );
@@ -261,20 +261,20 @@ def unknown_limit(p) -> int:
             r#"[[call-owners]]
 name = "runner"
 targets = ["pkg.base.Parser.__runner"]
-allowed-callers = ["pkg.base:Parser.*"]
+allowed-callers = ["pkg.base.Parser.*"]
 attribution = "lexical"
 
 [[read-owners]]
 name = "state-read"
 targets = ["pkg.base.Parser.__cache", "pkg.base.Parser.__limit"]
-allowed-readers = ["pkg.base:Parser.*"]
+allowed-readers = ["pkg.base.Parser.*"]
 attribution = "lexical"
 unresolved = "report"
 
 [[write-owners]]
 name = "state-write"
 targets = ["pkg.base.Parser.__cache"]
-allowed-writers = ["pkg.base:Parser.*"]
+allowed-writers = ["pkg.base.Parser.*"]
 attribution = "lexical"
 "#,
         );
@@ -401,7 +401,7 @@ def plain(other) -> int:
                     r#"[[call-owners]]
 name = "runner"
 targets = ["{target}"]
-allowed-callers = ["pkg.other:*"]
+allowed-callers = ["pkg.other"]
 attribution = "lexical"
 unresolved = "report"
 "#

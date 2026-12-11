@@ -18,11 +18,11 @@ select = ["EFF201"]
 [tool.heki.effect-boundaries-defaults]
 unresolved = "report"
 fail = true
-write-universe = ["Node.flag"]
+forbid-writes = ["Node.flag"]
 
 [[tool.heki.effect-boundaries]]
 name = "f"
-scopes = ["pkg.m:f*"]
+scopes = ["pkg.m.f*"]
 allow-writes = []
 "#;
 

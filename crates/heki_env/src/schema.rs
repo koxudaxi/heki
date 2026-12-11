@@ -5,15 +5,16 @@
 
 use crate::defaults::{NOT_DEFAULTED, SUFFIX};
 use crate::inline_suppressions::ALLOW_TABLE;
-use crate::problem::{settings_root, table_items, table_name};
+use crate::problem::{holds_tables, settings_root, table_items, table_name};
 use crate::{
     AllowTable, ArgSlotSetting, CallOwnerRule, ConfigError, ConfigLayout, EcosystemOverride,
     EffectBoundaryRule, GroupTable, HekiConfig, ImportBoundaryRule, ImportsConfig,
-    InlineSuppressionTable, InvalidationRule, LintConfig, OrderedOutputSetting, PathBoundaryRule,
+    InlineSuppressionTable, InvalidationRule, LambdaParameters, LintConfig, OrderedOutputSetting,
     ReadOnlyReturnRule, ReadOwnerRule, WriteOwnerRule,
 };
 use crate::{Docs, Problem};
 use serde::Serialize;
+use std::collections::BTreeSet;
 use std::ops::Range;
 use std::path::Path;
 use std::sync::OnceLock;
@@ -69,7 +70,6 @@ pub(crate) fn tables() -> &'static [Table] {
             table("readonly-returns", keys_of::<ReadOnlyReturnRule>()),
             table("invalidation", keys_of::<InvalidationRule>()),
             table("import-boundaries", keys_of::<ImportBoundaryRule>()),
-            table("path-boundaries", keys_of::<PathBoundaryRule>()),
             defaults("write-owners-defaults", keys_of::<WriteOwnerRule>()),
             defaults("read-owners-defaults", keys_of::<ReadOwnerRule>()),
             defaults("call-owners-defaults", keys_of::<CallOwnerRule>()),
@@ -83,10 +83,7 @@ pub(crate) fn tables() -> &'static [Table] {
                 "import-boundaries-defaults",
                 keys_of::<ImportBoundaryRule>(),
             ),
-            defaults("path-boundaries-defaults", keys_of::<PathBoundaryRule>()),
             table("groups", None),
-            // A source's table is read whole with its own errors (`SourceTable`).
-            table("sources", None),
             table(GROUP_TABLE, keys_of::<GroupTable>()),
             table("imports", keys_of::<ImportsConfig>()),
             table("imports.module-distributions", None),
@@ -100,12 +97,17 @@ pub(crate) fn tables() -> &'static [Table] {
                 keys_of::<OrderedOutputSetting>(),
             ),
             table("ecosystem.wraps-generator", keys_of::<ArgSlotSetting>()),
+            table(LAMBDA_PARAMETERS, keys_of::<LambdaParameters>()),
         ]
     })
 }
 
 /// The schema of a group written as a table, whatever its name.
 const GROUP_TABLE: &str = "groups.*";
+
+/// The tables typing the parameters of lambdas ([`LambdaParameters`]), and the key of an
+/// effect boundary they replace.
+const LAMBDA_PARAMETERS: &str = "lambda-parameters";
 
 /// The table at `path`: `groups.<name>` is a group's table ([`GROUP_TABLE`]). The selector
 /// tables of a list are read with the list.
@@ -137,8 +139,8 @@ const EXAMPLES: &[(&str, &str)] = &[
     ("baseline", r#""heki-baseline.toml""#),
     ("cache-dir", r#"".heki_cache""#),
     ("include", r#"["contracts/store.toml"]"#),
-    ("groups.*", r#"["pkg.parser.*", "pkg.cli:parse"]"#),
-    ("groups.*.entries", r#"["pkg.parser.*", "pkg.cli:parse"]"#),
+    ("groups.*", r#"["pkg.parser.*", "pkg.cli.parse"]"#),
+    ("groups.*.entries", r#"["pkg.parser.*", "pkg.cli.parse"]"#),
     (
         "groups.*.reason",
         r#""The parser fills the model before anything reads it.""#,
@@ -173,7 +175,7 @@ const EXAMPLES: &[(&str, &str)] = &[
     ),
     (
         "lint.inline-suppressions.allow.scopes",
-        r#"["app.legacy:*", "app.io:load"]"#,
+        r#"["app.legacy", "app.io.load"]"#,
     ),
     (
         "lint.inline-suppressions.allow.tools",
@@ -185,7 +187,6 @@ const EXAMPLES: &[(&str, &str)] = &[
     ),
     ("lint.unmatched-paths", r#""error""#),
     ("lint.unmatched-contract-entries", r#""error""#),
-    ("lint.inherited-contract-entries", "true"),
     ("lint.set-order-output-warnings", "true"),
     ("lint.baseline-exact", "true"),
     ("lint.baseline-reasons", r#""required""#),
@@ -202,45 +203,19 @@ const EXAMPLES: &[(&str, &str)] = &[
     ("readonly-returns.baseline", r#""never""#),
     ("invalidation.baseline", r#""never""#),
     ("import-boundaries.baseline", r#""never""#),
-    ("path-boundaries.baseline", r#""never""#),
-    ("source", r#""scripts/tables.py:120""#),
-    (
-        "entry-sources",
-        r#"{ "pkg.model.DataModel.fields" = "scripts/tables.py:131" }"#,
-    ),
-    ("exempt-methods", r#"["__deepcopy__"]"#),
-    ("allowance-reasons", r#""required""#),
     ("unused-allowances", r#""error""#),
-    (
-        "exempt-decorators",
-        r#"[{ name = "pytest.mark.allow_fail", reasons = "required" }]"#,
-    ),
     ("fresh-objects", r#""allow""#),
     ("unresolved", r#""report""#),
     ("attribution", r#""lexical""#),
     ("own-receiver", r#""allow""#),
     ("allowed-protocols", r#"["pkg.protocols.Writable"]"#),
-    ("protocol-subclasses", "false"),
     ("references", r#""calls""#),
-    ("include-overrides", "true"),
     (
         "write-owners.allowed-writers",
         r#"["pkg.parser.generation.*"]"#,
     ),
     ("write-owners.forbidden-writers", r#"["pkg.views.*"]"#),
     ("write-owners.guarded-by", r#""pkg.cache.Cache._lock""#),
-    ("write-owners.forbid-cached-property-on", r#"["DataModel"]"#),
-    ("write-owners.unlisted-dict-keys", r#""report""#),
-    ("write-owners.unlisted-attributes", r#""inventory""#),
-    ("write-owners.universe", r#"["pkg.model.DataModel"]"#),
-    (
-        "write-owners.allowed-writers-marked-by",
-        r#"["pkg.store.*"]"#,
-    ),
-    (
-        "write-owners.allowed-writers-decorated-by",
-        r#"["pkg.store.store_operation"]"#,
-    ),
     ("read-owners.allowed-readers", r#"["*GenerationStore*"]"#),
     ("read-owners.forbidden-readers", r#"["pkg.views.*"]"#),
     ("read-owners.guarded-by", r#""pkg.cache.Cache._lock""#),
@@ -249,30 +224,30 @@ const EXAMPLES: &[(&str, &str)] = &[
     ("call-owners.forbidden-callers", r#"["pkg.views.*"]"#),
     ("call-owners.subclasses", "false"),
     ("call-owners.targets-call-each-other", r#""report""#),
-    ("effect-boundaries.scopes", r#"["*.render"]"#),
+    (
+        "effect-boundaries.scopes",
+        r#"["pkg.api", { modules = ["pkg.*"], exclude = ["pkg.settings"] }]"#,
+    ),
+    ("effect-boundaries.exclude", r#"["pkg.settings"]"#),
     (
         "effect-boundaries.forbid",
-        r#"["writes-targets", "blocking"]"#,
+        r#"["blocking", "import-probes"]"#,
     ),
-    ("effect-boundaries.write-targets", r#"["DataModel.*"]"#),
-    (
-        "effect-boundaries.read-targets",
-        r#"["DataType.is_optional"]"#,
-    ),
-    ("effect-boundaries.call-targets", r#"["GenerationStore.*"]"#),
+    ("effect-boundaries.forbid-writes", r#"["DataModel.*"]"#),
+    ("effect-boundaries.forbid-reads", r#"["Config.*"]"#),
+    ("effect-boundaries.forbid-calls", r#"["GenerationStore.*"]"#),
     (
         "effect-boundaries.allow-writes",
         r#"["DataModel.base_classes"]"#,
     ),
-    ("effect-boundaries.write-universe", r#"["DataModel.*"]"#),
     ("effect-boundaries.allow-reads", r#"["Config.debug"]"#),
-    ("effect-boundaries.read-universe", r#"["Config.*"]"#),
-    ("effect-boundaries.allowed-callees", r#"["pkg.logging.*"]"#),
+    ("effect-boundaries.allow-calls", r#"["pkg.logging.*"]"#),
+    ("lambda-parameters.passed-to", r#""pkg.passes.PassSpec""#),
+    ("lambda-parameters.parameter", r#""when""#),
     (
-        "effect-boundaries.lambda-parameters",
+        "lambda-parameters.classes",
         r#"["pkg.parser.Parser", "pkg.state.*"]"#,
     ),
-    ("effect-boundaries.import-probes", r#""report""#),
     (
         "readonly-returns.producers",
         r#"["pkg.parser.SchemaGraphBuilder.schema"]"#,
@@ -309,19 +284,11 @@ const EXAMPLES: &[(&str, &str)] = &[
     ),
     (
         "import-boundaries.ignored-imports",
-        r#"["pkg.model.legacy -> pkg.backends.sql"]"#,
+        r#"[{ importer = "pkg.model.legacy", imported = "pkg.backends.sql" }]"#,
     ),
     ("import-boundaries.type-checking", r#""report""#),
     ("import-boundaries.reach", r#""import-time""#),
     ("import-boundaries.module-reads", r#""report""#),
-    ("path-boundaries.roots", r#"["tests/data/expected"]"#),
-    ("path-boundaries.scopes", r#"["tests.*"]"#),
-    ("path-boundaries.exempt-scopes", r#"["tests.conftest.*"]"#),
-    ("path-boundaries.forbid", r#"["read", "copy", "list"]"#),
-    (
-        "path-boundaries.sanitizers",
-        r#"["tests.conftest.stored_expected"]"#,
-    ),
     ("imports.cycle-edges", r#"["body", "lazy"]"#),
     ("imports.module-distributions", r#"{ yaml = ["PyYAML"] }"#),
     ("imports.module-distributions.*", r#"["PyYAML"]"#),
@@ -393,7 +360,7 @@ fn example(layout: ConfigLayout, table: &str, key: &str) -> Option<(String, &'st
     let table = self::table(table).map_or(table, |t| t.path);
     let path = child(table, key);
     if table.is_empty() && self::table(&path).is_some() {
-        let kind = if HekiConfig::CONTRACT_KEYS.contains(&key) || key == "ecosystem" {
+        let kind = if holds_tables(key) {
             "an array of tables"
         } else {
             "a table"
@@ -462,12 +429,28 @@ pub(crate) fn check_keys(
             path: path.to_path_buf(),
             layout,
             position: at(unknown.span),
+            instead: Box::default(),
             table: unknown.table,
             key: unknown.key,
-            keys_inside: unknown.keys_inside,
+            keys_inside: unknown.keys_inside.into_boxed_slice(),
         }),
         None => Ok(()),
     }
+}
+
+/// The header that opens the setting `key` of `[tool.heki]` in a `pyproject.toml` when it is a
+/// table or an array of tables (`[tool.heki.lint]`, `[[tool.heki.write-owners]]`), `None` when
+/// it holds a value (`src`).
+pub(crate) fn pyproject_header(key: &str) -> Option<String> {
+    table(key).map(|_| table_name(ConfigLayout::PyProject, key))
+}
+
+/// Whether `key` of `table` is the removed `lambda-parameters` of an effect boundary or its
+/// defaults table, or `self-type` before it: its help shows the `lambda-parameters` tables to
+/// write, which depend on the whole configuration ([`crate::fold::with_lambda_tables`]).
+pub(crate) fn removes_lambda_key(table: &str, key: &str) -> bool {
+    table.strip_suffix(SUFFIX).unwrap_or(table) == "effect-boundaries"
+        && (key == LAMBDA_PARAMETERS || key == "self-type")
 }
 
 /// The release `required-version` asks for, checked before any other key: an older heki cannot
@@ -575,14 +558,141 @@ pub(crate) fn key_at(path: &str, t: &dyn TableLike, offset: usize) -> Option<(St
 /// and the error names the new one.
 const RENAMED_TABLES: &[(&str, &str)] = &[("import-owners", "import-boundaries")];
 
-/// The keys a release removed, by their table (`lint` or a contract kind, whose defaults table
-/// counts as its own) and the key: the key is unknown, and the error says what to write instead.
-const REMOVED_KEYS: &[(&str, &str, &str)] = &[
+/// The keys a release removed from the contracts and the settings about them, and the keys
+/// written by analogy with a key their table has, by their table (`lint`, the top level, or a
+/// contract kind, whose defaults table counts as its own) and the key: the key is unknown, and the
+/// error says what to write instead. The contracts migration page has a row for each
+/// ([`removed_contract_keys`]).
+const KEY_HELP: &[(&str, &str, &str)] = &[
     (
         "effect-boundaries",
         "self-type",
-        "`self-type` is removed: write `lambda-parameters = [\"Parser\"]`, whose first entry types the first parameter",
+        "`self-type` is removed: list the class in `classes` of a `lambda-parameters` table, whose first entry types the first parameter",
     ),
+    (
+        "effect-boundaries",
+        LAMBDA_PARAMETERS,
+        "`lambda-parameters` is removed from `effect-boundaries`: the classes belong to the lambdas, so a top-level `lambda-parameters` table names the callable and the parameter they are passed to",
+    ),
+    (
+        "effect-boundaries",
+        "write-targets",
+        "`write-targets` is removed: with `\"writes-targets\"` in `forbid`, move its entries to `forbid-writes`, and without that token, where the list forbade nothing, drop the key",
+    ),
+    (
+        "effect-boundaries",
+        "write-universe",
+        "`write-universe` is removed: list the attributes whose writes the boundary forbids in `forbid-writes`, and keep the exceptions in `allow-writes`",
+    ),
+    (
+        "effect-boundaries",
+        "read-targets",
+        "`read-targets` is removed: with `\"reads-targets\"` in `forbid`, move its entries to `forbid-reads`, and without that token, where the list forbade nothing, drop the key",
+    ),
+    (
+        "effect-boundaries",
+        "read-universe",
+        "`read-universe` is removed: list the attributes whose reads the boundary forbids in `forbid-reads`, and keep the exceptions in `allow-reads`",
+    ),
+    (
+        "effect-boundaries",
+        "call-targets",
+        "`call-targets` is removed: with `\"calls\"` in `forbid`, move its entries to `forbid-calls`, and without that token, where the list forbade nothing, drop the key",
+    ),
+    (
+        "effect-boundaries",
+        "import-probes",
+        "`import-probes` is removed: for `\"report\"`, add `\"import-probes\"` to `forbid`, and for `\"allow\"`, the default, drop the key",
+    ),
+    (
+        "write-owners",
+        "exempt-methods",
+        "`exempt-methods` is removed: list the methods in `allowed-writers`, a method name as a function table (`{ methods = \"__deepcopy__\" }`)",
+    ),
+    (
+        "read-owners",
+        "exempt-methods",
+        "`exempt-methods` is removed: list the methods in `allowed-readers`, a method name as a function table (`{ methods = \"__deepcopy__\" }`)",
+    ),
+    (
+        "call-owners",
+        "exempt-methods",
+        "`exempt-methods` is removed: list the methods in `allowed-callers`, a method name as a function table (`{ methods = \"__deepcopy__\" }`)",
+    ),
+    (
+        "write-owners",
+        "protocol-subclasses",
+        "`protocol-subclasses` is removed: an `allowed-protocols` entry takes in the subclasses of the protocols it matches, and a selector table leaves classes out with `exclude` (`{ names = [\"*Host\"], exclude = [\"pkg.Impl\"] }`)",
+    ),
+    (
+        "read-owners",
+        "protocol-subclasses",
+        "`protocol-subclasses` is removed: an `allowed-protocols` entry takes in the subclasses of the protocols it matches, and a selector table leaves classes out with `exclude` (`{ names = [\"*Host\"], exclude = [\"pkg.Impl\"] }`)",
+    ),
+    (
+        "call-owners",
+        "protocol-subclasses",
+        "`protocol-subclasses` is removed: an `allowed-protocols` entry takes in the subclasses of the protocols it matches, and a selector table leaves classes out with `exclude` (`{ names = [\"*Host\"], exclude = [\"pkg.Impl\"] }`)",
+    ),
+    (
+        "write-owners",
+        "allowed-writers-marked-by",
+        "`allowed-writers-marked-by` is removed: check what `allowed-writers` may name in a project test that reads the configuration",
+    ),
+    (
+        "write-owners",
+        "allowed-writers-decorated-by",
+        "`allowed-writers-decorated-by` is removed: check the decorators of the functions `allowed-writers` names in a project test that reads the configuration and the code with `ast`",
+    ),
+    (
+        "write-owners",
+        "forbid-cached-property-on",
+        "`forbid-cached-property-on` is removed: check it in a project test, no `functools.cached_property` in `vars(cls)` of the classes and of their subclasses (`cls.__subclasses__()`)",
+    ),
+    (
+        "write-owners",
+        "unlisted-dict-keys",
+        "`unlisted-dict-keys` is removed: check the `__dict__` keys the code writes in a project test over the writes `heki inspect --project` lists (`writes.attrs`)",
+    ),
+    (
+        "write-owners",
+        "unlisted-attributes",
+        "`unlisted-attributes` is removed: check the attributes the code writes in a project test over the writes `heki inspect --project` lists (`writes.attrs`)",
+    ),
+    (
+        "write-owners",
+        "universe",
+        "`universe` is removed: check the attributes the code writes in a project test over the writes `heki inspect --project` lists (`writes.attrs`)",
+    ),
+    (
+        "",
+        "path-boundaries",
+        "`path-boundaries` and its rule `EFF202` are removed: keep tests off the files below a directory with a project test or a fixture",
+    ),
+    (
+        "",
+        "path-boundaries-defaults",
+        "`path-boundaries` and its rule `EFF202` are removed: keep tests off the files below a directory with a project test or a fixture",
+    ),
+    (
+        "effect-boundaries",
+        "allowed-callees",
+        "`allowed-callees` is now `allow-calls`: rename the key and keep what its entries name, in the forms heki reads now (`module:name` is written `module.name`)",
+    ),
+    (
+        "lint",
+        "inherited-contract-entries",
+        "`inherited-contract-entries` is removed: a project test over the configuration can require that a `Class.attr` entry names the class that declares `attr`",
+    ),
+    (
+        "",
+        "sources",
+        "`[sources]` is removed: list the entries in the contract, or check the rows of the code's table in a project test over `heki inspect --project`",
+    ),
+];
+
+/// The keys of rule selection a release removed, as [`KEY_HELP`] lists them.
+const RULE_KEY_HELP: &[(&str, &str, &str)] = &[
     (
         "lint",
         "measured-heuristic",
@@ -595,20 +705,85 @@ const REMOVED_KEYS: &[(&str, &str, &str)] = &[
     ),
 ];
 
+/// The keys every contract kind took that a release removed, with no new spelling, and what to
+/// write instead: a contract table or its defaults table does not know them.
+const CONTRACT_KEY_HELP: &[(&str, &str)] = &[
+    (
+        "allowance-reasons",
+        "`allowance-reasons` is removed: a group's `reason` (`name = { reason = \"...\", entries = [...] }`) is still shown with the reports of its entries, and a project test over the configuration can require one for each allowance",
+    ),
+    (
+        "exempt-decorators",
+        "`exempt-decorators` is removed: list the exempted functions in an allowing key of the contract, or suppress a report on its line with `# heki: ignore[CODE]`, which `--report-suppressed` lists",
+    ),
+    (
+        "include-overrides",
+        "`include-overrides` is removed: a function table names a method and its overrides, `{ subclasses-of = [\"pkg.Base\"], methods = \"run\" }`",
+    ),
+    (
+        "source",
+        "`source` is removed: write the contract in the configuration, where its reports point",
+    ),
+    (
+        "entry-sources",
+        "`entry-sources` is removed: write the entries in the configuration, where their reports point",
+    ),
+];
+
+/// Where a removed key was written ([`removed_contract_keys`]).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+pub enum RemovedFrom {
+    /// The table of this path: a contract kind (its defaults table counts as its own), `lint`,
+    /// or the top level (`""`).
+    Table(&'static str),
+    /// Every contract table.
+    Contract,
+    /// A selector table.
+    Selector,
+}
+
+/// The keys a release removed from the contract tables, their defaults tables, the selector
+/// tables, and the settings about contracts, with where each was written: those of
+/// [`KEY_HELP`] and [`CONTRACT_KEY_HELP`], and the removed keys of a selector table.
+pub fn removed_contract_keys() -> BTreeSet<(RemovedFrom, &'static str)> {
+    (KEY_HELP
+        .iter()
+        .map(|(table, key, _)| (RemovedFrom::Table(table), *key)))
+    .chain(
+        CONTRACT_KEY_HELP
+            .iter()
+            .map(|(key, _)| (RemovedFrom::Contract, *key)),
+    )
+    .chain(crate::selector::REMOVED_KEYS.map(|key| (RemovedFrom::Selector, key)))
+    .collect()
+}
+
 /// `problem` about the key `key` that `table` does not have, with what to do: what replaces a
 /// removed key, the new name of a renamed table, the table the key belongs in (and the keys its
 /// own table takes), the tables of a table it should not have opened, or the keys its table has.
 pub(crate) fn explain_unknown_key(
     problem: Problem,
     layout: ConfigLayout,
-    table: &str,
-    key: &str,
+    (table, key): (&str, &str),
     keys_inside: &[String],
+    instead: &[String],
 ) -> Problem {
     let path = child(table, key);
     let kind = table.strip_suffix(SUFFIX).unwrap_or(table);
     if let Some((_, _, help)) =
-        (REMOVED_KEYS.iter()).find(|(t, removed, _)| *t == kind && *removed == key)
+        (KEY_HELP.iter().chain(RULE_KEY_HELP)).find(|(t, removed, _)| *t == kind && *removed == key)
+    {
+        let problem = (instead.iter()).fold(problem.help(*help), |p, line| p.help(line.as_str()));
+        // The classes of the lambdas' parameters went to the `lambda-parameters` tables.
+        let docs = if removes_lambda_key(table, key) {
+            LAMBDA_PARAMETERS
+        } else {
+            kind
+        };
+        return problem.docs(Docs::of_table(docs));
+    }
+    if let Some((_, help)) = (CONTRACT_KEY_HELP.iter()).find(|(removed, _)| *removed == key)
+        && HekiConfig::CONTRACT_KEYS.contains(&kind)
     {
         return problem.help(*help).docs(Docs::of_table(kind));
     }
@@ -695,12 +870,22 @@ mod tests {
     /// Every key of every table has an example, and each example is a value the key takes.
     #[test]
     fn every_key_has_an_example_its_table_reads() {
+        // A `lambda-parameters` table takes all its keys.
+        let lambda_parameters = ["passed-to", "parameter", "classes"]
+            .map(|key| {
+                example(ConfigLayout::TopLevel, LAMBDA_PARAMETERS, key)
+                    .unwrap()
+                    .0
+            })
+            .join("\n");
         for t in tables() {
             for key in t.keys.iter().flatten() {
                 let (line, _) = example(ConfigLayout::TopLevel, t.path, key)
                     .unwrap_or_else(|| panic!("no example of `{key}` in `{}`", t.path));
                 let text = match t.path {
+                    "" if key == LAMBDA_PARAMETERS => format!("{line}\n{lambda_parameters}\n"),
                     "" => format!("{line}\n"),
+                    LAMBDA_PARAMETERS => format!("[[{LAMBDA_PARAMETERS}]]\n{lambda_parameters}\n"),
                     "ecosystem.writes-in-order" | "ecosystem.wraps-generator" => {
                         let (table, key) = t.path.split_once('.').unwrap();
                         format!("[[{table}]]\n[{table}.{key}]\n{line}\n")

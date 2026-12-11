@@ -393,10 +393,10 @@ fn watch_fails_like_check_on_invalid_rule_options() {
     assert_eq!(p.check(&[]).0, 2);
 }
 
-const RULE_OPTION_TABLES: &str = "class LocalParser:\n    config = 1\n    results: list[int] = []\n\n\nGATES = ((\"a\", lambda self: bool(self.results)),)\n";
+const RULE_OPTION_TABLES: &str = "class LocalParser:\n    config = 1\n    results: list[int] = []\n\n\ndef gate(name, check):\n    return check\n\n\nGATES = (gate(\"a\", lambda self: bool(self.results)),)\n";
 
-/// A rule option can name what an edit removes from the project: the `lambda-parameters`
-/// pattern of a boundary whose only class is renamed. The watch then prints what `heki check`
+/// A setting can name what an edit removes from the project: the class pattern of a
+/// `lambda-parameters` table whose only class is renamed. The watch then prints what `heki check`
 /// prints, the error alone, and ends with its exit code, until an edit makes the checks pass
 /// again.
 #[test]
@@ -405,7 +405,7 @@ fn watch_reports_a_check_failing_on_a_rule_option_until_it_passes() {
     let renamed = RULE_OPTION_TABLES.replace("LocalParser", "OtherParser");
     p.write(
         "pyproject.toml",
-        "[project]\nname = \"t\"\n\n[tool.heki.lint]\nselect = [\"EFF201\"]\n\n[[tool.heki.effect-boundaries]]\nname = \"gate\"\nscopes = [\"pkg.tables:GATES:<lambda>\"]\nlambda-parameters = [\"pkg.tables.Local*\"]\nread-universe = [\"pkg.tables.LocalParser.*\"]\nallow-reads = [\"pkg.tables.LocalParser.config\"]\n",
+        "[project]\nname = \"t\"\n\n[tool.heki.lint]\nselect = [\"EFF201\"]\n\n[[tool.heki.effect-boundaries]]\nname = \"gate\"\nscopes = [{ passed-to = \"pkg.tables.gate\", parameter = \"check\" }]\nforbid-reads = [\"pkg.tables.LocalParser.*\"]\nallow-reads = [\"pkg.tables.LocalParser.config\"]\n\n[[tool.heki.lambda-parameters]]\npassed-to = \"pkg.tables.gate\"\nparameter = \"check\"\nclasses = [\"pkg.tables.Local*\"]\n",
     )
     .write("pkg/__init__.py", "")
     .write("pkg/tables.py", &renamed);
@@ -705,45 +705,6 @@ fn watch_reloads_when_src_becomes_a_package() {
     );
 }
 
-/// An edit of the module holding a source that a contract judged in the summaries reads
-/// reloads the workspace, as a change of the configuration does.
-#[test]
-fn watch_reloads_when_the_rows_of_a_source_move() {
-    let p = Project::new("watch_source_rows");
-    p.write(
-        "pyproject.toml",
-        r#"[project]
-name = "t"
-
-[[tool.heki.write-owners]]
-name = "store"
-targets = ["pkg.store.Store.name"]
-allowed-writers = [{ source = "effects", classes = "pkg.store.Store", methods = { field = "key" } }]
-
-[tool.heki.sources.effects]
-table = "pkg.store.EFFECTS"
-fields = ["key", "effect"]
-"#,
-    )
-    .write("pkg/__init__.py", "");
-    let store = |effects: &str| {
-        format!(
-            "from types import MappingProxyType\n\n\nclass Store:\n    name: str\n\n    def rename(self, name: str) -> None:\n        self.name = name\n\n    def append(self, value: str) -> None:\n        self.name += value\n\n\nEFFECTS = MappingProxyType({{{effects}}})\n"
-        )
-    };
-    p.write("pkg/store.py", &store(r#""append": "copied""#));
-    let args = ["--select", "MUT201", "--output-format", "concise"];
-    let (child, rx) = spawn_watch(&p, &args, "1");
-    wait_for(&rx, "[heki watch] 1 diagnostic(s)");
-    p.write(
-        "pkg/store.py",
-        &store(r#""append": "copied", "rename": "copied""#),
-    );
-    wait_for(&rx, "[heki watch] 0 diagnostic(s)");
-    let out = child.wait_with_output().unwrap();
-    assert_eq!(out.status.code(), Some(0));
-}
-
 #[test]
 fn watch_compares_with_the_ratchet_baseline_like_check() {
     let p = Project::new("watch_baseline");
@@ -834,7 +795,7 @@ fn watch_refuses_an_entry_of_a_never_contract_like_check() {
             "[project]\nname = \"t\"\n\n[tool.heki]\nbaseline = \"base.toml\"\n\n\
              [tool.heki.lint]\nselect = [\"MUT201\"]\n\n[[tool.heki.write-owners]]\n\
              name = \"guard\"\ntargets = [\"pkg.model.Model.alpha\"]\n\
-             allowed-writers = [\"pkg.store:*\"]\n{never}"
+             allowed-writers = [\"pkg.store\"]\n{never}"
         )
     };
     p.write("pyproject.toml", &config(""))
@@ -1217,7 +1178,7 @@ fn watch_notices_an_included_file_created_after_the_include_failed_the_load() {
     // Creating it is noticed, though the main file did not change again.
     p.write(
         "contracts/w.toml",
-        "[[write-owners]]\nname = \"w\"\ntargets = [\"pkg.m:Model.fields\"]\nallowed-writers = [\"pkg.m:ok_write\"]\n",
+        "[[write-owners]]\nname = \"w\"\ntargets = [\"pkg.m.Model.fields\"]\nallowed-writers = [\"pkg.m.ok_write\"]\n",
     );
     wait_for(&rx, "[heki watch] 1 diagnostic(s) in 2 file(s)");
     let out = child.wait_with_output().unwrap();

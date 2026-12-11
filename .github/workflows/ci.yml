@@ -349,7 +349,8 @@ jobs:
           CARGO_INCREMENTAL: 1
           BINARIES: >-
             (package(heki) & (binary(e2e_readme_examples) | binary(e2e_agent_skill)
-            | binary(e2e_experimental) | binary(lsp_server) | binary(e2e_cli_errors)))
+            | binary(e2e_experimental) | binary(lsp_server) | binary(e2e_cli_errors)
+            | binary(e2e_migrating_page)))
             | (package(heki_rules) & kind(lib))
         run: >-
           cargo llvm-cov nextest-archive --no-clean --workspace --locked
@@ -496,6 +497,7 @@ jobs:
     #   zensical.toml, CHANGELOG.md, and the pages;
     # - `lsp_server`: the site address in zensical.toml, which the server's rule links name;
     # - `e2e_cli_errors`: the section of CHANGELOG.md `heki version --changelog` prints;
+    # - `e2e_migrating_page`: the table of removed forms in `docs/contracts/migrating.md`;
     # - `heki_rules`, `docs_links`: the page and heading of every link heki prints.
     # The binaries come from the archive main's `coverage-build` caches for the same code. A
     # pull request whose code main has not built (yet) builds them, restoring the cache main's
@@ -549,7 +551,7 @@ jobs:
           cargo llvm-cov nextest-archive --locked --cargo-profile ci-coverage
           --manifest-path sdist-tree/Cargo.toml -p heki -p heki_rules --lib
           --test e2e_readme_examples --test e2e_agent_skill --test e2e_experimental
-          --test lsp_server --test e2e_cli_errors
+          --test lsp_server --test e2e_cli_errors --test e2e_migrating_page
           --archive-file docs-tests.tar.zst
       - id: python
         uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
@@ -571,6 +573,7 @@ jobs:
           -E 'binary(e2e_readme_examples) | binary(e2e_agent_skill) | binary(e2e_experimental)
           | (binary(lsp_server) & test(=lsp_session_publishes_fixes_and_cuts_off_unchanged_summaries))
           | (binary(e2e_cli_errors) & test(=version_prints_the_changelog_of_the_release))
+          | binary(e2e_migrating_page)
           | (package(heki_rules) & test(/^docs_links::/))'
 
   cpython:

@@ -87,13 +87,51 @@ pub struct ContractTable {
 /// The lines of the keys of `entry` whose values differ from the type's default, those a user
 /// writes, in the order of the type's fields.
 fn set_lines<T: Serialize + Default>(entry: &T) -> String {
-    let lines = |value: &T| toml::to_string(value).expect("a configuration entry is a table");
+    let lines = |value: &T| {
+        inline_arrays_of_tables(&toml::to_string(value).expect("a configuration entry is a table"))
+    };
     let default = lines(&T::default());
     lines(entry)
         .lines()
         .filter(|line| !default.lines().any(|d| d == *line))
         .map(|line| format!("{line}\n"))
         .collect()
+}
+
+/// `text`, a contract table as `toml` writes it, with each array of tables written inline after
+/// the other keys (`scopes = [{ modules = ["pkg.*"], exclude = ["pkg.settings.<module>"] }]`):
+/// as `[[scopes]]` sections, its tables would leave the contract's table. A contract has no key
+/// holding a table of its own, and the tables of an array hold keys only, each on one line.
+fn inline_arrays_of_tables(text: &str) -> String {
+    let mut keys = String::new();
+    let mut arrays: Vec<(&str, Vec<Vec<&str>>)> = Vec::new();
+    let mut in_array = false;
+    for line in text.lines().filter(|line| !line.is_empty()) {
+        if let Some(key) = line.strip_prefix("[[").and_then(|l| l.strip_suffix("]]")) {
+            // The tables of one array are written one after the other.
+            if arrays.last().is_none_or(|(k, _)| *k != key) {
+                arrays.push((key, Vec::new()));
+            }
+            (arrays.last_mut())
+                .expect("the array just named")
+                .1
+                .push(Vec::new());
+            in_array = true;
+            continue;
+        }
+        in_array &= !line.starts_with('[');
+        match arrays.last_mut().filter(|_| in_array) {
+            Some((_, held)) => held.last_mut().expect("a table of the array").push(line),
+            None => keys.push_str(&format!("{line}\n")),
+        }
+    }
+    for (key, held) in arrays {
+        let inline: Vec<String> = (held.iter())
+            .map(|lines| format!("{{ {} }}", lines.join(", ")))
+            .collect();
+        keys.push_str(&format!("{key} = [{}]\n", inline.join(", ")));
+    }
+    keys
 }
 
 /// The keys of `entry` whose values differ from the type's default, as JSON.
@@ -223,8 +261,8 @@ mod tests {
     fn write_owner() -> WriteOwnerRule {
         WriteOwnerRule {
             name: "Order.items writers".into(),
-            targets: vec!["app.models:Order.items".into()],
-            allowed_writers: vec!["app.store:*".into()],
+            targets: vec!["app.models.Order.items".into()],
+            allowed_writers: vec!["app.store".into()],
             unresolved: Some("report".into()),
             fail: Some(true),
             ..WriteOwnerRule::default()
@@ -234,8 +272,8 @@ mod tests {
     fn read_owner() -> ReadOwnerRule {
         ReadOwnerRule {
             name: "Cache._entries readers".into(),
-            targets: vec!["app.cache:Cache._entries".into()],
-            allowed_readers: vec!["app.cache:*".into()],
+            targets: vec!["app.cache.Cache._entries".into()],
+            allowed_readers: vec!["app.cache".into()],
             ..ReadOwnerRule::default()
         }
     }
@@ -243,7 +281,7 @@ mod tests {
     fn boundary() -> EffectBoundaryRule {
         EffectBoundaryRule {
             name: "app.domain without I/O".into(),
-            scopes: vec!["app.domain:*".into(), "app.domain.*:*".into()],
+            scopes: vec!["app.domain.*".into()],
             forbid: vec!["blocking".into()],
             ..EffectBoundaryRule::default()
         }
@@ -315,7 +353,7 @@ mod tests {
             (
                 "pyproject.toml",
                 ConfigLayout::PyProject,
-                "[project]\nname = \"t\"\n\n[tool.heki.lint]\nextend-select = [\"EFF105\"]\nignore = [\"MUT101\"]\n\n[[tool.heki.write-owners]]\nname = \"old\"\ntargets = [\"a:B.c\"]\n",
+                "[project]\nname = \"t\"\n\n[tool.heki.lint]\nextend-select = [\"EFF105\"]\nignore = [\"MUT101\"]\n\n[[tool.heki.write-owners]]\nname = \"old\"\ntargets = [\"a.B.c\"]\n",
                 vec!["EFF105", "EFF106"],
             ),
             (
@@ -364,8 +402,8 @@ mod tests {
                 config["write-owners"][0],
                 serde_json::json!({
                     "name": "Order.items writers",
-                    "targets": ["app.models:Order.items"],
-                    "allowed-writers": ["app.store:*"],
+                    "targets": ["app.models.Order.items"],
+                    "allowed-writers": ["app.store"],
                     "unresolved": "report",
                     "fail": true,
                 })

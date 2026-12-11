@@ -14,7 +14,7 @@
 //!   `await asyncio.wrap_future(f)` returns at once.
 //! - Arguments that decide a guard (`EFF102`, `EFF101`): `load(name, cache=False)` does not
 //!   reach the `if cache:` branch of the callee; neither does an omitted parameter whose literal
-//!   default is falsy.
+//!   default is falsy, nor a call of a `functools.partial` object holding `cache=False`.
 //! - Tests the caller has made (`EFF105`): a call made only when `isinstance(self._input,
 //!   PathLike)` is false does not reach the callee's `isinstance(self._input, PathLike)` branch.
 //! - Paths or buffers (`EFF105`, `EFF101`, `EFF102`): an `io.StringIO` handed to a helper that
@@ -3007,6 +3007,94 @@ fn constant_arguments_switch_guarded_effects_off() {
         ],
         &[],
         &["EFF101", "EFF102"],
+    );
+}
+
+/// A helper that sleeps only when `slow` is true, and module globals holding
+/// `functools.partial` objects of it with `slow` set either way.
+const HELD_WAITS: &str = r#"import time
+from functools import partial
+
+
+def wait(slow=False):
+    if slow:
+        time.sleep(1)
+    return slow
+
+
+FAST = partial(wait, slow=False)
+SLOW = partial(wait, slow=True)
+"#;
+
+/// Table items holding partial objects of those globals: two adding nothing, one setting `slow`
+/// again, and one unpacking a mapping.
+const HELD_TABLES: &str = r#"from functools import partial
+
+from pkg import waits
+
+FAST_AGAIN = {"a": partial(waits.FAST)}
+SLOW_AGAIN = {"a": partial(waits.SLOW)}
+REPLACED = {"a": partial(waits.FAST, slow=True)}
+UNPACKED = {"a": partial(waits.FAST, **{"slow": False})}
+"#;
+
+const HELD_USES: &str = r#"from functools import partial
+
+from pkg import waits
+from pkg.tables import FAST_AGAIN, REPLACED, SLOW_AGAIN, UNPACKED
+from pkg.waits import wait
+
+
+async def fast():
+    waits.FAST()
+
+
+async def slow():
+    waits.SLOW()  # EFF101 [heuristic]
+
+
+async def fast_again():
+    FAST_AGAIN["a"]()
+
+
+async def slow_again():
+    SLOW_AGAIN["a"]()  # EFF101 [heuristic]
+
+
+async def replaced():
+    REPLACED["a"]()  # EFF101 [heuristic]
+
+
+async def unpacked():
+    UNPACKED["a"]()  # EFF101 [heuristic]
+
+
+async def made_here():
+    make = partial(wait, slow=False)
+    make()
+
+
+async def positions_unpacked(flags: list):
+    partial(wait, *flags)()  # EFF101 [heuristic]
+"#;
+
+/// A keyword a `functools.partial` object holds decides the callee's guard as the keyword
+/// written at the call does: a global's object, one made in the function, and an object of a
+/// table holding a partial object of a global, whose keywords it passes on under its own. A
+/// keyword the outer object sets replaces the inner one's, a mapping it unpacks may replace any,
+/// and positions it unpacks with `*` may bind `slow`.
+#[test]
+fn keywords_a_partial_object_holds_switch_guarded_effects_off() {
+    check_marks(
+        "guards_held_keywords",
+        &[
+            ("pkg/__init__.py", ""),
+            ("pkg/waits.py", HELD_WAITS),
+            ("pkg/tables.py", HELD_TABLES),
+            ("pkg/use.py", HELD_USES),
+        ],
+        &[],
+        &["EFF101"],
     );
 }
 

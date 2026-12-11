@@ -65,10 +65,10 @@ fn project(name: &str, key: &str, lint: &str) -> Project {
         "pyproject.toml",
         &format!(
             "[project]\nname = \"t\"\n\n[tool.heki.lint]\nselect = [\"MUT201\", \"MUT203\", \"MUT204\"]\n{lint}\n\
-             [tool.heki.groups]\nold = {{ reason = \"Kept for the 1.x data.\", entries = [\"pkg.setup:migrate\"] }}\n\n\
+             [tool.heki.groups]\nold = {{ reason = \"Kept for the 1.x data.\", entries = [\"pkg.setup.migrate\"] }}\n\n\
              [[tool.heki.write-owners]]\nname = \"config-writes\"\ntargets = [\"pkg.config.Config.debug\"]\n\
-             allowed-writers = [\"pkg.setup:load\", \"pkg.setup:main\", \"@old\", \"pkg.setup:audit\"]\n\
-             exempt-methods = [\"reset\", \"Config.reset\", \"__deepcopy__\"]\n{key}\n"
+             allowed-writers = [\"pkg.setup.load\", \"pkg.setup.main\", \"@old\", \"pkg.setup.audit\", \
+             {{ methods = \"reset\" }}, \"Config.reset\", {{ methods = \"__deepcopy__\" }}]\nfail = false\n{key}\n"
         ),
     )
     .write("pkg/__init__.py", "")
@@ -100,9 +100,9 @@ fn an_entry_that_allowed_no_access_is_reported() {
     assert_eq!(
         unused(&stderr),
         [
-            "error: `allowed-writers` entry `pkg.setup:migrate` of write-owners `config-writes` allowed no access",
-            "error: `allowed-writers` entry `pkg.setup:audit` of write-owners `config-writes` allowed no access",
-            "error: `exempt-methods` entry `__deepcopy__` of write-owners `config-writes` allowed no access",
+            "error: `allowed-writers` entry `pkg.setup.migrate` of write-owners `config-writes` allowed no access",
+            "error: `allowed-writers` entry `pkg.setup.audit` of write-owners `config-writes` allowed no access",
+            "error: `allowed-writers` entry `{ methods = \"__deepcopy__\" }` of write-owners `config-writes` allowed no access",
         ],
         "{stderr}"
     );
@@ -121,11 +121,11 @@ fn a_report_names_the_group_its_reason_and_the_contract() {
     let (_, _, stderr) = p.heki(&["check"]);
     let line = stderr
         .lines()
-        .find(|l| l.contains("`pkg.setup:migrate`") && l.contains("allowed no access"))
+        .find(|l| l.contains("`pkg.setup.migrate`") && l.contains("allowed no access"))
         .unwrap_or_else(|| panic!("{stderr}"));
     assert_eq!(
         line,
-        "warning: `allowed-writers` entry `pkg.setup:migrate` of write-owners `config-writes` \
+        "warning: `allowed-writers` entry `pkg.setup.migrate` of write-owners `config-writes` \
          (from group `old` at pyproject.toml:8, reason \"Kept for the 1.x data.\"; contract at \
          pyproject.toml:10) allowed no access in the analyzed files"
     );
@@ -185,7 +185,7 @@ fn only_a_run_over_the_whole_project_judges() {
     let (code, _, stderr) = p.heki(&["check", "--touched", "pkg/other/tool.py"]);
     assert_eq!(unused(&stderr).len(), 3, "{stderr}");
     assert!(
-        !stderr.contains("`pkg.setup:load`"),
+        !(stderr.lines()).any(|l| l.contains("`pkg.setup.load`") && !l.contains("will be removed")),
         "load writes in a file outside --touched: {stderr}"
     );
     assert_eq!(code, 1, "{stderr}");
@@ -316,11 +316,11 @@ fn read_and_call_contracts_judge_their_allowing_keys() {
         "pyproject.toml",
         "[project]\nname = \"t\"\n\n[tool.heki.lint]\nselect = [\"MUT203\", \"MUT204\"]\n\n\
          [[tool.heki.read-owners]]\nname = \"config-reads\"\ntargets = [\"pkg.config.Config.debug\"]\n\
-         allowed-readers = [\"pkg.views:render\", \"pkg.views:stale\"]\n\
-         exempt-methods = [\"show\"]\nallowed-protocols = [\"pkg.views.Debugs\"]\n\
+         allowed-readers = [\"pkg.views.render\", \"pkg.views.stale\", { methods = \"show\" }]\n\
+         allowed-protocols = [\"pkg.views.Debugs\"]\n\
          unused-allowances = \"error\"\n\n\
          [[tool.heki.call-owners]]\nname = \"config-calls\"\ntargets = [\"pkg.config.Config.show\"]\n\
-         allowed-callers = [\"pkg.views:describe\", \"pkg.views:stale\"]\n\
+         allowed-callers = [\"pkg.views.describe\", \"pkg.views.stale\"]\n\
          allowed-protocols = [\"pkg.views.Shows\"]\nunused-allowances = \"error\"\n",
     )
     .write("pkg/__init__.py", "")
@@ -330,9 +330,9 @@ fn read_and_call_contracts_judge_their_allowing_keys() {
     assert_eq!(
         unused(&stderr),
         [
-            "error: `allowed-readers` entry `pkg.views:stale` of read-owners `config-reads` allowed no access",
+            "error: `allowed-readers` entry `pkg.views.stale` of read-owners `config-reads` allowed no access",
             "error: `allowed-protocols` entry `pkg.views.Debugs` of read-owners `config-reads` allowed no access",
-            "error: `allowed-callers` entry `pkg.views:stale` of call-owners `config-calls` allowed no access",
+            "error: `allowed-callers` entry `pkg.views.stale` of call-owners `config-calls` allowed no access",
         ],
         "{stderr}"
     );
@@ -440,7 +440,7 @@ fn import_project(name: &str, reach: &str, paths: &[&str]) -> Project {
              [[tool.heki.import-boundaries]]\nname = \"no-db\"\nimporters = [\"pkg.api\", \"pkg.cli\", \"pkg.tools\"]\n\
              exempt-importers = [\"pkg.cli\", \"@legacy\"]\nforbidden-imports = [\"pkg.db\"]\n\
              allowed-imports = [\"pkg.core\", \"pkg.db\"]\n\
-             ignored-imports = [\"pkg.core -> pkg.db\", \"pkg.web -> pkg.db\"]\n{reach}\n\
+             ignored-imports = [{{ importer = \"pkg.core\", imported = \"pkg.db\" }}, {{ importer = \"pkg.web\", imported = \"pkg.db\" }}]\n{reach}\n\
              unused-allowances = \"error\"\n"
         ),
     )
@@ -470,8 +470,8 @@ fn import_boundaries_judge_their_allowing_keys() {
             "error: `allowed-imports` entry `pkg.db` of import-boundaries `no-db` allowed no access",
             "error: `exempt-importers` entry `pkg.cli` of import-boundaries `no-db` allowed no access",
             "error: `exempt-importers` entry `pkg.tools` of import-boundaries `no-db` allowed no access",
-            "error: `ignored-imports` entry `pkg.core -> pkg.db` of import-boundaries `no-db` allowed no access",
-            "error: `ignored-imports` entry `pkg.web -> pkg.db` of import-boundaries `no-db` allowed no access",
+            "error: `ignored-imports` entry `{ importer = \"pkg.core\", imported = \"pkg.db\" }` of import-boundaries `no-db` allowed no access",
+            "error: `ignored-imports` entry `{ importer = \"pkg.web\", imported = \"pkg.db\" }` of import-boundaries `no-db` allowed no access",
         ],
         "{stderr}"
     );
@@ -496,7 +496,7 @@ fn a_walk_marks_the_entries_on_its_chains() {
             "error: `allowed-imports` entry `pkg.core` of import-boundaries `no-db` allowed no access",
             "error: `allowed-imports` entry `pkg.db` of import-boundaries `no-db` allowed no access",
             "error: `exempt-importers` entry `pkg.tools` of import-boundaries `no-db` allowed no access",
-            "error: `ignored-imports` entry `pkg.web -> pkg.db` of import-boundaries `no-db` allowed no access",
+            "error: `ignored-imports` entry `{ importer = \"pkg.web\", imported = \"pkg.db\" }` of import-boundaries `no-db` allowed no access",
         ],
         "{stderr}"
     );
@@ -548,8 +548,8 @@ fn invalidation_judges_its_exempt_writers() {
         "pyproject.toml",
         "[project]\nname = \"t\"\n\n[tool.heki.lint]\nselect = [\"MUT208\"]\n\n\
          [[tool.heki.invalidation]]\nname = \"index\"\ntargets = [\"pkg.model.Model.items\"]\n\
-         invalidators = [\"pkg.model:Store.changed\"]\n\
-         exempt-writers = [\"pkg.ops:bulk_load\", \"pkg.ops:batch\", \"pkg.ops:reader\", \"pkg.ops:migrate\"]\n\
+         invalidators = [\"pkg.model.Store.changed\"]\n\
+         exempt-writers = [\"pkg.ops.bulk_load\", \"pkg.ops.batch\", \"pkg.ops.reader\", \"pkg.ops.migrate\"]\n\
          unused-allowances = \"warning\"\n",
     )
     .write("pkg/__init__.py", "")
@@ -563,8 +563,8 @@ fn invalidation_judges_its_exempt_writers() {
     assert_eq!(
         unused(&stderr),
         [
-            "warning: `exempt-writers` entry `pkg.ops:batch` of invalidation `index` allowed no access",
-            "warning: `exempt-writers` entry `pkg.ops:reader` of invalidation `index` allowed no access",
+            "warning: `exempt-writers` entry `pkg.ops.batch` of invalidation `index` allowed no access",
+            "warning: `exempt-writers` entry `pkg.ops.reader` of invalidation `index` allowed no access",
         ],
         "{stderr}"
     );
@@ -578,9 +578,8 @@ fn invalidation_judges_its_exempt_writers() {
         "pyproject.toml",
         "[project]\nname = \"t\"\n\n[tool.heki.lint]\nselect = [\"MUT208\"]\n\n\
          [[tool.heki.invalidation]]\nname = \"index\"\ntargets = [\"pkg.model.Model.items\"]\n\
-         invalidators = [\"pkg.model:Store.changed\"]\n\
-         exempt-writers = [\"pkg.ops:bulk_load\", \"pkg.ops:migrate\", \"pkg.bulk:builds\", \"pkg.bulk:announces\", \"pkg.bulk:announces_one\", \"pkg.bulk:deep\"]\n\
-         exempt-decorators = [{ name = \"pytest.mark.allow_write\" }]\n\
+         invalidators = [\"pkg.model.Store.changed\"]\n\
+         exempt-writers = [\"pkg.ops.bulk_load\", \"pkg.ops.migrate\", \"pkg.bulk.builds\", \"pkg.bulk.announces\", \"pkg.bulk.announces_one\", \"pkg.bulk.deep\"]\n\
          unused-allowances = \"warning\"\n",
     )
     .write("pkg/bulk.py", BULK);
@@ -588,10 +587,9 @@ fn invalidation_judges_its_exempt_writers() {
     assert_eq!(
         unused(&stderr),
         [
-            "warning: `exempt-writers` entry `pkg.bulk:builds` of invalidation `index` allowed no access",
-            "warning: `exempt-writers` entry `pkg.bulk:announces` of invalidation `index` allowed no access",
-            "warning: `exempt-writers` entry `pkg.bulk:deep` of invalidation `index` allowed no access",
-            "warning: `exempt-decorators` entry `pytest.mark.allow_write` of invalidation `index` (contract at pyproject.toml:7) allowed no access in the analyzed files",
+            "warning: `exempt-writers` entry `pkg.bulk.builds` of invalidation `index` allowed no access",
+            "warning: `exempt-writers` entry `pkg.bulk.announces` of invalidation `index` allowed no access",
+            "warning: `exempt-writers` entry `pkg.bulk.deep` of invalidation `index` allowed no access",
         ],
         "{stderr}"
     );
@@ -704,7 +702,9 @@ fn an_ignored_import_is_used_where_the_contract_breaks_without_it() {
     for reach in ["", "reach = \"all\"\n"] {
         let p = contract_project(
             "unused_allowances_ignored_used",
-            &format!("{importers}ignored-imports = [\"pkg.api -> pkg.db\"]\n{reach}"),
+            &format!(
+                "{importers}ignored-imports = [{{ importer = \"pkg.api\", imported = \"pkg.db\" }}]\n{reach}"
+            ),
             &[("pkg/api.py", "import pkg.db\n")],
         );
         let (code, _, stderr) = p.heki(&["check"]);
@@ -715,14 +715,16 @@ fn an_ignored_import_is_used_where_the_contract_breaks_without_it() {
     // that cuts it without asking, so only the statement check judges it.
     let p = contract_project(
         "unused_allowances_ignored_unused",
-        &format!("{importers}ignored-imports = [\"pkg.api -> pkg.rel\"]\n"),
+        &format!(
+            "{importers}ignored-imports = [{{ importer = \"pkg.api\", imported = \"pkg.rel\" }}]\n"
+        ),
         &[("pkg/api.py", "import pkg.rel\n")],
     );
     let (_, _, stderr) = p.heki(&["check"]);
     assert_eq!(
         unused(&stderr),
         [
-            "error: `ignored-imports` entry `pkg.api -> pkg.rel` of import-boundaries `no-db` allowed no access"
+            "error: `ignored-imports` entry `{ importer = \"pkg.api\", imported = \"pkg.rel\" }` of import-boundaries `no-db` allowed no access"
         ],
         "{stderr}"
     );
@@ -730,7 +732,7 @@ fn an_ignored_import_is_used_where_the_contract_breaks_without_it() {
     let p = contract_project(
         "unused_allowances_ignored_table",
         &format!(
-            "{importers}allowance-reasons = \"required\"\nignored-imports = [\"@moved\"]\n\n\
+            "{importers}ignored-imports = [\"@moved\"]\n\n\
              [tool.heki.groups]\nmoved = {{ reason = \"Moved in 2.0.\", entries = [\
              {{ importer = \"pkg.api\", imported = \"pkg.rel\" }}] }}\n"
         ),
@@ -750,7 +752,7 @@ fn an_ignored_import_is_used_where_the_contract_breaks_without_it() {
     // however the import names it, and neither is where the module is not forbidden.
     let both = [
         "error: `allowed-imports` entry `pkg.db` of import-boundaries `no-db` allowed no access",
-        "error: `ignored-imports` entry `pkg.api -> pkg.db` of import-boundaries `no-db` allowed no access",
+        "error: `ignored-imports` entry `{ importer = \"pkg.api\", imported = \"pkg.db\" }` of import-boundaries `no-db` allowed no access",
     ];
     for (forbidden, import, expected) in [
         ("pkg.db", "import pkg.db", &[][..]),
@@ -763,7 +765,7 @@ fn an_ignored_import_is_used_where_the_contract_breaks_without_it() {
             "unused_allowances_ignored_and_allowed",
             &format!(
                 "importers = [\"pkg.api\"]\nforbidden-imports = [\"{forbidden}\"]\n\
-                 allowed-imports = [\"pkg.db\"]\nignored-imports = [\"pkg.api -> pkg.db\"]\n"
+                 allowed-imports = [\"pkg.db\"]\nignored-imports = [{{ importer = \"pkg.api\", imported = \"pkg.db\" }}]\n"
             ),
             &[("pkg/api.py", &format!("{import}\n"))],
         );
@@ -778,21 +780,21 @@ fn an_ignored_import_is_used_where_the_contract_breaks_without_it() {
     }
 }
 
-/// An entry naming a name a `from` import takes (`allowed-imports = ["yaml:safe_load"]`, an
+/// An entry naming a name a `from` import takes (`allowed-imports = ["yaml.safe_load"]`, an
 /// `ignored-imports` pair with a name) is used only where the import breaks the contract without
 /// it: not where the contract forbids another module.
 #[test]
 fn a_name_entry_is_used_only_where_the_import_breaks_the_contract_without_it() {
     let unused_entries = [
-        "error: `allowed-imports` entry `yaml:safe_load` of import-boundaries `no-db` allowed no access",
-        "error: `ignored-imports` entry `pkg.api -> yaml:dump` of import-boundaries `no-db` allowed no access",
+        "error: `allowed-imports` entry `yaml.safe_load` of import-boundaries `no-db` allowed no access",
+        "error: `ignored-imports` entry `{ importer = \"pkg.api\", imported = \"yaml.dump\" }` of import-boundaries `no-db` allowed no access",
     ];
     for (forbidden, expected) in [("pkg.db", &unused_entries[..]), ("yaml", &[][..])] {
         let p = contract_project(
             "unused_allowances_name",
             &format!(
                 "importers = [\"pkg.api\"]\nforbidden-imports = [\"{forbidden}\"]\n\
-                 allowed-imports = [\"yaml:safe_load\"]\nignored-imports = [\"pkg.api -> yaml:dump\"]\n"
+                 allowed-imports = [\"yaml.safe_load\"]\nignored-imports = [{{ importer = \"pkg.api\", imported = \"yaml.dump\" }}]\n"
             ),
             &[("pkg/api.py", "from yaml import dump, safe_load\n")],
         );
@@ -810,8 +812,8 @@ fn a_name_entry_is_used_only_where_the_import_breaks_the_contract_without_it() {
     // import breaks the contract without them, in a statement check and in a walk, and neither
     // where it breaks nothing.
     let both = [
-        "error: `allowed-imports` entry `yaml:safe_load` of import-boundaries `no-db` allowed no access",
-        "error: `ignored-imports` entry `pkg.api -> yaml:safe_load` of import-boundaries `no-db` allowed no access",
+        "error: `allowed-imports` entry `yaml.safe_load` of import-boundaries `no-db` allowed no access",
+        "error: `ignored-imports` entry `{ importer = \"pkg.api\", imported = \"yaml.safe_load\" }` of import-boundaries `no-db` allowed no access",
     ];
     for (forbidden, reach, expected) in [
         ("yaml", "", &[][..]),
@@ -822,8 +824,8 @@ fn a_name_entry_is_used_only_where_the_import_breaks_the_contract_without_it() {
             "unused_allowances_name_twice",
             &format!(
                 "importers = [\"pkg.api\"]\nforbidden-imports = [\"{forbidden}\"]\n\
-                 allowed-imports = [\"yaml:safe_load\"]\n\
-                 ignored-imports = [\"pkg.api -> yaml:safe_load\"]\n{reach}"
+                 allowed-imports = [\"yaml.safe_load\"]\n\
+                 ignored-imports = [{{ importer = \"pkg.api\", imported = \"yaml.safe_load\" }}]\n{reach}"
             ),
             &[("pkg/api.py", "from yaml import safe_load\n")],
         );
@@ -842,8 +844,8 @@ fn a_name_entry_is_used_only_where_the_import_breaks_the_contract_without_it() {
     let p = contract_project(
         "unused_allowances_name",
         "importers = [\"pkg.api\"]\nforbidden-imports = [\"yaml.*\"]\n\
-         allowed-imports = [\"yaml.*\", \"yaml:safe_load\"]\n\
-         ignored-imports = [\"pkg.api -> yaml:dump\"]\n",
+         allowed-imports = [\"yaml.*\", \"yaml.safe_load\"]\n\
+         ignored-imports = [{ importer = \"pkg.api\", imported = \"yaml.dump\" }]\n",
         &[("pkg/api.py", "from yaml import dump, safe_load\n")],
     );
     let (code, stdout, stderr) = p.heki(&["check"]);
@@ -855,7 +857,7 @@ fn a_name_entry_is_used_only_where_the_import_breaks_the_contract_without_it() {
 #[test]
 fn an_accepted_import_of_a_relative_module_is_used_only_where_it_is_written_in_full() {
     let contract = "importers = [\"pkg.api\"]\nallowed-imports = [\"<stdlib>\"]\n\
-                    relative-imports = [\"pkg.rel\"]\nignored-imports = [\"pkg.api -> pkg.rel\"]\n";
+                    relative-imports = [\"pkg.rel\"]\nignored-imports = [{ importer = \"pkg.api\", imported = \"pkg.rel\" }]\n";
     for (import, used) in [("import pkg.rel", true), ("from . import rel", false)] {
         let p = contract_project(
             "unused_allowances_ignored_relative",
@@ -981,7 +983,7 @@ fn a_walk_past_its_budget_marks_every_allowance_of_its_contract() {
         "unused_allowances_walk_budget",
         2_000,
         "importers = [\"c.*\"]\nforbidden-imports = [\"json\"]\nreach = \"all\"\n\
-         allowed-imports = [\"pkg.rel\"]\nignored-imports = [\"c.m1 -> c.m2\"]\n",
+         allowed-imports = [\"pkg.rel\"]\nignored-imports = [{ importer = \"c.m1\", imported = \"c.m2\" }]\n",
     );
     let (_, _, stderr) = p.heki(&["check"]);
     assert!(unused(&stderr).is_empty(), "{stderr}");
@@ -990,7 +992,7 @@ fn a_walk_past_its_budget_marks_every_allowance_of_its_contract() {
 /// A project with one `effect-boundaries` contract over `pkg.render` (`contract` is the rest of
 /// its keys, `forbid` among them) and the group `old` of `allow-reads` entries; `render` writes and reads
 /// `Model.name` and calls `tidy`, which sleeps through `slow`, and `quiet`, which does nothing;
-/// `warm`, which `allow_sleep` marks, calls `slow`.
+/// `warm` calls `slow`.
 fn boundary_project(name: &str, contract: &str) -> Project {
     let p = Project::new(name);
     p.write(
@@ -998,8 +1000,8 @@ fn boundary_project(name: &str, contract: &str) -> Project {
         &format!(
             "[project]\nname = \"t\"\n\n[tool.heki.lint]\nselect = [\"EFF201\"]\n\n\
              [tool.heki.groups]\nold = {{ reason = \"Read by the 1.x views.\", entries = [\"Model.size\"] }}\n\n\
-             [[tool.heki.effect-boundaries]]\nname = \"pure-render\"\nscopes = [\"pkg.render:*\"]\n\
-             write-universe = [\"Model.*\"]\nread-universe = [\"Model.*\"]\n{contract}\n"
+             [[tool.heki.effect-boundaries]]\nname = \"pure-render\"\nscopes = [\"pkg.render\"]\n\
+             forbid-writes = [\"Model.*\"]\nforbid-reads = [\"Model.*\"]\n{contract}\n"
         ),
     )
     .write("pkg/__init__.py", "")
@@ -1011,16 +1013,12 @@ fn boundary_project(name: &str, contract: &str) -> Project {
         "pkg/log.py",
         "import time\n\n\ndef slow() -> None:\n    time.sleep(1)\n\n\ndef quiet() -> None:\n    pass\n",
     )
-    .write(
-        "pkg/marks.py",
-        "def allow_sleep(reason):\n    return lambda f: f\n\n\ndef unused_mark(reason):\n    return lambda f: f\n",
-    )
     .write("pkg/helpers.py", "from pkg.log import slow\n\n\ndef tidy() -> None:\n    slow()\n")
     .write(
         "pkg/render.py",
-        "from pkg.helpers import tidy\nfrom pkg.log import quiet, slow\nfrom pkg.marks import allow_sleep\n\
+        "from pkg.helpers import tidy\nfrom pkg.log import quiet, slow\n\
          from pkg.model import Model\n\n\ndef render(m: Model) -> str:\n    m.name = \"x\"\n    tidy()\n\
-         \x20   quiet()\n    return m.name\n\n\n@allow_sleep(\"warms the cache\")\ndef warm() -> None:\n    slow()\n",
+         \x20   quiet()\n    return m.name\n\n\ndef warm() -> None:\n    slow()\n",
     );
     p
 }
@@ -1029,8 +1027,7 @@ const BOUNDARY_KEYS: &str = "\
 forbid = [\"sleep\"]
 allow-writes = [\"Model.name\", \"Model.size\"]
 allow-reads = [\"Model.name\", \"@old\"]
-allowed-callees = [\"pkg.log:slow\", \"pkg.log:quiet\"]
-exempt-decorators = [{ name = \"pkg.marks.allow_sleep\" }, { name = \"pkg.marks.unused_mark\" }]
+allow-calls = [\"pkg.log.slow\", \"pkg.log.quiet\"]
 unused-allowances = \"error\"
 ";
 
@@ -1038,15 +1035,13 @@ unused-allowances = \"error\"
 fn effect_boundaries_judge_their_allowing_keys() {
     let p = boundary_project("unused_allowances_boundary", BOUNDARY_KEYS);
     let (code, stdout, stderr) = p.heki(&["check"]);
-    // `pkg.log:slow` is used through the helper `tidy` and in the exempt `warm`.
+    // `pkg.log.slow` is used through the helper `tidy` and in `warm`.
     assert_eq!(
         unused(&stderr),
         [
-            "error: `allowed-callees` entry `pkg.log:quiet` of effect-boundaries `pure-render` allowed no access",
+            "error: `allow-calls` entry `pkg.log.quiet` of effect-boundaries `pure-render` allowed no access",
             "error: `allow-writes` entry `Model.size` of effect-boundaries `pure-render` allowed no access",
             "error: `allow-reads` entry `Model.size` of effect-boundaries `pure-render` allowed no access",
-            "error: `exempt-decorators` entry `pkg.marks.unused_mark` of effect-boundaries `pure-render` \
-             (contract at pyproject.toml:10) allowed no access in the analyzed files",
         ],
         "{stderr}"
     );
@@ -1081,7 +1076,7 @@ fn an_allowed_callee_is_used_only_where_the_boundary_reaches_it() {
     // function the scope calls that does nothing: unused too.
     let p = boundary_project(
         "unused_allowances_callee_outside",
-        "forbid = [\"sleep\"]\nallowed-callees = [\"pkg.log:slow\", \"pkg.log:quiet\", \"pkg.helpers:tidy\"]\n\
+        "forbid = [\"sleep\"]\nallow-calls = [\"pkg.log.slow\", \"pkg.log.quiet\", \"pkg.helpers.tidy\"]\n\
          unused-allowances = \"warning\"\n",
     );
     p.write(
@@ -1094,8 +1089,8 @@ fn an_allowed_callee_is_used_only_where_the_boundary_reaches_it() {
     assert_eq!(
         unused(&stderr),
         [
-            "warning: `allowed-callees` entry `pkg.log:slow` of effect-boundaries `pure-render` allowed no access",
-            "warning: `allowed-callees` entry `pkg.log:quiet` of effect-boundaries `pure-render` allowed no access",
+            "warning: `allow-calls` entry `pkg.log.slow` of effect-boundaries `pure-render` allowed no access",
+            "warning: `allow-calls` entry `pkg.log.quiet` of effect-boundaries `pure-render` allowed no access",
         ],
         "{stderr}"
     );
@@ -1108,8 +1103,8 @@ fn an_allowed_callee_is_used_where_it_stops_a_symbol_a_call_or_a_helper_write() 
     // `render` (its parameter has no type): each would be reported without its entry.
     let p = boundary_project(
         "unused_allowances_callee_stops",
-        "forbid = [\"sleep\", \"calls\"]\ncall-targets = [\"pkg.log.quiet\"]\n\
-         allowed-callees = [\"time.sleep\", \"time.monotonic\", \"pkg.log:quiet\", \"pkg.helpers:rename\"]\n\
+        "forbid = [\"sleep\"]\nforbid-calls = [\"pkg.log.quiet\"]\n\
+         allow-calls = [\"time.sleep\", \"time.monotonic\", \"pkg.log.quiet\", \"pkg.helpers.rename\"]\n\
          unused-allowances = \"warning\"\n",
     );
     p.write("pkg/helpers.py", "def rename(m) -> None:\n    m.name = \"y\"\n")
@@ -1122,7 +1117,7 @@ fn an_allowed_callee_is_used_where_it_stops_a_symbol_a_call_or_a_helper_write() 
     assert_eq!(
         unused(&stderr),
         [
-            "warning: `allowed-callees` entry `time.monotonic` of effect-boundaries `pure-render` allowed no access"
+            "warning: `allow-calls` entry `time.monotonic` of effect-boundaries `pure-render` allowed no access"
         ],
         "{stderr}"
     );
@@ -1140,11 +1135,11 @@ fn an_allowed_callee_is_used_where_it_stops_a_symbol_a_call_or_a_helper_write() 
 
 #[test]
 fn an_allowed_helper_changing_an_object_outside_the_universe_allowed_nothing() {
-    // `retouch` changes an `Other`, which `write-universe` does not name: the boundary would not
+    // `retouch` changes an `Other`, which `forbid-writes` does not name: the boundary would not
     // report it without the entry.
     let p = boundary_project(
         "unused_allowances_helper_outside_universe",
-        "forbid = [\"sleep\"]\nallowed-callees = [\"pkg.helpers:retouch\"]\nunused-allowances = \"warning\"\n",
+        "forbid = [\"sleep\"]\nallow-calls = [\"pkg.helpers.retouch\"]\nunused-allowances = \"warning\"\n",
     );
     p.write(
         "pkg/helpers.py",
@@ -1158,7 +1153,7 @@ fn an_allowed_helper_changing_an_object_outside_the_universe_allowed_nothing() {
     assert_eq!(
         unused(&stderr),
         [
-            "warning: `allowed-callees` entry `pkg.helpers:retouch` of effect-boundaries `pure-render` allowed no access"
+            "warning: `allow-calls` entry `pkg.helpers.retouch` of effect-boundaries `pure-render` allowed no access"
         ],
         "{stderr}"
     );
@@ -1170,7 +1165,7 @@ fn an_allowed_callee_below_a_helper_is_used() {
     // `render` reaches `slow` through `tidy`, which the boundary follows.
     let p = boundary_project(
         "unused_allowances_callee_below_helper",
-        "forbid = [\"sleep\"]\nallowed-callees = [\"pkg.log:slow\"]\nunused-allowances = \"error\"\n",
+        "forbid = [\"sleep\"]\nallow-calls = [\"pkg.log.slow\"]\nunused-allowances = \"error\"\n",
     );
     p.write(
         "pkg/render.py",
@@ -1187,7 +1182,6 @@ import subprocess
 import time
 
 from pkg.log import Client, slow
-from pkg.marks import allow_lambda, allow_sleep
 from pkg.model import Model, Other
 
 
@@ -1219,18 +1213,15 @@ def flag(o: Other) -> int:
     return o.flag
 
 
-@allow_sleep(\"warms the cache\")
 def warm() -> None:
     f = lambda: slow()
     f()
 
 
-@allow_lambda(\"holds a callback\")
 def held():
     return lambda: slow()
 
 
-@allow_sleep(\"waits for nothing\")
 def idle() -> None:
     pass
 ";
@@ -1240,17 +1231,17 @@ fn effect_boundary_entries_are_used_where_they_stop_a_report() {
     // Each entry but `time.monotonic` (no forbidden effect) and `Other.flag` (outside the
     // universe) stops a report: a construction of a call target, an environment read, an item
     // write under a key heki cannot tell, a read on an object of unknown class, and a sleep in
-    // a lambda of an exempt function.
+    // a lambda through an allowed callee.
     let p = Project::new("unused_allowances_boundary_shapes");
     p.write(
         "pyproject.toml",
         "[project]\nname = \"t\"\n\n[tool.heki.lint]\nselect = [\"EFF201\"]\n\n\
-         [[tool.heki.effect-boundaries]]\nname = \"b\"\nscopes = [\"pkg.render:build\", \"pkg.render:env\", \"pkg.render:clock\", \"pkg.render:put\", \"pkg.render:show\", \"pkg.render:flag\", \"pkg.render:warm\", \"pkg.render:idle\", \"pkg.render:spawn\", \"pkg.render:<lambda>\"]\n\
-         forbid = [\"sleep\", \"calls\", \"reads-environment\"]\ncall-targets = [\"pkg.log.Client\"]\n\
-         write-universe = [\"Model.items[\\\"a\\\"]\"]\nallow-writes = [\"Model.items\"]\n\
-         read-universe = [\"Model.*\"]\nallow-reads = [\"Model.name\", \"Other.flag\"]\n\
-         allowed-callees = [\"pkg.log.Client\", \"os.getenv\", \"time.monotonic\", \"subprocess.run\"]\n\
-         exempt-decorators = [{ name = \"pkg.marks.allow_sleep\" }, { name = \"pkg.marks.allow_lambda\" }]\nunresolved = \"report\"\n\
+         [[tool.heki.effect-boundaries]]\nname = \"b\"\nscopes = [\"pkg.render.build\", \"pkg.render.env\", \"pkg.render.clock\", \"pkg.render.put\", \"pkg.render.show\", \"pkg.render.flag\", \"pkg.render.warm\", \"pkg.render.idle\", \"pkg.render.spawn\", \"pkg.render.held\"]\n\
+         forbid = [\"sleep\", \"reads-environment\"]\nforbid-calls = [\"pkg.log.Client\"]\n\
+         forbid-writes = [\"Model.items[\\\"a\\\"]\"]\nallow-writes = [\"Model.items\"]\n\
+         forbid-reads = [\"Model.*\"]\nallow-reads = [\"Model.name\", \"Other.flag\"]\n\
+         allow-calls = [\"pkg.log.Client\", \"os.getenv\", \"time.monotonic\", \"subprocess.run\", \"pkg.log.slow\"]\n\
+         unresolved = \"report\"\n\
          unused-allowances = \"warning\"\n",
     )
     .write("pkg/__init__.py", "")
@@ -1263,19 +1254,18 @@ fn effect_boundary_entries_are_used_where_they_stop_a_report() {
         "pkg/log.py",
         "import time\n\n\nclass Client:\n    pass\n\n\ndef slow() -> None:\n    time.sleep(1)\n",
     )
-    .write("pkg/marks.py", "def allow_sleep(reason):\n    return lambda f: f\n\n\ndef allow_lambda(reason):\n    return lambda f: f\n")
     .write("pkg/render.py", BOUNDARY_SHAPES);
     let (code, stdout, stderr) = p.heki(&["check"]);
     assert_eq!(
         unused(&stderr),
         [
-            "warning: `allowed-callees` entry `time.monotonic` of effect-boundaries `b` allowed no access",
-            "warning: `allowed-callees` entry `subprocess.run` of effect-boundaries `b` allowed no access",
+            "warning: `allow-calls` entry `time.monotonic` of effect-boundaries `b` allowed no access",
+            "warning: `allow-calls` entry `subprocess.run` of effect-boundaries `b` allowed no access",
             "warning: `allow-reads` entry `Other.flag` of effect-boundaries `b` allowed no access",
         ],
         "{stderr}"
     );
-    assert_eq!(code, 0, "{stderr}");
+    assert_eq!(code, 1, "{stderr}");
     // Only the read of the container itself, which no entry allows, is reported.
     let reports: Vec<&str> = stdout.lines().filter(|l| l.contains("EFF201 (")).collect();
     assert_eq!(reports.len(), 1, "{stdout}");
@@ -1301,8 +1291,8 @@ fn allowed_helper_chain(name: &str, helpers: usize) -> Project {
     p.write(
         "pyproject.toml",
         "[project]\nname = \"t\"\n\n[tool.heki.lint]\nselect = [\"EFF201\"]\n\n\
-         [[tool.heki.effect-boundaries]]\nname = \"quiet\"\nscopes = [\"pkg.scope:*\"]\nforbid = [\"sleep\"]\n\
-         allowed-callees = [\"pkg.helpers:h*\", \"pkg.helpers:quiet\"]\nunused-allowances = \"warning\"\n",
+         [[tool.heki.effect-boundaries]]\nname = \"quiet\"\nscopes = [\"pkg.scope\"]\nforbid = [\"sleep\"]\n\
+         allow-calls = [\"pkg.helpers.h*\", \"pkg.helpers.quiet\"]\nunused-allowances = \"warning\"\n",
     )
     .write("pkg/__init__.py", "")
     .write("pkg/helpers.py", &chain)
@@ -1325,7 +1315,7 @@ fn searches_past_allowed_helpers_share_a_budget_past_which_their_entries_are_use
     assert_eq!(
         unused(&stderr),
         [
-            "warning: `allowed-callees` entry `pkg.helpers:quiet` of effect-boundaries `quiet` allowed no access"
+            "warning: `allow-calls` entry `pkg.helpers.quiet` of effect-boundaries `quiet` allowed no access"
         ],
         "{stderr}"
     );
@@ -1339,15 +1329,15 @@ fn searches_past_allowed_helpers_share_a_budget_past_which_their_entries_are_use
 
 #[test]
 fn a_reference_in_a_lambda_no_scope_selects_allowed_nothing() {
-    // The lambdas of the module body share one key. `GATES`'s hands `hook` on, a call of it with
-    // `references = "calls"`; `OTHER`'s hands `sink` on, but no scope selects it.
+    // The lambdas of the module body share one key. The one passed to `gate` hands `hook` on, a
+    // call of it with `references = "calls"`. `OTHER`'s hands `sink` on, but no scope selects it.
     let p = Project::new("unused_allowances_lambda_references");
     p.write(
         "pyproject.toml",
         "[project]\nname = \"t\"\n\n[tool.heki.lint]\nselect = [\"EFF201\"]\n\n\
-         [[tool.heki.effect-boundaries]]\nname = \"gates\"\nscopes = [\"pkg.gates:GATES:<lambda>\"]\n\
-         forbid = [\"calls\"]\ncall-targets = [\"pkg.helpers.hook\", \"pkg.helpers.sink\"]\nreferences = \"calls\"\n\
-         allowed-callees = [\"pkg.helpers:hook\", \"pkg.helpers:sink\"]\nunused-allowances = \"warning\"\n",
+         [[tool.heki.effect-boundaries]]\nname = \"gates\"\nscopes = [{ passed-to = \"pkg.gates.gate\", parameter = \"check\" }]\n\
+         forbid-calls = [\"pkg.helpers.hook\", \"pkg.helpers.sink\"]\nreferences = \"calls\"\n\
+         allow-calls = [\"pkg.helpers.hook\", \"pkg.helpers.sink\"]\nunused-allowances = \"warning\"\n",
     )
     .write("pkg/__init__.py", "")
     .write(
@@ -1356,13 +1346,14 @@ fn a_reference_in_a_lambda_no_scope_selects_allowed_nothing() {
     )
     .write(
         "pkg/gates.py",
-        "from pkg.helpers import hook, keep, sink\n\nGATES = (lambda: keep(hook),)\nOTHER = (lambda: keep(sink),)\n",
+        "from pkg.helpers import hook, keep, sink\n\n\ndef gate(check):\n    return check\n\n\n\
+         GATES = (gate(lambda: keep(hook)),)\nOTHER = (lambda: keep(sink),)\n",
     );
     let (code, stdout, stderr) = p.heki(&["check"]);
     assert_eq!(
         unused(&stderr),
         [
-            "warning: `allowed-callees` entry `pkg.helpers:sink` of effect-boundaries `gates` allowed no access"
+            "warning: `allow-calls` entry `pkg.helpers.sink` of effect-boundaries `gates` allowed no access"
         ],
         "{stderr}"
     );
@@ -1370,7 +1361,7 @@ fn a_reference_in_a_lambda_no_scope_selects_allowed_nothing() {
     assert!(!stdout.contains("EFF201 ("), "{stdout}");
     // Without the entries, only the reference in the selected lambda is reported.
     let config = (p.read("pyproject.toml").lines())
-        .filter(|l| !l.starts_with("allowed-callees"))
+        .filter(|l| !l.starts_with("allow-calls"))
         .collect::<Vec<_>>()
         .join("\n");
     p.write("pyproject.toml", &config);
@@ -1441,13 +1432,13 @@ def via(xs: list[Item]) -> None:
 fn an_allowed_callee_changing_a_parameter_is_used_where_the_scope_hands_it_its_own() {
     let p = Project::new("unused_allowances_mutates_params");
     let config = "[project]\nname = \"t\"\n\n[tool.heki.lint]\nselect = [\"EFF201\"]\n\n\
-                  [[tool.heki.effect-boundaries]]\nname = \"pure\"\nscopes = [\"pkg.scope:*\"]\n\
+                  [[tool.heki.effect-boundaries]]\nname = \"pure\"\nscopes = [\"pkg.scope\"]\n\
                   forbid = [\"mutates-params\"]\nunused-allowances = \"warning\"\n";
     p.write(
         "pyproject.toml",
         &format!(
-            "{config}allowed-callees = [\"pkg.helpers:fresh\", \"pkg.helpers:passed\", \
-             \"pkg.helpers:touch\", \"pkg.helpers:grow\", \"pkg.helpers:deeper\"]\n"
+            "{config}allow-calls = [\"pkg.helpers.fresh\", \"pkg.helpers.passed\", \
+             \"pkg.helpers.touch\", \"pkg.helpers.grow\", \"pkg.helpers.deeper\"]\n"
         ),
     )
     .write("pkg/__init__.py", "")
@@ -1457,8 +1448,8 @@ fn an_allowed_callee_changing_a_parameter_is_used_where_the_scope_hands_it_its_o
     assert_eq!(
         unused(&stderr),
         [
-            "warning: `allowed-callees` entry `pkg.helpers:fresh` of effect-boundaries `pure` allowed no access",
-            "warning: `allowed-callees` entry `pkg.helpers:grow` of effect-boundaries `pure` allowed no access",
+            "warning: `allow-calls` entry `pkg.helpers.fresh` of effect-boundaries `pure` allowed no access",
+            "warning: `allow-calls` entry `pkg.helpers.grow` of effect-boundaries `pure` allowed no access",
         ],
         "{stderr}"
     );

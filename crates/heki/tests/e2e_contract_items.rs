@@ -310,25 +310,25 @@ fn helpers_merged_entries_and_computed_names_of_an_instance_holding_items() {
     );
 }
 
-/// An effect boundary's `write-targets`, `write-universe`, and `allow-writes` take the same
+/// An effect boundary's `forbid-writes`, `forbid-writes`, and `allow-writes` take the same
 /// entries: an attribute pattern (`Model.*`) never names the items, an items entry of the
 /// universe reports them under its text, and a write under a key heki cannot tell names the
 /// items of the class as the container.
 #[test]
 fn effect_boundaries_take_items_entries() {
     let contracts = "[[tool.heki.effect-boundaries]]\nname = \"imports-fixed\"\n\
-         scopes = [\"pkg.run.run\", \"pkg.run.hand\"]\nforbid = [\"writes-targets\"]\n\
-         write-targets = [\"Imports[*]\"]\n\n\
+         scopes = [\"pkg.run.run\", \"pkg.run.hand\"]\n\
+         forbid-writes = [\"Imports[*]\"]\n\n\
          [[tool.heki.effect-boundaries]]\nname = \"model-only\"\n\
          scopes = [\"pkg.run.through_attribute\"]\n\
-         write-universe = [\"pkg.model.Model.*\"]\nallow-writes = [\"pkg.model.Model.imports\"]\n\n\
+         forbid-writes = [\"pkg.model.Model.*\"]\nallow-writes = [\"pkg.model.Model.imports\"]\n\n\
          [[tool.heki.effect-boundaries]]\nname = \"with-items\"\n\
          scopes = [\"pkg.run.through_attribute\", \"pkg.run.clear\"]\n\
-         write-universe = [\"pkg.model.Model.*\", \"pkg.containers.Imports[*]\"]\n\
+         forbid-writes = [\"pkg.model.Model.*\", \"pkg.containers.Imports[*]\"]\n\
          allow-writes = [\"pkg.model.Model.imports\"]\n\n\
          [[tool.heki.effect-boundaries]]\nname = \"typing-fixed\"\n\
-         scopes = [\"pkg.run.computed\"]\nforbid = [\"writes-targets\"]\n\
-         write-targets = ['Imports[\"typing\"]']\n";
+         scopes = [\"pkg.run.computed\"]\n\
+         forbid-writes = ['Imports[\"typing\"]']\n";
     let p = items_project("items_boundaries", contracts);
     let diags = diagnostics(&p);
     let (r, items) = ("pkg/run.py", "pkg.containers.Imports[*]");
@@ -350,7 +350,7 @@ fn effect_boundaries_take_items_entries() {
     );
     assert_eq!(
         message_at(&diags, r, 24),
-        "`through_attribute` writes `pkg.containers.Imports[*]` (in place inside an item), which effect boundary `with-items` does not allow"
+        "`through_attribute` writes `pkg.containers.Imports[*]` (in place inside an item), which effect boundary `with-items` forbids"
     );
     assert_eq!(
         message_at(&diags, r, 48),
@@ -527,7 +527,7 @@ fn an_entry_changed_in_place_has_the_key_it_was_read_under() {
          scopes = [\"pkg.keys.either_key\", \"pkg.keys.same_key\", \"pkg.keys.other_key\", \
          \"pkg.keys.every_entry\", \"pkg.keys.adds_typing\", \"pkg.keys.adds_os\", \
          \"pkg.keys.adds_in_closure\"]\n\
-         forbid = [\"writes-targets\"]\nwrite-targets = ['Imports[\"typing\"]']\n";
+         forbid-writes = ['Imports[\"typing\"]']\n";
     let p = items_project("items_entry_keys", contracts);
     p.write("pkg/keys.py", KEYS);
     let diags = diagnostics(&p);
@@ -580,8 +580,8 @@ fn a_typed_item_changed_in_place_is_a_write_of_its_entry() {
          targets = ['pkg.containers.Imports[\"typing\"]']\n\
          allowed-writers = [\"pkg.containers.*\"]\n\n\
          [[tool.heki.effect-boundaries]]\nname = \"typing-fixed\"\n\
-         scopes = [\"pkg.typed.*\"]\nforbid = [\"writes-targets\"]\n\
-         write-targets = ['Imports[\"typing\"]']\nunresolved = \"report\"\n";
+         scopes = [\"pkg.typed.*\"]\n\
+         forbid-writes = ['Imports[\"typing\"]']\nunresolved = \"report\"\n";
     let p = items_project("items_typed", contracts);
     p.write("pkg/typed.py", TYPED);
     let diags = diagnostics(&p);
@@ -775,8 +775,8 @@ fn an_item_changed_on_an_object_of_unknown_class_cannot_be_told() {
          targets = [\"pkg.model.Model.imports\"]\nallowed-writers = [\"pkg.model.*\"]\n\
          unresolved = \"report\"\n\n\
          [[tool.heki.effect-boundaries]]\nname = \"fixed\"\n\
-         scopes = [\"pkg.unknown.change\"]\nforbid = [\"writes-targets\"]\n\
-         write-targets = [\"Imports[*]\"]\nunresolved = \"report\"\n",
+         scopes = [\"pkg.unknown.change\"]\n\
+         forbid-writes = [\"Imports[*]\"]\nunresolved = \"report\"\n",
     )
     .write("pkg/unknown.py", UNKNOWN);
     let diags = diagnostics(&p);

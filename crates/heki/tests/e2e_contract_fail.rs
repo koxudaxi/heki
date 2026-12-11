@@ -90,7 +90,7 @@ const KINDS: &[Kind] = &[
     },
     Kind {
         key: "effect-boundaries",
-        table: "name = \"o\"\nscopes = [\"app.render\"]\nforbid = [\"writes-targets\"]\nwrite-targets = [\"Model.value\"]\n",
+        table: "name = \"o\"\nscopes = [\"app.render\"]\nforbid-writes = [\"Model.value\"]\n",
         files: &[("app.py", RENDER)],
         rule: "EFF201",
     },
@@ -146,10 +146,10 @@ fn reports(stdout: &str) -> Vec<Value> {
 }
 
 #[test]
-fn a_table_fails_the_run_with_fail_true_and_not_without_it() {
+fn a_table_fails_the_run_unless_it_says_fail_false() {
     for kind in KINDS {
         let key = kind.key;
-        for (fail, expected) in [("", 0), ("fail = false\n", 0), ("fail = true\n", 1)] {
+        for (fail, expected) in [("", 1), ("fail = false\n", 0), ("fail = true\n", 1)] {
             let p = project("fail_kind", kind, fail);
             let (code, out, err) = check(&p, &["--output-format", "json"]);
             assert_eq!(code, expected, "{key} {fail:?}: {out}{err}");
@@ -213,7 +213,7 @@ fn without_severities(format: &str, out: &str) -> (Vec<Value>, Value) {
 fn fail_true_changes_only_the_severity_of_the_reports() {
     for kind in KINDS {
         for format in ["json", "sarif", "concise"] {
-            let without = project("fail_same", kind, "");
+            let without = project("fail_same", kind, "fail = false\n");
             let with = project("fail_same", kind, "fail = true\n");
             let (_, plain, _) = check(&without, &["--output-format", format]);
             let (_, failing, _) = check(&with, &["--output-format", format]);
@@ -266,7 +266,7 @@ fn a_github_annotation_of_a_failing_contract_is_an_error() {
     };
     for kind in KINDS {
         let key = kind.key;
-        let without = project("fail_github", kind, "");
+        let without = project("fail_github", kind, "fail = false\n");
         let with = project("fail_github", kind, "fail = true\n");
         let (_, plain, _) = check(&without, &["--output-format", "github"]);
         let (_, failing, _) = check(&with, &["--output-format", "github"]);
@@ -310,6 +310,7 @@ fail = true
 name = "advice"
 targets = ["Model.other"]
 allowed-writers = ["app.Store.*"]
+fail = false
 "#;
 
 const TWO_TABLES_APP: &str = r#"class Model:
@@ -429,7 +430,11 @@ fn fail_takes_a_boolean() {
 
 #[test]
 fn watch_exits_with_1_on_a_report_of_a_table_with_fail_true() {
-    for (fail, expected) in [("", Some(0)), ("fail = true\n", Some(1))] {
+    for (fail, expected) in [
+        ("fail = false\n", Some(0)),
+        ("", Some(1)),
+        ("fail = true\n", Some(1)),
+    ] {
         let p = project("fail_watch", &KINDS[0], fail);
         let out = common::heki_command()
             .args(["check", "--watch"])
@@ -442,14 +447,14 @@ fn watch_exits_with_1_on_a_report_of_a_table_with_fail_true() {
 }
 
 #[test]
-fn a_producer_with_a_module_part_gates_its_reports() {
-    for (producer, expected) in [("app:load", 1), ("other:load", 0)] {
+fn a_producer_gates_the_reports_of_what_it_names() {
+    for (producer, expected) in [("app.load", 1), ("other.load", 0)] {
         let p = Project::new("fail_producer_module");
         p.write(
             "pyproject.toml",
             &format!(
                 "[project]\nname = \"t\"\n\n[[tool.heki.readonly-returns]]\nname = \"o\"\nproducers = [\"{producer}\"]\nfail = {}\n",
-                producer == "app:load"
+                producer == "app.load"
             ),
         )
         .write("app.py", SHARED);
@@ -461,7 +466,13 @@ fn a_producer_with_a_module_part_gates_its_reports() {
 /// Two `readonly-returns` tables over `store.load`: `shallow`, and `deep` with `deep = true`;
 /// `fail` names the one with `fail = true` (`"none"`: neither).
 fn two_readonly_tables(fail: &str) -> String {
-    let line = |name: &str| if name == fail { "fail = true\n" } else { "" };
+    let line = |name: &str| {
+        if name == fail {
+            "fail = true\n"
+        } else {
+            "fail = false\n"
+        }
+    };
     format!(
         "[project]\nname = \"t\"\n\n[[tool.heki.readonly-returns]]\nname = \"shallow\"\nproducers = [\"store.load\"]\n{}\n[[tool.heki.readonly-returns]]\nname = \"deep\"\nproducers = [\"store.load\"]\ndeep = true\n{}",
         line("shallow"),
@@ -530,11 +541,11 @@ fn a_readonly_report_fails_the_run_only_for_the_tables_whose_depth_covers_the_ch
 }
 
 #[test]
-fn a_producer_in_a_submodule_is_not_one_of_a_pattern_naming_its_package() {
+fn a_producer_in_a_submodule_is_not_one_of_a_name_of_its_package() {
     let p = Project::new("fail_readonly_submodule");
     p.write(
         "pyproject.toml",
-        "[project]\nname = \"t\"\n\n[[tool.heki.readonly-returns]]\nname = \"package\"\nproducers = [\"pkg:*\"]\nfail = true\n\n[[tool.heki.readonly-returns]]\nname = \"sub\"\nproducers = [\"pkg.sub:load\"]\n",
+        "[project]\nname = \"t\"\n\n[[tool.heki.readonly-returns]]\nname = \"package\"\nproducers = [\"pkg.load_top\"]\nfail = true\n\n[[tool.heki.readonly-returns]]\nname = \"sub\"\nproducers = [\"pkg.sub.load\"]\nfail = false\n",
     )
     .write(
         "pkg/__init__.py",
@@ -560,9 +571,10 @@ fn a_producer_in_a_submodule_is_not_one_of_a_pattern_naming_its_package() {
 fn a_value_from_either_of_two_producers_fails_the_run_when_either_table_says_so() {
     const APP: &str = "def load_a() -> dict[str, int]:\n    return {}\n\n\ndef load_b() -> dict[str, int]:\n    return {}\n\n\ndef change(flag: bool) -> None:\n    if flag:\n        d = load_a()\n    else:\n        d = load_b()\n    d[\"x\"] = 1\n";
     for (fail_a, fail_b, expected) in [
-        ("", "", 0),
-        ("fail = true\n", "", 1),
-        ("", "fail = true\n", 1),
+        ("fail = false\n", "fail = false\n", 0),
+        ("fail = true\n", "fail = false\n", 1),
+        ("fail = false\n", "fail = true\n", 1),
+        ("", "fail = false\n", 1),
     ] {
         let p = Project::new("fail_readonly_either");
         p.write(

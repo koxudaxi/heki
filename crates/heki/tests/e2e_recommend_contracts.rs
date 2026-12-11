@@ -367,50 +367,50 @@ fn ownership_candidates_follow_the_census_and_the_trial() {
             (
                 s("write-owners"),
                 strings(&[
-                    "app.models:Base.*",
-                    "app.models:Cart.*",
-                    "app.models:Order.items",
-                    "app.models:Order.tags"
+                    "app.models.Base.*",
+                    "app.models.Cart.*",
+                    "app.models.Order.items",
+                    "app.models.Order.tags"
                 ]),
                 s("medium"),
                 ignore_unresolved.clone()
             ),
             (
                 s("write-owners"),
-                strings(&["app.models:Order.kind", "app.models:Order.oid"]),
+                strings(&["app.models.Order.kind", "app.models.Order.oid"]),
                 s("high"),
                 report_unresolved.clone()
             ),
             (
                 s("read-owners"),
-                strings(&["app.models:Order._cache", "app.models:Order._hits"]),
+                strings(&["app.models.Order._cache", "app.models.Order._hits"]),
                 s("medium"),
                 ignore_unresolved.clone()
             ),
             (
                 s("read-owners"),
-                strings(&["app.models:Order._level"]),
+                strings(&["app.models.Order._level"]),
                 s("high"),
                 report_unresolved.clone()
             ),
             (
                 s("read-owners"),
-                strings(&["app.models:Order._seen"]),
+                strings(&["app.models.Order._seen"]),
                 s("high"),
                 report_unresolved
             ),
         ],
         "{report:#}"
     );
-    let items = candidate(&report, "write-owners", "app.models:Order.items");
+    let items = candidate(&report, "write-owners", "app.models.Order.items");
     // Each table says what its contract keeps and how a crossing keeps it, and fails the run.
     assert_eq!(
         items["entry"],
-        json!({"name": "attributes written by app.store:Store.* and through their own receiver",
-               "targets": ["app.models:Base.*", "app.models:Cart.*", "app.models:Order.items",
-                           "app.models:Order.tags"],
-               "allowed-writers": ["app.store:Store.*"],
-               "message": "only the functions of `app.store:Store.*` and methods through their \
+        json!({"name": "attributes written by app.store.Store.* and through their own receiver",
+               "targets": ["app.models.Base.*", "app.models.Cart.*", "app.models.Order.items",
+                           "app.models.Order.tags"],
+               "allowed-writers": ["app.store.Store.*"],
+               "message": "only the functions of `app.store.Store.*` and methods through their \
                            own receiver change these attributes after their object is \
                            constructed: change them there, or ask a maintainer to change this \
                            contract",
@@ -431,7 +431,7 @@ fn ownership_candidates_follow_the_census_and_the_trial() {
                 "tags is public, and other classes of the project have it too: such a name is \
                  often one of a protocol or of an API other code uses, so the table wants a review"
             ),
-            &json!("app.models:Cart.*")
+            &json!("app.models.Cart.*")
         )
     );
     assert_eq!(
@@ -451,7 +451,7 @@ fn ownership_candidates_follow_the_census_and_the_trial() {
     // `items` below.
     assert_eq!(items["trial"]["reports"], json!({"MUT201": 0, "MUT205": 1}));
     // An access of `items` on an object of unknown class: only `Order` has the name.
-    let tags = candidate(&report, "write-owners", "app.models:Order.tags");
+    let tags = candidate(&report, "write-owners", "app.models.Order.tags");
     assert_eq!(tags["trial"]["reports"], json!({"MUT201": 0, "MUT205": 1}));
     assert_eq!(
         (
@@ -460,12 +460,12 @@ fn ownership_candidates_follow_the_census_and_the_trial() {
         ),
         (&json!("app/admin.py"), &json!(14))
     );
-    let level = candidate(&report, "read-owners", "app.models:Order._level");
+    let level = candidate(&report, "read-owners", "app.models.Order._level");
     assert_eq!(
         level["entry"],
-        json!({"name": "Order._level readers", "targets": ["app.models:Order._level"],
-               "allowed-readers": ["app.models:Order.*"],
-               "message": "only the functions of `app.models:Order.*` and methods through their \
+        json!({"name": "Order._level readers", "targets": ["app.models.Order._level"],
+               "allowed-readers": ["app.models.Order.*"],
+               "message": "only the functions of `app.models.Order.*` and methods through their \
                            own receiver read these attributes: read them there, or ask a \
                            maintainer to change this contract",
                "unresolved": "unique", "own-receiver": "allow", "fail": true})
@@ -475,9 +475,9 @@ fn ownership_candidates_follow_the_census_and_the_trial() {
         json!(["app.models.Order.level", "app.rush.Rush.speed"])
     );
     assert_eq!(
-        candidate(&report, "write-owners", "app.models:Order.oid")["entry"],
+        candidate(&report, "write-owners", "app.models.Order.oid")["entry"],
         json!({"name": "attributes written only while constructed",
-               "targets": ["app.models:Order.kind", "app.models:Order.oid"],
+               "targets": ["app.models.Order.kind", "app.models.Order.oid"],
                "message": "these attributes are set only while their object is constructed: \
                            pass the value when it is constructed, or ask a maintainer to change \
                            this contract",
@@ -485,7 +485,7 @@ fn ownership_candidates_follow_the_census_and_the_trial() {
     );
     // A table allowing no writer gathers names other code may set by design: it is not ready to
     // enable as it is, whatever its confidence. A high table of any other shape is.
-    let constructed = candidate(&report, "write-owners", "app.models:Order.oid");
+    let constructed = candidate(&report, "write-owners", "app.models.Order.oid");
     assert_eq!(
         [
             (&constructed["confidence"], &constructed["ready"]),
@@ -498,13 +498,13 @@ fn ownership_candidates_follow_the_census_and_the_trial() {
             (&json!("medium"), &json!(false)),
         ]
     );
-    let seen = &candidate(&report, "read-owners", "app.models:Order._seen")["entry"];
+    let seen = &candidate(&report, "read-owners", "app.models.Order._seen")["entry"];
     assert_eq!(
         (&seen["allowed-readers"], &seen["message"]),
         (
-            &json!(["app.models:*"]),
+            &json!(["app.models"]),
             &json!(
-                "only the functions of `app.models:*` read these attributes: read them there, \
+                "only the functions of `app.models` read these attributes: read them there, \
                  or ask a maintainer to change this contract"
             )
         )
@@ -526,7 +526,7 @@ fn ownership_candidates_follow_the_census_and_the_trial() {
     assert_eq!(
         rejected,
         [(
-            &json!("app.models:Order.notes"),
+            &json!("app.models.Order.notes"),
             &json!("contract-trial"),
             &json!("MUT201"),
             &json!("app/admin.py")
@@ -545,22 +545,22 @@ fn ownership_candidates_follow_the_census_and_the_trial() {
     let (_, out, _) = p.heki(&["recommend", "--ignore", "EFF201", "--all"]);
     let text = section(&out);
     for line in [
-        "  write-owners  app.models:Base.*, app.models:Cart.*, app.models:Order.items, ... (4 in \
+        "  write-owners  app.models.Base.*, app.models.Cart.*, app.models.Order.items, ... (4 in \
          all)  medium\n    written by 6 function(s), all in app.store (Store.add_item, \
          Store.cart_tag, Store.clear, ...), changed in place; read in 2 other module(s)\n    \
          tags is public, and other classes of the project have it too: such a name is often one \
          of a protocol or of an API other code uses, so the table wants a review\n",
         "    trial: MUT201 0, MUT205 1 (sites below), so unresolved = \"ignore\"\n",
-        "  write-owners  app.models:Order.kind, app.models:Order.oid  high\n    written only \
+        "  write-owners  app.models.Order.kind, app.models.Order.oid  high\n    written only \
          while their objects are constructed; read in 2 other module(s)\n",
-        "  read-owners  app.models:Order._cache, app.models:Order._hits  medium\n    read by 2 \
+        "  read-owners  app.models.Order._cache, app.models.Order._hits  medium\n    read by 2 \
          function(s), all in app.models (Order.hit, Order.lookup); their classes are used in 4 \
          other module(s)\n",
         "    trial: MUT203 0, MUT206 1 (sites below), so unresolved = \"ignore\"\n",
-        "  read-owners  app.models:Order._level  high\n    read by 2 function(s), outside \
-         app.models only through their own receiver (app.models.Order.level, \
+        "  read-owners  app.models.Order._level  high\n    read by 2 function(s), outside \
+         app.models.Order only through their own receiver (app.models.Order.level, \
          app.rush.Rush.speed); the class is used in 4 other module(s)\n",
-        "  Rejected: write-owners app.models:Order.notes (MUT201 1, MUT205 0): MUT201 at \
+        "  Rejected: write-owners app.models.Order.notes (MUT201 1, MUT205 0): MUT201 at \
          app/admin.py:10\n",
     ] {
         assert!(text.contains(line), "{line}\nin\n{text}");
@@ -576,12 +576,12 @@ fn ownership_candidates_follow_the_census_and_the_trial() {
     let block = report["config_toml"].as_str().unwrap();
     assert!(
         block.contains(
-            "[[tool.heki.write-owners]]\nname = \"attributes written by app.store:Store.* and \
+            "[[tool.heki.write-owners]]\nname = \"attributes written by app.store.Store.* and \
              through their own receiver\"\n\
-             targets = [\"app.models:Base.*\", \"app.models:Cart.*\", \"app.models:Order.items\", \
-             \"app.models:Order.tags\"]\n\
-             allowed-writers = [\"app.store:Store.*\"]\nmessage = \"only the functions of \
-             `app.store:Store.*` and methods through their own receiver change these attributes \
+             targets = [\"app.models.Base.*\", \"app.models.Cart.*\", \"app.models.Order.items\", \
+             \"app.models.Order.tags\"]\n\
+             allowed-writers = [\"app.store.Store.*\"]\nmessage = \"only the functions of \
+             `app.store.Store.*` and methods through their own receiver change these attributes \
              after their object is constructed: change them there, or ask a maintainer to change \
              this contract\"\nunresolved = \"ignore\"\nown-receiver = \"allow\"\nfail = true\n"
         ),
@@ -601,9 +601,9 @@ fn a_class_pattern_is_kept_only_after_its_trial() {
     let tried = |target: &str| candidate(&report, "write-owners", target)["patterns"].clone();
     // The store writes every attribute of `Cart`: the pattern trial reports no write outside
     // it, and the block reports no access of unknown class, so the pattern replaces the target.
-    let of_cart = tried("app.models:Cart.tags");
+    let of_cart = tried("app.models.Cart.tags");
     let cart = (of_cart.as_array().unwrap().iter())
-        .find(|p| p["pattern"] == "app.models:Cart.*")
+        .find(|p| p["pattern"] == "app.models.Cart.*")
         .unwrap();
     assert_eq!(
         (
@@ -613,26 +613,26 @@ fn a_class_pattern_is_kept_only_after_its_trial() {
             &cart["trial"]["reports"]
         ),
         (
-            &json!("app.models:Cart.*"),
-            &json!(["app.models:Cart.tags"]),
+            &json!("app.models.Cart.*"),
+            &json!(["app.models.Cart.tags"]),
             &json!(true),
             &json!({"MUT201": 0, "MUT205": 1})
         )
     );
     // On an object of unknown class `Base.*` names only the names `Base` has: the untyped write
     // of `tags` is no write of it, so its trial reports nothing and the pattern is kept.
-    let base = &tried("app.models:Base.x")[0];
+    let base = &tried("app.models.Base.x")[0];
     assert_eq!(
         (&base["pattern"], &base["kept"], &base["trial"]["reports"]),
         (
-            &json!("app.models:Base.*"),
+            &json!("app.models.Base.*"),
             &json!(true),
             &json!({"MUT201": 0, "MUT205": 0})
         )
     );
     // `Order` has a writer the store's block does not allow (`force`): no pattern is tried for
     // it, and the block keeps its target.
-    let block = candidate(&report, "write-owners", "app.models:Order.items");
+    let block = candidate(&report, "write-owners", "app.models.Order.items");
     let tried_patterns: Vec<&Value> = (block["patterns"].as_array().unwrap().iter())
         .map(|p| &p["pattern"])
         .collect();
@@ -640,20 +640,20 @@ fn a_class_pattern_is_kept_only_after_its_trial() {
         (&block["targets"], tried_patterns),
         (
             &json!([
-                "app.models:Base.*",
-                "app.models:Cart.*",
-                "app.models:Order.items"
+                "app.models.Base.*",
+                "app.models.Cart.*",
+                "app.models.Order.items"
             ]),
-            vec![&json!("app.models:Base.*"), &json!("app.models:Cart.*")]
+            vec![&json!("app.models.Base.*"), &json!("app.models.Cart.*")]
         )
     );
     let (_, out, _) = p.heki(&["recommend", "--ignore", "EFF201"]);
     let text = section(&out);
     for line in [
-        "    app.models:Cart.* names every attribute of the class and its subclasses, also those \
-         added later, in place of app.models:Cart.tags\n",
-        "    app.models:Base.* names every attribute of the class and its subclasses, also those \
-         added later, in place of app.models:Base.x\n",
+        "    app.models.Cart.* names every attribute of the class and its subclasses, also those \
+         added later, in place of app.models.Cart.tags\n",
+        "    app.models.Base.* names every attribute of the class and its subclasses, also those \
+         added later, in place of app.models.Base.x\n",
     ] {
         assert!(text.contains(line), "{line}\nin\n{text}");
     }
@@ -684,6 +684,58 @@ fn a_class_pattern_is_kept_only_after_its_trial() {
     assert_eq!(contract_reports(&p), [("app/later.py".to_owned(), 5)]);
 }
 
+/// The store writes `Cart.tags`, and `Cart` has another name, `note`, which a function writes on
+/// an object of unknown class: no class outside `Cart` has the name, so the block of `tags`
+/// (`unresolved = "unique"`) counts that write against `Cart.*`. The pattern is refused, and the
+/// block lists its target.
+#[test]
+fn a_class_pattern_whose_trial_reports_an_access_of_unknown_class_is_refused() {
+    let p = Project::new("recommend_contract_pattern_refused");
+    p.write("pyproject.toml", "[project]\nname = \"t\"\n")
+        .write("app/__init__.py", "")
+        .write(
+            "app/models.py",
+            "from dataclasses import dataclass, field\n\n\n@dataclass\nclass Cart:\n    \
+             tags: list[str] = field(default_factory=list)\n    note: str = \"\"\n",
+        )
+        .write(
+            "app/store.py",
+            "from app.models import Cart\n\n\nclass Store:\n    \
+             def cart_tag(self, cart: Cart, tag: str) -> None:\n        cart.tags.append(tag)\n",
+        )
+        .write(
+            "app/views.py",
+            "from app.models import Cart\n\n\ndef show(cart: Cart) -> str:\n    \
+             return f\"{cart.tags} {cart.note}\"\n",
+        )
+        .write(
+            "app/api.py",
+            "from app.models import Cart\n\n\ndef summary(cart: Cart) -> list[object]:\n    \
+             return [cart.tags, cart.note]\n\n\ndef renote(o) -> None:\n    o.note = \"x\"\n",
+        );
+    let report = recommend_json(&p, &["--ignore", "EFF201"]);
+    let block = candidate(&report, "write-owners", "app.models.Cart.tags");
+    let pattern = &block["patterns"][0];
+    assert_eq!(
+        (
+            &block["targets"],
+            &pattern["pattern"],
+            &pattern["kept"],
+            &pattern["trial"]["reports"]
+        ),
+        (
+            &json!(["app.models.Cart.tags"]),
+            &json!("app.models.Cart.*"),
+            &json!(false),
+            &json!({"MUT201": 0, "MUT205": 1})
+        )
+    );
+    let (_, out, _) = p.heki(&["recommend", "--ignore", "EFF201"]);
+    let line = "    app.models.Cart.* was tried in place of app.models.Cart.tags (MUT201 0, MUT205 \
+                1): MUT205 at app/api.py:9, so the block lists the targets\n";
+    assert!(section(&out).contains(line), "{line}\nin\n{out}");
+}
+
 #[test]
 fn a_class_pattern_leaves_an_effect_boundary_its_scopes() {
     let p = patterns("recommend_contract_pattern_and_boundary");
@@ -698,9 +750,9 @@ fn a_class_pattern_leaves_an_effect_boundary_its_scopes() {
     );
     let report = recommend_json(&p, &["--all"]);
     let scopes = scopes_of(&report, "lib");
-    assert_eq!(scopes, ["lib:*", "lib.*:*"], "{report:#}");
+    assert_eq!(scopes, ["lib.*"], "{report:#}");
     let block = report["config_toml"].as_str().unwrap();
-    assert!(block.contains("app.models:Cart.*"), "{block}");
+    assert!(block.contains("app.models.Cart.*"), "{block}");
     p.write(
         "pyproject.toml",
         &applied("[project]\nname = \"t\"\n", block),
@@ -749,7 +801,7 @@ fn a_private_pattern_leaves_dunder_names_out() {
     let report = recommend_json(&p, &["--ignore", "EFF201"]);
     // The private names are an `_` and a character other than `_` first: `__len__` is no name
     // the pattern names, so the read in `size` is no report of its trial.
-    let feed = candidate(&report, "read-owners", "app.feed:Feed._items");
+    let feed = candidate(&report, "read-owners", "app.feed.Feed._items");
     assert_eq!(
         (
             &feed["targets"],
@@ -758,7 +810,7 @@ fn a_private_pattern_leaves_dunder_names_out() {
             &feed["patterns"][0]["trial"]["reports"]
         ),
         (
-            &json!(["app.feed:Feed._[!_]*"]),
+            &json!(["app.feed.Feed._[!_]*"]),
             &json!("high"),
             &json!(true),
             &json!({"MUT203": 0, "MUT206": 0})
@@ -812,14 +864,14 @@ fn a_class_that_may_have_any_member_gets_a_pattern() {
             "def other(obj) -> object:\n    return obj._cookies\n",
         );
     let report = recommend_json(&p, &["--ignore", "EFF201"]);
-    let live = candidate(&report, "read-owners", "app.live:Live._token");
+    let live = candidate(&report, "read-owners", "app.live.Live._token");
     assert_eq!(
         (
             &live["targets"],
             &live["ready"],
             &live["patterns"][0]["kept"]
         ),
-        (&json!(["app.live:Live._[!_]*"]), &json!(true), &json!(true)),
+        (&json!(["app.live.Live._[!_]*"]), &json!(true), &json!(true)),
         "{report:#}"
     );
     // With the table, the read of `_cookies` on an object of unknown class is no report: the
@@ -897,21 +949,21 @@ fn a_private_name_other_classes_have_leaves_its_table_ready() {
         blocks,
         [
             (
-                json!(["app.cart:Cart._[!_]*"]),
+                json!(["app.cart.Cart._[!_]*"]),
                 json!("high"),
                 json!(true),
                 json!("unique"),
                 json!(["_total"])
             ),
             (
-                json!(["app.meter:Meter._[!_]*"]),
+                json!(["app.meter.Meter._[!_]*"]),
                 json!("high"),
                 json!(true),
                 json!("unique"),
                 json!([])
             ),
             (
-                json!(["app.order:Order._[!_]*"]),
+                json!(["app.order.Order._[!_]*"]),
                 json!("high"),
                 json!(true),
                 json!("unique"),
@@ -921,7 +973,7 @@ fn a_private_name_other_classes_have_leaves_its_table_ready() {
         "{report:#}"
     );
     let (_, out, _) = p.heki(&["recommend", "--ignore", "EFF201"]);
-    let line = "  read-owners  app.order:Order._[!_]*  high\n    read by 1 function(s), all in \
+    let line = "  read-owners  app.order.Order._[!_]*  high\n    read by 1 function(s), all in \
                 app.order (Order.due); the class is used in 2 other module(s)\n    other classes \
                 of the project have _total too: an access of it on an object of unknown class is \
                 reported only where a caller passes an instance of the targets' classes\n";
@@ -1015,7 +1067,7 @@ fn targets_whose_names_no_other_class_has_together_keep_their_table_medium() {
             blocks[0]["caveats"][0]
         ]),
         json!([
-            ["app.caches:Bar._[!_]*", "app.caches:Foo._[!_]*"],
+            ["app.caches.Bar._[!_]*", "app.caches.Foo._[!_]*"],
             "medium",
             false,
             "ignore",
@@ -1061,9 +1113,9 @@ fn blocks_past_the_first_three_of_a_kind_are_counted() {
     assert_eq!(
         reads,
         [
-            strings(&["app.models:Order._cache", "app.models:Order._hits"]),
-            strings(&["app.models:Order._level"]),
-            strings(&["app.models:Order._seen"]),
+            strings(&["app.models.Order._cache", "app.models.Order._hits"]),
+            strings(&["app.models.Order._level"]),
+            strings(&["app.models.Order._seen"]),
         ]
     );
     assert_eq!(
@@ -1105,7 +1157,7 @@ fn a_class_of_a_test_module_gets_no_candidate_and_the_same_class_elsewhere_does(
         .write("app/use_b.py", &reader("app.probe", "b"));
     let report = recommend_json(&p, &["--all"]);
     let targets = targets(&report);
-    assert!(targets.contains(&s("app.probe:Probe.log")), "{targets:?}");
+    assert!(targets.contains(&s("app.probe.Probe.log")), "{targets:?}");
     assert!(
         !targets.iter().any(|t| t.starts_with("tests.")),
         "{targets:?}"
@@ -1192,7 +1244,9 @@ fn scopes_of(report: &Value, prefix: &str) -> Vec<String> {
     (block["entry"]["scopes"].as_array().unwrap().iter())
         .map(|v| v.as_str().unwrap().to_owned())
         .filter(|scope| {
-            scope.starts_with(&format!("{prefix}:")) || scope.starts_with(&format!("{prefix}."))
+            scope == prefix
+                || scope.starts_with(&format!("{prefix}:"))
+                || scope.starts_with(&format!("{prefix}."))
         })
         .collect()
 }
@@ -1218,8 +1272,7 @@ fn effect_boundaries_cover_modules_and_packages_reaching_no_blocking_call() {
     assert_eq!(
         block["entry"],
         json!({"name": "scopes without blocking calls",
-               "scopes": ["app.domain:*", "app.domain.*:*", "app.payments:*", "app.pricing:*",
-                          "lib:*", "lib.*:*"],
+               "scopes": ["app.domain.*", "app.payments", "app.pricing", "lib.*"],
                "forbid": ["blocking"], "message": common::RECOMMEND_BLOCKING_MESSAGE,
                "fail": true})
     );
@@ -1287,7 +1340,7 @@ fn a_package_holding_a_test_module_names_its_other_modules_one_by_one() {
     // A wildcard would cover the test module, and its blocking call would reject the boundary.
     assert_eq!(
         scopes_of(&report, "app.domain"),
-        ["app.domain:*", "app.domain.rules:*"]
+        ["app.domain", "app.domain.rules"]
     );
     let modules = &candidate(&report, "effect-boundaries", "app.domain")["evidence"]["modules"];
     assert!(
@@ -1301,7 +1354,26 @@ fn a_package_holding_a_test_module_names_its_other_modules_one_by_one() {
                 .contains(&json!("app.domain.test_rules")),
         "{modules:#}"
     );
-    assert_eq!(scopes_of(&report, "lib"), ["lib:*", "lib.*:*"]);
+    assert_eq!(scopes_of(&report, "lib"), ["lib.*"]);
+    assert_eq!(report["rejected_contracts"], json!([]), "{report:#}");
+}
+
+/// A module whose body blocks as it is imported keeps its functions inside a wall against
+/// blocking calls: the wall is the package, and its `exclude` leaves that body out.
+#[test]
+fn a_module_body_that_blocks_leaves_the_wall_by_its_functions() {
+    let p = layers("recommend_contract_boundary_blocking_body");
+    p.write(
+        "lib/a.py",
+        "import time\n\ntime.sleep(1)\n\n\ndef one() -> int:\n    return 1\n\n\n\
+         def two() -> int:\n    return 2\n",
+    );
+    let report = recommend_json(&p, &[]);
+    assert_eq!(
+        candidate(&report, "effect-boundaries", "lib")["entry"]["scopes"],
+        json!(["app.domain.*", "app.payments", "app.pricing",
+               {"modules": ["lib.*"], "exclude": ["lib.a.<module>"]}])
+    );
     assert_eq!(report["rejected_contracts"], json!([]), "{report:#}");
 }
 
@@ -1324,9 +1396,9 @@ fn only_a_test_file_is_test_code_not_a_module_defining_a_test_function() {
     let report = recommend_json(&p, &[]);
     assert_eq!(
         scopes_of(&report, "app.domain"),
-        ["app.domain:*", "app.domain.rules:*"]
+        ["app.domain", "app.domain.rules"]
     );
-    assert_eq!(scopes_of(&report, "lib"), ["lib:*", "lib.*:*"]);
+    assert_eq!(scopes_of(&report, "lib"), ["lib.*"]);
 }
 
 #[test]
@@ -1381,101 +1453,13 @@ fn a_file_heki_cannot_parse_makes_every_candidate_medium() {
         "{report:#}"
     );
     assert!(
-        (candidate(&report, "write-owners", "app.models:Order.items")["caveats"].as_array())
+        (candidate(&report, "write-owners", "app.models.Order.items")["caveats"].as_array())
             .unwrap()
             .contains(&json!(
                 "1 Python file(s) heki could not read or parse: their accesses are not seen"
             )),
         "{report:#}"
     );
-}
-
-#[test]
-fn a_candidate_hiding_a_report_of_a_configured_contract_is_rejected() {
-    // The write of the key is on a `Store`, or on a `Child` the target on `Store` covers.
-    for class in ["Store", "Child"] {
-        let p = Project::new(&format!("recommend_contract_hides_unlisted_key_{class}"));
-        p.write(
-            "pyproject.toml",
-            "[project]\nname = \"t\"\n\n[[tool.heki.write-owners]]\nname = \"a owners\"\n\
-             targets = [\"app.models:Store.a\"]\nallowed-writers = [\"app.models:*\"]\n\
-             unlisted-dict-keys = \"report\"\n",
-        )
-        .write("app/__init__.py", "")
-        .write(
-            "app/models.py",
-            "class Store:\n    def __init__(self) -> None:\n        self.a = 0\n        self.b = 0\n\n\n\
-             class Child(Store):\n    pass\n",
-        )
-        .write(
-            "app/store.py",
-            &format!(
-                "from app.models import Child, Store\n\n\ndef bump(s: Store) -> None:\n    \
-                 s.b = s.b + 1\n\n\ndef reset(s: {class}) -> None:\n    s.__dict__[\"b\"] = 0\n"
-            ),
-        )
-        .write(
-            "app/views.py",
-            "from app.models import Store\n\n\ndef show(s: Store) -> int:\n    return s.b\n",
-        )
-        .write(
-            "app/api.py",
-            "from app.models import Store\n\n\ndef dump(s: Store) -> int:\n    return s.b + 1\n",
-        );
-        let reported_now = |p: &Project| -> Vec<(String, u64)> {
-            checked(p, &["--select", "MUT201"])
-                .iter()
-                .map(|d| {
-                    (
-                        d["path"].as_str().unwrap().to_owned(),
-                        d["line"].as_u64().unwrap(),
-                    )
-                })
-                .collect()
-        };
-        assert_eq!(
-            reported_now(&p),
-            [("app/store.py".to_owned(), 9)],
-            "{class}"
-        );
-        // Naming `Store.b` would list the key for `a owners` too, and allow its writer module.
-        let report = recommend_json(&p, &[]);
-        let rejected = &report["rejected_contracts"];
-        assert_eq!(rejected.as_array().unwrap().len(), 1, "{report:#}");
-        assert_eq!(
-            (
-                &rejected[0]["target"],
-                &rejected[0]["run"],
-                &rejected[0]["trial"]["reports"]
-            ),
-            (
-                &json!("app.models:Store.b"),
-                &json!("contract-trial"),
-                &json!({"MUT201": 1, "MUT205": 0})
-            ),
-            "{class}"
-        );
-        assert!(
-            kept(&report)
-                .iter()
-                .all(|(kind, _, _, _)| kind != "write-owners"),
-            "{report:#}"
-        );
-        // With the block, the write is still reported.
-        let block = report["config_toml"].as_str().unwrap();
-        let existing = std::fs::read_to_string(p.dir.join("pyproject.toml")).unwrap();
-        p.write("pyproject.toml", &applied(&existing, block));
-        assert_eq!(
-            reported_now(&p),
-            [("app/store.py".to_owned(), 9)],
-            "{class}"
-        );
-    }
-}
-
-/// `existing` with `block` added as a user would: the block's tables after the file's own.
-fn applied(existing: &str, block: &str) -> String {
-    format!("{existing}\n{block}")
 }
 
 #[test]
@@ -1599,7 +1583,7 @@ fn files_the_paths_leave_out_make_every_candidate_medium() {
     let (_, out, _) = q.heki(&["recommend", "app", "--ignore", "EFF201"]);
     assert!(
         section(&out).contains(
-            "  write-owners  app.models:Order.kind, app.models:Order.oid  medium\n    written \
+            "  write-owners  app.models.Order.kind, app.models.Order.oid  medium\n    written \
              only while their objects are constructed; read in 2 other module(s)\n    trial: \
              MUT201 0, MUT205 0 (unresolved = \"ignore\", as for every medium candidate)\n"
         ),
@@ -1656,12 +1640,12 @@ fn what_the_configuration_declares_or_ignores_is_not_proposed() {
         "pyproject.toml",
         "[project]\nname = \"t\"\n\n\
          [[tool.heki.write-owners]]\nname = \"Order.oid writers\"\ntargets = [\"Store.nothing\"]\n\n\
-         [[tool.heki.write-owners]]\nname = \"app.models:Order.oid writers\"\ntargets = [\"Store.none\"]\n\n\
+         [[tool.heki.write-owners]]\nname = \"app.models.Order.oid writers\"\ntargets = [\"Store.none\"]\n\n\
          [[tool.heki.write-owners]]\nname = \"items\"\ntargets = [\"Order.items\"]\nallowed-writers = [\"app.store.*\"]\n\n\
-         [[tool.heki.write-owners]]\nname = \"kind\"\ntargets = [\"app.models:Order.kind\"]\n\n\
-         [[tool.heki.read-owners]]\nname = \"cache\"\ntargets = [\"app.models:Order._cache\"]\nallowed-readers = [\"app.models:*\"]\n\n\
-         [[tool.heki.effect-boundaries]]\nname = \"pricing\"\nscopes = [\"app.pricing:*\"]\nforbid = [\"blocking\"]\n\n\
-         [[tool.heki.effect-boundaries]]\nname = \"domain sleeps\"\nscopes = [\"app.domain:*\"]\nforbid = [\"sleep\"]\n",
+         [[tool.heki.write-owners]]\nname = \"kind\"\ntargets = [\"app.models.Order.kind\"]\n\n\
+         [[tool.heki.read-owners]]\nname = \"cache\"\ntargets = [\"app.models.Order._cache\"]\nallowed-readers = [\"app.models\"]\n\n\
+         [[tool.heki.effect-boundaries]]\nname = \"pricing\"\nscopes = [\"app.pricing\"]\nforbid = [\"blocking\"]\n\n\
+         [[tool.heki.effect-boundaries]]\nname = \"domain sleeps\"\nscopes = [\"app.domain\"]\nforbid = [\"sleep\"]\n",
     );
     let report = recommend_json(&p, &["--all"]);
     let targets = targets(&report);
@@ -1669,9 +1653,9 @@ fn what_the_configuration_declares_or_ignores_is_not_proposed() {
     // under a boundary forbidding every blocking effect. A boundary forbidding `sleep` only
     // leaves `app.domain` to propose.
     for target in [
-        "app.models:Order.items",
-        "app.models:Order.kind",
-        "app.models:Order._cache",
+        "app.models.Order.items",
+        "app.models.Order.kind",
+        "app.models.Order._cache",
         "app.pricing",
     ] {
         assert!(!targets.contains(&s(target)), "{target}: {targets:?}");
@@ -1679,8 +1663,8 @@ fn what_the_configuration_declares_or_ignores_is_not_proposed() {
     assert!(targets.contains(&s("app.domain")), "{targets:?}");
     // The names the configuration has for a block of one target: the full form, then a number.
     assert_eq!(
-        candidate(&report, "write-owners", "app.models:Order.oid")["entry"]["name"],
-        json!("app.models:Order.oid writers (2)")
+        candidate(&report, "write-owners", "app.models.Order.oid")["entry"]["name"],
+        json!("app.models.Order.oid writers (2)")
     );
     // A kind whose rule the configuration ignores.
     let ignoring = recommend_json(&p, &["--ignore", "MUT203,EFF201", "--all"]);
@@ -1731,11 +1715,11 @@ fn a_rule_of_unresolved_accesses_the_configuration_ignores_stays_off() {
     };
     // A high `write-owners` candidate sets `unresolved = "ignore"`; `read-owners` still reports.
     assert_eq!(
-        unresolved("write-owners", "app.models:Order.kind"),
+        unresolved("write-owners", "app.models.Order.kind"),
         (json!("high"), json!("ignore"))
     );
     assert_eq!(
-        unresolved("read-owners", "app.models:Order._level"),
+        unresolved("read-owners", "app.models.Order._level"),
         (json!("high"), json!("unique"))
     );
     let selected = &report["config"]["lint"]["extend-select"];
@@ -1748,7 +1732,7 @@ fn a_rule_of_unresolved_accesses_the_configuration_ignores_stays_off() {
     let (_, out, _) = p.heki(&["recommend"]);
     assert!(
         section(&out).contains(
-            "  write-owners  app.models:Order.kind, app.models:Order.oid  high\n    written only \
+            "  write-owners  app.models.Order.kind, app.models.Order.oid  high\n    written only \
              while their objects are constructed; read in 2 other module(s)\n    trial: MUT201 0, \
              MUT205 0 (unresolved = \"ignore\": the configuration ignores MUT205)\n"
         ),
@@ -1778,7 +1762,7 @@ fn past_the_cap_candidates_are_not_tried() {
     assert_eq!(kept(&report), []);
     assert_eq!(
         report["rejected_contracts"][0]["target"],
-        json!("app.models:Order.notes")
+        json!("app.models.Order.notes")
     );
     let (_, out, _) = p.heki(&["recommend", "--ignore", "EFF201,MUT203"]);
     assert!(
@@ -1814,7 +1798,7 @@ fn reports_an_inline_suppression_drops_are_counted_apart() {
         ),
     );
     let report = recommend_json(&p, &["--ignore", "EFF201"]);
-    let notes = candidate(&report, "write-owners", "app.models:Order.notes");
+    let notes = candidate(&report, "write-owners", "app.models.Order.notes");
     assert_eq!(
         (&notes["trial"]["reports"], &notes["trial"]["suppressed"]),
         (&json!({"MUT201": 0, "MUT205": 1}), &json!(1))
@@ -1839,7 +1823,7 @@ fn reports_an_inline_suppression_drops_are_counted_apart() {
             .replace("def refill(o) -> None:\n    o.items = []\n", ""),
     );
     let report = recommend_json(&p, &["--ignore", "EFF201"]);
-    let notes = candidate(&report, "write-owners", "app.models:Order.notes");
+    let notes = candidate(&report, "write-owners", "app.models.Order.notes");
     assert_eq!(
         (
             &notes["trial"]["reports"],
@@ -1931,7 +1915,7 @@ fn a_block_setting_src_names_its_contracts_as_under_it() {
     assert_eq!(kept(&report), expected);
     assert_eq!(
         report["config"]["effect-boundaries"][0]["scopes"],
-        json!(["pricing:*"])
+        json!(["pricing"])
     );
     assert_eq!(
         report["runs"],
@@ -1945,66 +1929,6 @@ fn a_block_setting_src_names_its_contracts_as_under_it() {
         "[project]\nname = \"t\"\n\n[tool.heki]\nsrc = [\"backend\"]\n",
     );
     assert_eq!(kept(&recommend_json(&p, &[])), expected);
-}
-
-#[test]
-fn a_block_setting_src_keeps_the_reports_of_configured_contracts_as_under_it() {
-    // `from app.models import Store` names `backend/app/models.py` once `backend` is a source
-    // root: only then does the configured contract tie the write of the `__dict__` key to `Store`.
-    let p = Project::new("recommend_contract_src_hides");
-    p.write(
-        "pyproject.toml",
-        "[project]\nname = \"t\"\n\n[[tool.heki.write-owners]]\nname = \"a owners\"\n\
-         targets = [\"Store.a\"]\nallowed-writers = [\"Store.*\"]\n\
-         unlisted-dict-keys = \"report\"\n",
-    )
-    .write("backend/app/__init__.py", "")
-    .write(
-        "backend/app/models.py",
-        "class Store:\n    def __init__(self) -> None:\n        self.a = 0\n        self.b = 0\n",
-    )
-    .write(
-        "backend/app/store.py",
-        "from app.models import Store\n\n\ndef bump(s: Store) -> None:\n    s.b = s.b + 1\n\n\n\
-         def reset(s: Store) -> None:\n    s.__dict__[\"b\"] = 0\n",
-    )
-    .write(
-        "backend/app/views.py",
-        "from app.models import Store\n\n\ndef show(s: Store) -> int:\n    return s.b\n",
-    )
-    .write(
-        "backend/app/api.py",
-        "from app.models import Store\n\n\ndef dump(s: Store) -> int:\n    return s.b + 1\n",
-    );
-    let reported = |p: &Project| checked(p, &["--select", "MUT201"]).len();
-    assert_eq!(reported(&p), 0);
-    // Naming `Store.b` would list the key for `a owners` too, which reports its write under the
-    // source root.
-    let report = recommend_json(&p, &[]);
-    assert_eq!(report["config"]["src"], json!(["backend"]));
-    let rejected = &report["rejected_contracts"];
-    assert_eq!(
-        (
-            &rejected[0]["target"],
-            &rejected[0]["run"],
-            &rejected[0]["trial"]["reports"]
-        ),
-        (
-            &json!("app.models:Store.b"),
-            &json!("contract-trial"),
-            &json!({"MUT201": 1, "MUT205": 0})
-        ),
-        "{report:#}"
-    );
-    let existing = std::fs::read_to_string(p.dir.join("pyproject.toml")).unwrap();
-    p.write(
-        "pyproject.toml",
-        &existing.replace(
-            "[[tool.heki.write-owners]]",
-            "[tool.heki]\nsrc = [\"backend\"]\n\n[[tool.heki.write-owners]]",
-        ),
-    );
-    assert_eq!(reported(&p), 1);
 }
 
 #[test]
@@ -2037,7 +1961,7 @@ fn test_code_never_defines_an_owner() {
     // by it: neither has an owner. `done` has one.
     let targets = targets(&report);
     assert!(
-        targets.contains(&s("app.job:Job.done"))
+        targets.contains(&s("app.job.Job.done"))
             && !targets
                 .iter()
                 .any(|t| t.ends_with(".state") || t.ends_with(".log")),
@@ -2094,7 +2018,7 @@ fn a_private_helpers_write_is_counted_where_its_callers_call_it() {
     );
     let report = recommend_json(&p, &[]);
     assert!(
-        !targets(&report).contains(&s("app.models:Resolver.refs")),
+        !targets(&report).contains(&s("app.models.Resolver.refs")),
         "{report:#}"
     );
     assert_eq!(report["rejected_contracts"], json!([]), "{report:#}");
@@ -2106,7 +2030,7 @@ fn a_private_helpers_write_is_counted_where_its_callers_call_it() {
          resolver.register(\"x\")\n",
     );
     let report = recommend_json(&p, &[]);
-    let refs = candidate(&report, "write-owners", "app.models:Resolver.refs");
+    let refs = candidate(&report, "write-owners", "app.models.Resolver.refs");
     assert_eq!(
         (
             &refs["entry"]["allowed-writers"],
@@ -2115,7 +2039,7 @@ fn a_private_helpers_write_is_counted_where_its_callers_call_it() {
             &refs["evidence"]["functions"]["items"],
         ),
         (
-            &json!(["app.parser:Parser.*"]),
+            &json!(["app.parser.Parser.*"]),
             &json!("allow"),
             &json!({"MUT201": 0, "MUT205": 0}),
             &json!(["app.models.Resolver.register", "app.parser.Parser.reset"]),
@@ -2142,7 +2066,7 @@ fn a_private_helpers_write_is_counted_where_its_callers_call_it() {
          return len(resolver.refs)\n",
     );
     let report = recommend_json(&p, &[]);
-    let refs = candidate(&report, "write-owners", "app.models:Resolver.refs");
+    let refs = candidate(&report, "write-owners", "app.models.Resolver.refs");
     assert_eq!(
         (
             &refs["entry"]["allowed-writers"],
@@ -2150,7 +2074,7 @@ fn a_private_helpers_write_is_counted_where_its_callers_call_it() {
             &refs["evidence"]["functions"]["items"],
         ),
         (
-            &json!(["app.parser:Parser.*"]),
+            &json!(["app.parser.Parser.*"]),
             &json!({"MUT201": 0, "MUT205": 0}),
             &json!(["app.parser.Parser.feed", "app.parser.Parser.reset"]),
         ),
@@ -2177,7 +2101,7 @@ fn a_private_helpers_write_is_counted_where_its_callers_call_it() {
          resolver._forget()\n    resolver._register(\"x\")\n",
     );
     let report = recommend_json(&p, &[]);
-    let refs = candidate(&report, "write-owners", "app.models:Resolver.refs");
+    let refs = candidate(&report, "write-owners", "app.models.Resolver.refs");
     assert_eq!(
         (
             &refs["entry"]["allowed-writers"],
@@ -2187,13 +2111,13 @@ fn a_private_helpers_write_is_counted_where_its_callers_call_it() {
             &refs["patterns"][0]["kept"],
         ),
         (
-            &json!(["app.models:Resolver.*"]),
+            &json!(["app.models.Resolver.*"]),
             &json!({"MUT201": 0, "MUT205": 0}),
             &json!([
                 "app.models.Resolver._forget",
                 "app.models.Resolver._register"
             ]),
-            &json!("app.models:Resolver.*"),
+            &json!("app.models.Resolver.*"),
             &json!(true),
         ),
         "{report:#}"
@@ -2241,14 +2165,14 @@ fn a_subclass_writing_through_its_own_receiver_is_of_the_class_family() {
     let report = recommend_json(&p, &[]);
     // The subclasses change their own lists through `self`, in modules of their own: the entries
     // allow that, and the subclasses' readers are the attributes' audience too.
-    let items = candidate(&report, "write-owners", "app.base:Base.items");
+    let items = candidate(&report, "write-owners", "app.base.Base.items");
     assert_eq!(
         (&items["entry"], &items["confidence"]),
         (
-            &json!({"name": "attributes written by app.base:Base.* and through their own receiver",
-                    "targets": ["app.base:Base.items", "app.base:Base.tags"],
-                    "allowed-writers": ["app.base:Base.*"],
-                    "message": "only the functions of `app.base:Base.*` and methods through \
+            &json!({"name": "attributes written by app.base.Base.* and through their own receiver",
+                    "targets": ["app.base.Base.items", "app.base.Base.tags"],
+                    "allowed-writers": ["app.base.Base.*"],
+                    "message": "only the functions of `app.base.Base.*` and methods through \
                                 their own receiver change these attributes after their object \
                                 is constructed: change them there, or ask a maintainer to change \
                                 this contract",
@@ -2264,8 +2188,8 @@ fn a_subclass_writing_through_its_own_receiver_is_of_the_class_family() {
     assert_eq!(items["patterns"], json!([]));
     // Only the subclasses' own methods change `marks`.
     assert_eq!(
-        candidate(&report, "write-owners", "app.base:Base.marks")["entry"],
-        json!({"name": "Base.marks writers", "targets": ["app.base:Base.marks"],
+        candidate(&report, "write-owners", "app.base.Base.marks")["entry"],
+        json!({"name": "Base.marks writers", "targets": ["app.base.Base.marks"],
                "message": "only methods through their own receiver change these attributes \
                            after their object is constructed: change them there, or ask a \
                            maintainer to change this contract",
@@ -2274,7 +2198,7 @@ fn a_subclass_writing_through_its_own_receiver_is_of_the_class_family() {
     // Every private attribute of `Base` is read only by its methods: one pattern names them. It
     // also names those of the subclasses and those added later, which their own methods read
     // through `self`: the table allows that.
-    let private = candidate(&report, "read-owners", "app.base:Base._a");
+    let private = candidate(&report, "read-owners", "app.base.Base._a");
     assert_eq!(
         (
             &private["targets"],
@@ -2282,24 +2206,24 @@ fn a_subclass_writing_through_its_own_receiver_is_of_the_class_family() {
             &private["entry"]["own-receiver"]
         ),
         (
-            &json!(["app.base:Base._[!_]*"]),
-            &json!(["app.base:Base.*"]),
+            &json!(["app.base.Base._[!_]*"]),
+            &json!(["app.base.Base.*"]),
             &json!("allow")
         )
     );
     let (_, out, _) = p.heki(&["recommend"]);
     let text = section(&out);
     for line in [
-        "  write-owners  app.base:Base.items, app.base:Base.tags  high\n    written by 2 \
-         function(s), outside app.base only through their own receiver (app.base.Base.add, \
+        "  write-owners  app.base.Base.items, app.base.Base.tags  high\n    written by 2 \
+         function(s), outside app.base.Base only through their own receiver (app.base.Base.add, \
          app.sub.Sub.add_twice), changed in place; read in 2 other module(s)\n",
-        "  write-owners  app.base:Base.marks  high\n    written by 2 function(s), only through \
+        "  write-owners  app.base.Base.marks  high\n    written by 2 function(s), only through \
          their own receiver (app.other.Other.mark, app.sub.Sub.add_twice), changed in place; \
          read in 2 other module(s)\n",
-        "  read-owners  app.base:Base._[!_]*  high\n    read by 2 function(s), all in app.base \
+        "  read-owners  app.base.Base._[!_]*  high\n    read by 2 function(s), all in app.base \
          (Base.a, Base.b); their classes are used in 2 other module(s)\n",
-        "    app.base:Base._[!_]* names every private attribute of the class and its subclasses, \
-         also those added later, in place of app.base:Base._a, app.base:Base._b\n",
+        "    app.base.Base._[!_]* names every private attribute of the class and its subclasses, \
+         also those added later, in place of app.base.Base._a, app.base.Base._b\n",
     ] {
         assert!(text.contains(line), "{line}\nin\n{text}");
     }
@@ -2388,75 +2312,12 @@ fn a_table_whose_targets_a_class_pattern_of_another_names_is_left_out() {
     assert_eq!(
         tables,
         [(
-            &json!(["app.req:Request._[!_]*"]),
-            &json!(["app.req:Request.*"]),
+            &json!(["app.req.Request._[!_]*"]),
+            &json!(["app.req.Request.*"]),
             &json!("allow")
         )],
         "{report:#}"
     );
-}
-
-#[test]
-fn a_class_pattern_hiding_a_report_of_a_configured_contract_is_refused() {
-    let p = Project::new("recommend_contract_pattern_hides");
-    p.write(
-        "pyproject.toml",
-        "[project]\nname = \"t\"\n\n[[tool.heki.write-owners]]\nname = \"a owners\"\n\
-         targets = [\"app.models:Store.a\"]\nallowed-writers = [\"app.models:*\"]\n\
-         unlisted-dict-keys = \"report\"\n",
-    )
-    .write("app/__init__.py", "")
-    .write(
-        "app/models.py",
-        "class Store:\n    def __init__(self) -> None:\n        self.a = 0\n        self.b = 0\n        \
-         self.c = 0\n",
-    )
-    .write(
-        "app/store.py",
-        "from app.models import Store\n\n\ndef bump(s: Store) -> None:\n    s.b = s.b + 1\n\n\n\
-         def reset(s: Store) -> None:\n    s.__dict__[\"c\"] = 0\n",
-    )
-    .write(
-        "app/views.py",
-        "from app.models import Store\n\n\ndef show(s: Store) -> int:\n    return s.b\n",
-    )
-    .write(
-        "app/api.py",
-        "from app.models import Store\n\n\ndef dump(s: Store) -> int:\n    return s.b + 1\n",
-    );
-    let reported_now = |p: &Project| -> Vec<(String, u64)> {
-        (checked(p, &["--select", "MUT201"]).iter())
-            .map(|d| {
-                (
-                    d["path"].as_str().unwrap().to_owned(),
-                    d["line"].as_u64().unwrap(),
-                )
-            })
-            .collect()
-    };
-    assert_eq!(reported_now(&p), [("app/store.py".to_owned(), 9)]);
-    // `Store.b` lists no key `c`, but `Store.*` names it, which would stop `a owners` from
-    // reporting the write of the key.
-    let report = recommend_json(&p, &[]);
-    let b = candidate(&report, "write-owners", "app.models:Store.b");
-    assert_eq!(b["targets"], json!(["app.models:Store.b"]));
-    let pattern = &b["patterns"][0];
-    assert_eq!(
-        (
-            &pattern["pattern"],
-            &pattern["kept"],
-            &pattern["trial"]["reports"]
-        ),
-        (
-            &json!("app.models:Store.*"),
-            &json!(false),
-            &json!({"MUT201": 1, "MUT205": 0})
-        )
-    );
-    let block = report["config_toml"].as_str().unwrap();
-    let existing = std::fs::read_to_string(p.dir.join("pyproject.toml")).unwrap();
-    p.write("pyproject.toml", &applied(&existing, block));
-    assert_eq!(reported_now(&p), [("app/store.py".to_owned(), 9)]);
 }
 
 #[test]
@@ -2471,12 +2332,12 @@ fn a_group_in_the_defaults_table_gives_the_candidate_trials_the_patterns_written
     let none = report("recommend_defaults_none", "");
     let written_out = report(
         "recommend_defaults_written_out",
-        &defaults("[\"app.util:push\", \"app.api:*\"]"),
+        &defaults("[\"app.util.push\", \"app.api:*\"]"),
     );
     let grouped = report(
         "recommend_defaults_group",
         &format!(
-            "[groups]\nforbidden = [\"app.util:push\", \"app.api:*\"]\n\n{}",
+            "[groups]\nforbidden = [\"app.util.push\", \"app.api:*\"]\n\n{}",
             defaults("[\"@forbidden\"]")
         ),
     );
@@ -2501,14 +2362,14 @@ fn the_wall_for_an_agent_is_the_high_block_with_the_most_modules_around_it() {
     // `Order` is used in more modules than any attribute of a write-owners block is read in.
     assert_eq!(
         wall(&p, &[]),
-        "4 other module(s) use the class of app.models:Order._level, where an edit could read it. \
+        "4 other module(s) use the class of app.models.Order._level, where an edit could read it. \
          The contract \"Order._level readers\" (high confidence, in the keys at the end) \
          makes heki check fail on such a read (Rules the code already follows)"
     );
     // Without read-owners candidates, the write-owners block with the most readers.
     assert_eq!(
         wall(&p, &["--ignore", "MUT203"]),
-        "2 other module(s) read app.models:Order.kind and 1 more, where an edit could write them. \
+        "2 other module(s) read app.models.Order.kind and 1 more, where an edit could write them. \
          The contract \"attributes written only while constructed\" (high confidence, in the \
          keys at the end) makes heki check fail on such a write (Rules the code already \
          follows)"
@@ -2621,8 +2482,9 @@ fn a_wall_against_environment_reads_surrounds_the_modules_reaching_none() {
     let p = service("recommend_boundary_environment");
     let report = recommend_json(&p, &[]);
     // `app.settings` reads the environment and `app.cli` reaches it through `debug`. The body of
-    // `app.core.rules` checks the Python version: its functions are inside the wall, its body is
-    // not. No event loop runs any of it, so no wall against blocking calls is proposed.
+    // `app.core.rules` checks the Python version: the wall is the package, with that body left
+    // out by `exclude`, so its functions are inside, those added later too. No event loop runs
+    // any of it, so no wall against blocking calls is proposed.
     assert_eq!(
         kept(&report),
         [(
@@ -2637,8 +2499,8 @@ fn a_wall_against_environment_reads_surrounds_the_modules_reaching_none() {
     assert_eq!(
         block["entry"],
         json!({"name": "app.core without environment reads",
-               "scopes": ["app.core:*", "app.core.*:*", "app.core:<module>",
-                          "app.core.pricing:<module>"],
+               "scopes": [{"modules": ["app.core.*"],
+                           "exclude": ["app.core.rules.<module>"]}],
                "forbid": ["reads-environment"],
                "message": ENVIRONMENT_MESSAGE, "fail": true})
     );
@@ -2680,6 +2542,27 @@ fn a_wall_against_environment_reads_surrounds_the_modules_reaching_none() {
     assert_eq!(reported.len(), 1, "{reported:#?}");
     let (_, full, _) = p.heki(&["check"]);
     assert!(full.contains(ENVIRONMENT_MESSAGE), "{full}");
+    // A function added later to the module whose body is left out is inside the wall.
+    p.write(
+        "app/core/pricing.py",
+        "def total(prices: list[int]) -> int:\n    return sum(prices)\n",
+    )
+    .write(
+        "app/core/rules.py",
+        "import os\nimport sys\n\nLEGACY = sys.version_info < (3, 12)\n\n\n\
+         def allowed(age: int) -> bool:\n    return age >= 18\n\n\n\
+         def strict() -> bool:\n    return os.getenv(\"STRICT\") == \"1\"\n",
+    );
+    let reported: Vec<(String, u64)> = (checked(&p, &[]).into_iter())
+        .filter(|d| d["rule_code"] == "EFF201")
+        .map(|d| {
+            (
+                d["path"].as_str().unwrap().to_owned(),
+                d["line"].as_u64().unwrap(),
+            )
+        })
+        .collect();
+    assert_eq!(reported, [(s("app/core/rules.py"), 12)]);
 }
 
 #[test]
@@ -2688,7 +2571,7 @@ fn a_module_a_boundary_keeps_from_the_environment_gets_no_other_one() {
     p.write(
         "pyproject.toml",
         "[project]\nname = \"t\"\n\n[[tool.heki.effect-boundaries]]\nname = \"rules\"\n\
-         scopes = [\"app.core.rules:*\"]\nforbid = [\"reads-environment\"]\n",
+         scopes = [\"app.core.rules\"]\nforbid = [\"reads-environment\"]\n",
     );
     // The package is no longer one scope: its other module keeps a wall of its own.
     let report = recommend_json(&p, &[]);
@@ -2704,10 +2587,11 @@ fn a_module_a_boundary_keeps_from_the_environment_gets_no_other_one() {
     );
     assert_eq!(
         candidate(&report, "effect-boundaries", "app.core.pricing")["entry"]["scopes"],
-        json!(["app.core.pricing:*", "app.core.pricing:<module>"])
+        json!(["app.core.pricing"])
     );
-    // A boundary whose scopes also name lambdas, against blocking calls or the environment,
-    // leaves the same candidates: its lambdas are no module a wall is drawn around.
+    // A boundary whose scopes also take the functions passed to a call, against blocking calls
+    // or the environment, leaves the same candidates: a `passed-to` table draws no wall around
+    // the module of the function it names.
     for forbid in [
         "\"reads-environment\"",
         "\"blocking\", \"reads-environment\"",
@@ -2716,13 +2600,14 @@ fn a_module_a_boundary_keeps_from_the_environment_gets_no_other_one() {
             "pyproject.toml",
             &format!(
                 "[project]\nname = \"t\"\n\n[[tool.heki.effect-boundaries]]\nname = \"rules\"\n\
-                 scopes = [\"app.core.rules:*\", \"app.cli:<lambda>\"]\nforbid = [{forbid}]\n"
+                 scopes = [\"app.core.rules\", {{ passed-to = \"app.core.pricing.total\", parameter = \"prices\" }}]\n\
+                 forbid = [{forbid}]\n"
             ),
         );
         let report = recommend_json(&p, &[]);
         assert_eq!(
             candidate(&report, "effect-boundaries", "app.core.pricing")["entry"]["scopes"],
-            json!(["app.core.pricing:*", "app.core.pricing:<module>"]),
+            json!(["app.core.pricing"]),
             "{forbid}"
         );
     }
@@ -2735,7 +2620,7 @@ fn a_module_a_boundary_keeps_from_the_environment_gets_no_other_one() {
     );
     let report = recommend_json(&p, &[]);
     let block = candidate(&report, "effect-boundaries", "app.core.pricing");
-    assert_eq!(block["entry"]["scopes"][1], "app.core.pricing:<module>");
+    assert_eq!(block["entry"]["scopes"], json!(["app.core.pricing"]));
     assert_eq!(block["confidence"], "medium");
     assert_eq!(
         block["evidence"]["unseen"]["items"],
@@ -2786,7 +2671,7 @@ fn candidates_with_the_same_allowances_are_one_table_whatever_their_confidence()
             )
         })
         .collect();
-    // The three entries allowing `shop.models:*` are one table, which reports accesses on objects
+    // The three entries allowing `shop.models` are one table, which reports accesses on objects
     // of unknown class only when every candidate would. `Ledger`, written from another module,
     // keeps its own. Each class's pattern names its attributes.
     assert_eq!(
@@ -2794,15 +2679,15 @@ fn candidates_with_the_same_allowances_are_one_table_whatever_their_confidence()
         [
             (
                 json!([
-                    "shop.models:Cart.*",
-                    "shop.models:Order.*",
-                    "shop.models:Stock.*"
+                    "shop.models.Cart.*",
+                    "shop.models.Order.*",
+                    "shop.models.Stock.*"
                 ]),
                 json!("ignore"),
                 json!("medium")
             ),
             (
-                json!(["shop.models:Ledger.*"]),
+                json!(["shop.models.Ledger.*"]),
                 json!("unique"),
                 json!("high")
             ),
@@ -2893,29 +2778,6 @@ fn call_blocks(report: &Value) -> Vec<&Value> {
 }
 
 #[test]
-fn a_call_target_naming_every_callee_by_its_arguments_declares_no_function() {
-    let p = ledger("recommend_call_owners_every_callee");
-    p.write(
-        "pyproject.toml",
-        "[project]\nname = \"t\"\n\n\
-         [[tool.heki.call-owners]]\nname = \"vendor\"\n\
-         targets = ['*(module=\"vendor.*\")']\nallowed-callers = [\"app.views:*\"]\n",
-    );
-    let report = recommend_json(&p, &[]);
-    let blocks = call_blocks(&report);
-    assert_eq!(blocks.len(), 1, "{report:#}");
-    assert_eq!(
-        blocks[0]["targets"],
-        json!([
-            "app.ledger:Index.put",
-            "app.ledger:Ledger._recount",
-            "app.ledger:Ledger.record"
-        ]),
-        "{report:#}"
-    );
-}
-
-#[test]
 fn call_owners_candidates_are_the_methods_changing_their_object_their_module_calls() {
     let p = ledger("recommend_call_owners");
     let report = recommend_json(&p, &[]);
@@ -2924,7 +2786,7 @@ fn call_owners_candidates_are_the_methods_changing_their_object_their_module_cal
     // nothing heki resolves calls `Visitor.visit_name`, and no other module uses `Tally`.
     let blocks = call_blocks(&report);
     assert_eq!(blocks.len(), 1, "{report:#}");
-    let message = "only the functions of `app.ledger:*` call these methods, which change their \
+    let message = "only the functions of `app.ledger` call these methods, which change their \
                    object: call them from there, or ask a maintainer to change this contract";
     assert_eq!(
         (
@@ -2936,15 +2798,15 @@ fn call_owners_candidates_are_the_methods_changing_their_object_their_module_cal
         ),
         (
             &json!([
-                "app.ledger:Index.put",
-                "app.ledger:Ledger._recount",
-                "app.ledger:Ledger.record"
+                "app.ledger.Index.put",
+                "app.ledger.Ledger._recount",
+                "app.ledger.Ledger.record"
             ]),
             &json!(3),
-            &json!({"name": "methods called by app.ledger:*",
-                    "targets": ["app.ledger:Index.put", "app.ledger:Ledger._recount",
-                                "app.ledger:Ledger.record"],
-                    "allowed-callers": ["app.ledger:*"], "message": message,
+            &json!({"name": "methods called by app.ledger",
+                    "targets": ["app.ledger.Index.put", "app.ledger.Ledger._recount",
+                                "app.ledger.Ledger.record"],
+                    "allowed-callers": ["app.ledger"], "message": message,
                     "unresolved": "unique", "fail": true}),
             &json!("high"),
             &json!({"MUT204": 0, "MUT207": 0}),
@@ -2964,7 +2826,7 @@ fn call_owners_candidates_are_the_methods_changing_their_object_their_module_cal
     let (_, out, _) = p.heki(&["recommend"]);
     let section = section(&out);
     for line in [
-        "  call-owners  app.ledger:Index.put, app.ledger:Ledger._recount, app.ledger:Ledger.record  \
+        "  call-owners  app.ledger.Index.put, app.ledger.Ledger._recount, app.ledger.Ledger.record  \
          high\n",
         "    called by 2 function(s), all in app.ledger (Ledger.record, post); their classes are \
          used in 1 other module(s)\n",
@@ -3084,9 +2946,9 @@ fn a_subclass_calling_through_its_own_receiver_allows_the_receiver() {
     assert_eq!(
         (&blocks[0]["entry"], &blocks[0]["confidence"]),
         (
-            &json!({"name": "Base.mark callers", "targets": ["app.base:Base.mark"],
-                    "allowed-callers": ["app.base:Base.*"],
-                    "message": "only the functions of `app.base:Base.*` and methods through \
+            &json!({"name": "Base.mark callers", "targets": ["app.base.Base.mark"],
+                    "allowed-callers": ["app.base.Base.*"],
+                    "message": "only the functions of `app.base.Base.*` and methods through \
                                 their own receiver call these methods, which change their \
                                 object: call them from there, or ask a maintainer to change \
                                 this contract",
@@ -3136,7 +2998,7 @@ fn a_method_a_call_owners_target_names_is_not_proposed() {
     p.write(
         "pyproject.toml",
         "[project]\nname = \"t\"\n\n[[tool.heki.call-owners]]\nname = \"records\"\n\
-         targets = [\"app.ledger:Ledger.record\"]\nallowed-callers = [\"app.ledger:*\"]\n",
+         targets = [\"app.ledger.Ledger.record\"]\nallowed-callers = [\"app.ledger\"]\n",
     );
     let report = recommend_json(&p, &[]);
     let mut proposed: Vec<&Value> = (call_blocks(&report).into_iter())
@@ -3146,29 +3008,11 @@ fn a_method_a_call_owners_target_names_is_not_proposed() {
     assert_eq!(
         proposed,
         [
-            &json!("app.ledger:Index.put"),
-            &json!("app.ledger:Ledger._recount")
+            &json!("app.ledger.Index.put"),
+            &json!("app.ledger.Ledger._recount")
         ],
         "{report:#}"
     );
-    // A target naming the method with argument conditions names it too, a colon in a string
-    // of its list included.
-    for condition in ["(entry=\\\"x\\\")", "(entry=\\\"a:b\\\")"] {
-        p.write(
-            "pyproject.toml",
-            &format!(
-                "[project]\nname = \"t\"\n\n[[tool.heki.call-owners]]\nname = \"records\"\n\
-                 targets = [\"app.ledger:Ledger.record{condition}\"]\n\
-                 allowed-callers = [\"app.ledger:*\"]\n"
-            ),
-        );
-        let report = recommend_json(&p, &[]);
-        let mut conditioned: Vec<&Value> = (call_blocks(&report).into_iter())
-            .flat_map(|b| b["targets"].as_array().unwrap())
-            .collect();
-        conditioned.sort_by_key(|t| t.as_str());
-        assert_eq!(conditioned, proposed, "{condition}: {report:#}");
-    }
     // A configuration ignoring `MUT204` gets no `call-owners` candidate.
     p.write(
         "pyproject.toml",
@@ -3176,4 +3020,9 @@ fn a_method_a_call_owners_target_names_is_not_proposed() {
     );
     let report = recommend_json(&p, &[]);
     assert!(call_blocks(&report).is_empty(), "{report:#}");
+}
+
+/// `existing` with `block` added as a user would: the block's tables after the file's own.
+fn applied(existing: &str, block: &str) -> String {
+    format!("{existing}\n{block}")
 }

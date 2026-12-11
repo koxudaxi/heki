@@ -270,7 +270,7 @@ fn the_json_object_holds_the_same_content_and_follows_its_schema() {
     let question = "Why is handler reported?";
     let object = prompt_json(&p, &["--generate-prompt", question]);
     let text = prompt(&p, &["--generate-prompt", question]);
-    assert_eq!(object["version"], 2);
+    assert_eq!(object["version"], 3);
     assert_eq!(object["question"], question);
     assert_eq!(
         object["configuration"],
@@ -294,7 +294,6 @@ fn the_json_object_holds_the_same_content_and_follows_its_schema() {
                 "effect-boundaries": [],
                 "import-boundaries": [],
                 "invalidation": [],
-                "path-boundaries": [],
                 "read-owners": [],
                 "readonly-returns": [
                     {"name": "shared", "producers": ["app.store.shared"], "deep": false},
@@ -319,34 +318,6 @@ fn the_json_object_holds_the_same_content_and_follows_its_schema() {
     let root = below["configuration"]["root"].as_str().unwrap();
     let name = p.dir.file_name().unwrap().to_str().unwrap();
     assert!(root.ends_with(name) && root != name, "{root}");
-    // Every contract kind is a property of the schema: a path boundary follows it too.
-    let paths = Project::new("prompt_json_path_boundaries");
-    paths
-        .write(
-            "pyproject.toml",
-            "[project]\nname = \"t\"\n\n[[tool.heki.path-boundaries]]\nname = \"expected\"\nroots = [\"data\"]\nscopes = [\"m.*\"]\nforbid = [\"read\"]\n",
-        )
-        .write("m.py", "X = 1\n");
-    assert_eq!(
-        prompt_json(&paths, &["--generate-prompt"])["configuration"]["contracts"]["path-boundaries"],
-        json!([{"name": "expected", "roots": ["data"], "scopes": ["m.*"], "forbid": ["read"]}])
-    );
-    // A source table's targets keep their `{ field = "NAME" }` values, `classes` included.
-    let sources = Project::new("prompt_json_source_tables");
-    sources
-        .write(
-            "pyproject.toml",
-            "[project]\nname = \"t\"\n\n[[tool.heki.write-owners]]\nname = \"facts\"\ntargets = [{ source = \"facts\", where = { kind = [\"a\"] }, classes = { field = \"owner\" }, attributes = { field = \"name\" } }, { source = \"facts\", classes = \"m.A\", attributes = \"slots\", key = { field = \"name\" } }]\nallowed-writers = [\"m:*\"]\n\n[tool.heki.sources.facts]\ntable = \"m.FACTS\"\nfields = [\"owner\", \"name\", \"kind\"]\n",
-        )
-        .write("m.py", "class A:\n    pass\n\n\nFACTS = ((\"m.A\", \"_x\", \"a\"),)\n");
-    let contracts = &prompt_json(&sources, &["--generate-prompt"])["configuration"]["contracts"];
-    assert_eq!(
-        contracts["write-owners"][0]["targets"],
-        json!([
-            {"source": "facts", "where": {"kind": ["a"]}, "classes": {"field": "owner"}, "attributes": {"field": "name"}},
-            {"source": "facts", "classes": "m.A", "attributes": "slots", "key": {"field": "name"}},
-        ])
-    );
     // The rules of the text, in its order, with the same facts.
     let rules = section(&text, "Rules that apply");
     let listed: Vec<String> = object["rules"]

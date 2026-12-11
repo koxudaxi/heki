@@ -2,31 +2,30 @@
   "$defs": {
     "Directive": {
       "additionalProperties": false,
-      "description": "The suppression or the decorator that hid a report.",
+      "description": "The suppression that hid a report.",
       "properties": {
         "column": {
-          "description": "The byte column of the comment or the decorator.",
+          "description": "The byte column of the comment.",
           "format": "uint32",
           "minimum": 0,
           "type": "integer"
         },
         "file": {
-          "description": "The file of the comment or the decorator, relative to the project root, with forward\nslashes.",
+          "description": "The file of the comment, relative to the project root, with forward slashes.",
           "type": "string"
         },
         "kind": {
-          "description": "`heki-ignore` (names rules), `heki-ignore-bare`, `noqa-code` (names rules), `noqa-bare`,\nor `decorator` (an `exempt-decorators` entry's decorator, on the report's function or on\none whose exemption reaches it).",
+          "description": "`heki-ignore` (names rules), `heki-ignore-bare`, `noqa-code` (names rules), or\n`noqa-bare`.",
           "enum": [
             "heki-ignore",
             "heki-ignore-bare",
             "noqa-code",
-            "noqa-bare",
-            "decorator"
+            "noqa-bare"
           ],
           "type": "string"
         },
         "line": {
-          "description": "The line of the comment or the decorator.",
+          "description": "The line of the comment.",
           "format": "uint32",
           "minimum": 0,
           "type": "integer"
@@ -42,7 +41,7 @@
     },
     "Entry": {
       "additionalProperties": false,
-      "description": "One report an inline suppression or an exempting decorator hid.",
+      "description": "One report an inline suppression hid.",
       "properties": {
         "code": {
           "description": "The code of the rule whose report was hidden.",
@@ -56,7 +55,7 @@
         },
         "directive": {
           "$ref": "#/$defs/Directive",
-          "description": "The suppression or the decorator that hid it."
+          "description": "The suppression that hid it."
         },
         "file": {
           "description": "Relative to the project root, with forward slashes.",
@@ -105,7 +104,7 @@
       "type": "integer"
     },
     "suppressed": {
-      "description": "The reports the inline suppressions and the exempting decorators hid, sorted by file,\nfunction, code, target, and position.",
+      "description": "The reports the inline suppressions hid, sorted by file, function, code, target, and\nposition.",
       "items": {
         "$ref": "#/$defs/Entry"
       },

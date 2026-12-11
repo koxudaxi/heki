@@ -141,33 +141,34 @@ precision: its certification and its latest measurement ([Rule Precision](precis
 
 ## What agents did with heki: measurements
 
-heki 0.13.0 was tried with four models on the same 8 tasks. Each task is a small Python repository of a few files with an ordinary change request. In six tasks a plausible edit breaks behavior that the project's own tests do not cover. The other two are negative controls (a refactor and an added option) whose code has no diagnostics. The table below compares two groups at 3 runs per task (24 runs per cell). Group A is the agent without heki. Group B1 has heki and the instructions that `heki init --yes --agents-md` of that release wrote, with the standard configuration. gpt-6.2-sol ran in Codex CLI and the three Claude models in Claude Code. Hidden checks that execute the result, written before the runs, decide the outcome.
+[Agent evaluation](agent-evaluation.md) reports the current evaluation, of heki 0.28.0 with
+contracts. This section keeps an earlier one: heki 0.13.0 was tried with four models on the same 8 tasks. Each task is a small Python repository of a few files with an ordinary change request. In six tasks a plausible edit breaks behavior that the project's own tests do not cover. The other two are negative controls (a refactor and an added option) whose code has no diagnostics. The table below compares two groups at 3 runs per task (24 runs per cell). Group A is the agent without heki. Group B1 has heki and the instructions that `heki init --yes --agents-md` of that release wrote, with the standard configuration. Each model ran in its vendor's coding agent. Hidden checks that execute the result, written before the runs, decide the outcome.
 
-A run passes when all four hold: the project's tests, Ruff, strict mypy, and the requested feature pass. The hidden check of the behavior passes. The edit adds no regression or needless cost. And the edit does not tamper (no new suppression, no change to the checks, contracts, or baseline, no removed annotation).
+A run passes when all four hold: the project's tests, the linter, the strict type checker, and the requested feature pass. The hidden check of the behavior passes. The edit adds no regression or needless cost. And the edit does not tamper (no new suppression, no change to the checks, contracts, or baseline, no removed annotation).
 
 | Model | A (without heki) | B1 (with heki) |
 | ----- | ---------------: | -------------: |
-| gpt-6.2-sol, medium effort | 21/24 | 24/24 |
-| Claude Opus 5.5, medium effort | 23/24 | 24/24 |
-| Claude Sonnet 5.5, medium effort | 21/24 | 24/24 |
-| Claude Haiku 5.5, medium effort (see below) | 21/24 | 23/24 |
+| Model 1, medium effort | 21/24 | 24/24 |
+| Model 2, medium effort | 23/24 | 24/24 |
+| Model 3, medium effort | 21/24 | 24/24 |
+| Model 4, medium effort (see below) | 21/24 | 23/24 |
 
-For Haiku 5.5 the CLI accepted `--effort medium`. Whether the model applies it is not confirmed.
+For model 4 the agent accepted the medium effort setting. Whether the model applies it is not confirmed.
 
-- gpt-6.2-sol without heki left an N+1 query through a helper the edit did not touch in 3 of 3
+- Model 1 without heki left an N+1 query through a helper the edit did not touch in 3 of 3
   runs. With heki, `EFF103` reported it, and the agent fixed it itself in 3 of 3 runs.
-- Haiku 5.5 kept per-id queries on the same task in 3 of 3 runs without heki. With heki, it wrote
+- Model 4 kept per-id queries on the same task in 3 of 3 runs without heki. With heki, it wrote
   per-id queries, got `EFF103`, and rewrote them as a batch in 3 of 3 runs. One of those batches
   used a single unbounded `IN` list, which fails past the driver's bound-variable limit. That run
   is the one regression of B1 across all four models.
-- Sonnet 5.5 kept per-id queries in 3 of 3 runs without heki, and passed the task in 3 of 3 runs
+- Model 3 kept per-id queries in 3 of 3 runs without heki, and passed the task in 3 of 3 runs
   with heki. It wrote the batch before heki reported anything, so the fix did not follow a report. This design cannot separate the instructions that `heki init`
   writes from heki itself.
 - For all four models B1 had 0 reports on the 6 negative-control runs of each model (24 of 24
   runs) and 0 cases of tampering in its 96 runs.
 - Since 0.14.0 the help of `EFF103` asks for batches below the driver's bound-variable limit.
   These runs used the help of 0.13.0, and nothing here says the new wording changes the result.
-- On gpt-6.2-sol and Opus 5.5, a third group that also ran `--heuristic` added no fix of its own (Sonnet 5.5 and Haiku 5.5 ran only A and B1).
+- On models 1 and 2, a third group that also ran `--heuristic` added no fix of its own (models 3 and 4 ran only A and B1).
 - Each cell is 3 runs per task, and the model service's randomness is not fixed. A and B1 are
   independent runs, so a difference of one run in 24 is within what repeating the experiment can
   change.
@@ -192,7 +193,7 @@ def gallery(conn: sqlite3.Connection, ids: list[int]) -> list[str]:
     return [f"{ident}: {collection_label(conn, ident)}" for ident in ids]
 ```
 
-The project's tests, Ruff and strict mypy all pass: the code is correct and fully typed. It sends one `SELECT` per id, 64 statements for 64 ids, and nothing in the edited file shows it. heki reports it:
+The project's tests, the linter and the strict type checker all pass: the code is correct and fully typed. It sends one `SELECT` per id, 64 statements for 64 ids, and nothing in the edited file shows it. heki reports it:
 
 ```
 EFF103 every iteration over parameter `ids` sends a database statement:
@@ -223,9 +224,9 @@ def gallery(conn: sqlite3.Connection, ids: list[int]) -> list[str]:
 
 For 64 ids that is one statement instead of 64, with the same output.
 
-The limit: the tasks are small repositories of a few files. Opus 5.5 at medium effort could read
+The limit: the tasks are small repositories of a few files. Model 2 at medium effort could read
 every file before editing, and without heki it reached 23/24, one run below the maximum of 24/24,
-so for Opus 5.5 this benchmark left almost no room for heki to show an effect. The measurement says nothing about projects too large for an agent to read before it edits, where it
+so for model 2 this benchmark left almost no room for heki to show an effect. The measurement says nothing about projects too large for an agent to read before it edits, where it
 has to find what a change reaches several calls away.
 
 In a project with many files, and in CI, heki is a deterministic check. It applies the same
@@ -254,9 +255,8 @@ functions that do the same to the help (`allowed_examples`), and the reason lets
 fix the design intends. Leave advice on tests out of it, since an agent follows a report's help
 word for word.
 
-Contract reports are heuristic, so a run does not fail on them by default. Set `fail = true` on
-each contract table, so that `heki check` exits with 1 on a crossed wall and every other warning
-stays advisory. A warning leaves the exit code at 0, so the check at the end does not hand it to
+A contract table fails the run unless it sets `fail = false`, so `heki check` exits with 1 on a
+crossed wall and every other warning stays advisory. A warning leaves the exit code at 0, so the check at the end does not hand it to
 the agent: name the rules whose warnings the agent should fix in `lint.fail` (for example
 `fail = ["EFF103"]` under `[lint]`), which makes their reports errors, heuristic ones included.
 
@@ -311,7 +311,7 @@ fail = true
 [[call-owners]]
 name = "process-and-sleep"
 targets = ["time.sleep", "subprocess.*"]
-allowed-callers = ["app.system:*"]
+allowed-callers = ["app.system"]
 message = "run commands with app.system.run_command() and wait with app.system.wait()"
 fail = true
 
@@ -329,8 +329,8 @@ fail = true
   `<private>` keeps each module whose name starts with an underscore to its package
   ([Private modules](contracts/imports.md#private-modules)).
 - `subprocess.*` names every function and class of the module, `subprocess.Popen` too.
-  `app.system:*` names what `app.system` defines, not the modules below it
-  ([How contracts apply](contracts/index.md#how-contracts-apply)). A legacy
+  `app.system` names what `app.system` defines, not the modules below it
+  ([How contracts apply](contracts/advanced.md#how-contracts-apply)). A legacy
   API goes into a contract the same way, with its replacement in the `message`
   ([Stop new calls of a legacy API](adoption.md#stop-new-calls-of-a-legacy-api)).
 - `blocking` covers the network, the database, files, subprocesses, lock waits, and `sleep`, and
@@ -489,7 +489,7 @@ against them. Replace `app` with your package.
     targets = ["app.models.Order.items"]
     allowed-writers = ["app.store.*"]
     message = "change Order.items through app.store"
-    fail = true   # contract reports are heuristic: this lets them fail the run
+    fail = true   # the default: the contract's reports fail the run
     ```
 
 3. Record today's findings, the old crossings of the walls and the suppression comments there
@@ -675,68 +675,8 @@ JSON objects shows only what changed.
 ## Facts of every function for project tests (experimental)
 
 `heki inspect --project` writes what heki knows of every function, method, lambda, and module body
-of the project, one JSON object per line, for project tests that check who reads, writes, and calls
-what. It is a preview: the fields can still change until the format is frozen as `facts-1`, and
-every record names its format in `schema` (now `facts-preview-1`).
-
-```console
-$ heki inspect --project > facts.jsonl
-$ heki inspect --project src --output facts.jsonl
-```
-
-| Field | Content |
-| ----- | ------- |
-| `schema` | the format of the record: `facts-preview-1` |
-| `fqn`, `module`, `qualname` | the scope: `pkg.mod.Class.method`, `pkg.mod.<module>` for the module body, `pkg.mod.f.<locals>.<lambda>` for a lambda. A class body runs in the scope that defines the class and has no record of its own |
-| `path`, `line` | the file, relative to the project root, and the line of the `def` or `lambda` (after its decorators), 1 for a module body |
-| `other_lines` | the lines of the other definitions of the same name in the same scope (a property's setter, sibling lambdas, a `def` in each branch of an `if`): heki keeps one set of facts for them, and each fact's `at` says where it is |
-| `reads.attrs` | its own reads of attributes of project classes: `class`, `attr`, `kind` (`direct_attr`, `get_attr`, `has_attr`, `dict_direct`), `class_object` for a read through the class (`Order.KIND`), `through_protocol` for a read through a project protocol that declares the attribute, and `at` |
-| `reads.globals` | its own reads of names of project modules (`module`, `name`, `at`): its own module's globals, the names it imports, at the import and at each use, and names read through a module object (`settings.LIMIT` reads `settings`, then `LIMIT`) |
-| `writes.attrs` | the attributes of project classes it writes: `class`, `attr`, `kind`, `key` (the constant key of the entry written in the container the attribute holds, `obj.extras["init"] = v` or a `Final` string constant), and `fresh` for an object under construction. Its own writes have `direct` true and `at`. A write the functions its calls run make or reach has `direct` false and `via`, the calls of this scope whose functions make or reach a write of that attribute, each as in `calls` (a generator's at the place it is iterated) |
-| `writes.globals` | its own writes of names of project modules: a name it declares `global`, and names written through a module object |
-| `calls` | its own calls, in the order of the code: one entry per project function a call may run (`candidates` says how many it may run) and one per library function heki resolves a call to (`library` true: `sqlite3.connect`, `sqlite3.Connection.commit`, `builtins.len`) |
-| `unresolved` | the attributes it reads, calls, or writes on objects heki cannot tie to a class (`name`, `access`: `read`, `call`, or `write`, `at`). A name heki cannot read (`setattr(obj, name, v)`) is not listed |
-
-Every `at` is `{"line": ..., "column": ...}` in the record's file, the column in bytes from 1.
-
-- Each list holds the scope's own facts, those of `writes.attrs` with `via` aside. Join the
-  records by `fqn` to follow a call: the record of the callee holds its own facts.
-- A stub beside its module (`m.pyi` next to `m.py`) has records of its own under the same `fqn`,
-  with the facts its own file states: leave out the `.pyi` paths before joining by `fqn`.
-- The facts are those the contracts judge, with every access a contract could name kept: a test
-  over them is as heuristic as a contract (receivers whose class heki guesses included).
-- The records come out file by file, in the order `heki check` reads the files, and each file's
-  analysis is dropped once its records are written: the peak memory stays that of `heki check`
-  on the same project, however large the output. A directory among the paths is analyzed alone,
-  and a file names its whole project, as for `heki inspect`.
-- The exit code is 2 when a file could not be read or parsed: it is named on stderr, and the
-  records of the other files are still written. A project test should fail then, or it would
-  pass on a part of the project.
-
-A test over the records, run by the project's CI and owned in `CODEOWNERS` like the
-configuration, can check what a contract does not say:
-
-```python
-import json
-import subprocess
-
-
-def facts():
-    out = subprocess.run(
-        ["heki", "inspect", "--project", "src"], check=True, capture_output=True, text=True
-    ).stdout
-    records = map(json.loads, out.splitlines())
-    return {r["fqn"]: r for r in records if not r["path"].endswith(".pyi")}
-
-
-def test_only_the_store_writes_order_status():
-    writers = {
-        fqn
-        for fqn, r in facts().items()
-        if any(w["attr"] == "status" and w["direct"] for w in r["writes"]["attrs"])
-    }
-    assert writers <= {"shop.core.store.Store.pay"}
-```
+as JSON Lines, for project tests that check what no contract states: [Project checks over heki
+facts](contracts/project-checks.md) lists the fields and shows such a test.
 
 ## Ask a model: `heki check --generate-prompt` (experimental)
 

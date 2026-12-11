@@ -112,6 +112,8 @@ pub struct ModuleUse<'i> {
     /// The functions reaching code heki does not see, sorted, the module body among them when it
     /// reaches some as the module is imported.
     pub unseen: Vec<&'i FuncKey>,
+    /// Whether the module body reaches a blocking effect as the module is imported.
+    pub body_blocking: bool,
 }
 
 /// The census of a project, each list sorted by its keys (the modules by name).
@@ -193,6 +195,7 @@ impl<'i> Census<'i> {
                 blocking: Vec::new(),
                 environment: Vec::new(),
                 unseen: Vec::new(),
+                body_blocking: false,
             });
             for &(function, local) in &functions {
                 let binds = decls.function_decl(function).is_some_and(binds_receiver);
@@ -204,15 +207,16 @@ impl<'i> Census<'i> {
                 if unseen.contains(function) {
                     census.unseen.push(function);
                 }
-                if function.qualname == "<module>" {
-                    continue;
-                }
-                census.functions.push(function);
                 let reaches_blocking = index.summary(function).is_some_and(|s| {
                     (s.direct_exec_effects.iter())
                         .chain(&s.transitive_exec_effects)
                         .any(|e| blocking.contains(e))
                 });
+                if function.qualname == "<module>" {
+                    census.body_blocking = reaches_blocking;
+                    continue;
+                }
+                census.functions.push(function);
                 if reaches_blocking {
                     census.blocking.push(function);
                 }

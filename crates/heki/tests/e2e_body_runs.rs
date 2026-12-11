@@ -692,9 +692,8 @@ allowed-callers = ["app.ledger.Store.*"]
 [[tool.heki.effect-boundaries]]
 name = "pure-render"
 scopes = ["app.render.render_*"]
-forbid = ["calls", "reads-targets"]
-call-targets = ["app.ledger.Ledger.post"]
-read-targets = ["app.ledger.Vault.secret"]
+forbid-calls = ["app.ledger.Ledger.post"]
+forbid-reads = ["app.ledger.Vault.secret"]
 "#;
 
 const LEDGER: &str = r#"class Ledger:

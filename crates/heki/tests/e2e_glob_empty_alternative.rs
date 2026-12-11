@@ -1,7 +1,7 @@
-//! An empty alternative in a glob (`{,.*}`) matches as in shell brace expansion, so one pattern
-//! names a function and everything nested in it (`pkg.run:outer{,.*}`) wherever a configured
-//! pattern is a glob. Which keys need the nested scopes named at all depends on the key and on
-//! `attribution`: the pair `outer`, `outer.*` and the one pattern give the same reports.
+//! An empty alternative in a glob (`{,_*}`) matches as in shell brace expansion wherever a
+//! configured pattern is a glob. A function and everything nested in it is `pkg.run.outer.*`.
+//! The name of a function names the scopes nested in it too, so the name, the pair `outer`,
+//! `outer.*`, and the one pattern give the same reports.
 
 mod common;
 
@@ -93,28 +93,14 @@ fn reports_of(name: &str, config: &str) -> Vec<String> {
 }
 
 #[test]
-fn allowed_callers_name_nested_defs_only_where_attribution_is_lexical_or_they_escape() {
-    // By the call graph a nested def that only runs inside `outer` is covered by `outer`; one
-    // that is handed on is a function of its own.
-    assert_eq!(
-        reports_of(
-            "empty_alt_graph_plain",
-            &call_owners("allowed-callers = [\"pkg.run:outer\"]", "call-graph")
-        ),
-        ["pkg/run.py:14"]
-    );
-    // With lexical attribution every nested def is judged by itself.
-    assert_eq!(
-        reports_of(
-            "empty_alt_lexical_plain",
-            &call_owners("allowed-callers = [\"pkg.run:outer\"]", "lexical")
-        ),
-        ["pkg/run.py:11", "pkg/run.py:14", "pkg/run.py:8"]
-    );
+fn allowed_callers_name_the_defs_nested_in_a_function_whatever_the_attribution() {
+    // The defs nested in `outer`, one handed on included, are `outer`'s nested scopes.
     for attribution in ["call-graph", "lexical"] {
-        let one = call_owners("allowed-callers = [\"pkg.run:outer{,.*}\"]", attribution);
+        let plain = call_owners("allowed-callers = [\"pkg.run.outer\"]", attribution);
+        assert_eq!(reports_of("empty_alt_plain", &plain), Vec::<String>::new());
+        let one = call_owners("allowed-callers = [\"pkg.run.outer.*\"]", attribution);
         let pair = call_owners(
-            "allowed-callers = [\"pkg.run:outer\", \"pkg.run:outer.*\"]",
+            "allowed-callers = [\"pkg.run.outer\", \"pkg.run.outer.*\"]",
             attribution,
         );
         assert_eq!(reports_of("empty_alt_one", &one), Vec::<String>::new());
@@ -127,22 +113,22 @@ fn forbidden_callers_with_an_empty_alternative_equal_the_pair() {
     for attribution in ["call-graph", "lexical"] {
         let plain = reports_of(
             "empty_alt_forbidden_plain",
-            &call_owners("forbidden-callers = [\"pkg.run:outer\"]", attribution),
+            &call_owners("forbidden-callers = [\"pkg.run.outer\"]", attribution),
         );
         let one = reports_of(
             "empty_alt_forbidden_one",
-            &call_owners("forbidden-callers = [\"pkg.run:outer{,.*}\"]", attribution),
+            &call_owners("forbidden-callers = [\"pkg.run.outer.*\"]", attribution),
         );
         let pair = reports_of(
             "empty_alt_forbidden_pair",
             &call_owners(
-                "forbidden-callers = [\"pkg.run:outer\", \"pkg.run:outer.*\"]",
+                "forbidden-callers = [\"pkg.run.outer\", \"pkg.run.outer.*\"]",
                 attribution,
             ),
         );
         assert_eq!(one, pair, "{attribution}");
-        // The nested defs are forbidden only where the pattern names them.
-        assert!(one.len() > plain.len(), "{attribution}: {one:?} {plain:?}");
+        // The name of a function names the defs nested in it too.
+        assert_eq!(one, plain, "{attribution}");
     }
 }
 
@@ -150,14 +136,14 @@ fn forbidden_callers_with_an_empty_alternative_equal_the_pair() {
 fn scopes_include_nested_functions_without_naming_them() {
     let boundary = |scopes: &str| {
         format!(
-            "[[tool.heki.effect-boundaries]]\nname = \"b\"\nscopes = [{scopes}]\nforbid = [\"calls\"]\ncall-targets = [\"pkg.core.target\"]\n"
+            "[[tool.heki.effect-boundaries]]\nname = \"b\"\nscopes = [{scopes}]\nforbid-calls = [\"pkg.core.target\"]\n"
         )
     };
-    let plain = reports_of("empty_alt_scopes_plain", &boundary("\"pkg.run:outer\""));
-    let one = reports_of("empty_alt_scopes_one", &boundary("\"pkg.run:outer{,.*}\""));
+    let plain = reports_of("empty_alt_scopes_plain", &boundary("\"pkg.run.outer\""));
+    let one = reports_of("empty_alt_scopes_one", &boundary("\"pkg.run.outer.*\""));
     let pair = reports_of(
         "empty_alt_scopes_pair",
-        &boundary("\"pkg.run:outer\", \"pkg.run:outer.*\""),
+        &boundary("\"pkg.run.outer\", \"pkg.run.outer.*\""),
     );
     assert!(!plain.is_empty());
     assert_eq!(plain, one);
@@ -203,7 +189,7 @@ fn module_patterns_and_paths_take_an_empty_alternative() {
         diags.len()
     };
     assert_eq!(imports("\"pkg.api\""), 1);
-    assert_eq!(imports("\"pkg.api{,.*}\""), 0);
+    assert_eq!(imports("\"pkg.api{,.v1}\""), 0);
 
     let guarded = "[[tool.heki.call-owners]]\nname = \"c\"\ntargets = [\"pkg.core.run\"]\n";
     let with_paths = |tool: &str| {
@@ -232,7 +218,7 @@ fn a_pattern_standing_for_too_many_globs_is_a_configuration_error() {
         (
             "glob_alternatives_contract",
             call_owners(
-                &format!("allowed-callers = [\"pkg.run:outer{many}\"]"),
+                &format!("allowed-callers = [\"pkg.run.outer{many}\"]"),
                 "lexical",
             ),
         ),

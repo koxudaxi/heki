@@ -506,10 +506,6 @@ pub struct Workspace {
     /// Whether the targets of the project's imports moved since the last `note_import_reports`
     /// ([`ProjectShared::import_targets_differ_from`]).
     import_targets_moved: bool,
-    /// Whether a function table of the contracts the summaries were made with read rows of a
-    /// source that name other methods now ([`ProjectIndex::contract_rows_moved`]): the
-    /// workspace is out of date until it is loaded again ([`Self::rows_moved`]).
-    rows_moved: bool,
     /// What the configured contracts read across functions (`Workspace::affected_by`).
     reach: ContractReach,
     /// The files a change reported as affected that were not analyzed since: their facts may
@@ -614,7 +610,7 @@ fn contract_reach(cfg: &heki_env::HekiConfig, selection: &RuleSelection) -> Cont
             || cfg
                 .effect_boundaries
                 .iter()
-                .any(|b| b.forbid.iter().any(|t| t == "calls")),
+                .any(|b| !b.forbid_calls.is_empty()),
         ecosystem_calls: !cfg.effect_boundaries.is_empty(),
         import_walks: heki_rules::walks_imports(cfg, selection),
     }
@@ -809,7 +805,7 @@ struct ContractReach {
     calls: bool,
     /// An effect boundary: a scope function's report names the ecosystem calls and the
     /// accesses outside the project it reaches any number of calls below (which
-    /// `allowed-callees` may allow one by one) and counts them, while the summaries keep the
+    /// `allow-calls` may allow one by one) and counts them, while the summaries keep the
     /// effects with one chain each and no such access.
     ecosystem_calls: bool,
     /// An `import-boundaries` contract walking what its importers import (`reach`), judged by a
@@ -818,10 +814,9 @@ struct ContractReach {
     import_walks: bool,
 }
 
-/// Per function of one file: its project call sites without positions, the cached properties
-/// it invalidates, and the listed decorators it carries, by name and whether each states a
-/// reason (`exempt-decorators`; see `Workspace::callee_files`).
-type CallerView = BTreeMap<FuncKey, (Vec<CallSite>, BTreeSet<String>, Vec<(String, bool)>)>;
+/// Per function of one file: its project call sites without positions, and the cached
+/// properties it invalidates (see `Workspace::callee_files`).
+type CallerView = BTreeMap<FuncKey, (Vec<CallSite>, BTreeSet<String>)>;
 
 /// Per function of one file: what it calls and accesses outside the project code, without
 /// positions (see `Workspace::affected_by`).
@@ -834,9 +829,6 @@ struct EcosystemFacts {
     layer2: Vec<CallSite>,
     /// Its accesses outside the project that a contract names.
     accesses: Vec<heki_effect::ExternalAccess>,
-    /// Its calls heki binds to no project code that pass constants for a call target naming
-    /// every callee.
-    unbound: Vec<heki_effect::UnboundCall>,
 }
 
 impl Workspace {
@@ -1001,7 +993,6 @@ impl Workspace {
                 kept_removals,
                 import_report_files,
                 import_targets_moved: false,
-                rows_moved: false,
                 reach,
                 stale: FxHashSet::default(),
                 unknown_reads: FxHashSet::default(),
@@ -1081,9 +1072,6 @@ impl Workspace {
             || DeclPasses::of_passes_derived(modules, &pass1, derived),
             || ProjectIndex::of_propagated(summaries, contracts, typed_writes, opt_in),
         );
-        // What the summaries read of the rows of the contracts' sources, read again: the rows
-        // of the restored declarations are those the summaries were made with.
-        index.read_contract_rows(decls.completed());
         let reach = contract_reach(&env.cfg, &selection);
         let example_owners = ExampleOwners::new(&env.cfg);
         let tables = SideTables::of(&env, &selection, &index, decls.completed())?;
@@ -1112,7 +1100,6 @@ impl Workspace {
             kept_removals: tables.kept_removals,
             import_report_files: tables.import_report_files,
             import_targets_moved: false,
-            rows_moved: false,
             reach,
             stale: FxHashSet::default(),
             unknown_reads,
@@ -1199,7 +1186,11 @@ impl Workspace {
     /// error, so [`Self::check_failure`] then says whether `heki check` fails, though the
     /// language server checks only the files it shows.
     pub fn check_option_modules(&mut self, texts: &RunTexts<'_>) {
-        let modules = heki_rules::modules_checked_against_options(&self.env.cfg, &self.selection);
+        let modules = heki_rules::modules_checked_against_options(
+            &self.env.cfg,
+            &self.index,
+            self.decls.completed(),
+        );
         let paths: Vec<PathBuf> = (self.files.iter())
             .filter(|(_, meta)| modules.contains(&meta.module_name))
             .map(|(path, _)| path.clone())
@@ -1330,18 +1321,11 @@ impl Workspace {
 
     /// Why the workspace no longer stands for the project and is loaded again: a switch of the
     /// module layout (`src/__init__.py` or a root `__init__.py` appearing or disappearing
-    /// changes every module name under it), or an edit that moved the rows of a source a
-    /// function table of the summaries read ([`Self::rows_moved`]).
+    /// changes every module name under it).
     pub fn reload_cause(&self) -> Option<&'static str> {
-        if heki_effect::resolver::ModuleLayout::detect(&self.env.root, &self.env.cfg)
-            != self.env.layout
-        {
-            Some("the module layout changed")
-        } else if self.rows_moved {
-            Some("the rows of a contract source moved")
-        } else {
-            None
-        }
+        (heki_effect::resolver::ModuleLayout::detect(&self.env.root, &self.env.cfg)
+            != self.env.layout)
+            .then_some("the module layout changed")
     }
 
     pub fn stats(&self) -> &EngineStats {
@@ -1423,15 +1407,6 @@ impl Workspace {
 
     /// A Python file the project indexes: one that discovery finds (`collect_files`: ignore
     /// files, hidden directories, and `exclude` leave files out), as `heki check` does.
-    /// Whether an edit changed the rows of a source a function table of the summaries' contracts
-    /// read (`invalidators`, `exempt-writers`, the lists of `write-owners`): the summaries hold
-    /// facts of the rows the load read, so the folder is loaded again, as a change of its
-    /// configuration loads it. The contracts the checks parse are parsed again by every edit
-    /// ([`Self::rejudge_shared`]).
-    pub fn rows_moved(&self) -> bool {
-        self.rows_moved
-    }
-
     pub fn accepts(&self, path: &Path) -> bool {
         self.files.contains_key(path)
             || self
@@ -1633,7 +1608,6 @@ impl Workspace {
     fn replace_shared(&mut self, now: ProjectShared) {
         let judged = std::mem::replace(&mut self.project_shared, now);
         self.shared_before.get_or_insert(judged);
-        self.rows_moved |= self.index.contract_rows_moved(self.decls.completed());
     }
 
     /// Judge the state [`Self::unjudge_shared`] left unjudged (in the files of `units`, as
@@ -1708,8 +1682,7 @@ impl Workspace {
 
     /// What the callees of `path`'s functions see of them: per function, its project call
     /// sites and constructions of project classes, and its references handing one on (without
-    /// positions), the cached properties it invalidates, and the listed decorators it carries
-    /// (an owner contract allows what runs inside a function its `exempt-decorators` exempts).
+    /// positions), and the cached properties it invalidates.
     fn caller_view(&self, path: &Path) -> CallerView {
         let mut out = CallerView::new();
         let Some(file) = self.index.files.get(path) else {
@@ -1726,11 +1699,7 @@ impl Workspace {
                 .0
                 .push(site.unplaced());
         }
-        for (key, marks) in file.exempt_marks() {
-            let marks = marks.iter().map(|m| (m.decorator.clone(), m.states_reason));
-            out.entry(key.clone()).or_default().2.extend(marks);
-        }
-        for (key, (_, invalidated, _)) in &mut out {
+        for (key, (_, invalidated)) in &mut out {
             *invalidated = self
                 .index
                 .summary(key)
@@ -1765,13 +1734,6 @@ impl Workspace {
                 .or_default()
                 .accesses
                 .extend(accesses);
-        }
-        for (func, calls) in file.into_iter().flat_map(|f| &f.unbound_calls) {
-            let calls = calls.iter().map(|u| heki_effect::UnboundCall {
-                span: unplaced,
-                ..u.clone()
-            });
-            out.entry(func.clone()).or_default().unbound.extend(calls);
         }
         out
     }
@@ -2814,7 +2776,7 @@ mod tests {
     fn a_kept_index_holds_what_the_load_holds() {
         let dir = std::env::temp_dir().join(format!("heki_lsp_kept_{}", std::process::id()));
         std::fs::create_dir_all(dir.join("panels")).unwrap();
-        let config = "[project]\nname = \"t\"\n\n[[tool.heki.write-owners]]\nname = \"w\"\ntargets = [\"Left.journal\"]\nallowed-writers = [\"panels.owners:Left.stamp\"]\nunused-allowances = \"warning\"\n";
+        let config = "[project]\nname = \"t\"\n\n[[tool.heki.write-owners]]\nname = \"w\"\ntargets = [\"Left.journal\"]\nallowed-writers = [\"panels.owners.Left.stamp\"]\nunused-allowances = \"warning\"\n";
         std::fs::write(dir.join("pyproject.toml"), config).unwrap();
         std::fs::write(dir.join("panels/__init__.py"), "").unwrap();
         for (file, text) in panels::files(&[]) {

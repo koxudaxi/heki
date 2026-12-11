@@ -5,11 +5,12 @@
 //! statements, module-level names bound twice, a package's name over a submodule of the same
 //! name (`from pkg import parse`), the names a star import binds, the parameters `*` arguments
 //! bind, the candidates of a call (implementations of a protocol, overrides, members of a
-//! union) its arguments can bind, the implementations of a protocol only test code sees, project methods named like container mutators, augmented
-//! assignments, the bases of class statements in functions, what calling and awaiting an
-//! `async def` give, the candidates an awaited call drops (a plain `def` whose result cannot be
-//! awaited), and the types of globals and instance attributes, which every store of
-//! each must agree on.
+//! union) its arguments can bind, the keys of a mapping it unpacks with `**` among them, the
+//! implementations of a protocol only test code sees, project methods named like container
+//! mutators, augmented assignments, the bases of class statements in functions, what calling
+//! and awaiting an `async def` give, the candidates an awaited call drops (a plain `def` whose
+//! result cannot be awaited), and the types of globals and instance attributes, which every
+//! store of each must agree on.
 //!
 //! Every fixture marks the lines that must be reported with the rule code in a comment
 //! (`# EFF101`); every other line must not be.
@@ -1094,8 +1095,7 @@ name = "t"
 [[tool.heki.effect-boundaries]]
 name = "no-required"
 scopes = ["pkg.calls", "pkg.kept"]
-forbid = ["writes-targets"]
-write-targets = ["Field.required"]
+forbid-writes = ["Field.required"]
 unresolved = "report"
 "#;
 
@@ -1348,6 +1348,184 @@ fn a_call_runs_only_the_candidates_its_arguments_can_bind() {
         "call_candidates",
         CANDIDATES_CONFIG,
         &[("pkg/candidates.py", CANDIDATES), ("pkg/calls.py", CALLS)],
+        &["EFF201"],
+    );
+}
+
+const UNPACKING_CONFIG: &str = r#"[project]
+name = "t"
+
+[[tool.heki.effect-boundaries]]
+name = "no-required"
+scopes = ["pkg.unpacking"]
+forbid-writes = ["Field.required"]
+"#;
+
+/// `Step.run` and its override `Needs.run`, which writes `Field.required` and needs the keyword
+/// `y`: a call through a `Step` runs `Needs.run` only where it passes `y`, and `Step.run` only
+/// where it does not.
+const STEPS: &str = r#"class Field:
+    def __init__(self) -> None:
+        self.required = False
+
+
+CURRENT = Field()
+
+
+class Step:
+    def run(self, x, a=0, b=0) -> None:
+        pass
+
+
+class Needs(Step):
+    def run(self, x, a=0, b=0, *, y) -> None:
+        CURRENT.required = True
+"#;
+
+/// Mappings unpacked with `**` into a call through a `Step`: dict displays (a constant key, a
+/// key heki cannot tell, a display changed before the call, one tested and returned, a key the
+/// call also writes), displays merging others (a parameter merged last, a display merging a
+/// parameter merged in turn), `dict(...)` of a display, of keywords, of a parameter, and of an
+/// unpacked display, `a | b` of displays, of a merge and a `dict(...)` call, of a parameter, and
+/// of a choice, a choice of a display and a parameter, a merge of four choices, and a choice of
+/// nine displays.
+const UNPACKING: &str = r#"from typing import Final
+
+from pkg.steps import Step
+
+KEY: Final = "y"
+
+
+def without_the_keyword(step: Step, x):
+    step.run(x, **{"a": 1})
+
+
+def with_the_keyword(step: Step, x):
+    step.run(x, **{"y": 1})  # EFF201
+
+
+def a_constant_key(step: Step, x):
+    step.run(x, **{KEY: 1})  # EFF201
+
+
+def a_computed_key(step: Step, x, name: str):
+    step.run(x, **{name: 1, "a": 2})  # EFF201
+
+
+def changed_before_the_call(step: Step, x):
+    flags = {"a": 1}
+    flags["a"] = 2
+    step.run(x, **flags)  # EFF201
+
+
+def tested_and_returned(step: Step, x):
+    flags = {"a": 1}
+    if flags:
+        step.run(x, **flags)
+    return flags
+
+
+def a_key_given_twice(step: Step, x):
+    step.run(x, a=1, **{"a": 2})  # EFF201
+
+
+def merged(step: Step, x):
+    a = {"a": 1}
+    b = {"y": 1}
+    step.run(x, **{**a, **b})  # EFF201
+
+
+def merged_without_the_keyword(step: Step, x):
+    step.run(x, **{**{"a": 1}, **{"b": 2}})
+
+
+def a_parameter_merged_last(step: Step, x, base: dict):
+    step.run(x, **{"a": 1, **base})  # EFF201
+
+
+def merged_after_a_parameter(step: Step, x, base: dict):
+    step.run(x, **{"a": 1, **{**base, "b": 2}})  # EFF201
+
+
+def dict_of_a_display(step: Step, x):
+    step.run(x, **dict({"a": 1}))
+
+
+def dict_of_keywords(step: Step, x):
+    step.run(x, **dict(a=1, b=2))
+
+
+def dict_of_a_parameter(step: Step, x, base: dict):
+    step.run(x, **dict(base, a=1))  # EFF201
+
+
+def dict_of_an_unpacked_display(step: Step, x):
+    step.run(x, **dict(**{"y": 1}))  # EFF201
+
+
+def union(step: Step, x):
+    step.run(x, **({"a": 1} | {"y": 2}))  # EFF201
+
+
+def union_without_the_keyword(step: Step, x):
+    step.run(x, **(({"a": 1} | dict(b=2)) | {"a": 3}))
+
+
+def union_of_a_parameter(step: Step, x, base: dict):
+    step.run(x, **(base | {"a": 1}))  # EFF201
+
+
+def union_of_two_paths(step: Step, x, flag: bool):
+    step.run(x, **(({"a": 1} if flag else {"b": 2}) | {"a": 3}))  # EFF201
+
+
+def a_path_of_a_parameter(step: Step, x, flag: bool, base: dict):
+    flags = {"a": 1} if flag else base
+    step.run(x, **flags)  # EFF201
+
+
+def sixteen_ways(step: Step, x, p: bool, q: bool, r: bool, s: bool):
+    f = {"a": 1} if p else {"a": 2}
+    g = {"b": 1} if q else {"b": 2}
+    h = {"a": 3} if r else {"a": 4}
+    i = {"b": 3} if s else {"b": 4}
+    step.run(x, **{**f, **g, **h, **i})  # EFF201
+
+
+def nine_paths(step: Step, x, n: int):
+    if n == 0:
+        flags = {"a": 0}
+    elif n == 1:
+        flags = {"a": 1}
+    elif n == 2:
+        flags = {"a": 2}
+    elif n == 3:
+        flags = {"a": 3}
+    elif n == 4:
+        flags = {"a": 4}
+    elif n == 5:
+        flags = {"a": 5}
+    elif n == 6:
+        flags = {"a": 6}
+    elif n == 7:
+        flags = {"a": 7}
+    else:
+        flags = {"a": 8}
+    step.run(x, **flags)  # EFF201
+"#;
+
+/// A mapping the function builds one way, which nothing changes, passes its keys as written
+/// keywords do (a later entry or merged mapping replacing a key, `dict(...)` and `|` merging as
+/// a display does): only the candidate taking them runs. A mapping heki does not build (a
+/// parameter, a display something changes), a key it cannot tell, a mapping built on several
+/// ways, or one of more ways than it follows (eight) may pass any keyword, and a key given twice
+/// makes every candidate raise `TypeError`: both run.
+#[test]
+fn a_mapping_unpacked_with_two_stars_passes_the_keys_it_is_built_with() {
+    check_marks_in(
+        "call_candidates_unpacking",
+        UNPACKING_CONFIG,
+        &[("pkg/steps.py", STEPS), ("pkg/unpacking.py", UNPACKING)],
         &["EFF201"],
     );
 }
@@ -6104,9 +6282,9 @@ __all__ = ("in_tuple",)
 in_tuple = httpx.AsyncClient()
 "#;
 
-/// An `__all__` bound on some paths only, or a list the module body changes after binding it,
-/// does not fix what the star import binds: without `__all__` it binds every public name, and an
-/// appended name is exported too.
+/// An `__all__` bound on some paths only, or a list the module body changes after binding it
+/// (`append` in a `try`, `extend`, a call appending to it), does not fix what the star import binds: without `__all__` it binds every
+/// public name, and an appended name is exported too.
 const EXPORTING_ON_ONE_PATH: &str = r#"import sys
 
 import httpx
@@ -6127,6 +6305,30 @@ try:
     __all__.append("client")
 except ImportError:
     pass
+
+other = 1
+client = httpx.AsyncClient()
+"#;
+
+const EXPORTING_EXTENDED: &str = r#"import httpx
+
+__all__ = ["other"]
+__all__.extend(["client"])
+
+other = 1
+client = httpx.AsyncClient()
+"#;
+
+const EXPORTING_HANDED: &str = r#"import httpx
+
+__all__ = ["other"]
+
+
+def _export(names: list[str]) -> None:
+    names.append("client")
+
+
+_export(__all__)
 
 other = 1
 client = httpx.AsyncClient()
@@ -6157,6 +6359,16 @@ fn a_star_import_rebinds_the_names_its_module_exports() {
             (
                 "pkg/star_appended.py",
                 STAR_ON_ONE_PATH.replace("on_one_path", "appended").as_str(),
+            ),
+            ("pkg/exporting_extended.py", EXPORTING_EXTENDED),
+            (
+                "pkg/star_extended.py",
+                STAR_ON_ONE_PATH.replace("on_one_path", "extended").as_str(),
+            ),
+            ("pkg/exporting_handed.py", EXPORTING_HANDED),
+            (
+                "pkg/star_handed.py",
+                STAR_ON_ONE_PATH.replace("on_one_path", "handed").as_str(),
             ),
         ],
         &["EFF101"],

@@ -720,8 +720,15 @@ impl Renamed {
     /// Whether a name the contracts of `cfg` give definitions by would name a definition of one
     /// of the files otherwise ([`name_change`]): the contracts name it under the new layout, so
     /// they need it.
+    /// The names are the full names `heki recommend` writes, read as Python imports them: a
+    /// name written under the source roots does not name the module without them.
     pub(super) fn changes_names_of(&self, cfg: &HekiConfig) -> bool {
-        name_change(&configured_names(cfg), &self.0).is_some()
+        name_change(
+            &configured_names(cfg),
+            &self.0,
+            DottedPattern::names_as_imported,
+        )
+        .is_some()
     }
 }
 
@@ -765,16 +772,15 @@ struct NameChange<'a> {
 }
 
 /// The first name of `configured` whose rule would name a definition of a file of `renamed`
-/// otherwise once the file is named as it is then: the rules' matchers ([`DottedPattern`]) judge
-/// its name now and its name then, the whole name and the name before what holds its last part.
+/// otherwise once the file is named as it is then: `read` judges, by the rules' matchers
+/// ([`DottedPattern`]), its name now and its name then, the whole name and the name before what
+/// holds its last part.
 fn name_change<'a, S: AsRef<str>>(
     configured: &'a [ConfiguredName<'a>],
     renamed: &'a [RenamedFile<S>],
+    read: fn(&DottedPattern, &str, &str) -> (bool, bool),
 ) -> Option<NameChange<'a>> {
-    let named = |p: &DottedPattern, module: &str, q: &str| {
-        let fqn = format!("{module}.{q}");
-        (p.matches_def(&fqn, q), p.names_within(&fqn, q))
-    };
+    let named = |p: &DottedPattern, module: &str, q: &str| read(p, &format!("{module}.{q}"), q);
     for c in configured {
         for p in &c.patterns {
             for file in renamed {
@@ -1363,7 +1369,9 @@ impl SourceRootTrial<'_> {
             return None;
         }
         let renamed = renamed_files(self.tree, self.current, prev, next);
-        let change = name_change(self.configured, &renamed)?;
+        let change = name_change(self.configured, &renamed, |p, fqn, q| {
+            (p.matches_def(fqn, q), p.names_within(fqn, q))
+        })?;
         let (c, q) = (change.name, change.definition);
         let describe = |module: &str| match q {
             "<module>" => format!("module `{module}`"),

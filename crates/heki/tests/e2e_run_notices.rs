@@ -11,7 +11,7 @@ use common::Project;
 use serde_json::{Value, json};
 
 /// A write-owners contract whose target names nothing, and a group no contract uses.
-const UNMATCHED: &str = "[project]\nname = \"t\"\n\n[tool.heki.lint]\nunmatched-contract-entries = \"error\"\n\n[tool.heki.groups]\nunused = [\"x\"]\n\n[[tool.heki.write-owners]]\ntargets = [\"pkg.m:Model.missing\"]\nallowed-writers = [\"pkg.m:writer\"]\n";
+const UNMATCHED: &str = "[project]\nname = \"t\"\n\n[tool.heki.lint]\nunmatched-contract-entries = \"error\"\n\n[tool.heki.groups]\nunused = [\"x\"]\n\n[[tool.heki.write-owners]]\ntargets = [\"pkg.m.Model.missing\"]\nallowed-writers = [\"pkg.m.writer\"]\n";
 
 const MODEL: &str = "class Model:\n    def __init__(self) -> None:\n        self.fields = 1\n\n\ndef writer(m: Model) -> None:\n    m.fields = 2\n";
 
@@ -62,7 +62,7 @@ fn an_unmatched_contract_entry_is_a_failed_configuration_notification_in_sarif()
         entry["message"]["text"]
             .as_str()
             .unwrap()
-            .contains("`pkg.m:Model.missing`"),
+            .contains("`pkg.m.Model.missing`"),
         "{stdout}"
     );
     assert_eq!(
@@ -159,7 +159,7 @@ fn an_unused_allowance_is_a_notice_at_its_entry() {
     let p = Project::new("notices_unused_allowance");
     p.write(
         "pyproject.toml",
-        "[project]\nname = \"t\"\n\n[tool.heki.lint]\nselect = [\"EFF201\"]\n\n[[tool.heki.effect-boundaries]]\nname = \"quiet\"\nscopes = [\"pkg.scope:*\"]\nforbid = [\"sleep\"]\nallowed-callees = [\"pkg.helpers:*\"]\nunused-allowances = \"error\"\n",
+        "[project]\nname = \"t\"\n\n[tool.heki.lint]\nselect = [\"EFF201\"]\n\n[[tool.heki.effect-boundaries]]\nname = \"quiet\"\nscopes = [\"pkg.scope\"]\nforbid = [\"sleep\"]\nallow-calls = [\"pkg.helpers\"]\nunused-allowances = \"error\"\n",
     )
     .write("pkg/__init__.py", "")
     .write("pkg/helpers.py", "def nap() -> None:\n    pass\n")

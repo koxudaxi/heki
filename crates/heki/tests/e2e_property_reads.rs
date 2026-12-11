@@ -586,8 +586,8 @@ allowed-readers = ["*Store*"]
 [[tool.heki.effect-boundaries]]
 name = "pure"
 scopes = ["*.render", "*.render_*"]
-forbid = ["blocking", "writes-targets"]
-write-targets = ["Model.fields"]
+forbid = ["blocking"]
+forbid-writes = ["Model.fields"]
 "#;
 
 const MODEL: &str = r#"import requests

@@ -1,0 +1,209 @@
+# Moving to the dotted notation
+
+This page says what to write in place of each contract form and key that heki no longer reads,
+for a configuration that heki 0.28.0 reads.
+
+Contract names are written in one dotted notation, read as Python reads a dotted name, and
+`pkg.*` names a package with everything below it. An effect boundary lists what it forbids in
+`forbid-writes`, `forbid-reads` and `forbid-calls`, with the exceptions beside them. The forms
+with a module part (`pkg.mod:name`) and the keys that a project test checks better are removed,
+and a configuration that still writes one fails every command that reads it with exit code 2.
+
+## Steps
+
+1. Rewrite the configuration with the [table below](#removed-forms-and-keys), and read the
+   [names that still parse but read differently](#names-that-read-differently), and
+   [class names and `exclude`](#class-names-and-exclude).
+2. Run `heki check`. A removed key is an unknown key, and its error says what to write instead,
+   one key at a time. Once no removed key is left, the removed forms of names come out in one
+   error. It counts the entries of each form and names the first three of each with how each is
+   written now. `heki check --output-format json` lists every entry in the `entries` of the
+   error object, with its key, its place, and the new spelling in `instead`.
+3. When `heki check` runs again, run `heki baseline upgrade` once on unchanged code, as after
+   every release ([After upgrading heki](../adoption.md#after-upgrading-heki)). An entry whose
+   contract now names its target another way is re-keyed and keeps its group and reason
+   (`re-keyed, target changed`) when one new report takes its place. When several do, as
+   `Order.status` and `Order.total` for an entry of `Order.*`, the entry is removed and the new
+   reports are recorded in the group `heki-<version>` for review. The entries of `EFF202` are
+   removed.
+
+## Removed forms and keys
+
+The help of each error writes the old forms with the names below, `module` for a module, `pkg`
+for a package, `name` for a name in it, `F` for a callable and `param` for its parameter. The
+lists of code are `scopes`, `allowed-writers`, `allowed-readers`, `allowed-callers`,
+`forbidden-writers`, `forbidden-readers`, `forbidden-callers`, `exempt-writers`,
+`allow-calls`, and the `scopes` of an
+[inline-suppression allow table](../configuration.md#denying-inline-suppressions). A key of
+a [defaults table](advanced.md#defaults-for-the-tables-of-a-kind) gives the same error as in a
+contract table. Where the new form does not select the same code in every project, the help says
+how it differs after the form.
+
+| Written before | Where | Write now |
+| -------------- | ----- | --------- |
+| `module:name` | every key, such as `targets`, `scopes`, `allowed-writers`, `guarded-by`, `forbidden-imports` and the scopes of `lint.inline-suppressions` | `module.name` |
+| `module:<module>` | a list of code, such as `scopes` and `allowed-writers` | `module.<module>` |
+| `module:*` | a list of code, such as `allowed-writers`, `exempt-writers` and the scopes of `lint.inline-suppressions` | `module` |
+| `module:*` | `scopes` and `allow-calls`, where it left the module body out but not the code nested in it | `{ modules = ["module"], exclude = ["module.<module>"] }` and `module.<module>.<locals>.*` |
+| `module:*` | another key, such as `targets`, `guarded-by`, `call-owners.targets`, `forbid-reads`, `forbid-calls`, `allowed-protocols`, `producers`, `invalidators` and `forbidden-imports` | what it named there: `module.?*`, the names the module binds, or `{ modules = ["module"] }`, a table of its functions or classes |
+| `pkg.*:*` | `scopes` and `allow-calls` | `{ modules = ["pkg.?*"], exclude = ["<module>"] }` and `pkg.*.<module>.<locals>.*` |
+| `pkg.*:*` | a key that takes function or class tables, such as `allowed-writers`, `exempt-writers`, `invalidators`, `allowed-protocols` and `call-owners.targets` | `{ modules = ["pkg.?*"] }` |
+| `pkg.*:*` | `producers` and `forbidden-imports` | `pkg.?*.?*` |
+| `pkg.*:*` | `forbid-calls` and the scopes of `lint.inline-suppressions` | `pkg.*` |
+| `pkg.*:name` | a key that takes function or class tables, such as `scopes`, `allow-calls`, `allowed-writers`, `exempt-writers`, `invalidators`, `allowed-protocols` and `call-owners.targets` | `{ modules = ["pkg.?*"], names = ["name"] }` |
+| `pkg.*:name` | another key naming code or modules, such as `producers`, `forbid-calls`, `forbidden-imports` and the scopes of `lint.inline-suppressions` | `pkg.*.name` |
+| `name{,.*}` | every key, such as `targets`, `scopes` and `allowed-writers` | `name.*` |
+| `module:name{,.*}` | every key, such as `targets`, `scopes` and `allowed-writers` | `module.name.*` |
+| `module:[!<]*` | a key that takes [function tables](advanced.md#function-tables), such as `scopes`, `allowed-writers`, `exempt-writers`, `invalidators` and `allow-calls` | `{ modules = ["module"], exclude = ["module.<module>"] }` |
+| `pkg.*:[!<]*` | a key that takes function tables, such as `scopes`, `allowed-writers`, `exempt-writers`, `invalidators` and `allow-calls` | `{ modules = ["pkg.?*"], exclude = ["<module>"] }` |
+| `module:F(param)`, `module:F(param)<lambda>`, `module:F(param, KEY="GLOB")` | `scopes` | `{ passed-to = "module.F", parameter = "param" }`, a [passed-to table](effects.md#functions-and-lambdas-a-call-passes) that names the callable where it is defined. It selects the functions and lambdas its calls pass in every module, with no argument filter. |
+| `module:<lambda>`, `module:VALUE:<lambda>` | `scopes` | a passed-to table for the call the lambdas are passed to, `{ passed-to = "module.F", parameter = "param" }` |
+| `F(key="v")`, `*(stacklevel>2)`, `<any>.split("#")` | `call-owners.targets`, `forbid-calls` | a [project test](project-checks.md#a-test-over-the-records) that checks the arguments with `ast` at the calls `heki inspect --project` lists (`calls`), or over every call for `*(...)` and `<any>`. The callee alone stays in the key only when every call of it is forbidden. |
+| `write-targets` | `effect-boundaries` | `forbid-writes` where `forbid` held `"writes-targets"`, and nothing without that token, where the list forbade nothing |
+| `write-universe` | `effect-boundaries` | `forbid-writes`, with the exceptions in `allow-writes` |
+| `read-targets` | `effect-boundaries` | `forbid-reads` where `forbid` held `"reads-targets"`, and nothing without that token, where the list forbade nothing |
+| `read-universe` | `effect-boundaries` | `forbid-reads`, with the exceptions in `allow-reads` |
+| `call-targets` | `effect-boundaries` | `forbid-calls` where `forbid` held `"calls"`, and nothing without that token, where the list forbade nothing |
+| `writes-targets` | `forbid` | nothing, as `forbid-writes` forbids what it lists by itself |
+| `reads-targets` | `forbid` | nothing, as `forbid-reads` forbids what it lists by itself |
+| `calls` | `forbid` | nothing, as `forbid-calls` forbids what it lists by itself |
+| `allowed-callees` | `effect-boundaries`, `effect-boundaries-defaults` | `allow-calls`, with the same meaning, its entries in the forms heki reads now (`module:name` is written `module.name`, as the rows above show) |
+| `import-probes` | `effect-boundaries` | `"import-probes"` in `forbid` for `"report"`, and nothing for `"allow"`, the default |
+| `exempt-methods` | `write-owners`, `read-owners`, `call-owners` | the methods in `allowed-writers`, `allowed-readers` or `allowed-callers`, by name as a function table (`{ methods = "__deepcopy__" }`) |
+| `protocol-subclasses` | `write-owners`, `read-owners`, `call-owners` | nothing, as an `allowed-protocols` entry takes in the subclasses of the protocols it matches. A selector table leaves classes out with `exclude` (`{ names = ["*Host"], exclude = ["pkg.Impl"] }`). |
+| `allowed-writers-marked-by` | `write-owners` | a [project test](#checks-that-move-to-a-project-test) that reads the configuration and checks what `allowed-writers` names |
+| `allowed-writers-decorated-by` | `write-owners` | a [project test](#checks-that-move-to-a-project-test) that reads the configuration and the code with `ast` and checks the decorators of the functions `allowed-writers` names |
+| `forbid-cached-property-on` | `write-owners` | a [project test](#checks-that-move-to-a-project-test) that finds no `functools.cached_property` in `vars(cls)` of the classes and of their subclasses (`cls.__subclasses__()`) |
+| `unlisted-attributes`, `universe` | `write-owners` | a [project test](project-checks.md#a-test-over-the-records) over the writes `heki inspect --project` lists (`writes.attrs`), which checks the attributes the code writes |
+| `unlisted-dict-keys` | `write-owners` | a [project test](project-checks.md#a-test-over-the-records) over the writes `heki inspect --project` lists (`writes.attrs`), which checks the `__dict__` keys the code writes |
+| `path-boundaries`, `path-boundaries-defaults` | `[tool.heki]` | a [project test](project-checks.md) or a fixture that keeps the tests off the files below a directory |
+| `EFF202`, `path-boundary-violation` | `lint.select`, `lint.extend-select`, `lint.ignore`, `lint.per-file-ignores`, `lint.severity` | the same project test or fixture, as the rule `EFF202` is gone with its contract |
+| `lambda-parameters` | `effect-boundaries`, `effect-boundaries-defaults` | a top-level `[[tool.heki.lambda-parameters]]` table for each passed-to table of the boundary's scopes, with its `passed-to` and `parameter`, and the classes in `classes` |
+| `self-type` | `effect-boundaries`, `effect-boundaries-defaults` | a `[[tool.heki.lambda-parameters]]` table with the `passed-to` and `parameter` of the boundary's passed-to table, and the class as the first entry of `classes` |
+| `allowance-reasons` | every contract table, such as `write-owners`, `effect-boundaries` and `import-boundaries` | nothing, as a group's `reason` (`name = { reason = "...", entries = [...] }`) is still shown with the reports of its entries. A [project test](#checks-that-move-to-a-project-test) over the configuration can require one for each allowance. |
+| `exempt-decorators` | every contract table, such as `write-owners` and `effect-boundaries` | the exempted functions in an allowing key of the contract, or a `# heki: ignore[CODE]` comment on the line of a report, which `--report-suppressed` lists |
+| `include-overrides` | every contract table, such as `write-owners` and `call-owners` | a [function table](advanced.md#function-tables) naming a method and its overrides, `{ subclasses-of = ["pkg.Base"], methods = "run" }` |
+| `source`, `entry-sources` | every contract table, such as `read-owners` and `import-boundaries` | the contract and its entries written in the configuration, where their reports point |
+| `[sources]` | `[tool.heki]`, and the top level of an included file | the entries listed in the contract, or a [project test](project-checks.md#a-test-over-the-records) over `heki inspect --project` that checks the rows of the code's table |
+| `source`, `where` | a [selector table](advanced.md#selector-tables), `{ ... }` | the entries the rows named, or a project test over `heki inspect --project` that checks the rows |
+| `{ field = "NAME" }` | `classes` and `methods` of a selector table | the names written in the table, or a project test over `heki inspect --project` that checks the rows |
+| `{ attr = "MODULE.NAME" }` | `key` and `attributes` of an [attribute table](advanced.md#attribute-tables) | the text of the constant, `key = "..."` or `attributes = "..."`. `unmatched-contract-entries` names an entry that matches nothing. |
+| `importer -> imported` | `ignored-imports` | a pair table, `{ importer = "importer", imported = "imported" }` |
+| `inherited-contract-entries` | `[tool.heki.lint]` | a [project test](#checks-that-move-to-a-project-test) over the configuration that requires a `Class.attr` entry to name the class that declares `attr` |
+
+The help of `lambda-parameters` writes out each table from the configuration as heki reads it,
+the included files and the defaults table taken in. Where two boundaries type one passed-to
+table, the table takes the first boundary's classes, as the first table selecting a lambda types
+it. A boundary whose scopes hold no passed-to table typed nothing and needs no table.
+
+A lambda that no call receives is a scope nested in the code that holds it. The name of that
+code covers it, and `module.<module>.<locals>.<lambda>` names the lambdas of the body of a module.
+
+Two colon forms stay. `pkg.*:NAME` in a key that names attributes (`targets`, `forbid-writes`,
+`forbid-reads`) names `NAME` in the namespace of each module the glob names, and `module:[!<]*`
+names every function of a module but its body in the `scopes` of an inline-suppression allow
+table, which takes no function tables.
+
+`heki rule --removed` lists `EFF202` with the other rule codes heki no longer has. A
+`# heki: ignore[EFF202]` comment suppresses nothing now.
+
+## Names that read differently
+
+These names still parse, so no error points at them.
+
+- A bare module in `scopes` (`pkg`) names its own code, which for a package is
+  `pkg/__init__.py`. It named the code of its submodules too before. Write `pkg.*` for the
+  package and everything below it ([How names are read](index.md#how-names-are-read)).
+- `pkg.*` names `pkg` itself too, in every key. `forbidden-imports = ["pkg.*"]` reports
+  `import pkg`, and `entry-packages = ["pkg.*"]` makes `pkg` an entry package.
+- A dotted name that starts with a top-level module is anchored there. `pkg.run` no longer names
+  `vendor.pkg.run`, so write the whole name. A name that starts with a class or a function
+  (`Model.fields`) still matches the end of a qualified name.
+- In a list of code, the name of a function names the scopes nested in it too, as in `scopes`.
+- In the `scopes` of an effect boundary, a module and `pkg.*` take in the body of each module they
+  name (`<module>`), and so do `module` and `pkg.*` written for `module:*` and `pkg.*:*`. Before,
+  a body was in the scopes only where an entry named `<module>`. A function table keeps the
+  bodies out: `{ modules = ["pkg.*"], exclude = ["<module>"] }`.
+- In `import-boundaries`, `pkg.parser._*` forbids the private submodules of `pkg.parser` too,
+  where `pkg.parser:_*` forbade only the names the module binds.
+- A contract with no `fail` key fails the run with its reports. Write `fail = false` to keep it
+  advisory ([Failing on a contract](index.md#failing-on-a-contract)).
+- A write or read that `forbid-writes` or `forbid-reads` forbids is reported once per name,
+  under the first entry naming it, with a glob part replaced by the name (`Order.*` reports
+  `Order.status` and `Order.total`). `write-targets` and `read-targets` gave one report per
+  entry, so the baseline entries of such a boundary change their keys in `heki baseline upgrade`
+  ([Steps](#steps)).
+
+## Class names and `exclude`
+
+These change what a name selects, or add a form. No error points at them.
+
+- A class name in a list of code names the class body, its methods and the scopes nested in
+  them, as a function name names its nested scopes. `allowed-writers = ["pkg.mod:Store"]` named
+  the class body alone, and `["pkg.mod.Store"]` names the methods too. The class body alone has
+  no spelling now, and `pkg.mod:Store.*` is `pkg.mod.Store` as well.
+- `exclude` in a function table of a list of code names code as in `scopes`.
+  `{ modules = ["pkg.mod"], exclude = ["pkg.mod:Store"] }` left the methods of `Store` in. Write
+  `exclude = ["pkg.mod.Store"]` to leave out the class body, its methods and the scopes nested in
+  them. A function in `exclude` takes out its nested functions too.
+- The code of a class statement that the module body runs is the class's. `<module>` no longer
+  holds it, and a report names the class. To keep a class body in the `scopes` of an effect
+  boundary, write `scopes = ["pkg.mod.<module>", "pkg.mod.Legacy"]`, or `scopes = ["pkg.mod"]`
+  for the module with all its classes. A class in `scopes` checks its body, and in `exclude` takes
+  it out.
+- Not a removal: an effect boundary can take `exclude` beside `scopes`. It takes its entries out
+  of every entry of `scopes`, and no entry puts them back. The `exclude` of a table in `scopes`
+  takes them out of that table only. `scopes = ["pkg.*"]` with `exclude = ["pkg.settings"]`
+  leaves out what `scopes = [{ modules = ["pkg.*"], exclude = ["pkg.settings"] }]` left out.
+
+## Checks that move to a project test
+
+The removed keys with no new spelling are checked by a test of the project. The test imports the
+classes, reads the configuration with `tomllib`, or reads the facts of every function that
+`heki inspect --project` writes ([Project checks over heki facts](project-checks.md)). On the
+[example project](index.md#an-example-project), this test file checks what
+`allowed-writers-marked-by = ["shop.core.store:Store.*"]` and a `forbid-cached-property-on` of
+`Order` and `Product` checked:
+
+```python
+# tests/test_heki_config.py
+import fnmatch
+import functools
+import importlib
+import pathlib
+import pkgutil
+import tomllib
+
+import shop
+from shop.core.models import Order, Product
+
+ROOT = pathlib.Path(__file__).resolve().parents[1]
+HEKI = tomllib.loads((ROOT / "pyproject.toml").read_text())["tool"]["heki"]
+WRITER_MARKS = ["shop.core.store.Store.*"]
+
+# __subclasses__() sees the classes of the modules imported so far.
+for module in pkgutil.walk_packages(shop.__path__, "shop."):
+    importlib.import_module(module.name)
+
+
+def test_allowed_writers_are_marked():
+    for contract in HEKI.get("write-owners", []):
+        for writer in contract.get("allowed-writers", []):
+            marked = any(fnmatch.fnmatchcase(str(writer), mark) for mark in WRITER_MARKS)
+            assert marked, (contract["name"], writer)
+
+
+def subclasses(cls):
+    for sub in cls.__subclasses__():
+        yield sub
+        yield from subclasses(sub)
+
+
+def test_no_cached_property_on_models():
+    for cls in (Order, *subclasses(Order), Product, *subclasses(Product)):
+        cached = [n for n, v in vars(cls).items() if isinstance(v, functools.cached_property)]
+        assert not cached, (cls.__qualname__, cached)
+```
+
+[Keeping the test a guardrail](project-checks.md#keeping-the-test-a-guardrail) says how to keep
+such a test from changing without a review.

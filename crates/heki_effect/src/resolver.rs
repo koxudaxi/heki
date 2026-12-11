@@ -39,7 +39,6 @@ use heki_kb::{
     FieldItems, LiteralValue,
 };
 use heki_semantic::{ClassInfo, ModuleImport, ScopeKind, SemanticModel, StarImport, mangling};
-pub use literal_rows::{Cell, LiteralRow, RowFields, RowValue};
 use rayon::prelude::*;
 use rustc_hash::{FxBuildHasher, FxHashMap, FxHashSet};
 use serde::{Deserialize, Serialize};
@@ -60,12 +59,10 @@ mod forwarded;
 mod getattr_exports;
 mod handed;
 mod init_containers;
-mod literal_rows;
 mod package_paths;
 mod returns;
 mod sentinels;
 pub(crate) mod stores;
-mod sym_paths;
 mod type_names;
 mod workspace;
 
@@ -77,7 +74,6 @@ pub use handed::{CalledItem, CalledMember, HandingCall};
 pub(crate) use handed::{own_params, sole_param};
 pub use returns::{CallItems, NoItems, PassedArgument, PassedItems, ReturnFact, ReturnedItems};
 pub use sentinels::object_sentinel_calls;
-pub use sym_paths::{MAX_PATH_SEGMENTS, PathBase, PathReads, PathSegment, SymPath, SymPaths};
 pub(crate) use type_names::type_expression_text;
 
 /// The derived indexes of a [`ProjectDecls`] version (`ProjectDecls::index_changes`).
@@ -845,7 +841,7 @@ pub struct StoresElsewhere {
     /// The globals of other project modules, by fqn, whose object it hands to code that may
     /// change it without changing it itself (`register(ROWS)`, `holder.rows = ROWS`,
     /// `return ROWS` after `from pkg.facts import ROWS`): the table such a global holds is
-    /// fixed no longer ([`ProjectDecls::table`], [`ProjectDecls::literal_rows`]), while its
+    /// fixed no longer ([`ProjectDecls::table`]), while its
     /// type is left as its own module's stores decide it.
     #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
     pub handed_on: BTreeSet<String>,
@@ -2061,6 +2057,15 @@ impl FunctionDecl {
             .filter(|_| self.has_varargs)
     }
 
+    /// The names of the parameters an argument can bind, from parameter `first` on: not
+    /// `*args` or `**kwargs`.
+    fn named_parameters(&self, first: u8) -> Vec<String> {
+        let names = self
+            .param_names
+            .get(usize::from(first)..usize::from(self.named_params));
+        names.unwrap_or_default().to_vec()
+    }
+
     /// The name of the parameter a call binds its argument at `slot` to (the first position
     /// binding parameter `first`).
     fn parameter(&self, first: u8, slot: ArgSlot<'_>) -> Option<&str> {
@@ -2417,25 +2422,12 @@ pub struct ModuleDecls {
     /// `STRICT = False`), as [`Self::str_constants`] holds the strings.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub literal_constants: BTreeMap<String, LiteralConstant>,
-    /// The rows of the module-level names bound once to a tuple, list, or dict display that
-    /// nothing in the module grows (`FACTS = (Fact("pkg.Model", "_cache"), ...)`), as the
-    /// display writes them: the tables a configuration's `[sources]` reads
-    /// ([`ProjectDecls::literal_rows`]).
-    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
-    pub literal_rows: BTreeMap<String, Box<[LiteralRow]>>,
     /// Module-level names the module body binds once, outside a loop, to a value that names a
     /// file ([`names_a_file`]: `DB_PATH = Path(__file__).parent / "app.db"`), with the
     /// conditions of a type variable: neither `exec` / `globals()` nor a star import may rebind
     /// them ([`ProjectDecls::file_constant`]).
     #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
     pub file_constants: BTreeSet<String>,
-    /// Module-level names bound once, outside a loop, under the conditions of
-    /// [`Self::file_constants`], to a value built as a path ([`SymPaths`]) from `__file__`, from
-    /// the file system's root, or from the working directory
-    /// (`EXPECTED = Path(__file__).parent / "data"`), with that path
-    /// ([`ProjectDecls::path_constant`]).
-    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
-    pub path_constants: BTreeMap<String, SymPath>,
     /// Module-level names bound once, outside a loop, to a new object of the builtin `object`
     /// (`MISSING = object()`), with the conditions of a string constant: no import binds the
     /// name, and neither `exec` / `globals()` nor a star import may rebind it. Such an object
@@ -2866,6 +2858,12 @@ impl ModuleDecls {
             || (self.unknown_globals.contains(name) && !self.type_checking_only.contains(name))
     }
 
+    /// Whether the module may bind its global `name` at run time: a statement of its own binds
+    /// it ([`Self::binds`]), or one of its star imports may.
+    pub fn may_bind(&self, name: &str) -> bool {
+        self.binds(name) || self.star_imports.is_some()
+    }
+
     /// Whether the module's code reads its global `name` as the builtin of that name: no
     /// statement of the module binds the name at run time ([`Self::binds`]), and no star
     /// import may.
@@ -3034,34 +3032,9 @@ impl ModuleDecls {
         self.resolve_annotation_ty_in(text, &LocalNames::default())
     }
 
-    /// The parameters of the `Callable[[P, Q], R]` that `annotation` gives the place `path` of
-    /// a display ([`crate::lambdas::Step`]): `tuple[A, B]` by position, `tuple[A, ...]`, a list,
-    /// set, or sequence by its item, a dict or mapping by its key or value, after `Final`,
+    /// The parameters of the `Callable[[P, Q], R]` that `annotation` names, after `Final`,
     /// `Annotated`, `ClassVar`, `Optional`, `| None`, and quotes. `None` for `Callable[..., R]`.
-    pub(crate) fn callable_params<'t>(
-        &self,
-        annotation: &'t str,
-        path: &[crate::lambdas::Step],
-    ) -> Option<Vec<&'t str>> {
-        use crate::lambdas::Step;
-        const ITEMS: &[&str] = &[
-            "builtins.list",
-            "builtins.set",
-            "builtins.frozenset",
-            "Sequence",
-            "MutableSequence",
-            "Iterable",
-            "Collection",
-            "AbstractSet",
-            "Set",
-            "MutableSet",
-        ];
-        const MAPPINGS: &[&str] = &[
-            "builtins.dict",
-            "builtins.frozendict",
-            "Mapping",
-            "MutableMapping",
-        ];
+    pub(crate) fn callable_params<'t>(&self, annotation: &'t str) -> Option<Vec<&'t str>> {
         let locals = LocalNames::default();
         // The class an annotation head names, `typing` and `collections.abc` names by their name.
         let head_class = |head: &str| match self.resolve_type_head(head, &locals) {
@@ -3094,25 +3067,7 @@ impl ModuleDecls {
                 _ => return t,
             }
         };
-        let mut t = unwrapped(annotation);
-        for step in path {
-            let (head, inner) = subscript(t)?;
-            let args = split_top_level(inner, ',');
-            let class = head_class(head)?;
-            let arg = match step {
-                Step::Position(at) if class == "builtins.tuple" => match args.as_slice() {
-                    [item, "..."] => Some(*item),
-                    _ => args.get((*at)?).copied(),
-                },
-                Step::Position(_) | Step::Item if ITEMS.contains(&class.as_str()) => {
-                    args.first().copied()
-                }
-                Step::Key if MAPPINGS.contains(&class.as_str()) => args.first().copied(),
-                Step::Value if MAPPINGS.contains(&class.as_str()) => args.get(1).copied(),
-                _ => None,
-            };
-            t = unwrapped(arg?);
-        }
+        let t = unwrapped(annotation);
         let (head, inner) = subscript(t)?;
         if head_class(head)? != "Callable" {
             return None;
@@ -3130,7 +3085,7 @@ impl ModuleDecls {
     /// lambda passed there, by position ([`Self::callable_params`]): `None` where a position
     /// names no type, and `None` for an annotation giving none.
     pub(crate) fn callable_classes(&self, annotation: &str) -> Option<CallableClasses> {
-        let classes: CallableClasses = (self.callable_params(annotation, &[])?.into_iter())
+        let classes: CallableClasses = (self.callable_params(annotation)?.into_iter())
             .map(|p| self.resolve_annotation_ty(p))
             .collect();
         classes.iter().any(Option::is_some).then_some(classes)
@@ -7131,31 +7086,6 @@ impl ProjectDecls {
         })
     }
 
-    /// The path of the module constant `fqn` ([`ModuleDecls::path_constants`]), through
-    /// re-exports, unless another module rebinds it.
-    /// A constant built from another module's is placed on that one's path, through at most
-    /// [`MAX_CONSTANT_HOPS`] constants.
-    pub fn path_constant(&self, fqn: &str, asker: Asker) -> Option<SymPath> {
-        let mut fqn = fqn.to_owned();
-        let mut pending: Vec<SymPath> = Vec::new();
-        for _ in 0..=MAX_CONSTANT_HOPS {
-            let canonical = self.canonical_value(&fqn)?;
-            if self.constant_rebound(&canonical, true, asker) {
-                return None;
-            }
-            let (m, rest) = self.split_module(&canonical)?;
-            let path = m.path_constants.get(rest)?.clone();
-            match &path.base {
-                PathBase::Constant(of) => {
-                    fqn = of.clone();
-                    pending.push(path);
-                }
-                _ => return Some(pending.into_iter().rev().fold(path, |p, c| c.placed_on(p))),
-            }
-        }
-        None
-    }
-
     /// The value of the string constant `fqn` (`pkg.keys.KEY`, `pkg.model.Model.KEY`), through
     /// re-exports and aliases ([`Self::constant_value`]).
     pub fn str_constant(&self, fqn: &str, asker: Asker) -> Option<&str> {
@@ -7166,17 +7096,6 @@ impl ProjectDecls {
     /// re-exports and aliases ([`Self::constant_value`]), when each item is a string constant.
     pub fn str_tuple(&self, fqn: &str, asker: Asker) -> Option<Vec<&str>> {
         self.tuple_texts(self.constant_value(fqn, asker)?, asker)
-    }
-
-    /// The rows of the table `fqn` (`pkg.facts.FACTS`, [`ModuleDecls::literal_rows`]), through
-    /// re-exports, unless another module changes the table in place (`FACTS.append(row)`,
-    /// `del FACTS[0]`), stores into the name, deletes it, or binds it again
-    /// ([`Self::table_changed_elsewhere`]), for a read in the code `asker` names.
-    pub fn literal_rows(&self, fqn: &str, asker: Asker) -> Option<&[LiteralRow]> {
-        let fqn = self.canonical_value(fqn)?;
-        let (m, rest) = self.split_module(&fqn)?;
-        let rows = m.literal_rows.get(rest)?;
-        (!self.table_changed_elsewhere(m, &fqn, asker)).then_some(&**rows)
     }
 
     /// The texts of the items of `value` when it is a tuple of string constants.
@@ -8266,29 +8185,6 @@ impl ProjectDecls {
         // the metaclass) replaces the construction like a `__call__` the body defines. Built
         // once for every reader of the declarations: asks as production code.
         !carries_transform || self.bound_after_body(&mro, "__call__", Asker::Production)
-    }
-
-    /// Whether the class or a base declares `attr` for every instance of the project class
-    /// `class`, so a store of it on an instance adds no attribute of the instance's own: a
-    /// special name (`__dict__`, `__pydantic_fields_set__`), which the interpreter or a library
-    /// fixes; a class variable, which a class along its MRO annotates `ClassVar` in its body
-    /// ([`ClassDecl::class_vars`]); or a name a base outside the project along it declares
-    /// ([`library_declares`]), `ClassVar` or not. A type checker keeps an inherited class
-    /// variable one in a subclass that binds the name again, and refuses a store of it on an
-    /// instance. A base heki knows nothing of declares no name heki can see, so the names
-    /// written on its subclasses stay the subclasses' own.
-    pub fn base_declares(&self, class: &str, attr: &str, kb: &EffectiveEcosystemKb) -> bool {
-        let special = attr.len() > 4 && attr.starts_with("__") && attr.ends_with("__");
-        special
-            || self.mro(class).iter().any(|c| {
-                self.read(|k| k.note(KeyKind::ClassFact, c));
-                match self.class(c) {
-                    Some(decl) => (decl.class_vars)
-                        .binary_search_by(|v| (**v).cmp(attr))
-                        .is_ok(),
-                    None => !is_unknown_base(c) && library_declares(kb, c, attr),
-                }
-            })
     }
 
     /// Whether storing or deleting `attr` on an instance of the project class `class` may run
@@ -11357,15 +11253,67 @@ impl ProjectDecls {
         Some((name.to_owned(), classes))
     }
 
-    /// The keyword of the parameter an argument in `slot` of a call of `callee` binds: the
-    /// keyword of the constructor field ([`fields::InitField::keyword`], its alias when it has
-    /// one), or the parameter [`Self::callable_parameter`] names.
-    pub(crate) fn parameter_keyword(&self, callee: &str, slot: ArgSlot<'_>) -> Option<String> {
-        let class = self.class(&self.canonical(callee));
-        match class.and_then(|_| self.constructor_fields(callee)) {
-            Some(fields) => bound_field(&fields, slot).map(|f| f.keyword().to_owned()),
-            None => self.callable_parameter(callee, slot).map(|(name, _)| name),
+    /// The names of the parameters of the project class, method or module function `callee` a
+    /// call can bind ([`Self::callable_parameter`], [`Self::bound_parameter`]): a class's
+    /// constructor fields, or the parameters of its `__init__` past the receiver (none without
+    /// one in the project), a method's past the receiver, as a call through an instance binds
+    /// them ([`Self::class_and_method`], the definition the class's MRO finds), or the
+    /// function's. `None` when `callee` names none of these.
+    pub fn parameter_names(&self, callee: &str) -> Option<Vec<String>> {
+        let callee = self.canonical(callee);
+        if self.class(&callee).is_some() {
+            if let Some(fields) = self.constructor_fields(&callee) {
+                return Some(fields.iter().map(|f| f.name.to_string()).collect());
+            }
+            let init = self.mro_method(&callee, "__init__");
+            let decl = init.and_then(|i| self.module(&i.module)?.functions.get(&i.qualname));
+            return Some(decl.map_or_else(Vec::new, |d| d.named_parameters(1)));
         }
+        if let Some((class, method)) = self.class_and_method(&callee) {
+            let decl = self.function_decl(&self.mro_method(&class, method)?)?;
+            return Some(decl.named_parameters(u8::from(!decl.is_staticmethod)));
+        }
+        let (module, qualname) = self.split_module(&callee)?;
+        let decl = module.functions.get(qualname).filter(|d| !d.is_method)?;
+        Some(decl.named_parameters(0))
+    }
+
+    /// The project class and the method name `callee` (canonical) names when it names a method
+    /// through the class (`pkg.events.Registry.register`), the class canonical: a passed-to
+    /// table naming it selects the calls of the method on the class and its subclasses and on
+    /// their instances ([`crate::lambdas::passed_arguments`]). `None` for anything else, a class
+    /// included.
+    pub fn class_and_method<'c>(&self, callee: &'c str) -> Option<(String, &'c str)> {
+        let (holder, method) = callee.rsplit_once('.')?;
+        let class = self.canonical(holder);
+        (self.class(callee).is_none() && self.class(&class).is_some()).then_some((class, method))
+    }
+
+    /// The parameter of the project function `key` that a call binds its argument at `slot` to,
+    /// where the call binds a receiver to the first parameter when `binds_recv` (a static
+    /// method takes none), as [`Callee::Project`] says.
+    pub(crate) fn bound_parameter(
+        &self,
+        key: &FuncKey,
+        binds_recv: bool,
+        slot: ArgSlot<'_>,
+    ) -> Option<&str> {
+        let decl = self.function_decl(key)?;
+        decl.parameter(u8::from(binds_recv && !decl.is_staticmethod), slot)
+    }
+
+    /// The method `callee` names through a module global holding an instance of a project class
+    /// (`pkg.events.registry.register`), named through its class instead
+    /// (`pkg.events.Registry.register`), as code of the project reads the global
+    /// ([`Self::global_type`]): what a passed-to table names in place of the instance.
+    pub fn method_through_class(&self, callee: &str) -> Option<String> {
+        let (holder, method) = callee.rsplit_once('.')?;
+        let holder = self.canonical(holder);
+        let (module, name) = self.split_module(&holder)?;
+        let held = self.declared_ty(&self.global_type(module, name, Asker::Production)?)?;
+        let class = &held.obj()?.class;
+        self.mro_method(class, method)?;
+        Some(format!("{class}.{method}"))
     }
 
     /// The classes the `Callable[[A, B], R]` annotation of the constructor field `field` of
@@ -12650,9 +12598,7 @@ fn structural_decls(input: &ModuleInput<'_>, kb: &EffectiveEcosystemKb) -> Modul
     }
     decls.str_constants = str_constants(input, &decls, &stores);
     decls.literal_constants = literal_constants(input, &decls);
-    decls.literal_rows = literal_rows::literal_rows(input, &decls);
     decls.file_constants = file_constants(input, &decls, &stores);
-    decls.path_constants = path_constants(input, &decls, &stores);
     decls.object_sentinels = sentinels::object_sentinels(input, &decls);
     sentinels::named_attrs(input, &mut decls);
     fields::init_fields(input, &mut decls);
@@ -14127,83 +14073,6 @@ fn file_constants(
                 && names_a_file(&|v| shape.inst(v), &name_of, &globals, &files, *value);
             if names_file {
                 out.insert(name.clone());
-            }
-        }
-    }
-    out
-}
-
-/// The module constants [`ProjectDecls::path_constant`] follows from one to the one it is built
-/// from, at most: past them the path is unknown.
-const MAX_CONSTANT_HOPS: usize = 8;
-
-/// [`ModuleDecls::path_constants`], in the order the module body binds them: a constant may be
-/// built from one bound before it (`EXPECTED = DATA / "expected"`) or imported
-/// ([`PathBase::Constant`]). A text alone is a string constant, and a value heki cannot place or
-/// the result of a call is no path constant.
-fn path_constants(
-    input: &ModuleInput<'_>,
-    decls: &ModuleDecls,
-    stores: &GlobalStores<'_>,
-) -> BTreeMap<String, SymPath> {
-    let mut out: BTreeMap<String, SymPath> = BTreeMap::new();
-    if input.ir.constants.dynamic || input.ir.has_star_import {
-        return out;
-    }
-    let body = input.ir.function(input.ir.module_fn);
-    let shape = FnShape::new(body);
-    let imports: FxHashMap<Span, String> = input
-        .semantic
-        .imports
-        .iter()
-        .filter(|imp| !imp.in_type_checking)
-        .filter_map(|imp| Some((imp.span, import_target(imp, input)?)))
-        .collect();
-    let name_of = |v: VarId| match module_read(&shape, &imports, v)? {
-        ModuleRead::Name(text) => decls.resolve_dotted(&text, true),
-        ModuleRead::Imported(fqn) => Some(fqn),
-    };
-    let def = |v| shape.inst(v);
-    let no_phis = |_: VarId, _: &mut Vec<VarId>| false;
-    let texts = |_: &Inst| None;
-    // The module body reads its own constants as the values it bound, and an imported name or
-    // another module's attribute (`conftest.DATA`) as the import's value: a path starting where
-    // that module's constant does.
-    let constant = |inst: &Inst| match &inst.kind {
-        InstKind::Import { dst, .. } | InstKind::AttrLoad { dst, .. } => Some(SymPath {
-            base: PathBase::Constant(name_of(*dst)?),
-            segments: Vec::new(),
-        }),
-        _ => None,
-    };
-    let reads = PathReads {
-        module: &input.module_name,
-        constant: &constant,
-        text: &texts,
-        phi_inputs: &no_phis,
-    };
-    let budget = Budget::of_function("heki_effect::resolver::path_constants", body);
-    let paths = SymPaths::new(&def, &name_of, &reads, &budget);
-    for bb in body.blocks.iter().filter(|b| shape.loop_depth(b.id) == 0) {
-        for inst in &bb.insts {
-            let InstKind::StoreGlobal { name, value } = &inst.kind else {
-                continue;
-            };
-            if !stores.once(name) || matches!(path_step(&def, &name_of, *value), PathStep::Text(_))
-            {
-                continue;
-            }
-            // Past the module's budget a value is no path constant: its reads are unplaced.
-            let path = paths.of(*value).open_means(SymPath::UNKNOWN);
-            // An import alone binds no path of this module: the other module's constant is read
-            // through the import.
-            let placed = match path.base {
-                PathBase::ModuleFile(_) | PathBase::Absolute | PathBase::WorkingDirectory => true,
-                PathBase::Constant(_) => !path.segments.is_empty(),
-                PathBase::Result(_) | PathBase::Unknown => false,
-            };
-            if placed {
-                out.insert(name.clone(), path);
             }
         }
     }
@@ -16128,7 +15997,7 @@ const PATH_METHODS: &[&str] = &[
     "absolute",
 ];
 
-/// How a value is built, as far as the path walks ([`names_a_file`], [`SymPaths`]) read it.
+/// How a value is built, as far as [`names_a_file`] reads it.
 pub(crate) enum PathStep<'i> {
     /// A string literal.
     Text(&'i str),
@@ -16141,11 +16010,11 @@ pub(crate) enum PathStep<'i> {
     Join(VarId, VarId),
     /// `obj.parent`.
     Parent(VarId),
-    /// A [`PATH_FUNCTIONS`] call (the called object or receiver resolved by `name_of`), by the
-    /// function's name, with its arguments.
-    Function(String, &'i [VarId]),
-    /// A [`PATH_METHODS`] call on the receiver.
-    Method(&'i str, VarId, &'i [VarId]),
+    /// A [`PATH_FUNCTIONS`] call (the called object or receiver resolved by `name_of`), with
+    /// its arguments.
+    Function(&'i [VarId]),
+    /// A [`PATH_METHODS`] call on the receiver, with its arguments.
+    Method(VarId, &'i [VarId]),
     /// Anything else: a module constant, a parameter, a phi, an f-string, another call.
     Other(Option<&'i Inst>),
 }
@@ -16184,16 +16053,14 @@ pub(crate) fn path_step<'i>(
         Some(InstKind::Call {
             callee_var, args, ..
         }) => match path_function(callee_var.and_then(name_of)) {
-            Some(name) => PathStep::Function(name, args),
+            Some(_) => PathStep::Function(args),
             None => PathStep::Other(inst),
         },
         Some(InstKind::MethodCall {
             recv, method, args, ..
         }) => match path_function(name_of(*recv).map(|m| format!("{m}.{method}"))) {
-            Some(name) => PathStep::Function(name, args),
-            None if PATH_METHODS.contains(&method.as_str()) => {
-                PathStep::Method(method, *recv, args)
-            }
+            Some(_) => PathStep::Function(args),
+            None if PATH_METHODS.contains(&method.as_str()) => PathStep::Method(*recv, args),
             None => PathStep::Other(inst),
         },
         _ => PathStep::Other(inst),
@@ -16230,8 +16097,8 @@ fn file_part<'i>(
         PathStep::ModuleFile => FilePart::Leaf(true),
         PathStep::Copy(src) | PathStep::Parent(src) => FilePart::Made(vec![src]),
         PathStep::Concat(lhs, rhs) | PathStep::Join(lhs, rhs) => FilePart::Made(vec![lhs, rhs]),
-        PathStep::Function(_, args) => FilePart::Made(args.to_vec()),
-        PathStep::Method(_, recv, args) => {
+        PathStep::Function(args) => FilePart::Made(args.to_vec()),
+        PathStep::Method(recv, args) => {
             FilePart::Made(std::iter::once(recv).chain(args.iter().copied()).collect())
         }
         PathStep::Other(inst) => FilePart::Leaf(inst.is_some_and(names_file)),
@@ -16780,6 +16647,17 @@ pub enum Callee {
     Unresolved,
 }
 
+impl Callee {
+    /// The project functions the call runs and whether the receiver binds to their first
+    /// parameter, when heki resolves it to project functions only.
+    pub(crate) fn into_project(self) -> Option<(Vec<FuncKey>, bool)> {
+        match self {
+            Callee::Project(keys, binds_recv) => Some((keys, binds_recv)),
+            _ => None,
+        }
+    }
+}
+
 /// Per-module receiver type inference and call resolution (Advisory lane).
 pub struct TypeCtx<'a> {
     pub project: &'a ProjectDecls,
@@ -16896,9 +16774,7 @@ static EMPTY_DECLS: ModuleDecls = ModuleDecls {
     path_changes: None,
     str_constants: BTreeMap::new(),
     literal_constants: BTreeMap::new(),
-    literal_rows: BTreeMap::new(),
     file_constants: BTreeSet::new(),
-    path_constants: BTreeMap::new(),
     object_sentinels: BTreeSet::new(),
     copy_registrations: BTreeSet::new(),
     abc_registrations: BTreeMap::new(),
@@ -18648,36 +18524,6 @@ impl<'a> TypeCtx<'a> {
             None => None,
         };
         fqn.is_some_and(|fqn| self.project.file_constant(&fqn, self.asker()))
-    }
-
-    /// The path of the module constant the read `inst` gives (as for [`Self::module_constant`],
-    /// [`ProjectDecls::path_constant`]).
-    pub fn read_path_constant(
-        &self,
-        inst: &Inst,
-        module_of: &dyn Fn(VarId) -> Option<String>,
-    ) -> Option<SymPath> {
-        let fqn = match self.global_read(inst, module_of)? {
-            GlobalRead::Own(name) => match self.module.imports.get(name) {
-                Some(_) => self.module.fixed_import(name).cloned()?,
-                None => format!("{}.{name}", self.module.module_name),
-            },
-            GlobalRead::Other(fqn) => fqn,
-        };
-        self.project.path_constant(&fqn, self.asker())
-    }
-
-    /// The text of the module string constant the read `inst` gives
-    /// ([`Self::module_constant`]).
-    pub fn text_constant(
-        &self,
-        inst: &Inst,
-        module_of: &dyn Fn(VarId) -> Option<String>,
-    ) -> Option<String> {
-        match self.module_constant(inst, module_of)? {
-            LiteralValue::Str(text) => Some(text),
-            _ => None,
-        }
     }
 
     pub(crate) fn module_constant(

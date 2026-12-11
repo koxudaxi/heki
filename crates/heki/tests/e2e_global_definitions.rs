@@ -114,7 +114,7 @@ unmatched-contract-entries = "error"
 [[tool.heki.call-owners]]
 name = "config-private-call"
 targets = ["pkg.config.ParserConfig._*", "pkg.config.JsonParserConfig._*"]
-forbidden-callers = ["pkg.use:*"]
+forbidden-callers = ["pkg.use"]
 "#;
 
 const REPRO_MODULE: &str = r#"from __future__ import annotations
@@ -466,7 +466,7 @@ fn lexical_attribution_judges_the_class_body_in_its_function() {
              allowed-callers = [\"{allowed}\"]\nattribution = \"lexical\"\n"
         )
     };
-    p.write("pyproject.toml", &config("pkg.base:_define"))
+    p.write("pyproject.toml", &config("pkg.base._define"))
         .write("pkg/__init__.py", "")
         .write(
             "pkg/base.py",
@@ -487,7 +487,7 @@ _define(Engine())
         );
     let (code, stdout, stderr) = p.heki(&["check", "--fail-on", "warning", "."]);
     assert_eq!(code, 0, "{stdout}\n{stderr}");
-    p.write("pyproject.toml", &config("pkg.base:Engine"));
+    p.write("pyproject.toml", &config("pkg.base.Engine"));
     let (code, stdout, stderr) = p.heki(&["check", "--fail-on", "warning", "."]);
     assert_eq!(code, 1, "{stdout}\n{stderr}");
     assert!(
@@ -507,7 +507,7 @@ fn lexical_attribution_ends_at_classes_making_each_other() {
         "pyproject.toml",
         "[project]\nname = \"t\"\n\n[tool.heki.lint]\nselect = [\"MUT204\"]\n\n\
          [[tool.heki.call-owners]]\nname = \"private\"\ntargets = [\"pkg.base.Engine._run\"]\n\
-         allowed-callers = [\"pkg.base:Engine\"]\nattribution = \"lexical\"\n",
+         allowed-callers = [\"pkg.base.Engine\"]\nattribution = \"lexical\"\n",
     )
     .write("pkg/__init__.py", "")
     .write(

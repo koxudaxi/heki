@@ -8,13 +8,12 @@
 //! names the same ones as `heki check`. They carry no line: a line of another file moves with
 //! every edit above it, which leaves the facts the help names the same.
 
-use super::call_owners::split_arguments;
-use super::{Allowance, AllowanceKeys, Named, Overrides, items_target, patterns};
+use super::{Allowance, AllowanceKeys, FunctionMatcher, Named, Overrides, items_target, places};
 use crate::allowance_uses::par;
 use crate::{CheckContext, DottedPattern, last_name};
 use heki_diagnostics::AllowedExample;
 use heki_effect::{EffectSummary, FileSummary, FuncKey, ProjectIndex, SiteRole};
-use heki_env::{AttributeEntry, HekiConfig};
+use heki_env::{AttributeEntry, FunctionEntry, HekiConfig};
 use heki_semantic::mangling::unmangled;
 use rustc_hash::FxHashMap;
 use std::cell::LazyCell;
@@ -178,11 +177,7 @@ pub(super) fn contract_help(
     let listed: Vec<String> = examples.iter().map(|e| format!("`{}`", e.fqn)).collect();
     let examples_text =
         (!listed.is_empty()).then(|| format!("{who} of {named}: {}", listed.join(", ")));
-    let help = match (note, examples_text) {
-        (Some(note), Some(text)) => Some(format!("{note}; {text}")),
-        (note, text) => note.map(str::to_owned).or(text),
-    };
-    (help, examples)
+    (crate::message_then_help(note, examples_text), examples)
 }
 
 /// Whether a report can name `func` as a function doing what it shows: a public function or a
@@ -253,23 +248,25 @@ fn place_functions_with<'a, T>(
 struct OwnedNames {
     allowances: Vec<Allowance>,
     names: Vec<DottedPattern>,
-    /// A contract has `include-overrides`, whose entries name overrides in classes the
-    /// configuration alone does not tell: every function may be a place.
+    /// An allowing key of a contract has a selector table, whose functions the configuration
+    /// alone does not tell: every function may be a place.
     overrides: bool,
 }
 
 impl OwnedNames {
     /// `None` for a pattern that does not compile.
     fn new<'c>(
-        contracts: impl Iterator<Item = (AllowanceKeys<'c>, Vec<&'c str>, Option<bool>)>,
+        contracts: impl Iterator<Item = (AllowanceKeys<'c>, Vec<&'c str>)>,
         context: &'static str,
         name: impl Fn(&'c str) -> &'c str,
     ) -> Option<Self> {
         let mut out = Self::default();
-        for (keys, targets, include_overrides) in contracts {
+        for (keys, targets) in contracts {
             out.allowances
                 .push(Allowance::new(&keys, Overrides::Off).ok()?);
-            out.overrides |= include_overrides == Some(true);
+            out.overrides |= [keys.allowed, keys.forbidden]
+                .iter()
+                .any(|(entries, _)| has_table(entries));
             for t in targets {
                 out.names.push(DottedPattern::new(name(t), context).ok()?);
             }
@@ -289,6 +286,11 @@ impl OwnedNames {
     }
 }
 
+/// Whether an entry of `entries` is a selector table.
+fn has_table(entries: &[FunctionEntry]) -> bool {
+    entries.iter().any(|e| e.pattern().is_none())
+}
+
 /// What the contracts of a configuration accept as the places their reports' help can name,
 /// by name alone: the functions the owner contracts allow, with the names of their targets, and
 /// the exempt writers of the `invalidation` contracts. Built from the configuration, for the
@@ -297,9 +299,9 @@ pub struct ExampleOwners {
     writers: OwnedNames,
     readers: OwnedNames,
     callers: OwnedNames,
-    exempt_writers: Vec<DottedPattern>,
-    /// An `invalidation` contract has `include-overrides`: every function may be an exempt
-    /// writer ([`OwnedNames::overrides`]).
+    exempt_writers: Vec<FunctionMatcher>,
+    /// An `invalidation` contract has a selector table in `exempt-writers`: every function may
+    /// be an exempt writer ([`OwnedNames::overrides`]).
     exempt_overrides: bool,
     invalidation: bool,
 }
@@ -316,33 +318,29 @@ impl ExampleOwners {
             let keys = AllowanceKeys {
                 allowed: (&r.allowed_writers, "write-owners.allowed-writers"),
                 forbidden: (&r.forbidden_writers, "write-owners.forbidden-writers"),
-                exempt: (&r.exempt_methods, "write-owners.exempt-methods"),
             };
-            (keys, members(&r.targets), r.include_overrides)
+            (keys, members(&r.targets))
         });
         let readers = config.read_owners.iter().map(|r| {
             let keys = AllowanceKeys {
                 allowed: (&r.allowed_readers, "read-owners.allowed-readers"),
                 forbidden: (&r.forbidden_readers, "read-owners.forbidden-readers"),
-                exempt: (&r.exempt_methods, "read-owners.exempt-methods"),
             };
-            (keys, members(&r.targets), r.include_overrides)
+            (keys, members(&r.targets))
         });
         let callers = config.call_owners.iter().map(|r| {
             let keys = AllowanceKeys {
                 allowed: (&r.allowed_callers, "call-owners.allowed-callers"),
                 forbidden: (&r.forbidden_callers, "call-owners.forbidden-callers"),
-                exempt: (&r.exempt_methods, "call-owners.exempt-methods"),
             };
             // A selector table's methods are known with the project only: it may name any call.
             let targets = r.targets.iter().map(super::summary_call_target).collect();
-            (keys, targets, r.include_overrides)
+            (keys, targets)
         });
         let calls = "call-owners.targets";
-        let exempt = config.invalidation.iter().flat_map(|r| &r.exempt_writers);
-        // A selector table gives no example of a place.
-        let exempt: Vec<String> = exempt
-            .filter_map(|e| e.pattern().map(str::to_owned))
+        // A selector table gives no example of a place: without the project it names nothing.
+        let exempt: Vec<FunctionEntry> = (config.invalidation.iter())
+            .flat_map(|r| r.exempt_writers.iter().cloned())
             .collect();
         let out = Self {
             // A text that may name items (whether it does depends on the classes) may be the
@@ -354,12 +352,9 @@ impl ExampleOwners {
                 }
             })?,
             readers: OwnedNames::new(readers, "read-owners.targets", last_name)?,
-            callers: OwnedNames::new(callers, calls, |t| {
-                last_name(split_arguments(t, calls).map_or(t, |(name, _)| name))
-            })?,
-            exempt_writers: patterns(&exempt, "invalidation.exempt-writers").ok()?,
-            exempt_overrides: (config.invalidation.iter())
-                .any(|r| r.include_overrides == Some(true)),
+            callers: OwnedNames::new(callers, calls, last_name)?,
+            exempt_writers: places(&exempt, "invalidation.exempt-writers", Overrides::Off).ok()?,
+            exempt_overrides: (config.invalidation.iter()).any(|r| has_table(&r.exempt_writers)),
             invalidation: !config.invalidation.is_empty(),
         };
         let owners = [&out.writers, &out.readers, &out.callers];
@@ -367,9 +362,7 @@ impl ExampleOwners {
     }
 
     fn exempt_writer(&self, func: &FuncKey) -> bool {
-        let fqn = func.fqn();
-        self.exempt_overrides
-            || (self.exempt_writers.iter()).any(|p| p.matches_def(&fqn, &func.qualname))
+        self.exempt_overrides || (self.exempt_writers.iter()).any(|p| p.names_code(func))
     }
 }
 
@@ -502,7 +495,6 @@ fn digest_of<'a>(
                 call,
                 &site.constructs,
                 &callees,
-                &site.arguments,
             )));
         }
     }

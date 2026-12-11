@@ -28,8 +28,8 @@ fn found(p: &Project) -> Vec<(u64, String, String)> {
     out
 }
 
-/// A project of `pkg/m.py` and the other files, with an effect boundary over `pkg.m:f*` and
-/// `pkg.m:g*` writing nothing of `universe` and reporting what it cannot tell.
+/// A project of `pkg/m.py` and the other files, with an effect boundary over `pkg.m.f*` and
+/// `pkg.m.g*` writing nothing of `universe` and reporting what it cannot tell.
 fn project(name: &str, universe: &str, files: &[(&str, &str)], extra: &str) -> Project {
     let p = Project::new(name);
     p.write(
@@ -38,8 +38,8 @@ fn project(name: &str, universe: &str, files: &[(&str, &str)], extra: &str) -> P
             "[project]\nname = \"t\"\nversion = \"0\"\nrequires-python = \">=3.11\"\n\n\
              [tool.heki.lint]\nselect = [\"EFF201\", \"MUT205\"]\n\n\
              [tool.heki.effect-boundaries-defaults]\nunresolved = \"report\"\nfail = true\n\
-             write-universe = [\"{universe}\"]\n\n\
-             [[tool.heki.effect-boundaries]]\nname = \"f\"\nscopes = [\"pkg.m:f*\", \"pkg.m:g*\"]\n\
+             forbid-writes = [\"{universe}\"]\n\n\
+             [[tool.heki.effect-boundaries]]\nname = \"f\"\nscopes = [\"pkg.m.f*\", \"pkg.m.g*\"]\n\
              allow-writes = []\n{extra}"
         ),
     );
@@ -242,7 +242,7 @@ fn a_module_type_subclass_is_written_as_the_class() {
         vec![
             eff(
                 14,
-                "`f30` writes `LazyModule.flag` (by attribute), which effect boundary `f` does not allow"
+                "`f30` writes `LazyModule.flag` (by attribute), which effect boundary `f` forbids"
             ),
             eff(
                 18,
@@ -282,7 +282,7 @@ def f16(name: str) -> None:
 
 #[test]
 fn module_values_write_namespace_targets() {
-    let p = project("sysmod_globals", "pkg.m:X", &[("pkg/m.py", GLOBALS)], "");
+    let p = project("sysmod_globals", "pkg.m.X", &[("pkg/m.py", GLOBALS)], "");
     assert_eq!(
         found(&p),
         vec![
@@ -310,10 +310,10 @@ fn module_values_write_namespace_targets() {
     );
     // A `write-owners` target: `sys.modules[__package__]` is the package, whose `Y` is no name
     // of `pkg.m`.
-    let owners = "\n[[tool.heki.write-owners]]\nname = \"x\"\ntargets = [\"pkg.m:X\"]\nforbidden-writers = [\"pkg.m:f*\"]\nunresolved = \"report\"\n";
+    let owners = "\n[[tool.heki.write-owners]]\nname = \"x\"\ntargets = [\"pkg.m.X\"]\nforbidden-writers = [\"pkg.m.f*\"]\nunresolved = \"report\"\n";
     let p = project(
         "sysmod_globals_owners",
-        "pkg.m:Z",
+        "pkg.m.Z",
         &[("pkg/m.py", GLOBALS)],
         owners,
     );
@@ -383,10 +383,10 @@ fn module_values_change_in_place_no_class_attribute() {
         found(&p),
         vec![unresolved_call(10, "f40"), unresolved_call(20, "f42")]
     );
-    let owners = "\n[[tool.heki.write-owners]]\nname = \"registry\"\ntargets = [\"pkg.m:REGISTRY\", \"pkg.m:TABLE\"]\nforbidden-writers = [\"pkg.m:f*\"]\nunresolved = \"report\"\n";
+    let owners = "\n[[tool.heki.write-owners]]\nname = \"registry\"\ntargets = [\"pkg.m.REGISTRY\", \"pkg.m.TABLE\"]\nforbidden-writers = [\"pkg.m.f*\"]\nunresolved = \"report\"\n";
     let p = project(
         "sysmod_in_place_names",
-        "pkg.m:REGISTRY",
+        "pkg.m.REGISTRY",
         &[("pkg/m.py", IN_PLACE)],
         owners,
     );
@@ -401,7 +401,7 @@ fn module_values_change_in_place_no_class_attribute() {
             line,
             "MUT205".to_owned(),
             format!(
-                "`f42` writes `TABLE` ({how}) in a module heki cannot name inside the forbidden writers of `registry`: heki cannot tell whether it writes `pkg.m:TABLE`"
+                "`f42` writes `TABLE` ({how}) in a module heki cannot name inside the forbidden writers of `registry`: heki cannot tell whether it writes `pkg.m.TABLE`"
             ),
         )
     };
@@ -410,7 +410,7 @@ fn module_values_change_in_place_no_class_attribute() {
             line,
             "MUT205".to_owned(),
             format!(
-                "`{f}` writes `REGISTRY` ({how}) in a module heki cannot name inside the forbidden writers of `registry`: heki cannot tell whether it writes `pkg.m:REGISTRY`"
+                "`{f}` writes `REGISTRY` ({how}) in a module heki cannot name inside the forbidden writers of `registry`: heki cannot tell whether it writes `pkg.m.REGISTRY`"
             ),
         )
     };

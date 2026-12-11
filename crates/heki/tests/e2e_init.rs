@@ -306,9 +306,9 @@ fn the_proposed_keys_are_commented_out_and_hold_once_uncommented() {
     // The table as `heki recommend` writes it, with its `message` and `fail = true`.
     assert!(
         text.ends_with(
-            "\n# [[write-owners]]\n# name = \"Order.* writers\"\n# targets = [\"app.models:Order.*\"]\n\
-             # allowed-writers = [\"app.store:*\"]\n# message = \"only the functions of \
-             `app.store:*` and methods through their own receiver change these attributes after \
+            "\n# [[write-owners]]\n# name = \"Order.* writers\"\n# targets = [\"app.models.Order.*\"]\n\
+             # allowed-writers = [\"app.store\"]\n# message = \"only the functions of \
+             `app.store` and methods through their own receiver change these attributes after \
              their object is constructed: change them there, or ask a maintainer to change this \
              contract\"\n# unresolved = \"unique\"\n# own-receiver = \"allow\"\n# fail = true\n"
         ),
@@ -358,7 +358,7 @@ fn the_proposed_keys_are_commented_out_and_hold_once_uncommented() {
         [(
             &serde_json::json!("MUT201"),
             &serde_json::json!("error"),
-            "only the functions of `app.store:*` and methods through their own receiver change \
+            "only the functions of `app.store` and methods through their own receiver change \
              these attributes after their object is constructed: change them there, or ask a \
              maintainer to change this contract; allowed writers of `app.models.Order.items`: \
              `app.store.add_item`"
@@ -1590,8 +1590,8 @@ const ENABLED: &str = "\
 /// enabled, in a file whose tables are named with `prefix`.
 fn order_writers(prefix: &str) -> String {
     format!(
-        "[[{prefix}write-owners]]\nname = \"Order.* writers\"\ntargets = [\"app.models:Order.*\"]\n\
-         allowed-writers = [\"app.store:*\"]\nmessage = \"only the functions of `app.store:*` \
+        "[[{prefix}write-owners]]\nname = \"Order.* writers\"\ntargets = [\"app.models.Order.*\"]\n\
+         allowed-writers = [\"app.store\"]\nmessage = \"only the functions of `app.store` \
          and methods through their own receiver change these attributes after their object is \
          constructed: change them there, or ask a maintainer to change this contract\"\n\
          unresolved = \"unique\"\nown-receiver = \"allow\"\nfail = true\n"
@@ -1644,7 +1644,7 @@ fn high_writes_the_ready_contracts_enabled_and_heki_check_keeps_them() {
     let reports: Vec<serde_json::Value> = serde_json::from_str(&stdout).unwrap();
     assert!(
         reports[0]["help"].as_str().unwrap().starts_with(
-            "only the functions of `app.store:*` and methods through their own receiver change \
+            "only the functions of `app.store` and methods through their own receiver change \
              these attributes after their object is constructed: change them there, or ask a \
              maintainer to change this contract; "
         ),
@@ -1977,7 +1977,7 @@ const BACKEND_SRC: &str = "\n# The source roots `heki recommend` proposes: the m
 
 /// The contract of [`backend_project`] as `heki init` writes it enabled.
 const PRICING_BOUNDARY: &str = "[[effect-boundaries]]\nname = \"pricing without blocking calls\"\n\
-     scopes = [\"pricing:*\"]\nforbid = [\"blocking\"]\nmessage = \"no function here reaches a \
+     scopes = [\"pricing\"]\nforbid = [\"blocking\"]\nmessage = \"no function here reaches a \
      blocking call: await an async client or move the call out of these modules, or ask a \
      maintainer to change this contract\"\nfail = true\n";
 

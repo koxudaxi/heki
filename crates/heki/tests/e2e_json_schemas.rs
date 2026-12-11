@@ -198,9 +198,9 @@ const BOUNDARY: &str = "\
 [[tool.heki.effect-boundaries]]
 name = \"blind\"
 scopes = [\"app.run\"]
-write-universe = [\"Model.value\"]
+forbid-writes = [\"Model.value\"]
 allow-writes = []
-read-universe = [\"Model.value\"]
+forbid-reads = [\"Model.value\"]
 allow-reads = []
 unresolved = \"report\"
 ";
@@ -393,13 +393,12 @@ MUT201 = "warning"
 
 [write-owners-defaults]
 unresolved = "report"
-protocol-subclasses = false
 unused-allowances = "warning"
 
 [[write-owners]]
 name = "facts"
 targets = ["pkg.m.Node.name"]
-allowed-writers = ["pkg.m:store"]
+allowed-writers = ["pkg.m.store"]
 attribution = "lexical"
 fail = true
 
@@ -413,7 +412,7 @@ reach = "import-time"
 cycle-edges = ["body", "lazy"]
 
 [groups]
-stores = ["pkg.m:store"]
+stores = ["pkg.m.store"]
 "#;
 
 #[test]
@@ -422,14 +421,13 @@ fn the_configuration_schema_names_the_default_of_every_key() {
     // The path a project that reads the defaults of a kind takes.
     let defaults = &schema["properties"]["write-owners-defaults"]["properties"];
     assert_eq!(defaults["unresolved"]["default"], json!("ignore"));
-    assert_eq!(defaults["protocol-subclasses"]["default"], json!(true));
     assert_eq!(defaults["fresh-objects"]["default"], json!("allow"));
     assert_eq!(
         defaults["unresolved"]["enum"],
         json!(["ignore", "report", "unique"])
     );
     // A defaults table does not take the keys that name one contract.
-    for key in ["name", "targets", "source", "entry-sources"] {
+    for key in ["name", "targets"] {
         assert!(defaults.get(key).is_none(), "{key}");
     }
     let lint = &schema["properties"]["lint"]["properties"];
@@ -541,7 +539,7 @@ fn the_configuration_schema_accepts_what_heki_reads_and_rejects_what_it_refuses(
         "[imports]\ncycle-edges = [\"function\", \"type-checking\"]\n",
         "[lint]\ninline-suppressions = \"report\"\n",
         "[lint.inline-suppressions]\ndeny = \"all\"\n",
-        "[lint.inline-suppressions]\ndeny = [\"linters\", \"type-ignore\"]\nmessage = \"fix the code\"\n\n[[lint.inline-suppressions.allow]]\nscopes = [\"pkg.m:store\"]\ntools = [\"type-checkers\"]\ncodes = [\"import-untyped\"]\n",
+        "[lint.inline-suppressions]\ndeny = [\"linters\", \"type-ignore\"]\nmessage = \"fix the code\"\n\n[[lint.inline-suppressions.allow]]\nscopes = [\"pkg.m.store\"]\ntools = [\"type-checkers\"]\ncodes = [\"import-untyped\"]\n",
     ] {
         let p = heki_toml_project("schema_config_spelling", config, &files);
         assert_valid(&schema, &baseline_json(config));
@@ -820,9 +818,8 @@ name = "t"
 [[tool.heki.write-owners]]
 name = "store"
 targets = ["Model.name"]
-allowed-writers = ["m.Store.*"]
+allowed-writers = ["m.Store.*", { methods = "copy_deep" }, "m.Model.reset"]
 forbidden-writers = ["m.render*"]
-exempt-methods = ["copy_deep", "m.Model.reset"]
 
 [[tool.heki.read-owners]]
 name = "secrets"
@@ -840,7 +837,7 @@ forbidden-callers = ["m.render"]
 name = "pure-render"
 scopes = ["m.render"]
 forbid = ["blocking"]
-allowed-callees = ["m.Store.read"]
+allow-calls = ["m.Store.read"]
 
 [[tool.heki.readonly-returns]]
 name = "shared"
@@ -1318,12 +1315,18 @@ fn what_a_failed_command_writes_meets_its_schema() {
         "[tool.heki]\nselct = []\n",
         &[("a.py", "x = 1\n")],
     );
+    let removed_form = project(
+        "schema_error_removed_form",
+        "[[tool.heki.write-owners]]\ntargets = [\"Model.fields\"]\nallowed-writers = [\"pkg.m:f\"]\n",
+        &[("a.py", "x = 1\n")],
+    );
     let plain = project("schema_error_plain", "", &[("a.py", "x = 1\n")]);
     for (p, args) in [
         (&plain, vec!["check", "missing.py"]),
         (&plain, vec!["check", "--select", "NOPE1"]),
         (&broken_config, vec!["check"]),
         (&unknown_key, vec!["check"]),
+        (&removed_form, vec!["check"]),
         (&plain, vec!["check", "--baseline", "absent.toml"]),
     ] {
         let mut all_args = args.clone();

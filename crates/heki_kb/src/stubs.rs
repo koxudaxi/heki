@@ -211,38 +211,6 @@ pub enum StubKind {
     OnClass,
 }
 
-/// The positional parameters the stubs declare for a function or method, the receiver of an
-/// instance or class method left out.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct StubSignature<'t> {
-    pub kind: StubKind,
-    /// The names, tab separated, with `/` after the positional-only ones.
-    params: &'t str,
-}
-
-impl<'t> StubSignature<'t> {
-    /// The positional parameter at `position`.
-    pub fn positional(&self, position: usize) -> Option<&'t str> {
-        self.names().nth(position)
-    }
-
-    /// The position of the parameter the keyword `name` binds: none for a positional-only one,
-    /// which a keyword never binds, nor for a name that is no positional parameter.
-    pub fn keyword_position(&self, name: &str) -> Option<usize> {
-        let positional_only = self.params.split('\t').position(|t| t == "/").unwrap_or(0);
-        self.names()
-            .position(|n| n == name)
-            .filter(|&p| p >= positional_only)
-    }
-
-    /// The positional parameters, in order.
-    pub fn names(&self) -> impl Iterator<Item = &'t str> + use<'t> {
-        self.params
-            .split('\t')
-            .filter(|t| !t.is_empty() && *t != "/")
-    }
-}
-
 impl<'t> StubCall<'t> {
     /// The declared results of the overloads, each with its subscript condition (`i:`, `s:`)
     /// if any; a call gives one of them.
@@ -417,24 +385,6 @@ pub trait StubLayers {
                 .then_some(())
         };
         along_mro(self, class, name, bound).is_some()
-    }
-
-    /// The positional parameters of the library function or method `symbol`: a module
-    /// function's, or the method's of the first class along the MRO declaring it.
-    fn signature(&self, symbol: &str) -> Option<StubSignature<'_>> {
-        let row = |key: &str| {
-            let value = self.layer(key).0.get(Tag::Signature, key)?;
-            let (kind, params) = value.split_once('\t').unwrap_or((value, ""));
-            Some(StubSignature {
-                kind: stub_kind(kind),
-                params,
-            })
-        };
-        if let Some(found) = row(self.canonical(symbol)) {
-            return Some(found);
-        }
-        let (class, name) = symbol.rsplit_once('.')?;
-        along_mro(self, class, name, row).map(|member| member.found)
     }
 }
 
@@ -615,18 +565,6 @@ mod tests {
         assert!(t.attribute("m.Child", "items").is_none());
         assert!(t.method("m.Child", "missing").is_none());
         assert!(t.method("m.Unknown", "get").is_none());
-        let get = t.signature("m.Public.get").unwrap();
-        assert_eq!(get.kind, StubKind::Method);
-        assert_eq!(
-            (get.positional(0), get.positional(1)),
-            (Some("key"), Some("default"))
-        );
-        assert_eq!(get.positional(2), None);
-        assert_eq!(get.keyword_position("key"), None);
-        assert_eq!(get.keyword_position("default"), Some(1));
-        let load = t.signature("m.load").unwrap();
-        assert_eq!((load.kind, load.positional(0)), (StubKind::Function, None));
-        assert!(t.signature("m.Child.get").is_none());
         assert_eq!(t.variable("m.out"), Some("m.Child"));
         assert_eq!(t.variable("m._impl.out"), Some("m.Child"));
         assert_eq!(t.variable("m.load"), None);
@@ -705,7 +643,6 @@ mod tests {
             ["cfg.Box"]
         );
         assert_eq!(t.variable("cfg.default"), Some("cfg.Box"));
-        assert_eq!(t.signature("cfg.load").unwrap().positional(0), Some("path"));
         assert!(matches!(t.layer("lib.Error").1, TypeOrigin::Configured));
         assert!(t.method("lib.Error", "items").is_none());
         assert!(matches!(t.1.layer("lib.Error").1, TypeOrigin::Bundled(s) if s.namespace == "lib"));

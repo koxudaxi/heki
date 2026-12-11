@@ -174,9 +174,8 @@ pub struct MarkedBy {
 }
 
 /// A contract kind whose allowances a run judges: its section, the rule that judges its
-/// accesses, and its allowing keys (an owner contract's: the functions allowed, the exempt
-/// methods, the protocols accesses through which are allowed, and the decorators that exempt
-/// the functions they mark).
+/// accesses, and its allowing keys (an owner contract's: the functions allowed, and the
+/// protocols accesses through which are allowed).
 struct Kind {
     kind: &'static str,
     rule: &'static str,
@@ -187,57 +186,32 @@ const KINDS: [Kind; 6] = [
     Kind {
         kind: "write-owners",
         rule: "MUT201",
-        keys: &[
-            "allowed-writers",
-            "exempt-methods",
-            "allowed-protocols",
-            "exempt-decorators",
-        ],
+        keys: &["allowed-writers", "allowed-protocols"],
     },
     Kind {
         kind: "read-owners",
         rule: "MUT203",
-        keys: &[
-            "allowed-readers",
-            "exempt-methods",
-            "allowed-protocols",
-            "exempt-decorators",
-        ],
+        keys: &["allowed-readers", "allowed-protocols"],
     },
     Kind {
         kind: "call-owners",
         rule: "MUT204",
-        keys: &[
-            "allowed-callers",
-            "exempt-methods",
-            "allowed-protocols",
-            "exempt-decorators",
-        ],
+        keys: &["allowed-callers", "allowed-protocols"],
     },
     Kind {
         kind: "import-boundaries",
         rule: "IMP201",
-        keys: &[
-            "allowed-imports",
-            "exempt-importers",
-            "ignored-imports",
-            "exempt-decorators",
-        ],
+        keys: &["allowed-imports", "exempt-importers", "ignored-imports"],
     },
     Kind {
         kind: "invalidation",
         rule: "MUT208",
-        keys: &["exempt-writers", "exempt-decorators"],
+        keys: &["exempt-writers"],
     },
     Kind {
         kind: "effect-boundaries",
         rule: "EFF201",
-        keys: &[
-            "allowed-callees",
-            "allow-writes",
-            "allow-reads",
-            "exempt-decorators",
-        ],
+        keys: &["allow-calls", "allow-writes", "allow-reads"],
     },
 ];
 
@@ -247,8 +221,7 @@ struct Contract<'c> {
     index: usize,
     name: &'c str,
     judged: Option<UnusedAllowances>,
-    /// The entries of each of the kind's keys, in the order of [`Kind::keys`] (an
-    /// `exempt-decorators` entry by its decorator's name).
+    /// The entries of each of the kind's keys, in the order of [`Kind::keys`].
     lists: Vec<Vec<&'c str>>,
 }
 
@@ -264,11 +237,6 @@ fn classes(entries: &[heki_env::ClassEntry]) -> Vec<&str> {
     entries.iter().map(heki_env::ClassEntry::text).collect()
 }
 
-/// The `exempt-decorators` entries by their decorators' names.
-fn names(entries: &[heki_env::ExemptDecorator]) -> Vec<&str> {
-    entries.iter().map(|e| e.name.as_str()).collect()
-}
-
 fn contracts(config: &HekiConfig) -> Vec<Contract<'_>> {
     let [write, read, call, import, invalidation, effect] = &KINDS;
     let mut out = Vec::new();
@@ -282,30 +250,15 @@ fn contracts(config: &HekiConfig) -> Vec<Contract<'_>> {
         });
     };
     for (i, r) in config.write_owners.iter().enumerate() {
-        let lists = vec![
-            functions(&r.allowed_writers),
-            functions(&r.exempt_methods),
-            classes(&r.allowed_protocols),
-            names(&r.exempt_decorators),
-        ];
+        let lists = vec![functions(&r.allowed_writers), classes(&r.allowed_protocols)];
         add(write, i, &r.name, r.unused_allowances, lists);
     }
     for (i, r) in config.read_owners.iter().enumerate() {
-        let lists = vec![
-            functions(&r.allowed_readers),
-            functions(&r.exempt_methods),
-            classes(&r.allowed_protocols),
-            names(&r.exempt_decorators),
-        ];
+        let lists = vec![functions(&r.allowed_readers), classes(&r.allowed_protocols)];
         add(read, i, &r.name, r.unused_allowances, lists);
     }
     for (i, r) in config.call_owners.iter().enumerate() {
-        let lists = vec![
-            functions(&r.allowed_callers),
-            functions(&r.exempt_methods),
-            classes(&r.allowed_protocols),
-            names(&r.exempt_decorators),
-        ];
+        let lists = vec![functions(&r.allowed_callers), classes(&r.allowed_protocols)];
         add(call, i, &r.name, r.unused_allowances, lists);
     }
     for (i, r) in config.import_boundaries.iter().enumerate() {
@@ -313,7 +266,6 @@ fn contracts(config: &HekiConfig) -> Vec<Contract<'_>> {
             texts(&r.allowed_imports),
             texts(&r.exempt_importers),
             r.ignored_imports.iter().map(IgnoredImport::text).collect(),
-            names(&r.exempt_decorators),
         ];
         add(import, i, &r.name, r.unused_allowances, lists);
     }
@@ -323,15 +275,14 @@ fn contracts(config: &HekiConfig) -> Vec<Contract<'_>> {
             i,
             &r.name,
             r.unused_allowances,
-            vec![functions(&r.exempt_writers), names(&r.exempt_decorators)],
+            vec![functions(&r.exempt_writers)],
         );
     }
     for (i, r) in config.effect_boundaries.iter().enumerate() {
         let lists = vec![
-            texts(&r.allowed_callees),
+            functions(&r.allow_calls),
             texts(&r.allow_writes),
             texts(&r.allow_reads),
-            names(&r.exempt_decorators),
         ];
         add(effect, i, &r.name, r.unused_allowances, lists);
     }
@@ -394,17 +345,12 @@ impl EntryMarks {
 #[derive(Debug, Clone, Default, PartialEq)]
 pub(crate) struct OwnerMarks {
     pub allowed: EntryMarks,
-    pub exempt: EntryMarks,
     pub protocols: EntryMarks,
-    pub decorators: EntryMarks,
 }
 
 impl OwnerMarks {
     pub(crate) fn is_on(&self) -> bool {
-        self.allowed.is_on()
-            || self.exempt.is_on()
-            || self.protocols.is_on()
-            || self.decorators.is_on()
+        self.allowed.is_on() || self.protocols.is_on()
     }
 }
 
@@ -538,9 +484,7 @@ impl AllowanceUses {
         };
         OwnerMarks {
             allowed: marks(0),
-            exempt: marks(1),
-            protocols: marks(2),
-            decorators: marks(3),
+            protocols: marks(1),
         }
     }
 
@@ -573,10 +517,9 @@ impl AllowanceUses {
                     out.push(UnusedAllowance {
                         kind: kind.to_owned(),
                         key: key.to_owned(),
-                        entry: defined.map_or_else(
-                            || entries[position].to_owned(),
-                            |(text, _)| text.to_owned(),
-                        ),
+                        entry: defined
+                            .map_or(entries[position], |(text, _)| text)
+                            .to_owned(),
                         contract: match heki_env::contract_label(kind, c.index, c.name) {
                             label if c.name.is_empty() => label,
                             label => format!("{kind} {label}"),
@@ -649,14 +592,14 @@ select = ["MUT201", "EFF201", "IMP201"]
 [[tool.heki.write-owners]]
 name = "w"
 targets = ["Store.count"]
-allowed-writers = ["pkg.store:Store.bump", "pkg.users:never"]
+allowed-writers = ["pkg.store.Store.bump", "pkg.users.never"]
 unused-allowances = "warning"
 
 [[tool.heki.effect-boundaries]]
 name = "quiet"
-scopes = ["pkg.scope:*"]
+scopes = ["pkg.scope"]
 forbid = ["sleep"]
-allowed-callees = ["pkg.helpers:*", "pkg.users:*"]
+allow-calls = ["pkg.helpers", "pkg.users"]
 unused-allowances = "warning"
 
 [[tool.heki.import-boundaries]]
@@ -725,8 +668,8 @@ unused-allowances = "warning"
         assert_eq!(marked, plain_uses.marked());
         let by = uses.marked_by().unwrap();
         let files: BTreeSet<&Path> = by.files.keys().map(PathBuf::as_path).collect();
-        // `pkg.store:Store.bump` is used by the check of the file writing, `pkg.helpers:*` of
-        // `allowed-callees` and `pkg.helpers` of `allowed-imports` by the check of the file in
+        // `pkg.store.Store.bump` is used by the check of the file writing, `pkg.helpers` of
+        // `allow-calls` and `pkg.helpers` of `allowed-imports` by the check of the file in
         // the scope and importing.
         let (scope, store) = (dir.join("pkg/scope.py"), dir.join("pkg/store.py"));
         assert_eq!(
@@ -759,8 +702,8 @@ unused-allowances = "warning"
         };
         let config = PYPROJECT
             .replace(
-                "scopes = [\"pkg.scope:*\"]",
-                &format!("scopes = {}", listed(":*")),
+                "scopes = [\"pkg.scope\"]",
+                &format!("scopes = {}", listed("")),
             )
             .replace(
                 "importers = [\"pkg.scope\"]",

@@ -184,9 +184,9 @@ the same file is `services.api.app` and the import is not resolved. Put a `pypro
 | `exclude` | the Ruff defaults (`.git`, `.venv`, `build`, `dist`, `node_modules`, …) | Replaces the excluded paths: globs, matched against the project-relative path and each of its components, and covering everything below a matched directory. |
 | `extend-exclude` | `[]` | Adds excluded paths. |
 | `src` | the detected source roots | Source roots, relative to the project root: the module names of the files below each are relative to it (`src = ["lib"]` names `lib/pkg/net.py` `pkg.net`). An entry that names no path under the project root gets a warning that points at it; the run goes on. See [Module names follow the source roots](#module-names-follow-the-source-roots). |
-| `include` | `[]` | Further TOML files of contract tables, their defaults tables, and groups, relative to this file. See [Several configuration files](contracts/governance.md#several-configuration-files). |
+| `include` | `[]` | Further TOML files of contract tables, their defaults tables, `lambda-parameters` tables, and groups, relative to this file. See [Several configuration files](contracts/governance.md#several-configuration-files). |
+| `lambda-parameters` | none | Tables giving the classes of the parameters of the lambdas passed to a parameter of a callable, by position, each with `passed-to`, `parameter`, and `classes` (`[[tool.heki.lambda-parameters]]`). Every contract reads the types. See [Types of the lambdas' parameters](contracts/effects.md#types-of-the-lambdas-parameters). |
 | `groups` | none | Named lists of entries that a list uses as `@name`, each with an optional reason. See [Named groups](contracts/governance.md#named-groups). |
-| `sources` | none | Tables of the code whose rows the entries of contracts read (attribute tables of `targets`, function tables of the lists of functions), each a `[sources.NAME]` table with `table`, `rows`, and `fields`. Read from the main configuration file only, by the contracts of every file. See [Members named by the rows of a table](contracts/index.md#members-named-by-the-rows-of-a-table). |
 | `baseline` | none | Ratchet baseline file, relative to the project root, used when `--baseline` is not given: by `heki check`, `--watch`, and the language server. See [Ratchet baselines](adoption.md#ratchet-baselines). |
 | `cache-dir` | `.heki_cache` | The folder of the cache of `heki check` and `heki recommend`, relative to the project root. `--cache-dir` and `HEKI_CACHE_DIR` override it. See [The cache](#the-cache). |
 
@@ -284,8 +284,7 @@ settings restores that analysis and analyzes again only the changed, added, and 
 the files whose facts they reach, as the language server does after an edit, and prints what the
 analysis of the whole project prints. A run analyzes the whole project instead when the kept
 analysis is missing or damaged, when the change reaches more than a quarter of the files, when the
-module layout or the rows of a contract's `source` moved, and with `--fix`, `--diff`, or
-`exempt-decorators` judged by `lint.report-unused-suppressions`.
+module layout moved, and with `--fix` or `--diff`.
 
 - `heki check -n` (`--no-cache`, or `HEKI_NO_CACHE=true`) reads and writes no cache.
 - `heki clean` removes the cache folder a run in the current directory uses (`--cache-dir`,
@@ -328,12 +327,11 @@ of PATHS, prints that report byte for byte without analyzing the project. It loo
 | `fail-on` | `"error"` | The least severity whose reports make `heki check` (and `--watch`) exit with code 1: `"error"`, or `"warning"` to fail on warnings too. A heuristic report is a warning unless `lint.severity` sets its rule's severity, or the configuration makes it fail (`lint.fail`, or a contract with `fail = true`), in which case it is an `error`. It can be wrong about the code, so otherwise it does not fail the run at `"error"`. Warnings are reported either way, and the language server shows them. `--fail-on` overrides it. A report of a contract with [`fail = true`](contracts/index.md#failing-on-a-contract) fails the run at either value. |
 | `fail` | `[]` | Rules whose reports fail `heki check` (and `--watch`) with exit code 1 whatever their tier, named as `select` names them (`["IMP101", "EFF"]`). A rule that is not selected reports nothing, so nothing fails on it. Like [`fail = true`](contracts/index.md#failing-on-a-contract) on a contract, it makes the severity of those reports `error` (a heuristic one shows `[error, heuristic]`) and leaves `fail-on` and the tiers as they are, and a report a [baseline](adoption.md#ratchet-baselines) records or an inline [suppression](#inline-suppressions) hides does not fail the run. An unknown rule is a configuration error. |
 | `unfixable` | `[]` | Rules whose fixes `heki check --fix`, `--diff`, and `--unsafe-fixes` do not apply, named as `ignore` names them (a prefix covers every rule it matches). Their reports are still shown, and the language server still offers their fixes as code actions. Selecting a [size-dependent](fixes.md#profitability) rule (`OPT110`) and listing it here shows its reports and leaves the code as it is. An unknown rule is a configuration error. |
-| `report-unused-suppressions` | `false` | Report the codes of suppression comments that suppressed no report, the baseline entries that matched none, and the exempting decorators that hid none. See [Unused suppressions](#unused-suppressions). |
+| `report-unused-suppressions` | `false` | Report the codes of suppression comments that suppressed no report, and the baseline entries that matched none. See [Unused suppressions](#unused-suppressions). |
 | `require-suppression-codes` | `false` | Report the `# heki: ignore` comments that name no rule. See [Suppressions that name no rule](#suppressions-that-name-no-rule). |
 | `inline-suppressions` | `"allow"` | `"report"`: every comment that suppresses heki rules is reported, so that the exceptions stay in the baseline. A table denies the suppression comments of other tools too (`# noqa`, `# type: ignore`, `# pragma: no cover`), except where its `allow` tables allow them. See [Denying inline suppressions](#denying-inline-suppressions). |
 | `unmatched-paths` | `"warning"` | `"warning"` or `"error"`: what `heki check` does with a path it is given to report on, in [`--touched`](cli-reference.md#heki-check) or as a file among PATHS, that names no analyzed file: a missing file, a directory, a file that is not Python, one outside the directories given, or an excluded one. A directory among PATHS with no analyzed file below it (no Python file, or every one excluded) counts too, so a mistyped `extend-exclude` cannot turn a CI check into a run over nothing. A warning names the paths and the run goes on, and passes when nothing it shows fails it. An error stops the run with exit code 2 before it reports, prints a diff or a prompt, or rewrites a file, so that a CI job given a wrong path fails. A TOML file that is no configuration file is passed over either way, as the pre-commit hook passes every staged one. `--unmatched-paths` overrides it. |
 | `unmatched-contract-entries` | a warning, in a run over the whole project | `"warning"`, `"error"`, or `"ignore"`: what `heki check` does with a contract entry that matches nothing in the analyzed files. An error fails the run. See [Entries that match nothing](contracts/governance.md#entries-that-match-nothing). |
-| `inherited-contract-entries` | `false` | `true`: `heki check` also reports a `Class.attr` entry whose class declares nothing named `attr` itself while a project base class does, naming the base (`declared on Base`), with the entries that match nothing and at their severity. See [Entries that match nothing](contracts/governance.md#entries-that-match-nothing). |
 | `set-order-output-warnings` | `false` | `true`: [`EFF112`](rules/set-order-output.md) also counts the text of `warnings.warn` as an output, as it counts the message of a raised exception: a warning built from a set's order is reported where it is written. |
 | `baseline-exact` | `false` | `true`: a [baseline](adoption.md#ratchet-baselines) entry that can shrink fails `heki check` with exit code 1, as one that matched no report does with `report-unused-suppressions`: a smaller count, fewer exact sites, a group of fewer modules. See [Exact baselines](adoption.md#exact-baselines). |
 | `baseline-reasons` | `"optional"` | `"required"`: a [baseline](adoption.md#ratchet-baselines) entry in no group fails `heki check` with exit code 1. Groups of version 4 baselines give entries a reason. See [Reasons for entries](adoption.md#reasons-for-entries). |
@@ -375,42 +373,42 @@ heuristic = true   # also the heuristic reports of the default rules
 
 ## Contracts
 
-Contracts have their own pages, starting with [Contracts](contracts/index.md). Older links to the
-sections of this page that moved there arrive at this table, which links to each section's new
-place.
+Contracts have their own pages, starting with [Contracts](contracts/index.md). A configuration
+that writes a contract form or key heki no longer reads fails with exit code 2, and
+[Moving to the dotted notation](contracts/migrating.md) says what to write instead of each. Older
+links to the sections of this page that moved there arrive at this table, which links to each
+section's new place.
 
 | Section | Page |
 | ------- | ---- |
-| <a id="defaults-for-the-tables-of-a-kind"></a>[Defaults for the tables of a kind](contracts/index.md#defaults-for-the-tables-of-a-kind) | [Contracts](contracts/index.md) |
+| <a id="defaults-for-the-tables-of-a-kind"></a>[Defaults for the tables of a kind](contracts/advanced.md#defaults-for-the-tables-of-a-kind) | [Advanced keys](contracts/advanced.md) |
 | <a id="named-groups"></a>[Named groups](contracts/governance.md#named-groups) | [Governance and baselines](contracts/governance.md) |
 | <a id="reasons-for-allowances"></a>[Reasons for allowances](contracts/governance.md#reasons-for-allowances) | [Governance and baselines](contracts/governance.md) |
 | <a id="unused-allowances"></a>[Unused allowances](contracts/governance.md#unused-allowances) | [Governance and baselines](contracts/governance.md) |
-| <a id="exempting-decorators"></a>[Exempting decorators](contracts/governance.md#exempting-decorators) | [Governance and baselines](contracts/governance.md) |
 | <a id="several-configuration-files"></a>[Several configuration files](contracts/governance.md#several-configuration-files) | [Governance and baselines](contracts/governance.md) |
-| <a id="where-a-contract-is-defined"></a>[Where a contract is defined](contracts/index.md#where-a-contract-is-defined) | [Contracts](contracts/index.md) |
 | <a id="write-owners"></a>[`write-owners`](contracts/ownership.md#write-owners) | [Ownership contracts](contracts/ownership.md) |
 | <a id="items-of-a-container-class"></a>[Items of a container class](contracts/ownership.md#items-of-a-container-class) | [Ownership contracts](contracts/ownership.md) |
 | <a id="read-owners"></a>[`read-owners`](contracts/ownership.md#read-owners) | [Ownership contracts](contracts/ownership.md) |
 | <a id="call-owners"></a>[`call-owners`](contracts/ownership.md#call-owners) | [Ownership contracts](contracts/ownership.md) |
-| <a id="calls-of-an-attribute-on-any-receiver"></a>[Calls of an attribute on any receiver](contracts/ownership.md#calls-of-an-attribute-on-any-receiver) | [Ownership contracts](contracts/ownership.md) |
+| <a id="calls-of-an-attribute-on-any-receiver"></a>Calls of an attribute on any receiver (removed) | [Project checks over heki facts](contracts/project-checks.md) |
 | <a id="names-of-a-modules-namespace"></a>[Names of a module's namespace](contracts/ownership.md#names-of-a-modules-namespace) | [Ownership contracts](contracts/ownership.md) |
 | <a id="patch-calls"></a>[Patch calls](contracts/ownership.md#patch-calls) | [Ownership contracts](contracts/ownership.md) |
 | <a id="symbols-outside-the-project"></a>[Symbols outside the project](contracts/ownership.md#symbols-outside-the-project) | [Ownership contracts](contracts/ownership.md) |
 | <a id="globs-on-objects-of-unknown-class"></a>[Globs on objects of unknown class](contracts/ownership.md#globs-on-objects-of-unknown-class) | [Ownership contracts](contracts/ownership.md) |
 | <a id="allowed-and-forbidden-functions"></a>[Allowed and forbidden functions](contracts/ownership.md#allowed-and-forbidden-functions) | [Ownership contracts](contracts/ownership.md) |
-| <a id="effect-boundaries"></a>[`effect-boundaries`](contracts/effects.md#effect-boundaries) | [Effect and path boundaries](contracts/effects.md) |
-| <a id="names-of-a-project-module-in-read-entries"></a>[Names of a project module in read entries](contracts/effects.md#names-of-a-project-module-in-read-entries) | [Effect and path boundaries](contracts/effects.md) |
-| <a id="lambda-scopes"></a>[Lambda scopes](contracts/effects.md#lambda-scopes) | [Effect and path boundaries](contracts/effects.md) |
+| <a id="effect-boundaries"></a>[`effect-boundaries`](contracts/effects.md#effect-boundaries) | [Effect boundaries](contracts/effects.md) |
+| <a id="names-of-a-project-module-in-read-entries"></a>[Names of a project module in read entries](contracts/effects.md#names-of-a-project-module-in-read-entries) | [Effect boundaries](contracts/effects.md) |
+| <a id="lambda-scopes"></a>[Functions and lambdas a call passes](contracts/effects.md#functions-and-lambdas-a-call-passes) | [Effect boundaries](contracts/effects.md) |
 | <a id="readonly-returns"></a>[`readonly-returns`](contracts/ownership.md#readonly-returns) | [Ownership contracts](contracts/ownership.md) |
 | <a id="invalidation"></a>[`invalidation`](contracts/ownership.md#invalidation) | [Ownership contracts](contracts/ownership.md) |
 | <a id="import-boundaries"></a>[`import-boundaries`](contracts/imports.md#import-boundaries) | [Import contracts](contracts/imports.md) |
 | <a id="modules-reached-by-value"></a>[Modules reached by value](contracts/imports.md#modules-reached-by-value) | [Import contracts](contracts/imports.md) |
 | <a id="relative-imports-only"></a>[Relative imports only](contracts/imports.md#relative-imports-only) | [Import contracts](contracts/imports.md) |
-| <a id="path-boundaries"></a>[`path-boundaries`](contracts/effects.md#path-boundaries) | [Effect and path boundaries](contracts/effects.md) |
+| <a id="path-boundaries"></a>[`path-boundaries`](contracts/effects.md#path-boundaries) | [Effect boundaries](contracts/effects.md) |
 | <a id="failing-on-a-contract"></a>[Failing on a contract](contracts/index.md#failing-on-a-contract) | [Contracts](contracts/index.md) |
 | <a id="keeping-a-contract-out-of-the-baseline"></a>[Keeping a contract out of the baseline](contracts/governance.md#keeping-a-contract-out-of-the-baseline) | [Governance and baselines](contracts/governance.md) |
 | <a id="how-contracts-report"></a>[How contracts report](contracts/ownership.md#how-contracts-report) | [Ownership contracts](contracts/ownership.md) |
-| <a id="restricting-the-allowed-writers"></a>[Restricting the allowed writers](contracts/ownership.md#restricting-the-allowed-writers) | [Ownership contracts](contracts/ownership.md) |
+| <a id="restricting-the-allowed-writers"></a>Restricting the allowed writers (removed) | [Project checks over heki facts](contracts/project-checks.md) |
 | <a id="entries-that-match-nothing"></a>[Entries that match nothing](contracts/governance.md#entries-that-match-nothing) | [Governance and baselines](contracts/governance.md) |
 
 ## Imports: `[tool.heki.imports]`
@@ -696,8 +694,6 @@ a.py:6:12: unused-suppression [error] No `EFF101` report on this line to suppres
   (`--update-baseline` removes it)`. A heuristic report that the run withholds still matches its
   entry. Without the setting (or [`baseline-exact`](adoption.md#exact-baselines), which reports
   them too), the entry gets a note that it can shrink.
-- `heki check` over the whole project also reports a decorator a contract's
-  [`exempt-decorators`](contracts/governance.md#exempting-decorators) lists that hid no report, and exits with code 1.
 
 ### Suppressions that name no rule
 
@@ -762,7 +758,7 @@ deny = "all"
 message = "fix the code, or ask a maintainer to allow the comment"
 
 [[tool.heki.lint.inline-suppressions.allow]]
-scopes = ["app.legacy:*", "app.io:load_untyped"]
+scopes = ["app.legacy", "app.io.load_untyped"]
 tools = ["type-checkers"]
 codes = ["import-untyped"]
 ```
@@ -858,7 +854,7 @@ Where a comment is judged, which is its report's `qualname` and the place `scope
 | --- | --- |
 | a line directive | its line |
 | a next-line directive (`# pylint: disable-next=`, `# ruff: ignore[...]` or `# pyrefly: ignore` on its own line) | the next line of code, so one above a `def` is judged in the function. For pylint, which reads the line below the comment whatever it holds, that line |
-| a range (`# pylint: disable=` on its own line, `# ruff: disable[...]`) | its line. In a module body it reaches the functions and classes below it, up to the comment that ends it, or for pylint the end of the block it is written in (an `if` branch, a loop, a `try` clause, a `with`, a `case`, or the expression holding it, such as a list spanning lines). After the body of a branch, a loop or a `try`, pylint measures an `else` that opens with an `if`, a loop, a `try` or a `with` from that statement: a comment above it reaches that statement (its body when it has an `else`), one below it reaches nothing. After the body of a `try` without an `else`, outside its `except` clauses, a comment reaches nothing, and in a `finally`, only one on the line right above its first statement reaches that statement. A pylint message about lines, such as `line-too-long`, reaches to the end of the expression, statement, `except` clause, or `case` instead, so from an `if` branch it reaches the `else` too. A comment below the last statement of a block is not in the block. `scopes` must hold the definitions in reach too: `app.legacy:*` allows it, `app.legacy:<module>` does not when a definition is in reach |
+| a range (`# pylint: disable=` on its own line, `# ruff: disable[...]`) | its line. In a module body it reaches the functions and classes below it, up to the comment that ends it, or for pylint the end of the block it is written in (an `if` branch, a loop, a `try` clause, a `with`, a `case`, or the expression holding it, such as a list spanning lines). After the body of a branch, a loop or a `try`, pylint measures an `else` that opens with an `if`, a loop, a `try` or a `with` from that statement: a comment above it reaches that statement (its body when it has an `else`), one below it reaches nothing. After the body of a `try` without an `else`, outside its `except` clauses, a comment reaches nothing, and in a `finally`, only one on the line right above its first statement reaches that statement. A pylint message about lines, such as `line-too-long`, reaches to the end of the expression, statement, `except` clause, or `case` instead, so from an `if` branch it reaches the `else` too. A comment below the last statement of a block is not in the block. `scopes` must hold the definitions in reach too: `app.legacy` allows it, `app.legacy.<module>` does not when a definition is in reach |
 | a file-level directive | the module (`<module>`), wherever it is written |
 
 A line is in the innermost function, lambda, comprehension, class body, or module body that holds
@@ -866,13 +862,14 @@ it. A decorator and the `def` line, a multi-line signature included, are in the 
 define, so `# noqa: PLR0913` on a `def` line is judged in that function. `scopes` entries name
 places as a contract's `allowed-*` entries do:
 
-- `app.legacy:*`: the module `app.legacy`, its body included, and none of its submodules.
-- `app.legacy`, without a colon, is a dotted pattern that matches any dotted suffix, as in
-  contracts: it covers `app.legacy` and its submodules (`app.legacy.new`) too.
-- `app.io:load_untyped`: the function and everything nested in it.
-- `app.models:Store`: the class body and its methods. `app.models:Store.save`: that method.
-- `app.legacy:<module>`: the module body alone, outside every function and class.
-- Globs work as in contracts.
+- `app.legacy`: the module's own code, its body included, and none of its submodules.
+- `app.legacy.*`: the module and every module below it (`app.legacy.new`), bodies included.
+- `app.io.load_untyped`: the function and everything nested in it.
+- `app.models.Store`: the class body and its methods. `app.models.Store.save`: that method.
+- `app.legacy.<module>`: the module body alone, outside every function and class.
+- A dotted name also matches any dotted suffix (`legacy` names `app.legacy`), and globs work as
+  in contracts. The forms with a colon (`app.legacy:*`, `app.io:load_untyped`) are a configuration
+  error that names the dotted spelling of each.
 
 The reports, with the table above, for this `app/io.py`:
 

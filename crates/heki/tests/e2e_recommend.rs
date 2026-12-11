@@ -210,7 +210,7 @@ fn reports_now_are_what_heki_check_shows_and_withholds() {
          \n\
          \x20 [[tool.heki.effect-boundaries]]\n\
          \x20 name = \"app.lists without blocking calls\"\n\
-         \x20 scopes = [\"app.lists:*\"]\n\
+         \x20 scopes = [\"app.lists\"]\n\
          \x20 forbid = [\"blocking\"]\n\
          \x20 message = \"no function here reaches a blocking call: await an async client or move \
          the call out of these modules, or ask a maintainer to change this contract\"\n\
@@ -323,12 +323,12 @@ fn the_json_object_names_the_project_and_its_run() {
             &json!([exit_notes(1, 1), vec![common::recommend_candidates_note()]].concat()),
             &json!({"lint": {"extend-select": ["EFF101"]},
                     "effect-boundaries": [{"name": "app.lists without blocking calls",
-                                           "scopes": ["app.lists:*"], "forbid": ["blocking"],
+                                           "scopes": ["app.lists"], "forbid": ["blocking"],
                                            "message": common::RECOMMEND_BLOCKING_MESSAGE, "fail": true}]}),
             &json!(format!(
                 "[tool.heki.lint]\nextend-select = [\"EFF101\"]  # adds the heuristic reports of EFF101 (on already)\n\n\
                  [[tool.heki.effect-boundaries]]\nname = \"app.lists without blocking calls\"\n\
-                 scopes = [\"app.lists:*\"]\nforbid = [\"blocking\"]\nmessage = \"{}\"\n\
+                 scopes = [\"app.lists\"]\nforbid = [\"blocking\"]\nmessage = \"{}\"\n\
                  fail = true\n",
                 common::RECOMMEND_BLOCKING_MESSAGE
             ))
@@ -510,7 +510,7 @@ fn the_configuration_file_decides_where_the_keys_go() {
     assert!(
         out.ends_with(&format!(
             "\nheki.toml: keys to add or change\n  [[effect-boundaries]]\n  name = \"app.lists \
-             without blocking calls\"\n  scopes = [\"app.lists:*\"]\n  forbid = [\"blocking\"]\n  \
+             without blocking calls\"\n  scopes = [\"app.lists\"]\n  forbid = [\"blocking\"]\n  \
              message = \"{}\"\n  fail = true\n",
             common::RECOMMEND_BLOCKING_MESSAGE
         )),
@@ -2202,8 +2202,8 @@ fn a_source_root_stays_out_when_a_name_the_configuration_uses_would_change() {
         reason(&p, &[])
     };
     assert_eq!(
-        contract("backen[d].config.env:*"),
-        "`backen[d].config.env:*` (scopes) of the effect-boundaries contract `config` names \
+        contract("backen[d].config.env"),
+        "`backen[d].config.env` (scopes) of the effect-boundaries contract `config` names \
          module `backend.config.env`, and would not name it as module `config.env`"
     );
     assert_eq!(
@@ -2211,10 +2211,17 @@ fn a_source_root_stays_out_when_a_name_the_configuration_uses_would_change() {
         "`backend.config.env.load` (scopes) of the effect-boundaries contract `config` names \
          `backend.config.env.load`, and would not name it as `config.env.load`"
     );
+    // A dotted name is anchored at its top-level module, so `config.env.load` names the
+    // definition only under the new name; `handler` names the same function under both.
+    p.write(
+        "pyproject.toml",
+        "[project]\nname = \"t\"\n\n[[tool.heki.effect-boundaries]]\nname = \"config\"\n\
+         scopes = [\"handler\"]\nforbid-calls = [\"config.env.load\"]\n",
+    );
     assert_eq!(
-        contract("config.env:*"),
-        "`config.env:*` (scopes) of the effect-boundaries contract `config` would name module \
-         `backend.config.env` as module `config.env`, which it does not name now"
+        reason(&p, &[]),
+        "`config.env.load` (forbid-calls) of the effect-boundaries contract `config` would name \
+         `backend.config.env.load` as `config.env.load`, which it does not name now"
     );
     // Patterns that name the same definitions under both names let the directory in; the
     // definitions of files left out, read or not, are judged too.
@@ -2225,7 +2232,7 @@ name = "t"
 
 [[tool.heki.effect-boundaries]]
 name = "config"
-scopes = ["*.env:*"]
+scopes = ["*.env"]
 forbid = ["blocking"]
 
 [[tool.heki.write-owners]]
@@ -3027,7 +3034,7 @@ fn the_report_lists_the_contract_entries_that_match_nothing() {
         "[project]\nname = \"t\"\n\n[tool.heki.lint]\nunmatched-contract-entries = \"ignore\"\n\n\
          [[tool.heki.write-owners]]\nname = \"fields\"\n\
          targets = [\"pkg.model.Field.kind\", \"pkg.model.Field.knd\"]\n\
-         allowed-writers = [\"pkg.model:*\"]\n",
+         allowed-writers = [\"pkg.model\"]\n",
     )
     .write("pkg/__init__.py", "")
     .write(

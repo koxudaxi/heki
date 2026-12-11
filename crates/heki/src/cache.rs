@@ -9,14 +9,12 @@ use anyhow::Result;
 use heki_diagnostics::Diagnostic;
 use heki_effect::resolver::{DeclKeys, DerivedPasses, KeyKind, ModuleDecls};
 use heki_effect::{
-    CacheFlow, CallSite, EffectSummary, ExternalAccess, FileSummary, FuncFlow, FuncKey,
-    OptInTables, UnboundCall,
+    CacheFlow, CallSite, EffectSummary, ExternalAccess, FileSummary, FuncFlow, FuncKey, OptInTables,
 };
 use heki_env::{CACHE_DIR_NAME, HekiConfig};
 use heki_kb::{EnvironmentReads, EnvironmentRows};
 use heki_rules::SummarySnapshot;
 use heki_rules::allowance_uses::UnusedAllowance;
-use heki_rules::exempted::DecoratorAt;
 use heki_rules::project::{
     CatalogInputs, FileError, FileErrorKind, Indexed, ProjectEnv, ProjectOptions, ProjectSources,
 };
@@ -39,7 +37,7 @@ pub(crate) mod restore;
 /// them: raised whenever the header or a stored type changes. [`FORMATS`] lists every version
 /// with the layout of the types it stores, and a test fails until a changed layout comes with a
 /// new version.
-const FORMAT_VERSION: u32 = 9;
+const FORMAT_VERSION: u32 = 10;
 
 /// Every format version with the fingerprint of the serialized layout of the types it stores, one
 /// `<version> <fingerprint>` line each, the current one last.
@@ -87,8 +85,6 @@ pub(crate) struct Findings {
     /// The heuristic reports of exact rules withheld because `lint.heuristic` is off.
     #[serde(with = "heki_diagnostics::stored")]
     pub withheld: Vec<Diagnostic>,
-    /// The exempting decorators that hid no report (`lint.report-unused-suppressions`).
-    pub unused_decorators: Vec<DecoratorAt>,
     /// The allowance entries that allowed no access, when a contract judges its allowances
     /// (`unused-allowances`).
     pub unused_allowances: Option<Vec<UnusedAllowance>>,
@@ -637,7 +633,6 @@ pub(crate) struct StoredSummary<'a> {
     flows: Cow<'a, FxHashMap<FuncKey, FuncFlow>>,
     cache_flows: Cow<'a, FxHashMap<FuncKey, Vec<CacheFlow>>>,
     external_accesses: Cow<'a, FxHashMap<FuncKey, Vec<ExternalAccess>>>,
-    unbound_calls: Cow<'a, FxHashMap<FuncKey, Vec<UnboundCall>>>,
     opt_in_tables: Option<Cow<'a, OptInTables>>,
 }
 
@@ -657,7 +652,6 @@ impl<'a> StoredSummary<'a> {
             flows,
             cache_flows,
             external_accesses,
-            unbound_calls,
             opt_in_tables,
         } = summary;
         let mut local: Vec<_> = (local_functions.iter())
@@ -685,7 +679,6 @@ impl<'a> StoredSummary<'a> {
             flows: Cow::Borrowed(flows),
             cache_flows: Cow::Borrowed(cache_flows),
             external_accesses: Cow::Borrowed(external_accesses),
-            unbound_calls: Cow::Borrowed(unbound_calls),
             opt_in_tables: opt_in_tables.as_deref().map(Cow::Borrowed),
         }
     }
@@ -715,7 +708,6 @@ impl<'a> StoredSummary<'a> {
             flows: self.flows.into_owned(),
             cache_flows: self.cache_flows.into_owned(),
             external_accesses: self.external_accesses.into_owned(),
-            unbound_calls: self.unbound_calls.into_owned(),
             opt_in_tables: self.opt_in_tables.map(|t| Box::new(t.into_owned())),
         }
     }
@@ -1691,6 +1683,8 @@ mod tests {
             Some("boolean") => vec![(json!(true), json!(false))],
             Some("integer") => vec![(json!(1), json!(2))],
             Some("number") => vec![(json!(0.25), json!(0.5))],
+            // A reference to a group (`@name`): the walk sets none ([`UNSET`]).
+            Some("string") if schema.get("pattern") == Some(&json!("^@")) => Vec::new(),
             Some("string") => vec![(json!("m.a"), json!("m.b")), (json!("a"), json!("b"))],
             Some("array") => (schema.get("items").map(values).into_iter().flatten())
                 .map(|(a, b)| (json!([a]), json!([b])))
@@ -1741,22 +1735,6 @@ mod tests {
             .flatten()
             .cloned()
             .collect()
-    }
-
-    /// The tables a key of `schema` can be set in: the table with its required keys, and one
-    /// that reads the rows of a source (a key of the row form needs both).
-    fn tables(schema: &Value) -> Vec<Value> {
-        let table = sample(schema);
-        let mut out = vec![table.clone()];
-        if schema.pointer("/properties/source").is_some() {
-            let mut rows = table;
-            rows["source"] = json!("m.ROWS");
-            if schema.pointer("/properties/methods").is_some() {
-                rows["methods"] = json!({ "field": "name" });
-            }
-            out.push(rows);
-        }
-        out
     }
 
     /// The documents that set a leaf key: pairs of whole configurations that differ in its value
@@ -1810,13 +1788,11 @@ mod tests {
         }
         if let Some(Value::Object(props)) = props {
             for (name, prop) in props {
+                // The table with its required keys, the key set to `value`.
                 let wrap_prop = |value: Value| -> Vec<Value> {
-                    (tables(schema).into_iter())
-                        .flat_map(|mut table| {
-                            table[name.as_str()] = value.clone();
-                            wrap(table)
-                        })
-                        .collect()
+                    let mut table = sample(schema);
+                    table[name.as_str()] = value;
+                    wrap(table)
                 };
                 leaves(prop, &format!("{path}.{name}"), &wrap_prop, out);
             }
@@ -1841,6 +1817,14 @@ mod tests {
         (
             ".lint.inline-suppressions<1>.deny<0>",
             "the one word `\"all\"`: the list form beside it sets the key",
+        ),
+        (
+            ".import-boundaries[].ignored-imports[]<0>",
+            "a group: the folded configuration, which the key reads, holds the group's pairs",
+        ),
+        (
+            ".import-boundaries-defaults.ignored-imports[]<0>",
+            "a group: the folded configuration, which the key reads, holds the group's pairs",
         ),
     ];
 
@@ -2304,7 +2288,7 @@ def run(points: list[Point], *args: int, **kwargs: str) -> dict[str, int]:
             (
                 "pyproject.toml",
                 "[project]\nname = \"varied\"\n[[tool.heki.write-owners]]\nname = \"size\"\n\
-                 targets = [\"Store.size\"]\nallowed-writers = [\"pkg.varied:Store.__init__\"]\n",
+                 targets = [\"Store.size\"]\nallowed-writers = [\"pkg.varied.Store.__init__\"]\n",
             ),
             ("pkg/__init__.py", ""),
             ("pkg/varied.py", VARIED),

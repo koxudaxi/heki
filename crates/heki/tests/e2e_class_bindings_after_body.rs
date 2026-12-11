@@ -108,7 +108,7 @@ const NEW_STORE: &str = "from pkg.model import REGISTRY, Node\n\n\ndef _reuse(cl
 
 const BUILD: &str = "from pkg.model import Node\n\n\ndef make() -> Node:\n    n = Node()\n    n.flag = True\n    return n\n";
 
-const OWNERS: &str = "[[write-owners]]\nname = \"flag\"\ntargets = [\"pkg.model:Node.flag\"]\nallowed-writers = [\"pkg.model:Node.__init__\"]\nfresh-objects = \"allow\"\n";
+const OWNERS: &str = "[[write-owners]]\nname = \"flag\"\ntargets = [\"pkg.model.Node.flag\"]\nallowed-writers = [\"pkg.model.Node.__init__\"]\nfresh-objects = \"allow\"\n";
 
 /// `(path, line)` of each `MUT201` report.
 type Reported = &'static [(&'static str, u64)];

@@ -228,8 +228,8 @@ references = "reads"
 [[effect-boundaries]]
 name = "shape-boundary"
 scopes = ["*.shape", "shape", "entry"]
-forbid = ["writes-targets", "blocking"]
-write-targets = ["Base.*"]
+forbid = ["blocking"]
+forbid-writes = ["Base.*"]
 
 [[readonly-returns]]
 name = "shape-returns"
@@ -828,36 +828,6 @@ def lattice_above_a_cycle(n: int) -> str:
     return "\n".join(lines)
 
 
-# The functions `argument_marks` defines, each named by an argument list of `marked_targets`.
-MARKED_FUNCTIONS = 1000
-
-
-def argument_marks(n: int) -> str:
-    """Calls passing the constants of argument lists, and as many calls of a function of fifty
-    parameters that no list names, a hundred in each function."""
-    lines = []
-    for i in range(MARKED_FUNCTIONS):
-        lines += [f"def mark{i}(p{i}=False, q=None):", f"    return p{i}", ""]
-    params = ", ".join(f"b{j}=None" for j in range(50))
-    lines += [f"def wide(x, {params}):", "    return x", ""]
-    for f in range(n // 100):
-        lines.append(f"def call{f}(x):")
-        for k in range(100):
-            i = (f * 100 + k) % MARKED_FUNCTIONS
-            lines += [f"    mark{i}(p{i}=True)", "    wide(x)"]
-        lines.append("")
-    return "\n".join(lines)
-
-
-def marked_targets(n: int) -> str:
-    """A `call-owners` contract whose n targets each name a parameter of their own."""
-    targets = ", ".join(f'"m.mark{i}(p{i}=True)"' for i in range(n))
-    return (
-        f'\n[[call-owners]]\nname = "shape-marks"\ntargets = [{targets}]\n'
-        'forbidden-callers = ["m.call0"]\n'
-    )
-
-
 def blind_calls(n: int) -> Body:
     """Calls heki is blind to, in a loop: library names the catalog lacks, and methods of an
     unannotated parameter."""
@@ -1016,7 +986,7 @@ def one_call_with_many_string_arguments(n: int) -> str:
 def sleep_in_spec_runs(n: int) -> str:
     """An `effect-boundaries` contract on the function `one_call_with_many_string_arguments` hands
     to `Spec`."""
-    return '\n[[effect-boundaries]]\nname = "run"\nscopes = [\'m:Spec(run)\']\nforbid = ["sleep"]\n'
+    return '\n[[effect-boundaries]]\nname = "run"\nscopes = [{ passed-to = "m.Spec", parameter = "run" }]\nforbid = ["sleep"]\n'
 
 
 @dataclass(frozen=True)
@@ -1142,13 +1112,6 @@ FAMILIES = [
         placements=("project",),
         size=2000,
         contracts=step_items,
-    ),
-    Family(
-        "argument_marks",
-        project=argument_marks,
-        placements=("project",),
-        size=8000,
-        contracts=marked_targets,
     ),
     Family(
         "container_subclass_chain", project=container_subclass_chain, placements=("project",), size=1400

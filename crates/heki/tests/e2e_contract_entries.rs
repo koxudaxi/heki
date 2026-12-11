@@ -54,7 +54,7 @@ select = ["MUT201", "MUT108"]
 [[tool.heki.write-owners]]
 name = "box"
 targets = ["pkg.model.Holder.box"]
-allowed-writers = ["pkg.model:*"]
+allowed-writers = ["pkg.model"]
 "#;
 
 const BOX_MODEL: &str = r#"from dataclasses import dataclass, field
@@ -319,9 +319,8 @@ select = ["MUT201", "MUT205"]
 
 [[tool.heki.write-owners]]
 name = "cache"
-targets = ["pkg.model.Node._cache"]
-allowed-writers = ["pkg.store:*"]
-unlisted-dict-keys = "report"
+targets = ["pkg.model.Node._cache", "pkg.model.Node._mark"]
+allowed-writers = ["pkg.store"]
 unresolved = "report"
 "#;
 
@@ -443,7 +442,7 @@ fn a_dict_alias_a_nested_function_captures_keeps_its_object() {
     );
     assert!(
         message_at(&diags, u, 13).contains(
-            "writes `pkg.model.Node._mark` (as a `__dict__` item), a `__dict__` key no target names"
+            "writes `pkg.model.Node._mark` (as a `__dict__` item) outside the write owners"
         ),
         "{diags:#?}"
     );
@@ -464,17 +463,17 @@ select = ["MUT201", "EFF201"]
 [[tool.heki.write-owners]]
 name = "field-set"
 targets = ["pkg.model.Model.fields", "pkg.model.Model.groups", "pkg.model.Model.by_name"]
-allowed-writers = ["pkg.model:Model.__init__"]
+allowed-writers = ["pkg.model.Model.__init__"]
 
 [[tool.heki.write-owners]]
 name = "field-name"
 targets = ["pkg.model.Field.name"]
-allowed-writers = ["pkg.model:Field.__init__", "pkg.model:Field.rename", "pkg.model:rename"]
+allowed-writers = ["pkg.model.Field.__init__", "pkg.model.Field.rename", "pkg.model.rename"]
 
 [[tool.heki.effect-boundaries]]
 name = "passes"
-scopes = ["pkg.passes:*"]
-write-universe = ["pkg.model.Model.fields", "pkg.model.Model.groups"]
+scopes = ["pkg.passes"]
+forbid-writes = ["pkg.model.Model.fields", "pkg.model.Model.groups"]
 "#;
 
 const ENTRY_MODEL: &str = r#"class Field:
@@ -763,7 +762,7 @@ fn a_check_on_an_entry_decides_only_the_uses_it_guards() {
         "pyproject.toml",
         "[project]\nname = \"t\"\n\n[tool.heki.lint]\nselect = [\"MUT201\"]\n\n\
          [[tool.heki.write-owners]]\nname = \"rows\"\ntargets = [\"pkg.model.Model.rows\"]\n\
-         allowed-writers = [\"pkg.model:Model.__init__\"]\n",
+         allowed-writers = [\"pkg.model.Model.__init__\"]\n",
     )
     .write("pkg/__init__.py", "")
     .write("pkg/model.py", NARROWED_MODEL)

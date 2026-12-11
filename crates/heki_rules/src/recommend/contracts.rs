@@ -26,7 +26,7 @@ use crate::census::{Accesses, AttributeUse, Census, Chain, ModuleUse};
 use crate::contracts::{Declared, Wall};
 use crate::eff_rules::names_function;
 use crate::mut_rules::{
-    ClassMembers, FunctionMatcher, MemberNames, Overrides, UnresolvedMode, binds_receiver,
+    ClassMembers, FunctionMatcher, MemberNames, UnresolvedMode, binds_receiver,
 };
 use crate::names_module_literally;
 use crate::selection::RuleSelection;
@@ -34,8 +34,8 @@ use heki_diagnostics::{Diagnostic, Stylesheet};
 use heki_effect::Asker;
 use heki_effect::{FuncKey, ProjectDecls, ProjectIndex, delegates_to_callers};
 use heki_env::{
-    AttributeEntry, CallOwnerRule, EffectBoundaryRule, FunctionEntry, HekiConfig, ReadOwnerRule,
-    WriteOwnerRule, with_defaults,
+    AttributeEntry, CallOwnerRule, EffectBoundaryRule, FunctionEntry, FunctionTable, HekiConfig,
+    ReadOwnerRule, ScopeEntry, WriteOwnerRule, with_defaults,
 };
 use heki_kb::EffectiveEcosystemKb;
 use rustc_hash::{FxHashMap, FxHashSet};
@@ -534,7 +534,7 @@ impl Entry {
             Self::Write(e) => texts(&e.targets),
             Self::Read(e) => texts(&e.targets),
             Self::Call(e) => e.targets.iter().map(|t| t.text().to_owned()).collect(),
-            Self::Boundary(e) => e.scopes.clone(),
+            Self::Boundary(e) => e.scopes.iter().map(|s| s.text().to_owned()).collect(),
         }
     }
 
@@ -545,7 +545,15 @@ impl Entry {
             Self::Write(e) => e.targets = targets(subjects),
             Self::Read(e) => e.targets = targets(subjects),
             Self::Call(e) => e.targets = subjects.into_iter().map(FunctionEntry::from).collect(),
-            Self::Boundary(e) => e.scopes = subjects,
+            // A scope may be a table: the entry holds every scope it may take ([`Block::of`]),
+            // and keeps the ones `subjects` names.
+            Self::Boundary(e) => {
+                let held = std::mem::take(&mut e.scopes);
+                e.scopes = (subjects.iter())
+                    .filter_map(|t| held.iter().find(|s| s.text() == t))
+                    .cloned()
+                    .collect();
+            }
         }
     }
 
@@ -589,9 +597,7 @@ impl Entry {
         let (allowed, own_receiver) = self.attribute_owners()?;
         Some(Allowance {
             functions: (allowed.iter())
-                .filter_map(|p| {
-                    FunctionMatcher::place(p.pattern()?, "allowed", Overrides::Off, true).ok()
-                })
+                .filter_map(|p| FunctionMatcher::place(p.pattern()?, "allowed").ok())
                 .collect(),
             own_receiver,
         })
@@ -669,13 +675,12 @@ struct Candidate {
     name: String,
     /// The name with the module part, which the project has once.
     full_name: String,
+    /// The module of its targets, or its scopes' package or module.
+    module: String,
     seen: Seen,
     /// An ownership candidate's class and attribute, and the project classes the class derives
     /// from: a candidate of a base class covers its subclasses.
     attribute: Option<(String, String, Vec<String>)>,
-    /// An ownership candidate's `Class.attr` names, as a report of a `__dict__` key no target
-    /// names gives them: its class's and each project subclass's, which its target covers.
-    members: Vec<String>,
     /// A `call-owners` candidate's class (fully qualified) and the name of its method.
     method: Option<(String, String)>,
     /// The name an ownership or `call-owners` target names when a project class its target does
@@ -693,12 +698,6 @@ impl Candidate {
             return None;
         };
         Some(e.targets.first()?.text().rsplit_once('.')?.0)
-    }
-
-    /// Whether an ownership candidate's target covers `member` (`Class.attr`, as a report of a
-    /// `__dict__` key no target names gives it).
-    fn names_member(&self, member: &str) -> bool {
-        self.members.iter().any(|m| m == member)
     }
 }
 
@@ -721,10 +720,7 @@ struct ClassFacts {
     /// The class's module and its qualified name there.
     module: String,
     qualname: String,
-    /// The qualified names of the class and of its project subclasses, which a report of a
-    /// `__dict__` key no target names gives (`Class.attr`).
-    family: Vec<String>,
-    /// The same classes, fully qualified.
+    /// The class and its project subclasses, fully qualified.
     classes: Vec<String>,
     /// The functions writing an attribute of the family after its object is constructed.
     writers: Vec<Access>,
@@ -740,7 +736,7 @@ impl ClassFacts {
         } else {
             "*"
         };
-        format!("{}:{}.{last}", self.module, self.qualname)
+        format!("{}.{}.{last}", self.module, self.qualname)
     }
 
     /// The accesses the pattern of a `kind` block judges.
@@ -831,10 +827,9 @@ fn is_private_attribute(attr: &str) -> bool {
     chars.next() == Some('_') && chars.next().is_some_and(|c| c != '_')
 }
 
-/// The smallest pattern with a module part naming every function of `module` in `qualnames`:
-/// `module:Class.*` when they are all methods of one class `is_class` names (or functions
-/// nested in them), else `module:*`. A pattern with a module part never matches a dotted suffix
-/// of another project's names.
+/// The smallest pattern naming every function of `module` in `qualnames`: `module.Class.*` when
+/// they are all methods of one class `is_class` names (or functions nested in them), else the
+/// module, which names its own code and not its submodules.
 pub fn allowed_pattern(
     module: &str,
     qualnames: &[&str],
@@ -858,11 +853,11 @@ pub fn allowed_pattern(
     while !common.is_empty() {
         let class = common.join(".");
         if is_class(&class) {
-            return format!("{module}:{class}.*");
+            return format!("{module}.{class}.*");
         }
         common.pop();
     }
-    format!("{module}:*")
+    module.to_owned()
 }
 
 /// The candidates of the project `index` analyzes, the census's (judged by the catalog `kb`),
@@ -1012,12 +1007,8 @@ pub(super) fn generate(
             let name = unique_name(taken, &candidate.name, &candidate.full_name);
             candidate.entry.set_name(name);
             candidate.entry.set_stance();
-            if let Some((class, attr, ancestors)) = &mut candidate.attribute {
+            if let Some((class, _, ancestors)) = &mut candidate.attribute {
                 *ancestors = decls.ancestors_of(class);
-                candidate.members = std::iter::once(class.clone())
-                    .chain(decls.subclasses_of(class, Asker::Tests))
-                    .filter_map(|c| Some(format!("{}.{attr}", decls.class_qualname(&c)?)))
-                    .collect();
                 if !out.classes.contains_key(class.as_str()) {
                     let family = &families[class.as_str()];
                     let facts = class_facts(&decls, class, family, &by_class);
@@ -1091,10 +1082,6 @@ fn class_facts(
     ClassFacts {
         module: class[..class.len() - qualname.len() - 1].to_owned(),
         qualname: qualname.to_owned(),
-        family: (family.iter())
-            .filter_map(|c| decls.class_qualname(c))
-            .map(str::to_owned)
-            .collect(),
         classes: family.to_vec(),
         writers: by_function(writers),
         private_readers: by_function(private_readers),
@@ -1289,7 +1276,7 @@ fn write_owner(
         return None;
     }
     let attr = attribute.attr;
-    let target = format!("{module}:{qualname}.{attr}");
+    let target = format!("{module}.{qualname}.{attr}");
     let in_place = (family.iter())
         .flat_map(|a| &a.writers)
         .any(|w| !w.fresh && w.in_place);
@@ -1308,6 +1295,7 @@ fn write_owner(
         }),
         name: format!("{qualname}.{attr} writers"),
         full_name: format!("{target} writers"),
+        module: module.to_owned(),
         seen: Seen {
             functions: owners.functions.iter().map(|f| f.fqn()).collect(),
             modules,
@@ -1316,7 +1304,6 @@ fn write_owner(
             unseen: BTreeSet::new(),
         },
         attribute: Some((attribute.class.to_owned(), attr.to_owned(), Vec::new())),
-        members: Vec::new(),
         method: None,
         shared: None,
         rank: (!in_place, Reverse(audience.len()), Reverse(0)),
@@ -1352,7 +1339,7 @@ fn read_owner(
         return None;
     }
     let attr = attribute.attr;
-    let target = format!("{module}:{qualname}.{attr}");
+    let target = format!("{module}.{qualname}.{attr}");
     Some(Candidate {
         entry: Entry::Read(ReadOwnerRule {
             targets: vec![target.clone().into()],
@@ -1362,6 +1349,7 @@ fn read_owner(
         }),
         name: format!("{qualname}.{attr} readers"),
         full_name: format!("{target} readers"),
+        module: module.to_owned(),
         seen: Seen {
             functions: readers.iter().map(|(r, _)| r.function.fqn()).collect(),
             modules: (readers.iter())
@@ -1372,7 +1360,6 @@ fn read_owner(
             unseen: BTreeSet::new(),
         },
         attribute: Some((attribute.class.to_owned(), attr.to_owned(), Vec::new())),
-        members: Vec::new(),
         method: None,
         shared: None,
         rank: (false, Reverse(audience.len()), Reverse(0)),
@@ -1398,7 +1385,7 @@ impl<'a> Calls<'a> {
     /// [`MIN_CLASS_MODULES`] modules that changes its object, that a call resolves to, and that
     /// only functions of its class's module call, but for methods calling it through their own
     /// receiver (a subclass's `self.add(x)`), which may be anywhere. The candidates of one class
-    /// allow the same callers: the smallest of `module:Class.*` and `module:*` naming every
+    /// allow the same callers: the smallest of `module.Class.*` and `module` naming every
     /// function calling one of them there, and `own-receiver = "allow"` when a method calls one
     /// through its own receiver from elsewhere. A method a configured target names is left out.
     fn candidates(&self, mutators: &BTreeMap<&'a str, Vec<&'a FuncKey>>) -> Vec<Candidate> {
@@ -1481,7 +1468,7 @@ impl<'a> Calls<'a> {
                 Reverse(methods.len()),
             );
             for (method, calls) in methods {
-                let target = format!("{module}:{}", method.qualname);
+                let target = format!("{module}.{}", method.qualname);
                 let name = method.qualname.rsplit('.').next().unwrap_or_default();
                 out.push(Candidate {
                     entry: Entry::Call(CallOwnerRule {
@@ -1492,6 +1479,7 @@ impl<'a> Calls<'a> {
                     }),
                     name: format!("{} callers", method.qualname),
                     full_name: format!("{target} callers"),
+                    module: module.to_owned(),
                     seen: Seen {
                         functions: calls.iter().map(|c| c.function.fqn()).collect(),
                         modules: calls.iter().map(|c| c.function.module.clone()).collect(),
@@ -1500,7 +1488,6 @@ impl<'a> Calls<'a> {
                         unseen: BTreeSet::new(),
                     },
                     attribute: None,
-                    members: Vec::new(),
                     method: Some((class.to_owned(), name.to_owned())),
                     shared: None,
                     rank,
@@ -1558,9 +1545,15 @@ fn is_module_body(function: &FuncKey) -> bool {
 }
 
 /// Whether the body of module `m` reaches no read of the environment as the module is imported:
-/// a wall against reading it holds the body too ([`body_patterns`]).
+/// a wall against reading it holds the body too ([`scope_patterns`]).
 fn body_reads_no_environment(m: &&ModuleUse<'_>) -> bool {
     !m.environment.iter().any(|f| is_module_body(f))
+}
+
+/// Whether the body of module `m` reaches no blocking call as the module is imported: a wall
+/// against blocking calls holds the body too ([`scope_patterns`]).
+fn body_reaches_no_blocking_call(m: &&ModuleUse<'_>) -> bool {
+    !m.body_blocking
 }
 
 impl<'a> Walls<'a> {
@@ -1692,19 +1685,21 @@ impl<'a> Walls<'a> {
             .zip(callers)
             .map(|((scope, members), callers)| {
                 let holding = holding_tests.contains(scope);
-                let mut patterns = scope_patterns(scope, &members, holding);
-                if wall == Wall::Environment {
-                    patterns.extend(body_patterns(scope, &members, holding));
-                }
+                let bodies: fn(&&ModuleUse<'_>) -> bool = match wall {
+                    Wall::Environment => body_reads_no_environment,
+                    Wall::Blocking => body_reaches_no_blocking_call,
+                };
+                let patterns = scope_patterns(scope, &members, holding, bodies);
                 let functions = defined_functions(&members);
                 Candidate {
                     entry: Entry::Boundary(EffectBoundaryRule {
-                        scopes: patterns,
+                        scopes: patterns.into_iter().map(ScopeEntry::Code).collect(),
                         forbid: vec![wall.forbid().to_owned()],
                         ..EffectBoundaryRule::default()
                     }),
                     name: name(scope),
                     full_name: name(scope),
+                    module: scope.to_owned(),
                     seen: Seen {
                         functions: functions.iter().map(|f| f.fqn()).collect(),
                         modules: members.iter().map(|m| m.module.to_owned()).collect(),
@@ -1722,7 +1717,6 @@ impl<'a> Walls<'a> {
                             .collect(),
                     },
                     attribute: None,
-                    members: Vec::new(),
                     method: None,
                     shared: None,
                     rank: (
@@ -1789,6 +1783,8 @@ struct Block {
     /// with a pattern to try where the census sees no access of its family the block would not
     /// allow.
     classes: BTreeMap<String, Vec<String>>,
+    /// The module of the targets, when the members share one.
+    module: Option<String>,
     patterns: Vec<Pattern>,
     /// The order within the kind: the least first.
     rank: (bool, Reverse<usize>, Reverse<usize>),
@@ -1801,21 +1797,13 @@ struct Pattern {
     class: String,
     text: String,
     replaces: Vec<String>,
-    /// The qualified names of the class and its project subclasses.
-    family: Vec<String>,
-    /// The same classes, fully qualified.
+    /// The class and its project subclasses, fully qualified.
     classes: Vec<String>,
     kept: bool,
     trial: Trial,
 }
 
 impl Pattern {
-    /// Whether the pattern of a `kind` block names the attribute `member` (`Class.attr`, as a
-    /// report of a `__dict__` key no target names gives it).
-    fn names_member(&self, kind: ContractKind, member: &str) -> bool {
-        names_attribute_of(kind, &self.family, member)
-    }
-
     /// Whether the pattern of a `kind` block names what the ownership target `target`
     /// (`module:Class.attr`) names.
     fn names_target(&self, kind: ContractKind, target: &str) -> bool {
@@ -1884,89 +1872,39 @@ fn attribute_reports<'d>(
     out
 }
 
-/// The `scopes` of a boundary around `members`, the modules at or below `scope`. A package's
-/// scope names its own module, which a module part names without its submodules, also when it
-/// has no `__init__.py` yet: code added there later is inside the boundary. Below it, the
-/// package's every module, or, when test code lives below the package, each member by name.
-fn scope_patterns(scope: &str, members: &[&ModuleUse<'_>], holding_tests: bool) -> Vec<String> {
-    let mut patterns = vec![format!("{scope}:*")];
-    let below = members.iter().filter(|m| m.module != scope);
-    if members.len() > 1 || members[0].module != scope {
-        if holding_tests {
-            patterns.extend(below.map(|m| format!("{}:*", m.module)));
-        } else {
-            patterns.push(format!("{scope}.*:*"));
-        }
-    }
-    patterns
-}
-
-/// The patterns naming the bodies (`<module>`) of the members of a boundary around `members`,
-/// the modules at or below `scope`, whose body reaches no read of the environment. When every
-/// member's does not, and no test code lives below the package, the package's own body and the
-/// bodies of every module below it, also of those added later. Otherwise each body by its
-/// module.
-fn body_patterns(scope: &str, members: &[&ModuleUse<'_>], holding_tests: bool) -> Vec<String> {
-    let clean: Vec<&str> = (members.iter().copied())
-        .filter(body_reads_no_environment)
-        .map(|m| m.module)
+/// The `scopes` of a boundary around `members`, the modules at or below `scope`: `scope.*`, the
+/// package with every module below it and their bodies, also those added later, or, when test
+/// code lives below the package, the package and each member by its name, which names its own
+/// code and not its submodules. `bodies` says whether a member's body keeps the wall: a body that
+/// does what the wall forbids (reads the environment, or blocks as the module is imported) is
+/// left out by the `exclude` of a function table (`{ modules = ["pkg.*"], exclude =
+/// ["pkg.settings.<module>"] }`), which keeps the functions added to its module later inside.
+fn scope_patterns(
+    scope: &str,
+    members: &[&ModuleUse<'_>],
+    holding_tests: bool,
+    bodies: fn(&&ModuleUse<'_>) -> bool,
+) -> Vec<FunctionEntry> {
+    let modules: Vec<String> = if holding_tests {
+        let below = (members.iter().map(|m| m.module)).filter(|&module| module != scope);
+        std::iter::once(scope)
+            .chain(below)
+            .map(str::to_owned)
+            .collect()
+    } else if members.iter().any(|m| m.module != scope) {
+        vec![format!("{scope}.*")]
+    } else {
+        vec![scope.to_owned()]
+    };
+    let bodies_out: Vec<String> = (members.iter())
+        .filter(|m| !bodies(m))
+        .map(|m| format!("{}.<module>", m.module))
         .collect();
-    let below = members.iter().any(|m| m.module != scope);
-    if clean.len() == members.len() && below && !holding_tests {
-        let own = clean.contains(&scope).then(|| format!("{scope}:<module>"));
-        return own
-            .into_iter()
-            .chain([format!("{scope}.*:<module>")])
-            .collect();
+    if bodies_out.is_empty() {
+        return modules.into_iter().map(FunctionEntry::from).collect();
     }
-    clean.iter().map(|m| format!("{m}:<module>")).collect()
-}
-
-/// The rules reporting for the contracts `cfg` declares of the kinds candidates are drawn for,
-/// the rule of the accesses an ownership contract cannot tie to a class included: the rules of
-/// [`configured_reports`].
-pub(super) fn configured_rules(cfg: &HekiConfig) -> Vec<&'static str> {
-    (ContractKind::ALL.into_iter())
-        .filter(|k| k.declared_in(cfg) > 0)
-        .flat_map(|k| std::iter::once(k.rule()).chain(k.strict_rule()))
-        .collect()
-}
-
-/// The reports of `cfg`'s own contracts among `diags`: a candidate must leave each reported.
-pub(super) fn configured_reports(cfg: &HekiConfig, diags: &[Diagnostic]) -> Vec<Diagnostic> {
-    (diags.iter())
-        .filter(|d| of_configured(cfg, d))
-        .cloned()
-        .collect()
-}
-
-/// Whether `d` is a report of one of `cfg`'s own contracts, which a trial declares before the
-/// candidates.
-fn of_configured(cfg: &HekiConfig, d: &Diagnostic) -> bool {
-    ContractKind::of_rule(&d.rule_code).is_some_and(|kind| {
-        let declared = kind.declared_in(cfg);
-        (d.contracts.iter()).any(|&p| usize::try_from(p).is_ok_and(|p| p < declared))
-    })
-}
-
-/// A report as two runs over the same files both make it.
-#[derive(PartialEq, Eq, Hash)]
-struct ReportKey<'d> {
-    rule: &'d str,
-    path: &'d Path,
-    span: (u32, u32),
-    target: &'d str,
-}
-
-impl<'d> ReportKey<'d> {
-    fn of(d: &'d Diagnostic) -> Self {
-        Self {
-            rule: &d.rule_code,
-            path: &d.path,
-            span: (d.span.start, d.span.end),
-            target: &d.target,
-        }
-    }
+    let table = FunctionTable::of_modules(&modules, &bodies_out);
+    vec![FunctionEntry::Table(Box::new(table))]
 }
 
 /// The trial of a candidate of `kind` from the reports a run attributes to it.
@@ -2116,15 +2054,13 @@ fn rejects(entry: &Entry, trial: &Trial) -> bool {
 
 /// Judge every candidate of `generated` by what the contract trial, a run of `cfg` with them
 /// all declared ([`trial_config`]), reported (`kept` after inline suppressions, `suppressed`
-/// dropped by them), and merge the kept ones into blocks. `configured_now`: the reports of
-/// `cfg`'s own contracts on the code as it is ([`configured_reports`]). `unanalyzed`: the Python
+/// dropped by them), and merge the kept ones into blocks. `unanalyzed`: the Python
 /// files below the project root left out, and how many heki could not read or parse. `all`:
 /// show every block, not the first [`MAX_BLOCKS_SHOWN`] of each kind.
 pub(super) fn judge<'d>(
     generated: Generated,
     cfg: &HekiConfig,
     (kept, suppressed): (&'d [Diagnostic], &'d [Diagnostic]),
-    configured_now: &'d [Diagnostic],
     unanalyzed: (&LeftOut, usize),
     shown: &dyn Fn(&Path) -> String,
     all: bool,
@@ -2139,19 +2075,7 @@ pub(super) fn judge<'d>(
         environment_readers,
     } = generated;
     let entries: Vec<&Entry> = candidates.iter().map(|c| &c.entry).collect();
-    let mut reports = attribute_reports(cfg, &entries, kept, suppressed);
-    // A target lists its `__dict__` key for every contract (`unlisted-dict-keys`), on its class
-    // and the subclasses, so a candidate can hide a report the configuration makes now: that
-    // report counts as its own.
-    for d in hidden_reports(cfg, kept, configured_now) {
-        for (candidate, reports) in candidates.iter().zip(&mut reports) {
-            if ContractKind::of_rule(&d.rule_code) == Some(candidate.entry.kind())
-                && candidate.names_member(&d.target)
-            {
-                reports.push((d, false));
-            }
-        }
-    }
+    let reports = attribute_reports(cfg, &entries, kept, suppressed);
     let mut section = Section {
         not_tried,
         ignored,
@@ -2208,22 +2132,6 @@ pub(super) fn judge<'d>(
     }
     name_blocks(&mut section.blocks, cfg);
     section
-}
-
-/// The reports of `cfg`'s own contracts on the code as it is (`configured_now`) that a run with
-/// more contracts declared no longer makes (`kept`): the new ones hide them.
-fn hidden_reports<'d>(
-    cfg: &HekiConfig,
-    kept: &[Diagnostic],
-    configured_now: &'d [Diagnostic],
-) -> Vec<&'d Diagnostic> {
-    let still: FxHashSet<ReportKey<'_>> = (kept.iter())
-        .filter(|d| of_configured(cfg, d))
-        .map(ReportKey::of)
-        .collect();
-    (configured_now.iter())
-        .filter(|d| !still.contains(&ReportKey::of(d)))
-        .collect()
 }
 
 /// Leave out an ownership candidate a kept candidate of a base class covers: a target of a class
@@ -2395,6 +2303,11 @@ impl Block {
                     subjects.push(subject);
                 }
             }
+            if let (Entry::Boundary(merged), Entry::Boundary(scoped)) =
+                (&mut entry, &candidate.entry)
+            {
+                merged.scopes.extend(scoped.scopes.iter().cloned());
+            }
             seen.add(&candidate.seen);
             if let Some((class, _, _)) = &candidate.attribute {
                 (classes.entry(class.clone()).or_default()).push(candidate.shown.clone());
@@ -2451,6 +2364,9 @@ impl Block {
             shared,
             caveats,
             classes,
+            module: (members.iter().map(|m| &m.candidate.module))
+                .all(|m| *m == members[0].candidate.module)
+                .then(|| members[0].candidate.module.clone()),
             patterns: Vec::new(),
         }
     }
@@ -2466,7 +2382,9 @@ impl Block {
     /// its scopes are.
     fn names(&self) -> (String, String) {
         let one = |subject: &str, what: &str| {
-            let local = subject.split_once(':').map_or(subject, |(_, q)| q);
+            let local = (self.module.as_deref())
+                .and_then(|m| subject.strip_prefix(m)?.strip_prefix('.'))
+                .unwrap_or(subject);
             (format!("{local} {what}"), format!("{subject} {what}"))
         };
         let merged = match &self.entry {
@@ -2516,7 +2434,6 @@ impl Block {
                     class: class.clone(),
                     text: facts.pattern(kind),
                     replaces: targets.clone(),
-                    family: facts.family.clone(),
                     classes: facts.classes.clone(),
                     kept: false,
                     trial: Trial::of(kind),
@@ -2656,29 +2573,17 @@ impl Section {
 
     /// Keep each pattern the pattern trial, a run of `cfg` with them declared
     /// ([`Self::pattern_config`]), reported nothing for that the targets it stands for did not:
-    /// no report under the contract's rule, none hiding a report of `cfg`'s own contracts
-    /// (`configured_now`), and none of the accesses on objects of unknown class when the block
-    /// reports them.
+    /// no report under the contract's rule, and none of the accesses on objects of unknown class
+    /// when the block reports them.
     pub(super) fn judge_patterns(
         &mut self,
         cfg: &HekiConfig,
         (kept, suppressed): (&[Diagnostic], &[Diagnostic]),
-        configured_now: &[Diagnostic],
         shown: &dyn Fn(&Path) -> String,
     ) {
         let tried = self.pattern_entries();
         let entries: Vec<&Entry> = tried.iter().map(|(_, e)| e).collect();
-        let mut reports = attribute_reports(cfg, &entries, kept, suppressed);
-        for d in hidden_reports(cfg, kept, configured_now) {
-            for (((b, p), entry), reports) in tried.iter().zip(&mut reports) {
-                let kind = entry.kind();
-                if ContractKind::of_rule(&d.rule_code) == Some(kind)
-                    && self.blocks[*b].patterns[*p].names_member(kind, &d.target)
-                {
-                    reports.push((d, false));
-                }
-            }
-        }
+        let reports = attribute_reports(cfg, &entries, kept, suppressed);
         for (((b, p), _), reports) in tried.iter().zip(reports) {
             let block = &mut self.blocks[*b];
             let trial = tally(block.entry.kind(), &reports, shown);
@@ -3101,14 +3006,21 @@ pub(super) fn kept_out(
 fn evidence_line(c: &ContractAdvice) -> String {
     let e = &c.evidence;
     let own_receiver = c.entry.get("own-receiver").and_then(|v| v.as_str()) == Some("allow");
-    let allowed = |key: &str| -> Option<String> {
-        let first = c.entry.get(key)?.as_array()?.first()?.as_str()?;
-        Some(first.split_once(':').map_or(first, |(m, _)| m).to_owned())
-    };
     // The functions, named within the owner's module when they all are there.
     let module = (e.modules.count == 1)
         .then(|| e.modules.items.first().map(String::as_str))
         .flatten();
+    // The first allowed entry: the module when it names code of that module, else the module or
+    // class it names the code of.
+    let allowed = |key: &str| -> Option<String> {
+        let first = c.entry.get(key)?.as_array()?.first()?.as_str()?;
+        let within =
+            |m: &str| (first.strip_prefix(m)).is_some_and(|r| r.is_empty() || r.starts_with('.'));
+        Some(match module {
+            Some(m) if within(m) => m.to_owned(),
+            _ => first.strip_suffix(".*").unwrap_or(first).to_owned(),
+        })
+    };
     let named: Vec<String> = (e.functions.items.iter())
         .map(|f| {
             module
@@ -3192,22 +3104,22 @@ mod tests {
         let classes = ["Store", "Store.Inner", "Other"];
         let is_class = |q: &str| classes.contains(&q);
         for (qualnames, expected) in [
-            (&["Store.add", "Store.clear"][..], "app.store:Store.*"),
+            (&["Store.add", "Store.clear"][..], "app.store.Store.*"),
             // A function nested in a method is the class's too.
-            (&["Store.add", "Store.add.fill"], "app.store:Store.*"),
+            (&["Store.add", "Store.add.fill"], "app.store.Store.*"),
             // The innermost class enclosing them all.
             (
                 &["Store.Inner.put", "Store.Inner.take"],
-                "app.store:Store.Inner.*",
+                "app.store.Store.Inner.*",
             ),
-            (&["Store.Inner.put", "Store.add"], "app.store:Store.*"),
+            (&["Store.Inner.put", "Store.add"], "app.store.Store.*"),
             // Methods of two classes, a module-level function, the module body.
-            (&["Store.add", "Other.add"], "app.store:*"),
-            (&["Store.add", "reset"], "app.store:*"),
-            (&["reset"], "app.store:*"),
-            (&["<module>"], "app.store:*"),
+            (&["Store.add", "Other.add"], "app.store"),
+            (&["Store.add", "reset"], "app.store"),
+            (&["reset"], "app.store"),
+            (&["<module>"], "app.store"),
             // A function enclosing another is no class.
-            (&["build.fill", "build.empty"], "app.store:*"),
+            (&["build.fill", "build.empty"], "app.store"),
         ] {
             assert_eq!(
                 allowed_pattern("app.store", qualnames, is_class),

@@ -183,7 +183,7 @@ fn project(name: &str, references: &str) -> Project {
     p.write(
         "pyproject.toml",
         &format!(
-            "[project]\nname = \"t\"\nrequires-python = \">=3.11\"\n\n[tool.heki.lint]\nselect = [\"MUT204\"]\n\n[[tool.heki.call-owners]]\nname = \"home\"\ntargets = [\"pkg.core.decide\", \"pkg.core.Rule\", \"pkg.core.Error\", \"Rule.check\"]\nallowed-callers = [\"pkg.core.*\"]\n{references}\n[[tool.heki.call-owners]]\nname = \"plain\"\ntargets = [\"core.decide\"]\nallowed-callers = [\"pkg.core.*\"]\n"
+            "[project]\nname = \"t\"\nrequires-python = \">=3.11\"\n\n[tool.heki.lint]\nselect = [\"MUT204\"]\n\n[[tool.heki.call-owners]]\nname = \"home\"\ntargets = [\"pkg.core.decide\", \"pkg.core.Rule\", \"pkg.core.Error\", \"Rule.check\"]\nallowed-callers = [\"pkg.core.*\"]\n{references}\n[[tool.heki.call-owners]]\nname = \"plain\"\ntargets = [\"decide\"]\nallowed-callers = [\"pkg.core.*\"]\n"
         ),
     )
     .write("pkg/__init__.py", "")
@@ -228,7 +228,7 @@ fn references_handing_a_target_on_count_as_calls_only_with_the_key() {
         (
             28,
             12,
-            "`as_key` calls `core.decide` outside the call owners of `plain`",
+            "`as_key` calls `decide` outside the call owners of `plain`",
         ),
         (
             44,
@@ -238,7 +238,7 @@ fn references_handing_a_target_on_count_as_calls_only_with_the_key() {
         (
             44,
             12,
-            "`as_starmap` calls `core.decide` outside the call owners of `plain`",
+            "`as_starmap` calls `decide` outside the call owners of `plain`",
         ),
         (
             97,
@@ -248,7 +248,7 @@ fn references_handing_a_target_on_count_as_calls_only_with_the_key() {
         (
             97,
             12,
-            "`called` calls `core.decide` outside the call owners of `plain`",
+            "`called` calls `decide` outside the call owners of `plain`",
         ),
         // Raising a class constructs it: a call, no reference.
         (
@@ -265,7 +265,7 @@ fn references_handing_a_target_on_count_as_calls_only_with_the_key() {
         (
             107,
             12,
-            "`partial_key` calls `core.decide` outside the call owners of `plain`",
+            "`partial_key` calls `decide` outside the call owners of `plain`",
         ),
     ];
     let mut without: Vec<(u64, u64, String)> = calls_only
@@ -382,6 +382,53 @@ fn references_handing_a_target_on_count_as_calls_only_with_the_key() {
             "references = \"reads\"\n"
         )),
         with
+    );
+}
+
+/// A `functools.partial` object the function makes and calls, and one it returns uncalled.
+const PARTIAL_CALLED: &str = r#"import functools
+
+from pkg.core import decide
+
+
+def called_where_made() -> int:
+    make = functools.partial(decide)
+    return make()
+
+
+def returned() -> object:
+    return functools.partial(decide)
+"#;
+
+/// Calling a `functools.partial` object calls the callable it holds where the object is called:
+/// the `partial(...)` call making an object the function calls hands nothing on, while one
+/// making an object the function returns does.
+#[test]
+fn a_partial_object_called_where_it_is_made_is_no_reference() {
+    let p = Project::new("references_partial_called");
+    p.write(
+        "pyproject.toml",
+        "[project]\nname = \"t\"\n\n[tool.heki.lint]\nselect = [\"MUT204\"]\n\n[[tool.heki.call-owners]]\nname = \"home\"\ntargets = [\"pkg.core.decide\"]\nallowed-callers = [\"pkg.core.*\"]\nreferences = \"calls\"\n",
+    )
+    .write("pkg/__init__.py", "")
+    .write("pkg/core.py", CORE)
+    .write("pkg/site.py", PARTIAL_CALLED);
+    assert_eq!(
+        reports(&p),
+        [
+            (
+                8,
+                12,
+                "`called_where_made` calls `pkg.core.decide` outside the call owners of `home`"
+                    .to_owned()
+            ),
+            (
+                12,
+                30,
+                "`returned` hands on `pkg.core.decide` outside the call owners of `home`"
+                    .to_owned()
+            ),
+        ]
     );
 }
 
@@ -1123,7 +1170,7 @@ fn an_effect_boundary_counts_references_for_calls_only_with_the_key() {
         p.write(
             "pyproject.toml",
             &format!(
-                "[project]\nname = \"t\"\n\n[tool.heki.lint]\nselect = [\"EFF201\"]\n\n[[tool.heki.effect-boundaries]]\nname = \"pure\"\nscopes = [\"pkg.pure\"]\nforbid = [\"calls\"]\ncall-targets = [\"pkg.core.decide\"]\n{references}"
+                "[project]\nname = \"t\"\n\n[tool.heki.lint]\nselect = [\"EFF201\"]\n\n[[tool.heki.effect-boundaries]]\nname = \"pure\"\nscopes = [\"pkg.pure\"]\nforbid-calls = [\"pkg.core.decide\"]\n{references}"
             ),
         )
         .write("pkg/__init__.py", "")
@@ -1144,7 +1191,7 @@ fn an_effect_boundary_counts_references_for_calls_only_with_the_key() {
     assert_eq!(code, 1, "{stdout}{stderr}");
     assert!(
         stdout.contains(
-            "pkg/pure.py:5:12: EFF201 [warning, heuristic] `render` hands on `pkg.core.decide` (via `pkg.pure_ops.helper`), which effect boundary `pure` forbids"
+            "pkg/pure.py:5:12: EFF201 [error, heuristic] `render` hands on `pkg.core.decide` (via `pkg.pure_ops.helper`), which effect boundary `pure` forbids"
         ),
         "{stdout}"
     );
@@ -1157,7 +1204,7 @@ fn an_effect_boundary_counts_class_bases_with_calls_and_bases() {
         p.write(
             "pyproject.toml",
             &format!(
-                "[project]\nname = \"t\"\n\n[tool.heki.lint]\nselect = [\"EFF201\"]\n\n[[tool.heki.effect-boundaries]]\nname = \"pure\"\nscopes = [\"pkg.pure\"]\nforbid = [\"calls\"]\ncall-targets = [\"pkg.core.Rule\"]\n{references}"
+                "[project]\nname = \"t\"\n\n[tool.heki.lint]\nselect = [\"EFF201\"]\n\n[[tool.heki.effect-boundaries]]\nname = \"pure\"\nscopes = [\"pkg.pure\"]\nforbid-calls = [\"pkg.core.Rule\"]\n{references}"
             ),
         )
         .write("pkg/__init__.py", "")
@@ -1178,7 +1225,7 @@ fn an_effect_boundary_counts_class_bases_with_calls_and_bases() {
     assert_eq!(code, 1, "{stdout}{stderr}");
     assert!(
         stdout.contains(
-            "pkg/pure.py:5:5: EFF201 [warning, heuristic] `render` subclasses `pkg.core.Rule` (via `pkg.pure_ops.helper`), which effect boundary `pure` forbids"
+            "pkg/pure.py:5:5: EFF201 [error, heuristic] `render` subclasses `pkg.core.Rule` (via `pkg.pure_ops.helper`), which effect boundary `pure` forbids"
         ),
         "{stdout}"
     );
@@ -1287,7 +1334,7 @@ fn an_effect_boundary_counts_a_class_outside_the_project_as_a_base() {
     let p = Project::new("references_boundary_outside_bases");
     p.write(
         "pyproject.toml",
-        "[project]\nname = \"t\"\n\n[tool.heki.lint]\nselect = [\"EFF201\"]\n\n[[tool.heki.effect-boundaries]]\nname = \"pure\"\nscopes = [\"pkg.pure\"]\nforbid = [\"calls\"]\ncall-targets = [\"unittest.TestCase\"]\nreferences = \"calls-and-bases\"\n",
+        "[project]\nname = \"t\"\n\n[tool.heki.lint]\nselect = [\"EFF201\"]\n\n[[tool.heki.effect-boundaries]]\nname = \"pure\"\nscopes = [\"pkg.pure\"]\nforbid-calls = [\"unittest.TestCase\"]\nreferences = \"calls-and-bases\"\n",
     )
     .write("pkg/__init__.py", "")
     .write("pkg/bases.py", OUTSIDE_HELPERS.replace("Base", "Case").as_str())
@@ -1299,7 +1346,7 @@ fn an_effect_boundary_counts_a_class_outside_the_project_as_a_base() {
     assert_eq!(code, 1, "{stdout}{stderr}");
     assert!(
         stdout.contains(
-            "pkg/pure.py:5:17: EFF201 [warning, heuristic] `render` subclasses `unittest.TestCase`, which effect boundary `pure` forbids"
+            "pkg/pure.py:5:17: EFF201 [error, heuristic] `render` subclasses `unittest.TestCase`, which effect boundary `pure` forbids"
         ),
         "{stdout}"
     );
@@ -1312,7 +1359,7 @@ fn an_effect_boundary_counts_reads_with_reads() {
         p.write(
             "pyproject.toml",
             &format!(
-                "[project]\nname = \"t\"\n\n[tool.heki.lint]\nselect = [\"EFF201\"]\n\n[[tool.heki.effect-boundaries]]\nname = \"pure\"\nscopes = [\"pkg.pure\"]\nforbid = [\"calls\"]\ncall-targets = [\"pkg.core.Keys\"]\nreferences = \"{references}\"\n"
+                "[project]\nname = \"t\"\n\n[tool.heki.lint]\nselect = [\"EFF201\"]\n\n[[tool.heki.effect-boundaries]]\nname = \"pure\"\nscopes = [\"pkg.pure\"]\nforbid-calls = [\"pkg.core.Keys\"]\nreferences = \"{references}\"\n"
             ),
         )
         .write("pkg/__init__.py", "")
@@ -1333,7 +1380,7 @@ fn an_effect_boundary_counts_reads_with_reads() {
     assert_eq!(code, 1, "{stdout}{stderr}");
     assert!(
         stdout.contains(
-            "pkg/pure.py:5:12: EFF201 [warning, heuristic] `render` reads `pkg.core.Keys` (via `pkg.pure_ops.helper`), which effect boundary `pure` forbids"
+            "pkg/pure.py:5:12: EFF201 [error, heuristic] `render` reads `pkg.core.Keys` (via `pkg.pure_ops.helper`), which effect boundary `pure` forbids"
         ),
         "{stdout}"
     );
@@ -1348,7 +1395,7 @@ fn an_unknown_references_value_is_a_configuration_error() {
         ),
         (
             "effect-boundaries",
-            "scopes = [\"pkg.site\"]\nforbid = [\"calls\"]\ncall-targets = [\"pkg.core.decide\"]",
+            "scopes = [\"pkg.site\"]\nforbid-calls = [\"pkg.core.decide\"]",
         ),
     ] {
         let p = Project::new(&format!("references_unknown_{}", section.len()));

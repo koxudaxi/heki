@@ -9,7 +9,6 @@
 
 use crate::HekiConfig;
 use crate::SCHEMA_SITE;
-use crate::defaults::LAMBDA_PARAMETERS;
 use crate::defaults::NOT_DEFAULTED;
 use crate::defaults::SUFFIX;
 use schemars::generate::SchemaSettings;
@@ -116,16 +115,9 @@ fn describe_defaults_tables(schema: &mut Value) {
         let defaulted = |key: &String, _: &mut Value| !NOT_DEFAULTED.contains(&key.as_str());
         (table["properties"].as_object_mut().into_iter()).for_each(|keys| keys.retain(defaulted));
         let unnamed = NOT_DEFAULTED.map(|key| format!("`{key}`")).join(", ");
-        let conditional = table["properties"].get(LAMBDA_PARAMETERS).map_or_else(String::new, |_| {
-            format!(
-                " `{LAMBDA_PARAMETERS}` applies only to a table whose effective `scopes` (its own, \
-                 else the defaults table's) hold a lambda or call-argument scope, the only scopes \
-                 that take it."
-            )
-        });
         table["description"] = format!(
             "The value of a key that a table of `{contract}` leaves out. {unnamed} identify or \
-             locate one contract, so a defaults table does not take them.{conditional}"
+             locate one contract, so a defaults table does not take them."
         )
         .into();
     }
@@ -150,7 +142,6 @@ mod tests {
         "select",
         "message",
         "guarded-by",
-        "source",
         "importers",
         "python",
         "reason",
@@ -178,6 +169,10 @@ mod tests {
         "scopes",
         "codes",
         "tools",
+        // A `lambda-parameters` table: all three keys are required.
+        "passed-to",
+        "parameter",
+        "classes",
     ];
 
     /// The table of the schema at `path`, a dotted path of the configuration.
@@ -250,9 +245,7 @@ mod tests {
     /// The keys the check reads unset as one of two, with the value it reads and the number of
     /// tables (each contract kind, and its defaults table) and `[lint]` that take them.
     const READ_UNSET: &[(&str, bool, usize)] = &[
-        ("protocol-subclasses", flags::PROTOCOL_SUBCLASSES, 6),
         ("subclasses", flags::SUBCLASSES, 2),
-        ("include-overrides", flags::INCLUDE_OVERRIDES, 10),
         ("relax-async-in-tests", flags::RELAX_ASYNC_IN_TESTS, 1),
         ("relax-slowdown-in-tests", flags::RELAX_SLOWDOWN_IN_TESTS, 1),
     ];

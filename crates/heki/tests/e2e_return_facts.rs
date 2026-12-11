@@ -214,7 +214,7 @@ select = ["EFF201"]
 
 [[tool.heki.effect-boundaries]]
 name = "fs"
-scopes = ["pkg.probe:*", "pkg.app:*"]
+scopes = ["pkg.probe", "pkg.app"]
 forbid = ["blocking-fs"]
 "#;
 
@@ -503,7 +503,7 @@ select = ["EFF201"]
 
 [[tool.heki.effect-boundaries]]
 name = "fs"
-scopes = ["pkg.callers:*"]
+scopes = ["pkg.callers"]
 forbid = ["blocking-fs"]
 "#;
 

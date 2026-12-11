@@ -3,7 +3,8 @@
 //! if-expression, `or`, or a walrus is each of its values; the parameter of an unannotated
 //! lambda has the class the callee passes (`sorted`, `map`, `filter`, `min`, `max` over a typed
 //! iterable, a parameter annotated `Callable`) or its default's class; a constant table built
-//! by a dict spread or `MappingProxyType` keeps the rows of what it spreads or wraps.
+//! by a dict spread or `MappingProxyType` (also as `types.MappingProxyType`) keeps the rows of
+//! what it spreads or wraps.
 
 mod common;
 
@@ -19,11 +20,11 @@ select = ["EFF201"]
 [tool.heki.effect-boundaries-defaults]
 unresolved = "report"
 fail = true
-write-universe = ["Node.flag"]
+forbid-writes = ["Node.flag"]
 
 [[tool.heki.effect-boundaries]]
 name = "f"
-scopes = ["pkg.m:f*", "pkg.m:f*.<locals>.<lambda>"]
+scopes = ["pkg.m.f*", "pkg.m:f*.<locals>.<lambda>"]
 allow-writes = []
 "#;
 
@@ -56,7 +57,8 @@ def mutate(node: Node) -> None:
     node.flag = True
 "#;
 
-const USE: &str = r#"from collections.abc import Callable
+const USE: &str = r#"import types
+from collections.abc import Callable
 from types import MappingProxyType
 from typing import Any, Final, Mapping
 
@@ -250,6 +252,7 @@ _PROXY: Final[Mapping[str, Callable[[Any], object]]] = MappingProxyType(
 _HANDLERS: Final = {"keep": keep, "other": keep_too}
 _MORE_HANDLERS: Final = {**_HANDLERS, "mutate": mutate}
 _FROZEN_HANDLERS: Final = MappingProxyType(_HANDLERS)
+_MODULE_PROXY: Final = types.MappingProxyType(_HANDLERS)
 _NESTED_SPREAD: Final = {**_MORE_HANDLERS, "other": keep}
 
 
@@ -290,6 +293,10 @@ def f46_constant_key_of_a_spread(node: Node) -> None:
 
 def f47_proxy_of_a_parameter(table: dict[str, Any], kind: str, node: Node) -> None:
     MappingProxyType(table)[kind](node)  # unknown
+
+
+def f54_proxy_made_through_the_types_module(kind: str, node: Node) -> None:
+    _MODULE_PROXY[kind](node)
 "#;
 
 fn diagnostics(p: &Project) -> Vec<Value> {

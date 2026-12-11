@@ -1,4 +1,4 @@
-//! Call targets with a module part (`pkg:Kind`, `pkg:*`) naming the names a module binds to
+//! Dotted call targets (`pkg.Kind`, `pkg.[Kfmh]*`) naming the names a module binds to
 //! definitions of other modules, read or called through the module object (`pkg.Kind.A`),
 //! end to end through the real binary: judged at the access, not at the definition the name
 //! resolves to.
@@ -101,7 +101,7 @@ select = ["MUT204"]
 [[tool.heki.call-owners]]
 name = "root-name"
 targets = [{targets}]
-forbidden-callers = ["pkg.use:*", "pkg.calls:*"]
+forbidden-callers = ["pkg.use", "pkg.calls"]
 references = "reads"
 attribution = "lexical"
 "#
@@ -131,26 +131,26 @@ fn report(path: &str, line: u64, caller: &str, verb: &str, named: &str) -> Repor
 }
 
 #[test]
-fn a_module_part_names_a_read_through_the_module_object() {
-    let p = project("module_member_read", r#""pkg:Kind""#);
+fn a_dotted_target_names_a_read_through_the_module_object() {
+    let p = project("module_member_read", r#""pkg.Kind""#);
     let (reports, warnings) = run(&p);
     // The import of the name, from the root or from the defining module, and its uses are
     // judged at the class it resolves to, which the target does not name.
     assert_eq!(
         reports,
         vec![
-            report("pkg/calls.py", 6, "through_alias", "reads", "pkg:Kind"),
-            report("pkg/calls.py", 14, "constructed", "constructs", "pkg:Kind"),
-            report("pkg/calls.py", 18, "handed", "hands on", "pkg:Kind"),
-            report("pkg/use.py", 5, "through_root", "reads", "pkg:Kind"),
+            report("pkg/calls.py", 6, "through_alias", "reads", "pkg.Kind"),
+            report("pkg/calls.py", 14, "constructed", "constructs", "pkg.Kind"),
+            report("pkg/calls.py", 18, "handed", "hands on", "pkg.Kind"),
+            report("pkg/use.py", 5, "through_root", "reads", "pkg.Kind"),
         ]
     );
     assert_eq!(warnings, Vec::<String>::new());
 }
 
 #[test]
-fn a_module_glob_names_every_name_read_through_the_module_object() {
-    let p = project("module_member_glob", r#""pkg:*""#);
+fn a_glob_names_every_name_read_through_the_module_object() {
+    let p = project("module_member_glob", r#""pkg.[Kfmh]*""#);
     let (reports, _) = run(&p);
     // A submodule read through its package is a module, not a name the package binds; the
     // package's own function is judged at its definition, as before.
@@ -168,11 +168,11 @@ fn a_module_glob_names_every_name_read_through_the_module_object() {
 }
 
 #[test]
-fn a_dotted_target_stays_judged_at_the_definition() {
-    // Without a module part, a target names the definition the access resolves to.
+fn a_target_naming_a_definition_is_judged_at_the_definition() {
+    // A target naming no name a module binds names the definition the access resolves to.
     let p = project(
         "module_member_dotted",
-        r#""pkg.Kind", "pkg.enums.make", "pkg.missing:Kind""#,
+        r#""pkg.enums.make", "pkg.missing.Kind""#,
     );
     let (reports, warnings) = run(&p);
     assert_eq!(
@@ -188,9 +188,7 @@ fn a_dotted_target_stays_judged_at_the_definition() {
     assert_eq!(
         warnings,
         vec![
-            "warning: `targets` entry `pkg.Kind` of call-owners `root-name` (from pyproject.toml:9; contract at pyproject.toml:7) names no function, method, or class in the analyzed files"
-                .to_owned(),
-            "warning: `targets` entry `pkg.missing:Kind` of call-owners `root-name` (from pyproject.toml:9; contract at pyproject.toml:7) names no function, method, or class in the analyzed files"
+            "warning: `targets` entry `pkg.missing.Kind` of call-owners `root-name` (from pyproject.toml:9; contract at pyproject.toml:7) names no function, method, or class in the analyzed files"
                 .to_owned(),
         ]
     );
@@ -210,8 +208,7 @@ select = ["EFF201"]
 [[tool.heki.effect-boundaries]]
 name = "no-root"
 scopes = ["pkg.calls.called", "pkg.calls.through_alias"]
-forbid = ["calls"]
-call-targets = ["pkg:make"]
+forbid-calls = ["pkg.make"]
 "#,
     )
     .write("pkg/__init__.py", "from pkg.enums import make as make\n")
@@ -231,5 +228,105 @@ call-targets = ["pkg:make"]
         (path.as_str(), *line, code.as_str()),
         ("pkg/calls.py", 9, "EFF201")
     );
-    assert!(message.contains("`pkg:make`"), "{message}");
+    assert!(message.contains("`pkg.make`"), "{message}");
+}
+
+/// `pkg` binds `run` to `pkg.impl.act` and defines `top`. `pkg.runners`, a module below it,
+/// binds `run_all` to the same function. `pkg.user` calls each through its module object.
+fn last_segment_project(name: &str, contract: &str) -> Project {
+    let p = Project::new(name);
+    p.write(
+        "pyproject.toml",
+        &format!("[project]\nname = \"t\"\n\n[tool.heki.lint]\nselect = [\"MUT204\", \"EFF201\"]\n\n{contract}"),
+    )
+    .write(
+        "pkg/__init__.py",
+        "from pkg.impl import act as run\n\n\ndef top():\n    return 1\n",
+    )
+    .write("pkg/impl.py", "def act():\n    return 2\n")
+    .write("pkg/runners.py", "from pkg.impl import act as run_all\n")
+    .write(
+        "pkg/user.py",
+        "import pkg\nfrom pkg import runners\n\n\ndef through_root():\n    return pkg.run()\n\n\ndef below_root():\n    return runners.run_all()\n\n\ndef own_definition():\n    return pkg.top()\n",
+    );
+    p
+}
+
+#[test]
+fn a_last_segment_glob_names_the_names_its_holder_binds() {
+    // `?*` and `r*` in the last segment match the last name only, and `pkg` what holds it:
+    // `pkg.run` and `pkg.top`, never `pkg.runners.run_all`, which a module below `pkg` binds.
+    for (target, named) in [
+        (
+            "pkg.?*",
+            &[
+                (6, "through_root", "pkg.run"),
+                (14, "own_definition", "pkg.top"),
+            ][..],
+        ),
+        ("pkg.r*", &[(6, "through_root", "pkg.run")][..]),
+    ] {
+        let contract = format!(
+            "[[tool.heki.call-owners]]\nname = \"root-name\"\ntargets = [\"{target}\"]\nforbidden-callers = [\"pkg.user\"]\n"
+        );
+        let p = last_segment_project("module_member_last_segment", &contract);
+        let (reports, warnings) = run(&p);
+        let expected: Vec<Report> = (named.iter())
+            .map(|&(line, caller, called)| report("pkg/user.py", line, caller, "calls", called))
+            .collect();
+        assert_eq!(reports, expected, "{target}");
+        assert_eq!(warnings, Vec::<String>::new(), "{target}");
+    }
+}
+
+#[test]
+fn an_effect_boundary_last_segment_glob_names_the_names_its_holder_binds() {
+    let contract = "[[tool.heki.effect-boundaries]]\nname = \"no-root\"\nscopes = [\"pkg.user\"]\nforbid-calls = [\"pkg.?*\"]\n";
+    let p = last_segment_project("module_member_last_segment_boundary", contract);
+    let (reports, _) = run(&p);
+    let lines: Vec<(&str, u64, &str)> = (reports.iter())
+        .map(|(path, line, code, _)| (path.as_str(), *line, code.as_str()))
+        .collect();
+    assert_eq!(
+        lines,
+        [("pkg/user.py", 6, "EFF201"), ("pkg/user.py", 14, "EFF201")]
+    );
+}
+
+#[test]
+fn what_holds_a_last_segment_glob_is_anchored_at_its_top_level_module() {
+    // The holder of a glob in the last segment is read as a literal name is: `pkg` names the
+    // top-level package, never `vendor.pkg`, and `impl.C` is no part of `pkg.impl.C`, where
+    // `C` and `pkg.impl.C` name the class.
+    let p = Project::new("module_member_anchored_holder");
+    p.write("pkg/__init__.py", "def top():\n    return 1\n")
+        .write("pkg/impl.py", "class C:\n    def run(self):\n        return 2\n")
+        .write("vendor/__init__.py", "")
+        .write("vendor/pkg/__init__.py", "def top():\n    return 3\n")
+        .write(
+            "app.py",
+            "import pkg\nimport vendor.pkg\nfrom pkg.impl import C\n\n\ndef own():\n    return pkg.top()\n\n\ndef vendored():\n    return vendor.pkg.top()\n\n\ndef method():\n    return C().run()\n",
+        );
+    let own = (7, "own", "pkg.top");
+    let method = (15, "method", "pkg.impl.C.run");
+    for (target, named) in [
+        ("pkg.?*", &[own][..]),
+        ("pkg.t*", &[own][..]),
+        ("pkg.top", &[own][..]),
+        ("C.r*", &[method][..]),
+        ("pkg.impl.C.r*", &[method][..]),
+        ("impl.C.r*", &[][..]),
+    ] {
+        p.write(
+            "pyproject.toml",
+            &format!("[project]\nname = \"t\"\n\n[tool.heki.lint]\nselect = [\"MUT204\"]\n\n[[tool.heki.call-owners]]\nname = \"root-name\"\ntargets = [\"{target}\"]\nforbidden-callers = [\"app\"]\n"),
+        );
+        let (reports, warnings) = run(&p);
+        let expected: Vec<Report> = (named.iter())
+            .map(|&(line, caller, called)| report("app.py", line, caller, "calls", called))
+            .collect();
+        assert_eq!(reports, expected, "{target}");
+        let unmatched = named.is_empty().then(|| format!("warning: `targets` entry `{target}` of call-owners `root-name` (from pyproject.toml:9; contract at pyproject.toml:7) names no function, method, or class in the analyzed files"));
+        assert_eq!(warnings, Vec::from_iter(unmatched), "{target}");
+    }
 }

@@ -144,7 +144,7 @@ def through_package():
     pkg._impl.helper()
 "#,
     );
-    let boundary = "\n[[tool.heki.effect-boundaries]]\nname = \"env\"\nscopes = [\"tests.*\"]\nforbid = [\"reads-environment\"]\nimport-probes = \"report\"\n";
+    let boundary = "\n[[tool.heki.effect-boundaries]]\nname = \"env\"\nscopes = [\"tests.*\"]\nforbid = [\"reads-environment\", \"import-probes\"]\n";
     p.write(
         "pyproject.toml",
         &format!("{}{boundary}", contract(Some("report"))),

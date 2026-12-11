@@ -227,8 +227,8 @@ fn writes_environment_follows_callees_in_other_modules_and_allows_named_callees(
             ),
         ]
     );
-    // `allowed-callees` names the library function, or the helper writing.
-    let allowed = format!("{boundary}allowed-callees = [\"os.putenv\", \"pkg.low.set_mode\"]\n");
+    // `allow-calls` names the library function, or the helper writing.
+    let allowed = format!("{boundary}allow-calls = [\"os.putenv\", \"pkg.low.set_mode\"]\n");
     assert!(reports("env_writes_allowed", "\"EFF201\"", &allowed, &tree).is_empty());
 }
 
@@ -349,7 +349,7 @@ fn writers(found: &[(String, u64, String, String)]) -> Vec<(&str, u64, &str)> {
 
 #[test]
 fn write_owners_on_os_environ_count_in_place_methods_and_test_patches() {
-    let owners = "[[tool.heki.write-owners]]\nname = \"env\"\ntargets = [\"os.environ\"]\nallowed-writers = [\"pkg.cli:main\"]\n";
+    let owners = "[[tool.heki.write-owners]]\nname = \"env\"\ntargets = [\"os.environ\"]\nallowed-writers = [\"pkg.cli.main\"]\n";
     let tree = [
         ("pkg/generate.py", GENERATE),
         ("pkg/cli.py", CLI),
@@ -384,7 +384,7 @@ fn write_owners_on_os_environ_count_in_place_methods_and_test_patches() {
         ]
     );
     // Tests allowed: only the code writes.
-    let allowing = owners.replace("[\"pkg.cli:main\"]", "[\"pkg.cli:main\", \"tests.*\"]");
+    let allowing = owners.replace("[\"pkg.cli.main\"]", "[\"pkg.cli.main\", \"tests.*\"]");
     let found = reports("env_write_owners_tests", "\"MUT201\"", &allowing, &tree);
     assert!(found.iter().all(|(path, ..)| path == "pkg/generate.py"));
     assert_eq!(found.len(), 13);
@@ -392,7 +392,7 @@ fn write_owners_on_os_environ_count_in_place_methods_and_test_patches() {
 
 #[test]
 fn a_keyed_os_environ_target_counts_the_writes_of_its_key() {
-    let owners = "[[tool.heki.write-owners]]\nname = \"env\"\ntargets = ['os.environ[\"A\"]']\nallowed-writers = [\"pkg.cli:main\"]\n";
+    let owners = "[[tool.heki.write-owners]]\nname = \"env\"\ntargets = ['os.environ[\"A\"]']\nallowed-writers = [\"pkg.cli.main\"]\n";
     let tree = [
         ("pkg/generate.py", GENERATE),
         ("tests/__init__.py", ""),

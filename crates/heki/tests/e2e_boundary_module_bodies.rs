@@ -1,7 +1,8 @@
-//! Effect boundaries on module bodies, end to end through the real binary: a scope naming
-//! `<module>` checks the body of the modules it names, as a scope function is checked, with
-//! what the bodies of its classes take from outside the project; a scope naming only the module
-//! leaves its body out.
+//! Effect boundaries on module bodies, end to end through the real binary: a scope naming a
+//! module (`pkg.gen`, `pkg.*`) or its body (`pkg.gen.<module>`) checks the body, as a scope
+//! function is checked. The code of a class statement the body runs is the class's, checked
+//! where a scope names the class or its module. A scope naming another module or a function
+//! leaves the body out.
 
 mod common;
 
@@ -68,7 +69,7 @@ fn reports(
         .collect()
 }
 
-const ENVIRONMENT: &str = "forbid = [\"reads-environment\"]\nimport-probes = \"report\"\n";
+const ENVIRONMENT: &str = "forbid = [\"reads-environment\", \"import-probes\"]\n";
 
 /// Line, qualname, and sites of each report.
 fn lines(found: &[(String, u64, String, String, String, u64)]) -> Vec<(u64, &str, u64)> {
@@ -82,7 +83,7 @@ fn lines(found: &[(String, u64, String, String, String, u64)]) -> Vec<(u64, &str
 fn a_scope_naming_module_bodies_checks_them_as_functions() {
     let found = reports(
         "boundary_module_body",
-        "[\"pkg.*\", \"pkg.gen:*\", \"pkg.gen:<module>\"]",
+        "[\"pkg.*\", \"pkg.gen\", \"pkg.gen.<module>\"]",
         ENVIRONMENT,
         &[("pkg/gen.py", GEN)],
     );
@@ -94,13 +95,11 @@ fn a_scope_naming_module_bodies_checks_them_as_functions() {
 }
 
 #[test]
-fn a_scope_naming_only_the_module_leaves_its_body_out() {
+fn a_scope_naming_another_module_or_a_function_leaves_the_body_out() {
     for (i, scopes) in [
-        "[\"pkg.*\"]",
-        "[\"pkg.gen:*\"]",
-        "[\"pkg.gen\"]",
-        "[\"pkg.gen:<*>\"]",
-        "[\"pkg.other:<module>\"]",
+        "[\"pkg.other\"]",
+        "[\"pkg.gen.two_reads\"]",
+        "[\"pkg.other.<module>\"]",
     ]
     .into_iter()
     .enumerate()
@@ -119,9 +118,10 @@ fn a_scope_naming_only_the_module_leaves_its_body_out() {
 #[test]
 fn every_form_naming_module_bodies() {
     for (i, scopes) in [
-        "[\"pkg.gen:<module>\"]",
+        "[\"pkg.gen:<*>\"]",
         "[\"pkg.gen.<module>\"]",
-        "[\"pkg.*:<module>\"]",
+        "[\"pkg.gen.<module>\"]",
+        "[\"pkg.<module>\", \"pkg.*.<module>\"]",
         "[\"<module>\"]",
     ]
     .into_iter()
@@ -138,9 +138,28 @@ fn every_form_naming_module_bodies() {
 }
 
 #[test]
-fn the_bodies_of_its_classes_read_with_the_module_body() {
+fn a_scope_naming_the_module_checks_its_body_with_its_functions() {
+    for (i, scopes) in ["[\"pkg.*\"]", "[\"pkg.gen\"]", "[\"pkg.gen\"]"]
+        .into_iter()
+        .enumerate()
+    {
+        let found = reports(
+            &format!("boundary_module_body_module_{i}"),
+            scopes,
+            ENVIRONMENT,
+            &[("pkg/gen.py", GEN)],
+        );
+        let module_bodies: Vec<_> = (lines(&found).into_iter())
+            .filter(|l| l.1 == "<module>")
+            .collect();
+        assert_eq!(module_bodies, [(11, "<module>", 3)], "{scopes}");
+    }
+}
+
+#[test]
+fn the_bodies_of_its_classes_are_the_classes() {
     // A class body runs where its `class` statement runs, at import; a method runs only when it
-    // is called.
+    // is called. The code of the class statement is the class's, a nested class's its own.
     let settings = r#"import os
 import sys
 
@@ -154,13 +173,18 @@ class Settings:
     def later(self) -> str | None:
         return os.getenv("LATER")
 "#;
-    let found = reports(
-        "boundary_module_body_classes",
-        "[\"pkg.settings:<module>\"]",
-        ENVIRONMENT,
-        &[("pkg/settings.py", settings)],
-    );
-    assert_eq!(lines(&found), [(6, "<module>", 2)]);
+    let found = |i: usize, scopes: &str| {
+        let name = format!("boundary_module_body_classes_{i}");
+        reports(&name, scopes, ENVIRONMENT, &[("pkg/settings.py", settings)])
+    };
+    assert_eq!(lines(&found(0, "[\"pkg.settings.<module>\"]")), []);
+    let classes = [
+        (6, "Settings", 1),
+        (9, "Settings.Inner", 1),
+        (12, "Settings.later", 1),
+    ];
+    assert_eq!(lines(&found(1, "[\"pkg.settings\"]")), classes);
+    assert_eq!(lines(&found(2, "[\"pkg.settings.Settings\"]")), classes);
 }
 
 #[test]
@@ -193,8 +217,8 @@ REGISTRY.items = ["a"]
     ];
     let found = reports(
         "boundary_module_body_calls",
-        "[\"pkg.boot:<module>\"]",
-        "forbid = [\"reads-environment\", \"sleep\", \"writes-targets\", \"calls\"]\nwrite-targets = [\"Registry.items\"]\ncall-targets = [\"pkg.helpers.warm\"]\n",
+        "[\"pkg.boot.<module>\"]",
+        "forbid = [\"reads-environment\", \"sleep\"]\nforbid-writes = [\"Registry.items\"]\nforbid-calls = [\"pkg.helpers.warm\"]\n",
         &tree,
     );
     let got: Vec<(u64, &str)> = found
@@ -219,4 +243,26 @@ REGISTRY.items = ["a"]
     ];
     let want: Vec<(u64, &str)> = want.iter().map(|(l, m)| (*l, m.as_str())).collect();
     assert_eq!(got, want);
+}
+
+#[test]
+fn a_function_its_stub_declares_too_is_reported_in_its_implementation_only() {
+    // The stub's `handler` is the same function: its reach is the `.py` code, and the stub
+    // holds none of it, so no report is placed in the stub.
+    let found = reports(
+        "boundary_stub_beside_implementation",
+        "[\"pkg.handler\"]",
+        "forbid = [\"sleep\"]\n",
+        &[
+            (
+                "pkg/handler.py",
+                "import time\n\n\nasync def handler() -> None:\n    time.sleep(1)\n",
+            ),
+            ("pkg/handler.pyi", "def handler() -> None: ...\n"),
+        ],
+    );
+    let places: Vec<_> = (found.iter())
+        .map(|(path, line, qualname, ..)| (path.as_str(), *line, qualname.as_str()))
+        .collect();
+    assert_eq!(places, [("pkg/handler.py", 5, "handler")]);
 }

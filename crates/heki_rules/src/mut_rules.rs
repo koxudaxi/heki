@@ -3,15 +3,13 @@
 
 use crate::allowance_uses::{AllowanceUses, OwnerMarks};
 use crate::premises::{self, OpenCause, Told};
-use crate::selector::{FunctionSelector, attribute_target, selected_by_entry, source_targets};
+use crate::selector::{FunctionSelector, attribute_target, selected_by_entry};
 use crate::{
-    CheckContext, DottedPattern, FnSites, ModuleUnit, NamePart, RuleConfigError, SitesByCaller,
-    SitesBySpan, def_spellings, has_glob_syntax, last_name, module_of, qualname_spellings,
-    split_last_dot,
+    CheckContext, DottedPattern, FnSites, ModuleUnit, RuleConfigError, SitesByCaller, SitesBySpan,
+    def_spellings, has_glob_syntax, last_name, module_of, qualname_spellings, split_last_dot,
 };
 use heki_ast::Span;
 use heki_diagnostics::{Certainty, Diagnostic, OpenPremise, OpenRecord};
-use heki_effect::exempt_marks::ExemptMark;
 use heki_effect::guarded::StateKey;
 use heki_effect::readonly::{
     self, Derivation, ItemPath, ProtectedReturn, ReturnOrigin, ReturnedItems,
@@ -24,10 +22,9 @@ use heki_effect::{
     TypedFieldReadSite, TypedFieldWriteSite, Unresolved, Val, WriteHook, WriteKind, attr_writes,
     container_call_receiver, initializes_own_self, is_initializer, self_attr_writes,
 };
-use heki_env::flags;
 use heki_env::modes::{
-    ATTRIBUTION, FRESH_OBJECTS, IMPORT_PROBES, OWN_RECEIVER, REFERENCES, TARGETS_CALL_EACH_OTHER,
-    UNLISTED_ATTRIBUTES, UNLISTED_DICT_KEYS, UNRESOLVED, UNRESOLVED_OWNERS,
+    ATTRIBUTION, FRESH_OBJECTS, OWN_RECEIVER, REFERENCES, TARGETS_CALL_EACH_OTHER, UNRESOLVED,
+    UNRESOLVED_OWNERS,
 };
 use heki_env::{AttributeEntry, ClassEntry, FunctionEntry, HekiConfig};
 use heki_ir::walk::{
@@ -35,7 +32,7 @@ use heki_ir::walk::{
 };
 use heki_ir::{BlockId, FnIndex, Inst, InstKind, IrFunction, PhiNode, VarId};
 use heki_kb::EffectiveEcosystemKb;
-use heki_semantic::{ClassInfo, SemanticModel, mangling};
+use heki_semantic::mangling;
 use rustc_hash::{FxHashMap, FxHashSet};
 use std::borrow::Cow;
 use std::collections::hash_map::Entry;
@@ -1033,59 +1030,28 @@ pub(crate) enum MemberHolder<'s> {
     Module(&'s str),
 }
 
-/// Whether the target text names a name of a module's namespace: a module part and a name
-/// after it without a dot (`pkg.api:LIMIT`, `pkg.api:*`, `pkg.api:LIMIT[0-9]`), where
-/// `pkg:Model.attr` names an attribute of a class and `pkg:Model[*]` / `pkg:Model["key"]` the
-/// items of a class.
-pub(crate) fn names_namespace(text: &str) -> bool {
-    !text.ends_with(ITEMS_ATTR)
-        && split_item(text).is_none()
-        && (text.split_once(':')).is_some_and(|(_, name)| !name.contains('.'))
-}
-
-/// The keys of an effect boundary whose entries may name names of a module's namespace
-/// ([`module_name_entry`]).
-pub(crate) const BOUNDARY_READ_KEYS: [&str; 3] = [
-    "effect-boundaries.read-targets",
-    "effect-boundaries.read-universe",
-    "effect-boundaries.allow-reads",
-];
-
-/// The `module:name` form of an effect boundary's read entry that may name a name of a
-/// module's namespace: a namespace target as written (`pkg.tables:REGISTRY`, `pkg.tables:*`),
-/// or a dotted name without a module part or a glob (`pkg.tables.REGISTRY`), which names one
-/// when its part before the last dot is a project module ([`module_name_entry`]).
-pub(crate) fn module_name_form(text: &str) -> Option<Cow<'_, str>> {
-    if names_namespace(text) {
-        return Some(Cow::Borrowed(text));
-    }
-    if text.contains(':') || has_glob_syntax(text) || split_item(text).is_some() {
+/// The `module:name` of a dotted target that Python reads as a name of a project module's
+/// namespace: the part before its last dot is a module (`is_module`, the longest prefix that is
+/// one, as the rest is one name) and it names no item: `pkg.api.LIMIT` is `pkg.api:LIMIT`. A
+/// glob covers the module and the modules below it: `pkg.api.*` is `pkg.api.*:*`. Where both a
+/// module and a name of its package are named so, the configuration is refused
+/// ([`crate::unmatched::ambiguous_entry`]).
+pub(crate) fn namespace_form(text: &str, is_module: impl Fn(&str) -> bool) -> Option<String> {
+    if split_item(text).is_some() || text.ends_with(ITEMS_ATTR) {
         return None;
     }
-    let (module, name) = split_last_dot(text)?;
-    Some(Cow::Owned(format!("{module}:{name}")))
-}
-
-/// The `module:name` an effect boundary's read entry names ([`module_name_form`]): a dotted
-/// name names the name of a project module that binds it when no project class of `classes`
-/// matches its part before the last dot, which then names a class as in any `Class.attr`
-/// target.
-pub(crate) fn module_name_entry<'t>(
-    cx: &CheckContext<'_>,
-    classes: &ContractClasses,
-    text: &'t str,
-) -> Option<Cow<'t, str>> {
-    let form = module_name_form(text)?;
-    if matches!(form, Cow::Borrowed(_)) {
-        return Some(form);
+    // A glob module part has no dotted spelling yet (`pkg.*:REGISTRY`): it stays as written.
+    if let Some((_, name)) = text.split_once(':') {
+        return (!name.contains('.')).then(|| text.to_owned());
     }
     let (module, name) = split_last_dot(text)?;
-    let binds = cx.decls.module(module).is_some_and(|m| m.binds(name));
-    let names_class = || {
-        DottedPattern::new(module, "effect-boundaries.read-universe")
-            .is_ok_and(|p| classes.any_named_by(&p))
-    };
-    (binds && !names_class()).then_some(form)
+    if has_glob_syntax(module) || !is_module(module) {
+        return None;
+    }
+    Some(match name {
+        "*" => format!("{module}.*:*"),
+        _ => format!("{module}:{name}"),
+    })
 }
 
 /// The names of the classes of `all` that `holder` names, without their leading underscores.
@@ -1109,33 +1075,6 @@ pub(crate) fn written_name(c: &ContractClass) -> &str {
 }
 
 impl ContractTarget {
-    /// The text of the member pattern the target names (`_cache`, `_*`), when it names one.
-    pub(crate) fn attr_text(&self) -> Option<&str> {
-        self.attr.as_ref().map(|a| a.pattern.name.text())
-    }
-
-    /// A target selecting nothing: a selector table naming its member or key through a string
-    /// constant heki cannot read. Its member is a name no attribute has, and a `keyed` table's
-    /// key one no entry has, so a list taking no key still rejects the table. It keeps the
-    /// table's `exclude` entries, which select nothing more but are checked as any target's
-    /// ([`parse_read_targets`] rejects a keyed one at any depth).
-    pub(crate) fn selecting_nothing(
-        text: String,
-        keyed: bool,
-        exclude: Vec<ContractTarget>,
-    ) -> Self {
-        let none = FxHashSet::default();
-        Self::members(
-            text,
-            (
-                FxHashSet::default(),
-                MemberPattern::literal(TABLE_TEXT, &none, &[]),
-            ),
-            keyed.then(|| TABLE_TEXT.to_owned()),
-            exclude,
-        )
-    }
-
     /// A target naming the members `attr` of the classes `classes` (fqns), apart from those
     /// `exclude` names: a selector table's.
     pub(crate) fn members(
@@ -1429,9 +1368,6 @@ pub(crate) fn implemented_within(
 #[derive(Debug, Clone, PartialEq)]
 pub(crate) struct MemberPattern {
     pattern: DottedPattern,
-    /// The text of a string constant, compared with the whole name: a pattern otherwise also
-    /// matches a dot-separated suffix of it.
-    whole: bool,
     /// The names of the classes the target names, without their leading underscores; `None`
     /// when it names no class.
     holders: Option<FxHashSet<String>>,
@@ -1448,7 +1384,6 @@ impl MemberPattern {
         let holders = holder.map(|holder| holder_names(holder, all));
         Ok(Self {
             pattern: DottedPattern::new(text, context)?,
-            whole: false,
             holders,
         })
     }
@@ -1462,36 +1397,12 @@ impl MemberPattern {
     ) -> Result<Self, RuleConfigError> {
         Ok(Self {
             pattern: DottedPattern::new(text, context)?,
-            whole: false,
             holders: Some(written_names(classes, all)),
         })
     }
 
-    /// The member named `name` as a whole, held by the classes `classes` (fqns) of `all`: the
-    /// text of a string constant, whose glob characters, dots and colons are part of the name.
-    pub(crate) fn literal(name: &str, classes: &FxHashSet<String>, all: &[ContractClass]) -> Self {
-        Self::literal_held(name, written_names(classes, all))
-    }
-
-    /// [`Self::literal`], with the names its classes are written with (`holders`) found by the
-    /// caller.
-    pub(crate) fn literal_held(name: &str, holders: FxHashSet<String>) -> Self {
-        let name = NamePart {
-            text: name.to_owned(),
-            glob: None,
-        };
-        Self {
-            pattern: DottedPattern { module: None, name },
-            whole: true,
-            holders: Some(holders),
-        }
-    }
-
     pub(crate) fn matches(&self, attr: &str) -> bool {
-        let named = |name: &str| match self.whole {
-            true => name == self.pattern.name().text(),
-            false => self.pattern.matches(name),
-        };
+        let named = |name: &str| self.pattern.matches(name);
         named(attr)
             || mangling::unmangled(attr).any(|(class, written)| {
                 self.holders.as_ref().is_none_or(|h| h.contains(class)) && named(written)
@@ -2040,24 +1951,12 @@ pub(crate) fn parse_targets(
     for entry in targets {
         let t = match entry {
             AttributeEntry::Pattern(t) => t,
-            AttributeEntry::Table(table) if table.source.is_some() => {
-                let rows = source_targets(cx, all, (entry.text(), table), (section, context));
-                out.extend(rows?);
-                continue;
-            }
             AttributeEntry::Table(table) => {
                 let target = attribute_target(cx, all, (entry.text(), table), (section, context));
                 out.push(target?);
                 continue;
             }
         };
-        // A key is any text: only the name holding it may name a receiver.
-        if !matches!(any_receiver_member(named_part(t), context), Ok(None)) {
-            return Err(RuleConfigError::AnyReceiver {
-                target: t.clone(),
-                context,
-            });
-        }
         let names_class = |base: &str| {
             *names_a_class.entry(base.to_owned()).or_insert_with(|| {
                 DottedPattern::new(base, context).is_ok_and(|p| all.any_named_by(&p))
@@ -2081,8 +1980,8 @@ pub(crate) fn parse_targets(
             });
             continue;
         }
-        if names_namespace(t) {
-            let pattern = DottedPattern::new(t, context)?;
+        if let Some(form) = namespace_form(t, |m| cx.decls.module(m).is_some()) {
+            let pattern = DottedPattern::new(&form, context)?;
             out.push(ContractTarget {
                 text: t.clone(),
                 attr: Some(MemberPattern::new(last_name(t), None, all, context)?),
@@ -2113,7 +2012,6 @@ pub(crate) fn parse_targets(
             text: t.clone(),
             attr: Some(MemberPattern {
                 pattern: DottedPattern::new(attr, context)?,
-                whole: false,
                 holders: Some(holders.clone()),
             }),
             key,
@@ -2157,8 +2055,8 @@ pub(crate) fn patterns(
         .collect()
 }
 
-/// Whether an entry names the project function `key` as a method of the class family it names
-/// with `include-overrides` ([`FunctionMatcher::overrides_in`]).
+/// Whether the selector table of an entry, judged by the declarations, selects the project
+/// function `key` ([`FunctionMatcher::overrides_in`]).
 pub(crate) fn overrides_in(
     entries: &[FunctionMatcher],
     project: &ProjectDecls,
@@ -2167,31 +2065,36 @@ pub(crate) fn overrides_in(
     entries.iter().any(|p| p.overrides_in(project, key))
 }
 
-/// The matchers of the entries `texts` of a key naming places ([`FunctionMatcher::place`]).
+/// The matchers of the `entries` of a list of code ([`FunctionMatcher::names_code`]):
+/// each names the scopes nested in what it names, a function table and a class family included
+/// ([`FunctionMatcher::entry`] covering nested scopes), as a scope does.
 pub(crate) fn places(
     entries: &[FunctionEntry],
     context: &'static str,
     overrides: Overrides<'_, '_>,
 ) -> Result<Vec<FunctionMatcher>, RuleConfigError> {
+    entry_matchers(entries, context, overrides, true)
+}
+
+/// The matchers of the `entries` of a key naming functions ([`FunctionMatcher::entry`]),
+/// covering the scopes nested in what they name when `nested` is set.
+pub(crate) fn entry_matchers(
+    entries: &[FunctionEntry],
+    context: &'static str,
+    overrides: Overrides<'_, '_>,
+    nested: bool,
+) -> Result<Vec<FunctionMatcher>, RuleConfigError> {
     (entries.iter())
-        .map(|e| FunctionMatcher::entry(e, context, overrides))
+        .map(|e| FunctionMatcher::entry(e, context, overrides, nested))
         .collect()
 }
 
 /// The functions a contract lets touch its targets: `allowed-*` patterns (matched against the
-/// fqn and the qualname) and `exempt-methods` (a plain name matches the last qualname
-/// component; an entry with a dot or a glob is a pattern like `allowed-*`). `forbidden-*`
-/// patterns (matched like `allowed-*`) narrow where the contract applies: when set, only
+/// fqn and the qualname). `forbidden-*` patterns (matched like `allowed-*`) narrow where the contract applies: when set, only
 /// accesses by them are reported, and the allowed functions stay exceptions inside them.
 #[derive(Debug, Default, Clone, PartialEq)]
 pub(crate) struct Allowance {
     allowed: Matchers,
-    exempt_names: FxHashSet<String>,
-    /// `exempt-methods` entries with a dot or a glob.
-    exempt_patterns: Matchers,
-    /// Each `exempt-methods` entry in list order: a name of `exempt_names`, or the place of
-    /// its pattern in `exempt_patterns`.
-    exempt_entries: Vec<ExemptEntry>,
     forbidden: Matchers,
     /// Functions the contract guards (`call-owners` targets): they are part of the guarded
     /// operation, whose calls are checked where they are made, so they may use each other.
@@ -2203,17 +2106,11 @@ pub(crate) struct Allowance {
     own_receiver: bool,
     /// `guarded-by`: an access holding the lock is allowed ([`Self::allows_holding`]).
     guarded_by: Option<LockSpec>,
-    /// The project protocols `allowed-protocols` names, with their subclasses unless
-    /// `protocol-subclasses = false` ([`Self::allows_protocol`]).
+    /// The project protocols `allowed-protocols` names, with their subclasses
+    /// ([`Self::allows_protocol`]).
     protocols: FxHashSet<String>,
     /// The protocols of each `allowed-protocols` entry, in list order.
     protocol_entries: Vec<FxHashSet<String>>,
-    /// `exempt-decorators`, in list order: a function carrying one of them (with a reason
-    /// where the entry asks for one) is allowed like an `allowed-*` function.
-    decorators: Vec<heki_env::ExemptDecorator>,
-    /// The listed decorators each project function carries ([`CheckContext::decorated_functions`]);
-    /// `None` while `decorators` is empty.
-    decorated: Option<DecoratedFunctions>,
     /// Where an access an entry allows is marked (`unused-allowances`).
     marks: OwnerMarks,
     /// With `unresolved = "report"`: the functions some code hands on as values
@@ -2222,7 +2119,7 @@ pub(crate) struct Allowance {
     escaping: Option<Arc<FxHashSet<FuncKey>>>,
 }
 
-/// The entries of an `allowed-*`, `forbidden-*`, or `exempt-methods` key of an [`Allowance`], in
+/// The entries of an `allowed-*` or `forbidden-*` key of an [`Allowance`], in
 /// list order, indexed by what limits the functions an entry can name
 /// ([`FunctionMatcher::index_key`]), so a function is tried only against the entries that can
 /// name it.
@@ -2271,27 +2168,35 @@ impl Matchers {
     }
 
     /// The positions of the entries that can name `key` (some more than once), the others never
-    /// naming it ([`FunctionMatcher::matches`]).
-    fn candidates<'s>(&'s self, key: &'s FuncKey) -> impl Iterator<Item = usize> + 's {
-        let lasts = (qualname_spellings(&key.qualname))
-            .take(if self.by_last.is_empty() { 0 } else { 2 })
-            .filter_map(|q| self.by_last.get(q.rsplit('.').next().unwrap_or(&q)));
-        (self.by_module.get(&key.module).into_iter())
-            .chain(lasts)
-            .flatten()
+    /// naming it ([`FunctionMatcher::encloses`]): a literal entry names the function by its last
+    /// name, a function or class holding it by a name of its qualname, its module by the last
+    /// name of the module.
+    fn candidates(&self, key: &FuncKey) -> Vec<usize> {
+        let mut out: Vec<usize> = (self.by_module.get(&key.module).into_iter().flatten())
             .copied()
-            .chain(self.rest.iter().copied())
+            .collect();
+        if !self.by_last.is_empty() {
+            let module_last = key.module.rsplit('.').next().unwrap_or(&key.module);
+            let mut add = |name: &str| out.extend(self.by_last.get(name).into_iter().flatten());
+            add(module_last);
+            for qualname in qualname_spellings(&key.qualname).take(2) {
+                qualname.split('.').for_each(&mut add);
+            }
+        }
+        out.extend(&self.rest);
+        out
     }
 
-    /// Whether an entry names `key`.
+    /// Whether an entry names `key`, or a function or module holding it.
     fn any(&self, key: &FuncKey) -> bool {
-        self.candidates(key).any(|i| self.list[i].matches(key))
+        (self.candidates(key).into_iter()).any(|i| self.list[i].names_code(key))
     }
 
-    /// The positions of the entries naming `key`, each once, ascending.
+    /// The positions of the entries naming `key` or a function or module holding it, each once,
+    /// ascending.
     fn naming(&self, key: &FuncKey) -> Vec<usize> {
-        let mut out: Vec<usize> = (self.candidates(key))
-            .filter(|&i| self.list[i].matches(key))
+        let mut out: Vec<usize> = (self.candidates(key).into_iter())
+            .filter(|&i| self.list[i].names_code(key))
             .collect();
         out.sort_unstable();
         out.dedup();
@@ -2307,13 +2212,6 @@ impl std::ops::Deref for Matchers {
     }
 }
 
-/// An `exempt-methods` entry of an [`Allowance`].
-#[derive(Debug, Clone, PartialEq)]
-enum ExemptEntry {
-    Name(String),
-    Pattern(usize),
-}
-
 /// The functions a `call-owners` contract guards, and which of its targets (indices into the
 /// matchers) the allowance treats as guarded: all of them, or the group a call of the contract
 /// is judged for (`targets-call-each-other = "report"`).
@@ -2325,17 +2223,12 @@ struct GuardedTargets {
 
 impl GuardedTargets {
     fn any(&self, key: &FuncKey) -> bool {
-        (self.matchers.matching(key).iter()).any(|&i| {
-            self.matchers.guards(i)
-                && self
-                    .only
-                    .as_ref()
-                    .is_none_or(|o| o.binary_search(&i).is_ok())
-        })
+        (self.matchers.matching(key).iter())
+            .any(|&i| (self.only.as_ref()).is_none_or(|o| o.binary_search(&i).is_ok()))
     }
 }
 
-/// Project functions a `call-owners` / `call-targets` entry names: the whole text by fqn or
+/// Project functions a `call-owners` / `forbid-calls` entry names: the whole text by fqn or
 /// qualname (dotted suffixes, globs), and, for `Class.method`, the overrides of the method in
 /// the class family the class part names. The last segment of the text names the function,
 /// method, or class: a glob there matches within that name only (`pkg.*._*` names the private
@@ -2348,19 +2241,11 @@ pub(crate) struct FunctionMatcher {
     /// The text split at its last dot when the last segment is a glob and the text has no module
     /// part: what holds the member (none for a text without a dot), and the member's name.
     member: Option<(Option<DottedPattern>, DottedPattern)>,
-    method: Option<MethodFamily<FxHashSet<String>>>,
-    /// With `include-overrides` in a declared contract the summaries read, the methods of
-    /// `Class.method` in the subclasses of what the class part names, told by the bases of a
-    /// method's class: the summaries are built before the project's classes are listed
-    /// ([`Self::overrides_in`]).
-    by_bases: Option<MethodFamily<DottedPattern>>,
+    /// The class family of a `call-owners` target `Class.method` ([`Self::new`]).
+    method: Vec<MethodFamily>,
     /// `<external>.<name>`: the last name of the symbols outside the project the text names,
     /// whatever module or class holds them ([`Self::names_external`]).
     outside: Option<DottedPattern>,
-    /// The functions the text names are part of the operation a `call-owners` contract guards,
-    /// and may call its targets ([`GuardedTargets`]); not for a target naming every callee
-    /// (`*(module="pkg.*")`), which names calls, not functions.
-    guards: bool,
     /// A selector table's functions, in place of what the text names: `whole` is then
     /// [`TABLE_TEXT`], which names no definition.
     table: Option<TableMatch>,
@@ -2378,16 +2263,12 @@ enum TableMatch {
     Unknown,
 }
 
-/// The methods a `Class.method` text names in the subclasses of what its class part names: the
-/// overrides of a call target, or of a place or callee entry with `include-overrides`.
-/// `classes`: the classes the class part names and their subclasses (fqn), or the class part.
+/// The methods a `Class.method` call target names in the subclasses of what its class part
+/// names: `classes` holds the classes the class part names and their subclasses (fqn).
 #[derive(Debug, Clone, PartialEq)]
-struct MethodFamily<C> {
-    classes: C,
+struct MethodFamily {
+    classes: FxHashSet<String>,
     name: DottedPattern,
-    /// The scopes nested in the methods count too (a key covering nested scopes, a text ending
-    /// in [`NESTED_SCOPES`]).
-    nested: bool,
 }
 
 /// What the matcher of a selector table holds as its whole text: a name no definition has.
@@ -2400,8 +2281,7 @@ fn external_name(target: &AttributeEntry) -> &str {
 }
 
 /// `name` of the entry of `entries` each of `targets` comes from, one for each target
-/// [`parse_targets`] gives for them: a source table gives one target for each member and key
-/// its rows name, each holding the entry's text as every target does.
+/// [`parse_targets`] gives for them, each holding the entry's text.
 fn expanded_names<'e>(
     entries: &'e [AttributeEntry],
     targets: &[ContractTarget],
@@ -2411,62 +2291,21 @@ fn expanded_names<'e>(
     (targets.iter()).map(|t| by_text[t.text.as_str()]).collect()
 }
 
-/// The suffix of an entry that also names the scopes nested in what it names (`m:f{,.*}`).
-const NESTED_SCOPES: &str = "{,.*}";
-
-/// What an entry of a key naming places or callees (`allowed-*`, `scopes`, ...) takes the
-/// overrides of its methods from with `include-overrides` ([`FunctionMatcher::place`]).
+/// Where an entry of a key naming places or callees (`allowed-*`, `scopes`, ...) takes the
+/// functions of its selector tables from ([`FunctionMatcher::entry`]).
 #[derive(Clone, Copy)]
 pub(crate) enum Overrides<'a, 'c> {
-    /// `include-overrides` is off, and the project is not known: a selector table names
-    /// nothing.
+    /// The project is not known: a selector table names nothing.
     Off,
-    /// `include-overrides` is off: the project lists the functions a selector table selects.
+    /// The project lists the functions a selector table selects.
     Project(&'a CheckContext<'c>),
-    /// The project classes, whose subclasses the declarations list.
-    Listed(&'a CheckContext<'c>, &'a ContractClasses),
-    /// The bases of the class of each method ([`FunctionMatcher::overrides_in`]), with
-    /// `include-overrides` (`methods`) or without it: the declarations judge a selector table
-    /// per function either way.
-    ByBases {
-        methods: bool,
-        sources: &'a std::collections::BTreeMap<String, heki_env::SourceTable>,
-    },
-}
-
-impl<'a, 'c> Overrides<'a, 'c> {
-    /// [`Self::Listed`] when `include-overrides` is `true`.
-    pub(crate) fn of(
-        include: Option<bool>,
-        cx: &'a CheckContext<'c>,
-        all: &'a ContractClasses,
-    ) -> Self {
-        if include.unwrap_or(flags::INCLUDE_OVERRIDES) {
-            Self::Listed(cx, all)
-        } else {
-            Self::Project(cx)
-        }
-    }
-
-    /// [`Self::ByBases`], naming the overrides of methods when `include-overrides` is `true`.
-    pub(crate) fn by_bases(
-        include: Option<bool>,
-        sources: &'a std::collections::BTreeMap<String, heki_env::SourceTable>,
-    ) -> Self {
-        Self::ByBases {
-            methods: include.unwrap_or(flags::INCLUDE_OVERRIDES),
-            sources,
-        }
-    }
+    /// The declarations judge a selector table per function ([`FunctionMatcher::overrides_in`]):
+    /// the summaries are built before the project's functions are listed.
+    ByBases,
 }
 
 /// The holder standing for every module and class outside the project (`<external>._*`).
 pub(crate) const EXTERNAL: &str = "<external>";
-
-/// The holder standing for any receiver of a call written as an attribute call
-/// (`<any>.split("#")`): the call target names the calls of that attribute at their sites,
-/// whatever heki binds them to.
-pub(crate) const ANY_RECEIVER: &str = "<any>";
 
 /// Whether `name` is public API although it starts with an underscore: a dunder (`__len__`) or
 /// sunder (`_missing_`) name, or a member of the `collections.namedtuple` API (`_replace`). A
@@ -2500,38 +2339,19 @@ impl CallTargetText {
         }
     }
 
-    /// The matcher of the functions the target names, by its text without the argument list
-    /// ([`split_arguments`]): a pattern names what [`FunctionMatcher::new`] names, a selected
-    /// function itself only.
+    /// The matcher of the functions the target names: a pattern names what
+    /// [`FunctionMatcher::new`] names, a selected function itself only.
     pub(crate) fn matcher(
         &self,
         cx: &CheckContext<'_>,
         all_classes: &ContractClasses,
         context: &'static str,
     ) -> Result<FunctionMatcher, RuleConfigError> {
-        let (name, _) = split_arguments(&self.text, context)?;
         if self.selected {
-            FunctionMatcher::named(name, context)
+            FunctionMatcher::named(&self.text, context)
         } else {
-            FunctionMatcher::new(cx, all_classes, name, context)
+            FunctionMatcher::new(cx, all_classes, &self.text, context)
         }
-    }
-}
-
-impl CallTargetText {
-    /// The matcher of the functions the target defines, for the definitions a contract holds
-    /// and the roles they play. A target naming every callee by its arguments
-    /// (`*(module="pkg.*")`) names no definition, so it has none.
-    pub(crate) fn definition_matcher(
-        &self,
-        cx: &CheckContext<'_>,
-        all_classes: &ContractClasses,
-        context: &'static str,
-    ) -> Result<Option<FunctionMatcher>, RuleConfigError> {
-        if names_every_callee(&self.text) {
-            return Ok(None);
-        }
-        self.matcher(cx, all_classes, context).map(Some)
     }
 }
 
@@ -2543,16 +2363,14 @@ pub(crate) fn call_owner_targets(
     entries: &[FunctionEntry],
     context: &'static str,
 ) -> Result<Vec<CallTargetText>, RuleConfigError> {
-    let all: Vec<&FuncKey> = (cx.index.files.values())
-        .flat_map(|f| f.local_functions.keys())
-        .collect();
+    let all = cx.code_keys();
     let mut texts = Vec::new();
     for entry in entries {
         let FunctionEntry::Table(table) = entry else {
             texts.push(CallTargetText::pattern(entry.text()));
             continue;
         };
-        let selector = FunctionSelector::new(table, Some(&cx.config.table_sources), context)?;
+        let selector = FunctionSelector::new(table, context)?;
         let mut keys: Vec<FuncKey> = selector.selected(cx.decls, &all).into_iter().collect();
         keys.sort();
         texts.extend(keys.iter().map(|k| CallTargetText {
@@ -2570,19 +2388,6 @@ pub(crate) fn summary_call_target(entry: &FunctionEntry) -> &str {
 }
 
 impl FunctionMatcher {
-    /// Whether a selector table judged by the declarations read rows of a source that name
-    /// other methods in `project` now ([`FunctionSelector::rows_moved`]).
-    pub(crate) fn rows_moved(&self, project: &ProjectDecls) -> bool {
-        matches!(&self.table, Some(TableMatch::ByDecls(s)) if s.rows_moved(project))
-    }
-
-    /// [`FunctionSelector::read_rows`] of a table judged by the declarations.
-    pub(crate) fn read_rows(&self, project: &ProjectDecls) {
-        if let Some(TableMatch::ByDecls(s)) = &self.table {
-            s.read_rows(project);
-        }
-    }
-
     pub(crate) fn new(
         cx: &CheckContext<'_>,
         all_classes: &ContractClasses,
@@ -2594,10 +2399,9 @@ impl FunctionMatcher {
             let holder = DottedPattern::new(holder, context)?;
             let owners = class_set(cx, &holder, all_classes, Subclasses::Covered);
             if !owners.is_empty() {
-                out.method = Some(MethodFamily {
+                out.method.push(MethodFamily {
                     classes: owners,
                     name: DottedPattern::new(last, context)?,
-                    nested: false,
                 });
             }
         }
@@ -2605,99 +2409,55 @@ impl FunctionMatcher {
     }
 
     /// The matcher of an entry of a key naming places or callees (`allowed-*`, `forbidden-*`,
-    /// `exempt-methods` patterns, an effect boundary's `scopes` and `allowed-callees`, and
-    /// `invalidation`'s `invalidators` and `exempt-writers`): the whole text as a dotted pattern
-    /// and, with `include-overrides`, for `Class.method`, the methods of that name in the class
-    /// family the class part names. `nested`: the key covers the scopes nested in what it names
-    /// (`scopes`), which a text ending in [`NESTED_SCOPES`] does too.
-    pub(crate) fn place(
-        text: &str,
-        context: &'static str,
-        overrides: Overrides<'_, '_>,
-        nested: bool,
-    ) -> Result<Self, RuleConfigError> {
-        let whole = DottedPattern::new(text, context)?;
-        let (stem, nested) = text
-            .strip_suffix(NESTED_SCOPES)
-            .map_or((text, nested), |stem| (stem, true));
-        let mut out = Self {
-            whole,
+    /// an effect boundary's `scopes` and `allow-calls`, and `invalidation`'s `invalidators` and
+    /// `exempt-writers`): the whole text as a dotted pattern.
+    pub(crate) fn place(text: &str, context: &'static str) -> Result<Self, RuleConfigError> {
+        Ok(Self {
+            whole: DottedPattern::new(text, context)?,
             member: None,
-            method: None,
-            by_bases: None,
+            method: Vec::new(),
             outside: None,
-            guards: true,
             table: None,
-        };
-        // A class part the whole text compiles but its own glob does not (`Base.{a,b.c}`)
-        // names no class family.
-        let parts = split_last_dot(stem).and_then(|(holder, last)| {
-            let holder = DottedPattern::new(holder, context).ok()?;
-            Some((holder, DottedPattern::new(last, context).ok()?))
-        });
-        if let Some((holder, name)) = parts {
-            match overrides {
-                Overrides::Off
-                | Overrides::Project(_)
-                | Overrides::ByBases { methods: false, .. } => {}
-                Overrides::Listed(cx, all) => {
-                    let classes = class_set(cx, &holder, all, Subclasses::Covered);
-                    out.method = Some(MethodFamily {
-                        classes,
-                        name,
-                        nested,
-                    });
-                }
-                Overrides::ByBases { methods: true, .. } => {
-                    out.by_bases = Some(MethodFamily {
-                        classes: holder,
-                        name,
-                        nested,
-                    });
-                }
-            }
-        }
-        Ok(out)
+        })
     }
 
     /// The matcher of an entry of a key naming places, as [`Self::place`] takes a pattern; a
     /// selector table names the functions it selects, listed when the contract is parsed or,
-    /// for the summaries, judged per function ([`Self::overrides_in`]).
+    /// for the summaries, judged per function ([`Self::overrides_in`]). `nested`: the key covers
+    /// the scopes nested in what it names ([`FunctionSelector::covering_nested`]).
     pub(crate) fn entry(
         entry: &FunctionEntry,
         context: &'static str,
         overrides: Overrides<'_, '_>,
+        nested: bool,
     ) -> Result<Self, RuleConfigError> {
         let FunctionEntry::Table(table) = entry else {
-            return Self::place(entry.text(), context, overrides, false);
+            return Self::place(entry.text(), context);
         };
-        // The sources a table may read: none when the project is not known, where a table
-        // names nothing.
+        let selector = || {
+            let selector = FunctionSelector::new(table, context)?;
+            Ok::<_, RuleConfigError>(if nested {
+                selector.covering_nested()
+            } else {
+                selector
+            })
+        };
         let table = match overrides {
             Overrides::Off => {
-                FunctionSelector::new(table, None, context)?;
+                selector()?;
                 TableMatch::Unknown
             }
-            Overrides::Project(cx) | Overrides::Listed(cx, _) => {
-                let selector =
-                    FunctionSelector::new(table, Some(&cx.config.table_sources), context)?;
-                let all: Vec<&FuncKey> = (cx.index.files.values())
-                    .flat_map(|f| f.local_functions.keys())
-                    .collect();
-                TableMatch::Listed(Arc::new(selector.selected(cx.decls, &all)))
+            Overrides::Project(cx) => {
+                let selector = selector()?;
+                TableMatch::Listed(Arc::new(selector.selected(cx.decls, &cx.code_keys())))
             }
-            Overrides::ByBases { sources, .. } => {
-                let selector = FunctionSelector::new(table, Some(sources), context)?;
-                TableMatch::ByDecls(Arc::new(selector))
-            }
+            Overrides::ByBases => TableMatch::ByDecls(Arc::new(selector()?)),
         };
         Ok(Self {
             whole: DottedPattern::new(TABLE_TEXT, context)?,
             member: None,
-            method: None,
-            by_bases: None,
+            method: Vec::new(),
             outside: None,
-            guards: true,
             table: Some(table),
         })
     }
@@ -2719,10 +2479,8 @@ impl FunctionMatcher {
             return Ok(Self {
                 whole,
                 member: None,
-                method: None,
-                by_bases: None,
+                method: Vec::new(),
                 outside: Some(DottedPattern::new(last, context)?),
-                guards: true,
                 table: None,
             });
         }
@@ -2730,7 +2488,8 @@ impl FunctionMatcher {
             Some((holder, last)) => (Some(DottedPattern::new(holder, context)?), last),
             None => (None, text),
         };
-        let member = if whole.module().is_none() && has_glob_syntax(last) {
+        // `pkg.*` names everything below `pkg`, not only what `pkg` holds.
+        let member = if whole.module().is_none() && has_glob_syntax(last) && last != "*" {
             Some((holder, DottedPattern::new(last, context)?))
         } else {
             None
@@ -2738,27 +2497,10 @@ impl FunctionMatcher {
         Ok(Self {
             whole,
             member,
-            method: None,
-            by_bases: None,
+            method: Vec::new(),
             outside: None,
-            guards: true,
             table: None,
         })
-    }
-
-    /// The same matcher, naming calls only: no function it names is part of the guarded
-    /// operation ([`Self::guards`]).
-    pub(crate) fn naming_calls_only(self) -> Self {
-        Self {
-            guards: false,
-            ..self
-        }
-    }
-
-    /// Whether the functions the text names are part of the operation a `call-owners`
-    /// contract guards ([`GuardedTargets`]).
-    pub(crate) fn guards(&self) -> bool {
-        self.guards
     }
 
     pub(crate) fn whole(&self) -> &DottedPattern {
@@ -2770,7 +2512,7 @@ impl FunctionMatcher {
     /// ([`crate::NamePart::literal_last`]). `None` when the text ends in a glob, or when a class
     /// family or a selector table adds functions of other names.
     pub(crate) fn enclosing_last(&self) -> Option<&str> {
-        if self.outside.is_some() || self.method.is_some() || self.table.is_some() {
+        if self.outside.is_some() || !self.method.is_empty() || self.table.is_some() {
             return None;
         }
         self.whole.name().literal_last()
@@ -2781,6 +2523,31 @@ impl FunctionMatcher {
     /// module and the qualname.
     pub(crate) fn names_def(&self, fqn: &str, qualname: &str) -> bool {
         self.names_parts(module_of(fqn, qualname), qualname)
+    }
+
+    /// Whether the whole text names the name a project module binds, `fqn` (`module.name`), by
+    /// the whole dotted name, as Python reads `pkg.run` (the module `pkg`, then its name `run`),
+    /// never by a suffix ([`Self::names_whole_name`]). What it names [`Self::names_def`] names
+    /// too, so a report of a glob target names the binding it matched. The text of a list of
+    /// functions has no module part: the configuration refuses `module:name`.
+    pub(crate) fn names_member(&self, fqn: &str) -> bool {
+        self.names_whole_name(fqn)
+    }
+
+    /// Whether the text, which has no module part, names all of `name`, a full dotted name: as
+    /// one glob, or, with a glob in its last segment, the last name of `name` by that segment and
+    /// what holds it by the rest of the text. `pkg.api_*` names `pkg.api_commit`, not
+    /// `pkg.api_helpers.api_reset`, and a text of one segment names no full name.
+    fn names_whole_name(&self, name: &str) -> bool {
+        self.member.as_ref().map_or_else(
+            || self.whole.matches_whole(name),
+            |(holder, member)| {
+                name.rsplit_once('.').is_some_and(|(held_by, last)| {
+                    member.matches_whole(last)
+                        && holder.as_ref().is_some_and(|h| h.matches_whole(held_by))
+                })
+            },
+        )
     }
 
     /// Whether the text names `symbol`, a function, class, or module attribute outside the
@@ -2798,16 +2565,7 @@ impl FunctionMatcher {
             });
         }
         let text = self.whole.name().text();
-        !has_glob_syntax(text.split('.').next().unwrap_or(text))
-            && self.member.as_ref().map_or_else(
-                || self.whole.matches_whole(symbol),
-                |(holder, member)| {
-                    symbol.rsplit_once('.').is_some_and(|(held_by, last)| {
-                        member.matches_whole(last)
-                            && holder.as_ref().is_some_and(|h| h.matches_whole(held_by))
-                    })
-                },
-            )
+        !has_glob_syntax(text.split('.').next().unwrap_or(text)) && self.names_whole_name(symbol)
     }
 
     pub(crate) fn matches(&self, key: &FuncKey) -> bool {
@@ -2822,10 +2580,12 @@ impl FunctionMatcher {
     /// Whether the whole text names the definition `qualname` of the project module `module`,
     /// or the external symbol `qualname` (`module` is `None`), without building its fqn unless
     /// a glob reads the whole name or a holder pattern what holds the member in it. A glob in
-    /// the last segment matches the last name only, and the rest of the text what holds it:
-    /// `pkg.api_*` names `pkg.api_commit`, not `pkg.api_helpers.api_reset`. A class member is
-    /// named either way it is spelled ([`crate::def_spellings`]); an external symbol has one
-    /// spelling.
+    /// the last segment matches the last name only, and the rest of the text what holds it, read
+    /// as a dotted name is ([`DottedPattern::names_scope`]): `pkg.api_*` names `pkg.api_commit`,
+    /// not `pkg.api_helpers.api_reset` nor `vendor.pkg.api_commit`. What holds an external
+    /// symbol is no scope of the project ([`Self::names_external`] reads those by their whole
+    /// name). A class member is named either way it is spelled ([`crate::def_spellings`]); an
+    /// external symbol has one spelling.
     fn names_parts(&self, module: Option<&str>, qualname: &str) -> bool {
         if self.outside.is_some() {
             return false;
@@ -2844,15 +2604,14 @@ impl FunctionMatcher {
                     (qualname.rsplit_once('.')).map_or((None, &*qualname), |(h, l)| (Some(h), l));
                 DottedPattern::matches(member, last)
                     && holder.as_ref().is_none_or(|holder| {
-                        // What holds the member in the fqn (`module.head`, or the module; an
-                        // external symbol is its own fqn), and in the qualname.
-                        let in_fqn = module.map(|module| {
-                            head.map_or(Cow::Borrowed(module), |head| {
+                        // What holds the member (the module, or the class or function `head` of
+                        // it) is a scope of a project module.
+                        module.is_some_and(|module| {
+                            let scope = head.map_or(Cow::Borrowed(module), |head| {
                                 Cow::Owned(format!("{module}.{head}"))
-                            })
-                        });
-                        in_fqn.is_some_and(|in_fqn| DottedPattern::matches(holder, &in_fqn))
-                            || head.is_some_and(|head| DottedPattern::matches(holder, head))
+                            });
+                            holder.names_scope(module, &scope)
+                        })
                     })
             })
     }
@@ -2861,7 +2620,7 @@ impl FunctionMatcher {
     /// the last name of a literal text without one, or neither (tried for every function).
     fn index_key(&self) -> MatcherKey<'_> {
         let plain = self.outside.is_none()
-            && self.method.is_none()
+            && self.method.is_empty()
             && self.table.is_none()
             && self.member.is_none();
         match self.whole.module() {
@@ -2881,43 +2640,65 @@ impl FunctionMatcher {
         matches!(&self.table, Some(TableMatch::Listed(keys)) if keys.contains(key))
     }
 
-    /// Whether `key` is a method of the class family of `Class.method` (or, with nested scopes,
-    /// in one), as the project's classes list it.
+    /// Whether `key` is a method of the class family of `Class.method`, as the project's classes
+    /// list it.
     fn in_method_family(&self, key: &FuncKey) -> bool {
-        (self.method.as_ref()).is_some_and(|m| m.has_method(key, |owner| m.classes.contains(owner)))
+        (self.method.iter()).any(|m| m.has_method(key, |owner| m.classes.contains(owner)))
+    }
+
+    /// Whether the entry of a list of code ([`places`]) names `key` ([`Self::matches`], an
+    /// override or a table's function with the scopes nested in it), a function or class `key`
+    /// is nested in (`outer` of `outer.<locals>.inner`, `Store` of `Store.save`), or, without a
+    /// module part, the module whose own code `key` is. A class names its body, its methods,
+    /// and the scopes nested in them, as a scope does ([`Self::encloses`]).
+    pub(crate) fn names_code(&self, key: &FuncKey) -> bool {
+        // `outer.<locals>` names no definition: `inner` is nested in `outer` itself.
+        self.matches(key)
+            || (key.qualname.match_indices('.'))
+                .map(|(i, _)| &key.qualname[..i])
+                .filter(|outer| !outer.ends_with(".<locals>"))
+                .any(|outer| self.names_parts(Some(&key.module), outer))
+            || (self.whole.module().is_none() && self.table.is_none() && self.outside.is_none())
+                && self.whole.name().is_match(&key.module)
     }
 
     /// Whether the text names `key` or a module, class, or function containing it
-    /// ([`DottedPattern::names_within`]), or, with `include-overrides`, `key` is in a method of
-    /// the class family the text names ([`Self::place`] with nested scopes).
+    /// ([`DottedPattern::names_within`]), or `key` is a method of the class family of a call
+    /// target, or a function its selector table lists.
     pub(crate) fn encloses(&self, key: &FuncKey) -> bool {
         self.whole.names_within(&key.fqn(), &key.qualname)
             || self.in_method_family(key)
             || self.lists(key)
     }
 
-    /// Whether the project function `key` is a method of the class family the text names with
-    /// `include-overrides` ([`Overrides::ByBases`]), by the bases of its class in `project`.
-    /// A selector table judged by the declarations selects it here too.
-    pub(crate) fn overrides_in(&self, project: &ProjectDecls, key: &FuncKey) -> bool {
-        if let Some(TableMatch::ByDecls(selector)) = &self.table {
-            return selector.selects(project, key);
-        }
-        self.by_bases.as_ref().is_some_and(|m| {
-            m.has_method(key, |owner| {
-                project.is_project_class(owner)
-                    && std::iter::once(owner.to_owned())
-                        .chain(project.ancestors_of(owner))
-                        .any(|c| {
-                            (m.classes).matches_class(&ContractClass::with_qualname(project, c))
+    /// Whether the entry names the definition `fqn`, read as `qualname` in its module (`fqn` again
+    /// for a symbol outside the project), or what holds it, by its text
+    /// ([`DottedPattern::names_within`]); or, when `fqn` is a project class, whether its selector
+    /// table lists the class's code, as it does for a class it selects, however the call of the
+    /// class is recorded.
+    pub(crate) fn encloses_def(&self, decls: &ProjectDecls, fqn: &str, qualname: &str) -> bool {
+        // The key is built only for a table: the rules ask this at every construction.
+        self.whole.names_within(fqn, qualname)
+            || self.table.is_some()
+                && (decls.class_qualname(fqn))
+                    .and_then(|qualname| Some((module_of(fqn, qualname)?, qualname)))
+                    .is_some_and(|(module, qualname)| {
+                        self.lists(&FuncKey {
+                            module: module.to_owned(),
+                            qualname: qualname.to_owned(),
                         })
-            })
-        })
+                    })
+    }
+
+    /// Whether the selector table of the entry, judged by the declarations
+    /// ([`Overrides::ByBases`]), selects the project function `key`.
+    pub(crate) fn overrides_in(&self, project: &ProjectDecls, key: &FuncKey) -> bool {
+        matches!(&self.table, Some(TableMatch::ByDecls(selector)) if selector.selects(project, key))
     }
 
     /// The class family of `Class.method` (empty for a function).
     pub(crate) fn method_family(&self) -> Option<&FxHashSet<String>> {
-        self.method.as_ref().map(|m| &m.classes)
+        self.method.first().map(|m| &m.classes)
     }
 
     /// Whether the text is `<external>.<name>`, which names symbols outside the project only.
@@ -2926,60 +2707,35 @@ impl FunctionMatcher {
     }
 }
 
-impl<C> MethodFamily<C> {
+impl MethodFamily {
     /// Whether `key` is a method of a class `in_family` (by its fqn) whose name the family's
-    /// name matches or, with nested scopes, a scope inside such a method.
+    /// name matches.
     fn has_method(&self, key: &FuncKey, in_family: impl Fn(&str) -> bool) -> bool {
         let q = key.qualname.as_str();
-        let scopes = std::iter::once(q)
-            .chain((q.match_indices('.').map(|(i, _)| &q[..i])).filter(|_| self.nested));
-        scopes.into_iter().any(|scope| {
-            scope.rsplit_once('.').is_some_and(|(owner, _)| {
-                // A method overrides by the name its class holds it under: a private name
-                // (`__run`, held as `_Sub__run`) is its own class's, and overrides nothing.
-                self.name.matches_whole(&mangling::member_name(scope))
-                    && in_family(&format!("{}.{owner}", key.module))
-            })
+        q.rsplit_once('.').is_some_and(|(owner, _)| {
+            // A method overrides by the name its class holds it under: a private name
+            // (`__run`, held as `_Sub__run`) is its own class's, and overrides nothing.
+            self.name.matches_whole(&mangling::member_name(q))
+                && in_family(&format!("{}.{owner}", key.module))
         })
     }
 }
 
-/// The `allowed-*`, `forbidden-*`, and `exempt-methods` keys of one owner contract with their
-/// configuration contexts (`write-owners.allowed-writers`, ...).
+/// The `allowed-*` and `forbidden-*` keys of one owner contract with their configuration
+/// contexts (`write-owners.allowed-writers`, ...).
 pub(crate) struct AllowanceKeys<'c> {
     pub allowed: (&'c [FunctionEntry], &'static str),
     pub forbidden: (&'c [FunctionEntry], &'static str),
-    pub exempt: (&'c [FunctionEntry], &'static str),
 }
 
 impl Allowance {
-    /// [`FunctionMatcher::rows_moved`] of any entry of the allowance.
-    pub(crate) fn rows_moved(&self, project: &ProjectDecls) -> bool {
-        (self.allowed.iter())
-            .chain(self.forbidden.iter())
-            .chain(self.exempt_patterns.iter())
-            .any(|m| m.rows_moved(project))
-    }
-
-    /// [`FunctionMatcher::read_rows`] of every entry of the allowance.
-    pub(crate) fn read_rows(&self, project: &ProjectDecls) {
-        (self.allowed.iter())
-            .chain(self.forbidden.iter())
-            .chain(self.exempt_patterns.iter())
-            .for_each(|m| m.read_rows(project));
-    }
-
-    /// `overrides`: where `include-overrides` takes the overrides of the methods the entries
-    /// name from.
+    /// `overrides`: where the selector tables of the entries take their functions from.
     pub(crate) fn new(
         keys: &AllowanceKeys<'_>,
         overrides: Overrides<'_, '_>,
     ) -> Result<Self, RuleConfigError> {
-        let mut out = Self {
+        Ok(Self {
             allowed: Matchers::new(places(keys.allowed.0, keys.allowed.1, overrides)?),
-            exempt_names: FxHashSet::default(),
-            exempt_patterns: Matchers::default(),
-            exempt_entries: Vec::new(),
             forbidden: Matchers::new(places(keys.forbidden.0, keys.forbidden.1, overrides)?),
             targets: None,
             attribution: Attribution::CallGraph,
@@ -2987,24 +2743,9 @@ impl Allowance {
             guarded_by: None,
             protocols: FxHashSet::default(),
             protocol_entries: Vec::new(),
-            decorators: Vec::new(),
-            decorated: None,
             marks: OwnerMarks::default(),
             escaping: None,
-        };
-        let mut exempt_patterns = Vec::new();
-        for entry in keys.exempt.0 {
-            let e = entry.text();
-            if entry.pattern().is_none() || e.contains(['.', ':']) || has_glob_syntax(e) {
-                (out.exempt_entries).push(ExemptEntry::Pattern(exempt_patterns.len()));
-                exempt_patterns.push(FunctionMatcher::entry(entry, keys.exempt.1, overrides)?);
-            } else {
-                out.exempt_entries.push(ExemptEntry::Name(e.to_owned()));
-                out.exempt_names.insert(e.to_owned());
-            }
-        }
-        out.exempt_patterns = Matchers::new(exempt_patterns);
-        Ok(out)
+        })
     }
 
     /// Whether the contract allows the accesses `key` makes, marking the entries that name it
@@ -3020,45 +2761,16 @@ impl Allowance {
 
     /// [`Self::allows`] without marking the entries.
     pub(crate) fn admits(&self, key: &FuncKey) -> bool {
-        self.exempts(key)
-            || self.names_allowed(key)
-            || self.targets.as_ref().is_some_and(|t| t.any(key))
-            || self.decorates(key)
+        self.names_allowed(key) || self.targets.as_ref().is_some_and(|t| t.any(key))
     }
 
-    /// Whether an `exempt-decorators` entry exempts `key`.
-    pub(crate) fn decorates(&self, key: &FuncKey) -> bool {
-        self.exempting_decorators(key).next().is_some()
-    }
-
-    /// The positions of the `exempt-decorators` entries that exempt `key`.
-    fn exempting_decorators(&self, key: &FuncKey) -> impl Iterator<Item = usize> + '_ {
-        let marks = self.decorated.as_ref().and_then(|d| d.get(key));
-        let marks = marks.map_or(&[][..], Vec::as_slice);
-        heki_effect::exempt_marks::exempting(&self.decorators, marks)
-    }
-
-    /// Mark the entries of `allowed-*`, `exempt-methods`, and `exempt-decorators` that name or
-    /// exempt `key`.
+    /// Mark the entries of `allowed-*` that name `key`.
     pub(crate) fn mark(&self, key: &FuncKey) {
         if !self.marks.is_on() {
             return;
         }
         for position in self.allowed.naming(key) {
             self.marks.allowed.set(position);
-        }
-        let name = key.qualname.rsplit('.').next().unwrap_or(&key.qualname);
-        for (position, e) in self.exempt_entries.iter().enumerate() {
-            let names = match e {
-                ExemptEntry::Name(n) => n == name,
-                ExemptEntry::Pattern(p) => self.exempt_patterns[*p].matches(key),
-            };
-            if names {
-                self.marks.exempt.set(position);
-            }
-        }
-        for position in self.exempting_decorators(key) {
-            self.marks.decorators.set(position);
         }
     }
 
@@ -3067,37 +2779,17 @@ impl Allowance {
         Self { marks, ..self }
     }
 
-    /// Whether the contract only narrows where it applies (`forbidden-*` without any `allowed-*`,
-    /// `exempt-methods`, or `exempt-decorators`): it allows no function, so it judges no write outside the
-    /// forbidden ones.
-    pub(crate) fn only_forbids(&self) -> bool {
-        !self.forbidden.is_empty()
-            && self.allowed.is_empty()
-            && self.exempt_names.is_empty()
-            && self.exempt_patterns.is_empty()
-            && self.targets.is_none()
-            && self.decorators.is_empty()
-    }
-
-    /// Whether `exempt-methods` names `key`.
-    pub(crate) fn exempts(&self, key: &FuncKey) -> bool {
-        let name = key.qualname.rsplit('.').next().unwrap_or(&key.qualname);
-        self.exempt_names.contains(name) || self.exempt_patterns.any(key)
-    }
-
     /// Whether an `allowed-*` pattern names `key`.
     pub(crate) fn names_allowed(&self, key: &FuncKey) -> bool {
         self.allowed.any(key)
     }
 
-    /// Whether an `exempt-methods` or `allowed-*` pattern, and whether a `forbidden-*` pattern,
-    /// names the project function `key` as a method of the class family it names with
-    /// `include-overrides`, for an allowance built with [`Overrides::ByBases`]
+    /// Whether an `allowed-*` pattern, and whether a `forbidden-*` pattern, selects the project
+    /// function `key` by its selector table, for an allowance built with [`Overrides::ByBases`]
     /// ([`FunctionMatcher::overrides_in`]).
     pub(crate) fn overriding_context(&self, project: &ProjectDecls, key: &FuncKey) -> (bool, bool) {
         let named = |entries: &[FunctionMatcher]| overrides_in(entries, project, key);
-        let allowed = named(&self.exempt_patterns) || named(&self.allowed);
-        (allowed, named(&self.forbidden))
+        (named(&self.allowed), named(&self.forbidden))
     }
 
     /// Whether the contract names `key` as a place to access its targets from: an `allowed-*`
@@ -3147,21 +2839,6 @@ impl Allowance {
         Self {
             protocols,
             protocol_entries: by_entry,
-            ..self
-        }
-    }
-
-    /// The same allowance, allowing the functions that carry a decorator of `entries`
-    /// (`exempt-decorators`); `decorated` says which ones each function carries
-    /// ([`decorated_for`]).
-    pub(crate) fn with_exempt_decorators(
-        self,
-        entries: &[heki_env::ExemptDecorator],
-        decorated: Option<DecoratedFunctions>,
-    ) -> Self {
-        Self {
-            decorators: entries.to_vec(),
-            decorated,
             ..self
         }
     }
@@ -4406,20 +4083,6 @@ pub(crate) fn escaping_for(
     strict.then(|| std::sync::Arc::clone(known.get_or_init(|| cx.escaping_functions().into())))
 }
 
-/// The listed decorators each project function carries ([`CheckContext::decorated_functions`]).
-pub(crate) type DecoratedFunctions = Arc<FxHashMap<FuncKey, Vec<ExemptMark>>>;
-
-/// [`DecoratedFunctions`], for a contract with `exempt-decorators` `entries`, computed at most
-/// once per check (`known`).
-pub(crate) fn decorated_for(
-    cx: &CheckContext<'_>,
-    entries: &[heki_env::ExemptDecorator],
-    known: &std::sync::OnceLock<DecoratedFunctions>,
-) -> Option<DecoratedFunctions> {
-    (!entries.is_empty())
-        .then(|| std::sync::Arc::clone(known.get_or_init(|| cx.decorated_functions().into())))
-}
-
 /// What a contract does with the accesses heki cannot tie to a class (`unresolved`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum UnresolvedMode {
@@ -4596,17 +4259,15 @@ fn protocols_written_through<'s>(
         .collect()
 }
 
-/// The project classes each `allowed-protocols` pattern of a contract names, with their subclasses
-/// unless `protocol-subclasses = false` (a class that is no protocol allows nothing,
-/// [`Allowance::allows_protocol`]).
+/// The project classes each `allowed-protocols` pattern of a contract names, with their
+/// subclasses (a class that is no protocol allows nothing, [`Allowance::allows_protocol`]).
 pub(crate) fn named_protocols(
     cx: &CheckContext<'_>,
     all: &ContractClasses,
-    (entries, subclasses): (&[ClassEntry], Option<bool>),
+    entries: &[ClassEntry],
     context: &'static str,
 ) -> Result<Vec<FxHashSet<String>>, RuleConfigError> {
-    let subclasses = Subclasses::of(subclasses, flags::PROTOCOL_SUBCLASSES);
-    selected_by_entry(cx, all, (entries, context), subclasses)
+    selected_by_entry(cx, all, (entries, context), Subclasses::Covered)
 }
 
 /// Whether the targets of a `call-owners` contract may call each other
@@ -4665,22 +4326,6 @@ pub(crate) fn attribution(
     })
 }
 
-/// Whether an effect boundary's `reads-environment` forbids import probes (`import-probes`).
-pub(crate) fn reports_import_probes(
-    value: Option<&str>,
-    section: &'static str,
-    contract: &str,
-) -> Result<bool, RuleConfigError> {
-    Ok(mode(
-        value,
-        IMPORT_PROBES,
-        "`allow` or `report`",
-        section,
-        contract,
-        "import-probes",
-    )? == "report")
-}
-
 /// The value of a contract's mode key, one of `values` (the first when unset).
 pub(crate) fn mode(
     value: Option<&str>,
@@ -4715,436 +4360,33 @@ pub(crate) struct OwnerRule {
     /// The targets as names outside the project, by the same index ([`named_part`]).
     external: FunctionMatchers,
     allowance: Allowance,
-    forbid_cached: FxHashSet<String>,
     note: Option<String>,
     /// `fresh-objects = "allow"`: writes constructing the object they write are allowed.
     allow_fresh: bool,
     /// `unresolved`: whether writes heki cannot tie to a class are reported (`MUT205`).
     unresolved: UnresolvedMode,
-    /// `unlisted-dict-keys = "report"`: the `__dict__` keys of the targets' classes that no
-    /// target names are reported too.
-    report_unlisted_keys: bool,
-    /// `unlisted-attributes = "report"`: the attributes of the targets' classes that no target
-    /// names are reported too, of the classes of [`Self::universe`] only when it is set
-    /// ([`Self::unlisted_attributes_cover`]).
-    report_unlisted_attrs: bool,
-    /// `unlisted-attributes = "inventory"`: also the attributes the class body declares and the
-    /// class's own initializers set ([`Self::report_unlisted_attrs`] holds too).
-    inventory_attrs: bool,
-    /// The classes of `universe` (fqn), when the contract sets it: the only classes whose
-    /// attributes [`Self::report_unlisted_attrs`] judges, and whose own declarations no target
-    /// names are reported ([`universe_declarations`]).
-    universe: Option<FxHashSet<String>>,
 }
 
 impl OwnerRule {
-    /// Whether the contract reports a write of `kind` of a member of `class` (fqn, one of its
-    /// targets' classes) that no target names: a key written through the namespace
-    /// (`dict_direct`) with `unlisted-dict-keys`, an attribute written any other way with
-    /// `unlisted-attributes` ([`Self::unlisted_attributes_cover`]).
-    fn reports_unlisted(&self, kind: WriteKind, class: &str) -> bool {
-        if kind == WriteKind::DictDirect {
-            self.report_unlisted_keys
-        } else {
-            self.unlisted_attributes_cover(class)
-        }
-    }
-
-    /// Whether `unlisted-attributes` judges the attributes of `class` (fqn), in its write
-    /// reports and its declaration reports alike: with a `universe`, the classes it holds
-    /// (their subclasses included); without one, every class.
-    fn unlisted_attributes_cover(&self, class: &str) -> bool {
-        self.report_unlisted_attrs && self.universe.as_ref().is_none_or(|u| u.contains(class))
-    }
-
-    /// What `site` writes of the contract: the targets it hits, or a member of an object of a class
-    /// some targets cover that is no listed member ([`NamedMembers::lists`]), when the contract
-    /// reports such writes ([`Self::reports_unlisted`]), once for each family of the contract's
-    /// targets covering the class, or once when the class is in the universe: an attribute of a
-    /// universe class is new to it ([`Written::New`]). Each comes with the index of a target whose
-    /// family it is. The items of an instance are no member, and a copy of a callee's item write
-    /// with the key a call passes is the callee's write of the attribute. The write is judged
-    /// as the ownership attribution charges it in the code of `function` ([`write_hits`]), and
-    /// the site charged comes back for the report to name.
+    /// The targets `site` writes, each with its index, as the ownership attribution charges the
+    /// write in the code of `function` ([`write_hits`]), and the site charged, which the report
+    /// names. A copy of a callee's item write with the key a call passes is the callee's write
+    /// of the attribute.
     fn written<'s, 'w>(
         &'s self,
+        decls: &ProjectDecls,
         function: &FuncKey,
         site: &'w TypedFieldWriteSite,
-        named: &NamedMembers<'_>,
-    ) -> (Cow<'w, TypedFieldWriteSite>, Vec<(usize, Written<'s>)>) {
-        let Some(site) = attributed(named.decls, function, site) else {
+    ) -> (
+        Cow<'w, TypedFieldWriteSite>,
+        Vec<(usize, &'s ContractTarget)>,
+    ) {
+        let Some(site) = attributed(decls, function, site) else {
             return (Cow::Borrowed(site), Vec::new());
         };
-        let written = self.written_of(&site, named);
+        let written = target_hits(&self.targets, &site);
         (site, written)
     }
-
-    /// [`Self::written`] of a site the ownership attribution already charged.
-    fn written_of<'s>(
-        &'s self,
-        site: &TypedFieldWriteSite,
-        named: &NamedMembers<'_>,
-    ) -> Vec<(usize, Written<'s>)> {
-        let hits = target_hits(&self.targets, site);
-        if !hits.is_empty()
-            || site.attr == ITEMS_ATTR
-            || site.passed
-            || !self.reports_unlisted(site.kind, &site.class_qualname)
-            || named.lists(site.kind, &site.class_qualname, &site.attr)
-        {
-            return hits
-                .into_iter()
-                .map(|(k, t)| (k, Written::Target(t)))
-                .collect();
-        }
-        // New to a universe class whoever writes it, whether a target covers the class or
-        // not (a table may give a universe and no target): reported once, ranked by the first
-        // family covering the class.
-        if self.universe.is_some() && site.kind != WriteKind::DictDirect {
-            let families = self.families_of(&site.class_qualname);
-            return vec![(families.first().map_or(0, |(k, _)| *k), Written::New)];
-        }
-        (self.families_of(&site.class_qualname).into_iter())
-            .map(|(k, f)| (k, Written::Unlisted(f)))
-            .collect()
-    }
-
-    /// The families of the contract's targets covering `class` (fqn), each once, with the index
-    /// of a target whose family it is.
-    fn families_of(&self, class: &str) -> Vec<(usize, &FxHashSet<String>)> {
-        let mut families: Vec<(usize, &FxHashSet<String>)> = Vec::new();
-        for (k, t) in self.targets.iter().enumerate() {
-            if t.classes.contains(class) && !families.iter().any(|(_, f)| *f == &t.classes) {
-                families.push((k, &t.classes));
-            }
-        }
-        families
-    }
-}
-
-/// A target with the place of its contract in the configuration and its place there.
-type PlacedTarget<'r> = ((usize, usize), &'r ContractTarget);
-
-/// The attributes and `__dict__` keys the `write-owners` contracts name, by class
-/// (`unlisted-attributes`, `unlisted-dict-keys`): a target names the members its attribute
-/// pattern matches (an entry target its container) on every class of its family, whichever
-/// contract declares it. A member one contract guards is a listed member of the class for every
-/// other contract, whose own allowance does not cover it. A contract that only forbids writers
-/// (`forbidden-writers` without `allowed-writers`) judges no other writer, so it names no member.
-struct NamedMembers<'r> {
-    /// The targets covering each class (fqn). Empty when no contract reports unlisted members.
-    by_class: FxHashMap<&'r str, Vec<PlacedTarget<'r>>>,
-    decls: &'r ProjectDecls,
-    kb: &'r EffectiveEcosystemKb,
-}
-
-impl<'r> NamedMembers<'r> {
-    fn new(rules: &'r [OwnerRule], decls: &'r ProjectDecls, kb: &'r EffectiveEcosystemKb) -> Self {
-        let mut by_class: FxHashMap<&str, Vec<_>> = FxHashMap::default();
-        if rules
-            .iter()
-            .any(|r| r.report_unlisted_keys || r.report_unlisted_attrs)
-        {
-            let listing = (rules.iter().enumerate()).filter(|(_, r)| !r.allowance.only_forbids());
-            for (contract, rule) in listing {
-                for (place, target) in rule.targets.iter().enumerate() {
-                    for class in &target.classes {
-                        (by_class.entry(class).or_default()).push(((contract, place), target));
-                    }
-                }
-            }
-        }
-        Self {
-            by_class,
-            decls,
-            kb,
-        }
-    }
-
-    /// The targets covering `class`.
-    fn targets_of(&self, class: &str) -> impl Iterator<Item = &PlacedTarget<'r>> {
-        self.by_class.get(class).into_iter().flatten()
-    }
-
-    /// Whether a target covering `class` names the attribute or `__dict__` key `member`.
-    fn names(&self, class: &str, member: &str) -> bool {
-        self.targets_of(class).any(|(_, t)| t.matches_attr(member))
-    }
-
-    /// Whether the attribute `attr` of `class` is no unlisted attribute: a target covering the
-    /// class names it, or the class or a base declares it for every instance
-    /// ([`ProjectDecls::base_declares`]: a special name, a class variable, a name a base
-    /// outside the project declares).
-    fn lists_attr(&self, class: &str, attr: &str) -> bool {
-        self.names(class, attr) || self.decls.base_declares(class, attr, self.kb)
-    }
-
-    /// Whether `member`, written on an object of `class` by a write of `kind`, is no unlisted
-    /// member: an attribute [`Self::lists_attr`] lists, or a `__dict__` key a target names.
-    fn lists(&self, kind: WriteKind, class: &str, member: &str) -> bool {
-        if kind == WriteKind::DictDirect {
-            self.names(class, member)
-        } else {
-            self.lists_attr(class, member)
-        }
-    }
-
-    /// [`Self::lists`] for a write on an object of unknown class, which may be of `class`: a
-    /// glob target names there only the members its class family has
-    /// ([`ContractTarget::matches_on_unknown`]; `family`, by the place of the target's contract
-    /// and its place there), as it does for the write itself.
-    fn lists_on_unknown(
-        &self,
-        kind: WriteKind,
-        class: &str,
-        member: &str,
-        family: &mut impl FnMut((usize, usize), &ContractTarget) -> Membership,
-    ) -> bool {
-        let named = (self.targets_of(class))
-            .any(|&(at, t)| t.matches_on_unknown(member, || family(at, t)) == Membership::Has);
-        named || kind != WriteKind::DictDirect && self.decls.base_declares(class, member, self.kb)
-    }
-}
-
-/// The names a class body binds, each with its first binding or annotation: the attributes a
-/// class declares itself (`seed: int = 0`, `seed = 0`, `seed: int`, `seed = seed`), without the
-/// methods, nested classes, and imports (they bind their name to the function, class, or module
-/// they make), the names the body declares `global` or `nonlocal` (their assignments bind no
-/// class attribute), and the dunder names (`__slots__`, `__doc__`) the interpreter reads. The bindings
-/// are the class scope's: the IR holds no instruction for `seed = seed`, whose value already
-/// has the name it is bound to.
-fn class_body_names<'f>(f: &'f IrFunction, semantic: &'f SemanticModel) -> BTreeMap<&'f str, Span> {
-    let class = (f.owner_class).and_then(|id| semantic.classes.get(id.0 as usize));
-    let scope = class.and_then(|c| semantic.scopes.get(c.scope.0 as usize));
-    let made = |c: &ClassInfo, name: &str| {
-        c.methods.iter().any(|m| m == name)
-            || (semantic.classes.iter()).any(|n| n.parent_class == Some(c.id) && n.name == name)
-            || (semantic.imports.iter()).any(|i| i.scope == c.scope && i.bound_name == name)
-    };
-    let bound = (class.zip(scope).into_iter())
-        .flat_map(|(c, sc)| {
-            let outside = move |name: &str| {
-                sc.global_decls
-                    .iter()
-                    .chain(&sc.nonlocal_decls)
-                    .any(|n| n == name)
-            };
-            (sc.bindings.iter()).filter(move |b| !made(c, &b.name) && !outside(&b.name))
-        })
-        .map(|b| (b.name.as_str(), b.span));
-    let annotated = (f.local_annotations.iter()).map(|a| (a.target.as_str(), a.span));
-    let mut out: BTreeMap<&str, Span> = BTreeMap::new();
-    for (name, span) in bound.chain(annotated) {
-        let dunder = name.starts_with("__") && name.ends_with("__");
-        if name.contains('.') || dunder {
-            continue;
-        }
-        let first = out.entry(name).or_insert(span);
-        *first = (*first).min(span);
-    }
-    out
-}
-
-/// `unlisted-attributes = "inventory"`: the attributes the body of a class some targets cover
-/// declares that no `write-owners` target names are `MUT201` writes of the class body, judged
-/// as the writes of the contract are ([`Allowance::judged`]: the code of a class statement the
-/// module body runs is its class's) and reported at the declaration.
-fn inventory_declarations<'c>(
-    cx: &CheckContext<'c>,
-    rules: &[OwnerRule],
-    named: &NamedMembers<'_>,
-    reports: &mut MergedReports<'c, usize>,
-) {
-    if !rules.iter().any(|r| r.inventory_attrs) {
-        return;
-    }
-    for unit in cx.units {
-        for f in unit.input.ir.functions.iter().filter(|f| f.is_class_body) {
-            let class = format!("{}.{}", unit.input.module_name, f.qualname);
-            // The universe reports the declarations of its classes once, whoever runs them.
-            if universe_contract(rules, &class).is_some() {
-                continue;
-            }
-            let declared = class_body_names(f, unit.input.semantic);
-            let key = CheckContext::key(unit, f);
-            let inventories = (rules.iter().enumerate())
-                .filter(|(_, r)| r.inventory_attrs && r.unlisted_attributes_cover(&class));
-            for (r, rule) in inventories {
-                let (judged, _) = rule.allowance.judged_access(cx.decls, &key, 0u64);
-                if rule.allowance.allows(&judged) || !rule.allowance.in_scope(&judged) {
-                    continue;
-                }
-                for (ti, _) in rule.families_of(&class) {
-                    for (&attr, &span) in &declared {
-                        if named.lists_attr(&class, attr) {
-                            continue;
-                        }
-                        let qualname = cx.decls.class_qualname(&class).unwrap_or(&class);
-                        let (text, member) =
-                            (format!("{qualname}.{attr}"), format!("{class}.{attr}"));
-                        let quoted = format!("`{member}`");
-                        let name = Named {
-                            target: &text,
-                            named: &quoted,
-                            rank: ti,
-                            contract: r,
-                        };
-                        let place = rule.allowance.where_text(
-                            "write owners",
-                            "forbidden writers",
-                            &rule.label,
-                        );
-                        reports.add(
-                            &unit.input.path,
-                            &judged,
-                            span,
-                            (r, name),
-                            (key.fqn(), span),
-                            rule.note.as_deref(),
-                            || {
-                                format!(
-                                    "`{}` declares `{member}` (in the class body), an attribute no target names, {place}",
-                                    f.qualname
-                                )
-                            },
-                            Vec::new,
-                        );
-                    }
-                }
-            }
-        }
-    }
-}
-
-/// The contract that reports the declarations of the universe class `class` no target names,
-/// with its universe: the first whose `universe` holds it and that reports unlisted attributes.
-/// Folded from the defaults table, one universe is every contract's, and a declaration is
-/// reported once.
-fn universe_contract<'r>(
-    rules: &'r [OwnerRule],
-    class: &str,
-) -> Option<(usize, &'r FxHashSet<String>)> {
-    (rules.iter().enumerate()).find_map(|(r, rule)| {
-        let universe = rule.universe.as_ref()?;
-        rule.unlisted_attributes_cover(class)
-            .then_some((r, universe))
-    })
-}
-
-/// Add the `MUT201` report of the attribute `attr` that the universe class `class` declares in
-/// `func`, at `span`, `how` (`in the class body`), under the contract `r`. No writer is judged:
-/// the declaration is reported because no target names it.
-#[allow(clippy::too_many_arguments)]
-fn add_universe_declaration<'c>(
-    cx: &CheckContext<'c>,
-    rules: &[OwnerRule],
-    (path, func, span): (&'c Path, &FuncKey, Span),
-    (r, class, attr, how): (usize, &str, &str, &str),
-    reports: &mut MergedReports<'c, usize>,
-) {
-    let qualname = cx.decls.class_qualname(class).unwrap_or(class);
-    let (text, member) = (format!("{qualname}.{attr}"), format!("{class}.{attr}"));
-    let quoted = format!("`{member}`");
-    let name = Named {
-        target: &text,
-        named: &quoted,
-        rank: 0,
-        contract: r,
-    };
-    reports.add(
-        path,
-        func,
-        span,
-        (r, name),
-        (func.fqn(), span),
-        rules[r].note.as_deref(),
-        || {
-            format!(
-                "`{}` declares `{member}` ({how}), an attribute no target names, of a class in the universe of {}",
-                func.qualname, rules[r].label
-            )
-        },
-        Vec::new,
-    );
-}
-
-/// `universe`: the attributes the class body of a universe class binds that no `write-owners`
-/// target names ([`universe_contract`]).
-fn universe_declarations<'c>(
-    cx: &CheckContext<'c>,
-    rules: &[OwnerRule],
-    named: &NamedMembers<'_>,
-    reports: &mut MergedReports<'c, usize>,
-) {
-    for unit in cx.units {
-        for f in unit.input.ir.functions.iter().filter(|f| f.is_class_body) {
-            let class = format!("{}.{}", unit.input.module_name, f.qualname);
-            let Some((r, _)) = universe_contract(rules, &class) else {
-                continue;
-            };
-            let key = CheckContext::key(unit, f);
-            for (attr, span) in class_body_names(f, unit.input.semantic) {
-                if !named.lists_attr(&class, attr) {
-                    let at = (unit.input.path.as_path(), &key, span);
-                    add_universe_declaration(
-                        cx,
-                        rules,
-                        at,
-                        (r, &class, attr, "in the class body"),
-                        reports,
-                    );
-                }
-            }
-        }
-    }
-}
-
-/// `universe`: an attribute a universe class's own initializer binds on its own instance
-/// (`self.x = v`, `setattr(self, "x", v)`) that no `write-owners` target names
-/// ([`universe_contract`]). A write a callee hands up is the callee's (the initializer of a
-/// base the universe may not hold), and a change of a container the attribute holds declares
-/// nothing. `owner` holds the write (`ProjectIndex::owner_at`): the code of a class statement
-/// is its class's, never an initializer. Whether it reported one.
-fn universe_initializer_write<'c>(
-    cx: &CheckContext<'c>,
-    rules: &[OwnerRule],
-    named: &NamedMembers<'_>,
-    (unit, owner, site): (&'c ModuleUnit<'c>, &FuncKey, &TypedFieldWriteSite),
-    reports: &mut MergedReports<'c, usize>,
-) -> bool {
-    let binds = matches!(site.kind, WriteKind::DirectAttr | WriteKind::SetAttr);
-    if let Some((r, universe)) = universe_contract(rules, &site.class_qualname)
-        && binds
-        && site.via_chain.is_empty()
-        && (initializes_itself(cx, owner, universe, site.obj_params)
-            || allocates_itself(cx, owner, site))
-        && !named.lists_attr(&site.class_qualname, &site.attr)
-    {
-        let at = (unit.input.path.as_path(), owner, site.place.span);
-        let how = "in its own initializer";
-        add_universe_declaration(
-            cx,
-            rules,
-            at,
-            (r, &site.class_qualname, &site.attr, how),
-            reports,
-        );
-        return true;
-    }
-    false
-}
-
-/// Whether `owner` is the `__new__` of the class `site` writes an attribute of, on an object that
-/// is no parameter: what `super().__new__(cls)` allocates is the class's own, as `self` is in
-/// `__init__`.
-fn allocates_itself(cx: &CheckContext<'_>, owner: &FuncKey, site: &TypedFieldWriteSite) -> bool {
-    site.obj_params == 0
-        && owner.qualname.rsplit('.').next() == Some("__new__")
-        && cx.index.summary(owner).is_some_and(|s| {
-            s.owner_class_qualname
-                .as_deref()
-                .is_some_and(|c| format!("{}.{c}", owner.module) == site.class_qualname)
-        })
 }
 
 /// The name a report of the write `site` of the target `t` gives the target ([`matched_name`]):
@@ -5163,15 +4405,6 @@ pub(crate) fn member_text(class: &str, attr: &str, key: Option<&str>) -> String 
         Some(entry) if attr == ITEMS_ATTR => format!("{class}{entry}"),
         None if attr == ITEMS_ATTR => format!("{class}{ITEMS_ATTR}"),
         entry => format!("{class}.{attr}{}", entry.unwrap_or_default()),
-    }
-}
-
-/// How a report of a write of `kind` calls a member no target names.
-fn unlisted_member(kind: WriteKind) -> &'static str {
-    if kind == WriteKind::DictDirect {
-        ", a `__dict__` key no target names,"
-    } else {
-        ", an attribute no target names,"
     }
 }
 
@@ -5267,20 +4500,6 @@ pub(crate) fn named_part(target: &str) -> &str {
         .unwrap_or(target)
 }
 
-/// What a write site writes of a `write-owners` contract ([`OwnerRule::written`]).
-enum Written<'r> {
-    Target(&'r ContractTarget),
-    /// An attribute or a `__dict__` key no target names, on an object of this target family's
-    /// class, judged as a write of a target is.
-    Unlisted(&'r FxHashSet<String>),
-    /// An attribute no target names, on an object of a class in the contract's `universe`, whether
-    /// a target covers the class or not: new to the class, whoever writes it. What the contract
-    /// allows (its allowed writers, exempt methods and decorators, allowed protocols,
-    /// `own-receiver`, `fresh-objects`, and the functions that run only inside them) is a write of
-    /// the targets.
-    New,
-}
-
 /// The `write-owners` contracts parsed (`MUT201`, `MUT205`), or the first configuration error.
 pub(crate) type OwnerRules = Result<Arc<[OwnerRule]>, RuleConfigError>;
 
@@ -5326,10 +4545,11 @@ pub(crate) fn guarded_by_contract<'c>(
                 }
             }
             // A piece of the process a module attribute holds is that attribute to a contract
-            // (`sys:stdout`).
+            // (`sys.stdout`): a name outside the project, which a target names by its full name
+            // as `MUT201` matches its write ([`access_hits`]).
             StateKey::Process(state) => state.attribute().is_some_and(|fqn| {
-                let (holder, name) = fqn.rsplit_once('.').unwrap_or(("", &fqn));
-                targets.any(|t| t.names_module_name(&format!("{holder}:{name}")))
+                (rules.iter().filter(|r| r.allowance.guarded_by().is_some()))
+                    .any(|r| !r.external.naming_external(&fqn).is_empty())
             }),
         }
     }
@@ -5355,7 +4575,7 @@ fn parse_owner_rules(cx: &CheckContext<'_>) -> Result<Vec<OwnerRule>, RuleConfig
     );
     let all_classes = project_classes(cx);
     let mut rules = Vec::new();
-    let (escaping, decorated) = (std::cell::OnceCell::new(), std::sync::OnceLock::new());
+    let escaping = std::cell::OnceCell::new();
     for (index, rule) in cx.config.write_owners.iter().enumerate() {
         let unresolved = owner_unresolved(rule.unresolved.as_deref(), "write-owners", &rule.name)?;
         let targets = parse_targets(
@@ -5371,9 +4591,8 @@ fn parse_owner_rules(cx: &CheckContext<'_>) -> Result<Vec<OwnerRule>, RuleConfig
         let keys = AllowanceKeys {
             allowed: (&rule.allowed_writers, "write-owners.allowed-writers"),
             forbidden: (&rule.forbidden_writers, "write-owners.forbidden-writers"),
-            exempt: (&rule.exempt_methods, "write-owners.exempt-methods"),
         };
-        let overrides = Overrides::of(rule.include_overrides, cx, &all_classes);
+        let overrides = Overrides::Project(cx);
         let allowance = Allowance::new(&keys, overrides)?
             .with_attribution(attribution(
                 rule.attribution.as_deref(),
@@ -5387,79 +4606,34 @@ fn parse_owner_rules(cx: &CheckContext<'_>) -> Result<Vec<OwnerRule>, RuleConfig
             )?)
             .with_guarded_by(
                 (rule.guarded_by.as_deref())
-                    .map(|lock| LockSpec::new(lock, &all_classes, ("write-owners", &rule.name)))
+                    .map(|lock| {
+                        LockSpec::new(lock, (&all_classes, cx.decls), ("write-owners", &rule.name))
+                    })
                     .transpose()?,
             )
             .with_protocols(named_protocols(
                 cx,
                 &all_classes,
-                (&rule.allowed_protocols, rule.protocol_subclasses),
+                &rule.allowed_protocols,
                 "write-owners.allowed-protocols",
             )?)
             .with_escaping(escaping_for(cx, unresolved.is_strict(), &escaping))
-            .with_exempt_decorators(
-                &rule.exempt_decorators,
-                decorated_for(cx, &rule.exempt_decorators, &decorated),
-            )
             .with_marks(AllowanceUses::owner(
                 cx.allowance_uses,
                 "write-owners",
                 index,
             ));
-        let forbid_cached = class_patterns(
-            cx,
-            (
-                &rule.forbid_cached_property_on,
-                "write-owners.forbid-cached-property-on",
-            ),
-            &all_classes,
-        )?;
-        let unlisted_attributes = mode(
-            rule.unlisted_attributes.as_deref(),
-            UNLISTED_ATTRIBUTES,
-            "`ignore`, `report`, or `inventory`",
-            "write-owners",
-            &rule.name,
-            "unlisted-attributes",
-        )?;
         rules.push(OwnerRule {
             label: heki_env::contract_label("write-owners", index, &rule.name),
             targets,
             external: FunctionMatchers::new(external, "write-owners.targets")?,
             allowance,
-            forbid_cached,
             note: rule.message.clone(),
             allow_fresh: allows_fresh(rule.fresh_objects.as_deref(), "write-owners", &rule.name)?,
             unresolved,
-            report_unlisted_keys: mode(
-                rule.unlisted_dict_keys.as_deref(),
-                UNLISTED_DICT_KEYS,
-                "`ignore` or `report`",
-                "write-owners",
-                &rule.name,
-                "unlisted-dict-keys",
-            )? == "report",
-            report_unlisted_attrs: unlisted_attributes != "ignore",
-            inventory_attrs: unlisted_attributes == "inventory",
-            universe: (!rule.universe.is_empty())
-                .then(|| {
-                    class_patterns(cx, (&rule.universe, "write-owners.universe"), &all_classes)
-                })
-                .transpose()?,
         });
     }
     Ok(rules)
-}
-
-/// The project classes the entries of a contract key select, the subclasses of the classes a
-/// pattern names included.
-fn class_patterns(
-    cx: &CheckContext<'_>,
-    (entries, context): (&[ClassEntry], &'static str),
-    all: &ContractClasses,
-) -> Result<FxHashSet<String>, RuleConfigError> {
-    let selected = selected_by_entry(cx, all, (entries, context), Subclasses::Covered)?;
-    Ok(selected.into_iter().flatten().collect())
 }
 
 /// `MUT205`: the writes of a `write-owners` contract with `unresolved = "report"` that heki
@@ -5472,7 +4646,7 @@ pub(crate) fn mut205(
         return Ok(());
     }
     let rules = owner_rules(cx)?;
-    unresolved::mut205(cx, &rules, &NamedMembers::new(&rules, cx.decls, cx.kb), out);
+    unresolved::mut205(cx, &rules, out);
     Ok(())
 }
 
@@ -5622,7 +4796,6 @@ pub(crate) fn mut201(
         return Ok(());
     }
     let rules = owner_rules(cx)?;
-    let named_members = NamedMembers::new(&rules, cx.decls, cx.kb);
 
     let keys_by_fqn = (cx.shared_tables().function_keys).get_or_init(|| function_keys(cx.index));
 
@@ -5630,18 +4803,14 @@ pub(crate) fn mut201(
     paths.sort();
     let mut reports = MergedReports::default();
     let mut sites = None;
-    // The inventory of unlisted attributes counts a class's own initialization as a write, so
-    // no class is its own initializer for it ([`Allowance::owns`]); its answers about the
-    // functions that only run inside allowed ones are kept in the slot after the targets'.
     let mut inside: Vec<Vec<InsideAllowed<'_>>> = rules
         .iter()
         .map(|r| {
-            (0..=r.targets.len())
+            (0..r.targets.len())
                 .map(|_| InsideAllowed::default())
                 .collect()
         })
         .collect();
-    let no_family = FxHashSet::default();
     let names_protocols = rules.iter().any(|r| r.allowance.names_protocols());
     let held_locks = std::cell::OnceCell::new();
     let delegations = Delegations::default();
@@ -5661,13 +4830,6 @@ pub(crate) fn mut201(
             };
             for site in &s.typed_field_write_sites {
                 let (owner, span) = write_holder(cx.index, key, site);
-                let declared = universe_initializer_write(
-                    cx,
-                    &rules,
-                    &named_members,
-                    (unit, owner, site),
-                    &mut reports,
-                );
                 for (r, rule) in rules.iter().enumerate() {
                     let lexical = rule.allowance.is_lexical();
                     // A write a callee hands up is that callee's own, except the change of a
@@ -5681,45 +4843,26 @@ pub(crate) fn mut201(
                         rule.allowance
                             .judged_access(cx.decls, owner, site.obj_params);
                     // The write as the attribution charges it: what the report names.
-                    let (charged, written) = rule.written(key, site, &named_members);
-                    for (ti, written) in written {
-                        // What the contract allows is a write of its targets, never of an
-                        // attribute new to a class of its universe.
-                        let allowed = !matches!(written, Written::New);
+                    let (charged, written) = rule.written(cx.decls, key, site);
+                    for (ti, t) in written {
                         // Constructing an object is no write of its owners' state.
-                        if allowed && rule.allow_fresh && site.construction == Construction::Yes {
+                        if rule.allow_fresh && site.construction == Construction::Yes {
                             continue;
                         }
                         // Asked for a written target only: it marks the protocol's entries.
-                        if allowed
-                            && site.through_protocol
+                        if site.through_protocol
                             && protocols.get(&write_of(site)).is_some_and(|p| {
                                 rule.allowance.allows_protocol(cx.decls, p, &site.attr)
                             })
                         {
                             continue;
                         }
-                        let family = match written {
-                            Written::Target(t) => &t.classes,
-                            Written::Unlisted(family) => family,
-                            Written::New => &no_family,
-                        };
-                        let inventory = !allowed
-                            || rule.inventory_attrs && matches!(written, Written::Unlisted(_));
-                        // The universe reports the declaration once, whoever writes it.
-                        if inventory && declared {
-                            continue;
-                        }
-                        let (family, slot) = if inventory {
-                            (&no_family, rule.targets.len())
-                        } else {
-                            (family, ti)
-                        };
+                        let family = &t.classes;
                         let mut chain: Vec<FuncKey> = vec![judged.clone().into_owned()];
                         chain.extend(below_on_chain(keys_by_fqn, site).cloned());
-                        // Allowed writers and exempt methods anywhere on the chain; with
+                        // Allowed writers anywhere on the chain; with
                         // `forbidden-writers`, a forbidden function must be on it.
-                        if allowed && chain.iter().any(|k| rule.allowance.allows(k))
+                        if chain.iter().any(|k| rule.allowance.allows(k))
                             || !chain.iter().any(|k| rule.allowance.in_scope(k))
                         {
                             continue;
@@ -5733,30 +4876,23 @@ pub(crate) fn mut201(
                             rule.allowance.escapes(k)
                                 || keeps_accesses(cx.index, sites, k, &delegations)
                         };
-                        let target = matches!(written, Written::Target(_));
                         if !lexical && !judges_write_in(keys_by_fqn, (owner, site), keeps)
-                            || allowed
-                                && rule.allowance.owns(
-                                    cx,
-                                    &judged,
-                                    family,
-                                    (obj_params, obj_params),
-                                )
-                            || target
-                                && rule.allowance.allows_holding(
-                                    cx,
-                                    || held_locks.get_or_init(|| HeldLocks::new(cx)),
-                                    (key, writer_of(keys_by_fqn, key, site)),
-                                    site,
-                                )
+                            || rule
+                                .allowance
+                                .owns(cx, &judged, family, (obj_params, obj_params))
+                            || rule.allowance.allows_holding(
+                                cx,
+                                || held_locks.get_or_init(|| HeldLocks::new(cx)),
+                                (key, writer_of(keys_by_fqn, key, site)),
+                                site,
+                            )
                         {
                             continue;
                         }
                         // A helper handed the field that changes it only inside allowed
-                        // writers or exempt methods.
+                        // writers.
                         let allowed_callees = std::cell::RefCell::new(Vec::new());
-                        if allowed
-                            && site.kind.through_helper()
+                        if site.kind.through_helper()
                             && !indirect_write_outside(cx, sites, site, |callee| {
                                 let allowed = rule.allowance.admits(callee);
                                 if allowed {
@@ -5771,15 +4907,14 @@ pub(crate) fn mut201(
                         }
                         // A function that only runs inside the owner's operations (every caller
                         // path starts in an allowed context) writes inside them.
-                        if allowed
-                            && !rule.allowance.escapes(owner)
+                        if !rule.allowance.escapes(owner)
                             && judged_inside_allowed(
                                 cx,
                                 sites,
                                 &rule.allowance,
                                 family,
                                 (owner, site.obj_params),
-                                &mut inside[r][slot],
+                                &mut inside[r][ti],
                             )
                         {
                             continue;
@@ -5788,27 +4923,16 @@ pub(crate) fn mut201(
                             .via_chain
                             .last()
                             .map_or_else(|| key.fqn(), |h| h.callee.clone());
-                        let member = format!("{}.{}", charged.class_qualname, charged.attr);
-                        // The report's target: the configured one, or the unlisted member as a
-                        // target naming it would (`Class.key`).
-                        let (text, named, unlisted) = match written {
-                            Written::Target(t) => (t.text.clone(), written_member(t, &charged), ""),
-                            Written::Unlisted(_) | Written::New => {
-                                let class = &charged.class_qualname;
-                                let qualname = cx.decls.class_qualname(class).unwrap_or(class);
-                                let text = format!("{qualname}.{}", charged.attr);
-                                (text, member, unlisted_member(charged.kind))
-                            }
-                        };
+                        let named = written_member(t, &charged);
                         let quoted = format!("`{named}`");
                         let name = Named {
-                            target: &text,
+                            target: &t.text,
                             named: &quoted,
                             rank: ti,
                             contract: r,
                         };
                         // A contract naming a lock reports a write of a target holding none.
-                        let lock = rule.allowance.guarded_by().filter(|_| target);
+                        let lock = rule.allowance.guarded_by();
                         let hold = lock.map(|l| format!("hold `{}`", l.text));
                         reports.add(
                             &unit.input.path,
@@ -5828,17 +4952,15 @@ pub(crate) fn mut201(
                                         "holding no `{}`, the lock of {}",
                                         lock.text, rule.label
                                     )
-                                } else if allowed {
+                                } else {
                                     rule.allowance.where_text(
                                         "write owners",
                                         "forbidden writers",
                                         &rule.label,
                                     )
-                                } else {
-                                    format!("of a class in the universe of {}", rule.label)
                                 };
                                 format!(
-                                    "`{}` writes `{named}` ({}){via}{unlisted} {place}",
+                                    "`{}` writes `{named}` ({}){via} {place}",
                                     judged.qualname,
                                     site.kind.describe(),
                                 )
@@ -5861,8 +4983,6 @@ pub(crate) fn mut201(
             }
         }
     }
-    inventory_declarations(cx, &rules, &named_members, &mut reports);
-    universe_declarations(cx, &rules, &named_members, &mut reports);
     reports.emit(cx, ("MUT201", "allowed writers"), out, |examples| {
         let (found, reads) = (cx.shared_tables().write_examples).get_or_init(|| {
             ReadLog::isolated(cx.decls, || {
@@ -5873,41 +4993,6 @@ pub(crate) fn mut201(
         examples.take_from(found);
     });
 
-    // `forbid-cached-property-on`: a `@cached_property` defined on a guarded class.
-    for unit in cx.units {
-        for f in &unit.input.ir.functions {
-            let Some(owner) = &f.owner_class_qualname else {
-                continue;
-            };
-            let cached = cx
-                .index
-                .summary(&CheckContext::key(unit, f))
-                .is_some_and(|s| s.is_cached_property);
-            if f.is_class_body || !cached {
-                continue;
-            }
-            let class = format!("{}.{owner}", unit.input.module_name);
-            let forbidding = rules.iter().enumerate();
-            for (r, rule) in forbidding.filter(|(_, r)| r.forbid_cached.contains(&class)) {
-                if let Some(d) = cx.emit(
-                    out,
-                    "MUT201",
-                    unit,
-                    f.span,
-                    &f.qualname,
-                    format!("{owner}.{}", f.name),
-                    format!(
-                        "`@cached_property` `{}` is defined on `{owner}`, which {} forbids caching on",
-                        f.name, rule.label
-                    ),
-                    rule.note.clone(),
-                    &[],
-                ) {
-                    d.contracts = contract_places([r]);
-                }
-            }
-        }
-    }
     Ok(())
 }
 
@@ -5954,11 +5039,6 @@ impl ReadOnlyProducers {
 
     pub(crate) fn is_empty(&self) -> bool {
         self.rules.is_empty()
-    }
-
-    /// Whether a producer has a module part.
-    pub(crate) fn names_modules(&self) -> bool {
-        self.rules.iter().any(|(p, ..)| p.module().is_some())
     }
 }
 
@@ -7923,7 +7003,7 @@ pub(crate) fn mut203<'c>(
     }
     let all_classes = project_classes(cx);
     let mut rules = Vec::new();
-    let (escaping, decorated) = (std::cell::OnceCell::new(), std::sync::OnceLock::new());
+    let escaping = std::cell::OnceCell::new();
     for (index, rule) in cx.config.read_owners.iter().enumerate() {
         let unresolved = owner_unresolved(rule.unresolved.as_deref(), "read-owners", &rule.name)?;
         let context = "read-owners.targets";
@@ -7944,9 +7024,8 @@ pub(crate) fn mut203<'c>(
                 &AllowanceKeys {
                     allowed: (&rule.allowed_readers, "read-owners.allowed-readers"),
                     forbidden: (&rule.forbidden_readers, "read-owners.forbidden-readers"),
-                    exempt: (&rule.exempt_methods, "read-owners.exempt-methods"),
                 },
-                Overrides::of(rule.include_overrides, cx, &all_classes),
+                Overrides::Project(cx),
             )?
             .with_attribution(attribution(
                 rule.attribution.as_deref(),
@@ -7960,20 +7039,18 @@ pub(crate) fn mut203<'c>(
             )?)
             .with_guarded_by(
                 (rule.guarded_by.as_deref())
-                    .map(|lock| LockSpec::new(lock, &all_classes, ("read-owners", &rule.name)))
+                    .map(|lock| {
+                        LockSpec::new(lock, (&all_classes, cx.decls), ("read-owners", &rule.name))
+                    })
                     .transpose()?,
             )
             .with_protocols(named_protocols(
                 cx,
                 &all_classes,
-                (&rule.allowed_protocols, rule.protocol_subclasses),
+                &rule.allowed_protocols,
                 "read-owners.allowed-protocols",
             )?)
             .with_escaping(escaping_for(cx, unresolved.is_strict(), &escaping))
-            .with_exempt_decorators(
-                &rule.exempt_decorators,
-                decorated_for(cx, &rule.exempt_decorators, &decorated),
-            )
             .with_marks(AllowanceUses::owner(
                 cx.allowance_uses,
                 "read-owners",
@@ -8413,8 +7490,8 @@ pub(crate) fn delegated_reports<'k>(
 mod call_owners;
 
 pub(crate) use call_owners::{
-    CallTargets, FunctionMatchers, Subclasses, any_receiver_member, call_verb, group_texts,
-    is_position, mut204, names_every_callee, parse_call_targets, site_callee, split_arguments,
+    CallTargets, FunctionMatchers, Subclasses, call_verb, group_texts, mut204, parse_call_targets,
+    site_callee,
 };
 
 /// A store binding `__setattr__` or `__delattr__` after a class body, and what it does to the
@@ -8529,9 +7606,11 @@ mod matcher_index_tests {
             "pkg.store:Store.add{,.*}",
             "*.add",
             "pkg.store.Store",
+            "pkg.store",
+            "store",
         ];
         let list: Vec<FunctionMatcher> = (texts.iter())
-            .map(|t| FunctionMatcher::place(t, "test", Overrides::Off, false).unwrap())
+            .map(|t| FunctionMatcher::place(t, "test").unwrap())
             .collect();
         let matchers = Matchers::new(list.clone());
         assert!(!matchers.by_module.is_empty() && !matchers.by_last.is_empty());
@@ -8545,13 +7624,16 @@ mod matcher_index_tests {
             ("pkg", "api_commit"),
             ("other", "add"),
             ("other", "Other.add"),
+            ("pkg.store", "<module>"),
+            ("pkg.store", "Store.add.<locals>.inner"),
+            ("pkg.store.sub", "helper"),
         ] {
             let key = FuncKey {
                 module: module.to_owned(),
                 qualname: qualname.to_owned(),
             };
             let scanned: Vec<usize> = (list.iter().enumerate())
-                .filter(|(_, m)| m.matches(&key))
+                .filter(|(_, m)| m.names_code(&key))
                 .map(|(i, _)| i)
                 .collect();
             assert_eq!(matchers.naming(&key), scanned, "{module}:{qualname}");

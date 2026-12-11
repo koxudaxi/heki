@@ -18,8 +18,6 @@ pub mod census;
 mod contracts;
 mod data_rules;
 mod eff_rules;
-mod exempt_scopes;
-pub mod exempted;
 pub mod experimental;
 mod gates;
 mod imp_rules;
@@ -825,20 +823,6 @@ pub const CORE_RULES: &[RuleMeta] = &[
         doc: include_str!("../rule-docs/EFF201.md"),
     },
     RuleMeta {
-        code: "EFF202",
-        slug: "path-boundary-violation",
-        family: RuleFamily::Eff,
-        certainty: Certainty::Heuristic,
-        activation: Activation::Contract,
-        consequence: Consequence::Bug,
-        size_dependent_fix: false,
-        unsafe_fix: false,
-        auto_fix_default: false,
-        resolved_code: None,
-        summary: "Reading, copying, or listing a file whose path is built from a constant path below a root of a declared `path-boundaries` contract, in one of its scopes.",
-        doc: include_str!("../rule-docs/EFF202.md"),
-    },
-    RuleMeta {
         code: "DATA101",
         slug: "loop-carried-concat",
         family: RuleFamily::Data,
@@ -1200,6 +1184,13 @@ pub const REMOVED_RULES: &[RemovedRule] = &[
             "ty's `missing-direct-dependency` reports imports of distributions declared only in a dependency group",
         ),
     },
+    RemovedRule {
+        code: "EFF202",
+        slug: Some("path-boundary-violation"),
+        fate: Removal::Removed(
+            "a project test or a fixture keeps tests off the files below a directory, as the `path-boundaries` contract did",
+        ),
+    },
 ];
 
 /// The removed rule `query` names by its code or its name.
@@ -1309,7 +1300,7 @@ impl<'a> std::ops::Deref for UnitRun<'_, 'a> {
 
 #[derive(Debug, Clone, PartialEq, Error)]
 pub enum RuleConfigError {
-    /// A `targets` / `write-targets` entry of `section` that is not `Class.attr`.
+    /// A `targets` / `forbid-writes` entry of `section` that is not `Class.attr`.
     #[error("invalid {section} target `{target}` (expected `Class.attr`)")]
     InvalidTarget {
         section: &'static str,
@@ -1317,7 +1308,7 @@ pub enum RuleConfigError {
     },
     /// A `guarded-by` lock that names no attribute of a class and no name of a module.
     #[error(
-        "invalid {section} `{contract}` guarded-by `{lock}` (expected `Class.attr` or `module:NAME`)"
+        "invalid {section} `{contract}` guarded-by `{lock}` (expected `Class.attr` or `module.NAME`)"
     )]
     InvalidLock {
         section: &'static str,
@@ -1344,32 +1335,18 @@ pub enum RuleConfigError {
         expected: &'static str,
         values: &'static [&'static str],
     },
-    /// A `forbid` token of an effect boundary without the targets it needs.
-    #[error("effect-boundaries `{boundary}` forbids `{token}` but sets no `{key}`")]
-    MissingTargets {
-        boundary: String,
-        token: &'static str,
-        key: &'static str,
-    },
-    #[error("effect-boundaries `{0}` sets `allow-writes` but no `write-universe`")]
-    AllowWritesWithoutUniverse(String),
-    #[error("effect-boundaries `{0}` sets `allow-reads` but no `read-universe`")]
-    AllowReadsWithoutUniverse(String),
+    #[error("effect-boundaries `{0}` sets `allow-writes` but no `forbid-writes`")]
+    AllowWritesWithoutForbid(String),
+    #[error("effect-boundaries `{0}` sets `allow-reads` but no `forbid-reads`")]
+    AllowReadsWithoutForbid(String),
+    /// A class of a `lambda-parameters` table naming no class in a module passing the lambdas
+    /// it types.
     #[error(
-        "effect-boundaries `{0}` sets `import-probes = \"report\"` but does not forbid `reads-environment`"
-    )]
-    ImportProbesWithoutEnvironment(String),
-    #[error(
-        "effect-boundaries `{boundary}` has the lambda scope `{entry}`, which names no module or has a malformed row filter"
-    )]
-    BadLambdaScope { boundary: String, entry: String },
-    #[error("effect-boundaries `{0}` sets `lambda-parameters` but has no lambda scope")]
-    LambdaTypesWithoutLambdas(String),
-    #[error(
-        "`lambda-parameters` `{class}` of effect-boundaries `{boundary}` names no class in `{module}`"
+        "`lambda-parameters` class `{class}` for parameter `{parameter}` of `{passed_to}` names no class in `{module}`"
     )]
     LambdaTypeNamesNoClass {
-        boundary: String,
+        passed_to: String,
+        parameter: String,
         class: String,
         module: String,
     },
@@ -1463,22 +1440,17 @@ pub enum RuleConfigError {
         target: String,
         context: &'static str,
     },
-    /// An entry naming `<any>` other than as a call target `<any>.<name>`, with or without an
-    /// argument list.
+    /// A dotted entry the project reads two ways, as Python reads a dotted name: through the
+    /// module `{package}.{name}`, which is a module of the project, and through the object the
+    /// package `{package}` binds to `{name}` (a class it defines, or a name it binds again).
     #[error(
-        "invalid {context} entry `{target}`: `<any>` stands for any receiver of a call target, followed by one attribute name and an optional argument list (`<any>.split(\"#\")`)"
+        "{context} entry `{entry}` names both the module `{package}.{name}` and the name `{name}` the package `{package}` binds"
     )]
-    AnyReceiver {
-        target: String,
+    AmbiguousName {
+        entry: String,
         context: &'static str,
-    },
-    /// An entry reading the rows of a source the configuration does not define, or a field the
-    /// source does not list.
-    #[error("invalid {context} entry `{target}`: {why}")]
-    Source {
-        target: String,
-        context: &'static str,
-        why: String,
+        package: String,
+        name: String,
     },
     /// A `module:qualname` pattern with more than one colon or an empty part.
     #[error(
@@ -1488,15 +1460,6 @@ pub enum RuleConfigError {
         pattern: String,
         context: &'static str,
     },
-    /// A call target's argument list (`DataType(is_dict=True)`) heki cannot read.
-    #[error(
-        "invalid argument list in {context} target `{target}`: {reason} (expected `name(parameter=value, ...)` with `True`, `False`, `None`, an integer, or a quoted string)"
-    )]
-    InvalidArguments {
-        target: String,
-        context: &'static str,
-        reason: &'static str,
-    },
     #[error("the globs of {context} are too many to match together: {cause}")]
     GlobSet {
         context: &'static str,
@@ -1504,16 +1467,6 @@ pub enum RuleConfigError {
     },
     #[error("{0} `invalidation` contracts declared; at most {MAX_INVALIDATIONS} are supported")]
     TooManyInvalidations(usize),
-    /// A `forbid` token or a `roots` entry of a path boundary heki cannot read.
-    #[error(
-        "invalid `{key}` entry `{value}` in path-boundaries `{contract}` (expected {expected})"
-    )]
-    PathBoundaryEntry {
-        contract: String,
-        key: &'static str,
-        value: String,
-        expected: &'static str,
-    },
 }
 
 impl Explain for RuleConfigError {
@@ -1540,7 +1493,7 @@ impl Explain for RuleConfigError {
                 in_table(section, "", None, Some(target)),
             ),
             Self::InvalidLock { section, contract, lock } => (
-                problem.help("name the lock as the attribute holding it, `\"pkg.cache.Cache._lock\"`, or as a module's name, `\"pkg.state:_LOCK\"`"),
+                problem.help("name the lock as the attribute holding it, `\"pkg.cache.Cache._lock\"`, or as a module's name, `\"pkg.state._LOCK\"`"),
                 in_table(section, contract, Some("guarded-by"), Some(lock)),
             ),
             Self::ItemTarget { section, target, items } => (
@@ -1552,43 +1505,23 @@ impl Explain for RuleConfigError {
                 in_table(section, "", None, Some(target)),
             ),
             Self::UnknownForbid { boundary: name, token, values, .. } => (
-                problem.did_you_mean(near(token, values)),
-                boundary(name, "forbid", Some(token)),
-            ),
-            Self::PathBoundaryEntry { contract, key, value, .. } => (
-                match *key {
-                    "forbid" => problem.did_you_mean(near(value, eff_rules::PATH_OPERATIONS)),
-                    _ => problem.help("write a root as a directory relative to the project root, with `/` between its names: `\"tests/data/expected\"`"),
+                match eff_rules::forbidding_list(token) {
+                    Some(list) => problem.help(format!("`{token}` is removed: `{list}` forbids what it lists by itself")),
+                    None => problem.did_you_mean(near(token, values)),
                 },
-                in_table("path-boundaries", contract, Some(key), Some(value)),
-            ),
-            Self::MissingTargets { boundary: name, token, key } => (
-                problem.help(format!("add `{key}` to the boundary, or take `{token}` out of `forbid`")),
                 boundary(name, "forbid", Some(token)),
             ),
-            Self::AllowWritesWithoutUniverse(name) => (
-                problem.help("add `write-universe`, the attributes whose writes the boundary judges; `allow-writes` lists the ones of them it allows"),
+            Self::AllowWritesWithoutForbid(name) => (
+                problem.help("add `forbid-writes`, the attributes whose writes the boundary forbids, of which `allow-writes` lists the ones it allows"),
                 boundary(name, "allow-writes", None),
             ),
-            Self::AllowReadsWithoutUniverse(name) => (
-                problem.help("add `read-universe`, the attributes whose reads the boundary judges; `allow-reads` lists the ones of them it allows"),
+            Self::AllowReadsWithoutForbid(name) => (
+                problem.help("add `forbid-reads`, the attributes whose reads the boundary forbids, of which `allow-reads` lists the ones it allows"),
                 boundary(name, "allow-reads", None),
             ),
-            Self::ImportProbesWithoutEnvironment(name) => (
-                problem.help("add `reads-environment` to `forbid`, or remove `import-probes`"),
-                boundary(name, "import-probes", None),
-            ),
-            Self::BadLambdaScope { boundary: name, entry } => (
-                problem.help("write a lambda scope as a module and `<lambda>`, with a module-level value between them for its lambdas only, or a callable and its parameter for the functions passed there, with `<lambda>` for the lambdas among them and `, KEY=\"GLOB\"` for the calls passing KEY a string the glob matches: `\"pkg.gates:<lambda>\"`, `\"pkg.gates:GATES:<lambda>\"`, `\"pkg.gates:PassSpec(when)\"`, `\"pkg.gates:PassSpec(when)<lambda>\"`, `'pkg.gates:PassSpec(when, name=\"strict*\")'`"),
-                boundary(name, "scopes", Some(entry)),
-            ),
-            Self::LambdaTypesWithoutLambdas(name) => (
-                problem.help("`lambda-parameters` types parameters of the lambdas the boundary's lambda scopes select: add one (`\"pkg.gates:<lambda>\"`), or remove `lambda-parameters`"),
-                boundary(name, "lambda-parameters", None),
-            ),
-            Self::LambdaTypeNamesNoClass { boundary: name, class, .. } => (
+            Self::LambdaTypeNamesNoClass { passed_to, class, .. } => (
                 problem.help("name a project class as the lambdas' module names it, or by its full dotted name, or the classes of a module by a pattern (`pkg.state.*`)"),
-                boundary(name, "lambda-parameters", Some(class)),
+                in_table("lambda-parameters", passed_to, Some("classes"), Some(class)),
             ),
             Self::UnknownMode { section, contract, key, value, values, .. } => (
                 problem.did_you_mean(near(value, values)),
@@ -1634,21 +1567,16 @@ impl Explain for RuleConfigError {
                 problem.help("write `<external>.` and the last name of the symbols, a glob or a name: `\"<external>._*\"`"),
                 Setting::of_context(context, Some(target)),
             ),
-            Self::AnyReceiver { target, context } => (
-                problem.help("write `<any>.`, the attribute's name, and the arguments in `call-owners.targets` or a boundary's `call-targets`: `\"<any>.split(\\\"#\\\")\"`"),
-                Setting::of_context(context, Some(target)),
-            ),
-            Self::Source { target, context, .. } => (
-                problem.help("define the source under `[sources]`, and read only the fields its `fields` lists"),
-                Setting::of_context(context, Some(target)),
-            ),
             Self::ModulePattern { pattern, context } => (
-                problem.help("write the module, one colon, and the name in it: `\"pkg.db:Session.commit\"`"),
+                problem.help("write a dotted name: `\"pkg.db.Session.commit\"`, `\"pkg.api.LIMIT\"`"),
                 Setting::of_context(context, Some(pattern)),
             ),
-            Self::InvalidArguments { target, context, .. } => (
-                problem.help("write the arguments as `name(parameter=value)`: `\"DataType(is_dict=True)\"`"),
-                Setting::of_context(context, Some(target)),
+            Self::AmbiguousName { entry, context, package, name } => (
+                problem
+                    .help(format!("read one way, `{entry}` goes through the module `{package}.{name}`"))
+                    .help(format!("read the other way, it goes through the object `{package}` binds `{name}` to"))
+                    .help("name the definition by the module that defines it, or rename the module or the name"),
+                Setting::of_context(context, Some(entry)),
             ),
             Self::GlobSet { context, .. } => (
                 problem.help("write fewer patterns: a pattern with `*` covers many names"),
@@ -2267,6 +2195,8 @@ pub fn check_project(
         }
     };
     let cx = check_context(units, config, kb, index, selection, extras, (decls, shared));
+    unmatched::ambiguous_entry(&cx)?;
+    eff_rules::lambda_parameter_classes(&cx)?;
     // A file checked again marks anew: the marks of its check before are forgotten.
     if let Some(uses) = extras.allowance_uses {
         for u in units {
@@ -2315,7 +2245,6 @@ pub fn check_project(
     let (readonly, reads) = &judged.readonly;
     ReadLog::replay(cx.decls, Arc::clone(reads));
     let readonly = readonly.as_ref().map_err(Clone::clone)?;
-    let path_boundaries = eff_rules::PathBoundaries::new(&cx)?;
     // Assumption A1(b) is project-wide: one module patching `builtins` taints them all.
     let opt_opts = heki_soundness::AnalysisOptions {
         project_patches_builtins: extras.project_patches_builtins.unwrap_or_else(|| {
@@ -2349,7 +2278,6 @@ pub fn check_project(
         if let Some(entries) = &entries {
             eff_rules::eff121(&cx, entries, u, &mut d);
         }
-        project::exemption_without_reason(&cx, u, &mut d);
         mut_rules::mut106(&cx, u, &mut d);
         mut_rules::mut202(&cx, u, readonly, &mut d);
         mut_rules::mut119(&cx, u, &mut d);
@@ -2363,7 +2291,6 @@ pub fn check_project(
         eff_rules::eff115(&cx, u, &mut d);
         eff_rules::eff116(&cx, u, &mut d);
         eff_rules::eff124(&cx, u, &mut d);
-        eff_rules::eff202(&cx, &path_boundaries, u, &mut d);
         data_rules::data101(&cx, u, &mut d);
         data_rules::data102_103(&cx, u, &mut d);
         opt_rules::opt(&cx, u, &opt_opts, &mut d);
@@ -2651,18 +2578,17 @@ impl<'a> CheckContext<'a> {
         })
     }
 
-    /// The calls `func` makes that heki binds to no project code, in its own body and in the
-    /// class bodies it runs ([`heki_effect::FileSummary::unbound_calls`]), with the file
-    /// defining it.
-    pub(crate) fn unbound_calls<'f>(
-        &self,
-        func: &'f FuncKey,
-    ) -> impl Iterator<Item = (&'a Path, &'a heki_effect::UnboundCall)> + use<'a, 'f> {
-        let index = self.index;
-        index.file_of(func).into_iter().flat_map(move |path| {
-            let own = index.files[path].unbound_calls.get(func);
-            own.into_iter().flatten().map(move |u| (path, u))
-        })
+    /// The keys a list of code judges the project's code under: every summarized function and
+    /// module body, and every class whose `class` statement a module body runs, which owns the
+    /// code of its body ([`heki_effect::ProjectIndex::owner_at`]). A selector table of functions
+    /// is judged against them, so it selects a class body where a pattern naming the class's
+    /// module does.
+    pub(crate) fn code_keys(&self) -> Vec<&'a FuncKey> {
+        (self.index.files.values())
+            .flat_map(|f| {
+                (f.local_functions.keys()).chain(f.class_owners().iter().map(|c| &c.class))
+            })
+            .collect()
     }
 
     /// Every summarized function once, from its defining file, sorted by key.
@@ -2698,18 +2624,6 @@ impl<'a> CheckContext<'a> {
             .filter(|site| !site.is_read)
             .flat_map(|site| site.project_callees())
             .map(|bc| bc.callee.clone())
-            .collect()
-    }
-
-    /// The listed decorators each project function carries (`FileSummary::exempt_marks`), for
-    /// the contracts' `exempt-decorators`; empty while no contract lists one.
-    pub fn decorated_functions(
-        &self,
-    ) -> FxHashMap<FuncKey, Vec<heki_effect::exempt_marks::ExemptMark>> {
-        let files = self.index.files.values();
-        let marks = files.flat_map(|file| file.exempt_marks());
-        marks
-            .map(|(key, marks)| (key.clone(), marks.to_vec()))
             .collect()
     }
 
@@ -2907,7 +2821,12 @@ impl NamePart {
                 glob: None,
             });
         }
-        let glob = AnyGlob::new(text).map_err(|cause| RuleConfigError::Glob {
+        // `pkg.*` names `pkg` itself too, as `pkg{,.*}` would.
+        let compiled = match text.strip_suffix(".*") {
+            Some(stem) if !stem.is_empty() => Cow::Owned(format!("{stem}{{,.*}}")),
+            _ => Cow::Borrowed(text),
+        };
+        let glob = AnyGlob::new(&compiled).map_err(|cause| RuleConfigError::Glob {
             pattern: pattern.to_owned(),
             context,
             cause,
@@ -2945,21 +2864,24 @@ impl NamePart {
         (!last.contains(['*', '?'])).then_some(last)
     }
 
-    /// [`Self::matches_suffix`] of `module.qualname`, a project definition's fqn: a literal name
-    /// is compared with the two parts, and only a glob reads them joined.
+    /// Whether the part names `module.qualname`, a project definition's fqn, as Python reads a
+    /// dotted name: the whole name, anchored at its top-level module, or a dotted suffix of its
+    /// qualname (`Model.fields`), never one starting inside the module's name (`pkg.run` does
+    /// not name `vendor.pkg.run`). A literal name is compared with the two parts, and only a
+    /// glob reads them joined.
     fn matches_suffix_of(&self, module: &str, qualname: &str) -> bool {
-        if self.glob.is_some() {
-            return self.matches_suffix(&format!("{module}.{qualname}"));
-        }
-        let text = self.text.as_str();
-        match qualname.strip_suffix(text) {
-            Some(head) => head.is_empty() || head.ends_with('.'),
-            None => (text.strip_suffix(qualname))
-                .and_then(|rest| rest.strip_suffix('.'))
-                .is_some_and(|rest| {
-                    module == rest || module.strip_suffix(rest).is_some_and(|h| h.ends_with('.'))
-                }),
-        }
+        let Some(glob) = &self.glob else {
+            let text = self.text.as_str();
+            return match qualname.strip_suffix(text) {
+                Some(head) => head.is_empty() || head.ends_with('.'),
+                None => (text.strip_suffix(qualname))
+                    .and_then(|rest| rest.strip_suffix('.'))
+                    .is_some_and(|rest| module == rest),
+            };
+        };
+        glob.is_match(&format!("{module}.{qualname}"))
+            || glob.is_match(qualname)
+            || (qualname.match_indices('.')).any(|(i, _)| glob.is_match(&qualname[i + 1..]))
     }
 
     /// Whether the part names `name` or one of its dot-separated suffixes.
@@ -3020,19 +2942,6 @@ impl DottedPattern {
         &self.name
     }
 
-    /// The text of a pattern that is one literal name without a module part (`pkg.model.Model`,
-    /// `Model`): it names a definition when it is one of the names the definition answers to
-    /// ([`suffix_names`]).
-    pub fn literal_name(&self) -> Option<&str> {
-        (self.module.is_none() && self.name.glob.is_none()).then_some(self.name.text.as_str())
-    }
-
-    /// Whether the pattern's text names a module body (`<module>`: `pkg.gen:<module>`,
-    /// `pkg.*:<module>`, `pkg.gen.<module>`). A glob that only matches it (`pkg:*`) does not.
-    pub fn names_module_bodies(&self) -> bool {
-        self.name.text.contains("<module>")
-    }
-
     /// Whether the pattern names `name`, which heki knows only as a whole (an attribute, an
     /// external symbol), or one of its dotted suffixes. A pattern with a module part names
     /// project definitions only.
@@ -3054,13 +2963,32 @@ impl DottedPattern {
     /// A class member is named either way it is spelled ([`def_spellings`]): as written in its
     /// class (`Parser.__run`) or as the class holds it (`Parser._Parser__run`).
     pub fn matches_def(&self, fqn: &str, qualname: &str) -> bool {
+        self.names_def(fqn, qualname, false)
+    }
+
+    /// [`Self::matches_def`], with a name without a module part read as a full name when `whole`
+    /// is set. A project definition is named by its whole name or a suffix of its qualname
+    /// ([`NamePart::matches_suffix_of`]), an external symbol by any dotted suffix.
+    fn names_def(&self, fqn: &str, qualname: &str, whole: bool) -> bool {
         def_spellings(fqn, qualname).any(|(fqn, qualname)| match &self.module {
-            None => self.name.matches_suffix(&fqn),
+            None => match module_of(&fqn, &qualname) {
+                Some(module) if !whole => self.name.matches_suffix_of(module, &qualname),
+                _ => self.names_name(&fqn, whole),
+            },
             Some(module) => {
                 module_of(&fqn, &qualname).is_some_and(|m| module.is_match(m))
                     && self.name.is_match(&qualname)
             }
         })
+    }
+
+    /// Whether the name part names all of `name` (`whole`) or one of its dotted suffixes.
+    fn names_name(&self, name: &str, whole: bool) -> bool {
+        if whole {
+            self.name.is_match(name)
+        } else {
+            self.name.matches_suffix(name)
+        }
     }
 
     /// [`Self::matches_def`] of the project definition `qualname` of `module`, without joining
@@ -3077,29 +3005,62 @@ impl DottedPattern {
         self.matches_def(&class.fqn, class.qualname.as_deref().unwrap_or(&class.fqn))
     }
 
-    /// Whether the pattern names the definition ([`Self::matches_def`]) or a module, class, or
-    /// function containing it.
+    /// Whether the pattern names the definition ([`Self::matches_def`]) or the module, class, or
+    /// function containing it. A module names its own code, not that of its submodules: of a
+    /// project definition, only the prefixes at or below its module are tried.
     pub fn names_within(&self, fqn: &str, qualname: &str) -> bool {
+        self.within(fqn, qualname, true, false)
+    }
+
+    /// Whether the pattern names the definition or a package, module, class, or function holding
+    /// it, a package holding the definitions of its submodules too.
+    pub fn holds(&self, fqn: &str, qualname: &str) -> bool {
+        self.within(fqn, qualname, false, false)
+    }
+
+    /// Whether the name part names `scope`, which holds a definition of the project module
+    /// `module`: the module, a package holding it (`scope` no longer than `module`), or a class
+    /// or function of it (`module.qualname`). A module or package is named by its whole name, a
+    /// class or function as a definition is ([`NamePart::matches_suffix_of`]), so the name is
+    /// anchored at its top-level module: `pkg` names neither `vendor.pkg` nor what it holds.
+    pub(crate) fn names_scope(&self, module: &str, scope: &str) -> bool {
+        if scope.len() > module.len() {
+            self.name
+                .matches_suffix_of(module, &scope[module.len() + 1..])
+        } else {
+            self.name.is_match(scope)
+        }
+    }
+
+    /// [`Self::matches_def`] and [`Self::names_within`], with a name without a module part read
+    /// as a full name, as Python imports it, not as a dotted suffix.
+    pub fn names_as_imported(&self, fqn: &str, qualname: &str) -> (bool, bool) {
+        (
+            self.names_def(fqn, qualname, true),
+            self.within(fqn, qualname, true, true),
+        )
+    }
+
+    /// [`Self::names_within`], or with `own_code` false [`Self::holds`], with a name without a
+    /// module part read as a full name when `whole` is set.
+    fn within(&self, fqn: &str, qualname: &str, own_code: bool, whole: bool) -> bool {
         def_spellings(fqn, qualname).any(|(fqn, qualname)| match &self.module {
-            None => with_prefixes(&fqn).any(|n| self.name.matches_suffix(n)),
+            None => {
+                let module = module_of(&fqn, &qualname);
+                let floor = (module.filter(|_| own_code)).map_or(0, str::len);
+                let named = |n: &str| match module {
+                    Some(m) if !whole => self.names_scope(m, n),
+                    Some(_) => self.name.is_match(n),
+                    None => self.names_name(n, whole),
+                };
+                with_prefixes(&fqn).filter(|n| n.len() >= floor).any(named)
+            }
             Some(module) => {
                 module_of(&fqn, &qualname).is_some_and(|m| module.is_match(m))
                     && with_prefixes(&qualname).any(|q| self.name.is_match(q))
             }
         })
     }
-}
-
-/// The names a pattern of one literal name ([`DottedPattern::literal_name`]) names the project
-/// definition `qualname` of `fqn` by ([`DottedPattern::matches_def`]): each spelling of its fqn
-/// and each of its dotted suffixes.
-pub(crate) fn suffix_names(fqn: &str, qualname: &str) -> Vec<String> {
-    let mut out = Vec::new();
-    for (fqn, _) in def_spellings(fqn, qualname) {
-        out.extend(fqn.match_indices('.').map(|(i, _)| fqn[i + 1..].to_owned()));
-        out.push(fqn.into_owned());
-    }
-    out
 }
 
 /// `(fqn, qualname)` of a project definition or attribute, then the same path with its class
@@ -3160,6 +3121,20 @@ pub(crate) fn split_last_dot(text: &str) -> Option<(&str, &str)> {
 /// `decide` of `pkg:decide`).
 pub(crate) fn last_name(text: &str) -> &str {
     text.rsplit(['.', ':']).next().unwrap_or(text)
+}
+
+/// The help of a contract report: the contract's `message`, then heki's own `help`. After a
+/// message ending a sentence the help starts one of its own, after another message it follows
+/// a semicolon.
+pub(crate) fn message_then_help(message: Option<&str>, help: Option<String>) -> Option<String> {
+    match (message, help) {
+        (Some(message), Some(help)) if message.ends_with(['.', '!', '?']) => {
+            let (first, rest) = help.split_at(help.chars().next().map_or(0, char::len_utf8));
+            Some(format!("{message} {}{rest}", first.to_uppercase()))
+        }
+        (Some(message), Some(help)) => Some(format!("{message}; {help}")),
+        (message, help) => message.map(str::to_owned).or(help),
+    }
 }
 
 #[cfg(test)]
@@ -3256,20 +3231,27 @@ mod registry_tests {
             ("pkg:_*", "pkg", "Store._add", false, false),
             ("pkg:Store.*", "pkg", "Store.add", true, true),
             ("pkg.sub:Store.*", "pkg.sub", "Store.add", true, true),
-            ("pkg.sub:Store.*", "pkg.sub", "Store", false, false),
+            ("pkg.sub:Store.*", "pkg.sub", "Store", true, true),
             ("pkg.sub:Store", "pkg.sub", "Store.add", false, true),
             ("pkg.sub:Store", "pkg", "sub.Store", false, false),
             ("pkg.*:run", "pkg.jobs.nightly", "run", true, true),
-            ("pkg.*:run", "pkg", "run", false, false),
+            ("pkg.*:run", "pkg", "run", true, true),
             ("pkg.*:run", "pkg.jobs", "Job.run", false, false),
             ("decide", "pkg", "decide", true, true),
-            ("pkg", "pkg.sub", "f", false, true),
+            // A bare module names its own code, not that of its submodules, which it holds.
+            ("pkg", "pkg.sub", "f", false, false),
+            ("pkg", "pkg", "f", false, true),
         ] {
             let p = DottedPattern::new(pattern, "test").unwrap();
             let fqn = format!("{module}.{qualname}");
             assert_eq!(p.matches_def(&fqn, qualname), def, "{pattern} {fqn}");
             assert_eq!(p.names_within(&fqn, qualname), within, "{pattern} {fqn}");
         }
+        assert!(
+            DottedPattern::new("pkg", "test")
+                .unwrap()
+                .holds("pkg.sub.f", "f")
+        );
         // An external symbol, and a name known only as a whole, have no module.
         let p = DottedPattern::new("os.path:join", "test").unwrap();
         assert!(!p.matches_def("os.path.join", "os.path.join"));

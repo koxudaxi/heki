@@ -21,8 +21,7 @@ select = ["MUT201", "MUT203"]
 [[tool.heki.write-owners]]
 name = "store"
 targets = ["Model.fields", "Model.name", "Node.kwargs", "Node.children_types"]
-allowed-writers = ["pkg.store.*"]
-exempt-methods = ["__deepcopy__"]
+allowed-writers = ["pkg.store.*", { methods = "__deepcopy__" }]
 # The shapes type the objects a function creates too; whether such a write constructs its
 # object is `fresh-objects`' concern.
 fresh-objects = "report"
@@ -923,8 +922,8 @@ select = ["MUT204", "MUT207"]
 
 [[tool.heki.call-owners]]
 name = "imports"
-targets = ["pkg.imports:Imports.append"]
-allowed-callers = ["pkg.imports:*"]
+targets = ["pkg.imports.Imports.append"]
+allowed-callers = ["pkg.imports"]
 unresolved = "report"
 "#,
     )
@@ -1370,13 +1369,13 @@ select = ["MUT203", "MUT204", "MUT206", "MUT207"]
 [[tool.heki.read-owners]]
 name = "given"
 targets = ["pkg.model.Model._given"]
-forbidden-readers = ["pkg.cells:*"]
+forbidden-readers = ["pkg.cells"]
 unresolved = "report"
 
 [[tool.heki.call-owners]]
 name = "private"
 targets = ["pkg.model.Model._*", "pkg.model.Schema._*"]
-forbidden-callers = ["pkg.cells:*", "pkg.classes:*"]
+forbidden-callers = ["pkg.cells", "pkg.classes"]
 unresolved = "report"
 "#;
 
@@ -1783,25 +1782,24 @@ name = "t"
 select = ["MUT203", "MUT204", "EFF201"]
 
 [[tool.heki.call-owners]]
-name = "dict-builder"
-targets = ["pkg.types.DataType(is_dict=True)"]
-forbidden-callers = ["pkg.uses:*"]
+name = "data-types"
+targets = ["pkg.types.DataType"]
+forbidden-callers = ["pkg.uses"]
 
 [[tool.heki.call-owners]]
 name = "private"
 targets = ["pkg.types.DataType._*", "pkg.types.Handler.__call__"]
-forbidden-callers = ["pkg.uses:*"]
+forbidden-callers = ["pkg.uses"]
 
 [[tool.heki.read-owners]]
 name = "members"
 targets = ["pkg.types.DataType.HOLDS_MEMBERS"]
-forbidden-readers = ["pkg.uses:*"]
+forbidden-readers = ["pkg.uses"]
 
 [[tool.heki.effect-boundaries]]
 name = "pure"
 scopes = ["pkg.uses.class_attribute", "pkg.uses.named_class"]
-forbid = ["reads-targets"]
-read-targets = ["pkg.types.DataType.HOLDS_MEMBERS"]
+forbid-reads = ["pkg.types.DataType.HOLDS_MEMBERS"]
 "#;
 
 const CLASS_OBJECT_TYPES: &str = r#"from __future__ import annotations
@@ -2058,7 +2056,7 @@ class Builder(DataType):
 /// the class object of `C` or a subclass, as `cls` is: calling it constructs `C`, a class method
 /// called on it runs `C`'s, and reading an attribute through it reads `C`'s class attribute, as a
 /// read through any class object does (for `read-owners` and an effect boundary's
-/// `read-targets`). A call of a property's value (`self.data_type(...)`) calls what the
+/// `forbid-reads`). A call of a property's value (`self.data_type(...)`) calls what the
 /// property's annotation says it returns. A class object of a protocol, of `Any`, or of either of
 /// two classes is of no known class.
 #[test]
@@ -2070,6 +2068,7 @@ fn class_object_annotations_construct_call_and_read_their_class() {
         .write("pkg/uses.py", CLASS_OBJECT_USES);
     let expected = pairs(&[
         ("Parser.property_call", "MUT204"),
+        ("Parser.property_other_arguments", "MUT204"),
         ("Parser.optional_property", "MUT204"),
         ("Parser.property_alias", "MUT204"),
         ("Parser.property_instance", "MUT204"),
@@ -2078,6 +2077,7 @@ fn class_object_annotations_construct_call_and_read_their_class() {
         ("parameter", "MUT204"),
         ("typing_type", "MUT204"),
         ("typing_module", "MUT204"),
+        ("other_arguments", "MUT204"),
         ("optional", "MUT204"),
         ("pep604", "MUT204"),
         ("string", "MUT204"),

@@ -898,7 +898,7 @@ fn standard_library_and_catalog_names_are_never_read_from_the_environment() {
 }
 
 /// A boundary that reports each call in `app` heki cannot resolve.
-const REPORTS_UNRESOLVED: &str = "[[tool.heki.effect-boundaries]]\nname = \"resolved\"\nscopes = [\"app.*\"]\nforbid = [\"writes-targets\"]\nwrite-targets = [\"Field.required\"]\nunresolved = \"report\"\n";
+const REPORTS_UNRESOLVED: &str = "[[tool.heki.effect-boundaries]]\nname = \"resolved\"\nscopes = [\"app.*\"]\nforbid-writes = [\"Field.required\"]\nunresolved = \"report\"\n";
 
 /// The lines of `app.py` with a call the boundary reports heki cannot resolve.
 fn unresolved(p: &Project) -> Vec<u64> {

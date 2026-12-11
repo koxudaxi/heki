@@ -55,13 +55,13 @@ select = ["MUT203", "MUT204", "MUT206", "MUT207"]
 [[tool.heki.call-owners]]
 name = "outside-private-call"
 targets = ["sys._getframe", "*._*"]
-forbidden-callers = ["pkg.parser._pipeline:*"]
+forbidden-callers = ["pkg.parser._pipeline"]
 attribution = "lexical"
 
 [[tool.heki.read-owners]]
 name = "outside-private-read"
 targets = ["sys._getframe", "*._*"]
-forbidden-readers = ["pkg.parser._pipeline:*"]
+forbidden-readers = ["pkg.parser._pipeline"]
 attribution = "lexical"
 "#,
     )
@@ -260,13 +260,13 @@ fn a_misplaced_external_holder_is_a_configuration_error() {
     }
 }
 
-/// An effect boundary's `call-targets` take `<external>._*` too; its report names the entry.
+/// An effect boundary's `forbid-calls` takes `<external>._*` too, and its report names the entry.
 #[test]
 fn a_boundary_forbids_calling_external_private_members() {
     let p = external_project("external_boundary", "[\"pkg.compat.Unused.x\"]");
     p.write(
         "pyproject.toml",
-        "[project]\nname = \"t\"\n\n[tool.heki.lint]\nselect = [\"EFF201\"]\n\n[[tool.heki.effect-boundaries]]\nname = \"no-private\"\nscopes = [\"pkg.parser.use.private_call\", \"pkg.parser.use.public\"]\nforbid = [\"calls\"]\ncall-targets = [\"<external>._*\"]\n",
+        "[project]\nname = \"t\"\n\n[tool.heki.lint]\nselect = [\"EFF201\"]\n\n[[tool.heki.effect-boundaries]]\nname = \"no-private\"\nscopes = [\"pkg.parser.use.private_call\", \"pkg.parser.use.public\"]\nforbid-calls = [\"<external>._*\"]\n",
     );
     let (diags, _) = found(&p);
     assert_eq!(

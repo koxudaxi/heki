@@ -408,8 +408,7 @@ class Guarded(Model):
 
 #[test]
 fn mut201_owners_helpers_and_initializers() {
-    let mut config = owners(&["Model.fields"], &["Store.*"]);
-    config.write_owners[0].forbid_cached_property_on = vec!["Model".into()];
+    let config = owners(&["Model.fields"], &["Store.*"]);
     let diags = check(MUT201_SRC, &config);
     let by_fn: BTreeSet<(String, u32)> = diags
         .iter()
@@ -424,7 +423,6 @@ fn mut201_owners_helpers_and_initializers() {
         ("bad_direct", 29),
         ("bad_sub", 32),
         ("calls_shared", 35),
-        ("Guarded.size", 44),
     ]
     .into_iter()
     .map(|(a, b)| (a.to_owned(), b))

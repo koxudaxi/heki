@@ -1070,7 +1070,7 @@ fn lsp_reloads_when_a_file_the_configuration_includes_changes() {
     lsp.open(&a, text);
     lsp.settle();
     assert_eq!(lsp.latest[&a], Vec::<Value>::new());
-    let contract = "[groups]\nwriters = [\"pkg.m:ok_write\"]\n\n[[write-owners]]\nname = \"w\"\ntargets = [\"pkg.m:Model.fields\"]\nallowed-writers = [\"@writers\"]\n";
+    let contract = "[groups]\nwriters = [\"pkg.m.ok_write\"]\n\n[[write-owners]]\nname = \"w\"\ntargets = [\"pkg.m.Model.fields\"]\nallowed-writers = [\"@writers\"]\n";
     p.write("contracts/w.toml", contract);
     let changed = json!({"changes": [{"uri": included, "type": 2}]});
     lsp.notify("workspace/didChangeWatchedFiles", changed.clone());
@@ -1237,12 +1237,12 @@ fn lsp_watches_the_included_files_wherever_they_are() {
     let changed = |uri: &str| json!({"changes": [{"uri": uri, "type": 2}]});
     p.write(
         "ws/team.rules",
-        "[groups]\nwriters = [\"pkg.m:ok_write\"]\n",
+        "[groups]\nwriters = [\"pkg.m.ok_write\"]\n",
     );
     lsp.notify("workspace/didChangeWatchedFiles", changed(&team));
     p.write(
         "policy/contracts.toml",
-        "[[write-owners]]\nname = \"w\"\ntargets = [\"pkg.m:Model.fields\"]\nallowed-writers = [\"@writers\"]\n",
+        "[[write-owners]]\nname = \"w\"\ntargets = [\"pkg.m.Model.fields\"]\nallowed-writers = [\"@writers\"]\n",
     );
     lsp.notify("workspace/didChangeWatchedFiles", changed(&policy));
     assert_eq!(
@@ -1251,7 +1251,7 @@ fn lsp_watches_the_included_files_wherever_they_are() {
     );
     p.write(
         "ws/team.rules",
-        "[groups]\nwriters = [\"pkg.m:ok_write\", \"pkg.m:bad_write\"]\n",
+        "[groups]\nwriters = [\"pkg.m.ok_write\", \"pkg.m.bad_write\"]\n",
     );
     lsp.notify("workspace/didChangeWatchedFiles", changed(&team));
     lsp.diagnostics(&a, <[Value]>::is_empty);
@@ -1482,7 +1482,7 @@ fn lsp_reloads_when_an_included_file_is_named_through_a_parent_component() {
     assert_eq!(lsp.latest[&a], Vec::<Value>::new());
     p.write(
         "contracts/w.toml",
-        "[[write-owners]]\nname = \"w\"\ntargets = [\"pkg.m:Model.fields\"]\nallowed-writers = [\"pkg.m:ok_write\"]\n",
+        "[[write-owners]]\nname = \"w\"\ntargets = [\"pkg.m.Model.fields\"]\nallowed-writers = [\"pkg.m.ok_write\"]\n",
     );
     lsp.notify(
         "workspace/didChangeWatchedFiles",

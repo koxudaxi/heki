@@ -1,7 +1,8 @@
 //! The examples of the pages, run through the binary. The example of `README.md` and
 //! `docs/index.md` reports what the image below it shows (`build_docs.py --check` compares the
-//! image with the run), the contract example of `docs/ownership.md` prints the output the page
-//! shows, and the excerpts of the sample project in `tests/sample_service/` in
+//! image with the run), their contract reports what they say on the example project of
+//! `docs/contracts/index.md`, the contract example of `docs/ownership.md` prints the output the
+//! page shows, and the excerpts of the sample project in `tests/sample_service/` in
 //! `docs/getting-started.md` are run on it. The runs on `docs/precision.md` and `docs/scope.md`
 //! print what the pages show.
 
@@ -25,7 +26,7 @@ fn between<'a>(doc: &'a str, start: &str, end: Option<&str>) -> &'a str {
 
 /// The example of the landing pages: from its heading to the sentence after its files.
 fn landing_example(doc: &str) -> &str {
-    between(doc, "\n## Example\n", Some("\nBoth files pass Ruff"))
+    between(doc, "\n### Example\n", Some("\nBoth files pass Ruff"))
 }
 
 /// The contract example of `docs/ownership.md`.
@@ -112,23 +113,74 @@ fn the_ownership_example_prints_what_the_page_shows() {
     // The contract sets `fail = true`, so its report fails the run.
     assert_eq!(code, 1, "{stdout}{stderr}");
     assert_excerpt(expected, &format!("{stdout}{stderr}"), command);
-    // The landing pages show the contract table of this example.
-    let table = fenced(example)
-        .into_iter()
-        .find(|(_, text)| text.starts_with("# heki.toml\n"))
-        .map(|(_, text)| text.split_once('\n').unwrap().1)
-        .expect("the heki.toml of the example");
+}
+
+/// The landing pages show the `call-owners` table of the example project of
+/// `docs/contracts/index.md` as a `heki.toml` table, and say that `heki check` reports `save` in
+/// `shop/web/views.py` with `MUT204` and fails.
+#[test]
+fn the_landing_contract_reports_what_the_pages_say() {
+    let contracts = repo_file("docs/contracts/index.md");
+    let project = between(
+        &contracts,
+        "\n## An example project\n",
+        Some("\n### `write-owners`\n"),
+    );
+    let [("python", sources)] = fenced(project)[..] else {
+        panic!("one Python block: {project}");
+    };
+    let section = between(&contracts, "\n### `call-owners`\n", Some("\n### "));
+    let [("toml", table)] = fenced(section)[..] else {
+        panic!("one TOML block: {section}");
+    };
+    let table = table.replace("[[tool.heki.", "[[");
     for page in ["README.md", "docs/index.md"] {
         let doc = repo_file(page);
-        // The section ends at the next heading of its level, or with the page.
-        let section = between(&doc, "\n## Walls from the code\n", None);
-        let section = section[1..].split("\n## ").next().unwrap();
+        // The section ends at the next heading of its level.
+        let walls = between(&doc, "\n## Walls from the code\n", Some("\n## "));
         assert_eq!(
-            fenced(section),
-            [("toml", table)],
-            "{page} shows the contract of docs/ownership.md"
+            fenced(walls),
+            [("toml", table.as_str())],
+            "{page} shows the call-owners table of docs/contracts/index.md"
+        );
+        assert!(
+            walls.contains("reports `MUT204` for the view `save` in `shop/web/views.py`"),
+            "{page}: {walls}"
         );
     }
+    let p = Project::new("readme_contract_example");
+    // Each file of the block starts with a comment naming its path.
+    for file in sources
+        .split("\n\n\n# ")
+        .map(|file| file.trim_start_matches("# "))
+    {
+        let (path, text) = file.split_once('\n').unwrap();
+        p.write(path, text);
+    }
+    for package in ["shop", "shop/core", "shop/web"] {
+        p.write(&format!("{package}/__init__.py"), "");
+    }
+    p.write("heki.toml", &table);
+    let (code, stdout, stderr) = p.heki(&["check"]);
+    // A report of a contract fails the run.
+    assert_eq!(code, 1, "{stdout}{stderr}");
+    let reports: Vec<&str> = stdout
+        .lines()
+        .filter(|line| line.starts_with("shop/"))
+        .collect();
+    let [report] = reports[..] else {
+        panic!("one report: {stdout}");
+    };
+    assert!(
+        report.starts_with("shop/web/views.py:")
+            && report.contains(": MUT204 (call-owner-violation) ")
+            && report.contains("`save` calls `sqlite3.Connection.commit`"),
+        "{stdout}"
+    );
+    assert!(
+        stdout.contains("= help: Commit only through UnitOfWork.commit()."),
+        "{stdout}"
+    );
 }
 
 /// The `--diff` example of the `collections.deque` rewrite in docs/fixes.md: its console block,

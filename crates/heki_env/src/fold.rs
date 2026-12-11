@@ -5,15 +5,13 @@
 //! `heki inspect`, `heki recommend`, the language server) sees the contracts, in their order, that
 //! the one file would give, and a baseline keys its reports as that file would.
 
-use crate::defaults::{SUFFIX, takes_default};
+use crate::defaults::SUFFIX;
 use crate::problem::{LineStarts, line_column, settings_root, tables_at};
 use crate::selector;
-use crate::{
-    ALLOWING_KEYS, ConfigError, ConfigLayout, Docs, HekiConfig, Problem, Reasons, Setting,
-};
+use crate::{ConfigError, ConfigLayout, Docs, HekiConfig, Problem, Setting};
 use schemars::JsonSchema;
 use serde::Serialize;
-use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::fmt;
 use std::path::{Component, Path, PathBuf};
 use thiserror::Error;
@@ -25,15 +23,16 @@ pub(crate) const INCLUDE: &str = "include";
 /// The table of the named groups.
 pub(crate) const GROUPS: &str = "groups";
 
+/// The tables typing the parameters of lambdas ([`crate::LambdaParameters`]), which an included
+/// file may hold too.
+const LAMBDA_PARAMETERS: &str = "lambda-parameters";
+
 /// The keys of a group written as a table ([`crate::GroupTable`]).
 const GROUP_ENTRIES: &str = "entries";
 const GROUP_REASON: &str = "reason";
 
-/// The key of a contract table that asks each entry of its allowing keys for a reason.
-const ALLOWANCE_REASONS: &str = "allowance-reasons";
-
 /// A place of the configuration: where a file writes a contract table or an entry of one (in a
-/// table, or in a group), or the place the table's `source` or `entry-sources` names instead.
+/// table, or in a group).
 #[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, serde::Deserialize, JsonSchema)]
 #[schemars(deny_unknown_fields)]
 pub struct EntryPlace {
@@ -68,8 +67,7 @@ impl fmt::Display for EntryPlace {
 }
 
 /// Where a contract table or an entry of one is defined ([`EntryPlace`]), with the file as the
-/// configuration was read (a path `source` or `entry-sources` names joined to the project root)
-/// and the byte column (1 for a named place), as reports point at it.
+/// configuration was read and the byte column, as reports point at it.
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub struct DefinedAt {
     pub path: PathBuf,
@@ -108,6 +106,9 @@ pub struct ConfigSources {
     /// By contract kind and position of the table among those of its kind: where it and its
     /// entries are defined.
     contracts: BTreeMap<(String, usize), ContractPlaces>,
+    /// Where each `lambda-parameters` table is defined, in configuration order: those of the
+    /// main file, then those of each included file.
+    lambda_tables: Vec<DefinedAt>,
 }
 
 impl ConfigSources {
@@ -125,6 +126,11 @@ impl ConfigSources {
             .get(&(kind.to_owned(), table, key.to_owned()))?
             .get(position)?
             .as_ref()
+    }
+
+    /// Where the `lambda-parameters` table at `table` (in configuration order) is defined.
+    pub fn lambda_table(&self, table: usize) -> Option<&DefinedAt> {
+        self.lambda_tables.get(table)
     }
 
     /// Where the contract at `table` (in configuration order) of the kind `kind` is defined.
@@ -184,22 +190,17 @@ pub enum FoldProblem {
     Rooted(String),
     #[error("`{0}` in an included file")]
     MainSetting(String),
-    #[error("`{key}` value `{value}` is not `path:line`")]
-    NamedPlace { key: &'static str, value: String },
-    #[error("`entry-sources` names `{0}`, which no list of the contract holds")]
-    UnknownEntrySource(String),
     #[error("the group `{0}` has an empty reason")]
     EmptyReason(String),
     #[error("`modules` names the group `{group}`, which holds a table")]
     TableInModules { group: String },
     #[error("`{key}` takes no selector tables, and the group `{group}` holds one")]
     TableNotTaken { key: String, group: String },
-    #[error("`{key}` entry `{entry}` of {contract} comes from no group with a reason")]
-    UnreasonedEntry {
-        key: &'static str,
+    #[error("`{key}` takes import pair tables, and the group `{group}` holds `{entry}`")]
+    PairNotTable {
+        key: String,
+        group: String,
         entry: String,
-        /// The contract, as a message names it (`write-owners `fields``).
-        contract: String,
     },
 }
 
@@ -248,17 +249,9 @@ impl FoldProblem {
             ),
             Self::MainSetting(key) => (
                 format!(
-                    "an included file holds contract tables, their `<kind>-defaults` tables, and `[groups]`: move `{key}` into the main configuration file"
+                    "an included file holds contract tables, their `<kind>-defaults` tables, `lambda-parameters` tables, and `[groups]`: move `{key}` into the main configuration file"
                 ),
                 Docs::Include,
-            ),
-            Self::NamedPlace { .. } => (
-                "write the file relative to the project root and the line from 1: `source = \"scripts/tables.py:120\"`".to_owned(),
-                Docs::DefinedAt,
-            ),
-            Self::UnknownEntrySource(_) => (
-                "name an entry as the contract's lists write it out, or remove it from `entry-sources`".to_owned(),
-                Docs::DefinedAt,
             ),
             Self::TableInModules { .. } => (
                 "`modules` takes module globs: name a group of module globs, or move the table into the list".to_owned(),
@@ -268,12 +261,11 @@ impl FoldProblem {
                 "only the keys that list classes take selector tables: use the group in one of them, or list patterns in it".to_owned(),
                 Docs::Groups,
             ),
+            Self::PairNotTable { entry, .. } => {
+                (selector::removed_arrow(entry), Docs::ImportBoundaries)
+            }
             Self::EmptyReason(_) => (
                 "say why the group's entries are listed, or remove `reason`".to_owned(),
-                Docs::AllowanceReasons,
-            ),
-            Self::UnreasonedEntry { .. } => (
-                "the contract has `allowance-reasons = \"required\"`: list the entry in a group with a reason (`name = { reason = \"...\", entries = [...] }`) and use `@name` here, or give a reason to the group it comes from".to_owned(),
                 Docs::AllowanceReasons,
             ),
         };
@@ -372,6 +364,16 @@ pub(crate) fn read_files(
     text: &str,
     root: &Path,
 ) -> Result<Vec<File>, ConfigError> {
+    read_files_checked(layout, path, text, |file| check_included(file, root))
+}
+
+/// [`read_files`], each included file checked by `check` once it is read.
+fn read_files_checked(
+    layout: ConfigLayout,
+    path: &Path,
+    text: &str,
+    check: impl Fn(&File) -> Result<(), ConfigError>,
+) -> Result<Vec<File>, ConfigError> {
     let main = File {
         path: path.to_path_buf(),
         text: text.to_owned(),
@@ -405,21 +407,109 @@ pub(crate) fn read_files(
             text,
             layout: ConfigLayout::TopLevel,
         };
-        check_included(&file, root)?;
+        check(&file)?;
         included.push(file);
     }
     Ok(std::iter::once(main).chain(included).collect())
 }
 
-/// Whether `key` is one an included file may hold: a contract kind, its defaults table, or
-/// `groups`.
-fn included_file_key(key: &str) -> bool {
-    let kind = key.strip_suffix(SUFFIX).unwrap_or(key);
-    key == GROUPS || HekiConfig::CONTRACT_KEYS.contains(&kind)
+/// `error` with the `lambda-parameters` tables to write when it reports the removed
+/// `lambda-parameters` or `self-type` key of an effect boundary or its defaults table: they type
+/// what the effect boundaries' classes typed, so they are read from the configuration folded
+/// as it was written, the key kept ([`removed_lambda_tables`]).
+pub(crate) fn with_lambda_tables(
+    mut error: ConfigError,
+    layout: ConfigLayout,
+    path: &Path,
+    text: &str,
+    root: &Path,
+) -> ConfigError {
+    if let ConfigError::UnknownKey {
+        layout: at,
+        table,
+        key,
+        instead,
+        ..
+    } = &mut error
+        && crate::schema::removes_lambda_key(table, key)
+    {
+        let header = crate::problem::table_name(*at, LAMBDA_PARAMETERS);
+        let tables = removed_lambda_tables(layout, path, text, root, key).unwrap_or_default();
+        let mut lines: Vec<String> = (tables.iter())
+            .map(|(passed_to, parameter, classes)| {
+                let classes: Vec<String> = classes.iter().map(|c| format!("{c:?}")).collect();
+                format!(
+                    "`{header}` with `passed-to = {passed_to:?}`, `parameter = {parameter:?}`, and `classes = [{}]`",
+                    classes.join(", ")
+                )
+            })
+            .collect();
+        if lines.is_empty() {
+            lines.push(format!(
+                "`{header}` with `passed-to` and `parameter` naming the callable and the parameter the lambdas are passed to, and `classes` the classes of their parameters"
+            ));
+        }
+        *instead = lines.into_boxed_slice();
+    }
+    error
 }
 
-/// An included file holds contract tables, their defaults tables, and groups, each of which
-/// reads as in the main file; every other setting belongs to the main file.
+/// The `(passed-to, parameter, classes)` of the `lambda-parameters` tables that type what the
+/// removed `key` of the effect boundaries typed, in the configuration folded with the key: each
+/// boundary's classes (its own, else its file's defaults table's, else the main file's), for
+/// each passed-to table of its `scopes`, the first for each callable and parameter, as the
+/// first boundary typing a lambda won. None when the files do not fold.
+fn removed_lambda_tables(
+    layout: ConfigLayout,
+    path: &Path,
+    text: &str,
+    root: &Path,
+    key: &str,
+) -> Option<Vec<(String, String, Vec<String>)>> {
+    let files = read_files_checked(layout, path, text, |_| Ok(())).ok()?;
+    if (files.iter()).any(|f| toml::from_str::<toml::Table>(&f.text).is_err()) {
+        return None;
+    }
+    let settings: Vec<Settings> = (files.iter().enumerate())
+        .map(|(i, f)| settings_of(i, f))
+        .collect();
+    let shown: Vec<String> = files.iter().map(|f| shown_path(&f.path, root)).collect();
+    let groups = Groups::new(&files, &shown, &settings).ok()?;
+    let merged = merge(&files, &settings, &groups).ok()?;
+    let kind = (HekiConfig::CONTRACT_KEYS.iter()).position(|k| *k == "effect-boundaries")?;
+    let mut tables: Vec<(String, String, Vec<String>)> = Vec::new();
+    for boundary in &merged.tables[kind] {
+        let classes: Vec<String> = match boundary.get(key) {
+            Some(Field::List(entries)) => entries.iter().map(|e| e.text.clone()).collect(),
+            Some(Field::Value(value)) => value.as_str().map(str::to_owned).into_iter().collect(),
+            None => Vec::new(),
+        };
+        let Some(Field::List(scopes)) = boundary.get("scopes").filter(|_| !classes.is_empty())
+        else {
+            continue;
+        };
+        for scope in scopes.iter().filter_map(|e| e.table.as_ref()) {
+            let value = |key: &str| scope.get(key).and_then(toml::Value::as_str);
+            if let (Some(passed_to), Some(parameter)) = (value("passed-to"), value("parameter"))
+                && !(tables.iter()).any(|(t, p, _)| t == passed_to && p == parameter)
+            {
+                tables.push((passed_to.to_owned(), parameter.to_owned(), classes.clone()));
+            }
+        }
+    }
+    Some(tables)
+}
+
+/// Whether `key` is one an included file may hold: a contract kind, its defaults table,
+/// `lambda-parameters`, or `groups`.
+fn included_file_key(key: &str) -> bool {
+    let kind = key.strip_suffix(SUFFIX).unwrap_or(key);
+    key == GROUPS || key == LAMBDA_PARAMETERS || HekiConfig::CONTRACT_KEYS.contains(&kind)
+}
+
+/// An included file holds contract tables, their defaults tables, `lambda-parameters` tables,
+/// and groups, each of which reads as in the main file. Every other setting belongs to the main
+/// file.
 fn check_included(file: &File, root: &Path) -> Result<(), ConfigError> {
     if let Ok(doc) = toml_edit::Document::parse(file.text.as_str()) {
         let setting = (doc.as_table().iter())
@@ -508,49 +598,12 @@ struct Group {
 /// A string value and the byte offset where its file writes it.
 type Placed = (String, Option<usize>);
 
-/// Where a contract table is written, and the places it names for itself and its entries.
+/// Where a contract table is written.
 #[derive(Debug, Clone, Default)]
 struct Origin {
     file: usize,
     /// Where the table starts.
     offset: Option<usize>,
-    /// `source`, and the offset of its value.
-    source: Option<(String, Option<usize>)>,
-    /// `entry-sources`: each entry, the place it names, and the offset of the entry.
-    entry_sources: Vec<(String, String, Option<usize>)>,
-}
-
-/// The key of a contract table naming where the contract is defined.
-const SOURCE: &str = "source";
-
-/// The key of a contract table naming where its entries are defined.
-const ENTRY_SOURCES: &str = "entry-sources";
-
-/// The key of an effect boundary naming what it judges.
-const SCOPES: &str = "scopes";
-
-impl Origin {
-    fn of(file: usize, (table, offset): (&dyn TableLike, Option<usize>)) -> Self {
-        let source = table.get(SOURCE).and_then(|item| {
-            let value = item.as_value()?;
-            Some((value.as_str()?.to_owned(), value.span().map(|s| s.start)))
-        });
-        let named = table
-            .get(ENTRY_SOURCES)
-            .and_then(toml_edit::Item::as_table_like);
-        let entry_sources = (named.into_iter().flat_map(|t| t.iter()))
-            .filter_map(|(entry, item)| {
-                let at = named?.get_key_value(entry)?.0.span().map(|s| s.start);
-                Some((entry.to_owned(), item.as_str()?.to_owned(), at))
-            })
-            .collect();
-        Self {
-            file,
-            offset,
-            source,
-            entry_sources,
-        }
-    }
 }
 
 /// The contract tables, defaults tables, and groups of one file.
@@ -561,6 +614,8 @@ struct Settings {
     origins: Vec<Vec<Origin>>,
     defaults: Vec<Option<Table>>,
     groups: Vec<Group>,
+    /// Where each `lambda-parameters` table of the file starts, in its order.
+    lambda_tables: Vec<Option<usize>>,
 }
 
 impl Settings {
@@ -586,10 +641,10 @@ fn settings_mut(layout: ConfigLayout, table: &mut toml::Table) -> Option<&mut to
 }
 
 /// The entries of `item`, of the file at `file`, with their places, when it is an array of
-/// strings and selector tables; `value` is the same array as `toml` reads it.
+/// strings and selector tables; `value` is the same array as `toml` reads it. An array of tables
+/// (`[[effect-boundaries.scopes]]`) is the same list as the inline array of them.
 fn entries(file: usize, item: &toml_edit::Item, value: &toml::Value) -> Option<Vec<Entry>> {
     let read = value.as_array()?;
-    // An array written inline, or as `[[...]]` tables: each element with where it starts.
     let written: Vec<Option<usize>> = match item.as_array_of_tables() {
         Some(tables) => tables.iter().map(|t| t.span().map(|s| s.start)).collect(),
         None => (item.as_array()?.iter())
@@ -643,8 +698,7 @@ fn table_of(file: usize, value: &toml::Table, edit: Option<&dyn TableLike>) -> T
     value
         .iter()
         .map(|(key, v)| {
-            // A list of tables in a key that takes no selector table (`exempt-decorators`) is a
-            // value of its own.
+            // A list of tables in a key that takes no selector table is a value of its own.
             let listed = edit
                 .and_then(|t| entries(file, t.get(key)?, v))
                 .filter(|listed| {
@@ -679,7 +733,10 @@ fn settings_of(index: usize, file: &File) -> Settings {
                     let table = table_of(index, t, edit.map(|(e, _)| e));
                     (
                         table,
-                        edit.map(|e| Origin::of(index, e)).unwrap_or_default(),
+                        Origin {
+                            file: index,
+                            offset: edit.and_then(|(_, offset)| offset),
+                        },
                     )
                 })
                 .unzip()
@@ -722,11 +779,17 @@ fn settings_of(index: usize, file: &File) -> Settings {
         reason,
     })
     .collect();
+    let lambda_tables = (edit.and_then(|e| e.get(LAMBDA_PARAMETERS)).map(tables_at))
+        .unwrap_or_default()
+        .into_iter()
+        .map(|(_, offset)| offset)
+        .collect();
     Settings {
         tables,
         origins,
         defaults,
         groups,
+        lambda_tables,
     }
 }
 
@@ -994,7 +1057,6 @@ pub(crate) fn fold(files: &[File], root: &Path) -> Result<Folded, ConfigError> {
         main_defaults,
         used,
     } = merge(files, &settings, &groups)?;
-    check_reasons(files, &merged)?;
     let kinds = HekiConfig::CONTRACT_KEYS;
     let mut sources = ConfigSources {
         included: files[1..].iter().map(|f| f.path.clone()).collect(),
@@ -1010,30 +1072,27 @@ pub(crate) fn fold(files: &[File], root: &Path) -> Result<Folded, ConfigError> {
             .collect(),
         places: BTreeMap::new(),
         contracts: BTreeMap::new(),
+        lambda_tables: Vec::new(),
     };
     let defined = Defined {
         files,
         starts: files.iter().map(|f| LineStarts::of(&f.text)).collect(),
         shown: &shown,
-        root,
     };
+    // In the order the folded text writes the tables ([`written_out`]).
+    sources.lambda_tables = (settings.iter().enumerate())
+        .flat_map(|(file, s)| s.lambda_tables.iter().map(move |&at| (file, at)))
+        .map(|(file, at)| defined.written(file, at))
+        .collect();
     for (k, tables) in merged.iter().enumerate() {
         for (i, (table, origin)) in tables.iter().zip(&origins[k]).enumerate() {
-            let places = defined.contract(table, origin)?;
+            let places = defined.contract(table, origin);
             sources.contracts.insert((kinds[k].to_owned(), i), places);
             for (key, field) in table {
                 let Field::List(entries) = field else {
                     continue;
                 };
-                if let Some(entry) = entries.iter().find(|e| e.table.is_some())
-                    && !selector::takes_tables_in(kinds[k], key)
-                {
-                    let problem = FoldProblem::TableNotTaken {
-                        key: key.clone(),
-                        group: entry.group.clone().unwrap_or_default(),
-                    };
-                    return Err(files[entry.file].error(entry.offset, problem));
-                }
+                taken(files, kinds[k], key, entries)?;
                 let places: Vec<Option<EntryPlace>> = entries
                     .iter()
                     .map(|e| (e.file != 0 || e.group.is_some()).then(|| defined.entry(e).place))
@@ -1050,49 +1109,32 @@ pub(crate) fn fold(files: &[File], root: &Path) -> Result<Folded, ConfigError> {
         || settings.iter().any(|s| {
             !s.groups.is_empty() || s.defaults.iter().any(Option::is_some) || s.writes_out()
         });
-    let text = folds.then(|| written_out(&files[0], &merged, &main_defaults));
+    let text = folds.then(|| written_out(files, &merged, &main_defaults));
     Ok(Folded { text, sources })
 }
 
-/// Under `allowance-reasons = "required"` (a table's own, or its defaults table's), every entry
-/// of the allowing keys of the table has a reason: the first that has none is the error, at the
-/// table, defaults table, or group that writes it.
-fn check_reasons(files: &[File], merged: &[Vec<Table>]) -> Result<(), ConfigError> {
-    for (kind, tables) in HekiConfig::CONTRACT_KEYS.iter().zip(merged) {
-        for (i, table) in tables.iter().enumerate() {
-            let required = match table.get(ALLOWANCE_REASONS) {
-                Some(Field::Value(value)) => {
-                    value.clone().try_into().ok() == Some(Reasons::Required)
-                }
-                _ => false,
-            };
-            if !required {
-                continue;
-            }
-            let unreasoned = ALLOWING_KEYS.iter().find_map(|key| {
-                let Some(Field::List(entries)) = table.get(*key) else {
-                    return None;
-                };
-                Some((*key, entries.iter().find(|e| e.reason.is_none())?))
-            });
-            let Some((key, entry)) = unreasoned else {
-                continue;
-            };
-            let name = match table.get("name") {
-                Some(Field::Value(toml::Value::String(name))) => name.as_str(),
-                _ => "",
-            };
-            let contract = match crate::contract_label(kind, i, name) {
-                label if name.is_empty() => label,
-                label => format!("{kind} {label}"),
-            };
-            let problem = FoldProblem::UnreasonedEntry {
-                key,
-                entry: entry.text.clone(),
-                contract,
-            };
-            return Err(files[entry.file].error(entry.offset, problem));
-        }
+/// Whether the key `key` of a `kind` table (or its defaults table) takes the written-out
+/// `entries`, said at the group's entry, as the folded text has no place: a selector table
+/// where the key takes none, or a string where it takes import pair tables only.
+fn taken(files: &[File], kind: &str, key: &str, entries: &[Entry]) -> Result<(), ConfigError> {
+    if let Some(entry) = entries.iter().find(|e| e.table.is_some())
+        && !selector::takes_tables_in(kind, key)
+    {
+        let problem = FoldProblem::TableNotTaken {
+            key: key.to_owned(),
+            group: entry.group.clone().unwrap_or_default(),
+        };
+        return Err(files[entry.file].error(entry.offset, problem));
+    }
+    if let Some(entry) = entries.iter().find(|e| e.table.is_none())
+        && selector::takes_pairs(kind, key)
+    {
+        let problem = FoldProblem::PairNotTable {
+            key: key.to_owned(),
+            group: entry.group.clone().unwrap_or_default(),
+            entry: entry.text.clone(),
+        };
+        return Err(files[entry.file].error(entry.offset, problem));
     }
     Ok(())
 }
@@ -1116,11 +1158,14 @@ fn merge(files: &[File], settings: &[Settings], groups: &Groups) -> Result<Merge
     // it uses, which a table that takes the key uses.
     let mut defaults: Vec<Vec<Option<Defaults>>> = Vec::new();
     for s in settings {
-        let of_file = (s.defaults.iter().map(|table| {
+        let of_file = (s.defaults.iter().zip(kinds).map(|(table, kind)| {
             let Some(table) = table else { return Ok(None) };
             let keys = table.iter().map(|(key, field)| {
                 let mut used = BTreeSet::new();
                 let field = groups.expand_field(files, field, &mut used)?;
+                if let Field::List(entries) = &field {
+                    taken(files, kind, key, entries)?;
+                }
                 Ok((key.clone(), (field, used)))
             });
             keys.collect::<Result<Defaults, ConfigError>>().map(Some)
@@ -1140,18 +1185,9 @@ fn merge(files: &[File], settings: &[Settings], groups: &Groups) -> Result<Merge
                 }
                 // A table's own key, else its file's default, else the main file's.
                 let defaults_of_table = [&defaults[f][k], &defaults[0][k]];
-                let scopes = (expanded.get(SCOPES).cloned()).or_else(|| {
-                    (defaults_of_table.into_iter().flatten())
-                        .find_map(|keys| Some(keys.get(SCOPES)?.0.clone()))
-                });
-                let scope_texts: Vec<String> = match scopes {
-                    Some(Field::List(entries)) => entries.into_iter().map(|e| e.text).collect(),
-                    _ => Vec::new(),
-                };
                 for keys in defaults_of_table.into_iter().flatten() {
                     for (key, (field, groups_of_key)) in keys {
-                        let takes = takes_default(key, scope_texts.iter().map(String::as_str));
-                        if takes && !expanded.contains_key(key) {
+                        if !expanded.contains_key(key) {
                             expanded.insert(key.clone(), field.clone());
                             used.extend(groups_of_key.iter().copied());
                         }
@@ -1171,41 +1207,17 @@ fn merge(files: &[File], settings: &[Settings], groups: &Groups) -> Result<Merge
 }
 
 /// What the places of a fold's contracts are read against: its files, as [`EntryPlace::file`]
-/// names them (`shown`), and the project root a named place is relative to.
+/// names them (`shown`).
 struct Defined<'f> {
     files: &'f [File],
     /// The line starts of each of `files`.
     starts: Vec<LineStarts>,
     shown: &'f [String],
-    root: &'f Path,
 }
 
 impl Defined<'_> {
     /// Where `table`, written as `origin` says, and the entries of its lists are defined.
-    fn contract(&self, table: &Table, origin: &Origin) -> Result<ContractPlaces, ConfigError> {
-        let file = &self.files[origin.file];
-        let table_at = match &origin.source {
-            Some((value, at)) => self
-                .named(SOURCE, value)
-                .map_err(|problem| file.error(*at, problem))?,
-            None => self.written(origin.file, origin.offset),
-        };
-        let mut named: HashMap<&str, DefinedAt> = HashMap::new();
-        let held: HashSet<&str> = (table.values())
-            .filter_map(|field| match field {
-                Field::List(entries) => Some(entries),
-                Field::Value(_) => None,
-            })
-            .flatten()
-            .map(|e| e.text.as_str())
-            .collect();
-        for (entry, value, at) in &origin.entry_sources {
-            if !held.contains(entry.as_str()) {
-                return Err(file.error(*at, FoldProblem::UnknownEntrySource(entry.clone())));
-            }
-            let place = (self.named(ENTRY_SOURCES, value)).map_err(|p| file.error(*at, p))?;
-            named.insert(entry.as_str(), place);
-        }
+    fn contract(&self, table: &Table, origin: &Origin) -> ContractPlaces {
         let entries = (table.iter())
             .filter_map(|(key, field)| match field {
                 Field::List(entries) => Some((key, entries)),
@@ -1213,25 +1225,15 @@ impl Defined<'_> {
             })
             .map(|(key, entries)| {
                 let places = (entries.iter())
-                    .map(|e| {
-                        let at = match named.get(e.text.as_str()) {
-                            Some(named) => {
-                                let mut at = named.clone();
-                                at.place.reason.clone_from(&e.reason);
-                                at
-                            }
-                            None => self.entry(e),
-                        };
-                        (e.text.clone(), at)
-                    })
+                    .map(|e| (e.text.clone(), self.entry(e)))
                     .collect();
                 (key.clone(), places)
             })
             .collect();
-        Ok(ContractPlaces {
-            table: table_at,
+        ContractPlaces {
+            table: self.written(origin.file, origin.offset),
             entries,
-        })
+        }
     }
 
     /// The place at `offset` of the file at `file`.
@@ -1257,29 +1259,6 @@ impl Defined<'_> {
         at.place.group.clone_from(&e.group);
         at.place.reason.clone_from(&e.reason);
         at
-    }
-
-    /// The place `value` of `key` names: `path:line`, the path relative to the project root.
-    fn named(&self, key: &'static str, value: &str) -> Result<DefinedAt, FoldProblem> {
-        let bad = || FoldProblem::NamedPlace {
-            key,
-            value: value.to_owned(),
-        };
-        let (file, line) = value.rsplit_once(':').ok_or_else(bad)?;
-        let line: u32 = line.parse().ok().filter(|l| *l > 0).ok_or_else(bad)?;
-        if file.is_empty() || rooted(file) {
-            return Err(bad());
-        }
-        Ok(DefinedAt {
-            path: self.root.join(file),
-            column: 1,
-            place: EntryPlace {
-                file: file.to_owned(),
-                line,
-                group: None,
-                reason: None,
-            },
-        })
     }
 }
 
@@ -1323,10 +1302,32 @@ pub(crate) fn group_origin(main: &Path, setting: &Setting) -> Option<(PathBuf, (
 /// defaults tables (`main_defaults`, by kind) written with their groups expanded, so a tool that
 /// adds a table later takes the same values the tables did. Its settings table is there: a group, a defaults table, or an `include`
 /// is in it, or in a file its `include` lists.
-fn written_out(main: &File, merged: &[Vec<Table>], main_defaults: &[Option<Defaults>]) -> String {
+fn written_out(
+    files: &[File],
+    merged: &[Vec<Table>],
+    main_defaults: &[Option<Defaults>],
+) -> String {
+    let main = &files[0];
     let mut doc: toml::Table = toml::from_str(&main.text).expect("a configuration that was read");
     let settings = settings_mut(main.layout, &mut doc).expect("a configuration with settings");
     settings.remove(GROUPS);
+    // The `lambda-parameters` tables of every file, in the order of the files.
+    let mut lambda_parameters = Vec::new();
+    if let Some(toml::Value::Array(own)) = settings.remove(LAMBDA_PARAMETERS) {
+        lambda_parameters.extend(own);
+    }
+    for file in &files[1..] {
+        let included: toml::Table = toml::from_str(&file.text).expect("a file that was read");
+        if let Some(toml::Value::Array(tables)) = included.get(LAMBDA_PARAMETERS) {
+            lambda_parameters.extend(tables.iter().cloned());
+        }
+    }
+    if !lambda_parameters.is_empty() {
+        settings.insert(
+            LAMBDA_PARAMETERS.to_owned(),
+            toml::Value::Array(lambda_parameters),
+        );
+    }
     for ((kind, tables), defaults) in HekiConfig::CONTRACT_KEYS
         .iter()
         .zip(merged)
@@ -1376,7 +1377,7 @@ fn value_of(table: &Table) -> toml::Table {
 
 /// `path` relative to `root` in POSIX form, as warnings name a file; as given when it is not
 /// below the root.
-pub(crate) fn shown_path(path: &Path, root: &Path) -> String {
+pub fn shown_path(path: &Path, root: &Path) -> String {
     let resolved = std::fs::canonicalize(path).unwrap_or_else(|_| path.to_path_buf());
     let root = std::fs::canonicalize(root).unwrap_or_else(|_| root.to_path_buf());
     let rel = resolved.strip_prefix(&root).unwrap_or(path);

@@ -96,10 +96,6 @@ pub struct ExternalAccess {
     /// The constant key of the entry an [`AccessKind::Write`] binds or deletes under `name`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub key: Option<String>,
-    /// For a call: what it passes for the parameters and positions the argument lists
-    /// of call targets name ([`crate::CallSite::arguments`]; boxed: few calls have any).
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub arguments: Option<Box<crate::ArgumentValues>>,
 }
 
 impl ExternalAccess {
@@ -111,13 +107,7 @@ impl ExternalAccess {
             span,
             imports_project_module: false,
             key: None,
-            arguments: None,
         }
-    }
-
-    /// What the call passes for the parameter or position `key` ([`Self::arguments`]).
-    pub fn argument(&self, key: &str) -> Option<&crate::ArgValue> {
-        self.arguments.as_deref()?.get(key)
     }
 
     /// The name as a report shows it: a module's name with a dot (`pkg.api.LIMIT`), an entry

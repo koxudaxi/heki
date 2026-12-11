@@ -178,7 +178,7 @@ $ heki recommend
 heki recommend (experimental) on .: 4 file(s), 11 function(s)
 
 1. Mark 1 group(s) of parameters the code never changes as read-only (`Sequence`, `Mapping`), so that a type checker keeps them so: heki recommend --focus types --diff | git apply (Read-only parameters)
-2. Keep a rule the code follows today: 2 other module(s) read app.models:Order.*, where an edit could write them. The contract "Order.* writers" (high confidence, in the keys at the end) makes heki check fail on such a write (Rules the code already follows)
+2. Keep a rule the code follows today: 2 other module(s) read app.models.Order.*, where an edit could write them. The contract "Order.* writers" (high confidence, in the keys at the end) makes heki check fail on such a write (Rules the code already follows)
 3. Tell heki what 1 library name(s) do, such as stripe.Charge.create: heki knows nothing of them and takes their 1 call(s) to do nothing. An [[tool.heki.ecosystem]] entry for a name whose effects you know fixes that (Code heki cannot see into)
 ...
 Read-only parameters
@@ -187,7 +187,7 @@ Read-only parameters
     app/report.py:8  total(prices)  list[float] -> Sequence[float]  public
 ...
 Rules the code already follows (contract candidates)
-  write-owners  app.models:Order.*  high
+  write-owners  app.models.Order.*  high
     written by 1 function(s), all in app.store (add_item), changed in place; read in 2 other module(s)
 ...
 Code heki cannot see into (no report either way)

@@ -27,7 +27,7 @@
 //! names from, the methods and parameters a private class's attributes are joined through, over a
 //! wide class graph, a long chain of bases, or hundreds of parameters, the classes thousands of
 //! `raise` statements construct, the marks the class bodies around many nested methods pass on
-//! to them, the receivers constructors inject, handed down a long chain of helpers, and the
+//! to them, the facts of thousands of class statements a module body runs, each class a scope, the receivers constructors inject, handed down a long chain of helpers, and the
 //! re-exports and bases the declaration reader follows through library stubs, the namespaces
 //! of a Python environment library types read, and the files a run restoring a kept analysis
 //! analyzes again.
@@ -1352,7 +1352,7 @@ fn cells_read_after_each_binding(bindings: usize, names: usize, declared: bool) 
 fn scopes_reading_a_cell_bound_many_times_read_its_joined_fact() {
     let config = "[project]\nname = \"t\"\n\n[tool.heki.lint]\nselect = [\"MUT203\"]\n\n\
                   [[tool.heki.read-owners]]\nname = \"given\"\ntargets = [\"m.Model._given\"]\n\
-                  forbidden-readers = [\"m:shape\"]\n";
+                  forbidden-readers = [\"m.shape\"]\n";
     for (names, declared) in [(1, false), (4, true)] {
         let found = check_linear(3_000, |bindings| {
             let p = Project::new(&format!("bounds_cells_{names}_{bindings}"));
@@ -1405,7 +1405,7 @@ fn walrus_stores_in_one_comprehension(names: usize) -> String {
 fn reads_of_cells_a_comprehension_stores_stay_within_its_budget() {
     let config = "[project]\nname = \"t\"\nrequires-python = \">=3.11\"\n\n\
                   [tool.heki.lint]\nselect = [\"MUT203\"]\n\n[[tool.heki.read-owners]]\n\
-                  name = \"given\"\ntargets = [\"m.Model._given\"]\nforbidden-readers = [\"m:*\"]\n";
+                  name = \"given\"\ntargets = [\"m.Model._given\"]\nforbidden-readers = [\"m\"]\n";
     let names = 256;
     let found = check_past_budgets(names, &["cell stores"], |names| {
         let p = Project::new(&format!("bounds_walrus_stores_{names}"));
@@ -1607,7 +1607,7 @@ fn walrus_stores_in_one_element(names: usize) -> String {
 fn the_cells_a_comprehension_stores_are_collected_in_one_pass() {
     let config = "[project]\nname = \"t\"\nrequires-python = \">=3.11\"\n\n\
                   [tool.heki.lint]\nselect = [\"MUT203\"]\n\n[[tool.heki.read-owners]]\n\
-                  name = \"given\"\ntargets = [\"m.Model._given\"]\nforbidden-readers = [\"m:*\"]\n";
+                  name = \"given\"\ntargets = [\"m.Model._given\"]\nforbidden-readers = [\"m\"]\n";
     let names = 400;
     let found = check_linear(names, |names| {
         let p = Project::new(&format!("bounds_walrus_one_pass_{names}"));
@@ -1659,7 +1659,7 @@ fn walrus_stores_of_one_cell_read_many_times(filters: usize, reads: usize) -> St
 fn many_reads_of_a_cell_many_stores_reach_take_one_joined_fact() {
     let config = "[project]\nname = \"t\"\nrequires-python = \">=3.11\"\n\n\
                   [tool.heki.lint]\nselect = [\"MUT203\"]\n\n[[tool.heki.read-owners]]\n\
-                  name = \"given\"\ntargets = [\"m.Model._given\"]\nforbidden-readers = [\"m:*\"]\n";
+                  name = \"given\"\ntargets = [\"m.Model._given\"]\nforbidden-readers = [\"m\"]\n";
     let n = 400;
     let found = check_linear(n, |n| {
         let p = Project::new(&format!("bounds_walrus_one_join_{n}"));
@@ -3990,106 +3990,6 @@ fn aliased_schema(bytes: usize, aliases: usize) -> String {
     lines.join("\n") + "\n"
 }
 
-/// A source table of thousands of rows naming members of hundreds of classes, read by 20
-/// contracts, each keeping the rows of one kind, with a write of each row's member: each
-/// contract reads the rows once, and the class family a row names is found once per name, so
-/// ten times the rows cost about ten times the check.
-#[test]
-fn a_source_of_thousands_of_rows_read_by_many_contracts_is_read_linearly() {
-    const CONTRACTS: usize = 20;
-    let project = |name: &str, rows: usize| {
-        let classes = rows / 10;
-        let model: String = (0..classes)
-            .map(|c| format!("class C{c}:\n    pass\n\n\n"))
-            .collect();
-        let mut facts = "FACTS = (\n".to_owned();
-        let mut pokes = "import m\n\n\n".to_owned();
-        for r in 0..rows {
-            let (c, kind) = (r % classes, r % CONTRACTS);
-            facts.push_str(&format!("    (\"m.C{c}\", \"_a{r}\", \"k{kind}\"),\n"));
-            pokes.push_str(&format!(
-                "def p{r}(o: m.C{c}) -> None:\n    o._a{r} = 1\n\n\n"
-            ));
-        }
-        facts.push_str(")\n");
-        let mut config = "[project]\nname = \"t\"\n".to_owned();
-        for k in 0..CONTRACTS {
-            config.push_str(&format!(
-                "\n[[tool.heki.write-owners]]\nname = \"c{k}\"\ntargets = [{{ source = \"facts\", where = {{ kind = [\"k{k}\"] }}, classes = {{ field = \"owner\" }}, attributes = {{ field = \"name\" }} }}]\nallowed-writers = [\"m:*\"]\n"
-            ));
-        }
-        config.push_str("\n[tool.heki.sources.facts]\ntable = \"facts.FACTS\"\nfields = [\"owner\", \"name\", \"kind\"]\n");
-        let p = Project::new(name);
-        p.write("pyproject.toml", &config)
-            .write("m.py", &model)
-            .write("facts.py", &facts)
-            .write("pokes.py", &pokes);
-        p
-    };
-    let timed = |name: &str, rows: usize| {
-        let p = project(name, rows);
-        let started = std::time::Instant::now();
-        let (_, stdout, _) = p.check(&["--select", "MUT201", "--output-format", "json"]);
-        let diags: Vec<Value> = serde_json::from_str(&stdout).unwrap();
-        (diags.len(), started.elapsed())
-    };
-    let (small_reports, small) = timed("bounds_source_rows_small", 400);
-    let (big_reports, big) = timed("bounds_source_rows_big", 4_000);
-    // Every row's write is one of exactly one contract's targets.
-    assert_eq!((small_reports, big_reports), (400, 4_000));
-    assert!(
-        big < small * 30 + std::time::Duration::from_secs(5),
-        "{small:?} {big:?}"
-    );
-}
-
-/// A function table whose source has a row per class of thousands, each naming the class and the
-/// method of it the table selects, then a row naming every class by a glob: a class is looked up
-/// among the names the rows give, and a row's name among the names of the classes holding the
-/// method, not every row tested against every class. The glob alone names one more class, and a
-/// row naming a class without the method is still left unmatched.
-#[test]
-fn rows_naming_thousands_of_classes_are_matched_by_name() {
-    let project = |classes: usize| {
-        let mut model = "class Unused:\n    pass\n\n\nclass Extra:\n    def rename(self) -> None:\n        self.k = 1\n".to_owned();
-        let mut table = "from pkg.model import Unused\n".to_owned();
-        let mut rows = "    (Unused, \"rename\"),\n".to_owned();
-        for c in 0..classes {
-            model.push_str(&format!(
-                "\n\nclass C{c}:\n    def __init__(self) -> None:\n        self.k = 0\n\n    def rename(self) -> None:\n        self.k = {c}\n"
-            ));
-            table.push_str(&format!("from pkg.model import C{c}\n"));
-            rows.push_str(&format!("    (C{c}, \"rename\"),\n"));
-        }
-        table.push_str(&format!(
-            "\n\nPAIRS = (\n{rows}    (\"pkg.model.*\", \"rename\"),\n)\n"
-        ));
-        let config = "[project]\nname = \"t\"\n\n[tool.heki.lint]\nselect = [\"MUT201\"]\nunmatched-contract-entries = \"warning\"\n\n[[tool.heki.write-owners]]\nname = \"k\"\ntargets = [\"pkg.model:*.k\"]\nallowed-writers = [{ source = \"pairs\", classes = { field = \"owner\" }, methods = { field = \"name\" } }]\n\n[tool.heki.sources.pairs]\ntable = \"pkg.archive.PAIRS\"\nfields = [\"owner\", \"name\"]\n";
-        let p = Project::new(&format!("bounds_rows_by_class_name_{classes}"));
-        p.write("pyproject.toml", config)
-            .write("pkg/__init__.py", "")
-            .write("pkg/model.py", &model)
-            .write("pkg/archive.py", &table)
-            .write(
-                "pkg/poke.py",
-                "from pkg.model import C0\n\n\ndef poke(c: C0) -> None:\n    c.k = 1\n",
-            );
-        p
-    };
-    // The one write outside the owners.
-    let found = check_linear(3_000, project);
-    let codes: Vec<&str> = (found.iter())
-        .map(|d| d["rule_code"].as_str().unwrap())
-        .collect();
-    assert_eq!(codes, ["MUT201"], "{found:#?}");
-    // The one row whose class has no such method.
-    let (_, _, said) = project(20).check(&["--output-format", "json"]);
-    assert!(
-        said.contains("rows naming `pkg.model.Unused.rename`"),
-        "{said}"
-    );
-}
-
 /// The module's string constants keep one copy of each text, however many names alias it: a
 /// 1 MiB schema with 1,000 aliases is no gigabyte of copies.
 #[test]
@@ -4635,7 +4535,7 @@ fn initializers_handing_self_down_a_helper_chain_reach_each_helper_at_most_twice
         let p = Project::new(&format!("bounds_initializing_helpers_{size}"));
         p.write(
             "pyproject.toml",
-            "[project]\nname = \"t\"\n\n[tool.heki.lint]\nselect = [\"EFF201\"]\n\n[[tool.heki.effect-boundaries]]\nname = \"build\"\nscopes = [\"m.build\"]\nwrite-universe = [\"Node.*\"]\n",
+            "[project]\nname = \"t\"\n\n[tool.heki.lint]\nselect = [\"EFF201\"]\n\n[[tool.heki.effect-boundaries]]\nname = \"build\"\nscopes = [\"m.build\"]\nforbid-writes = [\"Node.*\"]\n",
         )
         .write("m.py", &module(size));
         p
@@ -4645,6 +4545,48 @@ fn initializers_handing_self_down_a_helper_chain_reach_each_helper_at_most_twice
         .map(|d| (&d["qualname"], &d["target"]))
         .collect();
     assert_eq!(found, [(&json!("build"), &json!("build:Node.optional"))]);
+}
+
+/// A module of two thousand class statements, each class body reading the environment, calling an
+/// unknown function, and reading its own namespace (`vars()`, code heki does not model), under a
+/// boundary scoping the module: the module body's summary holds the facts of every class body,
+/// and each class is a scope searched from the module body. Each fact is given its class once,
+/// so the searches take the class's own facts, linear in the classes, never the module's.
+#[test]
+fn the_class_bodies_of_a_module_are_searched_from_their_own_facts() {
+    let module = |size: usize| {
+        let mut lines = vec!["import os".to_owned()];
+        for c in 0..size {
+            lines.extend([
+                String::new(),
+                String::new(),
+                format!("class C{c}:"),
+                "    MODE = os.getenv(\"MODE\")".to_owned(),
+                "    made = make()".to_owned(),
+                "    names = vars()".to_owned(),
+            ]);
+        }
+        lines.join("\n") + "\n"
+    };
+    let found = check_linear(2_000, |size| {
+        let p = Project::new(&format!("bounds_class_bodies_{size}"));
+        p.write(
+            "pyproject.toml",
+            "[project]\nname = \"t\"\n\n[tool.heki.lint]\nselect = [\"EFF201\"]\n\n[[tool.heki.effect-boundaries]]\nname = \"env\"\nscopes = [\"m\"]\nforbid = [\"reads-environment\"]\nunresolved = \"report\"\n",
+        )
+        .write("m.py", &module(size));
+        p
+    });
+    let classes = |target: &str| -> BTreeSet<&str> {
+        (found.iter())
+            .filter(|d| d["rule_code"] == "EFF201" && d["target"] == target)
+            .map(|d| d["qualname"].as_str().unwrap())
+            .collect()
+    };
+    let all: BTreeSet<String> = (0..2_000).map(|c| format!("C{c}")).collect();
+    let all: BTreeSet<&str> = all.iter().map(String::as_str).collect();
+    assert_eq!(classes("env:reads-environment"), all);
+    assert_eq!(classes("env:unresolved-calls"), all);
 }
 
 /// A boundary's scopes handing a new object down a chain of a thousand public helpers, the last
@@ -4709,7 +4651,7 @@ fn new_objects_handed_down_a_helper_chain_are_judged_in_one_walk() {
         let p = Project::new(&format!("bounds_handed_new_{size}"));
         p.write(
             "pyproject.toml",
-            "[project]\nname = \"t\"\n\n[tool.heki.lint]\nselect = [\"EFF201\"]\n\n[[tool.heki.effect-boundaries]]\nname = \"build\"\nscopes = [\"m.build\", \"m.mixed\"]\nwrite-universe = [\"Node.*\"]\n",
+            "[project]\nname = \"t\"\n\n[tool.heki.lint]\nselect = [\"EFF201\"]\n\n[[tool.heki.effect-boundaries]]\nname = \"build\"\nscopes = [\"m.build\", \"m.mixed\"]\nforbid-writes = [\"Node.*\"]\n",
         )
         .write("m.py", &module(size));
         p
@@ -4766,7 +4708,7 @@ fn objects_doubling_down_a_helper_chain_are_kept_as_one_write() {
     let p = Project::new("bounds_doubling_objects");
     p.write(
         "pyproject.toml",
-        "[project]\nname = \"t\"\n\n[tool.heki.lint]\nselect = [\"EFF201\"]\n\n[[tool.heki.effect-boundaries]]\nname = \"top\"\nscopes = [\"m.top\"]\nwrite-universe = [\"Node.*\"]\n",
+        "[project]\nname = \"t\"\n\n[tool.heki.lint]\nselect = [\"EFF201\"]\n\n[[tool.heki.effect-boundaries]]\nname = \"top\"\nscopes = [\"m.top\"]\nforbid-writes = [\"Node.*\"]\n",
     )
     .write("m.py", &(lines.join("\n") + "\n"));
     let found = check(&p);
@@ -5869,13 +5811,13 @@ fn many_calls(classes: usize, functions: usize, calls: usize) -> (String, String
 }
 
 /// The targets a call matches are looked up from the callee's names, once per call for all
-/// `call-owners` contracts: thousands of targets, in one contract or in as many contracts,
-/// dotted or sharing one module part (`pkg.m:X0._*`), cost no more per call than one. Trying
+/// `call-owners` contracts: thousands of targets of one module (`pkg.m.X0._*`), in one contract
+/// or in as many contracts, cost no more per call than one. Trying
 /// each target costs the calls times the targets, so both grow with the shape.
 #[test]
 fn call_targets_are_looked_up_not_tried_one_by_one() {
-    // `count` targets under the module part `module`, and `C0`'s methods: in one contract
-    // (`one`), or in as many.
+    // `count` targets in the module `module`, and `C0`'s methods: in one contract (`one`), or in
+    // as many.
     let contracts = |count: usize, module: &str, one: bool| {
         let targets: Vec<String> = (0..count)
             .map(|i| format!("\"{module}X{i}._*\""))
@@ -5895,9 +5837,10 @@ fn call_targets_are_looked_up_not_tried_one_by_one() {
             })
             .collect()
     };
-    for (form, module) in [("dotted", "pkg.m."), ("module", "pkg.m:")] {
+    let module = "pkg.m.";
+    {
         for one in [true, false] {
-            let name = format!("{form}_{}", if one { "one" } else { "many" });
+            let name = format!("dotted_{}", if one { "one" } else { "many" });
             // 2,000 targets and 100 functions of 100 calls at the full size.
             let diags = check_linear(2_000, |targets| {
                 let (model, usage) = many_calls(10, targets / 20, 100);
@@ -5921,35 +5864,14 @@ fn call_targets_are_looked_up_not_tried_one_by_one() {
     }
 }
 
-/// Call targets with an argument list naming `targets` distinct parameters, the first `defined`
-/// of whose functions exist, and `functions` functions each making `calls` calls of those
-/// functions passing the named constant, and as many calls of a function of `wide` parameters
-/// that no list names.
-fn argument_marks(
-    targets: usize,
-    defined: usize,
-    functions: usize,
-    calls: usize,
-    wide: usize,
-) -> Project {
-    let texts: Vec<String> = (0..targets)
-        .map(|i| format!("\"pkg.m.f{i}(p{i}=True)\""))
+/// A `call-owners` contract whose targets name `targets` functions of `pkg.m`, the first
+/// `defined` of which exist.
+fn function_targets(targets: usize, defined: usize) -> Project {
+    let texts: Vec<String> = (0..targets).map(|i| format!("\"pkg.m.f{i}\"")).collect();
+    let model: Vec<String> = (0..defined)
+        .map(|i| format!("def f{i}():\n    return {i}\n\n"))
         .collect();
-    let mut model: Vec<String> = (0..defined)
-        .map(|i| format!("def f{i}(p{i}=False, q=None):\n    return p{i}\n\n"))
-        .collect();
-    let params: String = (0..wide).map(|j| format!(", b{j}=None")).collect();
-    model.push(format!("def g(x{params}):\n    return x\n"));
-    let mut usage = vec!["from pkg import m\n\n".to_owned()];
-    for f in 0..functions {
-        usage.push(format!("def u{f}(x):\n"));
-        for k in 0..calls {
-            let i = (f * calls + k) % defined;
-            usage.push(format!("    m.f{i}(p{i}=True)\n    m.g(x)\n"));
-        }
-        usage.push("\n\n".to_owned());
-    }
-    let p = Project::new(&format!("bounds_argument_marks_{targets}"));
+    let p = Project::new(&format!("bounds_function_targets_{targets}"));
     p.write(
         "pyproject.toml",
         &format!(
@@ -5959,31 +5881,14 @@ fn argument_marks(
     )
     .write("pkg/__init__.py", "")
     .write("pkg/m.py", &model.join("\n"))
-    .write("pkg/use.py", &usage.concat());
+    .write("pkg/use.py", "def u0():\n    return 0\n");
     p
 }
 
-/// The parameters argument lists name are looked up from the names a call binds: twenty thousand
-/// lists, each naming a parameter of its own, add no work per list to twenty thousand calls, of
-/// their functions and of a function of many parameters none names. The lists and the calls
-/// grow with the shape.
-#[test]
-fn argument_lists_are_looked_up_from_the_bound_parameters() {
-    let diags = check_linear(20_000, |lists| {
-        argument_marks(lists, 1_000, lists / 200, 100, 50)
-    });
-    // Only the forbidden caller's hundred calls passing the constants are reported.
-    assert_eq!(diags.len(), 100, "{diags:#?}");
-    assert!(diags.iter().all(|d| d["qualname"] == "u0"));
-}
-
-/// A call through a protocol of eight implementations binds its arguments to the parameters of
-/// each to drop those it cannot take (`Extractor::callable_targets`), once besides the call's
-/// own binding of each: thousands of functions, each making four such calls that unpack a
-/// mapping display, take work linear in the calls. The four implementations needing another
-/// argument, which write the field the boundary forbids, run nowhere.
-#[test]
-fn the_candidates_a_call_cannot_take_are_dropped_in_the_work_of_its_arguments() {
+/// `model.py`: a protocol `Step` whose `run` takes `x`, `a`, `b` and `rest`, and eight
+/// implementations, four taking what it takes (`Fits*`) and four needing another argument, `y`
+/// (`Wide*`), which write `CURRENT.required`.
+fn steps_model(rest: &str) -> String {
     let mut model = vec![
         "from typing import Protocol".to_owned(),
         String::new(),
@@ -5997,23 +5902,45 @@ fn the_candidates_a_call_cannot_take_are_dropped_in_the_work_of_its_arguments() 
         String::new(),
         String::new(),
         "class Step(Protocol):".to_owned(),
-        "    def run(self, x, a=0, b=0) -> None: ...".to_owned(),
+        format!("    def run(self, x, a=0, b=0{rest}) -> None: ..."),
     ];
     for i in 0..4 {
         model.extend([
             String::new(),
             String::new(),
             format!("class Fits{i}:"),
-            "    def run(self, x, a=0, b=0) -> None:".to_owned(),
+            format!("    def run(self, x, a=0, b=0{rest}) -> None:"),
             "        pass".to_owned(),
             String::new(),
             String::new(),
             format!("class Wide{i}:"),
-            "    def run(self, x, y, a=0, b=0) -> None:".to_owned(),
+            format!("    def run(self, x, y, a=0, b=0{rest}) -> None:"),
             "        CURRENT.required = True".to_owned(),
         ]);
     }
-    let model = model.join("\n") + "\n";
+    model.join("\n") + "\n"
+}
+
+/// The project `name` of [`steps_model`] (with `rest`) and `calls.py` of `lines`, under a
+/// boundary forbidding the write of `Field.required` in `calls`.
+fn steps_project(name: &str, rest: &str, lines: &[String]) -> Project {
+    let p = Project::new(name);
+    p.write(
+        "pyproject.toml",
+        "[project]\nname = \"t\"\n\n[tool.heki.lint]\nselect = [\"EFF201\"]\n\n[[tool.heki.effect-boundaries]]\nname = \"no-required\"\nscopes = [\"calls\"]\nforbid-writes = [\"Field.required\"]\n",
+    )
+    .write("model.py", &steps_model(rest))
+    .write("calls.py", &(lines.join("\n") + "\n"));
+    p
+}
+
+/// A call through a protocol of eight implementations binds its arguments to the parameters of
+/// each to drop those it cannot take (`Extractor::callable_targets`), once besides the call's
+/// own binding of each: thousands of functions, each making four such calls that unpack a
+/// mapping display, take work linear in the calls. The four implementations needing another
+/// argument, which write the field the boundary forbids, run nowhere.
+#[test]
+fn the_candidates_a_call_cannot_take_are_dropped_in_the_work_of_its_arguments() {
     let found = check_linear(2_000, |functions| {
         let mut calls = vec!["from model import Step".to_owned()];
         for f in 0..functions {
@@ -6024,16 +5951,100 @@ fn the_candidates_a_call_cannot_take_are_dropped_in_the_work_of_its_arguments() 
             ]);
             calls.extend((0..4).map(|_| "    step.run(x, **{\"a\": 1, \"b\": 2})".to_owned()));
         }
-        let p = Project::new(&format!("bounds_call_candidates_{functions}"));
-        p.write(
-            "pyproject.toml",
-            "[project]\nname = \"t\"\n\n[tool.heki.lint]\nselect = [\"EFF201\"]\n\n[[tool.heki.effect-boundaries]]\nname = \"no-required\"\nscopes = [\"calls\"]\nforbid = [\"writes-targets\"]\nwrite-targets = [\"Field.required\"]\n",
-        )
-        .write("model.py", &model)
-        .write("calls.py", &(calls.join("\n") + "\n"));
-        p
+        steps_project(&format!("bounds_call_candidates_{functions}"), "", &calls)
     });
     assert!(found.is_empty(), "{found:#?}");
+}
+
+/// A long chain of mappings, each merging the one before it (`f2 = {**f1, "a": 1}`) or a phi
+/// of it and a display merging it (`f3 = f2 if flag else {**f2}`), each unpacked into a call
+/// through [`steps_model`]'s protocol: the ways of each mapping are decided once and kept, so
+/// the walk from each stops at the one before it instead of walking the chain again. No mapping
+/// holds `y`, so the implementations needing it run nowhere.
+#[test]
+fn a_long_chain_of_merged_mappings_is_decided_once_per_link() {
+    let found = check_linear(2000, |links| {
+        let mut lines = vec![
+            "from model import Step".to_owned(),
+            String::new(),
+            String::new(),
+            "def chain(step: Step, x, flag):".to_owned(),
+            "    f0 = {\"a\": 1}".to_owned(),
+        ];
+        for i in 0..links {
+            lines.push(match i % 2 {
+                0 => format!("    f{} = {{**f{i}, \"a\": 2}}", i + 1),
+                _ => format!("    f{} = f{i} if flag else {{**f{i}}}", i + 1),
+            });
+            lines.push(format!("    step.run(x, **f{})", i + 1));
+        }
+        steps_project(&format!("bounds_merged_mappings_{links}"), "", &lines)
+    });
+    assert!(found.is_empty(), "{found:#?}");
+}
+
+/// One dict display copied along a long chain of assignments, each copy unpacked with `**` into
+/// a call through [`steps_model`]'s protocol: whether anything changes the display is decided
+/// once for the display, not once per call (which spends the function's budget, past which the
+/// calls pass what heki cannot tell and keep every implementation).
+#[test]
+fn calls_unpacking_copies_of_one_display_decide_it_once() {
+    let found = check_linear(2000, |copies| {
+        let mut lines = vec![
+            "from model import Step".to_owned(),
+            String::new(),
+            String::new(),
+            "def unpack(step: Step, x):".to_owned(),
+            "    f0 = {\"a\": 1}".to_owned(),
+        ];
+        for i in 1..=copies {
+            lines.push(format!("    f{i} = f{}", i - 1));
+        }
+        for i in 0..=copies {
+            lines.push(format!("    step.run(x, **f{i})"));
+        }
+        steps_project(
+            &format!("bounds_unpacked_display_copies_{copies}"),
+            "",
+            &lines,
+        )
+    });
+    assert!(found.is_empty(), "{found:#?}");
+}
+
+/// A dict display of `width` entries unpacked with `**` by `calls` calls through
+/// [`steps_model`]'s protocol, whose `run` takes any other keyword.
+fn wide_display_unpacked(width: usize, calls: usize) -> Project {
+    let entries: Vec<String> = (0..width)
+        .map(|i| format!("\"k{i}\": {i}"))
+        .chain(["\"a\": 1".to_owned()])
+        .collect();
+    let mut lines = vec![
+        "from model import Step".to_owned(),
+        String::new(),
+        String::new(),
+        "def unpack(step: Step, x):".to_owned(),
+        format!("    flags = {{{}}}", entries.join(", ")),
+    ];
+    lines.extend((0..calls).map(|_| "    step.run(x, **flags)".to_owned()));
+    steps_project(
+        &format!("bounds_wide_display_{width}_{calls}"),
+        ", **options",
+        &lines,
+    )
+}
+
+/// Each call binds every entry of the display it unpacks, which the source writes once: the
+/// entries are taken from the function's budget, so a display as wide as the calls are many
+/// costs work linear in the function (not width times calls), past which a call passes nothing
+/// the display holds. No display holds `y`, so the implementations needing it run nowhere,
+/// whether the display is narrow or wide.
+#[test]
+fn a_wide_display_unpacked_by_many_calls_is_bound_within_the_budget() {
+    let narrow = check(&wide_display_unpacked(40, 40));
+    assert!(narrow.is_empty(), "{narrow:#?}");
+    let wide = check_past_budgets(8000, &["summary::walks"], |n| wide_display_unpacked(n, n));
+    assert!(wide.is_empty(), "{wide:#?}");
 }
 
 /// The names offered for a contract entry that matches nothing are found among the names one
@@ -6045,7 +6056,7 @@ fn the_candidates_a_call_cannot_take_are_dropped_in_the_work_of_its_arguments() 
 #[test]
 fn names_like_entries_that_match_nothing_are_found_under_a_budget() {
     let named = |lists: usize| {
-        let p = argument_marks(lists, 1_000, 1, 1, 1);
+        let p = function_targets(lists, 1_000);
         let (code, stdout, stderr) = p.heki(&["check", "."]);
         assert!(matches!(code, 0 | 1), "{stdout}{stderr}");
         let offers: Vec<bool> = (stderr.lines())
@@ -6060,94 +6071,6 @@ fn names_like_entries_that_match_nothing_are_found_under_a_budget() {
     let few = named(1_500);
     assert!((1..500).contains(&few), "{few}");
     assert_eq!(named(12_000), few);
-}
-
-/// The names offered for an entry naming a string constant heki cannot read come under the same
-/// budget: each entry naming a constant a module of a thousand constants lacks is compared with
-/// every one of them, and two hundred such entries get names for as many entries as twenty do,
-/// the first ones. Every entry is still reported with the reason the constant cannot be read.
-#[test]
-fn names_like_constants_entries_name_are_found_under_the_same_budget() {
-    let keys: String = (0..1_000)
-        .map(|i| format!("KEY_{i} = \"k{i}\"\n"))
-        .collect();
-    let named = |entries: usize| {
-        let targets: Vec<String> = (0..entries)
-            .map(|i| {
-                format!(
-                    "  {{ classes = \"pkg.model.Field\", attributes = {{ attr = \"pkg.keys.KEY_{i}X\" }} }},"
-                )
-            })
-            .collect();
-        let p = Project::new(&format!("bounds_nearest_constants_{entries}"));
-        p.write(
-            "pyproject.toml",
-            &format!(
-                "[project]\nname = \"t\"\n\n[[tool.heki.write-owners]]\nname = \"field\"\ntargets = [\n{}\n]\nallowed-writers = [\"pkg.model:Field.__init__\"]\n\n[tool.heki.lint]\nunmatched-contract-entries = \"warning\"\n",
-                targets.join("\n")
-            ),
-        )
-        .write("pkg/__init__.py", "")
-        .write("pkg/keys.py", &keys)
-        .write(
-            "pkg/model.py",
-            "class Field:\n    def __init__(self) -> None:\n        self.k0 = 0\n",
-        );
-        let (code, stdout, stderr) = p.heki(&["check", "."]);
-        assert!(matches!(code, 0 | 1), "{stdout}{stderr}");
-        let offers: Vec<bool> = (stderr.lines())
-            .filter(|l| l.starts_with("warning: `targets` entry"))
-            .map(|l| {
-                assert!(
-                    l.contains("is no string constant (its module binds no such name)"),
-                    "{l}"
-                );
-                l.ends_with(" exist") || l.ends_with(" exists")
-            })
-            .collect();
-        assert_eq!(offers.len(), entries, "{stderr}");
-        let named = offers.iter().take_while(|&&offered| offered).count();
-        assert!(offers[named..].iter().all(|&offered| !offered), "{stderr}");
-        named
-    };
-    let few = named(20);
-    assert!((1..20).contains(&few), "{few}");
-    assert_eq!(named(200), few);
-}
-
-/// A long chain of mappings, each merging the one before it (`f2 = {**f1, "kind": True}`) or
-/// a phi of it and a display merging it (`f3 = f2 if flag else {**f2}`), each unpacked into a
-/// call matching an argument list: the ways of each mapping are decided once and kept, so the
-/// walk from each stops at the one before it instead of walking the chain again.
-#[test]
-fn a_long_chain_of_merged_mappings_is_decided_once_per_link() {
-    let found = check_linear(2000, |links| {
-        let mut lines = vec![
-            "def plain(kind=False):".to_owned(),
-            "    return kind".to_owned(),
-            String::new(),
-            String::new(),
-            "def chain(flag):".to_owned(),
-            "    f0 = {\"kind\": True}".to_owned(),
-        ];
-        for i in 0..links {
-            lines.push(match i % 2 {
-                0 => format!("    f{} = {{**f{i}, \"kind\": True}}", i + 1),
-                _ => format!("    f{} = f{i} if flag else {{**f{i}}}", i + 1),
-            });
-            lines.push(format!("    plain(**f{})", i + 1));
-        }
-        let p = Project::new(&format!("bounds_merged_mappings_{links}"));
-        p.write(
-            "pyproject.toml",
-            "[project]\nname = \"t\"\n\n[tool.heki.lint]\nselect = [\"MUT204\"]\n\n\
-             [[tool.heki.call-owners]]\nname = \"c\"\ntargets = [\"plain(kind=True)\"]\n",
-        )
-        .write("m.py", &(lines.join("\n") + "\n"));
-        p
-    });
-    let reported = found.iter().filter(|d| d["rule_code"] == "MUT204").count();
-    assert_eq!(reported, 2000, "{found:#?}");
 }
 
 /// Thousands of references to a `call-owners` target, each a rebinding of one name that a long
@@ -8083,40 +8006,6 @@ fn the_paths_of_many_packages_merged_in_one_function_are_decided_once() {
     );
 }
 
-/// One dict display copied along a long chain of assignments, each copy unpacked with `**` into a
-/// call of a target with an argument list: whether anything changes the display is decided once
-/// for the display, not once per call (which spends the function's budget, past which the
-/// calls pass nothing).
-#[test]
-fn calls_unpacking_copies_of_one_display_decide_it_once() {
-    let copies = 2000;
-    let found = check_linear(copies, |copies| {
-        let mut lines = vec![
-            "def plain(kind=False):".to_owned(),
-            "    return kind".to_owned(),
-            String::new(),
-            String::new(),
-            "def unpack():".to_owned(),
-            "    f0 = {\"kind\": True}".to_owned(),
-        ];
-        for i in 1..=copies {
-            lines.push(format!("    f{i} = f{}", i - 1));
-        }
-        for i in 0..=copies {
-            lines.push(format!("    plain(**f{i})"));
-        }
-        let p = Project::new(&format!("bounds_unpacked_display_copies_{copies}"));
-        p.write(
-            "pyproject.toml",
-            "[project]\nname = \"t\"\n\n[tool.heki.lint]\nselect = [\"MUT204\"]\n\n[[tool.heki.call-owners]]\nname = \"c\"\ntargets = [\"m.plain(kind=True)\"]\nallowed-callers = [\"m.plain\"]\n",
-        )
-        .write("m.py", &(lines.join("\n") + "\n"));
-        p
-    });
-    let calls = found.iter().filter(|d| d["rule_code"] == "MUT204").count();
-    assert_eq!(calls, copies + 1);
-}
-
 /// `functions` functions of one module, each making one project call.
 fn functions_each_calling(functions: usize) -> String {
     let mut lines = vec!["def g(x):".to_owned(), "    return x".to_owned()];
@@ -8227,9 +8116,9 @@ fn guarded_accesses_in_many_generator_expressions_walk_their_callers_once() {
             "pyproject.toml",
             "[project]\nname = \"t\"\n\n[tool.heki.lint]\nselect = [\"MUT203\", \"MUT204\"]\n\n\
              [[tool.heki.read-owners]]\nname = \"given\"\ntargets = [\"m.Model._given\"]\n\
-             forbidden-readers = [\"m:shape\"]\n\n\
+             forbidden-readers = [\"m.shape\"]\n\n\
              [[tool.heki.call-owners]]\nname = \"peek\"\ntargets = [\"m.Model.peek\"]\n\
-             forbidden-callers = [\"m:shape\"]\n",
+             forbidden-callers = [\"m.shape\"]\n",
         )
         .write("m.py", &guarded_accesses_in_generator_expressions(scopes));
         p
@@ -8288,43 +8177,6 @@ fn class_statements_deriving_from_long_chains_name_each_base_in_bounded_steps() 
     );
 }
 
-/// A dict display of `width` entries unpacked with `**` by `calls` calls of a target with an
-/// argument list.
-fn wide_display_unpacked(width: usize, calls: usize) -> Project {
-    let entries: Vec<String> = (0..width)
-        .map(|i| format!("\"k{i}\": {i}"))
-        .chain(["\"kind\": True".to_owned()])
-        .collect();
-    let mut lines = vec![
-        "def plain(kind=False, **options):".to_owned(),
-        "    return kind".to_owned(),
-        String::new(),
-        String::new(),
-        "def unpack():".to_owned(),
-        format!("    flags = {{{}}}", entries.join(", ")),
-    ];
-    lines.extend((0..calls).map(|_| "    plain(**flags)".to_owned()));
-    let p = Project::new(&format!("bounds_wide_display_{width}_{calls}"));
-    p.write(
-        "pyproject.toml",
-        "[project]\nname = \"t\"\n\n[tool.heki.lint]\nselect = [\"MUT204\"]\n\n[[tool.heki.call-owners]]\nname = \"c\"\ntargets = [\"m.plain(kind=True)\"]\nallowed-callers = [\"m.plain\"]\n",
-    )
-    .write("m.py", &(lines.join("\n") + "\n"));
-    p
-}
-
-/// Each call binds every entry of the display it unpacks, which the source writes once: the
-/// entries are taken from the function's budget, so a display as wide as the calls are many
-/// costs work linear in the function (not width times calls), and past the budget a call passes
-/// nothing the display holds. A narrow display leaves every call its argument.
-#[test]
-fn a_wide_display_unpacked_by_many_calls_is_bound_within_the_budget() {
-    let narrow = check(&wide_display_unpacked(40, 40));
-    assert_eq!(narrow.len(), 40, "{narrow:#?}");
-    let wide = check_past_budgets(8000, &["summary::walks"], |n| wide_display_unpacked(n, n));
-    assert!((1..8000).contains(&wide.len()), "{}", wide.len());
-}
-
 /// The project `name` of the module `m.py` of `source`, configured by `config`.
 fn module_project(name: &str, config: &str, source: &str) -> Project {
     let p = Project::new(name);
@@ -8373,7 +8225,7 @@ fn one_large_key_reused_by_thousands_of_sorts_is_decided_once() {
         lines.join("\n") + "\n"
     };
     // The walk budgets do not count this loop: the time of ten times the size grows about
-    // linearly, as in the source-rows shape.
+    // linearly.
     let timed = |n: usize| {
         let p = module_project(&format!("{name}_{n}"), EFF112_CONFIG, &source(n));
         let started = std::time::Instant::now();
@@ -8456,7 +8308,7 @@ fn thousands_of_prints_of_one_entry_find_the_work_calls_once() {
         lines.join("\n") + "\n"
     };
     // The walk budgets do not count this loop: the time of ten times the size grows about
-    // linearly, as in the source-rows shape.
+    // linearly.
     let timed = |n: usize| {
         let p = module_project(&format!("{name}_{n}"), EFF112_CONFIG, &source(n));
         let started = std::time::Instant::now();
@@ -8526,7 +8378,7 @@ fn reads_of_thousands_of_attributes_of_one_name_look_up_their_classes() {
         lines.join("\n") + "\n"
     };
     // The walk budgets do not count this loop: the time of ten times the size grows about
-    // linearly, as in the source-rows shape.
+    // linearly.
     let timed = |n: usize| {
         let p = Project::new(&format!("{name}_{n}"));
         p.write("pyproject.toml", EFF112_CONFIG);
@@ -10118,7 +9970,7 @@ fn private_gate_chain(gates: usize) -> Project {
     let p = Project::new("bounds_read_owners_private_gate_chain");
     p.write("app.py", &(lines.join("\n") + "\n")).write(
         "heki.toml",
-        "[[read-owners]]\nname = \"box\"\ntargets = [\"app.Box.value\"]\nallowed-readers = [\"app:_gate_*\"]\n",
+        "[[read-owners]]\nname = \"box\"\ntargets = [\"app.Box.value\"]\nallowed-readers = [\"app._gate_*\"]\n",
     );
     p
 }
@@ -10465,7 +10317,7 @@ fn an_ownership_candidate_of_a_class_with_thousands_of_subclasses_reads_each_onc
         .as_array()
         .unwrap()
         .iter()
-        .find(|c| c["entry"]["allowed-writers"] == json!(["app.store:*"]))
+        .find(|c| c["entry"]["allowed-writers"] == json!(["app.store"]))
         .unwrap_or_else(|| panic!("{report:#}"));
     assert_eq!(
         (&base["candidates"], &base["evidence"]["audience"]["items"]),
@@ -10576,7 +10428,7 @@ fn call_owner_candidates_of_thousands_of_classes_are_one_pass_over_the_calls() {
             &blocks[0]["candidates"],
             &blocks[0]["entry"]["allowed-callers"]
         ),
-        (&json!(32), &json!(["app.models:*"]))
+        (&json!(32), &json!(["app.models"]))
     );
 }
 
@@ -11807,7 +11659,7 @@ fn allowed_values(n: usize) -> String {
 }
 
 /// A call through a table of `n` functions, and through a name a chain of `n` branches binds to
-/// one of them, under a boundary reporting what it cannot judge with `allowed-callees` naming
+/// one of them, under a boundary reporting what it cannot judge with `allow-calls` naming
 /// every one: a value keeps each function it may be, as many as a table keeps (256), the call
 /// lists them past the cap (`resolver::CHA_CANDIDATE_LIMIT`), and the walk judges it without
 /// entering them. One function more is no table, and the chain's value has no type: both calls
@@ -11818,7 +11670,7 @@ fn calls_through_hundreds_of_allowed_values_are_judged() {
         let p = Project::new(&format!("bounds_allowed_values_{n}"));
         p.write(
             "pyproject.toml",
-            "[project]\nname = \"t\"\n\n[tool.heki.lint]\nselect = [\"EFF201\"]\n\n[[tool.heki.effect-boundaries]]\nname = \"glue\"\nscopes = [\"m:run\", \"m:pick\"]\nread-universe = [\"Knob.*\"]\nallowed-callees = [\"m:f*\"]\nunresolved = \"report\"\n",
+            "[project]\nname = \"t\"\n\n[tool.heki.lint]\nselect = [\"EFF201\"]\n\n[[tool.heki.effect-boundaries]]\nname = \"glue\"\nscopes = [\"m.run\", \"m.pick\"]\nforbid-reads = [\"Knob.*\"]\nallow-calls = [\"m.f*\"]\nunresolved = \"report\"\n",
         )
         .write("m.py", &allowed_values(n));
         p
@@ -12376,7 +12228,7 @@ fn a_store_under_more_tests_than_the_bounds_keeps_whatever_is_passed() {
         p.write(
             "pyproject.toml",
             "[project]\nname = \"t\"\n\n[[tool.heki.effect-boundaries]]\nname = \"b\"\n\
-             scopes = [\"m:scope\"]\nwrite-universe = [\"Node.flag\"]\n",
+             scopes = [\"m.scope\"]\nforbid-writes = [\"Node.flag\"]\n",
         )
         .write("m.py", &copy_stored_under_flags(flags, one_if));
         check(&p).iter().any(|d| d["rule_code"] == "EFF201")
@@ -12885,7 +12737,7 @@ fn handing_chain(n: usize) -> Project {
     let p = Project::new(&format!("bounds_handing_chain_{n}"));
     p.write(
         "pyproject.toml",
-        "[project]\nname = \"t\"\n\n[[tool.heki.effect-boundaries]]\nname = \"top\"\nscopes = [\"m.top\"]\nwrite-universe = [\"Node.*\"]\nunresolved = \"report\"\n",
+        "[project]\nname = \"t\"\n\n[[tool.heki.effect-boundaries]]\nname = \"top\"\nscopes = [\"m.top\"]\nforbid-writes = [\"Node.*\"]\nunresolved = \"report\"\n",
     );
     let mut lines = vec![
         "import time".to_owned(),
@@ -14341,52 +14193,6 @@ fn names_to_take_through_many_copies_take_linear_steps() {
     assert_eq!(exact_blocking(check_linear(1600, shape)), 1);
 }
 
-/// `chains` decorated classes, each holding classes nested `depth` deep with a test in each, the
-/// methods of a contract's `exempt-decorators`, and one test without the mark.
-fn exempt_marks_down_nested_classes(chains: usize, depth: usize) -> String {
-    let mut out = vec!["import pytest".to_owned()];
-    for c in 0..chains {
-        out.push(String::new());
-        out.push(format!("@pytest.mark.allow_fail(\"chain {c}\")"));
-        for d in 0..depth {
-            let indent = "    ".repeat(d);
-            out.push(format!("{indent}class TestC{c}D{d}:"));
-            out.push(format!("{indent}    def test_{d}(self):"));
-            out.push(format!("{indent}        pytest.fail(\"x\")"));
-        }
-    }
-    out.extend(["", "def test_plain():", "    pytest.fail(\"x\")"].map(str::to_owned));
-    out.join("\n") + "\n"
-}
-
-/// The marks a class body passes on to the functions in it are decided once per body, not walked
-/// up again from each method: every test below a decorated class is exempt, and only the one
-/// without the mark is reported.
-#[test]
-fn the_marks_of_nested_classes_are_decided_once_per_body() {
-    let config = "[project]\nname = \"t\"\n\n[[tool.heki.call-owners]]\nname = \"no-fail\"\n\
-                  targets = [\"pytest.fail\"]\nforbidden-callers = [\"tests.*\"]\n\
-                  exempt-decorators = [{ name = \"pytest.mark.allow_fail\" }]\n";
-    let depth = 8;
-    let chains = 600;
-    let found = check_linear(chains, |chains| {
-        let p = Project::new(&format!("bounds_exempt_marks_{chains}"));
-        p.write("pyproject.toml", config)
-            .write("tests/__init__.py", "")
-            .write(
-                "tests/test_x.py",
-                &exempt_marks_down_nested_classes(chains, depth),
-            );
-        p
-    });
-    let reported: Vec<(&str, u64)> = (found.iter())
-        .filter(|d| d["rule_code"] == "MUT204")
-        .map(|d| (d["qualname"].as_str().unwrap(), d["line"].as_u64().unwrap()))
-        .collect();
-    let plain_call = (chains * (2 + 3 * depth) + 4) as u64;
-    assert_eq!(reported, [("test_plain", plain_call)], "{found:#?}");
-}
-
 /// The positions of the tuples functions return, with a change of the cached value at each
 /// position the caller reads (`MUT114`): a tuple of 8 items, nested 3 deep, and 28 positions are
 /// followed; one of 9 items, nested 4 deep, or past 32 positions holds no known position, so a
@@ -14490,39 +14296,6 @@ fn positions_of_returned_tuples_stay_within_their_bounds() {
         .map(|(_, n)| n)
         .collect();
     assert_eq!(reported, expected);
-}
-
-/// What every exempting decorator hid, and which hid nothing, is found by walks from all
-/// decorated functions and all hidden reports at once, not by a walk per report: a chain of
-/// helpers below one decorated test, each calling the target, hides a report in each helper.
-#[test]
-fn what_the_decorators_hid_is_found_by_one_walk_per_direction() {
-    let config = "[project]\nname = \"t\"\n\n[tool.heki.lint]\nreport-unused-suppressions = true\n\n\
-                  [[tool.heki.call-owners]]\nname = \"no-fail\"\ntargets = [\"pytest.fail\"]\n\
-                  forbidden-callers = [\"tests.*\"]\n\
-                  exempt-decorators = [{ name = \"pytest.mark.allow_fail\" }]\n";
-    let helpers = 2000;
-    let found = check_linear(helpers, |helpers| {
-        let mut source = String::from("import pytest\n\n\n");
-        for i in 0..helpers {
-            source.push_str(&format!(
-                "def h{i}():\n    pytest.fail(\"x\")\n    h{}()\n\n\n",
-                i + 1
-            ));
-        }
-        source.push_str(&format!("def h{helpers}():\n    pass\n\n\n"));
-        source
-            .push_str("@pytest.mark.allow_fail(\"runs the chain\")\ndef test_chain():\n    h0()\n");
-        let p = Project::new(&format!("bounds_exempt_hidden_{helpers}"));
-        p.write("pyproject.toml", config)
-            .write("tests/__init__.py", "")
-            .write("tests/test_x.py", &source);
-        p
-    });
-    let reported: Vec<&Value> = (found.iter())
-        .filter(|d| d["rule_code"] == "MUT204")
-        .collect();
-    assert!(reported.is_empty(), "{reported:#?}");
 }
 
 /// A returned tuple handed along `n` variables by a loop whose copies run against the order of
@@ -14660,75 +14433,8 @@ fn tuples_handed_around_a_ring_are_unknown_past_the_budget() {
     assert_eq!(reported(check_past_budgets(64, &owners, shape)), 0);
 }
 
-/// A path below the root `data` joined from `segments` names, read; and a path a loop joins
-/// again on each pass, read after it.
-fn joined_paths(segments: usize) -> String {
-    let names: String = (0..segments).map(|k| format!(" / \"s{k}\"")).collect();
-    format!(
-        "from pathlib import Path\n\nROOT = Path(__file__).parent / \"data\"\n\n\ndef deep(flag):\n    p = ROOT{names}\n    p.read_text()\n    q = ROOT\n    while flag:\n        q = q / \"x\"\n    q.read_text()\n"
-    )
-}
-
-/// A path keeps a bounded number of segments: past them the path is unknown and `EFF202` does not
-/// report it; a path a loop joins again is unknown.
-#[test]
-fn path_segments_past_their_bound_are_unknown() {
-    let shape = |segments: usize| {
-        let p = Project::new(&format!("bounds_path_segments_{segments}"));
-        p.write(
-            "pyproject.toml",
-            "[project]\nname = \"t\"\n\n[[tool.heki.path-boundaries]]\nroots = [\"data\"]\nscopes = [\"m.*\"]\nforbid = [\"read\"]\n",
-        )
-        .write("m.py", &joined_paths(segments));
-        p
-    };
-    let lines = |found: Vec<Value>| -> Vec<u64> {
-        (found.iter())
-            .filter(|d| d["rule_code"] == "EFF202")
-            .map(|d| d["line"].as_u64().unwrap())
-            .collect()
-    };
-    assert_eq!(lines(check(&shape(4))), [8]);
-    assert_eq!(lines(check_linear(400, shape)), Vec::<u64>::new());
-}
-
-/// A path joined again before each of `reads` reads of it.
-fn reads_along_a_chain(reads: usize) -> String {
-    let body: String = (0..reads)
-        .map(|_| "    p = p / \"a\"\n    p.read_text()\n")
-        .collect();
-    format!(
-        "from pathlib import Path\n\nROOT = Path(__file__).parent / \"data\"\n\n\ndef deep():\n    p = ROOT\n{body}"
-    )
-}
-
-/// Each value of a chain of joins is placed once, not once per read further down the chain: the
-/// reads within the segment bound are reported, the rest are unknown.
-#[test]
-fn a_chain_of_joins_read_at_each_link_is_placed_once_per_value() {
-    let shape = |reads: usize| {
-        let p = Project::new(&format!("bounds_path_chain_{reads}"));
-        p.write(
-            "pyproject.toml",
-            "[project]\nname = \"t\"\n\n[[tool.heki.path-boundaries]]\nroots = [\"data\"]\nscopes = [\"m.*\"]\nforbid = [\"read\"]\n",
-        )
-        .write("m.py", &reads_along_a_chain(reads));
-        p
-    };
-    let lines = |found: Vec<Value>| -> Vec<u64> {
-        (found.iter())
-            .filter(|d| d["rule_code"] == "EFF202")
-            .map(|d| d["line"].as_u64().unwrap())
-            .collect()
-    };
-    // `ROOT` has two segments (`..`, `data`), each join one more, up to `MAX_PATH_SEGMENTS`.
-    let within: Vec<u64> = (0..14).map(|k| 9 + 2 * k).collect();
-    assert_eq!(lines(check(&shape(4))), within[..4]);
-    assert_eq!(lines(check_linear(1600, shape)), within);
-}
-
 /// A scope calling `helpers` allowed helpers, each calling the next, the last one sleeping. A
-/// boundary judging its `allowed-callees` entries searches on past each of them to see whether
+/// boundary judging its `allow-calls` entries searches on past each of them to see whether
 /// the entry held a report back: the searches share one budget, not one search per helper over
 /// everything below it.
 fn allowed_helpers_calling_each_other(helpers: usize) -> Project {
@@ -14746,7 +14452,7 @@ fn allowed_helpers_calling_each_other(helpers: usize) -> Project {
     let calls: String = imports.iter().map(|h| format!("    {h}()\n")).collect();
     p.write(
         "pyproject.toml",
-        "[project]\nname = \"t\"\n\n[tool.heki.lint]\nselect = [\"EFF201\"]\n\n[[tool.heki.effect-boundaries]]\nname = \"quiet\"\nscopes = [\"pkg.scope:*\"]\nforbid = [\"sleep\"]\nallowed-callees = [\"pkg.helpers:*\"]\nunused-allowances = \"warning\"\n",
+        "[project]\nname = \"t\"\n\n[tool.heki.lint]\nselect = [\"EFF201\"]\n\n[[tool.heki.effect-boundaries]]\nname = \"quiet\"\nscopes = [\"pkg.scope\"]\nforbid = [\"sleep\"]\nallow-calls = [\"pkg.helpers\"]\nunused-allowances = \"warning\"\n",
     )
     .write("pkg/__init__.py", "")
     .write("pkg/helpers.py", &chain.join(""))
@@ -14791,7 +14497,7 @@ fn allowed_helpers_calling_every_scope_back(helpers: usize) -> Project {
         .collect();
     p.write(
         "pyproject.toml",
-        "[project]\nname = \"t\"\n\n[tool.heki.lint]\nselect = [\"EFF201\"]\n\n[[tool.heki.effect-boundaries]]\nname = \"quiet\"\nscopes = [\"pkg.scope:*\"]\nforbid = [\"sleep\"]\nallowed-callees = [\"pkg.helpers:h*\"]\nunused-allowances = \"warning\"\n",
+        "[project]\nname = \"t\"\n\n[tool.heki.lint]\nselect = [\"EFF201\"]\n\n[[tool.heki.effect-boundaries]]\nname = \"quiet\"\nscopes = [\"pkg.scope\"]\nforbid = [\"sleep\"]\nallow-calls = [\"pkg.helpers.h*\"]\nunused-allowances = \"warning\"\n",
     )
     .write("pkg/__init__.py", "")
     .write(
@@ -15075,7 +14781,7 @@ fn members_inherited_from_a_stdlib_container_through_a_deep_hierarchy() {
         let p = Project::new(&format!("bounds_stdlib_members_{depth}"));
         p.write(
             "pyproject.toml",
-            "[project]\nname = \"t\"\n\n[tool.heki.lint]\nselect = [\"EFF201\"]\n\n[[tool.heki.effect-boundaries]]\nname = \"b\"\nscopes = [\"m:use\"]\nwrite-universe = [\"C0.flag\"]\nallow-writes = []\nunresolved = \"report\"\n",
+            "[project]\nname = \"t\"\n\n[tool.heki.lint]\nselect = [\"EFF201\"]\n\n[[tool.heki.effect-boundaries]]\nname = \"b\"\nscopes = [\"m.use\"]\nforbid-writes = [\"C0.flag\"]\nallow-writes = []\nunresolved = \"report\"\n",
         );
         p.write("m.py", &ordered_dict_hierarchy(depth));
         p
@@ -15151,7 +14857,7 @@ fn the_parameters_many_lambdas_are_passed_to_are_found_in_one_pass() {
         let p = Project::new(&format!("bounds_lambda_parameters_{lambdas}"));
         p.write(
             "pyproject.toml",
-            "[project]\nname = \"t\"\n\n[tool.heki.lint]\nselect = [\"EFF201\"]\n\n[[tool.heki.effect-boundaries]]\nname = \"gate\"\nscopes = [\"m:Spec(when)<lambda>\"]\nforbid = [\"sleep\"]\n",
+            "[project]\nname = \"t\"\n\n[tool.heki.lint]\nselect = [\"EFF201\"]\n\n[[tool.heki.effect-boundaries]]\nname = \"gate\"\nscopes = [{ passed-to = \"m.Spec\", parameter = \"when\" }]\nforbid = [\"sleep\"]\n",
         );
         p.write("m.py", &many_lambdas_passed_to_a_field(lambdas));
         p
@@ -15185,7 +14891,7 @@ fn the_functions_many_rows_pass_are_found_in_one_pass() {
         let p = Project::new(&format!("bounds_call_arguments_{rows}"));
         p.write(
             "pyproject.toml",
-            "[project]\nname = \"t\"\n\n[tool.heki.lint]\nselect = [\"EFF201\"]\n\n[[tool.heki.effect-boundaries]]\nname = \"run\"\nscopes = [\"m:Spec(run)\"]\nforbid = [\"sleep\"]\n",
+            "[project]\nname = \"t\"\n\n[tool.heki.lint]\nselect = [\"EFF201\"]\n\n[[tool.heki.effect-boundaries]]\nname = \"run\"\nscopes = [{ passed-to = \"m.Spec\", parameter = \"run\" }]\nforbid = [\"sleep\"]\n",
         );
         p.write("m.py", &many_functions_passed_to_a_field(rows));
         p
@@ -15196,31 +14902,61 @@ fn the_functions_many_rows_pass_are_found_in_one_pass() {
     );
 }
 
-/// A row filter over a table whose rows each pass another name keeps its row in one pass: the
-/// constants of the calls are kept with each call, and a search of the rows for each constant
-/// grows faster than the table.
-#[test]
-fn the_row_a_filter_keeps_is_found_in_one_pass() {
-    let diags = check_linear(LAMBDA_USES, |rows| {
-        let p = Project::new(&format!("bounds_call_argument_rows_{rows}"));
-        p.write(
-            "pyproject.toml",
-            "[project]\nname = \"t\"\n\n[tool.heki.lint]\nselect = [\"EFF201\"]\n\n[[tool.heki.effect-boundaries]]\nname = \"run\"\nscopes = ['m:Spec(run, name=\"row-1\")']\nforbid = [\"sleep\"]\n",
-        );
-        let text = many_functions_passed_to_a_field(rows);
-        let named = (text.split("Spec(\"x\", ").enumerate())
-            .map(|(i, part)| match i {
-                0 => part.to_owned(),
-                i => format!("Spec(\"row-{i}\", {part}"),
-            })
-            .collect::<String>();
-        p.write("m.py", &named);
-        p
-    });
-    assert!(
-        (diags.iter()).any(|d| d["rule_code"] == "EFF201" && d["qualname"] == "step"),
-        "{diags:?}"
+/// `classes` registries, each with its own `register` method and a passed-to table naming it,
+/// one function calling each registry's method with a function that sleeps, and a function for
+/// each registry calling it on a union of the registry and another class with the method: the
+/// configuration and the module.
+fn many_registries(classes: usize) -> (String, String) {
+    let scopes: Vec<String> = (0..classes)
+        .map(|i| format!("{{ passed-to = \"m.R{i}.register\", parameter = \"on\" }}"))
+        .collect();
+    let config = format!(
+        "[project]\nname = \"t\"\n\n[tool.heki.lint]\nselect = [\"EFF201\"]\n\n[[tool.heki.effect-boundaries]]\nname = \"registries\"\nscopes = [{}]\nforbid = [\"sleep\"]\n",
+        scopes.join(", ")
     );
+    let mut text = String::from(
+        "import time\n\n\ndef step(event) -> None:\n    time.sleep(1)\n\n\nclass Other:\n    def register(self, callback) -> None:\n        pass\n\n\n",
+    );
+    for i in 0..classes {
+        text.push_str(&format!(
+            "class R{i}:\n    def register(self, on) -> None:\n        pass\n\n\n"
+        ));
+    }
+    text.push_str("def wire() -> None:\n");
+    for i in 0..classes {
+        text.push_str(&format!("    R{i}().register(step)\n"));
+    }
+    for i in 0..classes {
+        text.push_str(&format!(
+            "\n\ndef either{i}(r: R{i} | Other) -> None:\n    r.register(step)\n"
+        ));
+    }
+    (config, text)
+}
+
+/// The tables naming a method through its class are looked up by the method's name and the
+/// class of each call's receiver, once per receiver class, and a call on a union resolves each
+/// member once: trying every table at every call grows with the calls times the tables. The walk budgets do not count the lookup, so the time
+/// of ten times the size grows about linearly, as in the source-rows shape.
+#[test]
+fn many_method_tables_are_looked_up_by_the_receivers_class() {
+    const N: usize = 2000;
+    let timed = |n: usize| {
+        let (config, source) = many_registries(n);
+        let p = module_project(&format!("bounds_method_tables_{n}"), &config, &source);
+        let started = std::time::Instant::now();
+        let (_, stdout, _) = p.check(&["--output-format", "json"]);
+        let elapsed = started.elapsed();
+        let diags: Vec<Value> = serde_json::from_str(&stdout).unwrap();
+        let found = (diags.iter()).any(|d| d["rule_code"] == "EFF201" && d["qualname"] == "step");
+        (found, elapsed)
+    };
+    let ((small_found, small), (found, big)) = (timed(N / 10), timed(N));
+    assert!(
+        big < small * 30 + std::time::Duration::from_secs(5),
+        "{small:?} {big:?}"
+    );
+    assert!(small_found && found);
 }
 
 /// One call passing a function and `fields` string keyword arguments.
@@ -15235,32 +14971,25 @@ fn one_call_with_many_string_arguments(fields: usize) -> String {
     text
 }
 
-/// The string constants a call passes are kept once and shared by the call's arguments, with or
-/// without a row filter: a copy for each argument holds arguments times arguments entries until
-/// the module is done. No step counter meters the copies, so the shape only checks that the
+/// The arguments of one call with many string arguments are read once for the call: a copy of
+/// what the call passes for each argument holds arguments times arguments entries until the
+/// module is done. No step counter meters the copies, so the shape only checks that the
 /// arguments are still found.
 #[test]
-fn the_string_constants_of_one_call_are_kept_once_for_all_its_arguments() {
-    for (kind, scope) in [
-        ("unfiltered", "m:Spec(run)"),
-        ("filtered", "m:Spec(run, field1=\"value-1\")"),
-    ] {
-        let diags = check_linear(LAMBDA_USES, |fields| {
-            let p = Project::new(&format!("bounds_call_constants_{kind}_{fields}"));
-            p.write(
-                "pyproject.toml",
-                &format!(
-                    "[project]\nname = \"t\"\n\n[tool.heki.lint]\nselect = [\"EFF201\"]\n\n[[tool.heki.effect-boundaries]]\nname = \"run\"\nscopes = ['{scope}']\nforbid = [\"sleep\"]\n"
-                ),
-            );
-            p.write("m.py", &one_call_with_many_string_arguments(fields));
-            p
-        });
-        assert!(
-            (diags.iter()).any(|d| d["rule_code"] == "EFF201" && d["qualname"] == "step"),
-            "{scope}: {diags:?}"
+fn the_arguments_of_one_call_are_read_once_for_all_its_parameters() {
+    let diags = check_linear(LAMBDA_USES, |fields| {
+        let p = Project::new(&format!("bounds_call_constants_{fields}"));
+        p.write(
+            "pyproject.toml",
+            "[project]\nname = \"t\"\n\n[tool.heki.lint]\nselect = [\"EFF201\"]\n\n[[tool.heki.effect-boundaries]]\nname = \"run\"\nscopes = [{ passed-to = \"m.Spec\", parameter = \"run\" }]\nforbid = [\"sleep\"]\n",
         );
-    }
+        p.write("m.py", &one_call_with_many_string_arguments(fields));
+        p
+    });
+    assert!(
+        (diags.iter()).any(|d| d["rule_code"] == "EFF201" && d["qualname"] == "step"),
+        "{diags:?}"
+    );
 }
 
 /// A callee read through a chain of attribute aliases, called once per lambda: the callee's name
@@ -15272,7 +15001,7 @@ fn a_callee_behind_an_alias_chain_is_named_in_bounded_steps_per_call() {
         let p = Project::new(&format!("bounds_lambda_callee_chain_{lambdas}"));
         p.write(
             "pyproject.toml",
-            "[project]\nname = \"t\"\n\n[tool.heki.lint]\nselect = [\"EFF201\"]\n\n[[tool.heki.effect-boundaries]]\nname = \"gate\"\nscopes = [\"m:Spec(when)<lambda>\"]\nforbid = [\"sleep\"]\n",
+            "[project]\nname = \"t\"\n\n[tool.heki.lint]\nselect = [\"EFF201\"]\n\n[[tool.heki.effect-boundaries]]\nname = \"gate\"\nscopes = [{ passed-to = \"m.Spec\", parameter = \"when\" }]\nforbid = [\"sleep\"]\n",
         );
         let mut text = String::from(
             "import time\n\n\nclass Spec:\n    def __init__(self, when):\n        self.when = when\n\n\ndef chain():\n    a0 = Spec\n",
@@ -16406,7 +16135,7 @@ fn entry_packages_judge_a_deep_chain_of_packages_per_import() {
         .collect();
     assert_eq!(reports.len(), importers);
     let message = reports[0]["message"].as_str().unwrap();
-    assert!(message.contains(", inside `d.p0`, "), "{message}");
+    assert!(message.contains(", inside `d`, "), "{message}");
 }
 
 /// A hub module and `leaves` modules importing it, calling its blocking function.
@@ -16485,7 +16214,7 @@ fn a_restored_run_analyzes_the_whole_project_past_its_share_of_files() {
 /// later functions would be left out.
 #[test]
 fn inline_suppression_scopes_take_linear_time() {
-    const TABLE: &str = "\n[tool.heki.lint.inline-suppressions]\ndeny = [\"linters\"]\n\n[[tool.heki.lint.inline-suppressions.allow]]\nscopes = [\"m:<module>\"]\ntools = [\"ruff\"]\n";
+    const TABLE: &str = "\n[tool.heki.lint.inline-suppressions]\ndeny = [\"linters\"]\n\n[[tool.heki.lint.inline-suppressions.allow]]\nscopes = [\"m.<module>\"]\ntools = [\"ruff\"]\n";
     let timed = |name: &str, table: &str| {
         let mut source = String::new();
         for i in 0..5_000 {
@@ -16515,7 +16244,7 @@ fn inline_suppression_scopes_take_linear_time() {
     );
     // A pylint range in a block of the module body ends with the block: one sweep pairs the
     // ranges with the blocks, and no range reaches the function below its block.
-    const PYLINT: &str = "\n[tool.heki.lint.inline-suppressions]\ndeny = [\"pylint\"]\n\n[[tool.heki.lint.inline-suppressions.allow]]\nscopes = [\"m:<module>\"]\ntools = [\"pylint\"]\n";
+    const PYLINT: &str = "\n[tool.heki.lint.inline-suppressions]\ndeny = [\"pylint\"]\n\n[[tool.heki.lint.inline-suppressions.allow]]\nscopes = [\"m.<module>\"]\ntools = [\"pylint\"]\n";
     let in_blocks = |name: &str, table: &str| {
         let mut source = String::new();
         for i in 0..5_000 {

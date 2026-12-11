@@ -490,14 +490,14 @@ fn the_rule_metadata_names_the_contract_kind() {
 const ANY_CONTRACTS: &str = "\
 [[tool.heki.write-owners]]
 name = \"fields\"
-targets = [\"pkg.model:Model.fields\"]
-allowed-writers = [\"pkg.model:*\"]
+targets = [\"pkg.model.Model.fields\"]
+allowed-writers = [\"pkg.model\"]
 unresolved = \"report\"
 
 [[tool.heki.write-owners]]
 name = \"meta\"
-targets = [\"pkg.model:Model.meta\"]
-allowed-writers = [\"pkg.model:*\"]
+targets = [\"pkg.model.Model.meta\"]
+allowed-writers = [\"pkg.model\"]
 unresolved = \"report\"
 ";
 

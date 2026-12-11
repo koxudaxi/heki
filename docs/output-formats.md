@@ -49,8 +49,7 @@ A report of a contract rule gives, in `contract_locations` of the JSON diagnosti
 configuration defines each contract it is of, then the entry of the contract the report is
 about, when there is one. For `effect-boundaries` (`EFF201`), `invalidation` (`MUT208`), and
 `import-boundaries` (`IMP201`), that is the entry the access matched, glob or module part
-included: the `call-targets`, `read-targets`, `write-targets`, `write-universe`, or
-`read-universe` entry, or the
+included: the `forbid-calls`, `forbid-reads`, or `forbid-writes` entry, or the
 `forbid` token, of a boundary. The `targets` entry of an invalidation contract. The
 `forbidden-imports` pattern of a forbidden import, or the `relative-imports` one of a module
 imported by its full name. A report of an access several entries match points at the first,
@@ -59,9 +58,7 @@ target of `write-owners`, `read-owners`, or `call-owners`, a producer of `readon
 written without a glob). Each has a `path`, a 1-based `line` and byte `column`, and a
 `message` (``write-owners contract `fields` ``, ``` `targets` entry `pkg.m.Model.fields` ```,
 with ``from group `name` `` for an entry a group holds). The places are where the file writes the table and the entry: in the main configuration
-file, an included one, a defaults table, or a group. A table's
-[`source` and `entry-sources`](contracts/index.md#where-a-contract-is-defined) name other places,
-which are given instead. SARIF output adds the same places to `relatedLocations`, after the
+file, an included one, a defaults table, or a group. SARIF output adds the same places to `relatedLocations`, after the
 steps of the report's chain, and the [language server](lsp.md) to its related information. The
 places are no part of a baseline key.
 

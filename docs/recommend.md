@@ -66,8 +66,9 @@ every exact group, and `--focus types --diff` prints them as a patch
   the candidates and blocks it holds back, and the candidates a trial rejected, with the report
   it made.
 - **Contract entries that match nothing**: the entries of the contracts configured now that name
-  no definition, attribute, method, or `__dict__` key in the analyzed files, with the existing
-  names like each, as `heki check` warns about them
+  no definition, attribute, method, or `__dict__` key in the analyzed files, and the
+  `lambda-parameters` tables that select no lambda, with the existing names like each, as
+  `heki check` warns about them
   ([Entries that match nothing](contracts/governance.md#entries-that-match-nothing)). They are listed
   whatever `lint.unmatched-contract-entries` says, and the section is left out when there is
   none.
@@ -252,7 +253,7 @@ Candidates are drawn from what the code does, never from names:
 
 - `write-owners`: an attribute of a project class written after its object is constructed only
   by functions of one module, and read in at least two other modules. The entry allows the
-  smallest of `module:Class.*` and `module:*` that covers the writers. An attribute written
+  smallest of `module.Class.*` and `module` that covers the writers. An attribute written
   only while its objects are constructed (by an initializer, or by a function filling the object
   it constructs) gets an entry that allows no writer.
 - `read-owners`: a private attribute (`_name`) read only by functions of its class's module,
@@ -269,7 +270,7 @@ Candidates are drawn from what the code does, never from names:
   write when the caller or a helper on the way is an allowed writer, so the writers' module is
   one holding a function on the way of every write, the class's own module first: when every
   caller in other modules writes through `Resolver._register`, the entry allows
-  `app.models:Resolver.*`.
+  `app.models.Resolver.*`.
 - Test code never defines an owner: an attribute a test function writes (or a private one it
   reads) other than through its own receiver or a helper of the program gets no candidate, since
   that access would be a report of the contract.
@@ -280,14 +281,14 @@ Candidates are drawn from what the code does, never from names:
   methods, properties and other methods a decorator replaces, class methods, and static methods
   are left out. A method no call heki resolves reaches (one only `getattr` or a table of handlers
   runs) is not proposed. The candidates of one class allow the same callers: the smallest of
-  `module:Class.*` and `module:*` that covers every function calling one of them. A method calling
+  `module.Class.*` and `module` that covers every function calling one of them. A method calling
   one through its own receiver (`self.add(x)` in a subclass) may be in any module: when one is
   outside the class's module, the entry sets `own-receiver = "allow"`. A private method is not
   such a method: the rule judges its calls where it is called, on whatever object, so its call
   counts as one from its own module.
 - `effect-boundaries`: a module whose functions reach no blocking call, with
   `forbid = ["blocking"]`; a package whose every module qualifies is one scope, which names the
-  package's own module and the modules below it (`["pkg:*", "pkg.*:*"]`), also when it has no
+  package's own module and the modules below it (`pkg.*`), also when it has no
   `__init__.py` yet. A scope has at least three functions. A package holding test code names its
   other modules one by one, not by a wildcard. A module each function of which reaches code heki
   does not see (a facade over a native extension, for one) does not qualify: nothing heki saw
@@ -298,8 +299,10 @@ Candidates are drawn from what the code does, never from names:
   reaches what the ecosystem catalog tags as a read of the environment (`os.environ`, `os.getenv`,
   `sys.platform`, `importlib.import_module` of a module that is not the project's, see
   [`reads-environment`](contracts/effects.md#effect-boundaries)), grouped into scopes as above, sync
-  code included. The scopes also name the body of each member module whose body reads nothing
-  (`app.core:<module>`, or `["pkg:<module>", "pkg.*:<module>"]` when every member's body is such).
+  code included. A scope names a module with its body, so a member whose body reads the
+  environment is kept in a function table whose `exclude` takes its body out
+  (`{ modules = ["app.core.*"], exclude = ["app.core.rules.<module>"] }`): its functions,
+  also those added later, stay inside the wall, and its body outside.
   These boundaries are proposed only when
   some module of the program's code does read the environment, so that the wall keeps something
   apart, and the output counts the functions that do: a wall over them would need a baseline, and
@@ -307,7 +310,7 @@ Candidates are drawn from what the code does, never from names:
 
 Each table the block writes sets `message`, the help of every report of the contract: what it
 keeps and how to make the change without crossing it, or to ask a maintainer to change it (an
-ownership table names the functions it allows: "only the functions of `app.store:*` change these
+ownership table names the functions it allows: "only the functions of `app.store` change these
 attributes after their object is constructed: change them there, or ask a maintainer to change
 this contract"). It also sets `fail = true`, so that a report of the contract fails `heki check`
 whatever the rule's tier and the `fail-on` setting. A table of high confidence (below) is ready to
@@ -329,8 +332,8 @@ forbidding every blocking effect, or forbidding `reads-environment`, covers. A k
 configuration ignores is not proposed either. When the block sets `src`, a new source root renames modules and resolves imports heki does
 not resolve now: the candidates come from the discovery run again with it, and the contract trial,
 the pattern trial, and the verification run analyze the files with it too, so that the block names
-each candidate as `heki check` names it once `src` is set. Each target has the module-part form
-(`app.models:Order.items`), which never matches another project's names.
+each candidate as `heki check` names it once `src` is set. Each target is written with its whole
+module path (`app.models.Order.items`).
 
 The contract trial declares every candidate at once, the ownership contracts with
 `unresolved = "unique"`, and runs their rules (`MUT201` and `MUT205`, `MUT203` and `MUT206`,
@@ -338,10 +341,7 @@ The contract trial declares every candidate at once, the ownership contracts wit
 `per-file-ignores` apply, and the reports inline suppressions drop are counted apart (a rule
 `per-file-ignores` turns off for a file reports nothing there). A candidate the rule of its
 contract (`MUT201`, `MUT203`, `MUT204`, `EFF201`) reports is rejected and listed with the first
-report, and so is one that hides a report the configuration's own contracts make now: a target lists its `__dict__` key, on its class and the
-subclasses, for every contract, so a contract with `unlisted-dict-keys = "report"` stops
-reporting a write of that key on an object of either (`Store.b` hides the report of a write of
-`Child.b` when `Child` derives from `Store`). Reports of `MUT205`, `MUT206`, or `MUT207`, accesses
+report. Reports of `MUT205`, `MUT206`, or `MUT207`, accesses
 on objects of unknown class (for `MUT207`, calls of a method named like a target on such an
 object), reject no candidate: they make it medium (below). Of each kind, the trial declares the
 first 32 candidates: `write-owners` with the attributes changed in place first, then by the
@@ -387,13 +387,13 @@ when every candidate in it does, and `"ignore"` otherwise): its targets are thei
 contract reports every access of one of its targets that it does not allow, whichever target it
 is, so the block reports what its candidates do. A block's confidence is the lowest of its
 candidates', and it is named after its one target or scope, or else after what accesses its
-targets (`attributes written by app.store:Store.*`, `methods called by app.ledger:*`) or where its
+targets (`attributes written by app.store.Store.*`, `methods called by app.ledger`) or where its
 scopes are.
 
 Where the census sees no function writing an attribute of a class or its subclasses (for
 `read-owners`: reading a private one, an `_` and a character other than `_` first) that the block
-does not allow, the block may name them all by one pattern, `module:Class.*`
-(`module:Class._[!_]*`), which also names the attributes the code adds later. A dunder name
+does not allow, the block may name them all by one pattern, `module.Class.*`
+(`module.Class._[!_]*`), which also names the attributes the code adds later. A dunder name
 (`__iter__`) is no private name: any object may have it. A name written `__name` in a class body
 is held as `_Class__name`, which the pattern names. On an object of unknown class, the pattern
 names only the names the family has from project code, and with `unresolved = "unique"` only
@@ -696,7 +696,7 @@ added field: read a value you do not know as unknown.
 | `suggestions` | the standard types the code already keeps: per kind, the exact and heuristic groups; the type checker the project configures (`found`, `config`, or `null`); the groups, the exact ones by rank, the first 50 (`--focus types`: every exact one; `--all`: every one, the heuristic ones after them), each with its `id` (kind, module, qualified name, parameter; no line), `certainty`, `message`, `items` (path, line, column, the byte span of the annotation's head, qualified name, parameter, the annotation now and as proposed), byte-span `edits` with a path each (applied together; spans are offsets in the file's text as UTF-8, the file's own bytes unless a PEP 263 declaration names Latin-1), `premises` and whether each is established, the `open` ones with their cause and place, `related` places, `guards`, `leverage` (the calls binding it, and those passing an attribute), and `labels` (`public`, `list[str]`, `family`); `truncated`; `narrowed_out` (the exact and heuristic groups `--only-path` and `--only-private` left out); the groups the annotation trial withheld, by `reason` (`fact-would-change`, `report-would-change`, `trial-limit`), with what changed for the first 50; the parameters left out as test code, in generated files, or declared by a stub; per premise, the parameters it leaves out, the first 10 causes of those, and those it keeps heuristic; and where the project reads annotations at run time (`reader_sites`) |
 | `rejected_contracts` | the candidates a run reported for, each alone, with the run and its reports |
 | `contracts_not_tried` | per kind, the candidates past the trial's places (32 of each kind, the configuration's own `write-owners` contracts taking `write-owners` places, for `call-owners` the methods of the first 32 classes), which no trial declared, for `effect-boundaries` per family with the family's `forbid` |
-| `unmatched_entries` | each entry of "Contract entries that match nothing": the contracts' kind, the key, the entry, the contracts holding it (a name, or `#` and its position), what it names none of, the existing names like it, the names a `{...}` group of it lists that name nothing (`alternatives`, when it lists several), and `named_at_run_time` when its class family gets attributes named at run time (only with `unmatched-contract-entries = "error"`) |
+| `unmatched_entries` | each entry of "Contract entries that match nothing": the contracts' kind, the key, the entry, the contracts holding it (a name, or `#` and its position; none for a `lambda-parameters` table, whose kind is `lambda-parameters`, key `passed-to`, and entry the passed-to table it names), what it names none of, the existing names like it, the names a `{...}` group of it lists that name nothing (`alternatives`, when it lists several), and `named_at_run_time` when its class family gets attributes named at run time (only with `unmatched-contract-entries = "error"`) |
 | `notes` | the notes |
 | `config`, `config_toml` | the keys to add or change, as keys and values and as TOML |
 | `content` | the report as the text output prints it |

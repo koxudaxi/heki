@@ -3,14 +3,8 @@
 //! take it from here, so they cannot differ, and a contract kind that needed another value would
 //! get its own constant here.
 
-/// `protocol-subclasses`: `allowed-protocols` also covers the subprotocols of what it matches.
-pub const PROTOCOL_SUBCLASSES: bool = true;
-
 /// `subclasses` of `call-owners`: a class target also names the subclasses.
 pub const SUBCLASSES: bool = true;
-
-/// `include-overrides`: an entry naming a method also names the methods of the subclasses.
-pub const INCLUDE_OVERRIDES: bool = false;
 
 /// `relax-async-in-tests`: the async rules leave test code alone.
 pub const RELAX_ASYNC_IN_TESTS: bool = true;

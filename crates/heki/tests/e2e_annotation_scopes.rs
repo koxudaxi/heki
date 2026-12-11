@@ -5,8 +5,9 @@
 //! naming an import of the function itself, and for a call of a class object an attribute
 //! declares (`self.kind: type[C]`).
 //!
-//! Every line that must be reported ends in `# unresolved` (`MUT205`) or `# write` (`MUT201`, a
-//! write of a guarded attribute on a class heki knows); every other line must not be.
+//! Every line that must be reported ends in `# unresolved` (`MUT205`, a write of a name the
+//! targets name on an object of unknown class) or `# write` (`MUT201`, a write of a guarded
+//! attribute on a class heki knows). No other line may be.
 
 mod common;
 
@@ -24,9 +25,13 @@ select = ["MUT201", "MUT205"]
 
 [[tool.heki.write-owners]]
 name = "cache"
-targets = ["pkg.model.Node._cache"]
-allowed-writers = ["pkg.store:*"]
-unlisted-dict-keys = "report"
+targets = [
+  "pkg.model.Node._cache",
+  "pkg.model.Node._mark",
+  "pkg.model.Node.__notes__",
+  "pkg.model.Node.__builtins__",
+]
+allowed-writers = ["pkg.store"]
 unresolved = "report"
 "#;
 

@@ -1,7 +1,7 @@
-//! `lambda-parameters` of an effect boundary end to end through the real binary: the classes of
-//! the parameters of the lambdas its lambda scopes select, by position (a class, a protocol, or
-//! the classes of a module by a pattern), where the callable's annotation gives them none (the
-//! type variables of a generic class), and a call through a subscripted class
+//! `lambda-parameters` tables end to end through the real binary: the classes of the parameters
+//! of the lambdas passed to a parameter of a callable, by position (a class, a protocol, or the
+//! classes of a module by a pattern), where the callable's annotation gives them none (the type
+//! variables of a generic class), and a call through a subscripted class
 //! (`PassSpec[Parser, State](...)`) selected like a plain call.
 
 mod common;
@@ -80,11 +80,27 @@ HANDLERS = {\"spec\": PassSpec}
 ITEM = HANDLERS[\"spec\"](\"item\", run_pass, when=lambda self, _: bool(self.results))
 ";
 
-const UNIVERSE: &str = "read-universe = [\"pkg.host.Parser.*\", \"pkg.host.HostLike.*\", \"pkg.state.State.*\", \"pkg.state.Snapshot.*\"]\nallow-reads = [\"pkg.host.Parser.config\", \"pkg.host.HostLike.config\", \"pkg.state.State.with_import\", \"pkg.state.Snapshot.with_import\"]\nunresolved = \"report\"\n";
+/// The gates of the tables: the lambdas passed to `when` of `PassSpec`.
+const SCOPE: &str = "[{ passed-to = \"pkg.pipeline.PassSpec\", parameter = \"when\" }]";
+
+const UNIVERSE: &str = "forbid-reads = [\"pkg.host.Parser.*\", \"pkg.host.HostLike.*\", \"pkg.state.State.*\", \"pkg.state.Snapshot.*\"]\nallow-reads = [\"pkg.host.Parser.config\", \"pkg.host.HostLike.config\", \"pkg.state.State.with_import\", \"pkg.state.Snapshot.with_import\"]\nunresolved = \"report\"\n";
+
+/// A `lambda-parameters` table typing the lambdas passed to `parameter` of `passed_to` with
+/// `classes`.
+fn typed(passed_to: &str, parameter: &str, classes: &str) -> String {
+    format!(
+        "\n[[tool.heki.lambda-parameters]]\npassed-to = \"{passed_to}\"\nparameter = \"{parameter}\"\nclasses = {classes}\n"
+    )
+}
+
+/// The `lambda-parameters` table of the gates, the lambdas passed to `when` of `PassSpec`.
+fn gates(classes: &str) -> String {
+    typed("pkg.pipeline.PassSpec", "when", classes)
+}
 
 fn config(extra: &str) -> String {
     format!(
-        "[project]\nname = \"t\"\n\n[tool.heki.lint]\nselect = [\"EFF201\"]\n\n[[tool.heki.effect-boundaries]]\nname = \"gate\"\nscopes = [\"pkg.tables:PassSpec(when)<lambda>\"]\n{UNIVERSE}{extra}"
+        "[project]\nname = \"t\"\n\n[tool.heki.lint]\nselect = [\"EFF201\"]\n\n[[tool.heki.effect-boundaries]]\nname = \"gate\"\nscopes = {SCOPE}\n{UNIVERSE}{extra}"
     )
 }
 
@@ -131,7 +147,7 @@ fn read(line: u64, target: &str, sites: u64) -> (u64, String, u64) {
 fn lambda_parameters_type_the_gates_by_position() {
     let p = project(
         "lambda_parameter_classes_issue",
-        "lambda-parameters = [\"Parser\", \"pkg.state.*\"]\n",
+        &gates("[\"Parser\", \"pkg.state.*\"]"),
     );
     assert_eq!(
         reports(&p),
@@ -152,7 +168,7 @@ fn lambda_parameters_type_the_gates_by_position() {
 fn a_protocol_and_a_position_left_as_it_is() {
     let p = project(
         "lambda_parameter_classes_protocol",
-        "lambda-parameters = [\"pkg.host.HostLike\", \"_\"]\n",
+        &gates("[\"pkg.host.HostLike\", \"_\"]"),
     );
     let found = reports(&p);
     assert!(
@@ -170,6 +186,70 @@ fn a_protocol_and_a_position_left_as_it_is() {
     );
 }
 
+/// The `lambda-parameters` tables of a file `include` lists type lambdas as the main file's do,
+/// after them: alone, the included table types the gates by position, and with a table for the
+/// same gates in the main file, the main file's wins (a protocol first, the state left as it is,
+/// so no gate reads `State.models`).
+#[test]
+fn lambda_parameters_tables_of_an_included_file() {
+    let p = project("lambda_parameter_classes_included", "");
+    let main = config("").replace(
+        "[tool.heki.lint]",
+        "[tool.heki]\ninclude = [\"types.toml\"]\n\n[tool.heki.lint]",
+    );
+    let included = gates("[\"Parser\", \"pkg.state.*\"]").replace("tool.heki.", "");
+    p.write("pyproject.toml", &main)
+        .write("types.toml", &included);
+    assert_eq!(
+        reports(&p),
+        vec![
+            read(13, "pkg.host.Parser.results", 3),
+            read(15, "pkg.state.Snapshot.models", 1),
+            read(15, "pkg.state.State.models", 1),
+        ]
+    );
+    let first = gates("[\"pkg.host.HostLike\", \"_\"]");
+    p.write("pyproject.toml", &format!("{main}{first}"));
+    let found = reports(&p);
+    assert!(
+        found.contains(&read(13, "pkg.host.Parser.results", 3)),
+        "{found:?}"
+    );
+    assert!(
+        !found.iter().any(|(_, t, _)| t.contains("pkg.state.")),
+        "{found:?}"
+    );
+}
+
+/// A `lambda-parameters` table belongs to no contract: with no effect boundary, a `read-owners`
+/// contract sees the gates' parameters with its classes, so the read of `Parser.results` through
+/// them is `MUT203` on `Parser`, where without the table it is `MUT206`, a read of a class heki
+/// cannot tell.
+#[test]
+fn lambda_parameters_type_the_lambdas_for_read_owners_alone() {
+    let p = project("lambda_parameter_classes_read_owners", "");
+    let readers = "[project]\nname = \"t\"\n\n[tool.heki.lint]\nselect = [\"MUT203\", \"MUT206\"]\n\n[[tool.heki.read-owners]]\nname = \"results\"\ntargets = [\"pkg.host.Parser.results\"]\nallowed-readers = [\"pkg.host\"]\nunresolved = \"report\"\n";
+    let codes = |p: &Project| {
+        let (code, stdout, stderr) = p.check(&["--output-format", "json"]);
+        assert!(code == 0 || code == 1, "{stdout}{stderr}");
+        let diags: Vec<Value> = serde_json::from_str(&stdout).unwrap();
+        let mut found: Vec<(u64, String)> = (diags.iter())
+            .filter(|d| d["path"].as_str().unwrap().ends_with("tables.py"))
+            .filter(|d| d["line"].as_u64() == Some(13))
+            .map(|d| (13, d["rule_code"].as_str().unwrap().to_owned()))
+            .collect();
+        found.sort();
+        found
+    };
+    p.write("pyproject.toml", readers);
+    assert_eq!(codes(&p), vec![(13, "MUT206".to_owned())]);
+    p.write(
+        "pyproject.toml",
+        &format!("{readers}{}", gates("[\"Parser\"]")),
+    );
+    assert_eq!(codes(&p), vec![(13, "MUT203".to_owned())]);
+}
+
 /// Without `lambda-parameters` the gates of `PASSES` cannot tell the class they read, and a
 /// pattern matching more classes than an annotated union holds types nothing either.
 #[test]
@@ -179,10 +259,7 @@ fn untyped_gates_and_a_pattern_of_too_many_classes_cannot_tell() {
         .collect();
     for (name, extra) in [
         ("lambda_parameter_classes_none", ""),
-        (
-            "lambda_parameter_classes_many",
-            "lambda-parameters = [\"pkg.many.*\"]\n",
-        ),
+        ("lambda_parameter_classes_many", &gates("[\"pkg.many.*\"]")),
     ] {
         let p = project(name, extra);
         p.write("pkg/many.py", &many);
@@ -196,39 +273,45 @@ fn untyped_gates_and_a_pattern_of_too_many_classes_cannot_tell() {
     }
 }
 
-/// Configuration errors: the key on a boundary without a lambda scope, and an entry or a
-/// pattern naming no class of the lambdas' module.
+/// Configuration errors: an entry or a pattern naming no class of the lambdas' module.
 #[test]
 fn lambda_parameters_configuration_errors() {
     let p = project("lambda_parameter_classes_errors", "");
-    for (scopes, extra, error) in [
-        (
-            "[\"pkg.tables.*\"]",
-            "lambda-parameters = [\"Parser\"]\n",
-            "effect-boundaries `gate` sets `lambda-parameters` but has no lambda scope",
-        ),
-        (
-            "[\"pkg.tables:PassSpec(when)<lambda>\"]",
-            "lambda-parameters = [\"_\", \"Parsr\"]\n",
-            "`lambda-parameters` `Parsr` of effect-boundaries `gate` names no class in `pkg.tables`",
-        ),
-        (
-            "[\"pkg.tables:PassSpec(when)<lambda>\"]",
-            "lambda-parameters = [\"pkg.state.Missing*\"]\n",
-            "`lambda-parameters` `pkg.state.Missing*` of effect-boundaries `gate` names no class in `pkg.tables`",
-        ),
-        (
-            "[\"pkg.tables:PassSpec(when)<lambda>\"]",
-            "lambda-parameters = [\"pkg.nowhere.*\"]\n",
-            "`lambda-parameters` `pkg.nowhere.*` of effect-boundaries `gate` names no class in `pkg.tables`",
-        ),
+    let error = |class: &str| {
+        format!(
+            "`lambda-parameters` class `{class}` for parameter `when` of `pkg.pipeline.PassSpec` names no class in `pkg.tables`"
+        )
+    };
+    for (classes, class) in [
+        ("[\"_\", \"Parsr\"]", "Parsr"),
+        ("[\"pkg.state.Missing*\"]", "pkg.state.Missing*"),
+        ("[\"pkg.nowhere.*\"]", "pkg.nowhere.*"),
     ] {
-        let config = config(extra).replace("[\"pkg.tables:PassSpec(when)<lambda>\"]", scopes);
-        p.write("pyproject.toml", &config);
+        p.write("pyproject.toml", &config(&gates(classes)));
         let (code, stdout, stderr) = p.check(&[]);
         assert_eq!(code, 2, "{stdout}{stderr}");
-        assert!(stderr.contains(error), "{stderr}");
+        assert!(stderr.contains(&error(class)), "{stderr}");
     }
+    // The error is at the table of the callable it names, not at an earlier table writing the
+    // same class for lambdas no module passes.
+    let unused = typed("pkg.tables.run_pass", "parser", "[\"_\", \"Parsr\"]");
+    let classes = gates("[\"_\", \"Parsr\"]");
+    p.write("pyproject.toml", &config(&format!("{unused}{classes}")));
+    let (code, stdout, stderr) = p.check(&[]);
+    assert_eq!(code, 2, "{stdout}{stderr}");
+    assert!(stderr.contains(&error("Parsr")), "{stderr}");
+    assert!(stderr.contains("pyproject.toml:22:"), "{stderr}");
+}
+
+/// The first `lambda-parameters` table selecting a lambda types it, also when it lists no
+/// class: the gates then read as with no table, whatever a later table for them lists.
+#[test]
+fn the_first_table_selecting_the_lambdas_wins_with_no_classes() {
+    let p = project("lambda_parameter_classes_first_empty", "");
+    let untyped = reports(&p);
+    let tables = format!("{}{}", gates("[]"), gates("[\"Parser\", \"pkg.state.*\"]"));
+    p.write("pyproject.toml", &config(&tables));
+    assert_eq!(reports(&p), untyped);
 }
 
 const SUBSCRIPTED: &str = "\
@@ -277,37 +360,50 @@ GATES = (
 #[test]
 fn a_subscript_the_project_defines_selects_nothing() {
     let p = project("lambda_parameter_classes_subscript_override", "");
-    let scopes = "[\"pkg.odd:Swapped(when)<lambda>\", \"pkg.odd:Indexed(when)<lambda>\"]";
-    let config = config("lambda-parameters = [\"Parser\"]\n")
-        .replace("[\"pkg.tables:PassSpec(when)<lambda>\"]", scopes);
+    let scopes = "[{ passed-to = \"pkg.odd.Swapped\", parameter = \"when\" }, { passed-to = \"pkg.odd.Indexed\", parameter = \"when\" }]";
+    let typed = typed("pkg.odd.Swapped", "when", "[\"Parser\"]")
+        + &typed("pkg.odd.Indexed", "when", "[\"Parser\"]");
+    let config = config(&typed).replace(SCOPE, scopes);
     p.write("pyproject.toml", &config)
         .write("pkg/odd.py", SUBSCRIPTED);
     assert_eq!(reports(&p), vec![read(33, "pkg.host.Parser.results", 2)]);
 }
 
-const HELD: &str = "\
+const ANNOTATED: &str = "\
 from collections.abc import Callable
 from typing import Optional
 
 from pkg.host import Parser
 
 
-LISTS: tuple[Callable[[list[Parser]], bool], ...] = (lambda xs: bool(xs[0].results),)
-OPTIONAL: tuple[Callable[[Optional[Parser]], bool], ...] = (lambda p: bool(p.results),)
-DICTS: tuple[Callable[[dict[str, Parser]], bool], ...] = (lambda d: bool(d[\"k\"].results),)
+def lists(when: Callable[[list[Parser]], bool]) -> None:
+    pass
+
+
+def optional(when: Callable[[Optional[Parser]], bool]) -> None:
+    pass
+
+
+def dicts(when: Callable[[dict[str, Parser]], bool]) -> None:
+    pass
+
+
+lists(lambda xs: bool(xs[0].results))
+optional(lambda p: bool(p.results))
+dicts(lambda d: bool(d[\"k\"].results))
 ";
 
-/// The annotation of the value holding the lambdas types their first parameter as an
-/// annotation, its subscripts included, not as a pattern of `lambda-parameters`: the three
-/// gates read `Parser.results`, three sites of one report.
+/// The `Callable` annotation of the parameter a lambda is passed to types the lambda's first
+/// parameter as an annotation, its subscripts included, not as a pattern of
+/// `lambda-parameters`: the three gates read `Parser.results`, three sites of one report.
 #[test]
-fn a_holder_annotation_with_subscripts_types_the_parameter() {
+fn a_parameter_annotation_with_subscripts_types_the_lambda() {
     let p = project("lambda_parameter_classes_held_annotation", "");
-    let scopes = "[\"pkg.gates:LISTS:<lambda>\", \"pkg.gates:OPTIONAL:<lambda>\", \"pkg.gates:DICTS:<lambda>\"]";
-    let config = config("").replace("[\"pkg.tables:PassSpec(when)<lambda>\"]", scopes);
+    let scopes = "[{ passed-to = \"pkg.gates.lists\", parameter = \"when\" }, { passed-to = \"pkg.gates.optional\", parameter = \"when\" }, { passed-to = \"pkg.gates.dicts\", parameter = \"when\" }]";
+    let config = config("").replace(SCOPE, scopes);
     p.write("pyproject.toml", &config)
-        .write("pkg/gates.py", HELD);
-    assert_eq!(reports(&p), vec![read(7, "pkg.host.Parser.results", 3)]);
+        .write("pkg/gates.py", ANNOTATED);
+    assert_eq!(reports(&p), vec![read(19, "pkg.host.Parser.results", 3)]);
 }
 
 const BASES: &str =
@@ -383,11 +479,11 @@ class Mixed(Bare, Mixin):
 /// module in the read universe: the targets of the reports of the read of `state.models`
 /// (line 15).
 fn models_reads(name: &str, classes: &str, universe: &[&str]) -> Vec<String> {
-    let p = project(name, "lambda-parameters = [\"Parser\", \"pkg.state.*\"]\n");
+    let p = project(name, &gates("[\"Parser\", \"pkg.state.*\"]"));
     let universe: Vec<String> = (universe.iter())
         .map(|c| format!("\"pkg.state.{c}.*\""))
         .collect();
-    let config = config("lambda-parameters = [\"Parser\", \"pkg.state.*\"]\n").replace(
+    let config = config(&gates("[\"Parser\", \"pkg.state.*\"]")).replace(
         "\"pkg.state.State.*\", \"pkg.state.Snapshot.*\"",
         &universe.join(", "),
     );
@@ -716,7 +812,7 @@ fn metaclasses_keyword_unpacking_and_untyped_stores_keep_a_class() {
 fn a_read_no_candidate_can_have_is_one_of_unknown_class() {
     let p = project(
         "lambda_parameter_classes_no_candidate",
-        "lambda-parameters = [\"Parser\", \"pkg.state.Finished\"]\n",
+        &gates("[\"Parser\", \"pkg.state.Finished\"]"),
     );
     p.write(
         "pkg/state.py",
@@ -741,7 +837,7 @@ fn a_read_no_candidate_can_have_is_one_of_unknown_class() {
 fn a_dunder_read_through_guessed_classes_keeps_every_class() {
     let p = project(
         "lambda_parameter_classes_dunder",
-        "lambda-parameters = [\"Parser\", \"pkg.state.*\"]\n",
+        &gates("[\"Parser\", \"pkg.state.*\"]"),
     );
     let tables = format!(
         "{TABLES}EXTRA = PassSpec(\"dunder\", run_pass, when=lambda _, state: bool(state.__doc__))\n"

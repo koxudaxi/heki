@@ -61,6 +61,7 @@ docs_pages! {
     Lint => "configuration/#rule-selection-toolhekilint",
     InlineSuppressions => "configuration/#denying-inline-suppressions",
     Contracts => "configuration/#contracts",
+    MigratingContracts => "contracts/migrating/#removed-forms-and-keys",
     WriteOwners => "configuration/#write-owners",
     ReadOwners => "configuration/#read-owners",
     CallOwners => "configuration/#call-owners",
@@ -68,14 +69,13 @@ docs_pages! {
     ReadonlyReturns => "configuration/#readonly-returns",
     Invalidation => "configuration/#invalidation",
     ImportBoundaries => "configuration/#import-boundaries",
-    PathBoundaries => "configuration/#path-boundaries",
     Groups => "configuration/#named-groups",
     AllowanceReasons => "configuration/#reasons-for-allowances",
     Include => "configuration/#several-configuration-files",
-    DefinedAt => "configuration/#where-a-contract-is-defined",
     Imports => "configuration/#imports-toolhekiimports",
     LibraryTypes => "configuration/#library-types-toolhekilibrary-types",
     Ecosystem => "configuration/#ecosystem-knowledge-toolhekiecosystem",
+    LambdaParameters => "contracts/effects/#types-of-the-lambdas-parameters",
     Rules => "rules/",
     Baselines => "adoption/#ratchet-baselines",
     BaselineReasons => "adoption/#reasons-for-entries",
@@ -118,10 +118,10 @@ impl Docs {
             "readonly-returns" => Self::ReadonlyReturns,
             "invalidation" => Self::Invalidation,
             "import-boundaries" => Self::ImportBoundaries,
-            "path-boundaries" => Self::PathBoundaries,
             "imports" => Self::Imports,
             "library-types" => Self::LibraryTypes,
             "ecosystem" => Self::Ecosystem,
+            "lambda-parameters" => Self::LambdaParameters,
             "groups" => Self::Groups,
             "include" => Self::Include,
             _ => Self::TopLevel,
@@ -171,13 +171,12 @@ impl JsonSchema for Docs {
 /// syntax error to Python too.
 pub const INVALID_SYNTAX: &str = "invalid-syntax";
 
-/// The settings that ask for the reports on suppression comments and exempting decorators. Such
-/// a report is of no rule and takes its setting as its name.
+/// The settings that ask for the reports on suppression comments. Such a report is of no rule
+/// and takes its setting as its name.
 pub mod suppression_settings {
     pub const REPORT_UNUSED: &str = "report-unused-suppressions";
     pub const REQUIRE_CODES: &str = "require-suppression-codes";
     pub const INLINE: &str = "inline-suppressions";
-    pub const EXEMPT_DECORATORS: &str = "exempt-decorators";
 }
 
 /// The page of the rule named `slug`. A report of no rule has the section that describes it
@@ -185,11 +184,10 @@ pub mod suppression_settings {
 /// a file out, and for the name of a setting of [`suppression_settings`], the section that lists
 /// the setting.
 pub fn rule_page(slug: &str) -> String {
-    use suppression_settings::{EXEMPT_DECORATORS, INLINE, REPORT_UNUSED, REQUIRE_CODES};
+    use suppression_settings::{INLINE, REPORT_UNUSED, REQUIRE_CODES};
     match slug {
         INVALID_SYNTAX => Docs::CheckedFiles.url(),
         REPORT_UNUSED | REQUIRE_CODES | INLINE => Docs::Lint.url(),
-        EXEMPT_DECORATORS => Docs::Contracts.url(),
         _ => format!("{SITE}rules/{slug}/"),
     }
 }
@@ -292,6 +290,9 @@ pub struct Problem {
     pub docs: Option<Docs>,
     /// The names it might have meant, the closest first.
     pub candidates: Vec<String>,
+    /// Every entry of the configuration it is about, when the help names only the first ones.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub entries: Vec<RemovedEntry>,
     /// The value of the configuration it is about, until [`Problem::locate`] finds it.
     #[serde(skip)]
     #[schemars(skip)]
@@ -365,22 +366,56 @@ impl Problem {
     /// it from.
     pub fn locate(self, config_file: Option<&Path>) -> Self {
         let wanted = self.setting.as_ref().filter(|_| self.location.is_none());
-        let found = wanted.zip(config_file).and_then(|(setting, main)| {
-            let included = crate::included_files(main);
-            (std::iter::once((main.to_path_buf(), ConfigLayout::of(main))))
-                .chain(included.into_iter().map(|p| (p, ConfigLayout::TopLevel)))
-                .find_map(|(path, layout)| {
-                    let text = std::fs::read_to_string(&path).ok()?;
-                    let at = locate_setting(&text, layout, setting)?;
-                    Some((path, line_column(&text, at.start)))
-                })
-                .or_else(|| crate::fold::group_origin(main, setting))
-        });
+        let found = wanted
+            .zip(config_file)
+            .and_then(|(setting, main)| find_setting(main, setting));
         match found {
             Some((path, (line, column))) => self.at(&path, line, column),
             None => self,
         }
     }
+}
+
+/// Where `main`, a configuration file, or a file its `include` lists writes `setting`, else the
+/// group a list took it from: the file, and the line and column.
+pub fn find_setting(main: &Path, setting: &Setting) -> Option<(PathBuf, (u32, u32))> {
+    (find_settings(main, setting).into_iter().next())
+        .or_else(|| crate::fold::group_origin(main, setting))
+}
+
+/// Every place `main` and the files its `include` lists write `setting`, in their order: one for
+/// each table that writes it.
+pub fn find_settings(main: &Path, setting: &Setting) -> Vec<(PathBuf, (u32, u32))> {
+    let included = crate::included_files(main);
+    (std::iter::once((main.to_path_buf(), ConfigLayout::of(main))))
+        .chain(included.into_iter().map(|p| (p, ConfigLayout::TopLevel)))
+        .flat_map(|(path, layout)| {
+            let text = std::fs::read_to_string(&path).unwrap_or_default();
+            (locate_settings(&text, layout, setting).into_iter())
+                .map(|at| (path.clone(), line_column(&text, at.start)))
+                .collect::<Vec<_>>()
+        })
+        .collect()
+}
+
+/// An entry of the configuration written in a form heki no longer reads, and how it is written
+/// now.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, JsonSchema)]
+#[schemars(deny_unknown_fields)]
+pub struct RemovedEntry {
+    /// The key that lists it, as `table.key` (`write-owners.allowed-writers`).
+    pub key: String,
+    /// The entry as it is written.
+    pub entry: String,
+    /// The entries to write in its place.
+    pub instead: Vec<String>,
+    /// How what `instead` selects differs from what the entry selected, when no entry of the
+    /// key selects the same: `instead` is then the closest spelling.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub differs: Option<String>,
+    /// Where it is written, when the configuration says.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub place: Option<crate::EntryPlace>,
 }
 
 /// An error that says what to do about it.
@@ -447,27 +482,32 @@ fn to_u32(n: usize) -> u32 {
     u32::try_from(n).unwrap_or(u32::MAX)
 }
 
-/// The span of `setting` in the configuration `text`: in its own table, else, for a key an
-/// entry of a contract leaves to its defaults, in the contract's defaults table.
-fn locate_setting(text: &str, layout: ConfigLayout, setting: &Setting) -> Option<Range<usize>> {
-    let doc = toml_edit::Document::parse(text).ok()?;
-    let root = settings_root(doc.as_table(), layout)?;
-    locate_in(root, &setting.table, setting.entry.as_deref(), setting).or_else(|| {
-        let defaults = format!("{}{}", setting.table, crate::defaults::SUFFIX);
-        // Only a key can be defaulted: a setting without one is not found in the defaults.
-        setting.key.as_ref()?;
-        locate_in(root, &defaults, None, setting)
-    })
+/// The spans of `setting` in the configuration `text`, one for each table that writes it: in its
+/// own tables, else, for a key an entry of a contract leaves to its defaults, in the contract's
+/// defaults table.
+fn locate_settings(text: &str, layout: ConfigLayout, setting: &Setting) -> Vec<Range<usize>> {
+    let doc = toml_edit::Document::parse(text).ok();
+    let Some(root) = (doc.as_ref()).and_then(|doc| settings_root(doc.as_table(), layout)) else {
+        return Vec::new();
+    };
+    let found = locate_in(root, &setting.table, setting.entry.as_deref(), setting);
+    // Only a key can be defaulted: a setting without one is not found in the defaults.
+    if !found.is_empty() || setting.key.is_none() {
+        return found;
+    }
+    let defaults = format!("{}{}", setting.table, crate::defaults::SUFFIX);
+    locate_in(root, &defaults, None, setting)
 }
 
-/// The span of the key and value of `setting` in the tables of `table`, those of the entry named
-/// `entry` only when there is one.
+/// The span of the key and value of `setting` in each of the tables of `table` that writes it,
+/// those of the entry named `entry` only when there is one: its `name`, or the `passed-to` of a
+/// table without one (a `lambda-parameters` table).
 fn locate_in(
     root: &dyn toml_edit::TableLike,
     table: &str,
     entry: Option<&str>,
     setting: &Setting,
-) -> Option<Range<usize>> {
+) -> Vec<Range<usize>> {
     let mut tables = vec![root];
     for part in table.split('.').filter(|p| !p.is_empty()) {
         tables = tables
@@ -479,9 +519,10 @@ fn locate_in(
     tables
         .into_iter()
         .filter(|t| {
-            entry.is_none_or(|name| t.get("name").and_then(toml_edit::Item::as_str) == Some(name))
+            let named = t.get("name").or_else(|| t.get("passed-to"));
+            entry.is_none_or(|name| named.and_then(toml_edit::Item::as_str) == Some(name))
         })
-        .find_map(|t| {
+        .filter_map(|t| {
             let keys: Vec<&str> = t.iter().map(|(k, _)| k).collect();
             keys.into_iter()
                 .filter(|k| setting.key.as_deref().is_none_or(|wanted| wanted == *k))
@@ -493,6 +534,7 @@ fn locate_in(
                     }
                 })
         })
+        .collect()
 }
 
 /// The table that holds the settings in a file of `layout`.
@@ -545,13 +587,23 @@ fn value_span(item: &toml_edit::Item, value: &str) -> Option<Range<usize>> {
         .and_then(toml_edit::Value::span)
 }
 
+/// Whether the setting `table` is an array of tables (`[[tool.heki.write-owners]]`): a contract
+/// kind, `ecosystem`, `lambda-parameters`, and the allow tables of `lint.inline-suppressions`.
+pub(crate) fn holds_tables(table: &str) -> bool {
+    HekiConfig::CONTRACT_KEYS.contains(&table)
+        || table == "ecosystem"
+        || table == "lambda-parameters"
+        || table == crate::inline_suppressions::ALLOW_TABLE
+}
+
 /// The name a configuration file writes `table` with: `[tool.heki.lint]` in a `pyproject.toml`,
 /// `[lint]` in a `heki.toml`; `[tool.heki]` or "the top level" for the top level.
 pub fn table_name(layout: ConfigLayout, table: &str) -> String {
-    let array = HekiConfig::CONTRACT_KEYS.contains(&table)
-        || table == "ecosystem"
-        || table == crate::inline_suppressions::ALLOW_TABLE;
-    let (open, close) = if array { ("[[", "]]") } else { ("[", "]") };
+    let (open, close) = if holds_tables(table) {
+        ("[[", "]]")
+    } else {
+        ("[", "]")
+    };
     match (layout.table_prefix(), table) {
         (Some(prefix), "") => format!("[{prefix}]"),
         (None, "") => "the top level".to_owned(),
@@ -611,7 +663,7 @@ mod tests {
                 key: key.map(str::to_owned),
                 value: value.map(str::to_owned),
             };
-            locate_setting(text, ConfigLayout::PyProject, &setting)
+            (locate_settings(text, ConfigLayout::PyProject, &setting).first())
                 .map(|span| line_column(text, span.start))
         };
         assert_eq!(
@@ -628,7 +680,7 @@ mod tests {
         assert_eq!(at("missing", None, None, None), None);
         let inline = "lint = { select = \"EFF\" }\necosystem = [{ symbol = \"m.f\" }]\n";
         let found = |setting: &Setting| {
-            locate_setting(inline, ConfigLayout::TopLevel, setting)
+            (locate_settings(inline, ConfigLayout::TopLevel, setting).first())
                 .map(|span| line_column(inline, span.start))
         };
         assert_eq!(
@@ -643,13 +695,9 @@ mod tests {
             found(&Setting::of_context("ecosystem", None)),
             Some((2, 16))
         );
-        assert_eq!(
-            locate_setting("[", ConfigLayout::TopLevel, &Setting::default()),
-            None
-        );
-        assert_eq!(
-            locate_setting("x = 1\n", ConfigLayout::PyProject, &Setting::default()),
-            None
+        assert!(locate_settings("[", ConfigLayout::TopLevel, &Setting::default()).is_empty());
+        assert!(
+            locate_settings("x = 1\n", ConfigLayout::PyProject, &Setting::default()).is_empty()
         );
     }
 

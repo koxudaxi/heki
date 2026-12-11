@@ -177,7 +177,7 @@ impl PytestDecls {
             ..Self::default()
         };
         let decorated: Vec<(Span, &str)> = (input.ir.functions.iter())
-            .flat_map(|f| (f.decorator_marks.iter()).map(|m| (m.span, f.qualname.as_str())))
+            .flat_map(|f| (f.decorator_spans.iter()).map(|&span| (span, f.qualname.as_str())))
             .collect();
         for f in &input.ir.functions {
             if f.is_module_body || f.is_class_body {

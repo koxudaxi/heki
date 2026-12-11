@@ -156,30 +156,39 @@ fn the_three_contracts_of_the_request_give_five_reports() {
 }
 
 /// Outside a package, only its public entry: every module but the package's own may import
-/// `app.billing`, and none of its submodules, however the import names them.
+/// `app.billing`, and none of its submodules, however the import names them. `app.billing.*`
+/// names `app.billing` too, so the entry is carved out by `allowed-imports`. Without it, the
+/// imports of the package itself are forbidden as well.
 #[test]
 fn modules_outside_a_package_import_only_its_entry() {
-    let p = project(
-        "imp_entry",
-        r#"
+    let billing = |name: &str, allowed: &str| {
+        let p = project(
+            name,
+            &format!(
+                r#"
 [[tool.heki.import-boundaries]]
 name = "billing-entry"
 exempt-importers = ["app.billing", "app.billing.*"]
 forbidden-imports = ["app.billing.*"]
+{allowed}
 message = "import `app.billing` and use what it exports"
-"#,
-    );
-    p.write("app/__init__.py", "");
-    p.write(
-        "app/billing/__init__.py",
-        "from app.billing.invoice import Invoice\n\n__all__ = [\"Invoice\"]\n",
-    );
-    p.write("app/billing/invoice.py", "class Invoice:\n    pass\n");
-    p.write("app/billing/tax.py", "from app.billing import invoice\n");
-    p.write(
-        "app/orders.py",
-        "import app.billing\nfrom app.billing import Invoice\nfrom app.billing import invoice\nimport app.billing.invoice\nfrom app.billing.invoice import Invoice as Direct\n",
-    );
+"#
+            ),
+        );
+        p.write("app/__init__.py", "");
+        p.write(
+            "app/billing/__init__.py",
+            "from app.billing.invoice import Invoice\n\n__all__ = [\"Invoice\"]\n",
+        );
+        p.write("app/billing/invoice.py", "class Invoice:\n    pass\n");
+        p.write("app/billing/tax.py", "from app.billing import invoice\n");
+        p.write(
+            "app/orders.py",
+            "import app.billing\nfrom app.billing import Invoice\nfrom app.billing import invoice\nimport app.billing.invoice\nfrom app.billing.invoice import Invoice as Direct\n",
+        );
+        p
+    };
+    let p = billing("imp_entry", "allowed-imports = [\"app.billing\"]");
     assert_eq!(
         reports(&p),
         [
@@ -190,6 +199,16 @@ message = "import `app.billing` and use what it exports"
     );
     let d = &diagnostics(&p)[0];
     assert_eq!(d["help"], "import `app.billing` and use what it exports");
+    assert_eq!(
+        reports(&billing("imp_entry_whole", "")),
+        [
+            "app/orders.py:1 IMP201 <module> app.billing",
+            "app/orders.py:2 IMP201 <module> app.billing.Invoice",
+            "app/orders.py:3 IMP201 <module> app.billing.invoice",
+            "app/orders.py:4 IMP201 <module> app.billing.invoice",
+            "app/orders.py:5 IMP201 <module> app.billing.invoice.Invoice",
+        ]
+    );
 }
 
 /// Groups: `<stdlib>`, `<project>`, and `<third-party>`, with a contract allowing no imports at
@@ -259,14 +278,12 @@ unresolved = "report"
 }
 
 /// With both lists, the forbidden imports are reported less the allowed ones; `exempt-importers`
-/// and `ignored-imports` take importers and single imports out. A pair is written with an arrow
-/// or as a table of its two sides.
+/// and `ignored-imports` take importers and single imports out. A pair is a table of its two
+/// sides.
 #[test]
 fn allowed_imports_and_ignored_pairs_carve_out_of_forbidden_ones() {
-    for ignored in [
-        r#"["pkg.views.legacy -> pkg.db.session", "pkg.views.* -> <stdlib>"]"#,
-        r#"[{ importer = "pkg.views.legacy", imported = "pkg.db.session" }, "pkg.views.* -> <stdlib>"]"#,
-    ] {
+    {
+        let ignored = r#"[{ importer = "pkg.views.legacy", imported = "pkg.db.session" }, { importer = "pkg.views.*", imported = "<stdlib>" }]"#;
         let p = project(
             "imp_carve",
             &format!(
@@ -372,20 +389,80 @@ class Holder:
 /// package re-exporting its module's function leaves the import one of the package.
 #[test]
 fn a_from_import_of_a_name_the_package_binds_imports_the_package() {
-    let p = project(
-        "imp_from",
-        r#"
+    let contract = r#"
 [[tool.heki.import-boundaries]]
 name = "no-parse-module"
 importers = ["app"]
 forbidden-imports = ["pkg.parse", "pkg.lex"]
-"#,
-    );
+"#;
+    let p = project("imp_from", contract);
+    p.write("pkg/__init__.py", "from .parse import run\n");
+    p.write("pkg/parse.py", "def run() -> None:\n    pass\n");
+    p.write("pkg/lex.py", "");
+    p.write("app.py", "from pkg import run\nfrom pkg import lex\n");
+    assert_eq!(reports(&p), ["app.py:2 IMP201 <module> pkg.lex"]);
+    // When the package binds the module's own name to another object (`from .parse import
+    // parse`), `pkg.parse` reads both ways: the contract is refused.
+    let p = project("imp_from_ambiguous", contract);
     p.write("pkg/__init__.py", "from .parse import parse\n");
     p.write("pkg/parse.py", "def parse() -> None:\n    pass\n");
     p.write("pkg/lex.py", "");
-    p.write("app.py", "from pkg import parse\nfrom pkg import lex\n");
-    assert_eq!(reports(&p), ["app.py:2 IMP201 <module> pkg.lex"]);
+    p.write("app.py", "from pkg import parse\n");
+    let (code, _, stderr) = p.check(&[]);
+    assert_eq!(code, 2, "{stderr}");
+    assert!(
+        stderr.starts_with("error: pyproject.toml:9:22: import-boundaries.forbidden-imports entry `pkg.parse` names both the module `pkg.parse` and the name `parse` the package `pkg` binds\n"),
+        "{stderr}"
+    );
+    // An importer names modules only, so it reads one way. A pair is read by its imported side:
+    // the error names the table's `imported`.
+    let pairs = [
+        (
+            "importers = [\"pkg.parse\"]\nforbidden-imports = [\"pkg.lex\"]",
+            None,
+        ),
+        (
+            "importers = [\"app\"]\nforbidden-imports = [\"pkg.lex\"]\nignored-imports = [{ importer = \"app\", imported = \"pkg.parse\" }]",
+            Some("import-boundaries.ignored-imports entry `pkg.parse`"),
+        ),
+    ];
+    for (keys, error) in pairs {
+        let contract =
+            format!("[[tool.heki.import-boundaries]]\nname = \"no-parse-module\"\n{keys}\n");
+        p.write(
+            "pyproject.toml",
+            &format!("[project]\nname = \"t\"\nrequires-python = \">=3.11\"\n\n{contract}"),
+        );
+        let (code, _, stderr) = p.check(&[]);
+        let expected = error.map(|entry| format!("error: {entry} names both the module `pkg.parse` and the name `parse` the package `pkg` binds\n"));
+        match expected {
+            Some(expected) => assert!(
+                code == 2 && stderr.starts_with(&expected),
+                "{keys}: {stderr}"
+            ),
+            None => assert_ne!(code, 2, "{keys}: {stderr}"),
+        }
+    }
+}
+
+/// A dotted name of a module that a star import of it may bind (`from .impl import *`) is a
+/// name of the module, as `from pkg.api import run` takes it, and is no unmatched entry.
+#[test]
+fn a_dotted_name_a_star_import_may_bind_is_a_name_of_the_module() {
+    let contract = r#"
+[[tool.heki.import-boundaries]]
+name = "no-run"
+importers = ["app"]
+forbidden-imports = ["pkg.api.run"]
+"#;
+    let p = project("imp_star_name", contract);
+    p.write("pkg/__init__.py", "");
+    p.write("pkg/impl.py", "def run() -> None:\n    pass\n");
+    p.write("pkg/api.py", "from .impl import *\n");
+    p.write("app.py", "from pkg.api import run\n");
+    assert_eq!(reports(&p), ["app.py:1 IMP201 <module> pkg.api.run"]);
+    let (_, _, stderr) = p.check(&[]);
+    assert!(!stderr.contains("`pkg.api.run`"), "{stderr}");
 }
 
 const BY_NAME: &str = r#"import importlib
@@ -538,13 +615,15 @@ fn a_head_is_open_unless_the_allowed_imports_cover_it() {
 }
 
 /// A forbidden list none of whose patterns can match under a head leaves the by-name import
-/// unreported: a literal outside the head, a glob whose literal start leaves it.
+/// unreported: a literal outside the head, a glob whose literal start leaves it, a name of a
+/// module (a by-name import takes no name).
 #[test]
 fn a_head_no_forbidden_pattern_can_match_is_no_report() {
     for (forbidden, reported) in [
         (r#""pkg.db""#, false),
         (r#""pkg.plugins""#, false),
         (r#""pkg.plugins.alpha""#, true),
+        (r#""pkg.db.Session""#, false),
         (r#""pkg.db.*""#, false),
         (r#""pkg.*""#, true),
         (r#""<project>""#, true),
@@ -556,7 +635,7 @@ fn a_head_no_forbidden_pattern_can_match_is_no_report() {
             ),
         );
         p.write("pkg/__init__.py", "");
-        p.write("pkg/db.py", "");
+        p.write("pkg/db.py", "class Session:\n    pass\n");
         p.write("pkg/plugins/__init__.py", "");
         p.write(
             "app.py",
@@ -568,6 +647,34 @@ fn a_head_no_forbidden_pattern_can_match_is_no_report() {
             vec![]
         };
         assert_eq!(reports(&p), expected, "{forbidden}");
+    }
+}
+
+/// A by-name import of a module heki cannot name breaks no forbidden list of names only, as it
+/// takes no name: it is open only where the rest of the contract may break, a module of
+/// `relative-imports` written in full.
+#[test]
+fn an_unknown_by_name_import_breaks_no_list_of_names() {
+    for (relative, expected) in [
+        ("", vec![]),
+        (
+            "relative-imports = [\"pkg.db\"]\n",
+            vec!["app.py:5 IMP202 named *"],
+        ),
+    ] {
+        let p = project(
+            "imp_unknown_names_only",
+            &format!(
+                "[[tool.heki.import-boundaries]]\nname = \"names\"\nimporters = [\"app\"]\nforbidden-imports = [\"pkg.db.Session\"]\n{relative}unresolved = \"report\"\n"
+            ),
+        );
+        p.write("pkg/__init__.py", "");
+        p.write("pkg/db.py", "class Session:\n    pass\n");
+        p.write(
+            "app.py",
+            "import importlib\n\n\ndef named(name: str) -> object:\n    return importlib.import_module(name)\n",
+        );
+        assert_eq!(reports(&p), expected, "{relative}");
     }
 }
 
@@ -664,7 +771,7 @@ fn reach_skips_accepted_imports_and_reports_open_sites_on_the_way() {
 name = "startup"
 importers = ["pkg.cli"]
 forbidden-imports = ["pkg", "pkg.heavy", "pkg.plugins.*", "yaml.loader"]
-ignored-imports = ["pkg.lazy -> pkg.heavy"]
+ignored-imports = [{ importer = "pkg.lazy", imported = "pkg.heavy" }]
 reach = "all"
 unresolved = "report"
 "#,
@@ -718,7 +825,11 @@ fn invalid_contracts_are_configuration_errors() {
         ),
         (
             "ignored-imports = [\"pkg.a pkg.b\"]",
-            "invalid pair `pkg.a pkg.b` in import-boundaries.ignored-imports",
+            "`pkg.a pkg.b` is no import pair: write a table, `{ importer = \"...\", imported = \"...\" }`",
+        ),
+        (
+            "ignored-imports = [{ importer = \"pkg.a\", imported = \" \" }]",
+            "invalid pair `{ importer = \"pkg.a\", imported = \" \" }` in import-boundaries.ignored-imports",
         ),
         (
             "reach = \"far\"",
@@ -750,15 +861,11 @@ fn invalid_contracts_are_configuration_errors() {
             "invalid name `pkg.a:` in import-boundaries.forbidden-imports",
         ),
         (
-            "relative-imports = [\"pkg.a:B\"]",
-            "invalid name `pkg.a:B` in import-boundaries.relative-imports",
-        ),
-        (
             "allowed-imports = [\"pkg.a:\"]",
             "invalid name `pkg.a:` in import-boundaries.allowed-imports",
         ),
         (
-            "ignored-imports = [\"pkg.a -> :B\"]",
+            "ignored-imports = [{ importer = \"pkg.a\", imported = \":B\" }]",
             "invalid name `:B` in import-boundaries.ignored-imports",
         ),
         (
@@ -790,7 +897,7 @@ fn invalid_contracts_are_configuration_errors() {
              imported modules",
         ),
         (
-            "ignored-imports = [\"<stdlib> -> pkg.db\"]",
+            "ignored-imports = [{ importer = \"<stdlib>\", imported = \"pkg.db\" }]",
             "group `<stdlib>` in import-boundaries.ignored-imports: groups are only valid for \
              imported modules",
         ),
@@ -819,7 +926,7 @@ fn invalid_contracts_are_configuration_errors() {
         ),
         (
             "ignored-imports = [1]",
-            "expected a table with `importer` and `imported`, or the shorthand `\"importer -> imported\"`",
+            "expected a table with `importer` and `imported`",
         ),
         (
             "ignored-imports = [{ importer = \"pkg.a\", imported = 1 }]",
@@ -1024,7 +1131,9 @@ fn relative_imports_combine_with_the_other_lists() {
             vec!["pkg/_runtime/a.py:2 IMP201 <module> pkg._runtime.b"],
         ),
         (
-            format!("{relative}\nignored-imports = [\"pkg._runtime.a -> pkg._runtime.b\"]"),
+            format!(
+                "{relative}\nignored-imports = [{{ importer = \"pkg._runtime.a\", imported = \"pkg._runtime.b\" }}]"
+            ),
             vec![
                 "pkg/_runtime/a.py:1 IMP201 <module> json",
                 "pkg/_runtime/a.py:3 IMP201 <module> pkg.other",
@@ -1323,25 +1432,25 @@ fn a_baseline_entry_of_an_import_keeps_its_group_when_written_per_name() {
 fn a_name_of_a_module_is_allowed_or_ignored_by_itself() {
     for (key, expected) in [
         (
-            "allowed-imports = [\"app.model.names:A\"]",
+            "allowed-imports = [\"app.model.names.A\"]",
             vec![
                 "app/ref/use.py:2 IMP201 f app.model.names.B",
                 "app/ref/more.py:1 IMP201 <module> app.model.names",
             ],
         ),
         (
-            "allowed-imports = [\"app.model.*:A\", \"app.model.names:B\"]",
+            "allowed-imports = [\"app.model.A\", \"app.model.*.A\", \"app.model.names.B\"]",
             vec!["app/ref/more.py:1 IMP201 <module> app.model.names"],
         ),
         (
-            "ignored-imports = [\"app.ref.use -> app.model.names:A\"]",
+            "ignored-imports = [{ importer = \"app.ref.use\", imported = \"app.model.names.A\" }]",
             vec![
                 "app/ref/use.py:2 IMP201 f app.model.names.B",
                 "app/ref/more.py:1 IMP201 <module> app.model.names",
             ],
         ),
         (
-            "allowed-imports = [\"app.model.names:[AB]\"]\nforbidden-imports = [\"app.model.*\"]",
+            "allowed-imports = [\"app.model.names.[AB]\"]\nforbidden-imports = [\"app.model.*\"]",
             vec!["app/ref/more.py:1 IMP201 <module> app.model.names"],
         ),
     ] {
@@ -1369,7 +1478,7 @@ fn a_name_of_a_module_is_allowed_or_ignored_by_itself() {
 fn a_name_of_an_external_package_is_allowed_by_itself() {
     let p = project(
         "imp_names_external",
-        "[[tool.heki.import-boundaries]]\nname = \"few\"\nimporters = [\"app\"]\nallowed-imports = [\"yaml:safe_load\", \"<stdlib>\"]\nunresolved = \"report\"\n",
+        "[[tool.heki.import-boundaries]]\nname = \"few\"\nimporters = [\"app\"]\nallowed-imports = [\"yaml.safe_load\", \"<stdlib>\"]\nunresolved = \"report\"\n",
     );
     p.write(
         "app.py",
@@ -1383,7 +1492,7 @@ fn a_name_of_an_external_package_is_allowed_by_itself() {
 fn reach_does_not_follow_an_import_allowed_by_a_name() {
     let p = project(
         "imp_names_reach",
-        "[[tool.heki.import-boundaries]]\nname = \"reach\"\nimporters = [\"app.ref.use\"]\nforbidden-imports = [\"app.model.other\"]\nallowed-imports = [\"app.model.names:A\"]\nreach = \"all\"\n",
+        "[[tool.heki.import-boundaries]]\nname = \"reach\"\nimporters = [\"app.ref.use\"]\nforbidden-imports = [\"app.model.other\"]\nallowed-imports = [\"app.model.names.A\"]\nreach = \"all\"\n",
     );
     p.write("app/__init__.py", "");
     p.write("app/ref/__init__.py", "");
@@ -1428,9 +1537,9 @@ fn parser_project(dir: &str, contract: &str) -> Project {
 #[test]
 fn a_forbidden_import_names_a_module_and_a_name_of_it() {
     for forbidden in [
-        "[\"pkg.parser:_*\", \"pkg.parser.*:_*\"]",
-        "[\"pkg.parser.*:_helper\"]",
-        "[\"pkg.*:[_]*\"]",
+        "[\"pkg.parser._*\", \"pkg.parser.*._*\"]",
+        "[\"pkg.parser._helper\", \"pkg.parser.*._helper\"]",
+        "[\"pkg.[_]*\", \"pkg.*.[_]*\"]",
     ] {
         let p = parser_project(
             "imp_forbidden_name",
@@ -1447,22 +1556,34 @@ fn a_forbidden_import_names_a_module_and_a_name_of_it() {
 }
 
 /// A module the contract allows whole, an `ignored-imports` pair, and a name allowed by itself
-/// carve out of a forbidden name; a by-name import takes no name, so it breaks none.
+/// carve out of a forbidden name. A glob names the modules it matches too, so a by-name import
+/// of a module heki cannot name may break it under `unresolved = "report"`, carved out or not.
 #[test]
 fn a_forbidden_name_is_carved_out_like_a_forbidden_module() {
     let contract = |extra: &str| {
         format!(
-            "[[tool.heki.import-boundaries]]\nname = \"private\"\nimporters = [\"pkg.use\"]\nforbidden-imports = [\"pkg.parser.*:_*\"]\nunresolved = \"report\"\n{extra}"
+            "[[tool.heki.import-boundaries]]\nname = \"private\"\nimporters = [\"pkg.use\"]\nforbidden-imports = [\"pkg.parser._*\", \"pkg.parser.*._*\"]\nunresolved = \"report\"\n{extra}"
         )
     };
-    let kept = vec!["pkg/use.py:2 IMP201 <module> pkg.parser.base._helper"];
+    let by_name = [
+        "pkg/use.py:6 IMP202 f *",
+        "pkg/use.py:14 IMP202 h pkg.parser.*",
+    ];
+    let mut kept = vec!["pkg/use.py:2 IMP201 <module> pkg.parser.base._helper"];
+    kept.extend(by_name);
     for (extra, expected) in [
         ("", kept),
-        ("allowed-imports = [\"pkg.parser.base\"]\n", vec![]),
-        ("allowed-imports = [\"pkg.parser.base:_helper\"]\n", vec![]),
         (
-            "ignored-imports = [\"pkg.use -> pkg.parser.base:_*\"]\n",
-            vec![],
+            "allowed-imports = [\"pkg.parser.base\"]\n",
+            by_name.to_vec(),
+        ),
+        (
+            "allowed-imports = [\"pkg.parser.base._helper\"]\n",
+            by_name.to_vec(),
+        ),
+        (
+            "ignored-imports = [{ importer = \"pkg.use\", imported = \"pkg.parser.base._*\" }]\n",
+            by_name.to_vec(),
         ),
     ] {
         let p = parser_project("imp_forbidden_name_carved", &contract(extra));
@@ -1474,9 +1595,9 @@ fn a_forbidden_name_is_carved_out_like_a_forbidden_module() {
     }
 }
 
-/// `from package import name` may import the submodule `package.name`, which a forbidden name
-/// does not name: exact only where heki knows the name is not a submodule, otherwise `IMP202`
-/// under `unresolved = "report"`, and nothing without it.
+/// `from package import name` imports the submodule `package.name` or a name `package` binds,
+/// and a dotted entry names either: exact where heki knows the package's modules and names,
+/// otherwise `IMP202` under `unresolved = "report"`, and nothing without it.
 #[test]
 fn a_forbidden_name_that_may_be_a_submodule_is_not_exact() {
     let contract = |forbidden: &str, unresolved: &str| {
@@ -1486,23 +1607,24 @@ fn a_forbidden_name_that_may_be_a_submodule_is_not_exact() {
     };
     let p = project(
         "imp_forbidden_name_external",
-        &contract("xml:etree", "report"),
+        &contract("xml.etree", "report"),
     );
     p.write("pkg/__init__.py", "");
     p.write("pkg/use.py", "from xml import etree\n");
     assert_eq!(reports(&p), ["pkg/use.py:1 IMP202 <module> xml.etree"]);
     let p = project(
         "imp_forbidden_name_external_ignored",
-        &contract("xml:etree", "ignore"),
+        &contract("xml.etree", "ignore"),
     );
     p.write("pkg/__init__.py", "");
     p.write("pkg/use.py", "from xml import etree\n");
     assert_eq!(reports(&p), Vec::<String>::new());
 
-    // A project package: a module file is the submodule, a plain function is the name.
+    // A project package: a glob names the private submodule and the private name alike, as
+    // Python reads `pkg.parser._private` and `pkg.parser._helper` both.
     let p = project(
         "imp_forbidden_name_project",
-        &contract("pkg.parser:_*", "report"),
+        &contract("pkg.parser._*", "report"),
     );
     p.write("pkg/__init__.py", "");
     p.write("pkg/parser/__init__.py", "def _helper():\n    return 1\n");
@@ -1513,7 +1635,10 @@ fn a_forbidden_name_that_may_be_a_submodule_is_not_exact() {
     );
     assert_eq!(
         reports(&p),
-        ["pkg/use.py:2 IMP201 <module> pkg.parser._helper"]
+        [
+            "pkg/use.py:1 IMP201 <module> pkg.parser._private",
+            "pkg/use.py:2 IMP201 <module> pkg.parser._helper"
+        ]
     );
 }
 
@@ -1523,7 +1648,7 @@ fn a_forbidden_name_that_may_be_a_submodule_is_not_exact() {
 fn a_by_name_import_is_judged_by_the_other_restrictions_of_a_forbidden_name_contract() {
     let p = project(
         "imp_forbidden_name_by_name_relative",
-        "[[tool.heki.import-boundaries]]\nname = \"private\"\nimporters = [\"pkg.use\"]\nforbidden-imports = [\"pkg.api:_*\"]\nrelative-imports = [\"pkg.runtime\"]\nunresolved = \"report\"\n",
+        "[[tool.heki.import-boundaries]]\nname = \"private\"\nimporters = [\"pkg.use\"]\nforbidden-imports = [\"pkg.api._*\"]\nrelative-imports = [\"pkg.runtime\"]\nunresolved = \"report\"\n",
     );
     p.write("pkg/__init__.py", "");
     p.write("pkg/runtime.py", "");
@@ -1540,7 +1665,7 @@ fn a_by_name_import_is_judged_by_the_other_restrictions_of_a_forbidden_name_cont
 fn reach_judges_a_forbidden_name_where_a_chain_imports_it() {
     let p = project(
         "imp_forbidden_name_reach",
-        "[[tool.heki.import-boundaries]]\nname = \"private\"\nimporters = [\"pkg.use\"]\nforbidden-imports = [\"pkg.parser.base:_*\"]\nreach = \"all\"\n",
+        "[[tool.heki.import-boundaries]]\nname = \"private\"\nimporters = [\"pkg.use\"]\nforbidden-imports = [\"pkg.parser.base._*\"]\nreach = \"all\"\n",
     );
     p.write("pkg/__init__.py", "");
     p.write("pkg/parser/__init__.py", "");
@@ -1798,7 +1923,7 @@ fn private_group_forbids_private_modules_of_another_package() {
 [[tool.heki.import-boundaries]]
 name = "private-modules"
 forbidden-imports = ["<private>"]
-ignored-imports = ["pkg.parser -> pkg.model._*"]
+ignored-imports = [{ importer = "pkg.parser", imported = "pkg.model._*" }]
 module-reads = "report"
 "#,
     );
@@ -2082,7 +2207,7 @@ fn entry_packages_follow_the_contract_keys() {
 name = "domain-packages"
 entry-packages = ["app.domain.*"]
 allowed-imports = ["app.domain.*.events"]
-ignored-imports = ["app.admin -> app.domain.orders.repository"]
+ignored-imports = [{ importer = "app.admin", imported = "app.domain.orders.repository" }]
 module-reads = "report"
 type-checking = "report"
 message = "import from the package, not from its modules"
@@ -2130,20 +2255,59 @@ def make() -> object:
         reports(&p),
         [
             "app/admin.py:2 IMP201 <module> app.domain.orders.models",
+            "app/web/views.py:3 IMP201 <module> app.domain.orders",
+            "app/web/views.py:4 IMP201 <module> app.domain.orders.Order",
+            "app/web/views.py:6 IMP201 <module> app.domain.orders.models.Order",
+            "app/web/views.py:9 IMP201 <module> app.domain.orders.repository.Repository",
+            "app/web/views.py:13 IMP201 make app.domain.orders",
+            "app/web/views.py:13 IMP201 make app.domain.orders.models",
+        ]
+    );
+    // `app.domain.*` makes `app.domain` an entry package too: the reports name the outermost one.
+    let by_value: Vec<String> = (diagnostics(&p).iter())
+        .filter(|d| d["path"] == "app/web/views.py" && d["line"] == 13)
+        .map(|d| d["message"].as_str().unwrap().to_owned())
+        .collect();
+    assert_eq!(
+        by_value,
+        [
+            "`make` reads `app.domain.orders` by value, inside `app.domain`, which is entered \
+             through `app.domain` only, a forbidden import of `domain-packages`",
+            "`make` reads `app.domain.orders.models` by value, inside `app.domain`, which is \
+             entered through `app.domain` only, a forbidden import of `domain-packages`",
+        ]
+    );
+    let helps: Vec<String> = (diagnostics(&p).iter())
+        .map(|d| d["help"].as_str().unwrap().to_owned())
+        .collect();
+    assert_eq!(helps, ["import from the package, not from its modules"; 7]);
+
+    // Listed by name, `app.domain` stays open: `app.domain.orders` itself is imported and read
+    // freely, and only its modules are entered through it.
+    p.write(
+        "pyproject.toml",
+        r#"[project]
+name = "t"
+requires-python = ">=3.11"
+
+[[tool.heki.import-boundaries]]
+name = "domain-packages"
+entry-packages = ["app.domain.orders"]
+allowed-imports = ["app.domain.*.events"]
+ignored-imports = [{ importer = "app.admin", imported = "app.domain.orders.repository" }]
+module-reads = "report"
+type-checking = "report"
+"#,
+    );
+    assert_eq!(
+        reports(&p),
+        [
+            "app/admin.py:2 IMP201 <module> app.domain.orders.models",
             "app/web/views.py:6 IMP201 <module> app.domain.orders.models.Order",
             "app/web/views.py:9 IMP201 <module> app.domain.orders.repository.Repository",
             "app/web/views.py:13 IMP201 make app.domain.orders.models",
         ]
     );
-    assert_eq!(
-        message(&p, "app/web/views.py:13"),
-        "`make` reads `app.domain.orders.models` by value, inside `app.domain.orders`, which is \
-         entered through `app.domain.orders` only, a forbidden import of `domain-packages`"
-    );
-    let helps: Vec<String> = (diagnostics(&p).iter())
-        .map(|d| d["help"].as_str().unwrap().to_owned())
-        .collect();
-    assert_eq!(helps, ["import from the package, not from its modules"; 4]);
 }
 
 /// `entry-packages` beside `<private>` in one contract: an import breaking both is one report,

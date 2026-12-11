@@ -124,8 +124,8 @@ allowed-readers = ["Cache.snapshot"]
 
 [[tool.heki.read-owners]]
 name = "registry"
-targets = ["pkg.state:_REGISTRY"]
-guarded-by = "pkg.state:_LOCK"
+targets = ["pkg.state._REGISTRY"]
+guarded-by = "pkg.state._LOCK"
 "#;
 
 fn project(name: &str, pyproject: &str) -> Project {
@@ -203,7 +203,7 @@ fn a_read_holding_no_lock_of_the_contract_is_reported() {
     let unlocked = &diags[5];
     assert_eq!(
         unlocked["message"],
-        "`unlocked` reads `pkg.state:_REGISTRY` (by attribute) holding no `pkg.state:_LOCK`, \
+        "`unlocked` reads `pkg.state._REGISTRY` (by attribute) holding no `pkg.state._LOCK`, \
          the lock of `registry`",
         "{unlocked:#?}"
     );
@@ -277,7 +277,7 @@ fn the_message_of_the_contract_is_the_help_of_its_reports() {
 #[test]
 fn without_a_lock_every_reader_but_the_allowed_ones_is_reported() {
     let pyproject = (CONTRACTS.replace("guarded-by = \"pkg.cache.Cache._lock\"\n", ""))
-        .replace("guarded-by = \"pkg.state:_LOCK\"\n", "");
+        .replace("guarded-by = \"pkg.state._LOCK\"\n", "");
     let p = project("guarded_by_reads_plain", &pyproject);
     let diags = diagnostics(&p, &["--select", "MUT203"]);
     let in_file = |file: &str| {
@@ -323,7 +323,7 @@ fn a_malformed_target_of_a_table_with_a_lock_is_a_configuration_error() {
 
 #[test]
 fn a_read_lock_that_is_no_attribute_or_module_name_is_a_configuration_error() {
-    let pyproject = CONTRACTS.replace("\"pkg.state:_LOCK\"", "\"_LOCK\"");
+    let pyproject = CONTRACTS.replace("\"pkg.state._LOCK\"", "\"_LOCK\"");
     let p = project("guarded_by_reads_invalid", &pyproject);
     let (code, stdout, stderr) = p.check(&["--select", "MUT203"]);
     assert_eq!(code, 2, "{stdout}{stderr}");
@@ -365,7 +365,7 @@ def unlocked() -> object:
 #[test]
 fn a_symbol_outside_the_project_read_holding_a_module_lock_is_allowed() {
     let pyproject = "[project]\nname = \"pkg\"\n\n[[tool.heki.read-owners]]\nname = \"frames\"\n\
-                     targets = [\"<external>._*\"]\nguarded-by = \"pkg.state:_LOCK\"\n";
+                     targets = [\"<external>._*\"]\nguarded-by = \"pkg.state._LOCK\"\n";
     let p = Project::new("guarded_by_reads_external");
     p.write("pyproject.toml", pyproject)
         .write("pkg/__init__.py", "")

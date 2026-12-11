@@ -21,8 +21,7 @@ extend-select = [\"MUT101\", \"MUT111\", \"MUT201\", \"MUT203\", \"MUT204\"]
 [[tool.heki.write-owners]]
 name = \"config-writes\"
 targets = [\"pkg.config.Config.debug\", \"pkg.config.Config.gone\"]
-allowed-writers = [\"pkg.setup:load\", \"pkg.setup:main\", \"pkg.setup:audit\"]
-exempt-methods = [\"reset\"]
+allowed-writers = [\"pkg.setup.load\", \"pkg.setup.main\", \"pkg.setup.audit\", { methods = \"reset\" }]
 unused-allowances = \"warning\"
 ";
 
@@ -478,14 +477,13 @@ fn steps() -> Vec<Step> {
 const GLOB_CONTRACTS: &str = "[[tool.heki.read-owners]]
 name = \"store-reads\"
 targets = [\"pkg.store.Store._*\"]
-allowed-readers = [\"pkg.store:*\"]
+allowed-readers = [\"pkg.store\"]
 unresolved = \"unique\"
 
 [[tool.heki.effect-boundaries]]
 name = \"peek-pure\"
-scopes = [\"pkg.peek:*\"]
-forbid = [\"reads-targets\"]
-read-targets = [\"pkg.store.Store._[!_]*\"]
+scopes = [\"pkg.peek\"]
+forbid-reads = [\"pkg.store.Store._[!_]*\"]
 unresolved = \"report\"
 ";
 
@@ -654,7 +652,11 @@ fn a_check_failing_on_a_rule_option_analyzes_the_whole_project() {
     results: list[int] = []
 
 
-GATES = ((\"a\", lambda self: bool(self.results)),)
+def gate(name, check):
+    return check
+
+
+GATES = (gate(\"a\", lambda self: bool(self.results)),)
 ";
     let p = Project::new("cache_oracle_rule_option");
     p.write(
@@ -667,10 +669,14 @@ select = [\"EFF201\"]
 
 [[tool.heki.effect-boundaries]]
 name = \"gate\"
-scopes = [\"pkg.tables:GATES:<lambda>\"]
-lambda-parameters = [\"pkg.tables.Local*\"]
-read-universe = [\"pkg.tables.LocalParser.*\"]
+scopes = [{ passed-to = \"pkg.tables.gate\", parameter = \"check\" }]
+forbid-reads = [\"pkg.tables.LocalParser.*\"]
 allow-reads = [\"pkg.tables.LocalParser.config\"]
+
+[[tool.heki.lambda-parameters]]
+passed-to = \"pkg.tables.gate\"
+parameter = \"check\"
+classes = [\"pkg.tables.Local*\"]
 ",
     )
     .write("pkg/__init__.py", "")

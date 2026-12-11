@@ -304,8 +304,8 @@ select = ["EFF101", "EFF201"]
 
 [[tool.heki.effect-boundaries]]
 name = "no-field-writes"
-scopes = ["pkg.passes:run_*"]
-write-universe = ["Field.required"]
+scopes = ["pkg.passes.run_*"]
+forbid-writes = ["Field.required"]
 unresolved = "report"
 "#,
     )
@@ -665,8 +665,8 @@ select = ["EFF101", "EFF201"]
 
 [[tool.heki.effect-boundaries]]
 name = "no-field-writes"
-scopes = ["pkg.uses:run_*"]
-write-universe = ["Field.required"]
+scopes = ["pkg.uses.run_*"]
+forbid-writes = ["Field.required"]
 unresolved = "report"
 "#,
     )
@@ -1050,8 +1050,8 @@ select = ["EFF201"]
 
 [[tool.heki.effect-boundaries]]
 name = "no-field-writes"
-scopes = ["pkg.tuple_passes:run_*"]
-write-universe = ["Field.required"]
+scopes = ["pkg.tuple_passes.run_*"]
+forbid-writes = ["Field.required"]
 unresolved = "report"
 "#,
     )

@@ -92,7 +92,7 @@ attribution = "lexical"
 fn class_body_calls_are_judged_as_the_class() {
     let p = final_facts(
         "class_bodies_module",
-        r#"["pkg.facts:seal", "pkg.facts:seal.*"]"#,
+        r#"["pkg.facts.seal", "pkg.facts.seal.*"]"#,
         BODY,
     );
     assert_eq!(
@@ -108,13 +108,13 @@ fn class_body_calls_are_judged_as_the_class() {
 }
 
 /// A class statement the module body runs is judged as its class (a nested class by its own
-/// qualname), so the module body allowed does not allow it; a class in an allowed function is that
-/// function's code; a method's body is the method's.
+/// qualname), so the module body allowed does not allow it. A class in an allowed function, and
+/// the methods of that class, are that function's nested code. A method's body is the method's.
 #[test]
 fn class_body_calls_follow_the_code_running_the_class_statement() {
     let allowed_module = final_facts(
         "class_bodies_allowed_module",
-        r#"["pkg.body:<module>", "pkg.body:Pass", "pkg.body:Pass.Inner", "pkg.facts:seal"]"#,
+        r#"["pkg.body.<module>", "pkg.body.Pass", "pkg.body.Pass.Inner", "pkg.facts.seal"]"#,
         &BODY.replace(
             "    held = FinalFacts(())\n",
             "    held = FinalFacts(())\n\n    class Inner:\n        kept = FinalFacts(())\n",
@@ -124,7 +124,7 @@ fn class_body_calls_follow_the_code_running_the_class_statement() {
 
     let in_function = final_facts(
         "class_bodies_in_function",
-        r#"["pkg.body:build", "pkg.facts:seal"]"#,
+        r#"["pkg.body.build", "pkg.facts.seal"]"#,
         r#"from pkg.facts import FinalFacts
 
 
@@ -145,16 +145,7 @@ class Pass:
     );
     assert_eq!(
         found(&in_function),
-        vec![
-            d(
-                "src/pkg/body.py",
-                9,
-                20,
-                "MUT204",
-                "build.<locals>.Local.make"
-            ),
-            d("src/pkg/body.py", 16, 16, "MUT204", "Pass.make"),
-        ]
+        vec![d("src/pkg/body.py", 16, 16, "MUT204", "Pass.make")]
     );
 }
 
@@ -173,14 +164,14 @@ class Outer:
 "#;
     let allowed_class = final_facts(
         "class_bodies_global_in_class",
-        r#"["pkg.body:Inner", "pkg.facts:seal"]"#,
+        r#"["pkg.body.Inner", "pkg.facts.seal"]"#,
         source,
     );
     assert_eq!(found(&allowed_class), vec![]);
 
     let allowed_maker = final_facts(
         "class_bodies_global_in_class_maker",
-        r#"["pkg.body:Outer", "pkg.facts:seal"]"#,
+        r#"["pkg.body.Outer", "pkg.facts.seal"]"#,
         source,
     );
     assert_eq!(
@@ -211,14 +202,14 @@ make()
 "#;
     let allowed_function = final_facts(
         "class_bodies_global_in_made_class",
-        r#"["pkg.body:make", "pkg.facts:seal"]"#,
+        r#"["pkg.body.make", "pkg.facts.seal"]"#,
         source,
     );
     assert_eq!(found(&allowed_function), vec![]);
 
     let allowed_class = final_facts(
         "class_bodies_global_in_made_class_inner",
-        r#"["pkg.body:Inner", "pkg.body:Outer", "pkg.facts:seal"]"#,
+        r#"["pkg.body.Inner", "pkg.body.Outer", "pkg.facts.seal"]"#,
         source,
     );
     assert_eq!(
@@ -230,10 +221,10 @@ make()
     );
 }
 
-/// What a class body at module level reads and writes is the class's; what it reaches stays the
-/// module body's for effect boundaries.
+/// What a class body at module level reads, writes, and reaches is the class's, for the effect
+/// boundaries too.
 #[test]
-fn class_body_reads_and_writes_are_the_class_and_effects_the_module_body() {
+fn class_body_reads_writes_and_effects_are_the_class() {
     let p = Project::new("class_bodies_other_contracts");
     p.write("src/pkg/__init__.py", "")
         .write(
@@ -266,20 +257,19 @@ class Settings:
             r#"[[read-owners]]
 name = "limit"
 targets = ["pkg.store.Store.limit"]
-allowed-readers = ["pkg.store:*"]
+allowed-readers = ["pkg.store"]
 attribution = "lexical"
 
 [[write-owners]]
 name = "owner"
 targets = ["pkg.store.Store.owner"]
-allowed-writers = ["pkg.store:*"]
+allowed-writers = ["pkg.store"]
 attribution = "lexical"
 
 [[effect-boundaries]]
 name = "no-load"
-scopes = ["pkg.body:<module>"]
-forbid = ["calls"]
-call-targets = ["pkg.store.load"]
+scopes = ["pkg.body.Settings"]
+forbid-calls = ["pkg.store.load"]
 "#,
         );
     assert_eq!(
@@ -287,17 +277,16 @@ call-targets = ["pkg.store.load"]
         vec![
             d("src/pkg/body.py", 5, 13, "MUT203", "Settings"),
             d("src/pkg/body.py", 6, 5, "MUT201", "Settings"),
-            d("src/pkg/body.py", 7, 14, "EFF201", "<module>"),
+            d("src/pkg/body.py", 7, 14, "EFF201", "Settings"),
         ]
     );
 }
 
-/// A write in a class body at module level of an attribute no target names is the class's, and
-/// a `universe` scopes it as any other write: an object of a universe class is reported under
-/// the class, one of a class outside the universe is not.
+/// A write in a class body at module level is the class's: the write of a target outside its
+/// writers is reported under the class, and one of an attribute no target names is not.
 #[test]
-fn a_class_body_write_of_an_unlisted_attribute_in_the_universe_is_the_class() {
-    let p = Project::new("class_bodies_universe");
+fn a_class_body_write_of_a_target_is_the_class() {
+    let p = Project::new("class_bodies_target_write");
     p.write("src/pkg/__init__.py", "")
         .write(
             "src/pkg/store.py",
@@ -327,14 +316,10 @@ class Settings:
         )
         .write(
             "heki.toml",
-            r#"[write-owners-defaults]
-universe = ["pkg.store.Store"]
-unlisted-attributes = "report"
-
-[[write-owners]]
+            r#"[[write-owners]]
 name = "state"
-targets = ["pkg.store.Store.owner", "pkg.store.Cache.size"]
-allowed-writers = ["pkg.store:*"]
+targets = ["pkg.store.Store.owner", "pkg.store.Store.alias", "pkg.store.Cache.size"]
+allowed-writers = ["pkg.store"]
 "#,
         );
     assert_eq!(
@@ -367,15 +352,15 @@ fn a_class_body_read_before_its_own_binding_reads_the_module_global() {
             "heki.toml",
             r#"[[effect-boundaries]]
 name = "gate"
-scopes = ["pkg.before:<module>", "pkg.inner:make", "pkg.deleted:<module>"]
-read-universe = ["pkg.*:SECRET"]
+scopes = ["pkg.before.Before", "pkg.inner.make", "pkg.deleted.Deleted"]
+forbid-reads = ["pkg.*:SECRET"]
 "#,
         );
     assert_eq!(
         found(&p),
         vec![
-            d("src/pkg/before.py", 5, 9, "EFF201", "<module>"),
-            d("src/pkg/deleted.py", 6, 9, "EFF201", "<module>"),
+            d("src/pkg/before.py", 5, 9, "EFF201", "Before"),
+            d("src/pkg/deleted.py", 6, 9, "EFF201", "Deleted"),
             d("src/pkg/inner.py", 6, 13, "EFF201", "make"),
         ]
     );
@@ -675,11 +660,11 @@ def process(db: sqlite3.Cursor, items: list[str], flag: bool) -> None:
     );
 }
 
-/// At module level, a class statement behind a branch, a nested one included, still runs its
-/// body's calls in the module body: only the guarantee that they run on every path depends on the
-/// statement, and no chain enters a module body.
+/// At module level, a class statement behind a branch, a nested one included, is still the code
+/// of its class: a scope naming the class checks its body and the nested class's, each under its
+/// own name, and the module body leaves them out.
 #[test]
-fn a_class_body_behind_a_branch_at_module_level_is_the_module_body() {
+fn a_class_body_behind_a_branch_at_module_level_is_the_class() {
     let p = Project::new("class_bodies_module_branch");
     p.write("src/pkg/__init__.py", "")
         .write("src/pkg/store.py", "def load() -> int:\n    return 1\n")
@@ -701,19 +686,197 @@ if os.environ.get("SETTINGS"):
             "heki.toml",
             r#"[[effect-boundaries]]
 name = "no-load"
-scopes = ["pkg.body:<module>"]
-forbid = ["calls"]
-call-targets = ["pkg.store.load"]
+scopes = ["pkg.body.Settings"]
+forbid-calls = ["pkg.store.load"]
 "#,
         );
     assert_eq!(
         found(&p),
-        vec![d("src/pkg/body.py", 7, 18, "EFF201", "<module>")]
+        vec![
+            d("src/pkg/body.py", 7, 18, "EFF201", "Settings"),
+            d("src/pkg/body.py", 10, 21, "EFF201", "Settings.Inner"),
+        ]
     );
-    // One report of the target, for both calls.
-    let (_, stdout, _) = p.check(&["--output-format", "json", "src"]);
+    p.write(
+        "heki.toml",
+        "[[effect-boundaries]]\nname = \"no-load\"\nscopes = [\"pkg.body.<module>\"]\nforbid-calls = [\"pkg.store.load\"]\n",
+    );
+    assert_eq!(found(&p), []);
+}
+
+/// `heki.toml` of an effect boundary `env` over `scope` forbidding environment reads, which
+/// reports what it cannot judge.
+fn environment_boundary(scope: &str) -> String {
+    format!(
+        "[[effect-boundaries]]\nname = \"env\"\nscopes = [\"{scope}\"]\nforbid = [\"reads-environment\"]\nunresolved = \"report\"\n"
+    )
+}
+
+/// A class and a function of one name, each defined in one branch of an `if`, are two scopes
+/// the entry naming them holds: the function is searched beside the class.
+#[test]
+fn a_class_and_a_function_of_one_name_are_each_a_scope() {
+    let p = Project::new("class_bodies_name_shared_with_function");
+    p.write("src/pkg/__init__.py", "")
+        .write(
+            "src/pkg/build.py",
+            r#"import os
+
+if os.environ.get("NEW"):
+    class Build:
+        pass
+else:
+    def Build():
+        return os.getenv("MODE")
+"#,
+        )
+        .write("heki.toml", &environment_boundary("pkg.build.Build"));
+    assert_eq!(
+        found(&p),
+        vec![d("src/pkg/build.py", 8, 16, "EFF201", "Build")]
+    );
+}
+
+/// A class body past its IR budget is one call of an unknown callable at the whole class
+/// statement, which starts before the class's name: that call is still the class's code,
+/// reported under the class and left out of the module body.
+#[test]
+fn a_class_body_heki_does_not_model_is_the_class() {
+    let mut lines = vec![
+        "import os".to_owned(),
+        String::new(),
+        String::new(),
+        "class Huge:".to_owned(),
+        "    for x in range(3):".to_owned(),
+    ];
+    // Each `finally` body is copied once per way out of its `try`, past the budget.
+    let mut pad = "        ".to_owned();
+    for i in 0..14 {
+        lines.extend([
+            format!("{pad}try:"),
+            format!("{pad}    if x:"),
+            format!("{pad}        break"),
+            format!("{pad}    g{i}(x)"),
+            format!("{pad}finally:"),
+        ]);
+        pad.push_str("    ");
+    }
+    lines.extend([
+        format!("{pad}os.getenv(\"MODE\")"),
+        String::new(),
+        String::new(),
+        "TOP = missing()".to_owned(),
+    ]);
+    let top = lines.len() as u64;
+    let p = Project::new("class_bodies_unmodeled");
+    p.write("src/pkg/__init__.py", "")
+        .write("src/pkg/body.py", &(lines.join("\n") + "\n"))
+        .write("heki.toml", &environment_boundary("pkg.body.Huge"));
+    assert_eq!(
+        found(&p),
+        vec![d("src/pkg/body.py", 4, 1, "EFF201", "Huge")]
+    );
+    p.write("heki.toml", &environment_boundary("pkg.body.<module>"));
+    assert_eq!(
+        found(&p),
+        vec![d("src/pkg/body.py", top, 7, "EFF201", "<module>")]
+    );
+}
+
+/// A frame read the module body runs outside every class statement is the module body's own: a
+/// boundary over the module reports a body heki does not model, one over a class the module runs
+/// does not. A class a function makes is the function's code, so a frame read in its body is
+/// neither the module's nor a class's the module runs.
+#[test]
+fn what_heki_does_not_model_in_a_module_is_the_part_holding_it() {
+    let source = r#"import os
+
+
+class Build:
+    pass
+
+
+def make():
+    class Local:
+        snapshot = locals()
+
+    return Local
+"#;
+    let p = Project::new("class_bodies_unmodeled_part");
+    p.write("src/pkg/__init__.py", "")
+        .write(
+            "src/pkg/build.py",
+            &format!("{source}\n\nSNAPSHOT = vars()\n"),
+        )
+        .write("heki.toml", &environment_boundary("pkg.build.<module>"));
+    assert_eq!(
+        found(&p),
+        vec![d("src/pkg/build.py", 1, 1, "EFF201", "<module>")]
+    );
+    p.write("heki.toml", &environment_boundary("pkg.build.Build"));
+    assert_eq!(found(&p), []);
+    p.write("src/pkg/build.py", source)
+        .write("heki.toml", &environment_boundary("pkg.build.<module>"));
+    assert_eq!(found(&p), []);
+}
+
+/// What a class body reaches, and what a boundary cannot judge there, is named with the class:
+/// the call of each related location, and the function holding each site the report lists.
+#[test]
+fn what_a_class_body_reaches_is_named_with_the_class() {
+    let p = Project::new("class_bodies_named_reach");
+    p.write("src/pkg/__init__.py", "")
+        .write(
+            "src/pkg/build.py",
+            r#"import os
+
+
+def helper():
+    return os.getenv("MODE")
+
+
+class Build:
+    result = missing()
+    mode = helper()
+"#,
+        )
+        .write("heki.toml", &environment_boundary("pkg.build.Build"));
+    let (code, stdout, stderr) = p.check(&["--output-format", "json", "src"]);
+    assert_eq!(code, 1, "{stdout}{stderr}");
     let diags: Vec<Value> = serde_json::from_str(&stdout).unwrap();
-    assert_eq!(diags[0]["sites"], 2);
+    let texts = |d: &Value, list: &str, field: &str| -> Vec<String> {
+        (d[list].as_array().into_iter().flatten())
+            .map(|v| v[field].as_str().unwrap().to_owned())
+            .collect()
+    };
+    let named: Vec<(u64, Vec<String>, Vec<String>)> = diags
+        .iter()
+        .map(|d| {
+            (
+                d["line"].as_u64().unwrap(),
+                texts(d, "related", "message"),
+                texts(d, "unresolved_sites", "function"),
+            )
+        })
+        .collect();
+    assert_eq!(
+        named,
+        [
+            (
+                9,
+                vec!["`Build` calls `missing`".to_owned()],
+                vec!["pkg.build.Build".to_owned()]
+            ),
+            (
+                10,
+                vec![
+                    "`Build` calls `pkg.build.helper`".to_owned(),
+                    "`helper` calls `os.getenv`".to_owned()
+                ],
+                Vec::new()
+            ),
+        ]
+    );
 }
 
 /// A class only a project stub declares, next to an implementation without it: the declarations
@@ -757,14 +920,14 @@ def present() -> int: ...
             r#"[[read-owners]]
 name = "fields"
 targets = ["pkg.model.Model.fields"]
-allowed-readers = ["pkg.model:*"]
+allowed-readers = ["pkg.model"]
 attribution = "lexical"
 unresolved = "report"
 
 [[call-owners]]
 name = "guarded"
 targets = ["pkg.model.guarded"]
-allowed-callers = ["pkg.model:*"]
+allowed-callers = ["pkg.model"]
 attribution = "lexical"
 "#,
         );

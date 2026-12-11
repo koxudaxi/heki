@@ -27,7 +27,7 @@ select = ["EFF201"]
 [[tool.heki.effect-boundaries]]
 name = "passes-write-nothing"
 scopes = ["pkg.passes.*", "pkg.passes.*.*"]
-write-universe = ["Field.required"]
+forbid-writes = ["Field.required"]
 allow-writes = []
 "#;
 
@@ -776,7 +776,7 @@ select = ["EFF201"]
 [[tool.heki.effect-boundaries]]
 name = "passes-write-nothing"
 scopes = ["pkg.passes.direct", "pkg.passes.through_*"]
-write-universe = ["Field.required"]
+forbid-writes = ["Field.required"]
 allow-writes = []
 "#;
 
@@ -889,7 +889,7 @@ select = ["MUT204"]
 [[tool.heki.call-owners]]
 name = "home:core.py:ClassScope"
 targets = ["pkg.core.ClassScope"]
-allowed-callers = ["pkg.core:*", "pkg.core:<module>"]
+allowed-callers = ["pkg.core", "pkg.core.<module>"]
 references = "reads"
 attribution = "lexical"
 "#;
@@ -1701,9 +1701,9 @@ select = ["EFF201"]
 
 [[tool.heki.effect-boundaries]]
 name = "runner-glue"
-scopes = ["pkg.runner:*"]
-write-universe = ["Field.required"]
-allowed-callees = ["pkg.steps:*"]
+scopes = ["pkg.runner"]
+forbid-writes = ["Field.required"]
+allow-calls = ["pkg.steps"]
 unresolved = "report"
 "#;
 
@@ -1791,9 +1791,9 @@ def run_handed(field: Field, more: Callable[[Field], None]) -> None:
 }
 
 /// An effect boundary reporting what it cannot judge judges a call that may run more functions
-/// than heki follows (`resolver::CHA_CANDIDATE_LIMIT`) when `allowed-callees` names every one of
+/// than heki follows (`resolver::CHA_CANDIDATE_LIMIT`) when `allow-calls` names every one of
 /// them, whatever their number: through the field of a table of dataclass instances, a dict of
-/// functions, and the overrides of a method, also on a union. A value outside `allowed-callees`,
+/// functions, and the overrides of a method, also on a union. A value outside `allow-calls`,
 /// or a value set heki cannot list (a value the runner is handed, a library function among the
 /// values), keeps the call unresolved.
 #[test]
@@ -1938,8 +1938,8 @@ select = ["EFF201"]
 
 [[tool.heki.effect-boundaries]]
 name = "pass"
-scopes = ["pkg.passes:*"]
-write-universe = ["Field.flag"]
+scopes = ["pkg.passes"]
+forbid-writes = ["Field.flag"]
 allow-writes = []
 fresh-objects = "allow"
 "#;
@@ -2126,8 +2126,8 @@ select = ["EFF201"]
 
 [[tool.heki.effect-boundaries]]
 name = "pass"
-scopes = ["pkg.passes:*"]
-write-universe = ["DataType.flag", "DataType.data_types", "Field._nullable_without_default", "Field._alias_scope"]
+scopes = ["pkg.passes"]
+forbid-writes = ["DataType.flag", "DataType.data_types", "Field._nullable_without_default", "Field._alias_scope"]
 allow-writes = []
 fresh-objects = "allow"
 "#;

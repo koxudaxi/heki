@@ -75,21 +75,20 @@ unresolved = "report"
 [[tool.heki.effect-boundaries]]
 name = "pure"
 scopes = ["pkg.pure"]
-forbid = ["reads-targets", "calls"]
-read-targets = ["Vault.secret"]
-call-targets = ["Ledger.post", "Receipt"]
+forbid-reads = ["Vault.secret"]
+forbid-calls = ["Ledger.post", "Receipt"]
 
 [[tool.heki.effect-boundaries]]
 name = "pass"
 scopes = ["pkg.pure.tidy"]
 allow-writes = ["Ledger.rows"]
-write-universe = ["Ledger.*"]
+forbid-writes = ["Ledger.*"]
 
 [[tool.heki.effect-boundaries]]
 name = "render"
 scopes = ["pkg.gate.render", "pkg.walk_b.walk"]
 forbid = ["blocking-net", "sleep"]
-allowed-callees = ["requests.get"]
+allow-calls = ["requests.get"]
 [[tool.heki.ecosystem]]
 symbol = "pkg.natives.fetch"
 effects = ["blocking_net"]
@@ -130,7 +129,7 @@ reach = "import-time"
 [[tool.heki.import-boundaries]]
 name = "private"
 importers = ["pkg.imp_priv"]
-forbidden-imports = ["pkg.imp_privmod:_*", "pkg.imp_banned"]
+forbidden-imports = ["pkg.imp_privmod._*", "pkg.imp_banned"]
 unresolved = "report"
 
 [[tool.heki.import-boundaries]]
@@ -146,37 +145,30 @@ relative-imports = ["pkg.imp_rt.*"]
 
 [[tool.heki.invalidation]]
 name = "dial"
-targets = ["pkg.dials:*.level"]
-invalidators = ["pkg.dials:recalibrate"]
-
-[[tool.heki.path-boundaries]]
-name = "expected-files"
-roots = ["pkg/data/expected"]
-scopes = ["pkg.pb_use"]
-forbid = ["read"]
+targets = ["pkg.dials.*.level"]
+invalidators = ["pkg.dials.recalibrate"]
 
 [[tool.heki.effect-boundaries]]
 name = "portable"
-scopes = ["pkg.portable", "pkg.portable_boot:<module>"]
+scopes = ["pkg.portable", "pkg.portable_boot.<module>"]
 forbid = ["reads-environment", "writes-environment", "nondeterminism"]
 
 [[tool.heki.effect-boundaries]]
 name = "rack-view"
 scopes = ["pkg.rack_view"]
-forbid = ["writes-targets"]
-write-targets = ["Rack.items"]
-allowed-callees = ["pkg.rack_ops.empty"]
+forbid-writes = ["Rack.items"]
+allow-calls = ["pkg.rack_ops.empty"]
 
 [[tool.heki.effect-boundaries]]
 name = "extras-pass"
 scopes = ["pkg.extras_pass"]
-write-universe = ['Extras.values["init"]']
-allowed-callees = ["pkg.extras.trusted_value"]
+forbid-writes = ['Extras.values["init"]']
+allow-calls = ["pkg.extras.trusted_value"]
 
 [[tool.heki.effect-boundaries]]
 name = "slot-pass"
 scopes = ["pkg.slot_pass"]
-write-universe = ["Slot.tag"]
+forbid-writes = ["Slot.tag"]
 
 [[tool.heki.write-owners]]
 name = "rack"
@@ -186,7 +178,7 @@ allowed-writers = ["pkg.rack_ops.empty"]
 [[tool.heki.effect-boundaries]]
 name = "copy-pass"
 scopes = ["pkg.copy_pass", "pkg.guarded_build", "pkg.link_pass", "pkg.link_model_pass", "pkg.link_neg_pass", "pkg.owned_pass", "pkg.owned_flag_pass"]
-write-universe = ["Ticket.flag", "Part.flag", "Holder.flag"]
+forbid-writes = ["Ticket.flag", "Part.flag", "Holder.flag"]
 "#;
 
 // An `async def` two modules above a sync helper (`EFF101` with its chain).
@@ -321,6 +313,14 @@ const PORTABLE_OPS: &str = "import os\nimport sys\n\n\ndef choose():\n    return
 const PORTABLE: &str =
     "from pkg.portable_ops import choose\n\n\ndef build():\n    return choose()\n";
 const PORTABLE_BOOT: &str = "from pkg.portable_ops import choose\n\nMODE = choose()\n";
+// The modules with class bodies calling the helper: a class of a module the boundary names is in
+// it, a class of a module whose body alone it names is not.
+const PORTABLE_CLASSLESS: &str =
+    "from pkg.portable_ops import choose\n\n\ndef build():\n    return \"posix\"\n";
+const PLATFORM: &str = "\n\nclass Platform:\n    NAME = choose()\n";
+const BOOT_CLASS: &str = "\n\nclass Boot:\n    MODE = choose()\n";
+const PORTABLE_BOOT_CLASS: &str =
+    "from pkg.portable_ops import choose\n\n\nclass Boot:\n    MODE = choose()\n";
 const PURE: &str = "from pkg.ledger import Ledger\nfrom pkg.model import Vault\nfrom pkg.pure_ops import grow, helper\n\n\ndef decide(v: Vault, l: Ledger):\n    return helper(v, l)\n\n\ndef tidy(l: Ledger):\n    grow(l)\n";
 const LAYER_OPS: &str = "from pkg.ledger import Ledger\n\n\ndef _bal(l: Ledger):\n    return 0\n";
 const LAYER_VIEW: &str = "from pkg.layer_ops import _bal\nfrom pkg.ledger import Ledger\n\n\ndef show(l: Ledger):\n    return _bal(l)\n";
@@ -727,7 +727,7 @@ const MEMO_STORE_COPYING: &str = "import copy\n\n\nclass Store:\n    def __init_
 const MEMO_USER: &str = "from pkg.memo_store import Store\n\n\ndef label(s: Store, key):\n    s.entry(key)[\"label\"] = 1\n";
 const TAGGER: &str = "from pkg.catalog import Catalog\nfrom pkg.lookup import find\n\n\ndef tag(c: Catalog, key):\n    find(c, key)[\"tag\"] = 1\n";
 const NODES: &str = "class Node:\n    def __init__(self):\n        self.kids = []\n\n\nclass Index:\n    def refresh(self):\n        self.stale = False\n\n\ndef attach(node: Node, kid):\n    node.kids.append(kid)\n";
-// A class an `invalidation` target names by its module (`pkg.dials:*.level`): written in
+// A class an `invalidation` target names by its module (`pkg.dials.*.level`): written in
 // another module directly and through an untyped helper of a third.
 const DIALS: &str = "class Gauge:\n    def __init__(self) -> None:\n        self.level = 0\n\n\ndef recalibrate() -> None: ...\n";
 const DIALS_REEXPORT: &str =
@@ -1369,14 +1369,6 @@ const ML_SHADOW_HOOKED: &str = "from pkg.ml_base import Steady\n\n\nclass Shadow
 // starts and stops rebinding it.
 const LC_SETTINGS: &str = "PAUSE = 0\n";
 
-/// A path constant below the root of the `expected-files` path boundary, read by `pb_use`.
-const PB_PATHS: &str =
-    "from pathlib import Path\n\nEXPECTED = Path(__file__).parent / \"data\" / \"expected\"\n";
-
-const PB_PATHS_ELSEWHERE: &str =
-    "from pathlib import Path\n\nEXPECTED = Path(__file__).parent / \"data\" / \"other\"\n";
-
-const PB_USE: &str = "from pkg.pb_paths import EXPECTED\n\n\ndef load():\n    return (EXPECTED / \"a.txt\").read_text()\n";
 const LC_SETTINGS_WAIT: &str = "PAUSE = 1\n";
 const LC_SETTINGS_COMPUTED: &str = "BASE = 2\nPAUSE = BASE - 2\n";
 const LC_USE: &str = "import time\n\nfrom pkg.lc_settings import PAUSE\n\n\nasync def nap():\n    time.sleep(PAUSE)\n";
@@ -2024,8 +2016,6 @@ fn initial_files() -> Vec<(&'static str, String)> {
         ("pkg/st_conn.py", ST_CONN),
         ("pkg/st_conn_use.py", ST_CONN_USE),
         ("pkg/lc_settings.py", LC_SETTINGS),
-        ("pkg/pb_paths.py", PB_PATHS),
-        ("pkg/pb_use.py", PB_USE),
         ("pkg/lc_use.py", LC_USE),
         ("pkg/ml_base.py", ML_BASE),
         ("pkg/ml_use.py", ML_USE),
@@ -4416,10 +4406,10 @@ fn steps_inline_suppressions() -> Vec<Step> {
         1,
     );
     let denying = format!(
-        "{CONFIG}\n[tool.heki.lint.inline-suppressions]\ndeny = \"all\"\n\n[[tool.heki.lint.inline-suppressions.allow]]\nscopes = [\"pkg.inl_io:load\"]\ntools = [\"type-checkers\"]\ncodes = [\"import-untyped\"]\n"
+        "{CONFIG}\n[tool.heki.lint.inline-suppressions]\ndeny = \"all\"\n\n[[tool.heki.lint.inline-suppressions.allow]]\nscopes = [\"pkg.inl_io.load\"]\ntools = [\"type-checkers\"]\ncodes = [\"import-untyped\"]\n"
     );
     let ranged = format!(
-        "{CONFIG}\n[tool.heki.lint.inline-suppressions]\ndeny = [\"linters\"]\n\n[[tool.heki.lint.inline-suppressions.allow]]\nscopes = [\"pkg.inl_range:<module>\"]\ntools = [\"linters\"]\n"
+        "{CONFIG}\n[tool.heki.lint.inline-suppressions]\ndeny = [\"linters\"]\n\n[[tool.heki.lint.inline-suppressions.allow]]\nscopes = [\"pkg.inl_range.<module>\"]\ntools = [\"linters\"]\n"
     );
     let suppressed = EXACT_USE.replace("b.fetch(\"u\")\n", "b.fetch(\"u\")  # noqa: EFF101\n");
     vec![
@@ -4540,23 +4530,6 @@ fn steps_equality_guards() -> Vec<Step> {
             vec![save("pkg/eq_engines.py", EQ_ENGINES)],
         )
         .absent(&[("pkg/eq_use.py", "EFF101")]),
-    ]
-}
-
-/// A path constant of another module moves out of a path boundary's root and back: the module
-/// reading below it is re-checked (`ModuleDecls::path_constants`).
-fn steps_path_constants() -> Vec<Step> {
-    vec![
-        Step::new(
-            "the imported path constant moves out of the root",
-            vec![save("pkg/pb_paths.py", PB_PATHS_ELSEWHERE)],
-        )
-        .absent(&[("pkg/pb_use.py", "EFF202")]),
-        Step::new(
-            "it moves back below the root",
-            vec![save("pkg/pb_paths.py", PB_PATHS)],
-        )
-        .present(&[("pkg/pb_use.py", "EFF202")]),
     ]
 }
 
@@ -4853,7 +4826,7 @@ fn steps_stdlib_inherited_members() -> Vec<Step> {
     const SUB: &str = "from pkg.inherit_cache import Cache\n\n\nclass Sub(Cache):\n    def size(self) -> int:\n        return 0\n";
     const USE: &str = "from pkg.inherit_cache import Cache\n\n\ndef use(cache: Cache) -> None:\n    cache.touch(\"a\")\n";
     let config = format!(
-        "{CONFIG}\n[[tool.heki.effect-boundaries]]\nname = \"inherited-calls\"\nscopes = [\"pkg.inherit_use.*\"]\nforbid = [\"writes-targets\"]\nwrite-targets = [\"Ledger.rows\"]\nunresolved = \"report\"\n"
+        "{CONFIG}\n[[tool.heki.effect-boundaries]]\nname = \"inherited-calls\"\nscopes = [\"pkg.inherit_use.*\"]\nforbid-writes = [\"Ledger.rows\"]\nunresolved = \"report\"\n"
     );
     let overriding = SUB.replace("def size(self) -> int:", "def __len__(self) -> int:");
     vec![
@@ -4931,7 +4904,7 @@ const PV_SHOW: &str =
 /// stale reads until it invalidates the property.
 fn steps_private_names() -> Vec<Step> {
     let contract = format!(
-        "{CONFIG}\n[[tool.heki.call-owners]]\nname = \"private-run\"\ntargets = [\"pkg.pv.Pv.__run\"]\nallowed-callers = [\"pkg.pv:Pv.*\"]\n"
+        "{CONFIG}\n[[tool.heki.call-owners]]\nname = \"private-run\"\ntargets = [\"pkg.pv.Pv.__run\"]\nallowed-callers = [\"pkg.pv.Pv.*\"]\n"
     );
     vec![
         Step::new(
@@ -4998,127 +4971,23 @@ fn steps_private_names() -> Vec<Step> {
     ]
 }
 
-const XD_OPS: &str = "def post() -> None:\n    pass\n";
-const XD_HELP: &str = "from pkg.xd_ops import post\n\n\ndef helper() -> None:\n    post()\n";
-const XD_USE: &str =
-    "import pytest\n\nfrom pkg.xd_help import helper\n\n\ndef run() -> None:\n    helper()\n";
-
-/// A caller in another file gains and loses a decorator `exempt-decorators` lists
-/// (`FileSummary::exempt_marks`, compared by Early Cutoff and in the callers' view): the helper
-/// it calls is allowed only while every caller carries it with a reason.
-fn steps_exempt_decorators() -> Vec<Step> {
-    let contract = format!(
-        "{CONFIG}\n[[tool.heki.call-owners]]\nname = \"no-post\"\ntargets = [\"pkg.xd_ops.post\"]\nforbidden-callers = [\"pkg.xd_help:*\", \"pkg.xd_use:*\"]\nexempt-decorators = [{{ name = \"pytest.mark.allow_post\" }}]\n"
-    );
-    let marked = |mark: &str| XD_USE.replace("def run", &format!("{mark}\ndef run"));
-    vec![
-        Step::new(
-            "a helper in a forbidden module calls the target for a caller in another file",
-            vec![
-                Action::Configure(contract),
-                Action::Create("pkg/xd_ops.py", XD_OPS.to_owned()),
-                Action::Create("pkg/xd_help.py", XD_HELP.to_owned()),
-                Action::Create("pkg/xd_use.py", XD_USE.to_owned()),
-            ],
-        )
-        .present(&[("pkg/xd_help.py", "MUT204")]),
-        Step::new(
-            "the caller gains the decorator with a reason",
-            vec![save(
-                "pkg/xd_use.py",
-                &marked("@pytest.mark.allow_post(\"posts on purpose\")"),
-            )],
-        )
-        .absent(&[("pkg/xd_help.py", "MUT204")]),
-        Step::new(
-            "the decorator loses its reason",
-            vec![save("pkg/xd_use.py", &marked("@pytest.mark.allow_post"))],
-        )
-        .present(&[
-            ("pkg/xd_help.py", "MUT204"),
-            ("pkg/xd_use.py", "exemption-without-reason"),
-        ]),
-        Step::new(
-            "the decorator is removed",
-            vec![save("pkg/xd_use.py", XD_USE)],
-        )
-        .present(&[("pkg/xd_help.py", "MUT204")])
-        .absent(&[("pkg/xd_use.py", "exemption-without-reason")]),
-        Step::new(
-            "the files and the contract are removed",
-            vec![
-                Action::Delete("pkg/xd_use.py"),
-                Action::Delete("pkg/xd_help.py"),
-                Action::Delete("pkg/xd_ops.py"),
-                Action::Configure(CONFIG.to_owned()),
-            ],
-        ),
-    ]
-}
-
-const XB_NAP: &str =
-    "import pytest\n\nfrom pkg.xb_ops import post\n\n\ndef nap() -> None:\n    post()\n";
-const XB_USE: &str = "from pkg.xb_nap import nap\n\n\ndef run() -> None:\n    nap()\n";
-
-/// A callee in another file of an effect boundary's scope function gains and loses a decorator
-/// the boundary's `exempt-decorators` lists: while it carries one with a reason, it is an
-/// allowed callee and the scope function's report through it goes.
-fn steps_exempt_decorators_boundaries() -> Vec<Step> {
-    let contract = format!(
-        "{CONFIG}\n[[tool.heki.effect-boundaries]]\nname = \"no-post\"\nscopes = [\"pkg.xb_use:*\"]\nforbid = [\"calls\"]\ncall-targets = [\"pkg.xb_ops.post\"]\nexempt-decorators = [{{ name = \"pytest.mark.allow_post\" }}]\n"
-    );
-    let marked = XB_NAP.replace(
-        "def nap",
-        "@pytest.mark.allow_post(\"posts on purpose\")\ndef nap",
-    );
-    vec![
-        Step::new(
-            "a scope function reaches the target through a callee in another file",
-            vec![
-                Action::Configure(contract),
-                Action::Create("pkg/xb_ops.py", XD_OPS.to_owned()),
-                Action::Create("pkg/xb_nap.py", XB_NAP.to_owned()),
-                Action::Create("pkg/xb_use.py", XB_USE.to_owned()),
-            ],
-        )
-        .present(&[("pkg/xb_use.py", "EFF201")]),
-        Step::new(
-            "the callee gains the decorator with a reason",
-            vec![save("pkg/xb_nap.py", &marked)],
-        )
-        .absent(&[("pkg/xb_use.py", "EFF201")]),
-        Step::new(
-            "the decorator is removed",
-            vec![save("pkg/xb_nap.py", XB_NAP)],
-        )
-        .present(&[("pkg/xb_use.py", "EFF201")]),
-        Step::new(
-            "the files and the contract are removed",
-            vec![
-                Action::Delete("pkg/xb_use.py"),
-                Action::Delete("pkg/xb_nap.py"),
-                Action::Delete("pkg/xb_ops.py"),
-                Action::Configure(CONFIG.to_owned()),
-            ],
-        ),
-    ]
-}
-
 const SEL_BASE: &str = "class SelBase:\n    def __init__(self) -> None:\n        self.kept = 0\n";
-const SEL_SUB: &str = "from pkg.sel_base import SelBase\n\n\nclass SelSub(SelBase):\n    def __init__(self) -> None:\n        super().__init__()\n        self.extra = 0\n";
-const SEL_DEC: &str = "from functools import cached_property\n\nfrom pkg.sel_reg import register\n\n\n@register\nclass Decorated:\n    @cached_property\n    def size(self) -> int:\n        return 0\n";
+const SEL_SUB: &str = "from pkg.sel_base import SelBase\n\n\nclass SelSub(SelBase):\n    def __init__(self) -> None:\n        super().__init__()\n        self.extra = 0\n\n\ndef peek(sub: SelSub) -> int:\n    return sub.extra\n";
+const SEL_DEC: &str = "from pkg.sel_reg import register\n\n\n@register\nclass Decorated:\n    size = 0\n\n\ndef peek(dec: Decorated) -> int:\n    return dec.size\n";
 
-/// The selector tables of a contract's class lists follow the project: a subclass in a new file
-/// joins a `subclasses-of` table, a class in the module of an `exclude` table stays out, a class
-/// decorator a `decorated-with` table names counts while the class carries it, and a class
-/// whose base stops being `typing.Protocol` leaves a `subclasses-of = ["typing.Protocol"]`
-/// table.
+/// The class tables of the attribute tables of a contract's targets follow the project: a
+/// subclass in a new file joins a `subclasses-of` table, a class in the module of an `exclude`
+/// table stays out, a class decorator a `decorated-with` table names counts while the class
+/// carries it, and a class whose base stops being `typing.Protocol` leaves a
+/// `subclasses-of = ["typing.Protocol"]` table. Each file reads the attribute its table guards.
 fn steps_selector_tables() -> Vec<Step> {
     let contract = format!(
-        "{CONFIG}\n[[tool.heki.write-owners]]\nname = \"selected\"\ntargets = [\"SelBase.kept\"]\nunlisted-attributes = \"inventory\"\nuniverse = [{{ modules = [\"pkg.sel_*\"], subclasses-of = [\"pkg.sel_base.SelBase\"], exclude = [{{ modules = [\"pkg.sel_skip\"] }}] }}, {{ modules = [\"pkg.sel_proto\"], subclasses-of = [\"typing.Protocol\"] }}]\nforbid-cached-property-on = [{{ decorated-with = [\"pkg.sel_reg.register\"] }}]\n"
+        "{CONFIG}\n[[tool.heki.read-owners]]\nname = \"selected\"\ntargets = [{{ classes = {{ modules = [\"pkg.sel_*\"], subclasses-of = [\"pkg.sel_base.SelBase\"], exclude = [{{ modules = [\"pkg.sel_skip\"] }}] }}, attributes = \"extra\" }}, {{ classes = {{ decorated-with = [\"pkg.sel_reg.register\"] }}, attributes = \"size\" }}, {{ classes = {{ modules = [\"pkg.sel_proto\"], subclasses-of = [\"typing.Protocol\"] }}, attributes = \"slot\" }}]\nforbidden-readers = [\"pkg.sel_*\"]\n"
     );
     let protocol = |base: &str| {
-        format!("from typing import Protocol\n\n\nclass Shape{base}:\n    slot: int\n")
+        format!(
+            "from typing import Protocol\n\n\nclass Shape{base}:\n    slot: int\n\n\ndef peek(shape: Shape) -> int:\n    return shape.slot\n"
+        )
     };
     vec![
         Step::new(
@@ -5132,12 +5001,12 @@ fn steps_selector_tables() -> Vec<Step> {
                 ),
             ],
         )
-        .absent(&[("pkg/sel_base.py", "MUT201")]),
+        .absent(&[("pkg/sel_base.py", "MUT203")]),
         Step::new(
-            "a subclass in a new file joins the universe",
+            "a subclass in a new file joins the table",
             vec![Action::Create("pkg/sel_sub.py", SEL_SUB.to_owned())],
         )
-        .present(&[("pkg/sel_sub.py", "MUT201")]),
+        .present(&[("pkg/sel_sub.py", "MUT203")]),
         Step::new(
             "a subclass in the excluded module stays out",
             vec![Action::Create(
@@ -5145,33 +5014,33 @@ fn steps_selector_tables() -> Vec<Step> {
                 SEL_SUB.replace("SelSub", "SelSkip"),
             )],
         )
-        .present(&[("pkg/sel_sub.py", "MUT201")])
-        .absent(&[("pkg/sel_skip.py", "MUT201")]),
+        .present(&[("pkg/sel_sub.py", "MUT203")])
+        .absent(&[("pkg/sel_skip.py", "MUT203")]),
         Step::new(
-            "a class carrying the decorator gains a cached property",
+            "a class carrying the decorator is read",
             vec![Action::Create("pkg/sel_dec.py", SEL_DEC.to_owned())],
         )
-        .present(&[("pkg/sel_dec.py", "MUT201")]),
+        .present(&[("pkg/sel_dec.py", "MUT203")]),
         Step::new(
             "the class loses the decorator",
             vec![save("pkg/sel_dec.py", &SEL_DEC.replace("@register\n", ""))],
         )
-        .absent(&[("pkg/sel_dec.py", "MUT201")]),
+        .absent(&[("pkg/sel_dec.py", "MUT203")]),
         Step::new(
             "the class carries the decorator again",
             vec![save("pkg/sel_dec.py", SEL_DEC)],
         )
-        .present(&[("pkg/sel_dec.py", "MUT201")]),
+        .present(&[("pkg/sel_dec.py", "MUT203")]),
         Step::new(
             "a protocol declares an attribute",
             vec![Action::Create("pkg/sel_proto.py", protocol("(Protocol)"))],
         )
-        .present(&[("pkg/sel_proto.py", "MUT201")]),
+        .present(&[("pkg/sel_proto.py", "MUT203")]),
         Step::new(
             "its base stops being `typing.Protocol`",
             vec![save("pkg/sel_proto.py", &protocol(""))],
         )
-        .absent(&[("pkg/sel_proto.py", "MUT201")]),
+        .absent(&[("pkg/sel_proto.py", "MUT203")]),
         Step::new(
             "the files and the contract are removed",
             vec![
@@ -5195,7 +5064,7 @@ const PW_USE: &str = "from pkg.pw_node import Node\n\n\ndef grow(model) -> None:
 /// write heki cannot place once the getter computes its value.
 fn steps_property_writes() -> Vec<Step> {
     let contract = format!(
-        "{CONFIG}\n[[tool.heki.write-owners]]\nname = \"pw\"\ntargets = [\"Node.children\"]\nallowed-writers = [\"pkg.pw_node:*\"]\n"
+        "{CONFIG}\n[[tool.heki.write-owners]]\nname = \"pw\"\ntargets = [\"Node.children\"]\nallowed-writers = [\"pkg.pw_node\"]\n"
     );
     let computed = PW_NODE.replace("return self.children", "return list(self.children)");
     vec![
@@ -5238,7 +5107,9 @@ const FN_OK: &str = "from pkg.fn_base import FnBase\n\n\nclass Ok(FnBase):\n    
 /// The function tables of a contract's `allowed-writers` follow the project: a class that
 /// becomes a subclass of the base joins a `subclasses-of` table, and a method that leaves the
 /// `methods` glob of the table stops being allowed. The help of a report in another module stops
-/// naming an allowed method once it no longer writes the attribute.
+/// naming an allowed method once it no longer writes the attribute. A table of `call-owners`
+/// targets selects the classes of another module, whose construction it then names: a renamed
+/// class leaves it.
 fn steps_function_tables() -> Vec<Step> {
     let contract = format!(
         "{CONFIG}\n[[tool.heki.write-owners]]\nname = \"fn-tables\"\ntargets = [\"FnBase.count\"]\nallowed-writers = [{{ subclasses-of = [\"pkg.fn_base.FnBase\"], methods = \"bump\" }}]\n"
@@ -5248,6 +5119,10 @@ fn steps_function_tables() -> Vec<Step> {
             "from pkg.fn_base import FnBase\n\n\nclass Late{base}:\n    def {method}(self, b: FnBase) -> None:\n        b.count = 1\n"
         )
     };
+    let targets = format!(
+        "{CONFIG}\n[[tool.heki.call-owners]]\nname = \"ct-jobs\"\ntargets = [{{ modules = [\"pkg.ct_model\"], names = [\"Ct*\"] }}]\nforbidden-callers = [\"pkg.ct_use\"]\n"
+    );
+    let ct_use = "from pkg.ct_model import CtJob\n\n\ndef make():\n    return CtJob()\n";
     vec![
         Step::new(
             "a class outside the table writes the attribute",
@@ -5283,6 +5158,37 @@ fn steps_function_tables() -> Vec<Step> {
                 Action::Configure(CONFIG.to_owned()),
             ],
         ),
+        Step::new(
+            "a call target table selects a class another module constructs",
+            vec![
+                Action::Configure(targets),
+                Action::Create("pkg/ct_model.py", "class CtJob:\n    pass\n".to_owned()),
+                Action::Create("pkg/ct_use.py", ct_use.to_owned()),
+            ],
+        )
+        .present(&[("pkg/ct_use.py", "MUT204")]),
+        Step::new(
+            "the class is renamed out of the table's `names`",
+            vec![save(
+                "pkg/ct_model.py",
+                "class Job:\n    pass\n\n\nCtJob = Job\n",
+            )],
+        )
+        .absent(&[("pkg/ct_use.py", "MUT204")]),
+        Step::new(
+            "it takes its name back",
+            vec![save("pkg/ct_model.py", "class CtJob:\n    pass\n")],
+        )
+        .present(&[("pkg/ct_use.py", "MUT204")]),
+        Step::new(
+            "the call target files and contract are removed",
+            vec![
+                Action::Delete("pkg/ct_use.py"),
+                Action::Delete("pkg/ct_model.py"),
+                Action::Configure(CONFIG.to_owned()),
+            ],
+        )
+        .absent(&[("pkg/ct_use.py", "MUT204")]),
     ]
 }
 
@@ -5293,7 +5199,7 @@ const AT_BASE: &str = "class AtBase:\n    pass\n";
 /// `attributes` glob stops being a target.
 fn steps_attribute_tables() -> Vec<Step> {
     let contract = format!(
-        "{CONFIG}\n[[tool.heki.write-owners]]\nname = \"at-tables\"\ntargets = [{{ classes = {{ subclasses-of = [\"pkg.at_base.AtBase\"] }}, attributes = \"_[!_]*\" }}]\nallowed-writers = [\"pkg.at_base:*\"]\n"
+        "{CONFIG}\n[[tool.heki.write-owners]]\nname = \"at-tables\"\ntargets = [{{ classes = {{ subclasses-of = [\"pkg.at_base.AtBase\"] }}, attributes = \"_[!_]*\" }}]\nallowed-writers = [\"pkg.at_base\"]\n"
     );
     let late = |base: &str, attr: &str| {
         format!(
@@ -5325,212 +5231,6 @@ fn steps_attribute_tables() -> Vec<Step> {
             vec![
                 Action::Delete("pkg/at_late.py"),
                 Action::Delete("pkg/at_base.py"),
-                Action::Configure(CONFIG.to_owned()),
-            ],
-        ),
-    ]
-}
-
-/// A target named through a string constant follows the constant: an edit changing its value
-/// moves the target, and one binding it twice makes the table select nothing.
-fn steps_constant_keys() -> Vec<Step> {
-    let contract = format!(
-        "{CONFIG}\n[[tool.heki.write-owners]]\nname = \"ck-keys\"\ntargets = [{{ classes = \"pkg.ck_model.CkField\", attributes = {{ attr = \"pkg.ck_keys.CK_KEY\" }} }}]\nallowed-writers = [\"pkg.ck_model:*\"]\n"
-    );
-    let keys = |value: &str| format!("CK_KEY = \"{value}\"\n");
-    vec![
-        Step::new(
-            "the constant names another member",
-            vec![
-                Action::Configure(contract),
-                Action::Create("pkg/ck_keys.py", keys("_cache")),
-                Action::Create("pkg/ck_model.py", "class CkField:\n    pass\n".to_owned()),
-                Action::Create(
-                    "pkg/ck_poke.py",
-                    "from pkg.ck_model import CkField\n\n\ndef poke(f: CkField) -> None:\n    f._other = 1\n"
-                        .to_owned(),
-                ),
-            ],
-        )
-        .absent(&[("pkg/ck_poke.py", "MUT201")]),
-        Step::new(
-            "the constant's value changes to the written member",
-            vec![save("pkg/ck_keys.py", &keys("_other"))],
-        )
-        .present(&[("pkg/ck_poke.py", "MUT201")]),
-        Step::new(
-            "the constant is bound twice",
-            vec![save(
-                "pkg/ck_keys.py",
-                &format!("{}CK_KEY = \"_other\"\n", keys("_other")),
-            )],
-        )
-        .absent(&[("pkg/ck_poke.py", "MUT201")]),
-        Step::new(
-            "the files and the contract are removed",
-            vec![
-                Action::Delete("pkg/ck_poke.py"),
-                Action::Delete("pkg/ck_model.py"),
-                Action::Delete("pkg/ck_keys.py"),
-                Action::Configure(CONFIG.to_owned()),
-            ],
-        ),
-    ]
-}
-
-/// A target read from the rows of a source follows the source's table: an edit of the table's
-/// module changing a row moves the target, a store of another file into the table makes the
-/// entry select nothing until it goes away, and so does binding the table twice.
-fn steps_table_sources() -> Vec<Step> {
-    let contract = format!(
-        "{CONFIG}\n[[tool.heki.write-owners]]\nname = \"ts-rows\"\ntargets = [{{ source = \"ts\", classes = {{ field = \"owner\" }}, attributes = {{ field = \"name\" }} }}]\nallowed-writers = [\"pkg.ts_model:*\"]\n\n[tool.heki.sources.ts]\ntable = \"pkg.ts_facts.TS_FACTS\"\nfields = [\"owner\", \"name\"]\n"
-    );
-    let facts = |name: &str| format!("TS_FACTS = [(\"pkg.ts_model.TsField\", \"{name}\")]\n");
-    let plugin = |change: &str| format!("from pkg.ts_facts import TS_FACTS\n\n{change}");
-    let writers = format!(
-        "{CONFIG}\n[[tool.heki.write-owners]]\nname = \"ts-writers\"\ntargets = [\"pkg.ts_store.TsStore.name\"]\nallowed-writers = [{{ source = \"tsw\", classes = \"pkg.ts_store.TsStore\", methods = {{ field = \"member\" }} }}, {{ source = \"tsk\", classes = \"pkg.ts_store.TsStore\", methods = {{ field = \"key\" }} }}]\n\n[tool.heki.sources.tsw]\ntable = \"pkg.ts_names.TS_WRITERS\"\nfields = [\"member\"]\n\n[tool.heki.sources.tsk]\ntable = \"pkg.ts_names.TS_KEYS\"\nfields = [\"key\", \"value\"]\n"
-    );
-    let invalidation = format!(
-        "{CONFIG}\n[[tool.heki.invalidation]]\nname = \"ts-renamed\"\ntargets = [\"pkg.ts_store.TsStore.name\"]\ninvalidators = [{{ source = \"tsw\", classes = \"pkg.ts_store.TsStore\", methods = {{ field = \"member\" }} }}]\n\n[tool.heki.sources.tsw]\ntable = \"pkg.ts_names.TS_WRITERS\"\nfields = [\"member\"]\n"
-    );
-    let names = |members: &str, keys: &str| {
-        format!(
-            "from types import MappingProxyType\n\nTS_WRITERS = {members}\nTS_KEYS = MappingProxyType({{{keys}}})\n"
-        )
-    };
-    vec![
-        Step::new(
-            "the table names another member",
-            vec![
-                Action::Configure(contract),
-                Action::Create("pkg/ts_facts.py", facts("_cache")),
-                Action::Create("pkg/ts_model.py", "class TsField:\n    pass\n".to_owned()),
-                Action::Create(
-                    "pkg/ts_poke.py",
-                    "from pkg.ts_model import TsField\n\n\ndef poke(f: TsField) -> None:\n    f._other = 1\n"
-                        .to_owned(),
-                ),
-            ],
-        )
-        .absent(&[("pkg/ts_poke.py", "MUT201")]),
-        Step::new(
-            "a row of the table changes to the written member",
-            vec![save("pkg/ts_facts.py", &facts("_other"))],
-        )
-        .present(&[("pkg/ts_poke.py", "MUT201")]),
-        Step::new(
-            "another file changes the table in place",
-            vec![Action::Create(
-                "pkg/ts_plugins.py",
-                plugin("TS_FACTS.append((\"pkg.ts_model.TsField\", \"_more\"))\n"),
-            )],
-        )
-        .absent(&[("pkg/ts_poke.py", "MUT201")]),
-        Step::new(
-            "the other file stops changing it",
-            vec![save("pkg/ts_plugins.py", &plugin("print(len(TS_FACTS))\n"))],
-        )
-        .present(&[("pkg/ts_poke.py", "MUT201")]),
-        Step::new(
-            "another file hands the table to a function of a third module",
-            vec![
-                Action::Create(
-                    "pkg/ts_registry.py",
-                    "def register(rows: list[tuple[str, str]]) -> None:\n    rows.append((\"pkg.ts_model.TsField\", \"_more\"))\n"
-                        .to_owned(),
-                ),
-                save(
-                    "pkg/ts_plugins.py",
-                    "from pkg.ts_facts import TS_FACTS\nfrom pkg.ts_registry import register\n\nregister(TS_FACTS)\n",
-                ),
-            ],
-        )
-        .absent(&[("pkg/ts_poke.py", "MUT201")]),
-        Step::new(
-            "the other file stops handing it on",
-            vec![save("pkg/ts_plugins.py", &plugin("print(len(TS_FACTS))\n"))],
-        )
-        .present(&[("pkg/ts_poke.py", "MUT201")]),
-        Step::new(
-            "the table is bound twice",
-            vec![save(
-                "pkg/ts_facts.py",
-                &format!("{}{}", facts("_other"), facts("_other")),
-            )],
-        )
-        .absent(&[("pkg/ts_poke.py", "MUT201")]),
-        Step::new(
-            "the members of a frozenset name the methods allowed to write",
-            vec![
-                Action::Configure(writers),
-                Action::Create("pkg/ts_names.py", names("frozenset({\"rename\"})", "\"rename\": 1")),
-                Action::Create(
-                    "pkg/ts_store.py",
-                    "class TsStore:\n    name: str\n\n    def rename(self, name: str) -> None:\n        self.name = name\n\n    def reset(self) -> None:\n        self.name = \"\"\n"
-                        .to_owned(),
-                ),
-            ],
-        )
-        .present(&[("pkg/ts_store.py", "MUT201")]),
-        Step::new(
-            "the frozenset gains the other writer",
-            vec![save(
-                "pkg/ts_names.py",
-                &names("frozenset({\"rename\", \"reset\"})", "\"rename\": 1"),
-            )],
-        )
-        .absent(&[("pkg/ts_store.py", "MUT201")]),
-        Step::new(
-            "a set display loses it",
-            vec![save("pkg/ts_names.py", &names("{\"rename\"}", "\"rename\": 1"))],
-        )
-        .present(&[("pkg/ts_store.py", "MUT201")]),
-        Step::new(
-            "the dict of the mapping proxy gains it as a key",
-            vec![save(
-                "pkg/ts_names.py",
-                &names("{\"rename\"}", "\"rename\": 1, \"reset\": 2"),
-            )],
-        )
-        .absent(&[("pkg/ts_store.py", "MUT201")]),
-        Step::new(
-            "the key is removed",
-            vec![save("pkg/ts_names.py", &names("{\"rename\"}", "\"rename\": 1"))],
-        )
-        .present(&[("pkg/ts_store.py", "MUT201")]),
-        Step::new(
-            "a function calling the method the set names after its write announces it",
-            vec![
-                Action::Configure(invalidation),
-                Action::Create(
-                    "pkg/ts_inval.py",
-                    "from pkg.ts_store import TsStore\n\n\ndef poke(s: TsStore) -> None:\n    s.name = \"x\"\n    s.rename(\"y\")\n"
-                        .to_owned(),
-                ),
-            ],
-        )
-        .absent(&[("pkg/ts_inval.py", "MUT208")]),
-        Step::new(
-            "the set names another method",
-            vec![save("pkg/ts_names.py", &names("{\"reset\"}", "\"rename\": 1"))],
-        )
-        .present(&[("pkg/ts_inval.py", "MUT208")]),
-        Step::new(
-            "the set names the called method again",
-            vec![save("pkg/ts_names.py", &names("{\"rename\"}", "\"rename\": 1"))],
-        )
-        .absent(&[("pkg/ts_inval.py", "MUT208")]),
-        Step::new(
-            "the files and the contract are removed",
-            vec![
-                Action::Delete("pkg/ts_inval.py"),
-                Action::Delete("pkg/ts_names.py"),
-                Action::Delete("pkg/ts_store.py"),
-                Action::Delete("pkg/ts_poke.py"),
-                Action::Delete("pkg/ts_plugins.py"),
-                Action::Delete("pkg/ts_registry.py"),
-                Action::Delete("pkg/ts_model.py"),
-                Action::Delete("pkg/ts_facts.py"),
                 Action::Configure(CONFIG.to_owned()),
             ],
         ),
@@ -5616,8 +5316,8 @@ fn steps_references() -> Vec<Step> {
             "targets = [\"Ledger.post\", \"Receipt\"]\nallowed-callers = [\"Store.*\"]\nreferences = \"calls\"\n",
         )
         .replace(
-            "call-targets = [\"Ledger.post\", \"Receipt\"]\n",
-            "call-targets = [\"Ledger.post\", \"Receipt\"]\nreferences = \"calls\"\n",
+            "forbid-calls = [\"Ledger.post\", \"Receipt\"]\n",
+            "forbid-calls = [\"Ledger.post\", \"Receipt\"]\nreferences = \"calls\"\n",
         );
     let record = |body: &str| ACCT_OPS.replace("    return None\n", body);
     let helper = |body: &str| PURE_OPS.replace("    return None\n", body);
@@ -5717,10 +5417,11 @@ fn pass_spec(first: &str) -> String {
 /// A boundary over the lambdas passed to one parameter of a dataclass of another file, their
 /// second parameter typed by the field's `Callable[[Options, Parser], bool] | None`: changing
 /// the annotation in the dataclass's file takes the report in the lambda's file away, and
-/// changing it back brings it back.
+/// changing it back brings it back. So does renaming the parameter the passed-to table names in
+/// the dataclass's file, and passing the lambda to another keyword in the calling file.
 fn steps_lambda_parameter_scopes() -> Vec<Step> {
     let config = format!(
-        "{CONFIG}\n[[tool.heki.effect-boundaries]]\nname = \"gate\"\nscopes = [\"pkg.passes:PassSpec(when)<lambda>\"]\nread-universe = [\"pkg.gate_model.Parser.*\"]\nallow-reads = [\"pkg.gate_model.Parser.config\"]\n"
+        "{CONFIG}\n[[tool.heki.effect-boundaries]]\nname = \"gate\"\nscopes = [{{ passed-to = \"pkg.pass_spec.PassSpec\", parameter = \"when\" }}]\nforbid-reads = [\"pkg.gate_model.Parser.*\"]\nallow-reads = [\"pkg.gate_model.Parser.config\"]\n"
     );
     let passes = "from pkg.pass_spec import PassSpec\n\nPASSES = (\n    PassSpec(\"option\", when=lambda _, parser: parser.config is None),\n    PassSpec(\"fact\", when=lambda _, parser: bool(parser.results)),\n)\n";
     vec![
@@ -5741,6 +5442,19 @@ fn steps_lambda_parameter_scopes() -> Vec<Step> {
         .absent(&[("pkg/passes.py", "EFF201")]),
         Step::new(
             "the annotation comes back",
+            vec![save("pkg/pass_spec.py", &pass_spec("Parser"))],
+        )
+        .present(&[("pkg/passes.py", "EFF201")]),
+        Step::new(
+            "the dataclass's file renames the parameter the table names",
+            vec![save(
+                "pkg/pass_spec.py",
+                &pass_spec("Parser").replace("    when:", "    gate:"),
+            )],
+        )
+        .absent(&[("pkg/passes.py", "EFF201")]),
+        Step::new(
+            "the parameter gets its name back",
             vec![save("pkg/pass_spec.py", &pass_spec("Parser"))],
         )
         .present(&[("pkg/passes.py", "EFF201")]),
@@ -5775,7 +5489,7 @@ fn step_class(name: &str) -> String {
 /// when its file makes it a class.
 fn steps_call_argument_scopes() -> Vec<Step> {
     let config = format!(
-        "{CONFIG}\n[[tool.heki.effect-boundaries]]\nname = \"run\"\nscopes = [\"pkg.runs:RunSpec(run)\"]\nread-universe = [\"pkg.gate_model.Parser.*\"]\nallow-reads = [\"pkg.gate_model.Parser.config\"]\n"
+        "{CONFIG}\n[[tool.heki.effect-boundaries]]\nname = \"run\"\nscopes = [{{ passed-to = \"pkg.run_spec.RunSpec\", parameter = \"run\" }}]\nforbid-reads = [\"pkg.gate_model.Parser.*\"]\nallow-reads = [\"pkg.gate_model.Parser.config\"]\n"
     );
     let runs = |row: &str| {
         format!(
@@ -5848,59 +5562,144 @@ fn steps_call_argument_scopes() -> Vec<Step> {
     ]
 }
 
-/// A boundary over the rows of a table that a row filter keeps, the row's name a constant of
-/// another file: renaming the constant there drops the row and its report, naming it back
-/// keeps it, and the kept row passing another function moves the report to that function.
-fn steps_call_argument_row_filter() -> Vec<Step> {
+/// The registry file of [`steps_method_passed_to`], its `register` taking the callback as
+/// `parameter`.
+fn reg_events(parameter: &str) -> String {
+    format!(
+        "class Registry:\n    def register(self, name: str, {parameter}) -> None:\n        pass\n\n\nclass Other:\n    def register(self, name: str, on) -> None:\n        pass\n"
+    )
+}
+
+/// A boundary over what the calls of a method pass, `passed-to` naming it through its class:
+/// the call is on an instance of a subclass another file declares, so changing that class's base
+/// to another class with a method of the name takes the report in the callback's file away, and
+/// changing it back brings it back. So do an override in the subclass's file that takes the
+/// callback under another name, renaming the parameter of a mixin of a third file the subclass
+/// derives from first, and renaming the parameter in the registry's file.
+fn steps_method_passed_to() -> Vec<Step> {
     let config = format!(
-        "{CONFIG}\n[[tool.heki.effect-boundaries]]\nname = \"run\"\nscopes = ['pkg.runs:RunSpec(run, name=\"kept\")']\nread-universe = [\"pkg.gate_model.Parser.*\"]\nallow-reads = [\"pkg.gate_model.Parser.config\"]\n"
+        "{CONFIG}\n[[tool.heki.effect-boundaries]]\nname = \"callbacks\"\nscopes = [{{ passed-to = \"pkg.reg_events.Registry.register\", parameter = \"on\" }}]\nforbid = [\"sleep\"]\n"
     );
-    let runs = |row: &str| {
+    let sub = |base: &str| {
+        format!("from pkg.reg_events import Other, Registry\n\n\nclass Quiet({base}):\n    pass\n")
+    };
+    let renamed = "from pkg.reg_events import Other, Registry\n\n\nclass Quiet(Registry):\n    def register(self, name: str, callback) -> None:\n        pass\n";
+    let mixin = |parameter: &str| {
         format!(
-            "from pkg.run_more import second\nfrom pkg.run_names import NAME\nfrom pkg.run_spec import RunSpec\nfrom pkg.run_steps import first\n\nRUNS = (RunSpec(NAME, run={row}), RunSpec(\"other\", run=second))\n"
+            "class Hooks:\n    def register(self, name: str, {parameter}) -> None:\n        pass\n"
         )
     };
-    let names = |name: &str| format!("NAME = \"{name}\"\n");
-    let step = |name: &str| {
-        format!(
-            "from pkg.gate_model import Parser\n\n\ndef {name}(parser: Parser) -> None:\n    print(parser.results)\n"
-        )
-    };
+    let mixed = "from pkg.reg_events import Registry\nfrom pkg.reg_mixin import Hooks\n\n\nclass Quiet(Hooks, Registry):\n    pass\n";
+    let hooks = "import time\n\nfrom pkg.reg_sub import Quiet\n\n\ndef slow(event) -> None:\n    time.sleep(1)\n\n\ndef wire() -> None:\n    Quiet().register(\"a\", on=slow)\n";
     vec![
         Step::new(
-            "a boundary over the row a filter keeps, named by a constant of another file",
+            "a boundary over the callbacks a method's calls pass, on a subclass of another file",
             vec![
-                Action::Create("pkg/gate_model.py", GATE_MODEL.to_owned()),
-                Action::Create("pkg/run_spec.py", run_spec("Callable[Q, R]")),
-                Action::Create("pkg/run_steps.py", step("first")),
-                Action::Create("pkg/run_more.py", step("second")),
-                Action::Create("pkg/run_names.py", names("kept")),
-                Action::Create("pkg/runs.py", runs("first")),
+                Action::Create("pkg/reg_events.py", reg_events("on")),
+                Action::Create("pkg/reg_sub.py", sub("Registry")),
+                Action::Create("pkg/reg_hooks.py", hooks.to_owned()),
                 Action::Configure(config),
             ],
         )
-        .present(&[("pkg/run_steps.py", "EFF201")])
-        .absent(&[("pkg/run_more.py", "EFF201")]),
+        .present(&[("pkg/reg_hooks.py", "EFF201")]),
         Step::new(
-            "the constant naming the row is renamed in its file",
-            vec![save("pkg/run_names.py", &names("renamed"))],
+            "the subclass's file derives it from another class with the method",
+            vec![save("pkg/reg_sub.py", &sub("Other"))],
         )
-        .absent(&[
-            ("pkg/run_steps.py", "EFF201"),
-            ("pkg/run_more.py", "EFF201"),
-        ]),
+        .absent(&[("pkg/reg_hooks.py", "EFF201")]),
         Step::new(
-            "the constant names the row again",
-            vec![save("pkg/run_names.py", &names("kept"))],
+            "the subclass derives from the registry again",
+            vec![save("pkg/reg_sub.py", &sub("Registry"))],
         )
-        .present(&[("pkg/run_steps.py", "EFF201")])
-        .absent(&[("pkg/run_more.py", "EFF201")]),
+        .present(&[("pkg/reg_hooks.py", "EFF201")]),
         Step::new(
-            "the kept row passes another function",
-            vec![save("pkg/runs.py", &runs("second"))],
+            "the subclass overrides the method, taking the callback under another name",
+            vec![save("pkg/reg_sub.py", renamed)],
         )
-        .present(&[("pkg/run_more.py", "EFF201")])
-        .absent(&[("pkg/run_steps.py", "EFF201")]),
+        .absent(&[("pkg/reg_hooks.py", "EFF201")]),
+        Step::new(
+            "the override goes",
+            vec![save("pkg/reg_sub.py", &sub("Registry"))],
+        )
+        .present(&[("pkg/reg_hooks.py", "EFF201")]),
+        Step::new(
+            "the subclass derives from a mixin of a third file first, whose method runs",
+            vec![
+                Action::Create("pkg/reg_mixin.py", mixin("on")),
+                save("pkg/reg_sub.py", mixed),
+            ],
+        )
+        .present(&[("pkg/reg_hooks.py", "EFF201")]),
+        Step::new(
+            "the mixin's file renames the parameter of the method that runs",
+            vec![save("pkg/reg_mixin.py", &mixin("callback"))],
+        )
+        .absent(&[("pkg/reg_hooks.py", "EFF201")]),
+        Step::new(
+            "the mixin's parameter gets its name back",
+            vec![save("pkg/reg_mixin.py", &mixin("on"))],
+        )
+        .present(&[("pkg/reg_hooks.py", "EFF201")]),
+        Step::new(
+            "the subclass derives from the registry alone again",
+            vec![save("pkg/reg_sub.py", &sub("Registry"))],
+        )
+        .present(&[("pkg/reg_hooks.py", "EFF201")]),
+        Step::new(
+            "the registry's file renames the parameter the table names",
+            vec![save("pkg/reg_events.py", &reg_events("handler"))],
+        )
+        .absent(&[("pkg/reg_hooks.py", "EFF201")]),
+        Step::new(
+            "the parameter gets its name back",
+            vec![save("pkg/reg_events.py", &reg_events("on"))],
+        )
+        .present(&[("pkg/reg_hooks.py", "EFF201")]),
+    ]
+}
+
+fn cap_plugins(overrides: usize) -> String {
+    let mut text = String::from("from pkg.cap_events import Registry\n");
+    for i in 0..overrides {
+        text.push_str(&format!(
+            "\n\nclass Plugin{i}(Registry):\n    def register(self, on) -> None:\n        pass\n"
+        ));
+    }
+    text
+}
+
+/// A boundary over what the calls of a method pass, the call on a union of the class and
+/// another class with a method of the name, while another file declares overrides: with eight
+/// methods the call may run the report is in the call's file, a ninth override in the other
+/// file leaves the call past what heki follows and takes it away, and removing the override
+/// brings it back.
+fn steps_method_passed_to_cap() -> Vec<Step> {
+    let config = format!(
+        "{CONFIG}\n[[tool.heki.effect-boundaries]]\nname = \"callbacks\"\nscopes = [{{ passed-to = \"pkg.cap_events.Registry.register\", parameter = \"on\" }}]\nforbid = [\"sleep\"]\n"
+    );
+    let events = "class Registry:\n    def register(self, on) -> None:\n        pass\n\n\nclass Other:\n    def register(self, callback) -> None:\n        pass\n";
+    let hooks = "import time\n\nfrom pkg.cap_events import Other, Registry\n\n\ndef slow(event) -> None:\n    time.sleep(1)\n\n\ndef wire(registry: Registry | Other) -> None:\n    registry.register(slow)\n";
+    vec![
+        Step::new(
+            "a call on a union may run the method, six overrides of another file, and another",
+            vec![
+                Action::Create("pkg/cap_events.py", events.to_owned()),
+                Action::Create("pkg/cap_plugins.py", cap_plugins(6)),
+                Action::Create("pkg/cap_hooks.py", hooks.to_owned()),
+                Action::Configure(config),
+            ],
+        )
+        .present(&[("pkg/cap_hooks.py", "EFF201")]),
+        Step::new(
+            "the other file declares a seventh override",
+            vec![save("pkg/cap_plugins.py", &cap_plugins(7))],
+        )
+        .absent(&[("pkg/cap_hooks.py", "EFF201")]),
+        Step::new(
+            "the seventh override goes",
+            vec![save("pkg/cap_plugins.py", &cap_plugins(6))],
+        )
+        .present(&[("pkg/cap_hooks.py", "EFF201")]),
     ]
 }
 
@@ -5908,7 +5707,7 @@ fn gate_states(extra: &str) -> String {
     format!("class State:\n    with_import = True\n    models: list[int] = []\n{extra}")
 }
 
-/// A boundary whose `lambda-parameters` types the second parameter of its lambdas by a pattern
+/// A boundary over lambdas whose second parameter a `lambda-parameters` table types by a pattern
 /// of the classes of another file: a class that file starts declaring joins the parameter's
 /// classes, so its read is reported in the lambda's file, and removing it takes the report away.
 /// A class without the read name takes no part in the read until its `__init__` stores it. A
@@ -5916,7 +5715,7 @@ fn gate_states(extra: &str) -> String {
 /// server as in `heki check`, until a class comes back.
 fn steps_lambda_parameter_classes() -> Vec<Step> {
     let config = format!(
-        "{CONFIG}\n[[tool.heki.effect-boundaries]]\nname = \"gate\"\nscopes = [\"pkg.passes:PassSpec(when)<lambda>\"]\nlambda-parameters = [\"_\", \"pkg.gate_states.*\"]\nread-universe = [\"pkg.gate_states.State.*\", \"pkg.gate_states.Draft.*\"]\nallow-reads = [\"pkg.gate_states.State.models\"]\n"
+        "{CONFIG}\n[[tool.heki.effect-boundaries]]\nname = \"gate\"\nscopes = [{{ passed-to = \"pkg.pass_spec.PassSpec\", parameter = \"when\" }}]\nforbid-reads = [\"pkg.gate_states.State.*\", \"pkg.gate_states.Draft.*\"]\nallow-reads = [\"pkg.gate_states.State.models\"]\n\n[[tool.heki.lambda-parameters]]\npassed-to = \"pkg.pass_spec.PassSpec\"\nparameter = \"when\"\nclasses = [\"_\", \"pkg.gate_states.*\"]\n"
     );
     let spec = "from collections.abc import Callable\nfrom dataclasses import dataclass\nfrom typing import Generic, TypeVar\n\nP = TypeVar(\"P\")\nS = TypeVar(\"S\")\n\n\n@dataclass(frozen=True)\nclass PassSpec(Generic[P, S]):\n    name: str\n    when: Callable[[P, S], bool] | None = None\n";
     let passes = "from pkg.pass_spec import PassSpec\n\nPASSES = (PassSpec(\"fact\", when=lambda _, state: bool(state.models)),)\n";
@@ -5958,7 +5757,7 @@ fn steps_lambda_parameter_classes() -> Vec<Step> {
             "the other file declares no class: the pattern names none",
             vec![save("pkg/gate_states.py", "WITH_IMPORT = True\n")],
         )
-        .fails("`pkg.gate_states.*` of effect-boundaries `gate` names no class"),
+        .fails("`lambda-parameters` class `pkg.gate_states.*` for parameter `when` of `pkg.pass_spec.PassSpec` names no class in `pkg.passes`"),
         Step::new(
             "the class comes back: the checks pass again",
             vec![save("pkg/gate_states.py", &gate_states(""))],
@@ -5976,21 +5775,20 @@ fn steps_lambda_parameter_classes() -> Vec<Step> {
     ]
 }
 
-const RO_TABLES: &str = "class LocalParser:\n    config = 1\n    results: list[int] = []\n\n\nGATES = ((\"a\", lambda self: bool(self.results)),)\n";
+const RO_TABLES: &str = "class LocalParser:\n    config = 1\n    results: list[int] = []\n\n\ndef gate(name, check):\n    return check\n\n\nGATES = (gate(\"a\", lambda self: bool(self.results)),)\n";
 
-const RO_FAILURE: &str =
-    "`pkg.ro_tables.Local*` of effect-boundaries `rule-option` names no class in `pkg.ro_tables`";
+const RO_FAILURE: &str = "`lambda-parameters` class `pkg.ro_tables.Local*` for parameter `check` of `pkg.ro_tables.gate` names no class in `pkg.ro_tables`";
 
-/// A boundary typing the parameter of the lambdas of `pkg.ro_tables` by the classes there named
-/// `Local*`.
+/// A boundary over the lambdas `pkg.ro_tables` passes to its `gate`, and a `lambda-parameters`
+/// table typing their parameter by the classes there named `Local*`.
 fn ro_boundary() -> String {
     format!(
-        "{CONFIG}\n[[tool.heki.effect-boundaries]]\nname = \"rule-option\"\nscopes = [\"pkg.ro_tables:GATES:<lambda>\"]\nlambda-parameters = [\"pkg.ro_tables.Local*\"]\nread-universe = [\"pkg.ro_tables.LocalParser.*\"]\nallow-reads = [\"pkg.ro_tables.LocalParser.config\"]\n"
+        "{CONFIG}\n[[tool.heki.effect-boundaries]]\nname = \"rule-option\"\nscopes = [{{ passed-to = \"pkg.ro_tables.gate\", parameter = \"check\" }}]\nforbid-reads = [\"pkg.ro_tables.LocalParser.*\"]\nallow-reads = [\"pkg.ro_tables.LocalParser.config\"]\n\n[[tool.heki.lambda-parameters]]\npassed-to = \"pkg.ro_tables.gate\"\nparameter = \"check\"\nclasses = [\"pkg.ro_tables.Local*\"]\n"
     )
 }
 
-/// A boundary types its lambdas' parameter by a pattern of the classes of their module, and an
-/// edit renames the only class the pattern names: `heki check` fails with the error and reports
+/// A `lambda-parameters` table types a boundary's lambdas' parameter by a pattern of the classes
+/// of their module, and an edit renames the only class the pattern names: `heki check` fails with the error and reports
 /// nothing, and the server shows nothing and logs the error, until the class gets its name back.
 fn steps_rule_option_failures() -> Vec<Step> {
     let boundary = ro_boundary();
@@ -6028,22 +5826,22 @@ const GATE_MODEL: &str = "class Options:\n    flag = True\n\n\nclass Parser:\n  
 
 fn gates(body: &str) -> String {
     format!(
-        "GATES = (\n    (\"option\", lambda self, _: self.config.flag),\n    (\"fact\", lambda self, _: {body}),\n)\n"
+        "def gate(name, check):\n    return check\n\n\nGATES = (\n    gate(\"option\", lambda self, _: self.config.flag),\n    gate(\"fact\", lambda self, _: {body}),\n)\n"
     )
 }
 
-/// A boundary whose `read-universe` names a project module's variable by its dotted name: a
+/// A boundary whose `forbid-reads` names a project module's variable by its dotted name: a
 /// scope in another file reading it through the module is reported while the module binds the
-/// name, not once the module stops binding it (the entry then names a class's attribute, which
-/// no class has), and again when the name comes back.
+/// name, also once the module stops binding it (the entry names a global of the longest module
+/// prefix, `pkg.mv_tables`, bound or not), and when the name comes back.
 fn steps_boundary_module_names() -> Vec<Step> {
     let boundary = format!(
-        "{CONFIG}\n[[tool.heki.effect-boundaries]]\nname = \"gate\"\nscopes = [\"pkg.mv_gate:gate\"]\nread-universe = [\"pkg.mv_tables.REGISTRY\"]\n"
+        "{CONFIG}\n[[tool.heki.effect-boundaries]]\nname = \"gate\"\nscopes = [\"pkg.mv_gate.gate\"]\nforbid-reads = [\"pkg.mv_tables.REGISTRY\"]\n"
     );
     let gate = "from pkg import mv_tables\n\n\ndef gate():\n    return bool(mv_tables.REGISTRY)\n";
     vec![
         Step::new(
-            "a scope reads a module variable a read-universe entry names",
+            "a scope reads a module variable a forbid-reads entry names",
             vec![
                 Action::Create("pkg/mv_tables.py", "REGISTRY = {}\n".to_owned()),
                 Action::Create("pkg/mv_gate.py", gate.to_owned()),
@@ -6055,7 +5853,7 @@ fn steps_boundary_module_names() -> Vec<Step> {
             "the module stops binding the name",
             vec![save("pkg/mv_tables.py", "TABLE = {}\n")],
         )
-        .absent(&[("pkg/mv_gate.py", "EFF201")]),
+        .present(&[("pkg/mv_gate.py", "EFF201")]),
         Step::new(
             "the name comes back",
             vec![save("pkg/mv_tables.py", "REGISTRY = {}\n")],
@@ -6072,13 +5870,13 @@ fn steps_boundary_module_names() -> Vec<Step> {
     ]
 }
 
-/// A boundary over the lambdas of a module-level value, their first parameter typed by
-/// `lambda-parameters`: editing a lambda's body to read an attribute the boundary does not allow is
-/// reported in the lambda's file, and editing it back, or renaming the value, takes the report
-/// away.
+/// A boundary over the lambdas a module's calls pass to its `gate`, their first parameter typed by
+/// a `lambda-parameters` table: editing a lambda's body to read an attribute the boundary does not allow is
+/// reported in the lambda's file, and editing it back, or renaming the parameter the passed-to
+/// table names, takes the report away.
 fn steps_lambda_scopes() -> Vec<Step> {
     let lambdas = format!(
-        "{CONFIG}\n[[tool.heki.effect-boundaries]]\nname = \"gate\"\nscopes = [\"pkg.gates:GATES:<lambda>\"]\nlambda-parameters = [\"pkg.gate_model.Parser\"]\nread-universe = [\"pkg.gate_model.Parser.*\"]\nallow-reads = [\"pkg.gate_model.Parser.config\"]\n"
+        "{CONFIG}\n[[tool.heki.effect-boundaries]]\nname = \"gate\"\nscopes = [{{ passed-to = \"pkg.gates.gate\", parameter = \"check\" }}]\nforbid-reads = [\"pkg.gate_model.Parser.*\"]\nallow-reads = [\"pkg.gate_model.Parser.config\"]\n\n[[tool.heki.lambda-parameters]]\npassed-to = \"pkg.gates.gate\"\nparameter = \"check\"\nclasses = [\"pkg.gate_model.Parser\"]\n"
     );
     vec![
         Step::new(
@@ -6096,10 +5894,13 @@ fn steps_lambda_scopes() -> Vec<Step> {
         )
         .present(&[("pkg/gates.py", "EFF201")]),
         Step::new(
-            "the value holding the lambdas is renamed",
+            "the parameter the passed-to table names is renamed",
             vec![save(
                 "pkg/gates.py",
-                &gates("bool(self.results)").replace("GATES", "CHECKS"),
+                &gates("bool(self.results)").replace(
+                    "name, check):\n    return check",
+                    "name, test):\n    return test",
+                ),
             )],
         )
         .absent(&[("pkg/gates.py", "EFF201")]),
@@ -6179,205 +5980,12 @@ fn steps_bases_and_attribution() -> Vec<Step> {
     ]
 }
 
-/// A `call-owners` target and a `call-targets` entry of the `pure` boundary with an argument
-/// list: a call passing the constant through a `Final` name of another module is reported, at
-/// the caller and at the scope function above a helper making it, until that module binds the
-/// name to another string (the callers are analyzed again for the declaration they read), and
-/// the caller's report goes when it passes another literal.
-fn steps_argument_lists() -> Vec<Step> {
-    let config = format!(
-        "{CONFIG}\n[[tool.heki.call-owners]]\nname = \"posting\"\ntargets = ['Ledger.post(amount=\"big\")']\n"
-    )
-    .replace(
-        "call-targets = [\"Ledger.post\", \"Receipt\"]\n",
-        "call-targets = ['Ledger.post(amount=\"big\")', \"Receipt\"]\n",
-    );
-    let amounts = |value: &str| format!("from typing import Final\n\nBIG: Final = \"{value}\"\n");
-    // A method of a `Store`, which the `ledger` contract allows to post.
-    let pay = |argument: &str| {
-        format!(
-            "from pkg.amounts import BIG\nfrom pkg.ledger import Ledger\n\n\nclass Store:\n    def pay(self, l: Ledger):\n        return l.post({argument})\n"
-        )
-    };
-    let helper = format!(
-        "from pkg.amounts import BIG\n{}",
-        PURE_OPS.replace("    return None\n", "    return l.post(BIG)\n")
-    );
-    vec![
-        Step::new(
-            "calls pass the constant of an argument list through a name of another module",
-            vec![
-                Action::Configure(config),
-                Action::Create("pkg/amounts.py", amounts("big")),
-                Action::Create("pkg/posting.py", pay("BIG")),
-                save("pkg/pure_ops.py", &helper),
-            ],
-        )
-        .present(&[("pkg/posting.py", "MUT204"), ("pkg/pure.py", "EFF201")]),
-        Step::new(
-            "the other module binds the name to another string",
-            vec![save("pkg/amounts.py", &amounts("small"))],
-        )
-        .absent(&[("pkg/posting.py", "MUT204"), ("pkg/pure.py", "EFF201")]),
-        Step::new(
-            "it binds the constant again",
-            vec![save("pkg/amounts.py", &amounts("big"))],
-        )
-        .present(&[("pkg/posting.py", "MUT204"), ("pkg/pure.py", "EFF201")]),
-        Step::new(
-            "the caller passes another literal",
-            vec![save("pkg/posting.py", &pay("\"small\""))],
-        )
-        .present(&[("pkg/pure.py", "EFF201")])
-        .absent(&[("pkg/posting.py", "MUT204")]),
-        Step::new(
-            "the files and the contracts are restored",
-            vec![
-                save("pkg/pure_ops.py", PURE_OPS),
-                Action::Delete("pkg/posting.py"),
-                Action::Delete("pkg/amounts.py"),
-                Action::Configure(CONFIG.to_owned()),
-            ],
-        )
-        .absent(&[("pkg/pure.py", "EFF201")]),
-    ]
-}
-
-/// A call target naming every callee by its argument list: a call of a parameter passing a
-/// `Final` string of another module is reported while the string matches the target's glob,
-/// until that module binds the name to another string, and again when it binds it back.
-fn steps_callee_globs() -> Vec<Step> {
-    let config = format!(
-        "{CONFIG}\n[[tool.heki.call-owners]]\nname = \"backend-module\"\ntargets = ['*(module=\"pkg.backend.*\")']\nforbidden-callers = [\"pkg.glob_use:*\"]\n"
-    );
-    let names = |value: &str| format!("from typing import Final\n\nBACKEND: Final = \"{value}\"\n");
-    let using = "from pkg.backend_names import BACKEND\n\n\ndef build(factory):\n    return factory(module=BACKEND)\n";
-    vec![
-        Step::new(
-            "a call of a parameter passes a string the glob matches",
-            vec![
-                Action::Configure(config),
-                Action::Create("pkg/backend_names.py", names("pkg.backend.dataclass")),
-                Action::Create("pkg/glob_use.py", using.to_owned()),
-            ],
-        )
-        .present(&[("pkg/glob_use.py", "MUT204")]),
-        Step::new(
-            "the other module binds the name to another string",
-            vec![save("pkg/backend_names.py", &names("pkg.frontend"))],
-        )
-        .absent(&[("pkg/glob_use.py", "MUT204")]),
-        Step::new(
-            "it binds a string the glob matches again",
-            vec![save("pkg/backend_names.py", &names("pkg.backend.msgspec"))],
-        )
-        .present(&[("pkg/glob_use.py", "MUT204")]),
-        Step::new(
-            "the files and the contracts are restored",
-            vec![
-                Action::Delete("pkg/glob_use.py"),
-                Action::Delete("pkg/backend_names.py"),
-                Action::Configure(CONFIG.to_owned()),
-            ],
-        )
-        .absent(&[("pkg/glob_use.py", "MUT204")]),
-    ]
-}
-
-/// A call target naming a position: a keyword binds the position of the parameter it names in
-/// the callee's signature, which another module declares, so moving that parameter changes the
-/// match.
-fn steps_positional_targets() -> Vec<Step> {
-    let config = format!(
-        "{CONFIG}\n[[tool.heki.call-owners]]\nname = \"second-hash\"\ntargets = ['*(1=\"#\")']\nforbidden-callers = [\"pkg.pos_use:*\"]\n"
-    );
-    let library = |params: &str| format!("def cut({params}):\n    return []\n");
-    let using = "from pkg.pos_lib import cut\n\n\ndef split(reference):\n    return cut(reference, sep=\"#\")\n";
-    vec![
-        Step::new(
-            "a keyword binds the second parameter of the callee",
-            vec![
-                Action::Configure(config),
-                Action::Create("pkg/pos_lib.py", library("text, sep=\"/\"")),
-                Action::Create("pkg/pos_use.py", using.to_owned()),
-            ],
-        )
-        .present(&[("pkg/pos_use.py", "MUT204")]),
-        Step::new(
-            "the other module moves the parameter first",
-            vec![save("pkg/pos_lib.py", &library("sep=\"/\", text=\"\""))],
-        )
-        .absent(&[("pkg/pos_use.py", "MUT204")]),
-        Step::new(
-            "it moves the parameter back",
-            vec![save("pkg/pos_lib.py", &library("text, sep=\"/\""))],
-        )
-        .present(&[("pkg/pos_use.py", "MUT204")]),
-        Step::new(
-            "the files and the contracts are restored",
-            vec![
-                Action::Delete("pkg/pos_use.py"),
-                Action::Delete("pkg/pos_lib.py"),
-                Action::Configure(CONFIG.to_owned()),
-            ],
-        )
-        .absent(&[("pkg/pos_use.py", "MUT204")]),
-    ]
-}
-
-/// A call target naming every callee, below a boundary scope and a private helper's caller in
-/// another module: editing only the string a helper passes to a parameter's call changes no
-/// summary, yet the scope's `EFF201` and the caller's `MUT204` follow it.
-fn steps_unbound_helpers() -> Vec<Step> {
-    let config = format!(
-        "{CONFIG}\n[[tool.heki.effect-boundaries]]\nname = \"no-backend\"\nscopes = [\"pkg.ub_scope.run\"]\nforbid = [\"calls\"]\ncall-targets = ['*(module=\"pkg.backend.*\")']\n\n[[tool.heki.call-owners]]\nname = \"backend-calls\"\ntargets = ['*(module=\"pkg.backend.*\")']\nforbidden-callers = [\"pkg.ub_scope:*\"]\n"
-    );
-    let helper = |value: &str| {
-        format!(
-            "def _make(factory):\n    return factory(module=\"{value}\")\n\n\ndef build(factory):\n    return factory(module=\"{value}\")\n"
-        )
-    };
-    let scope = "from pkg.ub_helper import _make, build\n\n\ndef run(factory):\n    return build(factory)\n\n\ndef make(factory):\n    return _make(factory)\n";
-    const REPORTS: &[(&str, &str)] =
-        &[("pkg/ub_scope.py", "EFF201"), ("pkg/ub_scope.py", "MUT204")];
-    vec![
-        Step::new(
-            "helpers of another module pass a string the glob matches",
-            vec![
-                Action::Configure(config),
-                Action::Create("pkg/ub_helper.py", helper("pkg.backend.dataclass")),
-                Action::Create("pkg/ub_scope.py", scope.to_owned()),
-            ],
-        )
-        .present(REPORTS),
-        Step::new(
-            "the helpers pass another string",
-            vec![save("pkg/ub_helper.py", &helper("pkg.frontend"))],
-        )
-        .absent(REPORTS),
-        Step::new(
-            "they pass a string the glob matches again",
-            vec![save("pkg/ub_helper.py", &helper("pkg.backend.msgspec"))],
-        )
-        .present(REPORTS),
-        Step::new(
-            "the files and the contracts are restored",
-            vec![
-                Action::Delete("pkg/ub_scope.py"),
-                Action::Delete("pkg/ub_helper.py"),
-                Action::Configure(CONFIG.to_owned()),
-            ],
-        )
-        .absent(REPORTS),
-    ]
-}
-
 /// A scope calling a helper of another module that hands a writing function to
 /// `asyncio.to_thread` (`EFF201`, `CallSite::worker_unstarted`): the helper only returning the
 /// coroutine starts no worker, so the write does not count; the helper making it a task does.
 fn steps_unstarted_workers() -> Vec<Step> {
     let config = format!(
-        "{CONFIG}\n[[tool.heki.effect-boundaries]]\nname = \"no-touch\"\nscopes = [\"pkg.uw_scope.run\"]\nwrite-universe = [\"Dial.*\"]\n"
+        "{CONFIG}\n[[tool.heki.effect-boundaries]]\nname = \"no-touch\"\nscopes = [\"pkg.uw_scope.run\"]\nforbid-writes = [\"Dial.*\"]\n"
     );
     let helper = |body: &str| {
         format!(
@@ -6427,7 +6035,7 @@ fn steps_unstarted_workers() -> Vec<Step> {
 /// class, not once the package stops binding it, and again when it binds it back.
 fn steps_module_members() -> Vec<Step> {
     let config = format!(
-        "{CONFIG}\n[[tool.heki.call-owners]]\nname = \"root-kind\"\ntargets = [\"pkg.rexp:Kind\"]\nforbidden-callers = [\"pkg.rexp_use:*\"]\nreferences = \"reads\"\n"
+        "{CONFIG}\n[[tool.heki.call-owners]]\nname = \"root-kind\"\ntargets = [\"pkg.rexp.Kind\"]\nforbidden-callers = [\"pkg.rexp_use\"]\nreferences = \"reads\"\n"
     );
     let reexport = "from pkg.rexp.enums import Kind as Kind\n";
     let using = "import pkg.rexp\n\n\ndef first():\n    return pkg.rexp.Kind.A\n";
@@ -6470,33 +6078,34 @@ fn steps_module_members() -> Vec<Step> {
 
 /// A `read-owners` target naming a module's name judges an import of the name at the module
 /// defining it, which the re-exports of another file lead to: the import reads
-/// `pkg.ns_api:LIMIT` while the module it imports from re-exports it, and stops when that
+/// `pkg.ns_api.LIMIT` while the module it imports from re-exports it, and stops when that
 /// module binds a global of its own instead. A function clearing the module's namespace may
-/// write any of its names while the module is one of the project's. A write through a value of
-/// `sys.modules` is one of any module's name, no class's, while no module stores `modules` by
-/// name through a module value. A change in place through an import of the name writes it while
-/// the module imported from re-exports it, for an effect boundary too. A change in place through
-/// a class imported from another module writes its class attribute while that module binds the
-/// name to a class.
+/// write any of its names while the module is one of the project's. A contract naming a module that
+/// its package binds to another object is refused while the package binds it. A write through a
+/// value of `sys.modules` is one of any module's name, no class's, while no module stores `modules`
+/// by name through a module value. A change in place through an import of the name writes it while
+/// the module imported from re-exports it, for an effect boundary too. A change in place through a
+/// class imported from another module writes its class attribute while that module binds the name
+/// to a class.
 fn steps_namespace_targets() -> Vec<Step> {
     let config = format!(
-        "{CONFIG}\n[[tool.heki.read-owners]]\nname = \"limit\"\ntargets = [\"pkg.ns_api:LIMIT\"]\nforbidden-readers = [\"pkg.ns_use:*\"]\n"
+        "{CONFIG}\n[[tool.heki.read-owners]]\nname = \"limit\"\ntargets = [\"pkg.ns_api.LIMIT\"]\nforbidden-readers = [\"pkg.ns_use\"]\n"
     );
     let reexport = "from pkg.ns_api import LIMIT\n";
     let using = "from pkg.ns_reexp import LIMIT\n\n\ndef first():\n    return LIMIT\n";
-    let writes = "\n[[tool.heki.write-owners]]\nname = \"limit-writes\"\ntargets = [\"pkg.ns_api:LIMIT\"]\nforbidden-writers = [\"pkg.ns_wipe:*\"]\nunresolved = \"report\"\n";
+    let writes = "\n[[tool.heki.write-owners]]\nname = \"limit-writes\"\ntargets = [\"pkg.ns_api.LIMIT\"]\nforbidden-writers = [\"pkg.ns_wipe\"]\nunresolved = \"report\"\n";
     let wipe = "from pkg import ns_api\n\n\ndef wipe():\n    vars(ns_api).clear()\n";
     // A value of `sys.modules` is any module, no `Node`, until a module stores `modules` by name
     // through a module value: then `sys.modules` may hold anything.
-    let flags = "\n[[tool.heki.write-owners]]\nname = \"flag-writes\"\ntargets = [\"Node.flag\"]\nforbidden-writers = [\"pkg.ns_mods:*\"]\nunresolved = \"report\"\n";
+    let flags = "\n[[tool.heki.write-owners]]\nname = \"flag-writes\"\ntargets = [\"Node.flag\"]\nforbidden-writers = [\"pkg.ns_mods\"]\nunresolved = \"report\"\n";
     let node = "class Node:\n    def __init__(self) -> None:\n        self.flag = False\n";
     let mods = "import sys\n\n\ndef mark(name: str) -> None:\n    sys.modules[name].flag = True\n";
     let rebind = "import types\n\n\ndef rebind(m: types.ModuleType) -> None:\n    m.modules = {}\n";
     // A change in place through an import of the name writes the name at its definition.
-    let grows = "\n[[tool.heki.write-owners]]\nname = \"limit-grows\"\ntargets = [\"pkg.ns_api:LIMIT\"]\nforbidden-writers = [\"pkg.ns_grow:*\"]\n";
+    let grows = "\n[[tool.heki.write-owners]]\nname = \"limit-grows\"\ntargets = [\"pkg.ns_api.LIMIT\"]\nforbidden-writers = [\"pkg.ns_grow\"]\n";
     let grow = "from pkg.ns_reexp import LIMIT\n\n\ndef grow():\n    LIMIT.append(1)\n";
-    let pure = "\n[[tool.heki.effect-boundaries]]\nname = \"limit-pure\"\nscopes = [\"pkg.ns_grow:*\"]\nforbid = [\"writes-targets\"]\nwrite-targets = [\"pkg.ns_api:LIMIT\"]\n";
-    let held = "\n[[tool.heki.write-owners]]\nname = \"held-items\"\ntargets = [\"pkg.ns_cls.NsHolder.ITEMS\"]\nforbidden-writers = [\"pkg.ns_cls_use:*\"]\n";
+    let pure = "\n[[tool.heki.effect-boundaries]]\nname = \"limit-pure\"\nscopes = [\"pkg.ns_grow\"]\nforbid-writes = [\"pkg.ns_api.LIMIT\"]\n";
+    let held = "\n[[tool.heki.write-owners]]\nname = \"held-items\"\ntargets = [\"pkg.ns_cls.NsHolder.ITEMS\"]\nforbidden-writers = [\"pkg.ns_cls_use\"]\n";
     let holder = "class NsHolder:\n    ITEMS: list[int] = []\n";
     let holds = "from pkg.ns_cls import NsHolder\n\n\ndef hold():\n    NsHolder.ITEMS.append(1)\n";
     vec![
@@ -6518,6 +6127,16 @@ fn steps_namespace_targets() -> Vec<Step> {
         Step::new(
             "it re-exports the name again",
             vec![save("pkg/ns_reexp.py", reexport)],
+        )
+        .present(&[("pkg/ns_use.py", "MUT203")]),
+        Step::new(
+            "the package binds the name of a module a contract names to another object",
+            vec![save("pkg/__init__.py", "ns_use = None\n")],
+        )
+        .fails("entry `pkg.ns_use` names both the module `pkg.ns_use` and the name `ns_use` the package `pkg` binds"),
+        Step::new(
+            "the package no longer binds it",
+            vec![save("pkg/__init__.py", "")],
         )
         .present(&[("pkg/ns_use.py", "MUT203")]),
         Step::new(
@@ -6640,7 +6259,7 @@ fn steps_namespace_targets() -> Vec<Step> {
 /// again when it moves back.
 fn steps_class_statement_owners() -> Vec<Step> {
     let config = format!(
-        "{CONFIG}\n[[tool.heki.read-owners]]\nname = \"held\"\ntargets = [\"CoBox.items\"]\nallowed-readers = [\"pkg.co_use:Holder\"]\nattribution = \"lexical\"\n"
+        "{CONFIG}\n[[tool.heki.read-owners]]\nname = \"held\"\ntargets = [\"CoBox.items\"]\nallowed-readers = [\"pkg.co_use.Holder\"]\nattribution = \"lexical\"\n"
     );
     let store = "class CoBox:\n    def __init__(self) -> None:\n        self.items: list[int] = []\n\n\nBOX = CoBox()\n";
     let in_class = "from pkg.co_store import BOX\n\n\nclass Holder:\n    kept = BOX.items\n";
@@ -6678,13 +6297,14 @@ fn steps_class_statement_owners() -> Vec<Step> {
     ]
 }
 
-/// A patch call's dotted target names a project module only while that module exists
-/// (`patches::named`, by the project's modules): `mock.patch("pkg.patched_api.run")` writes the
-/// guarded `pkg.patched_api:run` once `pkg/patched_api.py` is created, and stops when it is
-/// deleted, without an edit of the patching file.
+/// A patch call's dotted target is the dotted name it writes: `mock.patch("pkg.patched_api.run")`
+/// writes `pkg.patched_api.run`, a name of the module while `pkg/patched_api.py` exists
+/// (`patches::named`, by the project's modules) and the dotted name otherwise. A contract naming
+/// it dotted reports the write in both states, and the server reads the patch again when the
+/// module is created or deleted, without an edit of the patching file.
 fn steps_patch_targets() -> Vec<Step> {
     let config = format!(
-        "{CONFIG}\n[[tool.heki.write-owners]]\nname = \"no-patching\"\ntargets = [\"pkg.patched_api:run\"]\nforbidden-writers = [\"pkg.patching.*\"]\n"
+        "{CONFIG}\n[[tool.heki.write-owners]]\nname = \"no-patching\"\ntargets = [\"pkg.patched_api.run\"]\nforbidden-writers = [\"pkg.patching.*\"]\n"
     );
     let patching = "from unittest import mock\n\n\ndef test_run():\n    with mock.patch(\"pkg.patched_api.run\"):\n        pass\n";
     vec![
@@ -6695,7 +6315,7 @@ fn steps_patch_targets() -> Vec<Step> {
                 Action::Create("pkg/patching.py", patching.to_owned()),
             ],
         )
-        .absent(&[("pkg/patching.py", "MUT201")]),
+        .reported("pkg/patching.py", &[(5, "MUT201")]),
         Step::new(
             "the module the name starts with is created",
             vec![Action::Create(
@@ -6708,7 +6328,7 @@ fn steps_patch_targets() -> Vec<Step> {
             "the module is deleted again",
             vec![Action::Delete("pkg/patched_api.py")],
         )
-        .absent(&[("pkg/patching.py", "MUT201")]),
+        .reported("pkg/patching.py", &[(5, "MUT201")]),
         Step::new(
             "the files and the contracts are restored",
             vec![
@@ -6731,7 +6351,7 @@ fn steps_enum_facts() -> Vec<Step> {
     const KINDS: &str = "from enum import Enum\n\n\nclass Version(str, Enum):\n    A = \"3.12\"\n";
     const USE: &str = "from pkg.enum_kinds import Version\n\n\ndef first():\n    return Version.A.value.split(\".\")\n\n\ndef second():\n    return Version.B.value.split(\".\")\n";
     let config = format!(
-        "{CONFIG}\n[[tool.heki.effect-boundaries]]\nname = \"enum-calls\"\nscopes = [\"pkg.enum_use.*\"]\nforbid = [\"writes-targets\"]\nwrite-targets = [\"Ledger.rows\"]\nunresolved = \"report\"\n"
+        "{CONFIG}\n[[tool.heki.effect-boundaries]]\nname = \"enum-calls\"\nscopes = [\"pkg.enum_use.*\"]\nforbid-writes = [\"Ledger.rows\"]\nunresolved = \"report\"\n"
     );
     let with_member = KINDS.replace("\"3.12\"\n", "\"3.12\"\n    B = \"3.13\"\n");
     let without_mixin = with_member.replace("(str, Enum)", "(Enum)");
@@ -6803,7 +6423,7 @@ fn steps_container_items() -> Vec<Step> {
     const USE: &str = "from pkg.items_kinds import Imports\n\n\ndef first(imports: Imports):\n    return imports[\"typing\"].union(set())\n";
     const MORE: &str = "from pkg.items_kinds import Imports\n\n\nclass Defaulted(Imports):\n    def __missing__(self, key):\n        return None\n";
     let config = format!(
-        "{CONFIG}\n[[tool.heki.effect-boundaries]]\nname = \"item-calls\"\nscopes = [\"pkg.items_use.*\"]\nforbid = [\"writes-targets\"]\nwrite-targets = [\"Ledger.rows\"]\nunresolved = \"report\"\n"
+        "{CONFIG}\n[[tool.heki.effect-boundaries]]\nname = \"item-calls\"\nscopes = [\"pkg.items_use.*\"]\nforbid-writes = [\"Ledger.rows\"]\nunresolved = \"report\"\n"
     );
     const ASSIGNED: &str = "from pkg.items_kinds import Imports\n\n\ndef missing(self, key):\n    return None\n\n\nclass Defaulted(Imports):\n    __missing__ = missing\n";
     const HOOKS: &str = "def missing(self, key):\n    return None\n\n\ndef hooked(cls):\n    cls.__missing__ = missing\n    return cls\n";
@@ -7232,7 +6852,7 @@ const CAND_CALLS: &str = "from pkg.cand_model import Step\n\n\ndef run(step: Ste
 /// implementation's annotations.
 fn steps_call_candidates() -> Vec<Step> {
     let config = format!(
-        "{CONFIG}\n[[tool.heki.effect-boundaries]]\nname = \"no-switch\"\nscopes = [\"pkg.cand_calls\"]\nforbid = [\"writes-targets\"]\nwrite-targets = [\"Switch.on\"]\n"
+        "{CONFIG}\n[[tool.heki.effect-boundaries]]\nname = \"no-switch\"\nscopes = [\"pkg.cand_calls\"]\nforbid-writes = [\"Switch.on\"]\n"
     );
     let client =
         |body: &str| format!("from pkg.cand_model import CURRENT\n\n\nclass Client:\n{body}");
@@ -7521,7 +7141,7 @@ fn steps_contract_extensions() -> Vec<Step> {
 /// symbol the call and the read are of follows what the re-export binds, in another file.
 fn steps_outside_targets() -> Vec<Step> {
     let contract = format!(
-        "{CONFIG}\n[[tool.heki.call-owners]]\nname = \"outside-calls\"\ntargets = [\"<external>._*\"]\nforbidden-callers = [\"pkg.frames:*\"]\n\n[[tool.heki.read-owners]]\nname = \"outside-reads\"\ntargets = [\"sys._getframe\"]\nforbidden-readers = [\"pkg.frames:*\"]\n"
+        "{CONFIG}\n[[tool.heki.call-owners]]\nname = \"outside-calls\"\ntargets = [\"<external>._*\"]\nforbidden-callers = [\"pkg.frames\"]\n\n[[tool.heki.read-owners]]\nname = \"outside-reads\"\ntargets = [\"sys._getframe\"]\nforbidden-readers = [\"pkg.frames\"]\n"
     );
     let compat = "from sys import _getframe\n";
     let frames = "from pkg.frame_compat import _getframe\n\n\ndef caller():\n    return _getframe(1)\n\n\ndef handed():\n    return _getframe\n";
@@ -7563,10 +7183,10 @@ fn steps_outside_targets() -> Vec<Step> {
 /// no other file's results, and no other file is analyzed again.
 fn steps_glob_members() -> Vec<Step> {
     let contract = format!(
-        "{CONFIG}\n[[tool.heki.read-owners]]\nname = \"parser-state\"\ntargets = [\"pkg.glob_model.Parser._*\"]\nallowed-readers = [\"pkg.glob_model:*\"]\nunresolved = \"report\"\n"
+        "{CONFIG}\n[[tool.heki.read-owners]]\nname = \"parser-state\"\ntargets = [\"pkg.glob_model.Parser._*\"]\nallowed-readers = [\"pkg.glob_model\"]\nunresolved = \"report\"\n"
     );
     let writes_and_boundary = format!(
-        "{CONFIG}\n[[tool.heki.write-owners]]\nname = \"parser-writes\"\ntargets = [\"pkg.glob_model.Parser._*\"]\nallowed-writers = [\"pkg.glob_model:*\", \"pkg.glob_fill:*\"]\nunresolved = \"report\"\n\n[[tool.heki.effect-boundaries]]\nname = \"peek-pure\"\nscopes = [\"pkg.glob_peek:*\"]\nforbid = [\"reads-targets\"]\nread-targets = [\"pkg.glob_model.Parser._*\"]\nunresolved = \"report\"\n"
+        "{CONFIG}\n[[tool.heki.write-owners]]\nname = \"parser-writes\"\ntargets = [\"pkg.glob_model.Parser._*\"]\nallowed-writers = [\"pkg.glob_model\", \"pkg.glob_fill\"]\nunresolved = \"report\"\n\n[[tool.heki.effect-boundaries]]\nname = \"peek-pure\"\nscopes = [\"pkg.glob_peek\"]\nforbid-reads = [\"pkg.glob_model.Parser._*\"]\nunresolved = \"report\"\n"
     );
     let poke = "def poke(parser):\n    parser._cache = 2\n";
     let model = "class Parser:\n    def __init__(self) -> None:\n        self._state = 1\n";
@@ -7670,7 +7290,7 @@ fn steps_glob_members() -> Vec<Step> {
 /// other file is analyzed again.
 fn steps_unique_names() -> Vec<Step> {
     let contract = format!(
-        "{CONFIG}\n[[tool.heki.read-owners]]\nname = \"store-reads\"\ntargets = [\"pkg.uq_model.Store._*\"]\nallowed-readers = [\"pkg.uq_model:*\"]\nunresolved = \"unique\"\n\n[[tool.heki.call-owners]]\nname = \"store-calls\"\ntargets = [\"pkg.uq_model.Store.uq_flush\"]\nallowed-callers = [\"pkg.uq_model:*\"]\nunresolved = \"unique\"\n"
+        "{CONFIG}\n[[tool.heki.read-owners]]\nname = \"store-reads\"\ntargets = [\"pkg.uq_model.Store._*\"]\nallowed-readers = [\"pkg.uq_model\"]\nunresolved = \"unique\"\n\n[[tool.heki.call-owners]]\nname = \"store-calls\"\ntargets = [\"pkg.uq_model.Store.uq_flush\"]\nallowed-callers = [\"pkg.uq_model\"]\nunresolved = \"unique\"\n"
     );
     let model = "class Store:\n    def __init__(self) -> None:\n        self._uq_rows = 1\n\n    def uq_flush(self) -> None:\n        pass\n";
     let peek =
@@ -7712,66 +7332,15 @@ fn steps_unique_names() -> Vec<Step> {
     ]
 }
 
-/// `unresolved = "unique"` on an unlisted attribute (`MemberNames::unique_to`): the helper's write of
-/// a name no target names is reported only while a covered class has it and no other project class
-/// does, so a covered class and an unrelated class gaining and losing the name change the report
-/// of the helper in another file.
-fn steps_unique_unlisted_names() -> Vec<Step> {
-    let contract = format!(
-        "{CONFIG}\n[[tool.heki.write-owners]]\nname = \"uql\"\ntargets = [\"pkg.uql_model.Model.fields\"]\nallowed-writers = [\"pkg.uql_model:*\"]\nunlisted-attributes = \"report\"\nunresolved = \"unique\"\n"
-    );
-    let model = |extra: &str| {
-        format!("class Model:\n    def __init__(self) -> None:\n        self.fields = 1\n{extra}")
-    };
-    let has_name = "        self.uql_extra = 2\n";
-    let tag = "def tag(obj) -> None:\n    obj.uql_extra = 1\n";
-    let other = |body: &str| {
-        format!("class Other:\n    pass\n\n\ndef mark(other: Other) -> None:\n    {body}\n")
-    };
-    let reported: &[(&str, &str)] = &[("pkg/uql_tag.py", "MUT205")];
-    vec![
-        Step::new(
-            "a covered class has the unlisted name, no other class does",
-            vec![
-                Action::Configure(contract),
-                Action::Create("pkg/uql_model.py", model(has_name)),
-                Action::Create("pkg/uql_tag.py", tag.to_owned()),
-                Action::Create("pkg/uql_other.py", other("return None")),
-            ],
-        )
-        .present(reported),
-        Step::new(
-            "an unrelated class gains the name",
-            vec![save("pkg/uql_other.py", &other("other.uql_extra = 0"))],
-        )
-        .absent(reported),
-        Step::new(
-            "it loses the name again",
-            vec![save("pkg/uql_other.py", &other("return None"))],
-        )
-        .present(reported),
-        Step::new(
-            "the covered class loses the name",
-            vec![save("pkg/uql_model.py", &model(""))],
-        )
-        .absent(reported),
-        Step::new(
-            "it has the name again",
-            vec![save("pkg/uql_model.py", &model(has_name))],
-        )
-        .present(reported),
-    ]
-}
-
-/// An effect boundary reporting what it cannot judge, with a `read-universe` and
-/// `allowed-callees`: a call through a table of more functions than heki follows is judged
-/// while `allowed-callees` names each of them (`heki_effect::Blind::Unresolved::values`, kept
+/// An effect boundary reporting what it cannot judge, with a `forbid-reads` and
+/// `allow-calls`: a call through a table of more functions than heki follows is judged
+/// while `allow-calls` names each of them (`heki_effect::Blind::Unresolved::values`, kept
 /// with the calling file), so the table's module gaining a value from elsewhere reports the
 /// call; a helper in another file reading a universe object's attribute under a computed name
 /// (`EffectSummary::computed_reads`) reports the scope function calling it.
 fn steps_boundary_reads_and_callees() -> Vec<Step> {
     let contract = format!(
-        "{CONFIG}\n[[tool.heki.effect-boundaries]]\nname = \"glue\"\nscopes = [\"pkg.glue:*\"]\nread-universe = [\"Knob.*\"]\nallowed-callees = [\"pkg.knob_steps:*\"]\nunresolved = \"report\"\n"
+        "{CONFIG}\n[[tool.heki.effect-boundaries]]\nname = \"glue\"\nscopes = [\"pkg.glue\"]\nforbid-reads = [\"Knob.*\"]\nallow-calls = [\"pkg.knob_steps\"]\nunresolved = \"report\"\n"
     );
     let model = "class Knob:\n    def __init__(self) -> None:\n        self.level = 0\n";
     let steps: String = (0..10)
@@ -7836,7 +7405,8 @@ fn steps_boundary_reads_and_callees() -> Vec<Step> {
 /// names, follows the helper's own accesses: a read of `sys.platform`, a call of `os.getenv`
 /// (whose call site the report's chain shows), the call moving down a line, an import of a module
 /// that is the project's only while its file exists, an `os.environ.update`, a call of
-/// `os.putenv`, a call of `time.time`, and none.
+/// `os.putenv`, a call of `time.time`, and none. A class body calling the helper is in the
+/// boundary where a scope names its module, not where a scope names the module body alone.
 fn steps_environment() -> Vec<Step> {
     let choose = |body: &str| PORTABLE_OPS.replace("    return \"posix\"\n", body);
     vec![
@@ -7914,6 +7484,33 @@ fn steps_environment() -> Vec<Step> {
         Step::new(
             "the helper stops using the environment",
             vec![save("pkg/portable_ops.py", PORTABLE_OPS)],
+        )
+        .absent(&[("pkg/portable.py", "EFF201"), ("pkg/portable_boot.py", "EFF201")]),
+        Step::new(
+            "the helper reads `sys.platform` again, called in class bodies only",
+            vec![
+                Action::Save("pkg/portable_ops.py", choose("    return sys.platform\n")),
+                Action::Save("pkg/portable.py", format!("{PORTABLE_CLASSLESS}{PLATFORM}")),
+                Action::Save("pkg/portable_boot.py", PORTABLE_BOOT_CLASS.to_owned()),
+            ],
+        )
+        .present(&[("pkg/portable.py", "EFF201")])
+        .absent(&[("pkg/portable_boot.py", "EFF201")]),
+        Step::new(
+            "the module body the boundary names calls the helper again",
+            vec![Action::Save(
+                "pkg/portable_boot.py",
+                format!("{PORTABLE_BOOT}{BOOT_CLASS}"),
+            )],
+        )
+        .present(&[("pkg/portable.py", "EFF201"), ("pkg/portable_boot.py", "EFF201")]),
+        Step::new(
+            "the classes go, and the helper stops using the environment",
+            vec![
+                save("pkg/portable_ops.py", PORTABLE_OPS),
+                save("pkg/portable.py", PORTABLE),
+                save("pkg/portable_boot.py", PORTABLE_BOOT),
+            ],
         )
         .absent(&[("pkg/portable.py", "EFF201"), ("pkg/portable_boot.py", "EFF201")]),
     ]
@@ -9784,7 +9381,7 @@ fn steps_readonly_contracts() -> Vec<Step> {
     ]
 }
 
-/// An `invalidation` target names a class by its module (`pkg.dials:*.level`): the writes of a
+/// An `invalidation` target names a class by its module (`pkg.dials.*.level`): the writes of a
 /// class that moves to another module behind a re-export are no longer its target, directly or
 /// through a helper (`MUT208`).
 fn steps_module_patterns() -> Vec<Step> {
@@ -11476,7 +11073,7 @@ fn steps_guarded_by() -> Vec<Step> {
     );
     let renamed = GB_CACHE.replace("self._lock", "self._mutex");
     let module_lock = format!(
-        "{CONFIG}\n[[tool.heki.write-owners]]\nname = \"gb\"\ntargets = [\"pkg.gb_cache.Cache.entries\"]\nguarded-by = \"pkg.gb_lib:_LOCK\"\n"
+        "{CONFIG}\n[[tool.heki.write-owners]]\nname = \"gb\"\ntargets = [\"pkg.gb_cache.Cache.entries\"]\nguarded-by = \"pkg.gb_lib._LOCK\"\n"
     );
     let unheld_lib = GB_LIB.replace("    with _LOCK:\n        cache", "    cache");
     vec![
@@ -12104,7 +11701,7 @@ fn steps_builtin_receivers() -> Vec<Step> {
         )
         .replace("class Holder:", "class Holder(Protocol):");
     let boundary = format!(
-        "{CONFIG}\n[[tool.heki.effect-boundaries]]\nname = \"receivers\"\nscopes = [\"pkg.rcv_peek\", \"pkg.rcv_moved\", \"pkg.rcv_bumped\"]\nwrite-universe = [\"Holder.required\"]\nallow-writes = []\nunresolved = \"report\"\n"
+        "{CONFIG}\n[[tool.heki.effect-boundaries]]\nname = \"receivers\"\nscopes = [\"pkg.rcv_peek\", \"pkg.rcv_moved\", \"pkg.rcv_bumped\"]\nforbid-writes = [\"Holder.required\"]\nallow-writes = []\nunresolved = \"report\"\n"
     );
     vec![
         Step::new(
@@ -13337,11 +12934,17 @@ const PURSE: &str = "class Purse:\n    def __init__(self):\n        self.__count
 const PURSE_WRITING: &str = "class Purse:\n    def __init__(self):\n        self.__count = []\n        self.__seal = 0\n\n    def add(self, x):\n        self.__count.append(x)\n\n    def seal(self):\n        return 0\n";
 const PURSE_READING: &str = "class Purse:\n    def __init__(self):\n        self.__count = []\n        self.__seal = 0\n\n    def add(self, x):\n        return x\n\n    def seal(self):\n        print(self.__seal)\n        return 0\n";
 const PURSE_USE: &str = "from pkg.purse import Purse\n\n\ndef poke(t: Purse):\n    t._Purse__count.append(1)\n\n\ndef peek(t: Purse):\n    return t._Purse__seal\n";
+// An `invalidation` contract whose `exempt-writers` names a class: the writes of its methods
+// are allowed, and the help of a report in another file names the method writing the target.
+const KEEPER_CONTRACT: &str = "\n[[tool.heki.invalidation]]\nname = \"kept\"\ntargets = [\"Node.kids\"]\ninvalidators = [\"Index.refresh\"]\nexempt-writers = [\"pkg.keeper.Keeper\"]\n";
+const KEEPER: &str = "from pkg.nodes import Node\n\n\nclass Keeper:\n    def prune(self, node: Node):\n        return node\n";
+const KEEPER_WRITING: &str = "from pkg.nodes import Node\n\n\nclass Keeper:\n    def prune(self, node: Node):\n        node.kids.clear()\n";
 
 /// The help of a contract report names the allowed functions of other files that do what it
 /// shows: a function starts and stops writing the target, constructing a subclass of a call
-/// target, or calling a call target by name, a module with another one comes and goes, and a
-/// line added above one changes nothing the help names.
+/// target, or calling a call target by name, a module with another one comes and goes, a line
+/// added above one changes nothing the help names, and a method of a class an invalidation
+/// contract exempts starts and stops writing the target.
 fn steps_allowed_examples() -> Vec<Step> {
     vec![
         Step::new(
@@ -13467,13 +13070,31 @@ fn steps_allowed_examples() -> Vec<Step> {
             ("pkg/purse_use.py", "MUT201"),
             ("pkg/purse_use.py", "MUT203"),
         ]),
+        Step::new(
+            "an invalidation contract exempts a class of a new module",
+            vec![
+                Action::Configure(format!("{CONFIG}{KEEPER_CONTRACT}")),
+                Action::Create("pkg/keeper.py", KEEPER.to_owned()),
+            ],
+        )
+        .present(&[("pkg/careless.py", "MUT208")]),
+        Step::new(
+            "a method of the exempt class starts writing the target",
+            vec![save("pkg/keeper.py", KEEPER_WRITING)],
+        )
+        .present(&[("pkg/careless.py", "MUT208")]),
+        Step::new(
+            "the method stops writing it",
+            vec![save("pkg/keeper.py", KEEPER)],
+        )
+        .present(&[("pkg/careless.py", "MUT208")]),
     ]
 }
 
-// `include-overrides`: a write owner and an invalidation contract whose method entries name
-// the overrides in the subclasses of their classes. The classes are in one module, a middle
+// A write owner and an invalidation contract whose function tables select a method and its
+// overrides in the subclasses of its class. The classes are in one module, a middle
 // class in a second, the subclasses in a third, and a private helper in a fourth.
-const OVERRIDE_CONTRACTS: &str = "\n[[tool.heki.write-owners]]\nname = \"shelf\"\ntargets = [\"Shelf.items\"]\nallowed-writers = [\"pkg.ov_base:Keeper.store\"]\ninclude-overrides = true\n\n[[tool.heki.invalidation]]\nname = \"catalog\"\ntargets = [\"Leaf.kids\"]\ninvalidators = [\"Catalog.refresh\"]\ninclude-overrides = true\n";
+const OVERRIDE_CONTRACTS: &str = "\n[[tool.heki.write-owners]]\nname = \"shelf\"\ntargets = [\"Shelf.items\"]\nallowed-writers = [{ subclasses-of = [\"pkg.ov_base.Keeper\"], methods = \"store\" }]\n\n[[tool.heki.invalidation]]\nname = \"catalog\"\ntargets = [\"Leaf.kids\"]\ninvalidators = [{ subclasses-of = [\"pkg.ov_base.Catalog\"], methods = \"refresh\" }]\n";
 const OV_BASE: &str = "class Shelf:\n    def __init__(self) -> None:\n        self.items: list[int] = []\n\n\nclass Keeper:\n    def store(self, shelf: Shelf) -> None:\n        shelf.items.append(1)\n\n\nclass Leaf:\n    def __init__(self) -> None:\n        self.kids: list[int] = []\n\n\nclass Catalog:\n    def refresh(self) -> None:\n        pass\n";
 const OV_MID: &str = "from pkg.ov_base import Catalog, Keeper\n\n\nclass Mid(Keeper):\n    pass\n\n\nclass MidCatalog(Catalog):\n    pass\n";
 const OV_MID_BASELESS: &str = "from pkg.ov_base import Catalog, Keeper\n\n\nclass Mid:\n    pass\n\n\nclass MidCatalog:\n    pass\n";
@@ -13482,13 +13103,13 @@ const OV_SUB_WRITING: &str = "from pkg.ov_base import Shelf\nfrom pkg.ov_mid imp
 const OV_SUB_HELPED: &str = "from pkg.ov_base import Shelf\nfrom pkg.ov_help import _fill\nfrom pkg.ov_mid import Mid\n\n\nclass Sub(Mid):\n    def store(self, shelf: Shelf) -> None:\n        _fill(shelf)\n";
 const OV_GROW: &str = "from pkg.ov_base import Leaf\nfrom pkg.ov_mid import MidCatalog\n\n\nclass FastCatalog(MidCatalog):\n    def refresh(self) -> None:\n        pass\n\n\ndef grow(leaf: Leaf, catalog: FastCatalog) -> None:\n    leaf.kids.append(1)\n    catalog.refresh()\n";
 
-/// `include-overrides`: an override added in a new subclass, a helper that runs only inside an
-/// override, a base removed from a class above the override in another module, and an
-/// invalidation contract whose invalidator's override announces a write.
-fn steps_include_overrides() -> Vec<Step> {
+/// Function tables over a class and its subclasses: an override added in a new subclass, a
+/// helper that runs only inside an override, a base removed from a class above the override in
+/// another module, and an invalidation contract whose invalidator's override announces a write.
+fn steps_override_tables() -> Vec<Step> {
     vec![
         Step::new(
-            "contracts with the key, and a private helper no function calls",
+            "contracts with the tables, and a private helper no function calls",
             vec![
                 Action::Configure(format!("{CONFIG}{OVERRIDE_CONTRACTS}")),
                 Action::Create("pkg/ov_base.py", OV_BASE.to_owned()),
@@ -13660,14 +13281,6 @@ fn steps_configuration() -> Vec<Step> {
             )],
         )
         .present(&[("pkg/shapes.py", "MUT201")]),
-        Step::new(
-            "the included table names where it is defined",
-            vec![Action::Write(
-                "contracts/boxes.toml",
-                format!("{BOXES}source = \"gen/boxes.py:7\"\nentry-sources = {{ \"Box.items\" = \"gen/boxes.py:9\" }}\n"),
-            )],
-        )
-        .present(&[("pkg/shapes.py", "MUT201")]),
         // A report whose access matches an entry by its pattern points at that entry.
         Step::new(
             "contracts of an included file match by the globs of a group",
@@ -13703,12 +13316,12 @@ levels = [\"Gauge.lev*\"]
 [[effect-boundaries]]
 name = \"turning\"
 scopes = [\"pkg.dial_user.turn\"]
-write-universe = [\"@levels\"]
+forbid-writes = [\"@levels\"]
 
 [[invalidation]]
 name = \"gauges\"
 targets = [\"Node.kids\", \"@levels\"]
-invalidators = [\"pkg.dials:recalibrate\"]
+invalidators = [\"pkg.dials.recalibrate\"]
 
 [[import-boundaries]]
 name = \"dial-layers\"
@@ -15536,7 +15149,6 @@ sessions!(editing, Session::start, {
     witness_ways: steps_witness_ways,
     imported_constants: steps_imported_constants,
     equality_guards: steps_equality_guards,
-    path_constants: steps_path_constants,
     method_lookups: steps_method_lookups,
     exact_instances: steps_exact_instances,
     override_cycles: steps_override_cycles,
@@ -15544,32 +15156,25 @@ sessions!(editing, Session::start, {
     typed_dict_items: steps_typed_dict_items,
     stdlib_inherited_members: steps_stdlib_inherited_members,
     private_names: steps_private_names,
-    exempt_decorators: steps_exempt_decorators,
-    exempt_decorators_boundaries: steps_exempt_decorators_boundaries,
     selector_tables: steps_selector_tables,
     function_tables: steps_function_tables,
     property_writes: steps_property_writes,
     attribute_tables: steps_attribute_tables,
-    constant_keys: steps_constant_keys,
-    table_sources: steps_table_sources,
     contracts: steps_contracts,
     allowed_examples: steps_allowed_examples,
     contract_extensions: steps_contract_extensions,
-    include_overrides: steps_include_overrides,
+    override_tables: steps_override_tables,
     references: steps_references,
     class_bodies: steps_class_bodies,
     lambda_scopes: steps_lambda_scopes,
     boundary_module_names: steps_boundary_module_names,
     lambda_parameter_scopes: steps_lambda_parameter_scopes,
     call_argument_scopes: steps_call_argument_scopes,
-    call_argument_row_filter: steps_call_argument_row_filter,
+    method_passed_to: steps_method_passed_to,
+    method_passed_to_cap: steps_method_passed_to_cap,
     lambda_parameter_classes: steps_lambda_parameter_classes,
     rule_option_failures: steps_rule_option_failures,
     bases_and_attribution: steps_bases_and_attribution,
-    argument_lists: steps_argument_lists,
-    callee_globs: steps_callee_globs,
-    positional_targets: steps_positional_targets,
-    unbound_helpers: steps_unbound_helpers,
     unstarted_workers: steps_unstarted_workers,
     module_members: steps_module_members,
     namespace_targets: steps_namespace_targets,
@@ -15583,7 +15188,6 @@ sessions!(editing, Session::start, {
     outside_targets: steps_outside_targets,
     glob_members: steps_glob_members,
     unique_names: steps_unique_names,
-    unique_unlisted_names: steps_unique_unlisted_names,
     boundary_reads_and_callees: steps_boundary_reads_and_callees,
     module_keys: steps_module_keys,
     class_keys: steps_class_keys,
@@ -15617,7 +15221,7 @@ extend-select = ["MUT103", "MUT113"]
 name = "net"
 scopes = ["app.render.render"]
 forbid = ["blocking-net"]
-allowed-callees = ["requests.get"]
+allow-calls = ["requests.get"]
 "#;
 
 // An effect boundary allowing one blocking API of a kind it forbids, reached through a helper.
@@ -16246,7 +15850,7 @@ fn lsp_diagnostics_equal_a_full_check_when_a_closed_module_fails_on_a_rule_optio
                 ro_boundary().replace("Local*", "Missing*"),
             )],
         )
-        .fails("`pkg.ro_tables.Missing*` of effect-boundaries `rule-option` names no class"),
+        .fails("`lambda-parameters` class `pkg.ro_tables.Missing*` for parameter `check` of `pkg.ro_tables.gate` names no class"),
         Step::new(
             "the configuration names the class again",
             vec![Action::Configure(ro_boundary())],
@@ -16468,7 +16072,7 @@ fn lsp_diagnostics_equal_a_full_check_as_a_queue_changes_its_extend_argument() {
 // alias names (`ModuleDecls::type_names`, a union of up to eight classes), also through a module
 // re-exporting the alias, and the keys of a `TypedDict` (`ProjectDecls::typed_dict_keys`),
 // closed by `closed=True` or by `extra_items=Never`.
-const BOUND_CONFIG: &str = "[project]\nname = \"t\"\n\n[tool.heki.lint]\nselect = [\"EFF201\"]\n\n[[tool.heki.effect-boundaries]]\nname = \"uses\"\nscopes = [\"pkg.use_*.*\"]\nwrite-universe = [\"Field.required\"]\nallow-writes = []\n";
+const BOUND_CONFIG: &str = "[project]\nname = \"t\"\n\n[tool.heki.lint]\nselect = [\"EFF201\"]\n\n[[tool.heki.effect-boundaries]]\nname = \"uses\"\nscopes = [\"pkg.use_*.*\"]\nforbid-writes = [\"Field.required\"]\nallow-writes = []\n";
 const BOUND_MODEL: &str = "class Field:\n    def __init__(self):\n        self.required = False\n";
 const BOUND_HELPERS: &str = "from pkg.model import Field\n\n\ndef require(field: Field):\n    field.required = True\n\n\ndef skip(field: Field):\n    pass\n";
 const BOUND_DEFS: &str = "from typing import Protocol, TypeAlias, TypedDict, TypeVar\n\nfrom pkg.helpers import require, skip\nfrom pkg.model import Field\n\nTABLE = {\"run\": require, \"skip\": skip}\n\n\nclass Holder:\n    RUN = staticmethod(require)\n\n\ndef ops():\n    from pkg import helpers\n\n    return helpers\n\n\nclass View(Protocol):\n    @property\n    def fields(self) -> list[Field]: ...\n\n\nclass Other:\n    pass\n\n\nV = TypeVar(\"V\", bound=View)\n\n\nclass Writer:\n    def touch(self, field: Field):\n        field.required = True\n\n\nclass Reader:\n    def touch(self, field: Field):\n        pass\n\n\nTouching: TypeAlias = Writer | Reader\nTouchers = list[Writer]\n\n\nclass Identity(TypedDict, closed=True):\n    name: str\n";
@@ -18080,7 +17684,7 @@ fn dependencies_built_by(backend: &str, settings: &str) -> String {
 // What a strict contract reports from another module's facts: an effect boundary the call
 // heki cannot resolve in a helper of another file (`OptInTables::blind_spots`), and a call
 // owner a helper another file hands on as a value (`FileSummary::reference_sites`).
-const STRICT_CONFIG: &str = "[project]\nname = \"t\"\n\n[tool.heki.lint]\nselect = [\"EFF201\", \"MUT204\"]\n\n[[tool.heki.effect-boundaries]]\nname = \"checks\"\nscopes = [\"pkg.checks.*\"]\nwrite-universe = [\"Field.required\"]\nallow-writes = []\nunresolved = \"report\"\n\n[[tool.heki.call-owners]]\nname = \"settles\"\ntargets = [\"Store.require\"]\nallowed-callers = [\"pkg.passes.settle\"]\nunresolved = \"report\"\n";
+const STRICT_CONFIG: &str = "[project]\nname = \"t\"\n\n[tool.heki.lint]\nselect = [\"EFF201\", \"MUT204\"]\n\n[[tool.heki.effect-boundaries]]\nname = \"checks\"\nscopes = [\"pkg.checks.*\"]\nforbid-writes = [\"Field.required\"]\nallow-writes = []\nunresolved = \"report\"\n\n[[tool.heki.call-owners]]\nname = \"settles\"\ntargets = [\"Store.require\"]\nallowed-callers = [\"pkg.passes.settle\"]\nunresolved = \"report\"\n";
 const STRICT_MODEL: &str = "class Field:\n    def __init__(self):\n        self.required = False\n\n\nclass Store:\n    def require(self, field: Field):\n        field.required = True\n";
 const STRICT_HELPER: &str =
     "from pkg.model import Field\n\n\ndef call(run, field: Field):\n    pass\n";
@@ -18160,75 +17764,13 @@ fn strict_model(written: &str) -> String {
     )
 }
 
-// ------------------------------------------------- argument lists across modules (session 4)
-
-// A call target with an argument list, passed a number constant of another module by keyword:
-// the constant's value and whether a keyword binds the parameter come from the other modules'
-// declarations (`ModuleDecls::literal_constants`, `FunctionDecl::positional_only`).
-const MARKED_CONFIG: &str = "[project]\nname = \"t\"\n\n[tool.heki.lint]\nselect = [\"MUT204\"]\n\n[[tool.heki.call-owners]]\nname = \"levels\"\ntargets = [\"pkg.sig.levels(level=0)\"]\n";
-const MARKED_LEVELS: &str = "def levels(level=None, **options):\n    return level\n";
-const MARKED_POSITIONAL: &str = "def levels(level=None, /, **options):\n    return level\n";
-const MARKED_USE: &str = "from pkg.limits import LIMIT\nfrom pkg.sig import levels\n\n\ndef use():\n    return levels(level=LIMIT)\n";
-const MARKED_REBIND: &str = "from pkg import limits\n\n\ndef reset():\n    limits.LIMIT = 0\n";
-
-#[test]
-fn lsp_diagnostics_equal_a_full_check_through_argument_lists_across_modules() {
-    let files = vec![
-        ("pkg/__init__.py", String::new()),
-        ("pkg/sig.py", MARKED_LEVELS.to_owned()),
-        ("pkg/limits.py", "LIMIT = 0\n".to_owned()),
-        ("pkg/use.py", MARKED_USE.to_owned()),
-    ];
-    let mut s = Session::start_with("lsp_oracle_argument_lists", MARKED_CONFIG, files, false);
-    let reported: &[(&str, &str)] = &[("pkg/use.py", "MUT204")];
-    let steps = [
-        Step::new("initial index", Vec::new()).present(reported),
-        Step::new(
-            "the constant's module binds it to another number",
-            vec![save("pkg/limits.py", "LIMIT = 1\n")],
-        )
-        .absent(reported),
-        Step::new(
-            "it binds the number of the list again",
-            vec![save("pkg/limits.py", "LIMIT = 0\n")],
-        )
-        .present(reported),
-        Step::new(
-            "a third module starts rebinding it",
-            vec![Action::Create("pkg/rebind.py", MARKED_REBIND.to_owned())],
-        )
-        .absent(reported),
-        Step::new(
-            "the third module is deleted",
-            vec![Action::Delete("pkg/rebind.py")],
-        )
-        .present(reported),
-        Step::new(
-            "the parameter becomes positional-only: the keyword lands in `**options`",
-            vec![save("pkg/sig.py", MARKED_POSITIONAL)],
-        )
-        .absent(reported),
-        Step::new(
-            "a keyword binds it again",
-            vec![save("pkg/sig.py", MARKED_LEVELS)],
-        )
-        .present(reported),
-    ];
-    let mut failures = Vec::new();
-    for step in &steps {
-        failures.extend(s.run(step));
-    }
-    assert!(failures.is_empty(), "{}", failures.join("\n\n"));
-    s.lsp.stop(true);
-}
-
 // ------------------------------------------------ builders of a library base class (session)
 
-// A call target with an argument list, met by `model_construct` / `model_validate` calls on a
-// model of another module: whether the call builds the class, and from which values, comes from
-// the class's bases there (the catalog's `builds_receiver` of `pydantic.BaseModel`'s methods)
-// and from a method a project base may define over them.
-const BUILDERS_CONFIG: &str = "[project]\nname = \"t\"\n\n[tool.heki.lint]\nselect = [\"MUT204\"]\n\n[[tool.heki.call-owners]]\nname = \"maps\"\ntargets = [\"pkg.models.DataType(is_dict=True)\"]\n";
+// A class call target, met by `model_construct` / `model_validate` calls on a model of another
+// module: whether the call builds the class comes from the class's bases there (the catalog's
+// `builds_receiver` of `pydantic.BaseModel`'s methods) and from a method a project base may
+// define over them.
+const BUILDERS_CONFIG: &str = "[project]\nname = \"t\"\n\n[tool.heki.lint]\nselect = [\"MUT204\"]\n\n[[tool.heki.call-owners]]\nname = \"maps\"\ntargets = [\"pkg.models.DataType\"]\n";
 const BUILDERS_MODEL: &str =
     "from pydantic import BaseModel\n\n\nclass DataType(BaseModel):\n    is_dict: bool = False\n";
 const BUILDERS_PLAIN: &str = "class DataType:\n    is_dict: bool = False\n";
@@ -18291,13 +17833,13 @@ select = ["MUT201", "MUT203"]
 [[tool.heki.write-owners]]
 name = "writes"
 targets = ["pkg.base.Parser._*"]
-forbidden-writers = ["pkg.render:*"]
+forbidden-writers = ["pkg.render"]
 allowed-protocols = ["*Host"]
 
 [[tool.heki.read-owners]]
 name = "reads"
 targets = ["pkg.base.Parser._*"]
-forbidden-readers = ["pkg.render:*"]
+forbidden-readers = ["pkg.render"]
 allowed-protocols = ["*Host"]
 "#;
 
@@ -18357,13 +17899,13 @@ select = ["MUT203", "MUT204"]
 
 [[tool.heki.call-owners]]
 name = "build"
-targets = ["pkg.impl:Impl.build"]
-allowed-callers = ["pkg.impl:*"]
+targets = ["pkg.impl.Impl.build"]
+allowed-callers = ["pkg.impl"]
 
 [[tool.heki.read-owners]]
 name = "table"
 targets = ["pkg.impl.Impl.table"]
-allowed-readers = ["pkg.impl:*"]
+allowed-readers = ["pkg.impl"]
 "#;
 
 const IMPLEMENTED_HOST: &str = "from typing import Protocol\n\n\nclass Host(Protocol):\n    table: dict\n\n    def build(self) -> None: ...\n";
@@ -18437,8 +17979,8 @@ select = ["MUT204"]
 
 [[tool.heki.call-owners]]
 name = "members"
-targets = ["pkg.impl:Impl.build", "pkg.impl:Impl.make"]
-allowed-callers = ["pkg.impl:*"]
+targets = ["pkg.impl.Impl.build", "pkg.impl.Impl.make"]
+allowed-callers = ["pkg.impl"]
 "#;
 
 const STATIC_MEMBERS_HOST: &str = "from typing import Protocol\n\n\nclass Host(Protocol):\n    size: int\n\n    @staticmethod\n    def build() -> None: ...\n\n    @classmethod\n    def make(cls) -> None: ...\n";
@@ -18508,150 +18050,6 @@ fn lsp_diagnostics_equal_a_full_check_for_static_and_class_members_through_a_pro
     s.lsp.stop(true);
 }
 
-// ------------------------------------- `__dict__` keys another `write-owners` contract names
-
-const LISTED_KEYS_CONFIG: &str = r#"[project]
-name = "t"
-
-[tool.heki.lint]
-select = ["MUT201"]
-
-[[tool.heki.write-owners]]
-name = "caches"
-targets = ["pkg.model.Field._cache_key"]
-allowed-writers = ["pkg.store:*"]
-unlisted-dict-keys = "report"
-
-[[tool.heki.write-owners]]
-name = "types"
-targets = ["pkg.base.Base._type_cache"]
-allowed-writers = ["pkg.parser:*"]
-"#;
-
-const LISTED_KEYS_BASE: &str = "class Base:\n    pass\n";
-const LISTED_KEYS_MODEL: &str = "from pkg.base import Base\n\n\nclass Field(Base):\n    pass\n";
-const LISTED_KEYS_PARSER: &str = "from pkg.model import Field\n\n\ndef cache(field: Field) -> None:\n    field.__dict__[\"_type_cache\"] = 1\n";
-
-/// `unlisted-dict-keys` with the key named by another contract's target on a base class in
-/// another module: whether the written object's class derives from it decides whether the key is
-/// listed, as the class drops the base and takes it again.
-#[test]
-fn lsp_diagnostics_equal_a_full_check_for_keys_another_contract_names() {
-    let files = vec![
-        ("pkg/__init__.py", String::new()),
-        ("pkg/base.py", LISTED_KEYS_BASE.to_owned()),
-        ("pkg/model.py", LISTED_KEYS_MODEL.to_owned()),
-        ("pkg/parser.py", LISTED_KEYS_PARSER.to_owned()),
-    ];
-    let mut s = Session::start_with("lsp_oracle_listed_keys", LISTED_KEYS_CONFIG, files, false);
-    let reported: &[(&str, &str)] = &[("pkg/parser.py", "MUT201")];
-    let steps = [
-        Step::new("initial index", Vec::new()).absent(reported),
-        Step::new(
-            "the class stops deriving from the base the other contract names",
-            vec![save(
-                "pkg/model.py",
-                &LISTED_KEYS_MODEL.replace("class Field(Base):", "class Field:"),
-            )],
-        )
-        .present(reported),
-        Step::new(
-            "the class derives from the base again",
-            vec![save("pkg/model.py", LISTED_KEYS_MODEL)],
-        )
-        .absent(reported),
-    ];
-    let mut failures = Vec::new();
-    for step in &steps {
-        failures.extend(s.run(step));
-    }
-    assert!(failures.is_empty(), "{}", failures.join("\n\n"));
-    s.lsp.stop(true);
-}
-
-/// `unlisted-attributes`, as for keys: an attribute another contract's target names on a base
-/// class in another module is listed while the written object's class derives from it.
-#[test]
-fn lsp_diagnostics_equal_a_full_check_for_attributes_another_contract_names() {
-    let config = LISTED_KEYS_CONFIG.replace(
-        "unlisted-dict-keys = \"report\"",
-        "unlisted-attributes = \"report\"",
-    );
-    let parser = "from pkg.model import Field\n\n\ndef cache(field: Field) -> None:\n    field._type_cache = 1\n";
-    let files = vec![
-        ("pkg/__init__.py", String::new()),
-        ("pkg/base.py", LISTED_KEYS_BASE.to_owned()),
-        ("pkg/model.py", LISTED_KEYS_MODEL.to_owned()),
-        ("pkg/parser.py", parser.to_owned()),
-    ];
-    let mut s = Session::start_with("lsp_oracle_listed_attrs", &config, files, false);
-    let reported: &[(&str, &str)] = &[("pkg/parser.py", "MUT201")];
-    let steps = [
-        Step::new("initial index", Vec::new()).absent(reported),
-        Step::new(
-            "the class stops deriving from the base the other contract names",
-            vec![save(
-                "pkg/model.py",
-                &LISTED_KEYS_MODEL.replace("class Field(Base):", "class Field:"),
-            )],
-        )
-        .present(reported),
-        Step::new(
-            "the class derives from the base again",
-            vec![save("pkg/model.py", LISTED_KEYS_MODEL)],
-        )
-        .absent(reported),
-    ];
-    let mut failures = Vec::new();
-    for step in &steps {
-        failures.extend(s.run(step));
-    }
-    assert!(failures.is_empty(), "{}", failures.join("\n\n"));
-    s.lsp.stop(true);
-}
-
-/// A universe with a class variable a base in another module declares: whether the base
-/// annotates the name `ClassVar` decides whether the universe class binding it again declares an
-/// unlisted attribute, and whether an allowed writer storing it adds one
-/// (`ProjectDecls::is_class_var`), as the base drops the annotation and takes it again.
-#[test]
-fn lsp_diagnostics_equal_a_full_check_for_class_variables_of_a_universe() {
-    let config = "[project]\nname = \"t\"\n\n[tool.heki.lint]\nselect = [\"MUT201\"]\n\n\
-                  [[tool.heki.write-owners]]\nname = \"fields\"\ntargets = [\"pkg.model.Field.name\"]\n\
-                  allowed-writers = [\"pkg.parser:*\"]\nuniverse = [\"pkg.model.Field\"]\n\
-                  unlisted-attributes = \"inventory\"\n";
-    let base = "from typing import ClassVar\n\n\nclass Base:\n    KIND: ClassVar[str] = \"base\"\n";
-    let model = "from pkg.base import Base\n\n\nclass Field(Base):\n    KIND = \"field\"\n\n    def __init__(self) -> None:\n        self.name = \"\"\n";
-    let parser = "from pkg.model import Field\n\n\ndef retag(field: Field) -> None:\n    field.KIND = \"x\"\n";
-    let files = vec![
-        ("pkg/__init__.py", String::new()),
-        ("pkg/base.py", base.to_owned()),
-        ("pkg/model.py", model.to_owned()),
-        ("pkg/parser.py", parser.to_owned()),
-    ];
-    let mut s = Session::start_with("lsp_oracle_universe_class_vars", config, files, false);
-    let reported: &[(&str, &str)] = &[("pkg/model.py", "MUT201"), ("pkg/parser.py", "MUT201")];
-    let steps = [
-        Step::new("initial index", Vec::new()).absent(reported),
-        Step::new(
-            "the base stops declaring the name a class variable",
-            vec![save("pkg/base.py", &base.replace("ClassVar[str]", "str"))],
-        )
-        .present(reported),
-        Step::new(
-            "the base declares it a class variable again",
-            vec![save("pkg/base.py", base)],
-        )
-        .absent(reported),
-    ];
-    let mut failures = Vec::new();
-    for step in &steps {
-        failures.extend(s.run(step));
-    }
-    assert!(failures.is_empty(), "{}", failures.join("\n\n"));
-    s.lsp.stop(true);
-}
-
 // ------------------------------------- the items of a class deriving from a builtin container
 
 const ITEMS_CONFIG: &str = r#"[project]
@@ -18663,7 +18061,7 @@ select = ["MUT201"]
 [[tool.heki.write-owners]]
 name = "table"
 targets = ["pkg.model.Table[*]"]
-allowed-writers = ["pkg.model:*"]
+allowed-writers = ["pkg.model"]
 "#;
 
 const ITEMS_BASE: &str = "class Base(dict[str, int]):\n    pass\n";
@@ -18726,7 +18124,7 @@ fn lsp_diagnostics_equal_a_full_check_for_the_items_of_a_container_subclass() {
     s.lsp.stop(true);
 }
 
-// ------------------------- `__dict__` keys no target names, on an object of unknown class
+// ------------------------------- a target's `__dict__` key on an object of unknown class
 
 const UNKNOWN_CLASS_KEYS_CONFIG: &str = r#"[project]
 name = "t"
@@ -18736,9 +18134,8 @@ select = ["MUT201", "MUT205"]
 
 [[tool.heki.write-owners]]
 name = "caches"
-targets = ["pkg.model.Field._type_cache"]
-allowed-writers = ["pkg.store:*"]
-unlisted-dict-keys = "report"
+targets = ["pkg.model.Field._type_cache", "pkg.model.Field._new_cache"]
+allowed-writers = ["pkg.store"]
 unresolved = "report"
 "#;
 
@@ -18747,10 +18144,9 @@ const UNKNOWN_CLASS_KEYS_PASSES: &str =
     "def fill(obj) -> None:\n    obj.__dict__[\"_new_cache\"] = 1\n";
 const UNKNOWN_CLASS_KEYS_USE: &str = "from pkg.model import Field, Other\nfrom pkg.passes import fill\n\n\ndef run(obj: Other) -> None:\n    fill(obj)\n";
 
-/// `unlisted-dict-keys` with `unresolved`: a helper writing a key no target names on its
-/// untyped parameter is reported when a caller in another module hands it an instance of a
-/// target's class, and not when the only caller hands it another class, as the caller's
-/// annotation changes and changes back.
+/// A helper writing a target's key on its untyped parameter is reported at a caller in another
+/// module handing it an instance of the target's class, and not when the only caller hands it
+/// another class, as the caller's annotation changes and changes back.
 #[test]
 fn lsp_diagnostics_equal_a_full_check_for_new_keys_on_objects_of_unknown_class() {
     let files = vec![
@@ -18765,7 +18161,7 @@ fn lsp_diagnostics_equal_a_full_check_for_new_keys_on_objects_of_unknown_class()
         files,
         false,
     );
-    let reported: &[(&str, &str)] = &[("pkg/passes.py", "MUT205")];
+    let reported: &[(&str, &str)] = &[("pkg/use.py", "MUT201")];
     let steps = [
         Step::new("initial index", Vec::new()).absent(reported),
         Step::new(
@@ -18801,7 +18197,7 @@ select = ["MUT201"]
 [[tool.heki.write-owners]]
 name = "caches"
 targets = ["pkg.model.Field._type_cache"]
-allowed-writers = ["pkg.store:*"]
+allowed-writers = ["pkg.store"]
 "#;
 
 const TUPLE_KEYS_KEYS: &str = "TYPE_KEY = \"_type_cache\"\nNAME_KEY = \"_name_cache\"\n";
@@ -18855,7 +18251,7 @@ select = ["MUT201"]
 [[tool.heki.write-owners]]
 name = "caches"
 targets = ["pkg.model.Field._cache"]
-allowed-writers = ["pkg.store:*"]
+allowed-writers = ["pkg.store"]
 "#;
 
 const RENAMED_TARGET_MODEL: &str =
@@ -18908,7 +18304,7 @@ fn lsp_diagnostics_equal_a_full_check_as_a_target_attribute_is_renamed() {
     s.lsp.stop(true);
 }
 
-// ------------------------------------ allowed protocols with and without their subprotocols
+// ------------------------------------------- allowed protocols and their subprotocols
 
 const SUBPROTOCOL_CONFIG: &str = r#"[project]
 name = "t"
@@ -18919,15 +18315,14 @@ select = ["MUT201", "MUT203"]
 [[tool.heki.write-owners]]
 name = "writes"
 targets = ["pkg.*._*"]
-forbidden-writers = ["pkg.render:*"]
+forbidden-writers = ["pkg.render"]
 allowed-protocols = ["*Host"]
 
 [[tool.heki.read-owners]]
 name = "reads"
 targets = ["pkg.*._*"]
-forbidden-readers = ["pkg.render:*"]
-allowed-protocols = ["*Host"]
-protocol-subclasses = false
+forbidden-readers = ["pkg.render"]
+allowed-protocols = [{ names = ["*Host"], exclude = ["pkg.flags.RuntimeFlags"] }]
 "#;
 
 const SUBPROTOCOL_BASE: &str =
@@ -18939,9 +18334,9 @@ const SUBPROTOCOL_FLAGS: &str =
 const SUBPROTOCOL_FLAGS_DERIVED: &str = "from typing import Protocol\n\nfrom pkg.host import GraphHost\n\n\nclass RuntimeFlags(GraphHost, Protocol):\n    _flag: bool\n";
 const SUBPROTOCOL_RENDER: &str = "from pkg.flags import RuntimeFlags\n\n\ndef mark(flags: RuntimeFlags) -> None:\n    flags._flag = True\n\n\ndef peek(flags: RuntimeFlags) -> bool:\n    return flags._flag\n";
 
-/// `allowed-protocols` covering subprotocols (the write contract) and naming the matching
-/// protocols only (`protocol-subclasses = false`, the read contract), as the protocol used in
-/// one module starts deriving from an allowed protocol of another and stops again.
+/// `allowed-protocols` covering subprotocols (the write contract) and leaving one out with
+/// `exclude` (the read contract), as the protocol used in one module starts deriving from an
+/// allowed protocol of another and stops again.
 #[test]
 fn lsp_diagnostics_equal_a_full_check_through_subprotocols_of_allowed_protocols() {
     let files = vec![
@@ -19731,51 +19126,6 @@ fn lsp_diagnostics_equal_a_full_check_while_package_paths_change() {
     s.lsp.stop(true);
 }
 
-// A constant passed by keyword through a package re-exporting it: whether the package binds the
-// name again (`ModuleDecls::rebound_imports`) decides whether the import still holds the
-// constant there.
-const RELAYED_USE: &str = "from pkg.relay import LIMIT\nfrom pkg.sig import levels\n\n\ndef use():\n    return levels(level=LIMIT)\n";
-const RELAY_REBINDS: &str =
-    "from pkg.limits import LIMIT\n\n\ndef reset():\n    global LIMIT\n    LIMIT = 3\n";
-
-#[test]
-fn lsp_diagnostics_equal_a_full_check_through_a_re_export_its_package_binds_again() {
-    let files = vec![
-        ("pkg/__init__.py", String::new()),
-        ("pkg/sig.py", MARKED_LEVELS.to_owned()),
-        ("pkg/limits.py", "LIMIT = 0\n".to_owned()),
-        (
-            "pkg/relay/__init__.py",
-            "from pkg.limits import LIMIT\n".to_owned(),
-        ),
-        ("pkg/use.py", RELAYED_USE.to_owned()),
-    ];
-    let mut s = Session::start_with("lsp_oracle_rebound_imports", MARKED_CONFIG, files, false);
-    let reported: &[(&str, &str)] = &[("pkg/use.py", "MUT204")];
-    let steps = [
-        Step::new("initial index", Vec::new()).present(reported),
-        Step::new(
-            "the package re-exporting the constant binds the name again",
-            vec![save("pkg/relay/__init__.py", RELAY_REBINDS)],
-        )
-        .absent(reported),
-        Step::new(
-            "it only re-exports it again",
-            vec![save(
-                "pkg/relay/__init__.py",
-                "from pkg.limits import LIMIT\n",
-            )],
-        )
-        .present(reported),
-    ];
-    let mut failures = Vec::new();
-    for step in &steps {
-        failures.extend(s.run(step));
-    }
-    assert!(failures.is_empty(), "{}", failures.join("\n\n"));
-    s.lsp.stop(true);
-}
-
 // ------------------------------------------------------ class objects across modules (session)
 
 const CLASS_OBJECTS_CONFIG: &str = r#"[project]
@@ -19785,14 +19135,14 @@ name = "t"
 select = ["MUT203", "MUT204"]
 
 [[tool.heki.call-owners]]
-name = "dict-builder"
-targets = ["pkg.types.DataType(is_dict=True)"]
-forbidden-callers = ["pkg.use:*"]
+name = "data-types"
+targets = ["pkg.types.DataType"]
+forbidden-callers = ["pkg.use"]
 
 [[tool.heki.read-owners]]
 name = "members"
 targets = ["pkg.types.DataType.HOLDS_MEMBERS"]
-forbidden-readers = ["pkg.use:*"]
+forbidden-readers = ["pkg.use"]
 "#;
 
 const CLASS_OBJECTS_TYPES: &str = "class DataType:\n    HOLDS_MEMBERS = True\n\n    def __init__(self, *, is_dict: bool = False) -> None:\n        self.is_dict = is_dict\n";
@@ -20085,7 +19435,7 @@ select = ["MUT204"]
 [[tool.heki.call-owners]]
 name = "make"
 targets = ["pkg.impl.Impl.make", "pkg.impl.Worker.run"]
-forbidden-callers = ["pkg.use:*", "pkg.use2:*"]
+forbidden-callers = ["pkg.use", "pkg.use2"]
 "#;
 const TYPE_AND_GETATTR_PROTO: &str =
     "from typing import Protocol\n\n\nclass Maker(Protocol):\n    def make(self) -> int: ...\n";
@@ -20158,7 +19508,7 @@ fn lsp_diagnostics_equal_a_full_check_for_type_of_a_protocol_and_getattr_across_
 
 // A truth test of an instance of another module's class runs its `__bool__`, or its `__len__`
 // when the class has none: an effect boundary follows the method the class has after each edit.
-const SPECIAL_CONFIG: &str = "[project]\nname = \"t\"\n\n[tool.heki.lint]\nselect = [\"EFF201\"]\n\n[[tool.heki.effect-boundaries]]\nname = \"pure\"\nscopes = [\"pkg.site\"]\nforbid = [\"reads-targets\"]\nread-targets = [\"Resolver.records\"]\n";
+const SPECIAL_CONFIG: &str = "[project]\nname = \"t\"\n\n[tool.heki.lint]\nselect = [\"EFF201\"]\n\n[[tool.heki.effect-boundaries]]\nname = \"pure\"\nscopes = [\"pkg.site\"]\nforbid-reads = [\"Resolver.records\"]\n";
 const SPECIAL_MODEL: &str = "class Resolver:\n    def __init__(self, records):\n        self.records = records\n\n    def __len__(self):\n        return 0\n";
 const SPECIAL_SITE: &str =
     "from pkg.model import Resolver\n\n\ndef gate(r: Resolver) -> bool:\n    return bool(r)\n";

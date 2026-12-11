@@ -318,7 +318,7 @@ fn every_output_labels_a_heuristic_report_and_only_that() {
         "{full}"
     );
     assert!(
-        full.contains("MUT201 (write-owner-violation) [warning, heuristic] "),
+        full.contains("MUT201 (write-owner-violation) [error, heuristic] "),
         "{full}"
     );
     let (_, concise, _) = p.heki(&["check", "--output-format", "concise"]);
@@ -619,7 +619,7 @@ fn a_clean_text_run_of_a_project_nobody_set_heki_up_in_points_to_recommend() {
     // Not once a contract is declared.
     p.write(
         "pyproject.toml",
-        "[project]\nname = \"t\"\n\n[[tool.heki.effect-boundaries]]\nname = \"pure\"\nscopes = [\"app.util:*\"]\nforbid = [\"blocking\"]\n",
+        "[project]\nname = \"t\"\n\n[[tool.heki.effect-boundaries]]\nname = \"pure\"\nscopes = [\"app.util\"]\nforbid = [\"blocking\"]\n",
     );
     assert_eq!(
         stderr(&[]),

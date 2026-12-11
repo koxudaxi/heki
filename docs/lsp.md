@@ -119,11 +119,11 @@ Code actions edit the version of the document their diagnostics were computed on
 - A configuration `heki check` rejects (an unknown rule, a contract target that is not
   `Class.attr`, an invalid pattern) is logged as a warning, and the server analyzes nothing until
   it is fixed.
-- An option can name what the project does not hold, from the start or after an edit (a
-  `lambda-parameters` pattern whose classes are gone). `heki check` then fails with the error and
-  reports nothing, and so does the server: it logs the error as a warning, also at start when the
-  module that fails is not open, and the folder shows no diagnostics until an edit makes the
-  checks pass again.
+- An option can name what the project does not hold, from the start or after an edit (a class
+  pattern of a `lambda-parameters` table whose classes are gone). `heki check` then fails with
+  the error and reports nothing, and so does the server: it logs the error as a warning, also at
+  start when the module that fails is not open, and the folder shows no diagnostics until an edit
+  makes the checks pass again.
 
 One difference is deliberate. When more than ten `async def` boundaries reach the same blocking
 call, `heki check` reports them once, with a count. The server groups them per file, so the file
@@ -151,7 +151,6 @@ running.
 | A save | the saved file, and the files whose results depend on the edit (below) |
 | A file created, changed, or deleted outside the editor (`git checkout`, code generators) | as for a save. Needs a client that supports watching files |
 | A change to the configuration or to an ignore file | the whole workspace, indexed again |
-| A save that changes which methods the rows of a [source](contracts/index.md) name, when `invalidators` or `exempt-writers` of an `invalidation` contract, or a list of a `write-owners` contract, reads that source | the whole workspace, indexed again: the facts kept for each function were made with the rows as they were |
 | A change to the baseline file or an `include`d file | every file |
 | Closing a document with unsaved changes | the file as it is on the disk (or it leaves the project when it was never saved), and everything that affects |
 
@@ -177,7 +176,7 @@ Contracts reach further when a function changes its calls:
 | Configured | Also re-analyzed | Because |
 | ---------- | ---------------- | ------- |
 | an ownership or `invalidation` contract | every function below it | whether a function only runs inside allowed callers, or whether its callers announce its writes, depends on all callers above it |
-| a contract on calls (`call-owners`, an effect boundary forbidding `calls`) | every function above it | a call of a target is reported at the callers of the private helper making it, and at the scope functions reaching it |
+| a contract on calls (`call-owners`, an effect boundary's `forbid-calls`) | every function above it | a call of a target is reported at the callers of the private helper making it, and at the scope functions reaching it |
 | an effect boundary, when the function changes its calls of library APIs, or the calls, module attribute reads, and import probes outside the project that a boundary forbids | every function above it | a boundary may allow one API and forbid another of the same effect, counts every call it reaches, and no summary records an access outside the project |
 | an `import-boundaries` contract with `reach`, when a file's imports change | every module the contract judges | an importer's report follows the imports of every module its walk reaches, and the walks share one budget |
 | `IMP101` selected, when a file's imports change | the files reporting a cycle before and after the change | which modules import each other, and which import closes a group's cycle, depend on the imports of every module |
@@ -230,8 +229,9 @@ $ heki check --watch
   change with the module layout. The server does the same.
 - What fails once the watch runs (a configuration that no longer parses, a watched path that
   disappears) is reported, and the watch goes on until it is fixed. A check that fails on an
-  option an edit made name nothing (a `lambda-parameters` pattern whose classes are gone) prints
-  the error alone, as `heki check` does, until an edit makes the checks pass again.
+  option an edit made name nothing (a class pattern of a `lambda-parameters` table whose classes
+  are gone) prints the error alone, as `heki check` does, until an edit makes the checks pass
+  again.
 - A file counts as changed when its size, its modification time, or (on Unix) its inode or
   status-change time changes, so a replacement that keeps the modification time is seen too. A
   file stamped within the last two seconds is also compared by content, for file systems whose

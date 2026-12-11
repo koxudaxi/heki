@@ -5,21 +5,15 @@
 //! ([`FunctionSelector::selects`]).
 
 use crate::mut_rules::{
-    ContractClasses, ContractTarget, FunctionMatcher, MemberPattern, Overrides, Subclasses,
-    class_set, parse_targets, with_subclasses, written_name,
+    ContractClasses, ContractTarget, FunctionMatcher, MemberPattern, Subclasses, class_set,
+    parse_targets, with_subclasses,
 };
-use crate::unmatched::NearestBudget;
-use crate::{CheckContext, DottedPattern, NamePart, RuleConfigError, module_of, suffix_names};
+use crate::{CheckContext, DottedPattern, NamePart, RuleConfigError, module_of};
 use heki_effect::resolver::ClassDecl;
-use heki_effect::resolver::{RowFields, RowValue};
 use heki_effect::{Asker, ContractClass, FuncKey, ProjectDecls};
-use heki_env::{AttributeTable, ClassEntry, ClassTable, FunctionEntry, FunctionTable, SourceTable};
-use heki_ir::walk::Budget;
+use heki_env::{AttributeTable, ClassEntry, ClassTable, FunctionEntry, FunctionTable};
 use heki_semantic::mangling;
-use rustc_hash::{FxHashMap, FxHashSet};
-use std::borrow::Cow;
-use std::collections::BTreeMap;
-use std::sync::OnceLock;
+use rustc_hash::FxHashSet;
 
 /// An entry of a list of classes, compiled: the patterns and tables it is made of in
 /// post-order, each `exclude` entry before the table holding it and the entry itself last, so
@@ -383,8 +377,6 @@ pub(crate) fn selected_by_entry(
 /// The target a selector table of a list of attributes (`text`, as written) names: the
 /// members its `attributes` glob names of the classes its `classes` entry selects, with their
 /// subclasses as a `Class.attr` target takes them, apart from what its `exclude` entries name.
-/// A member or key named through a string constant is its text, compared as a whole: a
-/// constant heki cannot read ([`constant_text`]) makes the table select nothing.
 pub(crate) fn attribute_target(
     cx: &CheckContext<'_>,
     all: &ContractClasses,
@@ -398,370 +390,14 @@ pub(crate) fn attribute_target(
         .expect("an attribute table names classes");
     let exclude = parse_targets(cx, all, &table.exclude, section, context)?;
     let classes = ClassSelector::new(held_by, context)?.select(cx, all, Subclasses::Covered);
-    let keyed = table.key_text().is_some() || table.key_constant().is_some();
-    let attr = match (table.attributes_glob(), table.attributes_constant()) {
-        (Some(glob), _) => Some(MemberPattern::held_by(glob, &classes, all, context)?),
-        (None, constant) => {
-            let constant = constant.expect("an attribute table names members");
-            constant_text(cx.decls, constant)
-                .map(|name| MemberPattern::literal(name, &classes, all))
-        }
-    };
-    let key = match (table.key_text(), table.key_constant()) {
-        (None, Some(constant)) => constant_text(cx.decls, constant).map(|key| Some(key.to_owned())),
-        (key, _) => Some(key.map(str::to_owned)),
-    };
-    let (Some(attr), Some(key)) = (attr, key) else {
-        return Ok(ContractTarget::selecting_nothing(
-            text.to_owned(),
-            keyed,
-            exclude,
-        ));
-    };
+    let glob = (table.attributes_glob()).expect("an attribute table names members");
+    let attr = MemberPattern::held_by(glob, &classes, all, context)?;
     Ok(ContractTarget::members(
         text.to_owned(),
         (classes, attr),
-        key,
+        table.key_text().map(str::to_owned),
         exclude,
     ))
-}
-
-/// The rows of the source a selector table reads (`{ source = "NAME", ... }`), as
-/// [`ProjectDecls::source_rows`] reads them.
-pub(crate) struct ReadSource<'c> {
-    pub(crate) source: &'c SourceTable,
-    /// `None` when the source's `table` names no table heki reads.
-    pub(crate) rows: Option<Vec<Option<RowFields>>>,
-}
-
-/// The rows of a source that a selector table keeps ([`ReadSource::kept`]).
-pub(crate) struct KeptRows<'r> {
-    pub(crate) kept: Vec<&'r RowFields>,
-    /// The rows (counted from 1) heki cannot read for the fields the table reads: never
-    /// guessed, so each is a row the table may miss.
-    pub(crate) unreadable: Vec<usize>,
-}
-
-/// What a selector table reads of the rows of its source: the source's name, the values
-/// `where` keeps by field, the fields read as texts (a member's, a key's or a method's name),
-/// and every field read (in `where`, then those naming classes, members, keys or methods).
-pub(crate) struct SourceFields<'t> {
-    pub(crate) name: &'t str,
-    where_: &'t BTreeMap<String, Vec<String>>,
-    texts: Vec<&'t str>,
-    read: Vec<&'t str>,
-}
-
-impl<'t> SourceFields<'t> {
-    fn new(
-        name: Option<&'t str>,
-        where_: &'t BTreeMap<String, Vec<String>>,
-        classes: Option<&'t str>,
-        texts: [Option<&'t str>; 2],
-    ) -> Self {
-        let texts: Vec<&str> = texts.into_iter().flatten().collect();
-        let read = (where_.keys().map(String::as_str))
-            .chain(classes)
-            .chain(texts.iter().copied())
-            .collect();
-        Self {
-            name: name.expect("a table reading a source"),
-            where_,
-            texts,
-            read,
-        }
-    }
-
-    /// What an attribute table reads: `classes`, `attributes` and `key`.
-    pub(crate) fn attributes(table: &'t AttributeTable) -> Self {
-        let texts = [table.attributes_field(), table.key_field()];
-        Self::new(
-            table.source.as_deref(),
-            &table.where_,
-            table.classes_field(),
-            texts,
-        )
-    }
-
-    /// What a function table reads: `classes` and `methods`.
-    pub(crate) fn functions(table: &'t FunctionTable) -> Self {
-        let texts = [table.methods_field(), None];
-        Self::new(
-            table.source.as_deref(),
-            &table.where_,
-            table.classes_field(),
-            texts,
-        )
-    }
-}
-
-/// The source a selector table names (`text`, as written), checked against the fields it
-/// reads.
-fn checked_source<'s>(
-    sources: &'s BTreeMap<String, SourceTable>,
-    fields: &SourceFields<'_>,
-    text: &str,
-    context: &'static str,
-) -> Result<&'s SourceTable, RuleConfigError> {
-    let name = fields.name;
-    let wrong = |why: String| RuleConfigError::Source {
-        target: text.to_owned(),
-        context,
-        why,
-    };
-    let source = (sources.get(name))
-        .ok_or_else(|| wrong(format!("no `[sources.{name}]` defines the source `{name}`")))?;
-    if let Some(field) =
-        (fields.read.iter()).find(|field| !source.fields.iter().any(|f| f == *field))
-    {
-        return Err(wrong(format!(
-            "the source `{name}` lists no field `{field}` in its `fields`"
-        )));
-    }
-    Ok(source)
-}
-
-impl ReadSource<'_> {
-    /// The source's table and fields, checked against what a table (`text`, as written) reads.
-    pub(crate) fn of<'c>(
-        cx: &CheckContext<'c>,
-        fields: &SourceFields<'_>,
-        text: &str,
-        context: &'static str,
-    ) -> Result<ReadSource<'c>, RuleConfigError> {
-        let source = checked_source(&cx.config.table_sources, fields, text, context)?;
-        Ok(ReadSource::read(source, cx.decls))
-    }
-
-    /// The rows of `source` as the declarations `decls` read them.
-    fn read<'s>(source: &'s SourceTable, decls: &ProjectDecls) -> ReadSource<'s> {
-        let rows = decls.source_rows(
-            &source.table,
-            source.rows.as_deref(),
-            &source.fields,
-            Asker::Production,
-        );
-        ReadSource { source, rows }
-    }
-
-    fn position(&self, field: &str) -> usize {
-        (self.source.fields.iter().position(|f| f == field)).expect("a field the source lists")
-    }
-
-    /// The rows `table` keeps: those whose fields it reads all hold a value heki reads (a text
-    /// for a member or a key), and whose fields `where` lists hold one of its values (an enum
-    /// member, or any name, by its last part too).
-    pub(crate) fn kept(&self, fields: &SourceFields<'_>) -> KeptRows<'_> {
-        let mut out = KeptRows {
-            kept: Vec::new(),
-            unreadable: Vec::new(),
-        };
-        let texts: Vec<usize> = fields.texts.iter().map(|f| self.position(f)).collect();
-        let read: Vec<usize> = fields.read.iter().map(|f| self.position(f)).collect();
-        let kept_by: Vec<(usize, &Vec<String>)> = (fields.where_.iter())
-            .map(|(field, values)| (self.position(field), values))
-            .collect();
-        for (i, row) in self.rows.iter().flatten().enumerate() {
-            let readable = row.as_ref().filter(|values| {
-                read.iter().all(|&k| values[k].is_some())
-                    && texts
-                        .iter()
-                        .all(|&k| matches!(values[k], Some(RowValue::Text(_))))
-            });
-            let Some(values) = readable else {
-                out.unreadable.push(i + 1);
-                continue;
-            };
-            let holds = |(k, listed): &(usize, &Vec<String>)| match values[*k]
-                .as_ref()
-                .expect("a kept row holds the fields read")
-            {
-                RowValue::Text(text) => listed.contains(text),
-                RowValue::Name(fqn) => listed
-                    .iter()
-                    .any(|v| v == fqn || fqn.rsplit_once('.').is_some_and(|(_, last)| last == v)),
-            };
-            if kept_by.iter().all(holds) {
-                out.kept.push(values);
-            }
-        }
-        out
-    }
-}
-
-/// The targets a selector table reading a source names (`text`, as written): for each row its
-/// `where` keeps, the member its `attributes` names (the row's field, a glob, or a string
-/// constant) of the classes its `classes` names (the row's field, with their subclasses as a
-/// `Class.attr` target takes them, or a class entry), with the key its `key` names; rows naming
-/// the same member and key make one target of all their classes. A row heki cannot read is
-/// left out, never guessed ([`ReadSource::kept`]), and a table keeping no row selects nothing.
-pub(crate) fn source_targets(
-    cx: &CheckContext<'_>,
-    all: &ContractClasses,
-    (text, table): (&str, &AttributeTable),
-    (section, context): (&'static str, &'static str),
-) -> Result<Vec<ContractTarget>, RuleConfigError> {
-    let fields = SourceFields::attributes(table);
-    let read = ReadSource::of(cx, &fields, text, context)?;
-    let exclude = parse_targets(cx, all, &table.exclude, section, context)?;
-    let nothing =
-        || ContractTarget::selecting_nothing(text.to_owned(), table.keyed(), exclude.clone());
-    let fixed_member = match (table.attributes_glob(), table.attributes_constant()) {
-        (Some(glob), _) => Some((glob.to_owned(), false)),
-        (None, Some(constant)) => match constant_text(cx.decls, constant) {
-            Some(name) => Some((name.to_owned(), true)),
-            None => return Ok(vec![nothing()]),
-        },
-        (None, None) => None,
-    };
-    let fixed_key = match (table.key_text(), table.key_constant()) {
-        (None, Some(constant)) => match constant_text(cx.decls, constant) {
-            Some(key) => Some(key.to_owned()),
-            None => return Ok(vec![nothing()]),
-        },
-        (key, _) => key.map(str::to_owned),
-    };
-    let fixed_classes = match &table.classes {
-        Some(entry) => {
-            Some(ClassSelector::new(entry, context)?.select(cx, all, Subclasses::Covered))
-        }
-        None => None,
-    };
-    let by_fqn: FxHashMap<&str, &ContractClass> = all.iter().map(|c| (c.fqn.as_str(), c)).collect();
-    // The class family each value names, found once per value: a table names a few classes,
-    // each in many rows.
-    let mut families: FxHashMap<String, FxHashSet<String>> = FxHashMap::default();
-    let mut family = |value: &'_ RowValue| -> FxHashSet<String> {
-        let (RowValue::Text(name) | RowValue::Name(name)) = value;
-        if let Some(known) = families.get(name.as_str()) {
-            return known.clone();
-        }
-        let named = match by_fqn.contains_key(name.as_str()) {
-            true => with_subclasses(cx, [name.as_str()], Subclasses::Covered),
-            false => (DottedPattern::new(name, context).ok())
-                .map(|p| class_set(cx, &p, all, Subclasses::Covered))
-                .unwrap_or_default(),
-        };
-        families.insert(name.clone(), named.clone());
-        named
-    };
-    // A kept row holds a text in each field naming a member or a key ([`ReadSource::kept`]).
-    let text_of = |values: &RowFields, field: Option<&str>| -> Option<String> {
-        let value = values[read.position(field?)].as_ref();
-        debug_assert!(matches!(value, Some(RowValue::Text(_))));
-        let (RowValue::Text(text) | RowValue::Name(text)) =
-            value.expect("a kept row holds the fields read");
-        Some(text.clone())
-    };
-    let mut groups: BTreeMap<(String, bool, Option<String>), FxHashSet<String>> = BTreeMap::new();
-    let rows = read.kept(&fields);
-    for values in &rows.kept {
-        let classes = match (&fixed_classes, table.classes_field()) {
-            (Some(classes), _) => classes.clone(),
-            (None, field) => {
-                let k = read.position(field.expect("a table names its classes"));
-                family(
-                    values[k]
-                        .as_ref()
-                        .expect("a kept row holds the fields read"),
-                )
-            }
-        };
-        let member = match &fixed_member {
-            Some(member) => member.clone(),
-            None => {
-                let name = text_of(values, table.attributes_field());
-                (name.expect("a kept row holds the fields read"), true)
-            }
-        };
-        let key = fixed_key
-            .clone()
-            .or_else(|| text_of(values, table.key_field()));
-        groups
-            .entry((member.0, member.1, key))
-            .or_default()
-            .extend(classes);
-    }
-    let mut out = Vec::with_capacity(groups.len());
-    for ((member, literal, key), classes) in groups {
-        let attr = match literal {
-            true => {
-                let held = classes.iter().filter_map(|fqn| by_fqn.get(fqn.as_str()));
-                MemberPattern::literal_held(
-                    &member,
-                    held.map(|c| written_name(c).to_owned()).collect(),
-                )
-            }
-            false => MemberPattern::held_by(&member, &classes, all, context)?,
-        };
-        out.push(ContractTarget::members(
-            text.to_owned(),
-            (classes, attr),
-            key,
-            exclude.clone(),
-        ));
-    }
-    if out.is_empty() {
-        out.push(nothing());
-    }
-    Ok(out)
-}
-
-/// The text of the string constant `fqn` (`pkg.keys.KEY`, `pkg.model.Model.KEY`), read as the
-/// code's own reads of it are, through re-exports ([`ProjectDecls::str_constant`]): `None`
-/// when heki cannot read it as one ([`no_constant`] says why).
-pub(crate) fn constant_text<'d>(decls: &'d ProjectDecls, fqn: &str) -> Option<&'d str> {
-    decls.str_constant(fqn, Asker::Production)
-}
-
-/// Why `fqn` names no string constant [`constant_text`] reads, in the words of a message, and
-/// the string constants of its module whose names look like its own, found under the budget
-/// `left` of every name offered for an entry that matches nothing: none past it.
-pub(crate) fn no_constant(
-    decls: &ProjectDecls,
-    fqn: &str,
-    left: &mut NearestBudget,
-) -> (&'static str, Vec<String>) {
-    let fqn = decls.canonical_value(fqn).unwrap_or_else(|| fqn.to_owned());
-    // The module holding the name: the longest dotted prefix the project has a module of.
-    let mut holder = fqn.as_str();
-    let found = loop {
-        let Some((head, _)) = holder.rsplit_once('.') else {
-            break None;
-        };
-        holder = head;
-        if let Some(module) = decls.module(head) {
-            break Some((head, module, &fqn[head.len() + 1..]));
-        }
-    };
-    let nowhere = "no module or class of the analyzed files holds it";
-    let Some((module_name, module, name)) = found else {
-        return (nowhere, Vec::new());
-    };
-    let (head, member) = name.split_once('.').unwrap_or((name, ""));
-    let why = match module.str_constants.get(name) {
-        Some(constant) if decls.constant_rebound(&fqn, constant.rebindable, Asker::Production) => {
-            "another module may bind it again"
-        }
-        Some(_) => "bound to a value that is no string literal",
-        None if !module.binds(head) && member.is_empty() => "its module binds no such name",
-        None if !module.classes.contains_key(head) && !member.is_empty() => nowhere,
-        None if !member.is_empty() => {
-            "no `ClassVar` or `Final` of its class bound once to a string literal"
-        }
-        None => "bound more than once, or to a value that is no string literal",
-    };
-    // The constants of the same holder: the module's own, or those of the same class.
-    let holder = |n: &str| n.rsplit_once('.').map(|(holder, _)| holder.to_owned());
-    let names: Vec<&str> = (module.str_constants.keys().map(String::as_str))
-        .filter(|&n| n != name && holder(n) == holder(name))
-        .collect();
-    let nearest = left.offer(names.len(), || {
-        (heki_env::problem::nearest(name, names).into_iter())
-            .map(|n| format!("{module_name}.{n}"))
-            .collect()
-    });
-    (why, nearest)
 }
 
 /// A selector table of functions, compiled: its keys, and the tables and patterns of its
@@ -774,6 +410,10 @@ pub(crate) struct FunctionSelector {
     /// Each `exclude` entry as written, with its last node in `nodes`.
     exclude: Vec<(String, usize)>,
     nodes: Vec<FunctionNode>,
+    /// The table is an entry of `scopes` or of a list of code ([`Self::covering_nested`]): it
+    /// and its `exclude` entries select the code nested in what they select, as a scope pattern
+    /// does.
+    nested: bool,
 }
 
 /// A pattern or a table of a function selector, with the nodes of its `exclude` entries, each
@@ -798,129 +438,6 @@ struct FunctionKeys {
     subclasses_of: Vec<String>,
     classes: Option<ClassTest>,
     methods: Option<NamePart>,
-    source: Option<SourceMethods>,
-}
-
-/// A function table reading a source, with the methods its rows name, read from the
-/// declarations the table is first judged with: the summaries judge a table per function
-/// before the project's functions are listed ([`FunctionMatcher::entry`]).
-#[derive(Debug, PartialEq)]
-struct SourceMethods {
-    source: SourceTable,
-    table: FunctionTable,
-    context: &'static str,
-    named: OnceLock<NamedMethods>,
-}
-
-/// The methods the rows of a source name ([`SourceMethods`]): each name, with the classes of
-/// the rows naming it, each as the rows name it and read as `classes = "CLASS"` reads a class
-/// pattern. With no `classes = { field }` the rows name no classes, and the table's own
-/// `classes` (or any class) holds the method.
-#[derive(Debug, PartialEq)]
-struct NamedMethods {
-    by_name: FxHashMap<String, MethodRows>,
-    classes: Vec<(String, DottedPattern)>,
-}
-
-/// The owner of the steps testing classes against the class patterns of a source's rows
-/// ([`MethodRows`]): one per name looked up and per pattern tested.
-const ROW_CLASS_TESTS: &str = "heki_rules::selector::MethodRows";
-
-/// The classes of the rows naming one method, as positions in [`NamedMethods::classes`].
-#[derive(Debug, Default, PartialEq)]
-struct MethodRows {
-    /// The class of each row, in order.
-    at: Vec<usize>,
-    /// The classes of `at` that are one literal name ([`DottedPattern::literal_name`]): a class
-    /// is looked up by the names it answers to ([`suffix_names`]), not tested against each.
-    names: FxHashSet<String>,
-    /// The other classes of `at`, in order.
-    patterns: Vec<usize>,
-}
-
-impl MethodRows {
-    fn push(&mut self, at: usize, pattern: &DottedPattern) {
-        self.at.push(at);
-        match pattern.literal_name() {
-            Some(name) => _ = self.names.insert(name.to_owned()),
-            None => self.patterns.push(at),
-        }
-    }
-
-    /// Whether the class of a row names the project class `fqn` or one of its bases.
-    fn row_names_class(
-        &self,
-        classes: &[(String, DottedPattern)],
-        project: &ProjectDecls,
-        fqn: &str,
-    ) -> bool {
-        let lineage = lineage_classes(project, fqn);
-        let steps = Budget::unmetered(ROW_CLASS_TESTS);
-        let answers = |name: &String| steps.take(1) && self.names.contains(name);
-        (!self.names.is_empty() && lineage_names(&lineage).iter().any(answers))
-            || (self.patterns.iter()).any(|&i| steps.take(1) && named_in(&classes[i].1, &lineage))
-    }
-}
-
-impl SourceMethods {
-    fn name(&self) -> &str {
-        self.table.source.as_deref().unwrap_or_default()
-    }
-
-    /// The methods the rows `where` keeps name: a row heki cannot read is left out, never
-    /// guessed ([`ReadSource::kept`]), as is a row whose class field is no class pattern.
-    fn named(&self, project: &ProjectDecls) -> &NamedMethods {
-        self.named.get_or_init(|| self.read(project))
-    }
-
-    /// Whether the rows the methods were read from (if they were) name other methods in
-    /// `project` now: an edit of the source's module changed them.
-    fn moved(&self, project: &ProjectDecls) -> bool {
-        self.named
-            .get()
-            .is_some_and(|named| *named != self.read(project))
-    }
-
-    /// [`Self::named`], read from `project` now.
-    fn read(&self, project: &ProjectDecls) -> NamedMethods {
-        {
-            let fields = SourceFields::functions(&self.table);
-            let read = ReadSource::read(&self.source, project);
-            let mut out = NamedMethods {
-                by_name: FxHashMap::default(),
-                classes: Vec::new(),
-            };
-            let mut class_at: FxHashMap<String, Option<usize>> = FxHashMap::default();
-            for values in read.kept(&fields).kept {
-                let text = |field: &str| -> String {
-                    let value = values[read.position(field)].as_ref();
-                    let (RowValue::Text(text) | RowValue::Name(text)) =
-                        value.expect("a kept row holds the fields read");
-                    text.clone()
-                };
-                let method = text(self.table.methods_field().expect("a source names methods"));
-                let at = self.table.classes_field().map(|field| {
-                    let class = text(field);
-                    *class_at.entry(class.clone()).or_insert_with(|| {
-                        let pattern = DottedPattern::new(&class, self.context);
-                        pattern.ok().map(|pattern| {
-                            out.classes.push((class, pattern));
-                            out.classes.len() - 1
-                        })
-                    })
-                });
-                // A row whose class field is no class pattern is left out, its method too.
-                if at == Some(None) {
-                    continue;
-                }
-                let rows = out.by_name.entry(method).or_default();
-                if let Some(at) = at.flatten() {
-                    rows.push(at, &out.classes[at].1);
-                }
-            }
-            out
-        }
-    }
 }
 
 /// The class entry of a function table's `classes`, tested on one class and its project
@@ -971,13 +488,6 @@ fn lineage_classes(project: &ProjectDecls, fqn: &str) -> Vec<ContractClass> {
 /// Whether `pattern` names a class of `lineage` ([`lineage_classes`]).
 fn named_in(pattern: &DottedPattern, lineage: &[ContractClass]) -> bool {
     lineage.iter().any(|c| pattern.matches_class(c))
-}
-
-/// The names the classes of `lineage` answer to ([`suffix_names`]).
-fn lineage_names(lineage: &[ContractClass]) -> FxHashSet<String> {
-    (lineage.iter())
-        .flat_map(|c| suffix_names(&c.fqn, c.qualname.as_deref().unwrap_or(&c.fqn)))
-        .collect()
 }
 
 impl ClassTest {
@@ -1044,9 +554,8 @@ fn push_function(
     nodes: &mut Vec<FunctionNode>,
 ) -> Result<usize, RuleConfigError> {
     let exclude = function_excluded(table, context, nodes)?;
-    // An `exclude` entry takes no `source` (heki_env's `function_entry`).
     nodes.push(FunctionNode {
-        selects: FunctionSelects::Table(Box::new(FunctionKeys::new(table, None, context)?)),
+        selects: FunctionSelects::Table(Box::new(FunctionKeys::new(table, context)?)),
         exclude,
     });
     Ok(nodes.len() - 1)
@@ -1063,7 +572,7 @@ fn function_excluded(
     for e in &table.exclude {
         let at = match e {
             FunctionEntry::Pattern(p) => {
-                let matcher = FunctionMatcher::place(p, context, Overrides::Off, false)?;
+                let matcher = FunctionMatcher::place(p, context)?;
                 nodes.push(FunctionNode {
                     selects: FunctionSelects::Pattern(Box::new(matcher)),
                     exclude: Vec::new(),
@@ -1081,28 +590,9 @@ fn function_excluded(
 type Test<'s> = Box<dyn Fn(&ProjectDecls, &FuncKey) -> bool + 's>;
 
 impl FunctionKeys {
-    /// The keys of `table`; its source checked against `sources` (none when the project is not
-    /// known, and a table names nothing: [`FunctionMatcher::entry`]).
-    fn new(
-        table: &FunctionTable,
-        sources: Option<&BTreeMap<String, SourceTable>>,
-        context: &'static str,
-    ) -> Result<Self, RuleConfigError> {
-        let source = match (table.source.is_some(), sources) {
-            (true, Some(sources)) => {
-                let fields = SourceFields::functions(table);
-                let source = checked_source(sources, &fields, table.text(), context)?;
-                Some(SourceMethods {
-                    source: source.clone(),
-                    table: table.clone(),
-                    context,
-                    named: OnceLock::new(),
-                })
-            }
-            _ => None,
-        };
+    /// The keys of `table`.
+    fn new(table: &FunctionTable, context: &'static str) -> Result<Self, RuleConfigError> {
         Ok(Self {
-            source,
             modules: name_parts(&table.modules, context)?,
             names: name_parts(&table.names, context)?,
             subclasses_of: table.subclasses_of.clone(),
@@ -1154,74 +644,6 @@ impl FunctionKeys {
             };
             out.push(("methods", methods.text().to_owned(), Box::new(test)));
         }
-        if let Some(source) = &self.source {
-            // With `classes = { field }` each row names the classes of its method.
-            let by_rows = source.table.classes_field().is_some();
-            let test = move |p: &ProjectDecls, k: &FuncKey| {
-                let named = source.named(p);
-                let rows = named.by_name.get(&*mangling::member_name(&k.qualname));
-                owner_class(p, k).is_some_and(|c| {
-                    rows.is_some_and(|rows| !by_rows || rows.row_names_class(&named.classes, p, &c))
-                })
-            };
-            out.push(("source", source.name().to_owned(), Box::new(test)));
-        }
-        out
-    }
-
-    /// The rows of the table's source that name no function of `all` the table selects, in
-    /// order: each row by its method, after the class it names when the rows name classes. A
-    /// row is matched on its own, so another row naming the same method of another class does
-    /// not hide it.
-    fn unnamed(&self, project: &ProjectDecls, all: &[&FuncKey]) -> Vec<String> {
-        let Some(source) = &self.source else {
-            return Vec::new();
-        };
-        // The classes of the selected functions, by method name: each is a method of a project
-        // class ([`Self::conditions`]).
-        let mut holders: FxHashMap<Cow<'_, str>, FxHashSet<String>> = FxHashMap::default();
-        for key in all.iter().filter(|k| self.hold(project, k)) {
-            if let Some(class) = owner_class(project, key) {
-                let method = mangling::member_name(&key.qualname);
-                holders.entry(method).or_default().insert(class);
-            }
-        }
-        let named = source.named(project);
-        let by_rows = source.table.classes_field().is_some();
-        let mut out: Vec<String> = Vec::new();
-        for (method, rows) in &named.by_name {
-            let held = holders.get(method.as_str());
-            if !by_rows {
-                out.extend(held.is_none().then(|| method.clone()));
-                continue;
-            }
-            let held: Vec<&String> = held.into_iter().flatten().collect();
-            let steps = Budget::unmetered(ROW_CLASS_TESTS);
-            // The names the held classes and their bases answer to, read once a row is a name.
-            let mut answered: Option<FxHashSet<String>> = None;
-            for &i in &rows.at {
-                let (class, pattern) = &named.classes[i];
-                let found = match pattern.literal_name() {
-                    Some(name) => answered
-                        .get_or_insert_with(|| {
-                            (held.iter())
-                                .flat_map(|c| {
-                                    steps.take(1);
-                                    lineage_names(&lineage_classes(project, c))
-                                })
-                                .collect()
-                        })
-                        .contains(name),
-                    None => (held.iter())
-                        .any(|c| steps.take(1) && named_in(pattern, &lineage_classes(project, c))),
-                };
-                steps.take(1);
-                if !found {
-                    out.push(format!("{class}.{method}"));
-                }
-            }
-        }
-        out.sort();
         out
     }
 
@@ -1233,30 +655,47 @@ impl FunctionKeys {
 }
 
 impl FunctionSelector {
-    /// Whether the rows of the table's source name other methods in `project` than when the
-    /// table was first judged ([`SourceMethods::moved`]; an `exclude` entry reads no source).
-    pub(crate) fn rows_moved(&self, project: &ProjectDecls) -> bool {
-        self.keys.source.as_ref().is_some_and(|s| s.moved(project))
-    }
-
-    /// Read the rows of the table's source against `project`, unless they were read.
-    pub(crate) fn read_rows(&self, project: &ProjectDecls) {
-        if let Some(source) = &self.keys.source {
-            source.named(project);
-        }
-    }
-
     pub(crate) fn new(
         table: &FunctionTable,
-        sources: Option<&BTreeMap<String, SourceTable>>,
         context: &'static str,
     ) -> Result<Self, RuleConfigError> {
         let mut nodes = Vec::new();
         let exclude = function_excluded(table, context, &mut nodes)?;
         Ok(Self {
-            keys: FunctionKeys::new(table, sources, context)?,
+            keys: FunctionKeys::new(table, context)?,
             exclude,
             nodes,
+            nested: false,
+        })
+    }
+
+    /// The selector of an entry of a key covering the scopes nested in what it names (`scopes`,
+    /// a list of code): a function is selected when it or a module, class, or function holding
+    /// it is, and an `exclude` entry names the code nested in what it names
+    /// ([`FunctionMatcher::encloses`]).
+    pub(crate) fn covering_nested(mut self) -> Self {
+        self.nested = true;
+        self
+    }
+
+    /// Whether `keys` hold for the project function `key` or, covering nested scopes, for one
+    /// holding it.
+    fn keys_hold_within(&self, keys: &FunctionKeys, project: &ProjectDecls, key: &FuncKey) -> bool {
+        self.within(key, |k| keys.hold(project, k))
+    }
+
+    /// Whether `test` holds for the project function `key` or, covering nested scopes, for a
+    /// module, class, or function holding it.
+    fn within(&self, key: &FuncKey, test: impl Fn(&FuncKey) -> bool) -> bool {
+        if !self.nested {
+            return test(key);
+        }
+        crate::with_prefixes(&key.qualname).any(|qualname| {
+            let holder = FuncKey {
+                module: key.module.clone(),
+                qualname: qualname.to_owned(),
+            };
+            test(&holder)
         })
     }
 
@@ -1267,8 +706,9 @@ impl FunctionSelector {
         let mut out: Vec<bool> = Vec::with_capacity(self.nodes.len());
         for node in &self.nodes {
             let named = match &node.selects {
+                FunctionSelects::Pattern(m) if self.nested => m.encloses(key),
                 FunctionSelects::Pattern(m) => m.matches(key),
-                FunctionSelects::Table(keys) => keys.hold(project, key),
+                FunctionSelects::Table(keys) => self.keys_hold_within(keys, project, key),
             };
             out.push(named && !node.exclude.iter().any(|(_, e)| out[*e]));
         }
@@ -1277,7 +717,8 @@ impl FunctionSelector {
 
     /// Whether the table selects the project function `key`.
     pub(crate) fn selects(&self, project: &ProjectDecls, key: &FuncKey) -> bool {
-        self.keys.hold(project, key) && !self.excluded(&self.judged(project, key))
+        self.keys_hold_within(&self.keys, project, key)
+            && !self.excluded(&self.judged(project, key))
     }
 
     /// Whether an `exclude` entry of the table selects the function `judged` is of.
@@ -1293,12 +734,6 @@ impl FunctionSelector {
             .collect()
     }
 
-    /// The rows of the table's source that name no function of `all` the table selects
-    /// ([`FunctionKeys::unnamed`]).
-    pub(crate) fn unnamed_rows(&self, project: &ProjectDecls, all: &[&FuncKey]) -> Vec<String> {
-        self.keys.unnamed(project, all)
-    }
-
     /// Why the table selects no function, or one of its `exclude` entries removes nothing, in
     /// the words of `unmatched-contract-entries`; `None` when neither holds. `all`: the
     /// project's functions.
@@ -1306,8 +741,9 @@ impl FunctionSelector {
         let mut kept: Vec<&FuncKey> = all.to_vec();
         let mut said: Vec<String> = Vec::new();
         for (key, values, test) in self.keys.conditions() {
-            let narrowed: Vec<&FuncKey> =
-                kept.iter().copied().filter(|k| test(project, k)).collect();
+            let narrowed: Vec<&FuncKey> = (kept.iter().copied())
+                .filter(|k| self.within(k, |k| test(project, k)))
+                .collect();
             let count = narrowed.len();
             let named = if values.is_empty() {
                 format!("`{key}`")
@@ -1333,6 +769,11 @@ impl FunctionSelector {
                 format!("{named} {count} of them")
             });
             kept = narrowed;
+        }
+        if self.nested {
+            kept = (all.iter().copied())
+                .filter(|k| self.keys_hold_within(&self.keys, project, k))
+                .collect();
         }
         let judged: Vec<Vec<bool>> = kept.iter().map(|k| self.judged(project, k)).collect();
         for (text, e) in &self.exclude {

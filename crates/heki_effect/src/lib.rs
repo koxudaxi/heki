@@ -36,7 +36,6 @@ pub(crate) mod decorators;
 mod edited;
 pub use edited::{FactChange, OffsetMap, Restated};
 mod environment;
-pub mod exempt_marks;
 pub mod fresh;
 pub mod guarded;
 pub mod guards;
@@ -1879,9 +1878,9 @@ pub struct EffectSummary {
     /// as most functions, and while no rule reads them: [`OptInFacts::data_values`]).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub data_values: Option<Box<data_values::DataValueFacts>>,
-    /// What the contracts with `include-overrides` say of the function as an override
-    /// ([`Contracts::override_roles`]), and the roles its exempting decorators give
-    /// ([`Contracts::decorated_roles`]); a local fact, `None` while they say nothing.
+    /// What the contracts whose function tables select methods with their overrides say of the
+    /// function as an override ([`Contracts::override_roles`]), a local fact, `None` while they
+    /// say nothing.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub override_roles: Option<Box<OverrideRoles>>,
     /// What the function may raise ([`raises::MayRaise`]); `None` when it raises nothing heki
@@ -2183,74 +2182,6 @@ pub struct ConstArg {
     pub truthy: Option<bool>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub positive: Option<bool>,
-}
-
-/// What a call passes for a parameter ([`CallSite::arguments`]): a constant, in the kinds a
-/// call target's argument list names, or a value heki cannot bound.
-#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
-pub enum ArgValue {
-    None,
-    Bool(bool),
-    Int(i64),
-    Str(String),
-    /// No constant heki establishes (`depth + 2`, a parameter, a call), or constants that
-    /// differ between the ways the call may run.
-    Dynamic,
-}
-
-impl ArgValue {
-    /// The value of a literal (`None` for a literal of another kind).
-    pub fn of_literal(literal: &heki_ir::ConstLiteral) -> Option<Self> {
-        use heki_ir::ConstLiteral;
-        match literal {
-            ConstLiteral::None => Some(Self::None),
-            ConstLiteral::Bool(b) => Some(Self::Bool(*b)),
-            ConstLiteral::Int(n) => Some(Self::Int(*n)),
-            ConstLiteral::Str(s) => Some(Self::Str(s.clone())),
-            _ => None,
-        }
-    }
-
-    /// The value `fact` describes: its literal (no float), or what its constant's class and
-    /// truthiness decide ([`Self::decided`]).
-    pub fn of_fact(fact: &heki_kb::ArgFact) -> Option<Self> {
-        use heki_kb::LiteralValue;
-        match &fact.literal {
-            Some(LiteralValue::Bool(b)) => Some(Self::Bool(*b)),
-            Some(LiteralValue::Int(n)) => Some(Self::Int(*n)),
-            Some(LiteralValue::Str(s)) => Some(Self::Str(s.clone())),
-            Some(LiteralValue::Float(_)) => None,
-            None => ConstArg::of_fact(fact).and_then(|c| Self::decided(&c)),
-        }
-    }
-
-    /// The value a constant's class and truthiness decide: `None`, `True`, `False`, `0`, `""`.
-    pub fn decided(c: &ConstArg) -> Option<Self> {
-        match (c.class, c.truthy) {
-            (ConstClass::None, _) => Some(Self::None),
-            (ConstClass::Bool, Some(b)) => Some(Self::Bool(b)),
-            (ConstClass::Int, Some(false)) => Some(Self::Int(0)),
-            (ConstClass::Str, Some(false)) => Some(Self::Str(String::new())),
-            _ => None,
-        }
-    }
-}
-
-/// [`CallSite::arguments`]: each parameter a call target's argument list names
-/// ([`Contracts::marked_params`]) that the call binds, with what it passes there; a parameter
-/// left to a default heki cannot decide, or bound to a constant of another kind (a float),
-/// has no entry.
-/// A parameter is keyed by its name, and also by its position (`"0"`, the receiver not
-/// counted) when the list names one: the position a constant is passed at, or that of the
-/// parameter a keyword binds where heki knows the callee's parameters.
-#[derive(Debug, Clone, Default, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
-pub struct ArgumentValues(pub Vec<(String, ArgValue)>);
-
-impl ArgumentValues {
-    /// What the call passes for the parameter or position `name`.
-    pub fn get(&self, name: &str) -> Option<&ArgValue> {
-        self.0.iter().find(|(n, _)| n == name).map(|(_, v)| v)
-    }
 }
 
 /// What a caller knows about the value of a callee parameter at one call, when the argument
@@ -3484,10 +3415,6 @@ pub struct CallSite {
     /// [`OptInFacts::task_scopes`]. Read through [`ProjectIndex::hand_ons`].
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub into_wrapper: bool,
-    /// What the call passes for the parameters a call target's argument list names
-    /// (computed only for those, [`Contracts::marked_params`]; boxed: few calls have any).
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub arguments: Option<Box<ArgumentValues>>,
     /// The tests of state on every path to the call (`EFF109`: a lock its callees take behind
     /// a test of state the holder changes is not reported; only computed while the rule runs,
     /// `None` when there is none).
@@ -3744,11 +3671,6 @@ impl CallSite {
         self.dispatch.as_ref()?.declared.as_ref()
     }
 
-    /// What the call passes for the parameter or position `name` ([`Self::arguments`]).
-    pub fn argument(&self, name: &str) -> Option<&ArgValue> {
-        self.arguments.as_ref()?.get(name)
-    }
-
     /// Parameters of the caller the receiver of a class method's or a static method's call may be
     /// ([`Dispatch::recv_params`]).
     pub fn recv_params(&self) -> u64 {
@@ -3885,12 +3807,6 @@ pub struct FileSummary {
     /// the reads of the environment).
     #[serde(default, skip_serializing_if = "FxHashMap::is_empty")]
     pub external_accesses: FxHashMap<FuncKey, Vec<ExternalAccess>>,
-    /// The calls each function of the file makes that heki binds to no project function or
-    /// class, in its own body and in the class bodies it runs, passing constants for the
-    /// parameters of a call target naming every callee (local, IR-free; empty unless such a
-    /// target is configured, [`Contracts::any_callee_arguments`]).
-    #[serde(default, skip_serializing_if = "FxHashMap::is_empty")]
-    pub unbound_calls: FxHashMap<FuncKey, Vec<UnboundCall>>,
     /// The facts of the file's functions that only opt-in readers ask for (IR-free; `None`
     /// while the file has none of them, so that a run without them keeps one word per file).
     /// Read through [`Self::blind_calls`], [`Self::unawaited_handoffs`], and
@@ -3932,28 +3848,17 @@ pub struct OptInTables {
     /// one needs besides its summary ([`OptInFacts::suggestions`]; [`AnnotationFacts`]).
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub annotation_facts: BTreeMap<String, AnnotationFacts>,
-    /// The decorators an `exempt-decorators` entry lists that each function carries
-    /// ([`Contracts::exempt_decorators`]; local, IR-free). The contracts read them across files:
-    /// a helper that only runs inside exempt functions is allowed.
-    #[serde(default, skip_serializing_if = "FxHashMap::is_empty")]
-    pub exempt_marks: FxHashMap<FuncKey, Vec<exempt_marks::ExemptMark>>,
-    /// The module-level values whose displays hold lambdas ([`lambdas::held_lambdas`]; empty
-    /// unless an effect boundary has a lambda scope, [`Contracts::lambda_scopes`]). Read through
-    /// [`FileSummary::lambda_holders`].
+    /// The parameters of callables the module's lambdas are passed to that a passed-to table of
+    /// an effect boundary or a `lambda-parameters` table names ([`Contracts::passed_scopes`]), as
+    /// `CALLEE_FQN(PARAM)`
+    /// ([`lambdas::passed_entry`]). Read through [`FileSummary::passes_lambdas_to`].
     #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
-    pub lambda_holders: BTreeSet<String>,
-    /// The parameters of callables the module's lambdas are passed to, as
-    /// `CALLEE_FQN(PARAM)` ([`lambdas::passed_entry`]; empty unless an effect boundary has a
-    /// lambda scope), each with the string constants of the calls passing them that row filters
-    /// read ([`heki_env::RowFilter`]). Read through [`FileSummary::lambda_calls`].
+    pub lambda_parameters: BTreeSet<String>,
+    /// What the module's calls other than lambdas pass to the parameters of callables that a
+    /// passed-to table of an effect boundary names, by `CALLEE_FQN(PARAM)`
+    /// ([`lambdas::passed_entry`]). Read through [`FileSummary::passed_functions`].
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
-    pub lambda_parameters: BTreeMap<String, BTreeSet<heki_env::CallConstants>>,
-    /// What the module's calls other than lambdas pass to the parameters of callables, by
-    /// `CALLEE_FQN(PARAM)` ([`lambdas::passed_entry`]; empty unless a scope of an effect boundary
-    /// selects the functions the module's calls pass), and by the string constants of the calls
-    /// that row filters read. Read through [`FileSummary::passed_functions`].
-    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
-    pub passed_functions: BTreeMap<String, Vec<PassedFunctions>>,
+    pub passed_functions: BTreeMap<String, PassedFunctions>,
     /// The classes whose `class` statement the module body runs, nested classes included, in
     /// source order: the owners the contracts name for the code of their statements
     /// ([`OptInFacts::class_owners`]). Read through [`FileSummary::class_owner_at`].
@@ -3984,35 +3889,10 @@ pub struct ClassOwner {
     pub class: FuncKey,
 }
 
-/// A call heki binds to no project function or class: of a function or class outside the
-/// project, or of a value of unknown class (a parameter, an untyped value, a method of an
-/// object of unknown class). Only a keyword it writes, or an entry of a `**` mapping the
-/// function builds, binds a parameter of what it calls: a position or a default is no
-/// constant heki can tie to a name. An attribute call whose name a call target names on any
-/// receiver (`<any>.split("#")`) is one too when heki binds it to project code
-/// ([`Self::binds_project`]), with the constants its site binds.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct UnboundCall {
-    pub span: Span,
-    /// What it passes for the parameters and positions the argument lists of call targets name.
-    pub arguments: ArgumentValues,
-    /// The attribute the call is written as a call of (`split` of `text.split("#")`), when a
-    /// call target names it on any receiver ([`Contracts::any_receiver_call`]).
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub member: Option<String>,
-    /// heki binds the call to project code: only a target naming [`Self::member`] on any
-    /// receiver judges it here, the others its call site.
-    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
-    pub binds_project: bool,
-}
-
 /// What the calls of one module pass to one parameter of a callable, besides lambdas
 /// ([`OptInTables::passed_functions`]).
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct PassedFunctions {
-    /// The string constants the calls pass to the parameters row filters read.
-    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
-    pub constants: heki_env::CallConstants,
     /// The functions calling a passed value runs.
     pub functions: BTreeSet<FuncKey>,
     /// How many arguments hold values heki cannot tie to a function.
@@ -4077,11 +3957,16 @@ impl FileSummary {
     /// The innermost class of [`OptInTables::class_owners`] whose statement holds `span`, the
     /// code of the module body at `span` belongs to.
     pub fn class_owner_at(&self, span: Span) -> Option<&FuncKey> {
-        let owners = self.opt_in_tables.iter().flat_map(|t| &t.class_owners);
-        owners
+        self.class_owners()
+            .iter()
             .filter(|c| c.span.start <= span.start && span.end <= c.span.end)
             .min_by_key(|c| c.span.end - c.span.start)
             .map(|c| &c.class)
+    }
+
+    /// [`OptInTables::class_owners`].
+    pub fn class_owners(&self) -> &[ClassOwner] {
+        (self.opt_in_tables.as_ref()).map_or(&[], |t| &t.class_owners)
     }
 
     /// [`OptInTables::main_guards`].
@@ -4094,11 +3979,6 @@ impl FileSummary {
         self.opt_in_tables.get_or_insert_with(Box::default)
     }
 
-    /// [`OptInTables::exempt_marks`].
-    pub fn exempt_marks(&self) -> impl Iterator<Item = (&FuncKey, &[exempt_marks::ExemptMark])> {
-        (self.opt_in_tables.iter()).flat_map(|t| t.exempt_marks.iter().map(|(k, m)| (k, &m[..])))
-    }
-
     /// [`OptInTables::kept_removals`] (none while the facts are not computed).
     pub fn kept_removals(&self) -> impl Iterator<Item = &str> {
         self.opt_in_tables
@@ -4107,27 +3987,15 @@ impl FileSummary {
             .map(String::as_str)
     }
 
-    /// [`OptInTables::lambda_holders`] (none while the facts are not computed).
-    pub fn lambda_holders(&self) -> impl Iterator<Item = &str> {
-        self.opt_in_tables
-            .iter()
-            .flat_map(|t| &t.lambda_holders)
-            .map(String::as_str)
-    }
-
-    /// The constants of the calls passing the module's lambdas to the parameter `entry`
-    /// ([`OptInTables::lambda_parameters`]; none while the facts are not computed).
-    pub fn lambda_calls(&self, entry: &str) -> impl Iterator<Item = &heki_env::CallConstants> {
-        (self.opt_in_tables.iter())
-            .filter_map(|t| t.lambda_parameters.get(entry))
-            .flatten()
+    /// Whether the module passes a lambda to the parameter `entry` ([`lambdas::passed_entry`],
+    /// [`OptInTables::lambda_parameters`]; no while the facts are not computed).
+    pub fn passes_lambdas_to(&self, entry: &str) -> bool {
+        (self.opt_in_tables.as_ref()).is_some_and(|t| t.lambda_parameters.contains(entry))
     }
 
     /// [`OptInTables::passed_functions`] of the parameter `entry` ([`lambdas::passed_entry`]).
-    pub fn passed_functions(&self, entry: &str) -> &[PassedFunctions] {
-        (self.opt_in_tables.as_ref())
-            .and_then(|t| t.passed_functions.get(entry))
-            .map_or(&[], Vec::as_slice)
+    pub fn passed_functions(&self, entry: &str) -> Option<&PassedFunctions> {
+        self.opt_in_tables.as_ref()?.passed_functions.get(entry)
     }
 
     /// The file's import sites ([`OptInTables::imports`]; none while the facts are not computed).
@@ -4160,13 +4028,12 @@ impl FileSummary {
             flows,
             cache_flows,
             external_accesses,
-            unbound_calls,
             opt_in_tables,
         } = self;
         (
             (path, module_name, local_functions, call_sites),
             (reference_sites, decls, decl_reads, flows),
-            (cache_flows, external_accesses, unbound_calls, opt_in_tables),
+            (cache_flows, external_accesses, opt_in_tables),
         )
     }
 
@@ -4188,7 +4055,6 @@ impl FileSummary {
             flows,
             cache_flows,
             external_accesses,
-            unbound_calls,
             opt_in_tables,
         } = self;
         let mut relocating = positions::Relocating::new(path);
@@ -4200,7 +4066,6 @@ impl FileSummary {
         relocating.entries(&old.flows, flows)?;
         relocating.entries(&old.cache_flows, cache_flows)?;
         relocating.entries(&old.external_accesses, external_accesses)?;
-        relocating.entries(&old.unbound_calls, unbound_calls)?;
         relocating.part(&old.opt_in_tables, opt_in_tables)?;
         relocating.finish()
     }
@@ -4802,20 +4667,6 @@ impl ProjectIndex {
             Some((path.as_path(), &stores.0[..]))
         });
         slots::of_class(decls, files, class)
-    }
-
-    /// [`Contracts::rows_moved`] of the contracts the summaries were made with.
-    pub fn contract_rows_moved(&self, project: &ProjectDecls) -> bool {
-        self.contracts
-            .as_ref()
-            .is_some_and(|c| c.rows_moved(project))
-    }
-
-    /// [`Contracts::read_rows`] of the contracts the summaries were made with.
-    pub fn read_contract_rows(&self, project: &ProjectDecls) {
-        if let Some(c) = &self.contracts {
-            c.read_rows(project);
-        }
     }
 
     /// Build an index from local file summaries and propagate the whole project.
