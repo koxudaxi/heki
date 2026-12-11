@@ -88,10 +88,10 @@ pub struct PassedArgument {
 }
 
 /// The arguments the calls of the module `cx` types pass to the callables `callees`, with the
-/// callee's fqn and the parameter each binds; with `every` unset, only the lambdas, made in the
+/// callee's fqn and the parameter each binds. With `every` unset, only the lambdas, made in the
 /// function making the call (or a copy of one). A call counts when it names the callee by a
 /// module-level name or an attribute of one (`PassSpec(...)`, `specs.PassSpec(...)`), or by a
-/// subscript of a class naming it ([`subscripted_class`]); an argument counts by keyword, or at a
+/// subscript of a class naming it ([`subscripted_class`]). An argument counts by keyword, or at a
 /// position the callee's signature binds ([`ProjectDecls::callable_parameter`]). A keyword
 /// binding no parameter heki knows names itself (`**kwargs`).
 pub fn passed_arguments(

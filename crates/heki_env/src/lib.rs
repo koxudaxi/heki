@@ -857,7 +857,7 @@ pub struct ImportsConfig {
 pub struct EffectBoundaryRule {
     pub name: String,
     /// Modules, classes, or functions (dotted patterns) whose functions are checked, and
-    /// passed-to tables naming the functions and lambdas calls pass ([`PassedTo`]).
+    /// passed-to tables naming the functions and lambdas calls pass.
     pub scopes: Vec<ScopeEntry>,
     /// The classes of the parameters of the lambdas the passed-to tables of `scopes` select, by
     /// position: a class or protocol as their module names it or by its full dotted name, or

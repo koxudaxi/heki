@@ -1,0 +1,269 @@
+//! Passed-to tables in the `scopes` of an effect boundary end to end through the real binary
+//! (`{ passed-to = "shop.passes.PassSpec", parameter = "when" }`): the functions and lambdas
+//! the calls of a callable pass to one of its parameters, by keyword or by position, in every
+//! module, with the callable named where it is defined or where a module re-exports it; the
+//! entries that name nothing, the tables written wrong, and the removed scope strings.
+
+mod common;
+
+use common::Project;
+use serde_json::Value;
+
+const MODELS: &str = "\
+class Order:
+    def __init__(self, items):
+        self.items = items
+        self.total = 0
+        self.status = \"new\"
+";
+
+const PASSES: &str = "\
+from typing import Callable
+from shop.core.models import Order
+
+class PassSpec:
+    def __init__(self, name: str, when: Callable[[Order], bool]):
+        self.name, self.when = name, when
+
+class PlainSpec:
+    def __init__(self, name, when):
+        self.name, self.when = name, when
+
+PASSES = [
+    PassSpec(\"sort\", when=lambda order: order.status == \"new\"),
+    PassSpec(\"tax\", when=lambda order: order.total > 0),
+]
+";
+
+/// Calls in another module than the definition: by position, a function passed by its name,
+/// in a module-level loop, and a lambda passed to another parameter.
+const RULES: &str = "\
+from shop import PassSpec, PlainSpec
+from shop.core.models import Order
+
+def is_big(order: Order) -> bool:
+    return order.total > 100
+
+def is_new(order: Order) -> bool:
+    return order.status == \"new\"
+
+RULES = [PassSpec(\"big\", is_big), PassSpec(\"fresh\", when=is_new)]
+for name in (\"a\", \"b\"):
+    RULES.append(PassSpec(name, lambda order: order.total < 5))
+PLAIN = [PlainSpec(\"plain\", when=lambda order: order.total == 1)]
+NAMED = [PassSpec(name=lambda order: order.total, when=is_new)]
+";
+
+fn project(name: &str, scopes: &str, typed: &str) -> Project {
+    let p = Project::new(name);
+    p.write(
+        "pyproject.toml",
+        &format!(
+            "[project]\nname = \"shop\"\n\n[tool.heki.lint]\nselect = [\"EFF201\"]\n\n[[tool.heki.effect-boundaries]]\nname = \"conditions-read-no-total\"\nscopes = {scopes}\n{typed}forbid = [\"reads-targets\"]\nread-targets = [\"Order.total\"]\n"
+        ),
+    )
+    .write("shop/__init__.py", "from shop.passes import PassSpec, PlainSpec\n")
+    .write("shop/core/__init__.py", "")
+    .write("shop/core/models.py", MODELS)
+    .write("shop/passes.py", PASSES)
+    .write("shop/rules.py", RULES);
+    p
+}
+
+/// `path:line qualname` of every `EFF201` report, sorted, and the run's warnings.
+fn reports(p: &Project) -> (Vec<String>, Vec<String>) {
+    let (code, stdout, stderr) = p.check(&["--no-cache", "--output-format", "json"]);
+    assert!(code == 0 || code == 1, "{stdout}{stderr}");
+    let diags: Vec<Value> = serde_json::from_str(&stdout).unwrap();
+    let mut out: Vec<String> = (diags.iter())
+        .filter(|d| d["rule_code"] == "EFF201")
+        .map(|d| {
+            format!(
+                "{}:{} {}",
+                d["path"].as_str().unwrap(),
+                d["line"],
+                d["qualname"].as_str().unwrap()
+            )
+        })
+        .collect();
+    out.sort();
+    let warnings = (stderr.lines())
+        .filter(|l| l.starts_with("warning: "))
+        .map(str::to_owned)
+        .collect();
+    (out, warnings)
+}
+
+const SCOPE: &str = "[{ passed-to = \"shop.passes.PassSpec\", parameter = \"when\" }]";
+
+/// Section 4 of the contract examples: the `tax` condition reads `Order.total`, the `sort`
+/// condition does not. The calls of `shop.rules` count too: `is_big` passed by position, the
+/// lambda passed by position in a module-level loop. `is_new` reads no total, the lambda passed
+/// as `name` is passed to another parameter, and `PlainSpec` is another callable.
+#[test]
+fn a_passed_to_table_selects_what_the_calls_in_every_module_pass() {
+    let p = project("passed_to_toy", SCOPE, "");
+    let (found, warnings) = reports(&p);
+    assert_eq!(
+        found,
+        [
+            "shop/passes.py:14 <module>.<locals>.<lambda>",
+            "shop/rules.py:12 <module>.<locals>.<lambda>",
+            "shop/rules.py:5 is_big",
+        ],
+        "{warnings:?}"
+    );
+    assert!(warnings.is_empty(), "{warnings:?}");
+}
+
+/// The callable named where a module re-exports it selects the same calls.
+#[test]
+fn a_re_exported_name_names_the_definition() {
+    let scope = "[{ passed-to = \"shop.PassSpec\", parameter = \"when\" }]";
+    let (found, warnings) = reports(&project("passed_to_reexport", scope, ""));
+    let (expected, _) = reports(&project("passed_to_defined", SCOPE, ""));
+    assert_eq!(found, expected);
+    assert!(warnings.is_empty(), "{warnings:?}");
+}
+
+/// `lambda-parameters` types the lambdas a passed-to table selects where no annotation does:
+/// the `PlainSpec` lambda's `order` is an `Order` only with it.
+#[test]
+fn lambda_parameters_types_the_selected_lambdas() {
+    let scope = "[{ passed-to = \"shop.passes.PlainSpec\", parameter = \"when\" }]";
+    let (untyped, _) = reports(&project("passed_to_untyped", scope, ""));
+    assert_eq!(untyped, Vec::<String>::new());
+    let typed = "lambda-parameters = [\"shop.core.models.Order\"]\n";
+    let (found, warnings) = reports(&project("passed_to_typed", scope, typed));
+    assert_eq!(found, ["shop/rules.py:13 <module>.<locals>.<lambda>"]);
+    assert!(warnings.is_empty(), "{warnings:?}");
+}
+
+/// A table naming no project class or function, or a parameter the callable does not have, is
+/// an `unmatched-contract-entries` warning, the latter with the parameters like it.
+#[test]
+fn a_passed_to_table_naming_nothing_is_unmatched() {
+    for (scope, expected) in [
+        (
+            "[{ passed-to = \"shop.passes.PassSpek\", parameter = \"when\" }]",
+            "names no class or function in the analyzed files",
+        ),
+        (
+            "[{ passed-to = \"shop.passes.PassSpec\", parameter = \"whn\" }]",
+            "names no parameter `whn` of `shop.passes.PassSpec` in the analyzed files; `when` exists",
+        ),
+        (
+            "[{ passed-to = \"shop.rules.is_big\", parameter = \"when\" }]",
+            "names no parameter `when` of `shop.rules.is_big` in the analyzed files",
+        ),
+    ] {
+        let (found, warnings) = reports(&project("passed_to_unmatched", scope, ""));
+        assert_eq!(found, Vec::<String>::new(), "{scope}");
+        assert!(
+            warnings.iter().any(|w| w.contains(expected)),
+            "{scope}: {warnings:?}"
+        );
+    }
+}
+
+/// Each table written wrong is a configuration error naming what the table takes.
+#[test]
+fn a_passed_to_table_written_wrong_is_a_configuration_error() {
+    let taken = "a passed-to table takes `passed-to` and `parameter`";
+    for (scope, expected) in [
+        (
+            "{ passed-to = \"shop.passes.PassSpec\" }",
+            format!("{taken}, and this one has no `parameter`"),
+        ),
+        (
+            "{ parameter = \"when\" }",
+            format!("{taken}, and this one has no `passed-to`"),
+        ),
+        (
+            "{ passed-to = \"shop.passes.PassSpec\", param = \"when\" }",
+            format!("{taken}, and not `param`: did you mean `parameter`?"),
+        ),
+        (
+            "{ passed-to = \"shop.passes.PassSpec\", parameters = \"when\" }",
+            format!("{taken}, and not `parameters`: did you mean `parameter`?"),
+        ),
+        (
+            "{ passed_to = \"shop.passes.PassSpec\", parameter = \"when\" }",
+            format!("{taken}, and not `passed_to`: did you mean `passed-to`?"),
+        ),
+        (
+            "{ callee = \"shop.passes.PassSpec\", parameter = \"when\" }",
+            format!(
+                "{taken}, and not `callee`: name the called class or function with `passed-to`"
+            ),
+        ),
+        (
+            "{ function = \"shop.passes.PassSpec\", parameter = \"when\" }",
+            format!(
+                "{taken}, and not `function`: name the called class or function with `passed-to`"
+            ),
+        ),
+        (
+            "{ passed-to = \"shop.passes.PassSpec\", parameter = \"when\", modules = [\"shop\"] }",
+            format!(
+                "{taken}, and not `modules`, and `modules` is a key of class and function and module tables"
+            ),
+        ),
+        (
+            "{ passed-to = \"shop.passes.PassSpec\", parameter = \"when\", exclude = [\"shop\"] }",
+            format!(
+                "{taken}, and not `exclude`, and `exclude` is a key of class and function and attribute and module tables"
+            ),
+        ),
+        (
+            "{ passed-to = \"shop.passes.PassSpec\", parameter = \"when\", other = 1 }",
+            format!("{taken}, and not `other`"),
+        ),
+        (
+            "{ passed-to = \"shop.passes.PassSpec\", parameter = 1 }",
+            "`parameter` of a passed-to table is written as a string".to_owned(),
+        ),
+        (
+            "1",
+            "expected a pattern, or a table with `passed-to` and `parameter`".to_owned(),
+        ),
+    ] {
+        let p = project("passed_to_bad", &format!("[{scope}]"), "");
+        let (code, stdout, stderr) = p.check(&["--no-cache"]);
+        assert_eq!(code, 2, "{scope}: {stdout}{stderr}");
+        assert!(stderr.contains(&expected), "{scope}: {stderr}");
+    }
+}
+
+/// The scope strings naming lambdas or what a call passes are removed forms: the error shows
+/// each with its passed-to table, and the lambda forms with no new form. A passed-to table
+/// naming its callable with a colon is the colon form's error.
+#[test]
+fn the_lambda_and_call_argument_scope_strings_are_removed_forms() {
+    let scopes = "[\"shop.passes:PassSpec(when)\", \"shop.passes:PassSpec(when)<lambda>\", 'shop.passes:PassSpec(when, name=\"t*\")', \"shop.passes:<lambda>\", \"shop.passes:PASSES:<lambda>\", { passed-to = \"shop.passes:PassSpec\", parameter = \"when\" }]";
+    let p = project("passed_to_removed", scopes, "");
+    let (code, stdout, stderr) = p.check(&["--no-cache"]);
+    assert_eq!(code, 2, "{stdout}{stderr}");
+    let table = "`{ passed-to = \"shop.passes.PassSpec\", parameter = \"when\" }`";
+    for expected in [
+        "6 configuration entries are written in a form heki no longer reads".to_owned(),
+        "help: `module:name` is written `module.name` (1): pyproject.toml:9 `{ passed-to = \"shop.passes:PassSpec\", parameter = \"when\" }` -> ".to_owned() + table,
+        "help: `module:F(param)` is written `{ passed-to = \"module.F\", parameter = \"param\" }`, which names `F` where it is defined and selects the functions and lambdas its calls in every module pass, with no argument filter (3)".to_owned(),
+        format!("pyproject.toml:9 `shop.passes:PassSpec(when)` -> {table}"),
+        format!("pyproject.toml:9 `shop.passes:PassSpec(when)<lambda>` -> {table}"),
+        format!("pyproject.toml:9 `shop.passes:PassSpec(when, name=\"t*\")` -> {table}"),
+        "help: `module:<lambda>` and `module:VALUE:<lambda>` are removed: name the lambdas by the call they are passed to, `{ passed-to = \"module.F\", parameter = \"param\" }` (2): pyproject.toml:9 `shop.passes:<lambda>`, pyproject.toml:9 `shop.passes:PASSES:<lambda>`".to_owned(),
+    ] {
+        assert!(stderr.contains(&expected), "{expected}\n{stderr}");
+    }
+    let (code, stdout, _) = p.check(&["--no-cache", "--output-format", "json"]);
+    assert_eq!(code, 2);
+    let error: Value = serde_json::from_str(&stdout).unwrap();
+    let entries = error["error"]["entries"].as_array().unwrap();
+    let lambdas: Vec<&Value> = entries
+        .iter()
+        .filter(|e| e["entry"] == "shop.passes:<lambda>")
+        .collect();
+    assert_eq!(lambdas.len(), 1, "{stdout}");
+    assert_eq!(lambdas[0]["instead"], serde_json::json!([]));
+}
