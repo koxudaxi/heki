@@ -36,7 +36,6 @@ pub(crate) mod decorators;
 mod edited;
 pub use edited::{FactChange, OffsetMap, Restated};
 mod environment;
-pub mod exempt_marks;
 pub mod fresh;
 pub mod guarded;
 pub mod guards;
@@ -1879,9 +1878,9 @@ pub struct EffectSummary {
     /// as most functions, and while no rule reads them: [`OptInFacts::data_values`]).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub data_values: Option<Box<data_values::DataValueFacts>>,
-    /// What the contracts with `include-overrides` say of the function as an override
-    /// ([`Contracts::override_roles`]), and the roles its exempting decorators give
-    /// ([`Contracts::decorated_roles`]); a local fact, `None` while they say nothing.
+    /// What the contracts whose function tables select methods with their overrides say of the
+    /// function as an override ([`Contracts::override_roles`]), a local fact, `None` while they
+    /// say nothing.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub override_roles: Option<Box<OverrideRoles>>,
     /// What the function may raise ([`raises::MayRaise`]); `None` when it raises nothing heki
@@ -3849,11 +3848,6 @@ pub struct OptInTables {
     /// one needs besides its summary ([`OptInFacts::suggestions`]; [`AnnotationFacts`]).
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub annotation_facts: BTreeMap<String, AnnotationFacts>,
-    /// The decorators an `exempt-decorators` entry lists that each function carries
-    /// ([`Contracts::exempt_decorators`]; local, IR-free). The contracts read them across files:
-    /// a helper that only runs inside exempt functions is allowed.
-    #[serde(default, skip_serializing_if = "FxHashMap::is_empty")]
-    pub exempt_marks: FxHashMap<FuncKey, Vec<exempt_marks::ExemptMark>>,
     /// The parameters of callables the module's lambdas are passed to that a passed-to table of
     /// an effect boundary names ([`Contracts::passed_scopes`]), as `CALLEE_FQN(PARAM)`
     /// ([`lambdas::passed_entry`]). Read through [`FileSummary::passes_lambdas_to`].
@@ -3977,11 +3971,6 @@ impl FileSummary {
     /// The opt-in tables of the file, made when it first has one of their facts.
     pub(crate) fn opt_in_tables_mut(&mut self) -> &mut OptInTables {
         self.opt_in_tables.get_or_insert_with(Box::default)
-    }
-
-    /// [`OptInTables::exempt_marks`].
-    pub fn exempt_marks(&self) -> impl Iterator<Item = (&FuncKey, &[exempt_marks::ExemptMark])> {
-        (self.opt_in_tables.iter()).flat_map(|t| t.exempt_marks.iter().map(|(k, m)| (k, &m[..])))
     }
 
     /// [`OptInTables::kept_removals`] (none while the facts are not computed).
@@ -4672,20 +4661,6 @@ impl ProjectIndex {
             Some((path.as_path(), &stores.0[..]))
         });
         slots::of_class(decls, files, class)
-    }
-
-    /// [`Contracts::rows_moved`] of the contracts the summaries were made with.
-    pub fn contract_rows_moved(&self, project: &ProjectDecls) -> bool {
-        self.contracts
-            .as_ref()
-            .is_some_and(|c| c.rows_moved(project))
-    }
-
-    /// [`Contracts::read_rows`] of the contracts the summaries were made with.
-    pub fn read_contract_rows(&self, project: &ProjectDecls) {
-        if let Some(c) = &self.contracts {
-            c.read_rows(project);
-        }
     }
 
     /// Build an index from local file summaries and propagate the whole project.

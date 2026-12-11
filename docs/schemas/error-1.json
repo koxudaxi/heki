@@ -30,7 +30,6 @@
         "https://heki.koxudaxi.dev/configuration/#named-groups",
         "https://heki.koxudaxi.dev/configuration/#reasons-for-allowances",
         "https://heki.koxudaxi.dev/configuration/#several-configuration-files",
-        "https://heki.koxudaxi.dev/configuration/#where-a-contract-is-defined",
         "https://heki.koxudaxi.dev/configuration/#imports-toolhekiimports",
         "https://heki.koxudaxi.dev/configuration/#library-types-toolhekilibrary-types",
         "https://heki.koxudaxi.dev/configuration/#ecosystem-knowledge-toolhekiecosystem",
@@ -57,7 +56,7 @@
     },
     "EntryPlace": {
       "additionalProperties": false,
-      "description": "A place of the configuration: where a file writes a contract table or an entry of one (in a\ntable, or in a group), or the place the table's `source` or `entry-sources` names instead.",
+      "description": "A place of the configuration: where a file writes a contract table or an entry of one (in a\ntable, or in a group).",
       "properties": {
         "file": {
           "description": "The file, relative to the project root when it is below it.",

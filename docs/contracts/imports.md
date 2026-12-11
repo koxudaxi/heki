@@ -42,7 +42,7 @@ or a glob whose `*` spans dots, never a suffix (`pkg.*` names `pkg`, `pkg.facts`
 | `forbidden-imports` | `[]` | When set, only imports of these modules are reported, less the allowed ones, as in [Allowed and forbidden functions](ownership.md#allowed-and-forbidden-functions). `"pkg.parser._*"` forbids the names and the submodules of `pkg.parser` that match, as Python reads `pkg.parser._x` either way: `from pkg.parser.base import _helper` is reported through `"pkg.parser.*._*"`, and `from pkg.parser import jsonschema` and `from pkg.parser.base import Parser` are not. A contract setting none of `allowed-imports`, `forbidden-imports`, `entry-packages`, and `relative-imports` allows no imports. |
 | `entry-packages` | `[]` | Packages entered from outside only through their own module, the `__init__.py`: an import of a module below one, by an importer outside it, is a forbidden import ([Packages entered through their `__init__`](#packages-entered-through-their-__init__)). |
 | `relative-imports` | `[]` | The modules the importers may import only through a relative import ([Relative imports only](#relative-imports-only)). |
-| `ignored-imports` | `[]` | Pairs of module patterns whose imports the contract accepts, each a table of the importing and the imported modules (`{ importer = "pkg.cli", imported = "pkg.db" }`). The shorthand `"pkg.cli -> pkg.db"` is still accepted for existing configurations. `imported = "pkg.db.Session"` accepts one name of the module, as in `allowed-imports`. With `reach`, an import accepted or allowed by a name is not followed. |
+| `ignored-imports` | `[]` | Pairs of module patterns whose imports the contract accepts, each a table of the importing and the imported modules (`{ importer = "pkg.cli", imported = "pkg.db" }`). `imported = "pkg.db.Session"` accepts one name of the module, as in `allowed-imports`. With `reach`, an import accepted or allowed by a name is not followed. |
 | `type-checking` | `"ignore"` | `"ignore"` or `"report"`: whether the imports under `if TYPE_CHECKING:`, which never run, count. |
 | `reach` | `"statement"` | `"statement"`: each import of an importer is judged. `"import-time"`: every module loading an importer loads while it loads. `"all"`: every module a chain of imports that run leads to. |
 | `unresolved` | `"ignore"` | `"ignore"` or `"report"`: whether the imports whose module heki cannot name are reported under [`IMP202`](../rules/unresolved-guarded-import.md): a name the code does not fix, a call that may be `importlib.import_module` or `__import__` (a method of that name on an object of unknown class, a name bound to one on some path), and a relative import that climbs past the top-level package. |
@@ -50,9 +50,7 @@ or a glob whose `*` spans dots, never a suffix (`pkg.*` names `pkg`, `pkg.facts`
 | `message` | none | The help of every report of the contract. |
 | `fail` | `true` | `true`: the reports of this contract make `heki check` (and `--watch`) exit with code 1, whatever their tier and severity. `false` keeps the contract advisory. See [Failing on a contract](index.md#failing-on-a-contract). |
 | `baseline` | `"allow"` | `"never"`: a [baseline](../adoption.md#ratchet-baselines) holds none of the reports of this contract. See [Keeping a contract out of the baseline](governance.md#keeping-a-contract-out-of-the-baseline). |
-| `unused-allowances` | `"ignore"` | `"warning"` or `"error"`: `heki check` over the whole project reports each entry of `exempt-importers`, `allowed-imports`, `ignored-imports`, and `exempt-decorators` that allowed no import. See [Unused allowances](governance.md#unused-allowances). |
-| `exempt-decorators` | `[]` | Decorators (`{ name = "pytest.mark.allow_fail", reasons = "required" }`) that exempt the functions they mark when they state a reason: the contract accepts the imports (and the reads of `module-reads`) in their bodies. See [Exempting decorators](governance.md#exempting-decorators). |
-| `allowance-reasons` | `"optional"` | `"required"`: every entry of `exempt-importers`, `allowed-imports`, and `ignored-imports` comes from a group with a reason. See [Reasons for allowances](governance.md#reasons-for-allowances). |
+| `unused-allowances` | `"ignore"` | `"warning"` or `"error"`: `heki check` over the whole project reports each entry of `exempt-importers`, `allowed-imports`, and `ignored-imports` that allowed no import. See [Unused allowances](governance.md#unused-allowances). |
 
 - An import counts wherever it runs: in the module body, a class body, a function, or lazily,
   with or without an `ImportError` handler around it. `importlib.import_module` and
@@ -160,7 +158,7 @@ A layer and every package in it, with one public submodule and one friend:
 name = "domain-packages"
 entry-packages = ["app.domain.*"]
 allowed-imports = ["app.domain.*.events"]
-ignored-imports = ["app.admin -> app.domain.orders.repository"]
+ignored-imports = [{ importer = "app.admin", imported = "app.domain.orders.repository" }]
 module-reads = "report"
 message = "import from the package, not from its modules"
 ```

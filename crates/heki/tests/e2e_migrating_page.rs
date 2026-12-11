@@ -135,9 +135,9 @@ fn configuration(place: &str) -> Option<(Slot, String)> {
             "[[tool.heki.effect-boundaries]]\nname = \"b\"\nscopes = [@]\nforbid = [\"blocking\"]\n"
                 .into(),
         ),
-        "allowed-callees" => (
+        "allow-calls" => (
             Entry,
-            format!("{boundary}forbid = [\"blocking\"]\nallowed-callees = [@]\n"),
+            format!("{boundary}forbid = [\"blocking\"]\nallow-calls = [@]\n"),
         ),
         "forbid-reads" | "forbid-calls" | "forbid" => (Entry, format!("{boundary}{place} = [@]\n")),
         "forbidden-imports" => (

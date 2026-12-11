@@ -98,12 +98,12 @@ fn set_lines<T: Serialize + Default>(entry: &T) -> String {
         .collect()
 }
 
-/// `text`, a table as `toml` writes it, with each array of tables written inline after the other
-/// keys (`scopes = [{ modules = ["pkg.*"], exclude = ["pkg.settings.<module>"] }]`), before the
-/// tables: as `[[scopes]]` sections, its tables would leave the contract's table. The tables of
-/// an array hold keys only, each on one line.
+/// `text`, a contract table as `toml` writes it, with each array of tables written inline after
+/// the other keys (`scopes = [{ modules = ["pkg.*"], exclude = ["pkg.settings.<module>"] }]`):
+/// as `[[scopes]]` sections, its tables would leave the contract's table. A contract has no key
+/// holding a table of its own, and the tables of an array hold keys only, each on one line.
 fn inline_arrays_of_tables(text: &str) -> String {
-    let (mut keys, mut tables) = (String::new(), String::new());
+    let mut keys = String::new();
     let mut arrays: Vec<(&str, Vec<Vec<&str>>)> = Vec::new();
     let mut in_array = false;
     for line in text.lines().filter(|line| !line.is_empty()) {
@@ -122,9 +122,6 @@ fn inline_arrays_of_tables(text: &str) -> String {
         in_array &= !line.starts_with('[');
         match arrays.last_mut().filter(|_| in_array) {
             Some((_, held)) => held.last_mut().expect("a table of the array").push(line),
-            None if line.starts_with('[') || !tables.is_empty() => {
-                tables.push_str(&format!("{line}\n"))
-            }
             None => keys.push_str(&format!("{line}\n")),
         }
     }
@@ -134,7 +131,7 @@ fn inline_arrays_of_tables(text: &str) -> String {
             .collect();
         keys.push_str(&format!("{key} = [{}]\n", inline.join(", ")));
     }
-    keys + &tables
+    keys
 }
 
 /// The keys of `entry` whose values differ from the type's default, as JSON.

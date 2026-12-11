@@ -6,9 +6,6 @@
 /// `subclasses` of `call-owners`: a class target also names the subclasses.
 pub const SUBCLASSES: bool = true;
 
-/// `include-overrides`: an entry naming a method also names the methods of the subclasses.
-pub const INCLUDE_OVERRIDES: bool = false;
-
 /// `relax-async-in-tests`: the async rules leave test code alone.
 pub const RELAX_ASYNC_IN_TESTS: bool = true;
 

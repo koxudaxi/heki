@@ -1222,10 +1222,10 @@ exempt-importers = ["pkg.dyn", "pkg.gone_exempt"]
 allowed-imports = ["<stdlib>", "os", "pkg.store.Base", "pkg.zz.mod", "pkg.*", "pkg.gone_module.Name"]
 relative-imports = ["pkg.store", "pkg.gone_relative.*"]
 ignored-imports = [
-    "pkg.store -> os",
-    "tests -> pkg.store",
-    "pkg.store -> pkg.gone_pair",
-    "pkg.gone_importer -> os",
+    { importer = "pkg.store", imported = "os" },
+    { importer = "tests", imported = "pkg.store" },
+    { importer = "pkg.store", imported = "pkg.gone_pair" },
+    { importer = "pkg.gone_importer", imported = "os" },
     { importer = "pkg.store", imported = "pkg.gone_table" },
 ]
 
@@ -1264,8 +1264,8 @@ fn entries_whose_first_name_is_a_project_module_are_judged() {
         "`exempt-importers` entry `pkg.gone_exempt` of import-boundaries `imports` names no module in the analyzed files",
         "`allowed-imports` entry `pkg.gone_module.Name` of import-boundaries `imports` names no module in the analyzed files",
         "`relative-imports` entry `pkg.gone_relative.*` of import-boundaries `imports` names no module in the analyzed files",
-        "`ignored-imports` entry `pkg.store -> pkg.gone_pair` of import-boundaries `imports` names no module in the analyzed files",
-        "`ignored-imports` entry `pkg.gone_importer -> os` of import-boundaries `imports` names no module in the analyzed files",
+        "`ignored-imports` entry `{ importer = \"pkg.store\", imported = \"pkg.gone_pair\" }` of import-boundaries `imports` names no module in the analyzed files",
+        "`ignored-imports` entry `{ importer = \"pkg.gone_importer\", imported = \"os\" }` of import-boundaries `imports` names no module in the analyzed files",
         "`ignored-imports` entry `{ importer = \"pkg.store\", imported = \"pkg.gone_table\" }` of import-boundaries `imports` names no module in the analyzed files",
         "`forbidden-imports` entry `pkg.gone_forbidden` of import-boundaries `forbidden` names no module in the analyzed files",
         "`entry-packages` entry `pkg.store` of import-boundaries `forbidden` names no package with modules below it in the analyzed files",
@@ -1633,12 +1633,12 @@ class Leaf(Child):
     pass
 ";
 
-fn inherited(name: &str, lint: &str, targets: &str) -> Project {
+fn inherited(name: &str, targets: &str) -> Project {
     let p = Project::new(name);
     p.write(
         "pyproject.toml",
         &format!(
-            "[project]\nname = \"t\"\n\n[tool.heki.lint]\nselect = [\"MUT201\"]\n{lint}\n\
+            "[project]\nname = \"t\"\n\n[tool.heki.lint]\nselect = [\"MUT201\"]\n\n\
              [[tool.heki.write-owners]]\nname = \"names\"\ntargets = [{targets}]\n\
              allowed-writers = [\"pkg.store\"]\n"
         ),
@@ -1651,15 +1651,13 @@ fn inherited(name: &str, lint: &str, targets: &str) -> Project {
     p
 }
 
-/// `inherited-contract-entries = true` reports a `Class.attr` entry whose class declares nothing
-/// named `attr` itself while a base does, and names the base. An entry on the class that
-/// declares the attribute, one on a base, one that names no attribute at all, and a glob are
-/// judged as before; without the key the inherited attribute is named.
+/// A `Class.attr` entry names the attribute a base declares as well: only an entry that names
+/// no attribute at all is reported.
 #[test]
-fn an_entry_declared_only_on_a_base_is_reported_with_its_base() {
+fn an_entry_declared_only_on_a_base_names_the_inherited_attribute() {
     let targets = "\"pkg.model.Child.name\", \"pkg.model.Child.kind\", \"pkg.model.Base.name\", \
                    \"pkg.model.Leaf.name\", \"pkg.model.Child.na*\", \"pkg.model.Child.nothing\"";
-    let p = inherited("inherited_off", "", targets);
+    let p = inherited("inherited_off", targets);
     let (code, stdout, stderr) = p.heki(&["check"]);
     assert_eq!(code, 0, "{stdout}{stderr}");
     assert_eq!(
@@ -1669,31 +1667,6 @@ fn an_entry_declared_only_on_a_base_is_reported_with_its_base() {
         ],
         "{stderr}"
     );
-    let p = inherited(
-        "inherited_on",
-        "inherited-contract-entries = true\n",
-        targets,
-    );
-    let (code, stdout, stderr) = p.heki(&["check"]);
-    assert_eq!(code, 0, "{stdout}{stderr}");
-    assert_eq!(
-        lines(&stderr, "warning: "),
-        vec![
-            "`targets` entry `pkg.model.Child.name` of write-owners `names` names no attribute, method, or `__dict__` key declared on `pkg.model.Child` in the analyzed files (declared on `Base`); `Base.name` exists",
-            "`targets` entry `pkg.model.Leaf.name` of write-owners `names` names no attribute, method, or `__dict__` key declared on `pkg.model.Leaf` in the analyzed files (declared on `Base`); `Base.name` exists",
-            "`targets` entry `pkg.model.Child.nothing` of write-owners `names` names no attribute, method, or `__dict__` key of `pkg.model.Child` in the analyzed files",
-        ],
-        "{stderr}"
-    );
-    // An error with `unmatched-contract-entries = "error"`, none with `"ignore"`.
-    let lint = "inherited-contract-entries = true\nunmatched-contract-entries = \"error\"\n";
-    let (code, stdout, stderr) = inherited("inherited_error", lint, targets).heki(&["check"]);
-    assert_eq!(code, 1, "{stdout}{stderr}");
-    assert!(stderr.contains("declared on `Base`"), "{stderr}");
-    let lint = "inherited-contract-entries = true\nunmatched-contract-entries = \"ignore\"\n";
-    let (code, stdout, stderr) = inherited("inherited_ignore", lint, targets).heki(&["check"]);
-    assert_eq!(code, 0, "{stdout}{stderr}");
-    assert!(!stderr.contains("declared on"), "{stderr}");
 }
 
 /// A target naming a submodule of a package (`pkg.api`) names it: an import binds the submodule

@@ -370,11 +370,11 @@ fn a_dotted_name_is_anchored_at_its_top_level_module() {
 
 /// A namespace target, a lock, a call target with a module part, a module's names in a read
 /// list, and a name of an import entry are removed forms, each listed with its dotted spelling;
-/// an `ignored-imports` pair is spelled side by side, as an arrow or as a table.
+/// an `ignored-imports` pair is spelled side by side, as a table.
 #[test]
 fn the_forms_dotted_resolution_makes_writable_are_removed() {
     let p = shop("pattern_meaning_removed_q1");
-    let config = "[[write-owners]]\nname = \"c\"\ntargets = [\"shop.core:C\"]\nallowed-writers = [\"shop.core\"]\nguarded-by = \"shop.core:LOCK\"\n\n[[call-owners]]\nname = \"runs\"\ntargets = [\"shop:top\"]\n\n[[effect-boundaries]]\nname = \"tables\"\nscopes = [\"shop.web\"]\nforbid-reads = [\"shop.core:*\"]\n\n[[import-boundaries]]\nname = \"web\"\nimporters = [\"shop.web\"]\nallowed-imports = [\"shop.core.store:Order\"]\nignored-imports = [\"shop.web -> shop.core:C\", \"shop.web:views -> shop.core.store:Order\", { importer = \"shop.web\", imported = \"shop.core:top\" }]\n";
+    let config = "[[write-owners]]\nname = \"c\"\ntargets = [\"shop.core:C\"]\nallowed-writers = [\"shop.core\"]\nguarded-by = \"shop.core:LOCK\"\n\n[[call-owners]]\nname = \"runs\"\ntargets = [\"shop:top\"]\n\n[[effect-boundaries]]\nname = \"tables\"\nscopes = [\"shop.web\"]\nforbid-reads = [\"shop.core:*\"]\n\n[[import-boundaries]]\nname = \"web\"\nimporters = [\"shop.web\"]\nallowed-imports = [\"shop.core.store:Order\"]\nignored-imports = [{ importer = \"shop.web\", imported = \"shop.core:top\" }]\n";
     let (code, _, stdout) = check_config(&p, config, "json");
     assert_eq!(code, 2, "{stdout}");
     let error: Value = serde_json::from_str(&stdout).unwrap();
@@ -413,18 +413,6 @@ fn the_forms_dotted_resolution_makes_writable_are_removed() {
                 "shop.core.store:Order",
                 "shop.core.store.Order",
                 19
-            ),
-            (
-                "import-boundaries.ignored-imports",
-                "shop.web -> shop.core:C",
-                "shop.web -> shop.core.C",
-                20
-            ),
-            (
-                "import-boundaries.ignored-imports",
-                "shop.web:views -> shop.core.store:Order",
-                "shop.web.views -> shop.core.store.Order",
-                20
             ),
             (
                 "import-boundaries.ignored-imports",
@@ -471,10 +459,23 @@ fn every_function_but_the_module_body_is_a_scope_table() {
         // The table selects the functions of the modules, not their bodies.
         assert_eq!(run(&p, &boundary(table)).1, expected, "{table}");
     }
-    // Where no function table is taken (`allow-calls`, the scopes of an inline-suppression
-    // allow table), the form stays as written.
+    // `allow-calls` takes function tables too, so the form is written as one there.
+    let callees = format!(
+        "{}allow-calls = [\"shop.core:[!<]*\"]\n",
+        boundary("\"shop.*\"")
+    );
+    let (code, stderr, _) = check_config(&p, &callees, "concise");
+    assert_eq!(code, 2, "{stderr}");
+    assert!(
+        stderr.contains(
+            "heki.toml:8 `shop.core:[!<]*` -> `{ modules = [\"shop.core\"], exclude = [\"shop.core.<module>\"] }`"
+        ),
+        "{stderr}"
+    );
+    // Where no function table is taken (the scopes of an inline-suppression allow table), the
+    // form stays as written.
     let kept = format!(
-        "{}allow-calls = [\"shop.core:[!<]*\"]\n\n[[lint.inline-suppressions.allow]]\nscopes = [\"shop.core:[!<]*\"]\ntools = [\"ruff\"]\n",
+        "{}\n[[lint.inline-suppressions.allow]]\nscopes = [\"shop.core:[!<]*\"]\ntools = [\"ruff\"]\n",
         boundary("\"shop.*\"")
     );
     let (code, stderr, _) = check_config(&p, &kept, "concise");

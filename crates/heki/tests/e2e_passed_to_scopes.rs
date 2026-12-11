@@ -375,26 +375,6 @@ fn a_passed_to_table_in_an_array_of_tables_takes_the_lambda_parameters_default()
     }
 }
 
-/// A lambda a passed-to table selects in a function an `exempt-decorators` entry exempts is
-/// exempt with that function, and uses the entry: only the lambda of `plain` is reported, and
-/// `unused-allowances` names no entry.
-#[test]
-fn a_selected_lambda_of_an_exempt_function_is_exempt() {
-    let p = Project::new("passed_to_exempt_function");
-    p.write(
-        "pyproject.toml",
-        "[project]\nname = \"m\"\n\n[tool.heki.lint]\nselect = [\"EFF201\"]\n\n[[tool.heki.effect-boundaries]]\nname = \"callbacks-read-no-environment\"\nscopes = [{ passed-to = \"m.register\", parameter = \"callback\" }]\nforbid = [\"reads-environment\"]\nexempt-decorators = [{ name = \"marks.allow_env\" }]\nunused-allowances = \"warning\"\n",
-    )
-    .write("marks.py", "def allow_env(reason):\n    return lambda f: f\n")
-    .write(
-        "m.py",
-        "import os\n\nfrom marks import allow_env\n\n\ndef register(callback):\n    return callback\n\n\n@allow_env(\"reads the token\")\ndef exempt():\n    register(lambda: os.getenv(\"A\"))\n\n\ndef plain():\n    register(lambda: os.getenv(\"B\"))\n",
-    );
-    let (found, warnings) = reports(&p);
-    assert_eq!(found, ["m.py:16 plain.<locals>.<lambda>"]);
-    assert!(warnings.is_empty(), "{warnings:?}");
-}
-
 /// `exclude` beside `scopes` takes its code out of a passed-to table too: the functions and
 /// lambdas the calls pass that it names, with the code nested in it, are not judged.
 #[test]

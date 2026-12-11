@@ -21,9 +21,7 @@ use crate::mut_rules::{
     project_classes, split_item,
 };
 use crate::selection::RuleSelection;
-use crate::selector::{
-    FunctionSelector, KeptRows, ReadSource, SourceFields, TableSelector, constant_text, no_constant,
-};
+use crate::selector::{FunctionSelector, TableSelector};
 use crate::{
     CheckContext, DottedPattern, GLOB_SYNTAX, NamePart, RuleConfigError, def_spellings,
     has_glob_syntax, last_name, split_last_dot,
@@ -75,10 +73,6 @@ pub struct UnmatchedEntry {
     /// (`Base.c` of `Base.{a,c}`); empty when the entry is one name.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub alternatives: Vec<String>,
-    /// The classes that declare the attribute the entry names where the class it names does not
-    /// (`lint.inherited-contract-entries`): its project bases. Empty for every other entry.
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    pub declared_on: Vec<String>,
     /// The class family gets attributes named at run time, which may include the entry's:
     /// heki cannot tell whether it names one (judged only with
     /// `unmatched-contract-entries = "error"`).
@@ -88,12 +82,10 @@ pub struct UnmatchedEntry {
     /// it: in a file `include` lists, or in a group (`@name`); each place once.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub written_at: Vec<EntryPlace>,
-    /// Where the entry is defined: each place once, as `entry-sources` names it, else as
-    /// written (in a table, or in a group).
+    /// Where the entry is defined: each place once, as written (in a table, or in a group).
     pub entry_at: Vec<EntryPlace>,
     /// Where the contracts of `contracts` are defined, each defining table once, in their
-    /// order: as its `source` names it, else its table. Contracts of one name defined in
-    /// several tables list every table.
+    /// order. Contracts of one name defined in several tables list every table.
     pub contracts_at: Vec<EntryPlace>,
 }
 
@@ -148,10 +140,6 @@ impl UnmatchedEntry {
             );
         }
         let _ = write!(out, "{verb} no {} in the analyzed files", self.names_no);
-        if !self.declared_on.is_empty() {
-            let declaring = listed(&self.declared_on, |c| format!("`{c}`"));
-            let _ = write!(out, " (declared on {declaring})");
-        }
         if self.named_at_run_time {
             let _ = write!(out, ", unless {they} the code names at run time");
         }
@@ -201,7 +189,8 @@ enum Shape {
     /// (`app.billing.Invoice`): an allowed or forbidden import, or the imported side of an
     /// `ignored-imports` pair.
     Imported,
-    /// An `ignored-imports` pair of module patterns (`pkg.cli -> pkg.db`).
+    /// An `ignored-imports` pair of module patterns, judged as `importer -> imported`
+    /// (`pkg.cli -> pkg.db`).
     ModulePair,
     /// An `entry-packages` entry: a package, which a module below it makes one.
     Package,
@@ -324,10 +313,7 @@ impl<'c> Listed<'c> {
                 })
                 .collect(),
             Self::Pairs(entries) => (entries.iter())
-                .map(|e| match e {
-                    IgnoredImport::Arrow(pair) => (pair.as_str(), None),
-                    IgnoredImport::Table(table) => (e.text(), Some(TableOf::Pair(table))),
-                })
+                .map(|e| (e.text(), Some(TableOf::Pair(e))))
                 .collect(),
             Self::Scopes(entries) => (entries.iter())
                 .map(|e| match e {
@@ -528,7 +514,7 @@ fn judged_keys<'c>(config: &'c HekiConfig, selection: Option<&RuleSelection>) ->
             ),
             (
                 "effect-boundaries.allow-calls",
-                Listed::Texts(&r.allow_calls),
+                Listed::Functions(&r.allow_calls),
                 Def(Scope),
             ),
         ];
@@ -1027,46 +1013,6 @@ impl<'a> ProjectNames<'a> {
             .any(|c| self.computed.contains(c.as_str()) || cx.decls.adds_unnamed_attrs(&c))
     }
 
-    /// The project bases that declare the attribute `target` names (`Child.name`) when none of
-    /// the classes the target's class part names declares one itself, written as their
-    /// qualnames; `None` when one of them does, when none of their bases does, or when the
-    /// code gives one of them attributes named at run time.
-    fn declared_only_on_bases(
-        &self,
-        cx: &CheckContext<'a>,
-        (context, class_part): (&'static str, &str),
-        target: &crate::mut_rules::ContractTarget,
-    ) -> Result<Option<Vec<String>>, RuleConfigError> {
-        let pattern = DottedPattern::new(class_part, context)?;
-        let mut bases: Vec<String> = Vec::new();
-        for class in self.candidate_classes(class_part) {
-            if !pattern.matches_class(class) {
-                continue;
-            }
-            let declares = |c: &str| {
-                cx.decls
-                    .declared_names(c)
-                    .into_iter()
-                    .any(|n| target.matches_attr(n))
-            };
-            if declares(&class.fqn) || self.has_unnamed(cx, &class.fqn) {
-                return Ok(None);
-            }
-            for base in cx
-                .decls
-                .ancestors_of(&class.fqn)
-                .iter()
-                .filter(|b| declares(b))
-            {
-                let written = cx.decls.class_qualname(base).unwrap_or(base).to_owned();
-                if !bases.contains(&written) {
-                    bases.push(written);
-                }
-            }
-        }
-        Ok((!bases.is_empty()).then_some(bases))
-    }
-
     /// The names `class` has: those it and its project bases declare, and those the code
     /// accesses on objects typed with it. A `__dict__` key the code only reads counts when
     /// `with_dict_reads`.
@@ -1111,7 +1057,7 @@ fn dotted_parts(path: Cow<'_, str>) -> Vec<Cow<'_, str>> {
 /// The first entry of the contracts, of the kinds whose rules run, that the project reads two
 /// ways ([`two_readings`]): a configuration error naming both readings. A list naming modules
 /// only (importers, packages) reads one way, and an `ignored-imports` pair is read by its
-/// imported side (the error names an arrow as written, and the `imported` value of a table).
+/// imported side (the error names its `imported` value).
 pub(crate) fn ambiguous_entry(cx: &CheckContext<'_>) -> Result<(), RuleConfigError> {
     for key in judged_keys(cx.config, Some(cx.selection)) {
         if matches!(key.shape, Shape::Module | Shape::Package) {
@@ -1124,9 +1070,6 @@ pub(crate) fn ambiguous_entry(cx: &CheckContext<'_>) -> Result<(), RuleConfigErr
                     written
                 }
                 Some(_) => continue,
-                None if matches!(key.shape, Shape::ModulePair) => written
-                    .split_once("->")
-                    .map_or(written, |(_, imported)| imported.trim()),
                 None => written,
             };
             if let Some((package, name)) = two_readings(cx.decls, entry) {
@@ -1206,7 +1149,7 @@ pub(crate) fn unmatched_entries(
                             unmatched_attributes(cx, &mut names, key.context, (entry, table))?
                         }
                         Some(TableOf::PassedTo(to)) => unmatched_passed_to(cx, to),
-                        // Judged as the same pair written with an arrow.
+                        // Judged side by side ([`Shape::ModulePair`]).
                         Some(TableOf::Pair(table)) => {
                             let pair = format!("{} -> {}", table.importer, table.imported);
                             unmatched_names(cx, &mut names, key.shape, (kind, key.context), &pair)?
@@ -1274,7 +1217,6 @@ fn record(
                 selection: missing.selection.clone(),
                 nearest: Vec::new(),
                 alternatives: Vec::new(),
-                declared_on: Vec::new(),
                 named_at_run_time: missing.named_at_run_time,
                 written_at: Vec::new(),
                 entry_at: Vec::new(),
@@ -1285,11 +1227,6 @@ fn record(
         });
         let found = &mut found[i];
         found.alternatives.extend(alternative);
-        for class in missing.declared_on {
-            if !found.declared_on.contains(&class) {
-                found.declared_on.push(class);
-            }
-        }
         for nearest in missing.nearest {
             if found.nearest.len() < MAX_NAMED && !found.nearest.contains(&nearest) {
                 found.nearest.push(nearest);
@@ -1349,9 +1286,9 @@ fn lacking_alternatives(
     glob: Option<&str>,
     writes: &[(&ContractTarget, &str, &str, Option<&str>)],
 ) -> Vec<String> {
-    let Some(listed) = glob.and_then(heki_env::glob::alternatives) else {
-        return Vec::new();
-    };
+    let listed = glob
+        .and_then(heki_env::glob::alternatives)
+        .unwrap_or_default();
     if listed.len() < 2 {
         return Vec::new();
     }
@@ -1385,46 +1322,8 @@ fn unmatched_classes(
         .collect())
 }
 
-/// Why a selector table reading a source may select less than its rows name: its source's
-/// `table` is no table heki reads, some rows are none heki reads for the fields the table reads
-/// (never guessed), or its `where` keeps no row.
-fn source_unmatched(read: &ReadSource<'_>, fields: &SourceFields<'_>) -> Option<String> {
-    let name = fields.name;
-    let held_by = &read.source.table;
-    let Some(rows) = &read.rows else {
-        return Some(format!(
-            "selects nothing: the source `{name}` reads `{held_by}`, which is no table heki reads (a module-level name bound once to a tuple, list, set, or dict display, or to `frozenset` of a set display or `types.MappingProxyType` of a dict display, that no module changes in place or binds again)"
-        ));
-    };
-    let KeptRows { kept, unreadable } = read.kept(fields);
-    let mut why = Vec::new();
-    if !unreadable.is_empty() {
-        let numbers: Vec<String> = unreadable.iter().map(usize::to_string).collect();
-        why.push(format!(
-            "heki cannot read {} of the {} rows of `{held_by}` for the fields the entry reads ({}), and does not guess them: a value that is no literal or name, an unpacked argument, a dict item a later key or unpacked mapping may replace, or a row of another shape",
-            unreadable.len(),
-            rows.len(),
-            listed(&numbers, |n| format!("row {n}")),
-        ));
-    }
-    if kept.is_empty() && unreadable.len() < rows.len() {
-        why.push(format!(
-            "`where` keeps none of the rows of `{held_by}` heki reads"
-        ));
-    }
-    match (why.is_empty(), kept.is_empty()) {
-        (true, _) => None,
-        (false, true) => Some(format!("selects nothing: {}", why.join("; "))),
-        (false, false) => Some(format!(
-            "may select less than its rows name: {}",
-            why.join("; ")
-        )),
-    }
-}
-
 /// Why a selector table of attributes (`entry`) selects no attribute of the analyzed files:
-/// it names its member or key through a string constant heki cannot read, or its `classes`
-/// entry selects no class, or (for a table there) one of its `exclude` entries
+/// its `classes` entry selects no class, or (for a table there) one of its `exclude` entries
 /// removes nothing, or no class it selects has a member its `attributes` glob names; or one of
 /// its `exclude` entries removes nothing, or they remove every member. A member is one the code
 /// declares or writes on a class of the family, or one of its bases ([`ProjectNames::names_of`]);
@@ -1444,23 +1343,6 @@ fn unmatched_attributes<'a>(
         };
         vec![(None, missing)]
     };
-    let constants = [table.attributes_constant(), table.key_constant()];
-    for fqn in constants.into_iter().flatten() {
-        if constant_text(cx.decls, fqn).is_none() {
-            let (why, nearest) = no_constant(cx.decls, fqn, &mut names.nearest_left);
-            let nearest = existing(&nearest);
-            return Ok(found(format!(
-                "selects nothing: `{fqn}` is no string constant ({why}){nearest}"
-            )));
-        }
-    }
-    if table.source.is_some() {
-        let fields = SourceFields::attributes(table);
-        let read = ReadSource::of(cx, &fields, entry.text(), context)?;
-        if let Some(why) = source_unmatched(&read, &fields) {
-            return Ok(found(why));
-        }
-    }
     let section = context.split_once('.').map_or(context, |(kind, _)| kind);
     let targets = parse_targets(
         cx,
@@ -1476,38 +1358,20 @@ fn unmatched_attributes<'a>(
     {
         return Ok(found(format!("its `classes` table {why}")));
     }
-    let classes_text = match (&table.classes, table.classes_field()) {
-        (Some(classes), _) => classes.text().to_owned(),
-        (None, field) => format!("{{ field = \"{}\" }}", field.unwrap_or_default()),
-    };
-    let attributes = match (table.attributes_glob(), table.attributes_constant()) {
-        (Some(glob), _) => format!("`attributes = {glob}`"),
-        (None, Some(fqn)) => {
-            let name = constant_text(cx.decls, fqn).unwrap_or_default();
-            format!("`attributes = {fqn}` (`{name}`)")
-        }
-        (None, None) => format!(
-            "`attributes = {{ field = \"{}\" }}`",
-            table.attributes_field().unwrap_or_default()
-        ),
-    };
+    // The configuration admits an attribute table only with both keys.
+    let classes_text = (table.classes.as_ref())
+        .expect("an attribute table names classes")
+        .text();
+    let attributes = table.attributes_glob().unwrap_or_default();
     let with_dict_reads = context == "read-owners.targets";
-    // A source table gives one target for each member and key its rows name, which must each
-    // select a class and a member; any other table gives one. The writes of the selection, one
-    // for each key a target tells apart, so an `exclude` entry is matched with the key it or the
-    // table names.
+    // The writes of the selection, one for each key a target tells apart, so an `exclude` entry
+    // is matched with the key it or the table names.
     let mut writes: Vec<(&ContractTarget, &str, &str, Option<&str>)> = Vec::new();
     let mut named_at_run_time = false;
     for target in &targets {
-        // The rows a target of a source stands for, by the member and key they name.
-        let rows = (table.source.as_ref()).map_or_else(String::new, |_| {
-            let key = (target.key.as_ref()).map_or_else(String::new, |k| format!("[{k:?}]"));
-            let member = target.attr_text().unwrap_or_default();
-            format!(" for the rows naming `{member}{key}`")
-        });
         if target.classes.is_empty() {
             return Ok(found(format!(
-                "selects no class{rows}: `classes = {classes_text}` names none"
+                "selects no class: `classes = {classes_text}` names none"
             )));
         }
         let mut family: Vec<&String> = target.classes.iter().collect();
@@ -1531,7 +1395,7 @@ fn unmatched_attributes<'a>(
             let count = target.classes.len();
             let classes = if count == 1 { "class" } else { "classes" };
             return Ok(found(format!(
-                "selects no attribute{rows}: `classes` names {count} {classes}, {attributes} none of their members"
+                "selects no attribute: `classes` names {count} {classes}, `attributes = {attributes}` none of their members"
             )));
         }
         let keys = target.keys_told_apart();
@@ -1577,7 +1441,7 @@ fn unmatched_functions(
     context: &'static str,
     table: &FunctionTable,
 ) -> Result<Vec<(Option<String>, Missing)>, RuleConfigError> {
-    let selector = FunctionSelector::new(table, Some(&cx.config.table_sources), context)?;
+    let selector = FunctionSelector::new(table, context)?;
     // A table of `scopes` selects the code nested in what it selects, as a scope pattern does.
     let selector = match shape {
         Shape::Definition(Definition::Scope) => selector.covering_nested(),
@@ -1590,23 +1454,8 @@ fn unmatched_functions(
         };
         Ok(vec![(None, missing)])
     };
-    if table.source.is_some() {
-        let fields = SourceFields::functions(table);
-        let read = ReadSource::of(cx, &fields, table.text(), context)?;
-        if let Some(why) = source_unmatched(&read, &fields) {
-            return found(why);
-        }
-    }
     if let Some(why) = selector.unmatched(cx.decls, &names.functions) {
         return found(why);
-    }
-    // Each row must name a function, as each method of a braces entry must.
-    let unnamed = selector.unnamed_rows(cx.decls, &names.functions);
-    if !unnamed.is_empty() {
-        return found(format!(
-            "selects no function for the rows naming {}",
-            listed(&unnamed, |m| format!("`{m}`"))
-        ));
     }
     Ok(Vec::new())
 }
@@ -1618,7 +1467,6 @@ struct Missing {
     names_no: String,
     nearest: Vec<String>,
     named_at_run_time: bool,
-    declared_on: Vec<String>,
 }
 
 impl Missing {
@@ -1628,7 +1476,6 @@ impl Missing {
             names_no,
             nearest,
             named_at_run_time: false,
-            declared_on: Vec::new(),
         }
     }
 }
@@ -1662,7 +1509,7 @@ fn judge<'a>(
         {
             return judge_namespace(cx, names, context, (&form, entry));
         }
-        Shape::Attribute => return judge_attribute(cx, names, (section, context), (entry, true)),
+        Shape::Attribute => return judge_attribute(cx, names, (section, context), entry),
         Shape::Producer => return judge_producer(cx, names, (section, context), entry),
         Shape::Module => return judge_module(cx, names, entry, (context, false)),
         Shape::Imported => return judge_module(cx, names, entry, (context, true)),
@@ -1748,7 +1595,7 @@ fn judge_producer<'a>(
     };
     let mut named_at_run_time = false;
     if split_last_dot(entry).is_some() {
-        match judge_attribute(cx, names, (section, context), (entry, false))? {
+        match judge_attribute(cx, names, (section, context), entry)? {
             None => return Ok(None),
             Some(attribute) => named_at_run_time = attribute.named_at_run_time,
         }
@@ -1866,7 +1713,7 @@ fn binds_imported_name(cx: &CheckContext<'_>, m: &FunctionMatcher) -> bool {
     let bound = decls.imports.keys().chain(decls.aliases.keys());
     bound
         .into_iter()
-        .any(|name| m.names_member(&format!("{module}.{name}"), name))
+        .any(|name| m.names_member(&format!("{module}.{name}")))
 }
 
 /// [`judge_attribute`] for a target naming the items of the instances of `class_part`
@@ -1937,7 +1784,7 @@ fn judge_attribute<'a>(
     cx: &CheckContext<'a>,
     names: &mut ProjectNames<'a>,
     (section, context): (&'static str, &'static str),
-    (entry, report_inherited): (&str, bool),
+    entry: &str,
 ) -> Result<Option<Missing>, RuleConfigError> {
     let names_class = |base: &str| {
         DottedPattern::new(base, context)
@@ -1980,18 +1827,6 @@ fn judge_attribute<'a>(
             }
         }
         return Ok(Some(Missing::new("class".to_owned(), nearest)));
-    }
-    if report_inherited
-        && cx.config.lint.inherited_contract_entries == Some(true)
-        && let Some(bases) = names.declared_only_on_bases(cx, (context, class_part), target)?
-    {
-        let names_no = format!("attribute, method, or `__dict__` key declared on `{class_part}`");
-        let nearest = bases.iter().map(|b| format!("{b}.{attr}{item}")).collect();
-        return Ok(Some(Missing {
-            nearest,
-            declared_on: bases,
-            ..Missing::new(names_no, Vec::new())
-        }));
     }
     if names.on_unknown.contains(attr) {
         return Ok(None);
@@ -2257,9 +2092,6 @@ pub fn old_forms(config: &HekiConfig) -> Vec<OldForm> {
                 _ if key.context == SCOPES => {
                     lambda_form(entry).or_else(|| dotted_form(entry, code))
                 }
-                Shape::ModulePair => entry
-                    .split_once("->")
-                    .and_then(|sides| pair_form(sides, false)),
                 // `module:[!<]*` is written as a function table, which only some keys take.
                 _ => dotted_form(entry, code)
                     .filter(|_| !names_in_module || !entry.contains(':'))
@@ -2278,7 +2110,7 @@ pub fn old_forms(config: &HekiConfig) -> Vec<OldForm> {
                 next += 1;
                 written.extend(table.map(TableOf::excluded).unwrap_or_default());
                 let form = match table {
-                    Some(TableOf::Pair(pair)) => pair_form((&pair.importer, &pair.imported), true),
+                    Some(TableOf::Pair(pair)) => pair_form((&pair.importer, &pair.imported)),
                     Some(TableOf::PassedTo(to)) => {
                         dotted_form(&to.passed_to, false).map(|(kind, instead)| {
                             let table = |d: &String| passed_to_table(d, &to.parameter);
@@ -2441,13 +2273,10 @@ fn dotted_form(entry: &str, code: bool) -> Option<(OldFormKind, Vec<String>)> {
     ))
 }
 
-/// [`dotted_form`] of an `ignored-imports` pair, side by side, as an arrow or (`table`) as a pair
-/// table: a side without a removed form is kept as written, and a pair with no side in one
+/// [`dotted_form`] of an `ignored-imports` pair, side by side, as a pair table: a side without a
+/// removed form is kept as written, and a pair with no side in one
 /// (`pkg.a -> :B`, which names nothing) is left to its rule's error.
-fn pair_form(
-    (importer, imported): (&str, &str),
-    table: bool,
-) -> Option<(OldFormKind, Vec<String>)> {
+fn pair_form((importer, imported): (&str, &str)) -> Option<(OldFormKind, Vec<String>)> {
     let sides = [importer.trim(), imported.trim()].map(|side| (side, dotted_form(side, false)));
     let kind = sides.iter().find_map(|(_, form)| Some(form.as_ref()?.0))?;
     let [importers, imported] = sides.map(|(side, form)| match form {
@@ -2457,10 +2286,7 @@ fn pair_form(
     let pairs = importers
         .iter()
         .flat_map(|i| imported.iter().map(move |m| (i, m)))
-        .map(|(i, m)| match table {
-            true => format!("{{ importer = \"{i}\", imported = \"{m}\" }}"),
-            false => format!("{i} -> {m}"),
-        });
+        .map(|(i, m)| format!("{{ importer = \"{i}\", imported = \"{m}\" }}"));
     Some((kind, pairs.collect()))
 }
 

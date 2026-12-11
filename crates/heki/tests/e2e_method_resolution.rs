@@ -6282,9 +6282,9 @@ __all__ = ("in_tuple",)
 in_tuple = httpx.AsyncClient()
 "#;
 
-/// An `__all__` bound on some paths only, or a list the module body changes after binding it,
-/// does not fix what the star import binds: without `__all__` it binds every public name, and an
-/// appended name is exported too.
+/// An `__all__` bound on some paths only, or a list the module body changes after binding it
+/// (`append` in a `try`, `extend`, a call appending to it), does not fix what the star import binds: without `__all__` it binds every
+/// public name, and an appended name is exported too.
 const EXPORTING_ON_ONE_PATH: &str = r#"import sys
 
 import httpx
@@ -6305,6 +6305,30 @@ try:
     __all__.append("client")
 except ImportError:
     pass
+
+other = 1
+client = httpx.AsyncClient()
+"#;
+
+const EXPORTING_EXTENDED: &str = r#"import httpx
+
+__all__ = ["other"]
+__all__.extend(["client"])
+
+other = 1
+client = httpx.AsyncClient()
+"#;
+
+const EXPORTING_HANDED: &str = r#"import httpx
+
+__all__ = ["other"]
+
+
+def _export(names: list[str]) -> None:
+    names.append("client")
+
+
+_export(__all__)
 
 other = 1
 client = httpx.AsyncClient()
@@ -6335,6 +6359,16 @@ fn a_star_import_rebinds_the_names_its_module_exports() {
             (
                 "pkg/star_appended.py",
                 STAR_ON_ONE_PATH.replace("on_one_path", "appended").as_str(),
+            ),
+            ("pkg/exporting_extended.py", EXPORTING_EXTENDED),
+            (
+                "pkg/star_extended.py",
+                STAR_ON_ONE_PATH.replace("on_one_path", "extended").as_str(),
+            ),
+            ("pkg/exporting_handed.py", EXPORTING_HANDED),
+            (
+                "pkg/star_handed.py",
+                STAR_ON_ONE_PATH.replace("on_one_path", "handed").as_str(),
             ),
         ],
         &["EFF101"],

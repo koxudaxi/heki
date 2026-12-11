@@ -427,7 +427,7 @@ fn the_configuration_schema_names_the_default_of_every_key() {
         json!(["ignore", "report", "unique"])
     );
     // A defaults table does not take the keys that name one contract.
-    for key in ["name", "targets", "source", "entry-sources"] {
+    for key in ["name", "targets"] {
         assert!(defaults.get(key).is_none(), "{key}");
     }
     let lint = &schema["properties"]["lint"]["properties"];

@@ -66,7 +66,7 @@ Contract tables go in `heki.toml`, or under `[tool.heki]` in `pyproject.toml`.
 - [Ownership & Calls](https://heki.koxudaxi.dev/contracts/ownership/): An owner contract protects its targets and lists who may write, read, or call them. readonly-returns protects the results every caller shares, and invalidation names the writes that must be announced
 - [Effect Boundaries](https://heki.koxudaxi.dev/contracts/effects/): effect-boundaries lists the I/O, writes, reads, and calls the code its scopes name must not reach
 - [Imports](https://heki.koxudaxi.dev/contracts/imports/): import-boundaries declares which modules a module may import
-- [Governance & Baselines](https://heki.koxudaxi.dev/contracts/governance/): Named groups, reasons for allowances, unused allowances, exempt decorators, included files, and baseline exclusions apply across contracts
+- [Governance & Baselines](https://heki.koxudaxi.dev/contracts/governance/): Named groups, reasons for allowances, unused allowances, included files, and baseline exclusions apply across contracts
 - [Advanced Keys](https://heki.koxudaxi.dev/contracts/advanced/): These keys change how a contract matches code and what it reports, beyond the keys of the Contracts overview
 - [Project Checks over Facts](https://heki.koxudaxi.dev/contracts/project-checks/): heki inspect --project writes the facts heki knows of every function of the project, and a project test can read them to check a rule that no contract kind states
 - [Moving to the Dotted Notation](https://heki.koxudaxi.dev/contracts/migrating/): This page says what to write in place of each contract form and key that heki no longer reads, for a configuration that heki 0.28.0 reads
