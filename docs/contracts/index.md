@@ -283,7 +283,8 @@ that code must not reach or import. A list that several contracts share goes int
 
 Every report of a contract fails `heki check` (and `--watch`): exit code 1, whatever the
 report's tier and severity. `fail = false` keeps a contract advisory: its reports are warnings,
-and fail the run only as `fail-on` says. Every kind of contract has the key.
+and fail the run only as the lint settings say (`fail-on`, and `fail` naming the rule). Every
+kind of contract has the key.
 
 ```toml
 [[tool.heki.write-owners]]
