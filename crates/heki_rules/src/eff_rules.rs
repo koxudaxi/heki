@@ -1668,10 +1668,14 @@ impl Boundary {
 
     /// A Layer 2 symbol (or one of its modules / classes) that `allow-calls` names.
     fn allows_symbol(&self, symbol: &str) -> bool {
-        self.allowances
-            .allow_calls
-            .iter()
-            .any(|p| p.whole().names_within(symbol, symbol))
+        self.allows_named(symbol, symbol)
+    }
+
+    /// Whether an `allow-calls` entry names the definition `name` (`qualname` in its module),
+    /// a Layer 2 symbol or a constructed class, or what holds it: a string naming it, or a
+    /// function table selecting the class ([`FunctionMatcher::names_within`]).
+    fn allows_named(&self, name: &str, qualname: &str) -> bool {
+        (self.allowances.allow_calls.iter()).any(|p| p.names_within(name, qualname))
     }
 
     /// Whether `allow-calls` names everything `site` calls: the class it constructs (or one
@@ -1687,11 +1691,7 @@ impl Boundary {
         }
         match &site.constructs {
             Some(class) => {
-                let qualname = cx.decls.class_qualname(class).unwrap_or(class);
-                self.allowances
-                    .allow_calls
-                    .iter()
-                    .any(|p| p.whole().names_within(class, qualname))
+                self.allows_named(class, cx.decls.class_qualname(class).unwrap_or(class))
             }
             None => every_callee(),
         }
@@ -1726,11 +1726,11 @@ impl Boundary {
         named.for_each(|(position, _)| self.marks.callees.set(position));
     }
 
-    /// Mark the `allow-calls` entries naming `name` within `qualname`: a Layer 2 symbol
-    /// ([`Self::allows_symbol`]), or a constructed class ([`Self::allows_call`]).
+    /// Mark the `allow-calls` entries naming `name` within `qualname` ([`Self::allows_named`]): a
+    /// Layer 2 symbol ([`Self::allows_symbol`]), or a constructed class ([`Self::allows_call`]).
     fn mark_named(&self, name: &str, qualname: &str) {
         let named = (self.allowances.allow_calls.iter().enumerate())
-            .filter(|(_, p)| p.whole().names_within(name, qualname));
+            .filter(|(_, p)| p.names_within(name, qualname));
         named.for_each(|(position, _)| self.marks.callees.set(position));
     }
 

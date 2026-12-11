@@ -966,6 +966,84 @@ fn allow_calls_takes_function_tables() {
     }
 }
 
+const ITEMS: &str = r#"import time
+
+
+class Item:
+    pass
+
+
+class Slow:
+    def __init__(self) -> None:
+        time.sleep(1)
+
+
+def run() -> None:
+    Item()
+    Slow()
+
+
+class Other:
+    pass
+"#;
+
+/// A function table in `allow-calls` that selects a class allows constructing it, as the string
+/// naming the class does: a construction `forbid-calls` names, and one whose `__init__` has a
+/// forbidden effect. The table that allows a construction is no unused allowance, one selecting a
+/// class nothing constructs is. The table written for a removed `module:*` of `allow-calls`
+/// allows the classes of the module.
+#[test]
+fn allow_calls_tables_allow_constructing_the_classes_they_select() {
+    let cases = [
+        (r#"[]"#, vec![14, 15], false),
+        (r#"["pkg.item.Item", "pkg.item.Slow"]"#, vec![], false),
+        (
+            r#"[{ modules = ["pkg.item"], names = ["Item", "Slow"] }]"#,
+            vec![],
+            false,
+        ),
+        (
+            r#"[{ modules = ["pkg.item"], names = ["Item"] }]"#,
+            vec![15],
+            false,
+        ),
+        (
+            r#"[{ modules = ["pkg.item"], exclude = ["pkg.item.<module>"] }]"#,
+            vec![],
+            false,
+        ),
+        (
+            r#"[{ modules = ["pkg.item"], names = ["Other"] }]"#,
+            vec![14, 15],
+            true,
+        ),
+    ];
+    for (i, (callees, expected, unused)) in cases.into_iter().enumerate() {
+        let p = Project::new(&format!("selectors_allow_calls_classes_{i}"));
+        p.write(
+            "pyproject.toml",
+            &format!(
+                "[project]\nname = \"t\"\n\n[tool.heki.lint]\nunused-allowances = \"warning\"\n\n[[tool.heki.effect-boundaries]]\nname = \"run\"\nscopes = [\"pkg.item.run\"]\nforbid = [\"sleep\"]\nforbid-calls = [\"pkg.item.Item\"]\nallow-calls = {callees}\n"
+            ),
+        )
+        .write("pkg/__init__.py", "")
+        .write("pkg/item.py", ITEMS);
+        let lines: Vec<u64> = (reports(&p, "EFF201").into_iter())
+            .map(|(file, line, _)| {
+                assert_eq!(file, "pkg/item.py");
+                line
+            })
+            .collect();
+        assert_eq!(lines, expected, "{callees}");
+        let (_, _, stderr) = p.check(&["--select", "EFF201"]);
+        assert_eq!(
+            stderr.contains("allowed no access"),
+            unused,
+            "{callees}: {stderr}"
+        );
+    }
+}
+
 #[test]
 fn groups_hold_function_tables() {
     let cases = [

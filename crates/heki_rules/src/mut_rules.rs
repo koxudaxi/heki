@@ -2671,6 +2671,22 @@ impl FunctionMatcher {
             || self.lists(key)
     }
 
+    /// Whether the entry names the definition `fqn` (`qualname` in its module, or `fqn` again for
+    /// a symbol outside the project) or what holds it: by its text
+    /// ([`DottedPattern::names_within`]), or, for a project class, by a selector table listing the
+    /// class's code, as the table lists the code of a class it selects.
+    pub(crate) fn names_within(&self, fqn: &str, qualname: &str) -> bool {
+        // The key is built only for a table: the rules ask this at every construction.
+        self.whole.names_within(fqn, qualname)
+            || self.table.is_some()
+                && module_of(fqn, qualname).is_some_and(|module| {
+                    self.lists(&FuncKey {
+                        module: module.to_owned(),
+                        qualname: qualname.to_owned(),
+                    })
+                })
+    }
+
     /// Whether the selector table of the entry, judged by the declarations
     /// ([`Overrides::ByBases`]), selects the project function `key`.
     pub(crate) fn overrides_in(&self, project: &ProjectDecls, key: &FuncKey) -> bool {
