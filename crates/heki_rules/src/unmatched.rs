@@ -17,8 +17,8 @@
 
 use crate::mut_rules::{
     Allowance, AllowanceKeys, ContractClasses, ContractTarget, FunctionMatcher, Overrides,
-    Subclasses, any_receiver_member, class_set, is_position, items_target, named_part,
-    namespace_form, parse_targets, project_classes, split_arguments, split_item,
+    Subclasses, class_set, items_target, named_part, namespace_form, parse_targets,
+    project_classes, split_item,
 };
 use crate::selection::RuleSelection;
 use crate::selector::{
@@ -286,7 +286,6 @@ enum TableOf<'c> {
     Pair(&'c PairTable),
     PassedTo(&'c PassedTo),
 }
-
 
 impl<'c> Listed<'c> {
     fn is_empty(self) -> bool {
@@ -894,8 +893,7 @@ impl<'a> ProjectNames<'a> {
             _ => return Ok(false),
         };
         // A write target naming entries names them under the name holding them.
-        let entry = named_part(entry);
-        let (name, _) = split_arguments(entry, context)?;
+        let name = named_part(entry);
         let first = name.split('.').next().unwrap_or(name);
         if name.contains(':') || self.project_modules.contains(first) {
             return Ok(false);
@@ -1296,7 +1294,6 @@ fn unmatched_names<'a>(
     entry: &str,
 ) -> Result<Vec<(Option<String>, Missing)>, RuleConfigError> {
     let pattern = match shape {
-        Shape::Definition(Definition::CallTarget) => split_arguments(entry, context)?.0,
         Shape::Attribute => {
             let base = split_item(entry).map_or(entry, |(base, _)| base);
             base.strip_suffix(heki_effect::ITEMS_ATTR).unwrap_or(base)
@@ -1630,16 +1627,6 @@ fn judge<'a>(
     (section, context): (&'static str, &'static str),
     entry: &str,
 ) -> Result<Option<Missing>, RuleConfigError> {
-    // A call target naming an attribute on any receiver names calls heki may bind to nothing;
-    // a malformed one is a configuration error of the rule of its contract.
-    if shape == Shape::Definition(Definition::CallTarget)
-        && !matches!(
-            any_receiver_member(split_arguments(entry, context)?.0, context),
-            Ok(None)
-        )
-    {
-        return Ok(None);
-    }
     let definition = match shape {
         // Each side is a module pattern, whose first name says whether it is judged.
         Shape::ModulePair => {
@@ -1664,10 +1651,7 @@ fn judge<'a>(
         Shape::Package => return judge_package(names, entry, context),
         Shape::Definition(definition) => definition,
     };
-    let (name, arguments) = match definition {
-        Definition::CallTarget => split_arguments(entry, context)?,
-        _ => (entry, None),
-    };
+    let name = entry;
     // An entry of a key naming classes is judged by the classes it matches, a glob one too: the
     // module before the glob may hold other code and none of them.
     let held = match definition {
@@ -1679,17 +1663,7 @@ fn judge<'a>(
         None => names_definition(cx, names, definition, name, context)?,
     };
     if matched {
-        // A position is bound to whatever parameter the callee has there.
-        let parameters: Vec<String> = (arguments.into_iter().flatten())
-            .map(|(p, _)| p)
-            .filter(|p| !is_position(p))
-            .collect();
-        if parameters.is_empty() || takes_parameters(cx, names, name, &parameters, context)? {
-            return Ok(None);
-        }
-        let quoted: Vec<String> = parameters.iter().map(|p| format!("`{p}`")).collect();
-        let names_no = format!("{} taking {}", definition.names_no(), quoted.join(" and "));
-        return Ok(Some(Missing::new(names_no, Vec::new())));
+        return Ok(None);
     }
     let nearest = match definition {
         Definition::Class => (names.nearest_classes(name).into_iter())
@@ -1697,7 +1671,10 @@ fn judge<'a>(
             .collect(),
         _ => names.nearest_functions(name),
     };
-    Ok(Some(Missing::new(definition.names_no().to_owned(), nearest)))
+    Ok(Some(Missing::new(
+        definition.names_no().to_owned(),
+        nearest,
+    )))
 }
 
 /// What the passed-to table `to` names none of: the project class or module function its
@@ -1832,56 +1809,6 @@ fn names_definition<'a>(
             !class_set(cx, &p, &names.classes, Subclasses::Excluded).is_empty()
         }
     })
-}
-
-/// Whether a function or class the call target `name` names may be called with every one of
-/// `parameters`: a call passing a constant for a parameter nothing it names takes raises
-/// `TypeError` (`DataType(is_dict=True)` without an `is_dict` parameter or `**kwargs`), so the
-/// target matches no call. A class whose initializer is not a project function, or that
-/// declares the name (a dataclass field, a pydantic model's field for `model_construct`), may
-/// take it. A target whose last name is a glob, or that names every callee, may name callables
-/// heki does not list.
-fn takes_parameters(
-    cx: &CheckContext<'_>,
-    names: &ProjectNames<'_>,
-    name: &str,
-    parameters: &[String],
-    context: &'static str,
-) -> Result<bool, RuleConfigError> {
-    if has_glob_syntax(last_name(name)) {
-        return Ok(true);
-    }
-    let m = FunctionMatcher::new(cx, &names.classes, name, context)?;
-    let function_takes = |k: &FuncKey| {
-        cx.decls
-            .function_decl(k)
-            .is_none_or(|d| d.has_kwargs || parameters.iter().all(|p| d.param_names.contains(p)))
-    };
-    let class_takes = |class: &str| {
-        let lineage: Vec<String> =
-            (std::iter::once(class.to_owned()).chain(cx.decls.ancestors_of(class))).collect();
-        let declared: FxHashSet<&str> = (lineage.iter())
-            .flat_map(|c| cx.decls.declared_names(c))
-            .collect();
-        parameters.iter().all(|p| declared.contains(p.as_str()))
-            || cx
-                .decls
-                .mro_method(class, "__init__")
-                .is_none_or(|init| function_takes(&init))
-    };
-    let named_class =
-        |c: &&ContractClass| m.names_def(&c.fqn, c.qualname.as_deref().unwrap_or(&c.fqn));
-    let functions: Vec<&FuncKey> = (names.candidates(name).iter())
-        .copied()
-        .filter(|k| m.matches(k))
-        .collect();
-    let classes: Vec<&ContractClass> = names.candidate_classes(name).filter(named_class).collect();
-    // A module-qualified target no project function or class defines names an imported or
-    // aliased object (`binds_imported_name`), whose signature heki does not have.
-    if name.contains(':') && functions.is_empty() && classes.is_empty() {
-        return Ok(true);
-    }
-    Ok(functions.iter().any(|k| function_takes(k)) || classes.iter().any(|c| class_takes(&c.fqn)))
 }
 
 /// Whether `m` names a name a project module binds to an object it imports or aliases, by its
@@ -2281,9 +2208,7 @@ pub fn old_forms(config: &HekiConfig) -> Vec<OldForm> {
                         .is_some_and(|(m, name)| has_glob_syntax(m) && !name.contains('.'));
             let code = matches!(
                 key.shape,
-                Shape::Definition(
-                    Definition::Function | Definition::Scope
-                )
+                Shape::Definition(Definition::Function | Definition::Scope)
             ) && lists_code(key.context);
             let argument_list = matches!(key.shape, Shape::Definition(Definition::CallTarget))
                 && (entry.contains('(') || entry.contains("<any>"));

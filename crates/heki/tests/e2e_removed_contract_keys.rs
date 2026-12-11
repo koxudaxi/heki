@@ -68,24 +68,36 @@ fn removed_ownership_keys_say_what_checks_them_now() {
         let protocols = format!("  = help: {PROTOCOLS}");
         let docs = format!("  = docs: {SITE}configuration/#{kind}");
         for (key, line, help) in [
-            ("exempt-methods", "exempt-methods = [\"__deepcopy__\"]", &exempt),
-            ("protocol-subclasses", "protocol-subclasses = false", &protocols),
+            (
+                "exempt-methods",
+                "exempt-methods = [\"__deepcopy__\"]",
+                &exempt,
+            ),
+            (
+                "protocol-subclasses",
+                "protocol-subclasses = false",
+                &protocols,
+            ),
         ] {
             let p = project(
                 &format!("removed_{kind}_{key}"),
                 &format!("[[tool.heki.{kind}]]\nname = \"c\"\n{targets}\n{line}\n"),
             );
-            let error = format!("error: pyproject.toml:7:1: unknown key `{key}` in [[tool.heki.{kind}]]");
+            let error =
+                format!("error: pyproject.toml:7:1: unknown key `{key}` in [[tool.heki.{kind}]]");
             fails_with(&p, &[&error, help, &docs]);
             let p = project(
                 &format!("removed_{kind}_defaults_{key}"),
                 &format!("[tool.heki.{kind}-defaults]\n{line}\n"),
             );
-            let error = format!("error: pyproject.toml:5:1: unknown key `{key}` in [tool.heki.{kind}-defaults]");
+            let error = format!(
+                "error: pyproject.toml:5:1: unknown key `{key}` in [tool.heki.{kind}-defaults]"
+            );
             fails_with(&p, &[&error, help, &docs]);
         }
     }
-    let inspected = "in a project test over the writes `heki inspect --project` lists (`writes.attrs`)";
+    let inspected =
+        "in a project test over the writes `heki inspect --project` lists (`writes.attrs`)";
     let cases = [
         (
             "allowed-writers-marked-by = [\"pkg.store.*\"]",
@@ -117,9 +129,12 @@ fn removed_ownership_keys_say_what_checks_them_now() {
         let key = line.split_once(' ').unwrap().0;
         let p = project(
             &format!("removed_write_owners_{i}"),
-            &format!("[[tool.heki.write-owners]]\nname = \"c\"\ntargets = [\"pkg.store.Store.items\"]\n{line}\n"),
+            &format!(
+                "[[tool.heki.write-owners]]\nname = \"c\"\ntargets = [\"pkg.store.Store.items\"]\n{line}\n"
+            ),
         );
-        let error = format!("error: pyproject.toml:7:1: unknown key `{key}` in [[tool.heki.write-owners]]");
+        let error =
+            format!("error: pyproject.toml:7:1: unknown key `{key}` in [[tool.heki.write-owners]]");
         fails_with(&p, &[&error, help, &docs]);
     }
 }
@@ -147,7 +162,10 @@ fn path_boundaries_and_its_rule_are_removed() {
     );
     fails_with(
         &p,
-        &["EFF202", "a project test or a fixture keeps tests off the files below a directory, as the `path-boundaries` contract did"],
+        &[
+            "EFF202",
+            "a project test or a fixture keeps tests off the files below a directory, as the `path-boundaries` contract did",
+        ],
     );
 }
 

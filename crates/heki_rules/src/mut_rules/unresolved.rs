@@ -13,8 +13,8 @@
 use super::call_owners::CallOwnerRule;
 use super::{
     Allowance, AllowedExamples, ClassMembers, ContractTarget, FamilyMembers, MemberNames,
-    Membership, MergedReports, Named, OwnerRule, ReadOwnerRule, UnresolvedMode,
-    placed_functions, project_classes, runs_inside_allowed, write_hits,
+    Membership, MergedReports, Named, OwnerRule, ReadOwnerRule, UnresolvedMode, placed_functions,
+    project_classes, runs_inside_allowed, write_hits,
 };
 use crate::{CheckContext, SitesByCaller};
 use heki_ast::Span;
@@ -24,11 +24,7 @@ use rustc_hash::{FxHashMap, FxHashSet};
 use std::collections::VecDeque;
 use std::path::Path;
 
-pub(super) fn mut205(
-    cx: &CheckContext<'_>,
-    rules: &[OwnerRule],
-    out: &mut Vec<Diagnostic>,
-) {
+pub(super) fn mut205(cx: &CheckContext<'_>, rules: &[OwnerRule], out: &mut Vec<Diagnostic>) {
     let strict = strict_rules(rules, |r| r.unresolved.is_strict());
     if strict.is_empty() {
         return;
@@ -379,9 +375,7 @@ pub(super) fn mut207(
             for (r, &(contract, rule)) in strict.iter().enumerate() {
                 let (hits, named) = matched.entry((r, a.name.as_str())).or_insert_with(|| {
                     let mut matching = (Vec::new(), Vec::new());
-                    let patterns = (rule.targets.patterns.iter().enumerate())
-                        .filter(|(_, p)| !p.names_every_callee() && !p.names_any_receiver());
-                    for (i, p) in patterns {
+                    for (i, p) in rule.targets.patterns.iter().enumerate() {
                         let membership = p.name.matches_on_unknown(&a.name, || {
                             // A text naming no class names members of any.
                             let family: Box<dyn Iterator<Item = &str>> = if p.name.names_any_class()
@@ -775,7 +769,9 @@ fn unknown_above(
                         // heki cannot list: an object of unknown class.
                         let origin = bc.params.get(k).filter(|o| !o.of_unlisted_protocol());
                         if let Some(o) = origin.filter(|o| o.typed_instance.is_some()) {
-                            if ends.leave.is_some_and(|l| o.instance_classes().any(|c| l(c)))
+                            if ends
+                                .leave
+                                .is_some_and(|l| o.instance_classes().any(|c| l(c)))
                             {
                                 return true;
                             }

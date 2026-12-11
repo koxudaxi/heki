@@ -1450,15 +1450,6 @@ pub enum RuleConfigError {
         target: String,
         context: &'static str,
     },
-    /// An entry naming `<any>` other than as a call target `<any>.<name>`, with or without an
-    /// argument list.
-    #[error(
-        "invalid {context} entry `{target}`: `<any>` stands for any receiver of a call target, followed by one attribute name and an optional argument list (`<any>.split(\"#\")`)"
-    )]
-    AnyReceiver {
-        target: String,
-        context: &'static str,
-    },
     /// An entry reading the rows of a source the configuration does not define, or a field the
     /// source does not list.
     #[error("invalid {context} entry `{target}`: {why}")]
@@ -1486,15 +1477,6 @@ pub enum RuleConfigError {
     ModulePattern {
         pattern: String,
         context: &'static str,
-    },
-    /// A call target's argument list (`DataType(is_dict=True)`) heki cannot read.
-    #[error(
-        "invalid argument list in {context} target `{target}`: {reason} (expected `name(parameter=value, ...)` with `True`, `False`, `None`, an integer, or a quoted string)"
-    )]
-    InvalidArguments {
-        target: String,
-        context: &'static str,
-        reason: &'static str,
     },
     #[error("the globs of {context} are too many to match together: {cause}")]
     GlobSet {
@@ -1616,10 +1598,6 @@ impl Explain for RuleConfigError {
                 problem.help("write `<external>.` and the last name of the symbols, a glob or a name: `\"<external>._*\"`"),
                 Setting::of_context(context, Some(target)),
             ),
-            Self::AnyReceiver { target, context } => (
-                problem.help("write `<any>.`, the attribute's name, and the arguments in `call-owners.targets`: `\"<any>.split(\\\"#\\\")\"`"),
-                Setting::of_context(context, Some(target)),
-            ),
             Self::Source { target, context, .. } => (
                 problem.help("define the source under `[sources]`, and read only the fields its `fields` lists"),
                 Setting::of_context(context, Some(target)),
@@ -1634,10 +1612,6 @@ impl Explain for RuleConfigError {
                     .help(format!("read the other way, it goes through the object `{package}` binds `{name}` to"))
                     .help("name the definition by the module that defines it, or rename the module or the name"),
                 Setting::of_context(context, Some(entry)),
-            ),
-            Self::InvalidArguments { target, context, .. } => (
-                problem.help("write the arguments as `name(parameter=value)`: `\"DataType(is_dict=True)\"`"),
-                Setting::of_context(context, Some(target)),
             ),
             Self::GlobSet { context, .. } => (
                 problem.help("write fewer patterns: a pattern with `*` covers many names"),
@@ -2636,20 +2610,6 @@ impl<'a> CheckContext<'a> {
         index.file_of(func).into_iter().flat_map(move |path| {
             let own = index.files[path].external_accesses.get(func);
             own.into_iter().flatten().map(move |a| (path, a))
-        })
-    }
-
-    /// The calls `func` makes that heki binds to no project code, in its own body and in the
-    /// class bodies it runs ([`heki_effect::FileSummary::unbound_calls`]), with the file
-    /// defining it.
-    pub(crate) fn unbound_calls<'f>(
-        &self,
-        func: &'f FuncKey,
-    ) -> impl Iterator<Item = (&'a Path, &'a heki_effect::UnboundCall)> + use<'a, 'f> {
-        let index = self.index;
-        index.file_of(func).into_iter().flat_map(move |path| {
-            let own = index.files[path].unbound_calls.get(func);
-            own.into_iter().flatten().map(move |u| (path, u))
         })
     }
 

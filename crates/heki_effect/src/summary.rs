@@ -44,17 +44,17 @@ use crate::task_scopes;
 use crate::types::{Args, Elem, Held, HeldKeywords, Ty};
 use crate::witness;
 use crate::{
-    Access, ArgBinding, ArgOrigin, ArgTargets, ArgValue, AttrKeyPath, BoundCallee, CallHop,
-    CallSite, CallTarget, CallTests, CellChange, ComputedRead, Construction, ContainerParams,
-    ContractClass, Contracts, Dispatch, EffectSummary, EntryKey, ExitTests, FileSummary, FuncKey,
-    GuardSubject, HandedBy, HandedOn, HandedState, HeldClasses, Implementers, InputGuard, Items,
-    KeptFacts, ListedCache, MayGiven, ModuleInput, MustExec, NewArg, NewCond, NewFrom, NewKind,
-    OnEveryReturn, OptInFacts, OverrideRoles, ParamCall, PerItem, ProjectDecls, RareOrigin,
-    ReadKind, ReturnsNew, Runner, SharedLine, SharedState, SharedStateFacts, SiteRole, Slot,
-    TypedFieldReadSite, TypedFieldWriteSite, UnawaitedHandoff, Unresolved, UnresolvedAccessSite,
-    UnresolvedWriteSite, WriteKind,
+    Access, ArgBinding, ArgOrigin, ArgTargets, AttrKeyPath, BoundCallee, CallHop, CallSite,
+    CallTarget, CallTests, CellChange, ComputedRead, Construction, ContainerParams, ContractClass,
+    Contracts, Dispatch, EffectSummary, EntryKey, ExitTests, FileSummary, FuncKey, GuardSubject,
+    HandedBy, HandedOn, HandedState, HeldClasses, Implementers, InputGuard, Items, KeptFacts,
+    ListedCache, MayGiven, ModuleInput, MustExec, NewArg, NewCond, NewFrom, NewKind, OnEveryReturn,
+    OptInFacts, OverrideRoles, ParamCall, PerItem, ProjectDecls, RareOrigin, ReadKind, ReturnsNew,
+    Runner, SharedLine, SharedState, SharedStateFacts, SiteRole, Slot, TypedFieldReadSite,
+    TypedFieldWriteSite, UnawaitedHandoff, Unresolved, UnresolvedAccessSite, UnresolvedWriteSite,
+    WriteKind,
 };
-use crate::{ArgumentValues, ClassOwner, PassedFunctions, UnboundCall};
+use crate::{ClassOwner, PassedFunctions};
 use heki_ast::{Place, Span};
 use heki_ir::walk::{Answer, Budget, Closure, Def, FnShape, Join, KeySet, Or, Use, Visit, reach};
 use heki_ir::{
@@ -64,7 +64,7 @@ use heki_ir::{
 };
 use heki_kb::{
     EcosystemEntry, EffectiveEcosystemKb, EffectiveSoundnessKb, EnvironmentAccess, ExecEffectKind,
-    LiteralValue, OffloadsTo,
+    OffloadsTo,
 };
 use rustc_hash::{FxHashMap, FxHashSet};
 use std::borrow::Cow;
@@ -81,7 +81,7 @@ mod references;
 mod sentinels;
 pub(crate) mod statements;
 
-use keywords::{KwArg, agreed_marks};
+use keywords::KwArg;
 
 /// The (value, place) pairs the store walk of `return_origins` may take per byte of a function's
 /// source, above a floor: a function past it returns objects of unknown origin.
@@ -351,7 +351,6 @@ fn extract_module(
             kept_points,
             types,
             mut blind,
-            mut unbound,
             imports: by_name,
             loads_dynamically: function_loads_dynamically,
             mut unawaited,
@@ -418,7 +417,6 @@ fn extract_module(
             absorb_class_body(&mut summary, facts.summary, &key, ran);
             external.extend(facts.external);
             blind.extend(facts.blind);
-            unbound.extend(facts.unbound);
             imported_by_name.extend(facts.imports);
             loads_dynamically |= facts.loads_dynamically;
             unawaited.extend(facts.unawaited);
@@ -490,12 +488,6 @@ fn extract_module(
                 .entry(key.clone())
                 .or_default()
                 .extend(external);
-        }
-        if !unbound.is_empty() {
-            file.unbound_calls
-                .entry(key.clone())
-                .or_default()
-                .extend(unbound);
         }
         if !blind.is_empty() {
             // A `finally` body is built once per way out of its `try`: its calls once each.
@@ -1299,8 +1291,6 @@ struct Extracted {
     types: FxHashMap<VarId, Val>,
     /// [`FileSummary::blind_calls`].
     blind: Vec<BlindCall>,
-    /// [`FileSummary::unbound_calls`].
-    unbound: Vec<UnboundCall>,
     /// The calls importing a module by name ([`FileSummary::imports`]).
     imports: Vec<ImportSite>,
     /// [`crate::imports::ModuleImports::loads_dynamically`], of the function's own body.
@@ -1332,14 +1322,6 @@ struct PendingSite {
     query: usize,
     rebinds: bool,
 }
-
-/// What one [`Extractor::library_marks`] answer was asked for (call span, receiver variable and
-/// held-keywords identity), its library symbol, and the marks.
-type LibraryMarks = (
-    (Span, Option<VarId>, *const HeldKeywords),
-    String,
-    Option<Box<ArgumentValues>>,
-);
 
 struct Extractor<'a> {
     f: &'a IrFunction,
@@ -1511,8 +1493,6 @@ struct Extractor<'a> {
     /// [`Self::mapping`], [`Self::element_paths`], [`Self::entry_params`]) and of the mapping
     /// entries calls bind ([`Self::keyword_ways`]).
     walk_budget: Budget,
-    /// The call, library symbol and marks of the last [`Self::library_marks`].
-    last_library_marks: RefCell<Option<LibraryMarks>>,
     /// What the function may rebind (set by `build_aliases`).
     rebound: OnceCell<Rebound<'a>>,
     /// The parameter and copy aliases of the values whose items the function stores, deletes,
@@ -1613,9 +1593,6 @@ struct Extractor<'a> {
     /// The calls heki is blind to (`OptInTables::blind_spots`), with
     /// [`OptInFacts::blind_spots`].
     blind: Vec<BlindCall>,
-    /// The calls heki binds to no project code ([`FileSummary::unbound_calls`]), with
-    /// [`Contracts::any_callee_arguments`].
-    unbound: Vec<UnboundCall>,
     /// The calls importing a module by name, with [`OptInFacts::imports`].
     imports: Vec<ImportSite>,
     /// [`Extracted::loads_dynamically`], with [`OptInFacts::imports`].
@@ -2072,7 +2049,6 @@ impl<'a> Extractor<'a> {
             object_changes: Vec::new(),
             mappings: RefCell::default(),
             walk_budget: Budget::of_function("summary::walks", f),
-            last_library_marks: RefCell::default(),
             rebound: OnceCell::new(),
             items_changed: OnceCell::new(),
             elements: ElementWalks::new(scopes),
@@ -2110,7 +2086,6 @@ impl<'a> Extractor<'a> {
             established: OnceCell::new(),
             followed_callables: OnceCell::new(),
             blind: Vec::new(),
-            unbound: Vec::new(),
             imports: Vec::new(),
             loads_dynamically: false,
             import_handlers: OnceCell::new(),
@@ -4511,7 +4486,6 @@ impl<'a> Extractor<'a> {
             kept_points: self.kept_points,
             types: self.types,
             blind: self.blind,
-            unbound: self.unbound,
             imports: self.imports,
             loads_dynamically: self.loads_dynamically,
             unawaited: self.unawaited,
@@ -5119,7 +5093,6 @@ impl<'a> Extractor<'a> {
                 per_item: None,
                 held: &held,
                 span: r.span,
-                member: None,
             };
             let callee = self.callable_targets(self.cx.resolve_call(self.val(r.class)), &call);
             self.call(r.at.0, &callee, &call);
@@ -5836,7 +5809,6 @@ impl<'a> Extractor<'a> {
             is_base: false,
             is_read: false,
             into_wrapper: false,
-            arguments: None,
             queues: None,
             state_tests: None,
             locks: crate::LockHeld::None,
@@ -7681,7 +7653,7 @@ impl<'a> Extractor<'a> {
                 kwargs,
                 is_awaited,
                 star_from,
-                synthesized,
+                ..
             } => {
                 if crate::callgraph::is_private_name(method) {
                     self.summary.private_calls.insert(method.clone());
@@ -7767,9 +7739,6 @@ impl<'a> Extractor<'a> {
                     per_item: None,
                     held: &held,
                     span,
-                    member: (self.contracts)
-                        .is_some_and(|c| !synthesized && c.any_receiver_call(method))
-                        .then_some(method.as_str()),
                 };
                 self.deep_copy(&callee, call.passed(), span);
                 self.call_inst((bb, index), method, callee, &call);
@@ -7846,7 +7815,6 @@ impl<'a> Extractor<'a> {
                     per_item: None,
                     held: HeldKeywords::NONE,
                     span,
-                    member: None,
                 };
                 self.call(bb, &target, &call);
             }
@@ -7936,7 +7904,6 @@ impl<'a> Extractor<'a> {
                 per_item: None,
                 held: &held,
                 span,
-                member: None,
             };
             self.call_inst((bb, index), callee, target, &call);
             return;
@@ -7969,7 +7936,6 @@ impl<'a> Extractor<'a> {
                 per_item: None,
                 held: &held,
                 span,
-                member: None,
             };
             self.call_inst((bb, index), &method, target, &call);
             return;
@@ -8023,7 +7989,6 @@ impl<'a> Extractor<'a> {
             per_item: None,
             held: &held,
             span,
-            member: None,
         };
         self.deep_copy(&target, call.passed(), span);
         let Some(alternatives) = alternatives else {
@@ -8298,7 +8263,6 @@ impl<'a> Extractor<'a> {
                 per_item: None,
                 held: HeldKeywords::NONE,
                 span: c.span,
-                member: None,
             };
             self.call(c.at.0, &c.callee, &call);
         }
@@ -8391,7 +8355,6 @@ impl<'a> Extractor<'a> {
             per_item: None,
             held: HeldKeywords::NONE,
             span,
-            member: None,
         };
         match dst {
             Some(_) => self.call_inst((bb, index), attr, callee, &call),
@@ -9860,44 +9823,6 @@ impl<'a> Extractor<'a> {
         false
     }
 
-    /// What `var` passes as an argument ([`ArgValue`]): a literal through copies, a string
-    /// constant bound to a name ([`TypeCtx::str_constant_with`]), a module's number or boolean
-    /// constant ([`TypeCtx::global_literal`]), an integer expression the code fixes from them
-    /// ([`heki_ir::FnIndex::fixed_int_with`]), or else [`ArgValue::Dynamic`]. `None` for a constant
-    /// of a kind no argument list names (a float, bytes), which matches no entry.
-    fn arg_value(&self, var: VarId) -> Option<ArgValue> {
-        let def = |v: VarId| self.defs.get(&v).copied();
-        if let Some(literal) = resolver::const_literal(def, var) {
-            return ArgValue::of_literal(literal);
-        }
-        if let Some(text) = self.cx.str_constant_with(var, &def, &self.types) {
-            return Some(ArgValue::Str(text));
-        }
-        let module_of = |v: VarId| match self.types.get(&v)? {
-            Val::Ref(fqn) => Some(fqn.clone()),
-            _ => None,
-        };
-        let globals = |inst: &Inst| self.cx.module_constant(inst, &module_of);
-        match resolver::literal(def, &globals, var) {
-            Some(LiteralValue::Bool(b)) => Some(ArgValue::Bool(b)),
-            Some(LiteralValue::Int(n)) => Some(ArgValue::Int(n)),
-            // A string is read above, and a float is no value an argument list names.
-            Some(_) => None,
-            None => {
-                let ints = (self.ints)
-                    .get_or_init(|| heki_ir::FnIndex::new(self.f, &self.cx.ir().constants));
-                // A global operand is read as `globals` reads one, so a constant another module
-                // rebinds is no operand.
-                let global_int = |inst: &Inst| match globals(inst)? {
-                    LiteralValue::Int(n) => Some(n),
-                    _ => None,
-                };
-                let fixed = ints.fixed_int_with(var, &global_int);
-                Some(fixed.map_or(ArgValue::Dynamic, ArgValue::Int))
-            }
-        }
-    }
-
     /// The positional arguments of `call` with the parameter slot each one binds, counted from
     /// `offset` (a bound receiver): an argument unpacked with `*` binds the items of a display
     /// of known length one by one (`*(a, b)`, `*()`); past one of unknown length, no argument
@@ -9960,28 +9885,6 @@ impl<'a> Extractor<'a> {
                 site.module_member.clone_from(&member);
             }
         }
-        // A library call keeps its unbound record beside its Layer 2 site, which binds no
-        // parameter; a construction of a project class binds them on its own site.
-        let constructs = (self.sites[sites_before..].iter()).any(|s| s.constructs.is_some());
-        if !matches!(callee, Callee::Project(..)) && !constructs {
-            self.unbound_call(&callee, call);
-        } else if let Some(member) = call.member {
-            // A target naming the attribute on any receiver judges the call by the constants
-            // the call's own site binds, agreed by its callees; the sites of the workers and
-            // callables it runs follow it and bind their own arguments.
-            let own = (made.as_ref().map(|(site, _)| *site)).or_else(|| {
-                (sites_before..self.sites.len()).find(|&i| self.sites[i].constructs.is_some())
-            });
-            let arguments = (own.and_then(|i| self.sites[i].arguments.as_deref()))
-                .cloned()
-                .unwrap_or_default();
-            self.unbound.push(UnboundCall {
-                span: call.span,
-                arguments,
-                member: Some(member.to_owned()),
-                binds_project: true,
-            });
-        }
         if let Some((site, params)) = made
             && let Some(dst) = call.dst
         {
@@ -9995,28 +9898,6 @@ impl<'a> Extractor<'a> {
             });
         }
         self.callees.insert((bb, index), callee);
-    }
-
-    /// [`FileSummary::unbound_calls`]: `call` of `callee`, which heki binds to no project function
-    /// or class, when it passes a constant for a marked parameter or position and a call target
-    /// names every callee.
-    fn unbound_call(&mut self, callee: &Callee, call: &Call<'_>) {
-        if call.member.is_none() && !self.contracts.is_some_and(|c| c.any_callee_arguments()) {
-            return;
-        }
-        let arguments = match callee {
-            Callee::External(symbol) => self.library_marks(call, symbol),
-            _ => self.keyword_marks(call),
-        };
-        // A call of a named attribute is one whatever constants it passes.
-        if arguments.is_some() || call.member.is_some() {
-            self.unbound.push(UnboundCall {
-                span: call.span,
-                arguments: arguments.map(|a| *a).unwrap_or_default(),
-                member: call.member.map(str::to_owned),
-                binds_project: false,
-            });
-        }
     }
 
     /// [`CallSite::module_member`] of `site`, of a call of method `name` on `call`'s receiver.
@@ -10377,7 +10258,6 @@ impl<'a> Extractor<'a> {
                         imports_project_module: imports
                             && !environment::guarded_against_import_errors(self.shape, bb)
                             && self.imports_project_module(&call.passed()),
-                        arguments: self.library_marks(call, symbol),
                         ..ExternalAccess::new(AccessKind::Call, symbol.clone(), call.span)
                     });
                 }
@@ -10427,13 +10307,8 @@ impl<'a> Extractor<'a> {
                 // and a library API building an instance of its receiver's class
                 // (`Model.model_construct(...)`): the construction is still a call site, with no
                 // project callees.
-                let built = match &call.constructs {
-                    Some(class) => Some((class.clone(), self.keyword_marks(call))),
-                    None => self.built_receiver(symbol, call).map(|(class, fields)| {
-                        (class, fields.and_then(|f| self.field_marks(call, f)))
-                    }),
-                };
-                if let Some((class, arguments)) = built {
+                let built = (call.constructs.clone()).or_else(|| self.built_receiver(symbol, call));
+                if let Some(class) = built {
                     self.sites.push(CallSite {
                         caller: self.key.clone(),
                         target: CallTarget::Project(Vec::new()),
@@ -10469,7 +10344,6 @@ impl<'a> Extractor<'a> {
                         is_base: false,
                         is_read: false,
                         into_wrapper: false,
-                        arguments,
                         state_tests: None,
                         locks: crate::LockHeld::None,
                         held_locks: None,
@@ -10509,14 +10383,6 @@ impl<'a> Extractor<'a> {
                 let mut handovers = Vec::new();
                 // What each callee returns at the call, for `Self::project_alloc`.
                 let mut returns = Vec::with_capacity(keys.len());
-                // What each callee running here is passed for the marked parameters, for
-                // `agreed_marks`, on each way the mappings the call unpacks may be built when
-                // there are several.
-                let mut marks = Vec::new();
-                let keyword_ways = self
-                    .marked_params(call)
-                    .map(|_| self.keyword_ways(call))
-                    .filter(|ways| ways.len() > 1);
                 let mut handed_state: Vec<HandedState> = Vec::new();
                 // What the callees call of what the call hands them.
                 let mut run_handed: Vec<HandedRun<'_>> = Vec::new();
@@ -10748,21 +10614,6 @@ impl<'a> Extractor<'a> {
                     if self.ownership && !offloaded {
                         handovers.push((decl, callees.len(), handed_args));
                     }
-                    if !offloaded && let Some(marked) = self.marked_params(call) {
-                        match &keyword_ways {
-                            None => {
-                                marks.push(self.callee_marks(call, decl, offset, &passing, marked));
-                            }
-                            Some(ways) => {
-                                for way in ways {
-                                    let passing = self.bind(call, decl, offset, way.clone());
-                                    marks.push(
-                                        self.callee_marks(call, decl, offset, &passing, marked),
-                                    );
-                                }
-                            }
-                        }
-                    }
                     if !offloaded && self.opt_in.shared_state {
                         handed_state.extend(self.handed(
                             call.span,
@@ -10840,7 +10691,6 @@ impl<'a> Extractor<'a> {
                             .push((self.pos.0, self.pos.1, invalidates));
                     }
                 }
-                let arguments = agreed_marks(marks);
                 let site = self.site(bb, CallTarget::Project(callees), call.is_awaited, call.span);
                 let mut dispatch = self.dispatch(call, site.project_callees());
                 if let Some(recv) = call.recv.as_ref().filter(|r| r.may_params != 0)
@@ -10855,7 +10705,6 @@ impl<'a> Extractor<'a> {
                     dispatch.get_or_insert_with(Box::default).recv_params = recv.may_params;
                 }
                 self.sites.push(CallSite {
-                    arguments,
                     recv_is_self: call.recv_is_self,
                     // A builtin calling the callees per item uses what they return.
                     result_discarded: call.recv_is_self
@@ -11357,7 +11206,6 @@ impl<'a> Extractor<'a> {
             per_item: items.as_ref(),
             held: &held,
             span: call.span,
-            member: None,
         };
         let per_item = per_item.map(|p| {
             Box::new(PerItem {
@@ -11891,7 +11739,6 @@ impl<'a> Extractor<'a> {
             is_base: false,
             is_read: false,
             into_wrapper: false,
-            arguments: None,
             state_tests: if self.opt_in.locks {
                 self.state_tests().of_site(bb)
             } else {
@@ -13736,9 +13583,6 @@ struct Call<'c> {
     /// [`TypeCtx::called_keywords`]); one the call writes replaces it.
     held: &'c HeldKeywords,
     span: Span,
-    /// The attribute a call written as `obj.name(...)` calls, when a call target names it on
-    /// any receiver ([`UnboundCall::member`]).
-    member: Option<&'c str>,
 }
 
 impl<'c> Call<'c> {
@@ -14004,7 +13848,6 @@ fn role_site(
         is_base: false,
         is_read: false,
         into_wrapper: false,
-        arguments: None,
         state_tests: site.state_tests.clone(),
         locks: site.locks,
         held_locks: site.held_locks.clone(),

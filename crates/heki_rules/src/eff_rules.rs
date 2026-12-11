@@ -1496,7 +1496,14 @@ impl PassedScopes {
 /// entries naming places ([`scope_entries`]), each in the order of the list.
 pub(crate) fn split_scopes(scopes: &[ScopeEntry]) -> (Vec<&PassedTo>, Vec<FunctionEntry>) {
     let passed = scopes.iter().filter_map(ScopeEntry::passed_to).collect();
-    (passed, scopes.iter().filter_map(ScopeEntry::code).cloned().collect())
+    (
+        passed,
+        scopes
+            .iter()
+            .filter_map(ScopeEntry::code)
+            .cloned()
+            .collect(),
+    )
 }
 
 /// The matchers of the entries of a key covering the scopes nested in what it names (`scopes`,
@@ -2196,8 +2203,8 @@ fn parse_boundaries(cx: &CheckContext<'_>) -> Result<Vec<ParsedBoundary>, RuleCo
             return Err(RuleConfigError::LambdaTypesWithoutLambdas(b.name.clone()));
         }
         // A scope names code: a table reading the rows of a source names methods by data.
-        if let Some(table) = (places.iter())
-            .find(|e| matches!(e, FunctionEntry::Table(t) if t.source.is_some()))
+        if let Some(table) =
+            (places.iter()).find(|e| matches!(e, FunctionEntry::Table(t) if t.source.is_some()))
         {
             return Err(RuleConfigError::ScopeReadsSource {
                 boundary: b.name.clone(),
@@ -4462,30 +4469,6 @@ impl<'a> Reach<'a> {
                         None => a.name.clone(),
                     };
                     (chain(), a.span, a.kind, name)
-                });
-            }
-        } // A call heki binds to no project code calls each target naming every callee whose
-        // constants it passes.
-        let unbound = cx.unbound_calls(func).filter(|_| b.calls);
-        for (path, u) in unbound {
-            if self.outside_root(i, u.span) {
-                continue;
-            }
-            for t in b.forbid_calls.called_unbound(u) {
-                let site: SiteId = (func.fqn(), u.span);
-                let nodes = &self.nodes;
-                let chain = || {
-                    let mut chain = chain_to(nodes, i);
-                    chain.push(CallHop {
-                        caller: func.clone(),
-                        callee: b.forbid_calls.patterns[t].text.clone(),
-                        span: u.span,
-                        path: path.to_path_buf(),
-                    });
-                    chain
-                };
-                note(&mut self.calls, vec![t], site, || {
-                    (chain(), u.span, AccessKind::Call.describe())
                 });
             }
         }

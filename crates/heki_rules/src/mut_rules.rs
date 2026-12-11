@@ -1999,13 +1999,6 @@ pub(crate) fn parse_targets(
                 continue;
             }
         };
-        // A key is any text: only the name holding it may name a receiver.
-        if !matches!(any_receiver_member(named_part(t), context), Ok(None)) {
-            return Err(RuleConfigError::AnyReceiver {
-                target: t.clone(),
-                context,
-            });
-        }
         let names_class = |base: &str| {
             *names_a_class.entry(base.to_owned()).or_insert_with(|| {
                 DottedPattern::new(base, context).is_ok_and(|p| all.any_named_by(&p))
@@ -2266,13 +2259,8 @@ struct GuardedTargets {
 
 impl GuardedTargets {
     fn any(&self, key: &FuncKey) -> bool {
-        (self.matchers.matching(key).iter()).any(|&i| {
-            self.matchers.guards(i)
-                && self
-                    .only
-                    .as_ref()
-                    .is_none_or(|o| o.binary_search(&i).is_ok())
-        })
+        (self.matchers.matching(key).iter())
+            .any(|&i| (self.only.as_ref()).is_none_or(|o| o.binary_search(&i).is_ok()))
     }
 }
 
@@ -2299,10 +2287,6 @@ pub(crate) struct FunctionMatcher {
     /// `<external>.<name>`: the last name of the symbols outside the project the text names,
     /// whatever module or class holds them ([`Self::names_external`]).
     outside: Option<DottedPattern>,
-    /// The functions the text names are part of the operation a `call-owners` contract guards,
-    /// and may call its targets ([`GuardedTargets`]); not for a target naming every callee
-    /// (`*(module="pkg.*")`), which names calls, not functions.
-    guards: bool,
     /// A selector table's functions, in place of what the text names: `whole` is then
     /// [`TABLE_TEXT`], which names no definition.
     table: Option<TableMatch>,
@@ -2405,11 +2389,6 @@ impl<'a, 'c> Overrides<'a, 'c> {
 /// The holder standing for every module and class outside the project (`<external>._*`).
 pub(crate) const EXTERNAL: &str = "<external>";
 
-/// The holder standing for any receiver of a call written as an attribute call
-/// (`<any>.split("#")`): the call target names the calls of that attribute at their sites,
-/// whatever heki binds them to.
-pub(crate) const ANY_RECEIVER: &str = "<any>";
-
 /// Whether `name` is public API although it starts with an underscore: a dunder (`__len__`) or
 /// sunder (`_missing_`) name, or a member of the `collections.namedtuple` API (`_replace`). A
 /// glob under [`EXTERNAL`] leaves these out of the private members it names.
@@ -2442,38 +2421,19 @@ impl CallTargetText {
         }
     }
 
-    /// The matcher of the functions the target names, by its text without the argument list
-    /// ([`split_arguments`]): a pattern names what [`FunctionMatcher::new`] names, a selected
-    /// function itself only.
+    /// The matcher of the functions the target names: a pattern names what
+    /// [`FunctionMatcher::new`] names, a selected function itself only.
     pub(crate) fn matcher(
         &self,
         cx: &CheckContext<'_>,
         all_classes: &ContractClasses,
         context: &'static str,
     ) -> Result<FunctionMatcher, RuleConfigError> {
-        let (name, _) = split_arguments(&self.text, context)?;
         if self.selected {
-            FunctionMatcher::named(name, context)
+            FunctionMatcher::named(&self.text, context)
         } else {
-            FunctionMatcher::new(cx, all_classes, name, context)
+            FunctionMatcher::new(cx, all_classes, &self.text, context)
         }
-    }
-}
-
-impl CallTargetText {
-    /// The matcher of the functions the target defines, for the definitions a contract holds
-    /// and the roles they play. A target naming every callee by its arguments
-    /// (`*(module="pkg.*")`) names no definition, so it has none.
-    pub(crate) fn definition_matcher(
-        &self,
-        cx: &CheckContext<'_>,
-        all_classes: &ContractClasses,
-        context: &'static str,
-    ) -> Result<Option<FunctionMatcher>, RuleConfigError> {
-        if names_every_callee(&self.text) {
-            return Ok(None);
-        }
-        self.matcher(cx, all_classes, context).map(Some)
     }
 }
 
@@ -2572,7 +2532,6 @@ impl FunctionMatcher {
             method: Vec::new(),
             by_bases: Vec::new(),
             outside: None,
-            guards: true,
             table: None,
         };
         for (stem, nested) in stems {
@@ -2654,7 +2613,6 @@ impl FunctionMatcher {
             method: Vec::new(),
             by_bases: Vec::new(),
             outside: None,
-            guards: true,
             table: Some(table),
         })
     }
@@ -2679,7 +2637,6 @@ impl FunctionMatcher {
                 method: Vec::new(),
                 by_bases: Vec::new(),
                 outside: Some(DottedPattern::new(last, context)?),
-                guards: true,
                 table: None,
             });
         }
@@ -2699,24 +2656,8 @@ impl FunctionMatcher {
             method: Vec::new(),
             by_bases: Vec::new(),
             outside: None,
-            guards: true,
             table: None,
         })
-    }
-
-    /// The same matcher, naming calls only: no function it names is part of the guarded
-    /// operation ([`Self::guards`]).
-    pub(crate) fn naming_calls_only(self) -> Self {
-        Self {
-            guards: false,
-            ..self
-        }
-    }
-
-    /// Whether the functions the text names are part of the operation a `call-owners`
-    /// contract guards ([`GuardedTargets`]).
-    pub(crate) fn guards(&self) -> bool {
-        self.guards
     }
 
     pub(crate) fn whole(&self) -> &DottedPattern {
@@ -4652,7 +4593,10 @@ impl OwnerRule {
         decls: &ProjectDecls,
         function: &FuncKey,
         site: &'w TypedFieldWriteSite,
-    ) -> (Cow<'w, TypedFieldWriteSite>, Vec<(usize, &'s ContractTarget)>) {
+    ) -> (
+        Cow<'w, TypedFieldWriteSite>,
+        Vec<(usize, &'s ContractTarget)>,
+    ) {
         let Some(site) = attributed(decls, function, site) else {
             return (Cow::Borrowed(site), Vec::new());
         };
@@ -5153,13 +5097,15 @@ pub(crate) fn mut201(
                                 || keeps_accesses(cx.index, sites, k, &delegations)
                         };
                         if !lexical && !judges_write_in(keys_by_fqn, (owner, site), keeps)
-                            || rule.allowance.owns(cx, &judged, family, (obj_params, obj_params))
+                            || rule
+                                .allowance
+                                .owns(cx, &judged, family, (obj_params, obj_params))
                             || rule.allowance.allows_holding(
-                                    cx,
-                                    || held_locks.get_or_init(|| HeldLocks::new(cx)),
-                                    (key, writer_of(keys_by_fqn, key, site)),
-                                    site,
-                                )
+                                cx,
+                                || held_locks.get_or_init(|| HeldLocks::new(cx)),
+                                (key, writer_of(keys_by_fqn, key, site)),
+                                site,
+                            )
                         {
                             continue;
                         }
@@ -7713,8 +7659,8 @@ pub(crate) fn delegated_reports<'k>(
 mod call_owners;
 
 pub(crate) use call_owners::{
-    CallTargets, FunctionMatchers, Subclasses, any_receiver_member, call_verb, group_texts,
-    is_position, mut204, names_every_callee, parse_call_targets, site_callee, split_arguments,
+    CallTargets, FunctionMatchers, Subclasses, call_verb, group_texts, mut204, parse_call_targets,
+    site_callee,
 };
 
 /// A store binding `__setattr__` or `__delattr__` after a class body, and what it does to the

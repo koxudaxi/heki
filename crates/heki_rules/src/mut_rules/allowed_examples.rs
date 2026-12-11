@@ -8,7 +8,6 @@
 //! names the same ones as `heki check`. They carry no line: a line of another file moves with
 //! every edit above it, which leaves the facts the help names the same.
 
-use super::call_owners::split_arguments;
 use super::{Allowance, AllowanceKeys, Named, Overrides, items_target, patterns};
 use crate::allowance_uses::par;
 use crate::{CheckContext, DottedPattern, last_name};
@@ -351,9 +350,7 @@ impl ExampleOwners {
                 }
             })?,
             readers: OwnedNames::new(readers, "read-owners.targets", last_name)?,
-            callers: OwnedNames::new(callers, calls, |t| {
-                last_name(split_arguments(t, calls).map_or(t, |(name, _)| name))
-            })?,
+            callers: OwnedNames::new(callers, calls, last_name)?,
             exempt_writers: patterns(&exempt, "invalidation.exempt-writers").ok()?,
             exempt_overrides: (config.invalidation.iter())
                 .any(|r| r.include_overrides == Some(true)),
@@ -499,7 +496,6 @@ fn digest_of<'a>(
                 call,
                 &site.constructs,
                 &callees,
-                &site.arguments,
             )));
         }
     }

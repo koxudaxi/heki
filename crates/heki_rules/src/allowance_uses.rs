@@ -187,29 +187,17 @@ const KINDS: [Kind; 6] = [
     Kind {
         kind: "write-owners",
         rule: "MUT201",
-        keys: &[
-            "allowed-writers",
-            "allowed-protocols",
-            "exempt-decorators",
-        ],
+        keys: &["allowed-writers", "allowed-protocols", "exempt-decorators"],
     },
     Kind {
         kind: "read-owners",
         rule: "MUT203",
-        keys: &[
-            "allowed-readers",
-            "allowed-protocols",
-            "exempt-decorators",
-        ],
+        keys: &["allowed-readers", "allowed-protocols", "exempt-decorators"],
     },
     Kind {
         kind: "call-owners",
         rule: "MUT204",
-        keys: &[
-            "allowed-callers",
-            "allowed-protocols",
-            "exempt-decorators",
-        ],
+        keys: &["allowed-callers", "allowed-protocols", "exempt-decorators"],
     },
     Kind {
         kind: "import-boundaries",
@@ -394,9 +382,7 @@ pub(crate) struct OwnerMarks {
 
 impl OwnerMarks {
     pub(crate) fn is_on(&self) -> bool {
-        self.allowed.is_on()
-            || self.protocols.is_on()
-            || self.decorators.is_on()
+        self.allowed.is_on() || self.protocols.is_on() || self.decorators.is_on()
     }
 }
 

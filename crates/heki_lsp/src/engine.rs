@@ -834,9 +834,6 @@ struct EcosystemFacts {
     layer2: Vec<CallSite>,
     /// Its accesses outside the project that a contract names.
     accesses: Vec<heki_effect::ExternalAccess>,
-    /// Its calls heki binds to no project code that pass constants for a call target naming
-    /// every callee.
-    unbound: Vec<heki_effect::UnboundCall>,
 }
 
 impl Workspace {
@@ -1770,13 +1767,6 @@ impl Workspace {
                 .or_default()
                 .accesses
                 .extend(accesses);
-        }
-        for (func, calls) in file.into_iter().flat_map(|f| &f.unbound_calls) {
-            let calls = calls.iter().map(|u| heki_effect::UnboundCall {
-                span: unplaced,
-                ..u.clone()
-            });
-            out.entry(func.clone()).or_default().unbound.extend(calls);
         }
         out
     }

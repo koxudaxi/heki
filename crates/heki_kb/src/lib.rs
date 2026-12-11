@@ -28,8 +28,8 @@ pub mod sqlite;
 pub mod stubs;
 pub use environment_rows::{EnvironmentReads, EnvironmentRows, Seen};
 pub use stubs::{
-    OwnedStubTable, StubCall, StubKind, StubLayers, StubMember, StubRows, StubSignature,
-    StubSource, StubTable, TypeOrigin,
+    OwnedStubTable, StubCall, StubKind, StubLayers, StubMember, StubRows, StubSource, StubTable,
+    TypeOrigin,
 };
 
 /// Embedded Layer 1 files (`kb/soundness/*.toml`): `(path relative to the repository, contents)`.

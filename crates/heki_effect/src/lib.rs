@@ -2128,74 +2128,6 @@ pub struct ConstArg {
     pub positive: Option<bool>,
 }
 
-/// What a call passes for a parameter ([`CallSite::arguments`]): a constant, in the kinds a
-/// call target's argument list names, or a value heki cannot bound.
-#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
-pub enum ArgValue {
-    None,
-    Bool(bool),
-    Int(i64),
-    Str(String),
-    /// No constant heki establishes (`depth + 2`, a parameter, a call), or constants that
-    /// differ between the ways the call may run.
-    Dynamic,
-}
-
-impl ArgValue {
-    /// The value of a literal (`None` for a literal of another kind).
-    pub fn of_literal(literal: &heki_ir::ConstLiteral) -> Option<Self> {
-        use heki_ir::ConstLiteral;
-        match literal {
-            ConstLiteral::None => Some(Self::None),
-            ConstLiteral::Bool(b) => Some(Self::Bool(*b)),
-            ConstLiteral::Int(n) => Some(Self::Int(*n)),
-            ConstLiteral::Str(s) => Some(Self::Str(s.clone())),
-            _ => None,
-        }
-    }
-
-    /// The value `fact` describes: its literal (no float), or what its constant's class and
-    /// truthiness decide ([`Self::decided`]).
-    pub fn of_fact(fact: &heki_kb::ArgFact) -> Option<Self> {
-        use heki_kb::LiteralValue;
-        match &fact.literal {
-            Some(LiteralValue::Bool(b)) => Some(Self::Bool(*b)),
-            Some(LiteralValue::Int(n)) => Some(Self::Int(*n)),
-            Some(LiteralValue::Str(s)) => Some(Self::Str(s.clone())),
-            Some(LiteralValue::Float(_)) => None,
-            None => ConstArg::of_fact(fact).and_then(|c| Self::decided(&c)),
-        }
-    }
-
-    /// The value a constant's class and truthiness decide: `None`, `True`, `False`, `0`, `""`.
-    pub fn decided(c: &ConstArg) -> Option<Self> {
-        match (c.class, c.truthy) {
-            (ConstClass::None, _) => Some(Self::None),
-            (ConstClass::Bool, Some(b)) => Some(Self::Bool(b)),
-            (ConstClass::Int, Some(false)) => Some(Self::Int(0)),
-            (ConstClass::Str, Some(false)) => Some(Self::Str(String::new())),
-            _ => None,
-        }
-    }
-}
-
-/// [`CallSite::arguments`]: each parameter a call target's argument list names
-/// ([`Contracts::marked_params`]) that the call binds, with what it passes there; a parameter
-/// left to a default heki cannot decide, or bound to a constant of another kind (a float),
-/// has no entry.
-/// A parameter is keyed by its name, and also by its position (`"0"`, the receiver not
-/// counted) when the list names one: the position a constant is passed at, or that of the
-/// parameter a keyword binds where heki knows the callee's parameters.
-#[derive(Debug, Clone, Default, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
-pub struct ArgumentValues(pub Vec<(String, ArgValue)>);
-
-impl ArgumentValues {
-    /// What the call passes for the parameter or position `name`.
-    pub fn get(&self, name: &str) -> Option<&ArgValue> {
-        self.0.iter().find(|(n, _)| n == name).map(|(_, v)| v)
-    }
-}
-
 /// What a caller knows about the value of a callee parameter at one call, when the argument
 /// binds the parameter exactly: the receiver, a keyword, a position before any `*` unpacking,
 /// or the literal default of an omitted parameter.
@@ -3422,10 +3354,6 @@ pub struct CallSite {
     /// [`OptInFacts::task_scopes`]. Read through [`ProjectIndex::hand_ons`].
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub into_wrapper: bool,
-    /// What the call passes for the parameters a call target's argument list names
-    /// (computed only for those, [`Contracts::marked_params`]; boxed: few calls have any).
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub arguments: Option<Box<ArgumentValues>>,
     /// The tests of state on every path to the call (`EFF109`: a lock its callees take behind
     /// a test of state the holder changes is not reported; only computed while the rule runs,
     /// `None` when there is none).
@@ -3682,11 +3610,6 @@ impl CallSite {
         self.dispatch.as_ref()?.declared.as_ref()
     }
 
-    /// What the call passes for the parameter or position `name` ([`Self::arguments`]).
-    pub fn argument(&self, name: &str) -> Option<&ArgValue> {
-        self.arguments.as_ref()?.get(name)
-    }
-
     /// Parameters of the caller the receiver of a class method's or a static method's call may be
     /// ([`Dispatch::recv_params`]).
     pub fn recv_params(&self) -> u64 {
@@ -3823,12 +3746,6 @@ pub struct FileSummary {
     /// the reads of the environment).
     #[serde(default, skip_serializing_if = "FxHashMap::is_empty")]
     pub external_accesses: FxHashMap<FuncKey, Vec<ExternalAccess>>,
-    /// The calls each function of the file makes that heki binds to no project function or
-    /// class, in its own body and in the class bodies it runs, passing constants for the
-    /// parameters of a call target naming every callee (local, IR-free; empty unless such a
-    /// target is configured, [`Contracts::any_callee_arguments`]).
-    #[serde(default, skip_serializing_if = "FxHashMap::is_empty")]
-    pub unbound_calls: FxHashMap<FuncKey, Vec<UnboundCall>>,
     /// The facts of the file's functions that only opt-in readers ask for (IR-free; `None`
     /// while the file has none of them, so that a run without them keeps one word per file).
     /// Read through [`Self::blind_calls`], [`Self::unawaited_handoffs`], and
@@ -3913,28 +3830,6 @@ pub struct ClassOwner {
     /// keywords, type parameters, and body.
     pub span: Span,
     pub class: FuncKey,
-}
-
-/// A call heki binds to no project function or class: of a function or class outside the
-/// project, or of a value of unknown class (a parameter, an untyped value, a method of an
-/// object of unknown class). Only a keyword it writes, or an entry of a `**` mapping the
-/// function builds, binds a parameter of what it calls: a position or a default is no
-/// constant heki can tie to a name. An attribute call whose name a call target names on any
-/// receiver (`<any>.split("#")`) is one too when heki binds it to project code
-/// ([`Self::binds_project`]), with the constants its site binds.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct UnboundCall {
-    pub span: Span,
-    /// What it passes for the parameters and positions the argument lists of call targets name.
-    pub arguments: ArgumentValues,
-    /// The attribute the call is written as a call of (`split` of `text.split("#")`), when a
-    /// call target names it on any receiver ([`Contracts::any_receiver_call`]).
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub member: Option<String>,
-    /// heki binds the call to project code: only a target naming [`Self::member`] on any
-    /// receiver judges it here, the others its call site.
-    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
-    pub binds_project: bool,
 }
 
 /// What the calls of one module pass to one parameter of a callable, besides lambdas
@@ -4076,13 +3971,12 @@ impl FileSummary {
             flows,
             cache_flows,
             external_accesses,
-            unbound_calls,
             opt_in_tables,
         } = self;
         (
             (path, module_name, local_functions, call_sites),
             (reference_sites, decls, decl_reads, flows),
-            (cache_flows, external_accesses, unbound_calls, opt_in_tables),
+            (cache_flows, external_accesses, opt_in_tables),
         )
     }
 
@@ -4104,7 +3998,6 @@ impl FileSummary {
             flows,
             cache_flows,
             external_accesses,
-            unbound_calls,
             opt_in_tables,
         } = self;
         let mut relocating = positions::Relocating::new(path);
@@ -4116,7 +4009,6 @@ impl FileSummary {
         relocating.entries(&old.flows, flows)?;
         relocating.entries(&old.cache_flows, cache_flows)?;
         relocating.entries(&old.external_accesses, external_accesses)?;
-        relocating.entries(&old.unbound_calls, unbound_calls)?;
         relocating.part(&old.opt_in_tables, opt_in_tables)?;
         relocating.finish()
     }
