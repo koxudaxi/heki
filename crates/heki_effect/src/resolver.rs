@@ -7631,12 +7631,15 @@ impl ProjectDecls {
 
     /// Whether an `isinstance` test of `classes` is decided by the MRO of the object's class
     /// alone ([`crate::InstanceTest::nominal`]): each is a project class whose MRO holds only
-    /// project classes and `object`, none naming a metaclass.
+    /// project classes naming no metaclass and builtin classes (`Exception`, `dict`), whose
+    /// metaclass is `type`.
     pub(crate) fn nominal_classes(&self, classes: &[String]) -> bool {
         classes.iter().all(|class| {
-            self.mro(class).iter().all(|c| {
-                c == "builtins.object" || self.class(c).is_some_and(|d| d.metaclass.is_none())
-            })
+            self.is_project_class(class)
+                && self.mro(class).iter().all(|c| {
+                    c.starts_with("builtins.")
+                        || self.class(c).is_some_and(|d| d.metaclass.is_none())
+                })
         })
     }
 

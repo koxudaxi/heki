@@ -3962,6 +3962,151 @@ fn an_argument_of_the_tested_class_decides_isinstance_tests() {
     );
 }
 
+/// Project classes another module defines, tested by `isinstance` in front of a blocking call.
+/// `Abstract` (an ABC may register any class), `Sized` (a runtime protocol), and `Measured` (its
+/// metaclass may define `__instancecheck__`) leave the test open.
+const TESTED_KINDS: &str = r#"import abc
+from typing import Protocol, runtime_checkable
+
+
+class Job:
+    pass
+
+
+class Retry(Job):
+    pass
+
+
+class Failed(Exception):
+    pass
+
+
+class Count(int):
+    pass
+
+
+class Abstract(abc.ABC):
+    pass
+
+
+@runtime_checkable
+class Sized(Protocol):
+    def __len__(self) -> int: ...
+
+
+class Meta(type):
+    pass
+
+
+class Measured(metaclass=Meta):
+    pass
+"#;
+
+/// A constant is an instance of exactly its builtin class, so it fails a test of project
+/// classes whose MRO holds only project classes naming no metaclass and builtin classes: a
+/// literal, `None`, a literal default, a display, and a constant a parameter is rebound to.
+/// Reported: an instance of the tested class, a test of an ABC, a runtime protocol (a string
+/// has `__len__`) or a class with a metaclass, and a tuple naming a builtin type beside a project
+/// class, which stays open.
+const CONSTANT_TESTS: &str = r#"import time
+
+from pkg.kinds import Abstract, Count, Failed, Job, Measured, Retry, Sized
+
+
+def on_job(x):
+    if isinstance(x, Job):
+        time.sleep(1)
+
+
+def on_retry(x):
+    if isinstance(x, Retry):
+        time.sleep(1)
+
+
+def on_failure(error):
+    if isinstance(error, Failed):
+        time.sleep(1)
+
+
+def on_count(x):
+    if isinstance(x, Count):
+        time.sleep(1)
+
+
+def on_either(x):
+    if isinstance(x, (Job, Failed)):
+        time.sleep(1)
+
+
+def on_mixed(x):
+    if isinstance(x, (Job, str)):
+        time.sleep(1)
+
+
+def on_abstract(x):
+    if isinstance(x, Abstract):
+        time.sleep(1)
+
+
+def on_sized(x):
+    if isinstance(x, Sized):
+        time.sleep(1)
+
+
+def on_measured(x):
+    if isinstance(x, Measured):
+        time.sleep(1)
+
+
+def by_default(x=None):
+    if isinstance(x, Job):
+        time.sleep(1)
+
+
+def unless_job(x):
+    if not isinstance(x, Job):
+        return
+    time.sleep(1)
+
+
+def rebound(x=None):
+    if x is None:
+        x = "default"
+    if isinstance(x, Job):
+        time.sleep(1)
+
+
+async def run():
+    on_job(3)
+    on_retry(None)
+    on_failure(None)
+    on_count(3)
+    on_either("job")
+    by_default()
+    unless_job([1])
+    rebound()
+    on_job(Job())  # EFF101 [heuristic]
+    rebound(Job())  # EFF101 [heuristic]
+    on_mixed(3)  # EFF101 [heuristic]
+    on_abstract(3)  # EFF101 [heuristic]
+    on_sized("job")  # EFF101 [heuristic]
+    on_measured(3)  # EFF101 [heuristic]
+"#;
+
+#[test]
+fn constants_decide_isinstance_tests_of_project_classes() {
+    check_marks(
+        "guards_constant_instances",
+        &[
+            ("pkg/__init__.py", ""),
+            ("pkg/kinds.py", TESTED_KINDS),
+            ("pkg/waits.py", CONSTANT_TESTS),
+        ],
+        &[],
+        &["EFF101"],
+    );
+}
+
 /// The items of a parameter of an iterable class are not instances of that class: a per-item
 /// call (`map`) hands the callee strings of a `Batch`, so its `isinstance(value, Batch)` test
 /// does not hold for them and its blocking call stays reported. The parameter passed as itself

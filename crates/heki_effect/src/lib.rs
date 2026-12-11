@@ -2016,10 +2016,10 @@ impl GuardTest {
 pub struct InstanceTest {
     /// The fully qualified classes, sorted.
     pub classes: Vec<String>,
-    /// Every class is a project class whose MRO holds only project classes and `object` and
-    /// names no metaclass: an object is an instance of one exactly when one is on its class's
+    /// Every class is a project class whose MRO holds only project classes naming no metaclass
+    /// and builtin classes: an object is an instance of one exactly when one is on its class's
     /// MRO (no ABC registration, protocol, or `__instancecheck__` answers otherwise), so an
-    /// instance of exactly a class without them on its MRO fails the test.
+    /// instance of exactly a class without them on its MRO fails the test, a constant too.
     pub nominal: bool,
 }
 

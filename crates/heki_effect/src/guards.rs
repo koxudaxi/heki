@@ -483,7 +483,7 @@ impl ConstClass {
         match test {
             GuardTest::Truthy => matches!(self, Self::StringIo | Self::BytesIo).then_some(true),
             GuardTest::IsNone => Some(self == Self::None),
-            GuardTest::IsInstance(t) => self.is_instance(&t.classes),
+            GuardTest::IsInstance(t) => self.is_instance(t),
             // `None` equals no literal: a value of another class needs its constant.
             GuardTest::Equals(_) => (self == Self::None).then_some(false),
             GuardTest::HasAttr(_) | GuardTest::Value(_) => self.has_attr(test.attr()?),
@@ -520,24 +520,21 @@ impl ConstClass {
         }
     }
 
-    /// `isinstance(value, classes)`: true when a class is in the value's MRO, false when every
-    /// class is a builtin type or one of [`DECIDED_CLASSES`] outside it; otherwise unknown.
-    fn is_instance(self, classes: &[String]) -> Option<bool> {
+    /// `isinstance(value, classes)`: true when a class is in the value's MRO. False when every
+    /// class is a builtin type or one of [`DECIDED_CLASSES`] outside it, or when the MRO alone
+    /// decides the test ([`crate::InstanceTest::nominal`]): the value is an instance of exactly
+    /// this class, and no project class is on its MRO. Otherwise unknown.
+    fn is_instance(self, test: &crate::InstanceTest) -> Option<bool> {
         let mro = self.mro();
-        if mro.is_empty() {
-            return None;
-        }
-        if classes.iter().any(|c| mro.contains(&c.as_str())) {
+        if test.classes.iter().any(|c| mro.contains(&c.as_str())) {
             return Some(true);
         }
-        classes
-            .iter()
-            .all(|c| {
-                DECIDED_CLASSES.contains(&c.as_str())
-                    || c.strip_prefix("builtins.")
-                        .is_some_and(|b| BuiltinKind::from_name(b).is_some())
-            })
-            .then_some(false)
+        let decided = |c: &String| {
+            DECIDED_CLASSES.contains(&c.as_str())
+                || c.strip_prefix("builtins.")
+                    .is_some_and(|b| BuiltinKind::from_name(b).is_some())
+        };
+        (test.nominal || (!mro.is_empty() && test.classes.iter().all(decided))).then_some(false)
     }
 
     /// `hasattr(value, name)` for a [`FILE_PROTOCOL`] name. A buffer can gain attributes of its
