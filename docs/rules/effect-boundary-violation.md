@@ -24,15 +24,13 @@ count for a read.
   and every dotted prefix of them down to its module, so `render` also selects a module named
   `render`. A pattern naming a module covers its body too (`<module>`, what runs when the module
   is imported). `pkg.gen.<module>` names the body alone, and `<module>` every module's body. A
-  function table selects code by its keys and leaves out what its `exclude` names
+  pattern naming a class covers its body too: the code of a `class` statement the module body
+  runs (its bases, keywords, and body, not its decorators) is the class's, not the module
+  body's, and a report names the class. A class a function makes is the code of that function.
+  A function table selects code by its keys and leaves out what its `exclude` names
   (`{ modules = ["pkg.*"], exclude = ["pkg.settings"] }`), and `exclude` beside `scopes` takes
-  what it names out of every entry (`exclude = ["pkg.settings"]`). The
-  body is searched as a function
-  is, and the bodies of its classes, which run with it, count for what they take from outside
-  the project (`reads-environment`, `writes-environment`, and the external `forbid-calls` and
-  `forbid-reads`). Their
-  other effects (calls of project functions, blocking calls, writes and reads of target
-  attributes) do not count.
+  what it names out of every entry (`exclude = ["pkg.settings"]`), a class with its body. The
+  bodies are searched as a function is.
 - `forbid` lists the forbidden effects, and `forbid-writes`, `forbid-reads`, and `forbid-calls`
   the forbidden writes, reads, and calls:
   - `blocking-net`, `blocking-db`, `blocking-fs`, `blocking-subprocess`, `blocking-sync`,
@@ -248,8 +246,9 @@ or through the calls shown.
 
 Its premises:
 
-- **In scope**: the function matches the boundary's `scopes`, or a scope names the module body
-  as `<module>`, and the boundary's `exclude` does not name it. Established.
+- **In scope**: the function, or the class whose body holds the code, matches the boundary's
+  `scopes`, or a scope names the module body as `<module>`, and the boundary's `exclude` does
+  not name it. Established.
 - **Resolves**: each call on the chain is to the function shown, through the calls heki resolves.
   Open through a method call: one candidate implementation that leads on is enough.
 - **Reaches**: each function on the chain reaches the next call. Open: one path is enough, and the
