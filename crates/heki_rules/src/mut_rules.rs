@@ -7646,7 +7646,7 @@ fn self_reads_through<'s, 'k>(
         );
         Visit::<()>::Expand
     };
-    let budget = Budget::unmetered("self reads on a receiver");
+    let budget = Budget::unmetered("MUT107 hash reads");
     reach(&budget, [method], next, visit).open_means(None);
     reads
 }
