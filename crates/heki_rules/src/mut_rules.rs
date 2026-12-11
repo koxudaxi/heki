@@ -6668,6 +6668,16 @@ impl InstanceClasses {
         Self { mro, below }
     }
 
+    /// The classes along the MRO of `class` alone: what an instance of exactly that class runs.
+    fn along(decls: &ProjectDecls, class: &str) -> Self {
+        Self {
+            mro: std::iter::once(class.to_owned())
+                .chain(decls.ancestors_of(class))
+                .collect(),
+            below: BTreeSet::new(),
+        }
+    }
+
     /// The classes whose body binds a name `wanted` admits, in the same order: a walk whose calls
     /// and property name only such names finds the same definitions among them
     /// ([`Binders::found_along`]), so receivers whose other classes differ share one walk. A class
@@ -6680,11 +6690,8 @@ impl InstanceClasses {
             .map(|(name, _)| name)
             .collect();
         let binds = |class: &&String| {
-            decls.class_decl(class).is_some_and(|d| {
-                let simple = class.rsplit_once('.').map_or(class.as_str(), |(_, s)| s);
-                (d.body_attrs.iter()).any(|name| {
-                    wanted(&mangling::mangle(simple, name)) || installed.contains(&**name)
-                })
+            (decls.class_decl(class)).is_some_and(|d| {
+                (d.body_attrs.iter()).any(|name| wanted(name) || installed.contains(&**name))
             })
         };
         Self {
@@ -6699,9 +6706,9 @@ impl InstanceClasses {
 /// the receiver's MRO finds ([`Binders::found_along`]), or one of a class below it. A class gives
 /// the function it defines or installs under a name (`read = Source.read`, [`Binders`]). A
 /// definition of a class outside them (a sibling of the receiver) never runs there, and the
-/// summary of `prop` joins its reads too. One walk serves every instance. None when `prop` is
-/// along the receiver's MRO and the MRO finds another binding of its name first, which the
-/// subclasses find first too.
+/// summary of `prop` joins its reads too. One walk serves every instance. Nothing when `prop` is
+/// along the receiver's MRO and a class before it binds its name to a value, which the subclasses
+/// find first too.
 fn reads_in<'s, 'k>(
     index: &'s ProjectIndex,
     decls: &ProjectDecls,
@@ -6767,7 +6774,7 @@ impl Binders {
     /// The definitions among `callees` that an instance whose MRO is `mro` runs: those of the
     /// first class along it that binds one, which binds more than one when its body binds the
     /// name differently on different paths (a `def` on one, `read = Source.read` on another).
-    /// None when a class body before it binds the name otherwise (a mixin's `is_searchable =
+    /// None when a class body before it binds the name to a value (a mixin's `is_searchable =
     /// True` replaces a later base's property), which reading the name on the instance finds
     /// first.
     fn found_along<'k>(
@@ -6783,7 +6790,7 @@ impl Binders {
             return Vec::new();
         };
         let replaced = |name: &str| {
-            (mro[..first].iter()).any(|c| decls.class_decl(c).is_some_and(|d| d.body_binds(name)))
+            (mro[..first].iter()).any(|c| decls.class_decl(c).is_some_and(|d| d.binds_value(name)))
         };
         (bound.into_iter())
             .filter(|((at, name), _)| *at == first && !replaced(name))

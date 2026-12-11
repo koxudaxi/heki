@@ -8914,6 +8914,63 @@ fn kept_value_changes(
     .collect()
 }
 
+/// `MUT111` selected with `MUT101`, whose stale writes the readers read after.
+const MUT111_CONFIG: &str =
+    "[project]\nname = \"t\"\n\n[tool.heki.lint]\nselect = [\"MUT101\", \"MUT111\"]\n";
+
+/// A thousand subclasses of one class, each with a method reading its `@cached_property`, which
+/// reads an attribute through a chain of as many `self` helpers: no subclass binds a name a
+/// `self` call names, so the getter's reads on the subclasses are walked once, not once per
+/// subclass.
+#[test]
+fn a_cached_property_read_in_many_subclasses_is_walked_once() {
+    let diags = check_linear(1_000, |n| {
+        let mut lines = vec![
+            "from functools import cached_property".to_owned(),
+            String::new(),
+            String::new(),
+            "class Base:".to_owned(),
+            "    def __init__(self):".to_owned(),
+            "        self.data = []".to_owned(),
+            String::new(),
+            "    @cached_property".to_owned(),
+            "    def prop(self):".to_owned(),
+            "        return self._h0()".to_owned(),
+            String::new(),
+            "    def write(self, data):".to_owned(),
+            "        self.data = data".to_owned(),
+        ];
+        for i in 0..n {
+            lines.push(String::new());
+            lines.push(format!("    def _h{i}(self):"));
+            lines.push(format!("        return self._h{}()", i + 1));
+        }
+        lines.extend([
+            String::new(),
+            format!("    def _h{n}(self):"),
+            "        return len(self.data)".to_owned(),
+        ]);
+        for j in 0..n {
+            lines.extend([
+                String::new(),
+                String::new(),
+                format!("class Sub{j}(Base):"),
+                format!("    def read{j}(self):"),
+                "        return self.prop".to_owned(),
+            ]);
+        }
+        module_project(
+            &format!("bounds_mut111_readers_{n}"),
+            MUT111_CONFIG,
+            &(lines.join("\n") + "\n"),
+        )
+    });
+    let rules: Vec<&str> = (diags.iter())
+        .map(|d| d["rule_code"].as_str().unwrap())
+        .collect();
+    assert_eq!(rules, ["MUT101", "MUT111"], "{diags:#?}");
+}
+
 /// A `@cached_property` reading an attribute through a chain of thousands of `self` helpers,
 /// each reading it on every path and calling the next: each helper's reads on every path come
 /// from its own callee's summary once, not again along the chain.

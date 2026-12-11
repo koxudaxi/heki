@@ -54,8 +54,9 @@ pub(crate) struct MethodsRun {
     /// and `Base.clear` of `Child(Mixin, dict, Base)`).
     behind_library: FxHashSet<FuncKey>,
     /// By name, how many of its definitions come before the first project class whose body
-    /// binds the name otherwise (`is_searchable = True` in a mixin): reading the name on an
-    /// instance finds that binding, so it runs none of the definitions after it.
+    /// binds the name to a value ([`heki_effect::ClassDecl::binds_value`], `is_searchable = True`
+    /// in a mixin): reading the name on an instance finds that value, so it runs none of the
+    /// definitions after it.
     replaced_after: FxHashMap<String, usize>,
 }
 
@@ -77,19 +78,7 @@ impl MethodsRun {
             }
             let decl = decls.class_decl(&c);
             let chains = decl.map(|d| &d.may_chain_to_next);
-            let methods = decls.methods_of(&c);
-            // The names the class body binds otherwise than by a `def`, as an instance reads them.
-            let plain: Vec<String> = {
-                let defined: FxHashSet<&str> =
-                    methods.iter().map(|key| own_name(&key.qualname)).collect();
-                let simple = own_name(&c);
-                let bound = decl.into_iter().flat_map(|d| &d.body_attrs);
-                bound
-                    .filter(|name| !defined.contains(&***name))
-                    .map(|name| mangling::mangle(simple, name).into_owned())
-                    .collect()
-            };
-            for key in methods {
+            for key in decls.methods_of(&c) {
                 if chains.is_some_and(|names| names.contains(own_name(&key.qualname))) {
                     chains_to_next.insert(key.clone());
                 }
@@ -99,9 +88,10 @@ impl MethodsRun {
                 }
                 defs.entry(name).or_default().push(key);
             }
-            for name in plain {
-                let before = defs.get(&name).map_or(0, Vec::len);
-                replaced_after.entry(name).or_insert(before);
+            let bound = decl.into_iter().flat_map(|d| &d.body_attrs);
+            for name in bound.filter(|name| decl.is_some_and(|d| d.binds_value(name))) {
+                let before = defs.get(&**name).map_or(0, Vec::len);
+                replaced_after.entry(name.to_string()).or_insert(before);
             }
         }
         Self {
@@ -113,7 +103,7 @@ impl MethodsRun {
     }
 
     /// The definitions of `name` an instance may run, in MRO order: those before a class body
-    /// that binds the name otherwise.
+    /// that binds the name to a value.
     fn reachable(&self, name: &str) -> &[FuncKey] {
         let defs = self.defs.get(name).map_or(&[][..], Vec::as_slice);
         let end = self.replaced_after.get(name).map_or(defs.len(), |&n| n);
@@ -121,7 +111,7 @@ impl MethodsRun {
     }
 
     /// The method an instance runs for `name`: the first definition along the MRO, unless a class
-    /// body before it binds the name otherwise.
+    /// body before it binds the name to a value.
     fn first(&self, name: &str) -> Option<&FuncKey> {
         self.reachable(name).first()
     }
@@ -140,7 +130,7 @@ impl MethodsRun {
     /// ([`heki_effect::ClassDecl::may_chain_to_next`]) unless a library class defining the name
     /// comes between ([`Self::behind_library`]), or by naming it on `self`. `None` when an
     /// instance does not run it: a definition before it replaces it without calling the next
-    /// one, a class body before it binds the name otherwise ([`Self::reachable`]), or it is no
+    /// one, a class body before it binds the name to a value ([`Self::reachable`]), or it is no
     /// definition along the MRO.
     pub(crate) fn runs_after(&self, index: &ProjectIndex, method: &FuncKey) -> Option<&[FuncKey]> {
         let defs = self.reachable(&mangling::member_name(&method.qualname));
@@ -205,10 +195,10 @@ pub(super) fn classes_running(
         .collect()
 }
 
-/// The `self` attributes each cached property getter reads on the instances of a reader's class
-/// and its project subclasses ([`super::reads_in`]). Only the classes binding a name some `self`
-/// call or property read names decide what a walk finds, so one walk serves every reader class
-/// whose such classes agree (the leaf subclasses of one base, each defining other methods).
+/// The `self` attributes each cached property getter reads on the instances of exactly one class
+/// that runs a reader ([`super::reads_in`] along the class's MRO). Only the classes binding a name
+/// some `self` call or property read names decide what a walk finds, so one walk serves every
+/// class whose such classes agree (the leaf subclasses of one base, each defining other methods).
 struct ReadsOn<'r, 's> {
     sites: &'r std::cell::OnceCell<SitesByCaller<'s>>,
     /// The names of the project definitions `self` calls and property reads may run.
@@ -246,7 +236,7 @@ impl<'r, 's> ReadsOn<'r, 's> {
                         .collect()
                 });
                 let getter_name = mangling::member_name(&getter.qualname);
-                let classes = super::InstanceClasses::of(cx.decls, class)
+                let classes = super::InstanceClasses::along(cx.decls, class)
                     .binding(cx.decls, |name| {
                         called.contains(name) || name == getter_name
                     });
@@ -366,10 +356,9 @@ impl<'a> CachedReads<'a> {
 
     /// The stale writes reaching `read`, each with the class of the read object it reaches on:
     /// an instance of the class runs the getter and the write ([`MethodsRun::runs_stale`]), and
-    /// the getter reads the written attribute on the instances the reader may hold, the read's
-    /// class and its project subclasses ([`super::reads_on_instances`]), as `MUT101` takes it
-    /// on those running the writer. A getter reached only through a subclass the reader never
-    /// holds reads nothing for it.
+    /// the getter reads the written attribute on an instance of that class, each `self` call
+    /// running the definition its MRO finds ([`ReadsOn`]). A definition of a class outside that
+    /// MRO (a sibling subclass, or a subclass replacing the reader) reads nothing for it.
     fn reaching<'r, 'w, 's>(
         &'r self,
         cx: &CheckContext<'s>,
@@ -386,7 +375,7 @@ impl<'a> CachedReads<'a> {
             if running.is_empty() {
                 continue;
             }
-            let reads = reads_on.of(cx, getter, &read.site.class_qualname);
+            let reads = reads_on.of(cx, getter, class);
             let read_on_reader = running.into_iter().filter(|w| reads.contains(w.attr));
             out.extend(read_on_reader.map(|w| (class.as_str(), w)));
         }

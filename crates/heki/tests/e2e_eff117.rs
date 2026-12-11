@@ -1743,6 +1743,67 @@ fn a_base_method_a_subclass_replaces_meets_no_write_of_that_subclass() {
     );
 }
 
+/// A lease whose heartbeat thread runs the subclass's `command`, writing `held` holding its
+/// lock, and whose `release` the mixin `Pinned` replaces with `None` in one subclass.
+const PINNED: &str = r#"import threading
+
+
+class Lease:
+    def __init__(self) -> None:
+        self.held = False
+
+    def start(self) -> None:
+        def renew() -> None:
+            self.command()
+
+        threading.Thread(target=renew, daemon=True).start()
+
+    def command(self) -> int:
+        return 0
+
+    def release(self) -> None:
+        self.held = False
+
+
+class Pinned:
+    release = None
+
+
+class Subclass(Pinned, Lease):
+    def __init__(self) -> None:
+        super().__init__()
+        self._lock = threading.Lock()
+
+    def command(self) -> int:
+        with self._lock:
+            self.held = True
+        return 0
+"#;
+
+/// A class attribute earlier along the MRO replaces the base's `release`, which then runs on no
+/// instance of the subclass. Without the mixin it does.
+#[test]
+fn a_base_method_a_class_attribute_replaces_meets_no_write_of_that_subclass() {
+    let p = Project::new("eff117_value_replaced_methods");
+    p.write("pkg/__init__.py", "")
+        .write("pkg/pinned.py", PINNED)
+        .write(
+            "pkg/locked.py",
+            &PINNED.replace("class Subclass(Pinned, Lease)", "class Subclass(Lease)"),
+        );
+    let diags = diagnostics(&p, SELECT);
+    assert_eq!(
+        found(&diags),
+        vec![d(
+            "pkg/locked.py",
+            18,
+            "Lease.release",
+            "self.held->self._lock"
+        )],
+        "{diags:#?}"
+    );
+}
+
 /// A base class whose methods write a timer, a subclass calling them holding its lock and
 /// arming the timer again holding it on a timer thread, and a sibling subclass that has neither.
 const TIMERS: &str = r#"import asyncio

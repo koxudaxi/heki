@@ -720,6 +720,13 @@ impl ClassDecl {
             .is_ok()
     }
 
+    /// Whether the class body binds `name` only to values that run no code when an instance reads
+    /// them (a constant, a display, a field specifier: not in `ClassDecl::code_attrs`), such as a
+    /// mixin's `is_searchable = True`: no definition of a class later along the MRO runs for it.
+    pub fn binds_value(&self, name: &str) -> bool {
+        self.body_binds(name) && !self.code_attrs.contains(name)
+    }
+
     /// What the class's methods store in `attr` (`ClassDecl::attr_stores`).
     pub fn stored(&self, attr: &str) -> Option<&AttrStore> {
         let i = self

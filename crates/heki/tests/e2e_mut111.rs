@@ -1235,3 +1235,91 @@ fn a_reader_is_reported_only_for_the_classes_running_it() {
     );
     assert_eq!(rows(&p), with_reader);
 }
+
+/// A mixin overriding the method a cached property calls and running the base's through
+/// `super()`: a `def` before the base definition is no value replacing it, so the property still
+/// reads `items` on a `View`.
+const SUPER_MIXIN_VIEWS: &str = r#"from functools import cached_property
+
+
+class BaseView:
+    def __init__(self, items):
+        self.items = items
+
+    @cached_property
+    def queryset(self):
+        return self.get_queryset()
+
+    def get_queryset(self):
+        return list(self.items)
+
+
+class FilterMixin:
+    def get_queryset(self):
+        return [i for i in super().get_queryset() if i]
+
+
+class View(FilterMixin, BaseView):
+    def set_items(self, items):
+        self.items = items
+"#;
+
+/// A reader that the only subclass reaching the written attribute replaces without `super()`:
+/// it runs only on an `EditView`, whose `model` is `None`.
+const REPLACED_READER_VIEWS: &str = r#"from functools import cached_property
+
+
+class PermissionChecked:
+    @cached_property
+    def permission_policy(self):
+        return getattr(self, "model", None) and str(self.model)
+
+
+class EditView(PermissionChecked):
+    model = None
+
+    def __init__(self, **kwargs):
+        self.kwargs = kwargs
+
+    def get_object(self):
+        self.kwargs["pk"] = 1
+        return self.kwargs
+
+    def get_available_actions(self):
+        return ["publish"] if self.permission_policy else []
+
+
+class EditTask(EditView):
+    @cached_property
+    def model(self):
+        return type(self.get_object())
+
+    def get_available_actions(self):
+        return []
+"#;
+
+/// The getter's reads on a reader's class follow the definitions that class's MRO finds: a
+/// mixin's `def` calling `super()` keeps the base definition's reads (`MUT101` at
+/// `View.set_items`), and a reader that `EditTask` replaces is checked against `EditView` alone,
+/// where `permission_policy` never reads `self.kwargs`.
+#[test]
+fn a_getter_reads_what_each_class_running_the_reader_finds() {
+    let p = Project::new("mut111_reads_per_class");
+    p.write("pkg/__init__.py", "")
+        .write("pkg/filtered.py", SUPER_MIXIN_VIEWS)
+        .write("pkg/replaced.py", REPLACED_READER_VIEWS);
+    let (code, stdout, stderr) =
+        p.check(&["--select", "MUT101,MUT111", "--output-format", "concise"]);
+    assert_eq!(code, 1, "{stdout}{stderr}");
+    let reports: Vec<&str> = stdout.lines().filter(|l| l.contains(": MUT1")).collect();
+    assert_eq!(
+        reports,
+        [
+            "pkg/filtered.py:23:9: MUT101 [warning, heuristic] `View.set_items` rebinds `self.items`, read by `@cached_property` `queryset`, without invalidating it",
+            "pkg/replaced.py:7:16: MUT111 [warning, heuristic] `PermissionChecked.permission_policy` reads `model`, which `EditView.get_object` can leave stale",
+            "pkg/replaced.py:17:9: MUT101 [warning, heuristic] `EditView.get_object` mutates `self.kwargs`, read by `@cached_property` `model`, without invalidating it",
+            "pkg/replaced.py:17:9: MUT101 [warning, heuristic] `EditView.get_object` mutates `self.kwargs`, read by `@cached_property` `permission_policy`, without invalidating it",
+        ],
+        "{stdout}"
+    );
+}

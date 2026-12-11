@@ -570,6 +570,51 @@ fn cached_properties_and_hashes_read_through_properties() {
     );
 }
 
+/// A hash reading the property `key`, which the mixin `SharedKey` replaces with a constant
+/// earlier along the MRO of `Singleton`: its instances read `"shared"`, not `self.name`.
+const SHARED_KEYS: &str = r#"class Keyed:
+    def __init__(self, name):
+        self.name = name
+
+    @property
+    def key(self):
+        return self.name.lower()
+
+    def __eq__(self, other):
+        return isinstance(other, Keyed) and self.key == other.key
+
+    def __hash__(self):
+        return hash(self.key)
+
+
+class SharedKey:
+    key = "shared"
+
+
+class Singleton(SharedKey, Keyed):
+    def rename(self, name):
+        self.name = name
+
+
+class Named(Keyed):
+    def rename(self, name):
+        self.name = name
+"#;
+
+#[test]
+fn a_hash_reads_nothing_through_a_property_a_class_attribute_replaces() {
+    let p = Project::new("property_reads_shared_keys");
+    p.write("pkg/__init__.py", "")
+        .write("pkg/keys.py", SHARED_KEYS);
+    let diags = diagnostics(&p, &["--extend-select", "MUT107"]);
+    let s = "pkg/keys.py";
+    assert_eq!(
+        found(&diags),
+        vec![d(s, 27, "MUT107", "Named.rename", "Keyed.name->__hash__")],
+        "{diags:#?}"
+    );
+}
+
 const CONTRACTS: &str = r#"[project]
 name = "t"
 
