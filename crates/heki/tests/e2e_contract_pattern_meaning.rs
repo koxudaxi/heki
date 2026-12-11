@@ -481,6 +481,29 @@ fn every_function_but_the_module_body_is_a_scope_table() {
     assert_eq!(code, 1, "{stderr}");
 }
 
+/// The `exclude` entries of a table are entries of its list: a removed form there, in a table
+/// nested in `exclude` too, and in a class table, joins the same error, at the table's line.
+#[test]
+fn a_removed_form_in_exclude_fails_the_run_like_one_of_the_list() {
+    let p = shop("pattern_meaning_removed_in_exclude");
+    let config = format!(
+        "{}\n[[write-owners]]\nname = \"w\"\ntargets = [\"shop.core.store.Order.status\"]\nunlisted-attributes = \"inventory\"\nuniverse = [{{ modules = [\"shop.*\"], exclude = [\"shop.core.store:Store\"] }}]\n",
+        boundary(
+            "{ modules = [\"shop.*\"], exclude = [\"shop.core:[!<]*\", { modules = [\"shop\"], exclude = [\"shop:top\"] }] }"
+        )
+    );
+    let (code, stderr, _) = check_config(&p, &config, "concise");
+    assert_eq!(code, 2, "{stderr}");
+    let lines: Vec<&str> = stderr.lines().collect();
+    for expected in [
+        "error: heki.toml:6:1: 3 configuration entries are written in a form heki no longer reads",
+        "  = help: `module:name` is written `module.name` (2): heki.toml:6 `shop:top` -> `shop.top`, heki.toml:13 `shop.core.store:Store` -> `shop.core.store.Store`",
+        "  = help: `module:[!<]*` is written `{ modules = [\"module\"], exclude = [\"module.<module>\"] }` (1): heki.toml:6 `shop.core:[!<]*` -> `{ modules = [\"shop.core\"], exclude = [\"shop.core.<module>\"] }`",
+    ] {
+        assert!(lines.contains(&expected), "{expected}\n{stderr}");
+    }
+}
+
 /// An EFF201 report of a read of the environment at `path:line` in `qualname`.
 fn env(path: &str, line: u64, qualname: &str) -> (String, String, u64, String, String) {
     (
