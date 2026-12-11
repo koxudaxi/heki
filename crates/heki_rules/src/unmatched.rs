@@ -987,7 +987,10 @@ impl<'a> ProjectNames<'a> {
             return Ok(false);
         }
         let matcher = FunctionMatcher::named(name, context)?;
-        Ok(matcher.names_outside_only()
+        // `<external>` is a form of the owner targets: an invalidator names code outside the
+        // project by its full name, as MUT208 matches the calls.
+        let external = matcher.names_outside_only() && context != "invalidation.invalidators";
+        Ok(external
             || used.iter().any(|s| matcher.names_external(s))
             || name.contains('.')
                 && (heki_env::is_stdlib_module(first) || self.imported_outside.contains(first)))

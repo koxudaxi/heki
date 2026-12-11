@@ -1387,7 +1387,8 @@ fn short_class_entries_are_judged_like_full_names() {
 
 /// An `invalidators` entry names a call outside the project as a `call-owners` target does: a
 /// function of the standard library (`importlib.invalidate_caches`) announces the change and is
-/// not judged, while a misspelled project function (`pkg.store.refrsh`) still names nothing.
+/// not judged, while a misspelled project function (`pkg.store.refrsh`) still names nothing, and
+/// so does `<external>.invalidate_caches`, a form of the owner targets that no call announces.
 #[test]
 fn an_invalidator_outside_the_project_names_its_calls() {
     let p = Project::new("unmatched_outside_invalidator");
@@ -1395,7 +1396,8 @@ fn an_invalidator_outside_the_project_names_its_calls() {
         "pyproject.toml",
         "[project]\nname = \"t\"\n\n[tool.heki.lint]\nselect = [\"MUT208\"]\n\n\
          [[tool.heki.invalidation]]\nname = \"finder\"\ntargets = [\"Finder.paths\"]\n\
-         invalidators = [\"importlib.invalidate_caches\", \"pkg.store.refrsh\"]\n",
+         invalidators = [\"importlib.invalidate_caches\", \"pkg.store.refrsh\", \
+         \"<external>.invalidate_caches\"]\n",
     )
     .write("pkg/__init__.py", "")
     .write(
@@ -1410,7 +1412,8 @@ fn an_invalidator_outside_the_project_names_its_calls() {
     assert_eq!(
         lines(&stderr, "warning: "),
         [
-            "`invalidators` entry `pkg.store.refrsh` of invalidation `finder` names no function or method in the analyzed files; `pkg.store.refresh` exists"
+            "`invalidators` entry `pkg.store.refrsh` of invalidation `finder` names no function or method in the analyzed files; `pkg.store.refresh` exists",
+            "`invalidators` entry `<external>.invalidate_caches` of invalidation `finder` names no function or method in the analyzed files",
         ],
         "{stdout}{stderr}"
     );
