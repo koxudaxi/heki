@@ -18,7 +18,6 @@ gives every key with its default and the cases it covers.
 | `subclasses` | `call-owners` | `true` | `false` makes a class target mean the class itself, not its subclasses ([`call-owners`](ownership.md#call-owners)). |
 | `targets-call-each-other` | `call-owners` | `"allow"` | `"report"` judges each target as the only target of its own contract, so the targets may not call each other ([`call-owners`](ownership.md#call-owners)). |
 | `allowed-callees` | `effect-boundaries` | `[]` | Functions whose effects the boundary allows. heki does not follow the calls into them ([`effect-boundaries`](effects.md#effect-boundaries)). |
-| `lambda-parameters` | `effect-boundaries` | `[]` | The classes of the parameters of the lambdas that a `scopes` entry `{ passed-to = "pkg.Spec", parameter = "when" }` selects, by position (`["pkg.state.Order"]`) ([Types of the lambdas' parameters](effects.md#types-of-the-lambdas-parameters)). |
 | `deep` | `readonly-returns` | `false` | `true` also protects the values below the result: its attributes, items, and elements ([`readonly-returns`](ownership.md#readonly-returns)). |
 | `exempt-importers` | `import-boundaries` | `[]` | Modules of `importers` that are not judged ([`import-boundaries`](imports.md#import-boundaries)). |
 | `ignored-imports` | `import-boundaries` | `[]` | Pairs of an importing and an imported module whose imports the contract accepts (`{ importer = "pkg.cli", imported = "pkg.db" }`) ([`import-boundaries`](imports.md#import-boundaries)). |
@@ -428,11 +427,6 @@ references = "ignore"
 - A defaults table is one table, not an array of tables. With no table of its kind it changes
   nothing. In a file that is not a `pyproject.toml` it is written without the `tool.heki`
   prefix (`[call-owners-defaults]`).
-- `lambda-parameters` of `[tool.heki.effect-boundaries-defaults]` goes only to the effect
-  boundaries whose `scopes` hold a passed-to table: the others have no lambda to type
-  ([Types of the lambdas' parameters](effects.md#types-of-the-lambdas-parameters)).
-  The types the key gives are facts about those lambdas: every contract kind reads them, not
-  only the boundary that sets the key.
 - A table you add to the file from `heki recommend` takes the defaults like any other, and the
   recommender tries it with them.
 - An error about a value of a defaults table is reported at the defaults table.

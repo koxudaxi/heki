@@ -37,7 +37,6 @@ forbid = ["reads-environment", "import-probes"]
 | `name` | `""` | The boundary's name in reports. |
 | `scopes` | `[]` | Modules, classes, or functions whose functions must stay inside the boundary. Nested functions are included, and so is the body of a module a pattern names (`pkg.gen`, `pkg.*`, below). A [function table](advanced.md#function-tables) selects code by its keys and leaves out what its `exclude` names (`{ modules = ["shop.*"], exclude = ["shop.settings"] }`, [Leaving part of a scope out](#leaving-part-of-a-scope-out)). A passed-to table names the functions and lambdas the calls of a callable pass to one of its parameters (`{ passed-to = "pkg.passes.PassSpec", parameter = "when" }`, [Functions and lambdas a call passes](#functions-and-lambdas-a-call-passes)). |
 | `forbid` | `[]` | What the scope functions must not reach (tokens below). |
-| `lambda-parameters` | `[]` | The classes of the parameters of the lambdas the passed-to tables of `scopes` select, by position: a class or protocol as their module names it or by its full dotted name, or a pattern of the classes of a module (`pkg.state.*`). `_` or `""` leaves a position as it is. The types belong to the lambdas, not to the boundary: every contract kind reads them ([below](#types-of-the-lambdas-parameters)). A defaults table gives it only to the boundaries with a passed-to table in `scopes`. |
 | `forbid-writes` | `[]` | `Class.attr` entries (and `Class[*]` items) whose writes the scope functions must not reach: a reached write of one that `allow-writes` does not name is reported, once per written `Class.attr`. `Class.attr["key"]` names one entry, `Class[*]` / `Class["key"]` the items of a container class, and `pkg.api.HANDLERS` a name of a module's namespace, as in `write-owners`. An attribute pattern (`Class.*`) does not name the items. |
 | `forbid-reads` | `[]` | `Class.attr` entries whose reads the scope functions must not reach: a reached read of one that `allow-reads` does not name is reported, once per read `Class.attr` or name. Reads as `read-owners` sees them, also inside property getters. A container entry or items target is a configuration error. An entry can also name an attribute of a module outside the project by its full name (`sys.platform`, `os.environ`, below), or a name of a project module ([below](#names-of-a-project-module-in-read-entries)). |
 | `forbid-calls` | `[]` | Functions, methods, or classes the scope functions must not call, matched as the `targets` of `call-owners`. An entry can also name a function or class outside the project by its full name (`os.getenv`, `platform.*`, below). |
@@ -431,36 +430,44 @@ R]` takes its class from the annotation by position, scope or not: a module func
 a dataclass or `NamedTuple` field (as the generated constructor binds it, a subclass's annotation
 of a field winning), and an `__init__` parameter. `X | None` and `Optional[X]` count as `X`, and
 `Callable[..., R]` types nothing. A lambda that its function also calls, returns, or passes on
-elsewhere keeps a class only where every use gives it the same one. When two boundaries type one
-lambda, the first in the configuration wins. `lambda-parameters`, when set, types the parameters
-instead.
+elsewhere keeps a class only where every use gives it the same one. A `lambda-parameters` table
+naming the callable and the parameter types the parameters instead.
 
-`lambda-parameters` gives the classes of the selected lambdas' parameters by position, for an
-annotation that gives them none, such as the type variables of a generic class
-(`Callable[[P, S], bool]` in a `PassSpec(Generic[P, S])`). Each entry is a class or protocol, as
-the lambdas' module names it or by its full dotted name, or `MODULE.GLOB`, every class the module
-`MODULE` declares whose name the glob matches (`pkg.state.*`, `pkg.state.*State`). `_` or `""`
-leaves its position as it is. A parameter is typed as an annotation of that class, or of the union
-of the classes a pattern matches, would type it, so the read, call, and write rules see through it.
-A pattern of more than eight classes types nothing, as such a union does. The entries win over the
-annotation. The types are facts about the selected lambdas, so they are not limited to the table
-that sets them: `read-owners`, `call-owners`, `write-owners`, and every other effect boundary or
-contract kind see the lambdas with these types. A `read-owners` contract with `unresolved = "report"` reports a read through the lambda's
-parameter as `MUT206` (class unknown) until any boundary types it, then as `MUT203` on `Parser`.
-Running `heki check --update-baseline` once after adding the key is expected. The key on a boundary
-without a passed-to table in `scopes` is a configuration error, as is an entry naming no class of
-the lambdas' module. Set in `[tool.heki.effect-boundaries-defaults]`, it goes only to the
-boundaries with such a table, so one defaults table can type the lambdas of many boundaries next
-to boundaries over named functions. The `self-type` key of earlier releases is removed:
-`self-type = "Parser"` is now written `lambda-parameters = ["Parser"]`.
+A `[[tool.heki.lambda-parameters]]` table gives the classes of the parameters of the lambdas the
+calls of a callable, in any module, pass to one of its parameters, by position, for an annotation
+that gives them none, such as the type variables of a generic class (`Callable[[P, S], bool]` in a
+`PassSpec(Generic[P, S])`). `passed-to` and `parameter` name the callable and its parameter as a
+passed-to table of `scopes` names them, and `classes` lists the classes. Each entry of `classes`
+is a class or protocol, as the lambdas' module names it or by its full dotted name, or
+`MODULE.GLOB`, every class the module `MODULE` declares whose name the glob matches
+(`pkg.state.*`, `pkg.state.*State`). `_` or `""` leaves its position as it is. A parameter is
+typed as an annotation of that class, or of the union of the classes a pattern matches, would type
+it, so the read, call, and write rules see through it. A pattern of more than eight classes types
+nothing, as such a union does. The entries win over the annotation, and when two tables select one
+lambda, the first wins.
+
+The table belongs to no contract. The types are facts about the lambdas, so `read-owners`,
+`call-owners`, `write-owners`, and every effect boundary see the lambdas with these types, whether
+or not a boundary selects them. A `read-owners` contract with `unresolved = "report"` reports a
+read through the lambda's parameter as `MUT206` (class unknown) until a table types it, then as
+`MUT203` on `Parser`. Running `heki check --update-baseline` once after adding a table is expected.
+An entry of `classes` naming no class of the lambdas' module is a configuration error. The tables
+may be written in the main configuration file and in the files `include` lists. The
+`lambda-parameters` key of an effect boundary and of its defaults table, and the `self-type` key
+before it, are removed: the error shows the tables to write, one for each passed-to table of the
+boundary's `scopes`.
 
 ```toml
 [[tool.heki.effect-boundaries]]
 name = "gate"
 scopes = [{ passed-to = "pkg.passes.PassSpec", parameter = "when" }]
-lambda-parameters = ["Parser", "pkg.state.*"]
 forbid-reads = ["Parser.*", "pkg.state.State.*"]
 allow-reads = ["Parser.config", "pkg.state.State.with_import"]
+
+[[tool.heki.lambda-parameters]]
+passed-to = "pkg.passes.PassSpec"
+parameter = "when"
+classes = ["Parser", "pkg.state.*"]
 ```
 
 ```python

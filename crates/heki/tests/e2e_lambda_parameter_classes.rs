@@ -186,6 +186,70 @@ fn a_protocol_and_a_position_left_as_it_is() {
     );
 }
 
+/// The `lambda-parameters` tables of a file `include` lists type lambdas as the main file's do,
+/// after them: alone, the included table types the gates by position, and with a table for the
+/// same gates in the main file, the main file's wins (a protocol first, the state left as it is,
+/// so no gate reads `State.models`).
+#[test]
+fn lambda_parameters_tables_of_an_included_file() {
+    let p = project("lambda_parameter_classes_included", "");
+    let main = config("").replace(
+        "[tool.heki.lint]",
+        "[tool.heki]\ninclude = [\"types.toml\"]\n\n[tool.heki.lint]",
+    );
+    let included = gates("[\"Parser\", \"pkg.state.*\"]").replace("tool.heki.", "");
+    p.write("pyproject.toml", &main)
+        .write("types.toml", &included);
+    assert_eq!(
+        reports(&p),
+        vec![
+            read(13, "pkg.host.Parser.results", 3),
+            read(15, "pkg.state.Snapshot.models", 1),
+            read(15, "pkg.state.State.models", 1),
+        ]
+    );
+    let first = gates("[\"pkg.host.HostLike\", \"_\"]");
+    p.write("pyproject.toml", &format!("{main}{first}"));
+    let found = reports(&p);
+    assert!(
+        found.contains(&read(13, "pkg.host.Parser.results", 3)),
+        "{found:?}"
+    );
+    assert!(
+        !found.iter().any(|(_, t, _)| t.contains("pkg.state.")),
+        "{found:?}"
+    );
+}
+
+/// A `lambda-parameters` table belongs to no contract: with no effect boundary, a `read-owners`
+/// contract sees the gates' parameters with its classes, so the read of `Parser.results` through
+/// them is `MUT203` on `Parser`, where without the table it is `MUT206`, a read of a class heki
+/// cannot tell.
+#[test]
+fn lambda_parameters_type_the_lambdas_for_read_owners_alone() {
+    let p = project("lambda_parameter_classes_read_owners", "");
+    let readers = "[project]\nname = \"t\"\n\n[tool.heki.lint]\nselect = [\"MUT203\", \"MUT206\"]\n\n[[tool.heki.read-owners]]\nname = \"results\"\ntargets = [\"pkg.host.Parser.results\"]\nallowed-readers = [\"pkg.host\"]\nunresolved = \"report\"\n";
+    let codes = |p: &Project| {
+        let (code, stdout, stderr) = p.check(&["--output-format", "json"]);
+        assert!(code == 0 || code == 1, "{stdout}{stderr}");
+        let diags: Vec<Value> = serde_json::from_str(&stdout).unwrap();
+        let mut found: Vec<(u64, String)> = (diags.iter())
+            .filter(|d| d["path"].as_str().unwrap().ends_with("tables.py"))
+            .filter(|d| d["line"].as_u64() == Some(13))
+            .map(|d| (13, d["rule_code"].as_str().unwrap().to_owned()))
+            .collect();
+        found.sort();
+        found
+    };
+    p.write("pyproject.toml", readers);
+    assert_eq!(codes(&p), vec![(13, "MUT206".to_owned())]);
+    p.write(
+        "pyproject.toml",
+        &format!("{readers}{}", gates("[\"Parser\"]")),
+    );
+    assert_eq!(codes(&p), vec![(13, "MUT203".to_owned())]);
+}
+
 /// Without `lambda-parameters` the gates of `PASSES` cannot tell the class they read, and a
 /// pattern matching more classes than an annotated union holds types nothing either.
 #[test]

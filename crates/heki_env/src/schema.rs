@@ -471,11 +471,10 @@ fn instead_of<'r>(
         return Vec::new();
     }
     let defaults = root.get(&format!("{kind}{SUFFIX}"));
-    // A table's own list, else the defaults table's: an empty list takes the default.
+    // A table's own key, an empty list too, else the defaults table's.
     let effective = |boundary: Option<&'r dyn TableLike>, key: &str| {
-        let set = |item: &&toml_edit::Item| item.as_array().is_none_or(|a| !a.is_empty());
-        let own = boundary.and_then(|b| b.get(key)).filter(set);
-        own.or_else(|| defaults.and_then(|d| d.get(key)).filter(set))
+        let own = boundary.and_then(|b| b.get(key));
+        own.or_else(|| defaults.and_then(|d| d.get(key)))
     };
     // The classes of the key: a list, or the one class of `self-type`.
     let strings = |item: Option<&toml_edit::Item>| -> Vec<String> {

@@ -168,7 +168,7 @@ fn lambda_parameters_of_a_boundary_move_to_a_table_of_their_own() {
     fails_with(
         &p,
         &[
-            "error: pyproject.toml:8:1: unknown key `lambda-parameters` in [[tool.heki.effect-boundaries]]",
+            "error: pyproject.toml:7:1: unknown key `lambda-parameters` in [[tool.heki.effect-boundaries]]",
             LAMBDA_PARAMETERS,
             &table("pkg.passes.PassSpec", "when", "[\"Parser\", \"_\"]"),
             &table("pkg.passes.PassSpec", "run", "[\"Parser\", \"_\"]"),

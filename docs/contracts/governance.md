@@ -285,11 +285,11 @@ allowed-writers = ["@store"]
 - A path is relative to the file that holds `include`. It is a plain path, not a glob, so adding
   a file is an edit of the main file, and not a rooted or drive-prefixed one (`/etc/c.toml`,
   `C:\c.toml`), so the configuration reads the same in every checkout.
-- An included file holds contract tables, their `<kind>-defaults` tables, and `[groups]`, at its
-  top level. Every other setting (`lint`, `src`, `baseline`, `required-version`, ...) stays in
+- An included file holds contract tables, their `<kind>-defaults` tables, `lambda-parameters`
+  tables, and `[groups]`, at its top level. Every other setting (`lint`, `src`, `baseline`, `required-version`, ...) stays in
   the main file, and an included file includes nothing.
-- The tables of a kind are the main file's, then each included file's, in the order of
-  `include`. The configuration reports, and keys a baseline, as one file holding the tables in
+- The tables of a kind, and the `lambda-parameters` tables, are the main file's, then each
+  included file's, in the order of `include`. The configuration reports, and keys a baseline, as one file holding the tables in
   that order. A table takes its own key, else the defaults table of its file, else the main
   file's.
 - An included file is part of the configuration: `heki check`, `heki inspect`, `heki recommend`,
