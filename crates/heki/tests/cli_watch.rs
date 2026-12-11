@@ -393,7 +393,7 @@ fn watch_fails_like_check_on_invalid_rule_options() {
     assert_eq!(p.check(&[]).0, 2);
 }
 
-const RULE_OPTION_TABLES: &str = "class LocalParser:\n    config = 1\n    results: list[int] = []\n\n\nGATES = ((\"a\", lambda self: bool(self.results)),)\n";
+const RULE_OPTION_TABLES: &str = "class LocalParser:\n    config = 1\n    results: list[int] = []\n\n\ndef gate(name, check):\n    return check\n\n\nGATES = (gate(\"a\", lambda self: bool(self.results)),)\n";
 
 /// A rule option can name what an edit removes from the project: the `lambda-parameters`
 /// pattern of a boundary whose only class is renamed. The watch then prints what `heki check`
@@ -405,7 +405,7 @@ fn watch_reports_a_check_failing_on_a_rule_option_until_it_passes() {
     let renamed = RULE_OPTION_TABLES.replace("LocalParser", "OtherParser");
     p.write(
         "pyproject.toml",
-        "[project]\nname = \"t\"\n\n[tool.heki.lint]\nselect = [\"EFF201\"]\n\n[[tool.heki.effect-boundaries]]\nname = \"gate\"\nscopes = [\"pkg.tables:GATES:<lambda>\"]\nlambda-parameters = [\"pkg.tables.Local*\"]\nforbid-reads = [\"pkg.tables.LocalParser.*\"]\nallow-reads = [\"pkg.tables.LocalParser.config\"]\n",
+        "[project]\nname = \"t\"\n\n[tool.heki.lint]\nselect = [\"EFF201\"]\n\n[[tool.heki.effect-boundaries]]\nname = \"gate\"\nscopes = [{ passed-to = \"pkg.tables.gate\", parameter = \"check\" }]\nlambda-parameters = [\"pkg.tables.Local*\"]\nforbid-reads = [\"pkg.tables.LocalParser.*\"]\nallow-reads = [\"pkg.tables.LocalParser.config\"]\n",
     )
     .write("pkg/__init__.py", "")
     .write("pkg/tables.py", &renamed);

@@ -5670,10 +5670,11 @@ fn pass_spec(first: &str) -> String {
 /// A boundary over the lambdas passed to one parameter of a dataclass of another file, their
 /// second parameter typed by the field's `Callable[[Options, Parser], bool] | None`: changing
 /// the annotation in the dataclass's file takes the report in the lambda's file away, and
-/// changing it back brings it back.
+/// changing it back brings it back. So does renaming the parameter the passed-to table names in
+/// the dataclass's file, and passing the lambda to another keyword in the calling file.
 fn steps_lambda_parameter_scopes() -> Vec<Step> {
     let config = format!(
-        "{CONFIG}\n[[tool.heki.effect-boundaries]]\nname = \"gate\"\nscopes = [\"pkg.passes:PassSpec(when)<lambda>\"]\nforbid-reads = [\"pkg.gate_model.Parser.*\"]\nallow-reads = [\"pkg.gate_model.Parser.config\"]\n"
+        "{CONFIG}\n[[tool.heki.effect-boundaries]]\nname = \"gate\"\nscopes = [{{ passed-to = \"pkg.pass_spec.PassSpec\", parameter = \"when\" }}]\nforbid-reads = [\"pkg.gate_model.Parser.*\"]\nallow-reads = [\"pkg.gate_model.Parser.config\"]\n"
     );
     let passes = "from pkg.pass_spec import PassSpec\n\nPASSES = (\n    PassSpec(\"option\", when=lambda _, parser: parser.config is None),\n    PassSpec(\"fact\", when=lambda _, parser: bool(parser.results)),\n)\n";
     vec![
@@ -5694,6 +5695,19 @@ fn steps_lambda_parameter_scopes() -> Vec<Step> {
         .absent(&[("pkg/passes.py", "EFF201")]),
         Step::new(
             "the annotation comes back",
+            vec![save("pkg/pass_spec.py", &pass_spec("Parser"))],
+        )
+        .present(&[("pkg/passes.py", "EFF201")]),
+        Step::new(
+            "the dataclass's file renames the parameter the table names",
+            vec![save(
+                "pkg/pass_spec.py",
+                &pass_spec("Parser").replace("    when:", "    gate:"),
+            )],
+        )
+        .absent(&[("pkg/passes.py", "EFF201")]),
+        Step::new(
+            "the parameter gets its name back",
             vec![save("pkg/pass_spec.py", &pass_spec("Parser"))],
         )
         .present(&[("pkg/passes.py", "EFF201")]),
@@ -5728,7 +5742,7 @@ fn step_class(name: &str) -> String {
 /// when its file makes it a class.
 fn steps_call_argument_scopes() -> Vec<Step> {
     let config = format!(
-        "{CONFIG}\n[[tool.heki.effect-boundaries]]\nname = \"run\"\nscopes = [\"pkg.runs:RunSpec(run)\"]\nforbid-reads = [\"pkg.gate_model.Parser.*\"]\nallow-reads = [\"pkg.gate_model.Parser.config\"]\n"
+        "{CONFIG}\n[[tool.heki.effect-boundaries]]\nname = \"run\"\nscopes = [{{ passed-to = \"pkg.run_spec.RunSpec\", parameter = \"run\" }}]\nforbid-reads = [\"pkg.gate_model.Parser.*\"]\nallow-reads = [\"pkg.gate_model.Parser.config\"]\n"
     );
     let runs = |row: &str| {
         format!(
@@ -5869,7 +5883,7 @@ fn gate_states(extra: &str) -> String {
 /// server as in `heki check`, until a class comes back.
 fn steps_lambda_parameter_classes() -> Vec<Step> {
     let config = format!(
-        "{CONFIG}\n[[tool.heki.effect-boundaries]]\nname = \"gate\"\nscopes = [\"pkg.passes:PassSpec(when)<lambda>\"]\nlambda-parameters = [\"_\", \"pkg.gate_states.*\"]\nforbid-reads = [\"pkg.gate_states.State.*\", \"pkg.gate_states.Draft.*\"]\nallow-reads = [\"pkg.gate_states.State.models\"]\n"
+        "{CONFIG}\n[[tool.heki.effect-boundaries]]\nname = \"gate\"\nscopes = [{{ passed-to = \"pkg.pass_spec.PassSpec\", parameter = \"when\" }}]\nlambda-parameters = [\"_\", \"pkg.gate_states.*\"]\nforbid-reads = [\"pkg.gate_states.State.*\", \"pkg.gate_states.Draft.*\"]\nallow-reads = [\"pkg.gate_states.State.models\"]\n"
     );
     let spec = "from collections.abc import Callable\nfrom dataclasses import dataclass\nfrom typing import Generic, TypeVar\n\nP = TypeVar(\"P\")\nS = TypeVar(\"S\")\n\n\n@dataclass(frozen=True)\nclass PassSpec(Generic[P, S]):\n    name: str\n    when: Callable[[P, S], bool] | None = None\n";
     let passes = "from pkg.pass_spec import PassSpec\n\nPASSES = (PassSpec(\"fact\", when=lambda _, state: bool(state.models)),)\n";
@@ -5929,16 +5943,16 @@ fn steps_lambda_parameter_classes() -> Vec<Step> {
     ]
 }
 
-const RO_TABLES: &str = "class LocalParser:\n    config = 1\n    results: list[int] = []\n\n\nGATES = ((\"a\", lambda self: bool(self.results)),)\n";
+const RO_TABLES: &str = "class LocalParser:\n    config = 1\n    results: list[int] = []\n\n\ndef gate(name, check):\n    return check\n\n\nGATES = (gate(\"a\", lambda self: bool(self.results)),)\n";
 
 const RO_FAILURE: &str =
     "`pkg.ro_tables.Local*` of effect-boundaries `rule-option` names no class in `pkg.ro_tables`";
 
-/// A boundary typing the parameter of the lambdas of `pkg.ro_tables` by the classes there named
-/// `Local*`.
+/// A boundary typing the parameter of the lambdas `pkg.ro_tables` passes to its `gate` by the
+/// classes there named `Local*`.
 fn ro_boundary() -> String {
     format!(
-        "{CONFIG}\n[[tool.heki.effect-boundaries]]\nname = \"rule-option\"\nscopes = [\"pkg.ro_tables:GATES:<lambda>\"]\nlambda-parameters = [\"pkg.ro_tables.Local*\"]\nforbid-reads = [\"pkg.ro_tables.LocalParser.*\"]\nallow-reads = [\"pkg.ro_tables.LocalParser.config\"]\n"
+        "{CONFIG}\n[[tool.heki.effect-boundaries]]\nname = \"rule-option\"\nscopes = [{{ passed-to = \"pkg.ro_tables.gate\", parameter = \"check\" }}]\nlambda-parameters = [\"pkg.ro_tables.Local*\"]\nforbid-reads = [\"pkg.ro_tables.LocalParser.*\"]\nallow-reads = [\"pkg.ro_tables.LocalParser.config\"]\n"
     )
 }
 
@@ -5981,7 +5995,7 @@ const GATE_MODEL: &str = "class Options:\n    flag = True\n\n\nclass Parser:\n  
 
 fn gates(body: &str) -> String {
     format!(
-        "GATES = (\n    (\"option\", lambda self, _: self.config.flag),\n    (\"fact\", lambda self, _: {body}),\n)\n"
+        "def gate(name, check):\n    return check\n\n\nGATES = (\n    gate(\"option\", lambda self, _: self.config.flag),\n    gate(\"fact\", lambda self, _: {body}),\n)\n"
     )
 }
 
@@ -6025,13 +6039,13 @@ fn steps_boundary_module_names() -> Vec<Step> {
     ]
 }
 
-/// A boundary over the lambdas of a module-level value, their first parameter typed by
+/// A boundary over the lambdas a module's calls pass to its `gate`, their first parameter typed by
 /// `lambda-parameters`: editing a lambda's body to read an attribute the boundary does not allow is
-/// reported in the lambda's file, and editing it back, or renaming the value, takes the report
-/// away.
+/// reported in the lambda's file, and editing it back, or renaming the parameter the passed-to
+/// table names, takes the report away.
 fn steps_lambda_scopes() -> Vec<Step> {
     let lambdas = format!(
-        "{CONFIG}\n[[tool.heki.effect-boundaries]]\nname = \"gate\"\nscopes = [\"pkg.gates:GATES:<lambda>\"]\nlambda-parameters = [\"pkg.gate_model.Parser\"]\nforbid-reads = [\"pkg.gate_model.Parser.*\"]\nallow-reads = [\"pkg.gate_model.Parser.config\"]\n"
+        "{CONFIG}\n[[tool.heki.effect-boundaries]]\nname = \"gate\"\nscopes = [{{ passed-to = \"pkg.gates.gate\", parameter = \"check\" }}]\nlambda-parameters = [\"pkg.gate_model.Parser\"]\nforbid-reads = [\"pkg.gate_model.Parser.*\"]\nallow-reads = [\"pkg.gate_model.Parser.config\"]\n"
     );
     vec![
         Step::new(
@@ -6049,10 +6063,10 @@ fn steps_lambda_scopes() -> Vec<Step> {
         )
         .present(&[("pkg/gates.py", "EFF201")]),
         Step::new(
-            "the value holding the lambdas is renamed",
+            "the parameter the passed-to table names is renamed",
             vec![save(
                 "pkg/gates.py",
-                &gates("bool(self.results)").replace("GATES", "CHECKS"),
+                &gates("bool(self.results)").replace("name, check):\n    return check", "name, test):\n    return test"),
             )],
         )
         .absent(&[("pkg/gates.py", "EFF201")]),

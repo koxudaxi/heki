@@ -653,7 +653,11 @@ fn a_check_failing_on_a_rule_option_analyzes_the_whole_project() {
     results: list[int] = []
 
 
-GATES = ((\"a\", lambda self: bool(self.results)),)
+def gate(name, check):
+    return check
+
+
+GATES = (gate(\"a\", lambda self: bool(self.results)),)
 ";
     let p = Project::new("cache_oracle_rule_option");
     p.write(
@@ -666,7 +670,7 @@ select = [\"EFF201\"]
 
 [[tool.heki.effect-boundaries]]
 name = \"gate\"
-scopes = [\"pkg.tables:GATES:<lambda>\"]
+scopes = [{ passed-to = \"pkg.tables.gate\", parameter = \"check\" }]
 lambda-parameters = [\"pkg.tables.Local*\"]
 forbid-reads = [\"pkg.tables.LocalParser.*\"]
 allow-reads = [\"pkg.tables.LocalParser.config\"]

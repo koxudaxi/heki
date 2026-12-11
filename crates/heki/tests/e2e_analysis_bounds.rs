@@ -14947,7 +14947,7 @@ fn the_parameters_many_lambdas_are_passed_to_are_found_in_one_pass() {
         let p = Project::new(&format!("bounds_lambda_parameters_{lambdas}"));
         p.write(
             "pyproject.toml",
-            "[project]\nname = \"t\"\n\n[tool.heki.lint]\nselect = [\"EFF201\"]\n\n[[tool.heki.effect-boundaries]]\nname = \"gate\"\nscopes = [\"m:Spec(when)<lambda>\"]\nforbid = [\"sleep\"]\n",
+            "[project]\nname = \"t\"\n\n[tool.heki.lint]\nselect = [\"EFF201\"]\n\n[[tool.heki.effect-boundaries]]\nname = \"gate\"\nscopes = [{ passed-to = \"m.Spec\", parameter = \"when\" }]\nforbid = [\"sleep\"]\n",
         );
         p.write("m.py", &many_lambdas_passed_to_a_field(lambdas));
         p
@@ -14981,7 +14981,7 @@ fn the_functions_many_rows_pass_are_found_in_one_pass() {
         let p = Project::new(&format!("bounds_call_arguments_{rows}"));
         p.write(
             "pyproject.toml",
-            "[project]\nname = \"t\"\n\n[tool.heki.lint]\nselect = [\"EFF201\"]\n\n[[tool.heki.effect-boundaries]]\nname = \"run\"\nscopes = [\"m:Spec(run)\"]\nforbid = [\"sleep\"]\n",
+            "[project]\nname = \"t\"\n\n[tool.heki.lint]\nselect = [\"EFF201\"]\n\n[[tool.heki.effect-boundaries]]\nname = \"run\"\nscopes = [{ passed-to = \"m.Spec\", parameter = \"run\" }]\nforbid = [\"sleep\"]\n",
         );
         p.write("m.py", &many_functions_passed_to_a_field(rows));
         p
@@ -15068,7 +15068,7 @@ fn a_callee_behind_an_alias_chain_is_named_in_bounded_steps_per_call() {
         let p = Project::new(&format!("bounds_lambda_callee_chain_{lambdas}"));
         p.write(
             "pyproject.toml",
-            "[project]\nname = \"t\"\n\n[tool.heki.lint]\nselect = [\"EFF201\"]\n\n[[tool.heki.effect-boundaries]]\nname = \"gate\"\nscopes = [\"m:Spec(when)<lambda>\"]\nforbid = [\"sleep\"]\n",
+            "[project]\nname = \"t\"\n\n[tool.heki.lint]\nselect = [\"EFF201\"]\n\n[[tool.heki.effect-boundaries]]\nname = \"gate\"\nscopes = [{ passed-to = \"m.Spec\", parameter = \"when\" }]\nforbid = [\"sleep\"]\n",
         );
         let mut text = String::from(
             "import time\n\n\nclass Spec:\n    def __init__(self, when):\n        self.when = when\n\n\ndef chain():\n    a0 = Spec\n",
