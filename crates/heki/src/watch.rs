@@ -544,10 +544,6 @@ pub(crate) fn run(args: &CheckArgs, styles: &Stylesheet) -> Result<ExitCode> {
             report.failure = None;
             report.apply(ws, &files, &now_files);
             files = now_files;
-            if ws.rows_moved() {
-                // The next poll reloads the workspace and reports.
-                continue;
-            }
         } else {
             continue;
         }

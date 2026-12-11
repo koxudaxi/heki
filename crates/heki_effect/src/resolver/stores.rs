@@ -3399,7 +3399,7 @@ impl<'c, 'f> Classifier<'c, 'f> {
         // A change that adds nothing (`del ITEMS[k]`, `ITEMS.remove(x)`) leaves the module's own
         // names their types (an instance's attribute keeps its type, `value` is `None`): it
         // counts only for another module's name, whose table heki then reads no longer
-        // (`ProjectDecls::table`, `ProjectDecls::literal_rows`).
+        // (`ProjectDecls::table`).
         let adds = *added != Added::default();
         match load.of {
             LoadOf::Name(name) => {

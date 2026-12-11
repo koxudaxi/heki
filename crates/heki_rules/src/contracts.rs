@@ -25,7 +25,7 @@ use heki_effect::{
     OverrideRoles, ProjectDecls, TypedWrites,
 };
 use heki_env::{
-    AttributeEntry, ClassEntry, FunctionEntry, HekiConfig, PassedTo, ScopeEntry, flags,
+    AttributeEntry, ClassEntry, FunctionEntry, HekiConfig, PassedTo, ScopeEntry,
 };
 use heki_kb::{EffectiveEcosystemKb, EnvironmentAccess, EnvironmentWrite};
 use heki_semantic::mangling;
@@ -583,20 +583,6 @@ fn distinct_last_names(
 }
 
 impl Contracts for ConfigContracts {
-    fn rows_moved(&self, project: &ProjectDecls) -> bool {
-        let moved = |entries: &[FunctionMatcher]| entries.iter().any(|m| m.rows_moved(project));
-        (self.invalidations.iter()).any(|i| moved(&i.invalidators) || moved(&i.exempt_writers))
-            || self.writers.iter().any(|a| a.rows_moved(project))
-    }
-
-    fn read_rows(&self, project: &ProjectDecls) {
-        let read = |entries: &[FunctionMatcher]| entries.iter().for_each(|m| m.read_rows(project));
-        for i in &self.invalidations {
-            read(&i.invalidators);
-            read(&i.exempt_writers);
-        }
-        self.writers.iter().for_each(|a| a.read_rows(project));
-    }
 
     fn ownership(&self) -> bool {
         self.ownership

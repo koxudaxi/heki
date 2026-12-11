@@ -506,10 +506,6 @@ pub struct Workspace {
     /// Whether the targets of the project's imports moved since the last `note_import_reports`
     /// ([`ProjectShared::import_targets_differ_from`]).
     import_targets_moved: bool,
-    /// Whether a function table of the contracts the summaries were made with read rows of a
-    /// source that name other methods now ([`ProjectIndex::contract_rows_moved`]): the
-    /// workspace is out of date until it is loaded again ([`Self::rows_moved`]).
-    rows_moved: bool,
     /// What the configured contracts read across functions (`Workspace::affected_by`).
     reach: ContractReach,
     /// The files a change reported as affected that were not analyzed since: their facts may
@@ -1001,7 +997,6 @@ impl Workspace {
                 kept_removals,
                 import_report_files,
                 import_targets_moved: false,
-                rows_moved: false,
                 reach,
                 stale: FxHashSet::default(),
                 unknown_reads: FxHashSet::default(),
@@ -1081,9 +1076,6 @@ impl Workspace {
             || DeclPasses::of_passes_derived(modules, &pass1, derived),
             || ProjectIndex::of_propagated(summaries, contracts, typed_writes, opt_in),
         );
-        // What the summaries read of the rows of the contracts' sources, read again: the rows
-        // of the restored declarations are those the summaries were made with.
-        index.read_contract_rows(decls.completed());
         let reach = contract_reach(&env.cfg, &selection);
         let example_owners = ExampleOwners::new(&env.cfg);
         let tables = SideTables::of(&env, &selection, &index, decls.completed())?;
@@ -1112,7 +1104,6 @@ impl Workspace {
             kept_removals: tables.kept_removals,
             import_report_files: tables.import_report_files,
             import_targets_moved: false,
-            rows_moved: false,
             reach,
             stale: FxHashSet::default(),
             unknown_reads,
@@ -1335,18 +1326,11 @@ impl Workspace {
 
     /// Why the workspace no longer stands for the project and is loaded again: a switch of the
     /// module layout (`src/__init__.py` or a root `__init__.py` appearing or disappearing
-    /// changes every module name under it), or an edit that moved the rows of a source a
-    /// function table of the summaries read ([`Self::rows_moved`]).
+    /// changes every module name under it).
     pub fn reload_cause(&self) -> Option<&'static str> {
-        if heki_effect::resolver::ModuleLayout::detect(&self.env.root, &self.env.cfg)
-            != self.env.layout
-        {
-            Some("the module layout changed")
-        } else if self.rows_moved {
-            Some("the rows of a contract source moved")
-        } else {
-            None
-        }
+        (heki_effect::resolver::ModuleLayout::detect(&self.env.root, &self.env.cfg)
+            != self.env.layout)
+            .then_some("the module layout changed")
     }
 
     pub fn stats(&self) -> &EngineStats {
@@ -1428,15 +1412,6 @@ impl Workspace {
 
     /// A Python file the project indexes: one that discovery finds (`collect_files`: ignore
     /// files, hidden directories, and `exclude` leave files out), as `heki check` does.
-    /// Whether an edit changed the rows of a source a function table of the summaries' contracts
-    /// read (`invalidators`, `exempt-writers`, the lists of `write-owners`): the summaries hold
-    /// facts of the rows the load read, so the folder is loaded again, as a change of its
-    /// configuration loads it. The contracts the checks parse are parsed again by every edit
-    /// ([`Self::rejudge_shared`]).
-    pub fn rows_moved(&self) -> bool {
-        self.rows_moved
-    }
-
     pub fn accepts(&self, path: &Path) -> bool {
         self.files.contains_key(path)
             || self
@@ -1638,7 +1613,6 @@ impl Workspace {
     fn replace_shared(&mut self, now: ProjectShared) {
         let judged = std::mem::replace(&mut self.project_shared, now);
         self.shared_before.get_or_insert(judged);
-        self.rows_moved |= self.index.contract_rows_moved(self.decls.completed());
     }
 
     /// Judge the state [`Self::unjudge_shared`] left unjudged (in the files of `units`, as

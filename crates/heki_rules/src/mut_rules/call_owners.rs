@@ -10,7 +10,7 @@ use super::{
     ANY_RECEIVER, AccessGroups, Allowance, AllowanceKeys, CallTargetText, ContractClasses,
     DelegatedReport, Delegations, FunctionMatcher, InsideAllowed, MemberPattern, MergedReports,
     Named, Overrides, References, Sites, UnresolvedMode, allows_own_receiver, attribution,
-    binds_receiver, counts_references, decorated_for, delegated_reports, escaping_for,
+    binds_receiver, counts_references, delegated_reports, escaping_for,
     implemented_within, matched_name, named_protocols, owner_unresolved, placed_functions,
     project_classes, targets_call_each_other,
 };

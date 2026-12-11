@@ -24,7 +24,7 @@ use heki_env::{
 };
 use heki_rules::project::{
     CommandPaths, Facts, FileError, Hidden, IndexFacts, Indexed, LeftOutImport, ParsedModule,
-    Project, ProjectEnv, ProjectFile, ProjectOptions, ProjectSources, RulesRun, RunScope,
+    Project, ProjectEnv, ProjectOptions, ProjectSources, RulesRun, RunScope,
     canonical, canonical_allowing_missing, imports_left_out, loaded_left_out, paths_leave_out,
     rel_posix,
 };
@@ -314,13 +314,10 @@ fn analyze(
         Facts::Imports
     };
     // A run of the same settings that kept its analysis: what changed since is analyzed again
-    // from it. `--fix` and `--diff` passes, and runs judging exempting decorators (which
-    // analyze a second index the kept one has not), analyze the project.
+    // from it. `--fix` and `--diff` passes analyze the project.
     if let Some((cache, key)) = &cache {
         let cause = if args.fix || args.diff {
             "fixes are asked for".to_owned()
-        } else if judges_decorators(&sources.env.cfg) {
-            "the run judges exempting decorators".to_owned()
         } else {
             let run = crate::cache::restore::WarmRun {
                 cache,
@@ -362,10 +359,9 @@ fn analyze(
     drop(parsing);
     let touched = Touched::of_run(args, paths, &project)?;
     // A run that writes its cache builds the index as the language server's engine loads one,
-    // and keeps what it holds for a later run to take. Runs judging exempting decorators analyze
-    // a second index, which the engine has not.
+    // and keeps what it holds for a later run to take.
     let writes = cache.is_some() && !args.diff;
-    let indexed = if writes && !judges_decorators(&project.env.cfg) {
+    let indexed = if writes {
         Indexed::build_kept(project, selection, snapshot, facts)?
     } else {
         Indexed::build(project, selection, snapshot, facts)?
@@ -662,7 +658,7 @@ impl Notices {
 /// compares every report, it shows every regression, and without one it counts the failing
 /// reports it does not show ([`Touched::failing_not_shown`]).
 pub(crate) struct Touched {
-    /// Keyed like [`ProjectFile::path`], as reports name files.
+    /// Keyed like [`heki_rules::project::ProjectFile::path`], as reports name files.
     files: FxHashSet<PathBuf>,
     /// A named path is a file whose change can move any report ([`project_wide_files`]): the
     /// run shows every report, and still rewrites only `files`.

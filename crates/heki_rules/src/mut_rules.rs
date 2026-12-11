@@ -3,9 +3,9 @@
 
 use crate::allowance_uses::{AllowanceUses, OwnerMarks};
 use crate::premises::{self, OpenCause, Told};
-use crate::selector::{FunctionSelector, attribute_target, selected_by_entry, source_targets};
+use crate::selector::{FunctionSelector, attribute_target, selected_by_entry};
 use crate::{
-    CheckContext, DottedPattern, FnSites, ModuleUnit, NamePart, RuleConfigError, SitesByCaller,
+    CheckContext, DottedPattern, FnSites, ModuleUnit, RuleConfigError, SitesByCaller,
     SitesBySpan, def_spellings, has_glob_syntax, last_name, module_of, qualname_spellings,
     split_last_dot,
 };
@@ -1056,33 +1056,6 @@ pub(crate) fn written_name(c: &ContractClass) -> &str {
 }
 
 impl ContractTarget {
-    /// The text of the member pattern the target names (`_cache`, `_*`), when it names one.
-    pub(crate) fn attr_text(&self) -> Option<&str> {
-        self.attr.as_ref().map(|a| a.pattern.name.text())
-    }
-
-    /// A target selecting nothing: a selector table naming its member or key through a string
-    /// constant heki cannot read. Its member is a name no attribute has, and a `keyed` table's
-    /// key one no entry has, so a list taking no key still rejects the table. It keeps the
-    /// table's `exclude` entries, which select nothing more but are checked as any target's
-    /// ([`parse_read_targets`] rejects a keyed one at any depth).
-    pub(crate) fn selecting_nothing(
-        text: String,
-        keyed: bool,
-        exclude: Vec<ContractTarget>,
-    ) -> Self {
-        let none = FxHashSet::default();
-        Self::members(
-            text,
-            (
-                FxHashSet::default(),
-                MemberPattern::literal(TABLE_TEXT, &none, &[]),
-            ),
-            keyed.then(|| TABLE_TEXT.to_owned()),
-            exclude,
-        )
-    }
-
     /// A target naming the members `attr` of the classes `classes` (fqns), apart from those
     /// `exclude` names: a selector table's.
     pub(crate) fn members(
@@ -1376,9 +1349,6 @@ pub(crate) fn implemented_within(
 #[derive(Debug, Clone, PartialEq)]
 pub(crate) struct MemberPattern {
     pattern: DottedPattern,
-    /// The text of a string constant, compared with the whole name: a pattern otherwise also
-    /// matches a dot-separated suffix of it.
-    whole: bool,
     /// The names of the classes the target names, without their leading underscores; `None`
     /// when it names no class.
     holders: Option<FxHashSet<String>>,
@@ -1395,7 +1365,6 @@ impl MemberPattern {
         let holders = holder.map(|holder| holder_names(holder, all));
         Ok(Self {
             pattern: DottedPattern::new(text, context)?,
-            whole: false,
             holders,
         })
     }
@@ -1409,36 +1378,12 @@ impl MemberPattern {
     ) -> Result<Self, RuleConfigError> {
         Ok(Self {
             pattern: DottedPattern::new(text, context)?,
-            whole: false,
             holders: Some(written_names(classes, all)),
         })
     }
 
-    /// The member named `name` as a whole, held by the classes `classes` (fqns) of `all`: the
-    /// text of a string constant, whose glob characters, dots and colons are part of the name.
-    pub(crate) fn literal(name: &str, classes: &FxHashSet<String>, all: &[ContractClass]) -> Self {
-        Self::literal_held(name, written_names(classes, all))
-    }
-
-    /// [`Self::literal`], with the names its classes are written with (`holders`) found by the
-    /// caller.
-    pub(crate) fn literal_held(name: &str, holders: FxHashSet<String>) -> Self {
-        let name = NamePart {
-            text: name.to_owned(),
-            glob: None,
-        };
-        Self {
-            pattern: DottedPattern { module: None, name },
-            whole: true,
-            holders: Some(holders),
-        }
-    }
-
     pub(crate) fn matches(&self, attr: &str) -> bool {
-        let named = |name: &str| match self.whole {
-            true => name == self.pattern.name().text(),
-            false => self.pattern.matches(name),
-        };
+        let named = |name: &str| self.pattern.matches(name);
         named(attr)
             || mangling::unmangled(attr).any(|(class, written)| {
                 self.holders.as_ref().is_none_or(|h| h.contains(class)) && named(written)
@@ -1987,11 +1932,6 @@ pub(crate) fn parse_targets(
     for entry in targets {
         let t = match entry {
             AttributeEntry::Pattern(t) => t,
-            AttributeEntry::Table(table) if table.source.is_some() => {
-                let rows = source_targets(cx, all, (entry.text(), table), (section, context));
-                out.extend(rows?);
-                continue;
-            }
             AttributeEntry::Table(table) => {
                 let target = attribute_target(cx, all, (entry.text(), table), (section, context));
                 out.push(target?);
@@ -2060,7 +2000,6 @@ pub(crate) fn parse_targets(
             text: t.clone(),
             attr: Some(MemberPattern {
                 pattern: DottedPattern::new(attr, context)?,
-                whole: false,
                 holders: Some(holders.clone()),
             }),
             key,
@@ -2104,8 +2043,8 @@ pub(crate) fn patterns(
         .collect()
 }
 
-/// Whether an entry names the project function `key` as a method of the class family it names
-/// with `include-overrides` ([`FunctionMatcher::overrides_in`]).
+/// Whether the selector table of an entry, judged by the declarations, selects the project
+/// function `key` ([`FunctionMatcher::overrides_in`]).
 pub(crate) fn overrides_in(
     entries: &[FunctionMatcher],
     project: &ProjectDecls,
@@ -2341,8 +2280,7 @@ fn external_name(target: &AttributeEntry) -> &str {
 }
 
 /// `name` of the entry of `entries` each of `targets` comes from, one for each target
-/// [`parse_targets`] gives for them: a source table gives one target for each member and key
-/// its rows name, each holding the entry's text as every target does.
+/// [`parse_targets`] gives for them, each holding the entry's text.
 fn expanded_names<'e>(
     entries: &'e [AttributeEntry],
     targets: &[ContractTarget],
@@ -2457,7 +2395,7 @@ pub(crate) fn call_owner_targets(
             texts.push(CallTargetText::pattern(entry.text()));
             continue;
         };
-        let selector = FunctionSelector::new(table, Some(&cx.config.table_sources), context)?;
+        let selector = FunctionSelector::new(table, context)?;
         let mut keys: Vec<FuncKey> = selector.selected(cx.decls, &all).into_iter().collect();
         keys.sort();
         texts.extend(keys.iter().map(|k| CallTargetText {
@@ -2475,19 +2413,6 @@ pub(crate) fn summary_call_target(entry: &FunctionEntry) -> &str {
 }
 
 impl FunctionMatcher {
-    /// Whether a selector table judged by the declarations read rows of a source that name
-    /// other methods in `project` now ([`FunctionSelector::rows_moved`]).
-    pub(crate) fn rows_moved(&self, project: &ProjectDecls) -> bool {
-        matches!(&self.table, Some(TableMatch::ByDecls(s)) if s.rows_moved(project))
-    }
-
-    /// [`FunctionSelector::read_rows`] of a table judged by the declarations.
-    pub(crate) fn read_rows(&self, project: &ProjectDecls) {
-        if let Some(TableMatch::ByDecls(s)) = &self.table {
-            s.read_rows(project);
-        }
-    }
-
     pub(crate) fn new(
         cx: &CheckContext<'_>,
         all_classes: &ContractClasses,
@@ -2830,24 +2755,7 @@ pub(crate) struct AllowanceKeys<'c> {
 }
 
 impl Allowance {
-    /// [`FunctionMatcher::rows_moved`] of any entry of the allowance.
-    pub(crate) fn rows_moved(&self, project: &ProjectDecls) -> bool {
-        (self.allowed.iter())
-            .chain(self.forbidden.iter())
-            .chain(self.exempt_patterns.iter())
-            .any(|m| m.rows_moved(project))
-    }
-
-    /// [`FunctionMatcher::read_rows`] of every entry of the allowance.
-    pub(crate) fn read_rows(&self, project: &ProjectDecls) {
-        (self.allowed.iter())
-            .chain(self.forbidden.iter())
-            .chain(self.exempt_patterns.iter())
-            .for_each(|m| m.read_rows(project));
-    }
-
-    /// `overrides`: where `include-overrides` takes the overrides of the methods the entries
-    /// name from.
+    /// `overrides`: where the selector tables of the entries take their functions from.
     pub(crate) fn new(
         keys: &AllowanceKeys<'_>,
         overrides: Overrides<'_, '_>,
@@ -2953,9 +2861,8 @@ impl Allowance {
     }
 
     /// Whether an `exempt-methods` or `allowed-*` pattern, and whether a `forbidden-*` pattern,
-    /// names the project function `key` as a method of the class family it names with
-    /// `include-overrides`, for an allowance built with [`Overrides::ByBases`]
-    /// ([`FunctionMatcher::overrides_in`]).
+    /// selects the project function `key` by its selector table, for an allowance built with
+    /// [`Overrides::ByBases`] ([`FunctionMatcher::overrides_in`]).
     pub(crate) fn overriding_context(&self, project: &ProjectDecls, key: &FuncKey) -> (bool, bool) {
         let named = |entries: &[FunctionMatcher]| overrides_in(entries, project, key);
         let allowed = named(&self.exempt_patterns) || named(&self.allowed);
@@ -8287,7 +8194,7 @@ mod matcher_index_tests {
             "store",
         ];
         let list: Vec<FunctionMatcher> = (texts.iter())
-            .map(|t| FunctionMatcher::place(t, "test", Overrides::Off, false).unwrap())
+            .map(|t| FunctionMatcher::place(t, "test").unwrap())
             .collect();
         let matchers = Matchers::new(list.clone());
         assert!(!matchers.by_module.is_empty() && !matchers.by_last.is_empty());

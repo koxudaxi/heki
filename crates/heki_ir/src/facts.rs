@@ -507,8 +507,7 @@ pub struct ModuleConstants {
     /// display (`FACTS = (Fact("a", 1), Fact("b", 2))`), or to the builtin `frozenset` of a set
     /// display or `types.MappingProxyType` of a dict display, that nothing in the module
     /// changes, through any name bound to it (an item added, removed or replaced, the order
-    /// changed): the display's items are what the name holds (`ModuleDecls::literal_rows` reads
-    /// them as rows).
+    /// changed): the display's items are what the name holds.
     #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
     pub tables: BTreeSet<String>,
     /// Names of the builtins the module may rebind: those it stores or deletes as globals, and
