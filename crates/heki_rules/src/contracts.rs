@@ -182,7 +182,7 @@ pub(crate) struct ConfigContracts {
     /// [`Contracts::judges_handed_objects`].
     judges_handed_objects: bool,
     /// [`Contracts::passed_scopes`].
-    passed_scopes: Vec<(PassedTo, Vec<String>)>,
+    passed_scopes: Vec<(PassedTo, Option<Vec<String>>)>,
     /// The summaries keep every access a contract could name, as if one named it: the
     /// attribute reads, calls, and writes on objects of unknown class, the reads and writes of
     /// module names, the calls of library functions, and the facts an ownership contract turns
@@ -490,11 +490,11 @@ impl ConfigContracts {
             // The tables typing lambdas first, then the boundaries' passed-to tables, which type
             // nothing.
             passed_scopes: (config.lambda_parameters.iter())
-                .map(|t| (t.passed(), t.classes.clone()))
+                .map(|t| (t.passed(), Some(t.classes.clone())))
                 .chain(
                     (config.effect_boundaries.iter())
                         .flat_map(|b| b.scopes.iter().filter_map(ScopeEntry::passed_to))
-                        .map(|to| (to.clone(), Vec::new())),
+                        .map(|to| (to.clone(), None)),
                 )
                 .collect(),
             observes_every_access: false,
@@ -759,7 +759,7 @@ impl Contracts for ConfigContracts {
         &self.exempt_decorators
     }
 
-    fn passed_scopes(&self) -> &[(PassedTo, Vec<String>)] {
+    fn passed_scopes(&self) -> &[(PassedTo, Option<Vec<String>>)] {
         &self.passed_scopes
     }
 

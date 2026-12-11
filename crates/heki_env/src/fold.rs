@@ -376,6 +376,16 @@ pub(crate) fn read_files(
     text: &str,
     root: &Path,
 ) -> Result<Vec<File>, ConfigError> {
+    read_files_checked(layout, path, text, |file| check_included(file, root))
+}
+
+/// [`read_files`], each included file checked by `check` once it is read.
+fn read_files_checked(
+    layout: ConfigLayout,
+    path: &Path,
+    text: &str,
+    check: impl Fn(&File) -> Result<(), ConfigError>,
+) -> Result<Vec<File>, ConfigError> {
     let main = File {
         path: path.to_path_buf(),
         text: text.to_owned(),
@@ -409,10 +419,96 @@ pub(crate) fn read_files(
             text,
             layout: ConfigLayout::TopLevel,
         };
-        check_included(&file, root)?;
+        check(&file)?;
         included.push(file);
     }
     Ok(std::iter::once(main).chain(included).collect())
+}
+
+/// `error` with the `lambda-parameters` tables to write when it reports the removed
+/// `lambda-parameters` or `self-type` key of an effect boundary or its defaults table: they type
+/// what the effect boundaries' classes typed, so they are read from the configuration folded
+/// as it was written, the key kept ([`removed_lambda_tables`]).
+pub(crate) fn with_lambda_tables(
+    mut error: ConfigError,
+    layout: ConfigLayout,
+    path: &Path,
+    text: &str,
+    root: &Path,
+) -> ConfigError {
+    if let ConfigError::UnknownKey {
+        layout: at,
+        table,
+        key,
+        instead,
+        ..
+    } = &mut error
+        && crate::schema::removes_lambda_key(table, key)
+    {
+        let header = crate::problem::table_name(*at, LAMBDA_PARAMETERS);
+        let tables = removed_lambda_tables(layout, path, text, root, key).unwrap_or_default();
+        *instead = (tables.iter())
+            .map(|(passed_to, parameter, classes)| {
+                let classes: Vec<String> = classes.iter().map(|c| format!("{c:?}")).collect();
+                format!(
+                    "`{header}` with `passed-to = {passed_to:?}`, `parameter = {parameter:?}`, and `classes = [{}]`",
+                    classes.join(", ")
+                )
+            })
+            .collect();
+        if instead.is_empty() {
+            instead.push(format!(
+                "`{header}` with `passed-to` and `parameter` naming the callable and the parameter the lambdas are passed to, and `classes` the classes of their parameters"
+            ));
+        }
+    }
+    error
+}
+
+/// The `(passed-to, parameter, classes)` of the `lambda-parameters` tables that type what the
+/// removed `key` of the effect boundaries typed, in the configuration folded with the key: each
+/// boundary's classes (its own, else its file's defaults table's, else the main file's), for
+/// each passed-to table of its `scopes`, the first for each callable and parameter, as the
+/// first boundary typing a lambda won. None when the files do not fold.
+fn removed_lambda_tables(
+    layout: ConfigLayout,
+    path: &Path,
+    text: &str,
+    root: &Path,
+    key: &str,
+) -> Option<Vec<(String, String, Vec<String>)>> {
+    let files = read_files_checked(layout, path, text, |_| Ok(())).ok()?;
+    if (files.iter()).any(|f| toml::from_str::<toml::Table>(&f.text).is_err()) {
+        return None;
+    }
+    let settings: Vec<Settings> = (files.iter().enumerate())
+        .map(|(i, f)| settings_of(i, f))
+        .collect();
+    let shown: Vec<String> = files.iter().map(|f| shown_path(&f.path, root)).collect();
+    let groups = Groups::new(&files, &shown, &settings).ok()?;
+    let merged = merge(&files, &settings, &groups).ok()?;
+    let kind = (HekiConfig::CONTRACT_KEYS.iter()).position(|k| *k == "effect-boundaries")?;
+    let mut tables: Vec<(String, String, Vec<String>)> = Vec::new();
+    for boundary in &merged.tables[kind] {
+        let classes: Vec<String> = match boundary.get(key) {
+            Some(Field::List(entries)) => entries.iter().map(|e| e.text.clone()).collect(),
+            Some(Field::Value(value)) => value.as_str().map(str::to_owned).into_iter().collect(),
+            None => Vec::new(),
+        };
+        let Some(Field::List(scopes)) = boundary.get("scopes").filter(|_| !classes.is_empty())
+        else {
+            continue;
+        };
+        for scope in scopes.iter().filter_map(|e| e.table.as_ref()) {
+            let value = |key: &str| scope.get(key).and_then(toml::Value::as_str);
+            if let (Some(passed_to), Some(parameter)) = (value("passed-to"), value("parameter"))
+                && !(tables.iter()).any(|(t, p, _)| t == passed_to && p == parameter)
+            {
+                tables.push((passed_to.to_owned(), parameter.to_owned(), classes.clone()));
+            }
+        }
+    }
+    Some(tables)
 }
 
 /// Whether `key` is one an included file may hold: a contract kind, its defaults table,

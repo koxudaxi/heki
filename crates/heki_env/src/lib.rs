@@ -1491,8 +1491,9 @@ impl ConfigLayout {
     /// gives the keys its contract's tables leave out. The contracts of the configuration
     /// returned are the folded tables, and its errors name the file and line as written.
     pub fn parse(self, path: &Path, text: &str, root: &Path) -> Result<HekiConfig, ConfigError> {
-        let written = self.read(path, text, root)?;
-        let files = fold::read_files(self, path, text, root)?;
+        let lambda_tables = |error| fold::with_lambda_tables(error, self, path, text, root);
+        let written = self.read(path, text, root).map_err(lambda_tables)?;
+        let files = fold::read_files(self, path, text, root).map_err(lambda_tables)?;
         let folded = fold::fold(&files, root)?;
         let Some(text) = folded.text else {
             return Ok(HekiConfig {

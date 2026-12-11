@@ -498,7 +498,8 @@ fn locate_settings(text: &str, layout: ConfigLayout, setting: &Setting) -> Vec<R
 }
 
 /// The span of the key and value of `setting` in each of the tables of `table` that writes it,
-/// those of the entry named `entry` only when there is one.
+/// those of the entry named `entry` only when there is one: its `name`, or the `passed-to` of a
+/// table without one (a `lambda-parameters` table).
 fn locate_in(
     root: &dyn toml_edit::TableLike,
     table: &str,
@@ -516,7 +517,8 @@ fn locate_in(
     tables
         .into_iter()
         .filter(|t| {
-            entry.is_none_or(|name| t.get("name").and_then(toml_edit::Item::as_str) == Some(name))
+            let named = t.get("name").or_else(|| t.get("passed-to"));
+            entry.is_none_or(|name| named.and_then(toml_edit::Item::as_str) == Some(name))
         })
         .filter_map(|t| {
             let keys: Vec<&str> = t.iter().map(|(k, _)| k).collect();

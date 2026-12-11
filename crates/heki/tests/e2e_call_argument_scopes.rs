@@ -660,18 +660,18 @@ fn lambda_parameters_type_the_lambdas_beside_defaulted_boundaries() {
 
 /// `self-type` is removed: in a contract table and in the defaults table it is a configuration
 /// error that shows the `lambda-parameters` table to write instead, for the boundary's passed-to
-/// table, else for an example callable.
+/// table, else with the keys to fill in.
 #[test]
 fn self_type_is_a_configuration_error_naming_lambda_parameters() {
     let p = project("call_argument_scopes_self_type", RUN_SCOPE, &TABLE_MODULES);
-    for (header, callable) in [
+    for (header, table) in [
         (
             "[[tool.heki.effect-boundaries]]\nname = \"typed\"\nscopes = [{ passed-to = \"pkg.model.PassSpec\", parameter = \"run\" }]",
-            "`passed-to = \"pkg.model.PassSpec\"`, `parameter = \"run\"`",
+            "`[[tool.heki.lambda-parameters]]` with `passed-to = \"pkg.model.PassSpec\"`, `parameter = \"run\"`, and `classes = [\"Parser\"]`",
         ),
         (
             "[tool.heki.effect-boundaries-defaults]",
-            "`passed-to = \"pkg.passes.PassSpec\"`, `parameter = \"when\"`",
+            "`[[tool.heki.lambda-parameters]]` with `passed-to` and `parameter` naming the callable and the parameter the lambdas are passed to, and `classes` the classes of their parameters",
         ),
     ] {
         p.write(
@@ -682,7 +682,7 @@ fn self_type_is_a_configuration_error_naming_lambda_parameters() {
         assert_eq!(code, 2, "{header}: {stdout}{stderr}");
         let expected = [
             "  = help: `self-type` is removed: list the class in `classes` of a `lambda-parameters` table, whose first entry types the first parameter".to_owned(),
-            format!("  = help: `[[tool.heki.lambda-parameters]]` with {callable}, and `classes = [\"Parser\"]`"),
+            format!("  = help: {table}"),
         ];
         assert!(stderr.contains(&expected.join("\n")), "{stderr}");
     }

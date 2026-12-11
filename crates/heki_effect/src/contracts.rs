@@ -164,7 +164,7 @@ pub trait Contracts: Debug + Send + Sync {
     /// lambdas' parameters, then the effect boundaries' passed-to tables, with none, in
     /// configuration order: the summaries record what the calls pass there and type the
     /// parameters of the lambdas they select ([`crate::lambdas::lambda_param_types`]).
-    fn passed_scopes(&self) -> &[(heki_env::PassedTo, Vec<String>)];
+    fn passed_scopes(&self) -> &[(heki_env::PassedTo, Option<Vec<String>>)];
 
     /// Whether a call target has a module part (`pkg:Kind`): the call and reference sites then
     /// keep the name they load a definition of another module by from a project module object

@@ -273,15 +273,16 @@ pub(crate) fn dotted_name(shape: &FnShape<'_>, module_body: bool, v: VarId) -> O
 }
 
 /// The types of the parameters of each lambda of `lambdas` that a passed-to table of `scopes`
-/// with classes selects, by position: the first such table's classes ([`parameter_type`]). Each
-/// type says that heki guessed its classes (an entry's), where an annotation would state them.
+/// with classes (a `lambda-parameters` table's) selects, by position: the first such table's
+/// classes ([`parameter_type`]), none when it lists none. Each type says that heki guessed its
+/// classes (an entry's), where an annotation would state them.
 pub(crate) fn lambda_param_types(
     cx: &TypeCtx<'_>,
     lambdas: &[PassedLambda],
-    scopes: &[(PassedTo, Vec<String>)],
+    scopes: &[(PassedTo, Option<Vec<String>>)],
 ) -> FxHashMap<(FunctionId, usize), (Ty, bool)> {
     let mut out = FxHashMap::default();
-    let typing = scopes.iter().filter(|(_, classes)| !classes.is_empty());
+    let typing = (scopes.iter()).filter_map(|(to, classes)| Some((to, classes.as_ref()?)));
     for lambda in lambdas {
         let Some((_, classes)) =
             (typing.clone()).find(|(to, _)| lambda.selected_by(to, cx.project))

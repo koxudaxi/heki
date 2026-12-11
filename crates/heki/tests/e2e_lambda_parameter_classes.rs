@@ -292,6 +292,26 @@ fn lambda_parameters_configuration_errors() {
         assert_eq!(code, 2, "{stdout}{stderr}");
         assert!(stderr.contains(&error(class)), "{stderr}");
     }
+    // The error is at the table of the callable it names, not at an earlier table writing the
+    // same class for lambdas no module passes.
+    let unused = typed("pkg.tables.run_pass", "parser", "[\"_\", \"Parsr\"]");
+    let classes = gates("[\"_\", \"Parsr\"]");
+    p.write("pyproject.toml", &config(&format!("{unused}{classes}")));
+    let (code, stdout, stderr) = p.check(&[]);
+    assert_eq!(code, 2, "{stdout}{stderr}");
+    assert!(stderr.contains(&error("Parsr")), "{stderr}");
+    assert!(stderr.contains("pyproject.toml:22:"), "{stderr}");
+}
+
+/// The first `lambda-parameters` table selecting a lambda types it, also when it lists no
+/// class: the gates then read as with no table, whatever a later table for them lists.
+#[test]
+fn the_first_table_selecting_the_lambdas_wins_with_no_classes() {
+    let p = project("lambda_parameter_classes_first_empty", "");
+    let untyped = reports(&p);
+    let tables = format!("{}{}", gates("[]"), gates("[\"Parser\", \"pkg.state.*\"]"));
+    p.write("pyproject.toml", &config(&tables));
+    assert_eq!(reports(&p), untyped);
 }
 
 const SUBSCRIPTED: &str = "\

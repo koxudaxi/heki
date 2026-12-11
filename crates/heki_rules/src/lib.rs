@@ -1535,9 +1535,9 @@ impl Explain for RuleConfigError {
                 problem.help("a table of `scopes` names code directly: select it with `modules`, `names`, `classes`, `methods`, or `subclasses-of`, and leave out what it should not hold with `exclude`"),
                 boundary(name, "scopes", Some(entry)),
             ),
-            Self::LambdaTypeNamesNoClass { class, .. } => (
+            Self::LambdaTypeNamesNoClass { passed_to, class, .. } => (
                 problem.help("name a project class as the lambdas' module names it, or by its full dotted name, or the classes of a module by a pattern (`pkg.state.*`)"),
-                in_table("lambda-parameters", "", Some("classes"), Some(class)),
+                in_table("lambda-parameters", passed_to, Some("classes"), Some(class)),
             ),
             Self::UnknownMode { section, contract, key, value, values, .. } => (
                 problem.did_you_mean(near(value, values)),
