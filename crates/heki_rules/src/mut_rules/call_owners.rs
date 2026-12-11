@@ -488,7 +488,7 @@ impl FunctionMatchers {
         self.names.find(&fqn, &mut found);
         found.sort_unstable();
         found.dedup();
-        found.retain(|&i| self.matchers[i].names_member(&fqn, &key.qualname));
+        found.retain(|&i| self.matchers[i].names_member(&fqn));
         found
     }
 

@@ -1385,9 +1385,10 @@ class Needs(Step):
 /// Mappings unpacked with `**` into a call through a `Step`: dict displays (a constant key, a
 /// key heki cannot tell, a display changed before the call, one tested and returned, a key the
 /// call also writes), displays merging others (a parameter merged last, a display merging a
-/// parameter merged in turn), `dict(...)` of a display, of keywords, and of a parameter, `a | b`
-/// of displays, of a merge and a `dict(...)` call, of a parameter, and of a choice, a choice of a
-/// display and a parameter, a merge of four choices, and a choice of nine displays.
+/// parameter merged in turn), `dict(...)` of a display, of keywords, of keywords and a merged
+/// display, and of a parameter, `a | b` of displays, of a merge and a `dict(...)` call, of a
+/// parameter, and of a choice, a choice of a display and a parameter, a merge of four choices,
+/// and a choice of nine displays.
 const UNPACKING: &str = r#"from typing import Final
 
 from pkg.steps import Step
@@ -1452,6 +1453,10 @@ def dict_of_a_display(step: Step, x):
 
 def dict_of_keywords(step: Step, x):
     step.run(x, **dict(a=1, b=2))
+
+
+def dict_of_keywords_and_a_merged_display(step: Step, x):
+    step.run(x, **dict(a=1, **{"y": 2}))  # EFF201
 
 
 def dict_of_a_parameter(step: Step, x, base: dict):

@@ -2517,14 +2517,12 @@ impl FunctionMatcher {
         self.names_parts(module_of(fqn, qualname), qualname)
     }
 
-    /// Whether the whole text names the name `qualname` a project module binds (`fqn` is
-    /// `module.qualname`): by its module part, or by the whole dotted name, as Python reads
-    /// `pkg.run` (the module `pkg`, then its name `run`).
-    pub(crate) fn names_member(&self, fqn: &str, qualname: &str) -> bool {
-        match self.whole.module() {
-            Some(_) => self.names_def(fqn, qualname),
-            None => self.whole.matches_whole(fqn),
-        }
+    /// Whether the whole text names the name a project module binds, `fqn` (`module.name`), by
+    /// the whole dotted name, as Python reads `pkg.run` (the module `pkg`, then its name `run`).
+    /// The text of a list of functions has no module part: the configuration refuses
+    /// `module:name`.
+    pub(crate) fn names_member(&self, fqn: &str) -> bool {
+        self.whole.matches_whole(fqn)
     }
 
     /// Whether the text names `symbol`, a function, class, or module attribute outside the
