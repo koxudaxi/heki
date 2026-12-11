@@ -2136,7 +2136,7 @@ fn lazy_initialization_reset_through_helpers() {
 /// the callee's guard. The callee module's own reset or container emptied through a helper, its
 /// global set through the module, also one a third module re-exports, and its container
 /// emptied by the name an import binds drop it, as a container a function imports and empties
-/// itself drops its own memo.
+/// itself drops its own memo, or one emptied through the module that imports it.
 const KEPT_MODULE: &str = r#"import requests
 
 from pkg.storage import _store
@@ -2165,6 +2165,12 @@ def reset():
 
 def empty():
     _cache.clear()
+
+
+def keyed_store(k):
+    if k not in _store:
+        _store[k] = requests.Session()
+    return _store[k]
 
 
 def keyed_cleared(k):
@@ -2270,6 +2276,12 @@ def outer_bridge(force=False):
     return wrapped()
 
 
+def outer_held_store(force=False):
+    if force:
+        kept._store.clear()
+    return kept.keyed_store("a")
+
+
 def outer_alias(force=False):
     if force:
         empty_alias()
@@ -2289,6 +2301,7 @@ def run(items):
         outer_bridge(True)  # EFF102
         outer_alias(True)  # EFF102
         kept.keyed_cleared("a")  # EFF102
+        outer_held_store(True)  # EFF102
 "#;
 
 #[test]

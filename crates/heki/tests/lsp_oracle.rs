@@ -13231,8 +13231,33 @@ fn steps_guarded_effects() -> Vec<Step> {
             vec![save("pkg/glob_reset.py", GLOB_RESET)],
         )
         .absent(&[("pkg/glob_use.py", "EFF102")]),
+        Step::new(
+            "the helper resets the kept module's global another file re-exports",
+            vec![
+                Action::Create("pkg/glob_other.py", "_session = None\n".to_owned()),
+                Action::Create("pkg/glob_bridge.py", GLOB_BRIDGE.to_owned()),
+                save("pkg/glob_reset.py", GLOB_RESET_BRIDGED),
+            ],
+        )
+        .present(&[("pkg/glob_use.py", "EFF102")]),
+        Step::new(
+            "the re-export names another module",
+            vec![save(
+                "pkg/glob_bridge.py",
+                &GLOB_BRIDGE.replace("glob_kept", "glob_other"),
+            )],
+        )
+        .absent(&[("pkg/glob_use.py", "EFF102")]),
+        Step::new(
+            "the re-export names the kept module again",
+            vec![save("pkg/glob_bridge.py", GLOB_BRIDGE)],
+        )
+        .present(&[("pkg/glob_use.py", "EFF102")]),
     ]
 }
+
+const GLOB_BRIDGE: &str = "from pkg import glob_kept as target\n";
+const GLOB_RESET_BRIDGED: &str = "from pkg.glob_bridge import target\n\n\ndef reset():\n    target._session = None\n";
 
 const GLOB_KEPT: &str = "import requests\n\n_session = None\n\n\ndef get():\n    global _session\n    if _session is None:\n        _session = requests.Session()\n    return _session\n";
 const GLOB_RESET: &str = "from pkg import glob_kept\n\n_session = None\n\n\ndef reset():\n    global _session\n    _session = None\n";

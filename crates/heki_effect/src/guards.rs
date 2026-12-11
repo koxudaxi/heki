@@ -2631,7 +2631,8 @@ fn drops_of(cx: &GuardInputs<'_, '_>, kind: &InstKind) -> Vec<(DroppedSlot, bool
     let attr = |obj: VarId, a: &str, resets: bool| {
         let mut out = vec![(DroppedSlot::Attr(a.to_owned()), resets, Some(obj))];
         if let Some(InstKind::LoadGlobal { name, .. }) = cx.def(cx.shape.copy_root(obj)) {
-            let slot = DroppedSlot::Global(format!("{}.{a}", global_read(cx, name)));
+            let held = format!("{}.{a}", global_read(cx, name));
+            let slot = DroppedSlot::Global(cx.project.canonical(&held));
             out.push((slot, resets, None));
         }
         out
