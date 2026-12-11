@@ -304,6 +304,7 @@ fn not_selected_reports_nothing() {
 }
 
 const MIXINS: &str = r#"from abc import ABC
+from typing import ClassVar
 
 from pydantic import BaseModel, ConfigDict, Field
 from mixins import Tagged
@@ -391,10 +392,36 @@ class ModelBases(MergedModels):
 
 class MixedBases(Combined, PythonModel):
     tag: str = Field(pattern=r"^(?!i)")
+
+
+class AnnotatedOnly(PythonMixin):
+    model_config: dict
+
+
+class SetOnInstance(PythonMixin):
+    def __init__(self):
+        self.model_config = {}
+
+
+class AnnotatedMixin(AnnotatedOnly, BaseModel):
+    tag: str = Field(pattern=r"^(?!j)")
+
+
+class InstanceMixin(SetOnInstance, BaseModel):
+    tag: str = Field(pattern=r"^(?!k)")
+
+
+class AnnotatedPython:
+    model_config: ClassVar[ConfigDict] = ConfigDict(regex_engine="python-re")
+
+
+class AnnotatedValue(AnnotatedPython, BaseModel):
+    tag: str = Field(pattern=r"^(?!l)")
 "#;
 
 /// Pydantic reads a plain base's `model_config` as an attribute: the first class along the
-/// base's own MRO binding it, its bases not merged. A model base merges its bases' settings.
+/// base's own MRO whose body binds it (an annotation alone or a store on `self` binds none), its
+/// bases not merged. A model base merges its bases' settings.
 #[test]
 fn a_plain_base_gives_the_configuration_its_attribute_lookup_finds() {
     let p = Project::new("data104_mixins");
