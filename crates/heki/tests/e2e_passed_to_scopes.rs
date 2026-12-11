@@ -301,6 +301,32 @@ fn the_lambda_and_call_argument_scope_strings_are_removed_forms() {
     assert_eq!(lambdas[0]["instead"], serde_json::json!([]));
 }
 
+/// A call-argument scope string naming no callable or no parameter, with or without `<lambda>`,
+/// is a removed form too: the error lists it under the passed-to table's help, with no table of
+/// its own.
+#[test]
+fn a_call_argument_scope_string_naming_no_callable_or_parameter_is_a_removed_form() {
+    let scopes = "[\"shop.passes:PassSpec()<lambda>\", \"shop.passes:(when)<lambda>\", \"shop.passes:PassSpec()\", \"shop.passes:(when)\"]";
+    let p = project("passed_to_removed_malformed", scopes, "");
+    let (code, stdout, stderr) = p.check(&["--no-cache"]);
+    assert_eq!(code, 2, "{stdout}{stderr}");
+    for expected in [
+        "4 configuration entries are written in a form heki no longer reads",
+        "help: `module:F(param)` is written `{ passed-to = \"module.F\", parameter = \"param\" }`, which names `F` where it is defined and selects the functions and lambdas its calls in every module pass, with no argument filter (4): pyproject.toml:9 `shop.passes:PassSpec()<lambda>`, pyproject.toml:9 `shop.passes:(when)<lambda>`, pyproject.toml:9 `shop.passes:PassSpec()`, and 1 more\n",
+    ] {
+        assert!(stderr.contains(expected), "{expected}\n{stderr}");
+    }
+    let (code, stdout, _) = p.check(&["--no-cache", "--output-format", "json"]);
+    assert_eq!(code, 2);
+    let error: Value = serde_json::from_str(&stdout).unwrap();
+    let entries = error["error"]["entries"].as_array().unwrap();
+    assert_eq!(entries.len(), 4, "{stdout}");
+    assert!(
+        (entries.iter()).all(|e| e["instead"] == serde_json::json!([])),
+        "{stdout}"
+    );
+}
+
 /// A table selects what a call passes to the parameter as the signature binds it. `callback` is
 /// positional-only: the first position binds it, a second lands in `*args`, and the keyword
 /// `callback` lands in `**kwargs`.

@@ -2684,8 +2684,9 @@ fn passed_to_table(callable: &str, parameter: &str) -> String {
 
 /// How a removed scope naming lambdas or what a call passes is written now: `module:F(param)`,
 /// with `<lambda>` after it or an argument filter in it (`module:F(param, KEY="GLOB")`), as a
-/// passed-to table naming `F` through `module`, and `module:<lambda>` or
-/// `module:VALUE:<lambda>` with no new form. `None` for another entry.
+/// passed-to table naming `F` through `module` (no table for `module:F()` or `module:(param)`,
+/// which name no `F` or no `param`), and `module:<lambda>` or `module:VALUE:<lambda>` with no
+/// new form. `None` for another entry.
 fn lambda_form(entry: &str) -> Option<(OldFormKind, Vec<String>)> {
     if let Some(rest) = entry.strip_suffix(":<lambda>") {
         return (!rest.is_empty()).then(|| (OldFormKind::Lambdas, Vec::new()));
@@ -2697,11 +2698,9 @@ fn lambda_form(entry: &str) -> Option<(OldFormKind, Vec<String>)> {
         .split_once(',')
         .map_or(arguments, |(p, _)| p)
         .trim();
-    let named = [module, callable, parameter]
-        .iter()
-        .all(|part| !part.is_empty());
-    let table = passed_to_table(&format!("{module}.{callable}"), parameter);
-    named.then(|| (OldFormKind::PassedTo, vec![table]))
+    let table = (!callable.is_empty() && !parameter.is_empty())
+        .then(|| passed_to_table(&format!("{module}.{callable}"), parameter));
+    (!module.is_empty()).then(|| (OldFormKind::PassedTo, table.into_iter().collect()))
 }
 
 /// How `entry`, an [`OldForm`], is written now, or `None` for an entry in the current form.
