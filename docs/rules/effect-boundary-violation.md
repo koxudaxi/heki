@@ -352,7 +352,7 @@ No automatic fix.
     entry naming a method (`Class.method`, `module.Class.method`) also names the methods of that
     name in the project subclasses of `Class`, with the scopes nested in them.
   - `message`: the help of every report of the boundary.
-  - `fail`: `true` (default) makes every report of the contract fail `heki check` (exit code 1), whatever its tier and severity, and `false` leaves them to `lint.fail-on`.
+  - `fail`: `true` (default) makes every report of the contract fail `heki check` (exit code 1), whatever its tier and severity, and `false` leaves them to the lint settings (`fail-on`, and `fail` naming the rule).
   - `unused-allowances`: `"ignore"` (default), `"warning"`, or `"error"`: whether `heki check`
     over the whole project reports each entry of `allowed-callees`, `allow-writes`,
     `allow-reads`, and `exempt-decorators` that allowed no effect the boundary forbids.

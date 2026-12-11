@@ -368,7 +368,7 @@ No automatic fix.
     `allowed-writers`, `pkg.render.*`); `allowed-writers` stay exceptions inside them. A write is in scope when a function on its chain (the reporting function, the
     private helpers it hands the write through, or the writer) is forbidden.
   - `message`: the help of every report of the contract (`use Store.add_field() instead`).
-  - `fail`: `true` (default) makes every report of the contract fail `heki check` (exit code 1), whatever its tier and severity, and `false` leaves them to `lint.fail-on`.
+  - `fail`: `true` (default) makes every report of the contract fail `heki check` (exit code 1), whatever its tier and severity, and `false` leaves them to the lint settings (`fail-on`, and `fail` naming the rule).
   - `fresh-objects`: `"allow"` (default) or `"report"`: whether writes that construct the object
     they write are reported.
   - `unresolved`: `"ignore"` (default) or `"report"`: also report the writes the contract
