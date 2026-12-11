@@ -2211,12 +2211,12 @@ fn a_source_root_stays_out_when_a_name_the_configuration_uses_would_change() {
         "`backend.config.env.load` (scopes) of the effect-boundaries contract `config` names \
          `backend.config.env.load`, and would not name it as `config.env.load`"
     );
-    // A dotted name matches any dotted suffix, so a module part anchored at its module is the
-    // one that names a definition only under the new name.
+    // A dotted name is anchored at its top-level module, so `config.env.load` names the
+    // definition only under the new name; `handler` names the same function under both.
     p.write(
         "pyproject.toml",
         "[project]\nname = \"t\"\n\n[[tool.heki.effect-boundaries]]\nname = \"config\"\n\
-         scopes = [\"main\"]\nforbid = [\"calls\"]\ncall-targets = [\"config.env.load\"]\n",
+         scopes = [\"handler\"]\nforbid = [\"calls\"]\ncall-targets = [\"config.env.load\"]\n",
     );
     assert_eq!(
         reason(&p, &[]),

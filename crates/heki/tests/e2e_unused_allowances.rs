@@ -784,8 +784,8 @@ fn an_ignored_import_is_used_where_the_contract_breaks_without_it() {
 #[test]
 fn a_name_entry_is_used_only_where_the_import_breaks_the_contract_without_it() {
     let unused_entries = [
-        "error: `allowed-imports` entry `yaml:safe_load` of import-boundaries `no-db` allowed no access",
-        "error: `ignored-imports` entry `pkg.api -> yaml:dump` of import-boundaries `no-db` allowed no access",
+        "error: `allowed-imports` entry `yaml.safe_load` of import-boundaries `no-db` allowed no access",
+        "error: `ignored-imports` entry `pkg.api -> yaml.dump` of import-boundaries `no-db` allowed no access",
     ];
     for (forbidden, expected) in [("pkg.db", &unused_entries[..]), ("yaml", &[][..])] {
         let p = contract_project(
@@ -810,8 +810,8 @@ fn a_name_entry_is_used_only_where_the_import_breaks_the_contract_without_it() {
     // import breaks the contract without them, in a statement check and in a walk, and neither
     // where it breaks nothing.
     let both = [
-        "error: `allowed-imports` entry `yaml:safe_load` of import-boundaries `no-db` allowed no access",
-        "error: `ignored-imports` entry `pkg.api -> yaml:safe_load` of import-boundaries `no-db` allowed no access",
+        "error: `allowed-imports` entry `yaml.safe_load` of import-boundaries `no-db` allowed no access",
+        "error: `ignored-imports` entry `pkg.api -> yaml.safe_load` of import-boundaries `no-db` allowed no access",
     ];
     for (forbidden, reach, expected) in [
         ("yaml", "", &[][..]),

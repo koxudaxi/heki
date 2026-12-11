@@ -3315,7 +3315,7 @@ fn a_contract_guarding_a_stream_leaves_its_writes_to_the_contract() {
         .write(
             "pyproject.toml",
             "[project]\nname = \"pkg\"\n\n[[tool.heki.write-owners]]\nname = \"streams\"\n\
-             targets = [\"sys:stdout\"]\nguarded-by = \"pkg.pieces.LOCK\"\n",
+             targets = [\"sys.stdout\"]\nguarded-by = \"pkg.pieces.LOCK\"\n",
         );
     let diags = diagnostics(&p, &["--select", "EFF117,MUT201"]);
     let stdout = |d: &&Value| {

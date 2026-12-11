@@ -426,7 +426,7 @@ fn contract_errors_point_at_the_value() {
             "[[tool.heki.write-owners]]\nname = \"s\"\ntargets = [\"M.f\"]\nallowed-writers = [\"a:b:c\"]\n".to_owned(),
             vec![
                 "error: pyproject.toml:7:20: invalid pattern `a:b:c` in write-owners.allowed-writers (expected `module:qualname`, one colon with a name on each side)",
-                "  = help: write a dotted name, `\"pkg.db.Session.commit\"`, or the module, one colon, and a name of its namespace, `\"pkg.api:LIMIT\"`",
+                "  = help: write a dotted name: `\"pkg.db.Session.commit\"`, `\"pkg.api.LIMIT\"`",
             ],
             "configuration/#write-owners",
         ),

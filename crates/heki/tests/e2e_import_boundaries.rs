@@ -391,20 +391,31 @@ class Holder:
 /// package re-exporting its module's function leaves the import one of the package.
 #[test]
 fn a_from_import_of_a_name_the_package_binds_imports_the_package() {
-    let p = project(
-        "imp_from",
-        r#"
+    let contract = r#"
 [[tool.heki.import-boundaries]]
 name = "no-parse-module"
 importers = ["app"]
 forbidden-imports = ["pkg.parse", "pkg.lex"]
-"#,
-    );
+"#;
+    let p = project("imp_from", contract);
+    p.write("pkg/__init__.py", "from .parse import run\n");
+    p.write("pkg/parse.py", "def run() -> None:\n    pass\n");
+    p.write("pkg/lex.py", "");
+    p.write("app.py", "from pkg import run\nfrom pkg import lex\n");
+    assert_eq!(reports(&p), ["app.py:2 IMP201 <module> pkg.lex"]);
+    // When the package binds the module's own name to another object (`from .parse import
+    // parse`), `pkg.parse` reads both ways: the contract is refused.
+    let p = project("imp_from_ambiguous", contract);
     p.write("pkg/__init__.py", "from .parse import parse\n");
     p.write("pkg/parse.py", "def parse() -> None:\n    pass\n");
     p.write("pkg/lex.py", "");
-    p.write("app.py", "from pkg import parse\nfrom pkg import lex\n");
-    assert_eq!(reports(&p), ["app.py:2 IMP201 <module> pkg.lex"]);
+    p.write("app.py", "from pkg import parse\n");
+    let (code, _, stderr) = p.check(&[]);
+    assert_eq!(code, 2, "{stderr}");
+    assert!(
+        stderr.starts_with("error: pyproject.toml:9:22: import-boundaries.forbidden-imports entry `pkg.parse` names both the module `pkg.parse` and the name `parse` the package `pkg` binds\n"),
+        "{stderr}"
+    );
 }
 
 const BY_NAME: &str = r#"import importlib
@@ -769,10 +780,6 @@ fn invalid_contracts_are_configuration_errors() {
             "invalid name `pkg.a:` in import-boundaries.forbidden-imports",
         ),
         (
-            "relative-imports = [\"pkg.a.B\"]",
-            "invalid name `pkg.a:B` in import-boundaries.relative-imports",
-        ),
-        (
             "allowed-imports = [\"pkg.a:\"]",
             "invalid name `pkg.a:` in import-boundaries.allowed-imports",
         ),
@@ -795,7 +802,7 @@ fn invalid_contracts_are_configuration_errors() {
              or a glob of packages, not a group or `module:name`)",
         ),
         (
-            "entry-packages = [\"app.Invoice\"]",
+            "entry-packages = [\"app:Invoice\"]",
             "invalid package `app:Invoice` in import-boundaries.entry-packages",
         ),
         (
@@ -1466,7 +1473,8 @@ fn a_forbidden_import_names_a_module_and_a_name_of_it() {
 }
 
 /// A module the contract allows whole, an `ignored-imports` pair, and a name allowed by itself
-/// carve out of a forbidden name; a by-name import takes no name, so it breaks none.
+/// carve out of a forbidden name. A glob names the modules it matches too, so a by-name import
+/// of a module heki cannot name may break it under `unresolved = "report"`, carved out or not.
 #[test]
 fn a_forbidden_name_is_carved_out_like_a_forbidden_module() {
     let contract = |extra: &str| {
@@ -1474,14 +1482,25 @@ fn a_forbidden_name_is_carved_out_like_a_forbidden_module() {
             "[[tool.heki.import-boundaries]]\nname = \"private\"\nimporters = [\"pkg.use\"]\nforbidden-imports = [\"pkg.parser._*\", \"pkg.parser.*._*\"]\nunresolved = \"report\"\n{extra}"
         )
     };
-    let kept = vec!["pkg/use.py:2 IMP201 <module> pkg.parser.base._helper"];
+    let by_name = [
+        "pkg/use.py:6 IMP202 f *",
+        "pkg/use.py:14 IMP202 h pkg.parser.*",
+    ];
+    let mut kept = vec!["pkg/use.py:2 IMP201 <module> pkg.parser.base._helper"];
+    kept.extend(by_name);
     for (extra, expected) in [
         ("", kept),
-        ("allowed-imports = [\"pkg.parser.base\"]\n", vec![]),
-        ("allowed-imports = [\"pkg.parser.base._helper\"]\n", vec![]),
+        (
+            "allowed-imports = [\"pkg.parser.base\"]\n",
+            by_name.to_vec(),
+        ),
+        (
+            "allowed-imports = [\"pkg.parser.base._helper\"]\n",
+            by_name.to_vec(),
+        ),
         (
             "ignored-imports = [\"pkg.use -> pkg.parser.base._*\"]\n",
-            vec![],
+            by_name.to_vec(),
         ),
     ] {
         let p = parser_project("imp_forbidden_name_carved", &contract(extra));
@@ -1493,9 +1512,9 @@ fn a_forbidden_name_is_carved_out_like_a_forbidden_module() {
     }
 }
 
-/// `from package import name` may import the submodule `package.name`, which a forbidden name
-/// does not name: exact only where heki knows the name is not a submodule, otherwise `IMP202`
-/// under `unresolved = "report"`, and nothing without it.
+/// `from package import name` imports the submodule `package.name` or a name `package` binds,
+/// and a dotted entry names either: exact where heki knows the package's modules and names,
+/// otherwise `IMP202` under `unresolved = "report"`, and nothing without it.
 #[test]
 fn a_forbidden_name_that_may_be_a_submodule_is_not_exact() {
     let contract = |forbidden: &str, unresolved: &str| {
@@ -1505,23 +1524,24 @@ fn a_forbidden_name_that_may_be_a_submodule_is_not_exact() {
     };
     let p = project(
         "imp_forbidden_name_external",
-        &contract("xml:etree", "report"),
+        &contract("xml.etree", "report"),
     );
     p.write("pkg/__init__.py", "");
     p.write("pkg/use.py", "from xml import etree\n");
     assert_eq!(reports(&p), ["pkg/use.py:1 IMP202 <module> xml.etree"]);
     let p = project(
         "imp_forbidden_name_external_ignored",
-        &contract("xml:etree", "ignore"),
+        &contract("xml.etree", "ignore"),
     );
     p.write("pkg/__init__.py", "");
     p.write("pkg/use.py", "from xml import etree\n");
     assert_eq!(reports(&p), Vec::<String>::new());
 
-    // A project package: a module file is the submodule, a plain function is the name.
+    // A project package: a glob names the private submodule and the private name alike, as
+    // Python reads `pkg.parser._private` and `pkg.parser._helper` both.
     let p = project(
         "imp_forbidden_name_project",
-        &contract("pkg.parser:_*", "report"),
+        &contract("pkg.parser._*", "report"),
     );
     p.write("pkg/__init__.py", "");
     p.write("pkg/parser/__init__.py", "def _helper():\n    return 1\n");
@@ -1532,7 +1552,10 @@ fn a_forbidden_name_that_may_be_a_submodule_is_not_exact() {
     );
     assert_eq!(
         reports(&p),
-        ["pkg/use.py:2 IMP201 <module> pkg.parser._helper"]
+        [
+            "pkg/use.py:1 IMP201 <module> pkg.parser._private",
+            "pkg/use.py:2 IMP201 <module> pkg.parser._helper"
+        ]
     );
 }
 

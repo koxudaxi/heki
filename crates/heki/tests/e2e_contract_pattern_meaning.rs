@@ -334,7 +334,19 @@ fn a_name_read_two_ways_is_a_configuration_error() {
     p.write("shop/__init__.py", "core = None\n");
     let (code, stderr, _) = check_config(&p, &boundary("\"shop.core\""), "full");
     assert_eq!(code, 2, "{stderr}");
-    assert_eq!(stderr, "AMBIGUOUS");
+    assert_eq!(
+        stderr,
+        "\
+error: heki.toml:6:11: effect-boundaries.scopes entry `shop.core` names both the module `shop.core` and the name `core` the package `shop` binds
+  |
+6 | scopes = [\"shop.core\"]
+  |           ^
+  = help: read one way, `shop.core` goes through the module `shop.core`
+  = help: read the other way, it goes through the object `shop` binds `core` to
+  = help: name the definition by the module that defines it, or rename the module or the name
+  = docs: https://heki.koxudaxi.dev/configuration/#effect-boundaries
+"
+    );
 }
 
 #[test]
@@ -355,23 +367,66 @@ fn a_dotted_name_is_anchored_at_its_top_level_module() {
     assert_eq!((code, lines), (1, vec![("app.py", 6)]));
 }
 
+/// A namespace target, a lock, a call target with a module part, a module's names in a read
+/// list, and a name of an import entry are removed forms, each listed with its dotted spelling;
+/// an `ignored-imports` pair is spelled side by side.
 #[test]
 fn the_forms_dotted_resolution_makes_writable_are_removed() {
     let p = shop("pattern_meaning_removed_q1");
-    let config = "[[write-owners]]\nname = \"c\"\ntargets = [\"shop.core:C\"]\nallowed-writers = [\"shop.core\"]\nguarded-by = \"shop.core:LOCK\"\n\n[[call-owners]]\nname = \"runs\"\ntargets = [\"shop:top\"]\n\n[[effect-boundaries]]\nname = \"tables\"\nscopes = [\"shop.web\"]\nforbid = [\"reads-targets\"]\nread-targets = [\"shop.core:*\"]\n\n[[import-boundaries]]\nname = \"web\"\nimporters = [\"shop.web\"]\nallowed-imports = [\"shop.core.store:Order\"]\n";
+    let config = "[[write-owners]]\nname = \"c\"\ntargets = [\"shop.core:C\"]\nallowed-writers = [\"shop.core\"]\nguarded-by = \"shop.core:LOCK\"\n\n[[call-owners]]\nname = \"runs\"\ntargets = [\"shop:top\"]\n\n[[effect-boundaries]]\nname = \"tables\"\nscopes = [\"shop.web\"]\nforbid = [\"reads-targets\"]\nread-targets = [\"shop.core:*\"]\n\n[[import-boundaries]]\nname = \"web\"\nimporters = [\"shop.web\"]\nallowed-imports = [\"shop.core.store:Order\"]\nignored-imports = [\"shop.web -> shop.core:C\", \"shop.web:views -> shop.core.store:Order\"]\n";
     let (code, _, stdout) = check_config(&p, config, "json");
     assert_eq!(code, 2, "{stdout}");
-    let errors: Vec<Value> = serde_json::from_str(&stdout).unwrap();
-    let entries: Vec<(String, String, Value)> = (errors[0]["entries"].as_array().unwrap().iter())
+    let error: Value = serde_json::from_str(&stdout).unwrap();
+    let entries: Vec<(&str, &str, &str, u64)> = (error["error"]["entries"].as_array().unwrap())
+        .iter()
         .map(|e| {
+            let instead = e["instead"].as_array().unwrap();
+            assert_eq!(instead.len(), 1, "{e}");
             (
-                e["key"].as_str().unwrap().to_owned(),
-                e["entry"].as_str().unwrap().to_owned(),
-                e["instead"].clone(),
+                e["key"].as_str().unwrap(),
+                e["entry"].as_str().unwrap(),
+                instead[0].as_str().unwrap(),
+                e["place"]["line"].as_u64().unwrap(),
             )
         })
         .collect();
-    assert_eq!(entries, vec![]);
+    assert_eq!(
+        entries,
+        [
+            ("write-owners.targets", "shop.core:C", "shop.core.C", 3),
+            (
+                "write-owners.guarded-by",
+                "shop.core:LOCK",
+                "shop.core.LOCK",
+                5
+            ),
+            ("call-owners.targets", "shop:top", "shop.top", 9),
+            (
+                "effect-boundaries.read-targets",
+                "shop.core:*",
+                "shop.core.*",
+                15
+            ),
+            (
+                "import-boundaries.allowed-imports",
+                "shop.core.store:Order",
+                "shop.core.store.Order",
+                20
+            ),
+            (
+                "import-boundaries.ignored-imports",
+                "shop.web -> shop.core:C",
+                "shop.web -> shop.core.C",
+                21
+            ),
+            (
+                "import-boundaries.ignored-imports",
+                "shop.web:views -> shop.core.store:Order",
+                "shop.web.views -> shop.core.store.Order",
+                21
+            ),
+        ]
+    );
 }
 
 #[test]

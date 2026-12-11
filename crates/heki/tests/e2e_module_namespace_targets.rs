@@ -813,7 +813,7 @@ forbidden-readers = ["tests.*"]
     assert!(warnings.contains("`pkg.api.LIMT`"), "{warnings}");
     assert!(warnings.contains("`pkg.api.LIMIT` exists"), "{warnings}");
     assert!(warnings.contains("`pkg.nowhere.LIMIT`"), "{warnings}");
-    assert!(!warnings.contains("`pkg.api`"), "{warnings}");
+    assert!(!warnings.contains("entry `pkg.api` "), "{warnings}");
     assert!(!warnings.contains("`pkg.api.LIMIT` names"), "{warnings}");
 }
 

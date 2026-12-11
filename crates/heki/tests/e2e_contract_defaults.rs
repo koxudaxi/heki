@@ -148,7 +148,7 @@ const KINDS: &[Kind] = &[
             ("attribution", r#""lexical""#),
             ("subclasses", "false"),
         ],
-        tables: &[&[("name", r#""c1""#), ("targets", r#"["pkg.m:helper"]"#)]],
+        tables: &[&[("name", r#""c1""#), ("targets", r#"["pkg.m.helper"]"#)]],
     },
     Kind {
         key: "effect-boundaries",
@@ -439,7 +439,7 @@ fn assert_inspect_and_recommend_agree(longhand: &Project, shorthand: &Project) {
 
 #[test]
 fn name_and_targets_cannot_be_defaulted() {
-    for (key, value) in [("name", "\"x\""), ("targets", "[\"pkg.m:helper\"]")] {
+    for (key, value) in [("name", "\"x\""), ("targets", "[\"pkg.m.helper\"]")] {
         let config = format!(
             "[tool.heki.call-owners-defaults]\nattribution = \"lexical\"\n{key} = {value}\n"
         );

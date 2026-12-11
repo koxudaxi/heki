@@ -141,7 +141,7 @@ fn call_owners(targets: &str, rest: &str) -> String {
 }
 
 #[test]
-fn a_module_part_names_the_module_without_its_submodules() {
+fn a_module_names_its_own_code_without_its_submodules() {
     let p = project("module_callers");
     let callers = |targets: &str, rest: &str| reports(&p, "MUT204", &call_owners(targets, rest));
     let t = "pkg.decide";
@@ -171,22 +171,18 @@ fn a_module_part_names_the_module_without_its_submodules() {
         ),
         vec![d(USER_PY, 10, "sub_user", t), d(USER_PY, 35, "<module>", t)]
     );
-    // A target with a module part, and one whose module defines no such function.
+    // A target whose module defines no such function names nothing.
     assert_eq!(
-        callers("\"pkg:decide\"", "allowed-callers = [\"pkg\"]"),
-        outside_pkg("pkg:decide")
-    );
-    assert_eq!(
-        callers("\"pkg.sub:decide\"", "allowed-callers = [\"pkg\"]"),
+        callers("\"pkg.sub.decide\"", "allowed-callers = [\"pkg\"]"),
         vec![]
     );
-    // Targets sharing a glob module part.
+    // Targets sharing a glob first name.
     assert_eq!(
         callers(
-            "\"p*:decide\", \"p*:missing\"",
+            "\"p*.decide\", \"p*.missing\"",
             "allowed-callers = [\"pkg\"]"
         ),
-        outside_pkg("p*:decide")
+        outside_pkg("p*.decide")
     );
     // A module part naming no project module is no error; it names nothing.
     let mut everyone = vec![d(PKG_PY, 12, "root_user", t)];
@@ -221,7 +217,7 @@ fn a_module_part_names_the_module_without_its_submodules() {
             &p,
             "MUT207",
             &call_owners(
-                "\"pkg:decide\"",
+                "\"pkg.decide\"",
                 "allowed-callers = [\"pkg\"]\nunresolved = \"report\""
             )
         ),
@@ -277,7 +273,7 @@ fn a_module_part_in_the_class_of_attribute_targets() {
 }
 
 #[test]
-fn a_module_part_in_effect_boundaries() {
+fn dotted_names_in_effect_boundaries() {
     let p = project("module_boundaries");
     let boundary = |scopes: &str, targets: &str, rest: &str| {
         reports(
@@ -288,15 +284,15 @@ fn a_module_part_in_effect_boundaries() {
             ),
         )
     };
-    let t = "pure:calls:pkg:decide";
+    let t = "pure:calls:pkg.decide";
     // A bare module names its own code, as `pkg` does, and `pkg.*` its submodules' too, their
     // module bodies included.
     assert_eq!(
-        boundary("pkg", "pkg:decide", ""),
+        boundary("pkg", "pkg.decide", ""),
         vec![d(PKG_PY, 12, "root_user", t)]
     );
     assert_eq!(
-        boundary("pkg.*", "pkg:decide", ""),
+        boundary("pkg.*", "pkg.decide", ""),
         vec![
             d(PKG_PY, 12, "root_user", t),
             d(NIGHTLY_PY, 5, "run", t),
@@ -307,8 +303,8 @@ fn a_module_part_in_effect_boundaries() {
         ]
     );
     // `allowed-callees` names a constructed class by its module.
-    let builds = |rest: &str| boundary("pkg.sub.user.build", "pkg.sub.user:Other", rest);
-    let constructs = vec![d(USER_PY, 32, "build", "pure:calls:pkg.sub.user:Other")];
+    let builds = |rest: &str| boundary("pkg.sub.user.build", "pkg.sub.user.Other", rest);
+    let constructs = vec![d(USER_PY, 32, "build", "pure:calls:pkg.sub.user.Other")];
     assert_eq!(builds(""), constructs);
     assert_eq!(builds("allowed-callees = [\"pkg.sub.user.Other\"]"), vec![]);
     assert_eq!(builds("allowed-callees = [\"pkg.Other\"]"), constructs);

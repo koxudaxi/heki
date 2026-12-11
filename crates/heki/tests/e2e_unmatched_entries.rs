@@ -1071,7 +1071,7 @@ fn braces_list_names_or_extend_one() {
             "`targets` entry `pkg.{store,gone}.Base.{a,zz}` of read-owners `reads` lists `pkg.store.Base.zz`, which names no attribute, method, or `__dict__` key of `pkg.store.Base` in the analyzed files",
             "`targets` entry `pkg.{store,gone}.Base.{a,zz}` of read-owners `reads` lists `pkg.gone.Base.a` and `pkg.gone.Base.zz`, which name no class in the analyzed files; `pkg.store.Base.a` exists",
             "`targets` entry `pkg.dyn.Dyn.{x,y}` of read-owners `reads` lists `pkg.dyn.Dyn.x` and `pkg.dyn.Dyn.y`, which name no attribute, method, or `__dict__` key of `pkg.dyn.Dyn` in the analyzed files, unless they are ones the code names at run time",
-            "`targets` entry `pkg.store:{run,gone}(base=1)` of call-owners `calls` lists `pkg.store:gone(base=1)`, which names no function, method, or class in the analyzed files",
+            "`targets` entry `pkg.store.{run,gone}(base=1)` of call-owners `calls` lists `pkg.store.gone(base=1)`, which names no function, method, or class in the analyzed files",
             "`allowed-callers` entry `pkg.store.missing{,_too}` of call-owners `calls` names no function or method in the analyzed files",
             "`allowed-callers` entry `pkg.gone.*` of call-owners `calls` names no function or method in the analyzed files",
             "`allowed-callers` entry `pkg.store.Base.{c,d}` of call-owners `calls` lists `pkg.store.Base.c` and `pkg.store.Base.d`, which name no function or method in the analyzed files",
@@ -1173,7 +1173,7 @@ fn entries_from_groups_and_included_files_are_judged_alike() {
             "the group `stale` (contracts/more.toml:2) is used by no contract",
             "`allowed-callers` entry `pkg.store.{outr,outter}` of call-owners `main` (from group `callers` at pyproject.toml:12; contract at pyproject.toml:14) lists `pkg.store.outr` and `pkg.store.outter`, which name no function or method in the analyzed files; `pkg.store.outer` exists",
             "`allowed-callers` entry `pkg.gone.*` of call-owners `main` (from group `callers` at pyproject.toml:12; contract at pyproject.toml:14) names no function or method in the analyzed files",
-            "`targets` entry `pkg.store:{run,gone}` of call-owners `included` (from contracts/more.toml:12; contract at contracts/more.toml:10) lists `pkg.store:gone`, which names no function, method, or class in the analyzed files",
+            "`targets` entry `pkg.store.{run,gone}` of call-owners `included` (from contracts/more.toml:12; contract at contracts/more.toml:10) lists `pkg.store.gone`, which names no function, method, or class in the analyzed files",
             "`allowed-callers` entry `pkg.store.Base.{op,c}` of call-owners `included` (from contracts/more.toml:13; contract at contracts/more.toml:10) lists `pkg.store.Base.c`, which names no function or method in the analyzed files",
             "`allowed-callers` entry `pkg.gone_too.*` of call-owners `included` (from contracts/more.toml:13; contract at contracts/more.toml:10) names no function or method in the analyzed files",
             "`allowed-callers` entry `pkg.{store,gone}.run` of call-owners `included` (from group `more-callers` at contracts/more.toml:4; contract at contracts/more.toml:10) lists `pkg.gone.run`, which names no function or method in the analyzed files; `pkg.store.run` exists",
@@ -1257,7 +1257,7 @@ fn entries_whose_first_name_is_a_project_module_are_judged() {
     );
     let expected = [
         "`read-targets` entry `pkg.store.Base.gone` of effect-boundaries `pure` names no attribute, method, or `__dict__` key of `pkg.store.Base` in the analyzed files",
-        "`call-targets` entry `pkg.store:gone` of effect-boundaries `pure` names no function, method, or class in the analyzed files",
+        "`call-targets` entry `pkg.store.gone` of effect-boundaries `pure` names no function, method, or class in the analyzed files",
         "`allowed-callees` entry `pkg.gone` of effect-boundaries `pure` names no module, class, or function in the analyzed files",
         "`producers` entry `pkg.store.Base.gone` of readonly-returns `shared` names no function, method, or attribute in the analyzed files",
         "`producers` entry `pkg.gone` of readonly-returns `shared` names no function, method, or attribute in the analyzed files",
@@ -1266,7 +1266,7 @@ fn entries_whose_first_name_is_a_project_module_are_judged() {
         "`producers` entry `pkg` of readonly-returns `shared` names no function, method, or attribute in the analyzed files",
         "`importers` entry `pkg.gone` of import-boundaries `imports` names no module in the analyzed files",
         "`exempt-importers` entry `pkg.gone_exempt` of import-boundaries `imports` names no module in the analyzed files",
-        "`allowed-imports` entry `pkg.gone_module:Name` of import-boundaries `imports` names no module in the analyzed files",
+        "`allowed-imports` entry `pkg.gone_module.Name` of import-boundaries `imports` names no module in the analyzed files",
         "`relative-imports` entry `pkg.gone_relative.*` of import-boundaries `imports` names no module in the analyzed files",
         "`ignored-imports` entry `pkg.store -> pkg.gone_pair` of import-boundaries `imports` names no module in the analyzed files",
         "`ignored-imports` entry `pkg.gone_importer -> os` of import-boundaries `imports` names no module in the analyzed files",
@@ -1345,10 +1345,11 @@ name = "imports"
 importers = ["store", "Base.gone"]
 "#;
 
-/// A short entry, written without its module (`Class.method`, `Outer.Inner.method`,
-/// `module.Class.method`), is judged like the full name when its first name is a class or a
-/// module below the top level of the project: it names no method or attribute of any project
-/// class, or it names one. A short name whose first name exists nowhere in the project (`gone`,
+/// A short entry, written without its module (`Class.method`, `Outer.Inner.method`), is judged
+/// like the full name when its first name is a class of the project: it names no method or
+/// attribute of any project class, or it names one. A dotted name is read from its top-level
+/// module, so one starting at a module below the top level (`store.run`, `store.Base.op`) names
+/// nothing. A short name whose first name exists nowhere in the project (`gone`,
 /// `Absent.method`), a glob first name, and a standard library name (`json.loads`, also where
 /// the project has a module `json`) may name code outside the project and are not judged, nor
 /// are the module patterns of `import-boundaries`.
@@ -1376,11 +1377,13 @@ fn short_class_entries_are_judged_like_full_names() {
             "`call-targets` entry `Base.gone` of effect-boundaries `pure` names no function, method, or class in the analyzed files",
             "`call-targets` entry `Outer.Inner.gone` of effect-boundaries `pure` names no function, method, or class in the analyzed files",
             "`allowed-callees` entry `Base.gone` of effect-boundaries `pure` names no module, class, or function in the analyzed files",
+            "`allowed-callees` entry `store.run` of effect-boundaries `pure` names no module, class, or function in the analyzed files",
             "`allowed-callees` entry `store.gone` of effect-boundaries `pure` names no module, class, or function in the analyzed files",
             "`producers` entry `Base.gone` of readonly-returns `shared` names no function, method, or attribute in the analyzed files",
             "`producers` entry `Base.nope_attr` of readonly-returns `shared` names no function, method, or attribute in the analyzed files; `Base.op` exists",
             "`producers` entry `Outer.Inner.gone` of readonly-returns `shared` names no function, method, or attribute in the analyzed files",
             "`producers` entry `Inner.gone` of readonly-returns `shared` names no function, method, or attribute in the analyzed files",
+            "`producers` entry `store.Base.op` of readonly-returns `shared` names no function, method, or attribute in the analyzed files; `pkg.store.Base.op` exists",
             "`producers` entry `store.Base.gone` of readonly-returns `shared` names no function, method, or attribute in the analyzed files",
         ],
         "{stdout}{stderr}"
@@ -1442,11 +1445,11 @@ name = "t"
 [[tool.heki.call-owners]]
 name = "private"
 targets = [
-    "pkg.base:Parser._Parser__postprocess",
-    "pkg.base:Parser.__postprocess",
-    "pkg.base:Parser._Parser__gone",
-    "pkg.base:Parser._Other__postprocess",
-    "pkg.base:Outer._Outer__Inner.run",
+    "pkg.base.Parser._Parser__postprocess",
+    "pkg.base.Parser.__postprocess",
+    "pkg.base.Parser._Parser__gone",
+    "pkg.base.Parser._Other__postprocess",
+    "pkg.base.Outer._Outer__Inner.run",
 ]
 allowed-callers = [
     "pkg.base.Parser._Parser__run",
@@ -1494,8 +1497,8 @@ fn a_private_member_is_named_in_either_spelling() {
         [
             "`targets` entry `pkg.base.Outer._Outer__Inner.gone` of write-owners `items` names no attribute, method, or `__dict__` key of `pkg.base.Outer._Outer__Inner` in the analyzed files",
             "`exempt-methods` entry `_Parser__postprocess` of write-owners `items` names no method in the analyzed files; `__postprocess` exists",
-            "`targets` entry `pkg.base:Parser._Parser__gone` of call-owners `private` names no function, method, or class in the analyzed files",
-            "`targets` entry `pkg.base:Parser._Other__postprocess` of call-owners `private` names no function, method, or class in the analyzed files; `pkg.base:Parser.__postprocess` exists",
+            "`targets` entry `pkg.base.Parser._Parser__gone` of call-owners `private` names no function, method, or class in the analyzed files",
+            "`targets` entry `pkg.base.Parser._Other__postprocess` of call-owners `private` names no function, method, or class in the analyzed files; `pkg.base.Parser.__postprocess` exists",
             "`allowed-callers` entry `pkg.base.Parser._Parser__walk` of call-owners `private` names no function or method in the analyzed files",
         ],
         "{stdout}{stderr}"
@@ -1522,7 +1525,7 @@ name = "forms"
 scopes = [
     "pkg",
     "pkg.base",
-    "base.Parser",
+    "Parser.__run",
     "pkg.base.Parser.__run",
     "pkg.base.Parser._Parser__run",
     "pkg.base.Outer.__Inner.run",
@@ -1822,22 +1825,24 @@ def set_kind(field) -> None:
     );
 }
 
-/// A target naming a module of a namespace package (`pkg:api` with no `pkg/__init__.py`)
-/// names it: the package has no file, so its submodules are the names it holds. A name that is
-/// neither a submodule nor defined is still reported, and the namespace package is a module
-/// part like any other.
+/// A target naming a submodule of a package (`pkg.api`) names it: an import binds the submodule
+/// on its package, so it is a name the package holds. A name that is neither a submodule nor
+/// defined is still reported, and a dotted name whose first name is no project module names a
+/// class's attribute.
 #[test]
-fn a_namespace_package_target_names_its_submodules() {
+fn a_package_target_names_its_submodules() {
     let p = Project::new("namespace_target");
     p.write(
         "pyproject.toml",
         "[project]\nname = \"t\"\n\n[tool.heki.lint]\nselect = [\"MUT201\"]\n\
          unmatched-contract-entries = \"error\"\n\n\
          [[tool.heki.write-owners]]\nname = \"limits\"\n\
-         targets = [\"pkg.api\", \"pkg.sub.leaf\", \"pkg.missing\", \"gone:api\"]\n\
+         targets = [\"pkg.api\", \"pkg.sub.leaf\", \"pkg.missing\", \"gone.api\"]\n\
          allowed-writers = [\"pkg.store\"]\n",
     )
+    .write("pkg/__init__.py", "")
     .write("pkg/api.py", "LIMIT = 1\n")
+    .write("pkg/sub/__init__.py", "")
     .write("pkg/sub/leaf.py", "VALUE = 1\n")
     .write("pkg/store.py", "");
     let (code, stdout, stderr) = p.heki(&["check"]);
@@ -1845,8 +1850,8 @@ fn a_namespace_package_target_names_its_submodules() {
     assert_eq!(
         lines(&stderr, "error: "),
         vec![
-            "`targets` entry `pkg:missing` of write-owners `limits` names no name of `pkg` in the analyzed files",
-            "`targets` entry `gone:api` of write-owners `limits` names no project module in the analyzed files",
+            "`targets` entry `pkg.missing` of write-owners `limits` names no name of `pkg` in the analyzed files",
+            "`targets` entry `gone.api` of write-owners `limits` names no class in the analyzed files",
         ],
         "{stderr}"
     );

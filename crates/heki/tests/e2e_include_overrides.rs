@@ -324,10 +324,10 @@ fn an_entry_ending_in_nested_scopes_covers_those_of_the_overrides() {
         off,
         [
             helper,
-            "pkg/hooks.py:15:13: MUT204 `Sub.hook.<locals>.inner` calls `pkg.store:Store.op` outside the call owners of `hook`",
+            "pkg/hooks.py:15:13: MUT204 `Sub.hook.<locals>.inner` calls `pkg.store.Store.op` outside the call owners of `hook`",
             unrelated,
             plain,
-            "pkg/more_hooks.py:7:9: MUT204 `SubSub.hook` calls `pkg.store:Store.op` outside the call owners of `hook`",
+            "pkg/more_hooks.py:7:9: MUT204 `SubSub.hook` calls `pkg.store.Store.op` outside the call owners of `hook`",
         ]
     );
     let by_hand = HOOK.replace("KEY", "").replace(
@@ -352,7 +352,6 @@ fn a_method_name_covers_the_nested_scopes_of_its_overrides() {
     for attribution in ["", "attribution = \"lexical\"\n"] {
         let config = HOOK
             .replace("pkg.hooks.Base.hook.*", "pkg.hooks.Base.hook")
-            .replace("pkg.store:Store.op", "pkg.store.Store.op")
             .replace("KEY", &format!("include-overrides = true\n{attribution}"));
         let found = reported(&files, &config);
         let callers: Vec<&str> = (found.iter())

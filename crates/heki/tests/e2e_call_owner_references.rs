@@ -228,7 +228,7 @@ fn references_handing_a_target_on_count_as_calls_only_with_the_key() {
         (
             28,
             12,
-            "`as_key` calls `core.decide` outside the call owners of `plain`",
+            "`as_key` calls `decide` outside the call owners of `plain`",
         ),
         (
             44,
@@ -238,7 +238,7 @@ fn references_handing_a_target_on_count_as_calls_only_with_the_key() {
         (
             44,
             12,
-            "`as_starmap` calls `core.decide` outside the call owners of `plain`",
+            "`as_starmap` calls `decide` outside the call owners of `plain`",
         ),
         (
             97,
@@ -248,7 +248,7 @@ fn references_handing_a_target_on_count_as_calls_only_with_the_key() {
         (
             97,
             12,
-            "`called` calls `core.decide` outside the call owners of `plain`",
+            "`called` calls `decide` outside the call owners of `plain`",
         ),
         // Raising a class constructs it: a call, no reference.
         (
@@ -265,7 +265,7 @@ fn references_handing_a_target_on_count_as_calls_only_with_the_key() {
         (
             107,
             12,
-            "`partial_key` calls `core.decide` outside the call owners of `plain`",
+            "`partial_key` calls `decide` outside the call owners of `plain`",
         ),
     ];
     let mut without: Vec<(u64, u64, String)> = calls_only

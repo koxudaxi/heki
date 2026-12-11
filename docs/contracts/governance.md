@@ -381,16 +381,17 @@ warning: `targets` entry `pkg.model.Field._gone_cache` of write-owners `field-ca
   `exempt-importers`, `allowed-imports`, `forbidden-imports`, `relative-imports`, and both sides
   of an `ignored-imports` pair) may name code outside the project by its full name
   (`os.getenv`, `sys.platform`, `<stdlib>`). Their entries are judged when the first name is a
-  module of the project (`pkg` of `pkg.store.run` or `pkg.db:Session`). The keys naming
+  module of the project (`pkg` of `pkg.store.run` or `pkg.db.Session`). The keys naming
   functions, methods, or attributes (`read-targets`, `call-targets`, `allowed-callees`, and
   `producers`) judge a short entry too when its first name is a class or a module below the
   top level of the project (`Store.save`, `Outer.Inner.save`, `store.Store.save`), which then
-  has to name a method or attribute of a project class. Other entries are not judged
+  has to name a method or attribute of a project class. A dotted name is read from its top-level
+  module, so one starting at a module below it (`store.Store.save`) names nothing. Other entries are not judged
   (`sys.platform`, `Gone.save` where the project has no `Gone`, `<stdlib>`, `tests.*` where
   `tests` is not analyzed). Neither are entries starting with a standard library module or a
   module the analyzed files import from outside the project. A producer names a function, a
   method, or an attribute of a class. A module pattern names a module of the analyzed files or a package holding one, a namespace package
-  without `__init__.py` included. With a name (`pkg.db:Session`) it needs the module.
+  without `__init__.py` included. A name of a module (`pkg.db.Session`) needs the module to bind it, in the lists that take names.
 - An `entry-packages` entry of `import-boundaries` names project packages, and is judged
   whatever its first name: it needs a package of the analyzed files with a module below it
   ("names no package with modules below it").
@@ -407,8 +408,8 @@ warning: `targets` entry `pkg.model.Field._gone_cache` of write-owners `field-ca
   (`Feild.removed`) is still reported, and so is an entry naming project code a run over some
   files leaves out.
 - Braces are taken first. A `{...}` group without an empty alternative lists names, each judged
-  on its own: `pkg.store:Base.{a,c}` is `pkg.store:Base.a` and `pkg.store:Base.c`, and the
-  warning lists those that name nothing (`pkg.store:Base.c` when the class has no `c`), in one
+  on its own: `pkg.store.Base.{a,c}` is `pkg.store.Base.a` and `pkg.store.Base.c`, and the
+  warning lists those that name nothing (`pkg.store.Base.c` when the class has no `c`), in one
   line for each kind of name they name none of (no class, no attribute of a class). The
   `attributes` glob of a selector table is judged the same way: `attributes = "{default,typo}"`
   warns about `typo` when no class the table selects has a member it names. A group
@@ -450,9 +451,9 @@ warning: `targets` entry `pkg.model.Field._gone_cache` of write-owners `field-ca
   items target (`Class[*]`, `Class["key"]`) names something when a class of its family derives
   from a builtin `dict`, `list`, or `set`.
 - An entry whose last part is a glob is a rule about every name it may match, later ones
-  included: it needs only what holds that part (`pkg.store` of `pkg.store:*`, the class of
+  included: it needs only what holds that part (`pkg.store` of `pkg.store.*`, the class of
   `Field._*`, the function of `run.*`). A holder that is a glob itself is judged by the parts
-  written out before it: `pkg.zz.*:*` needs a module `pkg.zz` or one below it, and
+  written out before it: `pkg.zz.*` needs a module `pkg.zz` or one below it, and
   `pkg.*.run_*` needs `pkg`. A glob with no part written out before it (`*_helper`, `__*__`,
   `*.run_*`) is not judged. The entries of the keys that name classes (`universe`,
   `forbid-cached-property-on`, `allowed-protocols`) are judged by the classes they match, a glob
@@ -468,8 +469,9 @@ warning: `targets` entry `pkg.model.Field._gone_cache` of write-owners `field-ca
   key declared on `pkg.Child` in the analyzed files (declared on `Base`)``. A table that names the
   declaring class of each attribute can then check it. An entry on the declaring class, a glob,
   and a class that gets attributes named at run time are not reported.
-- A target naming a module of a namespace package (`pkg:api`, with no `pkg/__init__.py`)
-  names it: the package's modules are the names it holds.
+- A target naming a submodule of a package (`pkg.api`) names it: an import binds the submodule
+  on its package. A namespace package (no `__init__.py`) has no namespace heki reads, so
+  `pkg.api` under one names an attribute of a class `pkg`.
 - The warnings do not fail the run. With `unmatched-contract-entries = "error"` they are errors,
   which fail it, and `"ignore"` turns them off. A suppression comment or a baseline does not
   hide them.

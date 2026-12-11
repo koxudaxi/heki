@@ -130,7 +130,7 @@ reach = "import-time"
 [[tool.heki.import-boundaries]]
 name = "private"
 importers = ["pkg.imp_priv"]
-forbidden-imports = ["pkg.imp_privmod:_*", "pkg.imp_banned"]
+forbidden-imports = ["pkg.imp_privmod._*", "pkg.imp_banned"]
 unresolved = "report"
 
 [[tool.heki.import-boundaries]]
@@ -6382,7 +6382,7 @@ fn steps_unstarted_workers() -> Vec<Step> {
 /// class, not once the package stops binding it, and again when it binds it back.
 fn steps_module_members() -> Vec<Step> {
     let config = format!(
-        "{CONFIG}\n[[tool.heki.call-owners]]\nname = \"root-kind\"\ntargets = [\"pkg.rexp:Kind\"]\nforbidden-callers = [\"pkg.rexp_use\"]\nreferences = \"reads\"\n"
+        "{CONFIG}\n[[tool.heki.call-owners]]\nname = \"root-kind\"\ntargets = [\"pkg.rexp.Kind\"]\nforbidden-callers = [\"pkg.rexp_use\"]\nreferences = \"reads\"\n"
     );
     let reexport = "from pkg.rexp.enums import Kind as Kind\n";
     let using = "import pkg.rexp\n\n\ndef first():\n    return pkg.rexp.Kind.A\n";
@@ -6425,7 +6425,7 @@ fn steps_module_members() -> Vec<Step> {
 
 /// A `read-owners` target naming a module's name judges an import of the name at the module
 /// defining it, which the re-exports of another file lead to: the import reads
-/// `pkg.ns_api:LIMIT` while the module it imports from re-exports it, and stops when that
+/// `pkg.ns_api.LIMIT` while the module it imports from re-exports it, and stops when that
 /// module binds a global of its own instead. A function clearing the module's namespace may
 /// write any of its names while the module is one of the project's. A write through a value of
 /// `sys.modules` is one of any module's name, no class's, while no module stores `modules` by
@@ -6435,11 +6435,11 @@ fn steps_module_members() -> Vec<Step> {
 /// name to a class.
 fn steps_namespace_targets() -> Vec<Step> {
     let config = format!(
-        "{CONFIG}\n[[tool.heki.read-owners]]\nname = \"limit\"\ntargets = [\"pkg.ns_api:LIMIT\"]\nforbidden-readers = [\"pkg.ns_use\"]\n"
+        "{CONFIG}\n[[tool.heki.read-owners]]\nname = \"limit\"\ntargets = [\"pkg.ns_api.LIMIT\"]\nforbidden-readers = [\"pkg.ns_use\"]\n"
     );
     let reexport = "from pkg.ns_api import LIMIT\n";
     let using = "from pkg.ns_reexp import LIMIT\n\n\ndef first():\n    return LIMIT\n";
-    let writes = "\n[[tool.heki.write-owners]]\nname = \"limit-writes\"\ntargets = [\"pkg.ns_api:LIMIT\"]\nforbidden-writers = [\"pkg.ns_wipe\"]\nunresolved = \"report\"\n";
+    let writes = "\n[[tool.heki.write-owners]]\nname = \"limit-writes\"\ntargets = [\"pkg.ns_api.LIMIT\"]\nforbidden-writers = [\"pkg.ns_wipe\"]\nunresolved = \"report\"\n";
     let wipe = "from pkg import ns_api\n\n\ndef wipe():\n    vars(ns_api).clear()\n";
     // A value of `sys.modules` is any module, no `Node`, until a module stores `modules` by name
     // through a module value: then `sys.modules` may hold anything.
@@ -6448,9 +6448,9 @@ fn steps_namespace_targets() -> Vec<Step> {
     let mods = "import sys\n\n\ndef mark(name: str) -> None:\n    sys.modules[name].flag = True\n";
     let rebind = "import types\n\n\ndef rebind(m: types.ModuleType) -> None:\n    m.modules = {}\n";
     // A change in place through an import of the name writes the name at its definition.
-    let grows = "\n[[tool.heki.write-owners]]\nname = \"limit-grows\"\ntargets = [\"pkg.ns_api:LIMIT\"]\nforbidden-writers = [\"pkg.ns_grow\"]\n";
+    let grows = "\n[[tool.heki.write-owners]]\nname = \"limit-grows\"\ntargets = [\"pkg.ns_api.LIMIT\"]\nforbidden-writers = [\"pkg.ns_grow\"]\n";
     let grow = "from pkg.ns_reexp import LIMIT\n\n\ndef grow():\n    LIMIT.append(1)\n";
-    let pure = "\n[[tool.heki.effect-boundaries]]\nname = \"limit-pure\"\nscopes = [\"pkg.ns_grow\"]\nforbid = [\"writes-targets\"]\nwrite-targets = [\"pkg.ns_api:LIMIT\"]\n";
+    let pure = "\n[[tool.heki.effect-boundaries]]\nname = \"limit-pure\"\nscopes = [\"pkg.ns_grow\"]\nforbid = [\"writes-targets\"]\nwrite-targets = [\"pkg.ns_api.LIMIT\"]\n";
     let held = "\n[[tool.heki.write-owners]]\nname = \"held-items\"\ntargets = [\"pkg.ns_cls.NsHolder.ITEMS\"]\nforbidden-writers = [\"pkg.ns_cls_use\"]\n";
     let holder = "class NsHolder:\n    ITEMS: list[int] = []\n";
     let holds = "from pkg.ns_cls import NsHolder\n\n\ndef hold():\n    NsHolder.ITEMS.append(1)\n";
@@ -6635,11 +6635,12 @@ fn steps_class_statement_owners() -> Vec<Step> {
 
 /// A patch call's dotted target names a project module only while that module exists
 /// (`patches::named`, by the project's modules): `mock.patch("pkg.patched_api.run")` writes the
-/// guarded `pkg.patched_api:run` once `pkg/patched_api.py` is created, and stops when it is
-/// deleted, without an edit of the patching file.
+/// function `run` of `pkg.patched_api`, which the target `run` names, once `pkg/patched_api.py`
+/// is created, and stops when it is deleted, without an edit of the patching file. (A target
+/// written as the patched text, `pkg.patched_api.run`, names that dotted name in both states.)
 fn steps_patch_targets() -> Vec<Step> {
     let config = format!(
-        "{CONFIG}\n[[tool.heki.write-owners]]\nname = \"no-patching\"\ntargets = [\"pkg.patched_api:run\"]\nforbidden-writers = [\"pkg.patching.*\"]\n"
+        "{CONFIG}\n[[tool.heki.write-owners]]\nname = \"no-patching\"\ntargets = [\"run\"]\nforbidden-writers = [\"pkg.patching.*\"]\n"
     );
     let patching = "from unittest import mock\n\n\ndef test_run():\n    with mock.patch(\"pkg.patched_api.run\"):\n        pass\n";
     vec![
@@ -11361,7 +11362,7 @@ fn steps_guarded_by() -> Vec<Step> {
     );
     let renamed = GB_CACHE.replace("self._lock", "self._mutex");
     let module_lock = format!(
-        "{CONFIG}\n[[tool.heki.write-owners]]\nname = \"gb\"\ntargets = [\"pkg.gb_cache.Cache.entries\"]\nguarded-by = \"pkg.gb_lib:_LOCK\"\n"
+        "{CONFIG}\n[[tool.heki.write-owners]]\nname = \"gb\"\ntargets = [\"pkg.gb_cache.Cache.entries\"]\nguarded-by = \"pkg.gb_lib._LOCK\"\n"
     );
     let unheld_lib = GB_LIB.replace("    with _LOCK:\n        cache", "    cache");
     vec![
@@ -18136,7 +18137,7 @@ select = ["MUT203", "MUT204"]
 
 [[tool.heki.call-owners]]
 name = "build"
-targets = ["pkg.impl:Impl.build"]
+targets = ["pkg.impl.Impl.build"]
 allowed-callers = ["pkg.impl"]
 
 [[tool.heki.read-owners]]
@@ -18216,7 +18217,7 @@ select = ["MUT204"]
 
 [[tool.heki.call-owners]]
 name = "members"
-targets = ["pkg.impl:Impl.build", "pkg.impl:Impl.make"]
+targets = ["pkg.impl.Impl.build", "pkg.impl.Impl.make"]
 allowed-callers = ["pkg.impl"]
 "#;
 

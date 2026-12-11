@@ -194,8 +194,13 @@ enum Shape {
     Definition(Definition),
     /// A `readonly-returns` producer: a function or method, or an attribute of a class.
     Producer,
-    /// An `import-boundaries` module pattern, or a module and a name of it (`pkg.db:Session`).
+    /// An `import-boundaries` module pattern naming modules only: an importer, an exempt
+    /// importer, or a module of `relative-imports`.
     Module,
+    /// An `import-boundaries` module pattern that may name a name of a module too
+    /// (`app.billing.Invoice`): an allowed or forbidden import, or the imported side of an
+    /// `ignored-imports` pair.
+    Imported,
     /// An `ignored-imports` pair of module patterns (`pkg.cli -> pkg.db`).
     ModulePair,
     /// An `entry-packages` entry: a package, which a module below it makes one.
@@ -348,7 +353,7 @@ impl Key<'_> {
 /// either way, and is not validated.
 fn judged_keys<'c>(config: &'c HekiConfig, selection: Option<&RuleSelection>) -> Vec<Key<'c>> {
     use Definition::{CallTarget, Class, Exempt, Function, Scope};
-    use Shape::{Attribute, Definition as Def, Module, ModulePair, Package, Producer};
+    use Shape::{Attribute, Definition as Def, Imported, Module, ModulePair, Package, Producer};
     fn push<'c>(
         out: &mut Vec<Key<'c>>,
         (index, name): (usize, &str),
@@ -592,12 +597,12 @@ fn judged_keys<'c>(config: &'c HekiConfig, selection: Option<&RuleSelection>) ->
             (
                 "import-boundaries.allowed-imports",
                 Listed::Texts(&r.allowed_imports),
-                Module,
+                Imported,
             ),
             (
                 "import-boundaries.forbidden-imports",
                 Listed::Texts(&r.forbidden_imports),
-                Module,
+                Imported,
             ),
             (
                 "import-boundaries.entry-packages",
@@ -1751,8 +1756,8 @@ fn judge<'a>(
     let definition = match shape {
         // Each side is a module pattern, whose first name says whether it is judged.
         Shape::ModulePair => {
-            for side in entry.split("->") {
-                let missing = judge(cx, names, Shape::Module, (section, context), side.trim())?;
+            for (side, shape) in entry.split("->").zip([Shape::Module, Shape::Imported]) {
+                let missing = judge(cx, names, shape, (section, context), side.trim())?;
                 if missing.is_some() {
                     return Ok(missing);
                 }
@@ -1763,11 +1768,12 @@ fn judge<'a>(
         Shape::Attribute
             if let Some(form) = namespace_form(entry, |m| cx.decls.module(m).is_some()) =>
         {
-            return judge_namespace(cx, names, context, &form);
+            return judge_namespace(cx, names, context, (&form, entry));
         }
         Shape::Attribute => return judge_attribute(cx, names, (section, context), (entry, true)),
         Shape::Producer => return judge_producer(cx, names, (section, context), entry),
-        Shape::Module => return judge_module(names, entry, context),
+        Shape::Module => return judge_module(cx, names, entry, (context, false)),
+        Shape::Imported => return judge_module(cx, names, entry, (context, true)),
         Shape::Package => return judge_package(names, entry, context),
         Shape::Definition(definition) => definition,
     };
@@ -1898,20 +1904,31 @@ fn judge_producer<'a>(
     }))
 }
 
-/// [`judge`] of an `import-boundaries` module pattern: its module part (`pkg.db` of
-/// `pkg.db:Session`) must match a module of the analyzed files or a package holding one, as
-/// `import` finds a namespace package too.
+/// [`judge`] of an `import-boundaries` module pattern: it must match a module of the analyzed
+/// files or a package holding one, as `import` finds a namespace package too, or, where the list
+/// takes names (`takes_names`), name a name a project module binds (`app.billing.Invoice`), as
+/// the import of it reads it, or a glob of the names of one.
 fn judge_module(
+    cx: &CheckContext<'_>,
     names: &ProjectNames<'_>,
     entry: &str,
-    context: &'static str,
+    (context, takes_names): (&'static str, bool),
 ) -> Result<Option<Missing>, RuleConfigError> {
     let part = NamePart::new(entry, entry, context)?;
-    // A name of a project module (`app.billing.Invoice`) is judged by its module, as the
-    // import of it reads it.
+    let binds = |module: &str, name: &str| {
+        has_glob_syntax(name) || cx.decls.module(module).is_some_and(|m| m.binds(name))
+    };
     let named = names.modules.iter().any(|m| part.is_match(m))
-        || (entry.rsplit_once('.'))
-            .is_some_and(|(module, _)| !has_glob_syntax(module) && names.modules.contains(&module));
+        || takes_names
+            && (entry.rsplit_once('.')).is_some_and(|(module, name)| {
+                let module = NamePart::new(module, entry, context);
+                module.is_ok_and(|p| {
+                    names
+                        .modules
+                        .iter()
+                        .any(|m| p.is_match(m) && binds(m, name))
+                })
+            });
     Ok((!named).then(|| Missing::new("module".to_owned(), Vec::new())))
 }
 
@@ -2097,20 +2114,22 @@ fn takes_parameters(
     Ok(functions.iter().any(|k| function_takes(k)) || classes.iter().any(|c| class_takes(&c.fqn)))
 }
 
-/// Whether the module part of `m` names a project module that binds a name `m` matches to an
-/// object it imports or aliases (`pkg:Kind` of `from pkg.enums import Kind` in `pkg`): a read of
-/// it through the module object is a use of the target ([`heki_effect::CallSite::module_member`]).
+/// Whether `m` names a name a project module binds to an object it imports or aliases, by its
+/// module part or, without one, by its part before the last dot (`pkg.Kind` of `from pkg.enums
+/// import Kind` in `pkg`): a read of it through the module object is a use of the target
+/// ([`heki_effect::CallSite::module_member`]).
 fn binds_imported_name(cx: &CheckContext<'_>, m: &FunctionMatcher) -> bool {
-    let Some(module) = m.whole().module().filter(|p| p.glob().is_none()) else {
-        return false;
+    let module = match m.whole().module() {
+        Some(part) => part.text(),
+        None => split_last_dot(m.whole().name().text()).map_or("", |(module, _)| module),
     };
-    let Some(decls) = cx.decls.module(module.text()) else {
+    let Some(decls) = cx.decls.module(module) else {
         return false;
     };
     let bound = decls.imports.keys().chain(decls.aliases.keys());
     bound
         .into_iter()
-        .any(|name| m.names_def(&format!("{}.{name}", module.text()), name))
+        .any(|name| m.names_def(&format!("{module}.{name}"), name))
 }
 
 /// [`judge_attribute`] for a target naming the items of the instances of `class_part`
@@ -2269,8 +2288,8 @@ fn judge_attribute<'a>(
     }))
 }
 
-/// [`judge`] of a target naming a name of a module's namespace (`pkg.api:LIMIT`, `pkg.api:*`):
-/// it names something when a module its module part names binds a name it matches (an import,
+/// [`judge`] of a target naming a name of a module's namespace, `entry` in its `module:name`
+/// form ([`namespace_form`]: `pkg.api:LIMIT` of `pkg.api.LIMIT`, as `written`): it names something when a module its module part names binds a name it matches (an import,
 /// a definition, any other store of the module itself, [`heki_effect::ModuleDecls::binds`]), or
 /// has a submodule of that name, which an import binds on it. The modules are those of the
 /// analyzed files and the packages holding them ([`ProjectNames::modules`]), so a namespace
@@ -2279,7 +2298,7 @@ fn judge_namespace(
     cx: &CheckContext<'_>,
     names: &ProjectNames<'_>,
     context: &'static str,
-    entry: &str,
+    (entry, written): (&str, &str),
 ) -> Result<Option<Missing>, RuleConfigError> {
     let pattern = DottedPattern::new(entry, context)?;
     let module_part = (pattern.module()).expect("a namespace target has a module part");
@@ -2315,8 +2334,11 @@ fn judge_namespace(
     known.dedup();
     let module = module_part.text();
     let name = last_name(entry);
+    // A near name is spelled as the entry is written: dotted, or after the colon of a glob
+    // module part.
+    let sep = if written.contains(':') { ':' } else { '.' };
     let nearest = (heki_env::problem::nearest(name, known).into_iter())
-        .map(|n| format!("{module}:{n}"))
+        .map(|n| format!("{module}{sep}{n}"))
         .collect();
     Ok(Some(Missing::new(format!("name of `{module}`"), nearest)))
 }
@@ -2486,8 +2508,10 @@ pub fn old_forms(config: &HekiConfig) -> Vec<OldForm> {
                         | Definition::Marked(_)
                 )
             ) && lists_code(key.context);
-            let dotted =
-                |e: &str| dotted_form(e, code).filter(|_| !names_in_module || !e.contains(':'));
+            let dotted = |e: &str| match key.shape {
+                Shape::ModulePair => pair_form(e),
+                _ => dotted_form(e, code).filter(|_| !names_in_module || !e.contains(':')),
+            };
             let Some(form) = table.is_none().then(|| dotted(entry)).flatten() else {
                 continue;
             };
@@ -2606,6 +2630,23 @@ fn dotted_form(entry: &str, code: bool) -> Option<(OldFormKind, Vec<String>)> {
         kind,
         instead.into_iter().map(|d| format!("{d}{item}")).collect(),
     ))
+}
+
+/// [`dotted_form`] of an `ignored-imports` pair, side by side: a side without a removed form is
+/// kept as written, and a pair with no side in one (`pkg.a -> :B`, which names nothing) is left
+/// to its rule's error.
+fn pair_form(entry: &str) -> Option<(OldFormKind, Vec<String>)> {
+    let (importer, imported) = entry.split_once("->")?;
+    let sides = [importer.trim(), imported.trim()].map(|side| (side, dotted_form(side, false)));
+    let kind = sides.iter().find_map(|(_, form)| Some(form.as_ref()?.0))?;
+    let [importers, imported] = sides.map(|(side, form)| match form {
+        Some((_, instead)) => instead,
+        None => vec![side.to_owned()],
+    });
+    let pairs = importers
+        .iter()
+        .flat_map(|i| imported.iter().map(move |m| format!("{i} -> {m}")));
+    Some((kind, pairs.collect()))
 }
 
 /// [`dotted_form`] of an entry without an item key.

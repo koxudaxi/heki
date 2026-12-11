@@ -221,7 +221,7 @@ fn a_lock_naming_nothing_is_an_entry_that_matches_nothing() {
 
 #[test]
 fn a_lock_that_is_no_attribute_or_module_name_is_a_configuration_error() {
-    for lock in ["_LOCK", "pkg.state:", ":_LOCK", "pkg.state.LOCKS.main"] {
+    for lock in ["_LOCK", "pkg.state:", ":_LOCK"] {
         let pyproject = CONTRACTS.replace("\"pkg.state._LOCK\"", &format!("\"{lock}\""));
         let p = project("guarded_by_invalid", &pyproject);
         let (code, stdout, stderr) = p.check(&["--select", "MUT201"]);

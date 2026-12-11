@@ -5321,10 +5321,11 @@ pub(crate) fn guarded_by_contract<'c>(
                 }
             }
             // A piece of the process a module attribute holds is that attribute to a contract
-            // (`sys:stdout`).
+            // (`sys.stdout`): a name outside the project, which a target names by its full name
+            // as `MUT201` matches its write ([`access_hits`]).
             StateKey::Process(state) => state.attribute().is_some_and(|fqn| {
-                let (holder, name) = fqn.rsplit_once('.').unwrap_or(("", &fqn));
-                targets.any(|t| t.names_module_name(&format!("{holder}:{name}")))
+                (rules.iter().filter(|r| r.allowance.guarded_by().is_some()))
+                    .any(|r| !r.external.naming_external(&fqn).is_empty())
             }),
         }
     }

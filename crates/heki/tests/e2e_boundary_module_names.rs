@@ -191,10 +191,12 @@ fn read_targets_name_module_names_and_read_owners_skip_the_modules_own_reads() {
     assert!(warnings.is_empty(), "{warnings:?}");
 }
 
-/// A dotted entry whose module binds no such name names a class's attribute, which no class has:
-/// the warning is the one of any `Class.attr` entry, and nothing is judged by it.
+/// A dotted entry whose part before the last name is a project module names a name of that
+/// module (Python's reading), which the module does not bind: the warning says so. One whose part
+/// before the last name is no module names a class's attribute, which no class has: the warning
+/// is the one of any `Class.attr` entry. Nothing is judged by either.
 #[test]
-fn a_dotted_entry_naming_no_module_name_stays_an_unmatched_class_entry() {
+fn a_dotted_entry_naming_no_module_name_is_warned() {
     let p = project(
         "boundary_module_names_unmatched",
         "scopes = [\"pkg.tables:GATES:<lambda>\"]\nread-universe = [\"pkg.tables.MISSING\", \"pkg.gone.REGISTRY\"]",
@@ -205,7 +207,7 @@ fn a_dotted_entry_naming_no_module_name_stays_an_unmatched_class_entry() {
     assert_eq!(
         warnings,
         [
-            "`read-universe` entry `pkg.tables.MISSING` of effect-boundaries `gate` (from pyproject.toml:10; contract at pyproject.toml:7) names no class in the analyzed files",
+            "`read-universe` entry `pkg.tables.MISSING` of effect-boundaries `gate` (from pyproject.toml:10; contract at pyproject.toml:7) names no name of `pkg.tables` in the analyzed files",
             "`read-universe` entry `pkg.gone.REGISTRY` of effect-boundaries `gate` (from pyproject.toml:10; contract at pyproject.toml:7) names no class in the analyzed files",
         ]
     );

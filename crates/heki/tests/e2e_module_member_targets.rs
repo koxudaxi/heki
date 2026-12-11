@@ -1,4 +1,4 @@
-//! Call targets with a module part (`pkg.Kind`, `pkg.*`) naming the names a module binds to
+//! Dotted call targets (`pkg.Kind`, `pkg.[Kfmh]*`) naming the names a module binds to
 //! definitions of other modules, read or called through the module object (`pkg.Kind.A`),
 //! end to end through the real binary: judged at the access, not at the definition the name
 //! resolves to.
@@ -131,7 +131,7 @@ fn report(path: &str, line: u64, caller: &str, verb: &str, named: &str) -> Repor
 }
 
 #[test]
-fn a_module_part_names_a_read_through_the_module_object() {
+fn a_dotted_target_names_a_read_through_the_module_object() {
     let p = project("module_member_read", r#""pkg.Kind""#);
     let (reports, warnings) = run(&p);
     // The import of the name, from the root or from the defining module, and its uses are
@@ -149,8 +149,8 @@ fn a_module_part_names_a_read_through_the_module_object() {
 }
 
 #[test]
-fn a_module_glob_names_every_name_read_through_the_module_object() {
-    let p = project("module_member_glob", r#""pkg.*""#);
+fn a_glob_names_every_name_read_through_the_module_object() {
+    let p = project("module_member_glob", r#""pkg.[Kfmh]*""#);
     let (reports, _) = run(&p);
     // A submodule read through its package is a module, not a name the package binds; the
     // package's own function is judged at its definition, as before.
@@ -168,11 +168,11 @@ fn a_module_glob_names_every_name_read_through_the_module_object() {
 }
 
 #[test]
-fn a_dotted_target_stays_judged_at_the_definition() {
-    // Without a module part, a target names the definition the access resolves to.
+fn a_target_naming_a_definition_is_judged_at_the_definition() {
+    // A target naming no name a module binds names the definition the access resolves to.
     let p = project(
         "module_member_dotted",
-        r#""pkg.Kind", "pkg.enums.make", "pkg.missing.Kind""#,
+        r#""pkg.enums.make", "pkg.missing.Kind""#,
     );
     let (reports, warnings) = run(&p);
     assert_eq!(
@@ -188,8 +188,6 @@ fn a_dotted_target_stays_judged_at_the_definition() {
     assert_eq!(
         warnings,
         vec![
-            "warning: `targets` entry `pkg.Kind` of call-owners `root-name` (from pyproject.toml:9; contract at pyproject.toml:7) names no function, method, or class in the analyzed files"
-                .to_owned(),
             "warning: `targets` entry `pkg.missing.Kind` of call-owners `root-name` (from pyproject.toml:9; contract at pyproject.toml:7) names no function, method, or class in the analyzed files"
                 .to_owned(),
         ]
