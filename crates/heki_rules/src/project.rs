@@ -1285,7 +1285,9 @@ impl<C> ProjectEnv<C> {
 impl ProjectEnv<CatalogInputs> {
     fn read(opts: &ProjectOptions<'_>) -> Result<Self, ProjectError> {
         let (root, config_file, cfg) = opts.settings()?;
-        let removed = crate::unmatched::old_forms(&cfg);
+        let removed: Vec<_> = (crate::unmatched::old_forms(&cfg).into_iter())
+            .filter(|f| f.kind.removed())
+            .collect();
         if !removed.is_empty() {
             let problem = crate::unmatched::removed_forms(removed, &root, config_file.as_deref());
             return Err(ProjectError::RemovedForms(Box::new(problem)));

@@ -2,7 +2,8 @@
 //! itself, every module below it, their bodies and the scopes nested in them, in every key. A
 //! bare module names its own code and not its submodules. A function in a list of code names the
 //! scopes nested in it. A contract fails the run unless it sets `fail = false`. The forms with a
-//! module part, `{,.*}` and `[!<]*` still work and each draws a warning naming what to write.
+//! module part that have a dotted spelling and `{,.*}` fail the run with one configuration error
+//! that says how each is written now. `[!<]*` stays, with a warning.
 
 mod common;
 
@@ -31,13 +32,10 @@ fn shop(name: &str) -> Project {
     p
 }
 
-/// The exit code, `(rule, path, line, qualname, severity)` of each report, and the warnings, of
-/// `heki check` under `config`.
+/// The exit code and `(rule, path, line, qualname, severity)` of each report of `heki check`
+/// under `config`.
 #[allow(clippy::type_complexity)]
-fn run(
-    p: &Project,
-    config: &str,
-) -> (i32, Vec<(String, String, u64, String, String)>, Vec<String>) {
+fn run(p: &Project, config: &str) -> (i32, Vec<(String, String, u64, String, String)>) {
     p.write("heki.toml", config);
     let (code, stdout, stderr) = p.heki(&["check", "--heuristic", "--output-format", "json"]);
     let diags: Vec<Value> =
@@ -53,11 +51,7 @@ fn run(
             )
         })
         .collect();
-    let warnings = (stderr.lines())
-        .filter(|l| l.starts_with("warning: ") && l.contains("will be removed"))
-        .map(str::to_owned)
-        .collect();
-    (code, reports, warnings)
+    (code, reports)
 }
 
 fn boundary(scopes: &str) -> String {
@@ -68,7 +62,7 @@ fn boundary(scopes: &str) -> String {
 
 /// The lines (path and qualname) of the environment reads a boundary reports.
 fn reads(p: &Project, scopes: &str) -> Vec<(String, String)> {
-    let (_, reports, _) = run(p, &boundary(scopes));
+    let (_, reports) = run(p, &boundary(scopes));
     (reports.into_iter())
         .map(|(_, path, _, q, _)| (path, q))
         .collect()
@@ -123,7 +117,7 @@ fn bare_module_names_its_own_code_and_not_its_submodules() {
 fn package_star_in_forbidden_imports_names_the_package() {
     let p = shop("pattern_meaning_imports");
     let config = "[lint]\nselect = [\"IMP201\"]\n\n[[import-boundaries]]\nname = \"core-not-web\"\nimporters = [\"shop.core.*\"]\nforbidden-imports = [\"shop.web.*\"]\n";
-    let (_, reports, _) = run(&p, config);
+    let (_, reports) = run(&p, config);
     let lines: Vec<(String, u64)> = (reports.into_iter())
         .map(|(_, path, line, ..)| (path, line))
         .collect();
@@ -145,28 +139,28 @@ fn write_owners(allowed: &str, rest: &str) -> String {
 #[test]
 fn function_in_a_list_of_code_names_its_nested_scopes() {
     let p = shop("pattern_meaning_nested");
-    let (code, reports, _) = run(&p, &write_owners("\"Store.save\", \"Order.__init__\"", ""));
+    let (code, reports) = run(&p, &write_owners("\"Store.save\", \"Order.__init__\"", ""));
     let qualnames: Vec<&str> = reports.iter().map(|r| r.3.as_str()).collect();
     assert_eq!(qualnames, ["reset"]);
     assert_eq!(code, 1);
     // A class names its body, not its methods.
-    let (_, reports, _) = run(
+    let (_, reports) = run(
         &p,
         &write_owners("\"shop.core.store.Store\", \"Order.__init__\"", ""),
     );
     let qualnames: Vec<&str> = reports.iter().map(|r| r.3.as_str()).collect();
     assert_eq!(qualnames, ["Store.save.<locals>.mark", "reset"]);
     // A bare module names its functions and the scopes nested in them.
-    let (_, reports, _) = run(&p, &write_owners("\"shop.core.store\"", ""));
+    let (_, reports) = run(&p, &write_owners("\"shop.core.store\"", ""));
     assert_eq!(reports, []);
 }
 
 #[test]
 fn contract_fails_the_run_unless_it_sets_fail_false() {
     let p = shop("pattern_meaning_fail");
-    let (code, reports, _) = run(&p, &boundary("\"shop\""));
+    let (code, reports) = run(&p, &boundary("\"shop\""));
     assert_eq!((code, reports[0].4.as_str()), (1, "error"));
-    let (code, reports, _) = run(&p, &format!("{}fail = false\n", boundary("\"shop\"")));
+    let (code, reports) = run(&p, &format!("{}fail = false\n", boundary("\"shop\"")));
     assert_eq!((code, reports[0].4.as_str()), (0, "warning"));
 }
 
@@ -175,46 +169,134 @@ fn call_target_package_star_names_everything_below() {
     let p = shop("pattern_meaning_targets");
     p.write("shop/web/views.py", "from shop.core import sub\nfrom shop.core.store import reset\n\n\ndef view(o):\n    sub()\n    reset(o)\n");
     let config = "[lint]\nselect = [\"MUT204\"]\n\n[[call-owners]]\nname = \"core-calls\"\ntargets = [\"shop.core.*\"]\nallowed-callers = [\"shop.core.*\"]\n";
-    let (_, reports, _) = run(&p, config);
+    let (_, reports) = run(&p, config);
     let lines: Vec<(&str, u64)> = reports.iter().map(|r| (r.1.as_str(), r.2)).collect();
     assert_eq!(lines, [("shop/web/views.py", 6), ("shop/web/views.py", 7)]);
 }
 
+/// The exit code, stderr and stdout of `heki check` under `config`, in `format`.
+fn check_config(p: &Project, config: &str, format: &str) -> (i32, String, String) {
+    p.write("heki.toml", config);
+    let (code, stdout, stderr) = p.heki(&["check", "--output-format", format]);
+    (code, stderr, stdout)
+}
+
 #[test]
-fn each_old_form_draws_a_warning_naming_the_new_one() {
-    let p = shop("pattern_meaning_warnings");
-    let scopes = "\"shop:*\", \"shop.*:*\", \"shop:<module>\", \"shop.core:sub\", \"shop.web{,.*}\", \"shop.core:[!<]*\", \"shop.*:<module>\", \"shop.core.*\"";
-    let (_, _, warnings) = run(&p, &boundary(scopes));
-    let advice: Vec<&str> = (warnings.iter())
-        .map(|w| w.split_once("will be removed: ").unwrap().1)
-        .collect();
+fn a_removed_form_fails_the_run_with_its_dotted_spelling() {
+    let p = shop("pattern_meaning_removed_one");
+    let (code, stderr, _) = check_config(&p, &boundary("\"shop.core:sub\""), "full");
+    assert_eq!(code, 2, "{stderr}");
     assert_eq!(
-        advice,
+        stderr,
+        "\
+error: heki.toml:6:1: 1 configuration entry is written in a form heki no longer reads
+  |
+6 | scopes = [\"shop.core:sub\"]
+  | ^
+  = help: `module:name` is written `module.name` (1): heki.toml:6 `shop.core:sub` -> `shop.core.sub`
+  = help: `--output-format json` lists every entry with how it is written now
+  = docs: https://heki.koxudaxi.dev/configuration/#contracts
+"
+    );
+}
+
+#[test]
+fn removed_forms_of_two_kinds_get_a_line_each_with_their_count() {
+    let p = shop("pattern_meaning_removed_kinds");
+    let config = "[[effect-boundaries]]\nname = \"no-env\"\nscopes = [\"shop:top\", \"shop.core:sub\", \"shop.web{,.*}\"]\nforbid = [\"reads-environment\"]\n\n[[write-owners]]\ntargets = [\"shop.core.store:Order.status\"]\nallowed-writers = [\"shop.core.store:reset\", \"shop.core{,.*}\", \"shop.core.store:Store.save\"]\n";
+    let (code, stderr, _) = check_config(&p, config, "full");
+    assert_eq!(code, 2, "{stderr}");
+    let lines: Vec<&str> = stderr.lines().collect();
+    assert_eq!(
+        lines[0],
+        "error: heki.toml:3:1: 7 configuration entries are written in a form heki no longer reads"
+    );
+    assert_eq!(
+        lines[4..],
         [
-            "write `shop`",
-            "write `shop.*`",
-            "write `shop.<module>`",
-            "write `shop.core.sub`",
-            "write `shop.web.*`, which names `shop.web` and everything in it (the name of a function alone names the scopes nested in it)",
-            "write `shop.core`, which names its module body too, or name its functions",
-            "write `shop.<module>` and `shop.*.<module>`, as `shop.*` names `shop` too",
+            "  = help: `module:name` is written `module.name` (5): heki.toml:3 `shop:top` -> `shop.top`, heki.toml:3 `shop.core:sub` -> `shop.core.sub`, heki.toml:7 `shop.core.store:Order.status` -> `shop.core.store.Order.status`, and 2 more",
+            "  = help: `name{,.*}` is written `name.*` (2): heki.toml:3 `shop.web{,.*}` -> `shop.web.*`, heki.toml:8 `shop.core{,.*}` -> `shop.core.*`",
+            "  = help: `--output-format json` lists every entry with how it is written now",
+            "  = docs: https://heki.koxudaxi.dev/configuration/#contracts",
         ]
     );
-    assert!(
-        warnings[0]
-            .starts_with("warning: `effect-boundaries.scopes` entry `shop:*` (from heki.toml:6)"),
-        "{warnings:#?}"
+}
+
+#[test]
+fn json_lists_every_removed_entry() {
+    let p = shop("pattern_meaning_removed_json");
+    let config = "[[effect-boundaries]]\nname = \"no-env\"\nscopes = [\"shop:*\", \"shop.*:<module>\"]\nforbid = [\"reads-environment\"]\nread-targets = [\"shop.core.store:*\"]\n\n[[write-owners]]\ntargets = [\"Order.status\"]\nallowed-writers = [\"shop.core.store:reset{,.*}\", \"shop.core.store:Store.save\"]\n\n[lint.inline-suppressions]\ndeny = [\"all\"]\n\n[[lint.inline-suppressions.allow]]\ntools = [\"all\"]\nscopes = [\"shop.web:*\"]\n";
+    let (code, _, stdout) = check_config(&p, config, "json");
+    assert_eq!(code, 2, "{stdout}");
+    let error: Value = serde_json::from_str(&stdout).unwrap();
+    let entry = |key: &str, entry: &str, instead: &[&str], line: u64| {
+        serde_json::json!({
+            "key": key, "entry": entry, "instead": instead,
+            "place": {"file": "heki.toml", "line": line},
+        })
+    };
+    let scopes = "effect-boundaries.scopes";
+    let writers = "write-owners.allowed-writers";
+    assert_eq!(
+        error["error"]["entries"],
+        serde_json::json!([
+            entry(scopes, "shop:*", &["shop"], 3),
+            entry(scopes, "shop.*:<module>", &["shop.<module>", "shop.*.<module>"], 3),
+            entry("effect-boundaries.read-targets", "shop.core.store:*", &["shop.core.store.*"], 5),
+            entry(writers, "shop.core.store:reset{,.*}", &["shop.core.store.reset.*"], 9),
+            entry(writers, "shop.core.store:Store.save", &["shop.core.store.Store.save"], 9),
+            entry("lint.inline-suppressions.allow.scopes", "shop.web:*", &["shop.web"], 16),
+        ])
     );
+    assert_eq!(
+        error["error"]["message"],
+        "6 configuration entries are written in a form heki no longer reads"
+    );
+    let help = error["error"]["help"].as_array().unwrap();
+    let rules: Vec<&str> = (help.iter())
+        .map(|h| h.as_str().unwrap().split(" (").next().unwrap())
+        .collect();
+    assert_eq!(
+        rules,
+        [
+            "`module:name` is written `module.name`",
+            "`module:*` in a list of code is written `module`",
+            "`module:*` is written `module.*`",
+            "`pkg.*:name` is written `pkg.name` and `pkg.*.name`",
+            "`name{,.*}` is written `name.*`",
+            "`--output-format json` lists every entry with how it is written now",
+        ]
+    );
+}
+
+#[test]
+fn a_colon_form_without_a_dotted_spelling_still_works() {
     // A call target with a module part names a binding of the module, an imported one too
-    // (`from .impl import f as run`), which its dotted name does not name: no warning.
+    // (`from .impl import f as run`), which its dotted name does not name: it stays.
+    let p = shop("pattern_meaning_parked");
     p.write("shop/__init__.py", "from shop.core import sub as run\n")
         .write(
             "shop/web/views.py",
             "import shop\n\n\ndef view():\n    return shop.run()\n",
         );
     let config = "[lint]\nselect = [\"MUT204\"]\n\n[[call-owners]]\nname = \"runs\"\ntargets = [\"shop:run\"]\nallowed-callers = [\"shop.core\"]\n";
-    let (_, reports, warnings) = run(&p, config);
-    assert!(warnings.is_empty(), "{warnings:#?}");
+    let (code, reports) = run(&p, config);
     let lines: Vec<(&str, u64)> = reports.iter().map(|r| (r.1.as_str(), r.2)).collect();
-    assert_eq!(lines, [("shop/web/views.py", 5)]);
+    assert_eq!((code, lines), (1, vec![("shop/web/views.py", 5)]));
+}
+
+#[test]
+fn every_function_but_the_module_body_stays_with_a_warning() {
+    let p = shop("pattern_meaning_all_but_body");
+    let (code, stderr, _) = check_config(&p, &boundary("\"shop.core:[!<]*\""), "concise");
+    assert_eq!(
+        stderr.lines().next(),
+        Some(
+            "warning: `effect-boundaries.scopes` entry `shop.core:[!<]*` (from heki.toml:6) is written in a form that will be removed: `module:[!<]*` stays until a function table with `exclude` can name every function of a module but its body"
+        )
+    );
+    // The functions of `shop.core` are in the boundary, its body is not.
+    assert!(stderr.contains("shop/core/__init__.py:7:"), "{stderr}");
+    assert!(!stderr.contains("shop/core/__init__.py:2:"), "{stderr}");
+    assert_eq!(code, 1);
 }

@@ -2353,14 +2353,14 @@ fn looks_like(word: &str, name: &str) -> bool {
     !heki_env::problem::nearest(word, [name]).is_empty()
 }
 
-/// An entry of the contracts, or a scope of `lint.inline-suppressions`, written in a form heki
-/// no longer reads, where a dotted spelling names what it named: a module part (`pkg.mod:name`,
-/// `pkg:*`, `pkg:<module>`), an empty alternative of nested scopes (`f{,.*}`), or the class of
-/// every name but the module body (`[!<]*`).
+/// An entry of the contracts, or a scope of `lint.inline-suppressions`, written in an old form:
+/// a module part where a dotted spelling names what it named (`pkg.mod:name`, `pkg:*`,
+/// `pkg:<module>`), an empty alternative of nested scopes (`f{,.*}`), both removed, or the class
+/// of every name but the module body (`[!<]*`), which stays until a dotted spelling names it.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct OldForm {
     pub kind: OldFormKind,
-    pub removed: RemovedEntry,
+    pub entry: RemovedEntry,
 }
 
 /// The removed forms, by how each is written now.
@@ -2381,15 +2381,23 @@ pub enum OldFormKind {
 }
 
 impl OldFormKind {
+    /// Whether heki no longer reads the form: every form but `module:[!<]*`, which no dotted
+    /// spelling names yet.
+    pub fn removed(self) -> bool {
+        self != Self::AllButBody
+    }
+
     /// The form, and how it is written now.
-    fn rule(self) -> &'static str {
+    pub fn rule(self) -> &'static str {
         match self {
             Self::ModulePart => "`module:name` is written `module.name`",
             Self::ModuleCode => "`module:*` in a list of code is written `module`",
             Self::ModuleDefinitions => "`module:*` is written `module.*`",
             Self::BelowPackages => "`pkg.*:name` is written `pkg.name` and `pkg.*.name`",
             Self::NestedAlternative => "`name{,.*}` is written `name.*`",
-            Self::AllButBody => "`module:[!<]*` is written `module`",
+            Self::AllButBody => {
+                "`module:[!<]*` stays until a function table with `exclude` can name every function of a module but its body"
+            }
         }
     }
 }
@@ -2409,8 +2417,11 @@ pub fn old_forms(config: &HekiConfig) -> Vec<OldForm> {
             instead,
             place,
         };
-        if !out.iter().any(|o| o.removed == removed) {
-            out.push(OldForm { kind, removed });
+        if !out.iter().any(|o| o.entry == removed) {
+            out.push(OldForm {
+                kind,
+                entry: removed,
+            });
         }
     };
     for key in judged_keys(config, None) {
@@ -2456,13 +2467,13 @@ pub fn old_forms(config: &HekiConfig) -> Vec<OldForm> {
     out
 }
 
-/// The error for the entries of `forms` (at least one), with a configuration rooted at `root`
+/// The error for the removed entries of `forms` (at least one), with a configuration rooted at `root`
 /// read from `config_file`: the count, and a help line for each kind of form with its count and
 /// the first entries with how each is written now. `entries` lists every one.
 pub fn removed_forms(forms: Vec<OldForm>, root: &Path, config_file: Option<&Path>) -> Problem {
     let mut forms = forms;
     // A scope of an inline-suppression table is found in the configuration file by its value.
-    for removed in forms.iter_mut().map(|f| &mut f.removed) {
+    for removed in forms.iter_mut().map(|f| &mut f.entry) {
         let setting = Setting {
             table: INLINE_ALLOW.to_owned(),
             entry: None,
@@ -2480,6 +2491,7 @@ pub fn removed_forms(forms: Vec<OldForm>, root: &Path, config_file: Option<&Path
             });
         }
     }
+    forms.sort_by_key(|f| (f.entry.place.as_ref()).map(|p| (p.file.clone(), p.line)));
     let count = forms.len();
     let entries = if count == 1 { "entry" } else { "entries" };
     let are = if count == 1 { "is" } else { "are" };
@@ -2487,7 +2499,7 @@ pub fn removed_forms(forms: Vec<OldForm>, root: &Path, config_file: Option<&Path
         "{count} configuration {entries} {are} written in a form heki no longer reads"
     ))
     .docs(Docs::Contracts);
-    if let Some(place) = forms.iter().find_map(|f| f.removed.place.as_ref()) {
+    if let Some(place) = forms.iter().find_map(|f| f.entry.place.as_ref()) {
         problem = problem.at(&root.join(&place.file), place.line, 1);
     }
     let mut kinds: Vec<OldFormKind> = forms.iter().map(|f| f.kind).collect();
@@ -2496,7 +2508,7 @@ pub fn removed_forms(forms: Vec<OldForm>, root: &Path, config_file: Option<&Path
     for kind in kinds {
         let of_kind: Vec<&RemovedEntry> = (forms.iter())
             .filter(|f| f.kind == kind)
-            .map(|f| &f.removed)
+            .map(|f| &f.entry)
             .collect();
         let shown: Vec<String> = of_kind.iter().take(3).map(|r| removed_entry(r)).collect();
         let more = of_kind.len().saturating_sub(shown.len());
@@ -2508,7 +2520,7 @@ pub fn removed_forms(forms: Vec<OldForm>, root: &Path, config_file: Option<&Path
         let (count, rule) = (of_kind.len(), kind.rule());
         problem = problem.help(format!("{rule} ({count}): {}{more}", shown.join(", ")));
     }
-    problem.entries = forms.into_iter().map(|f| f.removed).collect();
+    problem.entries = forms.into_iter().map(|f| f.entry).collect();
     problem.help("`--output-format json` lists every entry with how it is written now")
 }
 
@@ -2532,8 +2544,7 @@ fn dotted_form(entry: &str, code: bool) -> Option<(OldFormKind, Vec<String>)> {
         return None;
     }
     if entry.contains("[!<]") {
-        let module = entry.replace(":[!<]*", "").replace(".[!<]*", "");
-        return Some((AllButBody, vec![module]));
+        return Some((AllButBody, Vec::new()));
     }
     let nested = entry.strip_suffix(NESTED_ALTERNATIVE);
     let stem = nested.unwrap_or(entry);
