@@ -78,27 +78,21 @@ pub(crate) const GROUP_KEYS: [&str; 2] = ["modules", EXCLUDE];
 pub(crate) const CLASSES: &str = "classes";
 
 /// The keys of the contracts whose entries are classes, by contract kind.
-const CLASS_LISTS: [(&str, &str); 5] = [
-    ("write-owners", "universe"),
+const CLASS_LISTS: [(&str, &str); 3] = [
     ("write-owners", "allowed-protocols"),
-    ("write-owners", "forbid-cached-property-on"),
     ("read-owners", "allowed-protocols"),
     ("call-owners", "allowed-protocols"),
 ];
 
 /// The keys of the contracts whose entries are functions, by contract kind.
-const FUNCTION_LISTS: [(&str, &str); 14] = [
+const FUNCTION_LISTS: [(&str, &str); 10] = [
     ("write-owners", "allowed-writers"),
     ("write-owners", "forbidden-writers"),
-    ("write-owners", "exempt-methods"),
-    ("write-owners", "allowed-writers-marked-by"),
     ("read-owners", "allowed-readers"),
     ("read-owners", "forbidden-readers"),
-    ("read-owners", "exempt-methods"),
     ("call-owners", "targets"),
     ("call-owners", "allowed-callers"),
     ("call-owners", "forbidden-callers"),
-    ("call-owners", "exempt-methods"),
     ("invalidation", "invalidators"),
     ("invalidation", "exempt-writers"),
     ("effect-boundaries", "scopes"),

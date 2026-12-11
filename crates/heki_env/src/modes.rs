@@ -3,7 +3,7 @@
 //! table, and the configuration's JSON Schema lists the same words as `enum` with that default.
 //! The other keys with a fixed set of words or a fixed default state them here too.
 
-/// `unresolved` of a boundary (`effect-boundaries`, `import-boundaries`, `path-boundaries`):
+/// `unresolved` of a boundary (`effect-boundaries`, `import-boundaries`):
 /// whether what heki cannot judge is reported.
 pub const UNRESOLVED: &[&str] = &["ignore", "report"];
 
@@ -14,13 +14,6 @@ pub const UNRESOLVED_OWNERS: &[&str] = &["ignore", "report", "unique"];
 
 /// `fresh-objects`: whether writes that construct the object they write are a violation.
 pub const FRESH_OBJECTS: &[&str] = &["allow", "report"];
-
-/// `unlisted-dict-keys`: whether a `__dict__` key no target names counts as a target's write.
-pub const UNLISTED_DICT_KEYS: &[&str] = &["ignore", "report"];
-
-/// `unlisted-attributes`: `inventory` also counts the declarations of the class body and the
-/// class's own initializers.
-pub const UNLISTED_ATTRIBUTES: &[&str] = &["ignore", "report", "inventory"];
 
 /// `references`: what a call contract counts as a call of a target besides calling it.
 pub const REFERENCES: &[&str] = &["ignore", "calls", "calls-and-bases", "reads"];

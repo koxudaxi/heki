@@ -231,14 +231,8 @@ const JUDGED_BY_FIRST_NAME: [&str; 11] = [
 enum Definition {
     /// A function pattern, as `allowed-*` and `forbidden-*` match it.
     Function,
-    /// The `allowed-writers` pattern of the `write-owners` contract at this position, which
-    /// restricts them to marked functions (`allowed-writers-marked-by`,
-    /// `allowed-writers-decorated-by`): a function pattern that also names one of them.
-    Marked(usize),
     /// A function, method, or class, as call targets match it (an argument list included).
     CallTarget,
-    /// A method name or pattern, as `exempt-methods` matches it.
-    Exempt,
     /// A module, class, or function holding functions, as effect-boundary scopes match it.
     Scope,
     /// A class pattern.
@@ -248,9 +242,8 @@ enum Definition {
 impl Definition {
     fn names_no(self) -> &'static str {
         match self {
-            Self::Function | Self::Marked(_) => "function or method",
+            Self::Function => "function or method",
             Self::CallTarget => "function, method, or class",
-            Self::Exempt => "method",
             Self::Scope => "module, class, or function",
             Self::Class => "class",
         }
@@ -294,10 +287,6 @@ enum TableOf<'c> {
     PassedTo(&'c PassedTo),
 }
 
-/// Whether an `allowed-protocols` pattern takes in subprotocols (`protocol-subclasses`).
-fn protocols(subclasses: Option<bool>) -> Subclasses {
-    Subclasses::of(subclasses, heki_env::flags::PROTOCOL_SUBCLASSES)
-}
 
 impl<'c> Listed<'c> {
     fn is_empty(self) -> bool {
@@ -364,7 +353,7 @@ impl Key<'_> {
 /// the kinds whose rules `selection` runs: a contract whose rules do not run guards nothing
 /// either way, and is not validated.
 fn judged_keys<'c>(config: &'c HekiConfig, selection: Option<&RuleSelection>) -> Vec<Key<'c>> {
-    use Definition::{CallTarget, Class, Exempt, Function, Scope};
+    use Definition::{CallTarget, Class, Function, Scope};
     use Shape::{Attribute, Definition as Def, Imported, Module, ModulePair, Package, Producer};
     fn push<'c>(
         out: &mut Vec<Key<'c>>,
@@ -408,18 +397,9 @@ fn judged_keys<'c>(config: &'c HekiConfig, selection: Option<&RuleSelection>) ->
                 Attribute,
             ),
             (
-                "write-owners.universe",
-                Listed::Classes(&r.universe, Subclasses::Covered),
-                Def(Class),
-            ),
-            (
                 "write-owners.allowed-writers",
                 Listed::Functions(&r.allowed_writers),
-                if r.marks_writers() {
-                    Def(Definition::Marked(i))
-                } else {
-                    Def(Function)
-                },
+                Def(Function),
             ),
             (
                 "write-owners.forbidden-writers",
@@ -432,18 +412,8 @@ fn judged_keys<'c>(config: &'c HekiConfig, selection: Option<&RuleSelection>) ->
                 Attribute,
             ),
             (
-                "write-owners.exempt-methods",
-                Listed::Functions(&r.exempt_methods),
-                Def(Exempt),
-            ),
-            (
                 "write-owners.allowed-protocols",
-                Listed::Classes(&r.allowed_protocols, protocols(r.protocol_subclasses)),
-                Def(Class),
-            ),
-            (
-                "write-owners.forbid-cached-property-on",
-                Listed::Classes(&r.forbid_cached_property_on, Subclasses::Covered),
+                Listed::Classes(&r.allowed_protocols, Subclasses::Covered),
                 Def(Class),
             ),
         ];
@@ -473,13 +443,8 @@ fn judged_keys<'c>(config: &'c HekiConfig, selection: Option<&RuleSelection>) ->
                 Attribute,
             ),
             (
-                "read-owners.exempt-methods",
-                Listed::Functions(&r.exempt_methods),
-                Def(Exempt),
-            ),
-            (
                 "read-owners.allowed-protocols",
-                Listed::Classes(&r.allowed_protocols, protocols(r.protocol_subclasses)),
+                Listed::Classes(&r.allowed_protocols, Subclasses::Covered),
                 Def(Class),
             ),
         ];
@@ -504,13 +469,8 @@ fn judged_keys<'c>(config: &'c HekiConfig, selection: Option<&RuleSelection>) ->
                 Def(Function),
             ),
             (
-                "call-owners.exempt-methods",
-                Listed::Functions(&r.exempt_methods),
-                Def(Exempt),
-            ),
-            (
                 "call-owners.allowed-protocols",
-                Listed::Classes(&r.allowed_protocols, protocols(r.protocol_subclasses)),
+                Listed::Classes(&r.allowed_protocols, Subclasses::Covered),
                 Def(Class),
             ),
         ];
@@ -677,60 +637,8 @@ struct ProjectNames<'a> {
     /// nothing are found among, built when an entry first needs them.
     function_forms: Option<WrittenForms>,
     class_forms: Option<WrittenForms>,
-    method_names: Option<Vec<&'a str>>,
-    /// The functions each `write-owners` contract (by position) accepts as writers of an
-    /// `allowed-writers` entry, for the contracts that restrict them.
-    marked: FxHashMap<usize, MarkedWriters>,
     /// The comparisons finding names like the entries may still take.
     nearest_left: NearestBudget,
-}
-
-/// What a `write-owners` contract with `allowed-writers-marked-by` or
-/// `allowed-writers-decorated-by` accepts as a writer: a function a pattern names, or one a
-/// listed decorator marks.
-struct MarkedWriters {
-    by_name: Allowance,
-    decorated: FxHashSet<FuncKey>,
-}
-
-impl MarkedWriters {
-    fn marks(&self, key: &FuncKey) -> bool {
-        self.by_name.names_allowed(key) || self.decorated.contains(key)
-    }
-}
-
-/// [`MarkedWriters`] of each `write-owners` contract that restricts its writers. A pattern of
-/// `allowed-writers-marked-by` that does not compile is a configuration error: no other rule
-/// reads that key.
-fn marked_writers(
-    cx: &CheckContext<'_>,
-    classes: &ContractClasses,
-) -> Result<FxHashMap<usize, MarkedWriters>, RuleConfigError> {
-    let mut out = FxHashMap::default();
-    for (i, rule) in cx.config.write_owners.iter().enumerate() {
-        if !rule.marks_writers() {
-            continue;
-        }
-        let context = "write-owners.allowed-writers-marked-by";
-        let keys = AllowanceKeys {
-            allowed: (&rule.allowed_writers_marked_by, context),
-            forbidden: (&[], context),
-            exempt: (&[], context),
-        };
-        let overrides = Overrides::of(rule.include_overrides, cx, classes);
-        let by_name = Allowance::new(&keys, overrides)?;
-        // The decorators `allowed-writers-decorated-by` lists are among those the summaries
-        // record ([`heki_effect::exempt_marks`]).
-        let listed: FxHashSet<&str> = (rule.allowed_writers_decorated_by.iter())
-            .map(String::as_str)
-            .collect();
-        let marks = cx.index.files.values().flat_map(|file| file.exempt_marks());
-        let carrying =
-            marks.filter(|(_, marks)| marks.iter().any(|m| listed.contains(m.decorator.as_str())));
-        let decorated = carrying.map(|(key, _)| key.clone()).collect();
-        out.insert(i, MarkedWriters { by_name, decorated });
-    }
-    Ok(out)
 }
 
 /// The comparisons that finding the names like the entries that match nothing
@@ -930,8 +838,6 @@ impl<'a> ProjectNames<'a> {
             names: Default::default(),
             function_forms: None,
             class_forms: None,
-            method_names: None,
-            marked: FxHashMap::default(),
             nearest_left: NearestBudget(
                 (NEAREST_COMPARISONS_PER_DEFINITION * definitions).max(MIN_NEAREST_COMPARISONS),
             ),
@@ -963,29 +869,6 @@ impl<'a> ProjectNames<'a> {
         let written = (self.class_forms)
             .get_or_insert_with(|| WrittenForms::new(classes.iter().map(written_forms)));
         nearest_written(entry, written, &mut self.nearest_left)
-    }
-
-    /// The method names like `entry`, an exempt method. One with a holder or a glob is matched
-    /// as a function pattern ([`Self::nearest_functions`]).
-    fn nearest_methods(&mut self, entry: &str) -> Vec<String> {
-        if entry.contains(['.', ':']) || has_glob_syntax(entry) {
-            return self.nearest_functions(entry);
-        }
-        // An exempt method without its class matches the last part as written
-        // (`Allowance::exempts`), never the spelling its class holds.
-        let functions = &self.functions;
-        let methods = self.method_names.get_or_insert_with(|| {
-            let mut methods: Vec<&str> =
-                functions.iter().map(|&k| last_part(&k.qualname)).collect();
-            methods.sort_unstable();
-            methods.dedup();
-            methods
-        });
-        self.nearest_left.offer(methods.len(), || {
-            (heki_env::problem::nearest(entry, methods.iter().copied()).into_iter())
-                .map(str::to_owned)
-                .collect()
-        })
     }
 
     /// Whether `entry` of the `call-owners` or `read-owners` targets (`context`) names code
@@ -1282,7 +1165,6 @@ pub(crate) fn unmatched_entries(
         return Ok(Vec::new());
     }
     let mut names = ProjectNames::new(cx);
-    names.marked = marked_writers(cx, &names.classes)?;
     let mut found: Vec<UnmatchedEntry> = Vec::new();
     // A class table's result depends on whether its key takes subclasses, so that is part of the key.
     let mut judged: FxHashMap<(&str, &str, Shape, Option<Subclasses>), Vec<usize>> =
@@ -1711,18 +1593,6 @@ fn unmatched_functions(
             listed(&unnamed, |m| format!("`{m}`"))
         ));
     }
-    // A contract that restricts its writers to marked functions: as for a string entry
-    // ([`names_marked_function`]), a table must select one of them.
-    if let Shape::Definition(Definition::Marked(contract)) = shape {
-        let marked = &names.marked[&contract];
-        let selected = selector.selected(cx.decls, &names.functions);
-        if !selected.iter().any(|k| marked.marks(k)) {
-            return Ok(vec![(
-                None,
-                Missing::new(marked_names_no(cx, contract), Vec::new()),
-            )]);
-        }
-    }
     Ok(Vec::new())
 }
 
@@ -1808,15 +1678,6 @@ fn judge<'a>(
         Some(held) => held,
         None => names_definition(cx, names, definition, name, context)?,
     };
-    if matched
-        && let Definition::Marked(contract) = definition
-        && !names_marked_function(cx, names, contract, name, context)?
-    {
-        return Ok(Some(Missing::new(
-            marked_names_no(cx, contract),
-            Vec::new(),
-        )));
-    }
     if matched {
         // A position is bound to whatever parameter the callee has there.
         let parameters: Vec<String> = (arguments.into_iter().flatten())
@@ -1831,19 +1692,12 @@ fn judge<'a>(
         return Ok(Some(Missing::new(names_no, Vec::new())));
     }
     let nearest = match definition {
-        Definition::Exempt => names.nearest_methods(name),
         Definition::Class => (names.nearest_classes(name).into_iter())
             .map(|(_, n)| n)
             .collect(),
         _ => names.nearest_functions(name),
     };
-    let names_no = match definition {
-        Definition::Class if context == "write-owners.universe" && name.ends_with('+') => {
-            "class (subclasses are already covered, so drop the trailing `+`)"
-        }
-        _ => definition.names_no(),
-    };
-    Ok(Some(Missing::new(names_no.to_owned(), nearest)))
+    Ok(Some(Missing::new(definition.names_no().to_owned(), nearest)))
 }
 
 /// What the passed-to table `to` names none of: the project class or module function its
@@ -1952,26 +1806,16 @@ fn names_definition<'a>(
     let functions = names.candidates(name);
     let classes = || names.candidate_classes(name);
     Ok(match definition {
-        Definition::Function | Definition::Marked(_) => {
+        Definition::Function => {
             let keys = AllowanceKeys {
                 allowed: (&one, context),
                 forbidden: (&[], context),
-                exempt: (&[], context),
             };
             let a = Allowance::new(&keys, Overrides::Off)?;
             let p = DottedPattern::new(name, context)?;
             functions.iter().any(|k| a.names_allowed(k))
                 || classes().any(|c| p.matches_class(c))
                 || lists_code(context) && names.names_module_code(&p)
-        }
-        Definition::Exempt => {
-            let keys = AllowanceKeys {
-                allowed: (&[], context),
-                forbidden: (&[], context),
-                exempt: (&one, context),
-            };
-            let a = Allowance::new(&keys, Overrides::Off)?;
-            functions.iter().any(|k| a.exempts(k))
         }
         Definition::CallTarget => {
             let m = FunctionMatcher::new(cx, &names.classes, name, context)?;
@@ -1988,63 +1832,6 @@ fn names_definition<'a>(
             !class_set(cx, &p, &names.classes, Subclasses::Excluded).is_empty()
         }
     })
-}
-
-/// Whether an `allowed-writers` entry `name`, which names some function or class of the project,
-/// names a function the contract at `contract` marks. An entry naming a class, or a function
-/// the project does not define, is not judged.
-/// What an `allowed-writers` entry of a contract that restricts its writers names none of.
-const MARKED_NAMES_NO: &str =
-    "function or method marked by `allowed-writers-marked-by` or `allowed-writers-decorated-by`";
-
-/// [`MARKED_NAMES_NO`] of the contract at `contract`, with the sources the tables of its
-/// `allowed-writers-marked-by` read, which name the methods it marks.
-fn marked_names_no(cx: &CheckContext<'_>, contract: usize) -> String {
-    let marked_by = &cx.config.write_owners[contract].allowed_writers_marked_by;
-    let sources: Vec<String> = (marked_by.iter())
-        .filter_map(|entry| match entry {
-            FunctionEntry::Table(table) => table.source.clone(),
-            FunctionEntry::Pattern(_) => None,
-        })
-        .collect();
-    match sources.is_empty() {
-        true => MARKED_NAMES_NO.to_owned(),
-        false => format!(
-            "{MARKED_NAMES_NO} (its tables read the rows of {})",
-            listed(&sources, |s| format!("`{s}`"))
-        ),
-    }
-}
-
-fn names_marked_function(
-    cx: &CheckContext<'_>,
-    names: &ProjectNames<'_>,
-    contract: usize,
-    name: &str,
-    context: &'static str,
-) -> Result<bool, RuleConfigError> {
-    // `Definition::Marked` is built only for a contract that restricts its writers, which
-    // `marked_writers` lists.
-    let marked = &names.marked[&contract];
-    let one = [FunctionEntry::from(name)];
-    let keys = AllowanceKeys {
-        allowed: (&one, context),
-        forbidden: (&[], context),
-        exempt: (&[], context),
-    };
-    let overrides = Overrides::of(
-        cx.config.write_owners[contract].include_overrides,
-        cx,
-        &names.classes,
-    );
-    let entry = Allowance::new(&keys, overrides)?;
-    let pool: &[&FuncKey] = if has_glob_syntax(last_name(name)) {
-        &names.functions
-    } else {
-        names.candidates(name)
-    };
-    let mut named = pool.iter().filter(|k| entry.names_allowed(k)).peekable();
-    Ok(named.peek().is_none() || named.any(|k| marked.marks(k)))
 }
 
 /// Whether a function or class the call target `name` names may be called with every one of
@@ -2431,6 +2218,9 @@ pub enum OldFormKind {
     Lambdas,
     /// `module:[!<]*`.
     AllButBody,
+    /// A call target with an argument list (`F(key="v")`, `*(stacklevel>2)`) or on any
+    /// receiver (`<any>.split("#")`).
+    Arguments,
 }
 
 impl OldFormKind {
@@ -2450,6 +2240,9 @@ impl OldFormKind {
             }
             Self::AllButBody => {
                 "`module:[!<]*` is written `{ modules = [\"module\"], exclude = [\"module.<module>\"] }`"
+            }
+            Self::Arguments => {
+                "a call target with an argument list or `<any>` is removed: check the arguments in a project test, with `ast` at the calls `heki inspect --project` lists (`calls`), or over every call for `*(...)` and `<any>`"
             }
         }
     }
@@ -2489,13 +2282,13 @@ pub fn old_forms(config: &HekiConfig) -> Vec<OldForm> {
             let code = matches!(
                 key.shape,
                 Shape::Definition(
-                    Definition::Function
-                        | Definition::Scope
-                        | Definition::Exempt
-                        | Definition::Marked(_)
+                    Definition::Function | Definition::Scope
                 )
             ) && lists_code(key.context);
+            let argument_list = matches!(key.shape, Shape::Definition(Definition::CallTarget))
+                && (entry.contains('(') || entry.contains("<any>"));
             let form = match table {
+                None if argument_list => Some((OldFormKind::Arguments, Vec::new())),
                 Some(TableOf::Pair(pair)) => pair_form((&pair.importer, &pair.imported), true),
                 Some(TableOf::PassedTo(to)) => {
                     dotted_form(&to.passed_to, false).map(|(kind, instead)| {

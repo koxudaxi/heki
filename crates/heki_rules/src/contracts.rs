@@ -404,7 +404,6 @@ impl ConfigContracts {
                     &AllowanceKeys {
                         allowed: (&rule.allowed_writers, "write-owners.allowed-writers"),
                         forbidden: (&rule.forbidden_writers, "write-owners.forbidden-writers"),
-                        exempt: (&rule.exempt_methods, "write-owners.exempt-methods"),
                     },
                     Overrides::by_bases(rule.include_overrides, &config.table_sources),
                 )
@@ -419,7 +418,7 @@ impl ConfigContracts {
             includes(r.include_overrides) || tables(&[&r.invalidators, &r.exempt_writers])
         }) || config.write_owners.iter().any(|r| {
             includes(r.include_overrides)
-                || tables(&[&r.allowed_writers, &r.forbidden_writers, &r.exempt_methods])
+                || tables(&[&r.allowed_writers, &r.forbidden_writers])
         });
         let strict = |mode: &Option<String>| UnresolvedMode::named(mode.as_deref()).is_strict();
         let reads = config.read_owners.iter().filter(|r| strict(&r.unresolved));
@@ -466,12 +465,6 @@ impl ConfigContracts {
             references: counts_references(config),
             marked_params: marked_params(config),
             exempt_decorators: heki_env::exempt_decorator_names(config)
-                .chain(
-                    config
-                        .write_owners
-                        .iter()
-                        .flat_map(|r| &r.allowed_writers_decorated_by),
-                )
                 .cloned()
                 .collect(),
             any_callee_arguments: call_target_texts(config).any(names_every_callee),
@@ -1234,13 +1227,7 @@ pub(crate) fn configured_names(config: &HekiConfig) -> Vec<ConfiguredName<'_>> {
             ("targets", targets(&r.targets)),
             ("allowed-writers", functions(&r.allowed_writers)),
             ("forbidden-writers", functions(&r.forbidden_writers)),
-            (
-                "forbid-cached-property-on",
-                patterns(&r.forbid_cached_property_on),
-            ),
-            ("exempt-methods", functions(&r.exempt_methods)),
             ("allowed-protocols", patterns(&r.allowed_protocols)),
-            ("universe", patterns(&r.universe)),
         ];
         add(&mut out, "write-owners", &r.name, &lists);
     }
@@ -1249,7 +1236,6 @@ pub(crate) fn configured_names(config: &HekiConfig) -> Vec<ConfiguredName<'_>> {
             ("targets", targets(&r.targets)),
             ("allowed-readers", functions(&r.allowed_readers)),
             ("forbidden-readers", functions(&r.forbidden_readers)),
-            ("exempt-methods", functions(&r.exempt_methods)),
             ("allowed-protocols", patterns(&r.allowed_protocols)),
         ];
         add(&mut out, "read-owners", &r.name, &lists);
@@ -1259,7 +1245,6 @@ pub(crate) fn configured_names(config: &HekiConfig) -> Vec<ConfiguredName<'_>> {
             ("targets", functions(&r.targets)),
             ("allowed-callers", functions(&r.allowed_callers)),
             ("forbidden-callers", functions(&r.forbidden_callers)),
-            ("exempt-methods", functions(&r.exempt_methods)),
             ("allowed-protocols", patterns(&r.allowed_protocols)),
         ];
         add(&mut out, "call-owners", &r.name, &lists);
@@ -1305,7 +1290,6 @@ pub fn contract_table_of_rule(code: &str) -> Option<&'static str> {
         "EFF201" => "effect-boundaries",
         "MUT208" => "invalidation",
         "IMP201" | "IMP202" => "import-boundaries",
-        "EFF202" => "path-boundaries",
         "MUT202" => "readonly-returns",
         _ => return None,
     })
@@ -1355,7 +1339,6 @@ impl<'c> ContractRoles<'c> {
                     &AllowanceKeys {
                         allowed: (&rule.allowed_writers, "write-owners.allowed-writers"),
                         forbidden: (&rule.forbidden_writers, "write-owners.forbidden-writers"),
-                        exempt: (&rule.exempt_methods, "write-owners.exempt-methods"),
                     },
                     Overrides::of(rule.include_overrides, cx, &all_classes),
                 )
@@ -1373,7 +1356,6 @@ impl<'c> ContractRoles<'c> {
                     &AllowanceKeys {
                         allowed: (&rule.allowed_readers, "read-owners.allowed-readers"),
                         forbidden: (&rule.forbidden_readers, "read-owners.forbidden-readers"),
-                        exempt: (&rule.exempt_methods, "read-owners.exempt-methods"),
                     },
                     Overrides::of(rule.include_overrides, cx, &all_classes),
                 )
@@ -1390,7 +1372,6 @@ impl<'c> ContractRoles<'c> {
                 let keys = AllowanceKeys {
                     allowed: (&rule.allowed_callers, "call-owners.allowed-callers"),
                     forbidden: (&rule.forbidden_callers, "call-owners.forbidden-callers"),
-                    exempt: (&rule.exempt_methods, "call-owners.exempt-methods"),
                 };
                 let overrides = Overrides::of(rule.include_overrides, cx, &all_classes);
                 let callers = Allowance::new(&keys, overrides)?.with_exempt_decorators(
@@ -1483,9 +1464,6 @@ impl<'c> ContractRoles<'c> {
             let mut roles = Vec::new();
             if a.names_allowed(key) {
                 roles.push(allowed);
-            }
-            if a.exempts(key) {
-                roles.push("exempt-method");
             }
             if a.decorates(key) {
                 roles.push(DECORATED);

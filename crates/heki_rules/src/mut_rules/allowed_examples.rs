@@ -316,7 +316,6 @@ impl ExampleOwners {
             let keys = AllowanceKeys {
                 allowed: (&r.allowed_writers, "write-owners.allowed-writers"),
                 forbidden: (&r.forbidden_writers, "write-owners.forbidden-writers"),
-                exempt: (&r.exempt_methods, "write-owners.exempt-methods"),
             };
             (keys, members(&r.targets), r.include_overrides)
         });
@@ -324,7 +323,6 @@ impl ExampleOwners {
             let keys = AllowanceKeys {
                 allowed: (&r.allowed_readers, "read-owners.allowed-readers"),
                 forbidden: (&r.forbidden_readers, "read-owners.forbidden-readers"),
-                exempt: (&r.exempt_methods, "read-owners.exempt-methods"),
             };
             (keys, members(&r.targets), r.include_overrides)
         });
@@ -332,7 +330,6 @@ impl ExampleOwners {
             let keys = AllowanceKeys {
                 allowed: (&r.allowed_callers, "call-owners.allowed-callers"),
                 forbidden: (&r.forbidden_callers, "call-owners.forbidden-callers"),
-                exempt: (&r.exempt_methods, "call-owners.exempt-methods"),
             };
             // A selector table's methods are known with the project only: it may name any call.
             let targets = r.targets.iter().map(super::summary_call_target).collect();

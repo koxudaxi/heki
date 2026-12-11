@@ -1115,7 +1115,6 @@ mod fanout_exclusive;
 mod held_across_io;
 mod lock_retaken;
 mod never_iterated;
-mod path_boundaries;
 pub(crate) mod recursion_handlers;
 mod retried_effects;
 mod set_order_output;
@@ -1188,19 +1187,6 @@ pub(crate) fn eff114(
 /// what it returns.
 pub(crate) fn eff115(cx: &CheckContext<'_>, unit: &ModuleUnit<'_>, out: &mut Vec<Diagnostic>) {
     unawaited_callables::run(cx, unit, out);
-}
-
-pub(crate) use path_boundaries::{PATH_OPERATIONS, PathBoundaries};
-
-/// `EFF202` (contract, experimental): a read, copy, or listing of a path below a root of a
-/// `path-boundaries` contract.
-pub(crate) fn eff202(
-    cx: &CheckContext<'_>,
-    boundaries: &PathBoundaries<'_>,
-    unit: &crate::UnitRun<'_, '_>,
-    out: &mut Vec<Diagnostic>,
-) {
-    path_boundaries::run(cx, boundaries, unit, out);
 }
 
 /// `EFF116` (opt-in): a call of a generator function whose generator nothing iterates.

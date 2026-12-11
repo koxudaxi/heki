@@ -1222,7 +1222,6 @@ pub(crate) fn mut204<'c>(
                 &AllowanceKeys {
                     allowed: (&rule.allowed_callers, "call-owners.allowed-callers"),
                     forbidden: (&rule.forbidden_callers, "call-owners.forbidden-callers"),
-                    exempt: (&rule.exempt_methods, "call-owners.exempt-methods"),
                 },
                 Overrides::of(rule.include_overrides, cx, &all_classes),
             )?
@@ -1240,7 +1239,7 @@ pub(crate) fn mut204<'c>(
             .with_protocols(named_protocols(
                 cx,
                 &all_classes,
-                (&rule.allowed_protocols, rule.protocol_subclasses),
+                &rule.allowed_protocols,
                 "call-owners.allowed-protocols",
             )?)
             .with_escaping(escaping_for(cx, unresolved.is_strict(), &escaping))

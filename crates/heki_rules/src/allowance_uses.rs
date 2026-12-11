@@ -189,7 +189,6 @@ const KINDS: [Kind; 6] = [
         rule: "MUT201",
         keys: &[
             "allowed-writers",
-            "exempt-methods",
             "allowed-protocols",
             "exempt-decorators",
         ],
@@ -199,7 +198,6 @@ const KINDS: [Kind; 6] = [
         rule: "MUT203",
         keys: &[
             "allowed-readers",
-            "exempt-methods",
             "allowed-protocols",
             "exempt-decorators",
         ],
@@ -209,7 +207,6 @@ const KINDS: [Kind; 6] = [
         rule: "MUT204",
         keys: &[
             "allowed-callers",
-            "exempt-methods",
             "allowed-protocols",
             "exempt-decorators",
         ],
@@ -284,7 +281,6 @@ fn contracts(config: &HekiConfig) -> Vec<Contract<'_>> {
     for (i, r) in config.write_owners.iter().enumerate() {
         let lists = vec![
             functions(&r.allowed_writers),
-            functions(&r.exempt_methods),
             classes(&r.allowed_protocols),
             names(&r.exempt_decorators),
         ];
@@ -293,7 +289,6 @@ fn contracts(config: &HekiConfig) -> Vec<Contract<'_>> {
     for (i, r) in config.read_owners.iter().enumerate() {
         let lists = vec![
             functions(&r.allowed_readers),
-            functions(&r.exempt_methods),
             classes(&r.allowed_protocols),
             names(&r.exempt_decorators),
         ];
@@ -302,7 +297,6 @@ fn contracts(config: &HekiConfig) -> Vec<Contract<'_>> {
     for (i, r) in config.call_owners.iter().enumerate() {
         let lists = vec![
             functions(&r.allowed_callers),
-            functions(&r.exempt_methods),
             classes(&r.allowed_protocols),
             names(&r.exempt_decorators),
         ];
@@ -394,7 +388,6 @@ impl EntryMarks {
 #[derive(Debug, Clone, Default, PartialEq)]
 pub(crate) struct OwnerMarks {
     pub allowed: EntryMarks,
-    pub exempt: EntryMarks,
     pub protocols: EntryMarks,
     pub decorators: EntryMarks,
 }
@@ -402,7 +395,6 @@ pub(crate) struct OwnerMarks {
 impl OwnerMarks {
     pub(crate) fn is_on(&self) -> bool {
         self.allowed.is_on()
-            || self.exempt.is_on()
             || self.protocols.is_on()
             || self.decorators.is_on()
     }
@@ -538,9 +530,8 @@ impl AllowanceUses {
         };
         OwnerMarks {
             allowed: marks(0),
-            exempt: marks(1),
-            protocols: marks(2),
-            decorators: marks(3),
+            protocols: marks(1),
+            decorators: marks(2),
         }
     }
 
