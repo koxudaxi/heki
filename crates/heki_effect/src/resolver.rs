@@ -16678,6 +16678,17 @@ pub enum Callee {
     Unresolved,
 }
 
+impl Callee {
+    /// The project functions the call runs and whether the receiver binds to their first
+    /// parameter, when heki resolves it to project functions only.
+    pub(crate) fn into_project(self) -> Option<(Vec<FuncKey>, bool)> {
+        match self {
+            Callee::Project(keys, binds_recv) => Some((keys, binds_recv)),
+            _ => None,
+        }
+    }
+}
+
 /// Per-module receiver type inference and call resolution (Advisory lane).
 pub struct TypeCtx<'a> {
     pub project: &'a ProjectDecls,

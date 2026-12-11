@@ -774,29 +774,32 @@ fn a_method_no_call_uses_selects_nothing() {
 }
 
 /// A call on a receiver typed as the class whose subclasses override the method more times than
-/// heki follows a call's candidates: heki does not resolve what the call runs, as for any other
-/// rule, so it binds nothing and the table warns that no call passes a function there.
+/// heki follows a call's candidates, alone or with another class's method in a union: heki does
+/// not resolve what the call runs, as for any other rule, so it binds nothing and the table
+/// warns that no call passes a function there.
 #[test]
 fn a_call_running_more_overrides_than_heki_follows_selects_nothing() {
-    let mut plugins = String::from(
-        "import time\n\nfrom fleet.events import Registry\n\n\ndef crowded(event):\n    time.sleep(1)\n\n\ndef wire(registry: Registry) -> None:\n    registry.register(\"crowded\", on=crowded)\n",
-    );
-    for i in 0..9 {
-        plugins.push_str(&format!(
-            "\n\nclass Plugin{i}(Registry):\n    def register(self, name, on, cleanup=None):\n        pass\n"
-        ));
+    for (overrides, receiver) in [(9, "Registry"), (7, "Registry | Other")] {
+        let mut plugins = format!(
+            "import time\n\nfrom fleet.events import Other, Registry\n\n\ndef crowded(event):\n    time.sleep(1)\n\n\ndef wire(registry: {receiver}) -> None:\n    registry.register(\"crowded\", on=crowded)\n"
+        );
+        for i in 0..overrides {
+            plugins.push_str(&format!(
+                "\n\nclass Plugin{i}(Registry):\n    def register(self, name, on, cleanup=None):\n        pass\n"
+            ));
+        }
+        let p = registry_project(
+            "passed_to_method_crowded",
+            ("fleet.events.Registry.register", "on"),
+            &[("fleet/plugins.py", &plugins)],
+        );
+        let (found, warnings) = reports(&p);
+        assert_eq!(found, Vec::<String>::new(), "{receiver}");
+        assert!(
+            warnings.len() == 1
+                && warnings[0]
+                    .contains("names no function or lambda passed there by a call of the method"),
+            "{receiver}: {warnings:?}"
+        );
     }
-    let p = registry_project(
-        "passed_to_method_crowded",
-        ("fleet.events.Registry.register", "on"),
-        &[("fleet/plugins.py", &plugins)],
-    );
-    let (found, warnings) = reports(&p);
-    assert_eq!(found, Vec::<String>::new());
-    assert!(
-        warnings.len() == 1
-            && warnings[0]
-                .contains("names no function or lambda passed there by a call of the method"),
-        "{warnings:?}"
-    );
 }

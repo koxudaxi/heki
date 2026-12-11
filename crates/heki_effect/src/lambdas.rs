@@ -4,7 +4,8 @@
 //! lambda of one function shares one key (`<module>.<locals>.<lambda>`), so a lambda is told
 //! apart by its definition's span.
 
-use crate::resolver::{ArgSlot, Callee, ModuleDecls, ProjectDecls, TypeCtx, Val};
+use crate::FuncKey;
+use crate::resolver::{ArgSlot, ModuleDecls, ProjectDecls, TypeCtx, Val};
 use crate::types::Elem;
 use crate::types::Ty;
 use heki_ast::Span;
@@ -219,70 +220,38 @@ pub fn passed_arguments(
             let ty = types.ty(callee);
             let (classes, members) = ty.map_or_else(Default::default, receiver_members);
             let classes: Vec<String> = classes.into_iter().map(|c| project.canonical(c)).collect();
-            let by_receiver = receivers.entry(method).or_default();
-            for class in &classes {
-                if !by_receiver.contains_key(class) {
-                    let tables = (project.mro_of(class).iter())
-                        .filter_map(|c| by_class.get(c.as_str()))
-                        .flatten()
-                        .collect();
-                    by_receiver.insert(class.clone(), tables);
-                }
-            }
-            // The tables naming the method through a receiver's class or a base of one, each
-            // once, with the receivers that select it, by position.
-            let mut tied: Vec<(&MethodTable<'_>, Vec<usize>)> = Vec::new();
-            let mut at: FxHashMap<&str, usize> = FxHashMap::default();
-            for (i, class) in classes.iter().enumerate() {
-                for &table in by_receiver.get(class).into_iter().flatten() {
-                    let t = *at.entry(table.callee).or_insert_with(|| {
-                        tied.push((table, Vec::new()));
-                        tied.len() - 1
-                    });
-                    tied[t].1.push(i);
-                }
-            }
+            let selected = receivers.entry(method).or_default();
+            let tied = tied_tables(project, by_class, selected, &classes);
             if tied.is_empty() {
                 continue;
             }
-            // What the call runs, and, where some receivers select a table and others do not,
-            // what it runs on each, as the resolver takes the receivers one by one.
-            let whole = cx.resolve_method_of(types.seen_val(callee).as_ref(), ty, method);
+            // A call heki does not resolve to project functions (past the candidates it follows)
+            // binds nothing it can read, as for every rule.
+            let resolved = cx.resolve_method_of(types.seen_val(callee).as_ref(), ty, method);
+            let Some(whole) = resolved.into_project() else {
+                continue;
+            };
+            // Where some receivers select a table and others do not, what the call runs on each,
+            // as the resolver takes the members of a union one by one.
             let partial = (tied.iter()).any(|(_, selecting)| selecting.len() < classes.len());
-            let on_member: Vec<Callee> = if partial {
+            let on_member: Vec<Option<(Vec<FuncKey>, bool)>> = if partial {
                 (members.iter())
-                    .map(|m| cx.resolve_method(Some(m), method))
+                    .map(|m| cx.resolve_method(Some(m), method).into_project())
                     .collect()
             } else {
                 Vec::new()
             };
             for (table, selecting) in tied {
-                // The parameter every method the call may run on a receiver that selects the
-                // table binds the argument to, when the table's method has it. A call heki
-                // resolves to no project method (past the candidates it lists) binds nothing it
-                // can read.
-                let callees: Vec<&Callee> = if selecting.len() == classes.len() {
+                let runs: Vec<&(Vec<FuncKey>, bool)> = if selecting.len() == classes.len() {
                     vec![&whole]
                 } else {
-                    selecting.iter().map(|&i| &on_member[i]).collect()
-                };
-                let bound = |slot: ArgSlot<'_>| {
-                    let mut params = Vec::new();
-                    for callee in &callees {
-                        let Callee::Project(keys, binds_recv) = callee else {
-                            return None;
-                        };
-                        let bound = keys
-                            .iter()
-                            .map(|k| project.bound_parameter(k, *binds_recv, slot));
-                        params.extend(bound);
-                    }
-                    let first = (*params.first()?)?;
-                    let agreed = params.iter().all(|p| *p == Some(first));
-                    (agreed && table.params.iter().any(|p| p == first)).then_some(first)
+                    selecting
+                        .iter()
+                        .filter_map(|&i| on_member[i].as_ref())
+                        .collect()
                 };
                 for (slot, value) in values.clone() {
-                    if let Some(param) = bound(slot) {
+                    if let Some(param) = agreed_parameter(project, &runs, slot, &table.params) {
                         push(table.callee, param, value);
                     }
                 }
@@ -290,6 +259,52 @@ pub fn passed_arguments(
         }
     }
     out
+}
+
+/// The tables naming a method through the class of one of a call's receivers (`classes`) or a
+/// base of one, each once, with the receivers that select it, by position. What a receiver
+/// class selects is found once per module and kept in `selected`.
+fn tied_tables<'t, 'c>(
+    project: &ProjectDecls,
+    by_class: &'t FxHashMap<String, Vec<MethodTable<'c>>>,
+    selected: &mut FxHashMap<String, Vec<&'t MethodTable<'c>>>,
+    classes: &[String],
+) -> Vec<(&'t MethodTable<'c>, Vec<usize>)> {
+    let mut tied: Vec<(&MethodTable<'_>, Vec<usize>)> = Vec::new();
+    let mut at: FxHashMap<&str, usize> = FxHashMap::default();
+    for (i, class) in classes.iter().enumerate() {
+        if !selected.contains_key(class) {
+            let tables = (project.mro_of(class).iter())
+                .filter_map(|c| by_class.get(c.as_str()))
+                .flatten()
+                .collect();
+            selected.insert(class.clone(), tables);
+        }
+        for &table in &selected[class] {
+            let t = *at.entry(table.callee).or_insert_with(|| {
+                tied.push((table, Vec::new()));
+                tied.len() - 1
+            });
+            tied[t].1.push(i);
+        }
+    }
+    tied
+}
+
+/// The parameter every method in `runs` binds the argument at `slot` to, past the receiver
+/// where the call binds it ([`ProjectDecls::bound_parameter`]), when the method a table names
+/// has that parameter (`params`).
+fn agreed_parameter<'p>(
+    project: &'p ProjectDecls,
+    runs: &[&(Vec<FuncKey>, bool)],
+    slot: ArgSlot<'_>,
+    params: &[String],
+) -> Option<&'p str> {
+    let mut bound = (runs.iter()).flat_map(|(keys, binds_recv)| {
+        (keys.iter()).map(|k| project.bound_parameter(k, *binds_recv, slot))
+    });
+    let first = bound.next()??;
+    (bound.all(|p| p == Some(first)) && params.iter().any(|p| p == first)).then_some(first)
 }
 
 /// The classes the type `ty` of a method call's receiver gives the call, and, for several, the
