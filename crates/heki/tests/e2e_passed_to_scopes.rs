@@ -59,7 +59,7 @@ fn project(name: &str, scopes: &str, typed: &str) -> Project {
     p.write(
         "pyproject.toml",
         &format!(
-            "[project]\nname = \"shop\"\n\n[tool.heki.lint]\nselect = [\"EFF201\"]\n\n[[tool.heki.effect-boundaries]]\nname = \"conditions-read-no-total\"\nscopes = {scopes}\n{typed}forbid = [\"reads-targets\"]\nread-targets = [\"Order.total\"]\n"
+            "[project]\nname = \"shop\"\n\n[tool.heki.lint]\nselect = [\"EFF201\"]\n\n[[tool.heki.effect-boundaries]]\nname = \"conditions-read-no-total\"\nscopes = {scopes}\n{typed}forbid-reads = [\"Order.total\"]\n"
         ),
     )
     .write("shop/__init__.py", "from shop.passes import PassSpec, PlainSpec\n")
