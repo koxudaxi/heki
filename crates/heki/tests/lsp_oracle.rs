@@ -5987,8 +5987,8 @@ fn gates(body: &str) -> String {
 
 /// A boundary whose `forbid-reads` names a project module's variable by its dotted name: a
 /// scope in another file reading it through the module is reported while the module binds the
-/// name, not once the module stops binding it (the entry then names a class's attribute, which
-/// no class has), and again when the name comes back.
+/// name, also once the module stops binding it (the entry names a global of the longest module
+/// prefix, `pkg.mv_tables`, bound or not), and when the name comes back.
 fn steps_boundary_module_names() -> Vec<Step> {
     let boundary = format!(
         "{CONFIG}\n[[tool.heki.effect-boundaries]]\nname = \"gate\"\nscopes = [\"pkg.mv_gate.gate\"]\nforbid-reads = [\"pkg.mv_tables.REGISTRY\"]\n"
@@ -6008,7 +6008,7 @@ fn steps_boundary_module_names() -> Vec<Step> {
             "the module stops binding the name",
             vec![save("pkg/mv_tables.py", "TABLE = {}\n")],
         )
-        .absent(&[("pkg/mv_gate.py", "EFF201")]),
+        .present(&[("pkg/mv_gate.py", "EFF201")]),
         Step::new(
             "the name comes back",
             vec![save("pkg/mv_tables.py", "REGISTRY = {}\n")],
