@@ -2128,14 +2128,6 @@
             ],
             "type": "string"
           },
-          "lambda-parameters": {
-            "default": [],
-            "description": "The classes of the parameters of the lambdas the passed-to tables of `scopes` select, by\nposition: a class or protocol as their module names it or by its full dotted name, or\n`MODULE.GLOB`, any class of `MODULE` whose name the glob matches; `_` or an empty entry\nleaves a position as it is. A defaults table gives it only to a table whose effective\n`scopes` hold a passed-to table.",
-            "items": {
-              "type": "string"
-            },
-            "type": "array"
-          },
           "message": {
             "description": "The help of every `EFF201` report of this contract.",
             "type": "string"
@@ -2377,7 +2369,7 @@
     },
     "effect-boundaries-defaults": {
       "additionalProperties": false,
-      "description": "The value of a key that a table of `effect-boundaries` leaves out. `name`, `targets` identify or locate one contract, so a defaults table does not take them. `lambda-parameters` applies only to a table whose effective `scopes` (its own, else the defaults table's) hold a lambda or call-argument scope, the only scopes that take it.",
+      "description": "The value of a key that a table of `effect-boundaries` leaves out. `name`, `targets` identify or locate one contract, so a defaults table does not take them.",
       "properties": {
         "allow-calls": {
           "default": [],
@@ -2778,14 +2770,6 @@
             "report"
           ],
           "type": "string"
-        },
-        "lambda-parameters": {
-          "default": [],
-          "description": "The classes of the parameters of the lambdas the passed-to tables of `scopes` select, by\nposition: a class or protocol as their module names it or by its full dotted name, or\n`MODULE.GLOB`, any class of `MODULE` whose name the glob matches; `_` or an empty entry\nleaves a position as it is. A defaults table gives it only to a table whose effective\n`scopes` hold a passed-to table.",
-          "items": {
-            "type": "string"
-          },
-          "type": "array"
         },
         "message": {
           "description": "The help of every `EFF201` report of this contract.",
@@ -4213,7 +4197,7 @@
     },
     "include": {
       "default": [],
-      "description": "Further files of contract tables, their defaults tables, and groups, relative to this\nfile.",
+      "description": "Further files of contract tables, their defaults tables, `lambda-parameters` tables, and\ngroups, relative to this file.",
       "items": {
         "type": "string"
       },
@@ -4984,6 +4968,38 @@
         }
       },
       "type": "object"
+    },
+    "lambda-parameters": {
+      "default": [],
+      "description": "The classes of the parameters of the lambdas passed to a parameter of a callable, by the\ncallable and the parameter, in the order of the files and their tables.",
+      "items": {
+        "additionalProperties": false,
+        "description": "`[[tool.heki.lambda-parameters]]`: the classes of the parameters of the lambdas that the\ncalls of `passed-to`, in any module, pass to its parameter `parameter`, by position. The\ntypes belong to the lambdas, so every contract reads them.",
+        "properties": {
+          "classes": {
+            "description": "The classes of the lambdas' parameters, by position: a class or protocol as the lambdas'\nmodule names it or by its full dotted name, or `MODULE.GLOB`, any class of `MODULE` whose\nname the glob matches; `_` or an empty entry leaves a position as it is.",
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "parameter": {
+            "description": "The name of the parameter the lambdas are passed to.",
+            "type": "string"
+          },
+          "passed-to": {
+            "description": "The called class or function by its qualified name, as a passed-to table of `scopes`\nnames it (`pkg.passes.PassSpec`).",
+            "type": "string"
+          }
+        },
+        "required": [
+          "passed-to",
+          "parameter",
+          "classes"
+        ],
+        "type": "object"
+      },
+      "type": "array"
     },
     "library-types": {
       "additionalProperties": false,
