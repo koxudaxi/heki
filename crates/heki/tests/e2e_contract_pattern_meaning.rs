@@ -194,15 +194,22 @@ fn class_in_a_list_of_code_names_its_methods_and_their_nested_scopes() {
     // A forbidden class narrows the contract to its methods.
     let forbidden = write_owners("\"Order.__init__\"", "forbidden-writers = [\"Admin\"]\n");
     assert_eq!(qualnames(&p, &forbidden), all[..2]);
-    // Every class entry allowed a write: none is reported as unused.
+    // Each class entry allowed the writes of its methods: only the function writing nothing is
+    // reported as unused.
     let used = write_owners(
-        "\"Order.__init__\", \"Admin.Desk\", \"Probe\"",
+        "\"Order.__init__\", \"Admin.Desk\", \"Probe\", \"shop.web.views.view\"",
         "unused-allowances = \"warning\"\n",
     );
     assert_eq!(
         qualnames(&p, &used),
         ["Admin.cancel", "Store.save.<locals>.mark", "reset"]
     );
+    let (_, _, stderr) = p.heki(&["check"]);
+    let unused: Vec<&str> = (stderr.lines())
+        .filter(|l| l.ends_with("allowed no access in the analyzed files"))
+        .collect();
+    assert_eq!(unused.len(), 1, "{stderr}");
+    assert!(unused[0].contains("entry `shop.web.views.view`"), "{stderr}");
 }
 
 #[test]
@@ -213,11 +220,20 @@ fn class_in_exempt_writers_names_its_methods() {
             "[lint]\nselect = [\"MUT208\"]\n\n[[invalidation]]\nname = \"status\"\ntargets = [\"Order.status\"]\ninvalidators = [\"shop.core.store.reset\"]\nexempt-writers = [{exempt}]\n"
         )
     };
-    let reported = qualnames(&p, &config("\"Order.__init__\""));
-    assert!(reported.iter().any(|q| q.starts_with("Admin.")), "{reported:?}");
-    let exempt = qualnames(&p, &config("\"Order.__init__\", \"shop.core.admin.Admin\""));
-    let kept: Vec<&String> = (reported.iter()).filter(|q| !q.starts_with("Admin.")).collect();
-    assert_eq!(exempt.iter().collect::<Vec<_>>(), kept);
+    assert_eq!(
+        qualnames(&p, &config("\"Order.__init__\"")),
+        [
+            "Admin.Desk.close",
+            "Admin.cancel",
+            "audit.<locals>.Probe.poke",
+            "Store.save.<locals>.mark",
+            "reset",
+        ]
+    );
+    assert_eq!(
+        qualnames(&p, &config("\"Order.__init__\", \"shop.core.admin.Admin\"")),
+        ["audit.<locals>.Probe.poke", "Store.save.<locals>.mark", "reset"]
+    );
 }
 
 #[test]
