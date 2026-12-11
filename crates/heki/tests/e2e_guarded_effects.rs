@@ -3026,7 +3026,7 @@ FAST = partial(wait, slow=False)
 SLOW = partial(wait, slow=True)
 "#;
 
-/// Table items holding partial objects of those globals: one adding nothing, one setting `slow`
+/// Table items holding partial objects of those globals: two adding nothing, one setting `slow`
 /// again, and one unpacking a mapping.
 const HELD_TABLES: &str = r#"from functools import partial
 
