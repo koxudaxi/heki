@@ -1124,7 +1124,7 @@ fn the_removed_codes_are_listed_with_the_rule_that_has_their_reports() {
         &[
             "EFF202",
             "path-boundary-violation",
-            "was removed: a project test or a fixture keeps tests off the files",
+            "`EFF202` (path-boundary-violation) was removed: a project test or a fixture",
         ],
     ]) {
         for word in words {

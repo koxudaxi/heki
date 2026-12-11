@@ -418,7 +418,8 @@ row of a table of calls to its own rule, check its argument values in a test tha
 with `ast`. A passed-to table takes `passed-to` and `parameter` only, each a string. One whose
 `passed-to` names no class or function of the project, or whose `parameter` the callable does not
 have (the warning names the parameters it has), matches nothing ([Entries that match
-nothing](governance.md#entries-that-match-nothing)). A scope string naming lambdas
+nothing](governance.md#entries-that-match-nothing)). So does one whose calls pass no function or
+lambda heki can tie there: the warning says how many values passed there it cannot tie. A scope string naming lambdas
 (`"pkg.gates:<lambda>"`, `"pkg.gates:GATES:<lambda>"`) or what a call passes
 (`"pkg.passes:PassSpec(when)"`, with `<lambda>` or an argument filter) is a configuration error:
 lambdas are named through the call they are passed to.

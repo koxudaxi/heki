@@ -1310,7 +1310,7 @@ pub enum RuleConfigError {
     },
     /// A `guarded-by` lock that names no attribute of a class and no name of a module.
     #[error(
-        "invalid {section} `{contract}` guarded-by `{lock}` (expected `Class.attr` or `module:NAME`)"
+        "invalid {section} `{contract}` guarded-by `{lock}` (expected `Class.attr` or `module.NAME`)"
     )]
     InvalidLock {
         section: &'static str,
@@ -1506,7 +1506,7 @@ impl Explain for RuleConfigError {
                 in_table(section, "", None, Some(target)),
             ),
             Self::InvalidLock { section, contract, lock } => (
-                problem.help("name the lock as the attribute holding it, `\"pkg.cache.Cache._lock\"`, or as a module's name, `\"pkg.state:_LOCK\"`"),
+                problem.help("name the lock as the attribute holding it, `\"pkg.cache.Cache._lock\"`, or as a module's name, `\"pkg.state._LOCK\"`"),
                 in_table(section, contract, Some("guarded-by"), Some(lock)),
             ),
             Self::ItemTarget { section, target, items } => (
@@ -3049,6 +3049,20 @@ impl DottedPattern {
         self.within(fqn, qualname, false, false)
     }
 
+    /// Whether the name part names `scope`, which holds a definition of the project module
+    /// `module`: the module, a package holding it (`scope` no longer than `module`), or a class
+    /// or function of it (`module.qualname`). A module or package is named by its whole name, a
+    /// class or function as a definition is ([`NamePart::matches_suffix_of`]), so the name is
+    /// anchored at its top-level module: `pkg` names neither `vendor.pkg` nor what it holds.
+    pub(crate) fn names_scope(&self, module: &str, scope: &str) -> bool {
+        if scope.len() > module.len() {
+            self.name
+                .matches_suffix_of(module, &scope[module.len() + 1..])
+        } else {
+            self.name.is_match(scope)
+        }
+    }
+
     /// [`Self::matches_def`] and [`Self::names_within`], with a name without a module part read
     /// as a full name, as Python imports it, not as a dotted suffix.
     pub fn names_as_imported(&self, fqn: &str, qualname: &str) -> (bool, bool) {
@@ -3065,12 +3079,8 @@ impl DottedPattern {
             None => {
                 let module = module_of(&fqn, &qualname);
                 let floor = (module.filter(|_| own_code)).map_or(0, str::len);
-                // A module or package holding the definition is named by its whole name, a
-                // class or function holding it as the definition is.
                 let named = |n: &str| match module {
-                    Some(m) if !whole && n.len() > m.len() => {
-                        self.name.matches_suffix_of(m, &n[m.len() + 1..])
-                    }
+                    Some(m) if !whole => self.names_scope(m, n),
                     Some(_) => self.name.is_match(n),
                     None => self.names_name(n, whole),
                 };
@@ -3161,6 +3171,20 @@ pub(crate) fn split_last_dot(text: &str) -> Option<(&str, &str)> {
 /// `decide` of `pkg:decide`).
 pub(crate) fn last_name(text: &str) -> &str {
     text.rsplit(['.', ':']).next().unwrap_or(text)
+}
+
+/// The help of a contract report: the contract's `message`, then heki's own `help`. After a
+/// message ending a sentence the help starts one of its own, after another message it follows
+/// a semicolon.
+pub(crate) fn message_then_help(message: Option<&str>, help: Option<String>) -> Option<String> {
+    match (message, help) {
+        (Some(message), Some(help)) if message.ends_with(['.', '!', '?']) => {
+            let (first, rest) = help.split_at(help.chars().next().map_or(0, char::len_utf8));
+            Some(format!("{message} {}{rest}", first.to_uppercase()))
+        }
+        (Some(message), Some(help)) => Some(format!("{message}; {help}")),
+        (message, help) => message.map(str::to_owned).or(help),
+    }
 }
 
 #[cfg(test)]

@@ -481,6 +481,47 @@ fn every_function_but_the_module_body_is_a_scope_table() {
     assert_eq!(code, 1, "{stderr}");
 }
 
+/// Where no function table is taken, the forms with a module part heki keeps for now stay as
+/// written: in an effect boundary's `forbid-calls`, every function but the module body of a
+/// module (`shop.core:[!<]*`) or of the modules a glob names (`shop.*:[!<]*`) is forbidden,
+/// called by an imported name, through the module object, or through a name another module
+/// binds to it, and a nested function a module does not define (`shop.core:sub.<locals>.gone`)
+/// is an entry that names nothing.
+#[test]
+fn a_forbidden_call_with_a_module_part_names_the_functions_of_its_modules() {
+    let p = shop("pattern_meaning_forbidden_calls");
+    p.write("shop/core/api.py", "from shop.core import sub as run\n")
+        .write(
+            "shop/web/views.py",
+            "import shop.core\nfrom shop import top\nfrom shop.core import api, sub\n\n\n\
+             def direct():\n    return sub()\n\n\n\
+             def through_the_module():\n    return shop.core.sub()\n\n\n\
+             def of_the_package():\n    return top()\n\n\n\
+             def through_a_binding():\n    return api.run()\n",
+        );
+    let forbid = |targets: &str| {
+        format!(
+            "[lint]\nselect = [\"EFF201\"]\n\n[[effect-boundaries]]\nname = \"no-core\"\nscopes = [\"shop.web.views\"]\nforbid-calls = [\"{targets}\"]\n"
+        )
+    };
+    let lines = |targets: &str| -> Vec<u64> {
+        let (code, reports) = run(&p, &forbid(targets));
+        assert_eq!(code, 1, "{targets}");
+        reports.into_iter().map(|r| r.2).collect()
+    };
+    assert_eq!(lines("shop.core:[!<]*"), [7, 11, 19]);
+    assert_eq!(lines("shop.*:[!<]*"), [7, 11, 15, 19]);
+    let gone = "shop.core:sub.<locals>.gone";
+    let (code, stderr, _) = check_config(&p, &forbid(gone), "concise");
+    assert_eq!(code, 0, "{stderr}");
+    assert!(
+        stderr.contains(&format!(
+            "warning: `forbid-calls` entry `{gone}` of effect-boundaries `no-core` (from heki.toml:7; contract at heki.toml:4) names no function, method, or class in the analyzed files"
+        )),
+        "{stderr}"
+    );
+}
+
 /// The `exclude` entries of a table are entries of its list: a removed form there, in a table
 /// nested in `exclude` too, and in a class table, joins the same error, at the table's line.
 #[test]
