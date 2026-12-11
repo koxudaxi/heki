@@ -3171,7 +3171,11 @@ pub(crate) fn suffix_names(fqn: &str, qualname: &str) -> Vec<String> {
             Some(_) => &*qualname,
             None => &*fqn,
         };
-        out.extend(suffixed.match_indices('.').map(|(i, _)| suffixed[i + 1..].to_owned()));
+        out.extend(
+            suffixed
+                .match_indices('.')
+                .map(|(i, _)| suffixed[i + 1..].to_owned()),
+        );
         out.push(suffixed.to_owned());
         out.push(fqn.into_owned());
     }
