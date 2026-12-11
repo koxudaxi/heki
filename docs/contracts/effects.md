@@ -472,7 +472,8 @@ An entry of `classes` naming no class of the lambdas' module is a configuration 
 whose `passed-to` names no class, function, or method of the project, or whose `parameter` the
 callable does not have, types nothing: `unmatched-contract-entries` names it at its line, as it
 names such a passed-to table of `scopes` ([Entries that match
-nothing](governance.md#entries-that-match-nothing)). The tables may be written in the main configuration file and in the files `include` lists. The
+nothing](governance.md#entries-that-match-nothing)). So does one whose calls pass no lambda
+there, a function passed by its name included. The tables may be written in the main configuration file and in the files `include` lists. The
 `lambda-parameters` key of an effect boundary and of its defaults table, and the `self-type` key
 before it, are removed: the error shows the tables to write, one for each passed-to table of the
 boundary's `scopes`.

@@ -141,10 +141,23 @@ fn lambda_parameters_types_the_selected_lambdas() {
     assert!(warnings.is_empty(), "{warnings:?}");
 }
 
-/// A `lambda-parameters` table is judged as the passed-to table it names: one naming no
-/// callable, or a parameter the callable does not have, types nothing, and is an
-/// `unmatched-contract-entries` warning at the table, in the main file or in an included file
-/// (`types.toml`, after the tables of the main file). A table naming the callable and its
+/// A callable whose calls pass a function by its name and no lambda.
+const REGISTER: &str = "\
+from shop.rules import is_new
+
+
+def register(callback):
+    return callback
+
+
+register(is_new)
+";
+
+/// A `lambda-parameters` table is judged as the passed-to table it names, by the lambdas alone:
+/// one naming no callable, a parameter the callable does not have, or a parameter its calls pass
+/// no lambda to (`register` is passed `is_new` by its name only, [`REGISTER`]), types nothing, and
+/// is an `unmatched-contract-entries` warning at the table, in the main file or in an included
+/// file (`types.toml`, after the tables of the main file). A table naming the callable and its
 /// parameter is none ([`lambda_parameters_types_the_selected_lambdas`]).
 #[test]
 fn a_lambda_parameters_table_naming_nothing_is_unmatched() {
@@ -167,9 +180,16 @@ fn a_lambda_parameters_table_naming_nothing_is_unmatched() {
             "whn",
             "parameter `whn` of `shop.passes.PlainSpec` in the analyzed files; `when` exists",
         ),
+        (
+            "shop.hooks.register",
+            "callback",
+            "lambda passed there in the analyzed files",
+        ),
     ] {
         let table = format!("\n{}", typed(passed_to, parameter));
-        let (found, warnings) = reports(&project("lambda_parameters_unmatched", scope, &table));
+        let p = project("lambda_parameters_unmatched", scope, &table);
+        p.write("shop/hooks.py", REGISTER);
+        let (found, warnings) = reports(&p);
         assert_eq!(found, Vec::<String>::new(), "{passed_to} {parameter}");
         let at = "pyproject.toml:12";
         assert_eq!(warnings, [warning(at, passed_to, parameter, names_no)]);

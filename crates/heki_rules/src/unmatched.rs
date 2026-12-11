@@ -1243,7 +1243,7 @@ pub(crate) fn unmatched_entries(
                         Some(TableOf::Attribute(entry, table)) => {
                             unmatched_attributes(cx, &mut names, key.context, (entry, table))?
                         }
-                        Some(TableOf::PassedTo(to)) => unmatched_passed_to(cx, to),
+                        Some(TableOf::PassedTo(to)) => unmatched_passed_to(cx, to, Selects::Passed),
                         // Judged side by side ([`Shape::ModulePair`]).
                         Some(TableOf::Pair(table)) => {
                             let pair = format!("{} -> {}", table.importer, table.imported);
@@ -1288,7 +1288,7 @@ pub(crate) fn unmatched_entries(
     // contract: it is judged as that passed-to table, at its own place, whatever rules run.
     for (position, table) in lambda_tables.iter().enumerate() {
         let to = table.passed();
-        let unmatched = unmatched_passed_to(cx, &to);
+        let unmatched = unmatched_passed_to(cx, &to, Selects::Lambdas);
         let at = cx.config.sources.lambda_table(position);
         for i in record(
             &mut found,
@@ -1664,10 +1664,15 @@ fn judge<'a>(
 
 /// What the passed-to table `to` names none of: the project class, method or module function
 /// its `passed-to` names ([`heki_effect::ProjectDecls::parameter_names`]), its parameter
-/// `parameter`, with the parameters like it, or a function or lambda the calls in every module
-/// pass there ([`passes_nothing`]). A method named through a module global holding an instance
-/// (`pkg.events.registry.register`) is named through its class instead.
-fn unmatched_passed_to(cx: &CheckContext<'_>, to: &PassedTo) -> Vec<(Option<String>, Missing)> {
+/// `parameter`, with the parameters like it, or what the table `selects` of the functions and
+/// lambdas the calls in every module pass there ([`passes_nothing`]). A method named through a
+/// module global holding an instance (`pkg.events.registry.register`) is named through its class
+/// instead.
+fn unmatched_passed_to(
+    cx: &CheckContext<'_>,
+    to: &PassedTo,
+    selects: Selects,
+) -> Vec<(Option<String>, Missing)> {
     let callable = cx.decls.canonical(&to.passed_to);
     let method = cx.decls.class_and_method(&callable);
     let missing = match cx.decls.parameter_names(&callable) {
@@ -1689,7 +1694,7 @@ fn unmatched_passed_to(cx: &CheckContext<'_>, to: &PassedTo) -> Vec<(Option<Stri
             }
         },
         Some(names) if names.contains(&to.parameter) => {
-            let Some(names_no) = passes_nothing(cx, to, &callable) else {
+            let Some(names_no) = passes_nothing(cx, to, &callable, selects) else {
                 return Vec::new();
             };
             match method {
@@ -1706,15 +1711,33 @@ fn unmatched_passed_to(cx: &CheckContext<'_>, to: &PassedTo) -> Vec<(Option<Stri
     vec![(None, missing)]
 }
 
+/// What a passed-to table selects of what the calls pass: functions and lambdas (a table of
+/// `scopes`), or the lambdas alone (a `lambda-parameters` table, which types their parameters).
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Selects {
+    Passed,
+    Lambdas,
+}
+
 /// What the calls in every module pass to the parameter of `callable` the passed-to table `to`
-/// names none of, when they pass no lambda and no function heki can tie
-/// ([`crate::eff_rules::passed_functions`]), saying how many values passed there it cannot tie.
-fn passes_nothing(cx: &CheckContext<'_>, to: &PassedTo, callable: &str) -> Option<String> {
+/// names none of, when they pass no lambda and, where the table `selects` functions too, no
+/// function heki can tie ([`crate::eff_rules::passed_functions`]), saying how many values passed
+/// there it cannot tie.
+fn passes_nothing(
+    cx: &CheckContext<'_>,
+    to: &PassedTo,
+    callable: &str,
+    selects: Selects,
+) -> Option<String> {
     let entry = heki_effect::lambdas::passed_entry(callable, &to.parameter);
+    if (cx.index.files.values()).any(|f| f.passes_lambdas_to(&entry)) {
+        return None;
+    }
+    if selects == Selects::Lambdas {
+        return Some("lambda passed there".to_owned());
+    }
     let passed = crate::eff_rules::passed_functions(cx, to);
-    let ties = passed.iter().any(|p| !p.functions.is_empty())
-        || (cx.index.files.values()).any(|f| f.passes_lambdas_to(&entry));
-    if ties {
+    if passed.iter().any(|p| !p.functions.is_empty()) {
         return None;
     }
     Some(match passed.iter().map(|p| p.untied).sum::<u32>() {

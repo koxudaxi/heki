@@ -262,8 +262,8 @@ warning: `targets` entry `pkg.model.Field._gone_cache` of write-owners `field-ca
   `effect-boundaries`. The `targets`, `invalidators`, and
   `exempt-writers` of `invalidation`.
 - A [`lambda-parameters` table](effects.md#types-of-the-lambdas-parameters) is judged whatever
-  rules run, as the passed-to table it names would be in `scopes`, and the warning is at the
-  table: `` `lambda-parameters` table `{ passed-to = "pkg.passes.PassSpek", parameter = "when" }`
+  rules run, as the passed-to table it names would be in `scopes`, but by the lambdas alone, as
+  it types no function (`names no lambda passed there`). The warning is at the table: `` `lambda-parameters` table `{ passed-to = "pkg.passes.PassSpek", parameter = "when" }`
   (at pyproject.toml:12) names no class, function, or method in the analyzed files ``.
 - A [selector table](advanced.md#selector-tables) is judged as a whole. It warns when the table
   selects no class, naming the first key that leaves none (selects no class: `modules` names

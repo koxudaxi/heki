@@ -210,6 +210,14 @@ fn typed(scopes: &str, classes: &str) -> String {
         .collect()
 }
 
+/// The warning of the `lambda-parameters` table at `line` typing the lambdas passed to
+/// `parameter` of `passed_to`, when the calls pass none there.
+fn no_lambda(passed_to: &str, parameter: &str, line: u32) -> String {
+    format!(
+        "warning: `lambda-parameters` table `{{ passed-to = \"{passed_to}\", parameter = \"{parameter}\" }}` (at pyproject.toml:{line}) names no lambda passed there in the analyzed files"
+    )
+}
+
 /// A project of the model, the steps and `modules`, judged by a boundary of `scopes`.
 fn project(name: &str, scopes: &str, modules: &[(&str, &str)]) -> Project {
     let p = Project::new(name);
@@ -259,7 +267,8 @@ fn report(path: &str, qualname: &str) -> (String, String) {
 /// implementation the receiver's declared class may run), a lambda, and a function the call of
 /// another module passes (`elsewhere`) are scopes, each reported where it is defined. The
 /// function passed to another parameter, the argument of a wrapper not typed as identity, and
-/// the values heki cannot tie to a function (`pkg.other`, `pkg.misshaped`) are not.
+/// the values heki cannot tie to a function (`pkg.other`, `pkg.misshaped`) are not. The calls of
+/// `Step` pass it no lambda, so the `lambda-parameters` table of its `run` types nothing.
 #[test]
 fn the_functions_a_call_passes_are_scopes() {
     let p = project(
@@ -283,7 +292,7 @@ fn the_functions_a_call_passes_are_scopes() {
     ];
     expected.sort();
     assert_eq!(found, expected, "{warnings:?}");
-    assert!(warnings.is_empty(), "{warnings:?}");
+    assert_eq!(warnings, [no_lambda("pkg.model.Step", "run", 18)]);
 }
 
 const FORWARDS: &str = "\
@@ -584,7 +593,8 @@ fn the_functions_defined_in_a_passed_function_are_in_scope() {
 
 /// An identity-typed wrapper is seen through only when the call passes it its one argument: a
 /// call with a second argument, by position or by keyword, passes on nothing heki can tie, so
-/// `wrapped` is no scope and the table selects nothing.
+/// `wrapped` is no scope and the table selects nothing, nor does the `lambda-parameters` table
+/// naming the same parameter, which no lambda is passed to.
 #[test]
 fn a_wrapper_called_with_another_argument_shape_is_not_seen_through() {
     let p = project(
@@ -594,18 +604,16 @@ fn a_wrapper_called_with_another_argument_shape_is_not_seen_through() {
     );
     let (found, warnings) = reports(&p);
     assert_eq!(found, Vec::new(), "{warnings:?}");
-    assert_eq!(warnings.len(), 1, "{warnings:?}");
-    assert!(
-        warnings[0].ends_with(
-            "names no function heki can tie to the values passed there (2 untied) in the analyzed files"
-        ),
-        "{warnings:?}"
-    );
+    let untied = "names no function heki can tie to the values passed there (2 untied) in the analyzed files";
+    assert_eq!(warnings.len(), 2, "{warnings:?}");
+    assert!(warnings[0].ends_with(untied), "{warnings:?}");
+    assert_eq!(warnings[1], no_lambda("pkg.model.PassSpec", "run", 13));
 }
 
 /// A function passed twice in the tables, once to the scope's parameter and once to another
 /// (`by_keyword`: `run` in `pkg.tables`, `when` in `pkg.other`), is a scope, as is `gate`. The
-/// functions passed to another parameter only are not.
+/// functions passed to another parameter only are not. No lambda is passed as `when`, so its
+/// `lambda-parameters` table types nothing.
 #[test]
 fn a_function_passed_to_another_parameter_is_no_scope() {
     let p = project(
@@ -622,7 +630,7 @@ fn a_function_passed_to_another_parameter_is_no_scope() {
         ],
         "{warnings:?}"
     );
-    assert!(warnings.is_empty(), "{warnings:?}");
+    assert_eq!(warnings, [no_lambda("pkg.model.PassSpec", "when", 13)]);
 }
 
 const LAMBDA_ROW: &str = "\
