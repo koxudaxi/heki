@@ -447,6 +447,11 @@ fn passed_to_table(table: &toml::Table) -> Result<PassedTo, String> {
 }
 
 impl PassedTo {
+    /// The table in its inline form (`{ passed-to = "pkg.passes.PassSpec", parameter = "when" }`).
+    pub fn text(&self) -> &str {
+        &self.text
+    }
+
     /// The passed-to table naming the parameter `parameter` of the callable `passed_to`.
     pub fn new(passed_to: &str, parameter: &str) -> Self {
         let table = toml::Table::from_iter([

@@ -2341,7 +2341,7 @@
     },
     "UnmatchedEntry": {
       "additionalProperties": false,
-      "description": "A contract entry that matches nothing in the analyzed files, with every contract of its kind\nholding the same text under the same key.",
+      "description": "A contract entry that matches nothing in the analyzed files, with every contract of its kind\nholding the same text under the same key, or a `lambda-parameters` table that selects\nnothing.",
       "properties": {
         "alternatives": {
           "description": "The names a `{...}` group of the entry lists that name nothing, written out\n(`Base.c` of `Base.{a,c}`); empty when the entry is one name.",
@@ -2351,7 +2351,7 @@
           "type": "array"
         },
         "contracts": {
-          "description": "The contracts holding it, in configuration order: a name, or `#<position>` (from 1) for\na contract without one.",
+          "description": "The contracts holding it, in configuration order: a name, or `#<position>` (from 1) for\na contract without one. Empty for a `lambda-parameters` table, which is no contract.",
           "items": {
             "type": "string"
           },
@@ -2365,22 +2365,22 @@
           "type": "array"
         },
         "entry": {
-          "description": "The entry as configured.",
+          "description": "The entry as configured, or a `lambda-parameters` table as the passed-to table it names\n(`{ passed-to = \"pkg.passes.PassSpec\", parameter = \"when\" }`).",
           "type": "string"
         },
         "entry_at": {
-          "description": "Where the entry is defined: each place once, as written (in a table, or in a group).",
+          "description": "Where the entry is defined: each place once, as written (in a table, or in a group), or\nwhere the `lambda-parameters` table is.",
           "items": {
             "$ref": "#/$defs/EntryPlace"
           },
           "type": "array"
         },
         "key": {
-          "description": "The key holding the entry (`targets`, `allowed-writers`).",
+          "description": "The key holding the entry (`targets`, `allowed-writers`), or `passed-to` for a\n`lambda-parameters` table.",
           "type": "string"
         },
         "kind": {
-          "description": "The contracts' kind (`write-owners`).",
+          "description": "The contracts' kind (`write-owners`), or `lambda-parameters` for such a table.",
           "type": "string"
         },
         "named_at_run_time": {

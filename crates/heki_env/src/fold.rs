@@ -106,6 +106,9 @@ pub struct ConfigSources {
     /// By contract kind and position of the table among those of its kind: where it and its
     /// entries are defined.
     contracts: BTreeMap<(String, usize), ContractPlaces>,
+    /// Where each `lambda-parameters` table is defined, in configuration order: those of the
+    /// main file, then those of each included file.
+    lambda_tables: Vec<DefinedAt>,
 }
 
 impl ConfigSources {
@@ -123,6 +126,11 @@ impl ConfigSources {
             .get(&(kind.to_owned(), table, key.to_owned()))?
             .get(position)?
             .as_ref()
+    }
+
+    /// Where the `lambda-parameters` table at `table` (in configuration order) is defined.
+    pub fn lambda_table(&self, table: usize) -> Option<&DefinedAt> {
+        self.lambda_tables.get(table)
     }
 
     /// Where the contract at `table` (in configuration order) of the kind `kind` is defined.
@@ -606,6 +614,8 @@ struct Settings {
     origins: Vec<Vec<Origin>>,
     defaults: Vec<Option<Table>>,
     groups: Vec<Group>,
+    /// Where each `lambda-parameters` table of the file starts, in its order.
+    lambda_tables: Vec<Option<usize>>,
 }
 
 impl Settings {
@@ -769,11 +779,17 @@ fn settings_of(index: usize, file: &File) -> Settings {
         reason,
     })
     .collect();
+    let lambda_tables = (edit.and_then(|e| e.get(LAMBDA_PARAMETERS)).map(tables_at))
+        .unwrap_or_default()
+        .into_iter()
+        .map(|(_, offset)| offset)
+        .collect();
     Settings {
         tables,
         origins,
         defaults,
         groups,
+        lambda_tables,
     }
 }
 
@@ -1056,12 +1072,18 @@ pub(crate) fn fold(files: &[File], root: &Path) -> Result<Folded, ConfigError> {
             .collect(),
         places: BTreeMap::new(),
         contracts: BTreeMap::new(),
+        lambda_tables: Vec::new(),
     };
     let defined = Defined {
         files,
         starts: files.iter().map(|f| LineStarts::of(&f.text)).collect(),
         shown: &shown,
     };
+    // In the order the folded text writes the tables ([`written_out`]).
+    sources.lambda_tables = (settings.iter().enumerate())
+        .flat_map(|(file, s)| s.lambda_tables.iter().map(move |&at| (file, at)))
+        .map(|(file, at)| defined.written(file, at))
+        .collect();
     for (k, tables) in merged.iter().enumerate() {
         for (i, (table, origin)) in tables.iter().zip(&origins[k]).enumerate() {
             let places = defined.contract(table, origin);

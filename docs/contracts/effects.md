@@ -468,8 +468,11 @@ The table belongs to no contract. The types are facts about the lambdas, so `rea
 or not a boundary selects them. A `read-owners` contract with `unresolved = "report"` reports a
 read through the lambda's parameter as `MUT206` (class unknown) until a table types it, then as
 `MUT203` on `Parser`. Running `heki check --update-baseline` once after adding a table is expected.
-An entry of `classes` naming no class of the lambdas' module is a configuration error. The tables
-may be written in the main configuration file and in the files `include` lists. The
+An entry of `classes` naming no class of the lambdas' module is a configuration error. A table
+whose `passed-to` names no class, function, or method of the project, or whose `parameter` the
+callable does not have, types nothing: `unmatched-contract-entries` names it at its line, as it
+names such a passed-to table of `scopes` ([Entries that match
+nothing](governance.md#entries-that-match-nothing)). The tables may be written in the main configuration file and in the files `include` lists. The
 `lambda-parameters` key of an effect boundary and of its defaults table, and the `self-type` key
 before it, are removed: the error shows the tables to write, one for each passed-to table of the
 boundary's `scopes`.

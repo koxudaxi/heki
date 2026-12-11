@@ -15,7 +15,9 @@
 //! allowed callees, the producers of `readonly-returns`, and the module patterns of
 //! `import-boundaries`) are judged when an entry's first name is a module of the project. The
 //! targets of `call-owners` and `read-owners` and the `invalidators` are not judged when they
-//! name code outside the project the files use or a module outside it.
+//! name code outside the project the files use or a module outside it. A `lambda-parameters`
+//! table is judged as the passed-to table it names, as one in the `scopes` of an effect boundary
+//! is.
 
 use crate::mut_rules::{
     Allowance, AllowanceKeys, ContractClasses, ContractTarget, FunctionMatcher, Overrides,
@@ -49,18 +51,21 @@ use std::sync::Arc;
 const MAX_NAMED: usize = 3;
 
 /// A contract entry that matches nothing in the analyzed files, with every contract of its kind
-/// holding the same text under the same key.
+/// holding the same text under the same key, or a `lambda-parameters` table that selects
+/// nothing.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, serde::Deserialize, JsonSchema)]
 #[schemars(deny_unknown_fields)]
 pub struct UnmatchedEntry {
-    /// The contracts' kind (`write-owners`).
+    /// The contracts' kind (`write-owners`), or `lambda-parameters` for such a table.
     pub kind: String,
-    /// The key holding the entry (`targets`, `allowed-writers`).
+    /// The key holding the entry (`targets`, `allowed-writers`), or `passed-to` for a
+    /// `lambda-parameters` table.
     pub key: String,
-    /// The entry as configured.
+    /// The entry as configured, or a `lambda-parameters` table as the passed-to table it names
+    /// (`{ passed-to = "pkg.passes.PassSpec", parameter = "when" }`).
     pub entry: String,
     /// The contracts holding it, in configuration order: a name, or `#<position>` (from 1) for
-    /// a contract without one.
+    /// a contract without one. Empty for a `lambda-parameters` table, which is no contract.
     pub contracts: Vec<String>,
     /// What it names none of, in the words of the message (`function or method`).
     pub names_no: String,
@@ -84,7 +89,8 @@ pub struct UnmatchedEntry {
     /// it: in a file `include` lists, or in a group (`@name`); each place once.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub written_at: Vec<EntryPlace>,
-    /// Where the entry is defined: each place once, as written (in a table, or in a group).
+    /// Where the entry is defined: each place once, as written (in a table, or in a group), or
+    /// where the `lambda-parameters` table is.
     pub entry_at: Vec<EntryPlace>,
     /// Where the contracts of `contracts` are defined, each defining table once, in their
     /// order. Contracts of one name defined in several tables list every table.
@@ -94,10 +100,6 @@ pub struct UnmatchedEntry {
 impl UnmatchedEntry {
     /// The entry in one line, as `heki check` warns about it and `heki recommend` lists it.
     pub fn message(&self) -> String {
-        let contracts = listed(&self.contracts, |c| match c.strip_prefix('#') {
-            Some(_) => c.to_owned(),
-            None => format!("`{c}`"),
-        });
         let shown = |places: &[EntryPlace]| {
             let mut texts: Vec<String> = Vec::new();
             for text in places.iter().map(ToString::to_string) {
@@ -109,9 +111,24 @@ impl UnmatchedEntry {
         };
         let (entries, tables) = (shown(&self.entry_at), shown(&self.contracts_at));
         let mut places = Vec::new();
-        if !entries.is_empty() {
-            places.push(format!("from {}", entries.join(", ")));
-        }
+        let named = match self.contracts.as_slice() {
+            // A `lambda-parameters` table is no contract: it is named by itself, at its place.
+            [] => {
+                places.push(format!("at {}", entries.join(", ")));
+                format!("`{}` table `{}`", self.kind, self.entry)
+            }
+            contracts => {
+                if !entries.is_empty() {
+                    places.push(format!("from {}", entries.join(", ")));
+                }
+                let contracts = listed(contracts, |c| match c.strip_prefix('#') {
+                    Some(_) => c.to_owned(),
+                    None => format!("`{c}`"),
+                });
+                let (key, entry, kind) = (&self.key, &self.entry, &self.kind);
+                format!("`{key}` entry `{entry}` of {kind} {contracts}")
+            }
+        };
         match tables.as_slice() {
             [] => {}
             [one] => places.push(format!("contract at {one}")),
@@ -121,10 +138,7 @@ impl UnmatchedEntry {
             [] => String::new(),
             parts => format!(" ({})", parts.join("; ")),
         };
-        let mut out = format!(
-            "`{}` entry `{}` of {} {contracts}{places} ",
-            self.key, self.entry, self.kind
-        );
+        let mut out = format!("{named}{places} ");
         if let Some(selection) = &self.selection {
             out.push_str(selection);
             return out;
@@ -1200,7 +1214,8 @@ pub(crate) fn unmatched_entries(
     cx: &CheckContext<'_>,
 ) -> Result<Vec<UnmatchedEntry>, RuleConfigError> {
     let keys = judged_keys(cx.config, Some(cx.selection));
-    if keys.iter().all(|k| k.entries.is_empty()) {
+    let lambda_tables = &cx.config.lambda_parameters;
+    if lambda_tables.is_empty() && keys.iter().all(|k| k.entries.is_empty()) {
         return Ok(Vec::new());
     }
     let mut names = ProjectNames::new(cx);
@@ -1267,6 +1282,21 @@ pub(crate) fn unmatched_entries(
                     found.written_at.push(place.clone());
                 }
             }
+        }
+    }
+    // A `lambda-parameters` table types the lambdas its passed-to table selects, for every
+    // contract: it is judged as that passed-to table, at its own place, whatever rules run.
+    for (position, table) in lambda_tables.iter().enumerate() {
+        let to = table.passed();
+        let unmatched = unmatched_passed_to(cx, &to);
+        let at = cx.config.sources.lambda_table(position);
+        for i in record(
+            &mut found,
+            ("lambda-parameters", "passed-to"),
+            to.text(),
+            unmatched,
+        ) {
+            found[i].entry_at.extend(at.map(|at| at.place.clone()));
         }
     }
     Ok(found)

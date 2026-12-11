@@ -141,6 +141,57 @@ fn lambda_parameters_types_the_selected_lambdas() {
     assert!(warnings.is_empty(), "{warnings:?}");
 }
 
+/// A `lambda-parameters` table is judged as the passed-to table it names: one naming no
+/// callable, or a parameter the callable does not have, types nothing, and is an
+/// `unmatched-contract-entries` warning at the table, in the main file or in an included file
+/// (`types.toml`, after the tables of the main file). A table naming the callable and its
+/// parameter is none ([`lambda_parameters_types_the_selected_lambdas`]).
+#[test]
+fn a_lambda_parameters_table_naming_nothing_is_unmatched() {
+    let scope = "[{ passed-to = \"shop.passes.PlainSpec\", parameter = \"when\" }]";
+    let typed = |passed_to: &str, parameter: &str| {
+        format!(
+            "[[tool.heki.lambda-parameters]]\npassed-to = \"{passed_to}\"\nparameter = \"{parameter}\"\nclasses = [\"shop.core.models.Order\"]\n"
+        )
+    };
+    let warning = |at: &str, passed_to: &str, parameter: &str, names_no: &str| {
+        format!(
+            "warning: `lambda-parameters` table `{{ passed-to = \"{passed_to}\", parameter = \"{parameter}\" }}` (at {at}) names no {names_no}"
+        )
+    };
+    let no_callable = "class, function, or method in the analyzed files";
+    for (passed_to, parameter, names_no) in [
+        ("shop.passes.PlainSpek", "when", no_callable),
+        (
+            "shop.passes.PlainSpec",
+            "whn",
+            "parameter `whn` of `shop.passes.PlainSpec` in the analyzed files; `when` exists",
+        ),
+    ] {
+        let table = format!("\n{}", typed(passed_to, parameter));
+        let (found, warnings) = reports(&project("lambda_parameters_unmatched", scope, &table));
+        assert_eq!(found, Vec::<String>::new(), "{passed_to} {parameter}");
+        let at = "pyproject.toml:12";
+        assert_eq!(warnings, [warning(at, passed_to, parameter, names_no)]);
+    }
+    let p = project("lambda_parameters_unmatched_included", scope, "");
+    let main = (p.read("pyproject.toml")).replace(
+        "[tool.heki.lint]",
+        "[tool.heki]\ninclude = [\"types.toml\"]\n\n[tool.heki.lint]",
+    );
+    let valid = typed("shop.passes.PlainSpec", "when");
+    let misspelled = typed("shop.passes.PlainSpek", "when").replace("tool.heki.", "");
+    p.write("pyproject.toml", &format!("{main}\n{valid}"))
+        .write("types.toml", &misspelled);
+    let (found, warnings) = reports(&p);
+    assert_eq!(found, ["shop/rules.py:13 <module>.<locals>.<lambda>"]);
+    let at = "types.toml:1";
+    assert_eq!(
+        warnings,
+        [warning(at, "shop.passes.PlainSpek", "when", no_callable)]
+    );
+}
+
 /// A table naming no project class, method or function, or a parameter the callable does not
 /// have, is an `unmatched-contract-entries` warning, the latter with the parameters like it.
 #[test]
