@@ -2837,9 +2837,10 @@ impl FunctionMatcher {
     /// a glob reads the whole name or a holder pattern what holds the member in it. A glob in
     /// the last segment matches the last name only, and the rest of the text what holds it, read
     /// as a dotted name is ([`DottedPattern::names_scope`]): `pkg.api_*` names `pkg.api_commit`,
-    /// not `pkg.api_helpers.api_reset` nor `vendor.pkg.api_commit`. A class member is
-    /// named either way it is spelled ([`crate::def_spellings`]); an external symbol has one
-    /// spelling.
+    /// not `pkg.api_helpers.api_reset` nor `vendor.pkg.api_commit`. What holds an external
+    /// symbol is no scope of the project ([`Self::names_external`] reads those by their whole
+    /// name). A class member is named either way it is spelled ([`crate::def_spellings`]); an
+    /// external symbol has one spelling.
     fn names_parts(&self, module: Option<&str>, qualname: &str) -> bool {
         if self.outside.is_some() {
             return false;
@@ -2857,17 +2858,15 @@ impl FunctionMatcher {
                 let (head, last) =
                     (qualname.rsplit_once('.')).map_or((None, &*qualname), |(h, l)| (Some(h), l));
                 DottedPattern::matches(member, last)
-                    && holder.as_ref().is_none_or(|holder| match module {
-                        // What holds a project definition (the module, or the class or function
-                        // `head` of it) is a scope of its module. An external symbol is its own
-                        // fqn, named by any dotted suffix.
-                        Some(module) => {
+                    && holder.as_ref().is_none_or(|holder| {
+                        // What holds the member (the module, or the class or function `head` of
+                        // it) is a scope of a project module.
+                        module.is_some_and(|module| {
                             let scope = head.map_or(Cow::Borrowed(module), |head| {
                                 Cow::Owned(format!("{module}.{head}"))
                             });
                             holder.names_scope(module, &scope)
-                        }
-                        None => head.is_some_and(|head| DottedPattern::matches(holder, head)),
+                        })
                     })
             })
     }
