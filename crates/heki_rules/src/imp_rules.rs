@@ -24,7 +24,9 @@ use crate::allowance_uses::{AllowanceUses, EntryMarks, Judging};
 use crate::exempt_scopes::ExemptScopes;
 use crate::mut_rules::{contract_places, decorated_for, mode, reports_unresolved};
 use crate::patterns::PartIndex;
-use crate::{CheckContext, GLOB_CHARACTERS, NamePart, RuleConfigError, RuleSelection};
+use crate::{
+    CheckContext, GLOB_CHARACTERS, NamePart, RuleConfigError, RuleSelection, has_glob_syntax,
+};
 use heki_diagnostics::{ContractEntry, Diagnostic, RelatedLocation};
 use heki_effect::code_kind::CodeKind;
 use heki_effect::imports::{
@@ -206,10 +208,22 @@ fn taken_name<'s>(site: &'s ImportSite, module: &str) -> Option<&'s str> {
     }
 }
 
+/// The module and the name a literal dotted pattern ([`ImportPattern::Module`]) names in a
+/// module outside the project: heki does not know the modules there, so `yaml.safe_load` is
+/// the module and the name `from yaml import safe_load` takes.
+fn external_name(part: &NamePart) -> Option<(&str, &str)> {
+    (part.glob().is_none())
+        .then(|| part.text().rsplit_once('.'))
+        .flatten()
+}
+
 /// A module pattern: a whole module name or a glob (`*` spans dots), or a group, or a name of
-/// a module (`module:name`, a glob in either part), which only `from module import name` imports,
-/// or an `entry-packages` entry, which names the modules strictly below the packages it names
-/// imported from outside them.
+/// a module, which only `from module import name` imports, or an `entry-packages` entry, which
+/// names the modules strictly below the packages it names imported from outside them. A dotted
+/// name is read as Python reads it: the name `Invoice` of the project module `app.billing` for
+/// `app.billing.Invoice`, when that is no module of the project; of a module outside the
+/// project, whose names heki does not know, both the module and the name the import of the
+/// module before its last dot takes (`yaml.safe_load`).
 #[derive(Debug, Clone)]
 enum ImportPattern {
     Module(NamePart),
@@ -220,14 +234,25 @@ enum ImportPattern {
 
 impl ImportPattern {
     /// `names`: the list may name a name of a module (every list but `relative-imports`).
-    fn new(text: &str, context: &'static str, names: bool) -> Result<Self, RuleConfigError> {
-        if let Some((module, name)) = text.split_once(':') {
-            if !names || module.is_empty() || name.is_empty() || name.contains(':') {
-                return Err(RuleConfigError::ImportName {
-                    pattern: text.to_owned(),
-                    context,
-                });
-            }
+    /// `is_module`: whether a name is a module of the project.
+    fn new(
+        text: &str,
+        context: &'static str,
+        (names, is_module): (bool, &dyn Fn(&str) -> bool),
+    ) -> Result<Self, RuleConfigError> {
+        // A colon entry heki reads no more and gives no dotted spelling (`a:b:c`).
+        if text.contains(':') {
+            return Err(RuleConfigError::ImportName {
+                pattern: text.to_owned(),
+                context,
+            });
+        }
+        if let Some((module, name)) = text.rsplit_once('.')
+            && names
+            && !has_glob_syntax(module)
+            && is_module(module)
+            && !is_module(text)
+        {
             return Ok(Self::Name {
                 module: NamePart::new(module, text, context)?,
                 name: NamePart::new(name, text, context)?,
@@ -254,13 +279,21 @@ impl ImportPattern {
         }
     }
 
-    /// Whether the pattern is a name of a module that the import of `module` takes.
+    /// Whether the pattern is a name of a module that the import of `module` takes: a name
+    /// of a module, or a dotted name naming the name of a module outside the project
+    /// ([`external_name`]).
     fn names(&self, module: Imported<'_>) -> bool {
         match self {
             Self::Name { module: part, name } => {
                 module.taken.is_some_and(|taken| name.is_match(taken)) && part.is_match(module.name)
             }
-            Self::Module(_) | Self::Group(_) | Self::Entry(_) => false,
+            Self::Module(part) => {
+                !module.project
+                    && external_name(part).is_some_and(|(m, name)| {
+                        m == module.name && module.taken == Some(name)
+                    })
+            }
+            Self::Group(_) | Self::Entry(_) => false,
         }
     }
 
@@ -334,6 +367,9 @@ enum Side {
 #[derive(Debug, Default)]
 struct Imports {
     patterns: Vec<ImportPattern>,
+    /// Whether some pattern is a name of a module: a name of a project module, or a dotted name
+    /// whose first name is no project module ([`external_name`]).
+    names: bool,
 }
 
 impl Imports {
@@ -343,7 +379,7 @@ impl Imports {
 
     /// Whether some pattern is a name of a module.
     fn names(&self) -> bool {
-        (self.patterns.iter()).any(|p| matches!(p, ImportPattern::Name { .. }))
+        self.names
     }
 
     /// Whether every pattern is a name of a module, and there is one.
@@ -358,8 +394,7 @@ impl Imports {
         let before = &self.patterns[..indexed.unwrap_or(self.patterns.len())];
         let other = before.iter().position(|p| match p {
             ImportPattern::Group(_) | ImportPattern::Entry(_) => p.matches(module),
-            ImportPattern::Name { .. } => p.names(module),
-            ImportPattern::Module(_) => false,
+            ImportPattern::Name { .. } | ImportPattern::Module(_) => p.names(module),
         });
         other.or(indexed)
     }
@@ -647,10 +682,12 @@ fn module_part(text: &str, context: &'static str) -> Result<NamePart, RuleConfig
 }
 
 impl<'c> ImportContracts<'c> {
-    /// The contracts of `rules`, marking the allowances that allow an import in `uses`.
+    /// The contracts of `rules`, marking the allowances that allow an import in `uses`, with
+    /// `is_module` telling the modules of the project.
     fn new(
         rules: &'c [ImportBoundaryRule],
         uses: Option<&AllowanceUses>,
+        is_module: &dyn Fn(&str) -> bool,
     ) -> Result<Self, RuleConfigError> {
         let mut contracts = Vec::new();
         let (mut importers, mut every_module, mut exempt) = (Vec::new(), Vec::new(), Vec::new());
@@ -693,7 +730,8 @@ impl<'c> ImportContracts<'c> {
                             context,
                         });
                     }
-                    let pattern = ImportPattern::new(text, context, side != Side::Relative)?;
+                    let names = side != Side::Relative;
+                    let pattern = ImportPattern::new(text, context, (names, is_module))?;
                     if side == Side::Allowed
                         && matches!(pattern, ImportPattern::Group(g) if g.forbids_only())
                     {
@@ -711,6 +749,14 @@ impl<'c> ImportContracts<'c> {
                         };
                         imports.push((part.clone(), matched));
                     }
+                    let first = |m: &str| m.split('.').next().is_some_and(|f| is_module(f));
+                    sides[side as usize].names |= match &pattern {
+                        ImportPattern::Name { .. } => true,
+                        ImportPattern::Module(part) => {
+                            external_name(part).is_some_and(|(m, _)| !first(m))
+                        }
+                        ImportPattern::Group(_) | ImportPattern::Entry(_) => false,
+                    };
                     sides[side as usize].patterns.push(pattern);
                 }
             }
@@ -721,7 +767,7 @@ impl<'c> ImportContracts<'c> {
                         pattern: entry.text().to_owned(),
                         context,
                     })?;
-                let imported = ImportPattern::new(imported, context, true)?;
+                let imported = ImportPattern::new(imported, context, (true, is_module))?;
                 ignored.push((
                     module_part(importer, context)?,
                     IgnoredPair {
@@ -837,8 +883,8 @@ impl<'c> ImportContracts<'c> {
         let contract = &self.contracts[c];
         let listed = (contract.allowed.patterns.iter().enumerate()).filter(|(_, p)| match p {
             ImportPattern::Group(g) => g.matches(module),
-            ImportPattern::Name { .. } => p.names(module),
-            ImportPattern::Module(_) | ImportPattern::Entry(_) => false,
+            ImportPattern::Name { .. } | ImportPattern::Module(_) => p.names(module),
+            ImportPattern::Entry(_) => false,
         });
         let indexed = (matched.iter()).filter(|m| m.contract == c && m.side == Side::Allowed);
         let mut allowing =
@@ -1215,7 +1261,9 @@ pub(crate) fn imp201_imp202(
     if !judges_imports(cx.config, cx.selection) {
         return Ok(());
     }
-    let mut contracts = ImportContracts::new(&cx.config.import_boundaries, cx.allowance_uses)?;
+    let is_module = |m: &str| cx.decls.module(m).is_some();
+    let mut contracts =
+        ImportContracts::new(&cx.config.import_boundaries, cx.allowance_uses, &is_module)?;
     let decorated = std::sync::OnceLock::new();
     for (contract, rule) in contracts
         .contracts
@@ -1317,7 +1365,7 @@ fn mark_exempt_importers(
             ..r.clone()
         })
         .collect();
-    let bare = ImportContracts::new(&bare_rules, None)?;
+    let bare = ImportContracts::new(&bare_rules, None, &|m| cx.decls.module(m).is_some())?;
     let mut dropped = Vec::new();
     for c in probed {
         let marks = &contracts.contracts[c].marks.exempt;
@@ -2124,7 +2172,8 @@ pub fn walking_importers<'m, T>(
     config: &HekiConfig,
     modules: impl IntoIterator<Item = (&'m str, T)>,
 ) -> Result<Vec<T>, RuleConfigError> {
-    let contracts = ImportContracts::new(&config.import_boundaries, None)?;
+    // Which modules a contract judges reads no imported name.
+    let contracts = ImportContracts::new(&config.import_boundaries, None, &|_| false)?;
     let walking = |c: &usize| contracts.contracts[*c].reach != Reach::Statement;
     Ok((modules.into_iter())
         .filter(|(module, _)| contracts.judging(module).iter().any(walking))

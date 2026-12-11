@@ -16,9 +16,9 @@
 //! `import-boundaries`) are judged when an entry's first name is a module of the project.
 
 use crate::mut_rules::{
-    Allowance, AllowanceKeys, BOUNDARY_READ_KEYS, ContractClasses, ContractTarget, FunctionMatcher,
+    Allowance, AllowanceKeys, ContractClasses, ContractTarget, FunctionMatcher,
     Overrides, Subclasses, any_receiver_member, class_set, is_position, items_target,
-    module_name_entry, named_part, names_namespace, parse_targets, project_classes,
+    named_part, namespace_form, parse_targets, project_classes,
     split_arguments, split_item,
 };
 use crate::selection::RuleSelection;
@@ -29,7 +29,9 @@ use crate::{
     CheckContext, DottedPattern, GLOB_SYNTAX, NamePart, RuleConfigError, def_spellings,
     has_glob_syntax, last_name, split_last_dot,
 };
-use heki_effect::{AccessKind, ContractClass, FuncKey, ReadKind, Unresolved};
+use heki_effect::{
+    AccessKind, ContractClass, FuncKey, ProjectDecls, ReadKind, Unresolved, resolver::FromImport,
+};
 use heki_env::{
     AttributeEntry, AttributeTable, ClassEntry, ClassTable, Docs, EntryPlace, FunctionEntry,
     FunctionTable, HekiConfig, IgnoredImport, LambdaScope, PairTable, Problem, RemovedEntry,
@@ -1078,7 +1080,7 @@ impl<'a> ProjectNames<'a> {
             .and_then(|last| self.functions_within.get(last))
             .into_iter()
             .flatten())
-        .any(|&at| pattern.name().matches_suffix(&self.functions[at].module))
+        .any(|&at| pattern.name().is_match(&self.functions[at].module))
     }
 
     /// [`Self::names_within`] by [`DottedPattern::holds`]: a package holds the functions of its
@@ -1199,6 +1201,53 @@ fn dotted_parts(path: Cow<'_, str>) -> Vec<Cow<'_, str>> {
             .map(|part| Cow::Owned(part.to_owned()))
             .collect(),
     }
+}
+
+/// The first entry of the contracts, of the kinds whose rules run, that the project reads two
+/// ways ([`two_readings`]): a configuration error naming both readings.
+pub(crate) fn ambiguous_entry(cx: &CheckContext<'_>) -> Result<(), RuleConfigError> {
+    for key in judged_keys(cx.config, Some(cx.selection)) {
+        let entries = key.entries.iter().into_iter();
+        for entry in entries.filter(|(_, table)| table.is_none()).map(|(e, _)| e) {
+            if let Some((package, name)) = two_readings(cx.decls, entry) {
+                return Err(RuleConfigError::AmbiguousName {
+                    entry: entry.to_owned(),
+                    context: key.context,
+                    package: package.to_owned(),
+                    name: name.to_owned(),
+                });
+            }
+        }
+    }
+    Ok(())
+}
+
+/// The package and the name through which Python reads the dotted name of `entry` two ways:
+/// a module `package.name` of the project on the name's path, which `package` binds to another
+/// object than the module ([`ProjectDecls::from_import`]), when the entry names that object
+/// too: it ends there, or the object is a class `package` defines.
+fn two_readings<'e>(decls: &ProjectDecls, entry: &'e str) -> Option<(&'e str, &'e str)> {
+    let name = split_item(entry).map_or(entry, |(name, _)| name);
+    let literal = |part: &str| !has_glob_syntax(part) && !part.contains([':', '(', '<']);
+    let ends = (name.match_indices('.').map(|(i, _)| i)).chain([name.len()]);
+    let mut start = 0;
+    for end in ends {
+        let part = &name[start..end];
+        if !literal(part) {
+            return None;
+        }
+        let package = &name[..start.saturating_sub(1)];
+        if start > 0
+            && decls.module(&name[..end]).is_some()
+            && let Some(module) = decls.module(package)
+            && !matches!(decls.from_import(package, part), FromImport::Submodule)
+            && (end == name.len() || module.classes.contains_key(part))
+        {
+            return Some((package, part));
+        }
+        start = end + 1;
+    }
+    None
 }
 
 /// The entries of the contracts that match nothing in the analyzed files, one per kind, key,
@@ -1712,12 +1761,8 @@ fn judge<'a>(
             return Ok(None);
         }
         _ if names.names_outside(context, entry)? => return names.only_called(context, entry),
-        Shape::Attribute if names_namespace(entry) => {
-            return judge_namespace(cx, names, context, entry);
-        }
         Shape::Attribute
-            if BOUNDARY_READ_KEYS.contains(&context)
-                && let Some(form) = module_name_entry(cx, &names.classes, entry) =>
+            if let Some(form) = namespace_form(entry, |m| cx.decls.module(m).is_some()) =>
         {
             return judge_namespace(cx, names, context, &form);
         }
@@ -1862,9 +1907,12 @@ fn judge_module(
     entry: &str,
     context: &'static str,
 ) -> Result<Option<Missing>, RuleConfigError> {
-    let module = entry.split_once(':').map_or(entry, |(module, _)| module);
-    let part = NamePart::new(module, entry, context)?;
-    let named = names.modules.iter().any(|m| part.is_match(m));
+    let part = NamePart::new(entry, entry, context)?;
+    // A name of a project module (`app.billing.Invoice`) is judged by its module, as the
+    // import of it reads it.
+    let named = names.modules.iter().any(|m| part.is_match(m))
+        || (entry.rsplit_once('.'))
+            .is_some_and(|(module, _)| !has_glob_syntax(module) && names.modules.contains(&module));
     Ok((!named).then(|| Missing::new("module".to_owned(), Vec::new())))
 }
 
@@ -2423,18 +2471,8 @@ pub fn old_forms(config: &HekiConfig) -> Vec<OldForm> {
     for key in judged_keys(config, None) {
         let (kind, name) = (key.kind(), key.key());
         for (position, (entry, table)) in key.entries.iter().into_iter().enumerate() {
-            // A call target with a module part names a binding of the module's namespace, an
-            // imported one too, which a dotted name does not resolve yet. A lock with one names
-            // a name of the module's namespace (`module:NAME`), or nothing.
-            let names_in_module = matches!(key.shape, Shape::Attribute) && names_namespace(entry)
-                || key.context.ends_with(".guarded-by")
-                || matches!(
-                    key.shape,
-                    Shape::Module
-                        | Shape::ModulePair
-                        | Shape::Package
-                        | Shape::Definition(Definition::CallTarget)
-                );
+            // An `entry-packages` entry names packages: one with a colon is its rule's error.
+            let names_in_module = matches!(key.shape, Shape::Package);
             let code = matches!(
                 key.shape,
                 Shape::Definition(

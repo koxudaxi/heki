@@ -3,11 +3,11 @@
 //! ([`HeldLocks::holds_at_read`]) holds it.
 use super::held_by_callers::{HeldLock, LockedCall, every_call_holds};
 use super::is_private;
-use crate::mut_rules::ContractClasses;
+use crate::mut_rules::{ContractClasses, namespace_form};
 use crate::{CheckContext, DottedPattern, RuleConfigError};
 use heki_ast::Span;
 use heki_effect::guarded::{self, Conditions, LockKey, StateKey};
-use heki_effect::{CallHop, CallSite, FuncKey, SiteRole, TypedFieldWriteSite};
+use heki_effect::{CallHop, CallSite, FuncKey, ProjectDecls, SiteRole, TypedFieldWriteSite};
 use heki_env::HekiConfig;
 use heki_ir::walk::Budget;
 use rustc_hash::{FxHashMap, FxHashSet};
@@ -37,34 +37,31 @@ pub(crate) struct LockSpec {
 }
 
 impl LockSpec {
-    /// The lock `text` names in the contract `contract` of `section`: `module:NAME`, or
-    /// `Class.attr` with the project classes `all` the class part names.
+    /// The lock `text` names in the contract `contract` of `section`, as Python reads a dotted
+    /// name: a name of a project module's namespace (`pkg.state._LOCK`, [`namespace_form`]),
+    /// or `Class.attr` with the project classes `all` the class part names.
     pub(crate) fn new(
         text: &str,
-        all: &ContractClasses,
+        (all, decls): (&ContractClasses, &ProjectDecls),
         (section, contract): (&'static str, &str),
     ) -> Result<Self, RuleConfigError> {
-        let invalid = || RuleConfigError::InvalidLock {
-            section,
-            contract: contract.to_owned(),
-            lock: text.to_owned(),
-        };
-        if let Some((module, name)) = text.split_once(':') {
-            if module.is_empty() || name.is_empty() || name.contains('.') {
-                return Err(invalid());
-            }
-            return Ok(Self {
-                text: text.to_owned(),
-                attr: None,
-                globals: vec![format!("{module}.{name}")],
-            });
-        }
         let Some((class, attr)) = text
             .rsplit_once('.')
             .filter(|(c, a)| !c.is_empty() && !a.is_empty())
         else {
-            return Err(invalid());
+            return Err(RuleConfigError::InvalidLock {
+                section,
+                contract: contract.to_owned(),
+                lock: text.to_owned(),
+            });
         };
+        if namespace_form(text, |m| decls.module(m).is_some()).is_some() {
+            return Ok(Self {
+                text: text.to_owned(),
+                attr: None,
+                globals: vec![text.to_owned()],
+            });
+        }
         let context = match section {
             "read-owners" => "read-owners.guarded-by",
             _ => "write-owners.guarded-by",

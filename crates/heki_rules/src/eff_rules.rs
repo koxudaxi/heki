@@ -7,7 +7,7 @@ use crate::mut_rules::{
     CallTargetText, CallTargets, ClassMembers, ContractTarget, FunctionMatcher, FunctionMatchers,
     GlobNames, MemberHolder, Membership, Overrides, References, SiteId, Subclasses, allows_fresh,
     call_verb, contract_places, counts_references, decorated_for, group_texts,
-    helper_changes_field, initializes_itself, module_name_entry, parse_call_targets,
+    helper_changes_field, initializes_itself, parse_call_targets,
     parse_read_targets, parse_targets, project_classes, reports_import_probes, reports_unresolved,
     site_callee, split_item, write_hits,
 };
@@ -42,7 +42,6 @@ use heki_kb::{
     Nondeterminism, WaitKind,
 };
 use rustc_hash::{FxHashMap, FxHashSet};
-use std::borrow::Cow;
 use std::cell::RefCell;
 use std::collections::{BTreeMap, BTreeSet};
 use std::ops::ControlFlow;
@@ -2211,19 +2210,10 @@ fn parse_boundaries(cx: &CheckContext<'_>) -> Result<Vec<ParsedBoundary>, RuleCo
         let write_targets = targets(&b.write_targets, "effect-boundaries.write-targets")?;
         let write_universe = targets(&b.write_universe, "effect-boundaries.write-universe")?;
         let allow_writes = targets(&b.allow_writes, "effect-boundaries.allow-writes")?;
-        // A read entry naming a name of a module's namespace is parsed in its `module:name`
-        // form and reported as configured.
         let read_targets = |texts: &[String], context: &'static str| {
-            let forms: Vec<AttributeEntry> = (texts.iter())
-                .map(|t| {
-                    let form = module_name_entry(cx, &all_classes, t)
-                        .map_or_else(|| t.clone(), Cow::into_owned);
-                    AttributeEntry::Pattern(form)
-                })
-                .collect();
-            let mut parsed = parse_read_targets(cx, &all_classes, &forms, context, context)?;
-            (parsed.iter_mut().zip(texts)).for_each(|(target, text)| target.text.clone_from(text));
-            Ok::<_, RuleConfigError>(parsed)
+            let entries: Vec<AttributeEntry> =
+                (texts.iter().cloned()).map(AttributeEntry::Pattern).collect();
+            parse_read_targets(cx, &all_classes, &entries, context, context)
         };
         let read_targets_of = read_targets(&b.read_targets, "effect-boundaries.read-targets")?;
         let read_universe = read_targets(&b.read_universe, "effect-boundaries.read-universe")?;

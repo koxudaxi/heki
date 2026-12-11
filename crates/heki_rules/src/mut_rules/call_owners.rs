@@ -541,14 +541,18 @@ impl FunctionMatchers {
         found
     }
 
-    /// The matchers with a module part naming `key`, a name a project module binds
-    /// ([`CallSite::module_member`]), ascending.
+    /// The matchers naming `key`, a name a project module binds ([`CallSite::module_member`]),
+    /// as Python reads a dotted name: by the module and the name (`pkg.run`, a glob of it),
+    /// never by a suffix (`run` names the definition the name is bound to, not the binding).
+    /// Ascending.
     pub(crate) fn naming_module_member(&self, key: &FuncKey) -> Vec<usize> {
+        let fqn = key.fqn();
         let mut found = Vec::new();
         self.modules.find(&key.module, &key.qualname, &mut found);
+        self.names.find(&fqn, &mut found);
         found.sort_unstable();
         found.dedup();
-        found.retain(|&i| self.matchers[i].names_def(&key.fqn(), &key.qualname));
+        found.retain(|&i| self.matchers[i].names_member(&fqn, &key.qualname));
         found
     }
 

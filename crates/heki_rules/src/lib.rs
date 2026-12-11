@@ -1480,6 +1480,18 @@ pub enum RuleConfigError {
         context: &'static str,
         why: String,
     },
+    /// A dotted entry the project reads two ways, as Python reads a dotted name: through the
+    /// module `{package}.{name}`, which is a module of the project, and through the object the
+    /// package `{package}` binds to `{name}` (a class it defines, or a name it binds again).
+    #[error(
+        "{context} entry `{entry}` names both the module `{package}.{name}` and the name `{name}` the package `{package}` binds"
+    )]
+    AmbiguousName {
+        entry: String,
+        context: &'static str,
+        package: String,
+        name: String,
+    },
     /// A `module:qualname` pattern with more than one colon or an empty part.
     #[error(
         "invalid pattern `{pattern}` in {context} (expected `module:qualname`, one colon with a name on each side)"
@@ -1643,8 +1655,15 @@ impl Explain for RuleConfigError {
                 Setting::of_context(context, Some(target)),
             ),
             Self::ModulePattern { pattern, context } => (
-                problem.help("write a dotted name, `\"pkg.db.Session.commit\"`, or the module, one colon, and a name of its namespace, `\"pkg.api:LIMIT\"`"),
+                problem.help("write a dotted name: `\"pkg.db.Session.commit\"`, `\"pkg.api.LIMIT\"`"),
                 Setting::of_context(context, Some(pattern)),
+            ),
+            Self::AmbiguousName { entry, context, package, name } => (
+                problem
+                    .help(format!("read one way, `{entry}` goes through the module `{package}.{name}`"))
+                    .help(format!("read the other way, it goes through the object `{package}` binds `{name}` to"))
+                    .help("name the definition by the module that defines it, or rename the module or the name"),
+                Setting::of_context(context, Some(entry)),
             ),
             Self::InvalidArguments { target, context, .. } => (
                 problem.help("write the arguments as `name(parameter=value)`: `\"DataType(is_dict=True)\"`"),
@@ -2267,6 +2286,7 @@ pub fn check_project(
         }
     };
     let cx = check_context(units, config, kb, index, selection, extras, (decls, shared));
+    unmatched::ambiguous_entry(&cx)?;
     // A file checked again marks anew: the marks of its check before are forgotten.
     if let Some(uses) = extras.allowance_uses {
         for u in units {
@@ -2950,21 +2970,24 @@ impl NamePart {
         (!last.contains(['*', '?'])).then_some(last)
     }
 
-    /// [`Self::matches_suffix`] of `module.qualname`, a project definition's fqn: a literal name
-    /// is compared with the two parts, and only a glob reads them joined.
+    /// Whether the part names `module.qualname`, a project definition's fqn, as Python reads a
+    /// dotted name: the whole name, anchored at its top-level module, or a dotted suffix of its
+    /// qualname (`Model.fields`), never one starting inside the module's name (`pkg.run` does
+    /// not name `vendor.pkg.run`). A literal name is compared with the two parts, and only a
+    /// glob reads them joined.
     fn matches_suffix_of(&self, module: &str, qualname: &str) -> bool {
-        if self.glob.is_some() {
-            return self.matches_suffix(&format!("{module}.{qualname}"));
-        }
-        let text = self.text.as_str();
-        match qualname.strip_suffix(text) {
-            Some(head) => head.is_empty() || head.ends_with('.'),
-            None => (text.strip_suffix(qualname))
-                .and_then(|rest| rest.strip_suffix('.'))
-                .is_some_and(|rest| {
-                    module == rest || module.strip_suffix(rest).is_some_and(|h| h.ends_with('.'))
-                }),
-        }
+        let Some(glob) = &self.glob else {
+            let text = self.text.as_str();
+            return match qualname.strip_suffix(text) {
+                Some(head) => head.is_empty() || head.ends_with('.'),
+                None => (text.strip_suffix(qualname))
+                    .and_then(|rest| rest.strip_suffix('.'))
+                    .is_some_and(|rest| module == rest),
+            };
+        };
+        glob.is_match(&format!("{module}.{qualname}"))
+            || glob.is_match(qualname)
+            || (qualname.match_indices('.')).any(|(i, _)| glob.is_match(&qualname[i + 1..]))
     }
 
     /// Whether the part names `name` or one of its dot-separated suffixes.
@@ -3050,10 +3073,14 @@ impl DottedPattern {
     }
 
     /// [`Self::matches_def`], with a name without a module part read as a full name when `whole`
-    /// is set.
+    /// is set. A project definition is named by its whole name or a suffix of its qualname
+    /// ([`NamePart::matches_suffix_of`]), an external symbol by any dotted suffix.
     fn names_def(&self, fqn: &str, qualname: &str, whole: bool) -> bool {
         def_spellings(fqn, qualname).any(|(fqn, qualname)| match &self.module {
-            None => self.names_name(&fqn, whole),
+            None => match module_of(&fqn, &qualname) {
+                Some(module) if !whole => self.name.matches_suffix_of(module, &qualname),
+                _ => self.names_name(&fqn, whole),
+            },
             Some(module) => {
                 module_of(&fqn, &qualname).is_some_and(|m| module.is_match(m))
                     && self.name.is_match(&qualname)
@@ -3111,10 +3138,20 @@ impl DottedPattern {
     fn within(&self, fqn: &str, qualname: &str, own_code: bool, whole: bool) -> bool {
         def_spellings(fqn, qualname).any(|(fqn, qualname)| match &self.module {
             None => {
-                let floor = (module_of(&fqn, &qualname).filter(|_| own_code)).map_or(0, str::len);
+                let module = module_of(&fqn, &qualname);
+                let floor = (module.filter(|_| own_code)).map_or(0, str::len);
+                // A module or package holding the definition is named by its whole name, a
+                // class or function holding it as the definition is.
+                let named = |n: &str| match module {
+                    Some(m) if !whole && n.len() > m.len() => {
+                        self.name.matches_suffix_of(m, &n[m.len() + 1..])
+                    }
+                    Some(_) => self.name.is_match(n),
+                    None => self.names_name(n, whole),
+                };
                 with_prefixes(&fqn)
                     .filter(|n| n.len() >= floor)
-                    .any(|n| self.names_name(n, whole))
+                    .any(named)
             }
             Some(module) => {
                 module_of(&fqn, &qualname).is_some_and(|m| module.is_match(m))

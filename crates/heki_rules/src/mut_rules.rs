@@ -1012,59 +1012,24 @@ pub(crate) enum MemberHolder<'s> {
     Module(&'s str),
 }
 
-/// Whether the target text names a name of a module's namespace: a module part and a name
-/// after it without a dot (`pkg.api:LIMIT`, `pkg.api:*`, `pkg.api:LIMIT[0-9]`), where
-/// `pkg:Model.attr` names an attribute of a class and `pkg:Model[*]` / `pkg:Model["key"]` the
-/// items of a class.
-pub(crate) fn names_namespace(text: &str) -> bool {
-    !text.ends_with(ITEMS_ATTR)
-        && split_item(text).is_none()
-        && (text.split_once(':')).is_some_and(|(_, name)| !name.contains('.'))
-}
-
-/// The keys of an effect boundary whose entries may name names of a module's namespace
-/// ([`module_name_entry`]).
-pub(crate) const BOUNDARY_READ_KEYS: [&str; 3] = [
-    "effect-boundaries.read-targets",
-    "effect-boundaries.read-universe",
-    "effect-boundaries.allow-reads",
-];
-
-/// The `module:name` form of an effect boundary's read entry that may name a name of a
-/// module's namespace: a namespace target as written (`pkg.tables:REGISTRY`, `pkg.tables:*`),
-/// or a dotted name without a module part or a glob (`pkg.tables.REGISTRY`), which names one
-/// when its part before the last dot is a project module ([`module_name_entry`]).
-pub(crate) fn module_name_form(text: &str) -> Option<Cow<'_, str>> {
-    if names_namespace(text) {
-        return Some(Cow::Borrowed(text));
-    }
-    if text.contains(':') || has_glob_syntax(text) || split_item(text).is_some() {
+/// The `module:name` of a dotted target that Python reads as a name of a project module's
+/// namespace: the part before its last dot is a module (`is_module`, the longest prefix that is
+/// one, as the rest is one name) and it names no item: `pkg.api.LIMIT` is `pkg.api:LIMIT`. A
+/// glob covers the module and the modules below it: `pkg.api.*` is `pkg.api.*:*`. Where both a
+/// module and a name of its package are named so, the configuration is refused
+/// ([`crate::unmatched::ambiguous_entry`]).
+pub(crate) fn namespace_form(text: &str, is_module: impl Fn(&str) -> bool) -> Option<String> {
+    if split_item(text).is_some() || text.ends_with(ITEMS_ATTR) {
         return None;
     }
     let (module, name) = split_last_dot(text)?;
-    Some(Cow::Owned(format!("{module}:{name}")))
-}
-
-/// The `module:name` an effect boundary's read entry names ([`module_name_form`]): a dotted
-/// name names the name of a project module that binds it when no project class of `classes`
-/// matches its part before the last dot, which then names a class as in any `Class.attr`
-/// target.
-pub(crate) fn module_name_entry<'t>(
-    cx: &CheckContext<'_>,
-    classes: &ContractClasses,
-    text: &'t str,
-) -> Option<Cow<'t, str>> {
-    let form = module_name_form(text)?;
-    if matches!(form, Cow::Borrowed(_)) {
-        return Some(form);
+    if has_glob_syntax(module) || !is_module(module) {
+        return None;
     }
-    let (module, name) = split_last_dot(text)?;
-    let binds = cx.decls.module(module).is_some_and(|m| m.binds(name));
-    let names_class = || {
-        DottedPattern::new(module, "effect-boundaries.read-universe")
-            .is_ok_and(|p| classes.any_named_by(&p))
-    };
-    (binds && !names_class()).then_some(form)
+    Some(match name {
+        "*" => format!("{module}.*:*"),
+        _ => format!("{module}:{name}"),
+    })
 }
 
 /// The names of the classes of `all` that `holder` names, without their leading underscores.
@@ -2060,8 +2025,8 @@ pub(crate) fn parse_targets(
             });
             continue;
         }
-        if names_namespace(t) {
-            let pattern = DottedPattern::new(t, context)?;
+        if let Some(form) = namespace_form(t, |m| cx.decls.module(m).is_some()) {
+            let pattern = DottedPattern::new(&form, context)?;
             out.push(ContractTarget {
                 text: t.clone(),
                 attr: Some(MemberPattern::new(last_name(t), None, all, context)?),
@@ -2779,6 +2744,16 @@ impl FunctionMatcher {
         self.names_parts(module_of(fqn, qualname), qualname)
     }
 
+    /// Whether the whole text names the name `qualname` a project module binds (`fqn` is
+    /// `module.qualname`): by its module part, or by the whole dotted name, as Python reads
+    /// `pkg.run` (the module `pkg`, then its name `run`).
+    pub(crate) fn names_member(&self, fqn: &str, qualname: &str) -> bool {
+        match self.whole.module() {
+            Some(_) => self.names_def(fqn, qualname),
+            None => self.whole.matches_whole(fqn),
+        }
+    }
+
     /// Whether the text names `symbol`, a function, class, or module attribute outside the
     /// project, by its full dotted name: as [`Self::names_def`], but never by a dotted suffix
     /// ([`DottedPattern::matches_whole`]), and only when its first name is not a glob. An entry
@@ -2900,7 +2875,7 @@ impl FunctionMatcher {
                         })
             })
             || (self.whole.module().is_none() && self.table.is_none() && self.outside.is_none())
-                && self.whole.name().matches_suffix(&key.module)
+                && self.whole.name().is_match(&key.module)
     }
 
     /// Whether the text names `key` or a module, class, or function containing it
@@ -5403,7 +5378,7 @@ fn parse_owner_rules(cx: &CheckContext<'_>) -> Result<Vec<OwnerRule>, RuleConfig
             )?)
             .with_guarded_by(
                 (rule.guarded_by.as_deref())
-                    .map(|lock| LockSpec::new(lock, &all_classes, ("write-owners", &rule.name)))
+                    .map(|lock| LockSpec::new(lock, (&all_classes, cx.decls), ("write-owners", &rule.name)))
                     .transpose()?,
             )
             .with_protocols(named_protocols(
@@ -7916,7 +7891,7 @@ pub(crate) fn mut203<'c>(
             )?)
             .with_guarded_by(
                 (rule.guarded_by.as_deref())
-                    .map(|lock| LockSpec::new(lock, &all_classes, ("read-owners", &rule.name)))
+                    .map(|lock| LockSpec::new(lock, (&all_classes, cx.decls), ("read-owners", &rule.name)))
                     .transpose()?,
             )
             .with_protocols(named_protocols(

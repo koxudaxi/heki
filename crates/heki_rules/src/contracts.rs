@@ -13,8 +13,8 @@ use crate::inspect::ContractRole;
 use crate::mut_rules::{
     Allowance, AllowanceKeys, ContractClasses, ContractTarget, EXTERNAL, FunctionMatcher,
     FunctionMatchers, MemberPattern, Overrides, ReadOnlyProducers, References, UnresolvedMode,
-    any_receiver_member, call_owner_targets, module_name_form, named_part, names_every_callee,
-    names_namespace, overrides_in, parse_read_targets, parse_targets, patterns, places,
+    any_receiver_member, call_owner_targets, named_part, namespace_form, names_every_callee,
+    overrides_in, parse_read_targets, parse_targets, patterns, places,
     project_classes, split_arguments, split_item, summary_call_target,
 };
 use crate::{
@@ -472,14 +472,15 @@ impl ConfigContracts {
                 .collect(),
             any_callee_arguments: call_target_texts(config).any(names_every_callee),
             any_receiver_calls: any_receiver_calls(config),
+            // A dotted call target may name a name a project module binds (`pkg.run`).
             module_members: call_target_texts(config).any(|t| {
-                split_arguments(t, "call-targets").is_ok_and(|(name, _)| name.contains(':'))
+                split_arguments(t, "call-targets").is_ok_and(|(name, _)| name.contains(['.', ':']))
             }),
             namespaces: (config.read_owners.iter().flat_map(|r| &r.targets))
                 .chain(config.write_owners.iter().flat_map(|r| &r.targets))
                 .filter_map(AttributeEntry::pattern)
-                .filter(|t| names_namespace(t))
-                .filter_map(|t| DottedPattern::new(t, "write-owners.targets").ok())
+                .filter_map(|t| namespace_form(t, |_| true))
+                .filter_map(|t| DottedPattern::new(&t, "write-owners.targets").ok())
                 .collect(),
             boundary_reads: (config.effect_boundaries.iter())
                 .flat_map(|b| {
@@ -488,7 +489,7 @@ impl ConfigContracts {
                         .chain(&b.read_universe)
                         .chain(&b.allow_reads)
                 })
-                .filter_map(|t| module_name_form(t))
+                .filter_map(|t| namespace_form(t, |_| true))
                 .filter_map(|t| DottedPattern::new(&t, "effect-boundaries.read-universe").ok())
                 .collect(),
             boundary_writes: (config.effect_boundaries.iter())
@@ -497,7 +498,7 @@ impl ConfigContracts {
                         .chain(&b.write_universe)
                         .chain(&b.allow_writes)
                 })
-                .filter_map(|t| module_name_form(t))
+                .filter_map(|t| namespace_form(t, |_| true))
                 .filter_map(|t| DottedPattern::new(&t, "effect-boundaries.write-universe").ok())
                 .collect(),
             external: ExternalNames::new(config, kb),
