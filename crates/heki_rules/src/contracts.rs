@@ -60,8 +60,8 @@ impl InvalidationNames {
     }
 
     /// Whether `exempt-writers` names the function as written (`fqn`, and `qualname` for a
-    /// project function), as a list of code names it: by a function or module holding it too
-    /// ([`FunctionMatcher::names_code`]).
+    /// project function), as a list of code names it: by a function, class, or module holding it
+    /// too ([`FunctionMatcher::names_code`]).
     pub(crate) fn names_exempt_writer(&self, fqn: &str, qualname: &str) -> bool {
         let Some(module) =
             crate::module_of(fqn, qualname).filter(|_| !self.exempt_writers.is_empty())
