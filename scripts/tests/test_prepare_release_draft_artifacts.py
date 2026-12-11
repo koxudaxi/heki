@@ -485,19 +485,105 @@ def test_a_large_generated_table_is_one_summary_line_and_a_hand_written_file_kee
     )
 
 
-def test_a_large_hand_written_file_is_never_summarised(
+def added_file_diff_in(path: str, lines: int, context: str) -> bytes:
+    """Return the diff of a new file whose hunk header names ``context``."""
+    return added_file_diff(path, lines).replace(b" @@\n", f" @@ {context}\n".encode(), 1)
+
+
+def test_test_files_are_summarised_before_any_other_file(
     history: tuple[Repository, str, str], tmp_path: Path
 ) -> None:
     repository, base, merge = history
-    diff = added_file_diff("kb/ecosystem/stdlib.toml", artifacts.BUDGET_LINES + 1_000)
+    lines = artifacts.BUDGET_LINES + 1_000
+    source = diff_of("crates/heki_rules/src/lib.rs", "old = 1", "new = 2")
+    test = added_file_diff_in("crates/heki/tests/e2e_big.rs", lines, "fn big_case()")
 
     result, paths = prepare(
-        tmp_path, diff, repository=repository.path, merge_sha=merge, base_sha=base, releases=[]
+        tmp_path, source + test, repository=repository.path, merge_sha=merge, base_sha=base, releases=[]
     )
 
     assert result.returncode == 0, result.stderr
-    assert paths["claude.diff"].read_bytes() == diff
-    assert "- No generated file was summarised." in paths["sections.md"].read_text(encoding="utf-8")
+    assert paths["claude.diff"].read_bytes() == source + (
+        f"{MARKER} test file summarised: crates/heki/tests/e2e_big.rs (added, {lines:,} added and 0 removed "
+        "lines; hunks in: fn big_case())\n"
+    ).encode()
+    sections = paths["sections.md"].read_text(encoding="utf-8")
+    assert "- No generated file was summarised." in sections
+    assert "the diff of 1 test files, the largest first" in sections
+    assert "more files" not in sections
+
+
+def test_other_files_are_summarised_largest_first_and_only_until_the_copy_fits(
+    history: tuple[Repository, str, str], tmp_path: Path
+) -> None:
+    repository, base, merge = history
+    small = added_file_diff("crates/heki_rules/src/small.rs", 100)
+    medium = added_file_diff("crates/heki_rules/src/medium.rs", artifacts.BUDGET_LINES - 500)
+    large = added_file_diff("crates/heki_rules/src/large.rs", artifacts.BUDGET_LINES)
+
+    result, paths = prepare(
+        tmp_path,
+        small + medium + large,
+        repository=repository.path,
+        merge_sha=merge,
+        base_sha=base,
+        releases=[],
+    )
+
+    assert result.returncode == 0, result.stderr
+    copy = paths["claude.diff"].read_bytes()
+    assert copy == (
+        small
+        + medium
+        + (
+            f"{MARKER} hand-written file summarised: crates/heki_rules/src/large.rs (added, "
+            f"{artifacts.BUDGET_LINES:,} added and 0 removed lines)\n"
+        ).encode()
+    )
+    sections = paths["sections.md"].read_text(encoding="utf-8")
+    assert "the diff of 1 more files, the largest first" in sections
+    assert "were not read" in sections
+
+
+def test_a_summary_line_names_at_most_six_functions_of_the_hunks(
+    history: tuple[Repository, str, str], tmp_path: Path
+) -> None:
+    repository, base, merge = history
+    hunks = "".join(
+        f"@@ -{number * 10},1 +{number * 10},1 @@ fn case_{number % 8}() {{\n-old\n+new\n"
+        for number in range(1, 20)
+    )
+    big = (
+        "diff --git a/crates/heki/tests/e2e_many.rs b/crates/heki/tests/e2e_many.rs\n"
+        "--- a/crates/heki/tests/e2e_many.rs\n+++ b/crates/heki/tests/e2e_many.rs\n" + hunks
+    ).encode() + added_file_diff("crates/heki_rules/src/filler.rs", artifacts.BUDGET_LINES)
+
+    result, paths = prepare(
+        tmp_path, big, repository=repository.path, merge_sha=merge, base_sha=base, releases=[]
+    )
+
+    assert result.returncode == 0, result.stderr
+    copy = paths["claude.diff"].read_text(encoding="utf-8")
+    assert (
+        "crates/heki/tests/e2e_many.rs (modified, 19 added and 19 removed lines; hunks in: fn case_1() {; "
+        "fn case_2() {; fn case_3() {; fn case_4() {; fn case_5() {; fn case_6() {; and 2 more)"
+    ) in copy
+
+
+@pytest.mark.parametrize(
+    ("path", "is_test"),
+    [
+        ("crates/heki/tests/e2e_a.rs", True),
+        ("crates/heki_rules/src/eff_rules/tests.rs", True),
+        ("scripts/tests/test_x.py", True),
+        ("scripts/test_x.py", True),
+        ("crates/heki_rules/src/latest.rs", False),
+        ("docs/testing.md", False),
+        ("crates/heki_rules/src/eff_rules.rs", False),
+    ],
+)
+def test_which_paths_are_test_files(path: str, is_test: bool) -> None:
+    assert bool(artifacts.TEST_PATH.search(path)) is is_test
 
 
 def test_a_diff_that_holds_the_marker_is_refused(

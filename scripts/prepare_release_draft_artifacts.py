@@ -6,9 +6,13 @@ route and the validator judge the diff Claude reads. Claude's copy keeps every l
 2,000 characters byte for byte: Claude's Read tool cuts longer lines, and the validator requires
 every line to be read. A longer changed line paired with its counterpart shows only the segments that
 changed; any other long changed line is folded into pieces without loss, and a long unchanged
-context line is shortened. If the copy is still over the reading budget, the diff of each
-generated file becomes one summary line; `scripts/generated_files.py` lists the generated files, which
-are the documentation and the knowledge base tables that scripts write from sources in the repository.
+context line is shortened. If the copy is still over the reading budget, diffs become one summary line each, in
+three steps that stop as soon as the copy fits: every generated file (`scripts/generated_files.py` lists
+them: the documentation and the knowledge base tables that scripts write from sources in the repository),
+then test files, largest first, then any other file, largest first. A summary line
+names the path, the status, the line counts and the functions the hunks sit in. A pull request of 250
+files and 59,000 changed lines would otherwise take more reads than the analysis has turns, because the
+validator requires every line of the copy to be read.
 Every line the workflow writes starts with ``⟪heki <nonce>⟫`` after the diff's sign, so text of the pull
 request cannot pass for one.
 
@@ -40,6 +44,10 @@ CONTEXT_HEAD = 320
 PIECE = 1_800
 BUDGET_CHARACTERS = 400_000
 BUDGET_LINES = 12_000
+HUNK_CONTEXT_NAMES = 6
+HUNK_CONTEXT_LENGTH = 60
+HUNK_CONTEXT = re.compile(rb"@@ -\d+(?:,\d+)? \+\d+(?:,\d+)? @@ ?(.*)")
+TEST_PATH = re.compile(r"(?:^|/)(?:tests?|__tests__)/|(?:^|/)(?:tests|test_[^/]*|[^/]*_tests?)\.[a-z]+$")
 TOKEN = re.compile(r"\\n|\s+|[^\s\\]+|\\")
 HUNK = re.compile(rb"@@ -\d+(?:,(\d+))? \+\d+(?:,(\d+))? @@")
 NONCE = re.compile(r"[0-9a-f]{16}")
@@ -322,10 +330,9 @@ def changed_files(repository: Path, base_sha: str, merge_sha: str) -> list[dict[
     return records
 
 
-def _summary_line(nonce: str, file: _FileDiff) -> bytes:
-    """Return the one line that replaces a generated file's diff: its path, status and line counts."""
-    kinds = Counter(line.kind for line in file.lines)
-    status = next(
+def _status(file: _FileDiff) -> str:
+    """Return how a file's diff header says the file changed."""
+    return next(
         (
             status
             for prefix, status in STATUS_PREFIXES
@@ -334,10 +341,81 @@ def _summary_line(nonce: str, file: _FileDiff) -> bytes:
         ),
         "modified",
     )
+
+
+def _hunk_contexts(file: _FileDiff) -> list[str]:
+    """Return the distinct function or section names git puts after the hunk headers of a file, in order."""
+    names: list[str] = []
+    for line in file.lines:
+        if line.kind == "hunk" and (match := HUNK_CONTEXT.match(line.raw)):
+            name = match[1].decode("utf-8", "replace").strip()[:HUNK_CONTEXT_LENGTH]
+            if name and name not in names:
+                names.append(name)
+    return names
+
+
+def _summary_line(nonce: str, file: _FileDiff, label: str = "generated file") -> bytes:
+    """Return the one line that replaces a summarised file's diff: its path, status and line counts.
+
+    Only a file that is not generated also names the functions its hunks sit in, so that the reader
+    knows where it changed.
+    """
+    kinds = Counter(line.kind for line in file.lines)
+    where = ""
+    if label != "generated file":
+        names = _hunk_contexts(file)
+        shown = "; ".join(names[:HUNK_CONTEXT_NAMES])
+        more = f"; and {len(names) - HUNK_CONTEXT_NAMES} more" if len(names) > HUNK_CONTEXT_NAMES else ""
+        where = f"; hunks in: {shown}{more}" if names else ""
     return (
-        f"{_marker(nonce)} generated file summarised: {file.path} ({status}, {kinds['new']:,} added and "
-        f"{kinds['old']:,} removed lines)"
+        f"{_marker(nonce)} {label} summarised: {file.path} ({_status(file)}, {kinds['new']:,} added and "
+        f"{kinds['old']:,} removed lines{where})"
     ).encode("utf-8", "surrogateescape")
+
+
+def _summarise_over_budget(
+    nonce: str, files: list[_FileDiff], prepared: list[list[PreparedLine]]
+) -> dict[str, list[str]]:
+    """Replace diffs by summary lines until the copy fits the reading budget; return the paths by step.
+
+    Generated files go first, all at once. Test files and then the other files follow one at a time,
+    the largest first, so the copy keeps as much of the diff as the budget allows.
+    """
+    sizes = [_measure([raw for _, raw in lines]) for lines in prepared]
+    characters, line_count = sum(size[0] for size in sizes), sum(size[1] for size in sizes)
+
+    def over() -> bool:
+        return characters > BUDGET_CHARACTERS or line_count > BUDGET_LINES
+
+    def replace(index: int, label: str) -> None:
+        nonlocal characters, line_count
+        summary = _summary_line(nonce, files[index], label)
+        characters += len(summary) + 1 - sizes[index][0]
+        line_count += 1 - sizes[index][1]
+        prepared[index] = [("summary", summary)]
+
+    summarised: dict[str, list[str]] = {"generated": [], "test": [], "hand-written": []}
+    if not over():
+        return summarised
+    for index, file in enumerate(files):
+        if is_generated(file.path):
+            replace(index, "generated file")
+            summarised["generated"].append(file.path)
+    remaining = [index for index, file in enumerate(files) if not is_generated(file.path)]
+    ordered = sorted(
+        remaining,
+        key=lambda index: (
+            not TEST_PATH.search(files[index].path),
+            -sizes[index][0],
+        ),
+    )
+    for index in ordered:
+        if not over():
+            break
+        kind = "test" if TEST_PATH.search(files[index].path) else "hand-written"
+        replace(index, f"{kind} file")
+        summarised[kind].append(files[index].path)
+    return summarised
 
 
 def _measure(lines: list[bytes]) -> tuple[int, int, int]:
@@ -489,17 +567,30 @@ def _diff_section(
     exact: tuple[int, int, int],
     copy: tuple[int, int, int],
     counts: Counter[str],
-    summarised: list[str],
+    summarised: dict[str, list[str]],
 ) -> str:
     """Return the context section that says how Claude's copy of the diff differs from the exact diff."""
     generated = (
-        f"- The diff copy was over the reading budget, so the diff of each of the {len(summarised):,} generated "
-        "files (documentation and knowledge base tables that scripts write from sources in the repository) was "
-        "replaced by one summary line with its path, status and line counts. Use the changes of their sources for "
-        "them.\n"
-        if summarised
+        f"- The diff copy was over the reading budget, so the diff of each of the {len(summarised['generated']):,} "
+        "generated files (documentation and knowledge base tables that scripts write from sources in the "
+        "repository) was replaced by one summary line with its path, status and line counts. Use the changes of "
+        "their sources for them.\n"
+        if summarised["generated"]
         else "- No generated file was summarised.\n"
     )
+    if summarised["test"]:
+        generated += (
+            f"- It was still over the budget, so the diff of {len(summarised['test']):,} test files, the largest "
+            "first, was replaced by one summary line each with its path, status, line counts and the functions its "
+            "hunks sit in. Judge behavior from the sources and documentation that the copy shows.\n"
+        )
+    if summarised["hand-written"]:
+        generated += (
+            f"- It was still over the budget, so the diff of {len(summarised['hand-written']):,} more files, the "
+            "largest first, was replaced by one summary line each. The changes of these "
+            "files were not read: a summary line never shows that a change is not breaking. Say in reasoning which "
+            "of them you could not judge, and report only what the lines you read show.\n"
+        )
     return (
         "\n## Prepared Diff\n\n"
         f"Lines of the diff copy that start with `{_marker(nonce)}`, directly or after the diff's `+`, `-` or space "
@@ -530,15 +621,7 @@ def main(argv: list[str] | None = None) -> None:
     files = _parse_diff(data.removesuffix(b"\n").split(b"\n"))
     counts: Counter[str] = Counter()
     prepared = [_prepared_file(args.nonce, file, counts) for file in files]
-    summarised = []
-    if (
-        _measure([raw for lines in prepared for _, raw in lines])[0] > BUDGET_CHARACTERS
-        or sum(map(len, prepared)) > BUDGET_LINES
-    ):
-        for index, file in enumerate(files):
-            if is_generated(file.path):
-                prepared[index] = [("summary", _summary_line(args.nonce, file))]
-                summarised.append(file.path)
+    summarised = _summarise_over_budget(args.nonce, files, prepared)
     copy = [line for lines in prepared for line in lines]
     exact = [(line.kind, line.raw) for file in files for line in file.lines]
     args.claude_diff_path.write_bytes(b"".join(raw + b"\n" for _, raw in copy))
