@@ -773,8 +773,9 @@ fn function_tables_select_by_every_key_and_exclude_within_their_table() {
 }
 
 /// A function table selects the body of a class as the string naming its module does: the class
-/// owns the lines its `class` statement runs, and a table whose keys hold for the class names
-/// them, also where nothing else of the module is left (`unmatched-contract-entries`).
+/// owns the lines its `class` statement runs. A table whose keys hold for the class names them,
+/// also where nothing else of the module is left (`unmatched-contract-entries`), and in a list of
+/// code it names the class's methods too, as the class's name does.
 #[test]
 fn a_function_table_selects_a_class_body_as_the_module_string_does() {
     let cases = [
@@ -784,7 +785,10 @@ fn a_function_table_selects_a_class_body_as_the_module_string_does() {
             r#"{ modules = ["pkg.config"], exclude = ["pkg.config.<module>"] }"#,
             vec![7, 10, 14],
         ),
-        (r#"{ modules = ["pkg.config"], names = ["Cfg"] }"#, vec![7]),
+        (
+            r#"{ modules = ["pkg.config"], names = ["Cfg"] }"#,
+            vec![7, 10],
+        ),
     ];
     for (i, (callers, expected)) in cases.iter().enumerate() {
         let p = Project::new(&format!("selectors_class_body_{i}"));
