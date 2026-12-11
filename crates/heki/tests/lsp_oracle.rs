@@ -313,6 +313,13 @@ const PORTABLE_OPS: &str = "import os\nimport sys\n\n\ndef choose():\n    return
 const PORTABLE: &str =
     "from pkg.portable_ops import choose\n\n\ndef build():\n    return choose()\n";
 const PORTABLE_BOOT: &str = "from pkg.portable_ops import choose\n\nMODE = choose()\n";
+// The modules with class bodies calling the helper: a class of a module the boundary names is in
+// it, a class of a module whose body alone it names is not.
+const PORTABLE_CLASSLESS: &str = "from pkg.portable_ops import choose\n\n\ndef build():\n    return \"posix\"\n";
+const PLATFORM: &str = "\n\nclass Platform:\n    NAME = choose()\n";
+const BOOT_CLASS: &str = "\n\nclass Boot:\n    MODE = choose()\n";
+const PORTABLE_BOOT_CLASS: &str =
+    "from pkg.portable_ops import choose\n\n\nclass Boot:\n    MODE = choose()\n";
 const PURE: &str = "from pkg.ledger import Ledger\nfrom pkg.model import Vault\nfrom pkg.pure_ops import grow, helper\n\n\ndef decide(v: Vault, l: Ledger):\n    return helper(v, l)\n\n\ndef tidy(l: Ledger):\n    grow(l)\n";
 const LAYER_OPS: &str = "from pkg.ledger import Ledger\n\n\ndef _bal(l: Ledger):\n    return 0\n";
 const LAYER_VIEW: &str = "from pkg.layer_ops import _bal\nfrom pkg.ledger import Ledger\n\n\ndef show(l: Ledger):\n    return _bal(l)\n";
@@ -7532,7 +7539,8 @@ fn steps_boundary_reads_and_callees() -> Vec<Step> {
 /// names, follows the helper's own accesses: a read of `sys.platform`, a call of `os.getenv`
 /// (whose call site the report's chain shows), the call moving down a line, an import of a module
 /// that is the project's only while its file exists, an `os.environ.update`, a call of
-/// `os.putenv`, a call of `time.time`, and none.
+/// `os.putenv`, a call of `time.time`, and none. A class body calling the helper is in the
+/// boundary where a scope names its module, not where a scope names the module body alone.
 fn steps_environment() -> Vec<Step> {
     let choose = |body: &str| PORTABLE_OPS.replace("    return \"posix\"\n", body);
     vec![
@@ -7610,6 +7618,33 @@ fn steps_environment() -> Vec<Step> {
         Step::new(
             "the helper stops using the environment",
             vec![save("pkg/portable_ops.py", PORTABLE_OPS)],
+        )
+        .absent(&[("pkg/portable.py", "EFF201"), ("pkg/portable_boot.py", "EFF201")]),
+        Step::new(
+            "the helper reads `sys.platform` again, called in class bodies only",
+            vec![
+                Action::Save("pkg/portable_ops.py", choose("    return sys.platform\n")),
+                Action::Save("pkg/portable.py", format!("{PORTABLE_CLASSLESS}{PLATFORM}")),
+                Action::Save("pkg/portable_boot.py", PORTABLE_BOOT_CLASS.to_owned()),
+            ],
+        )
+        .present(&[("pkg/portable.py", "EFF201")])
+        .absent(&[("pkg/portable_boot.py", "EFF201")]),
+        Step::new(
+            "the module body the boundary names calls the helper again",
+            vec![Action::Save(
+                "pkg/portable_boot.py",
+                format!("{PORTABLE_BOOT}{BOOT_CLASS}"),
+            )],
+        )
+        .present(&[("pkg/portable.py", "EFF201"), ("pkg/portable_boot.py", "EFF201")]),
+        Step::new(
+            "the classes go, and the helper stops using the environment",
+            vec![
+                save("pkg/portable_ops.py", PORTABLE_OPS),
+                save("pkg/portable.py", PORTABLE),
+                save("pkg/portable_boot.py", PORTABLE_BOOT),
+            ],
         )
         .absent(&[("pkg/portable.py", "EFF201"), ("pkg/portable_boot.py", "EFF201")]),
     ]

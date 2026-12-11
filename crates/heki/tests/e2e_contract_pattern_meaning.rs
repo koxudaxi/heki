@@ -918,3 +918,44 @@ fn a_boundary_exclude_naming_nothing_is_warned() {
         "warning: `exclude` entry `shop.nothing` of effect-boundaries `no-env` (from heki.toml:8; contract at heki.toml:4) names no module, class, or function in the analyzed files"
     );
 }
+
+/// A module whose class bodies read the environment: `Legacy`'s, its nested `Inner`'s, and a
+/// class made per call in `make`.
+const LEGACY: &str = "import os\n\n\nclass Legacy:\n    MODE = os.environ.get(\"MODE\")\n\n    class Inner:\n        LEVEL = os.getenv(\"LEVEL\")\n\n    def run(self):\n        return os.getenv(\"RUN\")\n\n\nTOP = os.getenv(\"TOP\")\n\n\ndef make():\n    class Local:\n        SEEN = os.getenv(\"SEEN\")\n\n    return Local\n";
+
+/// In `scopes` and `exclude` a class names its class body with its methods. The code of a
+/// `class` statement the module body runs is the class's (a nested class's its own), reported
+/// as the class's, and the module body keeps the rest. A class made per call stays the code of
+/// the function making it.
+#[test]
+fn a_class_in_scopes_and_exclude_names_its_class_body() {
+    let p = settings_shop("pattern_meaning_boundary_class_body");
+    p.write("shop/core/legacy.py", LEGACY);
+    let legacy = |line, qualname| env("shop/core/legacy.py", line, qualname);
+    let class = [
+        legacy(5, "Legacy"),
+        legacy(8, "Legacy.Inner"),
+        legacy(11, "Legacy.run"),
+    ];
+    assert_eq!(run(&p, &boundary("\"shop.core.legacy.Legacy\"")).1, class);
+    let mut module = class.to_vec();
+    module.extend([legacy(14, "<module>"), legacy(19, "make")]);
+    assert_eq!(run(&p, &boundary("\"shop.core.legacy\"")).1, module);
+    // `exclude` takes the class out with its body, and a nested class with its own.
+    let without = |exclude: &str| {
+        let exclude = format!("exclude = [\"shop.core.legacy.{exclude}\"]\n");
+        run(&p, &boundary_with("\"shop.core.legacy\"", &exclude)).1
+    };
+    assert_eq!(
+        without("Legacy"),
+        [legacy(14, "<module>"), legacy(19, "make")]
+    );
+    let mut outside_inner = module.clone();
+    outside_inner.remove(1);
+    assert_eq!(without("Legacy.Inner"), outside_inner);
+    // The module body is its code outside the classes.
+    assert_eq!(
+        run(&p, &boundary("\"shop.core.legacy.<module>\"")).1,
+        [legacy(14, "<module>")]
+    );
+}

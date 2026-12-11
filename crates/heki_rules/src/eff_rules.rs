@@ -27,9 +27,10 @@ use heki_effect::resolver::{NoItems, PassedArgument};
 use heki_effect::with_paths;
 use heki_effect::{
     Access, AccessKind, BLOCKING_EFFECTS, BoundCallee, BoundaryReport, CallHop, CallSite,
-    CallTarget, Construction, Delivery, EffectSummary, EntryKey, ExternalAccess, Facts, FuncKey,
-    HopGap, MustGap, PerItem, ReadKind, Runner, SiteEffect, SiteMust, TypeCtx, TypedFieldWriteSite,
-    Unresolved, UnresolvedWriteSite, anchors_call_site, boundary_reports_in, initializes_own_self,
+    CallTarget, ClassOwner, Construction, Delivery, EffectSummary, EntryKey, ExternalAccess, Facts,
+    FileSummary, FuncKey, HopGap, MustGap, PerItem, ReadKind, Runner, SiteEffect, SiteMust,
+    TypeCtx, TypedFieldWriteSite, Unresolved, UnresolvedWriteSite, anchors_call_site,
+    boundary_reports_in, initializes_own_self,
 };
 use heki_env::{
     AttributeEntry, EffectBoundaryRule, FunctionEntry, HekiConfig, PassedTo, ScopeEntry,
@@ -43,7 +44,7 @@ use heki_kb::{
     Nondeterminism, WaitKind,
 };
 use rustc_hash::{FxHashMap, FxHashSet};
-use std::cell::RefCell;
+use std::cell::{LazyCell, RefCell};
 use std::collections::{BTreeMap, BTreeSet};
 use std::ops::ControlFlow;
 use std::path::Path;
@@ -1794,7 +1795,7 @@ impl Boundary {
             return found;
         }
         let found = Self::bare_search(cx, bare, |bare| {
-            Reach::search_from(cx, sites, bare, (node.clone(), span), None)
+            Reach::search_from(cx, sites, bare, (node.clone(), span), RootCode::default())
         });
         self.bare_finds.borrow_mut().insert(node, found);
         found
@@ -1814,24 +1815,22 @@ impl Boundary {
         run(bare).bare_found(cx, bare)
     }
 
-    /// Judge the scope function `key` (or the lambdas of it at `root_spans`) that an
-    /// `exempt-decorators` entry exempts: when the bare contract finds anything searching it,
+    /// Judge the scope `key` that an `exempt-decorators` entry exempts, searched from `start`
+    /// over its code `root` ([`RootCode`]): when the bare contract finds anything searching it,
     /// the entries exempting it are used.
     fn judge_exempt(
         &self,
         cx: &CheckContext<'_>,
         sites: (&SitesByCaller<'_>, &SitesByCaller<'_>),
-        root: (&FuncKey, Span),
-        root_spans: Option<Vec<Span>>,
+        key: &FuncKey,
+        (start, root): ((&FuncKey, Span), RootCode),
     ) {
         let Some(bare) = self.bare.as_deref() else {
             return;
         };
-        let found = Self::bare_search(cx, bare, |bare| {
-            Reach::search(cx, sites, bare, root, root_spans)
-        });
+        let found = Self::bare_search(cx, bare, |bare| Reach::search(cx, sites, bare, start, root));
         if found.for_scope_function() {
-            let exempting = self.allowances.exempt.exempting(root.0).into_iter();
+            let exempting = self.allowances.exempt.exempting(key).into_iter();
             exempting.for_each(|position| self.marks.decorators.set(position));
         }
     }
@@ -2329,7 +2328,7 @@ fn parsed_boundaries<'a>(cx: &CheckContext<'a>) -> &'a ParsedBoundaries {
 }
 
 /// Whether the check runs `EFF201`, which takes the parsed `effect-boundaries` contracts.
-fn judges_effect_boundaries(config: &HekiConfig, selection: &RuleSelection) -> bool {
+pub(crate) fn judges_effect_boundaries(config: &HekiConfig, selection: &RuleSelection) -> bool {
     selection.is_enabled("EFF201") && !config.effect_boundaries.is_empty()
 }
 
@@ -2446,10 +2445,11 @@ pub(crate) fn eff201(
                 Later::Exempt {
                     place,
                     key,
+                    start,
                     span,
-                    spans,
+                    root,
                 } => {
-                    boundaries[place].judge_exempt(cx, sites_pair, (&key, span), spans);
+                    boundaries[place].judge_exempt(cx, sites_pair, &key, ((&start, span), root));
                 }
                 Later::Refused { place, refused } => {
                     boundaries[place].judge_refused(cx, sites_pair, &refused);
@@ -2471,11 +2471,13 @@ struct UnitSearches {
 /// A judgment of a bare contract ([`Boundary::judge_exempt`], [`Boundary::judge_refused`]) of the
 /// boundary at `place`.
 enum Later {
+    /// The scope `key`, searched from `start` over its code `root`.
     Exempt {
         place: usize,
         key: FuncKey,
+        start: FuncKey,
         span: Span,
-        spans: Option<Vec<Span>>,
+        root: RootCode,
     },
     Refused {
         place: usize,
@@ -2494,30 +2496,47 @@ fn search_unit<'c>(
     let _judging = crate::allowance_uses::Judging::file(&unit.input.path);
     let mut judged = UnitSearches::default();
     let mut done: FxHashSet<(FuncKey, usize)> = FxHashSet::default();
+    let file = cx.index.files.get(&unit.input.path);
     for f in &unit.input.ir.functions {
-        if f.is_class_body {
-            continue;
-        }
         let key = CheckContext::key(unit, f);
+        // The code of a class statement the module body runs is the class's, a scope searched
+        // from the module body ([`RootCode`]).
+        let start = if f.is_class_body {
+            FuncKey {
+                module: key.module.clone(),
+                qualname: "<module>".to_owned(),
+            }
+        } else {
+            key.clone()
+        };
         // A function two files define (a `.pyi` stub beside its `.py`) is searched in the file
         // the index links it to, whose code its reach is: the other file has none of it.
-        if (cx.index.file_of(&key)).is_some_and(|path| path != unit.input.path) {
+        if (cx.index.file_of(&start)).is_some_and(|path| path != unit.input.path) {
             continue;
         }
+        let root = LazyCell::new(|| match file {
+            Some(file) if f.is_class_body || f.is_module_body => RootCode::of_owner(file, &key),
+            _ => (!f.is_class_body).then(RootCode::default),
+        });
         for (bi, b) in boundaries.iter().enumerate() {
             if !b.in_scope(&key) {
                 continue;
             }
+            // A class made per call is the code of the function making it.
+            let Some(root) = root.as_ref() else {
+                break;
+            };
             if b.allowances.exempt.exempts(&key) {
-                let (key, span, spans) = (key.clone(), f.span, None);
                 judged.later.push(Later::Exempt {
                     place: bi,
-                    key,
-                    span,
-                    spans,
+                    key: key.clone(),
+                    start: start.clone(),
+                    span: f.span,
+                    root: root.clone(),
                 });
             } else if done.insert((key.clone(), bi)) {
-                let reach = Reach::search(cx, (sites, references), b, (&key, f.span), None);
+                let reach =
+                    Reach::search(cx, (sites, references), b, (&start, f.span), root.clone());
                 reach.report(cx, b, unit, f, &key, &mut judged.reports);
                 judged.later.push(Later::Refused {
                     place: bi,
@@ -2550,12 +2569,12 @@ fn search_unit<'c>(
                 continue;
             }
             if b.allowances.exempt.exempts(&key) {
-                let (key, span, spans) = (key.clone(), f.span, Some(vec![lambda.span]));
                 judged.later.push(Later::Exempt {
                     place: bi,
-                    key,
-                    span,
-                    spans,
+                    key: key.clone(),
+                    start: key.clone(),
+                    span: f.span,
+                    root: RootCode::lambdas(vec![lambda.span]),
                 });
             } else {
                 (selected.entry(key).or_insert_with(|| (f, Vec::new())).1).push(lambda.span);
@@ -2580,8 +2599,8 @@ fn search_unit<'c>(
             }
         }
         for (key, (f, spans)) in selected {
-            let root = (&key, f.span);
-            let reach = Reach::search(cx, (sites, references), b, root, Some(spans));
+            let start = (&key, f.span);
+            let reach = Reach::search(cx, (sites, references), b, start, RootCode::lambdas(spans));
             reach.report(cx, b, unit, f, &key, &mut judged.reports);
             judged.later.push(Later::Refused {
                 place: bi,
@@ -3105,14 +3124,70 @@ struct Reach<'a> {
     cut: bool,
     /// The scope function's definition.
     start_span: Span,
-    /// The lambdas the search starts from, when they share their key with lambdas no scope
-    /// selects ([`Self::outside_root`]).
-    root_spans: Option<Vec<Span>>,
+    /// The code of the start the search counts ([`Self::outside_root`]).
+    root: RootCode,
 }
 
 /// Whether one of `spans` holds `span`.
 fn within(spans: &[Span], span: Span) -> bool {
     (spans.iter()).any(|s| s.start <= span.start && span.end <= s.end)
+}
+
+/// The code of the function a search starts from that the search counts ([`Reach::outside_root`]):
+/// all of it, the lambdas it starts from, when they share their key with lambdas no scope
+/// selects, or the code of a class statement the module body runs or of the module body
+/// itself. The code of such a class statement is the class's
+/// ([`heki_effect::ProjectIndex::owner_at`]), searched from the module body as a scope of its
+/// own.
+#[derive(Clone, Default)]
+struct RootCode {
+    /// The spans holding the code (`None`: the whole function).
+    within: Option<Vec<Span>>,
+    /// The spans in it holding the code of the classes whose statements the module body runs.
+    holes: Vec<Span>,
+}
+
+impl RootCode {
+    /// The lambdas of a key at `spans`.
+    fn lambdas(spans: Vec<Span>) -> Self {
+        Self {
+            within: Some(spans),
+            holes: Vec::new(),
+        }
+    }
+
+    /// The code of `owner`, the module body or a class whose statement the module body runs
+    /// ([`heki_effect::FileSummary::class_owners`]), in the module body of `file`: `None` for a
+    /// class the module body does not run, whose code is the function's running it.
+    fn of_owner(file: &FileSummary, owner: &FuncKey) -> Option<Self> {
+        let classes = file.class_owners();
+        if owner.qualname == "<module>" {
+            return Some(Self {
+                within: None,
+                holes: classes.iter().map(|c| c.span).collect(),
+            });
+        }
+        let spans: Vec<Span> = (classes.iter())
+            .filter(|c| c.class == *owner)
+            .map(|c| c.span)
+            .collect();
+        let inner = |c: &&ClassOwner| c.class != *owner && within(&spans, c.span);
+        let holes = classes.iter().filter(inner).map(|c| c.span).collect();
+        (!spans.is_empty()).then_some(Self {
+            within: Some(spans),
+            holes,
+        })
+    }
+
+    fn is_whole(&self) -> bool {
+        self.within.is_none() && self.holes.is_empty()
+    }
+
+    /// Whether the code holds the fact at `span`.
+    fn holds(&self, span: Span) -> bool {
+        (self.within.as_deref()).is_none_or(|spans| within(spans, span))
+            && !within(&self.holes, span)
+    }
 }
 
 /// What an effect boundary cannot judge in its reach.
@@ -3142,14 +3217,14 @@ impl<'a> Reach<'a> {
         sites: (&SitesByCaller<'a>, &SitesByCaller<'_>),
         b: &Boundary,
         (start, start_span): (&FuncKey, Span),
-        root_spans: Option<Vec<Span>>,
+        root: RootCode,
     ) -> Self {
         let start_facts = cx
             .index
             .summary(start)
             .map_or(Facts::Body, EffectSummary::body_facts);
         let start = (start.clone(), start_facts, Place::Caller);
-        Self::search_from(cx, sites, b, (start, start_span), root_spans)
+        Self::search_from(cx, sites, b, (start, start_span), root)
     }
 
     /// Search from the node `start` on, as [`Self::search`] does from a scope function.
@@ -3158,7 +3233,7 @@ impl<'a> Reach<'a> {
         sites: (&SitesByCaller<'a>, &SitesByCaller<'_>),
         b: &Boundary,
         ((start, start_facts, start_place), start_span): ((FuncKey, Facts, Place), Span),
-        root_spans: Option<Vec<Span>>,
+        root: RootCode,
     ) -> Self {
         let (sites, references) = sites;
         let mut reach = Self {
@@ -3181,10 +3256,10 @@ impl<'a> Reach<'a> {
             refused_at: Vec::new(),
             cut: false,
             start_span,
-            root_spans,
+            root,
         };
         let mut index_of = NodeIndex::default();
-        if reach.root_spans.is_none() {
+        if reach.root.is_whole() {
             index_of.plain.insert((start, start_facts, start_place), 0);
         }
         // By node: whether it runs its function's body.
@@ -3334,16 +3409,12 @@ impl<'a> Reach<'a> {
         reach
     }
 
-    /// Whether a fact of node `i` at `span` belongs to none of the lambdas the search starts
-    /// from: every lambda of a function shares one key, and so one summary, with the others. A
-    /// call reaching that key is a node of its own, which runs every lambda of the key, as a
-    /// call from any other function does.
+    /// Whether a fact of node `i` at `span` is outside the code the search starts from
+    /// ([`RootCode`]): every lambda of a function shares one key, and so one summary, with the
+    /// others, and the module body one with the class statements it runs. A call reaching that
+    /// key is a node of its own, which runs all of it, as a call from any other function does.
     fn outside_root(&self, i: usize, span: Span) -> bool {
-        i == 0
-            && self
-                .root_spans
-                .as_ref()
-                .is_some_and(|spans| !within(spans, span))
+        i == 0 && !self.root.holds(span)
     }
 
     /// The parameters of node `i`'s function that hold an initializer's own `self`
@@ -4586,7 +4657,7 @@ impl<'a> Reach<'a> {
                     .filter(|&span| !self.outside_root(i, span))
                     .collect();
                 // The lambdas sharing the start's key, and so its summary, change their own.
-                if changes.is_empty() && i == 0 && self.root_spans.is_some() {
+                if changes.is_empty() && i == 0 && !self.root.is_whole() {
                     continue;
                 }
                 let (full, below) = holds_of(found, i, k);

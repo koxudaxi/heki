@@ -2031,8 +2031,11 @@ impl IndexFacts {
         // accesses and at calls.
         opt_in.guarded |= crate::mut_rules::guards_writes(config, selection)
             || crate::mut_rules::guards_reads(config, selection);
-        // The contracts naming owners judge the code of a class statement in its class.
-        opt_in.class_owners |= crate::declares_ownership(config) || !config.call_owners.is_empty();
+        // The contracts naming owners and the effect boundaries judge the code of a class
+        // statement in its class.
+        opt_in.class_owners |= crate::declares_ownership(config)
+            || !config.call_owners.is_empty()
+            || crate::eff_rules::judges_effect_boundaries(config, selection);
 
         // The census of `heki recommend` reads the writes private helpers hand their callers.
         let typed_writes = match facts {

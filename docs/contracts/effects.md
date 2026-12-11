@@ -35,7 +35,7 @@ forbid = ["reads-environment", "import-probes"]
 | Key | Default | Meaning |
 | --- | ------- | ------- |
 | `name` | `""` | The boundary's name in reports. |
-| `scopes` | `[]` | Modules, classes, or functions whose functions must stay inside the boundary. Nested functions are included, and so is the body of a module a pattern names (`pkg.gen`, `pkg.*`, below). A [function table](advanced.md#function-tables) selects code by its keys and leaves out what its `exclude` names (`{ modules = ["shop.*"], exclude = ["shop.settings"] }`, [Leaving part of a scope out](#leaving-part-of-a-scope-out)). A passed-to table names the functions and lambdas the calls of a callable pass to one of its parameters (`{ passed-to = "pkg.passes.PassSpec", parameter = "when" }`, [Functions and lambdas a call passes](#functions-and-lambdas-a-call-passes)). |
+| `scopes` | `[]` | Modules, classes, or functions whose functions must stay inside the boundary. Nested functions are included, and so are the body of a class a pattern names and the body of a module a pattern names (`pkg.gen`, `pkg.*`, below). A [function table](advanced.md#function-tables) selects code by its keys and leaves out what its `exclude` names (`{ modules = ["shop.*"], exclude = ["shop.settings"] }`, [Leaving part of a scope out](#leaving-part-of-a-scope-out)). A passed-to table names the functions and lambdas the calls of a callable pass to one of its parameters (`{ passed-to = "pkg.passes.PassSpec", parameter = "when" }`, [Functions and lambdas a call passes](#functions-and-lambdas-a-call-passes)). |
 | `exclude` | `[]` | Patterns or [function tables](advanced.md#function-tables) whose code every entry of `scopes` leaves out, with the code nested in it, as the `exclude` of a table does (`exclude = ["shop.settings"]`, [Leaving part of a scope out](#leaving-part-of-a-scope-out)). |
 | `forbid` | `[]` | What the scope functions must not reach (tokens below). |
 | `lambda-parameters` | `[]` | The classes of the parameters of the lambdas the passed-to tables of `scopes` select, by position: a class or protocol as their module names it or by its full dotted name, or a pattern of the classes of a module (`pkg.state.*`). `_` or `""` leaves a position as it is. The types belong to the lambdas, not to the boundary: every contract kind reads them ([below](#types-of-the-lambdas-parameters)). A defaults table gives it only to the boundaries with a passed-to table in `scopes`. |
@@ -202,13 +202,15 @@ allow-calls = ["app.proc.run_child"]
 
 - Each scope function is checked through any number of calls.
 - A module body, what runs when the module is imported, is checked where a scope names the
-  module: `pkg.gen` (the functions and the body of `pkg.gen`, not its submodules), `pkg.*` (of
-  `pkg` and every module under it), or the body alone, `pkg.gen.<module>`. The body is checked as a scope function is (its
-  module-level reads, calls, import probes, and writes), and the bodies of its classes, which
-  run with it, count for what they take from outside the project (environment reads and
-  writes, import probes, and the external `forbid-calls` and `forbid-reads`) and for their reads
-  of the project's globals that `forbid-reads` names, not for their other effects.
+  module: `pkg.gen` (the functions, the classes, and the body of `pkg.gen`, not its submodules),
+  `pkg.*` (of `pkg` and every module under it), or the body alone, `pkg.gen.<module>`. The body
+  is checked as a scope function is (its module-level reads, calls, import probes, and writes).
   Reports name it `<module>`.
+- The code of a `class` statement the module body runs (its bases, keywords, and body, not its
+  decorators) is the class's, not the module body's. It is checked as a scope function is
+  where a scope names the class or its module, and reports name the class (`Legacy`, or
+  `Legacy.Inner` for a class nested in it). An `exclude` entry naming the class takes it out
+  with its methods. A class a function makes is the code of that function.
 - A violation inside another scope function is reported there only, once.
 - One report per scope function and forbidden kind (or target) stands for every distinct site of
   it that the function reaches.
