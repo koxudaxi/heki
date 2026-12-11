@@ -13187,8 +13187,86 @@ fn steps_guarded_effects() -> Vec<Step> {
             ],
         )
         .present(&[("pkg/guard_global_use.py", "EFF102")]),
+        Step::new(
+            "a forced call resets the kept session through a helper of another file",
+            vec![
+                Action::Create("pkg/reset_clear.py", RESET_CLEAR.to_owned()),
+                Action::Create("pkg/reset_pool.py", RESET_POOL.to_owned()),
+                Action::Create("pkg/reset_use.py", RESET_USE.to_owned()),
+            ],
+        )
+        .present(&[("pkg/reset_use.py", "EFF102")]),
+        Step::new(
+            "the helper stops resetting it",
+            vec![save(
+                "pkg/reset_clear.py",
+                &RESET_CLEAR.replace("pool._inner = None", "print(pool)"),
+            )],
+        )
+        .absent(&[("pkg/reset_use.py", "EFF102")]),
+        Step::new(
+            "the helper resets it again",
+            vec![save("pkg/reset_clear.py", RESET_CLEAR)],
+        )
+        .present(&[("pkg/reset_use.py", "EFF102")]),
+        Step::new(
+            "a helper of another file resets its own global of the kept global's name",
+            vec![
+                Action::Create("pkg/glob_kept.py", GLOB_KEPT.to_owned()),
+                Action::Create("pkg/glob_reset.py", GLOB_RESET.to_owned()),
+                Action::Create("pkg/glob_use.py", GLOB_USE.to_owned()),
+            ],
+        )
+        .absent(&[("pkg/glob_use.py", "EFF102")]),
+        Step::new(
+            "the helper resets the kept module's global",
+            vec![save(
+                "pkg/glob_reset.py",
+                &GLOB_RESET.replace("    global _session\n    _session", "    glob_kept._session"),
+            )],
+        )
+        .present(&[("pkg/glob_use.py", "EFF102")]),
+        Step::new(
+            "the helper resets its own global again",
+            vec![save("pkg/glob_reset.py", GLOB_RESET)],
+        )
+        .absent(&[("pkg/glob_use.py", "EFF102")]),
+        Step::new(
+            "the helper resets the kept module's global another file re-exports",
+            vec![
+                Action::Create("pkg/glob_other.py", "_session = None\n".to_owned()),
+                Action::Create("pkg/glob_bridge.py", GLOB_BRIDGE.to_owned()),
+                save("pkg/glob_reset.py", GLOB_RESET_BRIDGED),
+            ],
+        )
+        .present(&[("pkg/glob_use.py", "EFF102")]),
+        Step::new(
+            "the re-export names another module",
+            vec![save(
+                "pkg/glob_bridge.py",
+                &GLOB_BRIDGE.replace("glob_kept", "glob_other"),
+            )],
+        )
+        .absent(&[("pkg/glob_use.py", "EFF102")]),
+        Step::new(
+            "the re-export names the kept module again",
+            vec![save("pkg/glob_bridge.py", GLOB_BRIDGE)],
+        )
+        .present(&[("pkg/glob_use.py", "EFF102")]),
     ]
 }
+
+const GLOB_BRIDGE: &str = "from pkg import glob_kept as target\n";
+const GLOB_RESET_BRIDGED: &str =
+    "from pkg.glob_bridge import target\n\n\ndef reset():\n    target._session = None\n";
+
+const GLOB_KEPT: &str = "import requests\n\n_session = None\n\n\ndef get():\n    global _session\n    if _session is None:\n        _session = requests.Session()\n    return _session\n";
+const GLOB_RESET: &str = "from pkg import glob_kept\n\n_session = None\n\n\ndef reset():\n    global _session\n    _session = None\n";
+const GLOB_USE: &str = "from pkg import glob_kept\nfrom pkg.glob_reset import reset\n\n\ndef wrapped():\n    return glob_kept.get()\n\n\ndef outer(force=False):\n    if force:\n        reset()\n    return wrapped()\n\n\ndef run(urls):\n    for u in urls:\n        outer(True)\n";
+
+const RESET_CLEAR: &str = "def clear(pool):\n    pool._inner = None\n";
+const RESET_POOL: &str = "import requests\n\nfrom pkg.reset_clear import clear\n\n\nclass Pool:\n    def __init__(self):\n        self._inner = None\n        self._outer = None\n\n    def inner(self):\n        if self._inner is None:\n            self._inner = requests.Session()\n        return self._inner\n\n    def outer(self, force=False):\n        if self._outer is None or force:\n            if force:\n                clear(self)\n            self._outer = self.inner()\n        return self._outer\n";
+const RESET_USE: &str = "from pkg.reset_pool import Pool\n\n\ndef run(urls, pool: Pool):\n    for u in urls:\n        pool.outer(True)\n";
 
 /// Contracts: the reports of private helpers move between them and their callers.
 fn steps_contracts() -> Vec<Step> {

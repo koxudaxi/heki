@@ -50,9 +50,9 @@ use crate::capacity::{ParamCapacities, bound_capacity};
 use crate::handlers::Clause;
 use crate::resolver::{ProjectDecls, Val, aliases_of};
 use crate::{
-    ArgBinding, ArgOrigin, ArgView, BoundCallee, CallSite, CallTests, ConstArg, ConstClass,
-    DroppedSlot, EffectGuards, EffectSummary, ExitTests, GuardSubject, GuardTest, InputGuard,
-    KeptDrop, KeptSlot, MayGiven, SiteRole, Slot, ValueTest,
+    ArgBinding, ArgOrigin, ArgView, BoundCallee, CallDrop, CallSite, CallTests, ConstArg,
+    ConstClass, DroppedSlot, EffectGuards, EffectSummary, ExitTests, GuardSubject, GuardTest,
+    InputGuard, KeptDrop, KeptSlot, MayGiven, SiteRole, Slot, ValueTest,
 };
 use heki_ir::walk::{Answer, Budget, Closure, Def, FnShape, Join, Or, Use, Visit, reach};
 use heki_ir::{
@@ -845,19 +845,21 @@ pub(crate) struct Through {
 /// a call binds is bounded when `capacities` shows what it gives the parameter bounded. At the
 /// site of a callable a project helper runs (`CallSite::handed_by`), `handed` is the helper as
 /// the call binds it and the guards of its own calls of the parameter: the effect runs only
-/// where the helper's call does, so those are mapped across the call first.
+/// where the helper's call does, so those are mapped across the call first. `drops` are the
+/// caller's ([`EffectSummary::drops`]): those its other calls make drop what the callee keeps.
 pub(crate) fn through_call(
     site: &CallSite,
     bc: &BoundCallee,
     callee: Option<&EffectGuards>,
     handed: Option<(&BoundCallee, &EffectGuards)>,
     capacities: &ParamCapacities,
+    drops: &[CallDrop],
 ) -> Option<Through> {
     let Through {
         mut guards,
         mut once_loops,
     } = match handed {
-        Some((helper, calls)) => through_call(site, helper, Some(calls), None, capacities)?,
+        Some((helper, calls)) => through_call(site, helper, Some(calls), None, capacities, drops)?,
         None => Through {
             guards: EffectGuards {
                 inputs: site.guards.iter().cloned().collect(),
@@ -950,7 +952,7 @@ pub(crate) fn through_call(
         // A drop anywhere in the caller of what the callee keeps makes each call of the caller
         // run the effect again: only the loops that do not drop it run it once. So does a loop
         // that goes round after the call raised, which stored nothing.
-        let dropped = dropped_loops(site, bc, &callee.kept);
+        let dropped = dropped_loops(site, bc, &callee.kept, drops);
         // A callee no flag forces runs it once also under a caller's guard a flag may force
         // (`if _outer is None or force: _outer = inner()`, `inner` caching on its own).
         let supersedes = guards.once_per.is_none() || forced.never() && !guards.forced.never();
@@ -1000,20 +1002,86 @@ fn kept_by_caller(slot: &KeptSlot, bc: &BoundCallee) -> Vec<KeptSlot> {
         .collect()
 }
 
+/// The most drops a function's summary keeps ([`EffectSummary::drops`]): its own first, then
+/// those of its calls in their order. A drop past them is not seen, and a call it would drop
+/// keeps its callee's guard.
+pub(crate) const DROPS_LIMIT: usize = 32;
+
+/// Add `d` to the drops of a function ([`EffectSummary::drops`]): one entry per slot, kind and
+/// parameters, made only through one call while no other way makes it.
+pub(crate) fn add_drop(drops: &mut Vec<CallDrop>, d: CallDrop) {
+    let same = |k: &&mut CallDrop| k.slot == d.slot && k.resets == d.resets && k.params == d.params;
+    let full = drops.len() >= DROPS_LIMIT;
+    match drops.iter_mut().find(same) {
+        Some(k) => k.only_via = k.only_via.filter(|via| d.only_via == Some(*via)),
+        None if full => {}
+        None => drops.push(d),
+    }
+}
+
+/// The drop `d` of a callee in the terms of the caller calling it at `site` bound by `bc`: an
+/// attribute's by the caller's parameters the arguments come from, of any object when one
+/// comes from elsewhere. `None` when every object is one the caller constructs, as the one a
+/// construction binds to the first parameter of its `__init__`.
+pub(crate) fn drop_in_caller(d: &CallDrop, site: &CallSite, bc: &BoundCallee) -> Option<CallDrop> {
+    let mut params = 0;
+    for p in (0..64usize).filter(|p| d.params & (1u64 << p) != 0) {
+        if p == 0 && site.constructs.is_some() {
+            continue;
+        }
+        match (bc.params.get(p)).and_then(|o| o.binding.as_ref()) {
+            Some(b) if b.derived_fresh && b.derived_params == 0 => {}
+            Some(b) if b.derived_params != 0 => params |= b.derived_params,
+            _ => return Some(d.in_call(0, site)),
+        }
+    }
+    (d.params == 0 || params != 0).then(|| d.in_call(params, site))
+}
+
+impl CallDrop {
+    /// This drop made through the call at `site`, of the objects of `params`.
+    fn in_call(&self, params: u64, site: &CallSite) -> Self {
+        Self {
+            slot: self.slot.clone(),
+            resets: self.resets,
+            params,
+            only_via: Some(site.span),
+        }
+    }
+}
+
 /// The loops around `site` whose body drops one of the slots in `kept`, `None` when the caller
-/// drops none of them. A callee that keeps nothing heki can name loses it to any drop.
-fn dropped_loops(site: &CallSite, bc: &BoundCallee, kept: &[KeptSlot]) -> Option<u64> {
+/// drops none of them. A callee that keeps nothing heki can name loses it to any drop of the
+/// caller's own. A drop the caller makes through its other calls (`drops`) of a slot the callee
+/// keeps is one anywhere in it: no loop around `site` runs the callee once.
+fn dropped_loops(
+    site: &CallSite,
+    bc: &BoundCallee,
+    kept: &[KeptSlot],
+    drops: &[CallDrop],
+) -> Option<u64> {
     let holds = |p: u8, i: usize| {
         (bc.params.get(usize::from(p)))
             .and_then(|o| o.binding.as_ref())
             .is_none_or(|b| b.holds_dropped & (1u64 << i.min(63)) != 0)
     };
-    let drops = |slot: &KeptSlot, i: usize, d: &KeptDrop| {
+    let drops_kept = |slot: &KeptSlot, i: usize, d: &KeptDrop| {
         may_drop(slot, &d.slot, d.resets, |p| p.is_none_or(|p| holds(p, i)))
     };
+    // An argument the caller constructs is not the object a drop of its parameters' drops.
+    let other = |p: Option<u8>, d: &CallDrop| {
+        (p.and_then(|p| bc.params.get(usize::from(p))))
+            .and_then(|o| o.binding.as_ref())
+            .is_none_or(|b| !(b.derived_fresh && b.derived_params == 0 && d.params != 0))
+    };
+    let by_calls = (drops.iter())
+        .filter(|d| d.only_via != Some(site.span))
+        .any(|d| (kept.iter()).any(|k| may_drop(k, &d.slot, d.resets, |p| other(p, d))));
     (site.kept_drops.iter().enumerate())
-        .filter(|(i, d)| kept.is_empty() || kept.iter().any(|k| drops(k, *i, d)))
-        .fold(None, |m, (_, d)| Some(m.unwrap_or(0) | d.loops))
+        .filter(|(i, d)| kept.is_empty() || kept.iter().any(|k| drops_kept(k, *i, d)))
+        .fold(by_calls.then_some(0), |m, (_, d)| {
+            Some(m.unwrap_or(0) | d.loops)
+        })
 }
 
 /// Give `site`, made from the call making an object (an awaited coroutine, an iterated
@@ -1828,6 +1896,8 @@ pub(crate) const CHANGING_METHODS: &[&str] = &[
 /// The inputs the guard analysis of one function reads (owned by the summary extractor).
 pub(crate) struct GuardInputs<'f, 'a> {
     pub f: &'a IrFunction,
+    /// The module of the function, whose globals it stores.
+    pub module: &'f str,
     pub shape: &'f FnShape<'a>,
     pub defs: &'f FxHashMap<VarId, &'a Inst>,
     pub uses: &'f FxHashMap<VarId, Vec<&'a InstKind>>,
@@ -2071,7 +2141,7 @@ impl LocalGuards {
         };
         let mut out: Vec<KeptSlot> = (self.regions(cx).iter())
             .filter(|r| r.blocks[bb.0 as usize] && r.root.is_some())
-            .filter_map(|r| region_slot(&r.initialized))
+            .filter_map(|r| region_slot(&r.initialized, cx))
             .flat_map(|(slot, obj)| match (slot, obj) {
                 (
                     KeptSlot::Attr {
@@ -2172,7 +2242,7 @@ impl LocalGuards {
     /// Whether a drop of `dropped` ([`Self::kept_drops_of`]) may drop what the lazy
     /// initialization `kept` keeps: for an attribute, when the drop's object may be the kept one.
     fn drops_kept(&self, cx: &GuardInputs<'_, '_>, kept: &Initialized, d: &SlotDrop) -> bool {
-        region_slot(kept).is_some_and(|(slot, obj)| {
+        region_slot(kept, cx).is_some_and(|(slot, obj)| {
             may_drop(&slot, &d.slot, d.resets, |_| {
                 obj.zip(d.holder)
                     .is_none_or(|(o, h)| self.may_be_same(cx, h, o))
@@ -2194,6 +2264,7 @@ impl LocalGuards {
             kind,
             InstKind::AttrStore { .. } | InstKind::StoreGlobal { .. }
         );
+        let clears = matches!(kind, InstKind::MethodCall { method, .. } if method == "clear");
         (drops_of(cx, kind).into_iter())
             .filter_map(|(slot, resets, of)| {
                 let holder = match slot {
@@ -2202,6 +2273,7 @@ impl LocalGuards {
                     _ => None,
                 };
                 Some(SlotDrop {
+                    to_callers: (resets || clears) && slot != DroppedSlot::Container,
                     slot,
                     resets,
                     rebinds: stores && !resets,
@@ -2271,6 +2343,48 @@ impl LocalGuards {
                 })
                 .collect()
         })
+    }
+
+    /// [`EffectSummary::drops`] of the function's own instructions: the drops its callers see,
+    /// an attribute's by the parameters whose objects may hold it. An object the function
+    /// constructs is no caller's. A reset inside the function's own lazy initialization of the
+    /// same attribute or global, which no flag forces (`_conn = None` in the handler of the
+    /// `try` under `if _conn is None:`), runs only while the slot holds nothing: it undoes what
+    /// that call set and drops nothing an earlier call kept.
+    pub(crate) fn own_drops(&self, cx: &GuardInputs<'_, '_>) -> Vec<CallDrop> {
+        let undoes_own_init = |b: BlockId, d: &SlotDrop| {
+            let inside = |r: &&LazyRegion| r.forced.never() && r.blocks[b.0 as usize];
+            let keeps_dropped = |r: &LazyRegion| {
+                if let Initialized::Attr(obj, a) = &r.initialized {
+                    let root = cx.shape.copy_root(*obj);
+                    let held = d.holder.is_some_and(|h| cx.shape.copy_root(h) == root);
+                    return held && d.slot == DroppedSlot::Attr(a.clone());
+                }
+                let global = |name: &String| DroppedSlot::Global(format!("{}.{name}", cx.module));
+                matches!(&r.initialized, Initialized::Global(name) if d.slot == global(name))
+            };
+            d.resets && (self.regions(cx).iter().filter(inside)).any(keeps_dropped)
+        };
+        let mut out = Vec::new();
+        let callers_see = |(b, d): &&(BlockId, SlotDrop)| d.to_callers && !undoes_own_init(*b, d);
+        for (_, d) in self.function_drops(cx).iter().filter(callers_see) {
+            let params = match d
+                .holder
+                .map(|h| self.derived(cx, h).open_means(Derived::ANY))
+            {
+                Some(o) if o.fresh && o.params == 0 => continue,
+                Some(o) => o.params,
+                None => 0,
+            };
+            let d = CallDrop {
+                slot: d.slot.clone(),
+                resets: d.resets,
+                params,
+                only_via: None,
+            };
+            add_drop(&mut out, d);
+        }
+        out
     }
 
     /// Whether `a` and `b` may be one object by what heki knows of where they come from. Only an
@@ -2483,9 +2597,9 @@ impl LocalGuards {
     }
 }
 
-/// What a lazy initialization keeps, with the object holding an attribute (its `param` is
-/// left to the caller). A local variable is no slot.
-fn region_slot(kept: &Initialized) -> Option<(KeptSlot, Option<VarId>)> {
+/// What a lazy initialization keeps, with the object holding an attribute (its `param` is left
+/// to the caller). A local variable is no slot. A global set is one of the function's module.
+fn region_slot(kept: &Initialized, cx: &GuardInputs<'_, '_>) -> Option<(KeptSlot, Option<VarId>)> {
     let attr = |obj: VarId, attr: &String, container| {
         let slot = KeptSlot::Attr {
             param: None,
@@ -2494,19 +2608,13 @@ fn region_slot(kept: &Initialized) -> Option<(KeptSlot, Option<VarId>)> {
         };
         (slot, Some(obj))
     };
-    let global = |name: &String, container| {
-        let slot = KeptSlot::Global {
-            name: name.clone(),
-            container,
-        };
-        (slot, None)
-    };
+    let global = |name: String, container| (KeptSlot::Global { name, container }, None);
     Some(match kept {
         Initialized::Attr(obj, a) => attr(*obj, a, false),
-        Initialized::Global(name) => global(name, false),
+        Initialized::Global(name) => global(format!("{}.{name}", cx.module), false),
         Initialized::Keyed { container, .. } => match container {
             Container::Attr(obj, a) => attr(*obj, a, true),
-            Container::Global(name) => global(name, true),
+            Container::Global(name) => global(global_read(cx, name), true),
         },
         Initialized::Local(_) => return None,
     })
@@ -2522,6 +2630,9 @@ struct SlotDrop {
     rebinds: bool,
     /// The object whose attribute an [`DroppedSlot::Attr`] drop drops.
     holder: Option<VarId>,
+    /// A drop the function's callers see ([`CallDrop`]): a reset, a cache cleared, or the
+    /// container of an attribute or a global emptied by `clear()`.
+    to_callers: bool,
 }
 
 /// The drops `kind` makes of what a cache or a lazy initialization may keep, each with whether
@@ -2530,23 +2641,32 @@ struct SlotDrop {
 /// (any one when heki cannot tell); a container emptied or deleted from (`clear`, `pop`,
 /// `popitem`, `remove`, `discard`, `del c[k]`), or given `None` under a key (`c[k] = None`),
 /// which a lookup by `c.get(k) is None` misses; an attribute or a global stored or deleted,
-/// which rebinds a container held there. The attribute of an object a module global holds may
-/// be a module's global.
+/// which rebinds a container held there. A global is named by its fully qualified name: the
+/// attribute of an object a module global holds is a global when that object is a module, the
+/// module's own binding when stored or deleted, the object it holds when emptied.
 fn drops_of(cx: &GuardInputs<'_, '_>, kind: &InstKind) -> Vec<(DroppedSlot, bool, Option<VarId>)> {
-    let attr = |obj: VarId, a: &str, resets: bool| {
-        let module_held = matches!(
-            cx.def(cx.shape.copy_root(obj)),
-            Some(InstKind::LoadGlobal { .. })
-        );
+    // What an import binds to a name of the function's module, by its fully qualified name. A
+    // store or a delete rebinds the module's own name (`bridge._session = None` leaves the global
+    // `bridge` imported by value as it was), emptying reaches the object it holds, re-exports
+    // chased.
+    let attr = |obj: VarId, a: &str, resets: bool, rebinds: bool| {
         let mut out = vec![(DroppedSlot::Attr(a.to_owned()), resets, Some(obj))];
-        if module_held {
-            out.push((DroppedSlot::Global(a.to_owned()), resets, None));
+        if let Some(InstKind::LoadGlobal { name, .. }) = cx.def(cx.shape.copy_root(obj)) {
+            let binding = format!("{}.{a}", global_read(cx, name));
+            let held = if rebinds {
+                binding
+            } else {
+                cx.project.canonical(&binding)
+            };
+            out.push((DroppedSlot::Global(held), resets, None));
         }
         out
     };
     let emptied = |c: VarId| match container_of(cx, c) {
-        Some(Container::Attr(obj, a)) => attr(obj, &a, false),
-        Some(Container::Global(name)) => vec![(DroppedSlot::Global(name), false, None)],
+        Some(Container::Attr(obj, a)) => attr(obj, &a, false, false),
+        Some(Container::Global(name)) => {
+            vec![(DroppedSlot::Global(global_read(cx, &name)), false, None)]
+        }
         None => vec![(DroppedSlot::Container, false, Some(c))],
     };
     match kind {
@@ -2567,17 +2687,26 @@ fn drops_of(cx: &GuardInputs<'_, '_>, kind: &InstKind) -> Vec<(DroppedSlot, bool
         }
         InstKind::SubscriptDelete { obj, .. } => emptied(*obj),
         InstKind::SubscriptStore { obj, value, .. } if is_none(cx, value) => emptied(*obj),
-        InstKind::AttrDelete { obj, attr: a } => attr(*obj, a, true),
+        InstKind::AttrDelete { obj, attr: a } => attr(*obj, a, true, true),
         InstKind::AttrStore {
             obj,
             attr: a,
             value,
-        } => attr(*obj, a, is_none(cx, value)),
+        } => attr(*obj, a, is_none(cx, value), true),
         InstKind::StoreGlobal { name, value } => {
-            vec![(DroppedSlot::Global(name.clone()), is_none(cx, value), None)]
+            let slot = DroppedSlot::Global(format!("{}.{name}", cx.module));
+            vec![(slot, is_none(cx, value), None)]
         }
         _ => Vec::new(),
     }
+}
+
+/// The fully qualified name of the object the function reads as the module global `name`: what
+/// an import binds there, re-exports chased, or its module's own global.
+fn global_read(cx: &GuardInputs<'_, '_>, name: &str) -> String {
+    let own = || format!("{}.{name}", cx.module);
+    let read = (cx.project.module(cx.module)).and_then(|m| m.fixed_import(name).cloned());
+    cx.project.canonical(&read.unwrap_or_else(own))
 }
 
 /// A container that outlives the call: an attribute of an object, or a module global.

@@ -3274,6 +3274,77 @@ fn conditions_sharing_a_forcing_flag_are_read_once_per_value() {
     assert_eq!(lines(check_linear(n, shape)), BTreeSet::from([forced_call]));
 }
 
+/// A chain of `n` functions, each resetting a global of its own and calling the next, two
+/// lazy initializations keeping the second global and the last one, and forced calls resetting
+/// through the chain before calling each.
+fn resets_through_a_chain(n: usize) -> String {
+    let mut lines = vec!["import requests".to_owned(), String::new()];
+    lines.extend((0..n).map(|i| format!("_g{i} = None")));
+    for i in 0..n {
+        lines.extend([
+            String::new(),
+            String::new(),
+            format!("def f{i}():"),
+            format!("    global _g{i}"),
+            format!("    _g{i} = None"),
+        ]);
+        if i + 1 < n {
+            lines.push(format!("    f{}()", i + 1));
+        }
+    }
+    for (name, global) in [("near", 1), ("far", n - 1)] {
+        lines.extend([
+            String::new(),
+            String::new(),
+            format!("def inner_{name}():"),
+            format!("    global _g{global}"),
+            format!("    if _g{global} is None:"),
+            format!("        _g{global} = requests.Session()"),
+            format!("    return _g{global}"),
+            String::new(),
+            String::new(),
+            format!("def outer_{name}(force=False):"),
+            "    if force:".to_owned(),
+            "        f0()".to_owned(),
+            format!("    return inner_{name}()"),
+        ]);
+    }
+    lines.extend(
+        [
+            "",
+            "",
+            "def run(urls):",
+            "    for u in urls:",
+            "        outer_near(True)",
+            "        outer_far(True)",
+        ]
+        .map(str::to_owned),
+    );
+    lines.join("\n") + "\n"
+}
+
+/// A function keeps at most `DROPS_LIMIT` resets, its own and then those of its calls in their
+/// order, so the resets a chain of helpers makes grow with the chain, not with its square. A
+/// reset past the limit is not seen: the forced call resetting the last global keeps the guard
+/// of the lazy initialization keeping it, and the one resetting the second global reports.
+#[test]
+fn resets_through_calls_are_kept_up_to_a_limit() {
+    let shape = |n: usize| {
+        let p = Project::new(&format!("bounds_reset_chain_{n}"));
+        p.write("m.py", &resets_through_a_chain(n));
+        p
+    };
+    let n = 400;
+    let text = resets_through_a_chain(n);
+    let line_of = |call: &str| (text.lines().position(|l| l == call)).map(|i| i as u64 + 1);
+    let found: BTreeSet<u64> = (check_linear(n, shape).iter())
+        .filter(|d| d["rule_code"] == "EFF102")
+        .map(|d| d["line"].as_u64().unwrap())
+        .collect();
+    let near = line_of("        outer_near(True)").unwrap();
+    assert_eq!(found, BTreeSet::from([near]));
+}
+
 /// A ladder of `n` mixins, each deriving from the two before it, under a pydantic model with a
 /// look-around pattern.
 fn model_config_ladder(n: usize) -> String {
