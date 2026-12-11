@@ -293,7 +293,6 @@ fn json_lists_every_removed_entry() {
             "`module:*` in a list of code is written `module`",
             "`module:*` in `scopes`, which left the module body out but not the code nested in it, is written `{ modules = [\"module\"], exclude = [\"module.<module>\"] }` and `module.<module>.<locals>.*`",
             "`module:*` in the other keys is written as what it named there: `module.?*`, the names `module` binds, or a table of its functions or classes",
-            "a module part with a glob, as in `pkg.*:name`, which left `pkg` out, is written `{ modules = [\"pkg.?*\"], names = [\"name\"] }` where the key takes tables, and `pkg.*.name` elsewhere",
             "`name{,.*}` is written `name.*`",
             "`--output-format json` lists every entry with how it is written now",
         ]
@@ -424,7 +423,7 @@ fn the_forms_dotted_resolution_makes_writable_are_removed() {
             (
                 "effect-boundaries.forbid-reads",
                 "shop.core:*",
-                "shop.core.*",
+                "shop.core.?*",
                 14
             ),
             (
@@ -583,18 +582,16 @@ fn rows_of(p: &Project, config: &str) -> Vec<String> {
     let (code, stdout, stderr) = p.heki(&["check", "--no-cache", "--output-format", "json"]);
     assert!(code == 0 || code == 1, "{config}\n{stdout}{stderr}");
     let diags: Vec<Value> = serde_json::from_str(&stdout).unwrap();
-    let mut rows: Vec<String> = (diags.iter())
+    let mut rows: Vec<(&str, u64, &str)> = (diags.iter())
         .map(|d| {
-            format!(
-                "{}:{} {}",
-                d["path"].as_str().unwrap(),
-                d["line"],
-                d["qualname"].as_str().unwrap()
-            )
+            let text = |key: &str| d[key].as_str().unwrap();
+            (text("path"), d["line"].as_u64().unwrap(), text("qualname"))
         })
         .collect();
     rows.sort();
-    rows
+    (rows.iter())
+        .map(|(path, line, qualname)| format!("{path}:{line} {qualname}"))
+        .collect()
 }
 
 /// A removed entry written as the error's `instead` says selects the code v0.28.0 selected with
@@ -635,10 +632,17 @@ fn a_removed_form_is_written_as_what_selects_the_same_code() {
             "[lint]\nselect = [\"MUT201\"]\n\n[[write-owners]]\nname = \"w\"\ntargets = [\"app.model.impl.Thing.other\"]\nallowed-writers = [\"app.user\"]\nunlisted-attributes = \"report\"\nuniverse = [{classes}]\n"
         )
     };
-    type Rows<'a> = &'a [&'a str];
     // (configuration, the removed entry, its `instead`, v0.28.0's reports, the reports of
     // `instead` where they are not v0.28.0's, whether the error says it differs)
-    let arms: Vec<(String, &str, &[&str], Rows<'_>, Option<Rows<'_>>, bool)> = vec![
+    type Arm = (
+        String,
+        &'static str,
+        &'static [&'static str],
+        &'static [&'static str],
+        Option<&'static [&'static str]>,
+        bool,
+    );
+    let arms: Vec<Arm> = vec![
         // scopes module:name
         (
             sleeps("\"pkg.jobs:run\""),
