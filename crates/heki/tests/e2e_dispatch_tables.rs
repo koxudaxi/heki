@@ -27,7 +27,7 @@ select = ["EFF201"]
 [[tool.heki.effect-boundaries]]
 name = "passes-write-nothing"
 scopes = ["pkg.passes.*", "pkg.passes.*.*"]
-write-universe = ["Field.required"]
+forbid-writes = ["Field.required"]
 allow-writes = []
 "#;
 
@@ -776,7 +776,7 @@ select = ["EFF201"]
 [[tool.heki.effect-boundaries]]
 name = "passes-write-nothing"
 scopes = ["pkg.passes.direct", "pkg.passes.through_*"]
-write-universe = ["Field.required"]
+forbid-writes = ["Field.required"]
 allow-writes = []
 "#;
 
@@ -1702,7 +1702,7 @@ select = ["EFF201"]
 [[tool.heki.effect-boundaries]]
 name = "runner-glue"
 scopes = ["pkg.runner"]
-write-universe = ["Field.required"]
+forbid-writes = ["Field.required"]
 allowed-callees = ["pkg.steps"]
 unresolved = "report"
 "#;
@@ -1939,7 +1939,7 @@ select = ["EFF201"]
 [[tool.heki.effect-boundaries]]
 name = "pass"
 scopes = ["pkg.passes"]
-write-universe = ["Field.flag"]
+forbid-writes = ["Field.flag"]
 allow-writes = []
 fresh-objects = "allow"
 "#;
@@ -2127,7 +2127,7 @@ select = ["EFF201"]
 [[tool.heki.effect-boundaries]]
 name = "pass"
 scopes = ["pkg.passes"]
-write-universe = ["DataType.flag", "DataType.data_types", "Field._nullable_without_default", "Field._alias_scope"]
+forbid-writes = ["DataType.flag", "DataType.data_types", "Field._nullable_without_default", "Field._alias_scope"]
 allow-writes = []
 fresh-objects = "allow"
 "#;

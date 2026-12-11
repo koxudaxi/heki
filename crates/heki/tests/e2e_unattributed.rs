@@ -58,7 +58,7 @@ select = ["EFF201"]
 [[tool.heki.effect-boundaries]]
 name = "checks"
 scopes = ["pkg.checks.*"]
-write-universe = ["Field.required"]
+forbid-writes = ["Field.required"]
 allow-writes = []
 allowed-callees = ["pkg.helpers.allowed"]
 unresolved = "report"
@@ -66,7 +66,7 @@ unresolved = "report"
 [[tool.heki.effect-boundaries]]
 name = "lenient"
 scopes = ["pkg.lenient.*"]
-write-universe = ["Field.required"]
+forbid-writes = ["Field.required"]
 allow-writes = []
 "#;
 
@@ -247,7 +247,7 @@ select = ["EFF201"]
 [[tool.heki.effect-boundaries]]
 name = "builds"
 scopes = ["pkg.builds.*"]
-write-universe = ["Record.value", "Filled.value", "Assigned.value"]
+forbid-writes = ["Record.value", "Filled.value", "Assigned.value"]
 allow-writes = []
 unresolved = "report"
 "#;
@@ -341,20 +341,19 @@ select = ["EFF201"]
 [[tool.heki.effect-boundaries]]
 name = "reads"
 scopes = ["pkg.reads.*"]
-read-universe = ["Config.*"]
+forbid-reads = ["Config.*"]
 unresolved = "report"
 
 [[tool.heki.effect-boundaries]]
 name = "targets"
 scopes = ["pkg.targets.*"]
-forbid = ["reads-targets"]
-read-targets = ["Config.debug"]
+forbid-reads = ["Config.debug"]
 unresolved = "report"
 
 [[tool.heki.effect-boundaries]]
 name = "lenient"
 scopes = ["pkg.lenient.*"]
-read-universe = ["Config.*"]
+forbid-reads = ["Config.*"]
 "#;
 
 const CONFIG_MODEL: &str = r#"class Config:
@@ -694,7 +693,7 @@ unresolved = "report"
 [[tool.heki.effect-boundaries]]
 name = "checks-write-nothing"
 scopes = ["pkg.passes.check_*"]
-write-universe = ["Field.required"]
+forbid-writes = ["Field.required"]
 allow-writes = []
 unresolved = "report"
 "#;
@@ -795,8 +794,7 @@ select = ["EFF201"]
 [[tool.heki.effect-boundaries]]
 name = "no-required"
 scopes = ["pkg.m.run", "pkg.m.single", "pkg.m.writes", "pkg.m.sets", "pkg.m.evaluates"]
-forbid = ["writes-targets"]
-write-targets = ["Field.required"]
+forbid-writes = ["Field.required"]
 unresolved = "report"
 "#;
 

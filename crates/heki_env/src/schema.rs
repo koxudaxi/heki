@@ -252,27 +252,21 @@ const EXAMPLES: &[(&str, &str)] = &[
     ("effect-boundaries.scopes", r#"["*.render"]"#),
     (
         "effect-boundaries.forbid",
-        r#"["writes-targets", "blocking"]"#,
+        r#"["blocking", "import-probes"]"#,
     ),
-    ("effect-boundaries.write-targets", r#"["DataModel.*"]"#),
-    (
-        "effect-boundaries.read-targets",
-        r#"["DataType.is_optional"]"#,
-    ),
-    ("effect-boundaries.call-targets", r#"["GenerationStore.*"]"#),
+    ("effect-boundaries.forbid-writes", r#"["DataModel.*"]"#),
+    ("effect-boundaries.forbid-reads", r#"["Config.*"]"#),
+    ("effect-boundaries.forbid-calls", r#"["GenerationStore.*"]"#),
     (
         "effect-boundaries.allow-writes",
         r#"["DataModel.base_classes"]"#,
     ),
-    ("effect-boundaries.write-universe", r#"["DataModel.*"]"#),
     ("effect-boundaries.allow-reads", r#"["Config.debug"]"#),
-    ("effect-boundaries.read-universe", r#"["Config.*"]"#),
     ("effect-boundaries.allowed-callees", r#"["pkg.logging.*"]"#),
     (
         "effect-boundaries.lambda-parameters",
         r#"["pkg.parser.Parser", "pkg.state.*"]"#,
     ),
-    ("effect-boundaries.import-probes", r#""report""#),
     (
         "readonly-returns.producers",
         r#"["pkg.parser.SchemaGraphBuilder.schema"]"#,
@@ -575,13 +569,59 @@ pub(crate) fn key_at(path: &str, t: &dyn TableLike, offset: usize) -> Option<(St
 /// and the error names the new one.
 const RENAMED_TABLES: &[(&str, &str)] = &[("import-owners", "import-boundaries")];
 
-/// The keys a release removed, by their table (`lint` or a contract kind, whose defaults table
-/// counts as its own) and the key: the key is unknown, and the error says what to write instead.
-const REMOVED_KEYS: &[(&str, &str, &str)] = &[
+/// The keys a release removed, and the keys written by analogy with a key their table has, by
+/// their table (`lint` or a contract kind, whose defaults table counts as its own) and the key:
+/// the key is unknown, and the error says what to write instead.
+const KEY_HELP: &[(&str, &str, &str)] = &[
     (
         "effect-boundaries",
         "self-type",
         "`self-type` is removed: write `lambda-parameters = [\"Parser\"]`, whose first entry types the first parameter",
+    ),
+    (
+        "effect-boundaries",
+        "write-targets",
+        "`write-targets` is removed: list the attributes whose writes the boundary forbids in `forbid-writes`, and keep the exceptions in `allow-writes`",
+    ),
+    (
+        "effect-boundaries",
+        "write-universe",
+        "`write-universe` is removed: list the attributes whose writes the boundary forbids in `forbid-writes`, and keep the exceptions in `allow-writes`",
+    ),
+    (
+        "effect-boundaries",
+        "read-targets",
+        "`read-targets` is removed: list the attributes whose reads the boundary forbids in `forbid-reads`, and keep the exceptions in `allow-reads`",
+    ),
+    (
+        "effect-boundaries",
+        "read-universe",
+        "`read-universe` is removed: list the attributes whose reads the boundary forbids in `forbid-reads`, and keep the exceptions in `allow-reads`",
+    ),
+    (
+        "effect-boundaries",
+        "call-targets",
+        "`call-targets` is removed: list the callees the boundary forbids in `forbid-calls`",
+    ),
+    (
+        "effect-boundaries",
+        "import-probes",
+        "`import-probes` is removed: for `\"report\"`, add `\"import-probes\"` to `forbid`, and for `\"allow\"`, the default, drop the key",
+    ),
+    (
+        "effect-boundaries",
+        "allow-calls",
+        "`allowed-callees` lists the callees the boundary allows, and heki does not follow the calls into them",
+    ),
+    (
+        "effect-boundaries",
+        "allowed-calls",
+        "`allowed-callees` lists the callees the boundary allows, and heki does not follow the calls into them",
+    ),
+    (
+        "effect-boundaries",
+        "allow-callees",
+        "`allowed-callees` lists the callees the boundary allows, and heki does not follow the calls into them",
     ),
     (
         "lint",
@@ -608,7 +648,7 @@ pub(crate) fn explain_unknown_key(
     let path = child(table, key);
     let kind = table.strip_suffix(SUFFIX).unwrap_or(table);
     if let Some((_, _, help)) =
-        (REMOVED_KEYS.iter()).find(|(t, removed, _)| *t == kind && *removed == key)
+        (KEY_HELP.iter()).find(|(t, removed, _)| *t == kind && *removed == key)
     {
         return problem.help(*help).docs(Docs::of_table(kind));
     }

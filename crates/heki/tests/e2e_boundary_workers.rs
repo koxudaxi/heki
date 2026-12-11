@@ -115,32 +115,32 @@ fn unresolved_accesses_every_allowance_covers_are_allowed() {
     let boundaries = r#"[[tool.heki.effect-boundaries]]
 name = "any"
 scopes = ["app.run.any_*"]
-write-universe = ["Model.*", "Other.*"]
+forbid-writes = ["Model.*", "Other.*"]
 allow-writes = ["*.updated_at"]
-read-universe = ["Model.*", "Other.*"]
+forbid-reads = ["Model.*", "Other.*"]
 allow-reads = ["*.updated_at"]
 unresolved = "report"
 
 [[tool.heki.effect-boundaries]]
 name = "one"
 scopes = ["app.run.one_write"]
-write-universe = ["Model.*", "Other.*"]
+forbid-writes = ["Model.*", "Other.*"]
 allow-writes = ["Model.updated_at"]
 unresolved = "report"
 
 [[tool.heki.effect-boundaries]]
 name = "one-family"
 scopes = ["app.run.one_only"]
-write-universe = ["Model.*"]
+forbid-writes = ["Model.*"]
 allow-writes = ["Model.updated_at"]
 unresolved = "report"
 
 [[tool.heki.effect-boundaries]]
 name = "mixed"
 scopes = ["app.run.mixed_*"]
-write-universe = ["Model.*", "Other.*"]
+forbid-writes = ["Model.*", "Other.*"]
 allow-writes = ["Model.updated_at", "Other.updated_at", "Model.*"]
-read-universe = ["Model.*", "Other.*"]
+forbid-reads = ["Model.*", "Other.*"]
 allow-reads = ["Model.*", "Other.n"]
 unresolved = "report"
 "#;
@@ -265,8 +265,8 @@ fn the_boundary_follows_functions_run_on_workers() {
     let boundaries = r#"[[tool.heki.effect-boundaries]]
 name = "workers"
 scopes = ["app.run.*"]
-forbid = ["writes-targets", "mutates-params", "blocking-net"]
-write-targets = ["Model.*"]
+forbid = ["mutates-params", "blocking-net"]
+forbid-writes = ["Model.*"]
 allowed-callees = ["app.work.grow"]
 unresolved = "report"
 "#;
@@ -279,9 +279,9 @@ unresolved = "report"
         summaries(&found),
         [
             (7, "threads", "mutates its parameters"),
-            (10, "threads", "writes `Model.*`"),
+            (10, "threads", "writes `Model.n`"),
             // The items a pool's map hands its function are no values of the caller's.
-            (15, "mapped", "writes `Model.*`"),
+            (15, "mapped", "writes `Model.n`"),
             (29, "unknown", "reaches a call heki cannot resolve"),
         ],
         "{found:#?}"
@@ -289,7 +289,7 @@ unresolved = "report"
 }
 
 /// A function handed to a pool that sleeps blocks the worker's thread, not the scope: no blocking
-/// report. What else it runs still counts (a write of a write-universe target), and the same sleep
+/// report. What else it runs still counts (a write of a forbid-writes target), and the same sleep
 /// made by a direct call is reported.
 #[test]
 fn a_blocking_call_on_a_worker_is_no_blocking_effect_of_the_scope() {
@@ -297,7 +297,7 @@ fn a_blocking_call_on_a_worker_is_no_blocking_effect_of_the_scope() {
 name = "workers"
 scopes = ["app.run.*"]
 forbid = ["blocking"]
-write-universe = ["Model.*"]
+forbid-writes = ["Model.*"]
 "#;
     let work = r#"import time
 
@@ -363,7 +363,7 @@ fn a_worker_whose_coroutine_never_runs_never_starts() {
     let boundaries = r#"[[tool.heki.effect-boundaries]]
 name = "workers"
 scopes = ["app.run.*"]
-write-universe = ["Model.*"]
+forbid-writes = ["Model.*"]
 unresolved = "report"
 "#;
     let work = r#"from asgiref.sync import sync_to_async

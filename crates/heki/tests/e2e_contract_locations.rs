@@ -453,8 +453,8 @@ fn an_effect_boundary_report_points_at_the_entry_it_matched() {
     let boundary = "\
 name = \"pure\"
 scopes = [\"pkg.m.scope\"]
-forbid = [\"calls\", \"blocking\"]
-call-targets = [\"pkg.m.other\", \"pkg.m.help*\", \"pkg.m.helper\"]
+forbid = [\"blocking\"]
+forbid-calls = [\"pkg.m.other\", \"pkg.m.help*\", \"pkg.m.helper\"]
 ";
     let files = [("pkg/m.py", SCOPED)];
     let config = format!("[[tool.heki.effect-boundaries]]\n{boundary}");
@@ -466,15 +466,15 @@ call-targets = [\"pkg.m.other\", \"pkg.m.help*\", \"pkg.m.helper\"]
                 "pyproject.toml",
                 8,
                 32,
-                "`call-targets` entry `pkg.m.help*`"
+                "`forbid-calls` entry `pkg.m.help*`"
             )],
             vec![at(
                 "pyproject.toml",
                 8,
                 47,
-                "`call-targets` entry `pkg.m.helper`"
+                "`forbid-calls` entry `pkg.m.helper`"
             )],
-            vec![at("pyproject.toml", 7, 20, "`forbid` entry `blocking`")],
+            vec![at("pyproject.toml", 7, 11, "`forbid` entry `blocking`")],
         ]
     );
     let table = format!(
@@ -489,18 +489,18 @@ call-targets = [\"pkg.m.other\", \"pkg.m.help*\", \"pkg.m.helper\"]
                 "contracts/rules.toml",
                 2,
                 12,
-                "`call-targets` entry `pkg.m.help*` from group `helpers`"
+                "`forbid-calls` entry `pkg.m.help*` from group `helpers`"
             )],
             vec![at(
                 "contracts/rules.toml",
                 8,
                 44,
-                "`call-targets` entry `pkg.m.helper`"
+                "`forbid-calls` entry `pkg.m.helper`"
             )],
             vec![at(
                 "contracts/rules.toml",
                 7,
-                20,
+                11,
                 "`forbid` entry `blocking`"
             )],
         ]
@@ -625,8 +625,8 @@ def scope(m: Model) -> None:
     os.getenv(\"HOME\")
 ";
 
-/// The other entries an effect boundary report matches: the `write-universe` glob of a write
-/// it does not allow, and the `forbid` tokens of changed parameters and environment reads.
+/// The other entries an effect boundary report matches: the `forbid-writes` glob of a write
+/// it forbids, and the `forbid` tokens of changed parameters and environment reads.
 #[test]
 fn an_effect_boundary_report_points_at_each_kind_of_entry() {
     let config = "\
@@ -634,7 +634,7 @@ fn an_effect_boundary_report_points_at_each_kind_of_entry() {
 name = \"pure\"
 scopes = [\"pkg.m.scope\"]
 forbid = [\"mutates-params\", \"reads-environment\"]
-write-universe = [\"pkg.m.Model.items\", \"pkg.m.Model.f*\"]
+forbid-writes = [\"pkg.m.Model.items\", \"pkg.m.Model.f*\"]
 ";
     let p = project_of(
         "locations_eff201_kinds",
@@ -653,8 +653,8 @@ write-universe = [\"pkg.m.Model.items\", \"pkg.m.Model.f*\"]
             vec![at(
                 "pyproject.toml",
                 8,
-                40,
-                "`write-universe` entry `pkg.m.Model.f*`"
+                39,
+                "`forbid-writes` entry `pkg.m.Model.f*`"
             )],
             vec![at(
                 "pyproject.toml",

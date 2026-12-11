@@ -2216,11 +2216,11 @@ fn a_source_root_stays_out_when_a_name_the_configuration_uses_would_change() {
     p.write(
         "pyproject.toml",
         "[project]\nname = \"t\"\n\n[[tool.heki.effect-boundaries]]\nname = \"config\"\n\
-         scopes = [\"handler\"]\nforbid = [\"calls\"]\ncall-targets = [\"config.env.load\"]\n",
+         scopes = [\"handler\"]\nforbid-calls = [\"config.env.load\"]\n",
     );
     assert_eq!(
         reason(&p, &[]),
-        "`config.env.load` (call-targets) of the effect-boundaries contract `config` would name \
+        "`config.env.load` (forbid-calls) of the effect-boundaries contract `config` would name \
          `backend.config.env.load` as `config.env.load`, which it does not name now"
     );
     // Patterns that name the same definitions under both names let the directory in; the

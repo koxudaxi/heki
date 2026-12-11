@@ -1094,8 +1094,7 @@ name = "t"
 [[tool.heki.effect-boundaries]]
 name = "no-required"
 scopes = ["pkg.calls", "pkg.kept"]
-forbid = ["writes-targets"]
-write-targets = ["Field.required"]
+forbid-writes = ["Field.required"]
 unresolved = "report"
 "#;
 

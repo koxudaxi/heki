@@ -1123,7 +1123,7 @@ fn an_effect_boundary_counts_references_for_calls_only_with_the_key() {
         p.write(
             "pyproject.toml",
             &format!(
-                "[project]\nname = \"t\"\n\n[tool.heki.lint]\nselect = [\"EFF201\"]\n\n[[tool.heki.effect-boundaries]]\nname = \"pure\"\nscopes = [\"pkg.pure\"]\nforbid = [\"calls\"]\ncall-targets = [\"pkg.core.decide\"]\n{references}"
+                "[project]\nname = \"t\"\n\n[tool.heki.lint]\nselect = [\"EFF201\"]\n\n[[tool.heki.effect-boundaries]]\nname = \"pure\"\nscopes = [\"pkg.pure\"]\nforbid-calls = [\"pkg.core.decide\"]\n{references}"
             ),
         )
         .write("pkg/__init__.py", "")
@@ -1157,7 +1157,7 @@ fn an_effect_boundary_counts_class_bases_with_calls_and_bases() {
         p.write(
             "pyproject.toml",
             &format!(
-                "[project]\nname = \"t\"\n\n[tool.heki.lint]\nselect = [\"EFF201\"]\n\n[[tool.heki.effect-boundaries]]\nname = \"pure\"\nscopes = [\"pkg.pure\"]\nforbid = [\"calls\"]\ncall-targets = [\"pkg.core.Rule\"]\n{references}"
+                "[project]\nname = \"t\"\n\n[tool.heki.lint]\nselect = [\"EFF201\"]\n\n[[tool.heki.effect-boundaries]]\nname = \"pure\"\nscopes = [\"pkg.pure\"]\nforbid-calls = [\"pkg.core.Rule\"]\n{references}"
             ),
         )
         .write("pkg/__init__.py", "")
@@ -1287,7 +1287,7 @@ fn an_effect_boundary_counts_a_class_outside_the_project_as_a_base() {
     let p = Project::new("references_boundary_outside_bases");
     p.write(
         "pyproject.toml",
-        "[project]\nname = \"t\"\n\n[tool.heki.lint]\nselect = [\"EFF201\"]\n\n[[tool.heki.effect-boundaries]]\nname = \"pure\"\nscopes = [\"pkg.pure\"]\nforbid = [\"calls\"]\ncall-targets = [\"unittest.TestCase\"]\nreferences = \"calls-and-bases\"\n",
+        "[project]\nname = \"t\"\n\n[tool.heki.lint]\nselect = [\"EFF201\"]\n\n[[tool.heki.effect-boundaries]]\nname = \"pure\"\nscopes = [\"pkg.pure\"]\nforbid-calls = [\"unittest.TestCase\"]\nreferences = \"calls-and-bases\"\n",
     )
     .write("pkg/__init__.py", "")
     .write("pkg/bases.py", OUTSIDE_HELPERS.replace("Base", "Case").as_str())
@@ -1312,7 +1312,7 @@ fn an_effect_boundary_counts_reads_with_reads() {
         p.write(
             "pyproject.toml",
             &format!(
-                "[project]\nname = \"t\"\n\n[tool.heki.lint]\nselect = [\"EFF201\"]\n\n[[tool.heki.effect-boundaries]]\nname = \"pure\"\nscopes = [\"pkg.pure\"]\nforbid = [\"calls\"]\ncall-targets = [\"pkg.core.Keys\"]\nreferences = \"{references}\"\n"
+                "[project]\nname = \"t\"\n\n[tool.heki.lint]\nselect = [\"EFF201\"]\n\n[[tool.heki.effect-boundaries]]\nname = \"pure\"\nscopes = [\"pkg.pure\"]\nforbid-calls = [\"pkg.core.Keys\"]\nreferences = \"{references}\"\n"
             ),
         )
         .write("pkg/__init__.py", "")
@@ -1348,7 +1348,7 @@ fn an_unknown_references_value_is_a_configuration_error() {
         ),
         (
             "effect-boundaries",
-            "scopes = [\"pkg.site\"]\nforbid = [\"calls\"]\ncall-targets = [\"pkg.core.decide\"]",
+            "scopes = [\"pkg.site\"]\nforbid-calls = [\"pkg.core.decide\"]",
         ),
     ] {
         let p = Project::new(&format!("references_unknown_{}", section.len()));

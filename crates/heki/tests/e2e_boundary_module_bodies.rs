@@ -68,7 +68,7 @@ fn reports(
         .collect()
 }
 
-const ENVIRONMENT: &str = "forbid = [\"reads-environment\"]\nimport-probes = \"report\"\n";
+const ENVIRONMENT: &str = "forbid = [\"reads-environment\", \"import-probes\"]\n";
 
 /// Line, qualname, and sites of each report.
 fn lines(found: &[(String, u64, String, String, String, u64)]) -> Vec<(u64, &str, u64)> {
@@ -212,7 +212,7 @@ REGISTRY.items = ["a"]
     let found = reports(
         "boundary_module_body_calls",
         "[\"pkg.boot.<module>\"]",
-        "forbid = [\"reads-environment\", \"sleep\", \"writes-targets\", \"calls\"]\nwrite-targets = [\"Registry.items\"]\ncall-targets = [\"pkg.helpers.warm\"]\n",
+        "forbid = [\"reads-environment\", \"sleep\"]\nforbid-writes = [\"Registry.items\"]\nforbid-calls = [\"pkg.helpers.warm\"]\n",
         &tree,
     );
     let got: Vec<(u64, &str)> = found

@@ -257,14 +257,13 @@ targets = ["DataModelFieldBase.extras", 'DataModelFieldBase.extras["init"]']
 [[tool.heki.effect-boundaries]]
 name = "pure"
 scopes = ["pkg.use.entries"]
-forbid = ["writes-targets"]
-write-targets = ['DataModelFieldBase.extras["init"]']
+forbid-writes = ['DataModelFieldBase.extras["init"]']
 
 [[tool.heki.effect-boundaries]]
 name = "pass"
 scopes = ["pkg.use.entries"]
 allow-writes = ['DataModelFieldBase.extras["init"]']
-write-universe = ["DataModelFieldBase.*"]
+forbid-writes = ["DataModelFieldBase.*"]
 "#,
     );
     let diags = diagnostics(&p, &[]);
@@ -844,10 +843,10 @@ fn an_entry_target_is_a_write_target_only() {
     let p = keys_project("keys_read_entry");
     for (section, key) in [
         ("read-owners", "targets"),
-        ("effect-boundaries", "read-targets"),
+        ("effect-boundaries", "forbid-reads"),
     ] {
         let extra = if section == "effect-boundaries" {
-            "scopes = [\"pkg.use\"]\nforbid = [\"reads-targets\"]\n"
+            "scopes = [\"pkg.use\"]\n"
         } else {
             ""
         };
@@ -863,7 +862,7 @@ fn an_entry_target_is_a_write_target_only() {
             stderr.contains(&format!(
                 "invalid {section}{} target `DataModelFieldBase.extras[\"init\"]`: a container entry",
                 if section == "effect-boundaries" {
-                    ".read-targets"
+                    ".forbid-reads"
                 } else {
                     ""
                 }
@@ -1038,7 +1037,7 @@ fn fresh_project(name: &str, mode: &str) -> Project {
     p.write(
         "pyproject.toml",
         &format!(
-            "[project]\nname = \"t\"\n\n[tool.heki.lint]\nselect = [\"MUT201\", \"EFF201\"]\n\n[[tool.heki.write-owners]]\nname = \"store\"\ntargets = [\"DataType.data_types\", \"DataModel.fields\", \"DataModel.name\"]\nallowed-writers = [\"pkg.store.*\"]\n{mode}\n[[tool.heki.effect-boundaries]]\nname = \"pure\"\nscopes = [\"pkg.use.copy_node\", \"pkg.use.escaped_first\"]\nforbid = [\"writes-targets\"]\nwrite-targets = [\"DataType.*\"]\n{mode}"
+            "[project]\nname = \"t\"\n\n[tool.heki.lint]\nselect = [\"MUT201\", \"EFF201\"]\n\n[[tool.heki.write-owners]]\nname = \"store\"\ntargets = [\"DataType.data_types\", \"DataModel.fields\", \"DataModel.name\"]\nallowed-writers = [\"pkg.store.*\"]\n{mode}\n[[tool.heki.effect-boundaries]]\nname = \"pure\"\nscopes = [\"pkg.use.copy_node\", \"pkg.use.escaped_first\"]\nforbid-writes = [\"DataType.*\"]\n{mode}"
         ),
     )
     .write("pkg/__init__.py", "")
@@ -1052,7 +1051,7 @@ fn writes_that_construct_their_object_are_allowed_by_default() {
     let u = "pkg/use.py";
     let reported = vec![
         // Stored before the write, kept by a helper first.
-        d(u, 23, "EFF201", "escaped_first", "pure:DataType.*"),
+        d(u, 23, "EFF201", "escaped_first", "pure:DataType.data_types"),
         d(u, 23, "MUT201", "escaped_first", "DataType.data_types"),
         d(u, 30, "MUT201", "kept_by_helper", "DataModel.name"),
         // A shallow copy from a factory: rebinding constructs it, changing the container it
@@ -1077,7 +1076,7 @@ fn writes_that_construct_their_object_are_allowed_by_default() {
     let p = fresh_project("fresh_report", "report");
     let all = found(&diagnostics(&p, &[]));
     for expected in [
-        d(u, 16, "EFF201", "copy_node", "pure:DataType.*"),
+        d(u, 16, "EFF201", "copy_node", "pure:DataType.data_types"),
         d(u, 16, "MUT201", "copy_node", "DataType.data_types"),
         d(u, 37, "MUT201", "read_by_helper", "DataModel.fields"),
         d(u, 43, "MUT201", "from_a_factory", "DataType.data_types"),
@@ -2443,7 +2442,7 @@ unresolved = "report"
 name = "pass"
 scopes = ["pkg.ops.entries"]
 allow-writes = []
-write-universe = ['DataModel.meta["kw"]']
+forbid-writes = ['DataModel.meta["kw"]']
 "#,
     )
     .write("pkg/__init__.py", "")
@@ -4710,7 +4709,7 @@ fn a_copy_of_the_declared_fields_is_a_write_named_at_run_time() {
             "[project]\nname = \"t\"\n\n[tool.heki.lint]\n\
              select = [\"MUT201\", \"MUT205\", \"EFF201\"]\n\n{}\
              [[tool.heki.effect-boundaries]]\nname = \"pure\"\nscopes = [\"pkg.passes.*\"]\n\
-             forbid = [\"writes-targets\"]\nwrite-targets = [\"Field.kind\"]\n\
+             forbid-writes = [\"Field.kind\"]\n\
              unresolved = \"report\"\n",
             write_owner(
                 "kinds",
@@ -4931,7 +4930,7 @@ fn a_loop_over_a_typed_dict_writes_its_keys() {
             "[project]\nname = \"t\"\nrequires-python = \">=3.12\"\n\n[tool.heki.lint]\n\
              select = [\"MUT201\", \"MUT205\", \"EFF201\"]\n\n{}\
              [[tool.heki.effect-boundaries]]\nname = \"pure\"\nscopes = [\"pkg.passes.*\"]\n\
-             forbid = [\"writes-targets\"]\nwrite-targets = [\"Field.alias\"]\n\
+             forbid-writes = [\"Field.alias\"]\n\
              unresolved = \"report\"\n",
             write_owner(
                 "aliases",
@@ -5237,21 +5236,20 @@ select = ["EFF201"]
 [[tool.heki.effect-boundaries]]
 name = "render-preparation-writes-its-keys"
 scopes = ["pkg.passes.*"]
-write-universe = ['Field.extras["init"]', 'Field.extras["validate_default"]']
+forbid-writes = ['Field.extras["init"]', 'Field.extras["validate_default"]']
 allow-writes = ['Field.extras["validate_default"]']
 allowed-callees = ["pkg.model.quiet_store"]
 
 [[tool.heki.effect-boundaries]]
 name = "lenient"
 scopes = ["pkg.others.lenient"]
-write-universe = ['Field.extras["init"]']
+forbid-writes = ['Field.extras["init"]']
 allow-writes = ["Field.extras"]
 
 [[tool.heki.effect-boundaries]]
 name = "strict"
 scopes = ["pkg.others.strict"]
-forbid = ["writes-targets"]
-write-targets = ['Field.extras["init"]']
+forbid-writes = ['Field.extras["init"]']
 "#,
     )
     .write("pkg/__init__.py", "")
@@ -5291,7 +5289,7 @@ write-targets = ['Field.extras["init"]']
     );
     assert_eq!(
         message_at(&diags, s, 27),
-        "`writes_a_frozen_key_through_the_store` writes `Field.extras[\"init\"]` (in place via `pkg.model.set_extra`), which effect boundary `render-preparation-writes-its-keys` does not allow"
+        "`writes_a_frozen_key_through_the_store` writes `Field.extras[\"init\"]` (in place via `pkg.model.set_extra`), which effect boundary `render-preparation-writes-its-keys` forbids"
     );
     // `heki inspect` names the entries: the constant a call passes, the parameter a store
     // operation keys by, a key heki cannot tell.
@@ -5378,7 +5376,7 @@ select = ["EFF201"]
 [[tool.heki.effect-boundaries]]
 name = "routes"
 scopes = ["pkg.routes.*"]
-write-universe = ['Field.extras["init"]']
+forbid-writes = ['Field.extras["init"]']
 allowed-callees = ["pkg.model.trusted"]
 "#,
     )

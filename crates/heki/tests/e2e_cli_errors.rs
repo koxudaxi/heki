@@ -375,28 +375,58 @@ fn contract_errors_point_at_the_value() {
         (
             format!("{boundary}forbid = [\"writes-targets\"]\n"),
             vec![
-                "error: pyproject.toml:7:11: effect-boundaries `b` forbids `writes-targets` but sets no `write-targets`",
-                "  = help: add `write-targets` to the boundary, or take `writes-targets` out of `forbid`",
+                "error: pyproject.toml:7:11: unknown `forbid` token `writes-targets` in effect-boundaries `b`",
+                "  = help: `writes-targets` is removed: `forbid-writes` forbids what it lists by itself",
             ],
             "configuration/#effect-boundaries",
         ),
         (
-            format!(
-                "{boundary}forbid = [\"writes-targets\"]\nwrite-targets = [\"M.*\"]\nallow-writes = [\"M.a\"]\n"
-            ),
+            format!("{boundary}forbid = [\"reads-targets\"]\n"),
             vec![
-                "error: pyproject.toml:9:1: effect-boundaries `b` sets `allow-writes` but no `write-universe`",
-                "  = help: add `write-universe`, the attributes whose writes the boundary judges; `allow-writes` lists the ones of them it allows",
+                "error: pyproject.toml:7:11: unknown `forbid` token `reads-targets` in effect-boundaries `b`",
+                "  = help: `reads-targets` is removed: `forbid-reads` forbids what it lists by itself",
             ],
             "configuration/#effect-boundaries",
         ),
         (
-            format!("{boundary}forbid = [\"blocking\"]\nimport-probes = \"report\"\n"),
+            format!("{boundary}forbid = [\"calls\"]\n"),
             vec![
-                "error: pyproject.toml:8:1: effect-boundaries `b` sets `import-probes = \"report\"` but does not forbid `reads-environment`",
-                "  = help: add `reads-environment` to `forbid`, or remove `import-probes`",
+                "error: pyproject.toml:7:11: unknown `forbid` token `calls` in effect-boundaries `b`",
+                "  = help: `calls` is removed: `forbid-calls` forbids what it lists by itself",
             ],
             "configuration/#effect-boundaries",
+        ),
+        (
+            format!("{boundary}forbid = [\"import-probe\"]\n"),
+            vec![
+                "error: pyproject.toml:7:11: unknown `forbid` token `import-probe` in effect-boundaries `b`",
+                "  = help: did you mean `import-probes`?",
+            ],
+            "configuration/#effect-boundaries",
+        ),
+        (
+            format!("{boundary}allow-writes = [\"M.a\"]\n"),
+            vec![
+                "error: pyproject.toml:7:1: effect-boundaries `b` sets `allow-writes` but no `forbid-writes`",
+                "  = help: add `forbid-writes`, the attributes whose writes the boundary forbids, of which `allow-writes` lists the ones it allows",
+            ],
+            "configuration/#effect-boundaries",
+        ),
+        (
+            format!("{boundary}allow-reads = [\"M.a\"]\n"),
+            vec![
+                "error: pyproject.toml:7:1: effect-boundaries `b` sets `allow-reads` but no `forbid-reads`",
+                "  = help: add `forbid-reads`, the attributes whose reads the boundary forbids, of which `allow-reads` lists the ones it allows",
+            ],
+            "configuration/#effect-boundaries",
+        ),
+        (
+            format!("{boundary}forbid-calls = [\"m.g\", \"m.f(x=1)\"]\n"),
+            vec![
+                "error: pyproject.toml:7:24: the `forbid-calls` entry `m.f(x=1)` of effect-boundaries `b` has an argument list: an entry names a callee, and heki matches no argument values",
+                "  = help: write the callee alone (`m.f`), and check the argument values in a test over what `heki inspect` lists of the calls",
+            ],
+            "coding-agents/#what-a-function-does-heki-inspect-experimental",
         ),
         (
             "[[tool.heki.write-owners]]\nname = \"s\"\ntargets = [\"fields\"]\n".to_owned(),
@@ -590,6 +620,66 @@ fn contract_errors_point_at_the_value() {
         lines.push(&section);
         fails_with(&p, &["check"], &lines);
     }
+}
+
+/// The effect-boundary keys the `forbid-*` lists replaced, and the keys written by analogy with
+/// `allow-writes`, are unknown keys whose help says what to write. A near miss of a new key gets
+/// the nearest keys.
+#[test]
+fn removed_and_near_miss_boundary_keys_say_what_to_write() {
+    let writes = "list the attributes whose writes the boundary forbids in `forbid-writes`, and keep the exceptions in `allow-writes`";
+    let reads = "list the attributes whose reads the boundary forbids in `forbid-reads`, and keep the exceptions in `allow-reads`";
+    let callees = "  = help: `allowed-callees` lists the callees the boundary allows, and heki does not follow the calls into them";
+    let probes = "  = help: `import-probes` is removed: for `\"report\"`, add `\"import-probes\"` to `forbid`, and for `\"allow\"`, the default, drop the key";
+    let cases: Vec<(&str, String)> = vec![
+        ("write-targets = [\"M.a\"]", format!("  = help: `write-targets` is removed: {writes}")),
+        ("write-universe = [\"M.a\"]", format!("  = help: `write-universe` is removed: {writes}")),
+        ("read-targets = [\"M.a\"]", format!("  = help: `read-targets` is removed: {reads}")),
+        ("read-universe = [\"M.a\"]", format!("  = help: `read-universe` is removed: {reads}")),
+        (
+            "call-targets = [\"m.f\"]",
+            "  = help: `call-targets` is removed: list the callees the boundary forbids in `forbid-calls`".to_owned(),
+        ),
+        ("import-probes = \"report\"", probes.to_owned()),
+        ("import-probes = \"allow\"", probes.to_owned()),
+        ("allow-calls = [\"m.f\"]", callees.to_owned()),
+        ("allowed-calls = [\"m.f\"]", callees.to_owned()),
+        ("allow-callees = [\"m.f\"]", callees.to_owned()),
+        ("forbid-write = [\"M.a\"]", "  = help: did you mean `forbid-writes` or `forbid`?".to_owned()),
+        (
+            "forbidden-writes = [\"M.a\"]",
+            "  = help: did you mean `forbid-writes` or `forbid-reads`?".to_owned(),
+        ),
+        ("forbid-read = [\"M.a\"]", "  = help: did you mean `forbid-reads` or `forbid`?".to_owned()),
+        ("forbid-call = [\"m.f\"]", "  = help: did you mean `forbid-calls` or `forbid`?".to_owned()),
+    ];
+    let section = docs("configuration/#effect-boundaries");
+    for (i, (line, help)) in cases.iter().enumerate() {
+        let key = line.split_once(' ').unwrap().0;
+        let p = project(
+            &format!("boundary_key_{i}"),
+            &format!(
+                "[[tool.heki.effect-boundaries]]\nname = \"b\"\nscopes = [\"*.render\"]\n{line}\n"
+            ),
+        );
+        let error = format!(
+            "error: pyproject.toml:7:1: unknown key `{key}` in [[tool.heki.effect-boundaries]]"
+        );
+        fails_with(&p, &["check"], &[&error, help, &section]);
+    }
+    // The defaults table of the kind reads the same help.
+    let p = project(
+        "boundary_key_defaults",
+        "[tool.heki.effect-boundaries-defaults]\nwrite-universe = [\"M.*\"]\n",
+    );
+    fails_with(
+        &p,
+        &["check"],
+        &[
+            "error: pyproject.toml:5:1: unknown key `write-universe` in [tool.heki.effect-boundaries-defaults]",
+            &format!("  = help: `write-universe` is removed: {writes}"),
+        ],
+    );
 }
 
 /// Of two contract rules with a mistake each, the error is that of the rule listed first in

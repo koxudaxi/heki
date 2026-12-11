@@ -192,7 +192,7 @@ fn project(name: &str, scopes: &str) -> Project {
     p.write(
         "pyproject.toml",
         &format!(
-            "[project]\nname = \"t\"\n\n[tool.heki.lint]\nselect = [\"EFF201\"]\n\n[[tool.heki.effect-boundaries]]\nname = \"run\"\nscopes = {scopes}\nlambda-parameters = [\"pkg.model.Parser\"]\nread-universe = [\"pkg.model.Parser.*\"]\nallow-reads = [\"pkg.model.Parser.config\"]\n"
+            "[project]\nname = \"t\"\n\n[tool.heki.lint]\nselect = [\"EFF201\"]\n\n[[tool.heki.effect-boundaries]]\nname = \"run\"\nscopes = {scopes}\nlambda-parameters = [\"pkg.model.Parser\"]\nforbid-reads = [\"pkg.model.Parser.*\"]\nallow-reads = [\"pkg.model.Parser.config\"]\n"
         ),
     )
     .write("pkg/__init__.py", "")
@@ -288,7 +288,7 @@ fn forwarding(
     p.write(
         "pyproject.toml",
         &format!(
-            "[project]\nname = \"t\"\n\n[tool.heki.lint]\nselect = [\"EFF201\"]\n\n[[tool.heki.effect-boundaries]]\nname = \"run\"\nscopes = {scopes}\n{typed}read-universe = [\"pkg.model.Parser.*\"]\nallow-reads = [\"pkg.model.Parser.config\"]\n"
+            "[project]\nname = \"t\"\n\n[tool.heki.lint]\nselect = [\"EFF201\"]\n\n[[tool.heki.effect-boundaries]]\nname = \"run\"\nscopes = {scopes}\n{typed}forbid-reads = [\"pkg.model.Parser.*\"]\nallow-reads = [\"pkg.model.Parser.config\"]\n"
         ),
     )
     .write("pkg/forwards.py", &format!("{FORWARDS}\n{rows}"));
@@ -771,7 +771,7 @@ fn a_defaulted_lambda_parameters_skips_the_tables_without_lambdas() {
     let p = Project::new("call_argument_scopes_defaults");
     let config = |own: &str| {
         format!(
-            "[project]\nname = \"t\"\n\n[tool.heki.lint]\nselect = [\"EFF201\"]\n\n[tool.heki.effect-boundaries-defaults]\nlambda-parameters = [\"pkg.model.Parser\"]\nread-universe = [\"pkg.model.Parser.*\"]\nallow-reads = [\"pkg.model.Parser.config\"]\n\n[[tool.heki.effect-boundaries]]\nname = \"rows\"\nscopes = ['pkg.rows:PassSpec(run, name=\"lam\")']\n\n[[tool.heki.effect-boundaries]]\nname = \"plain\"\nscopes = [\"pkg.steps.by_keyword\"]\n{own}"
+            "[project]\nname = \"t\"\n\n[tool.heki.lint]\nselect = [\"EFF201\"]\n\n[tool.heki.effect-boundaries-defaults]\nlambda-parameters = [\"pkg.model.Parser\"]\nforbid-reads = [\"pkg.model.Parser.*\"]\nallow-reads = [\"pkg.model.Parser.config\"]\n\n[[tool.heki.effect-boundaries]]\nname = \"rows\"\nscopes = ['pkg.rows:PassSpec(run, name=\"lam\")']\n\n[[tool.heki.effect-boundaries]]\nname = \"plain\"\nscopes = [\"pkg.steps.by_keyword\"]\n{own}"
         )
     };
     p.write("pyproject.toml", &config(""))

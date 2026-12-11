@@ -2,7 +2,7 @@
 //! and the class-family initializer rule; `MUT203` read owners (aliases, `getattr`, `__dict__`,
 //! subclass targets, private delegation through the reverse call graph); `EFF201` effect
 //! boundaries (forbidden effects 1-4 calls deep, `allowed-callees`, other scope functions,
-//! un-awaited coroutines, `writes-targets`, `mutates-params`); configuration errors, Ratchet
+//! un-awaited coroutines, `forbid-writes`, `mutates-params`), configuration errors, Ratchet
 //! baselines, and `heki rule`.
 
 mod common;
@@ -648,8 +648,8 @@ fn eff201_reaches_forbidden_effects_through_calls() {
 const EFF201_WRITES_CONFIG: &str = r#"[[effect-boundaries]]
 name = "pure-render"
 scopes = ["pkg.render_mod.Renderer", "*.draw"]
-forbid = ["writes-targets", "mutates-params"]
-write-targets = ["DataModel.fields"]
+forbid = ["mutates-params"]
+forbid-writes = ["DataModel.fields"]
 allowed-callees = ["pkg.store.*"]
 "#;
 
@@ -820,19 +820,15 @@ fn contract_configuration_errors_exit_2() {
     };
     fails(
         &boundary("forbid = [\"blocking\", \"network\"]\n"),
-        "unknown `forbid` token `network` in effect-boundaries `b` (expected one of `blocking`, `blocking-net`, `blocking-db`, `blocking-fs`, `blocking-subprocess`, `blocking-sync`, `sleep`, `mutates-params`, `writes-targets`, `reads-targets`, `calls`, `reads-environment`, `writes-environment`, `nondeterminism`)",
+        "unknown `forbid` token `network` in effect-boundaries `b` (expected one of `blocking`, `blocking-net`, `blocking-db`, `blocking-fs`, `blocking-subprocess`, `blocking-sync`, `sleep`, `mutates-params`, `reads-environment`, `import-probes`, `writes-environment`, `nondeterminism`)",
     );
     fails(
-        &boundary("forbid = [\"writes-targets\"]\n"),
-        "effect-boundaries `b` forbids `writes-targets` but sets no `write-targets`",
+        &boundary("forbid-writes = [\"fields\"]\n"),
+        "invalid effect-boundaries.forbid-writes target `fields` (expected `Class.attr`)",
     );
     fails(
-        &boundary("forbid = [\"writes-targets\"]\nwrite-targets = [\"fields\"]\n"),
-        "invalid effect-boundaries.write-targets target `fields` (expected `Class.attr`)",
-    );
-    fails(
-        &boundary("forbid = [\"writes-targets\"]\nwrite-targets = [\"Model.[x\"]\n"),
-        "invalid glob `[x` in effect-boundaries.write-targets",
+        &boundary("forbid-writes = [\"Model.[x\"]\n"),
+        "invalid glob `[x` in effect-boundaries.forbid-writes",
     );
     fails(
         "[[tool.heki.effect-boundaries]]\nname = \"b\"\nscopes = [\"a.[b\"]\nforbid = [\"sleep\"]\n",

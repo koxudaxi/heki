@@ -38,7 +38,7 @@ fn project(name: &str, universe: &str, files: &[(&str, &str)], extra: &str) -> P
             "[project]\nname = \"t\"\nversion = \"0\"\nrequires-python = \">=3.11\"\n\n\
              [tool.heki.lint]\nselect = [\"EFF201\", \"MUT205\"]\n\n\
              [tool.heki.effect-boundaries-defaults]\nunresolved = \"report\"\nfail = true\n\
-             write-universe = [\"{universe}\"]\n\n\
+             forbid-writes = [\"{universe}\"]\n\n\
              [[tool.heki.effect-boundaries]]\nname = \"f\"\nscopes = [\"pkg.m.f*\", \"pkg.m.g*\"]\n\
              allow-writes = []\n{extra}"
         ),
@@ -242,7 +242,7 @@ fn a_module_type_subclass_is_written_as_the_class() {
         vec![
             eff(
                 14,
-                "`f30` writes `LazyModule.flag` (by attribute), which effect boundary `f` does not allow"
+                "`f30` writes `LazyModule.flag` (by attribute), which effect boundary `f` forbids"
             ),
             eff(
                 18,

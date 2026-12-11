@@ -228,8 +228,8 @@ references = "reads"
 [[effect-boundaries]]
 name = "shape-boundary"
 scopes = ["*.shape", "shape", "entry"]
-forbid = ["writes-targets", "blocking"]
-write-targets = ["Base.*"]
+forbid = ["blocking"]
+forbid-writes = ["Base.*"]
 
 [[readonly-returns]]
 name = "shape-returns"

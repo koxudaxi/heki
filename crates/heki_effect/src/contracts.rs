@@ -188,7 +188,7 @@ pub trait Contracts: Debug + Send + Sync {
     fn module_members(&self) -> bool;
 
     /// Whether a contract names calling `symbol`, a function or class outside the project (a
-    /// `call-owners` target or a boundary's `call-targets` entry names it, or a boundary forbids
+    /// `call-owners` target or a boundary's `forbid-calls` entry names it, or a boundary forbids
     /// `reads-environment`, `writes-environment` or `nondeterminism` with the ecosystem
     /// catalog), or reading it (a call of a name a read target names is no read of it, which the
     /// unmatched-entries check tells): its calls are kept (`FileSummary::external_accesses`).
@@ -199,7 +199,7 @@ pub trait Contracts: Debug + Send + Sync {
     fn reads_external(&self) -> bool;
 
     /// Whether a contract names reading `fqn`, an attribute of a module outside the project
-    /// (`sys.platform`): a `read-owners` target or a boundary's `read-targets` entry.
+    /// (`sys.platform`): a `read-owners` target or a boundary's `forbid-reads` entry.
     fn external_read(&self, fqn: &str) -> bool;
 
     /// Whether a contract names writing `fqn`, an attribute of a module or class outside the
@@ -226,7 +226,7 @@ pub trait Contracts: Debug + Send + Sync {
     fn names_own_global(&self, module: &str, name: &str) -> bool;
 
     /// Whether an effect boundary reports the imports that probe whether a module is installed
-    /// (`import-probes = "report"`).
+    /// (the `forbid` token `import-probes`).
     fn import_probes(&self) -> bool;
 
     /// Whether an `import-boundaries` contract counts the modules an importer reaches by value

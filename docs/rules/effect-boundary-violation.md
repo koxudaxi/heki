@@ -26,15 +26,16 @@ count for a read.
   is imported). `pkg.gen.<module>` names the body alone, and `<module>` every module's body. The
   body is searched as a function
   is, and the bodies of its classes, which run with it, count for what they take from outside
-  the project (`reads-environment`, `writes-environment`, and the external `call-targets` and
-  `read-targets`). Their
+  the project (`reads-environment`, `writes-environment`, and the external `forbid-calls` and
+  `forbid-reads`). Their
   other effects (calls of project functions, blocking calls, writes and reads of target
   attributes) do not count.
-- `forbid` lists the forbidden effects:
+- `forbid` lists the forbidden effects, and `forbid-writes`, `forbid-reads`, and `forbid-calls`
+  the forbidden writes, reads, and calls:
   - `blocking-net`, `blocking-db`, `blocking-fs`, `blocking-subprocess`, `blocking-sync`,
     `sleep`, or `blocking` for all six: blocking calls of the ecosystem knowledge base
     (`requests.get`, `sqlite3`, `open`, `subprocess.run`, `time.sleep`, ...).
-  - `writes-targets`: writes to the `Class.attr` entries of `write-targets` (and their
+  - `forbid-writes`: writes to its `Class.attr` entries (and their
     subclasses), or to one entry of the container an attribute holds (`Class.attr["key"]`), or to
     the items of a class deriving from a builtin `dict`, `list`, or `set` (`Class[*]`,
     `Class["key"]`, as `MUT201` matches them), in
@@ -47,23 +48,23 @@ count for a read.
     it writes (`fresh-objects = "allow"`, the default: a write the reached function makes to an
     object it allocated, or to the object a parameter holds when every call reaching it hands it
     a new object nothing kept yet), as for `MUT201`.
-  - `reads-targets`: reads of the `Class.attr` entries of `read-targets` (and their
+  - `forbid-reads`: reads of its `Class.attr` entries (and their
     subclasses), in every form `MUT203` follows (`obj.attr`, `getattr(obj, "attr")`,
     `obj.__dict__["attr"]` or `vars(obj)["attr"]`, a property getter that reads it). A class's
     own initialization reading its instance, itself or through such a helper, is no read. An
     entry also names an attribute of a module outside the project by its full dotted name
     (`sys.platform`), read as `sys.platform` or through `from sys import platform`.
-  - `calls`: calls of the `call-targets` entries, matched as the targets of `MUT204`: a function,
+  - `forbid-calls`: calls of its entries, matched as the targets of `MUT204`: a function,
     a method (with its overrides in subclasses, through bound-method aliases and `getattr` with a
     constant name), or a class (constructing it). A call is one only when every function it may
     call is a target. A call through a value typed with a project protocol is matched as for
     `MUT204`, by the protocol's declaration and by a target whose class family alone implements
     the protocol, and `allowed-callees` naming the declaration or every method the call may run
-    allows it. `reads-targets` reads through such a value as `MUT203` does. An entry with an
-    argument list names only the calls passing its
-    values (constants, comparisons, exclusions, `<dynamic>`), as for `MUT204`. An entry also names a function or class outside the project by
+    allows it. `forbid-reads` reads through such a value as `MUT203` does. An entry with an
+    argument list (`'os.getenv("HOME")'`) is a configuration error: an entry names a callee, and
+    heki matches no argument values. An entry also names a function or class outside the project by
     its full dotted name (`os.getenv`, `platform.*`), or every private member outside the project
-    (`<external>._*`, as for `MUT204`), also with an argument list (`'os.getenv("HOME")'`). A
+    (`<external>._*`, as for `MUT204`). A
     dotted suffix, a leading glob, or a module part does not. With `references = "calls"`, a reached function handing a target on to be called
     later (passed, stored, returned, yielded, raised, or held by such a display) counts too, as
     for `MUT204` ("`render` hands on `pkg.core.decide`"), with `"calls-and-bases"` a class
@@ -71,9 +72,7 @@ count for a read.
     with `"reads"` every other use of a target's value ("`render` reads `pkg.core.Keys`").
   - `reads-environment`: reading the environment the program runs in: a call or a module
     attribute read the ecosystem catalog tags `environment` (`os.getenv`, `platform.system`,
-    `importlib.util.find_spec`, `os.environ`, `sys.platform`, `sys.version_info`, ...), and,
-    with `import-probes = "report"`, an `import` inside a `try` with an `except` clause naming
-    `ImportError` or `ModuleNotFoundError`. A call of `importlib.import_module` or
+    `importlib.util.find_spec`, `os.environ`, `sys.platform`, `sys.version_info`, ...). A call of `importlib.import_module` or
     `importlib.util.find_spec` that imports a module of the project reads no environment: every
     text its name may hold names a project module (`"pkg.config"`, a module constant), or
     starts with a project package and a dot (`f"pkg.parser.{name}"`, `"pkg.parser." + name`),
@@ -83,6 +82,10 @@ count for a read.
     `__init__` heki cannot read, may lead it to an installed module. A relative name is
     anchored at `package` (a text, or the module's own `__package__` or `__name__`). Inside a
     `try` that takes an `ImportError`, such a call still counts.
+  - `import-probes`: an `import` inside a `try` with an `except` clause naming `ImportError` or
+    `ModuleNotFoundError`, which finds out what is installed. With `reads-environment` too, a
+    function's probes and its other reads of the environment are one report under
+    `reads-environment`.
   - `writes-environment`: changing the environment variables of the process: a call the
     ecosystem catalog tags `environment_write = "call"` (`os.putenv`, `os.unsetenv`), and a
     change of an entry of a mapping it tags `environment_write = "items"` (`os.environ`,
@@ -101,14 +104,14 @@ count for a read.
     or through a shallow copy of it (`dict(p)["k"].append(x)`), unless the function gave that
     item a new object first. For a method, parameter 0 is `self`, so a method writing `self.x`
     mutates a parameter.
-- `write-universe` with `allow-writes` states the writes a scope may make positively: a reached
-  write of a `write-universe` entry that no `allow-writes` entry names is reported, in every form
-  `writes-targets` follows. `allow-writes` also exempts writes from `write-targets` in the same
-  boundary. Without `allow-writes`, the boundary allows no write of the universe.
-- `read-universe` with `allow-reads` does the same for reads: a reached read of a `read-universe`
-  entry that no `allow-reads` entry names is reported, in every form `reads-targets` follows,
-  and `allow-reads` also exempts reads from `read-targets`. A read of an object of another class
-  is no read of the universe.
+- `allow-writes` lists the exceptions of `forbid-writes`: a reached write of a `forbid-writes`
+  entry that no `allow-writes` entry names is reported, once per written name, under the first
+  entry naming it, with a glob part replaced by the name written (`Order.*` reports
+  `Order.status`). Without `allow-writes`, the boundary allows no write `forbid-writes` names.
+- `allow-reads` does the same for reads: a reached read of a `forbid-reads` entry that no
+  `allow-reads` entry names is reported, once per read name, also for an attribute of a module
+  outside the project (`forbid-reads = ["sys.*"]`, `allow-reads = ["sys.platform"]`). A read of
+  an object of another class is no read `forbid-reads` names.
 - A read entry can also name a name of a project module (`pkg.tables.REGISTRY` when
   `pkg.tables` is a project module, or `pkg.tables.*`): its reads through the module object or an import, and its loads in a
   function or lambda of the module itself, are judged as attribute reads are. A write entry
@@ -117,11 +120,10 @@ count for a read.
   under `global` in a function of the module, and a change in place of the container the name
   holds, through the module object, an import of the name, or a function of the module
   (`tables.REGISTRY.append(p)`, `REGISTRY[k] = v`).
-- An items entry (`Class[*]`, `Class["key"]`) is one in `write-targets`, `write-universe`, and
-  `allow-writes` too. An attribute pattern (`Class.*`) never names the items. A write under a key
+- An items entry (`Class[*]`, `Class["key"]`) is one in `forbid-writes` and `allow-writes` too. An attribute pattern (`Class.*`) never names the items. A write under a key
   heki cannot tell, where the boundary names an entry of the items, is reported as one of
   `Class[?]`.
-- An entry target (`Class.attr["key"]`, in `write-targets`, `write-universe`, or `allow-writes`)
+- An entry target (`Class.attr["key"]`, in `forbid-writes` or `allow-writes`)
   also matches the writes a store operation makes with the key a call passes it: `set_extra(field,
   "init", v)`, where `set_extra` writes `field.extras[key]` or changes it in place, writes
   `Field.extras["init"]`, through any number of functions passing the key on, also as a `Final`
@@ -171,8 +173,8 @@ count whatever its arguments are, so `__repr__` calling `save(text, io.StringIO(
 `open` that `save` runs only for a path.
 
 A violation is reported once per scope function and forbidden effect (or write, read, or call
-target, a `write-universe` write once per written `Class.attr`, every environment read of
-`reads-environment` together, and every environment write of `writes-environment`), at the
+target, a `forbid-writes` write once per written `Class.attr` and a `forbid-reads` read once per
+read name, every environment read of `reads-environment` and `import-probes` together, and every environment write of `writes-environment`), at the
 call in the scope function that starts the shortest chain (or at the blocking call, write,
 read, call, or import itself),
 with the chain as related information. `mutates-params` is reported at the function's
@@ -185,14 +187,14 @@ With `unresolved = "report"`, the boundary also reports what it cannot judge in 
 heki resolves to no function (`HANDLERS[kind](...)` on a table something changes, a parameter
 called, a function a worker or a builtin is handed to run, `pool.submit(job, x)` of an
 unannotated `job`), a function it does not model (`eval`, a body too large) or whose body only a
-stub declares, and a write of an attribute `write-targets` or `write-universe` names on an object of
+stub declares, and a write of an attribute `forbid-writes` names on an object of
 unknown class or under a name computed at run time (`thing.required = True` of an unannotated
 `thing`, `setattr(thing, name, v)`. The report names the class when the object is an instance of
 a project class), a name computed at run time written in the namespace of a project module
 whose names they name (`vars(api).clear()`, `setattr(api, name, v)` for `pkg.api.LIMIT`), an item stored or deleted with the subscript syntax on an
 object of unknown class where they name the items of a class (`box["k"] = v` for `Imports[*]`,
-target `unresolved-writes:[*]`), and a read of an attribute `read-targets` (with
-`reads-targets`) or `read-universe` names on an object of unknown class (`other.debug` of an
+target `unresolved-writes:[*]`), and a read of an attribute `forbid-reads` names on an object of
+unknown class (`other.debug` of an
 unannotated `other`. A glob matches there the names its classes have from project code, as for
 `MUT206`), or under a name heki cannot read on an object that may be of one of their classes or
 of unknown class (`getattr(config, name)`, `hasattr(config, name)`, `config.__dict__[name]`, and
@@ -202,7 +204,7 @@ object whose initializer runs `setattr(self, name, v)` or `getattr(self, name)`,
 helper it hands `self` to, is not reported. Nor is an access that the allowances name for
 every class it may be of: `allow-writes = ["*.updated_at"]` allows `thing.updated_at = now` on
 an object of unknown class, and `allow-writes = ["Model.updated_at"]` does where only `Model`
-entries name `updated_at` (`write-universe = ["Model.*"]`), not where `Other.*` does too. An
+entries name `updated_at` (`forbid-writes = ["Model.*"]`), not where `Other.*` does too. An
 attribute name computed at run time needs an allowance naming every attribute (`Model.*`), and
 a name computed at run time in a module's namespace one naming every name of that module
 (`pkg.api.*`). A call that may run more functions than heki follows
@@ -234,7 +236,7 @@ of strings names each of them. A store or deletion through a project class objec
 heki cannot tell apart from a write of the pass's input is reported: state that a property
 getter writes while rendering, or a store operation whose writes depend on its arguments. A
 write that constructs the object it writes is not (`fresh-objects = "allow"`). Treat its
-reports as candidates to review, or narrow the universe, rather than gating on it.
+reports as candidates to review, or narrow `forbid-writes`, rather than gating on it.
 
 ## What a report states
 
@@ -254,7 +256,7 @@ Its premises:
   probe `forbid` lists. Established for a read and an import probe: the module attribute is named
   through the module's imports, and the `except` clause names the import error. For a call
   importing a module, open: the module is not established to be the project's. With
-  `references = "calls"`, a target handed on is one for `calls`: the value is the target, and it
+  `references = "calls"`, a target handed on is one for `forbid-calls`: the value is the target, and it
   reaches a use handing it on. Established. Whether the code it is handed to calls it is not
   part of the claim. With `"calls-and-bases"`, so is a class statement passing a class target
   as a base, typed where the statement runs (for a class outside the project, also a project
@@ -275,8 +277,8 @@ once in configuration and checks every path.
 [[tool.heki.effect-boundaries]]
 name = "pure-render"
 scopes = ["*.render"]
-forbid = ["blocking", "writes-targets"]
-write-targets = ["DataModel.fields"]
+forbid = ["blocking"]
+forbid-writes = ["DataModel.fields"]
 allowed-callees = ["pkg.cache.*"]
 message = "render entry points must not mutate model state"
 ```
@@ -315,25 +317,22 @@ No automatic fix.
     field are two reports.
   - `scopes`: modules, classes, or functions (dotted names or globs).
   - `forbid`: `blocking-net`, `blocking-db`, `blocking-fs`, `blocking-subprocess`,
-    `blocking-sync`, `sleep`, `blocking`, `mutates-params`, `writes-targets`, `reads-targets`,
-    `calls`, `reads-environment`, `writes-environment`.
-  - `write-targets`: `Class.attr` entries for `writes-targets` (required with it).
-  - `read-targets`: `Class.attr` entries for `reads-targets` (required with it), names of a
-    project module (`pkg.tables.REGISTRY`), or attributes of modules
-    outside the project by their full name.
-  - `call-targets`: functions, methods, or classes for `calls` (required with it), as for the
-    `targets` of `[[tool.heki.call-owners]]` (also with an argument list,
-    `DataType(is_dict=True)`), or functions and classes outside the project by their full name.
-  - `write-universe`: `Class.attr` entries whose reached writes are reported unless
+    `blocking-sync`, `sleep`, `blocking`, `mutates-params`, `reads-environment`,
+    `import-probes`, `writes-environment`, `nondeterminism`.
+  - `forbid-writes`: `Class.attr` entries whose reached writes are reported unless
     `allow-writes` names them. The diagnostic target is the entry, with a glob attribute replaced
     by the written one (`pass:DataModel.fields` for `DataModel.*`).
-  - `allow-writes`: `Class.attr` writes the boundary allows (needs `write-universe`).
-  - `read-universe`: `Class.attr` entries, or names of a project module, whose reached reads are
+  - `allow-writes`: `Class.attr` writes the boundary allows (needs `forbid-writes`).
+  - `forbid-reads`: `Class.attr` entries, names of a project module (`pkg.tables.REGISTRY`), or
+    attributes of modules outside the project by their full name, whose reached reads are
     reported unless `allow-reads` names them. The diagnostic target is the entry, with a glob
     attribute replaced by the read one (`pass:reads:Config.debug` for `Config.*`,
     `pass:reads:pkg.tables.REGISTRY` for `pkg.tables.*`).
-  - `allow-reads`: `Class.attr` reads, or names of a project module, the boundary allows (needs
-    `read-universe`).
+  - `allow-reads`: `Class.attr` reads, names of a project module, or attributes of modules
+    outside the project, the boundary allows (needs `forbid-reads`).
+  - `forbid-calls`: functions, methods, or classes, as for the `targets` of
+    `[[tool.heki.call-owners]]` without an argument list, or functions and classes outside the
+    project by their full name.
   - `fresh-objects`: `"allow"` (default) or `"report"`: whether writes that construct the object
     they write count, as for `[[tool.heki.write-owners]]`.
   - `unresolved`: `"ignore"` (default) or `"report"`: whether what the boundary cannot judge in
@@ -341,11 +340,9 @@ No automatic fix.
     `checks:unresolved-writes:required`, `checks:unresolved-reads:debug`, and
     `checks:unresolved-reads:*` for a name heki cannot read).
   - `references`: `"ignore"` (default), `"calls"`, `"calls-and-bases"`, or `"reads"`: whether a
-    reference handing a `call-targets` entry on, with `"calls-and-bases"` a class statement
-    naming one among its bases, and with `"reads"` any other use of its value, counts for
-    `calls`, as for `[[tool.heki.call-owners]]`.
-  - `import-probes`: `"allow"` (default) or `"report"`: whether `reads-environment` also forbids
-    import probes (needs `reads-environment`).
+    reference handing a `forbid-calls` entry on, with `"calls-and-bases"` a class statement
+    naming one among its bases, and with `"reads"` any other use of its value, counts as a call
+    of it, as for `[[tool.heki.call-owners]]`.
   - `allowed-callees`: functions, classes, modules, or ecosystem symbols whose effects are
     allowed.
   - `include-overrides`: `true` or `false` (default): whether a `scopes` or `allowed-callees`

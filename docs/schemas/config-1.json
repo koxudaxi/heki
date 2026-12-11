@@ -2660,7 +2660,7 @@
         "properties": {
           "allow-reads": {
             "default": [],
-            "description": "`Class.attr` reads the boundary allows: every other reached read of `read-universe` (or\nof `read-targets`) is reported.",
+            "description": "`Class.attr` reads the boundary allows of those `forbid-reads` names.",
             "items": {
               "type": "string"
             },
@@ -2668,7 +2668,7 @@
           },
           "allow-writes": {
             "default": [],
-            "description": "`Class.attr` writes the boundary allows: every other reached write of `write-universe`\n(or of `write-targets`) is reported.",
+            "description": "`Class.attr` writes the boundary allows of those `forbid-writes` names.",
             "items": {
               "type": "string"
             },
@@ -2706,14 +2706,6 @@
                 "type": "string"
               }
             ]
-          },
-          "call-targets": {
-            "default": [],
-            "description": "Functions, methods, or classes (construction) of `calls`, as for `call-owners` targets,\nor functions and classes outside the project by their full name (`os.getenv`).",
-            "items": {
-              "type": "string"
-            },
-            "type": "array"
           },
           "entry-sources": {
             "additionalProperties": {
@@ -2757,7 +2749,31 @@
           },
           "forbid": {
             "default": [],
-            "description": "Forbidden effects: `blocking-net`, `blocking-db`, `blocking-fs`, `blocking-subprocess`,\n`blocking-sync`, `sleep`, `blocking` (all six), `mutates-params`, `writes-targets`,\n`reads-targets`, `calls`, `reads-environment`, `writes-environment`, `nondeterminism`.",
+            "description": "Forbidden effects: `blocking-net`, `blocking-db`, `blocking-fs`, `blocking-subprocess`,\n`blocking-sync`, `sleep`, `blocking` (all six), `mutates-params`, `reads-environment`,\n`import-probes`, `writes-environment`, `nondeterminism`.",
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "forbid-calls": {
+            "default": [],
+            "description": "Functions, methods, or classes (construction) the boundary forbids calling, as for\n`call-owners` targets without an argument list, or functions and classes outside the\nproject by their full name (`os.getenv`).",
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "forbid-reads": {
+            "default": [],
+            "description": "`Class.attr` entries whose reads the boundary forbids, unless `allow-reads` names them, or\nattributes of modules outside the project by their full name (`sys.platform`).",
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "forbid-writes": {
+            "default": [],
+            "description": "`Class.attr` entries whose writes the boundary forbids, unless `allow-writes` names them.",
             "items": {
               "type": "string"
             },
@@ -2766,15 +2782,6 @@
           "fresh-objects": {
             "default": "allow",
             "description": "`\"allow\"` (default) or `\"report\"`, as for `write-owners`: whether writes that construct\nthe object they write count as writes of the boundary.",
-            "enum": [
-              "allow",
-              "report"
-            ],
-            "type": "string"
-          },
-          "import-probes": {
-            "default": "allow",
-            "description": "`\"allow\"` (default) or `\"report\"`: whether `reads-environment` also forbids the imports\nthat probe whether a module is installed (`try: import yaml` / `except ImportError:`).",
             "enum": [
               "allow",
               "report"
@@ -2802,25 +2809,9 @@
             "default": "",
             "type": "string"
           },
-          "read-targets": {
-            "default": [],
-            "description": "`Class.attr` targets of `reads-targets`, or attributes of modules outside the project by\ntheir full name (`sys.platform`).",
-            "items": {
-              "type": "string"
-            },
-            "type": "array"
-          },
-          "read-universe": {
-            "default": [],
-            "description": "`Class.attr` entries whose reads are reported unless `allow-reads` names them.",
-            "items": {
-              "type": "string"
-            },
-            "type": "array"
-          },
           "references": {
             "default": "ignore",
-            "description": "`\"calls\"`, `\"calls-and-bases\"`, `\"reads\"`, or `\"ignore\"` (default), as for `call-owners`:\nwhether a reference handing a `call-targets` entry on (or using it otherwise) counts as a\ncall of it for `calls`.",
+            "description": "`\"calls\"`, `\"calls-and-bases\"`, `\"reads\"`, or `\"ignore\"` (default), as for `call-owners`:\nwhether a reference handing a `forbid-calls` entry on (or using it otherwise) counts as a\ncall of it.",
             "enum": [
               "ignore",
               "calls",
@@ -2843,7 +2834,7 @@
           },
           "unresolved": {
             "default": "ignore",
-            "description": "`\"report\"`: also report what the boundary cannot judge in its scopes' reach: a call heki\ncannot resolve, a function it does not model or whose body only a stub declares, a write\nof an attribute `write-targets` or `write-universe` names on an object of unknown class,\nand a read of one `read-targets` or `read-universe` names on such an object or under a\nname computed at run time; `\"ignore\"` (default) does not.",
+            "description": "`\"report\"`: also report what the boundary cannot judge in its scopes' reach: a call heki\ncannot resolve, a function it does not model or whose body only a stub declares, a write\nof an attribute `forbid-writes` names on an object of unknown class, and a read of one\n`forbid-reads` names on such an object or under a name computed at run time. `\"ignore\"`\n(default) does not.",
             "enum": [
               "ignore",
               "report"
@@ -2870,22 +2861,6 @@
                 "type": "string"
               }
             ]
-          },
-          "write-targets": {
-            "default": [],
-            "description": "`Class.attr` targets of `writes-targets`.",
-            "items": {
-              "type": "string"
-            },
-            "type": "array"
-          },
-          "write-universe": {
-            "default": [],
-            "description": "`Class.attr` entries whose writes are reported unless `allow-writes` names them.",
-            "items": {
-              "type": "string"
-            },
-            "type": "array"
           }
         },
         "type": "object"
@@ -2898,7 +2873,7 @@
       "properties": {
         "allow-reads": {
           "default": [],
-          "description": "`Class.attr` reads the boundary allows: every other reached read of `read-universe` (or\nof `read-targets`) is reported.",
+          "description": "`Class.attr` reads the boundary allows of those `forbid-reads` names.",
           "items": {
             "type": "string"
           },
@@ -2906,7 +2881,7 @@
         },
         "allow-writes": {
           "default": [],
-          "description": "`Class.attr` writes the boundary allows: every other reached write of `write-universe`\n(or of `write-targets`) is reported.",
+          "description": "`Class.attr` writes the boundary allows of those `forbid-writes` names.",
           "items": {
             "type": "string"
           },
@@ -2945,14 +2920,6 @@
             }
           ]
         },
-        "call-targets": {
-          "default": [],
-          "description": "Functions, methods, or classes (construction) of `calls`, as for `call-owners` targets,\nor functions and classes outside the project by their full name (`os.getenv`).",
-          "items": {
-            "type": "string"
-          },
-          "type": "array"
-        },
         "exempt-decorators": {
           "default": [],
           "description": "Decorators that exempt the scope they mark from the contract, each with whether it must\nstate a reason.",
@@ -2987,7 +2954,31 @@
         },
         "forbid": {
           "default": [],
-          "description": "Forbidden effects: `blocking-net`, `blocking-db`, `blocking-fs`, `blocking-subprocess`,\n`blocking-sync`, `sleep`, `blocking` (all six), `mutates-params`, `writes-targets`,\n`reads-targets`, `calls`, `reads-environment`, `writes-environment`, `nondeterminism`.",
+          "description": "Forbidden effects: `blocking-net`, `blocking-db`, `blocking-fs`, `blocking-subprocess`,\n`blocking-sync`, `sleep`, `blocking` (all six), `mutates-params`, `reads-environment`,\n`import-probes`, `writes-environment`, `nondeterminism`.",
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "forbid-calls": {
+          "default": [],
+          "description": "Functions, methods, or classes (construction) the boundary forbids calling, as for\n`call-owners` targets without an argument list, or functions and classes outside the\nproject by their full name (`os.getenv`).",
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "forbid-reads": {
+          "default": [],
+          "description": "`Class.attr` entries whose reads the boundary forbids, unless `allow-reads` names them, or\nattributes of modules outside the project by their full name (`sys.platform`).",
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "forbid-writes": {
+          "default": [],
+          "description": "`Class.attr` entries whose writes the boundary forbids, unless `allow-writes` names them.",
           "items": {
             "type": "string"
           },
@@ -2996,15 +2987,6 @@
         "fresh-objects": {
           "default": "allow",
           "description": "`\"allow\"` (default) or `\"report\"`, as for `write-owners`: whether writes that construct\nthe object they write count as writes of the boundary.",
-          "enum": [
-            "allow",
-            "report"
-          ],
-          "type": "string"
-        },
-        "import-probes": {
-          "default": "allow",
-          "description": "`\"allow\"` (default) or `\"report\"`: whether `reads-environment` also forbids the imports\nthat probe whether a module is installed (`try: import yaml` / `except ImportError:`).",
           "enum": [
             "allow",
             "report"
@@ -3028,25 +3010,9 @@
           "description": "The help of every `EFF201` report of this contract.",
           "type": "string"
         },
-        "read-targets": {
-          "default": [],
-          "description": "`Class.attr` targets of `reads-targets`, or attributes of modules outside the project by\ntheir full name (`sys.platform`).",
-          "items": {
-            "type": "string"
-          },
-          "type": "array"
-        },
-        "read-universe": {
-          "default": [],
-          "description": "`Class.attr` entries whose reads are reported unless `allow-reads` names them.",
-          "items": {
-            "type": "string"
-          },
-          "type": "array"
-        },
         "references": {
           "default": "ignore",
-          "description": "`\"calls\"`, `\"calls-and-bases\"`, `\"reads\"`, or `\"ignore\"` (default), as for `call-owners`:\nwhether a reference handing a `call-targets` entry on (or using it otherwise) counts as a\ncall of it for `calls`.",
+          "description": "`\"calls\"`, `\"calls-and-bases\"`, `\"reads\"`, or `\"ignore\"` (default), as for `call-owners`:\nwhether a reference handing a `forbid-calls` entry on (or using it otherwise) counts as a\ncall of it.",
           "enum": [
             "ignore",
             "calls",
@@ -3065,7 +3031,7 @@
         },
         "unresolved": {
           "default": "ignore",
-          "description": "`\"report\"`: also report what the boundary cannot judge in its scopes' reach: a call heki\ncannot resolve, a function it does not model or whose body only a stub declares, a write\nof an attribute `write-targets` or `write-universe` names on an object of unknown class,\nand a read of one `read-targets` or `read-universe` names on such an object or under a\nname computed at run time; `\"ignore\"` (default) does not.",
+          "description": "`\"report\"`: also report what the boundary cannot judge in its scopes' reach: a call heki\ncannot resolve, a function it does not model or whose body only a stub declares, a write\nof an attribute `forbid-writes` names on an object of unknown class, and a read of one\n`forbid-reads` names on such an object or under a name computed at run time. `\"ignore\"`\n(default) does not.",
           "enum": [
             "ignore",
             "report"
@@ -3092,22 +3058,6 @@
               "type": "string"
             }
           ]
-        },
-        "write-targets": {
-          "default": [],
-          "description": "`Class.attr` targets of `writes-targets`.",
-          "items": {
-            "type": "string"
-          },
-          "type": "array"
-        },
-        "write-universe": {
-          "default": [],
-          "description": "`Class.attr` entries whose writes are reported unless `allow-writes` names them.",
-          "items": {
-            "type": "string"
-          },
-          "type": "array"
         }
       },
       "type": "object"

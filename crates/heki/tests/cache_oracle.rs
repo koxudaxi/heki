@@ -484,8 +484,7 @@ unresolved = \"unique\"
 [[tool.heki.effect-boundaries]]
 name = \"peek-pure\"
 scopes = [\"pkg.peek\"]
-forbid = [\"reads-targets\"]
-read-targets = [\"pkg.store.Store._[!_]*\"]
+forbid-reads = [\"pkg.store.Store._[!_]*\"]
 unresolved = \"report\"
 ";
 
@@ -669,7 +668,7 @@ select = [\"EFF201\"]
 name = \"gate\"
 scopes = [\"pkg.tables:GATES:<lambda>\"]
 lambda-parameters = [\"pkg.tables.Local*\"]
-read-universe = [\"pkg.tables.LocalParser.*\"]
+forbid-reads = [\"pkg.tables.LocalParser.*\"]
 allow-reads = [\"pkg.tables.LocalParser.config\"]
 ",
     )

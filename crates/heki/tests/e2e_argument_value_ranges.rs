@@ -158,34 +158,6 @@ fn an_exclusion_and_a_position_judge_constants_only() {
 }
 
 #[test]
-fn an_effect_boundary_forbids_the_calls_a_comparison_names() {
-    let p = Project::new("argument_value_ranges_boundary");
-    p.write(
-        "pyproject.toml",
-        "[project]\nname = \"t\"\n\n[tool.heki.lint]\nselect = [\"EFF201\"]\n\n[[tool.heki.effect-boundaries]]\nname = \"quiet\"\nscopes = [\"pkg.warn.*\"]\nforbid = [\"calls\"]\ncall-targets = [\"warnings.warn(stacklevel<2)\", \"warnings.warn(2=<dynamic>)\"]\n",
-    )
-    .write("pkg/__init__.py", "")
-    .write("pkg/warn.py", WARN);
-    let forbids = |line: u64, scope: &str, target: &str| {
-        (
-            line,
-            format!("`{scope}` calls `{target}`, which effect boundary `quiet` forbids"),
-        )
-    };
-    let below = "warnings.warn(stacklevel<2)";
-    let dynamic = "warnings.warn(2=<dynamic>)";
-    let expected = vec![
-        forbids(11, "call", dynamic),
-        forbids(15, "computed", dynamic),
-        forbids(19, "low", below),
-        forbids(27, "positional", dynamic),
-        forbids(47, "emit", dynamic),
-        forbids(52, "either", dynamic),
-    ];
-    assert_eq!(reports(&p), expected);
-}
-
-#[test]
 fn a_constant_another_module_rebinds_and_a_held_keyword_pass_a_dynamic_value() {
     let warn = r#"import functools
 import sys

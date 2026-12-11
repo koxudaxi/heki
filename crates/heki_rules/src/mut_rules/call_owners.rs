@@ -63,7 +63,7 @@ pub(crate) struct CallTargetPattern {
     any_receiver: Option<String>,
 }
 
-/// The call targets of one contract (`call-owners.targets`, `effect-boundaries.call-targets`),
+/// The call targets of one contract (`call-owners.targets`, `effect-boundaries.forbid-calls`),
 /// indexed so that the targets a call matches are looked up, not tried one by one: the cost of
 /// a contract grows with its call sites, whatever its number of targets.
 #[derive(PartialEq)]
@@ -935,7 +935,7 @@ fn member_name(
     MemberPattern::new(last_name(text), holder.as_ref(), all_classes, context)
 }
 
-/// Parse call targets (`call-owners.targets`, `effect-boundaries.call-targets`).
+/// Parse call targets (`call-owners.targets`, `effect-boundaries.forbid-calls`).
 pub(crate) fn parse_call_targets(
     cx: &CheckContext<'_>,
     all_classes: &ContractClasses,

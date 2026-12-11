@@ -208,8 +208,7 @@ select = ["EFF201"]
 [[tool.heki.effect-boundaries]]
 name = "no-root"
 scopes = ["pkg.calls.called", "pkg.calls.through_alias"]
-forbid = ["calls"]
-call-targets = ["pkg.make"]
+forbid-calls = ["pkg.make"]
 "#,
     )
     .write("pkg/__init__.py", "from pkg.enums import make as make\n")

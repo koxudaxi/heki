@@ -1,7 +1,7 @@
 //! A `raise` of a class constructs it, end to end through the real binary: Python calls an
 //! exception class it raises, or names as the cause of `raise ... from`, with no arguments, so
 //! the contracts counting constructions (`call-owners` class targets, an effect boundary's
-//! `call-targets`) see `raise Error` as they see `raise Error()`: by name, through a module, an
+//! `forbid-calls`) see `raise Error` as they see `raise Error()`: by name, through a module, an
 //! alias, a class object value, and for a builtin class. An instance is raised as it is, a value
 //! heki ties to no class is not judged, the message of an `assert` is not raised, and a `raise`
 //! no path reaches constructs nothing.
@@ -198,7 +198,7 @@ fn raising_a_class_constructs_it_for_call_owners() {
 fn raising_a_class_constructs_it_for_an_effect_boundary() {
     let p = project(
         "raised_classes_boundary",
-        "[tool.heki.lint]\nselect = [\"EFF201\"]\n\n[[tool.heki.effect-boundaries]]\nname = \"quiet\"\nscopes = [\"pkg.use.bare\", \"pkg.use.as_cause\", \"pkg.use.parameter\", \"pkg.use.any_class\", \"pkg.use.asserted\", \"pkg.use.reraised\"]\nforbid = [\"calls\"]\ncall-targets = [\"pkg.errors.ParseError\", \"pkg.errors.Plain\"]\n",
+        "[tool.heki.lint]\nselect = [\"EFF201\"]\n\n[[tool.heki.effect-boundaries]]\nname = \"quiet\"\nscopes = [\"pkg.use.bare\", \"pkg.use.as_cause\", \"pkg.use.parameter\", \"pkg.use.any_class\", \"pkg.use.asserted\", \"pkg.use.reraised\"]\nforbid-calls = [\"pkg.errors.ParseError\", \"pkg.errors.Plain\"]\n",
     );
     let lines: Vec<u64> = reports(&p).iter().map(|(line, _, _)| *line).collect();
     assert_eq!(lines, vec![17, 37]);

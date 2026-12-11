@@ -269,8 +269,7 @@ attribution = "lexical"
 [[effect-boundaries]]
 name = "no-load"
 scopes = ["pkg.body.<module>"]
-forbid = ["calls"]
-call-targets = ["pkg.store.load"]
+forbid-calls = ["pkg.store.load"]
 "#,
         );
     assert_eq!(
@@ -359,7 +358,7 @@ fn a_class_body_read_before_its_own_binding_reads_the_module_global() {
             r#"[[effect-boundaries]]
 name = "gate"
 scopes = ["pkg.before.<module>", "pkg.inner.make", "pkg.deleted.<module>"]
-read-universe = ["pkg.*:SECRET"]
+forbid-reads = ["pkg.*:SECRET"]
 "#,
         );
     assert_eq!(
@@ -693,8 +692,7 @@ if os.environ.get("SETTINGS"):
             r#"[[effect-boundaries]]
 name = "no-load"
 scopes = ["pkg.body.<module>"]
-forbid = ["calls"]
-call-targets = ["pkg.store.load"]
+forbid-calls = ["pkg.store.load"]
 "#,
         );
     assert_eq!(

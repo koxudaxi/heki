@@ -212,9 +212,10 @@ enum Shape {
 /// module of the project, which says it names project code. The keys naming functions, methods,
 /// or attributes judge a short entry too when its first name is a class or module of the
 /// project (`Base.run`).
-const JUDGED_BY_FIRST_NAME: [&str; 10] = [
-    "effect-boundaries.read-targets",
-    "effect-boundaries.call-targets",
+const JUDGED_BY_FIRST_NAME: [&str; 11] = [
+    "effect-boundaries.forbid-reads",
+    "effect-boundaries.allow-reads",
+    "effect-boundaries.forbid-calls",
     "effect-boundaries.allowed-callees",
     "readonly-returns.producers",
     "import-boundaries.importers",
@@ -513,13 +514,8 @@ fn judged_keys<'c>(config: &'c HekiConfig, selection: Option<&RuleSelection>) ->
                 Def(Scope),
             ),
             (
-                "effect-boundaries.write-targets",
-                Listed::Texts(&r.write_targets),
-                Attribute,
-            ),
-            (
-                "effect-boundaries.write-universe",
-                Listed::Texts(&r.write_universe),
+                "effect-boundaries.forbid-writes",
+                Listed::Texts(&r.forbid_writes),
                 Attribute,
             ),
             (
@@ -528,8 +524,8 @@ fn judged_keys<'c>(config: &'c HekiConfig, selection: Option<&RuleSelection>) ->
                 Attribute,
             ),
             (
-                "effect-boundaries.read-universe",
-                Listed::Texts(&r.read_universe),
+                "effect-boundaries.forbid-reads",
+                Listed::Texts(&r.forbid_reads),
                 Attribute,
             ),
             (
@@ -538,13 +534,8 @@ fn judged_keys<'c>(config: &'c HekiConfig, selection: Option<&RuleSelection>) ->
                 Attribute,
             ),
             (
-                "effect-boundaries.read-targets",
-                Listed::Texts(&r.read_targets),
-                Attribute,
-            ),
-            (
-                "effect-boundaries.call-targets",
-                Listed::Texts(&r.call_targets),
+                "effect-boundaries.forbid-calls",
+                Listed::Texts(&r.forbid_calls),
                 Def(CallTarget),
             ),
             (
@@ -2227,7 +2218,7 @@ fn judge_attribute<'a>(
     // A read target guards the reads of a key, so a key only read exists for it.
     let with_dict_reads = matches!(
         context,
-        "read-owners.targets" | "effect-boundaries.read-targets"
+        "read-owners.targets" | "effect-boundaries.forbid-reads"
     );
     let (base, item) = match split_item(entry) {
         Some((base, _)) => (base, &entry[base.len()..]),

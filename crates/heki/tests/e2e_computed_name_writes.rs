@@ -22,7 +22,7 @@ select = ["EFF201"]
 [tool.heki.effect-boundaries-defaults]
 unresolved = "report"
 fail = true
-write-universe = ["Node.flag", "Node._seen", "Node._kept"]
+forbid-writes = ["Node.flag", "Node._seen", "Node._kept"]
 
 [[tool.heki.effect-boundaries]]
 name = "f"
@@ -426,8 +426,7 @@ allowed-writers = ["pkg.reg.Registry.reset"]
 [[tool.heki.effect-boundaries]]
 name = "pure"
 scopes = ["tests.test_pure"]
-forbid = ["writes-targets"]
-write-targets = ["pkg.reg.Registry.ITEMS"]
+forbid-writes = ["pkg.reg.Registry.ITEMS"]
 "#;
 
 const REG: &str = r#"class Registry:

@@ -194,11 +194,11 @@ pub(crate) struct ConfigContracts {
 /// [`Contracts::external_read`], [`Contracts::import_probes`], [`Contracts::reads_modules`]).
 #[derive(Debug)]
 struct ExternalNames {
-    /// The `call-targets` of the boundaries forbidding `calls`, and the `call-owners` targets
-    /// (`None`: too many globs).
+    /// The `forbid-calls` entries of the boundaries, and the `call-owners` targets (`None`: too
+    /// many globs).
     calls: Option<FunctionMatchers>,
-    /// The `read-targets` of the boundaries forbidding `reads-targets`, and the `read-owners`
-    /// targets (`None`: too many globs).
+    /// The `forbid-reads` entries of the boundaries, and the `read-owners` targets (`None`: too
+    /// many globs).
     reads: Option<FunctionMatchers>,
     /// The `write-owners` targets, an entry target by the name holding its entries (`None`:
     /// too many globs).
@@ -273,18 +273,24 @@ impl ExternalNames {
             .collect();
         Self {
             calls: matchers(
-                (forbidding("calls").flat_map(|b| &b.call_targets))
-                    .map(String::as_str)
-                    .chain(call_owners)
-                    .collect(),
-                "effect-boundaries.call-targets",
+                (config
+                    .effect_boundaries
+                    .iter()
+                    .flat_map(|b| &b.forbid_calls))
+                .map(String::as_str)
+                .chain(call_owners)
+                .collect(),
+                "effect-boundaries.forbid-calls",
             ),
             reads: matchers(
-                (forbidding("reads-targets").flat_map(|b| &b.read_targets))
-                    .map(String::as_str)
-                    .chain(read_owners.iter().map(String::as_str))
-                    .collect(),
-                "effect-boundaries.read-targets",
+                (config
+                    .effect_boundaries
+                    .iter()
+                    .flat_map(|b| &b.forbid_reads))
+                .map(String::as_str)
+                .chain(read_owners.iter().map(String::as_str))
+                .collect(),
+                "effect-boundaries.forbid-reads",
             ),
             writes: matchers(
                 write_owners.iter().map(String::as_str).collect(),
@@ -293,8 +299,7 @@ impl ExternalNames {
             environment,
             environment_writes,
             nondeterminism,
-            probes: forbidding("reads-environment")
-                .any(|b| b.import_probes.as_deref() == Some("report")),
+            probes: forbidding("import-probes").next().is_some(),
             module_reads: (config.import_boundaries.iter())
                 .any(|b| b.module_reads.as_deref() == Some("report")),
         }
@@ -421,11 +426,8 @@ impl ConfigContracts {
         // left out here.
         let boundary_reads: Vec<MemberPattern> = (config.effect_boundaries.iter())
             .filter(|b| b.unresolved.as_deref() == Some("report"))
-            .flat_map(|b| {
-                let targets = b.forbid.iter().any(|f| f == "reads-targets");
-                (b.read_targets.iter().filter(move |_| targets)).chain(&b.read_universe)
-            })
-            .filter_map(|t| last_names(std::iter::once(t), "effect-boundaries.read-universe").ok())
+            .flat_map(|b| &b.forbid_reads)
+            .filter_map(|t| last_names(std::iter::once(t), "effect-boundaries.forbid-reads").ok())
             .flatten()
             .collect();
         let read_names = last_names(
@@ -483,23 +485,14 @@ impl ConfigContracts {
                 .filter_map(|t| DottedPattern::new(&t, "write-owners.targets").ok())
                 .collect(),
             boundary_reads: (config.effect_boundaries.iter())
-                .flat_map(|b| {
-                    b.read_targets
-                        .iter()
-                        .chain(&b.read_universe)
-                        .chain(&b.allow_reads)
-                })
+                .flat_map(|b| b.forbid_reads.iter().chain(&b.allow_reads))
                 .filter_map(|t| namespace_form(t, |_| true))
-                .filter_map(|t| DottedPattern::new(&t, "effect-boundaries.read-universe").ok())
+                .filter_map(|t| DottedPattern::new(&t, "effect-boundaries.forbid-reads").ok())
                 .collect(),
             boundary_writes: (config.effect_boundaries.iter())
-                .flat_map(|b| {
-                    (b.write_targets.iter())
-                        .chain(&b.write_universe)
-                        .chain(&b.allow_writes)
-                })
+                .flat_map(|b| b.forbid_writes.iter().chain(&b.allow_writes))
                 .filter_map(|t| namespace_form(t, |_| true))
-                .filter_map(|t| DottedPattern::new(&t, "effect-boundaries.write-universe").ok())
+                .filter_map(|t| DottedPattern::new(&t, "effect-boundaries.forbid-writes").ok())
                 .collect(),
             external: ExternalNames::new(config, kb),
             own_receiver_calls: config
@@ -511,9 +504,7 @@ impl ConfigContracts {
                 .iter()
                 .any(|r| !r.allowed_protocols.is_empty()),
             judges_handed_objects: config.effect_boundaries.iter().any(|b| {
-                let judges_writes =
-                    !b.write_universe.is_empty() || b.forbid.iter().any(|f| f == "writes-targets");
-                judges_writes && b.fresh_objects.as_deref() != Some("report")
+                !b.forbid_writes.is_empty() && b.fresh_objects.as_deref() != Some("report")
             }),
             // A bad lambda scope is a configuration error of `EFF201`, which parses it before it
             // reports.
@@ -567,17 +558,16 @@ fn marked_params(config: &HekiConfig) -> FxHashSet<String> {
         .collect()
 }
 
-/// The texts of the call targets of `config`: the `call-owners` targets and the `call-targets`
-/// of the boundaries forbidding `calls`. A selector table has neither an argument list nor an
-/// `<any>` receiver.
+/// The texts of the call targets of `config`: the `call-owners` targets and the `forbid-calls`
+/// entries of the boundaries. A selector table has neither an argument list nor an `<any>`
+/// receiver.
 fn call_target_texts(config: &HekiConfig) -> impl Iterator<Item = &str> {
     let calls = (config.call_owners.iter())
         .flat_map(|r| r.targets.iter().filter_map(FunctionEntry::pattern));
     let boundaries = config
         .effect_boundaries
         .iter()
-        .filter(|b| b.forbid.iter().any(|t| t == "calls"))
-        .flat_map(|b| &b.call_targets)
+        .flat_map(|b| &b.forbid_calls)
         .map(String::as_str);
     calls.chain(boundaries)
 }
@@ -862,7 +852,7 @@ fn counts_references(config: &HekiConfig) -> References {
     let boundaries = config
         .effect_boundaries
         .iter()
-        .filter(|b| b.forbid.iter().any(|t| t == "calls"))
+        .filter(|b| !b.forbid_calls.is_empty())
         .map(|b| counted(&b.references));
     // A strict owner contract judges a function handed on as a value in that function
     // (`CheckContext::escaping_functions`), which the references handing it on tell.
@@ -1274,13 +1264,11 @@ pub(crate) fn configured_names(config: &HekiConfig) -> Vec<ConfiguredName<'_>> {
     for r in &config.effect_boundaries {
         let lists = [
             ("scopes", texts(&r.scopes)),
-            ("write-targets", texts(&r.write_targets)),
-            ("read-targets", texts(&r.read_targets)),
-            ("call-targets", texts(&r.call_targets)),
+            ("forbid-writes", texts(&r.forbid_writes)),
+            ("forbid-reads", texts(&r.forbid_reads)),
+            ("forbid-calls", texts(&r.forbid_calls)),
             ("allow-writes", texts(&r.allow_writes)),
-            ("write-universe", texts(&r.write_universe)),
             ("allow-reads", texts(&r.allow_reads)),
-            ("read-universe", texts(&r.read_universe)),
             ("allowed-callees", texts(&r.allowed_callees)),
         ];
         add(&mut out, "effect-boundaries", &r.name, &lists);

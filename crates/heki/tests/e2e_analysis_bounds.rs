@@ -4430,7 +4430,7 @@ fn initializers_handing_self_down_a_helper_chain_reach_each_helper_at_most_twice
         let p = Project::new(&format!("bounds_initializing_helpers_{size}"));
         p.write(
             "pyproject.toml",
-            "[project]\nname = \"t\"\n\n[tool.heki.lint]\nselect = [\"EFF201\"]\n\n[[tool.heki.effect-boundaries]]\nname = \"build\"\nscopes = [\"m.build\"]\nwrite-universe = [\"Node.*\"]\n",
+            "[project]\nname = \"t\"\n\n[tool.heki.lint]\nselect = [\"EFF201\"]\n\n[[tool.heki.effect-boundaries]]\nname = \"build\"\nscopes = [\"m.build\"]\nforbid-writes = [\"Node.*\"]\n",
         )
         .write("m.py", &module(size));
         p
@@ -4504,7 +4504,7 @@ fn new_objects_handed_down_a_helper_chain_are_judged_in_one_walk() {
         let p = Project::new(&format!("bounds_handed_new_{size}"));
         p.write(
             "pyproject.toml",
-            "[project]\nname = \"t\"\n\n[tool.heki.lint]\nselect = [\"EFF201\"]\n\n[[tool.heki.effect-boundaries]]\nname = \"build\"\nscopes = [\"m.build\", \"m.mixed\"]\nwrite-universe = [\"Node.*\"]\n",
+            "[project]\nname = \"t\"\n\n[tool.heki.lint]\nselect = [\"EFF201\"]\n\n[[tool.heki.effect-boundaries]]\nname = \"build\"\nscopes = [\"m.build\", \"m.mixed\"]\nforbid-writes = [\"Node.*\"]\n",
         )
         .write("m.py", &module(size));
         p
@@ -4561,7 +4561,7 @@ fn objects_doubling_down_a_helper_chain_are_kept_as_one_write() {
     let p = Project::new("bounds_doubling_objects");
     p.write(
         "pyproject.toml",
-        "[project]\nname = \"t\"\n\n[tool.heki.lint]\nselect = [\"EFF201\"]\n\n[[tool.heki.effect-boundaries]]\nname = \"top\"\nscopes = [\"m.top\"]\nwrite-universe = [\"Node.*\"]\n",
+        "[project]\nname = \"t\"\n\n[tool.heki.lint]\nselect = [\"EFF201\"]\n\n[[tool.heki.effect-boundaries]]\nname = \"top\"\nscopes = [\"m.top\"]\nforbid-writes = [\"Node.*\"]\n",
     )
     .write("m.py", &(lines.join("\n") + "\n"));
     let found = check(&p);
@@ -5823,7 +5823,7 @@ fn the_candidates_a_call_cannot_take_are_dropped_in_the_work_of_its_arguments() 
         let p = Project::new(&format!("bounds_call_candidates_{functions}"));
         p.write(
             "pyproject.toml",
-            "[project]\nname = \"t\"\n\n[tool.heki.lint]\nselect = [\"EFF201\"]\n\n[[tool.heki.effect-boundaries]]\nname = \"no-required\"\nscopes = [\"calls\"]\nforbid = [\"writes-targets\"]\nwrite-targets = [\"Field.required\"]\n",
+            "[project]\nname = \"t\"\n\n[tool.heki.lint]\nselect = [\"EFF201\"]\n\n[[tool.heki.effect-boundaries]]\nname = \"no-required\"\nscopes = [\"calls\"]\nforbid-writes = [\"Field.required\"]\n",
         )
         .write("model.py", &model)
         .write("calls.py", &(calls.join("\n") + "\n"));
@@ -11614,7 +11614,7 @@ fn calls_through_hundreds_of_allowed_values_are_judged() {
         let p = Project::new(&format!("bounds_allowed_values_{n}"));
         p.write(
             "pyproject.toml",
-            "[project]\nname = \"t\"\n\n[tool.heki.lint]\nselect = [\"EFF201\"]\n\n[[tool.heki.effect-boundaries]]\nname = \"glue\"\nscopes = [\"m.run\", \"m.pick\"]\nread-universe = [\"Knob.*\"]\nallowed-callees = [\"m.f*\"]\nunresolved = \"report\"\n",
+            "[project]\nname = \"t\"\n\n[tool.heki.lint]\nselect = [\"EFF201\"]\n\n[[tool.heki.effect-boundaries]]\nname = \"glue\"\nscopes = [\"m.run\", \"m.pick\"]\nforbid-reads = [\"Knob.*\"]\nallowed-callees = [\"m.f*\"]\nunresolved = \"report\"\n",
         )
         .write("m.py", &allowed_values(n));
         p
@@ -12172,7 +12172,7 @@ fn a_store_under_more_tests_than_the_bounds_keeps_whatever_is_passed() {
         p.write(
             "pyproject.toml",
             "[project]\nname = \"t\"\n\n[[tool.heki.effect-boundaries]]\nname = \"b\"\n\
-             scopes = [\"m.scope\"]\nwrite-universe = [\"Node.flag\"]\n",
+             scopes = [\"m.scope\"]\nforbid-writes = [\"Node.flag\"]\n",
         )
         .write("m.py", &copy_stored_under_flags(flags, one_if));
         check(&p).iter().any(|d| d["rule_code"] == "EFF201")
@@ -12681,7 +12681,7 @@ fn handing_chain(n: usize) -> Project {
     let p = Project::new(&format!("bounds_handing_chain_{n}"));
     p.write(
         "pyproject.toml",
-        "[project]\nname = \"t\"\n\n[[tool.heki.effect-boundaries]]\nname = \"top\"\nscopes = [\"m.top\"]\nwrite-universe = [\"Node.*\"]\nunresolved = \"report\"\n",
+        "[project]\nname = \"t\"\n\n[[tool.heki.effect-boundaries]]\nname = \"top\"\nscopes = [\"m.top\"]\nforbid-writes = [\"Node.*\"]\nunresolved = \"report\"\n",
     );
     let mut lines = vec![
         "import time".to_owned(),
@@ -14871,7 +14871,7 @@ fn members_inherited_from_a_stdlib_container_through_a_deep_hierarchy() {
         let p = Project::new(&format!("bounds_stdlib_members_{depth}"));
         p.write(
             "pyproject.toml",
-            "[project]\nname = \"t\"\n\n[tool.heki.lint]\nselect = [\"EFF201\"]\n\n[[tool.heki.effect-boundaries]]\nname = \"b\"\nscopes = [\"m.use\"]\nwrite-universe = [\"C0.flag\"]\nallow-writes = []\nunresolved = \"report\"\n",
+            "[project]\nname = \"t\"\n\n[tool.heki.lint]\nselect = [\"EFF201\"]\n\n[[tool.heki.effect-boundaries]]\nname = \"b\"\nscopes = [\"m.use\"]\nforbid-writes = [\"C0.flag\"]\nallow-writes = []\nunresolved = \"report\"\n",
         );
         p.write("m.py", &ordered_dict_hierarchy(depth));
         p

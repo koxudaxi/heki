@@ -405,7 +405,7 @@ fn watch_reports_a_check_failing_on_a_rule_option_until_it_passes() {
     let renamed = RULE_OPTION_TABLES.replace("LocalParser", "OtherParser");
     p.write(
         "pyproject.toml",
-        "[project]\nname = \"t\"\n\n[tool.heki.lint]\nselect = [\"EFF201\"]\n\n[[tool.heki.effect-boundaries]]\nname = \"gate\"\nscopes = [\"pkg.tables:GATES:<lambda>\"]\nlambda-parameters = [\"pkg.tables.Local*\"]\nread-universe = [\"pkg.tables.LocalParser.*\"]\nallow-reads = [\"pkg.tables.LocalParser.config\"]\n",
+        "[project]\nname = \"t\"\n\n[tool.heki.lint]\nselect = [\"EFF201\"]\n\n[[tool.heki.effect-boundaries]]\nname = \"gate\"\nscopes = [\"pkg.tables:GATES:<lambda>\"]\nlambda-parameters = [\"pkg.tables.Local*\"]\nforbid-reads = [\"pkg.tables.LocalParser.*\"]\nallow-reads = [\"pkg.tables.LocalParser.config\"]\n",
     )
     .write("pkg/__init__.py", "")
     .write("pkg/tables.py", &renamed);

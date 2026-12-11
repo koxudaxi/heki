@@ -1,8 +1,8 @@
 //! Effect boundaries on what a function takes from the environment it runs in, end to end
-//! through the real binary: `call-targets` naming functions outside the project by their full
-//! name (`os.getenv`), `read-targets` naming module attributes (`sys.platform`), the
-//! `reads-environment` token with the ecosystem catalog's list, and import probes
-//! (`import-probes = "report"`).
+//! through the real binary: `forbid-calls` naming functions outside the project by their full
+//! name (`os.getenv`), `forbid-reads` naming module attributes (`sys.platform`), the
+//! `reads-environment` token with the ecosystem catalog's list, and import probes (the
+//! `import-probes` token).
 
 mod common;
 
@@ -108,7 +108,7 @@ fn lines_and_messages(found: &[(u64, String, String, u64)]) -> Vec<(u64, &str)> 
 fn reads_environment_reports_each_read_once_per_scope_function() {
     let found = reports(
         "env_token_shapes",
-        "forbid = [\"reads-environment\"]\nimport-probes = \"report\"\n",
+        "forbid = [\"reads-environment\", \"import-probes\"]\n",
         &[("pkg/generate.py", GENERATE)],
     );
     let says = |f: &str, what: &str| {
@@ -168,7 +168,7 @@ fn an_excluded_catalog_entry_is_never_reported() {
 fn external_targets_match_calls_and_module_reads_by_their_full_names() {
     let found = reports(
         "env_explicit_targets",
-        "forbid = [\"calls\", \"reads-targets\"]\nread-targets = [\"sys.version_info\", \"sys.platform\", \"os.name\", \"os.environ\"]\ncall-targets = [\"os.getenv\", \"importlib.util.find_spec\", \"platform.*\", \"importlib.import_module\", \"importlib.metadata.version\"]\n",
+        "forbid-reads = [\"sys.version_info\", \"sys.platform\", \"os.name\", \"os.environ\"]\nforbid-calls = [\"os.getenv\", \"importlib.util.find_spec\", \"platform.*\", \"importlib.import_module\", \"importlib.metadata.version\"]\n",
         &[("pkg/generate.py", GENERATE)],
     );
     let expected = [
@@ -238,7 +238,7 @@ fn entries_naming_project_functions_by_a_suffix_name_nothing_outside() {
     // name.
     let found = reports(
         "env_suffix_entries",
-        "forbid = [\"calls\", \"reads-targets\"]\nread-targets = [\"*.platform\", \"version_info.major\"]\ncall-targets = [\"getenv\", \"*.getenv\", \"os.*.getenv\", \"*.find_spec\"]\n",
+        "forbid-reads = [\"*.platform\", \"version_info.major\"]\nforbid-calls = [\"getenv\", \"*.getenv\", \"os.*.getenv\", \"*.find_spec\"]\n",
         &[("pkg/generate.py", GENERATE)],
     );
     assert_eq!(found, Vec::new());
@@ -248,7 +248,7 @@ fn entries_naming_project_functions_by_a_suffix_name_nothing_outside() {
 fn without_a_boundary_on_the_environment_nothing_changes() {
     for boundary in [
         "forbid = [\"blocking\"]\n",
-        "forbid = [\"calls\"]\ncall-targets = [\"pkg.generate.pure\"]\n",
+        "forbid-calls = [\"pkg.generate.pure\"]\n",
     ] {
         let found = reports(
             &format!("env_unrelated_{}", boundary.len()),
@@ -503,7 +503,7 @@ def star_of_other_errors() -> bool:
 "#;
     let found = reports(
         "env_probes",
-        "forbid = [\"reads-environment\"]\nimport-probes = \"report\"\n",
+        "forbid = [\"reads-environment\", \"import-probes\"]\n",
         &[("pkg/generate.py", generate)],
     );
     let probes = |f: &str, module: &str| {
@@ -531,30 +531,19 @@ fn many_globs() -> String {
 }
 
 #[test]
-fn import_probes_without_reads_environment_is_a_configuration_error() {
+fn bad_environment_boundary_entries_are_configuration_errors() {
     for (boundary, error) in [
         (
-            "forbid = [\"blocking\"]\nimport-probes = \"report\"\n",
-            "effect-boundaries `env` sets `import-probes = \"report\"` but does not forbid `reads-environment`",
+            "forbid-reads = [\"sys.[x\"]\n",
+            "invalid glob `sys.[x` in effect-boundaries.forbid-reads",
         ),
         (
-            "forbid = [\"reads-environment\"]\nimport-probes = \"always\"\n",
-            "unknown `import-probes` value `always` in effect-boundaries `env` (expected `allow` or `report`)",
+            "forbid-calls = [\"os.[g\"]\n",
+            "invalid glob `os.[g` in effect-boundaries.forbid-calls",
         ),
         (
-            "forbid = [\"reads-targets\"]\nread-targets = [\"sys.[x\"]\n",
-            "invalid glob `sys.[x` in effect-boundaries.read-targets",
-        ),
-        (
-            "forbid = [\"calls\"]\ncall-targets = [\"os.[g\"]\n",
-            "invalid glob `os.[g` in effect-boundaries.call-targets",
-        ),
-        (
-            &format!(
-                "forbid = [\"reads-targets\"]\nread-targets = [{}]\n",
-                many_globs()
-            ),
-            "the globs of effect-boundaries.read-targets are too many to match together",
+            &format!("forbid-reads = [{}]\n", many_globs()),
+            "the globs of effect-boundaries.forbid-reads are too many to match together",
         ),
     ] {
         let p = Project::new(&format!("env_config_error_{}", boundary.len()));
@@ -776,7 +765,7 @@ def sibling() -> object:
 fn calls_of_importlib_stay_calls_for_call_targets() {
     let found = reports(
         "env_own_modules_calls",
-        "forbid = [\"calls\", \"reads-environment\"]\ncall-targets = [\"importlib.import_module\"]\n",
+        "forbid = [\"reads-environment\"]\nforbid-calls = [\"importlib.import_module\"]\n",
         &importing_tree(&[]),
     );
     let whole: Vec<(&str, &str)> = found

@@ -833,8 +833,7 @@ allowed-callers = ["pkg.store"]
 [[tool.heki.effect-boundaries]]
 name = "pure"
 scopes = ["pkg.store", "pkg.render"]
-forbid = ["writes-targets"]
-write-targets = ["pkg.model.Field.kind", "pkg.model.Field.nope"]
+forbid-writes = ["pkg.model.Field.kind", "pkg.model.Field.nope"]
 
 [[tool.heki.invalidation]]
 name = "announce"
@@ -886,7 +885,7 @@ fn each_kind_of_entry_is_judged_by_what_its_rule_matches() {
             "`targets` entry `pkg.model:helper(x=1)` of call-owners #1 names no function, method, or class taking `x` in the analyzed files",
             "`targets` entry `pkg.model.Field.removed_method` of call-owners #1 names no function, method, or class in the analyzed files",
             "`scopes` entry `pkg.render` of effect-boundaries `pure` names no module, class, or function in the analyzed files",
-            "`write-targets` entry `pkg.model.Field.nope` of effect-boundaries `pure` names no attribute, method, or `__dict__` key of `pkg.model.Field` in the analyzed files",
+            "`forbid-writes` entry `pkg.model.Field.nope` of effect-boundaries `pure` names no attribute, method, or `__dict__` key of `pkg.model.Field` in the analyzed files",
             "`invalidators` entry `pkg.model.Field.announce` of invalidation `announce` names no function or method in the analyzed files",
         ],
         "{stdout}{stderr}"
@@ -1200,9 +1199,8 @@ const PROJECT_FIRST_CONTRACTS: &str = r#"
 [[tool.heki.effect-boundaries]]
 name = "pure"
 scopes = ["pkg.store"]
-forbid = ["reads-targets", "calls"]
-read-targets = ["pkg.store.Base.a", "sys.platform", "Absent.nothing", "pkg.store.Base.gone"]
-call-targets = ["pkg.store.run", "os.getenv", "pkg.store.gone"]
+forbid-reads = ["pkg.store.Base.a", "sys.platform", "Absent.nothing", "pkg.store.Base.gone"]
+forbid-calls = ["pkg.store.run", "os.getenv", "pkg.store.gone"]
 allowed-callees = ["pkg.store", "json.*", "pkg.gone"]
 
 [[tool.heki.readonly-returns]]
@@ -1256,8 +1254,8 @@ fn entries_whose_first_name_is_a_project_module_are_judged() {
         PROJECT_FIRST_CONTRACTS,
     );
     let expected = [
-        "`read-targets` entry `pkg.store.Base.gone` of effect-boundaries `pure` names no attribute, method, or `__dict__` key of `pkg.store.Base` in the analyzed files",
-        "`call-targets` entry `pkg.store.gone` of effect-boundaries `pure` names no function, method, or class in the analyzed files",
+        "`forbid-reads` entry `pkg.store.Base.gone` of effect-boundaries `pure` names no attribute, method, or `__dict__` key of `pkg.store.Base` in the analyzed files",
+        "`forbid-calls` entry `pkg.store.gone` of effect-boundaries `pure` names no function, method, or class in the analyzed files",
         "`allowed-callees` entry `pkg.gone` of effect-boundaries `pure` names no module, class, or function in the analyzed files",
         "`producers` entry `pkg.store.Base.gone` of readonly-returns `shared` names no function, method, or attribute in the analyzed files",
         "`producers` entry `pkg.gone` of readonly-returns `shared` names no function, method, or attribute in the analyzed files",
@@ -1313,9 +1311,8 @@ const SHORT_CONTRACTS: &str = r#"
 [[tool.heki.effect-boundaries]]
 name = "pure"
 scopes = ["pkg.store"]
-forbid = ["reads-targets", "calls"]
-read-targets = ["Base.a", "Base.nothing", "Outer.Inner.nothing", "Absent.nothing"]
-call-targets = ["Base.op", "Base.gone", "Outer.Inner.run", "Outer.Inner.gone", "Absent.gone"]
+forbid-reads = ["Base.a", "Base.nothing", "Outer.Inner.nothing", "Absent.nothing"]
+forbid-calls = ["Base.op", "Base.gone", "Outer.Inner.run", "Outer.Inner.gone", "Absent.gone"]
 allowed-callees = ["Base.op", "Base.gone", "store.run", "store.gone", "Absent.gone"]
 
 [[tool.heki.readonly-returns]]
@@ -1372,10 +1369,10 @@ fn short_class_entries_are_judged_like_full_names() {
     assert_eq!(
         lines(&stderr, "error: "),
         [
-            "`read-targets` entry `Base.nothing` of effect-boundaries `pure` names no attribute, method, or `__dict__` key of `Base` in the analyzed files",
-            "`read-targets` entry `Outer.Inner.nothing` of effect-boundaries `pure` names no attribute, method, or `__dict__` key of `Outer.Inner` in the analyzed files",
-            "`call-targets` entry `Base.gone` of effect-boundaries `pure` names no function, method, or class in the analyzed files",
-            "`call-targets` entry `Outer.Inner.gone` of effect-boundaries `pure` names no function, method, or class in the analyzed files",
+            "`forbid-reads` entry `Base.nothing` of effect-boundaries `pure` names no attribute, method, or `__dict__` key of `Base` in the analyzed files",
+            "`forbid-reads` entry `Outer.Inner.nothing` of effect-boundaries `pure` names no attribute, method, or `__dict__` key of `Outer.Inner` in the analyzed files",
+            "`forbid-calls` entry `Base.gone` of effect-boundaries `pure` names no function, method, or class in the analyzed files",
+            "`forbid-calls` entry `Outer.Inner.gone` of effect-boundaries `pure` names no function, method, or class in the analyzed files",
             "`allowed-callees` entry `Base.gone` of effect-boundaries `pure` names no module, class, or function in the analyzed files",
             "`allowed-callees` entry `store.run` of effect-boundaries `pure` names no module, class, or function in the analyzed files",
             "`allowed-callees` entry `store.gone` of effect-boundaries `pure` names no module, class, or function in the analyzed files",
@@ -1471,8 +1468,7 @@ forbid-cached-property-on = ["pkg.base.Outer._Outer__Inner", "pkg.base.Outer.__I
 [[tool.heki.effect-boundaries]]
 name = "pure"
 scopes = ["pkg.base.Parser._Parser__run", "pkg.base.Outer._Outer__Inner"]
-forbid = ["writes-targets"]
-write-targets = ["pkg.base.Parser.items"]
+forbid-writes = ["pkg.base.Parser.items"]
 "#;
 
 /// A private member is named in either spelling the contracts accept, as written in its class
@@ -1539,8 +1535,7 @@ scopes = [
     "pkg.*.Parser._Other__run",
     "pkg.base.[OQ]*.__run",
 ]
-forbid = ["writes-targets"]
-write-targets = ["pkg.base.Parser.items"]
+forbid-writes = ["pkg.base.Parser.items"]
 "#;
 
 /// A `__dict__` key target the code only reads names nothing: a class declares no such key, so

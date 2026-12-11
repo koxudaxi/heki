@@ -26,7 +26,7 @@ use heki_effect::{
 };
 use heki_env::flags;
 use heki_env::modes::{
-    ATTRIBUTION, FRESH_OBJECTS, IMPORT_PROBES, OWN_RECEIVER, REFERENCES, TARGETS_CALL_EACH_OTHER,
+    ATTRIBUTION, FRESH_OBJECTS, OWN_RECEIVER, REFERENCES, TARGETS_CALL_EACH_OTHER,
     UNLISTED_ATTRIBUTES, UNLISTED_DICT_KEYS, UNRESOLVED, UNRESOLVED_OWNERS,
 };
 use heki_env::{AttributeEntry, ClassEntry, FunctionEntry, HekiConfig};
@@ -2291,7 +2291,7 @@ impl GuardedTargets {
     }
 }
 
-/// Project functions a `call-owners` / `call-targets` entry names: the whole text by fqn or
+/// Project functions a `call-owners` / `forbid-calls` entry names: the whole text by fqn or
 /// qualname (dotted suffixes, globs), and, for `Class.method`, the overrides of the method in
 /// the class family the class part names. The last segment of the text names the function,
 /// method, or class: a glob there matches within that name only (`pkg.*._*` names the private
@@ -4658,22 +4658,6 @@ pub(crate) fn attribution(
     } else {
         Attribution::CallGraph
     })
-}
-
-/// Whether an effect boundary's `reads-environment` forbids import probes (`import-probes`).
-pub(crate) fn reports_import_probes(
-    value: Option<&str>,
-    section: &'static str,
-    contract: &str,
-) -> Result<bool, RuleConfigError> {
-    Ok(mode(
-        value,
-        IMPORT_PROBES,
-        "`allow` or `report`",
-        section,
-        contract,
-        "import-probes",
-    )? == "report")
 }
 
 /// The value of a contract's mode key, one of `values` (the first when unset).
