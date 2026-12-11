@@ -509,7 +509,7 @@ fn judged_keys<'c>(config: &'c HekiConfig, selection: Option<&RuleSelection>) ->
         let lists = [
             (
                 "effect-boundaries.scopes",
-                Listed::Texts(&r.scopes),
+                Listed::Functions(&r.scopes),
                 Def(Scope),
             ),
             (
@@ -1678,6 +1678,11 @@ fn unmatched_functions(
     table: &FunctionTable,
 ) -> Result<Vec<(Option<String>, Missing)>, RuleConfigError> {
     let selector = FunctionSelector::new(table, Some(&cx.config.table_sources), context)?;
+    // A table of `scopes` selects the code nested in what it selects, as a scope pattern does.
+    let selector = match shape {
+        Shape::Definition(Definition::Scope) => selector.covering_nested(),
+        _ => selector,
+    };
     let found = |why: String| {
         let missing = Missing {
             selection: Some(why),
@@ -2434,10 +2439,10 @@ fn looks_like(word: &str, name: &str) -> bool {
     !heki_env::problem::nearest(word, [name]).is_empty()
 }
 
-/// An entry of the contracts, or a scope of `lint.inline-suppressions`, written in an old form:
-/// a module part where a dotted spelling names what it named (`pkg.mod:name`, `pkg:*`,
-/// `pkg:<module>`), an empty alternative of nested scopes (`f{,.*}`), both removed, or the class
-/// of every name but the module body (`[!<]*`), which stays until a dotted spelling names it.
+/// An entry of the contracts, or a scope of `lint.inline-suppressions`, written in a removed
+/// form: a module part where a dotted spelling names what it named (`pkg.mod:name`, `pkg:*`,
+/// `pkg:<module>`), an empty alternative of nested scopes (`f{,.*}`), or every function of a
+/// module but its body (`pkg.mod:[!<]*`), which a function table names.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct OldForm {
     pub kind: OldFormKind,
@@ -2462,12 +2467,6 @@ pub enum OldFormKind {
 }
 
 impl OldFormKind {
-    /// Whether heki no longer reads the form: every form but `module:[!<]*`, which no dotted
-    /// spelling names yet.
-    pub fn removed(self) -> bool {
-        self != Self::AllButBody
-    }
-
     /// The form, and how it is written now.
     pub fn rule(self) -> &'static str {
         match self {
@@ -2477,7 +2476,7 @@ impl OldFormKind {
             Self::BelowPackages => "`pkg.*:name` is written `pkg.name` and `pkg.*.name`",
             Self::NestedAlternative => "`name{,.*}` is written `name.*`",
             Self::AllButBody => {
-                "`module:[!<]*` stays until a function table with `exclude` can name every function of a module but its body"
+                "`module:[!<]*` is written `{ modules = [\"module\"], exclude = [\"module.<module>\"] }`"
             }
         }
     }
@@ -2681,11 +2680,15 @@ fn dotted_name(entry: &str, code: bool) -> Option<(OldFormKind, Vec<String>)> {
     use OldFormKind::{
         AllButBody, BelowPackages, ModuleCode, ModuleDefinitions, ModulePart, NestedAlternative,
     };
-    if entry.contains(['(', '<']) && !entry.contains("<module>") && !entry.contains("[!<]") {
-        return None;
+    // Every function of a module but its body: the module's code, its body left out.
+    if let Some(module) =
+        (entry.strip_suffix(":[!<]*")).filter(|m| !m.is_empty() && !m.contains(':'))
+    {
+        let table = format!("{{ modules = [\"{module}\"], exclude = [\"{module}.<module>\"] }}");
+        return Some((AllButBody, vec![table]));
     }
-    if entry.contains("[!<]") {
-        return Some((AllButBody, Vec::new()));
+    if entry.contains(['(', '<']) && !entry.contains("<module>") {
+        return None;
     }
     let nested = entry.strip_suffix(NESTED_ALTERNATIVE);
     let stem = nested.unwrap_or(entry);

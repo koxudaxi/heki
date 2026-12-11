@@ -773,6 +773,9 @@ pub(crate) struct FunctionSelector {
     /// Each `exclude` entry as written, with its last node in `nodes`.
     exclude: Vec<(String, usize)>,
     nodes: Vec<FunctionNode>,
+    /// The table is an entry of `scopes` ([`Self::covering_nested`]): it and its `exclude`
+    /// entries select the code nested in what they select, as a scope pattern does.
+    nested: bool,
 }
 
 /// A pattern or a table of a function selector, with the nodes of its `exclude` entries, each
@@ -1178,6 +1181,31 @@ impl FunctionSelector {
             keys: FunctionKeys::new(table, sources, context)?,
             exclude,
             nodes,
+            nested: false,
+        })
+    }
+
+    /// The selector of an entry of a key covering the scopes nested in what it names
+    /// (`scopes`): a function is selected when it or a module, class, or function holding it is,
+    /// and an `exclude` entry names the code nested in what it names
+    /// ([`FunctionMatcher::encloses`]).
+    pub(crate) fn covering_nested(mut self) -> Self {
+        self.nested = true;
+        self
+    }
+
+    /// Whether `keys` hold for the project function `key` or, covering nested scopes, for one
+    /// holding it.
+    fn keys_hold_within(&self, keys: &FunctionKeys, project: &ProjectDecls, key: &FuncKey) -> bool {
+        if !self.nested {
+            return keys.hold(project, key);
+        }
+        crate::with_prefixes(&key.qualname).any(|qualname| {
+            let holder = FuncKey {
+                module: key.module.clone(),
+                qualname: qualname.to_owned(),
+            };
+            keys.hold(project, &holder)
         })
     }
 
@@ -1188,8 +1216,9 @@ impl FunctionSelector {
         let mut out: Vec<bool> = Vec::with_capacity(self.nodes.len());
         for node in &self.nodes {
             let named = match &node.selects {
+                FunctionSelects::Pattern(m) if self.nested => m.encloses(key),
                 FunctionSelects::Pattern(m) => m.matches(key),
-                FunctionSelects::Table(keys) => keys.hold(project, key),
+                FunctionSelects::Table(keys) => self.keys_hold_within(keys, project, key),
             };
             out.push(named && !node.exclude.iter().any(|(_, e)| out[*e]));
         }
@@ -1198,7 +1227,7 @@ impl FunctionSelector {
 
     /// Whether the table selects the project function `key`.
     pub(crate) fn selects(&self, project: &ProjectDecls, key: &FuncKey) -> bool {
-        self.keys.hold(project, key) && !self.excluded(&self.judged(project, key))
+        self.keys_hold_within(&self.keys, project, key) && !self.excluded(&self.judged(project, key))
     }
 
     /// Whether an `exclude` entry of the table selects the function `judged` is of.
@@ -1254,6 +1283,11 @@ impl FunctionSelector {
                 format!("{named} {count} of them")
             });
             kept = narrowed;
+        }
+        if self.nested {
+            kept = (all.iter().copied())
+                .filter(|k| self.keys_hold_within(&self.keys, project, k))
+                .collect();
         }
         let judged: Vec<Vec<bool>> = kept.iter().map(|k| self.judged(project, k)).collect();
         for (text, e) in &self.exclude {

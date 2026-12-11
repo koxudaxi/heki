@@ -23,7 +23,9 @@ count for a read.
   functions included. Patterns are matched against the function's qualified name, its qualname,
   and every dotted prefix of them down to its module, so `render` also selects a module named
   `render`. A pattern naming a module covers its body too (`<module>`, what runs when the module
-  is imported). `pkg.gen.<module>` names the body alone, and `<module>` every module's body. The
+  is imported). `pkg.gen.<module>` names the body alone, and `<module>` every module's body. A
+  function table selects code by its keys and leaves out what its `exclude` names
+  (`{ modules = ["pkg.*"], exclude = ["pkg.settings"] }`). The
   body is searched as a function
   is, and the bodies of its classes, which run with it, count for what they take from outside
   the project (`reads-environment`, `writes-environment`, and the external `call-targets` and

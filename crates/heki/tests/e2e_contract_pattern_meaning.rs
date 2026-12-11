@@ -3,7 +3,8 @@
 //! bare module names its own code and not its submodules. A function in a list of code names the
 //! scopes nested in it. A contract fails the run unless it sets `fail = false`. The forms with a
 //! module part that have a dotted spelling and `{,.*}` fail the run with one configuration error
-//! that says how each is written now. `[!<]*` stays, with a warning.
+//! that says how each is written now, `module:[!<]*` among them: a function table in `scopes`
+//! writes it, `exclude` taking out what its entries name inside its own table.
 
 mod common;
 
@@ -436,43 +437,198 @@ fn the_forms_dotted_resolution_makes_writable_are_removed() {
 }
 
 #[test]
-fn every_function_but_the_module_body_stays_with_a_warning() {
+fn every_function_but_the_module_body_is_a_scope_table() {
     let p = shop("pattern_meaning_all_but_body");
-    let (code, stderr, stdout) = check_config(&p, &boundary("\"shop.core:[!<]*\""), "concise");
-    assert_eq!(
-        stderr.lines().next(),
-        Some(
-            "warning: `effect-boundaries.scopes` entry `shop.core:[!<]*` (from heki.toml:6) is written in a form that will be removed: `module:[!<]*` stays until a function table with `exclude` can name every function of a module but its body"
-        )
+    let (code, stderr, _) = check_config(&p, &boundary("\"shop.core:[!<]*\""), "concise");
+    assert_eq!(code, 2, "{stderr}");
+    assert!(
+        stderr.starts_with(
+            "error: heki.toml:6:1: 1 configuration entry is written in a form heki no longer reads\n  \
+             = help: `module:[!<]*` is written `{ modules = [\"module\"], exclude = [\"module.<module>\"] }` (1): \
+             heki.toml:6 `shop.core:[!<]*` -> `{ modules = [\"shop.core\"], exclude = [\"shop.core.<module>\"] }`\n"
+        ),
+        "{stderr}"
     );
-    // The functions of `shop.core` are in the boundary, its body is not.
-    assert!(stdout.contains("shop/core/__init__.py:7:"), "{stdout}");
-    assert!(!stdout.contains("shop/core/__init__.py:2:"), "{stdout}");
-    assert_eq!(code, 1);
+    // The table reports what the old form did (0.28.0 with `shop.core:[!<]*`): the functions of
+    // `shop.core` are in the boundary, its body is not.
+    let table = "{ modules = [\"shop.core\"], exclude = [\"shop.core.<module>\"] }";
+    assert_eq!(
+        run(&p, &boundary(table)).1,
+        [env("shop/core/__init__.py", 7, "sub.<locals>.inner")]
+    );
 }
 
-/// The kept `module:[!<]*` form names calls through its module part: a glob module part
-/// (`pkg.*:[!<]*`) the functions of the modules below `pkg`, and a literal one (`pkg:[!<]*`) a
-/// name the module binds, called through the module object.
+/// An EFF201 report of a read of the environment at `path:line` in `qualname`.
+fn env(path: &str, line: u64, qualname: &str) -> (String, String, u64, String, String) {
+    (
+        "EFF201".to_owned(),
+        path.to_owned(),
+        line,
+        qualname.to_owned(),
+        "error".to_owned(),
+    )
+}
+
+/// The shop of the scope tables: `shop.settings` reads the environment in its body and in
+/// `load_rate`, which `shop.core.tax` calls; `shop.core.store` reads it in the methods of a class
+/// and its base, and in a function nested in one.
+fn settings_shop(name: &str) -> Project {
+    let p = Project::new(name);
+    p.write("shop/__init__.py", "")
+        .write("shop/core/__init__.py", "")
+        .write(
+            "shop/core/tax.py",
+            "from shop.settings import load_rate\n\n\ndef tax(amount: float) -> float:\n    return amount * load_rate()\n",
+        )
+        .write(
+            "shop/settings.py",
+            "import os\n\nDEBUG = os.environ.get(\"DEBUG\") == \"1\"\n\n\ndef load_rate() -> float:\n    return float(os.environ[\"RATE\"])\n",
+        )
+        .write(
+            "shop/core/store.py",
+            "import os\n\n\nclass Base:\n    def close(self):\n        return os.getenv(\"CLOSE\")\n\n\n\
+             class Store(Base):\n    def run(self):\n        def inner():\n            return os.getenv(\"INNER\")\n\n        \
+             return inner()\n\n    def close(self):\n        return os.getenv(\"STORE_CLOSE\")\n",
+        );
+    p
+}
+
+/// The reads of `shop.core.store`, each in the boundary of every scope entry below that names it.
+fn store_reads() -> [(String, String, u64, String, String); 3] {
+    [
+        env("shop/core/store.py", 6, "Base.close"),
+        env("shop/core/store.py", 12, "Store.run.<locals>.inner"),
+        env("shop/core/store.py", 17, "Store.close"),
+    ]
+}
+
+/// `exclude` takes the code of `shop.settings` out of the table: its body and `load_rate` are
+/// not reported, the call of `load_rate` in `tax` is, with the function it reads through.
 #[test]
-fn the_kept_module_part_forms_name_calls() {
-    for (target, init, app, called) in [
+fn a_scope_table_leaves_out_what_its_exclude_names() {
+    let p = settings_shop("pattern_meaning_scope_exclude");
+    let table = "{ modules = [\"shop.*\"], exclude = [\"shop.settings\"] }";
+    let (code, reports) = run(&p, &boundary(table));
+    assert_eq!(code, 1);
+    let mut expected = store_reads().to_vec();
+    expected.push(env("shop/core/tax.py", 5, "tax"));
+    assert_eq!(reports, expected);
+    let (_, _, stdout) = check_config(&p, &boundary(table), "concise");
+    assert!(
+        stdout.contains(
+            "shop/core/tax.py:5:21: EFF201 [error, heuristic] `tax` reads the environment (reads `os.environ` via `shop.settings.load_rate`), which effect boundary `no-env` forbids\n"
+        ),
+        "{stdout}"
+    );
+    // A function added to `shop.settings` later stays out, a module added below `shop` is in.
+    p.write(
+        "shop/settings.py",
+        "import os\n\nDEBUG = os.environ.get(\"DEBUG\") == \"1\"\n\n\ndef load_rate() -> float:\n    return float(os.environ[\"RATE\"])\n\n\ndef home() -> str | None:\n    return os.getenv(\"HOME\")\n",
+    )
+    .write("shop/cli.py", "import os\n\n\ndef main():\n    return os.getenv(\"USER\")\n");
+    let reports = run(&p, &boundary(table)).1;
+    assert_eq!(reports[0], env("shop/cli.py", 5, "main"));
+    assert_eq!(reports.len(), 5, "{reports:#?}");
+}
+
+/// `shop.settings.<module>` names the body of the module alone: `load_rate` stays in the
+/// boundary and reports its read, and the call of it in `tax` is a call within the boundary.
+/// Another entry of `scopes` puts excluded code back.
+#[test]
+fn a_scope_table_excluding_a_module_body_keeps_its_functions() {
+    let p = settings_shop("pattern_meaning_scope_body");
+    let body = "{ modules = [\"shop.*\"], exclude = [\"shop.settings.<module>\"] }";
+    let mut expected = store_reads().to_vec();
+    expected.push(env("shop/settings.py", 7, "load_rate"));
+    assert_eq!(run(&p, &boundary(body)).1, expected);
+    let back = "{ modules = [\"shop.*\"], exclude = [\"shop.settings\"] }, \"shop.settings\"";
+    let mut expected = store_reads().to_vec();
+    expected.extend([
+        env("shop/settings.py", 3, "<module>"),
+        env("shop/settings.py", 7, "load_rate"),
+    ]);
+    assert_eq!(run(&p, &boundary(back)).1, expected);
+}
+
+/// A scope table selects by every key of a function table, with the scopes nested in what it
+/// selects; a group stands for entries of its `modules` and `exclude`.
+#[test]
+fn scope_tables_select_by_every_key_of_a_function_table() {
+    let p = settings_shop("pattern_meaning_scope_keys");
+    let [base_close, inner, store_close] = store_reads();
+    let cases = [
+        ("{ names = [\"Store.run\"] }", vec![inner.clone()]),
         (
-            "pkg.*:[!<]*",
-            "",
-            "from pkg.impl import run\n\n\ndef go():\n    run()\n",
-            "pkg.impl.run",
+            "{ classes = \"shop.core.store.Store\", methods = \"close\" }",
+            vec![store_close.clone()],
         ),
         (
-            "pkg:[!<]*",
+            "{ subclasses-of = [\"shop.core.store.Base\"] }",
+            vec![base_close, inner, store_close],
+        ),
+        (
+            "{ modules = [\"@app\"], exclude = [\"@config\"] }",
+            vec![env("shop/core/tax.py", 5, "tax")],
+        ),
+    ];
+    for (table, expected) in cases {
+        let groups =
+            "\n[groups]\napp = [\"shop.*\"]\nconfig = [\"shop.settings\", \"shop.core.store\"]\n";
+        assert_eq!(
+            run(&p, &format!("{}{groups}", boundary(table))).1,
+            expected,
+            "{table}"
+        );
+    }
+}
+
+/// A scope table that selects nothing, or whose `exclude` entry names nothing it selects, is
+/// named by `unmatched-contract-entries`.
+#[test]
+fn a_scope_table_naming_nothing_is_warned() {
+    let p = settings_shop("pattern_meaning_scope_unmatched");
+    for (table, why) in [
+        (
+            "{ modules = [\"shop.*\"], exclude = [\"shop.nothing\"] }",
+            "has an `exclude` entry, `shop.nothing`, that excludes nothing of this table's selection",
+        ),
+        (
+            "{ modules = [\"shop.zz*\"] }",
+            "selects no function: `modules = shop.zz*` names none",
+        ),
+    ] {
+        let (_, stderr, _) = check_config(&p, &boundary(table), "concise");
+        assert_eq!(
+            stderr.lines().next().unwrap_or_default(),
+            format!(
+                "warning: `scopes` entry `{table}` of effect-boundaries `no-env` (from heki.toml:6; contract at heki.toml:4) {why}"
+            )
+        );
+    }
+}
+
+/// A call target with arguments keeps its module part, which names calls: a glob module part
+/// (`pkg.*:*(flag=True)`) the functions of the modules below `pkg`, and a literal one
+/// (`pkg:*(flag=True)`) a name the module binds, called through the module object.
+#[test]
+fn the_module_part_of_a_call_target_with_arguments_names_calls() {
+    for (target, init, app, called) in [
+        (
+            "pkg.*:*(flag=True)",
+            "",
+            "from pkg.impl import run\n\n\ndef go():\n    run(flag=True)\n",
+            "pkg.impl.run(flag=True)",
+        ),
+        (
+            "pkg:*(flag=True)",
             "from .impl import run\n",
-            "import pkg\n\n\ndef go():\n    pkg.run()\n",
-            "pkg.run",
+            "import pkg\n\n\ndef go():\n    pkg.run(flag=True)\n",
+            "pkg.run(flag=True)",
         ),
     ] {
         let p = Project::new("pattern_meaning_kept_calls");
         p.write("pkg/__init__.py", init)
-            .write("pkg/impl.py", "def run():\n    pass\n")
+            .write("pkg/impl.py", "def run(flag=False):\n    pass\n")
             .write("app.py", app);
         let config = format!(
             "[[call-owners]]\nname = \"c\"\ntargets = [\"{target}\"]\nallowed-callers = [\"pkg.*\"]\n"

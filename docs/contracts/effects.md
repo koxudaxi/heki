@@ -38,7 +38,7 @@ import-probes = "report"
 | Key | Default | Meaning |
 | --- | ------- | ------- |
 | `name` | `""` | The boundary's name in reports. |
-| `scopes` | `[]` | Modules, classes, or functions whose functions must stay inside the boundary. Nested functions are included, and so is the body of a module a pattern names (`pkg.gen`, `pkg.*`, below). Lambdas are named with `<lambda>` ([Lambda scopes](#lambda-scopes)), and the functions the calls of a module pass to a parameter with `MODULE:CALLABLE(PARAM)` ([Scopes a call passes](#scopes-a-call-passes)). |
+| `scopes` | `[]` | Modules, classes, or functions whose functions must stay inside the boundary. Nested functions are included, and so is the body of a module a pattern names (`pkg.gen`, `pkg.*`, below). A [function table](index.md#function-tables) selects code by its keys and leaves out what its `exclude` names (`{ modules = ["shop.*"], exclude = ["shop.settings"] }`, [Leaving part of a scope out](#leaving-part-of-a-scope-out)). Lambdas are named with `<lambda>` ([Lambda scopes](#lambda-scopes)), and the functions the calls of a module pass to a parameter with `MODULE:CALLABLE(PARAM)` ([Scopes a call passes](#scopes-a-call-passes)). |
 | `forbid` | `[]` | What the scope functions must not reach (tokens below). |
 | `lambda-parameters` | `[]` | The classes of the parameters of the lambdas the lambda scopes select, by position: a class or protocol as their module names it or by its full dotted name, or a pattern of the classes of a module (`pkg.state.*`). `_` or `""` leaves a position as it is. The types belong to the lambdas, not to the boundary: every contract kind reads them ([below](#lambda-scopes)). A defaults table gives it only to the boundaries with a lambda or call-argument scope ([Lambda scopes](#lambda-scopes)). |
 | `write-targets` | `[]` | `Class.attr` targets of `writes-targets`, required with it. `Class.attr["key"]` names one entry, `Class[*]` / `Class["key"]` the items of a container class, and `pkg.api.HANDLERS` a name of a module's namespace, as in `write-owners`. |
@@ -290,6 +290,52 @@ too.
 
 For the order of a set of strings, which changes from run to run through hash randomization, enable
 [`EFF112`](../rules/set-order-output.md).
+
+### Leaving part of a scope out
+
+A [function table](index.md#function-tables) in `scopes` takes code out of the boundary with
+`exclude`:
+
+```toml
+[[tool.heki.effect-boundaries]]
+name = "environment-only-in-settings"
+scopes = [{ modules = ["shop.*"], exclude = ["shop.settings"] }]
+forbid = ["reads-environment"]
+```
+
+```python
+# shop/settings.py
+import os
+
+DEBUG = os.environ.get("DEBUG") == "1"
+
+def load_rate() -> float:
+    return float(os.environ["RATE"])
+
+# shop/core/tax.py
+from shop.settings import load_rate
+
+def tax(amount: float) -> float:
+    return amount * load_rate()
+```
+
+No code in `shop` or in a module below it reads the environment, except the code of
+`shop.settings`: its module body, `load_rate`, and any function added to it later. `exclude` takes
+code out of the table it is in. Another entry of `scopes` that names `shop.settings` puts it back.
+
+Taking code out of the scope does not allow what it does. `tax` is in the scope and calls
+`load_rate()`, which reads `os.environ["RATE"]`. Reported: the call `load_rate()` in `tax`, with
+the chain to the read. Not reported: the `DEBUG = ...` line and the body of `load_rate`. To allow
+the call as well, add `allowed-callees = ["shop.settings.load_rate"]`.
+
+`exclude = ["shop.settings.<module>"]` takes out only the module body of `shop.settings`
+(`<module>` is the name heki gives a module's body, as `heki inspect` prints it), so `load_rate`
+stays in the scope and its read is reported. The call in `tax` is then a call of another
+function of the scope, which reports its own read, so it is not reported again. The old `"shop.settings:[!<]*"`
+(every function of the module but its body) is a configuration error whose help shows
+`{ modules = ["shop.settings"], exclude = ["shop.settings.<module>"] }`. `exclude` is a key of a
+table of `scopes`, not of the boundary: `exclude = [...]` beside `scopes` is an unknown key whose
+help shows the table, and a table of `scopes` reads no `source`.
 
 ### Lambda scopes
 

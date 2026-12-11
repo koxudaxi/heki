@@ -2640,8 +2640,9 @@ fn a_wall_against_environment_reads_surrounds_the_modules_reaching_none() {
     let p = service("recommend_boundary_environment");
     let report = recommend_json(&p, &[]);
     // `app.settings` reads the environment and `app.cli` reaches it through `debug`. The body of
-    // `app.core.rules` checks the Python version: its functions are inside the wall, its body is
-    // not. No event loop runs any of it, so no wall against blocking calls is proposed.
+    // `app.core.rules` checks the Python version: the wall is the package, with that body left
+    // out by `exclude`, so its functions are inside, those added later too. No event loop runs
+    // any of it, so no wall against blocking calls is proposed.
     assert_eq!(
         kept(&report),
         [(
@@ -2656,8 +2657,8 @@ fn a_wall_against_environment_reads_surrounds_the_modules_reaching_none() {
     assert_eq!(
         block["entry"],
         json!({"name": "app.core without environment reads",
-               "scopes": ["app.core", "app.core.pricing", "app.core.rules.allowed",
-                          "app.core.rules.blocked"],
+               "scopes": [{"modules": ["app.core.*"],
+                           "exclude": ["app.core.rules.<module>"]}],
                "forbid": ["reads-environment"],
                "message": ENVIRONMENT_MESSAGE, "fail": true})
     );
@@ -2699,6 +2700,22 @@ fn a_wall_against_environment_reads_surrounds_the_modules_reaching_none() {
     assert_eq!(reported.len(), 1, "{reported:#?}");
     let (_, full, _) = p.heki(&["check"]);
     assert!(full.contains(ENVIRONMENT_MESSAGE), "{full}");
+    // A function added later to the module whose body is left out is inside the wall.
+    p.write(
+        "app/core/pricing.py",
+        "def total(prices: list[int]) -> int:\n    return sum(prices)\n",
+    )
+    .write(
+        "app/core/rules.py",
+        "import os\nimport sys\n\nLEGACY = sys.version_info < (3, 12)\n\n\n\
+         def allowed(age: int) -> bool:\n    return age >= 18\n\n\n\
+         def strict() -> bool:\n    return os.getenv(\"STRICT\") == \"1\"\n",
+    );
+    let reported: Vec<(String, u64)> = (checked(&p, &[]).into_iter())
+        .filter(|d| d["rule_code"] == "EFF201")
+        .map(|d| (d["path"].as_str().unwrap().to_owned(), d["line"].as_u64().unwrap()))
+        .collect();
+    assert_eq!(reported, [(s("app/core/rules.py"), 12)]);
 }
 
 #[test]

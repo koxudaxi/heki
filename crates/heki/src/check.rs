@@ -140,7 +140,6 @@ pub(crate) fn read(
         ..ProjectOptions::default()
     })?;
     warn_missing_source_roots(&project.env.cfg, &project.env.root, format);
-    warn_kept_contract_forms(&project.env.cfg, format);
     crate::library_env::warn(&project.env, format);
     let selection = selection(selectors, &project)?;
     warn_each(format, selection.warnings());
@@ -165,23 +164,6 @@ fn warn_missing_source_roots(cfg: &HekiConfig, root: &Path, format: OutputFormat
                 place.line
             );
         }
-    }
-}
-
-/// A warning for each contract entry written in an old form that heki still reads, as no
-/// dotted spelling names it yet ([`heki_rules::unmatched::old_forms`]). The removed forms are
-/// a configuration error.
-fn warn_kept_contract_forms(cfg: &HekiConfig, format: OutputFormat) {
-    let kept = heki_rules::unmatched::old_forms(cfg);
-    for old in kept.into_iter().filter(|f| !f.kind.removed()) {
-        let from = (old.entry.place).map_or_else(String::new, |p| format!(" (from {p})"));
-        log!(
-            format,
-            "warning: `{}` entry `{}`{from} is written in a form that will be removed: {}",
-            old.entry.key,
-            old.entry.entry,
-            old.kind.rule()
-        );
     }
 }
 

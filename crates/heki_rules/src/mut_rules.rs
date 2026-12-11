@@ -2122,7 +2122,7 @@ pub(crate) fn places(
     overrides: Overrides<'_, '_>,
 ) -> Result<Vec<FunctionMatcher>, RuleConfigError> {
     (entries.iter())
-        .map(|e| FunctionMatcher::entry(e, context, overrides))
+        .map(|e| FunctionMatcher::entry(e, context, overrides, false))
         .collect()
 }
 
@@ -2626,33 +2626,41 @@ impl FunctionMatcher {
 
     /// The matcher of an entry of a key naming places, as [`Self::place`] takes a pattern; a
     /// selector table names the functions it selects, listed when the contract is parsed or,
-    /// for the summaries, judged per function ([`Self::overrides_in`]).
+    /// for the summaries, judged per function ([`Self::overrides_in`]). `nested`: the key covers
+    /// the scopes nested in what it names ([`FunctionSelector::covering_nested`]).
     pub(crate) fn entry(
         entry: &FunctionEntry,
         context: &'static str,
         overrides: Overrides<'_, '_>,
+        nested: bool,
     ) -> Result<Self, RuleConfigError> {
         let FunctionEntry::Table(table) = entry else {
-            return Self::place(entry.text(), context, overrides, false);
+            return Self::place(entry.text(), context, overrides, nested);
+        };
+        let selector = |sources| {
+            let selector = FunctionSelector::new(table, sources, context)?;
+            Ok::<_, RuleConfigError>(if nested {
+                selector.covering_nested()
+            } else {
+                selector
+            })
         };
         // The sources a table may read: none when the project is not known, where a table
         // names nothing.
         let table = match overrides {
             Overrides::Off => {
-                FunctionSelector::new(table, None, context)?;
+                selector(None)?;
                 TableMatch::Unknown
             }
             Overrides::Project(cx) | Overrides::Listed(cx, _) => {
-                let selector =
-                    FunctionSelector::new(table, Some(&cx.config.table_sources), context)?;
+                let selector = selector(Some(&cx.config.table_sources))?;
                 let all: Vec<&FuncKey> = (cx.index.files.values())
                     .flat_map(|f| f.local_functions.keys())
                     .collect();
                 TableMatch::Listed(Arc::new(selector.selected(cx.decls, &all)))
             }
             Overrides::ByBases { sources, .. } => {
-                let selector = FunctionSelector::new(table, Some(sources), context)?;
-                TableMatch::ByDecls(Arc::new(selector))
+                TableMatch::ByDecls(Arc::new(selector(Some(sources))?))
             }
         };
         Ok(Self {
@@ -2992,7 +3000,12 @@ impl Allowance {
             let e = entry.text();
             if entry.pattern().is_none() || e.contains(['.', ':']) || has_glob_syntax(e) {
                 (out.exempt_entries).push(ExemptEntry::Pattern(exempt_patterns.len()));
-                exempt_patterns.push(FunctionMatcher::entry(entry, keys.exempt.1, overrides)?);
+                exempt_patterns.push(FunctionMatcher::entry(
+                    entry,
+                    keys.exempt.1,
+                    overrides,
+                    false,
+                )?);
             } else {
                 out.exempt_entries.push(ExemptEntry::Name(e.to_owned()));
                 out.exempt_names.insert(e.to_owned());

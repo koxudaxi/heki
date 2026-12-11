@@ -970,9 +970,10 @@ impl RowFilter {
 #[serde(default, deny_unknown_fields, rename_all = "kebab-case")]
 pub struct EffectBoundaryRule {
     pub name: String,
-    /// Modules, classes, or functions (dotted patterns) whose functions are checked, lambdas, and
-    /// the functions calls pass.
-    pub scopes: Vec<String>,
+    /// Modules, classes, or functions (dotted patterns) whose code is checked, lambdas, the
+    /// functions calls pass, or function tables (`{ modules = ["pkg.*"], exclude =
+    /// ["pkg.settings"] }`), each selecting the code nested in what it selects.
+    pub scopes: Vec<FunctionEntry>,
     /// The classes of the parameters of the lambdas the lambda scopes select, by position: a
     /// class or protocol as their module names it or by its full dotted name, or `MODULE.GLOB`,
     /// any class of `MODULE` whose name the glob matches; `_` or an empty entry leaves a position

@@ -3493,6 +3493,8 @@ message = "render from data the caller already loaded"
 fail = true
 ```
 
+A function table in `scopes` leaves part of a package out, the functions added to it later included: `scopes = [{ modules = ["app.*"], exclude = ["app.settings"] }]` keeps the code of `app.settings` out of the boundary, and a call of it from the scope is still reported ([Leaving part of a scope out](https://heki.koxudaxi.dev/contracts/effects/#leaving-part-of-a-scope-out)).
+
 A scope can name the functions passed to one parameter of a callable, `scopes = ["app.passes:PassSpec(run)"]`: the functions, methods, bound methods, and `functools.partial` objects a table of `PassSpec(...)` calls passes as `run=`, wherever they are defined, and with `<lambda>` (`PassSpec(when)<lambda>`) only the lambdas, so the `when=` gates are judged and the `run` lambdas beside them are not (heuristic, contract). A row filter keeps one row of such a table, `'app.passes:PassSpec(run, name="collect")'`: only the calls passing `name` a string constant the glob matches, a literal or a module name bound once to one, so each row can have its own boundary. Every parameter of such a lambda takes its class from the `Callable[[A, B], R]` annotation of the parameter it is passed to, in any module; each parameter keeps its class only where every use of the lambda gives it the same one, so a use that gives a position another class, or a use with no annotation (the lambda also called or returned), leaves that position without one. Where the annotation gives a position no class (the type variables of a generic class, `Callable[[P, S], bool]`), the boundary's `lambda-parameters` gives the classes by position, `lambda-parameters = ["app.host.Parser", "app.state.*"]` (a class, a protocol, or the classes of a module by a pattern), and the read, call, and write rules see through them as through an annotation. The types belong to the lambdas, so every contract kind reads them, not only the boundary that sets the key ([Lambda scopes](https://heki.koxudaxi.dev/contracts/effects/#lambda-scopes)). A read through a parameter of several classes is a read of those that may have the name: one of them, a base, or a subclass declares it or the code stores it, or a class gets names heki cannot list (`__getattr__`, a store under a computed name; a `__setstate__` restoring the namespace from its state is none). A name none of them can have is read as on an object of unknown class. A call through a subscripted class, `PassSpec[Parser, State](https://heki.koxudaxi.dev/...)`, is selected like `PassSpec(...)`, unless the project defines the subscript (a `__class_getitem__` of the class, or a metaclass). See [Configuration: effect-boundaries](https://heki.koxudaxi.dev/contracts/effects/#effect-boundaries).
 
 A `effect-boundaries` contract that lists every allowed site itself can keep its reports out of a Ratchet baseline with [`baseline = "never"`](https://heki.koxudaxi.dev/contracts/governance/#keeping-a-contract-out-of-the-baseline).
@@ -3901,8 +3903,9 @@ table](https://heki.koxudaxi.dev/contracts/#defaults-for-the-tables-of-a-kind) s
   namespace (`pkg.api:LIMIT` is `pkg.api.LIMIT`), a call target (`pkg:run`), `guarded-by`, and a
   name of a module in `import-boundaries` (`app.billing:Invoice`) too. The error counts them by
   form, and `--output-format json` lists each entry with its dotted spelling. The lambda and
-  argument scopes (`m:f(param)`, `:<lambda>`) and `module:[!<]*` (every function of a module but
-  its body, which draws a warning) keep their module part.
+  argument scopes (`m:f(param)`, `:<lambda>`) keep their module part. `module:[!<]*` (every
+  function of a module but its body) is the function table
+  `{ modules = ["module"], exclude = ["module.<module>"] }`.
 - A name the project reads two ways is a configuration error that shows both readings: the
   package `pkg` binds `api` to an object (a class it defines, an assignment, an import of
   another name) and `pkg.api` is also a module, so `pkg.api` names both. Name the definition by
@@ -4005,8 +4008,9 @@ excludes its subclasses there.
 ## Function tables
 
 The lists of functions, `allowed-writers`, `allowed-readers`, `allowed-callers`, the
-`forbidden-*` lists, `exempt-methods`, `allowed-writers-marked-by`, and the `invalidators` and
-`exempt-writers` of `invalidation`, take an inline table beside a function pattern:
+`forbidden-*` lists, `exempt-methods`, `allowed-writers-marked-by`, the `invalidators` and
+`exempt-writers` of `invalidation`, and the `scopes` of `effect-boundaries`, take an inline table
+beside a function pattern:
 
 ```toml
 allowed-writers = [
@@ -4024,7 +4028,10 @@ allowed-writers = [
 - `exclude`: function patterns or tables whose functions the table leaves out.
 
 The keys of one table must all hold (AND), the entries of a list add up (OR), and `exclude`
-removes from its own table only. A group may hold function tables, and `@name` stands for a
+removes from its own table only. In `scopes` a table also selects the code nested in what it
+selects, and its `exclude` entries name code as a scope does: `exclude = ["pkg.settings"]` takes
+out the body and the functions of `pkg.settings`, also those added later
+([Leaving part of a scope out](https://heki.koxudaxi.dev/contracts/effects/#leaving-part-of-a-scope-out)). A group may hold function tables, and `@name` stands for a
 group's entries inside `modules` and `exclude`. `decorated-with` is a configuration error in a
 function table for now: use `exempt-decorators` for the plain case. An unknown key, a key a
 function table does not take, an empty table, `exclude` alone, and a bad `classes` or `methods`
@@ -5595,7 +5602,7 @@ import-probes = "report"
 | Key | Default | Meaning |
 | --- | ------- | ------- |
 | `name` | `""` | The boundary's name in reports. |
-| `scopes` | `[]` | Modules, classes, or functions whose functions must stay inside the boundary. Nested functions are included, and so is the body of a module a pattern names (`pkg.gen`, `pkg.*`, below). Lambdas are named with `<lambda>` ([Lambda scopes](https://heki.koxudaxi.dev/contracts/effects/#lambda-scopes)), and the functions the calls of a module pass to a parameter with `MODULE:CALLABLE(PARAM)` ([Scopes a call passes](https://heki.koxudaxi.dev/contracts/effects/#scopes-a-call-passes)). |
+| `scopes` | `[]` | Modules, classes, or functions whose functions must stay inside the boundary. Nested functions are included, and so is the body of a module a pattern names (`pkg.gen`, `pkg.*`, below). A [function table](https://heki.koxudaxi.dev/contracts/#function-tables) selects code by its keys and leaves out what its `exclude` names (`{ modules = ["shop.*"], exclude = ["shop.settings"] }`, [Leaving part of a scope out](https://heki.koxudaxi.dev/contracts/effects/#leaving-part-of-a-scope-out)). Lambdas are named with `<lambda>` ([Lambda scopes](https://heki.koxudaxi.dev/contracts/effects/#lambda-scopes)), and the functions the calls of a module pass to a parameter with `MODULE:CALLABLE(PARAM)` ([Scopes a call passes](https://heki.koxudaxi.dev/contracts/effects/#scopes-a-call-passes)). |
 | `forbid` | `[]` | What the scope functions must not reach (tokens below). |
 | `lambda-parameters` | `[]` | The classes of the parameters of the lambdas the lambda scopes select, by position: a class or protocol as their module names it or by its full dotted name, or a pattern of the classes of a module (`pkg.state.*`). `_` or `""` leaves a position as it is. The types belong to the lambdas, not to the boundary: every contract kind reads them ([below](https://heki.koxudaxi.dev/contracts/effects/#lambda-scopes)). A defaults table gives it only to the boundaries with a lambda or call-argument scope ([Lambda scopes](https://heki.koxudaxi.dev/contracts/effects/#lambda-scopes)). |
 | `write-targets` | `[]` | `Class.attr` targets of `writes-targets`, required with it. `Class.attr["key"]` names one entry, `Class[*]` / `Class["key"]` the items of a container class, and `pkg.api.HANDLERS` a name of a module's namespace, as in `write-owners`. |
@@ -5847,6 +5854,52 @@ too.
 
 For the order of a set of strings, which changes from run to run through hash randomization, enable
 [`EFF112`](https://heki.koxudaxi.dev/rules/set-order-output/).
+
+### Leaving part of a scope out
+
+A [function table](https://heki.koxudaxi.dev/contracts/#function-tables) in `scopes` takes code out of the boundary with
+`exclude`:
+
+```toml
+[[tool.heki.effect-boundaries]]
+name = "environment-only-in-settings"
+scopes = [{ modules = ["shop.*"], exclude = ["shop.settings"] }]
+forbid = ["reads-environment"]
+```
+
+```python
+# shop/settings.py
+import os
+
+DEBUG = os.environ.get("DEBUG") == "1"
+
+def load_rate() -> float:
+    return float(os.environ["RATE"])
+
+# shop/core/tax.py
+from shop.settings import load_rate
+
+def tax(amount: float) -> float:
+    return amount * load_rate()
+```
+
+No code in `shop` or in a module below it reads the environment, except the code of
+`shop.settings`: its module body, `load_rate`, and any function added to it later. `exclude` takes
+code out of the table it is in. Another entry of `scopes` that names `shop.settings` puts it back.
+
+Taking code out of the scope does not allow what it does. `tax` is in the scope and calls
+`load_rate()`, which reads `os.environ["RATE"]`. Reported: the call `load_rate()` in `tax`, with
+the chain to the read. Not reported: the `DEBUG = ...` line and the body of `load_rate`. To allow
+the call as well, add `allowed-callees = ["shop.settings.load_rate"]`.
+
+`exclude = ["shop.settings.<module>"]` takes out only the module body of `shop.settings`
+(`<module>` is the name heki gives a module's body, as `heki inspect` prints it), so `load_rate`
+stays in the scope and its read is reported, as a read in the scope; the call in `tax` is then a
+call of another function of the scope and is not reported again. The old `"shop.settings:[!<]*"`
+(every function of the module but its body) is a configuration error whose help shows
+`{ modules = ["shop.settings"], exclude = ["shop.settings.<module>"] }`. `exclude` is a key of a
+table of `scopes`, not of the boundary: `exclude = [...]` beside `scopes` is an unknown key whose
+help shows the table, and a table of `scopes` reads no `source`.
 
 ### Lambda scopes
 
@@ -7382,8 +7435,9 @@ Candidates are drawn from what the code does, never from names:
   `sys.platform`, `importlib.import_module` of a module that is not the project's, see
   [`reads-environment`](https://heki.koxudaxi.dev/contracts/effects/#effect-boundaries)), grouped into scopes as above, sync
   code included. A scope names a module with its body, so a member whose body reads the
-  environment is named by the functions and classes it defines (`app.core.rules.allowed`), and
-  its body stays outside the wall.
+  environment is kept in a function table whose `exclude` takes its body out
+  (`{ modules = ["app.core.*"], exclude = ["app.core.rules.<module>"] }`): its functions,
+  also those added later, stay inside the wall, and its body outside.
   These boundaries are proposed only when
   some module of the program's code does read the environment, so that the wall keeps something
   apart, and the output counts the functions that do: a wall over them would need a baseline, and

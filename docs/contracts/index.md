@@ -90,8 +90,9 @@ table](#defaults-for-the-tables-of-a-kind) sets keys once for every table of its
   namespace (`pkg.api:LIMIT` is `pkg.api.LIMIT`), a call target (`pkg:run`), `guarded-by`, and a
   name of a module in `import-boundaries` (`app.billing:Invoice`) too. The error counts them by
   form, and `--output-format json` lists each entry with its dotted spelling. The lambda and
-  argument scopes (`m:f(param)`, `:<lambda>`) and `module:[!<]*` (every function of a module but
-  its body, which draws a warning) keep their module part.
+  argument scopes (`m:f(param)`, `:<lambda>`) keep their module part. `module:[!<]*` (every
+  function of a module but its body) is the function table
+  `{ modules = ["module"], exclude = ["module.<module>"] }`.
 - A name the project reads two ways is a configuration error that shows both readings: the
   package `pkg` binds `api` to an object (a class it defines, an assignment, an import of
   another name) and `pkg.api` is also a module, so `pkg.api` names both. Name the definition by
@@ -194,8 +195,9 @@ excludes its subclasses there.
 ## Function tables
 
 The lists of functions, `allowed-writers`, `allowed-readers`, `allowed-callers`, the
-`forbidden-*` lists, `exempt-methods`, `allowed-writers-marked-by`, and the `invalidators` and
-`exempt-writers` of `invalidation`, take an inline table beside a function pattern:
+`forbidden-*` lists, `exempt-methods`, `allowed-writers-marked-by`, the `invalidators` and
+`exempt-writers` of `invalidation`, and the `scopes` of `effect-boundaries`, take an inline table
+beside a function pattern:
 
 ```toml
 allowed-writers = [
@@ -213,7 +215,10 @@ allowed-writers = [
 - `exclude`: function patterns or tables whose functions the table leaves out.
 
 The keys of one table must all hold (AND), the entries of a list add up (OR), and `exclude`
-removes from its own table only. A group may hold function tables, and `@name` stands for a
+removes from its own table only. In `scopes` a table also selects the code nested in what it
+selects, and its `exclude` entries name code as a scope does: `exclude = ["pkg.settings"]` takes
+out the body and the functions of `pkg.settings`, also those added later
+([Leaving part of a scope out](effects.md#leaving-part-of-a-scope-out)). A group may hold function tables, and `@name` stands for a
 group's entries inside `modules` and `exclude`. `decorated-with` is a configuration error in a
 function table for now: use `exempt-decorators` for the plain case. An unknown key, a key a
 function table does not take, an empty table, `exclude` alone, and a bad `classes` or `methods`

@@ -299,8 +299,9 @@ Candidates are drawn from what the code does, never from names:
   `sys.platform`, `importlib.import_module` of a module that is not the project's, see
   [`reads-environment`](contracts/effects.md#effect-boundaries)), grouped into scopes as above, sync
   code included. A scope names a module with its body, so a member whose body reads the
-  environment is named by the functions and classes it defines (`app.core.rules.allowed`), and
-  its body stays outside the wall.
+  environment is kept in a function table whose `exclude` takes its body out
+  (`{ modules = ["app.core.*"], exclude = ["app.core.rules.<module>"] }`): its functions,
+  also those added later, stay inside the wall, and its body outside.
   These boundaries are proposed only when
   some module of the program's code does read the environment, so that the wall keeps something
   apart, and the output counts the functions that do: a wall over them would need a baseline, and

@@ -34,8 +34,8 @@ use heki_diagnostics::{Diagnostic, Stylesheet};
 use heki_effect::Asker;
 use heki_effect::{FuncKey, ProjectDecls, ProjectIndex, delegates_to_callers};
 use heki_env::{
-    AttributeEntry, CallOwnerRule, EffectBoundaryRule, FunctionEntry, HekiConfig, ReadOwnerRule,
-    WriteOwnerRule, with_defaults,
+    AttributeEntry, CallOwnerRule, EffectBoundaryRule, FunctionEntry, FunctionTable, HekiConfig,
+    ReadOwnerRule, WriteOwnerRule, with_defaults,
 };
 use heki_kb::EffectiveEcosystemKb;
 use rustc_hash::{FxHashMap, FxHashSet};
@@ -534,7 +534,7 @@ impl Entry {
             Self::Write(e) => texts(&e.targets),
             Self::Read(e) => texts(&e.targets),
             Self::Call(e) => e.targets.iter().map(|t| t.text().to_owned()).collect(),
-            Self::Boundary(e) => e.scopes.clone(),
+            Self::Boundary(e) => e.scopes.iter().map(|s| s.text().to_owned()).collect(),
         }
     }
 
@@ -545,7 +545,15 @@ impl Entry {
             Self::Write(e) => e.targets = targets(subjects),
             Self::Read(e) => e.targets = targets(subjects),
             Self::Call(e) => e.targets = subjects.into_iter().map(FunctionEntry::from).collect(),
-            Self::Boundary(e) => e.scopes = subjects,
+            // A scope may be a table: the entry holds every scope it may take ([`Block::of`]),
+            // and keeps the ones `subjects` names.
+            Self::Boundary(e) => {
+                let held = std::mem::take(&mut e.scopes);
+                e.scopes = (subjects.iter())
+                    .filter_map(|t| held.iter().find(|s| s.text() == t))
+                    .cloned()
+                    .collect();
+            }
         }
     }
 
@@ -1903,44 +1911,34 @@ fn attribute_reports<'d>(
 /// code lives below the package, the package and each member by its name, which names its own
 /// code and not its submodules. `bodies` says whether a member's body keeps the wall: a body that
 /// does what the wall forbids (reads the environment, or blocks as the module is imported) is
-/// left out, and its member is named by the functions and classes it defines, each of which
-/// names the code nested in it.
+/// left out by the `exclude` of a function table (`{ modules = ["pkg.*"], exclude =
+/// ["pkg.settings.<module>"] }`), which keeps the functions added to its module later inside.
 fn scope_patterns(
     scope: &str,
     members: &[&ModuleUse<'_>],
     holding_tests: bool,
     bodies: fn(&&ModuleUse<'_>) -> bool,
-) -> Vec<String> {
-    let clean = bodies;
-    let below = members.iter().any(|m| m.module != scope);
-    if !holding_tests && members.iter().all(clean) {
-        return vec![if below {
-            format!("{scope}.*")
-        } else {
-            scope.to_owned()
-        }];
+) -> Vec<FunctionEntry> {
+    let modules: Vec<String> = if holding_tests {
+        let below = (members.iter().map(|m| m.module)).filter(|&module| module != scope);
+        std::iter::once(scope)
+            .chain(below)
+            .map(str::to_owned)
+            .collect()
+    } else if members.iter().any(|m| m.module != scope) {
+        vec![format!("{scope}.*")]
+    } else {
+        vec![scope.to_owned()]
+    };
+    let bodies_out: Vec<String> = (members.iter())
+        .filter(|m| !bodies(m))
+        .map(|m| format!("{}.<module>", m.module))
+        .collect();
+    if bodies_out.is_empty() {
+        return modules.into_iter().map(FunctionEntry::from).collect();
     }
-    let own = std::iter::once(scope).chain(
-        (members.iter())
-            .map(|m| m.module)
-            .filter(|&module| module != scope),
-    );
-    let without_body = |module: &str| members.iter().find(|m| m.module == module && !clean(m));
-    own.flat_map(|module| match without_body(module) {
-        // The module's own definitions, each of which names the code nested in it.
-        Some(m) => {
-            let defined: BTreeSet<&str> = (m.functions.iter())
-                .filter_map(|f| f.qualname.split('.').next())
-                .filter(|name| !name.starts_with('<'))
-                .collect();
-            defined
-                .into_iter()
-                .map(|name| format!("{module}.{name}"))
-                .collect()
-        }
-        None => vec![module.to_owned()],
-    })
-    .collect()
+    let table = FunctionTable::of_modules(&modules, &bodies_out);
+    vec![FunctionEntry::Table(Box::new(table))]
 }
 
 /// The rules reporting for the contracts `cfg` declares of the kinds candidates are drawn for,
@@ -2415,6 +2413,11 @@ impl Block {
                 if !subjects.contains(&subject) {
                     subjects.push(subject);
                 }
+            }
+            if let (Entry::Boundary(merged), Entry::Boundary(scoped)) =
+                (&mut entry, &candidate.entry)
+            {
+                merged.scopes.extend(scoped.scopes.iter().cloned());
             }
             seen.add(&candidate.seen);
             if let Some((class, _, _)) = &candidate.attribute {

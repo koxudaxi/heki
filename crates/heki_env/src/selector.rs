@@ -78,7 +78,7 @@ const CLASS_LISTS: [(&str, &str); 5] = [
 ];
 
 /// The keys of the contracts whose entries are functions, by contract kind.
-const FUNCTION_LISTS: [(&str, &str); 13] = [
+const FUNCTION_LISTS: [(&str, &str); 14] = [
     ("write-owners", "allowed-writers"),
     ("write-owners", "forbidden-writers"),
     ("write-owners", "exempt-methods"),
@@ -92,6 +92,7 @@ const FUNCTION_LISTS: [(&str, &str); 13] = [
     ("call-owners", "exempt-methods"),
     ("invalidation", "invalidators"),
     ("invalidation", "exempt-writers"),
+    ("effect-boundaries", "scopes"),
 ];
 
 /// The keys of the contracts whose entries are attributes of classes, by contract kind.
@@ -520,6 +521,18 @@ pub struct FunctionTable {
 }
 
 impl FunctionTable {
+    /// The table selecting the code of `modules` but what the entries of `exclude` select, as
+    /// `heki recommend` writes a scope.
+    pub fn of_modules(modules: &[String], exclude: &[String]) -> Self {
+        let list = |items: &[String]| {
+            toml::Value::Array(items.iter().cloned().map(toml::Value::String).collect())
+        };
+        let mut table = toml::Table::new();
+        table.insert("modules".to_owned(), list(modules));
+        table.insert(EXCLUDE.to_owned(), list(exclude));
+        function_table(&table).expect("a table of modules and exclude entries")
+    }
+
     /// The table in its inline form, as reports and baselines name it.
     pub fn text(&self) -> &str {
         &self.text
@@ -1086,8 +1099,16 @@ fn check_keys(kind: Kind, table: &toml::Table) -> Result<(), String> {
     for key in table.keys() {
         match KEYS.iter().find(|(known, _)| known == key) {
             None => {
+                let near = crate::problem::nearest(
+                    key,
+                    (KEYS.iter())
+                        .filter(|(_, kinds)| kinds.contains(&word))
+                        .map(|(k, _)| *k),
+                );
+                let near =
+                    (near.first()).map_or_else(String::new, |n| format!(" (did you mean `{n}`?)"));
                 return Err(format!(
-                    "unknown key `{key}` in {a} {word} table, which takes {taken}"
+                    "unknown key `{key}` in {a} {word} table{near}, which takes {taken}"
                 ));
             }
             Some((_, kinds)) if !kinds.contains(&word) => {

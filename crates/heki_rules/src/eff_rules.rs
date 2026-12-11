@@ -32,7 +32,7 @@ use heki_effect::{
     HopGap, MustGap, PerItem, ReadKind, Runner, SiteEffect, SiteMust, TypeCtx, TypedFieldWriteSite,
     Unresolved, UnresolvedWriteSite, anchors_call_site, boundary_reports_in, initializes_own_self,
 };
-use heki_env::{AttributeEntry, EffectBoundaryRule, HekiConfig, LambdaScope};
+use heki_env::{AttributeEntry, EffectBoundaryRule, FunctionEntry, HekiConfig, LambdaScope};
 pub(crate) use heki_ir::ItemOrigins;
 use heki_ir::walk::ReadLog as _;
 use heki_ir::walk::{self, Answer, Budget, FnShape, JoinMap, Or, Sparse, fixpoint};
@@ -1494,19 +1494,22 @@ impl PassedScopes {
 /// The entries of an `effect-boundaries` `scopes` list, split into the ones naming lambdas or
 /// what a call passes ([`LambdaScope`]) and the ones naming places ([`scope_entries`]), each
 /// in the order of the list.
-pub(crate) fn split_lambda_scopes(scopes: &[String]) -> (Vec<String>, Vec<String>) {
-    (scopes.iter().cloned()).partition(|t| LambdaScope::parse(t).is_some())
+pub(crate) fn split_lambda_scopes(scopes: &[FunctionEntry]) -> (Vec<String>, Vec<FunctionEntry>) {
+    let (lambdas, places): (Vec<&FunctionEntry>, Vec<&FunctionEntry>) =
+        (scopes.iter()).partition(|e| e.pattern().is_some_and(|t| LambdaScope::parse(t).is_some()));
+    let lambdas = lambdas.into_iter().map(|e| e.text().to_owned()).collect();
+    (lambdas, places.into_iter().cloned().collect())
 }
 
-/// The matchers of the entries `texts` of a key covering the scopes nested in what it names
-/// (`scopes`, `allowed-callees`; [`FunctionMatcher::place`]).
-pub(crate) fn scope_entries(
-    texts: &[String],
+/// The matchers of the entries of a key covering the scopes nested in what it names (`scopes`,
+/// `allowed-callees`; [`FunctionMatcher::entry`]): patterns, and in `scopes` function tables.
+pub(crate) fn scope_entries<E: Clone + Into<FunctionEntry>>(
+    entries: &[E],
     context: &'static str,
     overrides: Overrides<'_, '_>,
 ) -> Result<Vec<FunctionMatcher>, RuleConfigError> {
-    (texts.iter())
-        .map(|t| FunctionMatcher::place(t, context, overrides, true))
+    (entries.iter())
+        .map(|e| FunctionMatcher::entry(&e.clone().into(), context, overrides, true))
         .collect()
 }
 
@@ -2204,6 +2207,15 @@ fn parse_boundaries(cx: &CheckContext<'_>) -> Result<Vec<ParsedBoundary>, RuleCo
             .collect();
         if !b.lambda_parameters.is_empty() && lambda_scopes.is_empty() {
             return Err(RuleConfigError::LambdaTypesWithoutLambdas(b.name.clone()));
+        }
+        // A scope names code: a table reading the rows of a source names methods by data.
+        if let Some(table) = (scope_texts.iter())
+            .find(|e| matches!(e, FunctionEntry::Table(t) if t.source.is_some()))
+        {
+            return Err(RuleConfigError::ScopeReadsSource {
+                boundary: b.name.clone(),
+                entry: table.text().to_owned(),
+            });
         }
         // Parsed in the order of the keys, so the first bad entry is the one reported.
         let scopes = scope_entries(&scope_texts, "effect-boundaries.scopes", overrides)?;

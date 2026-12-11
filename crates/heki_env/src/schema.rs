@@ -249,7 +249,10 @@ const EXAMPLES: &[(&str, &str)] = &[
     ("call-owners.forbidden-callers", r#"["pkg.views.*"]"#),
     ("call-owners.subclasses", "false"),
     ("call-owners.targets-call-each-other", r#""report""#),
-    ("effect-boundaries.scopes", r#"["*.render"]"#),
+    (
+        "effect-boundaries.scopes",
+        r#"["pkg.api", { modules = ["pkg.*"], exclude = ["pkg.settings"] }]"#,
+    ),
     (
         "effect-boundaries.forbid",
         r#"["writes-targets", "blocking"]"#,
@@ -575,9 +578,15 @@ pub(crate) fn key_at(path: &str, t: &dyn TableLike, offset: usize) -> Option<(St
 /// and the error names the new one.
 const RENAMED_TABLES: &[(&str, &str)] = &[("import-owners", "import-boundaries")];
 
-/// The keys a release removed, by their table (`lint` or a contract kind, whose defaults table
-/// counts as its own) and the key: the key is unknown, and the error says what to write instead.
-const REMOVED_KEYS: &[(&str, &str, &str)] = &[
+/// The help of an unknown key a table is often written with, by its table (`lint` or a contract
+/// kind, whose defaults table counts as its own) and the key: a key a release removed, or one
+/// that belongs elsewhere. The key is unknown, and the error says what to write instead.
+const KEY_HELP: &[(&str, &str, &str)] = &[
+    (
+        "effect-boundaries",
+        "exclude",
+        "`exclude` goes in a table of `scopes`: `scopes = [{ modules = [\"m.*\"], exclude = [\"m.config\"] }]`",
+    ),
     (
         "effect-boundaries",
         "self-type",
@@ -608,7 +617,7 @@ pub(crate) fn explain_unknown_key(
     let path = child(table, key);
     let kind = table.strip_suffix(SUFFIX).unwrap_or(table);
     if let Some((_, _, help)) =
-        (REMOVED_KEYS.iter()).find(|(t, removed, _)| *t == kind && *removed == key)
+        (KEY_HELP.iter()).find(|(t, removed, _)| *t == kind && *removed == key)
     {
         return problem.help(*help).docs(Docs::of_table(kind));
     }

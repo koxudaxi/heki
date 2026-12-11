@@ -521,7 +521,7 @@ impl ConfigContracts {
                 .flat_map(|b| {
                     let classes = b.lambda_parameters.clone();
                     (b.scopes.iter())
-                        .filter_map(|t| LambdaScope::parse(t)?)
+                        .filter_map(|t| LambdaScope::parse(t.pattern()?)?)
                         .map(move |scope| (scope, classes.clone()))
                 })
                 .collect(),
@@ -1273,7 +1273,7 @@ pub(crate) fn configured_names(config: &HekiConfig) -> Vec<ConfiguredName<'_>> {
     }
     for r in &config.effect_boundaries {
         let lists = [
-            ("scopes", texts(&r.scopes)),
+            ("scopes", functions(&r.scopes)),
             ("write-targets", texts(&r.write_targets)),
             ("read-targets", texts(&r.read_targets)),
             ("call-targets", texts(&r.call_targets)),

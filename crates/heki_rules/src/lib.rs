@@ -1363,6 +1363,8 @@ pub enum RuleConfigError {
         "effect-boundaries `{boundary}` has the lambda scope `{entry}`, which names no module or has a malformed row filter"
     )]
     BadLambdaScope { boundary: String, entry: String },
+    #[error("effect-boundaries `{boundary}` has a `scopes` table reading a source, `{entry}`")]
+    ScopeReadsSource { boundary: String, entry: String },
     #[error("effect-boundaries `{0}` sets `lambda-parameters` but has no lambda scope")]
     LambdaTypesWithoutLambdas(String),
     #[error(
@@ -1592,6 +1594,10 @@ impl Explain for RuleConfigError {
             ),
             Self::BadLambdaScope { boundary: name, entry } => (
                 problem.help("write a lambda scope as a module and `<lambda>`, with a module-level value between them for its lambdas only, or a callable and its parameter for the functions passed there, with `<lambda>` for the lambdas among them and `, KEY=\"GLOB\"` for the calls passing KEY a string the glob matches: `\"pkg.gates:<lambda>\"`, `\"pkg.gates:GATES:<lambda>\"`, `\"pkg.gates:PassSpec(when)\"`, `\"pkg.gates:PassSpec(when)<lambda>\"`, `'pkg.gates:PassSpec(when, name=\"strict*\")'`"),
+                boundary(name, "scopes", Some(entry)),
+            ),
+            Self::ScopeReadsSource { boundary: name, entry } => (
+                problem.help("a table of `scopes` names code directly: select it with `modules`, `names`, `classes`, `methods`, or `subclasses-of`, and leave out what it should not hold with `exclude`"),
                 boundary(name, "scopes", Some(entry)),
             ),
             Self::LambdaTypesWithoutLambdas(name) => (

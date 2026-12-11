@@ -583,6 +583,38 @@ fn contract_errors_point_at_the_value() {
             ],
             "configuration/#ecosystem-knowledge-toolhekiecosystem",
         ),
+        // `exclude` belongs in a table of `scopes`, whose keys are those of a function table.
+        (
+            "[[tool.heki.effect-boundaries]]\nname = \"b\"\nscopes = [\"pkg.*\"]\nexclude = [\"pkg.config\"]\nforbid = [\"blocking\"]\n".to_owned(),
+            vec![
+                "error: pyproject.toml:7:1: unknown key `exclude` in [[tool.heki.effect-boundaries]]",
+                "  = help: `exclude` goes in a table of `scopes`: `scopes = [{ modules = [\"m.*\"], exclude = [\"m.config\"] }]`",
+            ],
+            "configuration/#effect-boundaries",
+        ),
+        (
+            "[[tool.heki.effect-boundaries]]\nname = \"b\"\nscopes = [{ module = [\"pkg.*\"] }]\nforbid = [\"blocking\"]\n".to_owned(),
+            vec![
+                "error: pyproject.toml:6:11: invalid `scopes` in [[tool.heki.effect-boundaries]]: unknown key `module` in a function table (did you mean `modules`?), which takes `source`, `where`, `classes`, `modules`, `names`, `subclasses-of`, `methods`, `exclude`",
+                "  = help: `scopes` takes an array, for example: `scopes = [\"pkg.api\", { modules = [\"pkg.*\"], exclude = [\"pkg.settings\"] }]`",
+            ],
+            "configuration/#effect-boundaries",
+        ),
+        (
+            "[[tool.heki.effect-boundaries]]\nname = \"b\"\nscopes = [{ modules = [\"pkg.*\"], excludes = [\"pkg.config\"] }]\nforbid = [\"blocking\"]\n".to_owned(),
+            vec![
+                "error: pyproject.toml:6:11: invalid `scopes` in [[tool.heki.effect-boundaries]]: unknown key `excludes` in a function table (did you mean `exclude`?), which takes `source`, `where`, `classes`, `modules`, `names`, `subclasses-of`, `methods`, `exclude`",
+            ],
+            "configuration/#effect-boundaries",
+        ),
+        (
+            "[[tool.heki.effect-boundaries]]\nname = \"b\"\nscopes = [{ source = \"jobs\", methods = { field = \"method\" } }]\nforbid = [\"blocking\"]\n".to_owned(),
+            vec![
+                "error: effect-boundaries `b` has a `scopes` table reading a source, `{ source = \"jobs\", methods = { field = \"method\" } }`",
+                "  = help: a table of `scopes` names code directly: select it with `modules`, `names`, `classes`, `methods`, or `subclasses-of`, and leave out what it should not hold with `exclude`",
+            ],
+            "configuration/#effect-boundaries",
+        ),
     ];
     for (i, (config, mut lines, anchor)) in cases.into_iter().enumerate() {
         let p = project(&format!("contract_shape_{i}"), &config);
