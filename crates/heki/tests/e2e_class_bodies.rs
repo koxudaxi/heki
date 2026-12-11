@@ -804,7 +804,10 @@ def make():
 "#;
     let p = Project::new("class_bodies_unmodeled_part");
     p.write("src/pkg/__init__.py", "")
-        .write("src/pkg/build.py", &format!("{source}\n\nSNAPSHOT = vars()\n"))
+        .write(
+            "src/pkg/build.py",
+            &format!("{source}\n\nSNAPSHOT = vars()\n"),
+        )
         .write("heki.toml", &environment_boundary("pkg.build.<module>"));
     assert_eq!(
         found(&p),
