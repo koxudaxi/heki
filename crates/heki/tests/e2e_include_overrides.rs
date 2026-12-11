@@ -518,22 +518,19 @@ exempt-writers = ["Builder.build"]
 KEY
 "#;
 
-/// A module in `exempt-writers` names its own code, as `module:*` did: only the writer in
-/// another module is reported, and the entry counts as used.
+/// A module in `exempt-writers` names its own code: only the writer in another module is
+/// reported, and the entry counts as used.
 #[test]
 fn a_module_in_exempt_writers_exempts_its_functions() {
     let files = [("pkg/nodes.py", NODES), ("pkg/more_nodes.py", MORE_NODES)];
-    for entry in ["pkg.more_nodes"] {
-        let config = (INVALIDATION.replace("KEY", "unused-allowances = \"error\""))
-            .replace("[\"Builder.build\"]", &format!("[\"{entry}\"]"));
-        assert_eq!(
-            reported(&files, &config),
-            [
-                "pkg/nodes.py:13:9: MUT208 `Builder.build` writes `Node.kids` (in place) and returns on some path without calling an invalidator of `index`"
-            ],
-            "{entry}"
-        );
-    }
+    let config = (INVALIDATION.replace("KEY", "unused-allowances = \"error\""))
+        .replace("[\"Builder.build\"]", "[\"pkg.more_nodes\"]");
+    assert_eq!(
+        reported(&files, &config),
+        [
+            "pkg/nodes.py:13:9: MUT208 `Builder.build` writes `Node.kids` (in place) and returns on some path without calling an invalidator of `index`"
+        ]
+    );
 }
 
 #[test]
