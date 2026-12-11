@@ -5,7 +5,7 @@
 
 use crate::defaults::{NOT_DEFAULTED, SUFFIX};
 use crate::inline_suppressions::ALLOW_TABLE;
-use crate::problem::{settings_root, table_items, table_name};
+use crate::problem::{holds_tables, settings_root, table_items, table_name};
 use crate::{
     AllowTable, ArgSlotSetting, CallOwnerRule, ConfigError, ConfigLayout, EcosystemOverride,
     EffectBoundaryRule, GroupTable, HekiConfig, ImportBoundaryRule, ImportsConfig,
@@ -360,10 +360,7 @@ fn example(layout: ConfigLayout, table: &str, key: &str) -> Option<(String, &'st
     let table = self::table(table).map_or(table, |t| t.path);
     let path = child(table, key);
     if table.is_empty() && self::table(&path).is_some() {
-        let kind = if HekiConfig::CONTRACT_KEYS.contains(&key)
-            || key == "ecosystem"
-            || key == LAMBDA_PARAMETERS
-        {
+        let kind = if holds_tables(key) {
             "an array of tables"
         } else {
             "a table"
@@ -439,6 +436,13 @@ pub(crate) fn check_keys(
         }),
         None => Ok(()),
     }
+}
+
+/// The header that opens the setting `key` of `[tool.heki]` in a `pyproject.toml` when it is a
+/// table or an array of tables (`[tool.heki.lint]`, `[[tool.heki.write-owners]]`), `None` when
+/// it holds a value (`src`).
+pub(crate) fn pyproject_header(key: &str) -> Option<String> {
+    table(key).map(|_| table_name(ConfigLayout::PyProject, key))
 }
 
 /// Whether `key` of `table` is the removed `lambda-parameters` of an effect boundary or its
@@ -673,7 +677,7 @@ const KEY_HELP: &[(&str, &str, &str)] = &[
     (
         "effect-boundaries",
         "allowed-callees",
-        "`allowed-callees` is now `allow-calls`: rename the key, its entries are the same",
+        "`allowed-callees` is now `allow-calls`: rename the key and keep what its entries name, in the forms heki reads now (`module:name` is written `module.name`)",
     ),
     (
         "lint",

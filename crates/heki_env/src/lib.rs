@@ -1180,9 +1180,13 @@ impl Explain for ConfigError {
             Self::ToolTable { path, position } => at(problem, path, position)
                 .help("only a `pyproject.toml` holds the settings under `tool.heki`; this file holds them at the top level: write `[lint]` and `[[write-owners]]`, not `[tool.heki.lint]`")
                 .docs(Docs::ConfigTables),
-            Self::TopLevelSetting { path, key, position } => at(problem, path, position)
-                .help(format!("a `pyproject.toml` holds heki's settings under `[tool.heki]`: move `{key}` into `[tool.heki]` (or its table, `[tool.heki.{key}]`)"))
-                .docs(Docs::ConfigTables),
+            Self::TopLevelSetting { path, key, position } => {
+                let header = crate::schema::pyproject_header(key)
+                    .map_or_else(String::new, |header| format!(", as `{header}`"));
+                at(problem, path, position)
+                    .help(format!("a `pyproject.toml` holds heki's settings under `[tool.heki]`: move `{key}` into `[tool.heki]`{header}"))
+                    .docs(Docs::ConfigTables)
+            }
             Self::Fold {
                 path,
                 position,

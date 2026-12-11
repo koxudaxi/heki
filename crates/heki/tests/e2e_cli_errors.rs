@@ -161,11 +161,29 @@ fn configuration_errors_name_the_fix_and_the_section() {
                 &docs("configuration/#where-heki-finds-the-configuration"),
             ],
         ),
+        // The help shows the header heki reads: a single-bracket header gives an array of
+        // tables the wrong type, and a value has no table.
         (
             "[[ecosystem]]\nsymbol = \"m.f\"\n",
             &[
                 "error: pyproject.toml:4:3: `ecosystem` at the top level of a `pyproject.toml`",
-                "  = help: a `pyproject.toml` holds heki's settings under `[tool.heki]`: move `ecosystem` into `[tool.heki]` (or its table, `[tool.heki.ecosystem]`)",
+                "  = help: a `pyproject.toml` holds heki's settings under `[tool.heki]`: move `ecosystem` into `[tool.heki]`, as `[[tool.heki.ecosystem]]`",
+                &docs("configuration/#which-tables-hold-the-settings"),
+            ],
+        ),
+        (
+            "[[lambda-parameters]]\npassed-to = \"m.register\"\nparameter = \"cb\"\nclasses = [\"m.State\"]\n",
+            &[
+                "error: pyproject.toml:4:3: `lambda-parameters` at the top level of a `pyproject.toml`",
+                "  = help: a `pyproject.toml` holds heki's settings under `[tool.heki]`: move `lambda-parameters` into `[tool.heki]`, as `[[tool.heki.lambda-parameters]]`",
+                &docs("configuration/#which-tables-hold-the-settings"),
+            ],
+        ),
+        (
+            "[lint]\nselect = [\"EFF\"]\n",
+            &[
+                "error: pyproject.toml:4:2: `lint` at the top level of a `pyproject.toml`",
+                "  = help: a `pyproject.toml` holds heki's settings under `[tool.heki]`: move `lint` into `[tool.heki]`, as `[tool.heki.lint]`",
                 &docs("configuration/#which-tables-hold-the-settings"),
             ],
         ),
@@ -174,6 +192,21 @@ fn configuration_errors_name_the_fix_and_the_section() {
         let p = project(&format!("cfg_shape_{i}"), config);
         fails_with(&p, &["check"], lines);
     }
+    // A value at the top level is written before the first table header.
+    let p = Project::new("cfg_shape_top_value");
+    p.write("a.py", BLOCKING).write(
+        "pyproject.toml",
+        "src = [\"src\"]\n\n[project]\nname = \"t\"\n",
+    );
+    fails_with(
+        &p,
+        &["check"],
+        &[
+            "error: pyproject.toml:1:1: `src` at the top level of a `pyproject.toml`",
+            "  = help: a `pyproject.toml` holds heki's settings under `[tool.heki]`: move `src` into `[tool.heki]`",
+            &docs("configuration/#which-tables-hold-the-settings"),
+        ],
+    );
     // A `heki.toml` writes its tables without `tool.heki`.
     let p = Project::new("cfg_shape_heki_toml");
     p.write("a.py", BLOCKING)
@@ -644,7 +677,7 @@ fn removed_and_near_miss_boundary_keys_say_what_to_write() {
             "  = help: `{key}` is removed: with `\"{token}\"` in `forbid`, move its entries to `{list}`, and without that token, where the list forbade nothing, drop the key"
         )
     };
-    let callees = "  = help: `allowed-callees` is now `allow-calls`: rename the key, its entries are the same";
+    let callees = "  = help: `allowed-callees` is now `allow-calls`: rename the key and keep what its entries name, in the forms heki reads now (`module:name` is written `module.name`)";
     let probes = "  = help: `import-probes` is removed: for `\"report\"`, add `\"import-probes\"` to `forbid`, and for `\"allow\"`, the default, drop the key";
     let cases: Vec<(&str, String)> = vec![
         (

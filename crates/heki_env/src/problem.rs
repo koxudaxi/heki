@@ -587,14 +587,23 @@ fn value_span(item: &toml_edit::Item, value: &str) -> Option<Range<usize>> {
         .and_then(toml_edit::Value::span)
 }
 
+/// Whether the setting `table` is an array of tables (`[[tool.heki.write-owners]]`): a contract
+/// kind, `ecosystem`, `lambda-parameters`, and the allow tables of `lint.inline-suppressions`.
+pub(crate) fn holds_tables(table: &str) -> bool {
+    HekiConfig::CONTRACT_KEYS.contains(&table)
+        || table == "ecosystem"
+        || table == "lambda-parameters"
+        || table == crate::inline_suppressions::ALLOW_TABLE
+}
+
 /// The name a configuration file writes `table` with: `[tool.heki.lint]` in a `pyproject.toml`,
 /// `[lint]` in a `heki.toml`; `[tool.heki]` or "the top level" for the top level.
 pub fn table_name(layout: ConfigLayout, table: &str) -> String {
-    let array = HekiConfig::CONTRACT_KEYS.contains(&table)
-        || table == "ecosystem"
-        || table == "lambda-parameters"
-        || table == crate::inline_suppressions::ALLOW_TABLE;
-    let (open, close) = if array { ("[[", "]]") } else { ("[", "]") };
+    let (open, close) = if holds_tables(table) {
+        ("[[", "]]")
+    } else {
+        ("[", "]")
+    };
     match (layout.table_prefix(), table) {
         (Some(prefix), "") => format!("[{prefix}]"),
         (None, "") => "the top level".to_owned(),
