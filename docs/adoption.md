@@ -451,7 +451,7 @@ baseline-exact = true
 
 ```console
 $ heki check
-error: baseline entry app/x.py::f MUT204 `app.db:Session.commit` can shrink 2 -> 1 (`--update-baseline`)
+error: baseline entry app/x.py::f MUT204 `app.db.Session.commit` can shrink 2 -> 1 (`--update-baseline`)
 ```
 
 - Every entry that can shrink is an error (exit code 1): a smaller count, a recorded exact

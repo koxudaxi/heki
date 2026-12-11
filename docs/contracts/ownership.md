@@ -25,7 +25,7 @@ unresolved = "report"
 | `allowed-writers` | `[]` | Functions allowed to write the targets. A [function table](advanced.md#function-tables) can take the methods from the rows of a table in the code that a `[sources.NAME]` table names (`{ source = "writers", classes = { field = "owner" }, methods = { field = "name" } }`, [Members named by the rows of a table](advanced.md#members-named-by-the-rows-of-a-table)). |
 | `allowed-writers-marked-by` | `[]` | Function patterns and tables, as `allowed-writers` takes them, so the methods the rows of a table in the code name can mark the writers (`{ source = "effects", classes = "pkg.store.Store", methods = { field = "key" } }`). With this or `allowed-writers-decorated-by`, `heki check` over the whole project reports an `allowed-writers` entry that names no function one of them marks, with the entries that match nothing: only store operations can be allowed writers. See [Restricting the allowed writers](#restricting-the-allowed-writers). |
 | `allowed-writers-decorated-by` | `[]` | Decorators that mark the functions `allowed-writers` may name, written as `exempt-decorators` entries are (the object the decorator is bound to, `pkg.store.store_operation`). See [Restricting the allowed writers](#restricting-the-allowed-writers). |
-| `guarded-by` | none | The thread lock every write of the targets holds: `Class.attr` for the lock an attribute holds on the object the write goes through, or `module:NAME` for a module's lock. A write holding it is allowed, and `allowed-writers` names the functions that may write without it. See [Locks](#locks). |
+| `guarded-by` | none | The thread lock every write of the targets holds: `Class.attr` for the lock an attribute holds on the object the write goes through, or `module.NAME` for a module's lock. A write holding it is allowed, and `allowed-writers` names the functions that may write without it. See [Locks](#locks). |
 | `forbidden-writers` | `[]` | When set, only writes by these functions are reported: see [Allowed and forbidden functions](#allowed-and-forbidden-functions). |
 | `exempt-methods` | `[]` | Construction and copy methods allowed to write the targets. A plain name (`__deepcopy__`) matches any method of that name. A name with a dot or a glob (`DataModel.copy_deep`, `create_*`) is a pattern, as in `allowed-writers`. |
 | `forbid-cached-property-on` | `[]` | [Selector tables](advanced.md#selector-tables) or class patterns (subclasses included): classes on which defining a `@cached_property` is itself reported. |
@@ -41,7 +41,7 @@ unresolved = "report"
 | `own-receiver` | `"report"` | `"report"` or `"allow"`: whether a write through the receiver of the method it is judged in (`self`, `cls`, `super()`) is allowed. See [How contracts report](#how-contracts-report). |
 | `allowed-protocols` | `[]` | Project protocols, as [selector tables](advanced.md#selector-tables) (`{ subclasses-of = ["typing.Protocol"], names = ["*Host"] }`) or class patterns (their subclasses included): a write through a value typed with one that declares the attribute, itself or through its protocol bases, is allowed. See [How contracts report](#how-contracts-report). |
 | `protocol-subclasses` | `true` | `false`: an `allowed-protocols` pattern names the protocols it matches, not their subprotocols (a protocol deriving from an allowed one stays judged). |
-| `include-overrides` | `false` | `true`: an entry naming a method (`Class.method`, `module:Class.method`) in `allowed-writers`, `forbidden-writers`, and the `exempt-methods` patterns also names the methods of that name in the project subclasses of `Class`. See [Allowed and forbidden functions](#allowed-and-forbidden-functions). |
+| `include-overrides` | `false` | `true`: an entry naming a method (`Class.method`, `module.Class.method`) in `allowed-writers`, `forbidden-writers`, and the `exempt-methods` patterns also names the methods of that name in the project subclasses of `Class`. See [Allowed and forbidden functions](#allowed-and-forbidden-functions). |
 | `unlisted-dict-keys` | `"ignore"` | `"ignore"` or `"report"`: whether a `__dict__` key of a target's class that no `write-owners` target names is reported when it is written, and with `unresolved = "report"`, also on an object of unknown class (`MUT205`). |
 | `unlisted-attributes` | `"ignore"` | `"ignore"`, `"report"`, or `"inventory"`: whether an attribute of a target's class that no `write-owners` target names is reported when it is written (any write but a `__dict__` key, which is `unlisted-dict-keys`'s), and with `unresolved = "report"`, also on an object of unknown class (`MUT205`). `"inventory"` also reports the attributes the class body declares and the class's own initializers set. A class variable (a name annotated `ClassVar`, on the class or a base), a name a base outside the project declares, and a special name (`__dict__`) are never unlisted attributes. |
 | `universe` | `[]` | [Selector tables](advanced.md#selector-tables) (`{ modules = ["pkg.parser.*"], exclude = ["pkg.parser.Host"] }`) or class patterns (subclasses included, so no `+` suffix): with `unlisted-attributes = "report"` or `"inventory"`, each attribute one of these classes declares itself that no `write-owners` target names is reported (`MUT201`), and unlisted attributes are judged on these classes only, whoever writes them. See [Unlisted attributes of a universe](#unlisted-attributes-of-a-universe). |
@@ -148,9 +148,9 @@ allowed-readers = ["Cache.snapshot"]     # one builtin copy, `dict(self._entries
   scope is called, not where it is written: a lambda made inside `with self._lock:` holds no lock
   of its own, and its read is reported. List such a function in `allowed-readers` when every
   call of it holds the lock.
-- A module's name (`pkg.state:_REGISTRY`) is read from the modules importing it, and holds the
+- A module's name (`pkg.state._REGISTRY`) is read from the modules importing it, and holds the
   lock read the same way (`with state._LOCK: list(state._REGISTRY)`). So does a symbol outside
-  the project (`targets = ["<external>._*"]` with a `module:NAME` lock).
+  the project (`targets = ["<external>._*"]` with a `module.NAME` lock).
 - `MUT203` reports a read holding no lock of the contract as
   ``Cache.keys` reads `pkg.cache.Cache._entries` (by attribute) holding no
   `pkg.cache.Cache._lock`, the lock of `cache-entries-reads``, with the help "hold
@@ -513,7 +513,7 @@ The call side of `write-owners`.
 | Key | Default | Meaning |
 | --- | ------- | ------- |
 | `name` | `""` | The contract's name in reports. |
-| `targets` | `[]` | Functions, methods, or classes. A `Class.method` target covers the method's overrides in subclasses. A class target means constructing the class or a subclass, also by raising it (`raise Error`, and the cause of `raise ... from Error`, which Python calls with no arguments), through a `functools.partial` object holding it, and through a library method building an instance of its receiver's class (a pydantic model's `model_construct`, `model_validate` of a dict, `model_copy`). A target may end in an argument list (`DataType(is_dict=True)`, `builtins.str.split("#")`, below), and `*` with an argument list names every call passing its constants, whatever it calls (`*(module="pkg.backend.*")`, `*(0="#")`). `<any>.split("#")` names the calls written as calls of the attribute `split` on any receiver ([below](#calls-of-an-attribute-on-any-receiver)). A target with a module part (`pkg:Kind`, `pkg:*`) also names the names the module imports, read or called through the module object (`pkg.Kind.A`, below). An entry can also name functions and classes outside the project ([below](#symbols-outside-the-project)). A selector table, as `allowed-callers` takes it, makes each function it selects a target (below). |
+| `targets` | `[]` | Functions, methods, or classes. A `Class.method` target covers the method's overrides in subclasses. A class target means constructing the class or a subclass, also by raising it (`raise Error`, and the cause of `raise ... from Error`, which Python calls with no arguments), through a `functools.partial` object holding it, and through a library method building an instance of its receiver's class (a pydantic model's `model_construct`, `model_validate` of a dict, `model_copy`). A target may end in an argument list (`DataType(is_dict=True)`, `builtins.str.split("#")`, below), and `*` with an argument list names every call passing its constants, whatever it calls (`*(module="pkg.backend.*")`, `*(0="#")`). `<any>.split("#")` names the calls written as calls of the attribute `split` on any receiver ([below](#calls-of-an-attribute-on-any-receiver)). A target read as a module and a name (`pkg.Kind`, `pkg.*`) also names the names the module imports, read or called through the module object (`pkg.Kind.A`, below). An entry can also name functions and classes outside the project ([below](#symbols-outside-the-project)). A selector table, as `allowed-callers` takes it, makes each function it selects a target (below). |
 | `subclasses` | `true` | `false`: a class target means constructing exactly the class, not a subclass (an exception class whose subclasses anyone may raise). `Class.method` targets keep covering overrides. |
 | `allowed-callers` | `[]` | Functions allowed to call the targets. |
 | `forbidden-callers` | `[]` | When set, only calls by these functions are reported. |
@@ -760,13 +760,13 @@ forbidden-writers = ["tests.*"]
   effect boundary's `unresolved-writes`.
 - A store through an object heki cannot type (`def patch(m): m.run = g`) is `MUT205` with
   `unresolved = "report"`, and a read `MUT206`, as for attributes: a written-out name (`run`)
-  counts there, and a glob (`pkg.api:*`) names no member of an object of unknown class.
+  counts there, and a glob (`pkg.api.*`) names no member of an object of unknown class.
 - A write through a value that may be any module (`sys.modules[name]`, a value typed
   `types.ModuleType`), a store or a change in place of the container a name holds
   (`sys.modules[name].HANDLERS.append(f)`), may write that name of any module: `MUT205` with
   `unresolved = "report"` for each namespace target naming the name, never a `Class.attr` target.
-- A report names the target as configured (`pkg.api:run`), or for a glob the name accessed
-  (`pkg.api.run`). The rest of the contract applies as for attributes: the allowed and
+- A report names the target as configured (`pkg.api.run`), or for a glob the name accessed
+  (`pkg.api.run` for `pkg.api.*`). The rest of the contract applies as for attributes: the allowed and
   forbidden functions, the exempt methods, `attribution`, and the reports of private helpers at
   their callers. `own-receiver` and `fresh-objects` allow none of these accesses.
 - A target naming no name the analyzed modules bind is an unmatched entry
@@ -1088,7 +1088,7 @@ message = "tell the store which models changed"
 | `targets` | `[]` | `Class.attr` attributes whose writes must be announced. |
 | `invalidators` | `[]` | Functions or methods whose call announces the change. |
 | `exempt-writers` | `[]` | Functions whose writes need no announcement of their own: the owner's operations, which announce or batch the change themselves, and construction methods. |
-| `include-overrides` | `false` | `true`: an `invalidators` or `exempt-writers` entry naming a method (`Class.method`, `module:Class.method`) also names the methods of that name in the project subclasses of `Class`. See [Allowed and forbidden functions](#allowed-and-forbidden-functions). |
+| `include-overrides` | `false` | `true`: an `invalidators` or `exempt-writers` entry naming a method (`Class.method`, `module.Class.method`) also names the methods of that name in the project subclasses of `Class`. See [Allowed and forbidden functions](#allowed-and-forbidden-functions). |
 | `message` | none | The help of every report of the contract. |
 | `fail` | `true` | `true`: the reports of this contract make `heki check` (and `--watch`) exit with code 1, whatever their tier and severity. `false` keeps the contract advisory. See [Failing on a contract](index.md#failing-on-a-contract). |
 | `baseline` | `"allow"` | `"never"`: a [baseline](../adoption.md#ratchet-baselines) holds none of the reports of this contract. See [Keeping a contract out of the baseline](governance.md#keeping-a-contract-out-of-the-baseline). |
