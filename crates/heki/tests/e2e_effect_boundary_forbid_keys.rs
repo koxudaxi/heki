@@ -22,6 +22,8 @@ const FLAGS: &str = "from shop.settings import DEBUG\n\n\ndef verbose():\n    re
 
 const ENV: &str = "import os\nimport sys\n\n\ndef home():\n    return os.getenv(\"HOME\")\n\n\ndef via():\n    return home()\n\n\ndef platform_name():\n    return sys.platform\n\n\ndef size():\n    return sys.maxsize\n";
 
+const PATHS: &str = "import os.path\n\n\ndef sep():\n    return os.path.sep\n";
+
 const PROBE: &str = "import os\n\n\ndef loader():\n    try:\n        import yaml\n    except ImportError:\n        return None\n    return yaml\n\n\ndef debug():\n    return os.environ.get(\"DEBUG\")\n";
 
 /// The toy shop of the worked examples, with `config` after its `[project]` table.
@@ -36,6 +38,7 @@ fn shop(name: &str, config: &str) -> Project {
         .write("shop/core/flags.py", FLAGS)
         .write("shop/settings.py", SETTINGS)
         .write("shop/env.py", ENV)
+        .write("shop/paths.py", PATHS)
         .write("shop/probe.py", PROBE)
         .write(
             "pyproject.toml",
@@ -166,23 +169,30 @@ fn forbid_reads_and_allow_reads_name_attributes_outside_the_project() {
     );
     // A glob entry reports each attribute read under its name, and not the module read to
     // reach it, also where a glob names the module.
-    for entry in ["sys.*", "sy?.*"] {
-        let glob = boundary(
+    let glob = boundary(
+        "b",
+        "scopes = [\"shop.env\"]\nforbid-reads = [\"sys.*\"]\nallow-reads = [\"sys.platform\"]\n",
+    );
+    assert_eq!(
+        reports("forbid_keys_outside_glob", &glob),
+        [
+            "shop/env.py:18:12: EFF201 [error, heuristic] `size` reads `sys.maxsize` (as a module attribute), which effect boundary `b` forbids"
+        ]
+    );
+    assert_eq!(
+        targets("forbid_keys_outside_glob_targets", &glob),
+        ["b:reads:sys.maxsize"]
+    );
+    for entry in ["os.path.*", "os.pat?.*"] {
+        let module = boundary(
             "b",
-            &format!(
-                "scopes = [\"shop.env\"]\nforbid-reads = [\"{entry}\"]\nallow-reads = [\"sys.platform\"]\n"
-            ),
+            &format!("scopes = [\"shop.paths\"]\nforbid-reads = [\"{entry}\"]\n"),
         );
         assert_eq!(
-            reports("forbid_keys_outside_glob", &glob),
+            reports("forbid_keys_outside_module_glob", &module),
             [
-                "shop/env.py:18:12: EFF201 [error, heuristic] `size` reads `sys.maxsize` (as a module attribute), which effect boundary `b` forbids"
+                "shop/paths.py:5:12: EFF201 [error, heuristic] `sep` reads `os.path.sep` (as a module attribute), which effect boundary `b` forbids"
             ],
-            "{entry}"
-        );
-        assert_eq!(
-            targets("forbid_keys_outside_glob_targets", &glob),
-            ["b:reads:sys.maxsize"],
             "{entry}"
         );
     }

@@ -1980,7 +1980,7 @@ impl Boundary {
     /// the [`forbidden_text`] of the first `forbid-reads` entry naming it, with that entry.
     /// Nothing when an `allow-reads` entry names it, which then counts as used. An entry
     /// `M.*` names the attributes of `M`, not the module `M` read to reach one (`sys` of
-    /// `sys.platform`, or `import sys`; `email.parser` for `email.parse?.*`).
+    /// `sys.platform`, `import sys`, or `email.parser` for `email.parse?.*`).
     fn forbidden_external_read(&self, name: &str) -> Option<(String, EntryPlace)> {
         let naming = self.external_reads.naming_external(name);
         let holds = |k: usize| {
