@@ -230,3 +230,65 @@ forbid-calls = ["pkg.make"]
     );
     assert!(message.contains("`pkg.make`"), "{message}");
 }
+
+/// `pkg` binds `run` to `pkg.impl.act` and defines `top`. `pkg.runners`, a module below it,
+/// binds `run_all` to the same function. `pkg.user` calls each through its module object.
+fn last_segment_project(name: &str, contract: &str) -> Project {
+    let p = Project::new(name);
+    p.write(
+        "pyproject.toml",
+        &format!("[project]\nname = \"t\"\n\n[tool.heki.lint]\nselect = [\"MUT204\", \"EFF201\"]\n\n{contract}"),
+    )
+    .write(
+        "pkg/__init__.py",
+        "from pkg.impl import act as run\n\n\ndef top():\n    return 1\n",
+    )
+    .write("pkg/impl.py", "def act():\n    return 2\n")
+    .write("pkg/runners.py", "from pkg.impl import act as run_all\n")
+    .write(
+        "pkg/user.py",
+        "import pkg\nfrom pkg import runners\n\n\ndef through_root():\n    return pkg.run()\n\n\ndef below_root():\n    return runners.run_all()\n\n\ndef own_definition():\n    return pkg.top()\n",
+    );
+    p
+}
+
+#[test]
+fn a_last_segment_glob_names_the_names_its_holder_binds() {
+    // `?*` and `r*` in the last segment match the last name only, and `pkg` what holds it:
+    // `pkg.run` and `pkg.top`, never `pkg.runners.run_all`, which a module below `pkg` binds.
+    for (target, named) in [
+        (
+            "pkg.?*",
+            &[
+                (6, "through_root", "pkg.run"),
+                (14, "own_definition", "pkg.top"),
+            ][..],
+        ),
+        ("pkg.r*", &[(6, "through_root", "pkg.run")][..]),
+    ] {
+        let contract = format!(
+            "[[tool.heki.call-owners]]\nname = \"root-name\"\ntargets = [\"{target}\"]\nforbidden-callers = [\"pkg.user\"]\n"
+        );
+        let p = last_segment_project("module_member_last_segment", &contract);
+        let (reports, warnings) = run(&p);
+        let expected: Vec<Report> = (named.iter())
+            .map(|&(line, caller, called)| report("pkg/user.py", line, caller, "calls", called))
+            .collect();
+        assert_eq!(reports, expected, "{target}");
+        assert_eq!(warnings, Vec::<String>::new(), "{target}");
+    }
+}
+
+#[test]
+fn an_effect_boundary_last_segment_glob_names_the_names_its_holder_binds() {
+    let contract = "[[tool.heki.effect-boundaries]]\nname = \"no-root\"\nscopes = [\"pkg.user\"]\nforbid-calls = [\"pkg.?*\"]\n";
+    let p = last_segment_project("module_member_last_segment_boundary", contract);
+    let (reports, _) = run(&p);
+    let lines: Vec<(&str, u64, &str)> = (reports.iter())
+        .map(|(path, line, code, _)| (path.as_str(), *line, code.as_str()))
+        .collect();
+    assert_eq!(
+        lines,
+        [("pkg/user.py", 6, "EFF201"), ("pkg/user.py", 14, "EFF201")]
+    );
+}

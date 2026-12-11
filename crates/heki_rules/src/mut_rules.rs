@@ -2779,12 +2779,30 @@ impl FunctionMatcher {
 
     /// Whether the whole text names the name `qualname` a project module binds (`fqn` is
     /// `module.qualname`): by its module part, or by the whole dotted name, as Python reads
-    /// `pkg.run` (the module `pkg`, then its name `run`).
+    /// `pkg.run` (the module `pkg`, then its name `run`), never by a suffix
+    /// ([`Self::names_whole_name`]). What it names [`Self::names_def`] names too, so a report
+    /// of a glob target names the binding it matched.
     pub(crate) fn names_member(&self, fqn: &str, qualname: &str) -> bool {
         match self.whole.module() {
             Some(_) => self.names_def(fqn, qualname),
-            None => self.whole.matches_whole(fqn),
+            None => self.names_whole_name(fqn),
         }
+    }
+
+    /// Whether the text, which has no module part, names all of `name`, a full dotted name: as
+    /// one glob, or, with a glob in its last segment, the last name of `name` by that segment and
+    /// what holds it by the rest of the text. `pkg.api_*` names `pkg.api_commit`, not
+    /// `pkg.api_helpers.api_reset`, and a text of one segment names no full name.
+    fn names_whole_name(&self, name: &str) -> bool {
+        self.member.as_ref().map_or_else(
+            || self.whole.matches_whole(name),
+            |(holder, member)| {
+                name.rsplit_once('.').is_some_and(|(held_by, last)| {
+                    member.matches_whole(last)
+                        && holder.as_ref().is_some_and(|h| h.matches_whole(held_by))
+                })
+            },
+        )
     }
 
     /// Whether the text names `symbol`, a function, class, or module attribute outside the
@@ -2802,16 +2820,7 @@ impl FunctionMatcher {
             });
         }
         let text = self.whole.name().text();
-        !has_glob_syntax(text.split('.').next().unwrap_or(text))
-            && self.member.as_ref().map_or_else(
-                || self.whole.matches_whole(symbol),
-                |(holder, member)| {
-                    symbol.rsplit_once('.').is_some_and(|(held_by, last)| {
-                        member.matches_whole(last)
-                            && holder.as_ref().is_some_and(|h| h.matches_whole(held_by))
-                    })
-                },
-            )
+        !has_glob_syntax(text.split('.').next().unwrap_or(text)) && self.names_whole_name(symbol)
     }
 
     pub(crate) fn matches(&self, key: &FuncKey) -> bool {
