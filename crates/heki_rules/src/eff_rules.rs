@@ -3259,6 +3259,7 @@ impl Owners {
     /// The owner of the code at `span`: the class of the innermost class statement holding it,
     /// else the module body. A step per statement it looks at.
     fn owner_of(&self, span: Span) -> u32 {
+        self.steps.take(1);
         if let Some(&owner) = self.opaque.get(&span) {
             return owner;
         }
@@ -3266,7 +3267,6 @@ impl Owners {
         // before it or a statement around that one.
         let starting = self.statements.partition_point(|s| s.0.start <= span.start);
         let mut at = starting.checked_sub(1);
-        self.steps.take(1);
         while let Some(k) = at {
             let (statement, owner, around) = self.statements[k];
             if span.end <= statement.end {
