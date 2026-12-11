@@ -2335,12 +2335,13 @@ pub(crate) struct FunctionMatcher {
     /// The text split at its last dot when the last segment is a glob and the text has no module
     /// part: what holds the member (none for a text without a dot), and the member's name.
     member: Option<(Option<DottedPattern>, DottedPattern)>,
-    method: Option<MethodFamily<FxHashSet<String>>>,
+    /// The class families of `Class.method`: two for a text ending in `.*` ([`Self::place`]).
+    method: Vec<MethodFamily<FxHashSet<String>>>,
     /// With `include-overrides` in a declared contract the summaries read, the methods of
     /// `Class.method` in the subclasses of what the class part names, told by the bases of a
     /// method's class: the summaries are built before the project's classes are listed
     /// ([`Self::overrides_in`]).
-    by_bases: Option<MethodFamily<DottedPattern>>,
+    by_bases: Vec<MethodFamily<DottedPattern>>,
     /// `<external>.<name>`: the last name of the symbols outside the project the text names,
     /// whatever module or class holds them ([`Self::names_external`]).
     outside: Option<DottedPattern>,
@@ -2581,7 +2582,7 @@ impl FunctionMatcher {
             let holder = DottedPattern::new(holder, context)?;
             let owners = class_set(cx, &holder, all_classes, Subclasses::Covered);
             if !owners.is_empty() {
-                out.method = Some(MethodFamily {
+                out.method.push(MethodFamily {
                     classes: owners,
                     name: DottedPattern::new(last, context)?,
                     nested: false,
@@ -2596,7 +2597,9 @@ impl FunctionMatcher {
     /// `invalidation`'s `invalidators` and `exempt-writers`): the whole text as a dotted pattern
     /// and, with `include-overrides`, for `Class.method`, the methods of that name in the class
     /// family the class part names. `nested`: the key covers the scopes nested in what it names
-    /// (`scopes`), which a text ending in [`NESTED_SCOPES`] does too.
+    /// (`scopes`), which a text ending in [`NESTED_SCOPES`] does too. A text ending in `.*` names
+    /// what its stem names too, so `Class.method.*` takes the family of `Class.method` with the
+    /// scopes nested in its methods, as well as the members of a family `Class.method` names.
     pub(crate) fn place(
         text: &str,
         context: &'static str,
@@ -2604,39 +2607,44 @@ impl FunctionMatcher {
         nested: bool,
     ) -> Result<Self, RuleConfigError> {
         let whole = DottedPattern::new(text, context)?;
-        let (stem, nested) = text
-            .strip_suffix(NESTED_SCOPES)
-            .map_or((text, nested), |stem| (stem, true));
+        let stems = std::iter::once(
+            text.strip_suffix(NESTED_SCOPES)
+                .map_or((text, nested), |stem| (stem, true)),
+        )
+        .chain((text.strip_suffix(".*")).map(|stem| (stem, true)));
         let mut out = Self {
             whole,
             member: None,
-            method: None,
-            by_bases: None,
+            method: Vec::new(),
+            by_bases: Vec::new(),
             outside: None,
             guards: true,
             table: None,
         };
-        // A class part the whole text compiles but its own glob does not (`Base.{a,b.c}`)
-        // names no class family.
-        let parts = split_last_dot(stem).and_then(|(holder, last)| {
-            let holder = DottedPattern::new(holder, context).ok()?;
-            Some((holder, DottedPattern::new(last, context).ok()?))
-        });
-        if let Some((holder, name)) = parts {
+        for (stem, nested) in stems {
+            // A class part the whole text compiles but its own glob does not (`Base.{a,b.c}`)
+            // names no class family.
+            let parts = split_last_dot(stem).and_then(|(holder, last)| {
+                let holder = DottedPattern::new(holder, context).ok()?;
+                Some((holder, DottedPattern::new(last, context).ok()?))
+            });
+            let Some((holder, name)) = parts else {
+                continue;
+            };
             match overrides {
                 Overrides::Off
                 | Overrides::Project(_)
                 | Overrides::ByBases { methods: false, .. } => {}
                 Overrides::Listed(cx, all) => {
                     let classes = class_set(cx, &holder, all, Subclasses::Covered);
-                    out.method = Some(MethodFamily {
+                    out.method.push(MethodFamily {
                         classes,
                         name,
                         nested,
                     });
                 }
                 Overrides::ByBases { methods: true, .. } => {
-                    out.by_bases = Some(MethodFamily {
+                    out.by_bases.push(MethodFamily {
                         classes: holder,
                         name,
                         nested,
@@ -2681,8 +2689,8 @@ impl FunctionMatcher {
         Ok(Self {
             whole: DottedPattern::new(TABLE_TEXT, context)?,
             member: None,
-            method: None,
-            by_bases: None,
+            method: Vec::new(),
+            by_bases: Vec::new(),
             outside: None,
             guards: true,
             table: Some(table),
@@ -2706,8 +2714,8 @@ impl FunctionMatcher {
             return Ok(Self {
                 whole,
                 member: None,
-                method: None,
-                by_bases: None,
+                method: Vec::new(),
+                by_bases: Vec::new(),
                 outside: Some(DottedPattern::new(last, context)?),
                 guards: true,
                 table: None,
@@ -2726,8 +2734,8 @@ impl FunctionMatcher {
         Ok(Self {
             whole,
             member,
-            method: None,
-            by_bases: None,
+            method: Vec::new(),
+            by_bases: Vec::new(),
             outside: None,
             guards: true,
             table: None,
@@ -2758,7 +2766,7 @@ impl FunctionMatcher {
     /// ([`crate::NamePart::literal_last`]). `None` when the text ends in a glob, or when a class
     /// family or a selector table adds functions of other names.
     pub(crate) fn enclosing_last(&self) -> Option<&str> {
-        if self.outside.is_some() || self.method.is_some() || self.table.is_some() {
+        if self.outside.is_some() || !self.method.is_empty() || self.table.is_some() {
             return None;
         }
         self.whole.name().literal_last()
@@ -2849,7 +2857,7 @@ impl FunctionMatcher {
     /// the last name of a literal text without one, or neither (tried for every function).
     fn index_key(&self) -> MatcherKey<'_> {
         let plain = self.outside.is_none()
-            && self.method.is_none()
+            && self.method.is_empty()
             && self.table.is_none()
             && self.member.is_none();
         match self.whole.module() {
@@ -2872,7 +2880,7 @@ impl FunctionMatcher {
     /// Whether `key` is a method of the class family of `Class.method` (or, with nested scopes,
     /// in one), as the project's classes list it.
     fn in_method_family(&self, key: &FuncKey) -> bool {
-        (self.method.as_ref()).is_some_and(|m| m.has_method(key, |owner| m.classes.contains(owner)))
+        (self.method.iter()).any(|m| m.has_method(key, |owner| m.classes.contains(owner)))
     }
 
     /// Whether the entry of a list of code names `key` ([`Self::matches`]), a function `key` is
@@ -2885,7 +2893,7 @@ impl FunctionMatcher {
             || (key.qualname.match_indices(".<locals>")).any(|(i, _)| {
                 let outer = &key.qualname[..i];
                 self.names_parts(Some(&key.module), outer)
-                    || (self.method.is_some() || self.table.is_some())
+                    || (!self.method.is_empty() || self.table.is_some())
                         && self.matches(&FuncKey {
                             module: key.module.clone(),
                             qualname: outer.to_owned(),
@@ -2911,7 +2919,7 @@ impl FunctionMatcher {
         if let Some(TableMatch::ByDecls(selector)) = &self.table {
             return selector.selects(project, key);
         }
-        self.by_bases.as_ref().is_some_and(|m| {
+        self.by_bases.iter().any(|m| {
             m.has_method(key, |owner| {
                 project.is_project_class(owner)
                     && std::iter::once(owner.to_owned())
@@ -2925,7 +2933,7 @@ impl FunctionMatcher {
 
     /// The class family of `Class.method` (empty for a function).
     pub(crate) fn method_family(&self) -> Option<&FxHashSet<String>> {
-        self.method.as_ref().map(|m| &m.classes)
+        self.method.first().map(|m| &m.classes)
     }
 
     /// Whether the text is `<external>.<name>`, which names symbols outside the project only.

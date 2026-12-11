@@ -1620,9 +1620,9 @@ allowed-readers = ["pkg.host"]
             "pkg/use.py:5:5: MUT204 [error, heuristic] `static_call` calls `pkg.host:Impl.build` outside the call owners of `members`",
             "pkg/use.py:9:5: MUT204 [error, heuristic] `class_call` calls `pkg.host:Impl.make` outside the call owners of `members`",
             "pkg/use.py:13:5: MUT204 [error, heuristic] `instance_call` calls `pkg.host:Impl.run` outside the call owners of `members`",
-            "pkg/use.py:17:11: MUT203 [error, heuristic] `reads` reads `pkg.host:Impl.build` (by attribute) outside the read owners of `members`",
+            "pkg/use.py:17:11: MUT203 [error, heuristic] `reads` reads `pkg.host.Impl.build` (by attribute) outside the read owners of `members`",
             "pkg/use.py:17:20: MUT203 [error, heuristic] `reads` reads `pkg.host.Impl.make` (by attribute) outside the read owners of `members`",
-            "pkg/use.py:28:12: MUT203 [error, heuristic] `handed` reads `pkg.host:Impl.build` (by attribute) outside the read owners of `members`",
+            "pkg/use.py:28:12: MUT203 [error, heuristic] `handed` reads `pkg.host.Impl.build` (by attribute) outside the read owners of `members`",
             "pkg/use.py:32:12: MUT203 [error, heuristic] `handed_class` reads `pkg.host.Impl.make` (by attribute) outside the read owners of `members`",
         ]
     );

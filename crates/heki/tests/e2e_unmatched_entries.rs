@@ -1148,7 +1148,7 @@ modules = ["pkg.{store,gone_m}", "pkg.gone_pkg.*"]
 [[call-owners]]
 name = "included"
 targets = ["pkg.store:{run,gone}"]
-allowed-callers = ["pkg.store.Base.{op,c}", "pkg.zz.*", "pkg.gone.*", "@more-callers"]
+allowed-callers = ["pkg.store.Base.{op,c}", "pkg.zz.*", "pkg.gone_too.*", "@more-callers"]
 
 [[import-boundaries]]
 name = "imports"
@@ -1173,10 +1173,10 @@ fn entries_from_groups_and_included_files_are_judged_alike() {
             "the group `stale` (contracts/more.toml:2) is used by no contract",
             "`allowed-callers` entry `pkg.store.{outr,outter}` of call-owners `main` (from group `callers` at pyproject.toml:12; contract at pyproject.toml:14) lists `pkg.store.outr` and `pkg.store.outter`, which name no function or method in the analyzed files; `pkg.store.outer` exists",
             "`allowed-callers` entry `pkg.gone.*` of call-owners `main` (from group `callers` at pyproject.toml:12; contract at pyproject.toml:14) names no function or method in the analyzed files",
-            "`targets` entry `pkg.store.{run,gone}` of call-owners `included` (from contracts/more.toml:12; contract at contracts/more.toml:10) lists `pkg.store.gone`, which names no function, method, or class in the analyzed files",
-            "`allowed-callers` entry `pkg.store.Base.{op,c}` of call-owners `included` (from contracts/more.toml:13; contract at contracts/more.toml:10) lists `pkg.store:Base.c`, which names no function or method in the analyzed files",
-            "`allowed-callers` entry `pkg.gone.*` of call-owners `included` (from contracts/more.toml:13; contract at contracts/more.toml:10) names no function or method in the analyzed files",
-            "`allowed-callers` entry `pkg.{store,gone}.run` of call-owners `included` (from group `more-callers` at contracts/more.toml:4; contract at contracts/more.toml:10) lists `pkg.gone:run`, which names no function or method in the analyzed files; `pkg.store.run` exists",
+            "`targets` entry `pkg.store:{run,gone}` of call-owners `included` (from contracts/more.toml:12; contract at contracts/more.toml:10) lists `pkg.store:gone`, which names no function, method, or class in the analyzed files",
+            "`allowed-callers` entry `pkg.store.Base.{op,c}` of call-owners `included` (from contracts/more.toml:13; contract at contracts/more.toml:10) lists `pkg.store.Base.c`, which names no function or method in the analyzed files",
+            "`allowed-callers` entry `pkg.gone_too.*` of call-owners `included` (from contracts/more.toml:13; contract at contracts/more.toml:10) names no function or method in the analyzed files",
+            "`allowed-callers` entry `pkg.{store,gone}.run` of call-owners `included` (from group `more-callers` at contracts/more.toml:4; contract at contracts/more.toml:10) lists `pkg.gone.run`, which names no function or method in the analyzed files; `pkg.store.run` exists",
             "`allowed-callers` entry `pkg.gone_dir.*` of call-owners `included` (from group `more-callers` at contracts/more.toml:6; contract at contracts/more.toml:10) names no function or method in the analyzed files",
             "`importers` entry `pkg.{store,gone_m}` of import-boundaries `imports` (from group `modules` at contracts/more.toml:8; contract at contracts/more.toml:15) lists `pkg.gone_m`, which names no module in the analyzed files",
             "`importers` entry `pkg.gone_pkg.*` of import-boundaries `imports` (from group `modules` at contracts/more.toml:8; contract at contracts/more.toml:15) names no module in the analyzed files",
@@ -1187,9 +1187,9 @@ fn entries_from_groups_and_included_files_are_judged_alike() {
     assert_eq!(code, 0, "{json}{stderr}");
     let report: serde_json::Value = serde_json::from_str(&json).unwrap();
     let entry = (report["unmatched_entries"].as_array().unwrap().iter())
-        .find(|e| e["entry"] == "pkg.{store,gone}:run")
+        .find(|e| e["entry"] == "pkg.{store,gone}.run")
         .unwrap_or_else(|| panic!("{json}"));
-    assert_eq!(entry["alternatives"], serde_json::json!(["pkg.gone:run"]));
+    assert_eq!(entry["alternatives"], serde_json::json!(["pkg.gone.run"]));
     assert_eq!(
         entry["written_at"],
         serde_json::json!([{"file": "contracts/more.toml", "line": 4, "group": "more-callers"}])
@@ -1260,7 +1260,7 @@ fn entries_whose_first_name_is_a_project_module_are_judged() {
         "`allowed-callees` entry `pkg.gone` of effect-boundaries `pure` names no module, class, or function in the analyzed files",
         "`producers` entry `pkg.store.Base.gone` of readonly-returns `shared` names no function, method, or attribute in the analyzed files",
         "`producers` entry `pkg.gone` of readonly-returns `shared` names no function, method, or attribute in the analyzed files",
-        "`producers` entry `pkg.store:gone` of readonly-returns `shared` names no function, method, or attribute in the analyzed files",
+        "`producers` entry `pkg.store.gone` of readonly-returns `shared` names no function, method, or attribute in the analyzed files",
         "`producers` entry `pkg.store` of readonly-returns `shared` names no function, method, or attribute in the analyzed files",
         "`importers` entry `pkg.gone` of import-boundaries `imports` names no module in the analyzed files",
         "`exempt-importers` entry `pkg.gone_exempt` of import-boundaries `imports` names no module in the analyzed files",

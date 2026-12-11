@@ -2211,10 +2211,17 @@ fn a_source_root_stays_out_when_a_name_the_configuration_uses_would_change() {
         "`backend.config.env.load` (scopes) of the effect-boundaries contract `config` names \
          `backend.config.env.load`, and would not name it as `config.env.load`"
     );
+    // A dotted name matches any dotted suffix, so a module part anchored at its module is the
+    // one that names a definition only under the new name.
+    p.write(
+        "pyproject.toml",
+        "[project]\nname = \"t\"\n\n[[tool.heki.effect-boundaries]]\nname = \"config\"\n\
+         scopes = [\"main\"]\nforbid = [\"calls\"]\ncall-targets = [\"config.env:load\"]\n",
+    );
     assert_eq!(
-        contract("config.env"),
-        "`config.env` (scopes) of the effect-boundaries contract `config` would name module \
-         `backend.config.env` as module `config.env`, which it does not name now"
+        reason(&p, &[]),
+        "`config.env:load` (call-targets) of the effect-boundaries contract `config` would name \
+         `backend.config.env.load` as `config.env.load`, which it does not name now"
     );
     // Patterns that name the same definitions under both names let the directory in; the
     // definitions of files left out, read or not, are judged too.
