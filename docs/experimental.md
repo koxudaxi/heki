@@ -19,7 +19,6 @@ heki is pre-1.0, and any release can change what it reports, its options, and it
 | `rule.EFF112` | rule | [`EFF112`](rules/set-order-output.md) | 0.2.4 | - |
 | `rule.EFF114` | rule | [`EFF114`](rules/recursion-error-as-value.md) | 0.2.4 | - |
 | `rule.EFF115` | rule | [`EFF115`](rules/async-def-as-sync-callback.md) | 0.2.5 | - |
-| `rule.EFF202` | rule | [`EFF202`](rules/path-boundary-violation.md) | 0.13.0 | <https://github.com/koxudaxi/heki/issues/738> |
 | `rule.IMP101` | rule | [`IMP101`](rules/import-cycle.md) | 0.2.7 | - |
 | `rule.IMP102` | rule | [`IMP102`](rules/circular-import-failure.md) | 0.3.0 | - |
 | `rule.IMP104` | rule | [`IMP104`](rules/development-code-import.md) | 0.3.0 | - |
@@ -102,15 +101,6 @@ Its precision is measured on a sample of reports of one corpus only, and its pre
 - **Since:** 0.2.5
 
 The development corpus has no report of it, so its precision is not measured, and its premises are not yet certified.
-
-## `rule.EFF202`
-
-- **Kind:** rule
-- **Target:** [`EFF202`](rules/path-boundary-violation.md)
-- **Since:** 0.13.0
-- **Tracking:** <https://github.com/koxudaxi/heki/issues/738>
-
-It is new, and so is its contract: the keys of `path-boundaries`, the paths heki places, and the calls it counts as reading, copying, or listing can still change as projects try it.
 
 ## `rule.IMP101`
 

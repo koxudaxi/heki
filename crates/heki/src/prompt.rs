@@ -27,7 +27,7 @@ use std::path::Path;
 use std::process::ExitCode;
 
 /// The version of the JSON object: it changes when a field is removed or changes meaning.
-const PROMPT_VERSION: u32 = 2;
+const PROMPT_VERSION: u32 = 3;
 
 /// The bytes of concise diagnostic lines a prompt holds. The diagnostics past them are counted,
 /// not shown, so that the prompt of a large run still fits what a model reads.

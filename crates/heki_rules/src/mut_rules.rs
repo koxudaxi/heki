@@ -2136,8 +2136,8 @@ pub(crate) struct Allowance {
     own_receiver: bool,
     /// `guarded-by`: an access holding the lock is allowed ([`Self::allows_holding`]).
     guarded_by: Option<LockSpec>,
-    /// The project protocols `allowed-protocols` names, with their subclasses unless
-    /// `protocol-subclasses = false` ([`Self::allows_protocol`]).
+    /// The project protocols `allowed-protocols` names, with their subclasses
+    /// ([`Self::allows_protocol`]).
     protocols: FxHashSet<String>,
     /// The protocols of each `allowed-protocols` entry, in list order.
     protocol_entries: Vec<FxHashSet<String>>,
@@ -5080,7 +5080,7 @@ pub(crate) fn mut201(
                         let family = &t.classes;
                         let mut chain: Vec<FuncKey> = vec![judged.clone().into_owned()];
                         chain.extend(below_on_chain(keys_by_fqn, site).cloned());
-                        // Allowed writers and exempt methods anywhere on the chain; with
+                        // Allowed writers anywhere on the chain; with
                         // `forbidden-writers`, a forbidden function must be on it.
                         if chain.iter().any(|k| rule.allowance.allows(k))
                             || !chain.iter().any(|k| rule.allowance.in_scope(k))
@@ -5110,7 +5110,7 @@ pub(crate) fn mut201(
                             continue;
                         }
                         // A helper handed the field that changes it only inside allowed
-                        // writers or exempt methods.
+                        // writers.
                         let allowed_callees = std::cell::RefCell::new(Vec::new());
                         if site.kind.through_helper()
                             && !indirect_write_outside(cx, sites, site, |callee| {

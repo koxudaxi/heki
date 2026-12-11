@@ -670,7 +670,7 @@ struct Unseen<'k> {
 
 impl Unseen<'_> {
     /// Whether the access is a finding of the strict rule, under `MUT201`'s rules for what is
-    /// allowed: allowed functions and exempt methods, `forbidden-*`, a class's own
+    /// allowed: allowed functions, `forbidden-*`, a class's own
     /// initialization (of `family`, through the helpers it passes `self` to too), an access
     /// through the method's own receiver with `own-receiver = "allow"`, a function
     /// that only runs inside allowed functions (not with `attribution = "lexical"`, which judges

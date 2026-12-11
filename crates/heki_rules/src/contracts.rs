@@ -433,10 +433,8 @@ impl ConfigContracts {
             guarded.flat_map(|r| r.targets.iter().map(AttributeEntry::member_text)),
             "read-owners.targets",
         )?;
-        let unresolved_calls = last_names(
-            calls.flat_map(|r| r.targets.iter().map(summary_call_target)),
-            "call-owners.targets",
-        )?;
+        let call_targets = calls.flat_map(|r| r.targets.iter().map(summary_call_target));
+        let unresolved_calls = last_names(call_targets, "call-owners.targets")?;
         Ok(Self {
             ownership: declares_ownership(config),
             producers,

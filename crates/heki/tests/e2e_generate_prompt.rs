@@ -270,7 +270,7 @@ fn the_json_object_holds_the_same_content_and_follows_its_schema() {
     let question = "Why is handler reported?";
     let object = prompt_json(&p, &["--generate-prompt", question]);
     let text = prompt(&p, &["--generate-prompt", question]);
-    assert_eq!(object["version"], 2);
+    assert_eq!(object["version"], 3);
     assert_eq!(object["question"], question);
     assert_eq!(
         object["configuration"],

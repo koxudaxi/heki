@@ -804,8 +804,8 @@ pub struct EcosystemEntry {
     /// follows the `mode` and `buffering` it passes ([`FileArgs::class`]). Boxed: three
     /// entries have one, and every entry holds the field.
     pub file_object: Option<Box<FileArgs>>,
-    /// What the call does to the file or directory a path names, for `path-boundaries`, and
-    /// where it takes the path. Boxed: few entries have one.
+    /// What the call does to the file or directory a path names, and where it takes the path.
+    /// Boxed: few entries have one.
     pub path_access: Option<Box<PathAccess>>,
 }
 

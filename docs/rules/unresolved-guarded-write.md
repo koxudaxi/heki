@@ -61,16 +61,8 @@ write:
   target naming the items of a class (`Class[*]`, `Class["key"]`). A method named like a
   container's (`box.update(x)`, `box["k"].add(v)`) is none: it would match `session.add(obj)` as
   well.
-- with `unlisted-dict-keys = "report"`, a constant `__dict__` key written on an object of unknown
-  class (`field.__dict__["_name_cache"] = v`, `field.__dict__.setdefault(KEY, v)`, `del
-  vars(field)["k"]`) that no target of any `write-owners` contract names for some class this
-  contract's targets cover: it may be a new key of that class, which `MUT201` reports on a typed
-  object.
-- with `unlisted-attributes = "report"`, likewise an attribute written on an object of unknown
-  class (`obj.alias = v`) that no target names for some class this contract's targets cover and
-  that is no class variable (`ClassVar`) of that class.
 
-The rules of `MUT201` for what is allowed apply: allowed writers, exempt methods, a class's own
+The rules of `MUT201` for what is allowed apply: allowed writers, a class's own
 initialization (`setattr(self, name, v)` in `__init__`), functions that only run inside allowed
 writers, `forbidden-writers`, `allowed-protocols` (also for an object of unknown class typed with
 a named protocol declaring the attribute: a class object typed `type[P]`, or an instance of a
@@ -105,15 +97,12 @@ themselves, as for `MUT201`, after the contract's `message`:
 
 A report states that, outside the write owners, the function writes an attribute named like a target
 of the `write-owners` contract on an object whose class heki does not know, a computed attribute
-name on a guarded class or on an object whose class heki does not know, or, with
-`unlisted-dict-keys = "report"`, a `__dict__` key no target names on an object whose class heki
-does not know.
+name on a guarded class or on an object whose class heki does not know.
 
 Its premises:
 
-- **Named like a target**: the attribute's name matches a target's, or is computed at run time
-  (with `unlisted-dict-keys = "report"`, or is a `__dict__` key no target names for a class the
-  targets cover). Established.
+- **Named like a target**: the attribute's name matches a target's, or is computed at run time.
+  Established.
 - **Unknown class**: heki did not resolve the class of the object. Established: the claim is about
   heki's own resolution.
 - **Outside the owners**: the function is not in the allowed modules and classes, nor runs only
@@ -169,13 +158,6 @@ def reset(model: Model) -> None:
     touch(model)  # MUT201: hands `touch` a `Model`
 ```
 
-With `unlisted-dict-keys = "report"` as well:
-
-```python
-def remember(model) -> None:
-    model.__dict__["_seen"] = True  # MUT205: a key no target names, on an object of unknown class
-```
-
 Use instead:
 ```python
 def touch(model: Model) -> None:
@@ -188,9 +170,5 @@ No automatic fix.
 ## Options
 - `[[tool.heki.write-owners]]`:
   - `unresolved`: `"ignore"` (default), `"report"`, or `"unique"`.
-  - `unlisted-dict-keys`: `"ignore"` (default) or `"report"`: also report a constant `__dict__`
-    key no `write-owners` target names, written on an object of unknown class.
-  - `unlisted-attributes`: `"ignore"` (default), `"report"`, or `"inventory"` (as `"report"` here): also report an attribute no
-    `write-owners` target names, written on an object of unknown class.
-  - `targets`, `allowed-writers`, `forbidden-writers`, `exempt-methods`, `fresh-objects`,
+  - `targets`, `allowed-writers`, `forbidden-writers`, `fresh-objects`,
     `attribution`, `message`: as for `MUT201`.

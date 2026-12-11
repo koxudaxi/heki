@@ -1341,11 +1341,6 @@ pub enum RuleConfigError {
     AllowWritesWithoutForbid(String),
     #[error("effect-boundaries `{0}` sets `allow-reads` but no `forbid-reads`")]
     AllowReadsWithoutForbid(String),
-    /// A `forbid-calls` entry with an argument list (`m.f(x=1)`).
-    #[error(
-        "the `forbid-calls` entry `{entry}` of effect-boundaries `{boundary}` has an argument list: an entry names a callee, and heki matches no argument values"
-    )]
-    CalleeArguments { boundary: String, entry: String },
     #[error("effect-boundaries `{boundary}` has a `scopes` table reading a source, `{entry}`")]
     ScopeReadsSource { boundary: String, entry: String },
     #[error(
@@ -1537,11 +1532,6 @@ impl Explain for RuleConfigError {
                 problem.help("add `forbid-reads`, the attributes whose reads the boundary forbids, of which `allow-reads` lists the ones it allows"),
                 boundary(name, "allow-reads", None),
             ),
-            Self::CalleeArguments { boundary: name, entry } => {
-                let callee = entry.split_once('(').map_or(entry.as_str(), |(callee, _)| callee);
-                let problem = problem.help(format!("write the callee alone (`{callee}`), and check the argument values in a test that reads the calls with `ast`"));
-                return problem.docs(Docs::Inspect).setting(boundary(name, "forbid-calls", Some(entry)));
-            }
             Self::ScopeReadsSource { boundary: name, entry } => (
                 problem.help("a table of `scopes` names code directly: select it with `modules`, `names`, `classes`, `methods`, or `subclasses-of`, and leave out what it should not hold with `exclude`"),
                 boundary(name, "scopes", Some(entry)),
