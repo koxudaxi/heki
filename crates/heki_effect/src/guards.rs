@@ -1007,12 +1007,11 @@ fn kept_by_caller(slot: &KeptSlot, bc: &BoundCallee) -> Vec<KeptSlot> {
 /// keeps its callee's guard.
 pub(crate) const DROPS_LIMIT: usize = 32;
 
-/// Add `d` to the drops of a function ([`EffectSummary::drops`]): one entry per slot, kind,
-/// parameters and module, made only through one call while no other way makes it.
+/// Add `d` to the drops of a function ([`EffectSummary::drops`]): one entry per slot, kind and
+/// parameters, made only through one call while no other way makes it.
 pub(crate) fn add_drop(drops: &mut Vec<CallDrop>, d: CallDrop) {
-    let same = |k: &&mut CallDrop| {
-        k.slot == d.slot && k.resets == d.resets && k.params == d.params && k.module == d.module
-    };
+    let same =
+        |k: &&mut CallDrop| k.slot == d.slot && k.resets == d.resets && k.params == d.params;
     let full = drops.len() >= DROPS_LIMIT;
     match drops.iter_mut().find(same) {
         Some(k) => k.only_via = k.only_via.filter(|via| d.only_via == Some(*via)),
@@ -1048,7 +1047,6 @@ impl CallDrop {
             resets: self.resets,
             params,
             only_via: Some(site.span),
-            module: self.module.clone(),
         }
     }
 }
@@ -1079,7 +1077,6 @@ fn dropped_loops(
     };
     let by_calls = (drops.iter())
         .filter(|d| d.only_via != Some(site.span))
-        .filter(|d| (d.module.as_ref()).is_none_or(|m| *m == bc.callee.module))
         .any(|d| {
             kept.is_empty()
                 || (kept.iter()).any(|k| may_drop(k, &d.slot, d.resets, |p| other(p, d)))
@@ -1136,7 +1133,9 @@ fn may_drop(
         (KeptSlot::Attr { param, attr, .. }, DroppedSlot::Attr(a)) => {
             a == attr && same_object(*param)
         }
-        (KeptSlot::Global { name, .. }, DroppedSlot::Global(n)) => n == name,
+        (KeptSlot::Global { module, name, .. }, DroppedSlot::Global { name: n, module: m }) => {
+            n == name && m.as_ref().is_none_or(|m| m == module)
+        }
         (
             KeptSlot::Attr { container, .. } | KeptSlot::Global { container, .. },
             DroppedSlot::Container,
@@ -1903,6 +1902,8 @@ pub(crate) const CHANGING_METHODS: &[&str] = &[
 /// The inputs the guard analysis of one function reads (owned by the summary extractor).
 pub(crate) struct GuardInputs<'f, 'a> {
     pub f: &'a IrFunction,
+    /// The module of the function, whose globals it stores.
+    pub module: &'f str,
     pub shape: &'f FnShape<'a>,
     pub defs: &'f FxHashMap<VarId, &'a Inst>,
     pub uses: &'f FxHashMap<VarId, Vec<&'a InstKind>>,
@@ -2146,7 +2147,7 @@ impl LocalGuards {
         };
         let mut out: Vec<KeptSlot> = (self.regions(cx).iter())
             .filter(|r| r.blocks[bb.0 as usize] && r.root.is_some())
-            .filter_map(|r| region_slot(&r.initialized))
+            .filter_map(|r| region_slot(&r.initialized, cx.module))
             .flat_map(|(slot, obj)| match (slot, obj) {
                 (
                     KeptSlot::Attr {
@@ -2247,7 +2248,7 @@ impl LocalGuards {
     /// Whether a drop of `dropped` ([`Self::kept_drops_of`]) may drop what the lazy
     /// initialization `kept` keeps: for an attribute, when the drop's object may be the kept one.
     fn drops_kept(&self, cx: &GuardInputs<'_, '_>, kept: &Initialized, d: &SlotDrop) -> bool {
-        region_slot(kept).is_some_and(|(slot, obj)| {
+        region_slot(kept, cx.module).is_some_and(|(slot, obj)| {
             may_drop(&slot, &d.slot, d.resets, |_| {
                 obj.zip(d.holder)
                     .is_none_or(|(o, h)| self.may_be_same(cx, h, o))
@@ -2350,10 +2351,10 @@ impl LocalGuards {
         })
     }
 
-    /// [`EffectSummary::drops`] of the function's own instructions in `module`: the drops its
-    /// callers see, an attribute's by the parameters whose objects may hold it, a global's by
-    /// the module. An object the function constructs is no caller's.
-    pub(crate) fn own_drops(&self, cx: &GuardInputs<'_, '_>, module: &str) -> Vec<CallDrop> {
+    /// [`EffectSummary::drops`] of the function's own instructions: the drops its callers see,
+    /// an attribute's by the parameters whose objects may hold it. An object the function
+    /// constructs is no caller's.
+    pub(crate) fn own_drops(&self, cx: &GuardInputs<'_, '_>) -> Vec<CallDrop> {
         let mut out = Vec::new();
         for (_, d) in self.function_drops(cx).iter().filter(|(_, d)| d.to_callers) {
             let params = match d
@@ -2364,13 +2365,11 @@ impl LocalGuards {
                 Some(o) => o.params,
                 None => 0,
             };
-            let global = matches!(d.slot, DroppedSlot::Global(_));
             let d = CallDrop {
                 slot: d.slot.clone(),
                 resets: d.resets,
                 params,
                 only_via: None,
-                module: global.then(|| module.to_owned()),
             };
             add_drop(&mut out, d);
         }
@@ -2587,9 +2586,9 @@ impl LocalGuards {
     }
 }
 
-/// What a lazy initialization keeps, with the object holding an attribute (its `param` is
-/// left to the caller). A local variable is no slot.
-fn region_slot(kept: &Initialized) -> Option<(KeptSlot, Option<VarId>)> {
+/// What a lazy initialization of a function of `module` keeps, with the object holding an
+/// attribute (its `param` is left to the caller). A local variable is no slot.
+fn region_slot(kept: &Initialized, module: &str) -> Option<(KeptSlot, Option<VarId>)> {
     let attr = |obj: VarId, attr: &String, container| {
         let slot = KeptSlot::Attr {
             param: None,
@@ -2600,6 +2599,7 @@ fn region_slot(kept: &Initialized) -> Option<(KeptSlot, Option<VarId>)> {
     };
     let global = |name: &String, container| {
         let slot = KeptSlot::Global {
+            module: module.to_owned(),
             name: name.clone(),
             container,
         };
@@ -2637,8 +2637,8 @@ struct SlotDrop {
 /// (any one when heki cannot tell); a container emptied or deleted from (`clear`, `pop`,
 /// `popitem`, `remove`, `discard`, `del c[k]`), or given `None` under a key (`c[k] = None`),
 /// which a lookup by `c.get(k) is None` misses; an attribute or a global stored or deleted,
-/// which rebinds a container held there. The attribute of an object a module global holds may
-/// be a module's global.
+/// which rebinds a container held there. A global the function stores or empties is one of its
+/// module, the attribute of an object a module global holds may be any module's global.
 fn drops_of(cx: &GuardInputs<'_, '_>, kind: &InstKind) -> Vec<(DroppedSlot, bool, Option<VarId>)> {
     let attr = |obj: VarId, a: &str, resets: bool| {
         let module_held = matches!(
@@ -2647,13 +2647,21 @@ fn drops_of(cx: &GuardInputs<'_, '_>, kind: &InstKind) -> Vec<(DroppedSlot, bool
         );
         let mut out = vec![(DroppedSlot::Attr(a.to_owned()), resets, Some(obj))];
         if module_held {
-            out.push((DroppedSlot::Global(a.to_owned()), resets, None));
+            let slot = DroppedSlot::Global {
+                name: a.to_owned(),
+                module: None,
+            };
+            out.push((slot, resets, None));
         }
         out
     };
+    let global = |name: &str| DroppedSlot::Global {
+        name: name.to_owned(),
+        module: Some(cx.module.to_owned()),
+    };
     let emptied = |c: VarId| match container_of(cx, c) {
         Some(Container::Attr(obj, a)) => attr(obj, &a, false),
-        Some(Container::Global(name)) => vec![(DroppedSlot::Global(name), false, None)],
+        Some(Container::Global(name)) => vec![(global(&name), false, None)],
         None => vec![(DroppedSlot::Container, false, Some(c))],
     };
     match kind {
@@ -2681,7 +2689,7 @@ fn drops_of(cx: &GuardInputs<'_, '_>, kind: &InstKind) -> Vec<(DroppedSlot, bool
             value,
         } => attr(*obj, a, is_none(cx, value)),
         InstKind::StoreGlobal { name, value } => {
-            vec![(DroppedSlot::Global(name.clone()), is_none(cx, value), None)]
+            vec![(global(name), is_none(cx, value), None)]
         }
         _ => Vec::new(),
     }

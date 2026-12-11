@@ -2095,8 +2095,13 @@ pub enum KeptSlot {
         attr: String,
         container: bool,
     },
-    /// A module global set once, or a container held there whose items are kept.
-    Global { name: String, container: bool },
+    /// A global of `module` set once, or a container held there whose items are kept. A global
+    /// of another module with the same name is another one.
+    Global {
+        module: String,
+        name: String,
+        container: bool,
+    },
     /// The results a `functools` cache keeps for the function of this fully qualified name.
     Cache { function: String },
 }
@@ -2121,8 +2126,12 @@ pub enum DroppedSlot {
     /// An attribute of an object. The call's arguments that may be that object have this
     /// drop's bit in [`ArgBinding::holds_dropped`].
     Attr(String),
-    /// A module global, or an attribute of an object a module global holds (it may be a module).
-    Global(String),
+    /// A global of `module`, or an attribute of an object a module global holds (it may be a
+    /// module: `module` is `None`, any module's).
+    Global {
+        name: String,
+        module: Option<String>,
+    },
     /// A container heki cannot tell apart from one whose items a memo keeps.
     Container,
     /// `f.cache_clear()`: the fully qualified name of the function `f` is, `None` when heki
@@ -2147,10 +2156,6 @@ pub struct CallDrop {
     /// of its own callee's other calls ([`guards::through_call`]).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub only_via: Option<Span>,
-    /// For a global: the module of the function storing it, whose global it is. A global of
-    /// another module with the same name is another one.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub module: Option<String>,
 }
 
 /// The exact class of a value a function knows: a constant, a display or comprehension, or a
