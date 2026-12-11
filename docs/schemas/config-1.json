@@ -9848,7 +9848,7 @@
             "type": "string"
           },
           "guarded-by": {
-            "description": "The thread lock the writes of the targets hold: `Class.attr`, the lock held in that\nattribute of the object a write goes through (`self._lock` for `self._entries`), or the\nlock a module global or a class attribute holds (`pkg.state:_LOCK`). A write holding it is\nallowed, and `allowed-writers` then names the functions that may write without it.",
+            "description": "The thread lock the writes of the targets hold: `Class.attr`, the lock held in that\nattribute of the object a write goes through (`self._lock` for `self._entries`), or the\nlock a module global or a class attribute holds (`pkg.state._LOCK`). A write holding it is\nallowed, and `allowed-writers` then names the functions that may write without it.",
             "type": "string"
           },
           "include-overrides": {
@@ -11340,7 +11340,7 @@
           "type": "string"
         },
         "guarded-by": {
-          "description": "The thread lock the writes of the targets hold: `Class.attr`, the lock held in that\nattribute of the object a write goes through (`self._lock` for `self._entries`), or the\nlock a module global or a class attribute holds (`pkg.state:_LOCK`). A write holding it is\nallowed, and `allowed-writers` then names the functions that may write without it.",
+          "description": "The thread lock the writes of the targets hold: `Class.attr`, the lock held in that\nattribute of the object a write goes through (`self._lock` for `self._entries`), or the\nlock a module global or a class attribute holds (`pkg.state._LOCK`). A write holding it is\nallowed, and `allowed-writers` then names the functions that may write without it.",
           "type": "string"
         },
         "include-overrides": {

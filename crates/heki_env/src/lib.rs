@@ -480,7 +480,7 @@ pub struct WriteOwnerRule {
     pub allowed_writers: Vec<FunctionEntry>,
     /// The thread lock the writes of the targets hold: `Class.attr`, the lock held in that
     /// attribute of the object a write goes through (`self._lock` for `self._entries`), or the
-    /// lock a module global or a class attribute holds (`pkg.state:_LOCK`). A write holding it is
+    /// lock a module global or a class attribute holds (`pkg.state._LOCK`). A write holding it is
     /// allowed, and `allowed-writers` then names the functions that may write without it.
     pub guarded_by: Option<String>,
     /// With this or `allowed-writers-decorated-by`: every function an `allowed-writers` entry

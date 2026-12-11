@@ -4157,7 +4157,7 @@ unresolved = "report"
 | `allowed-writers` | `[]` | Functions allowed to write the targets. A [function table](https://heki.koxudaxi.dev/contracts/advanced/#function-tables) can take the methods from the rows of a table in the code that a `[sources.NAME]` table names (`{ source = "writers", classes = { field = "owner" }, methods = { field = "name" } }`, [Members named by the rows of a table](https://heki.koxudaxi.dev/contracts/advanced/#members-named-by-the-rows-of-a-table)). |
 | `allowed-writers-marked-by` | `[]` | Function patterns and tables, as `allowed-writers` takes them, so the methods the rows of a table in the code name can mark the writers (`{ source = "effects", classes = "pkg.store.Store", methods = { field = "key" } }`). With this or `allowed-writers-decorated-by`, `heki check` over the whole project reports an `allowed-writers` entry that names no function one of them marks, with the entries that match nothing: only store operations can be allowed writers. See [Restricting the allowed writers](https://heki.koxudaxi.dev/contracts/ownership/#restricting-the-allowed-writers). |
 | `allowed-writers-decorated-by` | `[]` | Decorators that mark the functions `allowed-writers` may name, written as `exempt-decorators` entries are (the object the decorator is bound to, `pkg.store.store_operation`). See [Restricting the allowed writers](https://heki.koxudaxi.dev/contracts/ownership/#restricting-the-allowed-writers). |
-| `guarded-by` | none | The thread lock every write of the targets holds: `Class.attr` for the lock an attribute holds on the object the write goes through, or `module:NAME` for a module's lock. A write holding it is allowed, and `allowed-writers` names the functions that may write without it. See [Locks](https://heki.koxudaxi.dev/contracts/ownership/#locks). |
+| `guarded-by` | none | The thread lock every write of the targets holds: `Class.attr` for the lock an attribute holds on the object the write goes through, or `module.NAME` for a module's lock. A write holding it is allowed, and `allowed-writers` names the functions that may write without it. See [Locks](https://heki.koxudaxi.dev/contracts/ownership/#locks). |
 | `forbidden-writers` | `[]` | When set, only writes by these functions are reported: see [Allowed and forbidden functions](https://heki.koxudaxi.dev/contracts/ownership/#allowed-and-forbidden-functions). |
 | `exempt-methods` | `[]` | Construction and copy methods allowed to write the targets. A plain name (`__deepcopy__`) matches any method of that name. A name with a dot or a glob (`DataModel.copy_deep`, `create_*`) is a pattern, as in `allowed-writers`. |
 | `forbid-cached-property-on` | `[]` | [Selector tables](https://heki.koxudaxi.dev/contracts/advanced/#selector-tables) or class patterns (subclasses included): classes on which defining a `@cached_property` is itself reported. |
@@ -4280,9 +4280,9 @@ allowed-readers = ["Cache.snapshot"]     # one builtin copy, `dict(self._entries
   scope is called, not where it is written: a lambda made inside `with self._lock:` holds no lock
   of its own, and its read is reported. List such a function in `allowed-readers` when every
   call of it holds the lock.
-- A module's name (`pkg.state:_REGISTRY`) is read from the modules importing it, and holds the
+- A module's name (`pkg.state._REGISTRY`) is read from the modules importing it, and holds the
   lock read the same way (`with state._LOCK: list(state._REGISTRY)`). So does a symbol outside
-  the project (`targets = ["<external>._*"]` with a `module:NAME` lock).
+  the project (`targets = ["<external>._*"]` with a `module.NAME` lock).
 - `MUT203` reports a read holding no lock of the contract as
   ``Cache.keys` reads `pkg.cache.Cache._entries` (by attribute) holding no
   `pkg.cache.Cache._lock`, the lock of `cache-entries-reads``, with the help "hold
