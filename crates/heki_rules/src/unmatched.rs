@@ -1573,9 +1573,13 @@ fn unmatched_functions(
     table: &FunctionTable,
 ) -> Result<Vec<(Option<String>, Missing)>, RuleConfigError> {
     let selector = FunctionSelector::new(table, Some(&cx.config.table_sources), context)?;
-    // A table of `scopes` selects the code nested in what it selects, as a scope pattern does.
+    // A table of `scopes` or of a list of code selects the code nested in what it selects, as a
+    // scope pattern does.
     let selector = match shape {
         Shape::Definition(Definition::Scope) => selector.covering_nested(),
+        Shape::Definition(Definition::Function) if lists_code(context) => {
+            selector.covering_nested()
+        }
         _ => selector,
     };
     let found = |why: String| {

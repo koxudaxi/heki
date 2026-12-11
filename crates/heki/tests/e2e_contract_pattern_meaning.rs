@@ -231,6 +231,17 @@ fn class_in_the_exclude_of_a_table_in_a_list_of_code_names_its_methods() {
         qualnames(&p, &table("\"shop.core.admin.Admin.cancel\"")),
         ["Admin.cancel", "Store.save.<locals>.mark", "reset"]
     );
+    // The class excludes something of the selection, a module outside it nothing.
+    let config = table("\"shop.core.admin.Admin\", \"shop.web\"");
+    let (_, stderr, _) = check_config(&p, &config, "concise");
+    let warned: Vec<&str> = (stderr.lines())
+        .filter(|l| l.contains("excludes nothing"))
+        .collect();
+    assert_eq!(warned.len(), 1, "{stderr}");
+    assert!(
+        warned[0].contains("`exclude` entry, `shop.web`,"),
+        "{stderr}"
+    );
 }
 
 #[test]
