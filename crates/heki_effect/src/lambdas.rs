@@ -92,9 +92,9 @@ pub struct PassedArgument {
 /// module-level name or an attribute of one (`PassSpec(...)`, `specs.PassSpec(...)`), or by a
 /// subscript of a class naming it ([`subscripted_class`]). An argument counts for the parameter
 /// the callee's signature binds it to ([`ProjectDecls::callable_parameter`]): by keyword a
-/// parameter that is not positional-only, by position one that is not keyword-only. A keyword
-/// binding no parameter heki knows names itself (`**kwargs`), unless a parameter that takes
-/// no such keyword has its name (a positional-only one).
+/// parameter that is not positional-only, by position one that is not keyword-only. An
+/// argument the signature binds to no parameter (one landing in `*args` or `**kwargs`) counts
+/// for none: a passed-to table names a parameter of the signature.
 pub fn passed_arguments(
     cx: &TypeCtx<'_>,
     callees: &FxHashSet<String>,
@@ -178,21 +178,8 @@ pub fn passed_arguments(
             if !callees.contains(&callee) {
                 continue;
             }
-            let parameter = |slot: ArgSlot<'_>| {
-                if let Some((name, _)) = project.callable_parameter(&callee, slot) {
-                    return Some(name);
-                }
-                // A keyword the signature binds to no parameter lands in `**kwargs` under its
-                // own name. A parameter of that name takes it by no keyword (a positional-only
-                // one, a field whose keyword is its alias): the argument is not that parameter.
-                let ArgSlot::Keyword(keyword) = slot else {
-                    return None;
-                };
-                let named = project.parameter_names(&callee).unwrap_or_default();
-                (!named.iter().any(|p| p == keyword)).then(|| keyword.to_owned())
-            };
             for (slot, value) in values {
-                let Some(param) = parameter(slot) else {
+                let Some((param, _)) = project.callable_parameter(&callee, slot) else {
                     continue;
                 };
                 out.push(PassedArgument {

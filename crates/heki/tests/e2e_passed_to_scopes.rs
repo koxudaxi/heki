@@ -287,6 +287,32 @@ fn a_positional_only_parameter_is_passed_by_position_only() {
     assert!(warnings.is_empty(), "{warnings:?}");
 }
 
+/// A keyword that lands in `**kwargs` names no parameter: the table naming it selects nothing,
+/// neither the function nor the lambda passed under that keyword, and is the
+/// `unmatched-contract-entries` warning. The declared `cb` selects what is passed to it.
+#[test]
+fn a_keyword_landing_in_kwargs_is_no_parameter() {
+    let module = "import time\n\n\ndef register(cb=None, **kw):\n    return cb, kw\n\n\ndef bad():\n    time.sleep(1)\n\n\ndef lam():\n    register(typo=lambda: time.sleep(2))\n\n\ndef declared():\n    register(cb=lambda: time.sleep(3))\n\n\nregister(typo=bad)\n";
+    let config = |parameter: &str| {
+        format!(
+            "[project]\nname = \"m\"\n\n[tool.heki.lint]\nselect = [\"EFF201\"]\n\n[[tool.heki.effect-boundaries]]\nname = \"callbacks-do-not-sleep\"\nscopes = [{{ passed-to = \"m.register\", parameter = \"{parameter}\" }}]\nforbid = [\"sleep\"]\n"
+        )
+    };
+    let p = Project::new("passed_to_kwargs_keyword");
+    p.write("pyproject.toml", &config("typo")).write("m.py", module);
+    let (found, warnings) = reports(&p);
+    assert_eq!(found, Vec::<String>::new());
+    assert_eq!(warnings.len(), 1, "{warnings:?}");
+    assert!(
+        warnings[0].contains("names no parameter `typo` of `m.register` in the analyzed files"),
+        "{warnings:?}"
+    );
+    p.write("pyproject.toml", &config("cb"));
+    let (found, warnings) = reports(&p);
+    assert_eq!(found, ["m.py:17 declared.<locals>.<lambda>"]);
+    assert!(warnings.is_empty(), "{warnings:?}");
+}
+
 /// A passed-to table written as an array of tables (`[[effect-boundaries.scopes]]`) is the
 /// scope its inline table is: it takes the `lambda-parameters` of the defaults, in
 /// pyproject.toml and in heki.toml. `register` has no annotation, so only the default types
