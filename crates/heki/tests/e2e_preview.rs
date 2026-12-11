@@ -45,7 +45,7 @@ fn the_preview_options_and_key_are_removed() {
     ]);
     assert_eq!(code, 0, "{err}");
     let prompt: Value = serde_json::from_str(&out).unwrap();
-    assert_eq!(prompt["version"], 2);
+    assert_eq!(prompt["version"], 3);
     let selection = &prompt["configuration"]["selection"];
     assert!(selection.get("preview").is_none(), "{selection}");
     assert!(prompt.get("heuristic_rules_off").is_none(), "{prompt}");
