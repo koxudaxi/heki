@@ -447,7 +447,7 @@ pub(crate) fn check_keys(
             instead: Box::default(),
             table: unknown.table,
             key: unknown.key,
-            keys_inside: unknown.keys_inside,
+            keys_inside: unknown.keys_inside.into_boxed_slice(),
         }),
         None => Ok(()),
     }

@@ -1300,7 +1300,7 @@ pub enum ConfigError {
         table: String,
         key: String,
         /// The keys below the key, when it opens a table.
-        keys_inside: Vec<String>,
+        keys_inside: Box<[String]>,
         /// What to write instead of a removed key, when that depends on the values around it.
         instead: Box<[String]>,
     },
