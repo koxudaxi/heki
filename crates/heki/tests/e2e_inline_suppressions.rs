@@ -260,14 +260,14 @@ class Store:
             at(21, "Store.save"),
         ]
     );
-    assert_eq!(lines(&scoped("\"pkg.places:load\"")), [1, 14, 18, 21]);
+    assert_eq!(lines(&scoped("\"pkg.places.load\"")), [1, 14, 18, 21]);
     assert_eq!(
-        lines(&scoped("\"pkg.places:Store\"")),
+        lines(&scoped("\"pkg.places.Store\"")),
         [1, 4, 6, 8, 9, 12, 14]
     );
     assert_eq!(
         lines(&scoped(
-            "\"pkg.places:Store.save\", \"pkg.places:<module>\""
+            "\"pkg.places.Store.save\", \"pkg.places.<module>\""
         )),
         [4, 6, 8, 9, 12, 18]
     );
@@ -317,7 +317,7 @@ fn next_line_range_and_file_level_comments_are_judged_where_they_reach() {
     );
     // A module-level range reaches `build`, which `<module>` does not hold.
     assert_eq!(
-        scoped("\"pkg.ranges:<module>\", \"pkg.tail:<module>\", \"pkg.file_level:f\""),
+        scoped("\"pkg.ranges.<module>\", \"pkg.tail.<module>\", \"pkg.file_level.f\""),
         [
             at("file_level", 2, "<module>"),
             at("ranges", 1, "<module>"),
@@ -325,7 +325,7 @@ fn next_line_range_and_file_level_comments_are_judged_where_they_reach() {
         ]
     );
     assert_eq!(
-        scoped("\"pkg.ranges:build\", \"pkg.file_level:<module>\""),
+        scoped("\"pkg.ranges.build\", \"pkg.file_level.<module>\""),
         [at("ranges", 1, "<module>"), at("tail", 2, "<module>")]
     );
     assert_eq!(
@@ -369,7 +369,7 @@ fn ranges_end_at_their_enable_and_pylint_reads_the_next_line_and_the_file() {
     };
     let at = |path: &str, line: u64| (format!("pkg/{path}.py"), line, "<module>".to_owned());
     let modules = scoped(
-        "\"pkg.closed:<module>\", \"pkg.open:<module>\", \"pkg.below:build\", \"pkg.whole:f\"",
+        "\"pkg.closed.<module>\", \"pkg.open.<module>\", \"pkg.below.build\", \"pkg.whole.f\"",
     );
     // The closed ranges reach no definition. The open one reaches `build`, the `disable-next`
     // the blank line below it, and `disable=all` the whole file.
@@ -387,7 +387,7 @@ fn ranges_end_at_their_enable_and_pylint_reads_the_next_line_and_the_file() {
     );
     assert_eq!(
         shown(&scoped(
-            "\"pkg.closed:<module>\", \"pkg.open:<module>\", \"pkg.open:build\", \"pkg.below:<module>\", \"pkg.whole:<module>\""
+            "\"pkg.closed.<module>\", \"pkg.open.<module>\", \"pkg.open.build\", \"pkg.below.<module>\", \"pkg.whole.<module>\""
         )),
         []
     );
@@ -1100,9 +1100,9 @@ fn configuration_errors_name_the_key_and_what_it_takes() {
             "invalid glob `pkg.[x` in `scopes` of `lint.inline-suppressions.allow`".to_owned(),
         ),
         (
-            format!("{allow}tools = [\"ruff\"]\nscopes = [\"pkg.a:b\"]\n"),
+            format!("{allow}tools = [\"ruff\"]\nscopes = [\"pkg:a:b\"]\n"),
             "pyproject.toml:9:11:",
-            "invalid pattern `pkg.a:b`".to_owned(),
+            "invalid pattern `pkg:a:b`".to_owned(),
         ),
     ];
     for (table, at, message) in cases {

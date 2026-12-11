@@ -222,7 +222,7 @@ fn removed_forms_of_two_kinds_get_a_line_each_with_their_count() {
 #[test]
 fn json_lists_every_removed_entry() {
     let p = shop("pattern_meaning_removed_json");
-    let config = "[[effect-boundaries]]\nname = \"no-env\"\nscopes = [\"shop:*\", \"shop.*:<module>\"]\nforbid = [\"reads-environment\"]\n\n[[write-owners]]\ntargets = [\"Order.status\"]\nuniverse = [\"shop.core.store:*\"]\nallowed-writers = [\"shop.core.store:reset{,.*}\", \"shop.core.store:Store.save\"]\n\n[lint.inline-suppressions]\ndeny = [\"all\"]\n\n[[lint.inline-suppressions.allow]]\ntools = [\"all\"]\nscopes = [\"shop.web:*\"]\n";
+    let config = "[[effect-boundaries]]\nname = \"no-env\"\nscopes = [\"shop:*\", \"shop.*:<module>\"]\nforbid = [\"reads-environment\"]\n\n[[write-owners]]\ntargets = [\"Order.status\"]\nuniverse = [\"shop.core.store:*\"]\nallowed-writers = [\"shop.core.store:reset{,.*}\", \"shop.core.store:Store.save\", \"shop.web{,.*}:*\"]\n\n[lint.inline-suppressions]\ndeny = [\"all\"]\n\n[[lint.inline-suppressions.allow]]\ntools = [\"all\"]\nscopes = [\"shop.web:*\"]\n";
     let (code, _, stdout) = check_config(&p, config, "json");
     assert_eq!(code, 2, "{stdout}");
     let error: Value = serde_json::from_str(&stdout).unwrap();
@@ -242,12 +242,13 @@ fn json_lists_every_removed_entry() {
             entry("write-owners.universe", "shop.core.store:*", &["shop.core.store.*"], 8),
             entry(writers, "shop.core.store:reset{,.*}", &["shop.core.store.reset.*"], 9),
             entry(writers, "shop.core.store:Store.save", &["shop.core.store.Store.save"], 9),
+            entry(writers, "shop.web{,.*}:*", &["shop.web.*"], 9),
             entry("lint.inline-suppressions.allow.scopes", "shop.web:*", &["shop.web"], 16),
         ])
     );
     assert_eq!(
         error["error"]["message"],
-        "6 configuration entries are written in a form heki no longer reads"
+        "7 configuration entries are written in a form heki no longer reads"
     );
     let help = error["error"]["help"].as_array().unwrap();
     let rules: Vec<&str> = (help.iter())

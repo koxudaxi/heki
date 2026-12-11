@@ -107,18 +107,18 @@ const KINDS: &[Kind] = &[
     Kind {
         key: "write-owners",
         defaults: &[
-            ("allowed-writers", r#"["pkg.m:ok_write"]"#),
+            ("allowed-writers", r#"["pkg.m.ok_write"]"#),
             ("message", r#""write it through the store""#),
             ("attribution", r#""lexical""#),
         ],
         tables: &[
             &[
                 ("name", r#""w1""#),
-                ("targets", r#"["pkg.m:Model.fields"]"#),
+                ("targets", r#"["pkg.m.Model.fields"]"#),
             ],
             &[
                 ("name", r#""w2""#),
-                ("targets", r#"["pkg.m:Model.secret"]"#),
+                ("targets", r#"["pkg.m.Model.secret"]"#),
                 ("message", r#""w2 has its own help""#),
             ],
         ],
@@ -132,11 +132,11 @@ const KINDS: &[Kind] = &[
         tables: &[
             &[
                 ("name", r#""r1""#),
-                ("targets", r#"["pkg.m:Model.secret"]"#),
+                ("targets", r#"["pkg.m.Model.secret"]"#),
             ],
             &[
                 ("name", r#""r2""#),
-                ("targets", r#"["pkg.m:Model.fields"]"#),
+                ("targets", r#"["pkg.m.Model.fields"]"#),
                 ("allowed-readers", r#"["pkg.m:bad_read"]"#),
             ],
         ],
@@ -358,8 +358,8 @@ allowed-writers = ["pkg.m.bad_write"]
     assert_eq!(
         of_rule(&found, "MUT201"),
         [
-            "bad_write \"pkg.m:Model.fields\"",
-            "ok_write \"pkg.m:Model.secret\""
+            "bad_write \"pkg.m.Model.fields\"",
+            "ok_write \"pkg.m.Model.secret\""
         ]
     );
 }
@@ -378,8 +378,8 @@ allowed-writers = []
     assert_eq!(
         of_rule(&found, "MUT201"),
         [
-            "bad_write \"pkg.m:Model.fields\"",
-            "ok_write \"pkg.m:Model.fields\""
+            "bad_write \"pkg.m.Model.fields\"",
+            "ok_write \"pkg.m.Model.fields\""
         ]
     );
 }
@@ -581,7 +581,7 @@ fn split_project(name: &str) -> Project {
         "[tool.heki]\ninclude = [\"contracts/owners.toml\", \"contracts/./boundaries.toml\"]\n\n\
          [tool.heki.groups]\nok-writers = [\"pkg.m.ok_write\"]\nreaders = [\"@ok-readers\"]\n\n\
          [tool.heki.write-owners-defaults]\n{}\n{}{}",
-        lines(write.defaults).replace("[\"pkg.m:ok_write\"]", "[\"@ok-writers\"]"),
+        lines(write.defaults).replace("[\"pkg.m.ok_write\"]", "[\"@ok-writers\"]"),
         kind_table(write, 0),
         with_defaults_table(read).replace("[\"pkg.m:ok_read\"]", "[\"@readers\"]"),
     );
@@ -1013,7 +1013,7 @@ fn files_and_groups_that_do_not_fold_are_configuration_errors_at_their_line() {
         ),
         (
             "[tool.heki]\ninclude = [\"c.toml\"]\n",
-            "[[write-owners]]\nname = \"w\"\ntargets = \"pkg.m:Model.fields\"\n",
+            "[[write-owners]]\nname = \"w\"\ntargets = \"pkg.m.Model.fields\"\n",
             "c.toml:3:11: invalid `targets` in [[write-owners]]",
             "configuration/#write-owners",
         ),
@@ -1092,7 +1092,7 @@ fn an_at_sign_inside_an_entry_is_part_of_it() {
     let module = "class Model:\n    def __init__(self) -> None:\n        self.extras: dict[str, int] = {}\n\n\ndef ok_write(m: Model) -> None:\n    m.extras[\"user@example.com\"] = 1\n\n\ndef bad_write(m: Model) -> None:\n    m.extras[\"user@example.com\"] = 2\n";
     let config = |key: &str| {
         format!(
-            "[[tool.heki.write-owners]]\nname = \"w\"\ntargets = ['pkg.e:Model.extras[\"{key}\"]']\nallowed-writers = [\"pkg.e.ok_write\"]\n"
+            "[[tool.heki.write-owners]]\nname = \"w\"\ntargets = ['pkg.e.Model.extras[\"{key}\"]']\nallowed-writers = [\"pkg.e.ok_write\"]\n"
         )
     };
     let shown = |key: &str| {
@@ -1115,7 +1115,7 @@ fn groups_that_double_write_out_only_what_a_list_uses_and_stop_at_the_limit() {
     let doubling: String = (1..=64)
         .map(|n| format!("g{n} = [\"@g{}\", \"@g{}\"]\n", n - 1, n - 1))
         .collect();
-    let groups = format!("[tool.heki.groups]\ng0 = [\"pkg.m:ok_write\"]\n{doubling}");
+    let groups = format!("[tool.heki.groups]\ng0 = [\"pkg.m.ok_write\"]\n{doubling}");
     let unused = project("fold_doubling_unused", &groups);
     let (code, stdout, stderr) = unused.check(&[]);
     assert!(code == 0 || code == 1, "{stdout}{stderr}");

@@ -138,7 +138,7 @@ fn a_target_names_a_private_member_either_way() {
         ),
         (
             "private_names_module_part",
-            r#"["pkg.base:Parser.__runner", "pkg.base:Parser._Parser__postprocess"]"#,
+            r#"["pkg.base.Parser.__runner", "pkg.base.Parser._Parser__postprocess"]"#,
         ),
     ] {
         let p = parser_project(name, targets);

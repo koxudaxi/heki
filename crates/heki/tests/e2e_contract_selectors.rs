@@ -780,7 +780,7 @@ fn function_tables_select_by_every_key_and_exclude_within_their_table() {
         ),
         // The list adds its entries up.
         (
-            r#"[{ modules = ["pkg.users"], exclude = ["pkg.users:poke"] }, "pkg.store:Store.bump"]"#,
+            r#"[{ modules = ["pkg.users"], exclude = ["pkg.users:poke"] }, "pkg.store.Store.bump"]"#,
             vec!["pkg/store.py:11", "pkg/users.py:5"],
         ),
     ];
@@ -936,7 +936,7 @@ fn unmatched_contract_entries_names_a_function_table_that_selects_nothing() {
   { modules = ["pkg.missing"] },
   { modules = ["pkg.users"], names = ["missing_*"] },
   { classes = "pkg.store.Store", methods = "drop" },
-  { modules = ["pkg.users"], exclude = ["pkg.store:Store.bump"] },
+  { modules = ["pkg.users"], exclude = ["pkg.store.Store.bump"] },
   { modules = ["pkg.users"], exclude = [{ modules = ["pkg.*"] }] },
 ]"#,
         "\n[tool.heki.lint]\nunmatched-contract-entries = \"warning\"\n",
@@ -952,7 +952,7 @@ fn unmatched_contract_entries_names_a_function_table_that_selects_nothing() {
             "selects no function: `modules = pkg.missing` names none",
             "selects no function: `modules` names 3 functions, `names = missing_*` none of them",
             "selects no function: `classes` names 3 functions, `methods = drop` none of them",
-            "has an `exclude` entry, `pkg.store:Store.bump`, that excludes nothing of this table's selection",
+            "has an `exclude` entry, `pkg.store.Store.bump`, that excludes nothing of this table's selection",
             "selects nothing after `exclude`",
         ],
         "{stderr}"

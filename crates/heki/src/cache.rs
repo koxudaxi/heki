@@ -2304,7 +2304,7 @@ def run(points: list[Point], *args: int, **kwargs: str) -> dict[str, int]:
             (
                 "pyproject.toml",
                 "[project]\nname = \"varied\"\n[[tool.heki.write-owners]]\nname = \"size\"\n\
-                 targets = [\"Store.size\"]\nallowed-writers = [\"pkg.varied:Store.__init__\"]\n",
+                 targets = [\"Store.size\"]\nallowed-writers = [\"pkg.varied.Store.__init__\"]\n",
             ),
             ("pkg/__init__.py", ""),
             ("pkg/varied.py", VARIED),

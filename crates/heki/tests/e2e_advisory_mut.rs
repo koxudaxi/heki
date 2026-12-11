@@ -475,7 +475,7 @@ fn mut201_rejects_an_invalid_forbid_cached_property_on_pattern() {
     let p = Project::new("mut201_cached_bad_pattern");
     p.write(
         "pyproject.toml",
-        "[project]\nname = \"t\"\n\n[[tool.heki.write-owners]]\nname = \"store\"\ntargets = [\"Model.fields\"]\nforbid-cached-property-on = [\".Model\"]\n",
+        "[project]\nname = \"t\"\n\n[[tool.heki.write-owners]]\nname = \"store\"\ntargets = [\"Model.fields\"]\nforbid-cached-property-on = [\":Model\"]\n",
     )
     .write("app.py", "class Model:\n    fields = []\n");
     let (code, stdout, stderr) = p.check(&["--select", "MUT201"]);

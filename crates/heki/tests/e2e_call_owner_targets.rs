@@ -68,7 +68,7 @@ const TARGETS: [&str; 7] = [
     "pkg.core.unknown_in_target",
 ];
 
-const KEYS: &str = r#"allowed-callers = ["pkg.ok:good"]
+const KEYS: &str = r#"allowed-callers = ["pkg.ok.good"]
 references = "calls"
 own-receiver = "allow"
 unresolved = "report"

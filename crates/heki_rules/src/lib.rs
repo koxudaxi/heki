@@ -1643,7 +1643,7 @@ impl Explain for RuleConfigError {
                 Setting::of_context(context, Some(target)),
             ),
             Self::ModulePattern { pattern, context } => (
-                problem.help("write the module, one colon, and the name in it: `\"pkg.db:Session.commit\"`"),
+                problem.help("write a dotted name, `\"pkg.db.Session.commit\"`, or the module, one colon, and a name of its namespace, `\"pkg.api:LIMIT\"`"),
                 Setting::of_context(context, Some(pattern)),
             ),
             Self::InvalidArguments { target, context, .. } => (

@@ -320,7 +320,7 @@ def untyped_unknown_name(parser):
 fn unknown_objects_project(name: &str, (calls, reads): (&str, &str)) -> Project {
     let contract = |section: &str, targets: &str, who: &str| {
         format!(
-            "[[tool.heki.{section}]]\nname = \"{section}\"\ntargets = {targets}\nforbidden-{who} = [\"pkg.parser._render:*\"]\nattribution = \"lexical\"\nunresolved = \"report\"\n\n"
+            "[[tool.heki.{section}]]\nname = \"{section}\"\ntargets = {targets}\nforbidden-{who} = [\"pkg.parser._render\"]\nattribution = \"lexical\"\nunresolved = \"report\"\n\n"
         )
     };
     let p = Project::new(name);
@@ -744,7 +744,7 @@ fn a_name_only_data_gives_a_class_is_its_glob_targets_on_an_instance_a_caller_bi
     p.write(
         "pyproject.toml",
         &config(
-            ", \"pkg.options:Options._other\"",
+            ", \"pkg.options.Options._other\"",
             "unlisted-attributes = \"report\"\n",
         ),
     );
@@ -854,7 +854,7 @@ fn placed(found: &[(&str, u64, &str)]) -> Vec<(String, u64, String)> {
 fn a_name_written_on_an_object_of_unknown_class_is_no_glob_member() {
     let contract = |section: &str, who: &str, extra: &str| {
         format!(
-            "[[tool.heki.{section}]]\nname = \"{section}\"\ntargets = [\"pkg.live:Live._*\"]\nallowed-{who} = [\"pkg.live:*\"]\nunresolved = \"report\"\n{extra}\n"
+            "[[tool.heki.{section}]]\nname = \"{section}\"\ntargets = [\"pkg.live.Live._*\"]\nallowed-{who} = [\"pkg.live\"]\nunresolved = \"report\"\n{extra}\n"
         )
     };
     let config = |extra: &str| {

@@ -139,11 +139,11 @@ fn scopes_include_nested_functions_without_naming_them() {
             "[[tool.heki.effect-boundaries]]\nname = \"b\"\nscopes = [{scopes}]\nforbid = [\"calls\"]\ncall-targets = [\"pkg.core.target\"]\n"
         )
     };
-    let plain = reports_of("empty_alt_scopes_plain", &boundary("\"pkg.run:outer\""));
+    let plain = reports_of("empty_alt_scopes_plain", &boundary("\"pkg.run.outer\""));
     let one = reports_of("empty_alt_scopes_one", &boundary("\"pkg.run:outer{,.*}\""));
     let pair = reports_of(
         "empty_alt_scopes_pair",
-        &boundary("\"pkg.run:outer\", \"pkg.run:outer.*\""),
+        &boundary("\"pkg.run.outer\", \"pkg.run:outer.*\""),
     );
     assert!(!plain.is_empty());
     assert_eq!(plain, one);

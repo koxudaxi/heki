@@ -1025,7 +1025,7 @@ fn braces_project(name: &str, select: &str, contracts: &str) -> Project {
 const BRACES_CONTRACTS: &str = r#"
 [[tool.heki.write-owners]]
 name = "writes"
-targets = ["pkg.store:Base.{a,zz}[\"k\"]"]
+targets = ["pkg.store.Base.{a,zz}[\"k\"]"]
 allowed-writers = ["pkg.store.run"]
 
 [[tool.heki.read-owners]]
@@ -1039,9 +1039,9 @@ targets = ["pkg.store:Base.op", "pkg.store:{run,gone}(base=1)"]
 allowed-callers = [
     "pkg.store.outer.*",
     "pkg{,.zz.mod}.f",
-    "pkg.zz{,.*}",
+    "pkg.zz.*",
     "pkg.store.missing.*",
-    "pkg.gone{,.*}",
+    "pkg.gone.*",
     "pkg.store.Base.{c,d}",
     "pkg.store.{outr,outter}",
     "pkg.store.{run,gone_a,gone_b,gone_c,gone_d}",
@@ -1052,8 +1052,8 @@ allowed-callers = [
 /// (in a call target without its argument list, in a `Class.attr` target without its key):
 /// the error lists those naming nothing, one line per what they name none of. A group with an
 /// empty alternative is one name with its extensions, which names something when one of them
-/// does: `outer` or a scope inside it, `pkg:f` or `pkg.zz.mod:f`, the namespace package
-/// `pkg.zz` or a module below it.
+/// does: `pkg.f` or `pkg.zz.mod.f`. `pkg.zz.*` names the modules below the namespace package
+/// `pkg.zz`.
 #[test]
 fn braces_list_names_or_extend_one() {
     let p = braces_project(
@@ -1066,14 +1066,14 @@ fn braces_list_names_or_extend_one() {
     assert_eq!(
         lines(&stderr, "error: "),
         [
-            "`targets` entry `pkg.store:Base.{a,zz}[\"k\"]` of write-owners `writes` lists `pkg.store:Base.zz[\"k\"]`, which names no attribute, method, or `__dict__` key of `pkg.store:Base` in the analyzed files",
+            "`targets` entry `pkg.store.Base.{a,zz}[\"k\"]` of write-owners `writes` lists `pkg.store:Base.zz[\"k\"]`, which names no attribute, method, or `__dict__` key of `pkg.store:Base` in the analyzed files",
             "`targets` entry `pkg.store.Base.{a,c}` of read-owners `reads` lists `pkg.store:Base.c`, which names no attribute, method, or `__dict__` key of `pkg.store:Base` in the analyzed files",
             "`targets` entry `pkg.{store,gone}.Base.{a,zz}` of read-owners `reads` lists `pkg.store:Base.zz`, which names no attribute, method, or `__dict__` key of `pkg.store:Base` in the analyzed files",
             "`targets` entry `pkg.{store,gone}.Base.{a,zz}` of read-owners `reads` lists `pkg.gone:Base.a` and `pkg.gone:Base.zz`, which name no class in the analyzed files; `pkg.store.Base.a` exists",
             "`targets` entry `pkg.dyn.Dyn.{x,y}` of read-owners `reads` lists `pkg.dyn:Dyn.x` and `pkg.dyn:Dyn.y`, which name no attribute, method, or `__dict__` key of `pkg.dyn:Dyn` in the analyzed files, unless they are ones the code names at run time",
             "`targets` entry `pkg.store:{run,gone}(base=1)` of call-owners `calls` lists `pkg.store:gone(base=1)`, which names no function, method, or class in the analyzed files",
             "`allowed-callers` entry `pkg.store.missing.*` of call-owners `calls` names no function or method in the analyzed files",
-            "`allowed-callers` entry `pkg.gone{,.*}` of call-owners `calls` names no function or method in the analyzed files",
+            "`allowed-callers` entry `pkg.gone.*` of call-owners `calls` names no function or method in the analyzed files",
             "`allowed-callers` entry `pkg.store.Base.{c,d}` of call-owners `calls` lists `pkg.store:Base.c` and `pkg.store:Base.d`, which name no function or method in the analyzed files",
             "`allowed-callers` entry `pkg.store.{outr,outter}` of call-owners `calls` lists `pkg.store:outr` and `pkg.store:outter`, which name no function or method in the analyzed files; `pkg.store:outer` exists",
             "`allowed-callers` entry `pkg.store.{run,gone_a,gone_b,gone_c,gone_d}` of call-owners `calls` lists `pkg.store:gone_a`, `pkg.store:gone_b`, `pkg.store:gone_c`, and 1 more, which name no function or method in the analyzed files",
@@ -1148,7 +1148,7 @@ modules = ["pkg.{store,gone_m}", "pkg.gone_pkg.*"]
 [[call-owners]]
 name = "included"
 targets = ["pkg.store:{run,gone}"]
-allowed-callers = ["pkg.store.Base.{op,c}", "pkg.zz{,.*}", "pkg.gone{,.*}", "@more-callers"]
+allowed-callers = ["pkg.store.Base.{op,c}", "pkg.zz.*", "pkg.gone.*", "@more-callers"]
 
 [[import-boundaries]]
 name = "imports"
@@ -1175,7 +1175,7 @@ fn entries_from_groups_and_included_files_are_judged_alike() {
             "`allowed-callers` entry `pkg.gone.*` of call-owners `main` (from group `callers` at pyproject.toml:12; contract at pyproject.toml:14) names no function or method in the analyzed files",
             "`targets` entry `pkg.store.{run,gone}` of call-owners `included` (from contracts/more.toml:12; contract at contracts/more.toml:10) lists `pkg.store.gone`, which names no function, method, or class in the analyzed files",
             "`allowed-callers` entry `pkg.store.Base.{op,c}` of call-owners `included` (from contracts/more.toml:13; contract at contracts/more.toml:10) lists `pkg.store:Base.c`, which names no function or method in the analyzed files",
-            "`allowed-callers` entry `pkg.gone{,.*}` of call-owners `included` (from contracts/more.toml:13; contract at contracts/more.toml:10) names no function or method in the analyzed files",
+            "`allowed-callers` entry `pkg.gone.*` of call-owners `included` (from contracts/more.toml:13; contract at contracts/more.toml:10) names no function or method in the analyzed files",
             "`allowed-callers` entry `pkg.{store,gone}.run` of call-owners `included` (from group `more-callers` at contracts/more.toml:4; contract at contracts/more.toml:10) lists `pkg.gone:run`, which names no function or method in the analyzed files; `pkg.store.run` exists",
             "`allowed-callers` entry `pkg.gone_dir.*` of call-owners `included` (from group `more-callers` at contracts/more.toml:6; contract at contracts/more.toml:10) names no function or method in the analyzed files",
             "`importers` entry `pkg.{store,gone_m}` of import-boundaries `imports` (from group `modules` at contracts/more.toml:8; contract at contracts/more.toml:15) lists `pkg.gone_m`, which names no module in the analyzed files",

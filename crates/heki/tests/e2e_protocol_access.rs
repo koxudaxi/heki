@@ -467,7 +467,7 @@ def bad_write(flags: RuntimeFlags) -> None:
 fn host_project(name: &str, keys: &str) -> Project {
     let contract = |section: &str, who: &str| {
         format!(
-            "[[tool.heki.{section}]]\nname = \"{section}\"\ntargets = [\"pkg.parser.base.Parser._*\", \"pkg.parser._flags.RuntimeFlags._*\"]\nforbidden-{who} = [\"pkg.parser._render:*\"]\n{keys}\n"
+            "[[tool.heki.{section}]]\nname = \"{section}\"\ntargets = [\"pkg.parser.base.Parser._*\", \"pkg.parser._flags.RuntimeFlags._*\"]\nforbidden-{who} = [\"pkg.parser._render\"]\n{keys}\n"
         )
     };
     let p = Project::new(name);
@@ -618,7 +618,7 @@ fn a_bad_allowed_protocols_pattern_is_a_configuration_error_in_each_contract_kin
         p.write(
             "pyproject.toml",
             &format!(
-                "[project]\nname = \"t\"\n\n[tool.heki.lint]\nselect = [\"{rule}\"]\n\n[[tool.heki.{section}]]\nname = \"c\"\ntargets = [\"pkg.parser.base.Parser._*\"]\nforbidden-{who} = [\"pkg.parser._render:*\"]\nallowed-protocols = [\"[Host\"]\n"
+                "[project]\nname = \"t\"\n\n[tool.heki.lint]\nselect = [\"{rule}\"]\n\n[[tool.heki.{section}]]\nname = \"c\"\ntargets = [\"pkg.parser.base.Parser._*\"]\nforbidden-{who} = [\"pkg.parser._render\"]\nallowed-protocols = [\"[Host\"]\n"
             ),
         )
         .write("pkg/__init__.py", "")
@@ -640,7 +640,7 @@ fn allowed_protocols_leave_the_accesses_through_a_protocol_the_key_does_not_name
     let p = Project::new("allowed_protocols_repro");
     let contract = |section: &str, who: &str| {
         format!(
-            "[[tool.heki.{section}]]\nname = \"host-private\"\ntargets = [\"pkg.parser.base.Parser._*\", \"pkg.parser._flags.RuntimeFlags._*\"]\nforbidden-{who} = [\"pkg.parser._render:*\"]\nattribution = \"lexical\"\nallowed-protocols = [\"*Host\"]\n\n"
+            "[[tool.heki.{section}]]\nname = \"host-private\"\ntargets = [\"pkg.parser.base.Parser._*\", \"pkg.parser._flags.RuntimeFlags._*\"]\nforbidden-{who} = [\"pkg.parser._render\"]\nattribution = \"lexical\"\nallowed-protocols = [\"*Host\"]\n\n"
         )
     };
     p.write(
@@ -830,7 +830,7 @@ def render_flag(host: RenderHost) -> bool:
 fn subprotocol_project(name: &str, keys: &str) -> Project {
     let contract = |section: &str, who: &str| {
         format!(
-            "[[tool.heki.{section}]]\nname = \"{section}\"\ntargets = [\"pkg.parser.*._*\"]\nforbidden-{who} = [\"pkg.parser._shared:*\"]\nattribution = \"lexical\"\nallowed-protocols = [\"*Host\"]\n{keys}\n"
+            "[[tool.heki.{section}]]\nname = \"{section}\"\ntargets = [\"pkg.parser.*._*\"]\nforbidden-{who} = [\"pkg.parser._shared\"]\nattribution = \"lexical\"\nallowed-protocols = [\"*Host\"]\n{keys}\n"
         )
     };
     let p = Project::new(name);
@@ -1019,7 +1019,7 @@ type Schemas = SchemaHost
 fn class_object_project(name: &str, allowed: &str) -> Project {
     let contract = |section: &str, who: &str| {
         format!(
-            "[[tool.heki.{section}]]\nname = \"{section}\"\ntargets = [\"pkg.parser.base.Parser._*\"]\nforbidden-{who} = [\"pkg.parser._keywords:*\"]\nattribution = \"lexical\"\nallowed-protocols = {allowed}\nprotocol-subclasses = false\nunresolved = \"report\"\n\n"
+            "[[tool.heki.{section}]]\nname = \"{section}\"\ntargets = [\"pkg.parser.base.Parser._*\"]\nforbidden-{who} = [\"pkg.parser._keywords\"]\nattribution = \"lexical\"\nallowed-protocols = {allowed}\nprotocol-subclasses = false\nunresolved = \"report\"\n\n"
         )
     };
     let p = Project::new(name);

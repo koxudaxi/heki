@@ -82,7 +82,7 @@ fn lines(found: &[(String, u64, String, String, String, u64)]) -> Vec<(u64, &str
 fn a_scope_naming_module_bodies_checks_them_as_functions() {
     let found = reports(
         "boundary_module_body",
-        "[\"pkg.*\", \"pkg.gen:*\", \"pkg.gen:<module>\"]",
+        "[\"pkg.*\", \"pkg.gen\", \"pkg.gen.<module>\"]",
         ENVIRONMENT,
         &[("pkg/gen.py", GEN)],
     );
@@ -98,7 +98,7 @@ fn a_scope_naming_another_module_or_a_function_leaves_the_body_out() {
     for (i, scopes) in [
         "[\"pkg.other\"]",
         "[\"pkg.gen.two_reads\"]",
-        "[\"pkg.other:<module>\"]",
+        "[\"pkg.other.<module>\"]",
     ]
     .into_iter()
     .enumerate()
@@ -118,7 +118,7 @@ fn a_scope_naming_another_module_or_a_function_leaves_the_body_out() {
 fn every_form_naming_module_bodies() {
     for (i, scopes) in [
         "[\"pkg.gen:<*>\"]",
-        "[\"pkg.gen:<module>\"]",
+        "[\"pkg.gen.<module>\"]",
         "[\"pkg.gen.<module>\"]",
         "[\"pkg.*:<module>\"]",
         "[\"<module>\"]",
@@ -138,7 +138,7 @@ fn every_form_naming_module_bodies() {
 
 #[test]
 fn a_scope_naming_the_module_checks_its_body_with_its_functions() {
-    for (i, scopes) in ["[\"pkg.*\"]", "[\"pkg.gen\"]", "[\"pkg.gen:*\"]"]
+    for (i, scopes) in ["[\"pkg.*\"]", "[\"pkg.gen\"]", "[\"pkg.gen\"]"]
         .into_iter()
         .enumerate()
     {
@@ -174,7 +174,7 @@ class Settings:
 "#;
     let found = reports(
         "boundary_module_body_classes",
-        "[\"pkg.settings:<module>\"]",
+        "[\"pkg.settings.<module>\"]",
         ENVIRONMENT,
         &[("pkg/settings.py", settings)],
     );
@@ -211,7 +211,7 @@ REGISTRY.items = ["a"]
     ];
     let found = reports(
         "boundary_module_body_calls",
-        "[\"pkg.boot:<module>\"]",
+        "[\"pkg.boot.<module>\"]",
         "forbid = [\"reads-environment\", \"sleep\", \"writes-targets\", \"calls\"]\nwrite-targets = [\"Registry.items\"]\ncall-targets = [\"pkg.helpers.warm\"]\n",
         &tree,
     );

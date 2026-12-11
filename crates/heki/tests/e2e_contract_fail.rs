@@ -448,13 +448,13 @@ fn watch_exits_with_1_on_a_report_of_a_table_with_fail_true() {
 
 #[test]
 fn a_producer_with_a_module_part_gates_its_reports() {
-    for (producer, expected) in [("app:load", 1), ("other:load", 0)] {
+    for (producer, expected) in [("app.load", 1), ("other:load", 0)] {
         let p = Project::new("fail_producer_module");
         p.write(
             "pyproject.toml",
             &format!(
                 "[project]\nname = \"t\"\n\n[[tool.heki.readonly-returns]]\nname = \"o\"\nproducers = [\"{producer}\"]\nfail = {}\n",
-                producer == "app:load"
+                producer == "app.load"
             ),
         )
         .write("app.py", SHARED);

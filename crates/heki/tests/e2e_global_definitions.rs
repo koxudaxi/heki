@@ -466,7 +466,7 @@ fn lexical_attribution_judges_the_class_body_in_its_function() {
              allowed-callers = [\"{allowed}\"]\nattribution = \"lexical\"\n"
         )
     };
-    p.write("pyproject.toml", &config("pkg.base:_define"))
+    p.write("pyproject.toml", &config("pkg.base._define"))
         .write("pkg/__init__.py", "")
         .write(
             "pkg/base.py",

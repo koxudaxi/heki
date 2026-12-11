@@ -4434,7 +4434,7 @@ fn write_owner(name: &str, target: &str, allowed: &str, keys: &str) -> String {
 /// every writer lists keys any function may write.
 #[test]
 fn unlisted_dict_keys_count_the_keys_every_write_owners_contract_names() {
-    let (store, unlisted) = ("pkg.store:*", "unlisted-dict-keys = \"report\"\n");
+    let (store, unlisted) = ("pkg.store", "unlisted-dict-keys = \"report\"\n");
     let p = Project::new("unlisted_keys_listed_elsewhere");
     p.write(
         "pyproject.toml",
@@ -4565,8 +4565,8 @@ fn unknown_class_project(name: &str, keys: &str) -> Project {
         "pyproject.toml",
         &format!(
             "[project]\nname = \"t\"\n\n[tool.heki.lint]\nselect = [\"MUT201\", \"MUT205\"]\n\n{}{}",
-            write_owner("caches", "pkg.model.Field._type_cache", "pkg.store:*", keys),
-            write_owner("other", "pkg.model.Field._named_elsewhere", "pkg.store:*", ""),
+            write_owner("caches", "pkg.model.Field._type_cache", "pkg.store", keys),
+            write_owner("other", "pkg.model.Field._named_elsewhere", "pkg.store", ""),
         ),
     )
     .write("pkg/__init__.py", "")
@@ -4657,7 +4657,7 @@ fn a_copy_of_the_namespace_writes_no_unlisted_key() {
             write_owner(
                 "caches",
                 "pkg.model.Field._type_cache",
-                "pkg.store:*",
+                "pkg.store",
                 "unlisted-dict-keys = \"report\"\nunresolved = \"report\"\n",
             ),
         ),
@@ -4715,7 +4715,7 @@ fn a_copy_of_the_declared_fields_is_a_write_named_at_run_time() {
             write_owner(
                 "kinds",
                 "pkg.model.Field.kind",
-                "pkg.store:*",
+                "pkg.store",
                 "unlisted-dict-keys = \"report\"\nunresolved = \"report\"\n",
             ),
         ),
@@ -4936,7 +4936,7 @@ fn a_loop_over_a_typed_dict_writes_its_keys() {
             write_owner(
                 "aliases",
                 "pkg.model.Field.alias",
-                "pkg.store:*",
+                "pkg.store",
                 "unresolved = \"report\"\n",
             ),
         ),
@@ -5031,7 +5031,7 @@ fn a_list_display_the_code_changes_names_any_key() {
             write_owner(
                 "caches",
                 "pkg.model.Field._type_cache",
-                "pkg.store:*",
+                "pkg.store",
                 "unresolved = \"report\"\n",
             ),
         ),

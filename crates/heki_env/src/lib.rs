@@ -549,7 +549,7 @@ pub struct WriteOwnerRule {
     /// that no target of any `write-owners` contract names is reported (`MUT201`). Empty by
     /// default.
     pub universe: Vec<ClassEntry>,
-    /// `true`: an entry naming a method (`Class.method`, `module:Class.method`) in the keys that
+    /// `true`: an entry naming a method (`Class.method`, `module.Class.method`) in the keys that
     /// name places or callees also names the methods of that name in the project subclasses of
     /// `Class`; `false` (default): it names the method of `Class` only.
     #[schemars(extend("default" = flags::INCLUDE_OVERRIDES))]
@@ -629,7 +629,7 @@ pub struct ReadOwnerRule {
     /// Whether `allowed-protocols` covers subprotocols, as for `WriteOwnerRule`.
     #[schemars(extend("default" = flags::PROTOCOL_SUBCLASSES))]
     pub protocol_subclasses: Option<bool>,
-    /// `true`: an entry naming a method (`Class.method`, `module:Class.method`) in the keys that
+    /// `true`: an entry naming a method (`Class.method`, `module.Class.method`) in the keys that
     /// name places or callees also names the methods of that name in the project subclasses of
     /// `Class`; `false` (default): it names the method of `Class` only.
     #[schemars(extend("default" = flags::INCLUDE_OVERRIDES))]
@@ -721,7 +721,7 @@ pub struct CallOwnerRule {
     /// Whether `allowed-protocols` covers subprotocols, as for `WriteOwnerRule`.
     #[schemars(extend("default" = flags::PROTOCOL_SUBCLASSES))]
     pub protocol_subclasses: Option<bool>,
-    /// `true`: an entry naming a method (`Class.method`, `module:Class.method`) in the keys that
+    /// `true`: an entry naming a method (`Class.method`, `module.Class.method`) in the keys that
     /// name places or callees also names the methods of that name in the project subclasses of
     /// `Class`; `false` (default): it names the method of `Class` only.
     #[schemars(extend("default" = flags::INCLUDE_OVERRIDES))]
@@ -1024,7 +1024,7 @@ pub struct EffectBoundaryRule {
     /// name computed at run time; `"ignore"` (default) does not.
     #[schemars(extend("enum" = modes::UNRESOLVED))]
     pub unresolved: Option<String>,
-    /// `true`: an entry naming a method (`Class.method`, `module:Class.method`) in the keys that
+    /// `true`: an entry naming a method (`Class.method`, `module.Class.method`) in the keys that
     /// name places or callees also names the methods of that name in the project subclasses of
     /// `Class`; `false` (default): it names the method of `Class` only.
     #[schemars(extend("default" = flags::INCLUDE_OVERRIDES))]
@@ -1146,7 +1146,7 @@ pub struct InvalidationRule {
     /// Functions (dotted patterns) whose writes need no announcement of their own: the
     /// owner's operations, which announce or batch the change themselves.
     pub exempt_writers: Vec<FunctionEntry>,
-    /// `true`: an entry naming a method (`Class.method`, `module:Class.method`) in the keys that
+    /// `true`: an entry naming a method (`Class.method`, `module.Class.method`) in the keys that
     /// name places or callees also names the methods of that name in the project subclasses of
     /// `Class`; `false` (default): it names the method of `Class` only.
     #[schemars(extend("default" = flags::INCLUDE_OVERRIDES))]

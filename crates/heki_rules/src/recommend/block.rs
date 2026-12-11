@@ -315,7 +315,7 @@ mod tests {
             (
                 "pyproject.toml",
                 ConfigLayout::PyProject,
-                "[project]\nname = \"t\"\n\n[tool.heki.lint]\nextend-select = [\"EFF105\"]\nignore = [\"MUT101\"]\n\n[[tool.heki.write-owners]]\nname = \"old\"\ntargets = [\"a:B.c\"]\n",
+                "[project]\nname = \"t\"\n\n[tool.heki.lint]\nextend-select = [\"EFF105\"]\nignore = [\"MUT101\"]\n\n[[tool.heki.write-owners]]\nname = \"old\"\ntargets = [\"a.B.c\"]\n",
                 vec!["EFF105", "EFF106"],
             ),
             (

@@ -2814,7 +2814,7 @@ mod tests {
     fn a_kept_index_holds_what_the_load_holds() {
         let dir = std::env::temp_dir().join(format!("heki_lsp_kept_{}", std::process::id()));
         std::fs::create_dir_all(dir.join("panels")).unwrap();
-        let config = "[project]\nname = \"t\"\n\n[[tool.heki.write-owners]]\nname = \"w\"\ntargets = [\"Left.journal\"]\nallowed-writers = [\"panels.owners:Left.stamp\"]\nunused-allowances = \"warning\"\n";
+        let config = "[project]\nname = \"t\"\n\n[[tool.heki.write-owners]]\nname = \"w\"\ntargets = [\"Left.journal\"]\nallowed-writers = [\"panels.owners.Left.stamp\"]\nunused-allowances = \"warning\"\n";
         std::fs::write(dir.join("pyproject.toml"), config).unwrap();
         std::fs::write(dir.join("panels/__init__.py"), "").unwrap();
         for (file, text) in panels::files(&[]) {

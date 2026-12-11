@@ -2549,7 +2549,20 @@ fn dotted_form(entry: &str, code: bool) -> Option<(OldFormKind, Vec<String>)> {
     let nested = entry.strip_suffix(NESTED_ALTERNATIVE);
     let stem = nested.unwrap_or(entry);
     let everything = if nested.is_some() { ".*" } else { "" };
-    let (kind, dotted) = match stem.split_once(':') {
+    // A module part ending in `{,.*}` is the module and the modules below it: `pkg.*` now.
+    let split = stem.split_once(':').map(|(module, qualname)| {
+        let module = (module.strip_suffix(NESTED_ALTERNATIVE))
+            .map_or_else(|| module.to_owned(), |m| format!("{m}.*"));
+        (module, qualname)
+    });
+    let (kind, dotted) = match split.as_ref().map(|(m, q)| (m.as_str(), *q)) {
+        // Without a module or a name, or with a second colon, the entry is no name: its rule's
+        // own error names it.
+        Some((module, qualname))
+            if module.is_empty() || qualname.is_empty() || qualname.contains(':') =>
+        {
+            return None;
+        }
         Some((module, "*")) if code || module.ends_with(".*") => (ModuleCode, module.to_owned()),
         Some((module, "*")) => return Some((ModuleDefinitions, vec![format!("{module}.*")])),
         // `pkg.*` names `pkg` too, so the definitions of `pkg` itself need their own entry.

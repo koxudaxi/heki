@@ -92,7 +92,7 @@ attribution = "lexical"
 fn class_body_calls_are_judged_as_the_class() {
     let p = final_facts(
         "class_bodies_module",
-        r#"["pkg.facts:seal", "pkg.facts:seal.*"]"#,
+        r#"["pkg.facts.seal", "pkg.facts.seal.*"]"#,
         BODY,
     );
     assert_eq!(
@@ -114,7 +114,7 @@ fn class_body_calls_are_judged_as_the_class() {
 fn class_body_calls_follow_the_code_running_the_class_statement() {
     let allowed_module = final_facts(
         "class_bodies_allowed_module",
-        r#"["pkg.body:<module>", "pkg.body:Pass", "pkg.body:Pass.Inner", "pkg.facts:seal"]"#,
+        r#"["pkg.body.<module>", "pkg.body.Pass", "pkg.body.Pass.Inner", "pkg.facts.seal"]"#,
         &BODY.replace(
             "    held = FinalFacts(())\n",
             "    held = FinalFacts(())\n\n    class Inner:\n        kept = FinalFacts(())\n",
@@ -124,7 +124,7 @@ fn class_body_calls_follow_the_code_running_the_class_statement() {
 
     let in_function = final_facts(
         "class_bodies_in_function",
-        r#"["pkg.body:build", "pkg.facts:seal"]"#,
+        r#"["pkg.body.build", "pkg.facts.seal"]"#,
         r#"from pkg.facts import FinalFacts
 
 
@@ -164,14 +164,14 @@ class Outer:
 "#;
     let allowed_class = final_facts(
         "class_bodies_global_in_class",
-        r#"["pkg.body:Inner", "pkg.facts:seal"]"#,
+        r#"["pkg.body.Inner", "pkg.facts.seal"]"#,
         source,
     );
     assert_eq!(found(&allowed_class), vec![]);
 
     let allowed_maker = final_facts(
         "class_bodies_global_in_class_maker",
-        r#"["pkg.body:Outer", "pkg.facts:seal"]"#,
+        r#"["pkg.body.Outer", "pkg.facts.seal"]"#,
         source,
     );
     assert_eq!(
@@ -202,14 +202,14 @@ make()
 "#;
     let allowed_function = final_facts(
         "class_bodies_global_in_made_class",
-        r#"["pkg.body:make", "pkg.facts:seal"]"#,
+        r#"["pkg.body.make", "pkg.facts.seal"]"#,
         source,
     );
     assert_eq!(found(&allowed_function), vec![]);
 
     let allowed_class = final_facts(
         "class_bodies_global_in_made_class_inner",
-        r#"["pkg.body:Inner", "pkg.body:Outer", "pkg.facts:seal"]"#,
+        r#"["pkg.body.Inner", "pkg.body.Outer", "pkg.facts.seal"]"#,
         source,
     );
     assert_eq!(

@@ -141,11 +141,11 @@ fn lambda_scope_configuration_errors() {
     let p = project(
         "lambda_scopes_errors",
         GATES,
-        &config("[\"pkg.gates:*\"]", ""),
+        &config("[\"pkg.gates\"]", ""),
     );
     for (scopes, extra, error) in [
         (
-            "[\"pkg.gates:*\"]",
+            "[\"pkg.gates\"]",
             "lambda-parameters = [\"Parser\"]\n",
             "effect-boundaries `gate` sets `lambda-parameters` but has no lambda scope",
         ),
