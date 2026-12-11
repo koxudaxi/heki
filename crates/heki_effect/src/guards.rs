@@ -1051,9 +1051,9 @@ impl CallDrop {
 }
 
 /// The loops around `site` whose body drops one of the slots in `kept`, `None` when the caller
-/// drops none of them. A callee that keeps nothing heki can name loses it to any drop. A drop
-/// the caller makes through its other calls (`drops`) is one anywhere in it: no loop around
-/// `site` runs the callee once.
+/// drops none of them. A callee that keeps nothing heki can name loses it to any drop of the
+/// caller's own. A drop the caller makes through its other calls (`drops`) of a slot the callee
+/// keeps is one anywhere in it: no loop around `site` runs the callee once.
 fn dropped_loops(
     site: &CallSite,
     bc: &BoundCallee,
@@ -1076,10 +1076,7 @@ fn dropped_loops(
     };
     let by_calls = (drops.iter())
         .filter(|d| d.only_via != Some(site.span))
-        .any(|d| {
-            kept.is_empty()
-                || (kept.iter()).any(|k| may_drop(k, &d.slot, d.resets, |p| other(p, d)))
-        });
+        .any(|d| (kept.iter()).any(|k| may_drop(k, &d.slot, d.resets, |p| other(p, d))));
     (site.kept_drops.iter().enumerate())
         .filter(|(i, d)| kept.is_empty() || kept.iter().any(|k| drops_kept(k, *i, d)))
         .fold(by_calls.then_some(0), |m, (_, d)| {
@@ -2636,31 +2633,39 @@ struct SlotDrop {
 /// (any one when heki cannot tell); a container emptied or deleted from (`clear`, `pop`,
 /// `popitem`, `remove`, `discard`, `del c[k]`), or given `None` under a key (`c[k] = None`),
 /// which a lookup by `c.get(k) is None` misses; an attribute or a global stored or deleted,
-/// which rebinds a container held there. A global the function stores or empties is one of its
-/// module, the attribute of an object a module global holds may be any module's global.
+/// which rebinds a container held there. A global the function stores is one of its module.
+/// The attribute of an object a module global holds is a global of the module an import binds
+/// there, or of any module.
 fn drops_of(cx: &GuardInputs<'_, '_>, kind: &InstKind) -> Vec<(DroppedSlot, bool, Option<VarId>)> {
+    // What an import binds to a name of the function's module, by its fully qualified name.
+    let imported = |name: &str| (cx.project.module(cx.module)).and_then(|m| m.imports.get(name));
+    let global = |module: &str, name: &str| DroppedSlot::Global {
+        name: name.to_owned(),
+        module: Some(module.to_owned()),
+    };
     let attr = |obj: VarId, a: &str, resets: bool| {
-        let module_held = matches!(
-            cx.def(cx.shape.copy_root(obj)),
-            Some(InstKind::LoadGlobal { .. })
-        );
         let mut out = vec![(DroppedSlot::Attr(a.to_owned()), resets, Some(obj))];
-        if module_held {
-            let slot = DroppedSlot::Global {
-                name: a.to_owned(),
-                module: None,
+        if let Some(InstKind::LoadGlobal { name, .. }) = cx.def(cx.shape.copy_root(obj)) {
+            let slot = match imported(name) {
+                Some(m) => global(m, a),
+                None => DroppedSlot::Global {
+                    name: a.to_owned(),
+                    module: None,
+                },
             };
             out.push((slot, resets, None));
         }
         out
     };
-    let global = |name: &str| DroppedSlot::Global {
-        name: name.to_owned(),
-        module: Some(cx.module.to_owned()),
+    // A global the function reads is the object an import binds there, of the module before
+    // the last dot of its name.
+    let read = |name: &str| match imported(name).and_then(|f| f.rsplit_once('.')) {
+        Some((m, n)) => global(m, n),
+        None => global(cx.module, name),
     };
     let emptied = |c: VarId| match container_of(cx, c) {
         Some(Container::Attr(obj, a)) => attr(obj, &a, false),
-        Some(Container::Global(name)) => vec![(global(&name), false, None)],
+        Some(Container::Global(name)) => vec![(read(&name), false, None)],
         None => vec![(DroppedSlot::Container, false, Some(c))],
     };
     match kind {
@@ -2688,7 +2693,7 @@ fn drops_of(cx: &GuardInputs<'_, '_>, kind: &InstKind) -> Vec<(DroppedSlot, bool
             value,
         } => attr(*obj, a, is_none(cx, value)),
         InstKind::StoreGlobal { name, value } => {
-            vec![(global(name), is_none(cx, value), None)]
+            vec![(global(cx.module, name), is_none(cx, value), None)]
         }
         _ => Vec::new(),
     }

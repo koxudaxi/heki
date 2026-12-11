@@ -2131,9 +2131,10 @@ fn lazy_initialization_reset_through_helpers() {
 }
 
 /// A global a callee keeps is its module's, also through a wrapper of another module: a reset
-/// of the wrapper's own global with the same name, a local of that name, or emptying the
-/// wrapper's own container keeps the callee's guard. The callee module's own reset or
-/// container emptied through a helper, and its global set through the module, drop it.
+/// of the wrapper's own global with the same name or of a third module's, a local of that name,
+/// or emptying the wrapper's own container keeps the callee's guard. The callee module's own
+/// reset or container emptied through a helper, its global set through the module, and its
+/// container emptied by the name an import binds drop it.
 const KEPT_MODULE: &str = r#"import requests
 
 _session = None
@@ -2162,10 +2163,18 @@ def empty():
     _cache.clear()
 "#;
 
-const WRAPPER_MODULE: &str = r#"from pkg import kept
+const WRAPPER_MODULE: &str = r#"from pkg import kept, other
+from pkg.kept import _cache as kept_cache
 
 _session = None
 _cache = {}
+
+
+class _Holder:
+    pass
+
+
+HOLDER = _Holder()
 
 
 def wrapped():
@@ -2183,6 +2192,15 @@ def reset():
 
 def empty():
     _cache.clear()
+
+
+def reset_other():
+    other._session = None
+    HOLDER._other = None
+
+
+def empty_alias():
+    kept_cache.clear()
 
 
 def outer(force=False):
@@ -2228,6 +2246,18 @@ def outer_attr(force=False):
     return wrapped()
 
 
+def outer_other(force=False):
+    if force:
+        reset_other()
+    return wrapped()
+
+
+def outer_alias(force=False):
+    if force:
+        empty_alias()
+    return wrapped_keyed()
+
+
 def run(items):
     for _ in items:
         outer(True)
@@ -2237,6 +2267,8 @@ def run(items):
         outer_kept(True)  # EFF102
         outer_kept_empty(True)  # EFF102
         outer_attr(True)  # EFF102
+        outer_other(True)
+        outer_alias(True)  # EFF102
 "#;
 
 #[test]
@@ -2246,6 +2278,7 @@ fn lazy_initialization_reset_of_another_module() {
         &[
             ("pkg/__init__.py", ""),
             ("pkg/kept.py", KEPT_MODULE),
+            ("pkg/other.py", "_session = None\n"),
             ("pkg/wrapper.py", WRAPPER_MODULE),
         ],
         &[],
