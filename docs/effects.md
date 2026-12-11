@@ -319,7 +319,7 @@ heki reports: `watch` yields while the `asyncio.timeout` scope, entered at line 
 
 ## 📜 Contracts for execution effects
 
-`effect-boundaries` marks code that must stay free of an effect: a render function that makes no blocking call, a decision pass that writes no model state, a generator that does not read the environment. Any function in scope that reaches the effect, directly or through calls, is reported as [`EFF201`](rules/effect-boundary-violation.md) (heuristic, contract).
+`effect-boundaries` marks code that must stay free of an effect: a render function that makes no blocking call, a decision pass that writes no model state, a generator that does not read the environment. Any function in scope that reaches the effect, directly or through calls, is reported as [`EFF201`](rules/effect-boundary-violation.md) (heuristic, contract). Its reports fail the run unless the table sets `fail = false`.
 
 ```toml
 # heki.toml
