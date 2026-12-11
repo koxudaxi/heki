@@ -267,3 +267,51 @@ fn the_lambda_and_call_argument_scope_strings_are_removed_forms() {
     assert_eq!(lambdas.len(), 1, "{stdout}");
     assert_eq!(lambdas[0]["instead"], serde_json::json!([]));
 }
+
+/// A table selects what a call passes to the parameter as the signature binds it. `callback` is
+/// positional-only: the first position binds it, a second lands in `*args`, and the keyword
+/// `callback` lands in `**kwargs`.
+#[test]
+fn a_positional_only_parameter_is_passed_by_position_only() {
+    let p = Project::new("passed_to_positional_only");
+    p.write(
+        "pyproject.toml",
+        "[project]\nname = \"m\"\n\n[tool.heki.lint]\nselect = [\"EFF201\"]\n\n[[tool.heki.effect-boundaries]]\nname = \"callbacks-read-no-environment\"\nscopes = [{ passed-to = \"m.register\", parameter = \"callback\" }]\nforbid = [\"reads-environment\"]\n",
+    )
+    .write(
+        "m.py",
+        "import os\n\n\ndef register(callback=None, /, *args, **kwargs):\n    return callback, args, kwargs\n\n\ndef by_position():\n    register(lambda: os.getenv(\"A\"))\n\n\ndef into_args():\n    register(None, lambda: os.getenv(\"B\"))\n\n\ndef into_kwargs():\n    register(callback=lambda: os.getenv(\"C\"))\n",
+    );
+    let (found, warnings) = reports(&p);
+    assert_eq!(found, ["m.py:9 by_position.<locals>.<lambda>"]);
+    assert!(warnings.is_empty(), "{warnings:?}");
+}
+
+/// A passed-to table written as an array of tables (`[[effect-boundaries.scopes]]`) is the
+/// scope its inline table is: it takes the `lambda-parameters` of the defaults, in
+/// pyproject.toml and in heki.toml. `register` has no annotation, so only the default types
+/// the lambda's `state`.
+#[test]
+fn a_passed_to_table_in_an_array_of_tables_takes_the_lambda_parameters_default() {
+    let module = "class State:\n    def __init__(self):\n        self.flag = False\n\n\ndef register(callback):\n    return callback\n\n\nregister(lambda state: state.flag)\n";
+    for (file, head, prefix) in [
+        (
+            "pyproject.toml",
+            "[project]\nname = \"m\"\n\n",
+            "tool.heki.",
+        ),
+        ("heki.toml", "", ""),
+    ] {
+        let p = Project::new(&format!("passed_to_array_of_tables_{}", &file[..4]));
+        p.write(
+            file,
+            &format!(
+                "{head}[{prefix}lint]\nselect = [\"EFF201\"]\n\n[{prefix}effect-boundaries-defaults]\nlambda-parameters = [\"m.State\"]\n\n[[{prefix}effect-boundaries]]\nname = \"callbacks-read-no-flag\"\nforbid-reads = [\"m.State.flag\"]\n\n[[{prefix}effect-boundaries.scopes]]\npassed-to = \"m.register\"\nparameter = \"callback\"\n"
+            ),
+        )
+        .write("m.py", module);
+        let (found, warnings) = reports(&p);
+        assert_eq!(found, ["m.py:10 <module>.<locals>.<lambda>"], "{file}");
+        assert!(warnings.is_empty(), "{file}: {warnings:?}");
+    }
+}

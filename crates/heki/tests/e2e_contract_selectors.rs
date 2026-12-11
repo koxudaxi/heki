@@ -775,12 +775,12 @@ fn function_tables_select_by_every_key_and_exclude_within_their_table() {
         ),
         // `exclude` removes from its own table only.
         (
-            r#"[{ modules = ["pkg.*"], exclude = ["pkg.users:poke", { names = ["Sub.*"] }] }]"#,
+            r#"[{ modules = ["pkg.*"], exclude = ["pkg.users.poke", { names = ["Sub.*"] }] }]"#,
             vec!["pkg/store.py:11", "pkg/users.py:5"],
         ),
         // The list adds its entries up.
         (
-            r#"[{ modules = ["pkg.users"], exclude = ["pkg.users:poke"] }, "pkg.store.Store.bump"]"#,
+            r#"[{ modules = ["pkg.users"], exclude = ["pkg.users.poke"] }, "pkg.store.Store.bump"]"#,
             vec!["pkg/store.py:11", "pkg/users.py:5"],
         ),
     ];
@@ -895,7 +895,7 @@ fn a_function_table_the_reader_cannot_read_is_an_error_at_its_line() {
             "an empty function table selects nothing; give it one of `source`, `where`, `classes`, `modules`, `names`, `subclasses-of`, `methods`",
         ),
         (
-            r#"[{ exclude = ["pkg.users:poke"] }]"#,
+            r#"[{ exclude = ["pkg.users.poke"] }]"#,
             "`exclude` alone selects nothing",
         ),
         (

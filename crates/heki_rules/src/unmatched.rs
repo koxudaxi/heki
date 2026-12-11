@@ -294,6 +294,19 @@ enum TableOf<'c> {
     PassedTo(&'c PassedTo),
 }
 
+impl<'c> TableOf<'c> {
+    /// The `exclude` entries of the table, entries of the same list: each as written, with the
+    /// selector table it is.
+    fn excluded(self) -> Vec<(&'c str, Option<TableOf<'c>>)> {
+        match self {
+            Self::Class(table, subclasses) => Listed::Classes(&table.exclude, subclasses).iter(),
+            Self::Function(table) => Listed::Functions(&table.exclude).iter(),
+            Self::Attribute(_, table) => Listed::Attributes(&table.exclude).iter(),
+            Self::Pair(_) | Self::PassedTo(_) => Vec::new(),
+        }
+    }
+}
+
 /// Whether an `allowed-protocols` pattern takes in subprotocols (`protocol-subclasses`).
 fn protocols(subclasses: Option<bool>) -> Subclasses {
     Subclasses::of(subclasses, heki_env::flags::PROTOCOL_SUBCLASSES)
@@ -2478,7 +2491,16 @@ pub fn old_forms(config: &HekiConfig) -> Vec<OldForm> {
     };
     for key in judged_keys(config, None) {
         let (kind, name) = (key.kind(), key.key());
-        for (position, (entry, table)) in key.entries.iter().into_iter().enumerate() {
+        let code = matches!(
+            key.shape,
+            Shape::Definition(
+                Definition::Function
+                    | Definition::Scope
+                    | Definition::Exempt
+                    | Definition::Marked(_)
+            )
+        ) && lists_code(key.context);
+        let pattern_form = |entry: &str| {
             // An `entry-packages` entry names packages: one with a colon is its rule's error. A
             // name of the namespaces of the modules a glob names (`pkg.*:REGISTRY`) has no dotted
             // spelling yet.
@@ -2486,46 +2508,50 @@ pub fn old_forms(config: &HekiConfig) -> Vec<OldForm> {
                 || matches!(key.shape, Shape::Attribute)
                     && (entry.split_once(':'))
                         .is_some_and(|(m, name)| has_glob_syntax(m) && !name.contains('.'));
-            let code = matches!(
-                key.shape,
-                Shape::Definition(
-                    Definition::Function
-                        | Definition::Scope
-                        | Definition::Exempt
-                        | Definition::Marked(_)
-                )
-            ) && lists_code(key.context);
-            let form = match table {
-                Some(TableOf::Pair(pair)) => pair_form((&pair.importer, &pair.imported), true),
-                Some(TableOf::PassedTo(to)) => {
-                    dotted_form(&to.passed_to, false).map(|(kind, instead)| {
-                        let table = |d: &String| passed_to_table(d, &to.parameter);
-                        (kind, instead.iter().map(table).collect())
-                    })
-                }
-                None if key.context == SCOPES => {
+            match key.shape {
+                _ if key.context == SCOPES => {
                     lambda_form(entry).or_else(|| dotted_form(entry, code))
                 }
-                Some(_) => None,
-                None if matches!(key.shape, Shape::ModulePair) => entry
+                Shape::ModulePair => entry
                     .split_once("->")
                     .and_then(|sides| pair_form(sides, false)),
                 // `module:[!<]*` is written as a function table, which only some keys take.
-                None => dotted_form(entry, code)
+                _ => dotted_form(entry, code)
                     .filter(|_| !names_in_module || !entry.contains(':'))
                     .filter(|(form, _)| {
                         *form != OldFormKind::AllButBody
                             || heki_env::takes_function_tables(kind, name)
                     }),
-            };
-            let Some(form) = form else {
-                continue;
-            };
-            let sources = &config.sources;
-            let place = (sources.place(kind, key.index, name, position))
-                .or_else(|| Some(&sources.entry_at(kind, key.index, name, position)?.1.place))
-                .cloned();
-            push(key.context, entry, form, place);
+            }
+        };
+        for (position, top) in key.entries.iter().into_iter().enumerate() {
+            // The `exclude` entries of a table are entries of the same list, at the table's
+            // place.
+            let mut written = vec![top];
+            let mut next = 0;
+            while let Some(&(entry, table)) = written.get(next) {
+                next += 1;
+                written.extend(table.map(TableOf::excluded).unwrap_or_default());
+                let form = match table {
+                    Some(TableOf::Pair(pair)) => pair_form((&pair.importer, &pair.imported), true),
+                    Some(TableOf::PassedTo(to)) => {
+                        dotted_form(&to.passed_to, false).map(|(kind, instead)| {
+                            let table = |d: &String| passed_to_table(d, &to.parameter);
+                            (kind, instead.iter().map(table).collect())
+                        })
+                    }
+                    Some(_) => None,
+                    None => pattern_form(entry),
+                };
+                let Some(form) = form else {
+                    continue;
+                };
+                let sources = &config.sources;
+                let place = (sources.place(kind, key.index, name, position))
+                    .or_else(|| Some(&sources.entry_at(kind, key.index, name, position)?.1.place))
+                    .cloned();
+                push(key.context, entry, form, place);
+            }
         }
     }
     let tables = config.lint.inline_suppression_table();
