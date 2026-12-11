@@ -36,7 +36,7 @@ forbid = ["reads-environment", "import-probes"]
 | Key | Default | Meaning |
 | --- | ------- | ------- |
 | `name` | `""` | The boundary's name in reports. |
-| `scopes` | `[]` | Modules, classes, or functions whose functions must stay inside the boundary. Nested functions are included, and so is the body of a module a pattern names (`pkg.gen`, `pkg.*`, below). A [function table](index.md#function-tables) selects code by its keys and leaves out what its `exclude` names (`{ modules = ["shop.*"], exclude = ["shop.settings"] }`, [Leaving part of a scope out](#leaving-part-of-a-scope-out)). A passed-to table names the functions and lambdas the calls of a callable pass to one of its parameters (`{ passed-to = "pkg.passes.PassSpec", parameter = "when" }`, [Functions and lambdas a call passes](#functions-and-lambdas-a-call-passes)). |
+| `scopes` | `[]` | Modules, classes, or functions whose functions must stay inside the boundary. Nested functions are included, and so is the body of a module a pattern names (`pkg.gen`, `pkg.*`, below). A [function table](advanced.md#function-tables) selects code by its keys and leaves out what its `exclude` names (`{ modules = ["shop.*"], exclude = ["shop.settings"] }`, [Leaving part of a scope out](#leaving-part-of-a-scope-out)). A passed-to table names the functions and lambdas the calls of a callable pass to one of its parameters (`{ passed-to = "pkg.passes.PassSpec", parameter = "when" }`, [Functions and lambdas a call passes](#functions-and-lambdas-a-call-passes)). |
 | `forbid` | `[]` | What the scope functions must not reach (tokens below). |
 | `lambda-parameters` | `[]` | The classes of the parameters of the lambdas the passed-to tables of `scopes` select, by position: a class or protocol as their module names it or by its full dotted name, or a pattern of the classes of a module (`pkg.state.*`). `_` or `""` leaves a position as it is. The types belong to the lambdas, not to the boundary: every contract kind reads them ([below](#types-of-the-lambdas-parameters)). A defaults table gives it only to the boundaries with a passed-to table in `scopes`. |
 | `forbid-writes` | `[]` | `Class.attr` entries (and `Class[*]` items) whose writes the scope functions must not reach: a reached write of one that `allow-writes` does not name is reported, once per written `Class.attr`. `Class.attr["key"]` names one entry, `Class[*]` / `Class["key"]` the items of a container class, and `pkg.api.HANDLERS` a name of a module's namespace, as in `write-owners`. An attribute pattern (`Class.*`) does not name the items. |
@@ -292,7 +292,7 @@ For the order of a set of strings, which changes from run to run through hash ra
 
 ### Leaving part of a scope out
 
-A [function table](index.md#function-tables) in `scopes` takes code out of the boundary with
+A [function table](advanced.md#function-tables) in `scopes` takes code out of the boundary with
 `exclude`:
 
 ```toml

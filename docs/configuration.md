@@ -186,7 +186,7 @@ the same file is `services.api.app` and the import is not resolved. Put a `pypro
 | `src` | the detected source roots | Source roots, relative to the project root: the module names of the files below each are relative to it (`src = ["lib"]` names `lib/pkg/net.py` `pkg.net`). An entry that names no path under the project root gets a warning that points at it; the run goes on. See [Module names follow the source roots](#module-names-follow-the-source-roots). |
 | `include` | `[]` | Further TOML files of contract tables, their defaults tables, and groups, relative to this file. See [Several configuration files](contracts/governance.md#several-configuration-files). |
 | `groups` | none | Named lists of entries that a list uses as `@name`, each with an optional reason. See [Named groups](contracts/governance.md#named-groups). |
-| `sources` | none | Tables of the code whose rows the entries of contracts read (attribute tables of `targets`, function tables of the lists of functions), each a `[sources.NAME]` table with `table`, `rows`, and `fields`. Read from the main configuration file only, by the contracts of every file. See [Members named by the rows of a table](contracts/index.md#members-named-by-the-rows-of-a-table). |
+| `sources` | none | Tables of the code whose rows the entries of contracts read (attribute tables of `targets`, function tables of the lists of functions), each a `[sources.NAME]` table with `table`, `rows`, and `fields`. Read from the main configuration file only, by the contracts of every file. See [Members named by the rows of a table](contracts/advanced.md#members-named-by-the-rows-of-a-table). |
 | `baseline` | none | Ratchet baseline file, relative to the project root, used when `--baseline` is not given: by `heki check`, `--watch`, and the language server. See [Ratchet baselines](adoption.md#ratchet-baselines). |
 | `cache-dir` | `.heki_cache` | The folder of the cache of `heki check` and `heki recommend`, relative to the project root. `--cache-dir` and `HEKI_CACHE_DIR` override it. See [The cache](#the-cache). |
 
@@ -379,13 +379,13 @@ place.
 
 | Section | Page |
 | ------- | ---- |
-| <a id="defaults-for-the-tables-of-a-kind"></a>[Defaults for the tables of a kind](contracts/index.md#defaults-for-the-tables-of-a-kind) | [Contracts](contracts/index.md) |
+| <a id="defaults-for-the-tables-of-a-kind"></a>[Defaults for the tables of a kind](contracts/advanced.md#defaults-for-the-tables-of-a-kind) | [Advanced keys](contracts/advanced.md) |
 | <a id="named-groups"></a>[Named groups](contracts/governance.md#named-groups) | [Governance and baselines](contracts/governance.md) |
 | <a id="reasons-for-allowances"></a>[Reasons for allowances](contracts/governance.md#reasons-for-allowances) | [Governance and baselines](contracts/governance.md) |
 | <a id="unused-allowances"></a>[Unused allowances](contracts/governance.md#unused-allowances) | [Governance and baselines](contracts/governance.md) |
 | <a id="exempting-decorators"></a>[Exempting decorators](contracts/governance.md#exempting-decorators) | [Governance and baselines](contracts/governance.md) |
 | <a id="several-configuration-files"></a>[Several configuration files](contracts/governance.md#several-configuration-files) | [Governance and baselines](contracts/governance.md) |
-| <a id="where-a-contract-is-defined"></a>[Where a contract is defined](contracts/index.md#where-a-contract-is-defined) | [Contracts](contracts/index.md) |
+| <a id="where-a-contract-is-defined"></a>[Where a contract is defined](contracts/advanced.md#where-a-contract-is-defined) | [Advanced keys](contracts/advanced.md) |
 | <a id="write-owners"></a>[`write-owners`](contracts/ownership.md#write-owners) | [Ownership contracts](contracts/ownership.md) |
 | <a id="items-of-a-container-class"></a>[Items of a container class](contracts/ownership.md#items-of-a-container-class) | [Ownership contracts](contracts/ownership.md) |
 | <a id="read-owners"></a>[`read-owners`](contracts/ownership.md#read-owners) | [Ownership contracts](contracts/ownership.md) |

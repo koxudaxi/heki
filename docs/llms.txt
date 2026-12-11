@@ -37,14 +37,13 @@ Contract tables go in `heki.toml`, or under `[tool.heki]` in `pyproject.toml`.
 
 | Contract table | What it declares |
 | --- | --- |
-| `write-owners` | who may write an attribute (`MUT201` and `MUT205` with `unresolved = "report"`) |
-| `read-owners` | who may read an attribute (`MUT203` and `MUT206` with `unresolved = "report"`) |
-| `call-owners` | who may call a function or construct a class (`MUT204` and `MUT207` with `unresolved = "report"`) |
-| `effect-boundaries` | what a scope must not reach: I/O, writes, reads, or calls (`EFF201`) |
+| `write-owners` | who may write an attribute (`MUT201`) |
+| `read-owners` | who may read an attribute (`MUT203`) |
+| `call-owners` | who may call a function or construct a class (`MUT204`) |
+| `effect-boundaries` | the I/O, writes, reads, and calls a scope must not reach (`EFF201`) |
+| `import-boundaries` | which modules a module may import (experimental) (`IMP201`) |
 | `readonly-returns` | results every caller shares (`MUT202`) |
 | `invalidation` | writes that must be announced (`MUT208`) |
-| `import-boundaries` | which modules a module may import (experimental) (`IMP201` and `IMP202` with `unresolved = "report"`) |
-| `path-boundaries` | which files below a directory a scope must not read, copy, or list (experimental) (`EFF202`) |
 
 ## Docs
 
@@ -63,11 +62,13 @@ Contract tables go in `heki.toml`, or under `[tool.heki]` in `pyproject.toml`.
 - [State Ownership and Mutation](https://heki.koxudaxi.dev/ownership/): heki finds in-place changes of read-only parameters, cached results, and frozen fields, and enforces your own rules about who may change, read, or call what
 - [Async and Execution Effects](https://heki.koxudaxi.dev/effects/): heki finds blocking calls in async code, database queries and clients in loops, and lock and task hazards, keeps scopes free of an effect with effect-boundaries and away from the files below a directory with path-boundaries (experimental), and reports functions that gained an effect with heki snapshot
 - [Imports and Module Boundaries](https://heki.koxudaxi.dev/imports/): heki finds import cycles, import-order crashes, and test or development code loaded by a package, enforces import-boundaries contracts, and shows what a module loads with heki inspect --imports (all experimental)
-- [Contracts Overview](https://heki.koxudaxi.dev/contracts/): This page lists the contract kinds, the keys they share, and the settings that change what they report
+- [Contracts Overview](https://heki.koxudaxi.dev/contracts/): A contract is a rule about the project's own code that no type can state, such as which functions may change an attribute or which modules a package may import
 - [Ownership & Calls](https://heki.koxudaxi.dev/contracts/ownership/): An owner contract protects its targets and lists who may write, read, or call them. readonly-returns protects the results every caller shares, and invalidation names the writes that must be announced
 - [Effects & Paths](https://heki.koxudaxi.dev/contracts/effects/): effect-boundaries lists the I/O, writes, reads, and calls the code its scopes name must not reach, and path-boundaries the files below a directory that code must not read, copy, or list
 - [Imports](https://heki.koxudaxi.dev/contracts/imports/): import-boundaries declares which modules a module may import
 - [Governance & Baselines](https://heki.koxudaxi.dev/contracts/governance/): Named groups, reasons for allowances, unused allowances, exempt decorators, included files, and baseline exclusions apply across contracts
+- [Advanced Keys](https://heki.koxudaxi.dev/contracts/advanced/): These keys change how a contract matches code and what it reports, beyond the keys of the Contracts overview
+- [Project Checks over Facts](https://heki.koxudaxi.dev/contracts/project-checks/): heki inspect --project writes the facts heki knows of every function of the project, and a project test can read them to check a rule that no contract kind states
 - [Proven Fixes (--fix)](https://heki.koxudaxi.dev/fixes/): heki check --fix rewrites an OPT finding only when heki proves that the rewrite keeps what the program does
 - [Configuration Advice](https://heki.koxudaxi.dev/recommend/): heki recommend analyzes a project as heki check does and prints advice on its configuration, with counts from the project and the keys to add to [tool.heki]
 
