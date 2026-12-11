@@ -6725,14 +6725,18 @@ fn reads_in<'s, 'k>(
     self_reads_through(index, sites, prop, |site, out| {
         let callees = site.project_callees().iter().map(|bc| &bc.callee);
         out.extend(binders.found_along(decls, mro, callees.clone()));
-        out.extend(callees.filter(|k| binders.of(k).any(|(c, _)| below.contains(c.as_ref()))));
+        out.extend(callees.filter(|k| {
+            binders
+                .classes_of(k)
+                .any(|(c, _)| below.contains(c.as_ref()))
+        }));
     })
 }
 
 /// The classes whose bodies give their instances each function as a method, by the function's
 /// fqn: among the classes asked, those binding a name to it (`read = Source.read`,
 /// [`ProjectDecls::installed_objects`]), each with that name. The class defining a method binds
-/// it too ([`Self::of`]).
+/// it too ([`Self::classes_of`]).
 struct Binders(FxHashMap<String, Vec<(String, String)>>);
 
 impl Binders {
@@ -6748,7 +6752,10 @@ impl Binders {
 
     /// The classes binding `method`, each with the name binding it: the class defining it, then
     /// those installing it.
-    fn of<'m>(&'m self, method: &'m FuncKey) -> impl Iterator<Item = (Cow<'m, str>, Cow<'m, str>)> {
+    fn classes_of<'m>(
+        &'m self,
+        method: &'m FuncKey,
+    ) -> impl Iterator<Item = (Cow<'m, str>, Cow<'m, str>)> {
         let defining = method_class(method)
             .map(|class| (Cow::Owned(class), mangling::member_name(&method.qualname)));
         let installing = self
@@ -6759,14 +6766,14 @@ impl Binders {
         defining.into_iter().chain(installing)
     }
 
-    /// The position along `mro` of the first class binding `method` ([`Self::of`]), with the name
-    /// binding it there.
+    /// The position along `mro` of the first class binding `method` ([`Self::classes_of`]), with
+    /// the name binding it there.
     fn first_along<'m>(
         &'m self,
         method: &'m FuncKey,
         mro: &[String],
     ) -> Option<(usize, Cow<'m, str>)> {
-        (self.of(method))
+        (self.classes_of(method))
             .filter_map(|(class, name)| Some((mro.iter().position(|m| *m == *class)?, name)))
             .min_by_key(|(at, _)| *at)
     }
