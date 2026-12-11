@@ -114,10 +114,16 @@ pub(crate) fn takes_tables(key: &str) -> bool {
         .any(|&(_, k)| k == key)
 }
 
+/// Whether the key `key` of a `contract` table (or its defaults table) takes import pair tables,
+/// and no strings.
+pub(crate) fn takes_pairs(contract: &str, key: &str) -> bool {
+    PAIR_LISTS.contains(&(contract, key))
+}
+
 /// Whether the key `key` of a `contract` table (or its defaults table) takes tables: selector
 /// tables (and passed-to tables in `scopes`), or import pair tables.
 pub(crate) fn takes_tables_in(contract: &str, key: &str) -> bool {
-    kind_of(contract, key).is_some() || PAIR_LISTS.contains(&(contract, key))
+    kind_of(contract, key).is_some() || takes_pairs(contract, key)
 }
 
 /// Whether the key `key` of a `contract` table takes function tables.
@@ -194,6 +200,18 @@ impl<'de> Deserialize<'de> for ClassEntry {
 /// An `ignored-imports` entry: an import pair table.
 pub type IgnoredImport = PairTable;
 
+/// The JSON schema of an `ignored-imports` list: import pair tables, and `@name` entries that
+/// stand for the pairs of a group.
+pub(crate) fn ignored_imports_schema(
+    generator: &mut schemars::SchemaGenerator,
+) -> schemars::Schema {
+    let pair = generator.subschema_for::<PairTable>();
+    schemars::json_schema!({
+        "type": "array",
+        "items": { "anyOf": [{ "type": "string", "pattern": "^@" }, pair] }
+    })
+}
+
 /// An import pair table: the imports of the modules `importer` matches of what `imported`
 /// matches.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, schemars::JsonSchema)]
@@ -232,7 +250,15 @@ impl<'de> Deserialize<'de> for PairTable {
                 f.write_str("a table with `importer` and `imported`")
             }
 
+            // An `@name` entry stands for the pairs of a group: the configuration as written
+            // holds it, and the folded one its group's pairs.
             fn visit_str<E: serde::de::Error>(self, pair: &str) -> Result<Self::Value, E> {
+                if pair.starts_with('@') {
+                    return Ok(PairTable {
+                        text: pair.to_owned(),
+                        ..PairTable::default()
+                    });
+                }
                 Err(E::custom(removed_arrow(pair)))
             }
 
@@ -248,10 +274,14 @@ impl<'de> Deserialize<'de> for PairTable {
     }
 }
 
-/// Why the arrow shorthand `pair` (`"importer -> imported"`) is not an import pair, with the
-/// table that says it.
-fn removed_arrow(pair: &str) -> String {
-    let (importer, imported) = pair.split_once("->").unwrap_or((pair, ""));
+/// Why the string `pair` is not an import pair: the arrow shorthand (`"importer -> imported"`)
+/// is removed, with the table that says it.
+pub(crate) fn removed_arrow(pair: &str) -> String {
+    let Some((importer, imported)) = pair.split_once("->") else {
+        return format!(
+            "`{pair}` is no import pair: write a table, `{{ importer = \"...\", imported = \"...\" }}`"
+        );
+    };
     let table = format!(
         "{{ importer = {}, imported = {} }}",
         quoted(importer.trim()),

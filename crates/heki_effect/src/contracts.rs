@@ -57,9 +57,8 @@ impl ContractClass {
     }
 }
 
-/// The bits a project function has as a method of the class family that a `Class.method`
-/// entry of a contract with `include-overrides` names, told by the bases of its class in the
-/// project declarations ([`Contracts::override_roles`]). Summarizing the function's file reads
+/// The bits a project function has as a method that a function table of a contract selects,
+/// told by the bases of its class in the project declarations ([`Contracts::override_roles`]). Summarizing the function's file reads
 /// them, so a change of the family takes part in Early Cutoff, and propagation reads them from
 /// the summary without the declarations.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -95,9 +94,8 @@ pub trait Contracts: Debug + Send + Sync {
     /// The contracts that name the function an exempt writer: its writes need no announcement.
     fn exempt_writer(&self, fqn: &str, qualname: &str) -> u64;
 
-    /// The bits of [`Self::invalidator_of`] that the project function `func` has as a method of
-    /// the class family a `Class.method` entry of a contract with `include-overrides` names, by
-    /// the bases of its class in `project`.
+    /// The bits of [`Self::invalidator_of`] that the project function `func` has as a method a
+    /// function table of a contract selects, by the bases of its class in `project`.
     fn overriding_invalidator(&self, func: &FuncKey, project: &ProjectDecls) -> u64;
 
     /// [`OverrideRoles`] of the project function `func`, by the bases of its class in `project`.

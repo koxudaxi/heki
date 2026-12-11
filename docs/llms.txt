@@ -67,7 +67,7 @@ Contract tables go in `heki.toml`, or under `[tool.heki]` in `pyproject.toml`.
 - [Ownership & Calls](https://heki.koxudaxi.dev/contracts/ownership/): An owner contract protects its targets and lists who may write, read, or call them. readonly-returns protects the results every caller shares, and invalidation names the writes that must be announced
 - [Effects & Paths](https://heki.koxudaxi.dev/contracts/effects/): effect-boundaries lists the I/O, writes, reads, and calls the code its scopes name must not reach, and path-boundaries the files below a directory that code must not read, copy, or list
 - [Imports](https://heki.koxudaxi.dev/contracts/imports/): import-boundaries declares which modules a module may import
-- [Governance & Baselines](https://heki.koxudaxi.dev/contracts/governance/): Named groups, reasons for allowances, unused allowances, exempt decorators, included files, and baseline exclusions apply across contracts
+- [Governance & Baselines](https://heki.koxudaxi.dev/contracts/governance/): Named groups, reasons for allowances, unused allowances, included files, and baseline exclusions apply across contracts
 - [Proven Fixes (--fix)](https://heki.koxudaxi.dev/fixes/): heki check --fix rewrites an OPT finding only when heki proves that the rewrite keeps what the program does
 - [Configuration Advice](https://heki.koxudaxi.dev/recommend/): heki recommend analyzes a project as heki check does and prints advice on its configuration, with counts from the project and the keys to add to [tool.heki]
 

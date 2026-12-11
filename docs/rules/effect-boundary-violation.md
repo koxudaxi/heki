@@ -138,9 +138,6 @@ count for a read.
 Each scope function is searched breadth first over the project call graph, so the reported
 chain is a shortest one. The search does not enter:
 
-- a function carrying a decorator the boundary's `exempt-decorators` lists, with a reason
-  (`@pytest.mark.allow_post("why")`): it is an allowed callee, and a scope function carrying
-  one, or nested in one that does, is not searched at all.
 - `allowed-callees` (project functions or ecosystem symbols, matched like `scopes`): their
   effects are allowed, also when a helper hands them a field it was given
   (`helper(model.fields)` writes nothing when `helper` only passes `fields` to an allowed
@@ -348,11 +345,8 @@ No automatic fix.
     of it, as for `[[tool.heki.call-owners]]`.
   - `allowed-callees`: functions, classes, modules, or ecosystem symbols whose effects are
     allowed.
-  - `include-overrides`: `true` or `false` (default): whether a `scopes` or `allowed-callees`
-    entry naming a method (`Class.method`, `module.Class.method`) also names the methods of that
-    name in the project subclasses of `Class`, with the scopes nested in them.
   - `message`: the help of every report of the boundary.
   - `fail`: `true` makes every report of the contract fail `heki check` (exit code 1), whatever its tier and severity (default `false`).
   - `unused-allowances`: `"ignore"` (default), `"warning"`, or `"error"`: whether `heki check`
-    over the whole project reports each entry of `allowed-callees`, `allow-writes`,
-    `allow-reads`, and `exempt-decorators` that allowed no effect the boundary forbids.
+    over the whole project reports each entry of `allowed-callees`, `allow-writes`, and
+    `allow-reads` that allowed no effect the boundary forbids.

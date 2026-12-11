@@ -466,8 +466,7 @@ fn manifest(pack: &Path) -> serde_json::Value {
 
 /// A run that analyzes keeps, besides its result, an entry for each file it indexed, one for
 /// the indexes its declarations derive, and the state of its analysis naming them, before the
-/// pack names them all. A run judging which
-/// exempting decorators hid nothing analyzes a second index, and keeps its result only.
+/// pack names them all.
 #[test]
 fn a_run_keeps_an_entry_per_file_and_the_state_naming_them() {
     let p = project();
@@ -484,16 +483,6 @@ fn a_run_keeps_an_entry_per_file_and_the_state_naming_them() {
         assert!(entry.is_file(), "{}", entry.display());
     }
     assert_eq!(check(&p.dir, &["--no-cache"], &[]), cold);
-    let decorated = project();
-    decorated.write(
-        "pyproject.toml",
-        "[project]\nname = \"t\"\n\n[tool.heki.lint]\nreport-unused-suppressions = true\n\n[[tool.heki.effect-boundaries]]\nname = \"quiet\"\nscopes = [\"pkg.mod\"]\nforbid = [\"sleep\"]\nexempt-decorators = [{ name = \"pkg.mod.quiet\" }]\n",
-    );
-    let cold = check(&decorated.dir, &[], &[]);
-    let pack = packs(&decorated.dir.join(".heki_cache")).remove(0);
-    assert_eq!(manifest(&pack)["state"], serde_json::Value::Null);
-    assert_eq!(named(&pack).len(), 1);
-    assert_eq!(check(&decorated.dir, &["--no-cache"], &[]), cold);
 }
 
 /// The entries of the version folders of `cache`.

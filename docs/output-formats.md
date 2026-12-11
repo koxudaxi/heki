@@ -58,9 +58,7 @@ target of `write-owners`, `read-owners`, or `call-owners`, a producer of `readon
 written without a glob). Each has a `path`, a 1-based `line` and byte `column`, and a
 `message` (``write-owners contract `fields` ``, ``` `targets` entry `pkg.m.Model.fields` ```,
 with ``from group `name` `` for an entry a group holds). The places are where the file writes the table and the entry: in the main configuration
-file, an included one, a defaults table, or a group. A table's
-[`source` and `entry-sources`](contracts/index.md#where-a-contract-is-defined) name other places,
-which are given instead. SARIF output adds the same places to `relatedLocations`, after the
+file, an included one, a defaults table, or a group. SARIF output adds the same places to `relatedLocations`, after the
 steps of the report's chain, and the [language server](lsp.md) to its related information. The
 places are no part of a baseline key.
 

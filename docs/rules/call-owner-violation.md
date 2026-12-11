@@ -371,7 +371,3 @@ No automatic fix.
     typed with one included (`MUT207` where heki cannot tie it to a class).
   - `protocol-subclasses`: `true` (default) or `false`: whether an `allowed-protocols` pattern
     names the subprotocols of the protocols it matches, or those protocols only.
-  - `include-overrides`: `true` or `false` (default): whether an entry naming a method
-    (`Class.method`, `module.Class.method`) in `allowed-callers`, `forbidden-callers`, and the `exempt-methods`
-    patterns also names the methods of that name in the
-    project subclasses of `Class` (a private name overrides nothing).

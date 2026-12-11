@@ -374,10 +374,10 @@
     },
     "ContractLocation": {
       "additionalProperties": false,
-      "description": "Where the configuration defines a contract a report is of, or the entry of it the report\nnames: where a configuration file writes it, or the place the contract's `source` or\n`entry-sources` names instead.",
+      "description": "Where the configuration defines a contract a report is of, or the entry of it the report\nnames: where a configuration file writes it.",
       "properties": {
         "column": {
-          "description": "The 1-based byte column (1 for a place `source` or `entry-sources` names).",
+          "description": "The 1-based byte column.",
           "format": "uint32",
           "minimum": 0,
           "type": "integer"
@@ -472,7 +472,6 @@
         "https://heki.koxudaxi.dev/configuration/#named-groups",
         "https://heki.koxudaxi.dev/configuration/#reasons-for-allowances",
         "https://heki.koxudaxi.dev/configuration/#several-configuration-files",
-        "https://heki.koxudaxi.dev/configuration/#where-a-contract-is-defined",
         "https://heki.koxudaxi.dev/configuration/#imports-toolhekiimports",
         "https://heki.koxudaxi.dev/configuration/#library-types-toolhekilibrary-types",
         "https://heki.koxudaxi.dev/configuration/#ecosystem-knowledge-toolhekiecosystem",

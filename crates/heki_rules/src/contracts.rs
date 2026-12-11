@@ -24,9 +24,7 @@ use heki_effect::{
     BLOCKING_EFFECTS, ContractClass, ContractSharing, Contracts, FuncKey, ITEMS_ATTR, OptInFacts,
     OverrideRoles, ProjectDecls, TypedWrites,
 };
-use heki_env::{
-    AttributeEntry, ClassEntry, FunctionEntry, HekiConfig, PassedTo, ScopeEntry,
-};
+use heki_env::{AttributeEntry, ClassEntry, FunctionEntry, HekiConfig, PassedTo, ScopeEntry};
 use heki_kb::{EffectiveEcosystemKb, EnvironmentAccess, EnvironmentWrite};
 use heki_semantic::mangling;
 use rustc_hash::{FxHashMap, FxHashSet};
@@ -583,7 +581,6 @@ fn distinct_last_names(
 }
 
 impl Contracts for ConfigContracts {
-
     fn ownership(&self) -> bool {
         self.ownership
     }

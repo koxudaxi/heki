@@ -642,7 +642,10 @@ impl FunctionKeys {
 }
 
 impl FunctionSelector {
-    pub(crate) fn new(table: &FunctionTable, context: &'static str) -> Result<Self, RuleConfigError> {
+    pub(crate) fn new(
+        table: &FunctionTable,
+        context: &'static str,
+    ) -> Result<Self, RuleConfigError> {
         let mut nodes = Vec::new();
         let exclude = function_excluded(table, context, &mut nodes)?;
         Ok(Self {

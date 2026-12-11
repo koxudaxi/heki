@@ -2187,7 +2187,6 @@ impl Indexed {
         })
     }
 
-
     /// [`Self::diagnose`] in `units` (some or all of the project's files): the rules read the
     /// other files through the index only. `open_premises`: the heuristic reports of exact
     /// claims record the premises they left open ([`CheckExtras::open_premises`]).

@@ -597,9 +597,7 @@ impl Entry {
         let (allowed, own_receiver) = self.attribute_owners()?;
         Some(Allowance {
             functions: (allowed.iter())
-                .filter_map(|p| {
-                    FunctionMatcher::place(p.pattern()?, "allowed").ok()
-                })
+                .filter_map(|p| FunctionMatcher::place(p.pattern()?, "allowed").ok())
                 .collect(),
             own_receiver,
         })

@@ -1,8 +1,7 @@
 //! Where a contract report points in the configuration (`contract_locations`): the contract
 //! table and the entry the report names, written in the main file, in an included file, or in a
-//! group, or the places `source` and `entry-sources` name instead; the same places as SARIF
-//! related locations; and a baseline that the places leave as it was (end to end, through the
-//! real binary).
+//! group. SARIF gives the same places as related locations, and the places leave a baseline as
+//! it was (end to end, through the real binary).
 
 mod common;
 
@@ -133,49 +132,6 @@ fn a_report_names_the_reason_of_the_group_its_entry_comes_from() {
             "`targets` entry `pkg.m.Model.fields` from group `fields`, reason \"The store owns them.\""
         )
     );
-    // A place `entry-sources` names keeps the reason of the entry.
-    let named =
-        format!("{groups}entry-sources = {{ \"pkg.m.Model.fields\" = \"gen/tables.py:20\" }}\n");
-    assert_eq!(
-        locations(&project("locations_reason_named", &named))[1],
-        at(
-            "gen/tables.py",
-            20,
-            1,
-            "`targets` entry `pkg.m.Model.fields`, reason \"The store owns them.\""
-        )
-    );
-}
-
-#[test]
-fn source_and_entry_sources_name_the_places_shown_instead() {
-    let named = format!("{OWNER}source = \"gen/tables.py:12\"\n");
-    assert_eq!(
-        locations(&project("locations_source", &named)),
-        [
-            at("gen/tables.py", 12, 1, "write-owners contract `fields`"),
-            at(
-                "pyproject.toml",
-                6,
-                12,
-                "`targets` entry `pkg.m.Model.fields`"
-            ),
-        ]
-    );
-    let entries =
-        format!("{OWNER}entry-sources = {{ \"pkg.m.Model.fields\" = \"gen/tables.py:20\" }}\n");
-    assert_eq!(
-        locations(&project("locations_entry_sources", &entries)),
-        [
-            at("pyproject.toml", 4, 1, "write-owners contract `fields`"),
-            at(
-                "gen/tables.py",
-                20,
-                1,
-                "`targets` entry `pkg.m.Model.fields`"
-            ),
-        ]
-    );
 }
 
 #[test]
@@ -209,15 +165,6 @@ fn the_places_leave_the_baseline_as_it_was() {
     let update = ["--baseline", "heki-baseline.toml", "--update-baseline"];
     let plain = project("locations_baseline_plain", OWNER);
     plain.check(&update);
-    let named = format!(
-        "{OWNER}source = \"gen/tables.py:12\"\nentry-sources = {{ \"pkg.m.Model.fields\" = \"gen/tables.py:20\" }}\n"
-    );
-    let with_sources = project("locations_baseline_named", &named);
-    with_sources.check(&update);
-    assert_eq!(
-        with_sources.read("heki-baseline.toml"),
-        plain.read("heki-baseline.toml")
-    );
     let reasoned = OWNER.replace(
         "targets = [\"pkg.m.Model.fields\"]",
         "targets = [\"@fields\"]",
@@ -231,45 +178,8 @@ fn the_places_leave_the_baseline_as_it_was() {
         with_reason.read("heki-baseline.toml"),
         plain.read("heki-baseline.toml")
     );
-    let (code, stdout, stderr) = with_sources.check(&["--baseline", "heki-baseline.toml"]);
+    let (code, stdout, stderr) = with_reason.check(&["--baseline", "heki-baseline.toml"]);
     assert_eq!(code, 0, "{stdout}{stderr}");
-}
-
-#[test]
-fn a_place_that_is_no_path_and_line_is_an_error() {
-    for (key, value, message) in [
-        (
-            "source",
-            "\"gen/tables.py\"",
-            "pyproject.toml:8:10: `source` value `gen/tables.py` is not `path:line`",
-        ),
-        (
-            "source",
-            "\"/gen/tables.py:3\"",
-            "pyproject.toml:8:10: `source` value `/gen/tables.py:3` is not `path:line`",
-        ),
-        (
-            "entry-sources",
-            "{ \"pkg.m.Model.fields\" = \"gen/tables.py:0\" }",
-            "pyproject.toml:8:19: `entry-sources` value `gen/tables.py:0` is not `path:line`",
-        ),
-        (
-            "entry-sources",
-            "{ \"pkg.m.Model.gone\" = \"gen/tables.py:3\" }",
-            "pyproject.toml:8:19: `entry-sources` names `pkg.m.Model.gone`, which no list of the contract holds",
-        ),
-    ] {
-        let p = project("locations_errors", &format!("{OWNER}{key} = {value}\n"));
-        let (code, stdout, stderr) = p.check(&[]);
-        assert_eq!(code, 2, "{stdout}{stderr}");
-        assert!(stderr.contains(message), "{message}\n{stderr}");
-    }
-    // A defaults table holds neither key: each names one table's places.
-    let defaults =
-        format!("[tool.heki.write-owners-defaults]\nsource = \"gen/tables.py:1\"\n\n{OWNER}");
-    let (code, stdout, stderr) = project("locations_defaults", &defaults).check(&[]);
-    assert_eq!(code, 2, "{stdout}{stderr}");
-    assert!(stderr.contains("source"), "{stderr}");
 }
 
 /// An entry that matches nothing is warned about once, with each place it is written and the

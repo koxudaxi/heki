@@ -189,7 +189,8 @@ enum Shape {
     /// (`app.billing.Invoice`): an allowed or forbidden import, or the imported side of an
     /// `ignored-imports` pair.
     Imported,
-    /// An `ignored-imports` pair of module patterns (`pkg.cli -> pkg.db`).
+    /// An `ignored-imports` pair of module patterns, judged as `importer -> imported`
+    /// (`pkg.cli -> pkg.db`).
     ModulePair,
     /// An `entry-packages` entry: a package, which a module below it makes one.
     Package,
@@ -1249,7 +1250,7 @@ pub(crate) fn unmatched_entries(
                             unmatched_attributes(cx, &mut names, key.context, (entry, table))?
                         }
                         Some(TableOf::PassedTo(to)) => unmatched_passed_to(cx, to),
-                        // Judged as the same pair written with an arrow.
+                        // Judged side by side ([`Shape::ModulePair`]).
                         Some(TableOf::Pair(table)) => {
                             let pair = format!("{} -> {}", table.importer, table.imported);
                             unmatched_names(cx, &mut names, key.shape, (kind, key.context), &pair)?
@@ -1657,10 +1658,7 @@ fn judge<'a>(
         && let Definition::Marked(contract) = definition
         && !names_marked_function(cx, names, contract, name, context)?
     {
-        return Ok(Some(Missing::new(
-            MARKED_NAMES_NO.to_owned(),
-            Vec::new(),
-        )));
+        return Ok(Some(Missing::new(MARKED_NAMES_NO.to_owned(), Vec::new())));
     }
     if matched {
         // A position is bound to whatever parameter the callee has there.

@@ -5,9 +5,8 @@ use crate::allowance_uses::{AllowanceUses, OwnerMarks};
 use crate::premises::{self, OpenCause, Told};
 use crate::selector::{FunctionSelector, attribute_target, selected_by_entry};
 use crate::{
-    CheckContext, DottedPattern, FnSites, ModuleUnit, RuleConfigError, SitesByCaller,
-    SitesBySpan, def_spellings, has_glob_syntax, last_name, module_of, qualname_spellings,
-    split_last_dot,
+    CheckContext, DottedPattern, FnSites, ModuleUnit, RuleConfigError, SitesByCaller, SitesBySpan,
+    def_spellings, has_glob_syntax, last_name, module_of, qualname_spellings, split_last_dot,
 };
 use heki_ast::Span;
 use heki_diagnostics::{Certainty, Diagnostic, OpenPremise, OpenRecord};
@@ -2510,7 +2509,7 @@ impl FunctionMatcher {
                 whole,
                 member: None,
                 method: Vec::new(),
-                    outside: Some(DottedPattern::new(last, context)?),
+                outside: Some(DottedPattern::new(last, context)?),
                 guards: true,
                 table: None,
             });

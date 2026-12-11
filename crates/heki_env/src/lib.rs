@@ -36,8 +36,7 @@ pub use published::{SCHEMA_SITE, published_schema};
 pub use pytest_settings::{PYTEST_SETTINGS_FILES, TestFiles, pytest_discovery_open};
 pub use selector::{
     AttributeEntry, AttributeTable, ClassEntry, ClassTable, FunctionEntry, FunctionTable,
-    GroupEntry, IgnoredImport, PairTable, PassedTo, ScopeEntry,
-    takes_function_tables,
+    GroupEntry, IgnoredImport, PairTable, PassedTo, ScopeEntry, takes_function_tables,
 };
 pub use stdlib::is_stdlib_module;
 
@@ -280,7 +279,7 @@ pub enum UnmatchedEntries {
     Ignore,
 }
 
-/// Whether a contract's allowances must state a reason (`allowance-reasons`).
+/// Whether the entries of a baseline must state a reason (`lint.baseline-reasons`).
 #[derive(
     Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize, schemars::JsonSchema,
 )]
@@ -620,7 +619,8 @@ pub struct ImportBoundaryRule {
     /// b`): one they import by its full name is reported, whatever the other lists say.
     pub relative_imports: Vec<String>,
     /// Pairs of module patterns whose imports the contract accepts, each
-    /// `{ importer = "...", imported = "..." }`.
+    /// `{ importer = "...", imported = "..." }`, or `@name`, the pairs of a group.
+    #[schemars(schema_with = "selector::ignored_imports_schema")]
     pub ignored_imports: Vec<IgnoredImport>,
     /// `"report"`: imports under `if TYPE_CHECKING:` count too; `"ignore"` (default) does not.
     #[schemars(extend("enum" = modes::TYPE_CHECKING))]

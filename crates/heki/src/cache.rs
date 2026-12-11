@@ -38,7 +38,7 @@ pub(crate) mod restore;
 /// them: raised whenever the header or a stored type changes. [`FORMATS`] lists every version
 /// with the layout of the types it stores, and a test fails until a changed layout comes with a
 /// new version.
-const FORMAT_VERSION: u32 = 9;
+const FORMAT_VERSION: u32 = 10;
 
 /// Every format version with the fingerprint of the serialized layout of the types it stores, one
 /// `<version> <fingerprint>` line each, the current one last.
@@ -1688,6 +1688,8 @@ mod tests {
             Some("boolean") => vec![(json!(true), json!(false))],
             Some("integer") => vec![(json!(1), json!(2))],
             Some("number") => vec![(json!(0.25), json!(0.5))],
+            // A reference to a group (`@name`): the walk sets none ([`UNSET`]).
+            Some("string") if schema.get("pattern") == Some(&json!("^@")) => Vec::new(),
             Some("string") => vec![(json!("m.a"), json!("m.b")), (json!("a"), json!("b"))],
             Some("array") => (schema.get("items").map(values).into_iter().flatten())
                 .map(|(a, b)| (json!([a]), json!([b])))
@@ -1838,6 +1840,14 @@ mod tests {
         (
             ".lint.inline-suppressions<1>.deny<0>",
             "the one word `\"all\"`: the list form beside it sets the key",
+        ),
+        (
+            ".import-boundaries[].ignored-imports[]<0>",
+            "a group: the folded configuration, which the key reads, holds the group's pairs",
+        ),
+        (
+            ".import-boundaries-defaults.ignored-imports[]<0>",
+            "a group: the folded configuration, which the key reads, holds the group's pairs",
         ),
     ];
 

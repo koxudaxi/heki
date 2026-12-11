@@ -357,8 +357,7 @@ machine with the same `RAYON_NUM_THREADS`.
 `HEKI_TIMING=1 heki check --no-cache ...` prints to stderr the wall and CPU time of each phase of
 the run: reading the files, parsing, the declarations, the local summaries, linking the index,
 propagation, the rules and the output. A phase whose CPU time stays close to its wall time runs on
-one thread. Phases a phase runs again (the second index `exempt-decorators` builds) are indented
-under it.
+one thread. Phases a phase runs again are indented under it.
 
 ## Memory
 

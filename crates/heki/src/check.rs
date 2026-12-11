@@ -24,9 +24,8 @@ use heki_env::{
 };
 use heki_rules::project::{
     CommandPaths, Facts, FileError, Hidden, IndexFacts, Indexed, LeftOutImport, ParsedModule,
-    Project, ProjectEnv, ProjectOptions, ProjectSources, RulesRun, RunScope,
-    canonical, canonical_allowing_missing, imports_left_out, loaded_left_out, paths_leave_out,
-    rel_posix,
+    Project, ProjectEnv, ProjectOptions, ProjectSources, RulesRun, RunScope, canonical,
+    canonical_allowing_missing, imports_left_out, loaded_left_out, paths_leave_out, rel_posix,
 };
 use heki_rules::{
     RuleSelection, SNAPSHOT_FILE, Selectors, SummarySnapshot, find_rule, fixes_unconditionally,

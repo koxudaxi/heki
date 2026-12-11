@@ -816,62 +816,8 @@ fn a_reason_of_a_group_is_shown_with_its_entries_and_changes_no_report() {
 }
 
 #[test]
-fn required_reasons_take_every_allowing_entry_from_a_group_with_one() {
-    // The reason of `readers` covers the entries of `plain`; `targets` and `forbidden-*` allow
-    // nothing, so they are written as before; `"optional"` asks for no reason.
-    let reasoned = r#"[tool.heki.groups]
-writers = { reason = "The store writes the model.", entries = ["pkg.m.ok_write"] }
-plain = ["pkg.m.ok_read"]
-readers = { reason = "Readers of the store.", entries = ["@plain"] }
-
-[tool.heki.write-owners-defaults]
-allowance-reasons = "required"
-
-[[tool.heki.write-owners]]
-name = "w"
-targets = ["pkg.m.Model.fields"]
-forbidden-writers = ["pkg.m"]
-allowed-writers = ["@writers"]
-
-[[tool.heki.read-owners]]
-name = "r"
-targets = ["pkg.m.Model.secret"]
-allowed-readers = ["@readers"]
-allowance-reasons = "required"
-
-[[tool.heki.call-owners]]
-name = "c"
-targets = ["pkg.m.helper"]
-allowed-callers = ["pkg.m.ok_call"]
-allowance-reasons = "optional"
-"#;
-    let p = project("fold_reasons_required", reasoned);
-    let (code, stdout, stderr) = p.check(&[]);
-    assert!(code == 0 || code == 1, "{stdout}{stderr}");
-    assert!(stdout.contains("MUT201"), "{stdout}{stderr}");
+fn group_tables_that_do_not_read_are_errors_at_their_line() {
     let cases: &[(&str, &str, &str)] = &[
-        (
-            "[[tool.heki.call-owners]]\ntargets = [\"pkg.m.helper\"]\nallowed-callers = [\"pkg.m.ok_call\"]\nallowance-reasons = \"required\"\n",
-            "pyproject.toml:6:20: `allowed-callers` entry `pkg.m.ok_call` of the `call-owners` contract at position 1 comes from no group with a reason",
-            "configuration/#reasons-for-allowances",
-        ),
-        // At the group that writes it, which has no reason, nor has a group naming it.
-        (
-            "[tool.heki.groups]\ncallers = [\"pkg.m.ok_call\"]\n\n[tool.heki.call-owners-defaults]\nallowance-reasons = \"required\"\n\n[[tool.heki.call-owners]]\nname = \"c\"\ntargets = [\"pkg.m.helper\"]\nallowed-callers = [\"@callers\"]\n",
-            "pyproject.toml:5:12: `allowed-callers` entry `pkg.m.ok_call` of call-owners `c` comes from no group with a reason",
-            "configuration/#reasons-for-allowances",
-        ),
-        // At the defaults table that writes it.
-        (
-            "[tool.heki.effect-boundaries-defaults]\nallowed-callees = [\"pkg.m.helper\"]\nallowance-reasons = \"required\"\n\n[[tool.heki.effect-boundaries]]\nname = \"e\"\nscopes = [\"pkg.m.napper\"]\nforbid = [\"sleep\"]\n",
-            "pyproject.toml:5:20: `allowed-callees` entry `pkg.m.helper` of effect-boundaries `e` comes from no group with a reason",
-            "configuration/#reasons-for-allowances",
-        ),
-        (
-            "[tool.heki.effect-boundaries-defaults]\nallow-reads = [\"pkg.m.Model.secret\"]\nallowance-reasons = \"required\"\n\n[[tool.heki.effect-boundaries]]\nname = \"e\"\nscopes = [\"pkg.m.napper\"]\nforbid-reads = [\"pkg.m.Model.secret\"]\n",
-            "pyproject.toml:5:16: `allow-reads` entry `pkg.m.Model.secret` of effect-boundaries `e` comes from no group with a reason",
-            "configuration/#reasons-for-allowances",
-        ),
         (
             "[tool.heki.groups]\na = { reason = \" \", entries = [\"x\"] }\n",
             "pyproject.toml:5:16: the group `a` has an empty reason",
@@ -891,16 +837,6 @@ allowance-reasons = "optional"
             "[tool.heki.groups]\na = \"x\"\n",
             "pyproject.toml:5:5: invalid `a` in [tool.heki.groups]: invalid type: string \"x\", expected a list of entries, or a table of `entries` and `reason`",
             "configuration/#named-groups",
-        ),
-        (
-            "[[tool.heki.write-owners]]\ntargets = [\"pkg.m.Model.fields\"]\nallowance-reasons = \"always\"\n",
-            "pyproject.toml:6:21: invalid `allowance-reasons` in [[tool.heki.write-owners]]: unknown variant `always`, expected `optional` or `required`",
-            "configuration/#write-owners",
-        ),
-        (
-            "[[tool.heki.readonly-returns]]\nproducers = [\"pkg.m.shared\"]\nallowance-reasons = \"required\"\n",
-            "pyproject.toml:6:1: unknown key `allowance-reasons` in [[tool.heki.readonly-returns]]",
-            "configuration/#write-owners",
         ),
     ];
     for (config, error, docs) in cases {
@@ -1002,13 +938,6 @@ fn files_and_groups_that_do_not_fold_are_configuration_errors_at_their_line() {
             "[tool.heki]\ninclude = [\"c.toml\"]\n",
             "[[write-owners]]\nname = \"w\"\ntargets = [\"pkg.m.Model.fields\"]\n\n[lint]\nselect = [\"MUT\"]\n",
             "c.toml:5:2: `lint` in an included file",
-            "configuration/#several-configuration-files",
-        ),
-        // The sources are read by the contracts of every file, from the main file alone.
-        (
-            "[tool.heki]\ninclude = [\"c.toml\"]\n",
-            "[sources.facts]\ntable = \"pkg.facts.FACTS\"\nfields = [\"name\"]\n",
-            "c.toml:1:2: `sources` in an included file",
             "configuration/#several-configuration-files",
         ),
         (

@@ -854,9 +854,8 @@ to any `--output-format`:
   [baseline](#ratchet-baselines), so a change of line numbers does not change what a CI job
   compares. Compare the entries as a multiset of those four fields: one removed entry does not
   offset an added one.
-- `directive.kind` is `heki-ignore`, `heki-ignore-bare`, `noqa-code`, `noqa-bare`, or `decorator`
-  (a decorator a contract's [`exempt-decorators`](contracts/governance.md#exempting-decorators) lists,
-  at the decorator). When several suppressions on a line hide the same report, the first one in
+- `directive.kind` is `heki-ignore`, `heki-ignore-bare`, `noqa-code`, or `noqa-bare`. When
+  several suppressions on a line hide the same report, the first one in
   the source is named.
 - Only reports that a suppression hid are listed. A `# noqa: F401` that Ruff reads hides no heki
   report, and a suppression that hid nothing is not listed (`report-unused-suppressions`

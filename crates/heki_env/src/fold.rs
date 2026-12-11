@@ -184,6 +184,12 @@ pub enum FoldProblem {
     TableInModules { group: String },
     #[error("`{key}` takes no selector tables, and the group `{group}` holds one")]
     TableNotTaken { key: String, group: String },
+    #[error("`{key}` takes import pair tables, and the group `{group}` holds `{entry}`")]
+    PairNotTable {
+        key: String,
+        group: String,
+        entry: String,
+    },
 }
 
 impl FoldProblem {
@@ -243,6 +249,9 @@ impl FoldProblem {
                 "only the keys that list classes take selector tables: use the group in one of them, or list patterns in it".to_owned(),
                 Docs::Groups,
             ),
+            Self::PairNotTable { entry, .. } => {
+                (selector::removed_arrow(entry), Docs::ImportBoundaries)
+            }
             Self::EmptyReason(_) => (
                 "say why the group's entries are listed, or remove `reason`".to_owned(),
                 Docs::AllowanceReasons,
@@ -560,8 +569,7 @@ fn table_of(file: usize, value: &toml::Table, edit: Option<&dyn TableLike>) -> T
     value
         .iter()
         .map(|(key, v)| {
-            // A list of tables in a key that takes no selector table (`exempt-decorators`) is a
-            // value of its own.
+            // A list of tables in a key that takes no selector table is a value of its own.
             let listed = edit
                 .and_then(|t| entries(file, t.get(key)?, v))
                 .filter(|listed| {
@@ -939,6 +947,18 @@ pub(crate) fn fold(files: &[File], root: &Path) -> Result<Folded, ConfigError> {
                     let problem = FoldProblem::TableNotTaken {
                         key: key.clone(),
                         group: entry.group.clone().unwrap_or_default(),
+                    };
+                    return Err(files[entry.file].error(entry.offset, problem));
+                }
+                // A group's string written into a list of import pairs, which the reader takes
+                // as tables only: said at the group's entry, as the folded text has no place.
+                if let Some(entry) = entries.iter().find(|e| e.table.is_none())
+                    && selector::takes_pairs(kinds[k], key)
+                {
+                    let problem = FoldProblem::PairNotTable {
+                        key: key.clone(),
+                        group: entry.group.clone().unwrap_or_default(),
+                        entry: entry.text.clone(),
                     };
                     return Err(files[entry.file].error(entry.offset, problem));
                 }

@@ -6,9 +6,9 @@ use crate::allowance_uses::{AllowanceUses, EntryMarks};
 use crate::mut_rules::{
     CallTargetText, CallTargets, ClassMembers, ContractTarget, FunctionMatcher, FunctionMatchers,
     GlobNames, MemberHolder, Membership, Overrides, References, SiteId, Subclasses, allows_fresh,
-    call_verb, contract_places, counts_references, group_texts,
-    helper_changes_field, initializes_itself, parse_call_targets, parse_read_targets,
-    parse_targets, project_classes, reports_unresolved, site_callee, split_item, write_hits,
+    call_verb, contract_places, counts_references, group_texts, helper_changes_field,
+    initializes_itself, parse_call_targets, parse_read_targets, parse_targets, project_classes,
+    reports_unresolved, site_callee, split_item, write_hits,
 };
 use crate::opt_rules::{Creators, Sizes};
 use crate::premises::{self, OpenCause};

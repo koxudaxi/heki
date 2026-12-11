@@ -186,38 +186,22 @@ const KINDS: [Kind; 6] = [
     Kind {
         kind: "write-owners",
         rule: "MUT201",
-        keys: &[
-            "allowed-writers",
-            "exempt-methods",
-            "allowed-protocols",
-        ],
+        keys: &["allowed-writers", "exempt-methods", "allowed-protocols"],
     },
     Kind {
         kind: "read-owners",
         rule: "MUT203",
-        keys: &[
-            "allowed-readers",
-            "exempt-methods",
-            "allowed-protocols",
-        ],
+        keys: &["allowed-readers", "exempt-methods", "allowed-protocols"],
     },
     Kind {
         kind: "call-owners",
         rule: "MUT204",
-        keys: &[
-            "allowed-callers",
-            "exempt-methods",
-            "allowed-protocols",
-        ],
+        keys: &["allowed-callers", "exempt-methods", "allowed-protocols"],
     },
     Kind {
         kind: "import-boundaries",
         rule: "IMP201",
-        keys: &[
-            "allowed-imports",
-            "exempt-importers",
-            "ignored-imports",
-        ],
+        keys: &["allowed-imports", "exempt-importers", "ignored-imports"],
     },
     Kind {
         kind: "invalidation",
@@ -227,11 +211,7 @@ const KINDS: [Kind; 6] = [
     Kind {
         kind: "effect-boundaries",
         rule: "EFF201",
-        keys: &[
-            "allowed-callees",
-            "allow-writes",
-            "allow-reads",
-        ],
+        keys: &["allowed-callees", "allow-writes", "allow-reads"],
     },
 ];
 
@@ -383,9 +363,7 @@ pub(crate) struct OwnerMarks {
 
 impl OwnerMarks {
     pub(crate) fn is_on(&self) -> bool {
-        self.allowed.is_on()
-            || self.exempt.is_on()
-            || self.protocols.is_on()
+        self.allowed.is_on() || self.exempt.is_on() || self.protocols.is_on()
     }
 }
 

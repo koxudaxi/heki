@@ -9,7 +9,6 @@ pub const PROTOCOL_SUBCLASSES: bool = true;
 /// `subclasses` of `call-owners`: a class target also names the subclasses.
 pub const SUBCLASSES: bool = true;
 
-
 /// `relax-async-in-tests`: the async rules leave test code alone.
 pub const RELAX_ASYNC_IN_TESTS: bool = true;
 
