@@ -34,7 +34,7 @@ pub use inline_suppressions::{
 pub use problem::{Docs, Explain, Problem, RemovedEntry, Setting};
 pub use published::{SCHEMA_SITE, published_schema};
 pub use pytest_settings::{PYTEST_SETTINGS_FILES, TestFiles, pytest_discovery_open};
-pub use schema::removed_contract_keys;
+pub use schema::{RemovedFrom, removed_contract_keys};
 pub use selector::{
     AttributeEntry, AttributeTable, ClassEntry, ClassTable, FunctionEntry, FunctionTable,
     GroupEntry, IgnoredImport, PairTable, PassedTo, ScopeEntry, takes_function_tables,

@@ -338,16 +338,31 @@ fn each_removed_form_has_the_help_its_row_shows() {
 
 /// Every key heki removed from a contract table, a defaults table, a selector table, or the
 /// settings about contracts ([`heki_env::removed_contract_keys`]) is the old form of a row, as
-/// written or as a table (`[sources]`): a key removed later is not left off the page.
+/// written or as a table (`[sources]`), whose `Where` names where it was written: a key removed
+/// later is not left off the page, nor is a key removed from two places in one of them.
 #[test]
 fn every_removed_contract_key_has_a_row() {
+    use heki_env::RemovedFrom;
     let page = repo_file(PAGE);
-    let written: BTreeSet<String> = (rows(&page).into_iter()).flat_map(|r| r.written).collect();
-    let missing: Vec<&str> = (heki_env::removed_contract_keys().into_iter())
-        .filter(|key| !written.contains(*key) && !written.contains(&format!("[{key}]")))
+    let rows = rows(&page);
+    // The places of `Where` that name where a key was written.
+    let names = |from: RemovedFrom, place: &str| match from {
+        RemovedFrom::Table("") => place == "[tool.heki]",
+        RemovedFrom::Table("lint") => place == "[tool.heki.lint]",
+        RemovedFrom::Table(kind) => place == kind,
+        RemovedFrom::Contract => heki_env::HekiConfig::CONTRACT_KEYS.contains(&place),
+        RemovedFrom::Selector => place == "{ ... }",
+    };
+    let missing: Vec<(RemovedFrom, &str)> = (heki_env::removed_contract_keys().into_iter())
+        .filter(|&(from, key)| {
+            !rows.iter().any(|r| {
+                let written = |w: &String| *w == key || *w == format!("[{key}]");
+                r.written.iter().any(written) && r.places.iter().any(|p| names(from, p))
+            })
+        })
         .collect();
     assert!(
         missing.is_empty(),
-        "{PAGE}: no row under `{HEADING}` writes the removed keys {missing:?}"
+        "{PAGE}: no row under `{HEADING}` writes the removed keys {missing:?} where they were written"
     );
 }

@@ -726,14 +726,32 @@ const CONTRACT_KEY_HELP: &[(&str, &str)] = &[
     ),
 ];
 
+/// Where a removed key was written ([`removed_contract_keys`]).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+pub enum RemovedFrom {
+    /// The table of this path: a contract kind (its defaults table counts as its own), `lint`,
+    /// or the top level (`""`).
+    Table(&'static str),
+    /// Every contract table.
+    Contract,
+    /// A selector table.
+    Selector,
+}
+
 /// The keys a release removed from the contract tables, their defaults tables, the selector
-/// tables, and the settings about contracts, each once: those of [`KEY_HELP`] and
-/// [`CONTRACT_KEY_HELP`], and the removed keys of a selector table.
-pub fn removed_contract_keys() -> BTreeSet<&'static str> {
-    (KEY_HELP.iter().map(|(_, key, _)| *key))
-        .chain(CONTRACT_KEY_HELP.iter().map(|(key, _)| *key))
-        .chain(crate::selector::REMOVED_KEYS)
-        .collect()
+/// tables, and the settings about contracts, with where each was written: those of
+/// [`KEY_HELP`] and [`CONTRACT_KEY_HELP`], and the removed keys of a selector table.
+pub fn removed_contract_keys() -> BTreeSet<(RemovedFrom, &'static str)> {
+    (KEY_HELP
+        .iter()
+        .map(|(table, key, _)| (RemovedFrom::Table(table), *key)))
+    .chain(
+        CONTRACT_KEY_HELP
+            .iter()
+            .map(|(key, _)| (RemovedFrom::Contract, *key)),
+    )
+    .chain(crate::selector::REMOVED_KEYS.map(|key| (RemovedFrom::Selector, key)))
+    .collect()
 }
 
 /// `problem` about the key `key` that `table` does not have, with what to do: what replaces a
