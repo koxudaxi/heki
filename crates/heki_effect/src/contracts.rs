@@ -15,31 +15,16 @@ use rustc_hash::FxHashSet;
 use serde::{Deserialize, Serialize};
 use std::fmt::Debug;
 
-/// A class as the contracts match it. A pattern with a module part (`pkg.model:Model`) compares
-/// the class's module and its qualname inside it, which the fqn alone does not tell apart
-/// (`pkg.sub.Model` is in module `pkg.sub`, or nested in a class `sub` of `pkg`).
+/// A class as the contracts match it.
 #[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub struct ContractClass {
     pub fqn: String,
-    /// The qualname of the project class inside its module (`Outer.Inner`), looked up when a
-    /// class pattern has a module part ([`Contracts::names_class_modules`]) and for the
+    /// The qualname of the project class inside its module (`Outer.Inner`), looked up for the
     /// [`Self::member`] of a class; `None` otherwise, and for a class the project does not define.
     pub qualname: Option<String>,
 }
 
 impl ContractClass {
-    /// The class `fqn` as `contracts` match it.
-    pub fn new(contracts: &dyn Contracts, project: &ProjectDecls, fqn: String) -> Self {
-        if contracts.names_class_modules() {
-            Self::with_qualname(project, fqn)
-        } else {
-            Self {
-                fqn,
-                qualname: None,
-            }
-        }
-    }
-
     /// The class `fqn` with its qualname when the project defines it.
     pub fn with_qualname(project: &ProjectDecls, fqn: String) -> Self {
         let qualname = project.class_qualname(&fqn).map(str::to_owned);
@@ -47,10 +32,13 @@ impl ContractClass {
     }
 
     /// `class` and then its project bases, as [`Contracts::target_of`] takes them.
-    pub fn lineage(contracts: &dyn Contracts, project: &ProjectDecls, class: &str) -> Vec<Self> {
+    pub fn lineage(project: &ProjectDecls, class: &str) -> Vec<Self> {
         std::iter::once(class.to_owned())
             .chain(project.ancestors_of(class))
-            .map(|fqn| Self::new(contracts, project, fqn))
+            .map(|fqn| Self {
+                fqn,
+                qualname: None,
+            })
             .collect()
     }
 
@@ -91,10 +79,6 @@ pub trait Contracts: Debug + Send + Sync {
     /// of attribute containers, whether a write constructs its object, and the writes heki
     /// cannot tie to a class.
     fn ownership(&self) -> bool;
-
-    /// Whether an `invalidation` target's class or a `readonly-returns` producer has a module
-    /// part: only then does a [`ContractClass`] carry its qualname.
-    fn names_class_modules(&self) -> bool;
 
     /// What the result of a producer shares under each `readonly-returns` contract naming it,
     /// when one names a project function (`fqn` and its `qualname`), an attribute of a class

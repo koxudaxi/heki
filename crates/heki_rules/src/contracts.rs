@@ -132,8 +132,6 @@ fn written_name(c: &ContractClass) -> &str {
 pub(crate) struct ConfigContracts {
     /// [`Contracts::ownership`].
     ownership: bool,
-    /// [`Contracts::names_class_modules`].
-    class_modules: bool,
     producers: ReadOnlyProducers,
     pub(crate) invalidations: Vec<InvalidationNames>,
     /// The masks of [`Contracts::invalidator_of`] by name.
@@ -446,14 +444,8 @@ impl ConfigContracts {
         let unresolved_calls =
             call_last_names(calls.flat_map(|r| r.targets.iter().map(summary_call_target)));
         let unresolved_calls = unresolved_calls?;
-        let class_modules = producers.names_modules()
-            || invalidations
-                .iter()
-                .flat_map(|c| &c.targets)
-                .any(|(_, class, _)| class.module().is_some());
         Ok(Self {
             ownership: declares_ownership(config),
-            class_modules,
             producers,
             invalidations,
             invalidators: NameMasks::default(),
@@ -637,10 +629,6 @@ impl Contracts for ConfigContracts {
 
     fn ownership(&self) -> bool {
         self.ownership
-    }
-
-    fn names_class_modules(&self) -> bool {
-        self.class_modules
     }
 
     fn readonly_producer(&self, fqn: &str, qualname: &str) -> Option<ContractSharing> {

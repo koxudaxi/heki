@@ -1073,15 +1073,12 @@ impl<'a> ProjectNames<'a> {
     /// Whether `pattern`, a dotted name without a module part, names a module of the project
     /// that holds a function: a bare module in a list of code names the module's own code.
     fn names_module_code(&self, pattern: &DottedPattern) -> bool {
-        let Some(last) = pattern
-            .name()
-            .literal_last()
-            .filter(|_| pattern.module().is_none())
-        else {
-            return false;
-        };
-        (self.functions_within.get(last).into_iter().flatten())
-            .any(|&at| pattern.name().matches_suffix(&self.functions[at].module))
+        let last = (pattern.name().literal_last()).filter(|_| pattern.module().is_none());
+        (last
+            .and_then(|last| self.functions_within.get(last))
+            .into_iter()
+            .flatten())
+        .any(|&at| pattern.name().matches_suffix(&self.functions[at].module))
     }
 
     /// [`Self::names_within`] by [`DottedPattern::holds`]: a package holds the functions of its

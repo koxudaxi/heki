@@ -91,7 +91,7 @@ pub(crate) fn run(cx: &CheckContext<'_>, out: &mut Vec<Diagnostic>) -> Result<()
                     continue;
                 }
                 // The configured target that names the write, as the summary matched it.
-                let classes = ContractClass::lineage(&names, cx.decls, &u.class_qualname);
+                let classes = ContractClass::lineage(cx.decls, &u.class_qualname);
                 let contract = &names.invalidations[usize::from(u.contract)];
                 let matched = contract.target(&classes, &u.attr);
                 let target = (matched.map(|(_, text)| text.to_owned()))
@@ -145,7 +145,7 @@ pub(crate) fn run(cx: &CheckContext<'_>, out: &mut Vec<Diagnostic>) -> Result<()
         let emitted = out.len();
         m.emit(cx, ("MUT208", "announcing writers"), out, |examples| {
             let reported = |class: &str, attr: &str| {
-                let classes = ContractClass::lineage(&names, cx.decls, class);
+                let classes = ContractClass::lineage(cx.decls, class);
                 let (_, target) = contract.target(&classes, attr)?;
                 Some(reported_names(&rule.name, target, class, attr))
             };

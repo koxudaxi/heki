@@ -1040,7 +1040,7 @@ allowed-callers = [
     "pkg.store.outer.*",
     "pkg{,.zz.mod}.f",
     "pkg.zz.*",
-    "pkg.store.missing.*",
+    "pkg.store.missing{,_too}",
     "pkg.gone.*",
     "pkg.store.Base.{c,d}",
     "pkg.store.{outr,outter}",
@@ -1072,7 +1072,7 @@ fn braces_list_names_or_extend_one() {
             "`targets` entry `pkg.{store,gone}.Base.{a,zz}` of read-owners `reads` lists `pkg.gone.Base.a` and `pkg.gone.Base.zz`, which name no class in the analyzed files; `pkg.store.Base.a` exists",
             "`targets` entry `pkg.dyn.Dyn.{x,y}` of read-owners `reads` lists `pkg.dyn.Dyn.x` and `pkg.dyn.Dyn.y`, which name no attribute, method, or `__dict__` key of `pkg.dyn.Dyn` in the analyzed files, unless they are ones the code names at run time",
             "`targets` entry `pkg.store:{run,gone}(base=1)` of call-owners `calls` lists `pkg.store:gone(base=1)`, which names no function, method, or class in the analyzed files",
-            "`allowed-callers` entry `pkg.store.missing.*` of call-owners `calls` names no function or method in the analyzed files",
+            "`allowed-callers` entry `pkg.store.missing{,_too}` of call-owners `calls` names no function or method in the analyzed files",
             "`allowed-callers` entry `pkg.gone.*` of call-owners `calls` names no function or method in the analyzed files",
             "`allowed-callers` entry `pkg.store.Base.{c,d}` of call-owners `calls` lists `pkg.store.Base.c` and `pkg.store.Base.d`, which name no function or method in the analyzed files",
             "`allowed-callers` entry `pkg.store.{outr,outter}` of call-owners `calls` lists `pkg.store.outr` and `pkg.store.outter`, which name no function or method in the analyzed files; `pkg.store.outer` exists",
@@ -1216,6 +1216,7 @@ producers = [
     "pkg.gone",
     "pkg.store.gone",
     "pkg.store",
+    "pkg",
 ]
 
 [[tool.heki.import-boundaries]]
@@ -1262,6 +1263,7 @@ fn entries_whose_first_name_is_a_project_module_are_judged() {
         "`producers` entry `pkg.gone` of readonly-returns `shared` names no function, method, or attribute in the analyzed files",
         "`producers` entry `pkg.store.gone` of readonly-returns `shared` names no function, method, or attribute in the analyzed files",
         "`producers` entry `pkg.store` of readonly-returns `shared` names no function, method, or attribute in the analyzed files",
+        "`producers` entry `pkg` of readonly-returns `shared` names no function, method, or attribute in the analyzed files",
         "`importers` entry `pkg.gone` of import-boundaries `imports` names no module in the analyzed files",
         "`exempt-importers` entry `pkg.gone_exempt` of import-boundaries `imports` names no module in the analyzed files",
         "`allowed-imports` entry `pkg.gone_module:Name` of import-boundaries `imports` names no module in the analyzed files",

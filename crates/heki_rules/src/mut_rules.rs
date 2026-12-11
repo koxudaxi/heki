@@ -5971,11 +5971,6 @@ impl ReadOnlyProducers {
     pub(crate) fn is_empty(&self) -> bool {
         self.rules.is_empty()
     }
-
-    /// Whether a producer has a module part.
-    pub(crate) fn names_modules(&self) -> bool {
-        self.rules.iter().any(|(p, ..)| p.module().is_some())
-    }
 }
 
 /// What `MUT202` reads besides the function it checks: the declared producers, and the names of

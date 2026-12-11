@@ -4121,7 +4121,7 @@ impl<'a> Extractor<'a> {
         instances: &[&String],
     ) -> Option<Box<ArgTargets>> {
         let c = self.contracts.filter(|_| self.events.is_some())?;
-        let with_bases = |class: &str| ContractClass::lineage(c, self.cx.project, class);
+        let with_bases = |class: &str| ContractClass::lineage(self.cx.project, class);
         let field = field.map_or(0, |(class, attr)| c.target_of(&with_bases(class), attr));
         let classes: Vec<Vec<ContractClass>> = instances.iter().map(|c| with_bases(c)).collect();
         let classes = if classes.iter().any(|line| c.names_class(line)) {
@@ -8663,7 +8663,7 @@ impl<'a> Extractor<'a> {
             let initializer = invalidation::is_initializer(self.key);
             let own_init = invalidation::builds_written_object(initializer, reach, obj.params);
             // The class and its project bases: a target class covers its subclasses.
-            let mask = c.target_of(&ContractClass::lineage(c, self.cx.project, &class), attr);
+            let mask = c.target_of(&ContractClass::lineage(self.cx.project, &class), attr);
             let mut exempt = 0;
             if mask != 0 {
                 let key = self.key;
