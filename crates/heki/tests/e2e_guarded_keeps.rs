@@ -99,7 +99,7 @@ select = ["EFF201"]
 
 [[tool.heki.effect-boundaries]]
 name = "tree-passes"
-scopes = ["pkg.core:a_*", "pkg.core:b_*", "pkg.core:c_*", "pkg.core:e_*"]
+scopes = ["pkg.core.a_*", "pkg.core.b_*", "pkg.core.c_*", "pkg.core.e_*"]
 write-universe = ["DT.is_list"]
 allow-writes = []
 "#;
@@ -369,7 +369,7 @@ select = ["EFF201"]
 
 [[tool.heki.effect-boundaries]]
 name = "no-node-writes"
-scopes = ["pkg.passes:*"]
+scopes = ["pkg.passes"]
 write-universe = ["Node.flag"]
 "#;
 

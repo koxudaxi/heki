@@ -22,7 +22,7 @@ write-universe = ["Node.flag"]
 
 [[tool.heki.effect-boundaries]]
 name = "f"
-scopes = ["pkg.m:f*"]
+scopes = ["pkg.m.f*"]
 allow-writes = []
 "#;
 

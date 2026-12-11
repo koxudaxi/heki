@@ -34,9 +34,9 @@ fn project(name: &str, before: &str, alpha_keys: &str, beta_keys: &str) -> Proje
             "[project]\nname = \"t\"\n\n[tool.heki]\nbaseline = \"base.toml\"\n\n\
              [tool.heki.lint]\nselect = [\"MUT201\"]\n\n{before}\
              [[tool.heki.write-owners]]\nname = \"alpha-guard\"\n\
-             targets = [\"pkg.model.Model.alpha\"]\nallowed-writers = [\"pkg.store:*\"]\n{alpha_keys}\n\
+             targets = [\"pkg.model.Model.alpha\"]\nallowed-writers = [\"pkg.store\"]\n{alpha_keys}\n\
              [[tool.heki.write-owners]]\nname = \"beta-guard\"\n\
-             targets = [\"pkg.model.Model.beta\"]\nallowed-writers = [\"pkg.store:*\"]\n{beta_keys}\n"
+             targets = [\"pkg.model.Model.beta\"]\nallowed-writers = [\"pkg.store\"]\n{beta_keys}\n"
         ),
     )
     .write("pkg/__init__.py", "")
@@ -142,7 +142,7 @@ fn a_report_that_several_contracts_find_stays_out_when_one_says_never() {
     let mut config = p.read("pyproject.toml");
     config.push_str(
         "\n[[tool.heki.write-owners]]\nname = \"alpha-twin\"\n\
-         targets = [\"pkg.model.Model.alpha\"]\nallowed-writers = [\"pkg.store:*\"]\n",
+         targets = [\"pkg.model.Model.alpha\"]\nallowed-writers = [\"pkg.store\"]\n",
     );
     p.write("pyproject.toml", &config);
     let (code, stdout, stderr) = p.check(&["--update-baseline"]);

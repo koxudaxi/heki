@@ -421,7 +421,7 @@ select = ["MUT203", "MUT204", "MUT206", "MUT207"]
 [[tool.heki.call-owners]]
 name = "host-private-call"
 targets = ["pkg.parser.base.Context._*", "pkg.parser.base.Parser._*"]
-forbidden-callers = ["pkg.parser._render:*"]
+forbidden-callers = ["pkg.parser._render"]
 attribution = "lexical"
 unresolved = "report"
 "#,
@@ -459,7 +459,7 @@ fn bound_parser_project(name: &str) -> Project {
     p.write(
         "pyproject.toml",
         &format!(
-            "{config}[[tool.heki.write-owners]]\nname = \"write-owners\"\ntargets = {globs}\nforbidden-writers = [\"pkg.parser.names:*\"]\nunresolved = \"report\"\n"
+            "{config}[[tool.heki.write-owners]]\nname = \"write-owners\"\ntargets = {globs}\nforbidden-writers = [\"pkg.parser.names\"]\nunresolved = \"report\"\n"
         ),
     )
     .write("pkg/parser/bind.py", BIND);
@@ -612,7 +612,7 @@ fn a_getstate_comprehension_gives_the_same_state_at_every_target() {
     let p = Project::new("getstate_comprehension_targets");
     let config = |version: &str| {
         format!(
-            "[project]\nname = \"t\"\nrequires-python = \">={version}\"\n\n[tool.heki.lint]\nselect = [\"MUT206\"]\n\n[[tool.heki.read-owners]]\nname = \"live\"\ntargets = [\"pkg.live.Live._*\"]\nforbidden-readers = [\"pkg.c:*\"]\nattribution = \"lexical\"\nunresolved = \"report\"\n"
+            "[project]\nname = \"t\"\nrequires-python = \">={version}\"\n\n[tool.heki.lint]\nselect = [\"MUT206\"]\n\n[[tool.heki.read-owners]]\nname = \"live\"\ntargets = [\"pkg.live.Live._*\"]\nforbidden-readers = [\"pkg.c\"]\nattribution = \"lexical\"\nunresolved = \"report\"\n"
         )
     };
     p.write("pkg/__init__.py", "")
@@ -721,7 +721,7 @@ def run_known(raw) -> object:
 fn a_name_only_data_gives_a_class_is_its_glob_targets_on_an_instance_a_caller_binds() {
     let config = |read: &str, unlisted: &str| {
         format!(
-            "[project]\nname = \"t\"\n\n[tool.heki.lint]\nselect = [\"MUT205\", \"MUT206\"]\n\n[[tool.heki.read-owners]]\nname = \"readers\"\ntargets = [\"pkg.options:Options._[!_]*\"{read}]\nallowed-readers = [\"pkg.options:Options.*\"]\nunresolved = \"report\"\n\n[[tool.heki.write-owners]]\nname = \"writers\"\ntargets = [\"pkg.options:Options.*\"]\nallowed-writers = [\"pkg.options:Options.*\"]\nunresolved = \"report\"\n{unlisted}"
+            "[project]\nname = \"t\"\n\n[tool.heki.lint]\nselect = [\"MUT205\", \"MUT206\"]\n\n[[tool.heki.read-owners]]\nname = \"readers\"\ntargets = [\"pkg.options.Options._[!_]*\"{read}]\nallowed-readers = [\"pkg.options.Options.*\"]\nunresolved = \"report\"\n\n[[tool.heki.write-owners]]\nname = \"writers\"\ntargets = [\"pkg.options.Options.*\"]\nallowed-writers = [\"pkg.options.Options.*\"]\nunresolved = \"report\"\n{unlisted}"
         )
     };
     let p = Project::new("unknown_objects_data_names");
@@ -735,10 +735,10 @@ fn a_name_only_data_gives_a_class_is_its_glob_targets_on_an_instance_a_caller_bi
             (
                 9,
                 "MUT206".to_owned(),
-                "`peek` reads `_debug` (by attribute) on an object of unknown class outside the read owners of `readers`: heki cannot tell whether it reads `pkg.options:Options._[!_]*`".to_owned()
+                "`peek` reads `_debug` (by attribute) on an object of unknown class outside the read owners of `readers`: heki cannot tell whether it reads `pkg.options.Options._[!_]*`".to_owned()
             ),
-            (17, "MUT206".to_owned(), "`untyped_known` reads `_seen` (by attribute) on an object of unknown class outside the read owners of `readers`: heki cannot tell whether it reads `pkg.options:Options._[!_]*`".to_owned()),
-            (21, "MUT205".to_owned(), "`poke` writes an attribute named at run time (with `setattr`) on `Options` outside the write owners of `writers`: heki cannot tell whether it writes `pkg.options:Options.*`".to_owned()),
+            (17, "MUT206".to_owned(), "`untyped_known` reads `_seen` (by attribute) on an object of unknown class outside the read owners of `readers`: heki cannot tell whether it reads `pkg.options.Options._[!_]*`".to_owned()),
+            (21, "MUT205".to_owned(), "`poke` writes an attribute named at run time (with `setattr`) on `Options` outside the write owners of `writers`: heki cannot tell whether it writes `pkg.options.Options.*`".to_owned()),
         ]
     );
     p.write(
@@ -908,7 +908,7 @@ fn a_boundary_glob_entry_matches_on_an_object_of_unknown_class_the_names_its_cla
     let p = Project::new("unknown_objects_boundary_globs");
     p.write(
         "pyproject.toml",
-        "[project]\nname = \"t\"\n\n[tool.heki.lint]\nselect = [\"EFF201\"]\n\n[[tool.heki.effect-boundaries]]\nname = \"pure\"\nscopes = [\"pkg.scope:*\"]\nforbid = [\"reads-targets\", \"writes-targets\"]\nread-targets = [\"pkg.live:Live._*\"]\nwrite-targets = [\"pkg.live:Live._*\"]\nunresolved = \"report\"\n",
+        "[project]\nname = \"t\"\n\n[tool.heki.lint]\nselect = [\"EFF201\"]\n\n[[tool.heki.effect-boundaries]]\nname = \"pure\"\nscopes = [\"pkg.scope\"]\nforbid = [\"reads-targets\", \"writes-targets\"]\nread-targets = [\"pkg.live.Live._*\"]\nwrite-targets = [\"pkg.live.Live._*\"]\nunresolved = \"report\"\n",
     )
     .write("pkg/__init__.py", "")
     .write("pkg/helpers.py", HELPERS)

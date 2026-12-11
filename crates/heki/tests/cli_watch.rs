@@ -834,7 +834,7 @@ fn watch_refuses_an_entry_of_a_never_contract_like_check() {
             "[project]\nname = \"t\"\n\n[tool.heki]\nbaseline = \"base.toml\"\n\n\
              [tool.heki.lint]\nselect = [\"MUT201\"]\n\n[[tool.heki.write-owners]]\n\
              name = \"guard\"\ntargets = [\"pkg.model.Model.alpha\"]\n\
-             allowed-writers = [\"pkg.store:*\"]\n{never}"
+             allowed-writers = [\"pkg.store\"]\n{never}"
         )
     };
     p.write("pyproject.toml", &config(""))
@@ -1217,7 +1217,7 @@ fn watch_notices_an_included_file_created_after_the_include_failed_the_load() {
     // Creating it is noticed, though the main file did not change again.
     p.write(
         "contracts/w.toml",
-        "[[write-owners]]\nname = \"w\"\ntargets = [\"pkg.m:Model.fields\"]\nallowed-writers = [\"pkg.m:ok_write\"]\n",
+        "[[write-owners]]\nname = \"w\"\ntargets = [\"pkg.m.Model.fields\"]\nallowed-writers = [\"pkg.m.ok_write\"]\n",
     );
     wait_for(&rx, "[heki watch] 1 diagnostic(s) in 2 file(s)");
     let out = child.wait_with_output().unwrap();

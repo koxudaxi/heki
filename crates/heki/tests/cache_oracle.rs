@@ -21,7 +21,7 @@ extend-select = [\"MUT101\", \"MUT111\", \"MUT201\", \"MUT203\", \"MUT204\"]
 [[tool.heki.write-owners]]
 name = \"config-writes\"
 targets = [\"pkg.config.Config.debug\", \"pkg.config.Config.gone\"]
-allowed-writers = [\"pkg.setup:load\", \"pkg.setup:main\", \"pkg.setup:audit\"]
+allowed-writers = [\"pkg.setup.load\", \"pkg.setup.main\", \"pkg.setup.audit\"]
 exempt-methods = [\"reset\"]
 unused-allowances = \"warning\"
 ";
@@ -478,12 +478,12 @@ fn steps() -> Vec<Step> {
 const GLOB_CONTRACTS: &str = "[[tool.heki.read-owners]]
 name = \"store-reads\"
 targets = [\"pkg.store.Store._*\"]
-allowed-readers = [\"pkg.store:*\"]
+allowed-readers = [\"pkg.store\"]
 unresolved = \"unique\"
 
 [[tool.heki.effect-boundaries]]
 name = \"peek-pure\"
-scopes = [\"pkg.peek:*\"]
+scopes = [\"pkg.peek\"]
 forbid = [\"reads-targets\"]
 read-targets = [\"pkg.store.Store._[!_]*\"]
 unresolved = \"report\"

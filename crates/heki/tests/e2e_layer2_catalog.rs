@@ -4618,27 +4618,27 @@ select = ["EFF201"]
 
 [[tool.heki.effect-boundaries]]
 name = "fs"
-scopes = ["pkg.probe:*"]
+scopes = ["pkg.probe"]
 forbid = ["blocking-fs"]
 
 [[tool.heki.effect-boundaries]]
 name = "sub"
-scopes = ["pkg.probe:*"]
+scopes = ["pkg.probe"]
 forbid = ["blocking-subprocess"]
 
 [[tool.heki.effect-boundaries]]
 name = "env"
-scopes = ["pkg.probe:*"]
+scopes = ["pkg.probe"]
 forbid = ["reads-environment"]
 
 [[tool.heki.effect-boundaries]]
 name = "net"
-scopes = ["pkg.probe:*"]
+scopes = ["pkg.probe"]
 forbid = ["blocking-net"]
 
 [[tool.heki.effect-boundaries]]
 name = "sync"
-scopes = ["pkg.probe:*"]
+scopes = ["pkg.probe"]
 forbid = ["blocking-sync"]
 "#;
 
@@ -6161,7 +6161,7 @@ write-universe = ["Node.flag"]
 
 [[tool.heki.effect-boundaries]]
 name = "all"
-scopes = ["app:*"]
+scopes = ["app"]
 allow-writes = []
 "#;
     let got = check_configured("l2_in_memory", config, "app.py", IN_MEMORY, "EFF201");

@@ -28,8 +28,8 @@ fn found(p: &Project) -> Vec<(u64, String, String)> {
     out
 }
 
-/// A project of `pkg/m.py` and the other files, with an effect boundary over `pkg.m:f*` and
-/// `pkg.m:g*` writing nothing of `universe` and reporting what it cannot tell.
+/// A project of `pkg/m.py` and the other files, with an effect boundary over `pkg.m.f*` and
+/// `pkg.m.g*` writing nothing of `universe` and reporting what it cannot tell.
 fn project(name: &str, universe: &str, files: &[(&str, &str)], extra: &str) -> Project {
     let p = Project::new(name);
     p.write(
@@ -39,7 +39,7 @@ fn project(name: &str, universe: &str, files: &[(&str, &str)], extra: &str) -> P
              [tool.heki.lint]\nselect = [\"EFF201\", \"MUT205\"]\n\n\
              [tool.heki.effect-boundaries-defaults]\nunresolved = \"report\"\nfail = true\n\
              write-universe = [\"{universe}\"]\n\n\
-             [[tool.heki.effect-boundaries]]\nname = \"f\"\nscopes = [\"pkg.m:f*\", \"pkg.m:g*\"]\n\
+             [[tool.heki.effect-boundaries]]\nname = \"f\"\nscopes = [\"pkg.m.f*\", \"pkg.m.g*\"]\n\
              allow-writes = []\n{extra}"
         ),
     );
@@ -310,7 +310,7 @@ fn module_values_write_namespace_targets() {
     );
     // A `write-owners` target: `sys.modules[__package__]` is the package, whose `Y` is no name
     // of `pkg.m`.
-    let owners = "\n[[tool.heki.write-owners]]\nname = \"x\"\ntargets = [\"pkg.m:X\"]\nforbidden-writers = [\"pkg.m:f*\"]\nunresolved = \"report\"\n";
+    let owners = "\n[[tool.heki.write-owners]]\nname = \"x\"\ntargets = [\"pkg.m:X\"]\nforbidden-writers = [\"pkg.m.f*\"]\nunresolved = \"report\"\n";
     let p = project(
         "sysmod_globals_owners",
         "pkg.m:Z",
@@ -383,7 +383,7 @@ fn module_values_change_in_place_no_class_attribute() {
         found(&p),
         vec![unresolved_call(10, "f40"), unresolved_call(20, "f42")]
     );
-    let owners = "\n[[tool.heki.write-owners]]\nname = \"registry\"\ntargets = [\"pkg.m:REGISTRY\", \"pkg.m:TABLE\"]\nforbidden-writers = [\"pkg.m:f*\"]\nunresolved = \"report\"\n";
+    let owners = "\n[[tool.heki.write-owners]]\nname = \"registry\"\ntargets = [\"pkg.m:REGISTRY\", \"pkg.m:TABLE\"]\nforbidden-writers = [\"pkg.m.f*\"]\nunresolved = \"report\"\n";
     let p = project(
         "sysmod_in_place_names",
         "pkg.m:REGISTRY",

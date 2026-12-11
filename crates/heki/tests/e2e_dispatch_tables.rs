@@ -889,7 +889,7 @@ select = ["MUT204"]
 [[tool.heki.call-owners]]
 name = "home:core.py:ClassScope"
 targets = ["pkg.core.ClassScope"]
-allowed-callers = ["pkg.core:*", "pkg.core:<module>"]
+allowed-callers = ["pkg.core", "pkg.core.<module>"]
 references = "reads"
 attribution = "lexical"
 "#;
@@ -1701,9 +1701,9 @@ select = ["EFF201"]
 
 [[tool.heki.effect-boundaries]]
 name = "runner-glue"
-scopes = ["pkg.runner:*"]
+scopes = ["pkg.runner"]
 write-universe = ["Field.required"]
-allowed-callees = ["pkg.steps:*"]
+allowed-callees = ["pkg.steps"]
 unresolved = "report"
 "#;
 
@@ -1938,7 +1938,7 @@ select = ["EFF201"]
 
 [[tool.heki.effect-boundaries]]
 name = "pass"
-scopes = ["pkg.passes:*"]
+scopes = ["pkg.passes"]
 write-universe = ["Field.flag"]
 allow-writes = []
 fresh-objects = "allow"
@@ -2126,7 +2126,7 @@ select = ["EFF201"]
 
 [[tool.heki.effect-boundaries]]
 name = "pass"
-scopes = ["pkg.passes:*"]
+scopes = ["pkg.passes"]
 write-universe = ["DataType.flag", "DataType.data_types", "Field._nullable_without_default", "Field._alias_scope"]
 allow-writes = []
 fresh-objects = "allow"

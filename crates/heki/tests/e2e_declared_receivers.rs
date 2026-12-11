@@ -19,7 +19,7 @@ select = ["MUT201", "MUT205"]
 [[write-owners]]
 name = "cache"
 targets = ["pkg.model.Node._cache"]
-allowed-writers = ["pkg.store:*"]
+allowed-writers = ["pkg.store"]
 unlisted-dict-keys = "report"
 unresolved = "report"
 "#;

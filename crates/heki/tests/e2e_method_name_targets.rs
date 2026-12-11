@@ -181,7 +181,7 @@ fn an_attribute_without_an_argument_list_matches_every_call_of_it() {
 fn an_effect_boundary_reaches_the_calls_of_an_attribute_on_any_receiver() {
     let p = project(
         "method_name_targets_boundary",
-        "[[tool.heki.effect-boundaries]]\nname = \"pure\"\nscopes = [\"pkg.refs:untyped\", \"pkg.refs:bare\", \"pkg.refs:no_method\"]\nforbid = [\"calls\"]\ncall-targets = ['<any>.split(\"#\")']\n",
+        "[[tool.heki.effect-boundaries]]\nname = \"pure\"\nscopes = [\"pkg.refs.untyped\", \"pkg.refs.bare\", \"pkg.refs.no_method\"]\nforbid = [\"calls\"]\ncall-targets = ['<any>.split(\"#\")']\n",
     );
     let lines: Vec<u64> = reports(&p).into_iter().map(|(line, _)| line).collect();
     assert_eq!(lines, vec![11, 61], "{:?}", reports(&p));

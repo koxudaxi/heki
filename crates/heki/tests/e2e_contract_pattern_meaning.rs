@@ -88,15 +88,12 @@ fn package_star_names_the_package_its_bodies_and_nested_scopes() {
     assert_eq!(
         reads(
             &p,
-            "\"shop.*\", \"shop.*:<module>\", \"shop:<module>\", \"shop:*\""
+            "\"shop.*\", \"shop.*.<module>\", \"shop.<module>\", \"shop\""
         ),
         all
     );
-    assert_eq!(reads(&p, "\"shop.*:*\""), all);
-    assert_eq!(reads(&p, "\"shop{,.*}\""), all);
-    // `shop:*` is `shop`: the package's own code, its body included.
+    // `shop` is the package's own code, its body included.
     let own = vec![at(SHOP, "<module>"), at(SHOP, "top")];
-    assert_eq!(reads(&p, "\"shop:*\""), own);
     assert_eq!(reads(&p, "\"shop\""), own);
 }
 
@@ -225,7 +222,7 @@ fn removed_forms_of_two_kinds_get_a_line_each_with_their_count() {
 #[test]
 fn json_lists_every_removed_entry() {
     let p = shop("pattern_meaning_removed_json");
-    let config = "[[effect-boundaries]]\nname = \"no-env\"\nscopes = [\"shop:*\", \"shop.*:<module>\"]\nforbid = [\"reads-environment\"]\nread-targets = [\"shop.core.store:*\"]\n\n[[write-owners]]\ntargets = [\"Order.status\"]\nallowed-writers = [\"shop.core.store:reset{,.*}\", \"shop.core.store:Store.save\"]\n\n[lint.inline-suppressions]\ndeny = [\"all\"]\n\n[[lint.inline-suppressions.allow]]\ntools = [\"all\"]\nscopes = [\"shop.web:*\"]\n";
+    let config = "[[effect-boundaries]]\nname = \"no-env\"\nscopes = [\"shop:*\", \"shop.*:<module>\"]\nforbid = [\"reads-environment\"]\n\n[[write-owners]]\ntargets = [\"Order.status\"]\nuniverse = [\"shop.core.store:*\"]\nallowed-writers = [\"shop.core.store:reset{,.*}\", \"shop.core.store:Store.save\"]\n\n[lint.inline-suppressions]\ndeny = [\"all\"]\n\n[[lint.inline-suppressions.allow]]\ntools = [\"all\"]\nscopes = [\"shop.web:*\"]\n";
     let (code, _, stdout) = check_config(&p, config, "json");
     assert_eq!(code, 2, "{stdout}");
     let error: Value = serde_json::from_str(&stdout).unwrap();
@@ -242,7 +239,7 @@ fn json_lists_every_removed_entry() {
         serde_json::json!([
             entry(scopes, "shop:*", &["shop"], 3),
             entry(scopes, "shop.*:<module>", &["shop.<module>", "shop.*.<module>"], 3),
-            entry("effect-boundaries.read-targets", "shop.core.store:*", &["shop.core.store.*"], 5),
+            entry("write-owners.universe", "shop.core.store:*", &["shop.core.store.*"], 8),
             entry(writers, "shop.core.store:reset{,.*}", &["shop.core.store.reset.*"], 9),
             entry(writers, "shop.core.store:Store.save", &["shop.core.store.Store.save"], 9),
             entry("lint.inline-suppressions.allow.scopes", "shop.web:*", &["shop.web"], 16),

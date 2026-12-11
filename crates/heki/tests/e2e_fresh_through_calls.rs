@@ -285,7 +285,7 @@ select = ["EFF201"]
 
 [[tool.heki.effect-boundaries]]
 name = "no-node-writes"
-scopes = ["pkg.passes:*"]
+scopes = ["pkg.passes"]
 write-universe = ["Node.flag", "Node.items"]
 "#;
 
@@ -593,7 +593,7 @@ fn an_object_a_helper_hands_back_is_the_one_it_was_handed() {
     let p = Project::new("fresh_through_calls_handed_back");
     p.write(
         "pyproject.toml",
-        "[project]\nname = \"t\"\n\n[tool.heki.lint]\nselect = [\"EFF201\"]\n\n[[tool.heki.effect-boundaries]]\nname = \"no-field-writes\"\nscopes = [\"pkg.passes:*\"]\nwrite-universe = [\"Field.origin\", \"Field.alias_scope\"]\n",
+        "[project]\nname = \"t\"\n\n[tool.heki.lint]\nselect = [\"EFF201\"]\n\n[[tool.heki.effect-boundaries]]\nname = \"no-field-writes\"\nscopes = [\"pkg.passes\"]\nwrite-universe = [\"Field.origin\", \"Field.alias_scope\"]\n",
     )
     .write("pkg/__init__.py", "")
     .write("pkg/model.py", BUILT_MODEL)
@@ -727,7 +727,7 @@ fn a_partial_object_passes_the_keywords_it_holds_to_the_fresh_judgement() {
     let p = Project::new("fresh_through_calls_partial_keywords");
     p.write(
         "pyproject.toml",
-        "[project]\nname = \"t\"\n\n[tool.heki.lint]\nselect = [\"EFF201\"]\n\n[[tool.heki.effect-boundaries]]\nname = \"pass\"\nscopes = [\"pkg.passes:*\"]\nwrite-universe = [\"Node.flag\"]\n",
+        "[project]\nname = \"t\"\n\n[tool.heki.lint]\nselect = [\"EFF201\"]\n\n[[tool.heki.effect-boundaries]]\nname = \"pass\"\nscopes = [\"pkg.passes\"]\nwrite-universe = [\"Node.flag\"]\n",
     )
     .write("pkg/__init__.py", "")
     .write("pkg/model.py", KEPT_MODEL)

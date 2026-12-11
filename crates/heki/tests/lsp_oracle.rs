@@ -146,8 +146,8 @@ relative-imports = ["pkg.imp_rt.*"]
 
 [[tool.heki.invalidation]]
 name = "dial"
-targets = ["pkg.dials:*.level"]
-invalidators = ["pkg.dials:recalibrate"]
+targets = ["pkg.dials.*.level"]
+invalidators = ["pkg.dials.recalibrate"]
 
 [[tool.heki.path-boundaries]]
 name = "expected-files"
@@ -157,7 +157,7 @@ forbid = ["read"]
 
 [[tool.heki.effect-boundaries]]
 name = "portable"
-scopes = ["pkg.portable", "pkg.portable_boot:<module>"]
+scopes = ["pkg.portable", "pkg.portable_boot.<module>"]
 forbid = ["reads-environment", "writes-environment", "nondeterminism"]
 
 [[tool.heki.effect-boundaries]]
@@ -719,7 +719,7 @@ const MEMO_STORE_COPYING: &str = "import copy\n\n\nclass Store:\n    def __init_
 const MEMO_USER: &str = "from pkg.memo_store import Store\n\n\ndef label(s: Store, key):\n    s.entry(key)[\"label\"] = 1\n";
 const TAGGER: &str = "from pkg.catalog import Catalog\nfrom pkg.lookup import find\n\n\ndef tag(c: Catalog, key):\n    find(c, key)[\"tag\"] = 1\n";
 const NODES: &str = "class Node:\n    def __init__(self):\n        self.kids = []\n\n\nclass Index:\n    def refresh(self):\n        self.stale = False\n\n\ndef attach(node: Node, kid):\n    node.kids.append(kid)\n";
-// A class an `invalidation` target names by its module (`pkg.dials:*.level`): written in
+// A class an `invalidation` target names by its module (`pkg.dials.*.level`): written in
 // another module directly and through an untyped helper of a third.
 const DIALS: &str = "class Gauge:\n    def __init__(self) -> None:\n        self.level = 0\n\n\ndef recalibrate() -> None: ...\n";
 const DIALS_REEXPORT: &str =
@@ -4371,10 +4371,10 @@ fn steps_inline_suppressions() -> Vec<Step> {
         1,
     );
     let denying = format!(
-        "{CONFIG}\n[tool.heki.lint.inline-suppressions]\ndeny = \"all\"\n\n[[tool.heki.lint.inline-suppressions.allow]]\nscopes = [\"pkg.inl_io:load\"]\ntools = [\"type-checkers\"]\ncodes = [\"import-untyped\"]\n"
+        "{CONFIG}\n[tool.heki.lint.inline-suppressions]\ndeny = \"all\"\n\n[[tool.heki.lint.inline-suppressions.allow]]\nscopes = [\"pkg.inl_io.load\"]\ntools = [\"type-checkers\"]\ncodes = [\"import-untyped\"]\n"
     );
     let ranged = format!(
-        "{CONFIG}\n[tool.heki.lint.inline-suppressions]\ndeny = [\"linters\"]\n\n[[tool.heki.lint.inline-suppressions.allow]]\nscopes = [\"pkg.inl_range:<module>\"]\ntools = [\"linters\"]\n"
+        "{CONFIG}\n[tool.heki.lint.inline-suppressions]\ndeny = [\"linters\"]\n\n[[tool.heki.lint.inline-suppressions.allow]]\nscopes = [\"pkg.inl_range.<module>\"]\ntools = [\"linters\"]\n"
     );
     let suppressed = EXACT_USE.replace("b.fetch(\"u\")\n", "b.fetch(\"u\")  # noqa: EFF101\n");
     vec![
@@ -4886,7 +4886,7 @@ const PV_SHOW: &str =
 /// stale reads until it invalidates the property.
 fn steps_private_names() -> Vec<Step> {
     let contract = format!(
-        "{CONFIG}\n[[tool.heki.call-owners]]\nname = \"private-run\"\ntargets = [\"pkg.pv.Pv.__run\"]\nallowed-callers = [\"pkg.pv:Pv.*\"]\n"
+        "{CONFIG}\n[[tool.heki.call-owners]]\nname = \"private-run\"\ntargets = [\"pkg.pv.Pv.__run\"]\nallowed-callers = [\"pkg.pv.Pv.*\"]\n"
     );
     vec![
         Step::new(
@@ -4963,7 +4963,7 @@ const XD_USE: &str =
 /// it calls is allowed only while every caller carries it with a reason.
 fn steps_exempt_decorators() -> Vec<Step> {
     let contract = format!(
-        "{CONFIG}\n[[tool.heki.call-owners]]\nname = \"no-post\"\ntargets = [\"pkg.xd_ops.post\"]\nforbidden-callers = [\"pkg.xd_help:*\", \"pkg.xd_use:*\"]\nexempt-decorators = [{{ name = \"pytest.mark.allow_post\" }}]\n"
+        "{CONFIG}\n[[tool.heki.call-owners]]\nname = \"no-post\"\ntargets = [\"pkg.xd_ops.post\"]\nforbidden-callers = [\"pkg.xd_help\", \"pkg.xd_use\"]\nexempt-decorators = [{{ name = \"pytest.mark.allow_post\" }}]\n"
     );
     let marked = |mark: &str| XD_USE.replace("def run", &format!("{mark}\ndef run"));
     vec![
@@ -5020,7 +5020,7 @@ const XB_USE: &str = "from pkg.xb_nap import nap\n\n\ndef run() -> None:\n    na
 /// allowed callee and the scope function's report through it goes.
 fn steps_exempt_decorators_boundaries() -> Vec<Step> {
     let contract = format!(
-        "{CONFIG}\n[[tool.heki.effect-boundaries]]\nname = \"no-post\"\nscopes = [\"pkg.xb_use:*\"]\nforbid = [\"calls\"]\ncall-targets = [\"pkg.xb_ops.post\"]\nexempt-decorators = [{{ name = \"pytest.mark.allow_post\" }}]\n"
+        "{CONFIG}\n[[tool.heki.effect-boundaries]]\nname = \"no-post\"\nscopes = [\"pkg.xb_use\"]\nforbid = [\"calls\"]\ncall-targets = [\"pkg.xb_ops.post\"]\nexempt-decorators = [{{ name = \"pytest.mark.allow_post\" }}]\n"
     );
     let marked = XB_NAP.replace(
         "def nap",
@@ -5150,7 +5150,7 @@ const PW_USE: &str = "from pkg.pw_node import Node\n\n\ndef grow(model) -> None:
 /// write heki cannot place once the getter computes its value.
 fn steps_property_writes() -> Vec<Step> {
     let contract = format!(
-        "{CONFIG}\n[[tool.heki.write-owners]]\nname = \"pw\"\ntargets = [\"Node.children\"]\nallowed-writers = [\"pkg.pw_node:*\"]\n"
+        "{CONFIG}\n[[tool.heki.write-owners]]\nname = \"pw\"\ntargets = [\"Node.children\"]\nallowed-writers = [\"pkg.pw_node\"]\n"
     );
     let computed = PW_NODE.replace("return self.children", "return list(self.children)");
     vec![
@@ -5248,7 +5248,7 @@ const AT_BASE: &str = "class AtBase:\n    pass\n";
 /// `attributes` glob stops being a target.
 fn steps_attribute_tables() -> Vec<Step> {
     let contract = format!(
-        "{CONFIG}\n[[tool.heki.write-owners]]\nname = \"at-tables\"\ntargets = [{{ classes = {{ subclasses-of = [\"pkg.at_base.AtBase\"] }}, attributes = \"_[!_]*\" }}]\nallowed-writers = [\"pkg.at_base:*\"]\n"
+        "{CONFIG}\n[[tool.heki.write-owners]]\nname = \"at-tables\"\ntargets = [{{ classes = {{ subclasses-of = [\"pkg.at_base.AtBase\"] }}, attributes = \"_[!_]*\" }}]\nallowed-writers = [\"pkg.at_base\"]\n"
     );
     let late = |base: &str, attr: &str| {
         format!(
@@ -5290,7 +5290,7 @@ fn steps_attribute_tables() -> Vec<Step> {
 /// moves the target, and one binding it twice makes the table select nothing.
 fn steps_constant_keys() -> Vec<Step> {
     let contract = format!(
-        "{CONFIG}\n[[tool.heki.write-owners]]\nname = \"ck-keys\"\ntargets = [{{ classes = \"pkg.ck_model.CkField\", attributes = {{ attr = \"pkg.ck_keys.CK_KEY\" }} }}]\nallowed-writers = [\"pkg.ck_model:*\"]\n"
+        "{CONFIG}\n[[tool.heki.write-owners]]\nname = \"ck-keys\"\ntargets = [{{ classes = \"pkg.ck_model.CkField\", attributes = {{ attr = \"pkg.ck_keys.CK_KEY\" }} }}]\nallowed-writers = [\"pkg.ck_model\"]\n"
     );
     let keys = |value: &str| format!("CK_KEY = \"{value}\"\n");
     vec![
@@ -5338,7 +5338,7 @@ fn steps_constant_keys() -> Vec<Step> {
 /// entry select nothing until it goes away, and so does binding the table twice.
 fn steps_table_sources() -> Vec<Step> {
     let contract = format!(
-        "{CONFIG}\n[[tool.heki.write-owners]]\nname = \"ts-rows\"\ntargets = [{{ source = \"ts\", classes = {{ field = \"owner\" }}, attributes = {{ field = \"name\" }} }}]\nallowed-writers = [\"pkg.ts_model:*\"]\n\n[tool.heki.sources.ts]\ntable = \"pkg.ts_facts.TS_FACTS\"\nfields = [\"owner\", \"name\"]\n"
+        "{CONFIG}\n[[tool.heki.write-owners]]\nname = \"ts-rows\"\ntargets = [{{ source = \"ts\", classes = {{ field = \"owner\" }}, attributes = {{ field = \"name\" }} }}]\nallowed-writers = [\"pkg.ts_model\"]\n\n[tool.heki.sources.ts]\ntable = \"pkg.ts_facts.TS_FACTS\"\nfields = [\"owner\", \"name\"]\n"
     );
     let facts = |name: &str| format!("TS_FACTS = [(\"pkg.ts_model.TsField\", \"{name}\")]\n");
     let plugin = |change: &str| format!("from pkg.ts_facts import TS_FACTS\n\n{change}");
@@ -5993,7 +5993,7 @@ fn gates(body: &str) -> String {
 /// no class has), and again when the name comes back.
 fn steps_boundary_module_names() -> Vec<Step> {
     let boundary = format!(
-        "{CONFIG}\n[[tool.heki.effect-boundaries]]\nname = \"gate\"\nscopes = [\"pkg.mv_gate:gate\"]\nread-universe = [\"pkg.mv_tables.REGISTRY\"]\n"
+        "{CONFIG}\n[[tool.heki.effect-boundaries]]\nname = \"gate\"\nscopes = [\"pkg.mv_gate.gate\"]\nread-universe = [\"pkg.mv_tables.REGISTRY\"]\n"
     );
     let gate = "from pkg import mv_tables\n\n\ndef gate():\n    return bool(mv_tables.REGISTRY)\n";
     vec![
@@ -6203,7 +6203,7 @@ fn steps_argument_lists() -> Vec<Step> {
 /// until that module binds the name to another string, and again when it binds it back.
 fn steps_callee_globs() -> Vec<Step> {
     let config = format!(
-        "{CONFIG}\n[[tool.heki.call-owners]]\nname = \"backend-module\"\ntargets = ['*(module=\"pkg.backend.*\")']\nforbidden-callers = [\"pkg.glob_use:*\"]\n"
+        "{CONFIG}\n[[tool.heki.call-owners]]\nname = \"backend-module\"\ntargets = ['*(module=\"pkg.backend.*\")']\nforbidden-callers = [\"pkg.glob_use\"]\n"
     );
     let names = |value: &str| format!("from typing import Final\n\nBACKEND: Final = \"{value}\"\n");
     let using = "from pkg.backend_names import BACKEND\n\n\ndef build(factory):\n    return factory(module=BACKEND)\n";
@@ -6244,7 +6244,7 @@ fn steps_callee_globs() -> Vec<Step> {
 /// match.
 fn steps_positional_targets() -> Vec<Step> {
     let config = format!(
-        "{CONFIG}\n[[tool.heki.call-owners]]\nname = \"second-hash\"\ntargets = ['*(1=\"#\")']\nforbidden-callers = [\"pkg.pos_use:*\"]\n"
+        "{CONFIG}\n[[tool.heki.call-owners]]\nname = \"second-hash\"\ntargets = ['*(1=\"#\")']\nforbidden-callers = [\"pkg.pos_use\"]\n"
     );
     let library = |params: &str| format!("def cut({params}):\n    return []\n");
     let using = "from pkg.pos_lib import cut\n\n\ndef split(reference):\n    return cut(reference, sep=\"#\")\n";
@@ -6285,7 +6285,7 @@ fn steps_positional_targets() -> Vec<Step> {
 /// summary, yet the scope's `EFF201` and the caller's `MUT204` follow it.
 fn steps_unbound_helpers() -> Vec<Step> {
     let config = format!(
-        "{CONFIG}\n[[tool.heki.effect-boundaries]]\nname = \"no-backend\"\nscopes = [\"pkg.ub_scope.run\"]\nforbid = [\"calls\"]\ncall-targets = ['*(module=\"pkg.backend.*\")']\n\n[[tool.heki.call-owners]]\nname = \"backend-calls\"\ntargets = ['*(module=\"pkg.backend.*\")']\nforbidden-callers = [\"pkg.ub_scope:*\"]\n"
+        "{CONFIG}\n[[tool.heki.effect-boundaries]]\nname = \"no-backend\"\nscopes = [\"pkg.ub_scope.run\"]\nforbid = [\"calls\"]\ncall-targets = ['*(module=\"pkg.backend.*\")']\n\n[[tool.heki.call-owners]]\nname = \"backend-calls\"\ntargets = ['*(module=\"pkg.backend.*\")']\nforbidden-callers = [\"pkg.ub_scope\"]\n"
     );
     let helper = |value: &str| {
         format!(
@@ -6382,7 +6382,7 @@ fn steps_unstarted_workers() -> Vec<Step> {
 /// class, not once the package stops binding it, and again when it binds it back.
 fn steps_module_members() -> Vec<Step> {
     let config = format!(
-        "{CONFIG}\n[[tool.heki.call-owners]]\nname = \"root-kind\"\ntargets = [\"pkg.rexp:Kind\"]\nforbidden-callers = [\"pkg.rexp_use:*\"]\nreferences = \"reads\"\n"
+        "{CONFIG}\n[[tool.heki.call-owners]]\nname = \"root-kind\"\ntargets = [\"pkg.rexp:Kind\"]\nforbidden-callers = [\"pkg.rexp_use\"]\nreferences = \"reads\"\n"
     );
     let reexport = "from pkg.rexp.enums import Kind as Kind\n";
     let using = "import pkg.rexp\n\n\ndef first():\n    return pkg.rexp.Kind.A\n";
@@ -6435,23 +6435,23 @@ fn steps_module_members() -> Vec<Step> {
 /// name to a class.
 fn steps_namespace_targets() -> Vec<Step> {
     let config = format!(
-        "{CONFIG}\n[[tool.heki.read-owners]]\nname = \"limit\"\ntargets = [\"pkg.ns_api:LIMIT\"]\nforbidden-readers = [\"pkg.ns_use:*\"]\n"
+        "{CONFIG}\n[[tool.heki.read-owners]]\nname = \"limit\"\ntargets = [\"pkg.ns_api:LIMIT\"]\nforbidden-readers = [\"pkg.ns_use\"]\n"
     );
     let reexport = "from pkg.ns_api import LIMIT\n";
     let using = "from pkg.ns_reexp import LIMIT\n\n\ndef first():\n    return LIMIT\n";
-    let writes = "\n[[tool.heki.write-owners]]\nname = \"limit-writes\"\ntargets = [\"pkg.ns_api:LIMIT\"]\nforbidden-writers = [\"pkg.ns_wipe:*\"]\nunresolved = \"report\"\n";
+    let writes = "\n[[tool.heki.write-owners]]\nname = \"limit-writes\"\ntargets = [\"pkg.ns_api:LIMIT\"]\nforbidden-writers = [\"pkg.ns_wipe\"]\nunresolved = \"report\"\n";
     let wipe = "from pkg import ns_api\n\n\ndef wipe():\n    vars(ns_api).clear()\n";
     // A value of `sys.modules` is any module, no `Node`, until a module stores `modules` by name
     // through a module value: then `sys.modules` may hold anything.
-    let flags = "\n[[tool.heki.write-owners]]\nname = \"flag-writes\"\ntargets = [\"Node.flag\"]\nforbidden-writers = [\"pkg.ns_mods:*\"]\nunresolved = \"report\"\n";
+    let flags = "\n[[tool.heki.write-owners]]\nname = \"flag-writes\"\ntargets = [\"Node.flag\"]\nforbidden-writers = [\"pkg.ns_mods\"]\nunresolved = \"report\"\n";
     let node = "class Node:\n    def __init__(self) -> None:\n        self.flag = False\n";
     let mods = "import sys\n\n\ndef mark(name: str) -> None:\n    sys.modules[name].flag = True\n";
     let rebind = "import types\n\n\ndef rebind(m: types.ModuleType) -> None:\n    m.modules = {}\n";
     // A change in place through an import of the name writes the name at its definition.
-    let grows = "\n[[tool.heki.write-owners]]\nname = \"limit-grows\"\ntargets = [\"pkg.ns_api:LIMIT\"]\nforbidden-writers = [\"pkg.ns_grow:*\"]\n";
+    let grows = "\n[[tool.heki.write-owners]]\nname = \"limit-grows\"\ntargets = [\"pkg.ns_api:LIMIT\"]\nforbidden-writers = [\"pkg.ns_grow\"]\n";
     let grow = "from pkg.ns_reexp import LIMIT\n\n\ndef grow():\n    LIMIT.append(1)\n";
-    let pure = "\n[[tool.heki.effect-boundaries]]\nname = \"limit-pure\"\nscopes = [\"pkg.ns_grow:*\"]\nforbid = [\"writes-targets\"]\nwrite-targets = [\"pkg.ns_api:LIMIT\"]\n";
-    let held = "\n[[tool.heki.write-owners]]\nname = \"held-items\"\ntargets = [\"pkg.ns_cls.NsHolder.ITEMS\"]\nforbidden-writers = [\"pkg.ns_cls_use:*\"]\n";
+    let pure = "\n[[tool.heki.effect-boundaries]]\nname = \"limit-pure\"\nscopes = [\"pkg.ns_grow\"]\nforbid = [\"writes-targets\"]\nwrite-targets = [\"pkg.ns_api:LIMIT\"]\n";
+    let held = "\n[[tool.heki.write-owners]]\nname = \"held-items\"\ntargets = [\"pkg.ns_cls.NsHolder.ITEMS\"]\nforbidden-writers = [\"pkg.ns_cls_use\"]\n";
     let holder = "class NsHolder:\n    ITEMS: list[int] = []\n";
     let holds = "from pkg.ns_cls import NsHolder\n\n\ndef hold():\n    NsHolder.ITEMS.append(1)\n";
     vec![
@@ -6595,7 +6595,7 @@ fn steps_namespace_targets() -> Vec<Step> {
 /// again when it moves back.
 fn steps_class_statement_owners() -> Vec<Step> {
     let config = format!(
-        "{CONFIG}\n[[tool.heki.read-owners]]\nname = \"held\"\ntargets = [\"CoBox.items\"]\nallowed-readers = [\"pkg.co_use:Holder\"]\nattribution = \"lexical\"\n"
+        "{CONFIG}\n[[tool.heki.read-owners]]\nname = \"held\"\ntargets = [\"CoBox.items\"]\nallowed-readers = [\"pkg.co_use.Holder\"]\nattribution = \"lexical\"\n"
     );
     let store = "class CoBox:\n    def __init__(self) -> None:\n        self.items: list[int] = []\n\n\nBOX = CoBox()\n";
     let in_class = "from pkg.co_store import BOX\n\n\nclass Holder:\n    kept = BOX.items\n";
@@ -7476,7 +7476,7 @@ fn steps_contract_extensions() -> Vec<Step> {
 /// symbol the call and the read are of follows what the re-export binds, in another file.
 fn steps_outside_targets() -> Vec<Step> {
     let contract = format!(
-        "{CONFIG}\n[[tool.heki.call-owners]]\nname = \"outside-calls\"\ntargets = [\"<external>._*\"]\nforbidden-callers = [\"pkg.frames:*\"]\n\n[[tool.heki.read-owners]]\nname = \"outside-reads\"\ntargets = [\"sys._getframe\"]\nforbidden-readers = [\"pkg.frames:*\"]\n"
+        "{CONFIG}\n[[tool.heki.call-owners]]\nname = \"outside-calls\"\ntargets = [\"<external>._*\"]\nforbidden-callers = [\"pkg.frames\"]\n\n[[tool.heki.read-owners]]\nname = \"outside-reads\"\ntargets = [\"sys._getframe\"]\nforbidden-readers = [\"pkg.frames\"]\n"
     );
     let compat = "from sys import _getframe\n";
     let frames = "from pkg.frame_compat import _getframe\n\n\ndef caller():\n    return _getframe(1)\n\n\ndef handed():\n    return _getframe\n";
@@ -7518,10 +7518,10 @@ fn steps_outside_targets() -> Vec<Step> {
 /// no other file's results, and no other file is analyzed again.
 fn steps_glob_members() -> Vec<Step> {
     let contract = format!(
-        "{CONFIG}\n[[tool.heki.read-owners]]\nname = \"parser-state\"\ntargets = [\"pkg.glob_model.Parser._*\"]\nallowed-readers = [\"pkg.glob_model:*\"]\nunresolved = \"report\"\n"
+        "{CONFIG}\n[[tool.heki.read-owners]]\nname = \"parser-state\"\ntargets = [\"pkg.glob_model.Parser._*\"]\nallowed-readers = [\"pkg.glob_model\"]\nunresolved = \"report\"\n"
     );
     let writes_and_boundary = format!(
-        "{CONFIG}\n[[tool.heki.write-owners]]\nname = \"parser-writes\"\ntargets = [\"pkg.glob_model.Parser._*\"]\nallowed-writers = [\"pkg.glob_model:*\", \"pkg.glob_fill:*\"]\nunresolved = \"report\"\n\n[[tool.heki.effect-boundaries]]\nname = \"peek-pure\"\nscopes = [\"pkg.glob_peek:*\"]\nforbid = [\"reads-targets\"]\nread-targets = [\"pkg.glob_model.Parser._*\"]\nunresolved = \"report\"\n"
+        "{CONFIG}\n[[tool.heki.write-owners]]\nname = \"parser-writes\"\ntargets = [\"pkg.glob_model.Parser._*\"]\nallowed-writers = [\"pkg.glob_model\", \"pkg.glob_fill\"]\nunresolved = \"report\"\n\n[[tool.heki.effect-boundaries]]\nname = \"peek-pure\"\nscopes = [\"pkg.glob_peek\"]\nforbid = [\"reads-targets\"]\nread-targets = [\"pkg.glob_model.Parser._*\"]\nunresolved = \"report\"\n"
     );
     let poke = "def poke(parser):\n    parser._cache = 2\n";
     let model = "class Parser:\n    def __init__(self) -> None:\n        self._state = 1\n";
@@ -7625,7 +7625,7 @@ fn steps_glob_members() -> Vec<Step> {
 /// other file is analyzed again.
 fn steps_unique_names() -> Vec<Step> {
     let contract = format!(
-        "{CONFIG}\n[[tool.heki.read-owners]]\nname = \"store-reads\"\ntargets = [\"pkg.uq_model.Store._*\"]\nallowed-readers = [\"pkg.uq_model:*\"]\nunresolved = \"unique\"\n\n[[tool.heki.call-owners]]\nname = \"store-calls\"\ntargets = [\"pkg.uq_model.Store.uq_flush\"]\nallowed-callers = [\"pkg.uq_model:*\"]\nunresolved = \"unique\"\n"
+        "{CONFIG}\n[[tool.heki.read-owners]]\nname = \"store-reads\"\ntargets = [\"pkg.uq_model.Store._*\"]\nallowed-readers = [\"pkg.uq_model\"]\nunresolved = \"unique\"\n\n[[tool.heki.call-owners]]\nname = \"store-calls\"\ntargets = [\"pkg.uq_model.Store.uq_flush\"]\nallowed-callers = [\"pkg.uq_model\"]\nunresolved = \"unique\"\n"
     );
     let model = "class Store:\n    def __init__(self) -> None:\n        self._uq_rows = 1\n\n    def uq_flush(self) -> None:\n        pass\n";
     let peek =
@@ -7675,7 +7675,7 @@ fn steps_unique_names() -> Vec<Step> {
 /// (`EffectSummary::computed_reads`) reports the scope function calling it.
 fn steps_boundary_reads_and_callees() -> Vec<Step> {
     let contract = format!(
-        "{CONFIG}\n[[tool.heki.effect-boundaries]]\nname = \"glue\"\nscopes = [\"pkg.glue:*\"]\nread-universe = [\"Knob.*\"]\nallowed-callees = [\"pkg.knob_steps:*\"]\nunresolved = \"report\"\n"
+        "{CONFIG}\n[[tool.heki.effect-boundaries]]\nname = \"glue\"\nscopes = [\"pkg.glue\"]\nread-universe = [\"Knob.*\"]\nallowed-callees = [\"pkg.knob_steps\"]\nunresolved = \"report\"\n"
     );
     let model = "class Knob:\n    def __init__(self) -> None:\n        self.level = 0\n";
     let steps: String = (0..10)
@@ -9688,7 +9688,7 @@ fn steps_readonly_contracts() -> Vec<Step> {
     ]
 }
 
-/// An `invalidation` target names a class by its module (`pkg.dials:*.level`): the writes of a
+/// An `invalidation` target names a class by its module (`pkg.dials.*.level`): the writes of a
 /// class that moves to another module behind a re-export are no longer its target, directly or
 /// through a helper (`MUT208`).
 fn steps_module_patterns() -> Vec<Step> {
@@ -13274,7 +13274,7 @@ fn steps_allowed_examples() -> Vec<Step> {
 // `include-overrides`: a write owner and an invalidation contract whose method entries name
 // the overrides in the subclasses of their classes. The classes are in one module, a middle
 // class in a second, the subclasses in a third, and a private helper in a fourth.
-const OVERRIDE_CONTRACTS: &str = "\n[[tool.heki.write-owners]]\nname = \"shelf\"\ntargets = [\"Shelf.items\"]\nallowed-writers = [\"pkg.ov_base:Keeper.store\"]\ninclude-overrides = true\n\n[[tool.heki.invalidation]]\nname = \"catalog\"\ntargets = [\"Leaf.kids\"]\ninvalidators = [\"Catalog.refresh\"]\ninclude-overrides = true\n";
+const OVERRIDE_CONTRACTS: &str = "\n[[tool.heki.write-owners]]\nname = \"shelf\"\ntargets = [\"Shelf.items\"]\nallowed-writers = [\"pkg.ov_base.Keeper.store\"]\ninclude-overrides = true\n\n[[tool.heki.invalidation]]\nname = \"catalog\"\ntargets = [\"Leaf.kids\"]\ninvalidators = [\"Catalog.refresh\"]\ninclude-overrides = true\n";
 const OV_BASE: &str = "class Shelf:\n    def __init__(self) -> None:\n        self.items: list[int] = []\n\n\nclass Keeper:\n    def store(self, shelf: Shelf) -> None:\n        shelf.items.append(1)\n\n\nclass Leaf:\n    def __init__(self) -> None:\n        self.kids: list[int] = []\n\n\nclass Catalog:\n    def refresh(self) -> None:\n        pass\n";
 const OV_MID: &str = "from pkg.ov_base import Catalog, Keeper\n\n\nclass Mid(Keeper):\n    pass\n\n\nclass MidCatalog(Catalog):\n    pass\n";
 const OV_MID_BASELESS: &str = "from pkg.ov_base import Catalog, Keeper\n\n\nclass Mid:\n    pass\n\n\nclass MidCatalog:\n    pass\n";
@@ -13509,7 +13509,7 @@ write-universe = [\"@levels\"]
 [[invalidation]]
 name = \"gauges\"
 targets = [\"Node.kids\", \"@levels\"]
-invalidators = [\"pkg.dials:recalibrate\"]
+invalidators = [\"pkg.dials.recalibrate\"]
 
 [[import-boundaries]]
 name = \"dial-layers\"
@@ -18070,13 +18070,13 @@ select = ["MUT201", "MUT203"]
 [[tool.heki.write-owners]]
 name = "writes"
 targets = ["pkg.base.Parser._*"]
-forbidden-writers = ["pkg.render:*"]
+forbidden-writers = ["pkg.render"]
 allowed-protocols = ["*Host"]
 
 [[tool.heki.read-owners]]
 name = "reads"
 targets = ["pkg.base.Parser._*"]
-forbidden-readers = ["pkg.render:*"]
+forbidden-readers = ["pkg.render"]
 allowed-protocols = ["*Host"]
 "#;
 
@@ -18137,12 +18137,12 @@ select = ["MUT203", "MUT204"]
 [[tool.heki.call-owners]]
 name = "build"
 targets = ["pkg.impl:Impl.build"]
-allowed-callers = ["pkg.impl:*"]
+allowed-callers = ["pkg.impl"]
 
 [[tool.heki.read-owners]]
 name = "table"
 targets = ["pkg.impl.Impl.table"]
-allowed-readers = ["pkg.impl:*"]
+allowed-readers = ["pkg.impl"]
 "#;
 
 const IMPLEMENTED_HOST: &str = "from typing import Protocol\n\n\nclass Host(Protocol):\n    table: dict\n\n    def build(self) -> None: ...\n";
@@ -18217,7 +18217,7 @@ select = ["MUT204"]
 [[tool.heki.call-owners]]
 name = "members"
 targets = ["pkg.impl:Impl.build", "pkg.impl:Impl.make"]
-allowed-callers = ["pkg.impl:*"]
+allowed-callers = ["pkg.impl"]
 "#;
 
 const STATIC_MEMBERS_HOST: &str = "from typing import Protocol\n\n\nclass Host(Protocol):\n    size: int\n\n    @staticmethod\n    def build() -> None: ...\n\n    @classmethod\n    def make(cls) -> None: ...\n";
@@ -18298,13 +18298,13 @@ select = ["MUT201"]
 [[tool.heki.write-owners]]
 name = "caches"
 targets = ["pkg.model.Field._cache_key"]
-allowed-writers = ["pkg.store:*"]
+allowed-writers = ["pkg.store"]
 unlisted-dict-keys = "report"
 
 [[tool.heki.write-owners]]
 name = "types"
 targets = ["pkg.base.Base._type_cache"]
-allowed-writers = ["pkg.parser:*"]
+allowed-writers = ["pkg.parser"]
 "#;
 
 const LISTED_KEYS_BASE: &str = "class Base:\n    pass\n";
@@ -18397,7 +18397,7 @@ fn lsp_diagnostics_equal_a_full_check_for_attributes_another_contract_names() {
 fn lsp_diagnostics_equal_a_full_check_for_class_variables_of_a_universe() {
     let config = "[project]\nname = \"t\"\n\n[tool.heki.lint]\nselect = [\"MUT201\"]\n\n\
                   [[tool.heki.write-owners]]\nname = \"fields\"\ntargets = [\"pkg.model.Field.name\"]\n\
-                  allowed-writers = [\"pkg.parser:*\"]\nuniverse = [\"pkg.model.Field\"]\n\
+                  allowed-writers = [\"pkg.parser\"]\nuniverse = [\"pkg.model.Field\"]\n\
                   unlisted-attributes = \"inventory\"\n";
     let base = "from typing import ClassVar\n\n\nclass Base:\n    KIND: ClassVar[str] = \"base\"\n";
     let model = "from pkg.base import Base\n\n\nclass Field(Base):\n    KIND = \"field\"\n\n    def __init__(self) -> None:\n        self.name = \"\"\n";
@@ -18442,7 +18442,7 @@ select = ["MUT201"]
 [[tool.heki.write-owners]]
 name = "table"
 targets = ["pkg.model.Table[*]"]
-allowed-writers = ["pkg.model:*"]
+allowed-writers = ["pkg.model"]
 "#;
 
 const ITEMS_BASE: &str = "class Base(dict[str, int]):\n    pass\n";
@@ -18516,7 +18516,7 @@ select = ["MUT201", "MUT205"]
 [[tool.heki.write-owners]]
 name = "caches"
 targets = ["pkg.model.Field._type_cache"]
-allowed-writers = ["pkg.store:*"]
+allowed-writers = ["pkg.store"]
 unlisted-dict-keys = "report"
 unresolved = "report"
 "#;
@@ -18580,7 +18580,7 @@ select = ["MUT201"]
 [[tool.heki.write-owners]]
 name = "caches"
 targets = ["pkg.model.Field._type_cache"]
-allowed-writers = ["pkg.store:*"]
+allowed-writers = ["pkg.store"]
 "#;
 
 const TUPLE_KEYS_KEYS: &str = "TYPE_KEY = \"_type_cache\"\nNAME_KEY = \"_name_cache\"\n";
@@ -18634,7 +18634,7 @@ select = ["MUT201"]
 [[tool.heki.write-owners]]
 name = "caches"
 targets = ["pkg.model.Field._cache"]
-allowed-writers = ["pkg.store:*"]
+allowed-writers = ["pkg.store"]
 "#;
 
 const RENAMED_TARGET_MODEL: &str =
@@ -18698,13 +18698,13 @@ select = ["MUT201", "MUT203"]
 [[tool.heki.write-owners]]
 name = "writes"
 targets = ["pkg.*._*"]
-forbidden-writers = ["pkg.render:*"]
+forbidden-writers = ["pkg.render"]
 allowed-protocols = ["*Host"]
 
 [[tool.heki.read-owners]]
 name = "reads"
 targets = ["pkg.*._*"]
-forbidden-readers = ["pkg.render:*"]
+forbidden-readers = ["pkg.render"]
 allowed-protocols = ["*Host"]
 protocol-subclasses = false
 "#;
@@ -19566,12 +19566,12 @@ select = ["MUT203", "MUT204"]
 [[tool.heki.call-owners]]
 name = "dict-builder"
 targets = ["pkg.types.DataType(is_dict=True)"]
-forbidden-callers = ["pkg.use:*"]
+forbidden-callers = ["pkg.use"]
 
 [[tool.heki.read-owners]]
 name = "members"
 targets = ["pkg.types.DataType.HOLDS_MEMBERS"]
-forbidden-readers = ["pkg.use:*"]
+forbidden-readers = ["pkg.use"]
 "#;
 
 const CLASS_OBJECTS_TYPES: &str = "class DataType:\n    HOLDS_MEMBERS = True\n\n    def __init__(self, *, is_dict: bool = False) -> None:\n        self.is_dict = is_dict\n";
@@ -19864,7 +19864,7 @@ select = ["MUT204"]
 [[tool.heki.call-owners]]
 name = "make"
 targets = ["pkg.impl.Impl.make", "pkg.impl.Worker.run"]
-forbidden-callers = ["pkg.use:*", "pkg.use2:*"]
+forbidden-callers = ["pkg.use", "pkg.use2"]
 "#;
 const TYPE_AND_GETATTR_PROTO: &str =
     "from typing import Protocol\n\n\nclass Maker(Protocol):\n    def make(self) -> int: ...\n";

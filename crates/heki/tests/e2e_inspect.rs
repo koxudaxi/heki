@@ -2098,7 +2098,7 @@ fn contracts_name_the_contracts_of_the_reports_shown() {
     let p = Project::new("inspect_reported_contracts");
     p.write(
         "pyproject.toml",
-        "[project]\nname = \"t\"\n\n[[tool.heki.write-owners]]\nname = \"through-ledger\"\ntargets = [\"pkg.model:Holder.items\"]\nallowed-writers = [\"pkg.model:Holder.__init__\"]\n\n[[tool.heki.import-boundaries]]\nname = \"no-json\"\nimporters = [\"pkg.model\"]\nforbidden-imports = [\"json\"]\n",
+        "[project]\nname = \"t\"\n\n[[tool.heki.write-owners]]\nname = \"through-ledger\"\ntargets = [\"pkg.model.Holder.items\"]\nallowed-writers = [\"pkg.model.Holder.__init__\"]\n\n[[tool.heki.import-boundaries]]\nname = \"no-json\"\nimporters = [\"pkg.model\"]\nforbidden-imports = [\"json\"]\n",
     )
     .write("pkg/__init__.py", "")
     .write(

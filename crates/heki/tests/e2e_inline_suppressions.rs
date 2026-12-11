@@ -403,7 +403,7 @@ fn a_pylint_range_in_a_block_of_the_module_body_ends_with_the_block() {
     let below = "if True:\n    pass\n# pylint: disable=import-error\nimport json\n\n\ndef load(text):\n    return json.loads(text)\n";
     // A loop's body and its `else`, a `with` body, and a `case`.
     let blocks = "import contextlib\n\nwhile True:\n    # pylint: disable=import-error\n    import fastjson\n    break\nfor name in ():\n    pass\nelse:\n    # pylint: disable=import-error\n    import ujson\nwith contextlib.suppress(ImportError):\n    # pylint: disable=import-error\n    import orjson\nmatch name:\n    case \"a\":\n        # pylint: disable=import-error\n        import simplejson\n\n\ndef load():\n    return None\n";
-    let lint = "[tool.heki.lint.inline-suppressions]\ndeny = [\"pylint\"]\n\n[[tool.heki.lint.inline-suppressions.allow]]\ntools = [\"pylint\"]\nscopes = [\"pkg.guarded:<module>\", \"pkg.branch:<module>\", \"pkg.below:<module>\", \"pkg.blocks:<module>\"]\n";
+    let lint = "[tool.heki.lint.inline-suppressions]\ndeny = [\"pylint\"]\n\n[[tool.heki.lint.inline-suppressions.allow]]\ntools = [\"pylint\"]\nscopes = [\"pkg.guarded.<module>\", \"pkg.branch.<module>\", \"pkg.below.<module>\", \"pkg.blocks.<module>\"]\n";
     let p = project(
         "inline_pylint_blocks",
         lint,
@@ -440,7 +440,7 @@ fn a_pylint_range_of_a_message_about_lines_ends_with_its_statement() {
     let mixed = "import sys\n\nif sys.platform == \"win32\":\n    # pylint: disable=line-too-long,import-error\n    import winreg\n    # pylint: enable=line-too-long\nelse:\n\n    def read():\n        import winreg\n        return winreg\n";
     // `read` keeps `import-error` off: reported.
     let trailing = "import sys\n\nif sys.platform == \"win32\":\n    import winreg\n    # pylint: disable=import-error\n\n\ndef read():\n    return winreg\n";
-    let lint = "[tool.heki.lint.inline-suppressions]\ndeny = [\"pylint\"]\n\n[[tool.heki.lint.inline-suppressions.allow]]\ntools = [\"pylint\"]\nscopes = [\"pkg.statement:<module>\", \"pkg.handler:<module>\", \"pkg.mixed:<module>\", \"pkg.trailing:<module>\"]\n";
+    let lint = "[tool.heki.lint.inline-suppressions]\ndeny = [\"pylint\"]\n\n[[tool.heki.lint.inline-suppressions.allow]]\ntools = [\"pylint\"]\nscopes = [\"pkg.statement.<module>\", \"pkg.handler.<module>\", \"pkg.mixed.<module>\", \"pkg.trailing.<module>\"]\n";
     let p = project(
         "inline_pylint_line_messages",
         lint,
@@ -488,7 +488,7 @@ fn a_pylint_range_ends_where_pylint_ends_the_part_of_the_node_holding_it() {
     // `second` and `fourth` report, `first`, `third` and `fifth` do not.
     let reach = "import sys\n\nif sys.platform == \"win32\":\n    pass\nelse:\n    # pylint: disable=import-error\n    for name in (\"a\",):\n\n        def first():\n            import missing_module\n\n            return missing_module\n\n    else:\n\n        def second():\n            import missing_module\n\n            return missing_module\n\n\nif sys.platform == \"win32\":\n    pass\n    # pylint: disable=import-error\nelif sys.platform == \"darwin\":\n\n    def third():\n        import missing_module\n\n        return missing_module\n\nelse:\n\n    def fourth():\n        import missing_module\n\n        return missing_module\n\n\nmatch sys.platform:\n    case \"linux\":\n        if sys.maxsize:\n            # pylint: disable=import-error\n            pass\n\n        def fifth():\n            import missing_module\n\n            return missing_module\n";
     let guard = "import contextlib\nimport sys\n\nif sys.platform == \"win32\":\n    pass\nelse:\n    # pylint: disable=import-error\n    with contextlib.suppress(ImportError):\n\n        def load():\n            import missing_module\n\n            return missing_module\n\n    def read():\n        import missing_module\n\n        return missing_module\n";
-    let lint = "[tool.heki.lint.inline-suppressions]\ndeny = [\"pylint\"]\n\n[[tool.heki.lint.inline-suppressions.allow]]\ntools = [\"pylint\"]\nscopes = [\"pkg.expr:<module>\", \"pkg.orelse:<module>\", \"pkg.last:<module>\", \"pkg.reach:<module>\", \"pkg.reach:first\", \"pkg.reach:third\", \"pkg.guard:<module>\", \"pkg.guard:load\"]\n";
+    let lint = "[tool.heki.lint.inline-suppressions]\ndeny = [\"pylint\"]\n\n[[tool.heki.lint.inline-suppressions.allow]]\ntools = [\"pylint\"]\nscopes = [\"pkg.expr.<module>\", \"pkg.orelse.<module>\", \"pkg.last.<module>\", \"pkg.reach.<module>\", \"pkg.reach.first\", \"pkg.reach.third\", \"pkg.guard.<module>\", \"pkg.guard.load\"]\n";
     let p = project(
         "inline_pylint_node_parts",
         lint,
@@ -528,7 +528,7 @@ def build():
 def build():
     return 1
 ";
-    let lint = "[tool.heki.lint.inline-suppressions]\ndeny = [\"pylint\"]\n\n[[tool.heki.lint.inline-suppressions.allow]]\ntools = [\"pylint\"]\nscopes = [\"pkg.before:<module>\", \"pkg.after:<module>\"]\n";
+    let lint = "[tool.heki.lint.inline-suppressions]\ndeny = [\"pylint\"]\n\n[[tool.heki.lint.inline-suppressions.allow]]\ntools = [\"pylint\"]\nscopes = [\"pkg.before.<module>\", \"pkg.after.<module>\"]\n";
     let p = project(
         "inline_pylint_order",
         lint,
@@ -571,7 +571,7 @@ fn a_pylint_message_is_the_same_under_each_of_its_names() {
         ("pkg/checker.py", checker.as_str()),
         ("pkg/old_name.py", old_name),
     ];
-    let lint = "[tool.heki.lint.inline-suppressions]\ndeny = [\"pylint\"]\n\n[[tool.heki.lint.inline-suppressions.allow]]\ntools = [\"pylint\"]\nscopes = [\"pkg.by_id:<module>\", \"pkg.other:<module>\", \"pkg.category:<module>\", \"pkg.checker:<module>\", \"pkg.old_name:<module>\"]\n";
+    let lint = "[tool.heki.lint.inline-suppressions]\ndeny = [\"pylint\"]\n\n[[tool.heki.lint.inline-suppressions.allow]]\ntools = [\"pylint\"]\nscopes = [\"pkg.by_id.<module>\", \"pkg.other.<module>\", \"pkg.category.<module>\", \"pkg.checker.<module>\", \"pkg.old_name.<module>\"]\n";
     let p = project("inline_pylint_names", lint, &files);
     let shown: Vec<(String, u64)> = (reports(&p).iter())
         .map(|d| {
@@ -921,7 +921,7 @@ tools = [\"pyright\"]
 codes = [\"reportprivateusage\"]
 
 [[tool.heki.lint.inline-suppressions.allow]]
-scopes = [\"pkg.files:f\"]
+scopes = [\"pkg.files.f\"]
 tools = [\"all\"]
 codes = [\"E501\"]
 ";
@@ -1100,9 +1100,9 @@ fn configuration_errors_name_the_key_and_what_it_takes() {
             "invalid glob `pkg.[x` in `scopes` of `lint.inline-suppressions.allow`".to_owned(),
         ),
         (
-            format!("{allow}tools = [\"ruff\"]\nscopes = [\"pkg:a:b\"]\n"),
+            format!("{allow}tools = [\"ruff\"]\nscopes = [\"pkg.a:b\"]\n"),
             "pyproject.toml:9:11:",
-            "invalid pattern `pkg:a:b`".to_owned(),
+            "invalid pattern `pkg.a:b`".to_owned(),
         ),
     ];
     for (table, at, message) in cases {

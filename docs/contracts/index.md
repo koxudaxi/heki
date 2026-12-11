@@ -78,9 +78,15 @@ table](#defaults-for-the-tables-of-a-kind) sets keys once for every table of its
   method, or class: `pkg.*._*` names the private members of everything in `pkg`, and no function
   of a private module whose own name is public. `pkg.api_*` names `pkg.api_commit`, not
   `pkg.api_helpers.api_reset`.
-- A name with a module part, `module:qualname`, still works and draws a warning naming its
-  dotted form, as `{,.*}` (now `.*`) and `[!<]*` (now the module's name) do: they will be removed.
-  It names definitions of the project modules the part names, never of their submodules. The module part matches the whole module name, exactly
+- A name with a module part, `module:qualname`, is a configuration error where a dotted name
+  says the same (`pkg.mod:run` is `pkg.mod.run`, `pkg.mod:*` is `pkg.mod` in a list of code and
+  `pkg.mod.*` elsewhere), as `{,.*}` (now `.*`) is. The error counts them by form, and
+  `--output-format json` lists each entry with its dotted spelling. The module part stays where no
+  dotted name says the same yet: a name of a module's namespace as a target (`pkg.api:LIMIT`,
+  `pkg.tables:*`), a call target (`pkg:run`, which may be a name the module imports),
+  `guarded-by = "module:NAME"`, a name of a module in `import-boundaries`
+  (`app.billing:Invoice`), the lambda and argument scopes (`m:f(param)`, `:<lambda>`), and
+  `module:[!<]*` (every function of a module but its body), which draws a warning. It names definitions of the project modules the part names, never of their submodules. The module part matches the whole module name, exactly
   or as a glob (`pkg.*:run`), not a suffix. The qualified name after the colon matches the whole
   name inside the module, a `*` spanning dots. `pkg:*` names everything `pkg/__init__.py`
   defines (its functions, classes, methods, nested functions, and module body `<module>`), as

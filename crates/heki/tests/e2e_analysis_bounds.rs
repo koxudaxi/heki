@@ -1350,7 +1350,7 @@ fn cells_read_after_each_binding(bindings: usize, names: usize, declared: bool) 
 fn scopes_reading_a_cell_bound_many_times_read_its_joined_fact() {
     let config = "[project]\nname = \"t\"\n\n[tool.heki.lint]\nselect = [\"MUT203\"]\n\n\
                   [[tool.heki.read-owners]]\nname = \"given\"\ntargets = [\"m.Model._given\"]\n\
-                  forbidden-readers = [\"m:shape\"]\n";
+                  forbidden-readers = [\"m.shape\"]\n";
     for (names, declared) in [(1, false), (4, true)] {
         let found = check_linear(3_000, |bindings| {
             let p = Project::new(&format!("bounds_cells_{names}_{bindings}"));
@@ -1403,7 +1403,7 @@ fn walrus_stores_in_one_comprehension(names: usize) -> String {
 fn reads_of_cells_a_comprehension_stores_stay_within_its_budget() {
     let config = "[project]\nname = \"t\"\nrequires-python = \">=3.11\"\n\n\
                   [tool.heki.lint]\nselect = [\"MUT203\"]\n\n[[tool.heki.read-owners]]\n\
-                  name = \"given\"\ntargets = [\"m.Model._given\"]\nforbidden-readers = [\"m:*\"]\n";
+                  name = \"given\"\ntargets = [\"m.Model._given\"]\nforbidden-readers = [\"m\"]\n";
     let names = 256;
     let found = check_past_budgets(names, &["cell stores"], |names| {
         let p = Project::new(&format!("bounds_walrus_stores_{names}"));
@@ -1605,7 +1605,7 @@ fn walrus_stores_in_one_element(names: usize) -> String {
 fn the_cells_a_comprehension_stores_are_collected_in_one_pass() {
     let config = "[project]\nname = \"t\"\nrequires-python = \">=3.11\"\n\n\
                   [tool.heki.lint]\nselect = [\"MUT203\"]\n\n[[tool.heki.read-owners]]\n\
-                  name = \"given\"\ntargets = [\"m.Model._given\"]\nforbidden-readers = [\"m:*\"]\n";
+                  name = \"given\"\ntargets = [\"m.Model._given\"]\nforbidden-readers = [\"m\"]\n";
     let names = 400;
     let found = check_linear(names, |names| {
         let p = Project::new(&format!("bounds_walrus_one_pass_{names}"));
@@ -1657,7 +1657,7 @@ fn walrus_stores_of_one_cell_read_many_times(filters: usize, reads: usize) -> St
 fn many_reads_of_a_cell_many_stores_reach_take_one_joined_fact() {
     let config = "[project]\nname = \"t\"\nrequires-python = \">=3.11\"\n\n\
                   [tool.heki.lint]\nselect = [\"MUT203\"]\n\n[[tool.heki.read-owners]]\n\
-                  name = \"given\"\ntargets = [\"m.Model._given\"]\nforbidden-readers = [\"m:*\"]\n";
+                  name = \"given\"\ntargets = [\"m.Model._given\"]\nforbidden-readers = [\"m\"]\n";
     let n = 400;
     let found = check_linear(n, |n| {
         let p = Project::new(&format!("bounds_walrus_one_join_{n}"));
@@ -3857,7 +3857,7 @@ fn a_source_of_thousands_of_rows_read_by_many_contracts_is_read_linearly() {
         let mut config = "[project]\nname = \"t\"\n".to_owned();
         for k in 0..CONTRACTS {
             config.push_str(&format!(
-                "\n[[tool.heki.write-owners]]\nname = \"c{k}\"\ntargets = [{{ source = \"facts\", where = {{ kind = [\"k{k}\"] }}, classes = {{ field = \"owner\" }}, attributes = {{ field = \"name\" }} }}]\nallowed-writers = [\"m:*\"]\n"
+                "\n[[tool.heki.write-owners]]\nname = \"c{k}\"\ntargets = [{{ source = \"facts\", where = {{ kind = [\"k{k}\"] }}, classes = {{ field = \"owner\" }}, attributes = {{ field = \"name\" }} }}]\nallowed-writers = [\"m\"]\n"
             ));
         }
         config.push_str("\n[tool.heki.sources.facts]\ntable = \"facts.FACTS\"\nfields = [\"owner\", \"name\", \"kind\"]\n");
@@ -5878,7 +5878,7 @@ fn names_like_constants_entries_name_are_found_under_the_same_budget() {
         p.write(
             "pyproject.toml",
             &format!(
-                "[project]\nname = \"t\"\n\n[[tool.heki.write-owners]]\nname = \"field\"\ntargets = [\n{}\n]\nallowed-writers = [\"pkg.model:Field.__init__\"]\n\n[tool.heki.lint]\nunmatched-contract-entries = \"warning\"\n",
+                "[project]\nname = \"t\"\n\n[[tool.heki.write-owners]]\nname = \"field\"\ntargets = [\n{}\n]\nallowed-writers = [\"pkg.model.Field.__init__\"]\n\n[tool.heki.lint]\nunmatched-contract-entries = \"warning\"\n",
                 targets.join("\n")
             ),
         )
@@ -8022,9 +8022,9 @@ fn guarded_accesses_in_many_generator_expressions_walk_their_callers_once() {
             "pyproject.toml",
             "[project]\nname = \"t\"\n\n[tool.heki.lint]\nselect = [\"MUT203\", \"MUT204\"]\n\n\
              [[tool.heki.read-owners]]\nname = \"given\"\ntargets = [\"m.Model._given\"]\n\
-             forbidden-readers = [\"m:shape\"]\n\n\
+             forbidden-readers = [\"m.shape\"]\n\n\
              [[tool.heki.call-owners]]\nname = \"peek\"\ntargets = [\"m.Model.peek\"]\n\
-             forbidden-callers = [\"m:shape\"]\n",
+             forbidden-callers = [\"m.shape\"]\n",
         )
         .write("m.py", &guarded_accesses_in_generator_expressions(scopes));
         p
@@ -9913,7 +9913,7 @@ fn private_gate_chain(gates: usize) -> Project {
     let p = Project::new("bounds_read_owners_private_gate_chain");
     p.write("app.py", &(lines.join("\n") + "\n")).write(
         "heki.toml",
-        "[[read-owners]]\nname = \"box\"\ntargets = [\"app.Box.value\"]\nallowed-readers = [\"app:_gate_*\"]\n",
+        "[[read-owners]]\nname = \"box\"\ntargets = [\"app.Box.value\"]\nallowed-readers = [\"app._gate_*\"]\n",
     );
     p
 }
@@ -11613,7 +11613,7 @@ fn calls_through_hundreds_of_allowed_values_are_judged() {
         let p = Project::new(&format!("bounds_allowed_values_{n}"));
         p.write(
             "pyproject.toml",
-            "[project]\nname = \"t\"\n\n[tool.heki.lint]\nselect = [\"EFF201\"]\n\n[[tool.heki.effect-boundaries]]\nname = \"glue\"\nscopes = [\"m:run\", \"m:pick\"]\nread-universe = [\"Knob.*\"]\nallowed-callees = [\"m:f*\"]\nunresolved = \"report\"\n",
+            "[project]\nname = \"t\"\n\n[tool.heki.lint]\nselect = [\"EFF201\"]\n\n[[tool.heki.effect-boundaries]]\nname = \"glue\"\nscopes = [\"m.run\", \"m.pick\"]\nread-universe = [\"Knob.*\"]\nallowed-callees = [\"m.f*\"]\nunresolved = \"report\"\n",
         )
         .write("m.py", &allowed_values(n));
         p
@@ -12171,7 +12171,7 @@ fn a_store_under_more_tests_than_the_bounds_keeps_whatever_is_passed() {
         p.write(
             "pyproject.toml",
             "[project]\nname = \"t\"\n\n[[tool.heki.effect-boundaries]]\nname = \"b\"\n\
-             scopes = [\"m:scope\"]\nwrite-universe = [\"Node.flag\"]\n",
+             scopes = [\"m.scope\"]\nwrite-universe = [\"Node.flag\"]\n",
         )
         .write("m.py", &copy_stored_under_flags(flags, one_if));
         check(&p).iter().any(|d| d["rule_code"] == "EFF201")
@@ -14541,7 +14541,7 @@ fn allowed_helpers_calling_each_other(helpers: usize) -> Project {
     let calls: String = imports.iter().map(|h| format!("    {h}()\n")).collect();
     p.write(
         "pyproject.toml",
-        "[project]\nname = \"t\"\n\n[tool.heki.lint]\nselect = [\"EFF201\"]\n\n[[tool.heki.effect-boundaries]]\nname = \"quiet\"\nscopes = [\"pkg.scope:*\"]\nforbid = [\"sleep\"]\nallowed-callees = [\"pkg.helpers:*\"]\nunused-allowances = \"warning\"\n",
+        "[project]\nname = \"t\"\n\n[tool.heki.lint]\nselect = [\"EFF201\"]\n\n[[tool.heki.effect-boundaries]]\nname = \"quiet\"\nscopes = [\"pkg.scope\"]\nforbid = [\"sleep\"]\nallowed-callees = [\"pkg.helpers\"]\nunused-allowances = \"warning\"\n",
     )
     .write("pkg/__init__.py", "")
     .write("pkg/helpers.py", &chain.join(""))
@@ -14586,7 +14586,7 @@ fn allowed_helpers_calling_every_scope_back(helpers: usize) -> Project {
         .collect();
     p.write(
         "pyproject.toml",
-        "[project]\nname = \"t\"\n\n[tool.heki.lint]\nselect = [\"EFF201\"]\n\n[[tool.heki.effect-boundaries]]\nname = \"quiet\"\nscopes = [\"pkg.scope:*\"]\nforbid = [\"sleep\"]\nallowed-callees = [\"pkg.helpers:h*\"]\nunused-allowances = \"warning\"\n",
+        "[project]\nname = \"t\"\n\n[tool.heki.lint]\nselect = [\"EFF201\"]\n\n[[tool.heki.effect-boundaries]]\nname = \"quiet\"\nscopes = [\"pkg.scope\"]\nforbid = [\"sleep\"]\nallowed-callees = [\"pkg.helpers.h*\"]\nunused-allowances = \"warning\"\n",
     )
     .write("pkg/__init__.py", "")
     .write(
@@ -14870,7 +14870,7 @@ fn members_inherited_from_a_stdlib_container_through_a_deep_hierarchy() {
         let p = Project::new(&format!("bounds_stdlib_members_{depth}"));
         p.write(
             "pyproject.toml",
-            "[project]\nname = \"t\"\n\n[tool.heki.lint]\nselect = [\"EFF201\"]\n\n[[tool.heki.effect-boundaries]]\nname = \"b\"\nscopes = [\"m:use\"]\nwrite-universe = [\"C0.flag\"]\nallow-writes = []\nunresolved = \"report\"\n",
+            "[project]\nname = \"t\"\n\n[tool.heki.lint]\nselect = [\"EFF201\"]\n\n[[tool.heki.effect-boundaries]]\nname = \"b\"\nscopes = [\"m.use\"]\nwrite-universe = [\"C0.flag\"]\nallow-writes = []\nunresolved = \"report\"\n",
         );
         p.write("m.py", &ordered_dict_hierarchy(depth));
         p
@@ -16280,7 +16280,7 @@ fn a_restored_run_analyzes_the_whole_project_past_its_share_of_files() {
 /// later functions would be left out.
 #[test]
 fn inline_suppression_scopes_take_linear_time() {
-    const TABLE: &str = "\n[tool.heki.lint.inline-suppressions]\ndeny = [\"linters\"]\n\n[[tool.heki.lint.inline-suppressions.allow]]\nscopes = [\"m:<module>\"]\ntools = [\"ruff\"]\n";
+    const TABLE: &str = "\n[tool.heki.lint.inline-suppressions]\ndeny = [\"linters\"]\n\n[[tool.heki.lint.inline-suppressions.allow]]\nscopes = [\"m.<module>\"]\ntools = [\"ruff\"]\n";
     let timed = |name: &str, table: &str| {
         let mut source = String::new();
         for i in 0..5_000 {
@@ -16310,7 +16310,7 @@ fn inline_suppression_scopes_take_linear_time() {
     );
     // A pylint range in a block of the module body ends with the block: one sweep pairs the
     // ranges with the blocks, and no range reaches the function below its block.
-    const PYLINT: &str = "\n[tool.heki.lint.inline-suppressions]\ndeny = [\"pylint\"]\n\n[[tool.heki.lint.inline-suppressions.allow]]\nscopes = [\"m:<module>\"]\ntools = [\"pylint\"]\n";
+    const PYLINT: &str = "\n[tool.heki.lint.inline-suppressions]\ndeny = [\"pylint\"]\n\n[[tool.heki.lint.inline-suppressions.allow]]\nscopes = [\"m.<module>\"]\ntools = [\"pylint\"]\n";
     let in_blocks = |name: &str, table: &str| {
         let mut source = String::new();
         for i in 0..5_000 {

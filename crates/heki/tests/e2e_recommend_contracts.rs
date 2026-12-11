@@ -1417,7 +1417,7 @@ fn a_candidate_hiding_a_report_of_a_configured_contract_is_rejected() {
         p.write(
             "pyproject.toml",
             "[project]\nname = \"t\"\n\n[[tool.heki.write-owners]]\nname = \"a owners\"\n\
-             targets = [\"app.models.Store.a\"]\nallowed-writers = [\"app.models:*\"]\n\
+             targets = [\"app.models.Store.a\"]\nallowed-writers = [\"app.models\"]\n\
              unlisted-dict-keys = \"report\"\n",
         )
         .write("app/__init__.py", "")
@@ -1678,9 +1678,9 @@ fn what_the_configuration_declares_or_ignores_is_not_proposed() {
          [[tool.heki.write-owners]]\nname = \"app.models.Order.oid writers\"\ntargets = [\"Store.none\"]\n\n\
          [[tool.heki.write-owners]]\nname = \"items\"\ntargets = [\"Order.items\"]\nallowed-writers = [\"app.store.*\"]\n\n\
          [[tool.heki.write-owners]]\nname = \"kind\"\ntargets = [\"app.models.Order.kind\"]\n\n\
-         [[tool.heki.read-owners]]\nname = \"cache\"\ntargets = [\"app.models.Order._cache\"]\nallowed-readers = [\"app.models:*\"]\n\n\
-         [[tool.heki.effect-boundaries]]\nname = \"pricing\"\nscopes = [\"app.pricing:*\"]\nforbid = [\"blocking\"]\n\n\
-         [[tool.heki.effect-boundaries]]\nname = \"domain sleeps\"\nscopes = [\"app.domain:*\"]\nforbid = [\"sleep\"]\n",
+         [[tool.heki.read-owners]]\nname = \"cache\"\ntargets = [\"app.models.Order._cache\"]\nallowed-readers = [\"app.models\"]\n\n\
+         [[tool.heki.effect-boundaries]]\nname = \"pricing\"\nscopes = [\"app.pricing\"]\nforbid = [\"blocking\"]\n\n\
+         [[tool.heki.effect-boundaries]]\nname = \"domain sleeps\"\nscopes = [\"app.domain\"]\nforbid = [\"sleep\"]\n",
     );
     let report = recommend_json(&p, &["--all"]);
     let targets = targets(&report);
@@ -2421,7 +2421,7 @@ fn a_class_pattern_hiding_a_report_of_a_configured_contract_is_refused() {
     p.write(
         "pyproject.toml",
         "[project]\nname = \"t\"\n\n[[tool.heki.write-owners]]\nname = \"a owners\"\n\
-         targets = [\"app.models.Store.a\"]\nallowed-writers = [\"app.models:*\"]\n\
+         targets = [\"app.models.Store.a\"]\nallowed-writers = [\"app.models\"]\n\
          unlisted-dict-keys = \"report\"\n",
     )
     .write("app/__init__.py", "")
@@ -2707,7 +2707,7 @@ fn a_module_a_boundary_keeps_from_the_environment_gets_no_other_one() {
     p.write(
         "pyproject.toml",
         "[project]\nname = \"t\"\n\n[[tool.heki.effect-boundaries]]\nname = \"rules\"\n\
-         scopes = [\"app.core.rules:*\"]\nforbid = [\"reads-environment\"]\n",
+         scopes = [\"app.core.rules\"]\nforbid = [\"reads-environment\"]\n",
     );
     // The package is no longer one scope: its other module keeps a wall of its own.
     let report = recommend_json(&p, &[]);
@@ -2735,7 +2735,7 @@ fn a_module_a_boundary_keeps_from_the_environment_gets_no_other_one() {
             "pyproject.toml",
             &format!(
                 "[project]\nname = \"t\"\n\n[[tool.heki.effect-boundaries]]\nname = \"rules\"\n\
-                 scopes = [\"app.core.rules:*\", \"app.cli:<lambda>\"]\nforbid = [{forbid}]\n"
+                 scopes = [\"app.core.rules\", \"app.cli:<lambda>\"]\nforbid = [{forbid}]\n"
             ),
         );
         let report = recommend_json(&p, &[]);
@@ -2918,7 +2918,7 @@ fn a_call_target_naming_every_callee_by_its_arguments_declares_no_function() {
         "pyproject.toml",
         "[project]\nname = \"t\"\n\n\
          [[tool.heki.call-owners]]\nname = \"vendor\"\n\
-         targets = ['*(module=\"vendor.*\")']\nallowed-callers = [\"app.views:*\"]\n",
+         targets = ['*(module=\"vendor.*\")']\nallowed-callers = [\"app.views\"]\n",
     );
     let report = recommend_json(&p, &[]);
     let blocks = call_blocks(&report);
@@ -3155,7 +3155,7 @@ fn a_method_a_call_owners_target_names_is_not_proposed() {
     p.write(
         "pyproject.toml",
         "[project]\nname = \"t\"\n\n[[tool.heki.call-owners]]\nname = \"records\"\n\
-         targets = [\"app.ledger.Ledger.record\"]\nallowed-callers = [\"app.ledger:*\"]\n",
+         targets = [\"app.ledger.Ledger.record\"]\nallowed-callers = [\"app.ledger\"]\n",
     );
     let report = recommend_json(&p, &[]);
     let mut proposed: Vec<&Value> = (call_blocks(&report).into_iter())
@@ -3178,7 +3178,7 @@ fn a_method_a_call_owners_target_names_is_not_proposed() {
             &format!(
                 "[project]\nname = \"t\"\n\n[[tool.heki.call-owners]]\nname = \"records\"\n\
                  targets = [\"app.ledger.Ledger.record{condition}\"]\n\
-                 allowed-callers = [\"app.ledger:*\"]\n"
+                 allowed-callers = [\"app.ledger\"]\n"
             ),
         );
         let report = recommend_json(&p, &[]);

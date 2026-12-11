@@ -26,7 +26,7 @@ write-universe = ["Node.flag", "Node._seen", "Node._kept"]
 
 [[tool.heki.effect-boundaries]]
 name = "f"
-scopes = ["pkg.m:f*"]
+scopes = ["pkg.m.f*"]
 allow-writes = []
 "#;
 
@@ -425,7 +425,7 @@ allowed-writers = ["pkg.reg.Registry.reset"]
 
 [[tool.heki.effect-boundaries]]
 name = "pure"
-scopes = ["tests.test_pure:*"]
+scopes = ["tests.test_pure"]
 forbid = ["writes-targets"]
 write-targets = ["pkg.reg.Registry.ITEMS"]
 "#;

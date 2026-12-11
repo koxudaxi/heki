@@ -257,18 +257,18 @@ class Settings:
             r#"[[read-owners]]
 name = "limit"
 targets = ["pkg.store.Store.limit"]
-allowed-readers = ["pkg.store:*"]
+allowed-readers = ["pkg.store"]
 attribution = "lexical"
 
 [[write-owners]]
 name = "owner"
 targets = ["pkg.store.Store.owner"]
-allowed-writers = ["pkg.store:*"]
+allowed-writers = ["pkg.store"]
 attribution = "lexical"
 
 [[effect-boundaries]]
 name = "no-load"
-scopes = ["pkg.body:<module>"]
+scopes = ["pkg.body.<module>"]
 forbid = ["calls"]
 call-targets = ["pkg.store.load"]
 "#,
@@ -325,7 +325,7 @@ unlisted-attributes = "report"
 [[write-owners]]
 name = "state"
 targets = ["pkg.store.Store.owner", "pkg.store.Cache.size"]
-allowed-writers = ["pkg.store:*"]
+allowed-writers = ["pkg.store"]
 "#,
         );
     assert_eq!(
@@ -358,7 +358,7 @@ fn a_class_body_read_before_its_own_binding_reads_the_module_global() {
             "heki.toml",
             r#"[[effect-boundaries]]
 name = "gate"
-scopes = ["pkg.before:<module>", "pkg.inner:make", "pkg.deleted:<module>"]
+scopes = ["pkg.before.<module>", "pkg.inner.make", "pkg.deleted.<module>"]
 read-universe = ["pkg.*:SECRET"]
 "#,
         );
@@ -692,7 +692,7 @@ if os.environ.get("SETTINGS"):
             "heki.toml",
             r#"[[effect-boundaries]]
 name = "no-load"
-scopes = ["pkg.body:<module>"]
+scopes = ["pkg.body.<module>"]
 forbid = ["calls"]
 call-targets = ["pkg.store.load"]
 "#,
@@ -748,14 +748,14 @@ def present() -> int: ...
             r#"[[read-owners]]
 name = "fields"
 targets = ["pkg.model.Model.fields"]
-allowed-readers = ["pkg.model:*"]
+allowed-readers = ["pkg.model"]
 attribution = "lexical"
 unresolved = "report"
 
 [[call-owners]]
 name = "guarded"
 targets = ["pkg.model.guarded"]
-allowed-callers = ["pkg.model:*"]
+allowed-callers = ["pkg.model"]
 attribution = "lexical"
 "#,
         );

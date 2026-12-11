@@ -328,7 +328,7 @@ fail = true
   `<private>` keeps each module whose name starts with an underscore to its package
   ([Private modules](contracts/imports.md#private-modules)).
 - `subprocess.*` names every function and class of the module, `subprocess.Popen` too.
-  `app.system:*` names what `app.system` defines, not the modules below it
+  `app.system` names what `app.system` defines, not the modules below it
   ([How contracts apply](contracts/index.md#how-contracts-apply)). A legacy
   API goes into a contract the same way, with its replacement in the `message`
   ([Stop new calls of a legacy API](adoption.md#stop-new-calls-of-a-legacy-api)).

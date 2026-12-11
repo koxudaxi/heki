@@ -304,7 +304,7 @@ select = ["MUT204"]
 [[tool.heki.call-owners]]
 name = "hook"
 targets = ["pkg.store:Store.op"]
-allowed-callers = ["pkg.hooks:Base.hook{,.*}"]
+allowed-callers = ["pkg.hooks.Base.hook.*"]
 unresolved = "report"
 KEY
 "#;
@@ -421,7 +421,7 @@ select = ["EFF201"]
 
 [[tool.heki.effect-boundaries]]
 name = "render"
-scopes = ["View.render", "pkg.view:View.draw", "pkg.page:show"]
+scopes = ["View.render", "pkg.view.View.draw", "pkg.page.show"]
 forbid = ["sleep"]
 allowed-callees = ["Pause.wait"]
 KEY

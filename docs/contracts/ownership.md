@@ -999,8 +999,8 @@ allowed-readers = ["pkg.parser.index.*"]
 
 - Which keys need a function's nested scopes named:
   - `scopes` and `allowed-callees` of an effect boundary name a function, class, or module and
-    everything nested in it: `pkg.run:outer` covers `outer.<locals>.inner`, and `outer{,.*}` adds
-    nothing.
+    everything nested in it: `pkg.run.outer` covers `outer.<locals>.inner`, and `pkg.run.outer.*`
+    adds nothing.
   - `allowed-writers`, `allowed-readers`, `allowed-callers`, `forbidden-*`, `exempt-methods`, and
     the `invalidation` functions name the functions they match and no others. With `attribution =
     "call-graph"` (the default) a lambda, a comprehension, a generator expression, and a nested
@@ -1012,15 +1012,15 @@ allowed-readers = ["pkg.parser.index.*"]
   - `targets` name the function, method, or class they match. A nested function is a target only
     where an entry names it.
 
-  So `outer{,.*}` is needed in `allowed-*` and `forbidden-*` only for nested `def`s that
+  So `outer.*` is needed in `allowed-*` and `forbidden-*` only for nested `def`s that
   `attribution` does not attribute to `outer`, and in `targets` for nested definitions.
 - With `include-overrides = true` on a contract (or in its [defaults table](index.md#defaults-for-the-tables-of-a-kind)),
-  an entry naming a method, `Class.method` or `module:Class.method`, in the keys that name places
+  an entry naming a method, `Class.method` or `module.Class.method`, in the keys that name places
   or callees (`allowed-*`, `forbidden-*`, the `exempt-methods` patterns, an effect boundary's
   `scopes` and `allowed-callees`, and the `invalidators` and `exempt-writers` of `invalidation`)
   also names the methods of that name in the project subclasses of `Class`, in any module: the
   family a `call-owners` target `Class.method` covers. Where the key covers nested scopes
-  (`scopes`, `allowed-callees`, or an entry ending in `{,.*}`), the overrides' nested scopes count too. A private
+  (`scopes`, `allowed-callees`, or an entry ending in `.*`), the overrides' nested scopes count too. A private
   name (`Base.__run`) names the method of `Base` only: a subclass's `__run` is its own. The
   reports are those of the same contract listing every override by hand, so the key is off by
   default: it widens what a contract allows, and a new subclass's override is allowed without a

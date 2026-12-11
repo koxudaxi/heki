@@ -55,13 +55,13 @@ select = ["MUT203", "MUT204", "MUT206", "MUT207"]
 [[tool.heki.call-owners]]
 name = "outside-private-call"
 targets = ["sys._getframe", "*._*"]
-forbidden-callers = ["pkg.parser._pipeline:*"]
+forbidden-callers = ["pkg.parser._pipeline"]
 attribution = "lexical"
 
 [[tool.heki.read-owners]]
 name = "outside-private-read"
 targets = ["sys._getframe", "*._*"]
-forbidden-readers = ["pkg.parser._pipeline:*"]
+forbidden-readers = ["pkg.parser._pipeline"]
 attribution = "lexical"
 "#,
     )

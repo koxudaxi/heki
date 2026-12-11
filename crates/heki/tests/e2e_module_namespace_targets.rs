@@ -489,7 +489,7 @@ unresolved = "report"
 
 [[tool.heki.effect-boundaries]]
 name = "pure"
-scopes = ["tests.test_f:*"]
+scopes = ["tests.test_f"]
 forbid = ["writes-targets"]
 write-targets = ["pkg.api:LIMIT"]
 unresolved = "report"
@@ -576,7 +576,7 @@ select = ["EFF201"]
 
 [[tool.heki.effect-boundaries]]
 name = "pure"
-scopes = ["tests.test_f:*"]
+scopes = ["tests.test_f"]
 forbid = ["writes-targets"]
 write-targets = ["pkg.api:LIMIT"]
 unresolved = "report"
@@ -612,7 +612,7 @@ select = ["EFF201"]
 
 [[tool.heki.effect-boundaries]]
 name = "pure"
-scopes = ["tests.test_f:*"]
+scopes = ["tests.test_f"]
 write-universe = ["pkg.api:*", "pkg.other:*", "pkg.box.Box.*"]
 allow-writes = ["pkg.api:*", "pkg.other:LIMIT", "pkg.box.Box.*"]
 unresolved = "report"
@@ -683,7 +683,7 @@ select = ["EFF201"]
 
 [[tool.heki.effect-boundaries]]
 name = "pure"
-scopes = ["tests.test_g:*"]
+scopes = ["tests.test_g"]
 forbid = ["writes-targets"]
 write-targets = ["pkg.registry:HANDLERS"]
 write-universe = ["pkg.registry:*", "pkg.api:LIMIT"]

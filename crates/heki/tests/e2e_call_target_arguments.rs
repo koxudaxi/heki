@@ -155,7 +155,7 @@ select = ["MUT204"]
 [[tool.heki.call-owners]]
 name = "dict-builder"
 targets = ["pkg.types.DataType(is_dict=True)", 'pkg.types.container_flags(kind="dict")', "Flags(is_dict=True)"]
-allowed-callers = ["pkg.parser:build_map"]
+allowed-callers = ["pkg.parser.build_map"]
 references = "calls"
 
 [[tool.heki.call-owners]]

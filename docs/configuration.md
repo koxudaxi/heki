@@ -856,7 +856,7 @@ Where a comment is judged, which is its report's `qualname` and the place `scope
 | --- | --- |
 | a line directive | its line |
 | a next-line directive (`# pylint: disable-next=`, `# ruff: ignore[...]` or `# pyrefly: ignore` on its own line) | the next line of code, so one above a `def` is judged in the function. For pylint, which reads the line below the comment whatever it holds, that line |
-| a range (`# pylint: disable=` on its own line, `# ruff: disable[...]`) | its line. In a module body it reaches the functions and classes below it, up to the comment that ends it, or for pylint the end of the block it is written in (an `if` branch, a loop, a `try` clause, a `with`, a `case`, or the expression holding it, such as a list spanning lines). After the body of a branch, a loop or a `try`, pylint measures an `else` that opens with an `if`, a loop, a `try` or a `with` from that statement: a comment above it reaches that statement (its body when it has an `else`), one below it reaches nothing. After the body of a `try` without an `else`, outside its `except` clauses, a comment reaches nothing, and in a `finally`, only one on the line right above its first statement reaches that statement. A pylint message about lines, such as `line-too-long`, reaches to the end of the expression, statement, `except` clause, or `case` instead, so from an `if` branch it reaches the `else` too. A comment below the last statement of a block is not in the block. `scopes` must hold the definitions in reach too: `app.legacy:*` allows it, `app.legacy:<module>` does not when a definition is in reach |
+| a range (`# pylint: disable=` on its own line, `# ruff: disable[...]`) | its line. In a module body it reaches the functions and classes below it, up to the comment that ends it, or for pylint the end of the block it is written in (an `if` branch, a loop, a `try` clause, a `with`, a `case`, or the expression holding it, such as a list spanning lines). After the body of a branch, a loop or a `try`, pylint measures an `else` that opens with an `if`, a loop, a `try` or a `with` from that statement: a comment above it reaches that statement (its body when it has an `else`), one below it reaches nothing. After the body of a `try` without an `else`, outside its `except` clauses, a comment reaches nothing, and in a `finally`, only one on the line right above its first statement reaches that statement. A pylint message about lines, such as `line-too-long`, reaches to the end of the expression, statement, `except` clause, or `case` instead, so from an `if` branch it reaches the `else` too. A comment below the last statement of a block is not in the block. `scopes` must hold the definitions in reach too: `app.legacy` allows it, `app.legacy.<module>` does not when a definition is in reach |
 | a file-level directive | the module (`<module>`), wherever it is written |
 
 A line is in the innermost function, lambda, comprehension, class body, or module body that holds
@@ -870,7 +870,8 @@ places as a contract's `allowed-*` entries do:
 - `app.models.Store`: the class body and its methods. `app.models.Store.save`: that method.
 - `app.legacy.<module>`: the module body alone, outside every function and class.
 - A dotted name also matches any dotted suffix (`legacy` names `app.legacy`), and globs work as
-  in contracts. The forms with a colon (`app.legacy:*`, `app.io:load_untyped`) still work.
+  in contracts. The forms with a colon (`app.legacy:*`, `app.io:load_untyped`) are a configuration
+  error that names the dotted spelling of each.
 
 The reports, with the table above, for this `app/io.py`:
 

@@ -65,7 +65,7 @@ select = ["MUT203", "MUT206"]
 [[read-owners]]
 name = "backend-attribute"
 targets = ["pkg.model.Backend.SPECIAL"]
-forbidden-readers = ["pkg.parser:*"]
+forbidden-readers = ["pkg.parser"]
 unresolved = "report"
 attribution = "lexical"
 "#,
@@ -154,7 +154,7 @@ select = ["MUT204"]
 [[call-owners]]
 name = "config-backend-reference"
 targets = ["pkg.backend.Model"]
-forbidden-callers = ["pkg.config:*", "pkg.config:<module>"]
+forbidden-callers = ["pkg.config", "pkg.config.<module>"]
 {references}attribution = "lexical"
 "#
         ),

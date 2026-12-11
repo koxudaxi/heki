@@ -130,7 +130,7 @@ select = ["MUT204", "MUT207"]
 [[tool.heki.call-owners]]
 name = "backend-module"
 targets = [{targets}]
-forbidden-callers = ["pkg.parser:*"]
+forbidden-callers = ["pkg.parser"]
 unresolved = "{unresolved}"
 attribution = "lexical"
 "#
@@ -328,7 +328,7 @@ select = ["MUT204", "EFF201"]
 [[tool.heki.call-owners]]
 name = "blocked"
 targets = [{targets}]
-forbidden-callers = ["pkg.client:*"]
+forbidden-callers = ["pkg.client"]
 attribution = "lexical"
 
 [[tool.heki.effect-boundaries]]

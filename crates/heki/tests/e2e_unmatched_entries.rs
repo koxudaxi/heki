@@ -38,10 +38,10 @@ fn repro(name: &str, lint: &str) -> Project {
              [[tool.heki.write-owners]]\nname = \"field-caches\"\n\
              targets = [\"pkg.model.Field._type_cache\", \"pkg.model.Field._gone_cache\", \
              \"pkg.model.Field.renamed_attribute\"]\n\
-             allowed-writers = [\"pkg.store:*\"]\nunlisted-dict-keys = \"report\"\n\n\
+             allowed-writers = [\"pkg.store\"]\nunlisted-dict-keys = \"report\"\n\n\
              [[tool.heki.call-owners]]\nname = \"store-calls\"\n\
              targets = [\"pkg.model.Field.replace_type\", \"pkg.model.Field.removed_method\"]\n\
-             allowed-callers = [\"pkg.store:*\"]\n"
+             allowed-callers = [\"pkg.store\"]\n"
         ),
     )
     .write("pkg/__init__.py", "")
@@ -802,13 +802,13 @@ targets = [
     "pkg.gone.*Store._x",
 ]
 allowed-writers = [
-    "pkg.store:*",
-    "pkg.store:save",
-    "pkg.model:Field",
-    "pkg.model:helper.*",
+    "pkg.store",
+    "pkg.store.save",
+    "pkg.model.Field",
+    "pkg.model.helper.*",
     "pkg.*.helper_*",
-    "pkg.store:sav",
-    "pkg.gone:*",
+    "pkg.store.sav",
+    "pkg.gone",
     "pkg.*.gone_function",
 ]
 exempt-methods = ["__deepcopy__", "__*__", "__deep_copy__", "Field.__deep_copy__"]
@@ -818,7 +818,7 @@ forbid-cached-property-on = ["pkg.model.Field", "pkg.model.Gone"]
 [[tool.heki.read-owners]]
 name = "reads"
 targets = ["pkg.model.Field.kind"]
-allowed-readers = ["pkg.store:*"]
+allowed-readers = ["pkg.store"]
 forbidden-readers = ["pkg.model.*", "pkg.views.*"]
 
 [[tool.heki.call-owners]]
@@ -828,7 +828,7 @@ targets = [
     "pkg.model:helper(x=1)",
     "pkg.model.Field.removed_method",
 ]
-allowed-callers = ["pkg.store:*"]
+allowed-callers = ["pkg.store"]
 
 [[tool.heki.effect-boundaries]]
 name = "pure"
@@ -840,12 +840,12 @@ write-targets = ["pkg.model.Field.kind", "pkg.model.Field.nope"]
 name = "announce"
 targets = ["pkg.model.Field.kind"]
 invalidators = ["pkg.model.Field.replace_type", "pkg.model.Field.announce"]
-exempt-writers = ["pkg.store:save"]
+exempt-writers = ["pkg.store.save"]
 
 [[tool.heki.write-owners]]
 name = "again"
 targets = ["pkg.model.Field.gone"]
-allowed-writers = ["pkg.store:*"]
+allowed-writers = ["pkg.store"]
 "#;
 
 /// Each kind of entry is judged by what its rule matches. Not reported: an attribute the class
@@ -875,8 +875,8 @@ fn each_kind_of_entry_is_judged_by_what_its_rule_matches() {
             "`targets` entry `pkg.model.Field.gone` of write-owners `writes` and `again` names no attribute, method, or `__dict__` key of `pkg.model.Field` in the analyzed files",
             "`targets` entry `pkg.models.Field.kind` of write-owners `writes` names no class in the analyzed files; `pkg.model.Field.kind` exists",
             "`targets` entry `pkg.gone.*Store._x` of write-owners `writes` names no class in the analyzed files",
-            "`allowed-writers` entry `pkg.store:sav` of write-owners `writes` names no function or method in the analyzed files; `pkg.store:save` or `pkg.store:save_all` exist",
-            "`allowed-writers` entry `pkg.gone:*` of write-owners `writes` names no function or method in the analyzed files",
+            "`allowed-writers` entry `pkg.store.sav` of write-owners `writes` names no function or method in the analyzed files; `pkg.store.save` or `pkg.store:save_all` exist",
+            "`allowed-writers` entry `pkg.gone` of write-owners `writes` names no function or method in the analyzed files",
             "`allowed-writers` entry `pkg.*.gone_function` of write-owners `writes` names no function or method in the analyzed files",
             "`exempt-methods` entry `__deep_copy__` of write-owners `writes` names no method in the analyzed files; `__deepcopy__` exists",
             "`exempt-methods` entry `Field.__deep_copy__` of write-owners `writes` names no method in the analyzed files; `Field.__deepcopy__` exists",
@@ -952,9 +952,9 @@ fn a_holder_brace_may_hold_dotted_alternatives() {
         "[project]\nname = \"t\"\n\n[tool.heki.lint]\nselect = [\"MUT203\"]\n\
          unmatched-contract-entries = \"error\"\n\n\
          [[tool.heki.read-owners]]\nname = \"dotted\"\n\
-         targets = [\"pkg.{a.Base,a.Sub}.only_sub\"]\nallowed-readers = [\"pkg.a:*\"]\n\n\
+         targets = [\"pkg.{a.Base,a.Sub}.only_sub\"]\nallowed-readers = [\"pkg.a\"]\n\n\
          [[tool.heki.read-owners]]\nname = \"gone\"\n\
-         targets = [\"pkg.{a.Gone,a.Nope}.only_sub\"]\nallowed-readers = [\"pkg.a:*\"]\n",
+         targets = [\"pkg.{a.Gone,a.Nope}.only_sub\"]\nallowed-readers = [\"pkg.a\"]\n",
     )
     .write("pkg/__init__.py", "")
     .write(
@@ -1026,25 +1026,25 @@ const BRACES_CONTRACTS: &str = r#"
 [[tool.heki.write-owners]]
 name = "writes"
 targets = ["pkg.store:Base.{a,zz}[\"k\"]"]
-allowed-writers = ["pkg.store:run"]
+allowed-writers = ["pkg.store.run"]
 
 [[tool.heki.read-owners]]
 name = "reads"
-targets = ["pkg.store:Base.{a,c}", "pkg.{store,gone}:Base.{a,zz}", "pkg.dyn:Dyn.{x,y}"]
-allowed-readers = ["pkg.store:run"]
+targets = ["pkg.store.Base.{a,c}", "pkg.{store,gone}.Base.{a,zz}", "pkg.dyn.Dyn.{x,y}"]
+allowed-readers = ["pkg.store.run"]
 
 [[tool.heki.call-owners]]
 name = "calls"
 targets = ["pkg.store:Base.op", "pkg.store:{run,gone}(base=1)"]
 allowed-callers = [
-    "pkg.store:outer{,.*}",
-    "pkg{,.zz.mod}:f",
-    "pkg.zz{,.*}:*",
-    "pkg.store:missing{,.*}",
-    "pkg.gone{,.*}:*",
-    "pkg.store:Base.{c,d}",
-    "pkg.store:{outr,outter}",
-    "pkg.store:{run,gone_a,gone_b,gone_c,gone_d}",
+    "pkg.store.outer.*",
+    "pkg{,.zz.mod}.f",
+    "pkg.zz{,.*}",
+    "pkg.store.missing.*",
+    "pkg.gone{,.*}",
+    "pkg.store.Base.{c,d}",
+    "pkg.store.{outr,outter}",
+    "pkg.store.{run,gone_a,gone_b,gone_c,gone_d}",
 ]
 "#;
 
@@ -1067,22 +1067,22 @@ fn braces_list_names_or_extend_one() {
         lines(&stderr, "error: "),
         [
             "`targets` entry `pkg.store:Base.{a,zz}[\"k\"]` of write-owners `writes` lists `pkg.store:Base.zz[\"k\"]`, which names no attribute, method, or `__dict__` key of `pkg.store:Base` in the analyzed files",
-            "`targets` entry `pkg.store:Base.{a,c}` of read-owners `reads` lists `pkg.store:Base.c`, which names no attribute, method, or `__dict__` key of `pkg.store:Base` in the analyzed files",
-            "`targets` entry `pkg.{store,gone}:Base.{a,zz}` of read-owners `reads` lists `pkg.store:Base.zz`, which names no attribute, method, or `__dict__` key of `pkg.store:Base` in the analyzed files",
-            "`targets` entry `pkg.{store,gone}:Base.{a,zz}` of read-owners `reads` lists `pkg.gone:Base.a` and `pkg.gone:Base.zz`, which name no class in the analyzed files; `pkg.store:Base.a` exists",
-            "`targets` entry `pkg.dyn:Dyn.{x,y}` of read-owners `reads` lists `pkg.dyn:Dyn.x` and `pkg.dyn:Dyn.y`, which name no attribute, method, or `__dict__` key of `pkg.dyn:Dyn` in the analyzed files, unless they are ones the code names at run time",
+            "`targets` entry `pkg.store.Base.{a,c}` of read-owners `reads` lists `pkg.store:Base.c`, which names no attribute, method, or `__dict__` key of `pkg.store:Base` in the analyzed files",
+            "`targets` entry `pkg.{store,gone}.Base.{a,zz}` of read-owners `reads` lists `pkg.store:Base.zz`, which names no attribute, method, or `__dict__` key of `pkg.store:Base` in the analyzed files",
+            "`targets` entry `pkg.{store,gone}.Base.{a,zz}` of read-owners `reads` lists `pkg.gone:Base.a` and `pkg.gone:Base.zz`, which name no class in the analyzed files; `pkg.store.Base.a` exists",
+            "`targets` entry `pkg.dyn.Dyn.{x,y}` of read-owners `reads` lists `pkg.dyn:Dyn.x` and `pkg.dyn:Dyn.y`, which name no attribute, method, or `__dict__` key of `pkg.dyn:Dyn` in the analyzed files, unless they are ones the code names at run time",
             "`targets` entry `pkg.store:{run,gone}(base=1)` of call-owners `calls` lists `pkg.store:gone(base=1)`, which names no function, method, or class in the analyzed files",
-            "`allowed-callers` entry `pkg.store:missing{,.*}` of call-owners `calls` names no function or method in the analyzed files",
-            "`allowed-callers` entry `pkg.gone{,.*}:*` of call-owners `calls` names no function or method in the analyzed files",
-            "`allowed-callers` entry `pkg.store:Base.{c,d}` of call-owners `calls` lists `pkg.store:Base.c` and `pkg.store:Base.d`, which name no function or method in the analyzed files",
-            "`allowed-callers` entry `pkg.store:{outr,outter}` of call-owners `calls` lists `pkg.store:outr` and `pkg.store:outter`, which name no function or method in the analyzed files; `pkg.store:outer` exists",
-            "`allowed-callers` entry `pkg.store:{run,gone_a,gone_b,gone_c,gone_d}` of call-owners `calls` lists `pkg.store:gone_a`, `pkg.store:gone_b`, `pkg.store:gone_c`, and 1 more, which name no function or method in the analyzed files",
+            "`allowed-callers` entry `pkg.store.missing.*` of call-owners `calls` names no function or method in the analyzed files",
+            "`allowed-callers` entry `pkg.gone{,.*}` of call-owners `calls` names no function or method in the analyzed files",
+            "`allowed-callers` entry `pkg.store.Base.{c,d}` of call-owners `calls` lists `pkg.store:Base.c` and `pkg.store:Base.d`, which name no function or method in the analyzed files",
+            "`allowed-callers` entry `pkg.store.{outr,outter}` of call-owners `calls` lists `pkg.store:outr` and `pkg.store:outter`, which name no function or method in the analyzed files; `pkg.store:outer` exists",
+            "`allowed-callers` entry `pkg.store.{run,gone_a,gone_b,gone_c,gone_d}` of call-owners `calls` lists `pkg.store:gone_a`, `pkg.store:gone_b`, `pkg.store:gone_c`, and 1 more, which name no function or method in the analyzed files",
         ],
         "{stdout}{stderr}"
     );
 }
 
-/// A glob holder is judged by the parts written out before its first glob: `pkg.zz.*:*` needs
+/// A glob holder is judged by the parts written out before its first glob: `pkg.zz.*` needs
 /// a module `pkg.zz` or one below it (the namespace package has one), and `pkg.*.run_*` needs
 /// `pkg`. A glob without a written-out part (`*_helper`, `*.run_*`) is not judged, and a glob in
 /// the last part needs what holds it.
@@ -1093,14 +1093,14 @@ fn a_glob_holder_is_judged_by_its_written_out_prefix() {
 name = "calls"
 targets = ["pkg.store:Base.op"]
 allowed-callers = [
-    "pkg.zz.*:*",
+    "pkg.zz.*",
     "pkg.*.run_*",
     "*_helper",
     "*.run_*",
-    "pkg.store:Base.*",
-    "pkg.gone.*:*",
+    "pkg.store.Base.*",
+    "pkg.gone.*",
     "gone.*.x*",
-    "pkg.store:Gone.*",
+    "pkg.store.Gone.*",
 ]
 "#;
     let p = braces_project("unmatched_glob_holder", "[\"MUT204\"]", contracts);
@@ -1109,9 +1109,9 @@ allowed-callers = [
     assert_eq!(
         lines(&stderr, "error: "),
         [
-            "`allowed-callers` entry `pkg.gone.*:*` of call-owners `calls` names no function or method in the analyzed files",
+            "`allowed-callers` entry `pkg.gone.*` of call-owners `calls` names no function or method in the analyzed files",
             "`allowed-callers` entry `gone.*.x*` of call-owners `calls` names no function or method in the analyzed files",
-            "`allowed-callers` entry `pkg.store:Gone.*` of call-owners `calls` names no function or method in the analyzed files",
+            "`allowed-callers` entry `pkg.store.Gone.*` of call-owners `calls` names no function or method in the analyzed files",
         ],
         "{stdout}{stderr}"
     );
@@ -1128,27 +1128,27 @@ select = ["MUT204", "IMP201"]
 unmatched-contract-entries = "error"
 
 [tool.heki.groups]
-callers = ["pkg.store:outer{,.*}", "pkg.store:{outr,outter}", "pkg.zz.*:*", "pkg.gone.*:*"]
+callers = ["pkg.store.outer.*", "pkg.store.{outr,outter}", "pkg.zz.*", "pkg.gone.*"]
 
 [[tool.heki.call-owners]]
 name = "main"
 targets = ["pkg.store:Base.op"]
-allowed-callers = ["pkg.store:run", "@callers"]
+allowed-callers = ["pkg.store.run", "@callers"]
 "#;
 
 const FOLDED_INCLUDED: &str = r#"[groups]
-stale = ["pkg.store:{run,gone}"]
+stale = ["pkg.store.{run,gone}"]
 more-callers = [
-    "pkg.{store,gone}:run",
-    "pkg.zz.*:*",
-    "pkg.gone_dir.*:*",
+    "pkg.{store,gone}.run",
+    "pkg.zz.*",
+    "pkg.gone_dir.*",
 ]
 modules = ["pkg.{store,gone_m}", "pkg.gone_pkg.*"]
 
 [[call-owners]]
 name = "included"
 targets = ["pkg.store:{run,gone}"]
-allowed-callers = ["pkg.store:Base.{op,c}", "pkg.zz{,.*}:*", "pkg.gone{,.*}:*", "@more-callers"]
+allowed-callers = ["pkg.store.Base.{op,c}", "pkg.zz{,.*}", "pkg.gone{,.*}", "@more-callers"]
 
 [[import-boundaries]]
 name = "imports"
@@ -1171,13 +1171,13 @@ fn entries_from_groups_and_included_files_are_judged_alike() {
         lines_as_written(&stderr, "error: "),
         [
             "the group `stale` (contracts/more.toml:2) is used by no contract",
-            "`allowed-callers` entry `pkg.store:{outr,outter}` of call-owners `main` (from group `callers` at pyproject.toml:12; contract at pyproject.toml:14) lists `pkg.store:outr` and `pkg.store:outter`, which name no function or method in the analyzed files; `pkg.store:outer` exists",
-            "`allowed-callers` entry `pkg.gone.*:*` of call-owners `main` (from group `callers` at pyproject.toml:12; contract at pyproject.toml:14) names no function or method in the analyzed files",
-            "`targets` entry `pkg.store:{run,gone}` of call-owners `included` (from contracts/more.toml:12; contract at contracts/more.toml:10) lists `pkg.store:gone`, which names no function, method, or class in the analyzed files",
-            "`allowed-callers` entry `pkg.store:Base.{op,c}` of call-owners `included` (from contracts/more.toml:13; contract at contracts/more.toml:10) lists `pkg.store:Base.c`, which names no function or method in the analyzed files",
-            "`allowed-callers` entry `pkg.gone{,.*}:*` of call-owners `included` (from contracts/more.toml:13; contract at contracts/more.toml:10) names no function or method in the analyzed files",
-            "`allowed-callers` entry `pkg.{store,gone}:run` of call-owners `included` (from group `more-callers` at contracts/more.toml:4; contract at contracts/more.toml:10) lists `pkg.gone:run`, which names no function or method in the analyzed files; `pkg.store:run` exists",
-            "`allowed-callers` entry `pkg.gone_dir.*:*` of call-owners `included` (from group `more-callers` at contracts/more.toml:6; contract at contracts/more.toml:10) names no function or method in the analyzed files",
+            "`allowed-callers` entry `pkg.store.{outr,outter}` of call-owners `main` (from group `callers` at pyproject.toml:12; contract at pyproject.toml:14) lists `pkg.store:outr` and `pkg.store:outter`, which name no function or method in the analyzed files; `pkg.store:outer` exists",
+            "`allowed-callers` entry `pkg.gone.*` of call-owners `main` (from group `callers` at pyproject.toml:12; contract at pyproject.toml:14) names no function or method in the analyzed files",
+            "`targets` entry `pkg.store.{run,gone}` of call-owners `included` (from contracts/more.toml:12; contract at contracts/more.toml:10) lists `pkg.store.gone`, which names no function, method, or class in the analyzed files",
+            "`allowed-callers` entry `pkg.store.Base.{op,c}` of call-owners `included` (from contracts/more.toml:13; contract at contracts/more.toml:10) lists `pkg.store:Base.c`, which names no function or method in the analyzed files",
+            "`allowed-callers` entry `pkg.gone{,.*}` of call-owners `included` (from contracts/more.toml:13; contract at contracts/more.toml:10) names no function or method in the analyzed files",
+            "`allowed-callers` entry `pkg.{store,gone}.run` of call-owners `included` (from group `more-callers` at contracts/more.toml:4; contract at contracts/more.toml:10) lists `pkg.gone:run`, which names no function or method in the analyzed files; `pkg.store.run` exists",
+            "`allowed-callers` entry `pkg.gone_dir.*` of call-owners `included` (from group `more-callers` at contracts/more.toml:6; contract at contracts/more.toml:10) names no function or method in the analyzed files",
             "`importers` entry `pkg.{store,gone_m}` of import-boundaries `imports` (from group `modules` at contracts/more.toml:8; contract at contracts/more.toml:15) lists `pkg.gone_m`, which names no module in the analyzed files",
             "`importers` entry `pkg.gone_pkg.*` of import-boundaries `imports` (from group `modules` at contracts/more.toml:8; contract at contracts/more.toml:15) names no module in the analyzed files",
         ],
@@ -1201,20 +1201,20 @@ const PROJECT_FIRST_CONTRACTS: &str = r#"
 name = "pure"
 scopes = ["pkg.store"]
 forbid = ["reads-targets", "calls"]
-read-targets = ["pkg.store:Base.a", "sys.platform", "Absent.nothing", "pkg.store:Base.gone"]
+read-targets = ["pkg.store.Base.a", "sys.platform", "Absent.nothing", "pkg.store.Base.gone"]
 call-targets = ["pkg.store:run", "os.getenv", "pkg.store:gone"]
 allowed-callees = ["pkg.store", "json.*", "pkg.gone"]
 
 [[tool.heki.readonly-returns]]
 name = "shared"
 producers = [
-    "pkg.store:run",
-    "pkg.store:Base.a",
+    "pkg.store.run",
+    "pkg.store.Base.a",
     "json.loads",
     "Absent.whatever",
-    "pkg.store:Base.gone",
+    "pkg.store.Base.gone",
     "pkg.gone",
-    "pkg.store:gone",
+    "pkg.store.gone",
     "pkg.store",
 ]
 
@@ -1255,12 +1255,12 @@ fn entries_whose_first_name_is_a_project_module_are_judged() {
         PROJECT_FIRST_CONTRACTS,
     );
     let expected = [
-        "`read-targets` entry `pkg.store:Base.gone` of effect-boundaries `pure` names no attribute, method, or `__dict__` key of `pkg.store:Base` in the analyzed files",
-        "`call-targets` entry `pkg.store:gone` of effect-boundaries `pure` names no function, method, or class in the analyzed files",
+        "`read-targets` entry `pkg.store.Base.gone` of effect-boundaries `pure` names no attribute, method, or `__dict__` key of `pkg.store:Base` in the analyzed files",
+        "`call-targets` entry `pkg.store.gone` of effect-boundaries `pure` names no function, method, or class in the analyzed files",
         "`allowed-callees` entry `pkg.gone` of effect-boundaries `pure` names no module, class, or function in the analyzed files",
-        "`producers` entry `pkg.store:Base.gone` of readonly-returns `shared` names no function, method, or attribute in the analyzed files",
+        "`producers` entry `pkg.store.Base.gone` of readonly-returns `shared` names no function, method, or attribute in the analyzed files",
         "`producers` entry `pkg.gone` of readonly-returns `shared` names no function, method, or attribute in the analyzed files",
-        "`producers` entry `pkg.store:gone` of readonly-returns `shared` names no function, method, or attribute in the analyzed files",
+        "`producers` entry `pkg.store.gone` of readonly-returns `shared` names no function, method, or attribute in the analyzed files",
         "`producers` entry `pkg.store` of readonly-returns `shared` names no function, method, or attribute in the analyzed files",
         "`importers` entry `pkg.gone` of import-boundaries `imports` names no module in the analyzed files",
         "`exempt-importers` entry `pkg.gone_exempt` of import-boundaries `imports` names no module in the analyzed files",
@@ -1394,7 +1394,7 @@ fn an_entry_many_contracts_hold_is_one_line() {
     for name in ["a", "b", "c", "d", "e"] {
         config.push_str(&format!(
             "\n[[tool.heki.call-owners]]\nname = \"{name}\"\ntargets = [\"pkg.model.helper\"]\n\
-             allowed-callers = [\"pkg.store:gone\"]\n"
+             allowed-callers = [\"pkg.store.gone\"]\n"
         ));
     }
     p.write("pyproject.toml", &config)
@@ -1405,7 +1405,7 @@ fn an_entry_many_contracts_hold_is_one_line() {
     assert_eq!(
         lines(&stderr, "warning: "),
         [
-            "`allowed-callers` entry `pkg.store:gone` of call-owners `a`, `b`, `c`, and 2 more names no function or method in the analyzed files"
+            "`allowed-callers` entry `pkg.store.gone` of call-owners `a`, `b`, `c`, and 2 more names no function or method in the analyzed files"
         ],
         "{stderr}"
     );
@@ -1447,9 +1447,9 @@ targets = [
     "pkg.base:Outer._Outer__Inner.run",
 ]
 allowed-callers = [
-    "pkg.base:Parser._Parser__run",
-    "pkg.base:Parser._Parser__run.*",
-    "pkg.base:Parser._Parser__walk",
+    "pkg.base.Parser._Parser__run",
+    "pkg.base.Parser._Parser__run.*",
+    "pkg.base.Parser._Parser__walk",
 ]
 
 [[tool.heki.write-owners]]
@@ -1459,13 +1459,13 @@ targets = [
     "pkg.base.Outer._Outer__Inner.value",
     "pkg.base.Outer._Outer__Inner.gone",
 ]
-allowed-writers = ["pkg.base:Parser._Parser__run", "pkg.base:Parser._Parser__*"]
+allowed-writers = ["pkg.base.Parser._Parser__run", "pkg.base.Parser._Parser__*"]
 exempt-methods = ["Parser._Parser__postprocess", "_Parser__postprocess"]
 forbid-cached-property-on = ["pkg.base.Outer._Outer__Inner", "pkg.base.Outer.__Inner"]
 
 [[tool.heki.effect-boundaries]]
 name = "pure"
-scopes = ["pkg.base:Parser._Parser__run", "pkg.base:Outer._Outer__Inner"]
+scopes = ["pkg.base.Parser._Parser__run", "pkg.base.Outer._Outer__Inner"]
 forbid = ["writes-targets"]
 write-targets = ["pkg.base.Parser.items"]
 "#;
@@ -1494,7 +1494,7 @@ fn a_private_member_is_named_in_either_spelling() {
             "`exempt-methods` entry `_Parser__postprocess` of write-owners `items` names no method in the analyzed files; `__postprocess` exists",
             "`targets` entry `pkg.base:Parser._Parser__gone` of call-owners `private` names no function, method, or class in the analyzed files",
             "`targets` entry `pkg.base:Parser._Other__postprocess` of call-owners `private` names no function, method, or class in the analyzed files; `pkg.base:Parser.__postprocess` exists",
-            "`allowed-callers` entry `pkg.base:Parser._Parser__walk` of call-owners `private` names no function or method in the analyzed files",
+            "`allowed-callers` entry `pkg.base.Parser._Parser__walk` of call-owners `private` names no function or method in the analyzed files",
         ],
         "{stdout}{stderr}"
     );
@@ -1503,10 +1503,10 @@ fn a_private_member_is_named_in_either_spelling() {
     assert_eq!(
         lines(&stderr, "warning: "),
         [
-            "`scopes` entry `pkg.base:Parser.gone` of effect-boundaries `forms` names no module, class, or function in the analyzed files",
+            "`scopes` entry `pkg.base.Parser.gone` of effect-boundaries `forms` names no module, class, or function in the analyzed files",
             "`scopes` entry `pkg.*:Outer.__Inner.gone` of effect-boundaries `forms` names no module, class, or function in the analyzed files",
             "`scopes` entry `pkg.*.Parser._Other__run` of effect-boundaries `forms` names no module, class, or function in the analyzed files",
-            "`scopes` entry `pkg.base:[OQ]*.__run` of effect-boundaries `forms` names no module, class, or function in the analyzed files",
+            "`scopes` entry `pkg.base.[OQ]*.__run` of effect-boundaries `forms` names no module, class, or function in the analyzed files",
         ],
         "{stdout}{stderr}"
     );
@@ -1521,18 +1521,18 @@ scopes = [
     "pkg",
     "pkg.base",
     "base.Parser",
-    "pkg.base:Parser.__run",
-    "pkg.base:Parser._Parser__run",
-    "pkg.base:Outer.__Inner.run",
-    "pkg.base:Outer._Outer__Inner.run",
-    "pkg.*:Outer.__Inner",
+    "pkg.base.Parser.__run",
+    "pkg.base.Parser._Parser__run",
+    "pkg.base.Outer.__Inner.run",
+    "pkg.base.Outer._Outer__Inner.run",
+    "pkg.Outer.__Inner", "pkg.*.Outer.__Inner",
     "pkg.*.Parser.__run",
     "p?g.base.Outer",
-    "pkg.base:[OP]*.__run",
-    "pkg.base:Parser.gone",
-    "pkg.*:Outer.__Inner.gone",
+    "pkg.base.[OP]*.__run",
+    "pkg.base.Parser.gone",
+    "pkg.Outer.__Inner.gone", "pkg.*.Outer.__Inner.gone",
     "pkg.*.Parser._Other__run",
-    "pkg.base:[OQ]*.__run",
+    "pkg.base.[OQ]*.__run",
 ]
 forbid = ["writes-targets"]
 write-targets = ["pkg.base.Parser.items"]
@@ -1552,7 +1552,7 @@ fn a_dict_key_only_read_names_nothing() {
          [[tool.heki.write-owners]]\nname = \"field-cache\"\n\
          targets = [\"pkg.model.Field._cache\", \"pkg.model.Field._gone\", \
          \"pkg.model.Field._stored\", \"pkg.model.Field._updated\", \"pkg.model.Field.kind\"]\n\
-         allowed-writers = [\"pkg.store:*\"]\n",
+         allowed-writers = [\"pkg.store\"]\n",
     )
     .write("pkg/__init__.py", "")
     .write(
@@ -1593,10 +1593,10 @@ fn a_dict_key_only_read_names_a_read_owners_target() {
         "[project]\nname = \"t\"\n\n[tool.heki.lint]\nselect = [\"MUT201\", \"MUT203\"]\n\
          unmatched-contract-entries = \"error\"\n\n\
          [[tool.heki.write-owners]]\nname = \"field-cache-writes\"\n\
-         targets = [\"pkg.model.Field._cache\"]\nallowed-writers = [\"pkg.reader:*\"]\n\n\
+         targets = [\"pkg.model.Field._cache\"]\nallowed-writers = [\"pkg.reader\"]\n\n\
          [[tool.heki.read-owners]]\nname = \"field-cache-reads\"\n\
          targets = [\"pkg.model.Field._cache\", \"pkg.model.Field._gone\"]\n\
-         allowed-readers = [\"pkg.reader:*\"]\n",
+         allowed-readers = [\"pkg.reader\"]\n",
     )
     .write("pkg/__init__.py", "")
     .write(
@@ -1644,7 +1644,7 @@ fn inherited(name: &str, lint: &str, targets: &str) -> Project {
         &format!(
             "[project]\nname = \"t\"\n\n[tool.heki.lint]\nselect = [\"MUT201\"]\n{lint}\n\
              [[tool.heki.write-owners]]\nname = \"names\"\ntargets = [{targets}]\n\
-             allowed-writers = [\"pkg.store:*\"]\n"
+             allowed-writers = [\"pkg.store\"]\n"
         ),
     )
     .write("pkg/__init__.py", "")
@@ -1833,7 +1833,7 @@ fn a_namespace_package_target_names_its_submodules() {
          unmatched-contract-entries = \"error\"\n\n\
          [[tool.heki.write-owners]]\nname = \"limits\"\n\
          targets = [\"pkg:api\", \"pkg.sub:leaf\", \"pkg:missing\", \"gone:api\"]\n\
-         allowed-writers = [\"pkg.store:*\"]\n",
+         allowed-writers = [\"pkg.store\"]\n",
     )
     .write("pkg/api.py", "LIMIT = 1\n")
     .write("pkg/sub/leaf.py", "VALUE = 1\n")

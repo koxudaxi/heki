@@ -399,7 +399,7 @@ unused-allowances = "warning"
 [[write-owners]]
 name = "facts"
 targets = ["pkg.m.Node.name"]
-allowed-writers = ["pkg.m:store"]
+allowed-writers = ["pkg.m.store"]
 attribution = "lexical"
 fail = true
 
@@ -413,7 +413,7 @@ reach = "import-time"
 cycle-edges = ["body", "lazy"]
 
 [groups]
-stores = ["pkg.m:store"]
+stores = ["pkg.m.store"]
 "#;
 
 #[test]
@@ -541,7 +541,7 @@ fn the_configuration_schema_accepts_what_heki_reads_and_rejects_what_it_refuses(
         "[imports]\ncycle-edges = [\"function\", \"type-checking\"]\n",
         "[lint]\ninline-suppressions = \"report\"\n",
         "[lint.inline-suppressions]\ndeny = \"all\"\n",
-        "[lint.inline-suppressions]\ndeny = [\"linters\", \"type-ignore\"]\nmessage = \"fix the code\"\n\n[[lint.inline-suppressions.allow]]\nscopes = [\"pkg.m:store\"]\ntools = [\"type-checkers\"]\ncodes = [\"import-untyped\"]\n",
+        "[lint.inline-suppressions]\ndeny = [\"linters\", \"type-ignore\"]\nmessage = \"fix the code\"\n\n[[lint.inline-suppressions.allow]]\nscopes = [\"pkg.m.store\"]\ntools = [\"type-checkers\"]\ncodes = [\"import-untyped\"]\n",
     ] {
         let p = heki_toml_project("schema_config_spelling", config, &files);
         assert_valid(&schema, &baseline_json(config));

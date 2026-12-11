@@ -101,7 +101,7 @@ select = ["MUT204"]
 [[tool.heki.call-owners]]
 name = "root-name"
 targets = [{targets}]
-forbidden-callers = ["pkg.use:*", "pkg.calls:*"]
+forbidden-callers = ["pkg.use", "pkg.calls"]
 references = "reads"
 attribution = "lexical"
 "#

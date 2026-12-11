@@ -487,7 +487,7 @@ fn a_run_keeps_an_entry_per_file_and_the_state_naming_them() {
     let decorated = project();
     decorated.write(
         "pyproject.toml",
-        "[project]\nname = \"t\"\n\n[tool.heki.lint]\nreport-unused-suppressions = true\n\n[[tool.heki.effect-boundaries]]\nname = \"quiet\"\nscopes = [\"pkg.mod:*\"]\nforbid = [\"sleep\"]\nexempt-decorators = [{ name = \"pkg.mod.quiet\" }]\n",
+        "[project]\nname = \"t\"\n\n[tool.heki.lint]\nreport-unused-suppressions = true\n\n[[tool.heki.effect-boundaries]]\nname = \"quiet\"\nscopes = [\"pkg.mod\"]\nforbid = [\"sleep\"]\nexempt-decorators = [{ name = \"pkg.mod.quiet\" }]\n",
     );
     let cold = check(&decorated.dir, &[], &[]);
     let pack = packs(&decorated.dir.join(".heki_cache")).remove(0);

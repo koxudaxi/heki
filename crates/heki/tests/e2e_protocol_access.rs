@@ -736,7 +736,7 @@ fn allowed_protocols_allow_the_references_through_a_named_protocol() {
         p.write(
             "pyproject.toml",
             &format!(
-                "[project]\nname = \"t\"\n\n[tool.heki.lint]\nselect = [\"MUT204\"]\n\n[[tool.heki.call-owners]]\nname = \"c\"\ntargets = [\"pkg.host.Concrete._*\"]\nforbidden-callers = [\"pkg.use:*\"]\nreferences = \"reads\"\n{keys}"
+                "[project]\nname = \"t\"\n\n[tool.heki.lint]\nselect = [\"MUT204\"]\n\n[[tool.heki.call-owners]]\nname = \"c\"\ntargets = [\"pkg.host.Concrete._*\"]\nforbidden-callers = [\"pkg.use\"]\nreferences = \"reads\"\n{keys}"
             ),
         )
         .write("pkg/__init__.py", "")
@@ -1126,7 +1126,7 @@ select = ["MUT203", "MUT204", "MUT206", "MUT207"]
 [[tool.heki.call-owners]]
 name = "host-private-call"
 targets = ["pkg.parser.base.Parser._*"]
-forbidden-callers = ["pkg.parser._keywords:*"]
+forbidden-callers = ["pkg.parser._keywords"]
 attribution = "lexical"
 own-receiver = "allow"
 allowed-protocols = ["*Host"]
@@ -1304,12 +1304,12 @@ fn concise(p: &Project) -> Vec<String> {
 const IMPL_OWNERS: &str = r#"[[tool.heki.call-owners]]
 name = "build"
 targets = ["pkg.host:Impl.build"]
-allowed-callers = ["pkg.host:*"]
+allowed-callers = ["pkg.host"]
 
 [[tool.heki.read-owners]]
 name = "table"
 targets = ["pkg.host.Impl.table"]
-allowed-readers = ["pkg.host:*"]
+allowed-readers = ["pkg.host"]
 "#;
 
 /// A `Class.attr` read target and a `Class.method` call target cover the accesses through a
@@ -1322,20 +1322,20 @@ fn a_target_covers_the_accesses_through_a_protocol_only_its_family_implements() 
     assert_eq!(
         concise(&p),
         vec![
-            "pkg/use.py:5:5: MUT204 [error, heuristic] `one_implementation` calls `pkg.host:Impl.build` outside the call owners of `build`",
+            "pkg/use.py:5:5: MUT204 [error, heuristic] `one_implementation` calls `pkg.host.Impl.build` outside the call owners of `build`",
             "pkg/use.py:6:11: MUT203 [error, heuristic] `one_implementation` reads `pkg.host.Impl.table` (by attribute) outside the read owners of `table`",
-            "pkg/use.py:10:5: MUT204 [error, heuristic] `a_subclass_implements` calls `pkg.host:Impl.build` outside the call owners of `build`",
+            "pkg/use.py:10:5: MUT204 [error, heuristic] `a_subclass_implements` calls `pkg.host.Impl.build` outside the call owners of `build`",
             "pkg/use.py:11:11: MUT203 [error, heuristic] `a_subclass_implements` reads `pkg.host.Impl.table` (by attribute) outside the read owners of `table`",
         ]
     );
     // `allowed-protocols` still allows the accesses through the protocols it names.
     let allowed = IMPL_OWNERS.replace(
-        "allowed-readers = [\"pkg.host:*\"]\n",
-        "allowed-readers = [\"pkg.host:*\"]\nallowed-protocols = [\"pkg.host.Host\"]\n",
+        "allowed-readers = [\"pkg.host\"]\n",
+        "allowed-readers = [\"pkg.host\"]\nallowed-protocols = [\"pkg.host.Host\"]\n",
     );
     let allowed = allowed.replace(
-        "allowed-callers = [\"pkg.host:*\"]\n",
-        "allowed-callers = [\"pkg.host:*\"]\nallowed-protocols = [\"pkg.host.Host\"]\n",
+        "allowed-callers = [\"pkg.host\"]\n",
+        "allowed-callers = [\"pkg.host\"]\nallowed-protocols = [\"pkg.host.Host\"]\n",
     );
     p.write(
         "pyproject.toml",
@@ -1346,7 +1346,7 @@ fn a_target_covers_the_accesses_through_a_protocol_only_its_family_implements() 
     assert_eq!(
         concise(&p),
         vec![
-            "pkg/use.py:10:5: MUT204 [error, heuristic] `a_subclass_implements` calls `pkg.host:Impl.build` outside the call owners of `build`",
+            "pkg/use.py:10:5: MUT204 [error, heuristic] `a_subclass_implements` calls `pkg.host.Impl.build` outside the call owners of `build`",
             "pkg/use.py:11:11: MUT203 [error, heuristic] `a_subclass_implements` reads `pkg.host.Impl.table` (by attribute) outside the read owners of `table`",
         ]
     );
@@ -1358,7 +1358,7 @@ fn a_target_covers_the_accesses_through_a_protocol_only_its_family_implements() 
 fn a_class_target_and_a_protocol_target_of_one_contract_are_one_report() {
     let owners = |first: &str, second: &str| {
         format!(
-            "[[tool.heki.call-owners]]\nname = \"build\"\ntargets = [\"pkg.host:{first}.build\", \"pkg.host:{second}.build\"]\nallowed-callers = [\"pkg.host:*\"]\n\n[[tool.heki.read-owners]]\nname = \"table\"\ntargets = [\"pkg.host.{first}.table\", \"pkg.host.{second}.table\"]\nallowed-readers = [\"pkg.host:*\"]\n"
+            "[[tool.heki.call-owners]]\nname = \"build\"\ntargets = [\"pkg.host:{first}.build\", \"pkg.host:{second}.build\"]\nallowed-callers = [\"pkg.host\"]\n\n[[tool.heki.read-owners]]\nname = \"table\"\ntargets = [\"pkg.host.{first}.table\", \"pkg.host.{second}.table\"]\nallowed-readers = [\"pkg.host\"]\n"
         )
     };
     let p = family_project(
@@ -1374,7 +1374,7 @@ fn a_class_target_and_a_protocol_target_of_one_contract_are_one_report() {
     assert_eq!(
         through_host(&p),
         vec![
-            "pkg/use.py:5:5: MUT204 [error, heuristic] `one_implementation` calls `pkg.host:Impl.build` outside the call owners of `build` (also `pkg.host:Host.build`)",
+            "pkg/use.py:5:5: MUT204 [error, heuristic] `one_implementation` calls `pkg.host.Impl.build` outside the call owners of `build` (also `pkg.host:Host.build`)",
             "pkg/use.py:6:11: MUT203 [error, heuristic] `one_implementation` reads `pkg.host.Impl.table` (by attribute) outside the read owners of `table` (also `pkg.host.Host.table`)",
         ]
     );
@@ -1386,7 +1386,7 @@ fn a_class_target_and_a_protocol_target_of_one_contract_are_one_report() {
     assert_eq!(
         through_host(&p),
         vec![
-            "pkg/use.py:5:5: MUT204 [error, heuristic] `one_implementation` calls `pkg.host:Host.build` outside the call owners of `build` (also `pkg.host:Impl.build`)",
+            "pkg/use.py:5:5: MUT204 [error, heuristic] `one_implementation` calls `pkg.host:Host.build` outside the call owners of `build` (also `pkg.host.Impl.build`)",
             "pkg/use.py:6:11: MUT203 [error, heuristic] `one_implementation` reads `pkg.host.Host.table` (by attribute) outside the read owners of `table` (also `pkg.host.Impl.table`)",
         ]
     );
@@ -1397,12 +1397,12 @@ fn a_class_target_and_a_protocol_target_of_one_contract_are_one_report() {
 #[test]
 fn a_protocol_heki_cannot_list_leaves_the_accesses_to_the_strict_rules() {
     let strict = IMPL_OWNERS.replace(
-        "allowed-readers = [\"pkg.host:*\"]\n",
-        "allowed-readers = [\"pkg.host:*\"]\nunresolved = \"report\"\n",
+        "allowed-readers = [\"pkg.host\"]\n",
+        "allowed-readers = [\"pkg.host\"]\nunresolved = \"report\"\n",
     );
     let strict = strict.replace(
-        "allowed-callers = [\"pkg.host:*\"]\n",
-        "allowed-callers = [\"pkg.host:*\"]\nunresolved = \"report\"\n",
+        "allowed-callers = [\"pkg.host\"]\n",
+        "allowed-callers = [\"pkg.host\"]\nunresolved = \"report\"\n",
     );
     let p = family_project(
         "protocol_family_unlisted",
@@ -1423,7 +1423,7 @@ fn a_protocol_heki_cannot_list_leaves_the_accesses_to_the_strict_rules() {
     assert_eq!(
         through_host,
         vec![
-            "pkg/use.py:5:5: MUT207 [error, heuristic] `one_implementation` calls `build` on an object of unknown class outside the call owners of `build`: heki cannot tell whether it calls `pkg.host:Impl.build`",
+            "pkg/use.py:5:5: MUT207 [error, heuristic] `one_implementation` calls `build` on an object of unknown class outside the call owners of `build`: heki cannot tell whether it calls `pkg.host.Impl.build`",
             "pkg/use.py:6:11: MUT206 [error, heuristic] `one_implementation` reads `table` (by attribute) on an object of unknown class outside the read owners of `table`: heki cannot tell whether it reads `pkg.host.Impl.table`",
         ]
     );
@@ -1458,7 +1458,7 @@ fn a_boundary_covers_the_accesses_through_a_protocol_only_its_family_implements(
         "pyproject.toml",
         &format!(
             "[project]\nname = \"t\"\n\n[tool.heki.lint]\nselect = [\"EFF201\"]\n\n{}",
-            boundary("allowed-callees = [\"pkg.host:Impl.build\"]\n")
+            boundary("allowed-callees = [\"pkg.host.Impl.build\"]\n")
         ),
     );
     assert_eq!(
@@ -1475,7 +1475,7 @@ fn a_call_through_a_protocol_calls_a_target_only_when_each_method_it_runs_is_one
     let p = Project::new("protocol_family_inherited_method");
     p.write(
         "pyproject.toml",
-        "[project]\nname = \"t\"\n\n[tool.heki.lint]\nselect = [\"MUT204\"]\n\n[[tool.heki.call-owners]]\nname = \"build\"\ntargets = [\"pkg.host:Impl.build\"]\nallowed-callers = [\"pkg.host:*\"]\n",
+        "[project]\nname = \"t\"\n\n[tool.heki.lint]\nselect = [\"MUT204\"]\n\n[[tool.heki.call-owners]]\nname = \"build\"\ntargets = [\"pkg.host:Impl.build\"]\nallowed-callers = [\"pkg.host\"]\n",
     )
     .write("pkg/__init__.py", "")
     .write(
@@ -1489,7 +1489,7 @@ fn a_call_through_a_protocol_calls_a_target_only_when_each_method_it_runs_is_one
     assert_eq!(
         concise(&p),
         vec![
-            "pkg/use.py:13:5: MUT204 [error, heuristic] `through_subclass` calls `pkg.host:Impl.build` outside the call owners of `build`",
+            "pkg/use.py:13:5: MUT204 [error, heuristic] `through_subclass` calls `pkg.host.Impl.build` outside the call owners of `build`",
         ]
     );
 }
@@ -1606,18 +1606,18 @@ fn static_and_class_members_through_a_protocol_only_the_family_implements_are_ta
     let owners = r#"[[tool.heki.call-owners]]
 name = "members"
 targets = ["pkg.host:Impl.build", "pkg.host:Impl.make", "pkg.host:Impl.run"]
-allowed-callers = ["pkg.host:*"]
+allowed-callers = ["pkg.host"]
 
 [[tool.heki.read-owners]]
 name = "members"
 targets = ["pkg.host.Impl.build", "pkg.host.Impl.make"]
-allowed-readers = ["pkg.host:*"]
+allowed-readers = ["pkg.host"]
 "#;
     let p = members_project("protocol_static_members", r#"["MUT203", "MUT204"]"#, owners);
     assert_eq!(
         concise(&p),
         vec![
-            "pkg/use.py:5:5: MUT204 [error, heuristic] `static_call` calls `pkg.host:Impl.build` outside the call owners of `members`",
+            "pkg/use.py:5:5: MUT204 [error, heuristic] `static_call` calls `pkg.host.Impl.build` outside the call owners of `members`",
             "pkg/use.py:9:5: MUT204 [error, heuristic] `class_call` calls `pkg.host:Impl.make` outside the call owners of `members`",
             "pkg/use.py:13:5: MUT204 [error, heuristic] `instance_call` calls `pkg.host:Impl.run` outside the call owners of `members`",
             "pkg/use.py:17:11: MUT203 [error, heuristic] `reads` reads `pkg.host.Impl.build` (by attribute) outside the read owners of `members`",
@@ -1657,7 +1657,7 @@ fn a_boundary_covers_static_and_class_members_through_a_protocol_only_its_family
 fn allowed_protocols_allow_static_and_class_members_through_a_named_protocol() {
     let owners = |allowed: &str| {
         format!(
-            "[[tool.heki.call-owners]]\nname = \"members\"\ntargets = [\"pkg.host:Impl.*\"]\nallowed-callers = [\"pkg.host:*\"]\nreferences = \"calls\"\n{allowed}"
+            "[[tool.heki.call-owners]]\nname = \"members\"\ntargets = [\"pkg.host:Impl.*\"]\nallowed-callers = [\"pkg.host\"]\nreferences = \"calls\"\n{allowed}"
         )
     };
     let reported = vec![
@@ -1705,7 +1705,7 @@ select = ["MUT204"]
 [[tool.heki.call-owners]]
 name = "fields"
 targets = ["pkg.m.FieldsHost._*", "pkg.m.Rendering._*"]
-forbidden-callers = ["pkg.m:*"]
+forbidden-callers = ["pkg.m"]
 allowed-protocols = ["*Host"]
 own-receiver = "allow"
 protocol-subclasses = false
@@ -1783,7 +1783,7 @@ select = ["MUT203", "MUT204", "MUT206", "MUT207"]
 [[tool.heki.call-owners]]
 name = "host-private-call"
 targets = ["pkg.parser.Parser._[!_]*"]
-forbidden-callers = ["pkg.inner.*:*"]
+forbidden-callers = ["pkg.inner.*"]
 allowed-protocols = ["*Host"]
 protocol-subclasses = false
 own-receiver = "allow"
@@ -1792,7 +1792,7 @@ unresolved = "report"
 [[tool.heki.read-owners]]
 name = "host-private-read"
 targets = ["pkg.parser.Parser._[!_]*"]
-forbidden-readers = ["pkg.inner.*:*"]
+forbidden-readers = ["pkg.inner.*"]
 allowed-protocols = ["*Host"]
 protocol-subclasses = false
 own-receiver = "allow"

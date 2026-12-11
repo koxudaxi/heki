@@ -336,7 +336,7 @@ fn the_json_object_holds_the_same_content_and_follows_its_schema() {
     sources
         .write(
             "pyproject.toml",
-            "[project]\nname = \"t\"\n\n[[tool.heki.write-owners]]\nname = \"facts\"\ntargets = [{ source = \"facts\", where = { kind = [\"a\"] }, classes = { field = \"owner\" }, attributes = { field = \"name\" } }, { source = \"facts\", classes = \"m.A\", attributes = \"slots\", key = { field = \"name\" } }]\nallowed-writers = [\"m:*\"]\n\n[tool.heki.sources.facts]\ntable = \"m.FACTS\"\nfields = [\"owner\", \"name\", \"kind\"]\n",
+            "[project]\nname = \"t\"\n\n[[tool.heki.write-owners]]\nname = \"facts\"\ntargets = [{ source = \"facts\", where = { kind = [\"a\"] }, classes = { field = \"owner\" }, attributes = { field = \"name\" } }, { source = \"facts\", classes = \"m.A\", attributes = \"slots\", key = { field = \"name\" } }]\nallowed-writers = [\"m\"]\n\n[tool.heki.sources.facts]\ntable = \"m.FACTS\"\nfields = [\"owner\", \"name\", \"kind\"]\n",
         )
         .write("m.py", "class A:\n    pass\n\n\nFACTS = ((\"m.A\", \"_x\", \"a\"),)\n");
     let contracts = &prompt_json(&sources, &["--generate-prompt"])["configuration"]["contracts"];

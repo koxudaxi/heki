@@ -3500,7 +3500,7 @@ fn constants_of_a_module_with_a_caching_getattr_name_keys_in_other_modules() {
         "pyproject.toml",
         "[project]\nname = \"t\"\n\n[tool.heki.lint]\nselect = [\"MUT201\", \"MUT205\"]\n\
          unmatched-contract-entries = \"error\"\n\n[[tool.heki.write-owners]]\nname = \"records\"\n\
-         targets = [\"Field._origin\", \"Field._number\"]\nallowed-writers = [\"pkg.model:*\"]\n\
+         targets = [\"Field._origin\", \"Field._number\"]\nallowed-writers = [\"pkg.model\"]\n\
          unresolved = \"report\"\n",
     )
     .write("pkg/__init__.py", "")
@@ -3704,7 +3704,7 @@ fn a_tuple_constant_and_a_generator_of_pairs_name_each_key() {
         "pyproject.toml",
         "[project]\nname = \"t\"\n\n[tool.heki.lint]\nselect = [\"MUT201\", \"MUT205\"]\n\n\
          [[tool.heki.write-owners]]\nname = \"records\"\n\
-         targets = [\"Field._origin\", \"Field._number\"]\nallowed-writers = [\"pkg.model:*\"]\n\
+         targets = [\"Field._origin\", \"Field._number\"]\nallowed-writers = [\"pkg.model\"]\n\
          unresolved = \"report\"\n",
     )
     .write("pkg/__init__.py", "")
@@ -3765,7 +3765,7 @@ fn a_name_bound_to_another_modules_constant_is_fixed_as_a_literal_is() {
         "pyproject.toml",
         "[project]\nname = \"t\"\n\n[tool.heki.lint]\nselect = [\"MUT201\", \"MUT205\"]\n\n\
          [[tool.heki.write-owners]]\nname = \"records\"\ntargets = [\"Field._origin\"]\n\
-         allowed-writers = [\"pkg.model:*\"]\nunresolved = \"report\"\n",
+         allowed-writers = [\"pkg.model\"]\nunresolved = \"report\"\n",
     )
     .write("pkg/__init__.py", "")
     .write(
@@ -3919,9 +3919,9 @@ fn vars_is_the_namespace_and_in_place_or_writes_through_it() {
         "[project]\nname = \"t\"\n\n[tool.heki.lint]\nselect = [\"MUT201\", \"MUT205\", \"MUT203\"]\n\n\
          [[tool.heki.write-owners]]\nname = \"store\"\n\
          targets = [\"pkg.model.Field.required\", \"pkg.model.Field._cache_key\"]\n\
-         allowed-writers = [\"pkg.store:*\"]\nunresolved = \"report\"\n\n\
+         allowed-writers = [\"pkg.store\"]\nunresolved = \"report\"\n\n\
          [[tool.heki.read-owners]]\nname = \"reads\"\ntargets = [\"pkg.model.Field.required\"]\n\
-         allowed-readers = [\"pkg.store:*\"]\n",
+         allowed-readers = [\"pkg.store\"]\n",
     )
     .write("pkg/__init__.py", "")
     .write("pkg/model.py", NAMESPACE_MODEL)
@@ -4322,7 +4322,7 @@ fn unique_reports_an_unlisted_name_only_the_classes_it_is_new_to_have() {
             &format!(
                 "[project]\nname = \"t\"\n\n[tool.heki.lint]\nselect = [\"MUT201\", \"MUT205\"]\n\n\
                  [[tool.heki.write-owners]]\nname = \"nodes\"\n\
-                 targets = [\"pkg.model.Node.name\"]\nallowed-writers = [\"pkg.model:Node.*\"]\n\
+                 targets = [\"pkg.model.Node.name\"]\nallowed-writers = [\"pkg.model.Node.*\"]\n\
                  unlisted-attributes = \"report\"\nunlisted-dict-keys = \"report\"\n\
                  unresolved = \"{mode}\"\n"
             ),
@@ -4441,7 +4441,7 @@ fn unlisted_dict_keys_count_the_keys_every_write_owners_contract_names() {
         &format!(
             "[project]\nname = \"t\"\n\n[tool.heki.lint]\nselect = [\"MUT201\", \"MUT205\"]\n\n{}{}{}{}\
              [[tool.heki.read-owners]]\nname = \"reads\"\ntargets = [\"pkg.model.Field._read_cache\"]\n\
-             allowed-readers = [\"pkg.store:*\"]\n",
+             allowed-readers = [\"pkg.store\"]\n",
             write_owner("caches", "pkg.model.Field._cache_key", store, unlisted),
             write_owner("other", "pkg.model.Field._type_cache", store, unlisted),
             write_owner("subclass", "pkg.model.Sub._sub_cache", store, ""),
@@ -5449,10 +5449,10 @@ fn forbidden_only_project(name: &str, forbidding: &str) -> Project {
         &format!(
             "[project]\nname = \"t\"\n\n[tool.heki.lint]\nselect = [\"MUT201\"]\n\n\
              [[tool.heki.write-owners]]\nname = \"field-cache\"\n\
-             targets = [\"pkg.model.Field.cache\"]\nallowed-writers = [\"pkg.store:*\"]\n\
+             targets = [\"pkg.model.Field.cache\"]\nallowed-writers = [\"pkg.store\"]\n\
              unlisted-dict-keys = \"report\"\n\n\
              [[tool.heki.write-owners]]\nname = \"listed\"\n\
-             targets = [\"pkg.model.Field.listed_*\"]\nallowed-writers = [\"pkg.store:*\"]\n\n\
+             targets = [\"pkg.model.Field.listed_*\"]\nallowed-writers = [\"pkg.store\"]\n\n\
              {forbidding}"
         ),
     )
@@ -5476,7 +5476,7 @@ fn a_target_of_a_forbid_only_contract_lists_no_dict_key() {
     let forbid = |targets: &str| {
         format!(
             "[[tool.heki.write-owners]]\nname = \"host-private\"\n\
-             targets = [{targets}]\nforbidden-writers = [\"pkg.concern:*\"]\n"
+             targets = [{targets}]\nforbidden-writers = [\"pkg.concern\"]\n"
         )
     };
     let p = forbidden_only_project("forbid_only_glob", &forbid("\"pkg.model.Field._[!_]*\""));
@@ -5506,7 +5506,7 @@ fn a_target_of_a_forbid_only_contract_lists_no_dict_key() {
     // A contract with allowed writers lists its exact key, and a glob of it its keys.
     let allowing = "[[tool.heki.write-owners]]\nname = \"private\"\n\
                     targets = [\"pkg.model.Field._[!_]*\", \"pkg.model.Field.exact_private\"]\n\
-                    allowed-writers = [\"pkg.store:*\"]\n";
+                    allowed-writers = [\"pkg.store\"]\n";
     let p = forbidden_only_project("forbid_only_allowing", allowing);
     assert_eq!(
         found(&diagnostics(&p, &[])),
@@ -5839,7 +5839,7 @@ fn class_vars_project(name: &str, extra: &str) -> Project {
         &format!(
             "[project]\nname = \"t\"\n\n[tool.heki.lint]\nselect = [\"MUT201\", \"MUT205\"]\n\n\
              [[tool.heki.write-owners]]\nname = \"facts\"\ntargets = [\"pkg.graph.Node.name\"]\n\
-             allowed-writers = [\"pkg.graph:store_set\", \"pkg.graph:Node.store_op\"]\n\
+             allowed-writers = [\"pkg.graph.store_set\", \"pkg.graph.Node.store_op\"]\n\
              exempt-methods = [\"__deepcopy__\"]\nunlisted-attributes = \"inventory\"\n{extra}"
         ),
     )
@@ -5933,7 +5933,7 @@ fn a_universe_leaves_out_what_a_base_outside_the_project_declares() {
         "pyproject.toml",
         "[project]\nname = \"t\"\n\n[tool.heki.lint]\nselect = [\"MUT201\"]\n\n\
          [[tool.heki.write-owners]]\nname = \"nodes\"\ntargets = [\"pkg.models.Node.name\"]\n\
-         allowed-writers = [\"pkg.models:build\"]\nunlisted-attributes = \"inventory\"\n\
+         allowed-writers = [\"pkg.models.build\"]\nunlisted-attributes = \"inventory\"\n\
          universe = [\"pkg.models.Node\", \"pkg.models.Worker\", \"pkg.models.Other\"]\n",
     )
     .write("pkg/__init__.py", "")
@@ -5983,7 +5983,7 @@ fn a_universe_leaves_out_what_a_base_outside_the_project_declares() {
 fn a_universe_judges_a_class_variable_a_target_names() {
     let limits = "universe = [\"pkg.graph.Node\"]\n\n[[tool.heki.write-owners]]\n\
                   name = \"limits\"\ntargets = [\"pkg.graph.Node.LIMIT\"]\n\
-                  allowed-writers = [\"pkg.graph:store_set\"]\n";
+                  allowed-writers = [\"pkg.graph.store_set\"]\n";
     let p = class_vars_project("universe_class_var_target", limits);
     let diags = diagnostics(&p, &[]);
     let limit: Vec<_> = (found(&diags).into_iter())

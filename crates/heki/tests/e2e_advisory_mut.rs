@@ -475,7 +475,7 @@ fn mut201_rejects_an_invalid_forbid_cached_property_on_pattern() {
     let p = Project::new("mut201_cached_bad_pattern");
     p.write(
         "pyproject.toml",
-        "[project]\nname = \"t\"\n\n[[tool.heki.write-owners]]\nname = \"store\"\ntargets = [\"Model.fields\"]\nforbid-cached-property-on = [\":Model\"]\n",
+        "[project]\nname = \"t\"\n\n[[tool.heki.write-owners]]\nname = \"store\"\ntargets = [\"Model.fields\"]\nforbid-cached-property-on = [\".Model\"]\n",
     )
     .write("app.py", "class Model:\n    fields = []\n");
     let (code, stdout, stderr) = p.check(&["--select", "MUT201"]);
@@ -990,7 +990,7 @@ fn mut201_counts_a_method_changing_its_receiver_as_an_in_place_write() {
     let p = Project::new("mut201_receiver_changes");
     p.write(
         "pyproject.toml",
-        "[project]\nname = \"t\"\n\n[[tool.heki.write-owners]]\nname = \"through-ledger\"\ntargets = [\"pkg.model:Holder.bag\", \"pkg.model:Holder.items\", \"pkg.model:Holder.sub\", \"pkg.model:Holder.counted\"]\nallowed-writers = [\"pkg.model:ledger_add\", \"pkg.model:Holder.__init__\", \"pkg.model:Bag.*\"]\nunresolved = \"report\"\n\n[[tool.heki.effect-boundaries]]\nname = \"pure\"\nscopes = [\"pkg.passes.shapes\"]\nforbid = [\"writes-targets\"]\nwrite-targets = [\"pkg.model:Holder.counted\"]\nallowed-callees = [\"pkg.model:Counted.*\"]\n",
+        "[project]\nname = \"t\"\n\n[[tool.heki.write-owners]]\nname = \"through-ledger\"\ntargets = [\"pkg.model.Holder.bag\", \"pkg.model.Holder.items\", \"pkg.model.Holder.sub\", \"pkg.model.Holder.counted\"]\nallowed-writers = [\"pkg.model.ledger_add\", \"pkg.model.Holder.__init__\", \"pkg.model.Bag.*\"]\nunresolved = \"report\"\n\n[[tool.heki.effect-boundaries]]\nname = \"pure\"\nscopes = [\"pkg.passes.shapes\"]\nforbid = [\"writes-targets\"]\nwrite-targets = [\"pkg.model.Holder.counted\"]\nallowed-callees = [\"pkg.model.Counted.*\"]\n",
     )
     .write("pkg/__init__.py", "")
     .write("pkg/model.py", RECEIVER_MODEL)
@@ -1029,15 +1029,15 @@ fn mut201_counts_a_method_changing_its_receiver_as_an_in_place_write() {
     };
     assert_eq!(
         message(13, "MUT201"),
-        "`run` writes `pkg.model:Holder.bag` (in place) outside the write owners of `through-ledger`"
+        "`run` writes `pkg.model.Holder.bag` (in place) outside the write owners of `through-ledger`"
     );
     assert_eq!(
         message(14, "MUT201"),
-        "`run` writes `pkg.model:Holder.bag` (through a helper) via `pkg.passes._helper` outside the write owners of `through-ledger`"
+        "`run` writes `pkg.model.Holder.bag` (through a helper) via `pkg.passes._helper` outside the write owners of `through-ledger`"
     );
     assert_eq!(
         message(15, "MUT201"),
-        "`run` writes `pkg.model:Holder.bag` (in place) outside the write owners of `through-ledger`"
+        "`run` writes `pkg.model.Holder.bag` (in place) outside the write owners of `through-ledger`"
     );
     // A method changing its receiver on one path only, through a subclass's MRO, through
     // `super()`, and through its own calls on `self`.
@@ -1048,7 +1048,7 @@ fn mut201_counts_a_method_changing_its_receiver_as_an_in_place_write() {
     // on.
     assert_eq!(
         message(25, "EFF201"),
-        "`shapes` writes `pkg.model:Holder.counted` (in place), which effect boundary `pure` forbids"
+        "`shapes` writes `pkg.model.Holder.counted` (in place), which effect boundary `pure` forbids"
     );
 }
 

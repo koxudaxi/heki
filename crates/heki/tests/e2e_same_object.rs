@@ -150,8 +150,8 @@ requires-python = \">=3.12\"
 
 [[tool.heki.write-owners]]
 name = \"store\"
-targets = [\"app.store:Store.items\"]
-allowed-writers = [\"app.store:Store.*\"]
+targets = [\"app.store.Store.items\"]
+allowed-writers = [\"app.store.Store.*\"]
 unresolved = \"report\"
 ";
 

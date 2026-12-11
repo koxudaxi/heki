@@ -1,5 +1,5 @@
 //! An empty alternative in a glob (`{,.*}`) matches as in shell brace expansion, so one pattern
-//! names a function and everything nested in it (`pkg.run:outer{,.*}`) wherever a configured
+//! names a function and everything nested in it (`pkg.run.outer.*`) wherever a configured
 //! pattern is a glob. The name of a function names the scopes nested in it too, so the name, the
 //! pair `outer`, `outer.*`, and the one pattern give the same reports.
 
@@ -96,11 +96,11 @@ fn reports_of(name: &str, config: &str) -> Vec<String> {
 fn allowed_callers_name_the_defs_nested_in_a_function_whatever_the_attribution() {
     // The defs nested in `outer`, one handed on included, are `outer`'s nested scopes.
     for attribution in ["call-graph", "lexical"] {
-        let plain = call_owners("allowed-callers = [\"pkg.run:outer\"]", attribution);
+        let plain = call_owners("allowed-callers = [\"pkg.run.outer\"]", attribution);
         assert_eq!(reports_of("empty_alt_plain", &plain), Vec::<String>::new());
-        let one = call_owners("allowed-callers = [\"pkg.run:outer{,.*}\"]", attribution);
+        let one = call_owners("allowed-callers = [\"pkg.run.outer.*\"]", attribution);
         let pair = call_owners(
-            "allowed-callers = [\"pkg.run:outer\", \"pkg.run:outer.*\"]",
+            "allowed-callers = [\"pkg.run.outer\", \"pkg.run.outer.*\"]",
             attribution,
         );
         assert_eq!(reports_of("empty_alt_one", &one), Vec::<String>::new());
@@ -113,16 +113,16 @@ fn forbidden_callers_with_an_empty_alternative_equal_the_pair() {
     for attribution in ["call-graph", "lexical"] {
         let plain = reports_of(
             "empty_alt_forbidden_plain",
-            &call_owners("forbidden-callers = [\"pkg.run:outer\"]", attribution),
+            &call_owners("forbidden-callers = [\"pkg.run.outer\"]", attribution),
         );
         let one = reports_of(
             "empty_alt_forbidden_one",
-            &call_owners("forbidden-callers = [\"pkg.run:outer{,.*}\"]", attribution),
+            &call_owners("forbidden-callers = [\"pkg.run.outer.*\"]", attribution),
         );
         let pair = reports_of(
             "empty_alt_forbidden_pair",
             &call_owners(
-                "forbidden-callers = [\"pkg.run:outer\", \"pkg.run:outer.*\"]",
+                "forbidden-callers = [\"pkg.run.outer\", \"pkg.run.outer.*\"]",
                 attribution,
             ),
         );
@@ -218,7 +218,7 @@ fn a_pattern_standing_for_too_many_globs_is_a_configuration_error() {
         (
             "glob_alternatives_contract",
             call_owners(
-                &format!("allowed-callers = [\"pkg.run:outer{many}\"]"),
+                &format!("allowed-callers = [\"pkg.run.outer{many}\"]"),
                 "lexical",
             ),
         ),

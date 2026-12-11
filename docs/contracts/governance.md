@@ -381,7 +381,7 @@ warning: `targets` entry `pkg.model.Field._gone_cache` of write-owners `field-ca
   `exempt-importers`, `allowed-imports`, `forbidden-imports`, `relative-imports`, and both sides
   of an `ignored-imports` pair) may name code outside the project by its full name
   (`os.getenv`, `sys.platform`, `<stdlib>`). Their entries are judged when the first name is a
-  module of the project (`pkg` of `pkg.store:run` or `pkg.db:Session`). The keys naming
+  module of the project (`pkg` of `pkg.store.run` or `pkg.db:Session`). The keys naming
   functions, methods, or attributes (`read-targets`, `call-targets`, `allowed-callees`, and
   `producers`) judge a short entry too when its first name is a class or a module below the
   top level of the project (`Store.save`, `Outer.Inner.save`, `store.Store.save`), which then
@@ -413,9 +413,7 @@ warning: `targets` entry `pkg.model.Field._gone_cache` of write-owners `field-ca
   `attributes` glob of a selector table is judged the same way: `attributes = "{default,typo}"`
   warns about `typo` when no class the table selects has a member it names. A group
   with an empty alternative is one name with its extensions, which names something when
-  one of them does: `pkg.run:outer{,.*}` when `outer` or a scope inside it does, and
-  `pkg.zz{,.*}:*` when `pkg.zz` or a module below it does, so a namespace package without
-  `__init__.py` is not reported.
+  one of them does: `pkg.run.outer{,_v2}` when `outer` or `outer_v2` does.
 - Each entry is matched as its rule matches it, against the definitions of the analyzed files:
   a function pattern names a function, method, class, or module body. A call target names a function,
   method, or class (or, with a module part, a name the module imports), and one with an

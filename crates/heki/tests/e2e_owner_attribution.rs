@@ -75,7 +75,7 @@ fn a_lexical_contract_judges_the_function_holding_the_call() {
         p.write(
             "pyproject.toml",
             &format!(
-                "[project]\nname = \"t\"\n\n[tool.heki.lint]\nselect = [\"MUT204\"]\n\n[[tool.heki.call-owners]]\nname = \"home\"\ntargets = [\"pkg.core.decide\", \"pkg.core.Base\"]\nallowed-callers = [\"pkg.core:*\", \"pkg.site:adapter\"]\nsubclasses = false\n{keys}"
+                "[project]\nname = \"t\"\n\n[tool.heki.lint]\nselect = [\"MUT204\"]\n\n[[tool.heki.call-owners]]\nname = \"home\"\ntargets = [\"pkg.core.decide\", \"pkg.core.Base\"]\nallowed-callers = [\"pkg.core\", \"pkg.site.adapter\"]\nsubclasses = false\n{keys}"
             ),
         )
         .write("pkg/__init__.py", "")
@@ -174,7 +174,7 @@ fn a_lexical_contract_keeps_anonymous_scopes_with_their_function() {
         p.write(
             "pyproject.toml",
             &format!(
-                "[project]\nname = \"t\"\n\n[tool.heki.lint]\nselect = [\"MUT204\"]\n\n[[tool.heki.call-owners]]\nname = \"home\"\ntargets = [\"pkg.core.decide\"]\nallowed-callers = [\"pkg.core:*\", \"pkg.site:adapter\"]\nforbidden-callers = [\"pkg.site.*\"]\n{attribution}\n[[tool.heki.call-owners]]\nname = \"layer\"\ntargets = [\"pkg.core.decide\"]\nforbidden-callers = [\"pkg.layer.*\"]\n{attribution}"
+                "[project]\nname = \"t\"\n\n[tool.heki.lint]\nselect = [\"MUT204\"]\n\n[[tool.heki.call-owners]]\nname = \"home\"\ntargets = [\"pkg.core.decide\"]\nallowed-callers = [\"pkg.core\", \"pkg.site.adapter\"]\nforbidden-callers = [\"pkg.site.*\"]\n{attribution}\n[[tool.heki.call-owners]]\nname = \"layer\"\ntargets = [\"pkg.core.decide\"]\nforbidden-callers = [\"pkg.layer.*\"]\n{attribution}"
             ),
         )
         .write("pkg/__init__.py", "")
@@ -267,7 +267,7 @@ fn a_lexical_read_contract_judges_the_function_holding_the_read() {
         p.write(
             "pyproject.toml",
             &format!(
-                "[project]\nname = \"t\"\n\n[tool.heki.lint]\nselect = [\"MUT203\", \"MUT206\"]\n\n[[tool.heki.read-owners]]\nname = \"vault\"\ntargets = [\"Vault.secret\"]\nallowed-readers = [\"pkg.store:*\"]\nunresolved = \"report\"\n{attribution}"
+                "[project]\nname = \"t\"\n\n[tool.heki.lint]\nselect = [\"MUT203\", \"MUT206\"]\n\n[[tool.heki.read-owners]]\nname = \"vault\"\ntargets = [\"Vault.secret\"]\nallowed-readers = [\"pkg.store\"]\nunresolved = \"report\"\n{attribution}"
             ),
         )
         .write("pkg/__init__.py", "")
@@ -362,7 +362,7 @@ fn a_lexical_write_contract_judges_the_function_holding_the_write() {
         p.write(
             "pyproject.toml",
             &format!(
-                "[project]\nname = \"t\"\n\n[tool.heki.lint]\nselect = [\"MUT201\", \"MUT204\", \"MUT207\"]\n\n[[tool.heki.write-owners]]\nname = \"model\"\ntargets = [\"Model.fields\"]\nallowed-writers = [\"pkg.store:*\"]\n{attribution}\n[[tool.heki.call-owners]]\nname = \"seal\"\ntargets = [\"Model.seal\"]\nallowed-callers = [\"pkg.store:*\"]\nunresolved = \"report\"\n{attribution}"
+                "[project]\nname = \"t\"\n\n[tool.heki.lint]\nselect = [\"MUT201\", \"MUT204\", \"MUT207\"]\n\n[[tool.heki.write-owners]]\nname = \"model\"\ntargets = [\"Model.fields\"]\nallowed-writers = [\"pkg.store\"]\n{attribution}\n[[tool.heki.call-owners]]\nname = \"seal\"\ntargets = [\"Model.seal\"]\nallowed-callers = [\"pkg.store\"]\nunresolved = \"report\"\n{attribution}"
             ),
         )
         .write("pkg/__init__.py", "")
@@ -1104,7 +1104,7 @@ fn the_code_of_a_class_statement_the_module_body_runs_is_the_classs() {
         p.write(
             "pyproject.toml",
             &format!(
-                "[project]\nname = \"t\"\n\n[tool.heki.lint]\nselect = [\"MUT203\", \"MUT204\", \"MUT206\", \"MUT207\"]\n\n[[tool.heki.read-owners]]\nname = \"store\"\ntargets = [\"Store.children\"]\nallowed-readers = [\"pkg.store:*\"{allowed}]\nunresolved = \"report\"\n{attribution}\n[[tool.heki.call-owners]]\nname = \"registry\"\ntargets = [\"Store.register\"]\nallowed-callers = [\"pkg.store:*\"{allowed}]\nunresolved = \"report\"\n{attribution}"
+                "[project]\nname = \"t\"\n\n[tool.heki.lint]\nselect = [\"MUT203\", \"MUT204\", \"MUT206\", \"MUT207\"]\n\n[[tool.heki.read-owners]]\nname = \"store\"\ntargets = [\"Store.children\"]\nallowed-readers = [\"pkg.store\"{allowed}]\nunresolved = \"report\"\n{attribution}\n[[tool.heki.call-owners]]\nname = \"registry\"\ntargets = [\"Store.register\"]\nallowed-callers = [\"pkg.store\"{allowed}]\nunresolved = \"report\"\n{attribution}"
             ),
         )
         .write("pkg/__init__.py", "")

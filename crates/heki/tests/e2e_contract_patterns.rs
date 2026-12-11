@@ -1,5 +1,5 @@
 //! Contract patterns with a module part (`module:qualname`) end to end through the real binary:
-//! `pkg:*` names what `pkg/__init__.py` defines without its submodules, in every key that names
+//! `pkg` names what `pkg/__init__.py` defines without its submodules, in every key that names
 //! project functions or classes, and malformed patterns are configuration errors.
 
 mod common;
@@ -154,9 +154,9 @@ fn a_module_part_names_the_module_without_its_submodules() {
             d(USER_PY, 35, "<module>", target),
         ]
     };
-    // `pkg:*` names what `pkg/__init__.py` defines; `pkg.*` also names its submodules.
+    // `pkg` names what `pkg/__init__.py` defines; `pkg.*` also names its submodules.
     assert_eq!(
-        callers("\"pkg.decide\"", "allowed-callers = [\"pkg:*\"]"),
+        callers("\"pkg.decide\"", "allowed-callers = [\"pkg\"]"),
         outside_pkg(t)
     );
     assert_eq!(
@@ -167,7 +167,7 @@ fn a_module_part_names_the_module_without_its_submodules() {
     assert_eq!(
         callers(
             "\"pkg.decide\"",
-            "allowed-callers = [\"pkg:*\", \"pkg.*:run\"]"
+            "allowed-callers = [\"pkg\", \"pkg.run\", \"pkg.*.run\"]"
         ),
         vec![
             d(NIGHTLY_PY, 10, "Job.run", t),
@@ -177,18 +177,18 @@ fn a_module_part_names_the_module_without_its_submodules() {
     );
     // A target with a module part, and one whose module defines no such function.
     assert_eq!(
-        callers("\"pkg:decide\"", "allowed-callers = [\"pkg:*\"]"),
+        callers("\"pkg:decide\"", "allowed-callers = [\"pkg\"]"),
         outside_pkg("pkg:decide")
     );
     assert_eq!(
-        callers("\"pkg.sub:decide\"", "allowed-callers = [\"pkg:*\"]"),
+        callers("\"pkg.sub:decide\"", "allowed-callers = [\"pkg\"]"),
         vec![]
     );
     // Targets sharing a glob module part.
     assert_eq!(
         callers(
             "\"p*:decide\", \"p*:missing\"",
-            "allowed-callers = [\"pkg:*\"]"
+            "allowed-callers = [\"pkg\"]"
         ),
         outside_pkg("p*:decide")
     );
@@ -196,14 +196,14 @@ fn a_module_part_names_the_module_without_its_submodules() {
     let mut everyone = vec![d(PKG_PY, 12, "root_user", t)];
     everyone.extend(outside_pkg(t));
     assert_eq!(
-        callers("\"pkg.decide\"", "allowed-callers = [\"nowhere:*\"]"),
+        callers("\"pkg.decide\"", "allowed-callers = [\"nowhere\"]"),
         everyone
     );
     // `forbidden-callers`, and an `exempt-methods` entry that is a pattern by its colon alone.
     assert_eq!(
         callers(
             "\"pkg.decide\"",
-            "forbidden-callers = [\"pkg.jobs.nightly:*\"]"
+            "forbidden-callers = [\"pkg.jobs.nightly\"]"
         ),
         vec![d(NIGHTLY_PY, 5, "run", t), d(NIGHTLY_PY, 10, "Job.run", t)]
     );
@@ -215,7 +215,7 @@ fn a_module_part_names_the_module_without_its_submodules() {
     assert_eq!(
         callers(
             "\"pkg.decide\"",
-            &format!("{others}\nexempt-methods = [\"pkg:root_user\"]")
+            &format!("{others}\nexempt-methods = [\"pkg.root_user\"]")
         ),
         vec![]
     );
@@ -226,7 +226,7 @@ fn a_module_part_names_the_module_without_its_submodules() {
             "MUT207",
             &call_owners(
                 "\"pkg:decide\"",
-                "allowed-callers = [\"pkg:*\"]\nunresolved = \"report\""
+                "allowed-callers = [\"pkg\"]\nunresolved = \"report\""
             )
         ),
         vec![d(USER_PY, 28, "unknown", "decide")]
@@ -241,7 +241,7 @@ fn a_module_part_in_the_class_of_attribute_targets() {
             &p,
             "MUT201",
             &format!(
-                "[[tool.heki.write-owners]]\nname = \"own\"\ntargets = [\"{target}\"]\nallowed-writers = [\"pkg:*\"]\n"
+                "[[tool.heki.write-owners]]\nname = \"own\"\ntargets = [\"{target}\"]\nallowed-writers = [\"pkg\"]\n"
             ),
         )
     };
@@ -264,7 +264,7 @@ fn a_module_part_in_the_class_of_attribute_targets() {
             &p,
             "MUT203",
             &format!(
-                "[[tool.heki.read-owners]]\nname = \"read\"\ntargets = [\"pkg:Model.fields\"]\nallowed-readers = [\"{allowed}\"]\n"
+                "[[tool.heki.read-owners]]\nname = \"read\"\ntargets = [\"pkg.Model.fields\"]\nallowed-readers = [\"{allowed}\"]\n"
             ),
         )
     };
@@ -298,7 +298,7 @@ fn a_module_part_in_effect_boundaries() {
         boundary("pkg:*", "pkg:decide", ""),
         vec![d(PKG_PY, 12, "root_user", t)]
     );
-    // A bare module names its own code, as `pkg:*` does, and `pkg.*` its submodules' too, their
+    // A bare module names its own code, as `pkg` does, and `pkg.*` its submodules' too, their
     // module bodies included.
     assert_eq!(
         boundary("pkg", "pkg:decide", ""),
@@ -319,8 +319,8 @@ fn a_module_part_in_effect_boundaries() {
     let builds = |rest: &str| boundary("pkg.sub.user:build", "pkg.sub.user:Other", rest);
     let constructs = vec![d(USER_PY, 32, "build", "pure:calls:pkg.sub.user:Other")];
     assert_eq!(builds(""), constructs);
-    assert_eq!(builds("allowed-callees = [\"pkg.sub.user:Other\"]"), vec![]);
-    assert_eq!(builds("allowed-callees = [\"pkg:Other\"]"), constructs);
+    assert_eq!(builds("allowed-callees = [\"pkg.sub.user.Other\"]"), vec![]);
+    assert_eq!(builds("allowed-callees = [\"pkg.Other\"]"), constructs);
 }
 
 #[test]
@@ -337,14 +337,14 @@ fn a_module_part_in_invalidation_and_readonly_returns() {
     };
     // `via` writes through `set_value`, which the summary of `via` ties to `Model`.
     let t = "inv:pkg:Model.value";
-    let notify = "invalidators = [\"pkg:notify\"]";
+    let notify = "invalidators = [\"pkg.notify\"]";
     assert_eq!(
         invalidation("pkg:Model.value", notify),
         vec![d(PKG_PY, 19, "change", t), d(PKG_PY, 32, "via", t)]
     );
     assert_eq!(invalidation("pkg.sub:Model.value", notify), vec![]);
     assert_eq!(
-        invalidation("pkg:Model.value", "invalidators = [\"pkg.sub:notify\"]"),
+        invalidation("pkg:Model.value", "invalidators = [\"pkg.sub.notify\"]"),
         vec![
             d(PKG_PY, 19, "change", t),
             d(PKG_PY, 23, "change_and_notify", t),
@@ -354,7 +354,7 @@ fn a_module_part_in_invalidation_and_readonly_returns() {
     assert_eq!(
         invalidation(
             "pkg:Model.value",
-            &format!("{notify}\nexempt-writers = [\"pkg:change\"]")
+            &format!("{notify}\nexempt-writers = [\"pkg.change\"]")
         ),
         vec![d(PKG_PY, 32, "via", t)]
     );
@@ -402,25 +402,25 @@ fn malformed_module_patterns_exit_2() {
     let p = project("module_errors");
     for (config, needle) in [
         (
-            call_owners("\"pkg.decide\"", "allowed-callers = [\"pkg:\"]"),
-            "invalid pattern `pkg:` in call-owners.allowed-callers (expected `module:qualname`",
+            call_owners("\"pkg.decide\"", "allowed-callers = [\"pkg.\"]"),
+            "invalid pattern `pkg.` in call-owners.allowed-callers (expected `module:qualname`",
         ),
         (
-            "[[tool.heki.effect-boundaries]]\nname = \"b\"\nscopes = [\":f\"]\nforbid = [\"calls\"]\ncall-targets = [\"pkg.decide\"]\n".to_owned(),
-            "invalid pattern `:f` in effect-boundaries.scopes",
+            "[[tool.heki.effect-boundaries]]\nname = \"b\"\nscopes = [\".f\"]\nforbid = [\"calls\"]\ncall-targets = [\"pkg.decide\"]\n".to_owned(),
+            "invalid pattern `.f` in effect-boundaries.scopes",
         ),
         (
-            "[[tool.heki.write-owners]]\nname = \"w\"\ntargets = [\"a:b:c.d\"]\n".to_owned(),
+            "[[tool.heki.write-owners]]\nname = \"w\"\ntargets = [\"a.b:c.d\"]\n".to_owned(),
             "invalid pattern `a:b:c` in write-owners.targets",
         ),
         // A name of a module's namespace comes after the module part.
         (
             "[[tool.heki.write-owners]]\nname = \"w\"\ntargets = [\"pkg:\"]\n".to_owned(),
-            "invalid pattern `pkg:` in write-owners.targets (expected `module:qualname`",
+            "invalid pattern `pkg.` in write-owners.targets (expected `module:qualname`",
         ),
         (
-            "[[tool.heki.readonly-returns]]\nname = \"r\"\nproducers = [\"pkg:[x\"]\n".to_owned(),
-            "invalid glob `pkg:[x` in readonly-returns.producers",
+            "[[tool.heki.readonly-returns]]\nname = \"r\"\nproducers = [\"pkg.[x\"]\n".to_owned(),
+            "invalid glob `pkg.[x` in readonly-returns.producers",
         ),
     ] {
         p.write(

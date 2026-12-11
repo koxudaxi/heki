@@ -318,7 +318,7 @@ select = ["MUT203", "MUT204", "MUT206"]
 [[read-owners]]
 name = "host-private-read"
 targets = ["pkg.model.DataModel._[!_]*", "pkg.ref.Reference._[!_]*", "pkg.negatives.Alpha._[!_]*"]
-forbidden-readers = ["pkg.use:*", "pkg.use2:*", "pkg.use3:*", "pkg.shapes:*", "pkg.negatives:*"]
+forbidden-readers = ["pkg.use", "pkg.use2", "pkg.use3", "pkg.shapes", "pkg.negatives"]
 own-receiver = "allow"
 unresolved = "report"
 attribution = "lexical"
@@ -326,7 +326,7 @@ attribution = "lexical"
 [[call-owners]]
 name = "host-private-call"
 targets = ["pkg.model.DataModel._[!_]*", "pkg.ref.Reference._[!_]*"]
-forbidden-callers = ["pkg.use:*", "pkg.use2:*", "pkg.use3:*", "pkg.shapes:*", "pkg.negatives:*"]
+forbidden-callers = ["pkg.use", "pkg.use2", "pkg.use3", "pkg.shapes", "pkg.negatives"]
 own-receiver = "allow"
 unresolved = "report"
 attribution = "lexical"
@@ -1883,7 +1883,7 @@ select = ["MUT203"]
 [[read-owners]]
 name = "b-private-read"
 targets = ["pkg.models.B._[!_]*"]
-forbidden-readers = ["pkg.use:*"]
+forbidden-readers = ["pkg.use"]
 own-receiver = "allow"
 unresolved = "report"
 attribution = "lexical"
@@ -2218,7 +2218,7 @@ select = ["MUT201"]
 [[write-owners]]
 name = "rows"
 targets = ["Node.parent", "Holder.node"]
-allowed-writers = ["pkg.graph:*"]
+allowed-writers = ["pkg.graph"]
 unresolved = "ignore"
 fail = true
 

@@ -2225,7 +2225,7 @@ name = "t"
 
 [[tool.heki.effect-boundaries]]
 name = "config"
-scopes = ["*.env:*"]
+scopes = ["*.env"]
 forbid = ["blocking"]
 
 [[tool.heki.write-owners]]
@@ -3027,7 +3027,7 @@ fn the_report_lists_the_contract_entries_that_match_nothing() {
         "[project]\nname = \"t\"\n\n[tool.heki.lint]\nunmatched-contract-entries = \"ignore\"\n\n\
          [[tool.heki.write-owners]]\nname = \"fields\"\n\
          targets = [\"pkg.model.Field.kind\", \"pkg.model.Field.knd\"]\n\
-         allowed-writers = [\"pkg.model:*\"]\n",
+         allowed-writers = [\"pkg.model\"]\n",
     )
     .write("pkg/__init__.py", "")
     .write(

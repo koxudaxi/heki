@@ -924,7 +924,7 @@ select = ["MUT204", "MUT207"]
 [[tool.heki.call-owners]]
 name = "imports"
 targets = ["pkg.imports:Imports.append"]
-allowed-callers = ["pkg.imports:*"]
+allowed-callers = ["pkg.imports"]
 unresolved = "report"
 "#,
     )
@@ -1370,13 +1370,13 @@ select = ["MUT203", "MUT204", "MUT206", "MUT207"]
 [[tool.heki.read-owners]]
 name = "given"
 targets = ["pkg.model.Model._given"]
-forbidden-readers = ["pkg.cells:*"]
+forbidden-readers = ["pkg.cells"]
 unresolved = "report"
 
 [[tool.heki.call-owners]]
 name = "private"
 targets = ["pkg.model.Model._*", "pkg.model.Schema._*"]
-forbidden-callers = ["pkg.cells:*", "pkg.classes:*"]
+forbidden-callers = ["pkg.cells", "pkg.classes"]
 unresolved = "report"
 "#;
 
@@ -1785,17 +1785,17 @@ select = ["MUT203", "MUT204", "EFF201"]
 [[tool.heki.call-owners]]
 name = "dict-builder"
 targets = ["pkg.types.DataType(is_dict=True)"]
-forbidden-callers = ["pkg.uses:*"]
+forbidden-callers = ["pkg.uses"]
 
 [[tool.heki.call-owners]]
 name = "private"
 targets = ["pkg.types.DataType._*", "pkg.types.Handler.__call__"]
-forbidden-callers = ["pkg.uses:*"]
+forbidden-callers = ["pkg.uses"]
 
 [[tool.heki.read-owners]]
 name = "members"
 targets = ["pkg.types.DataType.HOLDS_MEMBERS"]
-forbidden-readers = ["pkg.uses:*"]
+forbidden-readers = ["pkg.uses"]
 
 [[tool.heki.effect-boundaries]]
 name = "pure"

@@ -23,7 +23,7 @@ select = ["EFF201"]
 
 [[tool.heki.effect-boundaries]]
 name = "no-required-writes"
-scopes = ["pkg.passes:*"]
+scopes = ["pkg.passes"]
 write-universe = ["Field.required"]
 allow-writes = []
 unresolved = "report"

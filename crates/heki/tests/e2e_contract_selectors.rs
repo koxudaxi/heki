@@ -293,7 +293,7 @@ fn an_inventory_charges_a_write_to_the_attribute_it_changes() {
     let p = Project::new("selectors_inventory_attribution");
     p.write(
         "pyproject.toml",
-        "[project]\nname = \"t\"\n\n[[tool.heki.write-owners]]\nname = \"w\"\ntargets = [\"Node.children\", \"Node.data\", \"Node.checked\", \"Node.parent\", \"Node.label\", \"Node._label\"]\nallowed-writers = [\"pkg.model:Node.*\", \"pkg.model:Special.*\", \"pkg.model:Extra.*\"]\nunlisted-attributes = \"inventory\"\nuniverse = [{ subclasses-of = [\"pkg.model.Node\"] }]\nunresolved = \"report\"\n",
+        "[project]\nname = \"t\"\n\n[[tool.heki.write-owners]]\nname = \"w\"\ntargets = [\"Node.children\", \"Node.data\", \"Node.checked\", \"Node.parent\", \"Node.label\", \"Node._label\"]\nallowed-writers = [\"pkg.model.Node.*\", \"pkg.model.Special.*\", \"pkg.model.Extra.*\"]\nunlisted-attributes = \"inventory\"\nuniverse = [{ subclasses-of = [\"pkg.model.Node\"] }]\nunresolved = \"report\"\n",
     )
     .write("pkg/__init__.py", "")
     .write("pkg/model.py", WRITTEN);
@@ -347,7 +347,7 @@ fn a_write_through_a_property_is_named_as_the_attribute_it_is_charged_to() {
     let p = Project::new("selectors_property_charged_name");
     p.write(
         "pyproject.toml",
-        "[project]\nname = \"t\"\n\n[[tool.heki.write-owners]]\nname = \"w\"\ntargets = [\"Node.*\"]\nallowed-writers = [\"pkg.model:Node.*\"]\nunresolved = \"ignore\"\n",
+        "[project]\nname = \"t\"\n\n[[tool.heki.write-owners]]\nname = \"w\"\ntargets = [\"Node.*\"]\nallowed-writers = [\"pkg.model.Node.*\"]\nunresolved = \"ignore\"\n",
     )
     .write("pkg/__init__.py", "")
     .write("pkg/model.py", HANDED_OUT)
@@ -1116,7 +1116,7 @@ fn an_attribute_table_excludes_within_itself_and_writes_follow_it() {
 [[tool.heki.write-owners]]
 name = "field"
 targets = [{ classes = "pkg.model.Field", attributes = "_*", exclude = ["pkg.model.Field._cache"] }]
-allowed-writers = ["pkg.model:Field.__init__"]
+allowed-writers = ["pkg.model.Field.__init__"]
 "#,
     );
     p.write(
@@ -1148,7 +1148,7 @@ fn a_keyed_exclusion_leaves_the_other_entries_and_the_attribute() {
 [[tool.heki.write-owners]]
 name = "field"
 targets = [{ classes = "pkg.model.Field", attributes = "_cache", exclude = ['pkg.model.Field._cache["allowed"]'] }]
-allowed-writers = ["pkg.model:Field.__init__"]
+allowed-writers = ["pkg.model.Field.__init__"]
 "#,
     );
     p.write(
@@ -1178,14 +1178,14 @@ name = "keyed"
 targets = [{ classes = "pkg.model.Field", attributes = "_cache", exclude = [
   { classes = "pkg.model.Field", attributes = "_cache", exclude = ['pkg.model.Field._cache["allowed"]'] },
 ] }]
-allowed-writers = ["pkg.model:Field.__init__"]
+allowed-writers = ["pkg.model.Field.__init__"]
 
 [[tool.heki.write-owners]]
 name = "plain"
 targets = [{ classes = "pkg.model.Field", attributes = "_*", exclude = [
   { classes = "pkg.model.Field", attributes = "_*", exclude = ["pkg.model.Field._other"] },
 ] }]
-allowed-writers = ["pkg.model:Field.__init__"]
+allowed-writers = ["pkg.model.Field.__init__"]
 "#,
     );
     p.write(
@@ -1216,7 +1216,7 @@ name = "t"
 [[tool.heki.read-owners]]
 name = "x"
 targets = [{ classes = { modules = ["pkg.prot"], exclude = [{ names = ["P"] }] }, attributes = "x", exclude = ["pkg.prot.B.x"] }]
-allowed-readers = ["pkg.prot:*"]
+allowed-readers = ["pkg.prot"]
 "#,
     )
     .write("pkg/__init__.py", "")
@@ -1323,7 +1323,7 @@ targets = [
   { classes = "pkg.model.Field", attributes = "extras", key = { attr = "pkg.keys.INIT" } },
   { classes = "pkg.model.Field", attributes = { attr = "pkg.keys.Keys.SLOT" } },
 ]
-allowed-writers = ["pkg.model:Field.__init__"]
+allowed-writers = ["pkg.model.Field.__init__"]
 "#,
     );
     // The re-exported `CACHE_KEY` names `_cache` however a write spells it, the `Final` key
@@ -1354,7 +1354,7 @@ fn a_read_table_named_through_a_constant_reports_reads_of_unknown_class() {
 [[tool.heki.read-owners]]
 name = "field"
 targets = [{ classes = "pkg.model.Field", attributes = { attr = "pkg.keys.CACHE_KEY" } }]
-allowed-readers = ["pkg.model:*"]
+allowed-readers = ["pkg.model"]
 unresolved = "report"
 "#,
     );
@@ -1384,7 +1384,7 @@ targets = [
   { classes = "pkg.model.Field", attributes = { attr = "pkg.keys.PAIR" } },
   { classes = "pkg.model.Field", attributes = { attr = "pkg.keys.Keys.PLAIN" } },
 ]
-allowed-writers = ["pkg.model:Field.__init__"]
+allowed-writers = ["pkg.model.Field.__init__"]
 unresolved = "report"
 
 [tool.heki.lint]
@@ -1549,7 +1549,7 @@ fn sources_project(name: &str, rest: &str) -> Project {
 fn a_write_owners_target_takes_its_members_from_the_rows_of_a_source() {
     let contract = |table: &str, rows: &str, fields: &str, entry: &str| {
         format!(
-            "[[tool.heki.write-owners]]\nname = \"facts\"\ntargets = [{entry}]\nallowed-writers = [\"pkg.model:*\"]\n\n[tool.heki.sources.facts]\ntable = \"{table}\"\n{rows}fields = {fields}\n"
+            "[[tool.heki.write-owners]]\nname = \"facts\"\ntargets = [{entry}]\nallowed-writers = [\"pkg.model\"]\n\n[tool.heki.sources.facts]\ntable = \"{table}\"\n{rows}fields = {fields}\n"
         )
     };
     let reads = r#"classes = { field = "owner" }, attributes = { field = "name" }"#;
@@ -1669,7 +1669,7 @@ fn a_write_owners_target_takes_its_members_from_the_rows_of_a_source() {
 fn a_keyed_source_target_takes_its_keys_from_a_field_or_a_constant() {
     let contract = |key: &str| {
         format!(
-            "[[tool.heki.write-owners]]\nname = \"slots\"\ntargets = [{{ source = \"slots\", classes = {{ field = \"owner\" }}, attributes = \"extras\", key = {key} }}]\nallowed-writers = [\"pkg.model:*\"]\n\n[tool.heki.sources.slots]\ntable = \"pkg.slots.SLOTS\"\nfields = [\"key\", \"owner\"]\n"
+            "[[tool.heki.write-owners]]\nname = \"slots\"\ntargets = [{{ source = \"slots\", classes = {{ field = \"owner\" }}, attributes = \"extras\", key = {key} }}]\nallowed-writers = [\"pkg.model\"]\n\n[tool.heki.sources.slots]\ntable = \"pkg.slots.SLOTS\"\nfields = [\"key\", \"owner\"]\n"
         )
     };
     // The key of each row, or the one key a constant names for every row's member.
@@ -1709,7 +1709,7 @@ fn an_outside_target_after_a_source_keeps_its_own_key() {
 [[tool.heki.write-owners]]
 name = "facts"
 targets = [{ source = "facts", classes = { field = "owner" }, attributes = { field = "name" } }, 'os.environ["A"]']
-allowed-writers = ["pkg.model:*"]
+allowed-writers = ["pkg.model"]
 
 [tool.heki.sources.facts]
 table = "pkg.facts.PAIRS"
@@ -1758,7 +1758,7 @@ targets = [
   { source = "pairs", classes = { field = "owner" }, attributes = { field = "name" }, exclude = ["pkg.model.Field._state"] },
   { source = "pairs", classes = { field = "owner" }, attributes = { field = "name" }, exclude = ["pkg.model.Field._cache", "pkg.model.Node._state"] },
 ]
-allowed-writers = ["pkg.model:*"]
+allowed-writers = ["pkg.model"]
 
 [tool.heki.sources.facts]
 table = "pkg.facts.FACTS"
@@ -1880,7 +1880,7 @@ unmatched-contract-entries = "warning"
 [[tool.heki.write-owners]]
 name = "rows"
 targets = [{ source = "rows", classes = { field = "owner" }, attributes = { field = "name" } }]
-allowed-writers = ["pkg.model:*"]
+allowed-writers = ["pkg.model"]
 
 [tool.heki.sources.rows]
 table = "pkg.rows.ROWS"
@@ -2234,7 +2234,7 @@ fn a_read_owners_target_takes_its_members_from_the_rows_of_a_source() {
 [[tool.heki.read-owners]]
 name = "facts"
 targets = [{{ source = "facts", where = {{ kind = ["FACT"] }}, classes = {{ field = "owner" }}, attributes = {{ field = "name" }}{key} }}]
-allowed-readers = ["pkg.model:*"]
+allowed-readers = ["pkg.model"]
 
 [tool.heki.sources.facts]
 table = "pkg.facts.FACTS"
@@ -2504,7 +2504,7 @@ class Sub(Store):
 /// The reports of `select` in [`store_sources_project`] with `pkg.peek` and `contract` beside
 /// the `write-owners` contract.
 fn peek_reports(name: &str, contract: &str, select: &str) -> Vec<(String, u64)> {
-    let keys = format!("allowed-writers = [\"pkg.store:*\", \"pkg.peek:*\"]\n\n{contract}");
+    let keys = format!("allowed-writers = [\"pkg.store\", \"pkg.peek\"]\n\n{contract}");
     let p = store_sources_project(name, &keys);
     p.write("pkg/peek.py", SOURCE_PEEK);
     reports_lines(&p, select)
@@ -2553,7 +2553,7 @@ fn the_other_function_lists_take_the_methods_a_source_names() {
 fn a_call_owners_target_takes_the_methods_a_source_names() {
     let check = |name: &str, target: &str| {
         let keys = format!(
-            "allowed-writers = [\"pkg.store:*\"]\n\n[[tool.heki.call-owners]]\nname = \"calls\"\ntargets = [{target}]\nallowed-callers = [\"pkg.store:*\"]\nunresolved = \"report\"\n"
+            "allowed-writers = [\"pkg.store\"]\n\n[[tool.heki.call-owners]]\nname = \"calls\"\ntargets = [{target}]\nallowed-callers = [\"pkg.store\"]\nunresolved = \"report\"\n"
         );
         let p = store_sources_project(name, &keys);
         p.write(
@@ -2605,7 +2605,7 @@ fn a_call_owners_target_table_names_only_what_it_selects() {
         let p = sources_project(
             name,
             &format!(
-                "\n[[tool.heki.call-owners]]\nname = \"calls\"\ntargets = [{target}]\nallowed-callers = [\"pkg.base:*\"]\nunresolved = \"report\"\n"
+                "\n[[tool.heki.call-owners]]\nname = \"calls\"\ntargets = [{target}]\nallowed-callers = [\"pkg.base\"]\nunresolved = \"report\"\n"
             ),
         );
         p.write(
@@ -2778,7 +2778,7 @@ fn a_source_the_reader_cannot_read_is_an_error() {
         let p = sources_project(
             &format!("selectors_source_error_{i}"),
             &format!(
-                "\n[[tool.heki.write-owners]]\nname = \"w\"\ntargets = {targets}\nallowed-writers = [\"pkg.model:*\"]\n{sources}"
+                "\n[[tool.heki.write-owners]]\nname = \"w\"\ntargets = {targets}\nallowed-writers = [\"pkg.model\"]\n{sources}"
             ),
         );
         let (code, stdout, stderr) = p.check(&[]);

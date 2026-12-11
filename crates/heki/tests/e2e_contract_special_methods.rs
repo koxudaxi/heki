@@ -422,7 +422,7 @@ fn an_effect_boundary_follows_the_special_methods_operations_run() {
 fn a_call_owners_contract_counts_a_special_method_an_operation_runs() {
     let p = project(
         "special_methods_call_owners",
-        "[tool.heki.lint]\nselect = [\"MUT204\"]\n\n[[tool.heki.call-owners]]\nname = \"sizes\"\ntargets = [\"pkg.core.Resolver.__len__\"]\nallowed-callers = [\"pkg.core:*\"]\nsubclasses = false\n",
+        "[tool.heki.lint]\nselect = [\"MUT204\"]\n\n[[tool.heki.call-owners]]\nname = \"sizes\"\ntargets = [\"pkg.core.Resolver.__len__\"]\nallowed-callers = [\"pkg.core\"]\nsubclasses = false\n",
     );
     // `len(q)` counts as `q.__len__()` does: `call-owners` matches a call of a subclass's
     // override of the target as a call of the target. `bool(v)` with `v: Truthy | Resolver`
