@@ -14,11 +14,8 @@ one module changes, and writes them into `heki.toml` as contracts for you to rev
 with the contract's message as the fix. Once `heki.toml` denies suppression comments, a new
 `# noqa` or `# type: ignore` fails it too.
 
-In an evaluation on 15 tasks, coding agents given a project's rules as prose in `AGENTS.md` ended
-14 of 270 runs with a broken rule, all in tests they wrote, and agents given the same rules as heki
-contracts, with `heki check` and a Stop hook, ended none of 270. Pass rates showed no measurable
-difference, and the runs with contracts used about 4 % more tokens
-([Agent evaluation](https://heki.koxudaxi.dev/agent-evaluation/)).
+[Agent evaluation](https://heki.koxudaxi.dev/agent-evaluation/) compares coding agents given a
+project's rules as prose in `AGENTS.md` and as heki contracts.
 
 With no configuration, heki also finds bugs that cross files, such as a cached result that its
 caller in another file changes in place, or an `async` function that reaches a blocking call
