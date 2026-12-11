@@ -126,7 +126,7 @@ const KINDS: &[Kind] = &[
     Kind {
         key: "read-owners",
         defaults: &[
-            ("allowed-readers", r#"["pkg.m:ok_read"]"#),
+            ("allowed-readers", r#"["pkg.m.ok_read"]"#),
             ("message", r#""read it through the store""#),
         ],
         tables: &[
@@ -137,14 +137,14 @@ const KINDS: &[Kind] = &[
             &[
                 ("name", r#""r2""#),
                 ("targets", r#"["pkg.m.Model.fields"]"#),
-                ("allowed-readers", r#"["pkg.m:bad_read"]"#),
+                ("allowed-readers", r#"["pkg.m.bad_read"]"#),
             ],
         ],
     },
     Kind {
         key: "call-owners",
         defaults: &[
-            ("allowed-callers", r#"["pkg.m:ok_call"]"#),
+            ("allowed-callers", r#"["pkg.m.ok_call"]"#),
             ("attribution", r#""lexical""#),
             ("subclasses", "false"),
         ],
@@ -157,10 +157,10 @@ const KINDS: &[Kind] = &[
             ("message", r#""do not sleep here""#),
         ],
         tables: &[
-            &[("name", r#""e1""#), ("scopes", r#"["pkg.m:napper"]"#)],
+            &[("name", r#""e1""#), ("scopes", r#"["pkg.m.napper"]"#)],
             &[
                 ("name", r#""e2""#),
-                ("scopes", r#"["pkg.m:napper_too"]"#),
+                ("scopes", r#"["pkg.m.napper_too"]"#),
                 ("message", r#""e2 has its own help""#),
             ],
         ],
@@ -168,12 +168,12 @@ const KINDS: &[Kind] = &[
     Kind {
         key: "readonly-returns",
         defaults: &[("deep", "true")],
-        tables: &[&[("name", r#""ro""#), ("producers", r#"["pkg.m:shared"]"#)]],
+        tables: &[&[("name", r#""ro""#), ("producers", r#"["pkg.m.shared"]"#)]],
     },
     Kind {
         key: "invalidation",
         defaults: &[
-            ("invalidators", r#"["pkg.m:refresh"]"#),
+            ("invalidators", r#"["pkg.m.refresh"]"#),
             ("message", r#""call refresh() after""#),
         ],
         tables: &[&[("name", r#""inv""#), ("targets", r#"["Model.count"]"#)]],
@@ -197,10 +197,10 @@ const KINDS: &[Kind] = &[
             ("message", r#""read the stored copy""#),
         ],
         tables: &[
-            &[("name", r#""p1""#), ("scopes", r#"["pkg.m:peek"]"#)],
+            &[("name", r#""p1""#), ("scopes", r#"["pkg.m.peek"]"#)],
             &[
                 ("name", r#""p2""#),
-                ("scopes", r#"["pkg.m:peek_too"]"#),
+                ("scopes", r#"["pkg.m.peek_too"]"#),
                 ("message", r#""p2 has its own help""#),
             ],
         ],
@@ -583,13 +583,13 @@ fn split_project(name: &str) -> Project {
          [tool.heki.write-owners-defaults]\n{}\n{}{}",
         lines(write.defaults).replace("[\"pkg.m.ok_write\"]", "[\"@ok-writers\"]"),
         kind_table(write, 0),
-        with_defaults_table(read).replace("[\"pkg.m:ok_read\"]", "[\"@readers\"]"),
+        with_defaults_table(read).replace("[\"pkg.m.ok_read\"]", "[\"@readers\"]"),
     );
     let owners = at_top_level(&format!(
         "{}{}{}",
         tables_from(write, 1),
         with_defaults_table(call),
-        with_defaults_table(effect).replace("[\"pkg.m:napper\"]", "[\"@napper\"]"),
+        with_defaults_table(effect).replace("[\"pkg.m.napper\"]", "[\"@napper\"]"),
     ));
     let boundaries = at_top_level(&format!(
         "[tool.heki.groups]\nnapper = [\"pkg.m.napper\"]\nok-readers = [\"pkg.m.ok_read\"]\n\n{}{}{}{}",
@@ -742,7 +742,7 @@ allowed-writers = ["@more-writers"]
     assert_eq!(code, 0, "{json}{err}");
     let report: Value = serde_json::from_str(&json).unwrap();
     let from_group = (report["unmatched_entries"].as_array().unwrap().iter())
-        .find(|e| e["entry"] == "pkg.m:gone_writer")
+        .find(|e| e["entry"] == "pkg.m.gone_writer")
         .unwrap_or_else(|| panic!("{json}"));
     assert_eq!(
         from_group["written_at"],
@@ -800,7 +800,7 @@ fn a_reason_of_a_group_is_shown_with_its_entries_and_changes_no_report() {
     assert_eq!(code, 0, "{json}{err}");
     let report: Value = serde_json::from_str(&json).unwrap();
     let gone = (report["unmatched_entries"].as_array().unwrap().iter())
-        .find(|e| e["entry"] == "pkg.m:gone_writer")
+        .find(|e| e["entry"] == "pkg.m.gone_writer")
         .unwrap_or_else(|| panic!("{json}"));
     let place = serde_json::json!([{"file": "pyproject.toml", "line": 6, "group": "gone", "reason": "Writers from before the store."}]);
     assert_eq!(gone["written_at"], place);

@@ -1323,7 +1323,7 @@
           },
           "include-overrides": {
             "default": false,
-            "description": "`true`: an entry naming a method (`Class.method`, `module:Class.method`) in the keys that\nname places or callees also names the methods of that name in the project subclasses of\n`Class`; `false` (default): it names the method of `Class` only.",
+            "description": "`true`: an entry naming a method (`Class.method`, `module.Class.method`) in the keys that\nname places or callees also names the methods of that name in the project subclasses of\n`Class`; `false` (default): it names the method of `Class` only.",
             "type": "boolean"
           },
           "message": {
@@ -2418,7 +2418,7 @@
         },
         "include-overrides": {
           "default": false,
-          "description": "`true`: an entry naming a method (`Class.method`, `module:Class.method`) in the keys that\nname places or callees also names the methods of that name in the project subclasses of\n`Class`; `false` (default): it names the method of `Class` only.",
+          "description": "`true`: an entry naming a method (`Class.method`, `module.Class.method`) in the keys that\nname places or callees also names the methods of that name in the project subclasses of\n`Class`; `false` (default): it names the method of `Class` only.",
           "type": "boolean"
         },
         "message": {
@@ -2783,7 +2783,7 @@
           },
           "include-overrides": {
             "default": false,
-            "description": "`true`: an entry naming a method (`Class.method`, `module:Class.method`) in the keys that\nname places or callees also names the methods of that name in the project subclasses of\n`Class`; `false` (default): it names the method of `Class` only.",
+            "description": "`true`: an entry naming a method (`Class.method`, `module.Class.method`) in the keys that\nname places or callees also names the methods of that name in the project subclasses of\n`Class`; `false` (default): it names the method of `Class` only.",
             "type": "boolean"
           },
           "lambda-parameters": {
@@ -3013,7 +3013,7 @@
         },
         "include-overrides": {
           "default": false,
-          "description": "`true`: an entry naming a method (`Class.method`, `module:Class.method`) in the keys that\nname places or callees also names the methods of that name in the project subclasses of\n`Class`; `false` (default): it names the method of `Class` only.",
+          "description": "`true`: an entry naming a method (`Class.method`, `module.Class.method`) in the keys that\nname places or callees also names the methods of that name in the project subclasses of\n`Class`; `false` (default): it names the method of `Class` only.",
           "type": "boolean"
         },
         "lambda-parameters": {
@@ -4961,7 +4961,7 @@
           },
           "include-overrides": {
             "default": false,
-            "description": "`true`: an entry naming a method (`Class.method`, `module:Class.method`) in the keys that\nname places or callees also names the methods of that name in the project subclasses of\n`Class`; `false` (default): it names the method of `Class` only.",
+            "description": "`true`: an entry naming a method (`Class.method`, `module.Class.method`) in the keys that\nname places or callees also names the methods of that name in the project subclasses of\n`Class`; `false` (default): it names the method of `Class` only.",
             "type": "boolean"
           },
           "invalidators": {
@@ -5499,7 +5499,7 @@
         },
         "include-overrides": {
           "default": false,
-          "description": "`true`: an entry naming a method (`Class.method`, `module:Class.method`) in the keys that\nname places or callees also names the methods of that name in the project subclasses of\n`Class`; `false` (default): it names the method of `Class` only.",
+          "description": "`true`: an entry naming a method (`Class.method`, `module.Class.method`) in the keys that\nname places or callees also names the methods of that name in the project subclasses of\n`Class`; `false` (default): it names the method of `Class` only.",
           "type": "boolean"
         },
         "invalidators": {
@@ -7043,7 +7043,7 @@
           },
           "include-overrides": {
             "default": false,
-            "description": "`true`: an entry naming a method (`Class.method`, `module:Class.method`) in the keys that\nname places or callees also names the methods of that name in the project subclasses of\n`Class`; `false` (default): it names the method of `Class` only.",
+            "description": "`true`: an entry naming a method (`Class.method`, `module.Class.method`) in the keys that\nname places or callees also names the methods of that name in the project subclasses of\n`Class`; `false` (default): it names the method of `Class` only.",
             "type": "boolean"
           },
           "message": {
@@ -8122,7 +8122,7 @@
         },
         "include-overrides": {
           "default": false,
-          "description": "`true`: an entry naming a method (`Class.method`, `module:Class.method`) in the keys that\nname places or callees also names the methods of that name in the project subclasses of\n`Class`; `false` (default): it names the method of `Class` only.",
+          "description": "`true`: an entry naming a method (`Class.method`, `module.Class.method`) in the keys that\nname places or callees also names the methods of that name in the project subclasses of\n`Class`; `false` (default): it names the method of `Class` only.",
           "type": "boolean"
         },
         "message": {
@@ -9445,7 +9445,7 @@
           },
           "include-overrides": {
             "default": false,
-            "description": "`true`: an entry naming a method (`Class.method`, `module:Class.method`) in the keys that\nname places or callees also names the methods of that name in the project subclasses of\n`Class`; `false` (default): it names the method of `Class` only.",
+            "description": "`true`: an entry naming a method (`Class.method`, `module.Class.method`) in the keys that\nname places or callees also names the methods of that name in the project subclasses of\n`Class`; `false` (default): it names the method of `Class` only.",
             "type": "boolean"
           },
           "message": {
@@ -10937,7 +10937,7 @@
         },
         "include-overrides": {
           "default": false,
-          "description": "`true`: an entry naming a method (`Class.method`, `module:Class.method`) in the keys that\nname places or callees also names the methods of that name in the project subclasses of\n`Class`; `false` (default): it names the method of `Class` only.",
+          "description": "`true`: an entry naming a method (`Class.method`, `module.Class.method`) in the keys that\nname places or callees also names the methods of that name in the project subclasses of\n`Class`; `false` (default): it names the method of `Class` only.",
           "type": "boolean"
         },
         "message": {

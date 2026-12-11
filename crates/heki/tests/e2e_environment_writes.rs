@@ -384,7 +384,7 @@ fn write_owners_on_os_environ_count_in_place_methods_and_test_patches() {
         ]
     );
     // Tests allowed: only the code writes.
-    let allowing = owners.replace("[\"pkg.cli:main\"]", "[\"pkg.cli:main\", \"tests.*\"]");
+    let allowing = owners.replace("[\"pkg.cli.main\"]", "[\"pkg.cli.main\", \"tests.*\"]");
     let found = reports("env_write_owners_tests", "\"MUT201\"", &allowing, &tree);
     assert!(found.iter().all(|(path, ..)| path == "pkg/generate.py"));
     assert_eq!(found.len(), 13);

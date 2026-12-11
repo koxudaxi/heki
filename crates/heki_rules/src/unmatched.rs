@@ -2402,8 +2402,7 @@ impl OldFormKind {
     }
 }
 
-/// The allow tables of `lint.inline-suppressions`, and the key of their scopes.
-const INLINE_ALLOW: &str = "lint.inline-suppressions.allow";
+/// The key of the scopes of the allow tables of `lint.inline-suppressions`.
 const INLINE_SCOPES: &str = "lint.inline-suppressions.allow.scopes";
 
 /// Every entry of the contracts of `config`, and every scope of its inline-suppression allow
@@ -2428,8 +2427,10 @@ pub fn old_forms(config: &HekiConfig) -> Vec<OldForm> {
         let (kind, name) = (key.kind(), key.key());
         for (position, (entry, table)) in key.entries.iter().into_iter().enumerate() {
             // A call target with a module part names a binding of the module's namespace, an
-            // imported one too, which a dotted name does not resolve yet.
+            // imported one too, which a dotted name does not resolve yet. A lock with one names
+            // a name of the module's namespace (`module:NAME`), or nothing.
             let names_in_module = matches!(key.shape, Shape::Attribute) && names_namespace(entry)
+                || key.context.ends_with(".guarded-by")
                 || matches!(
                     key.shape,
                     Shape::Module
@@ -2472,12 +2473,14 @@ pub fn old_forms(config: &HekiConfig) -> Vec<OldForm> {
 /// the first entries with how each is written now. `entries` lists every one.
 pub fn removed_forms(forms: Vec<OldForm>, root: &Path, config_file: Option<&Path>) -> Problem {
     let mut forms = forms;
-    // A scope of an inline-suppression table is found in the configuration file by its value.
+    // An entry the configuration keeps no place of (a scope of an inline-suppression table) is
+    // found in the configuration file by its value.
     for removed in forms.iter_mut().map(|f| &mut f.entry) {
+        let (table, key) = removed.key.rsplit_once('.').unwrap_or_default();
         let setting = Setting {
-            table: INLINE_ALLOW.to_owned(),
+            table: table.to_owned(),
             entry: None,
-            key: Some("scopes".to_owned()),
+            key: Some(key.to_owned()),
             value: Some(removed.entry.clone()),
         };
         let found = (config_file.filter(|_| removed.place.is_none()))

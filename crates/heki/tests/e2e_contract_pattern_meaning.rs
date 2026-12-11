@@ -286,7 +286,7 @@ fn a_colon_form_without_a_dotted_spelling_still_works() {
 #[test]
 fn every_function_but_the_module_body_stays_with_a_warning() {
     let p = shop("pattern_meaning_all_but_body");
-    let (code, stderr, _) = check_config(&p, &boundary("\"shop.core:[!<]*\""), "concise");
+    let (code, stderr, stdout) = check_config(&p, &boundary("\"shop.core:[!<]*\""), "concise");
     assert_eq!(
         stderr.lines().next(),
         Some(
@@ -294,7 +294,7 @@ fn every_function_but_the_module_body_stays_with_a_warning() {
         )
     );
     // The functions of `shop.core` are in the boundary, its body is not.
-    assert!(stderr.contains("shop/core/__init__.py:7:"), "{stderr}");
-    assert!(!stderr.contains("shop/core/__init__.py:2:"), "{stderr}");
+    assert!(stdout.contains("shop/core/__init__.py:7:"), "{stdout}");
+    assert!(!stdout.contains("shop/core/__init__.py:2:"), "{stdout}");
     assert_eq!(code, 1);
 }

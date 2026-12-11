@@ -760,7 +760,7 @@ unused-allowances = "warning"
         let config = PYPROJECT
             .replace(
                 "scopes = [\"pkg.scope\"]",
-                &format!("scopes = {}", listed(":*")),
+                &format!("scopes = {}", listed("")),
             )
             .replace(
                 "importers = [\"pkg.scope\"]",

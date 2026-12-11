@@ -1504,7 +1504,7 @@ fn a_private_member_is_named_in_either_spelling() {
         lines(&stderr, "warning: "),
         [
             "`scopes` entry `pkg.base.Parser.gone` of effect-boundaries `forms` names no module, class, or function in the analyzed files",
-            "`scopes` entry `pkg.*:Outer.__Inner.gone` of effect-boundaries `forms` names no module, class, or function in the analyzed files",
+            "`scopes` entry `pkg.*.Outer.__Inner.gone` of effect-boundaries `forms` names no module, class, or function in the analyzed files",
             "`scopes` entry `pkg.*.Parser._Other__run` of effect-boundaries `forms` names no module, class, or function in the analyzed files",
             "`scopes` entry `pkg.base.[OQ]*.__run` of effect-boundaries `forms` names no module, class, or function in the analyzed files",
         ],
@@ -1525,12 +1525,12 @@ scopes = [
     "pkg.base.Parser._Parser__run",
     "pkg.base.Outer.__Inner.run",
     "pkg.base.Outer._Outer__Inner.run",
-    "pkg.Outer.__Inner", "pkg.*.Outer.__Inner",
+    "pkg.*.Outer.__Inner",
     "pkg.*.Parser.__run",
     "p?g.base.Outer",
     "pkg.base.[OP]*.__run",
     "pkg.base.Parser.gone",
-    "pkg.Outer.__Inner.gone", "pkg.*.Outer.__Inner.gone",
+    "pkg.*.Outer.__Inner.gone",
     "pkg.*.Parser._Other__run",
     "pkg.base.[OQ]*.__run",
 ]

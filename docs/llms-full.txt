@@ -2283,7 +2283,7 @@ fail = true
   `<private>` keeps each module whose name starts with an underscore to its package
   ([Private modules](https://heki.koxudaxi.dev/contracts/imports/#private-modules)).
 - `subprocess.*` names every function and class of the module, `subprocess.Popen` too.
-  `app.system:*` names what `app.system` defines, not the modules below it
+  `app.system` names what `app.system` defines, not the modules below it
   ([How contracts apply](https://heki.koxudaxi.dev/contracts/#how-contracts-apply)). A legacy
   API goes into a contract the same way, with its replacement in the `message`
   ([Stop new calls of a legacy API](https://heki.koxudaxi.dev/adoption/#stop-new-calls-of-a-legacy-api)).
@@ -2843,7 +2843,7 @@ A `call-owners` target can end in an argument list and then names only the calls
 
 A `write-owners` target can also name the items of a project class that derives from a builtin `dict`, `list`, or `set`: `Imports[*]` names every item of its instances and `Imports["typing"]` one entry. An item store or deletion, a mutating method or in-place operator the class inherits (`imports |= other`), and a change in place of an item are writes of them, also through an attribute that holds the instance and through a helper it is handed to ([Items of a container class](https://heki.koxudaxi.dev/contracts/ownership/#items-of-a-container-class), `MUT201`, heuristic, contract). With `unlisted-attributes = "report"`, the contract also reports a write of an attribute that no `write-owners` target names on an object of a class its targets cover, under the same allowed writers, and with `unresolved = "report"` such an attribute written on an object of unknown class, and an item stored or deleted on one (`box["k"] = v`), which may be one of the items (`MUT205`, heuristic, contract). With `unlisted-attributes = "inventory"` it also reports the attributes the class body declares and the class's own initializers set, so a table of every attribute of the contract classes can be checked for completeness. With `universe`, these reports judge only the classes it lists, cover the attributes those classes declare whether or not a target covers the class, and report an attribute no target names that an allowed writer adds to one of them (`MUT201`). A class variable (`ClassVar`) is no unlisted attribute. `allowed-writers-marked-by` and `allowed-writers-decorated-by` restrict the functions `allowed-writers` may name to the ones a list or a decorator marks, and `lint.inherited-contract-entries` reports a `Class.attr` entry declared only on a base class ([Entries that match nothing](https://heki.koxudaxi.dev/contracts/governance/#entries-that-match-nothing)).
 
-A `write-owners` or `read-owners` target can also name a name of a module's namespace: `app.api:run` is the `run` that `app.api` binds, and `app.api:*` every name it binds. An assignment, `del`, `setattr`, or `delattr` through the module object, a change in place of the container it holds through the module object (`api.HANDLERS.append(f)`), and a store in a function that declares the name `global`, write it. `app.api.LIMIT`, `getattr(api, "LIMIT")`, and an import of the name with each use of what it binds read it ([Names of a module's namespace](https://heki.koxudaxi.dev/contracts/ownership/#names-of-a-modules-namespace), `MUT201`, `MUT203`, heuristic, contract). A `write-owners` target also names an attribute of a module or class outside the project by its full name, such as `sys.stdin`, `pathlib.Path.*`, or the entries `sys.modules["app.*"]`, so one contract keeps tests from patching them ([Symbols outside the project](https://heki.koxudaxi.dev/contracts/ownership/#symbols-outside-the-project)). A target without a key, such as `os.environ`, counts every change of the mapping in place: item stores and `del`, `os.environ.update(...)`, `pop`, `setdefault`, `clear`, and `popitem`, so `targets = ["os.environ"]` with `allowed-writers = ["app.cli:main"]` names the one function that sets environment variables. A patch call writes what it replaces, as the assignment it stands for: `monkeypatch.setattr(api, "run", f)`, `monkeypatch.setattr("pkg.api.run", f)`, `mock.patch("pkg.api.run")` in a `with` or as a decorator, `mocker.patch.object(api.Client, "send")`, `monkeypatch.setitem(sys.modules, "pkg.api", m)`, `monkeypatch.setenv("DEBUG", "1")` (writes `os.environ["DEBUG"]`) ([Patch calls](https://heki.koxudaxi.dev/contracts/ownership/#patch-calls), `MUT201`, heuristic, contract). A store or deletion through a project class object writes the class attribute the same way: `Client.send = f`, `setattr(Client, "send", f)`, `del Client.send`, and `delattr(Client, "send")`, through an import or a local (`MUT201`, heuristic, contract).
+A `write-owners` or `read-owners` target can also name a name of a module's namespace: `app.api:run` is the `run` that `app.api` binds, and `app.api:*` every name it binds. An assignment, `del`, `setattr`, or `delattr` through the module object, a change in place of the container it holds through the module object (`api.HANDLERS.append(f)`), and a store in a function that declares the name `global`, write it. `app.api.LIMIT`, `getattr(api, "LIMIT")`, and an import of the name with each use of what it binds read it ([Names of a module's namespace](https://heki.koxudaxi.dev/contracts/ownership/#names-of-a-modules-namespace), `MUT201`, `MUT203`, heuristic, contract). A `write-owners` target also names an attribute of a module or class outside the project by its full name, such as `sys.stdin`, `pathlib.Path.*`, or the entries `sys.modules["app.*"]`, so one contract keeps tests from patching them ([Symbols outside the project](https://heki.koxudaxi.dev/contracts/ownership/#symbols-outside-the-project)). A target without a key, such as `os.environ`, counts every change of the mapping in place: item stores and `del`, `os.environ.update(...)`, `pop`, `setdefault`, `clear`, and `popitem`, so `targets = ["os.environ"]` with `allowed-writers = ["app.cli.main"]` names the one function that sets environment variables. A patch call writes what it replaces, as the assignment it stands for: `monkeypatch.setattr(api, "run", f)`, `monkeypatch.setattr("pkg.api.run", f)`, `mock.patch("pkg.api.run")` in a `with` or as a decorator, `mocker.patch.object(api.Client, "send")`, `monkeypatch.setitem(sys.modules, "pkg.api", m)`, `monkeypatch.setenv("DEBUG", "1")` (writes `os.environ["DEBUG"]`) ([Patch calls](https://heki.koxudaxi.dev/contracts/ownership/#patch-calls), `MUT201`, heuristic, contract). A store or deletion through a project class object writes the class attribute the same way: `Client.send = f`, `setattr(Client, "send", f)`, `del Client.send`, and `delattr(Client, "send")`, through an import or a local (`MUT201`, heuristic, contract).
 
 A `read-owners` target names an attribute outside the project the same way (`sys._getframe`): every load of it heki resolves reads it, and a name loaded only to be called there is a call (`MUT204`). Where a library object serves its attributes through `__getattr__` (heki's catalog lists them: `pytest.mark`, whose `MarkGenerator` makes a mark for any name not starting with an underscore), a name is read wherever it is loaded, also where it is called: `@pytest.mark.skip(reason="x")`, and `@mark.skipif(...)` after `from pytest import mark`, read `pytest.mark.skip` and `pytest.mark.skipif`, and the decorator call is a call of them too. A target without a glob that the analyzed files only call (`pytest.skip`) can never match a read: with `unmatched-contract-entries = "error"` it is reported, and the message says it names no read outside the project, only calls of it, and no library `__getattr__` heki knows serves it. Tier: heuristic, contract ([Symbols outside the project](https://heki.koxudaxi.dev/contracts/ownership/#symbols-outside-the-project), [`MUT203`](https://heki.koxudaxi.dev/rules/read-owner-violation/)).
 
@@ -3889,9 +3889,15 @@ table](https://heki.koxudaxi.dev/contracts/#defaults-for-the-tables-of-a-kind) s
   method, or class: `pkg.*._*` names the private members of everything in `pkg`, and no function
   of a private module whose own name is public. `pkg.api_*` names `pkg.api_commit`, not
   `pkg.api_helpers.api_reset`.
-- A name with a module part, `module:qualname`, still works and draws a warning naming its
-  dotted form, as `{,.*}` (now `.*`) and `[!<]*` (now the module's name) do: they will be removed.
-  It names definitions of the project modules the part names, never of their submodules. The module part matches the whole module name, exactly
+- A name with a module part, `module:qualname`, is a configuration error where a dotted name
+  says the same (`pkg.mod:run` is `pkg.mod.run`, `pkg.mod:*` is `pkg.mod` in a list of code and
+  `pkg.mod.*` elsewhere), as `{,.*}` (now `.*`) is. The error counts them by form, and
+  `--output-format json` lists each entry with its dotted spelling. The module part stays where no
+  dotted name says the same yet: a name of a module's namespace as a target (`pkg.api:LIMIT`,
+  `pkg.tables:*`), a call target (`pkg:run`, which may be a name the module imports),
+  `guarded-by = "module:NAME"`, a name of a module in `import-boundaries`
+  (`app.billing:Invoice`), the lambda and argument scopes (`m:f(param)`, `:<lambda>`), and
+  `module:[!<]*` (every function of a module but its body), which draws a warning. It names definitions of the project modules the part names, never of their submodules. The module part matches the whole module name, exactly
   or as a glob (`pkg.*:run`), not a suffix. The qualified name after the colon matches the whole
   name inside the module, a `*` spanning dots. `pkg:*` names everything `pkg/__init__.py`
   defines (its functions, classes, methods, nested functions, and module body `<module>`), as
@@ -5308,8 +5314,8 @@ allowed-readers = ["pkg.parser.index.*"]
 
 - Which keys need a function's nested scopes named:
   - `scopes` and `allowed-callees` of an effect boundary name a function, class, or module and
-    everything nested in it: `pkg.run:outer` covers `outer.<locals>.inner`, and `outer{,.*}` adds
-    nothing.
+    everything nested in it: `pkg.run.outer` covers `outer.<locals>.inner`, and `pkg.run.outer.*`
+    adds nothing.
   - `allowed-writers`, `allowed-readers`, `allowed-callers`, `forbidden-*`, `exempt-methods`, and
     the `invalidation` functions name the functions they match and no others. With `attribution =
     "call-graph"` (the default) a lambda, a comprehension, a generator expression, and a nested
@@ -5321,15 +5327,15 @@ allowed-readers = ["pkg.parser.index.*"]
   - `targets` name the function, method, or class they match. A nested function is a target only
     where an entry names it.
 
-  So `outer{,.*}` is needed in `allowed-*` and `forbidden-*` only for nested `def`s that
+  So `outer.*` is needed in `allowed-*` and `forbidden-*` only for nested `def`s that
   `attribution` does not attribute to `outer`, and in `targets` for nested definitions.
 - With `include-overrides = true` on a contract (or in its [defaults table](https://heki.koxudaxi.dev/contracts/#defaults-for-the-tables-of-a-kind)),
-  an entry naming a method, `Class.method` or `module:Class.method`, in the keys that name places
+  an entry naming a method, `Class.method` or `module.Class.method`, in the keys that name places
   or callees (`allowed-*`, `forbidden-*`, the `exempt-methods` patterns, an effect boundary's
   `scopes` and `allowed-callees`, and the `invalidators` and `exempt-writers` of `invalidation`)
   also names the methods of that name in the project subclasses of `Class`, in any module: the
   family a `call-owners` target `Class.method` covers. Where the key covers nested scopes
-  (`scopes`, `allowed-callees`, or an entry ending in `{,.*}`), the overrides' nested scopes count too. A private
+  (`scopes`, `allowed-callees`, or an entry ending in `.*`), the overrides' nested scopes count too. A private
   name (`Base.__run`) names the method of `Base` only: a subclass's `__run` is its own. The
   reports are those of the same contract listing every override by hand, so the key is off by
   default: it widens what a contract allows, and a new subclass's override is allowed without a
@@ -5605,7 +5611,7 @@ import-probes = "report"
 | `fresh-objects` | `"allow"` | `"allow"` or `"report"`: whether a write that constructs the object it writes (as in `write-owners`) counts as a write of the boundary. |
 | `references` | `"ignore"` | `"ignore"`, `"calls"`, `"calls-and-bases"`, or `"reads"`, as for `call-owners`: whether a reference handing a `call-targets` entry on (and a class statement naming one among its bases, and any other use of its value) counts for `calls`. |
 | `import-probes` | `"allow"` | `"allow"` or `"report"`: whether `reads-environment` also forbids an import probe, an `import` inside a `try` with an `except` clause naming `ImportError` or `ModuleNotFoundError`. `"report"` without `reads-environment` is a configuration error. |
-| `include-overrides` | `false` | `true`: a `scopes` or `allowed-callees` entry naming a method (`Class.method`, `module:Class.method`) also names the methods of that name in the project subclasses of `Class`, with the scopes nested in them. See [Allowed and forbidden functions](https://heki.koxudaxi.dev/contracts/ownership/#allowed-and-forbidden-functions). |
+| `include-overrides` | `false` | `true`: a `scopes` or `allowed-callees` entry naming a method (`Class.method`, `module.Class.method`) also names the methods of that name in the project subclasses of `Class`, with the scopes nested in them. See [Allowed and forbidden functions](https://heki.koxudaxi.dev/contracts/ownership/#allowed-and-forbidden-functions). |
 | `unresolved` | `"ignore"` | `"ignore"` or `"report"`: whether the boundary also reports, under `EFF201`, what it cannot judge in its scopes' reach: a call heki resolves to no function (also a function a worker or a builtin is handed to run), a function it does not model (`eval`, a body too large) or whose body only a stub declares, a write of an attribute `write-targets` or `write-universe` names on an object of unknown class or under a name computed at run time, and a read of one `read-targets` or `read-universe` names on an object of unknown class, or under a name computed at run time (`getattr(x, name)`, a `__dict__` key heki cannot read, the `__dict__` used whole) on an object that may be of one of their classes. On an object of unknown class an entry ending in a glob (`Live._*`) matches only the names its classes have from project code, as an ownership target does ([Globs on objects of unknown class](https://heki.koxudaxi.dev/contracts/ownership/#globs-on-objects-of-unknown-class)). An access that `allow-writes` or `allow-reads` names for every class it may be of is allowed (`*.updated_at`), and a name computed at run time written in a project module's namespace (`vars(api).clear()`, `setattr(api, name, v)`) when an `allow-writes` entry names every name of that module (`pkg.api:*`). A call that may run more functions than heki follows (eight) is judged when `allowed-callees` names every one of them. Each kind is one report per scope function, at the first one with its chain. The JSON output lists every site of a call or write report ([Output Formats](https://heki.koxudaxi.dev/output-formats/#what-an-effect-boundary-cannot-judge)). |
 | `message` | none | The help of every report of the boundary. |
 | `fail` | `true` | `true`: the reports of this contract make `heki check` (and `--watch`) exit with code 1, whatever their tier and severity. `false` keeps the contract advisory. See [Failing on a contract](https://heki.koxudaxi.dev/contracts/#failing-on-a-contract). |
@@ -6746,7 +6752,7 @@ warning: `targets` entry `pkg.model.Field._gone_cache` of write-owners `field-ca
   `exempt-importers`, `allowed-imports`, `forbidden-imports`, `relative-imports`, and both sides
   of an `ignored-imports` pair) may name code outside the project by its full name
   (`os.getenv`, `sys.platform`, `<stdlib>`). Their entries are judged when the first name is a
-  module of the project (`pkg` of `pkg.store:run` or `pkg.db:Session`). The keys naming
+  module of the project (`pkg` of `pkg.store.run` or `pkg.db:Session`). The keys naming
   functions, methods, or attributes (`read-targets`, `call-targets`, `allowed-callees`, and
   `producers`) judge a short entry too when its first name is a class or a module below the
   top level of the project (`Store.save`, `Outer.Inner.save`, `store.Store.save`), which then
@@ -6778,9 +6784,7 @@ warning: `targets` entry `pkg.model.Field._gone_cache` of write-owners `field-ca
   `attributes` glob of a selector table is judged the same way: `attributes = "{default,typo}"`
   warns about `typo` when no class the table selects has a member it names. A group
   with an empty alternative is one name with its extensions, which names something when
-  one of them does: `pkg.run:outer{,.*}` when `outer` or a scope inside it does, and
-  `pkg.zz{,.*}:*` when `pkg.zz` or a module below it does, so a namespace package without
-  `__init__.py` is not reported.
+  one of them does: `pkg.run.outer{,_v2}` when `outer` or `outer_v2` does.
 - Each entry is matched as its rule matches it, against the definitions of the analyzed files:
   a function pattern names a function, method, class, or module body. A call target names a function,
   method, or class (or, with a module part, a name the module imports), and one with an
@@ -8645,7 +8649,7 @@ Where a comment is judged, which is its report's `qualname` and the place `scope
 | --- | --- |
 | a line directive | its line |
 | a next-line directive (`# pylint: disable-next=`, `# ruff: ignore[...]` or `# pyrefly: ignore` on its own line) | the next line of code, so one above a `def` is judged in the function. For pylint, which reads the line below the comment whatever it holds, that line |
-| a range (`# pylint: disable=` on its own line, `# ruff: disable[...]`) | its line. In a module body it reaches the functions and classes below it, up to the comment that ends it, or for pylint the end of the block it is written in (an `if` branch, a loop, a `try` clause, a `with`, a `case`, or the expression holding it, such as a list spanning lines). After the body of a branch, a loop or a `try`, pylint measures an `else` that opens with an `if`, a loop, a `try` or a `with` from that statement: a comment above it reaches that statement (its body when it has an `else`), one below it reaches nothing. After the body of a `try` without an `else`, outside its `except` clauses, a comment reaches nothing, and in a `finally`, only one on the line right above its first statement reaches that statement. A pylint message about lines, such as `line-too-long`, reaches to the end of the expression, statement, `except` clause, or `case` instead, so from an `if` branch it reaches the `else` too. A comment below the last statement of a block is not in the block. `scopes` must hold the definitions in reach too: `app.legacy:*` allows it, `app.legacy:<module>` does not when a definition is in reach |
+| a range (`# pylint: disable=` on its own line, `# ruff: disable[...]`) | its line. In a module body it reaches the functions and classes below it, up to the comment that ends it, or for pylint the end of the block it is written in (an `if` branch, a loop, a `try` clause, a `with`, a `case`, or the expression holding it, such as a list spanning lines). After the body of a branch, a loop or a `try`, pylint measures an `else` that opens with an `if`, a loop, a `try` or a `with` from that statement: a comment above it reaches that statement (its body when it has an `else`), one below it reaches nothing. After the body of a `try` without an `else`, outside its `except` clauses, a comment reaches nothing, and in a `finally`, only one on the line right above its first statement reaches that statement. A pylint message about lines, such as `line-too-long`, reaches to the end of the expression, statement, `except` clause, or `case` instead, so from an `if` branch it reaches the `else` too. A comment below the last statement of a block is not in the block. `scopes` must hold the definitions in reach too: `app.legacy` allows it, `app.legacy.<module>` does not when a definition is in reach |
 | a file-level directive | the module (`<module>`), wherever it is written |
 
 A line is in the innermost function, lambda, comprehension, class body, or module body that holds
@@ -8659,7 +8663,8 @@ places as a contract's `allowed-*` entries do:
 - `app.models.Store`: the class body and its methods. `app.models.Store.save`: that method.
 - `app.legacy.<module>`: the module body alone, outside every function and class.
 - A dotted name also matches any dotted suffix (`legacy` names `app.legacy`), and globs work as
-  in contracts. The forms with a colon (`app.legacy:*`, `app.io:load_untyped`) still work.
+  in contracts. The forms with a colon (`app.legacy:*`, `app.io:load_untyped`) are a configuration
+  error that names the dotted spelling of each.
 
 The reports, with the table above, for this `app/io.py`:
 

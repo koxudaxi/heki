@@ -1,7 +1,7 @@
 //! `include-overrides`, end to end through the real binary: with the key, an entry naming a
-//! method (`Class.method`, `module:Class.method`) in a key that names places or callees also
+//! method (`Class.method`, `module.Class.method`) in a key that names places or callees also
 //! names the methods of that name in the project subclasses of `Class`, wherever they are
-//! defined; a key covering nested scopes (`scopes`, an entry ending in `{,.*}`) covers the
+//! defined; a key covering nested scopes (`scopes`, an entry ending in `.*`) covers the
 //! overrides' nested scopes too, and a private name overrides nothing. The reports equal those
 //! of the same contract listing the overrides by hand, and without the key the overrides are
 //! judged as any other function.
@@ -331,8 +331,8 @@ fn an_entry_ending_in_nested_scopes_covers_those_of_the_overrides() {
         ]
     );
     let by_hand = HOOK.replace("KEY", "").replace(
-        "[\"pkg.hooks:Base.hook{,.*}\"]",
-        "[\"pkg.hooks:Base.hook{,.*}\", \"pkg.hooks:Sub.hook{,.*}\", \"pkg.more_hooks:SubSub.hook{,.*}\"]",
+        "[\"pkg.hooks.Base.hook.*\"]",
+        "[\"pkg.hooks.Base.hook.*\", \"pkg.hooks.Sub.hook.*\", \"pkg.more_hooks.SubSub.hook.*\"]",
     );
     assert_eq!(
         same_as_by_hand(&files, HOOK, &by_hand),
@@ -351,7 +351,7 @@ fn a_method_name_covers_the_nested_scopes_of_its_overrides() {
     ];
     for attribution in ["", "attribution = \"lexical\"\n"] {
         let config = HOOK
-            .replace("pkg.hooks:Base.hook{,.*}", "pkg.hooks.Base.hook")
+            .replace("pkg.hooks.Base.hook.*", "pkg.hooks.Base.hook")
             .replace("pkg.store:Store.op", "pkg.store.Store.op")
             .replace("KEY", &format!("include-overrides = true\n{attribution}"));
         let found = reported(&files, &config);

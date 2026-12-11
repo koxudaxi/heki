@@ -120,7 +120,7 @@ fn every_form_naming_module_bodies() {
         "[\"pkg.gen:<*>\"]",
         "[\"pkg.gen.<module>\"]",
         "[\"pkg.gen.<module>\"]",
-        "[\"pkg.*:<module>\"]",
+        "[\"pkg.<module>\", \"pkg.*.<module>\"]",
         "[\"<module>\"]",
     ]
     .into_iter()

@@ -1,7 +1,7 @@
-//! An empty alternative in a glob (`{,.*}`) matches as in shell brace expansion, so one pattern
-//! names a function and everything nested in it (`pkg.run.outer.*`) wherever a configured
-//! pattern is a glob. The name of a function names the scopes nested in it too, so the name, the
-//! pair `outer`, `outer.*`, and the one pattern give the same reports.
+//! An empty alternative in a glob (`{,_*}`) matches as in shell brace expansion wherever a
+//! configured pattern is a glob. A function and everything nested in it is `pkg.run.outer.*`.
+//! The name of a function names the scopes nested in it too, so the name, the pair `outer`,
+//! `outer.*`, and the one pattern give the same reports.
 
 mod common;
 
@@ -140,10 +140,10 @@ fn scopes_include_nested_functions_without_naming_them() {
         )
     };
     let plain = reports_of("empty_alt_scopes_plain", &boundary("\"pkg.run.outer\""));
-    let one = reports_of("empty_alt_scopes_one", &boundary("\"pkg.run:outer{,.*}\""));
+    let one = reports_of("empty_alt_scopes_one", &boundary("\"pkg.run.outer.*\""));
     let pair = reports_of(
         "empty_alt_scopes_pair",
-        &boundary("\"pkg.run.outer\", \"pkg.run:outer.*\""),
+        &boundary("\"pkg.run.outer\", \"pkg.run.outer.*\""),
     );
     assert!(!plain.is_empty());
     assert_eq!(plain, one);
@@ -189,7 +189,7 @@ fn module_patterns_and_paths_take_an_empty_alternative() {
         diags.len()
     };
     assert_eq!(imports("\"pkg.api\""), 1);
-    assert_eq!(imports("\"pkg.api{,.*}\""), 0);
+    assert_eq!(imports("\"pkg.api{,.v1}\""), 0);
 
     let guarded = "[[tool.heki.call-owners]]\nname = \"c\"\ntargets = [\"pkg.core.run\"]\n";
     let with_paths = |tool: &str| {

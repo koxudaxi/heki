@@ -487,7 +487,7 @@ _define(Engine())
         );
     let (code, stdout, stderr) = p.heki(&["check", "--fail-on", "warning", "."]);
     assert_eq!(code, 0, "{stdout}\n{stderr}");
-    p.write("pyproject.toml", &config("pkg.base:Engine"));
+    p.write("pyproject.toml", &config("pkg.base.Engine"));
     let (code, stdout, stderr) = p.heki(&["check", "--fail-on", "warning", "."]);
     assert_eq!(code, 1, "{stdout}\n{stderr}");
     assert!(

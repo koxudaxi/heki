@@ -244,7 +244,7 @@ No automatic fix.
   - `protocol-subclasses`: `true` (default) or `false`: whether an `allowed-protocols` pattern
     names the subprotocols of the protocols it matches, or those protocols only.
   - `include-overrides`: `true` or `false` (default): whether an entry naming a method
-    (`Class.method`, `module:Class.method`) in `allowed-readers`, `forbidden-readers`, and the `exempt-methods`
+    (`Class.method`, `module.Class.method`) in `allowed-readers`, `forbidden-readers`, and the `exempt-methods`
     patterns also names the methods of that name in the
     project subclasses of `Class` (a private name overrides nothing).
 

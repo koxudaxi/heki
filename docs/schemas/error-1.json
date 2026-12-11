@@ -55,6 +55,41 @@
       ],
       "type": "string"
     },
+    "EntryPlace": {
+      "additionalProperties": false,
+      "description": "A place of the configuration: where a file writes a contract table or an entry of one (in a\ntable, or in a group), or the place the table's `source` or `entry-sources` names instead.",
+      "properties": {
+        "file": {
+          "description": "The file, relative to the project root when it is below it.",
+          "type": "string"
+        },
+        "group": {
+          "description": "The group that holds the entry, when it comes from one.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "line": {
+          "description": "The line (from 1).",
+          "format": "uint32",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "reason": {
+          "description": "Why the entry is listed: the reason of the innermost group with one that the entry\ncomes through.",
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      },
+      "required": [
+        "file",
+        "line"
+      ],
+      "type": "object"
+    },
     "Problem": {
       "additionalProperties": false,
       "description": "What a command could not do, and how to fix it.",
@@ -82,6 +117,13 @@
             }
           ],
           "description": "The page of the documentation that explains it."
+        },
+        "entries": {
+          "description": "Every entry of the configuration it is about, when the help names only the first ones.",
+          "items": {
+            "$ref": "#/$defs/RemovedEntry"
+          },
+          "type": "array"
         },
         "help": {
           "description": "What to do about it, one step per line.",
@@ -112,6 +154,44 @@
         "candidates"
       ],
       "title": "Location",
+      "type": "object"
+    },
+    "RemovedEntry": {
+      "additionalProperties": false,
+      "description": "An entry of the configuration written in a form heki no longer reads, and how it is written\nnow.",
+      "properties": {
+        "entry": {
+          "description": "The entry as it is written.",
+          "type": "string"
+        },
+        "instead": {
+          "description": "The entries to write in its place.",
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "key": {
+          "description": "The key that lists it, as `table.key` (`write-owners.allowed-writers`).",
+          "type": "string"
+        },
+        "place": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/EntryPlace"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "Where it is written, when the configuration says."
+        }
+      },
+      "required": [
+        "key",
+        "entry",
+        "instead"
+      ],
       "type": "object"
     }
   },
