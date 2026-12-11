@@ -639,6 +639,19 @@ fn traced(dir: &Path, args: &[&str]) -> ((i32, String, String), String) {
     ((code, out, err.concat()), way)
 }
 
+/// The module layout is part of the key: a run after a switch of it (an `__init__.py` at the
+/// project root renames every module under it) restores nothing of a run before, and prints what
+/// a run with no cache prints.
+#[test]
+fn a_switch_of_the_module_layout_misses_the_kept_analysis() {
+    let p = project();
+    assert_eq!(check(&p.dir, &[], &[]).0, 1);
+    p.write("__init__.py", "");
+    let (warm, way) = traced(&p.dir, &[]);
+    assert_eq!(way, "heki cache: cold (no run with these settings)");
+    assert_eq!(warm, check(&p.dir, &["--no-cache"], &[]));
+}
+
 /// A run whose files changed since a run of its settings restores that run's analysis. A
 /// damaged manifest, state, or entry, an entry of another format version, or a cache an older
 /// format version wrote reads as missing, and so does the manifest of another run in the place

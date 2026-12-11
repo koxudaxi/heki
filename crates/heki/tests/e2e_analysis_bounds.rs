@@ -8063,7 +8063,7 @@ fn one_large_key_reused_by_thousands_of_sorts_is_decided_once() {
         lines.join("\n") + "\n"
     };
     // The walk budgets do not count this loop: the time of ten times the size grows about
-    // linearly, as in the source-rows shape.
+    // linearly.
     let timed = |n: usize| {
         let p = module_project(&format!("{name}_{n}"), EFF112_CONFIG, &source(n));
         let started = std::time::Instant::now();
@@ -8146,7 +8146,7 @@ fn thousands_of_prints_of_one_entry_find_the_work_calls_once() {
         lines.join("\n") + "\n"
     };
     // The walk budgets do not count this loop: the time of ten times the size grows about
-    // linearly, as in the source-rows shape.
+    // linearly.
     let timed = |n: usize| {
         let p = module_project(&format!("{name}_{n}"), EFF112_CONFIG, &source(n));
         let started = std::time::Instant::now();
@@ -8216,7 +8216,7 @@ fn reads_of_thousands_of_attributes_of_one_name_look_up_their_classes() {
         lines.join("\n") + "\n"
     };
     // The walk budgets do not count this loop: the time of ten times the size grows about
-    // linearly, as in the source-rows shape.
+    // linearly.
     let timed = |n: usize| {
         let p = Project::new(&format!("{name}_{n}"));
         p.write("pyproject.toml", EFF112_CONFIG);

@@ -1388,9 +1388,9 @@ fn lacking_alternatives(
     glob: Option<&str>,
     writes: &[(&ContractTarget, &str, &str, Option<&str>)],
 ) -> Vec<String> {
-    let Some(listed) = glob.and_then(heki_env::glob::alternatives) else {
-        return Vec::new();
-    };
+    let listed = glob
+        .and_then(heki_env::glob::alternatives)
+        .unwrap_or_default();
     if listed.len() < 2 {
         return Vec::new();
     }

@@ -531,10 +531,9 @@ impl AllowanceUses {
                     out.push(UnusedAllowance {
                         kind: kind.to_owned(),
                         key: key.to_owned(),
-                        entry: defined.map_or_else(
-                            || entries[position].to_owned(),
-                            |(text, _)| text.to_owned(),
-                        ),
+                        entry: defined
+                            .map_or(entries[position], |(text, _)| text)
+                            .to_owned(),
                         contract: match heki_env::contract_label(kind, c.index, c.name) {
                             label if c.name.is_empty() => label,
                             label => format!("{kind} {label}"),

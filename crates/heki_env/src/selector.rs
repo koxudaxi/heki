@@ -678,11 +678,6 @@ impl FunctionTable {
         table.insert(EXCLUDE.to_owned(), list(exclude));
         function_table(&table).expect("a table of modules and exclude entries")
     }
-
-    /// The table in its inline form, as reports and baselines name it.
-    pub fn text(&self) -> &str {
-        &self.text
-    }
 }
 
 /// The function table `table` writes, or why it is none.
@@ -849,11 +844,6 @@ impl AttributeTable {
     /// The key the table's `key` gives.
     pub fn key_text(&self) -> Option<&str> {
         self.key.as_deref()
-    }
-
-    /// Whether the table names an entry's key.
-    pub fn keyed(&self) -> bool {
-        self.key.is_some()
     }
 }
 

@@ -1742,22 +1742,6 @@ mod tests {
             .collect()
     }
 
-    /// The tables a key of `schema` can be set in: the table with its required keys, and one
-    /// that reads the rows of a source (a key of the row form needs both).
-    fn tables(schema: &Value) -> Vec<Value> {
-        let table = sample(schema);
-        let mut out = vec![table.clone()];
-        if schema.pointer("/properties/source").is_some() {
-            let mut rows = table;
-            rows["source"] = json!("m.ROWS");
-            if schema.pointer("/properties/methods").is_some() {
-                rows["methods"] = json!({ "field": "name" });
-            }
-            out.push(rows);
-        }
-        out
-    }
-
     /// The documents that set a leaf key: pairs of whole configurations that differ in its value
     /// only, any of which shows the key.
     type Candidates = Vec<(Value, Value)>;
@@ -1809,13 +1793,11 @@ mod tests {
         }
         if let Some(Value::Object(props)) = props {
             for (name, prop) in props {
+                // The table with its required keys, the key set to `value`.
                 let wrap_prop = |value: Value| -> Vec<Value> {
-                    (tables(schema).into_iter())
-                        .flat_map(|mut table| {
-                            table[name.as_str()] = value.clone();
-                            wrap(table)
-                        })
-                        .collect()
+                    let mut table = sample(schema);
+                    table[name.as_str()] = value;
+                    wrap(table)
                 };
                 leaves(prop, &format!("{path}.{name}"), &wrap_prop, out);
             }

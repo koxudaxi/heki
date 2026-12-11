@@ -386,9 +386,6 @@ pub(crate) fn warm(run: &WarmRun<'_>, sources: &mut ProjectSources) -> Result<Fi
     if ws.refresh_exceeded() {
         return Err("the change reaches too many files".into());
     }
-    if let Some(cause) = ws.reload_cause() {
-        return Err(cause.into());
-    }
     // The analysis of the whole project reports the error.
     if ws.check_failure().is_some() {
         return Err("a check failed on the rule options".into());

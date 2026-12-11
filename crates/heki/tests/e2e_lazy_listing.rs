@@ -138,6 +138,17 @@ all_rebound.__all__ = ["eager"]
 twice_cleared.__all__ = []
 "#;
 
+/// A function of `pkg.table_self_patched`, a copy of [`TABLE_MISSING`], imports the table of its
+/// own module and adds a key: the import binds the table without reading the module's name, and
+/// what the hook serves is no longer the key set the module binds.
+const SELF_PATCH: &str = r#"
+
+def extend() -> None:
+    from pkg.table_self_patched import _LAZY
+
+    _LAZY["Extra"] = "pkg._impl"
+"#;
+
 /// A hook deciding by literal tests that caches what it serves.
 const TWICE_CHAIN: &str = r#"__all__ = ["Engine", "eager"]
 
@@ -265,6 +276,10 @@ fn project() -> Project {
     p.write("pkg/twice_chain.py", TWICE_CHAIN);
     p.write("pkg/table_missing.py", TABLE_MISSING);
     p.write("pkg/table_patched.py", TABLE_MISSING);
+    p.write(
+        "pkg/table_self_patched.py",
+        &format!("{TABLE_MISSING}{SELF_PATCH}"),
+    );
     p.write("pkg/all_rebound.py", TABLE_MISSING);
     p.write("pkg/twice_cleared.py", TWICE_CHAIN);
     p.write("pkg/patches.py", PATCHES);
