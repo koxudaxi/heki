@@ -161,8 +161,8 @@ fn configuration_errors_name_the_fix_and_the_section() {
                 &docs("configuration/#where-heki-finds-the-configuration"),
             ],
         ),
-        // A setting at the top level gets the header of its table, `[[...]]` for an array of
-        // tables, and none for a value.
+        // The help shows the header heki reads: a single-bracket header gives an array of
+        // tables the wrong type, and a value has no table.
         (
             "[[ecosystem]]\nsymbol = \"m.f\"\n",
             &[
@@ -187,19 +187,26 @@ fn configuration_errors_name_the_fix_and_the_section() {
                 &docs("configuration/#which-tables-hold-the-settings"),
             ],
         ),
-        (
-            "src = [\"src\"]\n",
-            &[
-                "error: pyproject.toml:4:1: `src` at the top level of a `pyproject.toml`",
-                "  = help: a `pyproject.toml` holds heki's settings under `[tool.heki]`: move `src` into `[tool.heki]`",
-                &docs("configuration/#which-tables-hold-the-settings"),
-            ],
-        ),
     ];
     for (i, (config, lines)) in cases.iter().enumerate() {
         let p = project(&format!("cfg_shape_{i}"), config);
         fails_with(&p, &["check"], lines);
     }
+    // A value at the top level is written before the first table header.
+    let p = Project::new("cfg_shape_top_value");
+    p.write("a.py", BLOCKING).write(
+        "pyproject.toml",
+        "src = [\"src\"]\n\n[project]\nname = \"t\"\n",
+    );
+    fails_with(
+        &p,
+        &["check"],
+        &[
+            "error: pyproject.toml:1:1: `src` at the top level of a `pyproject.toml`",
+            "  = help: a `pyproject.toml` holds heki's settings under `[tool.heki]`: move `src` into `[tool.heki]`",
+            &docs("configuration/#which-tables-hold-the-settings"),
+        ],
+    );
     // A `heki.toml` writes its tables without `tool.heki`.
     let p = Project::new("cfg_shape_heki_toml");
     p.write("a.py", BLOCKING)
