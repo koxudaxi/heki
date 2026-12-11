@@ -161,11 +161,37 @@ fn configuration_errors_name_the_fix_and_the_section() {
                 &docs("configuration/#where-heki-finds-the-configuration"),
             ],
         ),
+        // A setting at the top level gets the header of its table, `[[...]]` for an array of
+        // tables, and none for a value.
         (
             "[[ecosystem]]\nsymbol = \"m.f\"\n",
             &[
                 "error: pyproject.toml:4:3: `ecosystem` at the top level of a `pyproject.toml`",
-                "  = help: a `pyproject.toml` holds heki's settings under `[tool.heki]`: move `ecosystem` into `[tool.heki]` (or its table, `[tool.heki.ecosystem]`)",
+                "  = help: a `pyproject.toml` holds heki's settings under `[tool.heki]`: move `ecosystem` into `[tool.heki]`, as `[[tool.heki.ecosystem]]`",
+                &docs("configuration/#which-tables-hold-the-settings"),
+            ],
+        ),
+        (
+            "[[lambda-parameters]]\npassed-to = \"m.register\"\nparameter = \"cb\"\nclasses = [\"m.State\"]\n",
+            &[
+                "error: pyproject.toml:4:3: `lambda-parameters` at the top level of a `pyproject.toml`",
+                "  = help: a `pyproject.toml` holds heki's settings under `[tool.heki]`: move `lambda-parameters` into `[tool.heki]`, as `[[tool.heki.lambda-parameters]]`",
+                &docs("configuration/#which-tables-hold-the-settings"),
+            ],
+        ),
+        (
+            "[lint]\nselect = [\"EFF\"]\n",
+            &[
+                "error: pyproject.toml:4:2: `lint` at the top level of a `pyproject.toml`",
+                "  = help: a `pyproject.toml` holds heki's settings under `[tool.heki]`: move `lint` into `[tool.heki]`, as `[tool.heki.lint]`",
+                &docs("configuration/#which-tables-hold-the-settings"),
+            ],
+        ),
+        (
+            "src = [\"src\"]\n",
+            &[
+                "error: pyproject.toml:4:1: `src` at the top level of a `pyproject.toml`",
+                "  = help: a `pyproject.toml` holds heki's settings under `[tool.heki]`: move `src` into `[tool.heki]`",
                 &docs("configuration/#which-tables-hold-the-settings"),
             ],
         ),
