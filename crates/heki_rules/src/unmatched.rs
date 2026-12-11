@@ -2528,9 +2528,13 @@ pub fn old_forms(config: &HekiConfig) -> Vec<OldForm> {
                 None if matches!(key.shape, Shape::ModulePair) => entry
                     .split_once("->")
                     .and_then(|sides| pair_form(sides, false)),
-                None => {
-                    dotted_form(entry, code).filter(|_| !names_in_module || !entry.contains(':'))
-                }
+                // `module:[!<]*` is written as a function table, which only some keys take.
+                None => dotted_form(entry, code)
+                    .filter(|_| !names_in_module || !entry.contains(':'))
+                    .filter(|(form, _)| {
+                        *form != OldFormKind::AllButBody
+                            || heki_env::takes_function_tables(kind, name)
+                    }),
             };
             let Some(form) = form else {
                 continue;
@@ -2548,7 +2552,8 @@ pub fn old_forms(config: &HekiConfig) -> Vec<OldForm> {
         .flat_map(|t| &t.allow)
         .flat_map(|a| a.scopes.iter().flatten())
     {
-        if let Some((kind, instead)) = dotted_form(scope, true) {
+        let form = dotted_form(scope, true).filter(|(form, _)| *form != OldFormKind::AllButBody);
+        if let Some((kind, instead)) = form {
             let entry = RemovedEntry {
                 key: INLINE_SCOPES.to_owned(),
                 entry: scope.clone(),
@@ -2681,10 +2686,15 @@ fn dotted_name(entry: &str, code: bool) -> Option<(OldFormKind, Vec<String>)> {
         AllButBody, BelowPackages, ModuleCode, ModuleDefinitions, ModulePart, NestedAlternative,
     };
     // Every function of a module but its body: the module's code, its body left out.
+    // A glob module part names several modules: `<module>` names the body of each.
     if let Some(module) =
         (entry.strip_suffix(":[!<]*")).filter(|m| !m.is_empty() && !m.contains(':'))
     {
-        let table = format!("{{ modules = [\"{module}\"], exclude = [\"{module}.<module>\"] }}");
+        let body = match has_glob_syntax(module) {
+            true => "<module>".to_owned(),
+            false => format!("{module}.<module>"),
+        };
+        let table = format!("{{ modules = [\"{module}\"], exclude = [\"{body}\"] }}");
         return Some((AllButBody, vec![table]));
     }
     if entry.contains(['(', '<']) && !entry.contains("<module>") {

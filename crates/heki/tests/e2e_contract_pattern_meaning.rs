@@ -439,23 +439,46 @@ fn the_forms_dotted_resolution_makes_writable_are_removed() {
 #[test]
 fn every_function_but_the_module_body_is_a_scope_table() {
     let p = shop("pattern_meaning_all_but_body");
-    let (code, stderr, _) = check_config(&p, &boundary("\"shop.core:[!<]*\""), "concise");
-    assert_eq!(code, 2, "{stderr}");
-    assert!(
-        stderr.starts_with(
-            "error: heki.toml:6:1: 1 configuration entry is written in a form heki no longer reads\n  \
-             = help: `module:[!<]*` is written `{ modules = [\"module\"], exclude = [\"module.<module>\"] }` (1): \
-             heki.toml:6 `shop.core:[!<]*` -> `{ modules = [\"shop.core\"], exclude = [\"shop.core.<module>\"] }`\n"
+    // A glob module part names several modules: `<module>` leaves out the body of each.
+    for (old, table, expected) in [
+        (
+            "shop.core:[!<]*",
+            "{ modules = [\"shop.core\"], exclude = [\"shop.core.<module>\"] }",
+            vec![env("shop/core/__init__.py", 7, "sub.<locals>.inner")],
         ),
-        "{stderr}"
+        (
+            "shop.*:[!<]*",
+            "{ modules = [\"shop.*\"], exclude = [\"<module>\"] }",
+            vec![
+                env("shop/__init__.py", 6, "top"),
+                env("shop/core/__init__.py", 7, "sub.<locals>.inner"),
+            ],
+        ),
+    ] {
+        let (code, stderr, _) = check_config(&p, &boundary(&format!("\"{old}\"")), "concise");
+        assert_eq!(code, 2, "{stderr}");
+        let lines: Vec<&str> = stderr.lines().collect();
+        assert_eq!(
+            lines[0],
+            "error: heki.toml:6:1: 1 configuration entry is written in a form heki no longer reads"
+        );
+        assert!(
+            lines.contains(&format!(
+                "  = help: `module:[!<]*` is written `{{ modules = [\"module\"], exclude = [\"module.<module>\"] }}` (1): heki.toml:6 `{old}` -> `{table}`"
+            ).as_str()),
+            "{stderr}"
+        );
+        // The table selects the functions of the modules, not their bodies.
+        assert_eq!(run(&p, &boundary(table)).1, expected, "{table}");
+    }
+    // Where no function table is taken (`allowed-callees`, the scopes of an inline-suppression
+    // allow table), the form stays as written.
+    let kept = format!(
+        "{}allowed-callees = [\"shop.core:[!<]*\"]\n\n[[lint.inline-suppressions.allow]]\nscopes = [\"shop.core:[!<]*\"]\ntools = [\"ruff\"]\n",
+        boundary("\"shop.*\"")
     );
-    // The table reports what the old form did (0.28.0 with `shop.core:[!<]*`): the functions of
-    // `shop.core` are in the boundary, its body is not.
-    let table = "{ modules = [\"shop.core\"], exclude = [\"shop.core.<module>\"] }";
-    assert_eq!(
-        run(&p, &boundary(table)).1,
-        [env("shop/core/__init__.py", 7, "sub.<locals>.inner")]
-    );
+    let (code, stderr, _) = check_config(&p, &kept, "concise");
+    assert_eq!(code, 1, "{stderr}");
 }
 
 /// An EFF201 report of a read of the environment at `path:line` in `qualname`.
@@ -583,10 +606,13 @@ fn scope_tables_select_by_every_key_of_a_function_table() {
 }
 
 /// A scope table that selects nothing, or whose `exclude` entry names nothing it selects, is
-/// named by `unmatched-contract-entries`.
+/// named by `unmatched-contract-entries`. A table naming a class selects the methods in it.
 #[test]
 fn a_scope_table_naming_nothing_is_warned() {
     let p = settings_shop("pattern_meaning_scope_unmatched");
+    let (code, stderr, _) = check_config(&p, &boundary("{ names = [\"Store\"] }"), "concise");
+    assert_eq!(code, 1);
+    assert!(!stderr.contains("warning"), "{stderr}");
     for (table, why) in [
         (
             "{ modules = [\"shop.*\"], exclude = [\"shop.nothing\"] }",

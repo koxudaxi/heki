@@ -36,7 +36,7 @@ pub use published::{SCHEMA_SITE, published_schema};
 pub use pytest_settings::{PYTEST_SETTINGS_FILES, TestFiles, pytest_discovery_open};
 pub use selector::{
     AttributeEntry, AttributeTable, ClassEntry, ClassTable, FunctionEntry, FunctionTable,
-    GroupEntry, IgnoredImport, PairTable, SourceTable,
+    GroupEntry, IgnoredImport, PairTable, SourceTable, takes_function_tables,
 };
 pub use stdlib::is_stdlib_module;
 

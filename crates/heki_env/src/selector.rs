@@ -114,6 +114,11 @@ pub(crate) fn takes_tables_in(contract: &str, key: &str) -> bool {
     kind_of(contract, key).is_some() || PAIR_LISTS.contains(&(contract, key))
 }
 
+/// Whether the key `key` of a `contract` table takes function tables.
+pub fn takes_function_tables(contract: &str, key: &str) -> bool {
+    kind_of(contract, key) == Some(Kind::Function)
+}
+
 /// What the entries of the key `key` of a `contract` table (or its defaults table) select,
 /// when it takes selector tables.
 pub(crate) fn kind_of(contract: &str, key: &str) -> Option<Kind> {

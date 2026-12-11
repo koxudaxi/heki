@@ -1197,15 +1197,21 @@ impl FunctionSelector {
     /// Whether `keys` hold for the project function `key` or, covering nested scopes, for one
     /// holding it.
     fn keys_hold_within(&self, keys: &FunctionKeys, project: &ProjectDecls, key: &FuncKey) -> bool {
+        self.within(key, |k| keys.hold(project, k))
+    }
+
+    /// Whether `test` holds for the project function `key` or, covering nested scopes, for a
+    /// module, class, or function holding it.
+    fn within(&self, key: &FuncKey, test: impl Fn(&FuncKey) -> bool) -> bool {
         if !self.nested {
-            return keys.hold(project, key);
+            return test(key);
         }
         crate::with_prefixes(&key.qualname).any(|qualname| {
             let holder = FuncKey {
                 module: key.module.clone(),
                 qualname: qualname.to_owned(),
             };
-            keys.hold(project, &holder)
+            test(&holder)
         })
     }
 
@@ -1227,7 +1233,8 @@ impl FunctionSelector {
 
     /// Whether the table selects the project function `key`.
     pub(crate) fn selects(&self, project: &ProjectDecls, key: &FuncKey) -> bool {
-        self.keys_hold_within(&self.keys, project, key) && !self.excluded(&self.judged(project, key))
+        self.keys_hold_within(&self.keys, project, key)
+            && !self.excluded(&self.judged(project, key))
     }
 
     /// Whether an `exclude` entry of the table selects the function `judged` is of.
@@ -1256,8 +1263,9 @@ impl FunctionSelector {
         let mut kept: Vec<&FuncKey> = all.to_vec();
         let mut said: Vec<String> = Vec::new();
         for (key, values, test) in self.keys.conditions() {
-            let narrowed: Vec<&FuncKey> =
-                kept.iter().copied().filter(|k| test(project, k)).collect();
+            let narrowed: Vec<&FuncKey> = (kept.iter().copied())
+                .filter(|k| self.within(k, |k| test(project, k)))
+                .collect();
             let count = narrowed.len();
             let named = if values.is_empty() {
                 format!("`{key}`")

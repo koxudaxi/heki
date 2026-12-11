@@ -5894,8 +5894,8 @@ the call as well, add `allowed-callees = ["shop.settings.load_rate"]`.
 
 `exclude = ["shop.settings.<module>"]` takes out only the module body of `shop.settings`
 (`<module>` is the name heki gives a module's body, as `heki inspect` prints it), so `load_rate`
-stays in the scope and its read is reported, as a read in the scope; the call in `tax` is then a
-call of another function of the scope and is not reported again. The old `"shop.settings:[!<]*"`
+stays in the scope and its read is reported. The call in `tax` is then a call of another
+function of the scope, which reports its own read, so it is not reported again. The old `"shop.settings:[!<]*"`
 (every function of the module but its body) is a configuration error whose help shows
 `{ modules = ["shop.settings"], exclude = ["shop.settings.<module>"] }`. `exclude` is a key of a
 table of `scopes`, not of the boundary: `exclude = [...]` beside `scopes` is an unknown key whose

@@ -1307,7 +1307,7 @@ fn a_package_holding_a_test_module_names_its_other_modules_one_by_one() {
 }
 
 /// A module whose body blocks as it is imported keeps its functions inside a wall against
-/// blocking calls: the wall names them, and leaves the body out.
+/// blocking calls: the wall is the package, and its `exclude` leaves that body out.
 #[test]
 fn a_module_body_that_blocks_leaves_the_wall_by_its_functions() {
     let p = layers("recommend_contract_boundary_blocking_body");
@@ -1318,8 +1318,9 @@ fn a_module_body_that_blocks_leaves_the_wall_by_its_functions() {
     );
     let report = recommend_json(&p, &[]);
     assert_eq!(
-        scopes_of(&report, "lib"),
-        ["lib", "lib.a.one", "lib.a.two", "lib.b"]
+        candidate(&report, "effect-boundaries", "lib")["entry"]["scopes"],
+        json!(["app.domain.*", "app.payments", "app.pricing",
+               {"modules": ["lib.*"], "exclude": ["lib.a.<module>"]}])
     );
     assert_eq!(report["rejected_contracts"], json!([]), "{report:#}");
 }
@@ -2713,7 +2714,12 @@ fn a_wall_against_environment_reads_surrounds_the_modules_reaching_none() {
     );
     let reported: Vec<(String, u64)> = (checked(&p, &[]).into_iter())
         .filter(|d| d["rule_code"] == "EFF201")
-        .map(|d| (d["path"].as_str().unwrap().to_owned(), d["line"].as_u64().unwrap()))
+        .map(|d| {
+            (
+                d["path"].as_str().unwrap().to_owned(),
+                d["line"].as_u64().unwrap(),
+            )
+        })
         .collect();
     assert_eq!(reported, [(s("app/core/rules.py"), 12)]);
 }

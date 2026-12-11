@@ -87,13 +87,54 @@ pub struct ContractTable {
 /// The lines of the keys of `entry` whose values differ from the type's default, those a user
 /// writes, in the order of the type's fields.
 fn set_lines<T: Serialize + Default>(entry: &T) -> String {
-    let lines = |value: &T| toml::to_string(value).expect("a configuration entry is a table");
+    let lines = |value: &T| {
+        inline_arrays_of_tables(&toml::to_string(value).expect("a configuration entry is a table"))
+    };
     let default = lines(&T::default());
     lines(entry)
         .lines()
         .filter(|line| !default.lines().any(|d| d == *line))
         .map(|line| format!("{line}\n"))
         .collect()
+}
+
+/// `text`, a table as `toml` writes it, with each array of tables written inline after the other
+/// keys (`scopes = [{ modules = ["pkg.*"], exclude = ["pkg.settings.<module>"] }]`), before the
+/// tables: as `[[scopes]]` sections, its tables would leave the contract's table. The tables of
+/// an array hold keys only, each on one line.
+fn inline_arrays_of_tables(text: &str) -> String {
+    let (mut keys, mut tables) = (String::new(), String::new());
+    let mut arrays: Vec<(&str, Vec<Vec<&str>>)> = Vec::new();
+    let mut in_array = false;
+    for line in text.lines().filter(|line| !line.is_empty()) {
+        if let Some(key) = line.strip_prefix("[[").and_then(|l| l.strip_suffix("]]")) {
+            // The tables of one array are written one after the other.
+            if arrays.last().is_none_or(|(k, _)| *k != key) {
+                arrays.push((key, Vec::new()));
+            }
+            (arrays.last_mut())
+                .expect("the array just named")
+                .1
+                .push(Vec::new());
+            in_array = true;
+            continue;
+        }
+        in_array &= !line.starts_with('[');
+        match arrays.last_mut().filter(|_| in_array) {
+            Some((_, held)) => held.last_mut().expect("a table of the array").push(line),
+            None if line.starts_with('[') || !tables.is_empty() => {
+                tables.push_str(&format!("{line}\n"))
+            }
+            None => keys.push_str(&format!("{line}\n")),
+        }
+    }
+    for (key, held) in arrays {
+        let inline: Vec<String> = (held.iter())
+            .map(|lines| format!("{{ {} }}", lines.join(", ")))
+            .collect();
+        keys.push_str(&format!("{key} = [{}]\n", inline.join(", ")));
+    }
+    keys + &tables
 }
 
 /// The keys of `entry` whose values differ from the type's default, as JSON.
