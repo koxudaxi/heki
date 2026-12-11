@@ -1148,7 +1148,7 @@ fn a_class_attribute_earlier_in_the_mro_replaces_a_cached_property() {
 }
 
 /// A mixin's reader of a cached property whose getter reaches `self.kwargs` only through the
-/// `model` cached property of one subclass of the view (`EditTask`); the view names
+/// `model` cached property of one subclass of the view (`EditTask`). The view names
 /// `model = None`.
 const FAMILY_VIEWS: &str = r#"from functools import cached_property
 
