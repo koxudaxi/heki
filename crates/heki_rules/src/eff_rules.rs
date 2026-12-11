@@ -1667,15 +1667,15 @@ impl Boundary {
     }
 
     /// A Layer 2 symbol (or one of its modules / classes) that `allow-calls` names.
-    fn allows_symbol(&self, symbol: &str) -> bool {
-        self.allows_named(symbol, symbol)
+    fn allows_symbol(&self, cx: &CheckContext<'_>, symbol: &str) -> bool {
+        self.allows_named(cx, symbol, symbol)
     }
 
-    /// Whether an `allow-calls` entry names the definition `name` (`qualname` in its module),
-    /// a Layer 2 symbol or a constructed class, or what holds it: a string naming it, or a
-    /// function table selecting the class ([`FunctionMatcher::names_within`]).
-    fn allows_named(&self, name: &str, qualname: &str) -> bool {
-        (self.allowances.allow_calls.iter()).any(|p| p.names_within(name, qualname))
+    /// Whether an `allow-calls` entry names `name`, read as `qualname` (a Layer 2 symbol, or a
+    /// constructed class), or what holds it: a string naming it, or a function table selecting
+    /// the project class `name` is ([`FunctionMatcher::names_within`]).
+    fn allows_named(&self, cx: &CheckContext<'_>, name: &str, qualname: &str) -> bool {
+        (self.allowances.allow_calls.iter()).any(|p| p.names_within(cx.decls, name, qualname))
     }
 
     /// Whether `allow-calls` names everything `site` calls: the class it constructs (or one
@@ -1691,7 +1691,7 @@ impl Boundary {
         }
         match &site.constructs {
             Some(class) => {
-                self.allows_named(class, cx.decls.class_qualname(class).unwrap_or(class))
+                self.allows_named(cx, class, cx.decls.class_qualname(class).unwrap_or(class))
             }
             None => every_callee(),
         }
@@ -1728,9 +1728,9 @@ impl Boundary {
 
     /// Mark the `allow-calls` entries naming `name` within `qualname` ([`Self::allows_named`]): a
     /// Layer 2 symbol ([`Self::allows_symbol`]), or a constructed class ([`Self::allows_call`]).
-    fn mark_named(&self, name: &str, qualname: &str) {
+    fn mark_named(&self, cx: &CheckContext<'_>, name: &str, qualname: &str) {
         let named = (self.allowances.allow_calls.iter().enumerate())
-            .filter(|(_, p)| p.names_within(name, qualname));
+            .filter(|(_, p)| p.names_within(cx.decls, name, qualname));
         named.for_each(|(position, _)| self.marks.callees.set(position));
     }
 
@@ -1748,7 +1748,7 @@ impl Boundary {
                 .chain(callees)
                 .for_each(|k| self.mark_callee(k));
             if let Some(class) = &site.constructs {
-                self.mark_named(class, cx.decls.class_qualname(class).unwrap_or(class));
+                self.mark_named(cx, class, cx.decls.class_qualname(class).unwrap_or(class));
             }
         }
         true
@@ -3429,9 +3429,9 @@ impl<'a> Reach<'a> {
                         let on_full = cx.index.while_full_effects(site).into_iter().flatten();
                         let mut forbidden = (effects.iter().chain(on_full))
                             .filter(|e| b.effects.contains_key(*e) && !reach.place[i].hides(**e));
-                        if !runs_body || b.allows_symbol(symbol) {
+                        if !runs_body || b.allows_symbol(cx, symbol) {
                             if runs_body && forbidden.next().is_some() {
-                                b.mark_named(symbol, symbol);
+                                b.mark_named(cx, symbol, symbol);
                             }
                             continue;
                         }
@@ -4695,13 +4695,13 @@ impl<'a> Reach<'a> {
         let all = cx.external_accesses(func);
         for (path, a) in self.facts(i, |m| &m.external, all, |(_, a)| a.span) {
             let call = a.kind == AccessKind::Call;
-            if call && b.allows_symbol(&a.name) {
+            if call && b.allows_symbol(cx, &a.name) {
                 let noted = b.calls && !b.forbid_calls.calling_external(a).is_empty()
                     || b.forbids_environment(cx, a).is_some()
                     || b.forbids_environment_write(cx, a).is_some()
                     || b.forbids_nondeterminism(cx, a).is_some();
                 if b.marks.callees.is_on() && noted {
-                    b.mark_named(&a.name, &a.name);
+                    b.mark_named(cx, &a.name, &a.name);
                 }
                 continue;
             }
