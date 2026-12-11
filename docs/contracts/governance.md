@@ -84,8 +84,7 @@ allowed-writers = ["@legacy-writers", "pkg.store.*"]   # an error: `pkg.store.*`
 - `allowance-reasons = "required"` on a contract, or in its
   [defaults table](advanced.md#defaults-for-the-tables-of-a-kind), makes every entry of its allowing keys
   come from a group with a reason: `allowed-writers`, `allowed-readers`, `allowed-callers`,
-  `allowed-imports`, `allowed-protocols`, `allowed-callees`, `exempt-methods`,
-  `exempt-importers`, `ignored-imports`, `allow-writes`, `allow-reads`, and `exempt-writers`.
+  `allowed-imports`, `allowed-protocols`, `allowed-callees`, `exempt-importers`, `ignored-imports`, `allow-writes`, `allow-reads`, and `exempt-writers`.
   The other keys (`targets`, `forbidden-*`, `scopes`, ...) allow nothing and are written as
   before. The
   default, `"optional"`, asks for no reason. A table `heki recommend` suggests lists its
@@ -104,8 +103,7 @@ writes the target keeps its place in `allowed-writers`, and a later write there 
 unseen. `unused-allowances` on a `write-owners`, `read-owners`, `call-owners`,
 `import-boundaries`, `invalidation`, or `effect-boundaries` contract, or in its
 [defaults table](advanced.md#defaults-for-the-tables-of-a-kind), reports each entry of its allowing keys
-(`allowed-writers`, `allowed-readers`, `allowed-callers`, `exempt-methods`, `allowed-protocols`,
-`exempt-decorators`, `allowed-imports`, `exempt-importers`, `ignored-imports`, `exempt-writers`,
+(`allowed-writers`, `allowed-readers`, `allowed-callers`, `allowed-protocols`, `exempt-decorators`, `allowed-imports`, `exempt-importers`, `ignored-imports`, `exempt-writers`,
 `allowed-callees`, `allow-writes`, `allow-reads`) that allowed no access the contract would
 report without them, and for an `ignored-imports` pair that also stopped no step of a `reach`
 walk:
@@ -127,7 +125,7 @@ error: `allowed-writers` entry `app.old.migrate` of write-owners `config-writes`
 - An entry allowed an access when the contract stopped at it for an access of a target: the
   entry names the function the access is judged in, a helper the access is handed through,
   or an allowed caller of a function that only runs inside allowed functions. An
-  `exempt-methods` entry, the method. An `allowed-protocols` entry, the protocol the access
+  `allowed-protocols` entry, the protocol the access
   goes through. An `exempt-decorators` entry, a function it exempts, as an `allowed-*` entry
   would. A caller of a function that is reported anyway allowed nothing.
 - An `import-boundaries` entry allowed an import the contract would report with its allowing
@@ -347,9 +345,8 @@ $ heki check
 warning: `targets` entry `pkg.model.Field._gone_cache` of write-owners `field-caches` (from pyproject.toml:9; contract at pyproject.toml:7) names no attribute, method, or `__dict__` key of `pkg.model.Field` in the analyzed files; `pkg.model.Field._type_cache` exists
 ```
 
-- Judged, in the contracts whose rules run: the targets, `allowed-*`, `forbidden-*`,
-  `exempt-methods`, `allowed-protocols`, and `forbid-cached-property-on` of `write-owners`,
-  `read-owners`, and `call-owners`. The `scopes`, `forbid-writes`, and `allow-writes` of
+- Judged, in the contracts whose rules run: the targets, `allowed-*`, `forbidden-*`, and
+  `allowed-protocols` of `write-owners`, `read-owners`, and `call-owners`. The `scopes`, `forbid-writes`, and `allow-writes` of
   `effect-boundaries`. The `targets`, `invalidators`, and
   `exempt-writers` of `invalidation`.
 - A [selector table](advanced.md#selector-tables) is judged as a whole. It warns when the table
@@ -417,9 +414,7 @@ warning: `targets` entry `pkg.model.Field._gone_cache` of write-owners `field-ca
   one of them does: `pkg.run.outer{,_v2}` when `outer` or `outer_v2` does.
 - Each entry is matched as its rule matches it, against the definitions of the analyzed files:
   a function pattern names a function, method, class, or module body. A call target names a function,
-  method, or class (or, with a module part, a name the module imports), and one with an
-  argument list one that takes each parameter the list names. An exempt method is a method's
-  name. A scope is a module, class, or function. A class pattern is a class.
+  method, or class (or, with a module part, a name the module imports). A scope is a module, class, or function. A class pattern is a class.
 - A `Class.attr` entry needs a project class, and an attribute the class family has: a name its
   class body binds (a method, an annotation, an assignment), one its methods or its module set
   on its instances, one of a project base, an attribute or a constant `__dict__` key the code
@@ -455,9 +450,8 @@ warning: `targets` entry `pkg.model.Field._gone_cache` of write-owners `field-ca
   `Field._*`, the function of `run.*`). A holder that is a glob itself is judged by the parts
   written out before it: `pkg.zz.*` needs a module `pkg.zz` or one below it, and
   `pkg.*.run_*` needs `pkg`. A glob with no part written out before it (`*_helper`, `__*__`,
-  `*.run_*`) is not judged. The entries of the keys that name classes (`universe`,
-  `forbid-cached-property-on`, `allowed-protocols`) are judged by the classes they match, a glob
-  one too: `pkg.model.Missing*` names no class when no class of `pkg.model` matches it, whatever
+  `*.run_*`) is not judged. The entries of `allowed-protocols`, which name classes, are judged by
+  the classes they match, a glob one too: `pkg.model.Missing*` names no class when no class of `pkg.model` matches it, whatever
   else the module holds, and `*Host` names no class when no project class matches it.
 - The names offered are found by comparing an entry with the names that share its holder or its
   last part. A run makes at most 64 such comparisons per function and class of the project (at

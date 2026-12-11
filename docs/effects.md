@@ -1,6 +1,6 @@
 # Async and Execution Effects
 
-heki finds blocking calls in async code, database queries and clients in loops, and lock and task hazards, keeps scopes free of an effect with `effect-boundaries` and away from the files below a directory with `path-boundaries` (experimental), and reports functions that gained an effect with `heki snapshot`.
+heki finds blocking calls in async code, database queries and clients in loops, and lock and task hazards, keeps scopes free of an effect with `effect-boundaries`, and reports functions that gained an effect with `heki snapshot`.
 
 An effect is what a call does besides returning a value: it waits on the network, sends a query, takes a lock, writes a field. heki follows effects through helper calls and across files, so a report names the function that does the work and the chain of calls that leads to it. [Rules](rules/index.md) has one page per rule, and [Contracts](contracts/index.md) has every contract key.
 
@@ -356,7 +356,7 @@ The run exits with code 1. `forbid` takes tokens such as `blocking`, `blocking-n
 
 `forbid-writes` and `allow-writes` take the targets `write-owners` takes, also the items of a project class that derives from a builtin `dict`, `list`, or `set` (`Imports[*]`, `Imports["typing"]`). An entry naming a name of a project module (`pkg.api.HANDLERS`) judges its stores and its changes in place (`api.HANDLERS.append(f)`, `HANDLERS[k] = v` through an import) as `MUT201` does. An attribute pattern such as `Model.*` never names the items, so a boundary that guards them lists them on their own.
 
-`forbid-calls` entries name callees, also functions outside the project (`os.getenv`), and `allowed-callees` lists the callees the boundary allows. An entry with an argument list (`'os.getenv("HOME")'`) is a configuration error: an entry names a callee, and heki matches no argument values. A test that reads the calls with Python's `ast` checks the values instead, and [`heki inspect`](coding-agents.md#what-a-function-does-heki-inspect-experimental) tells which project function a call runs (`EFF201`, heuristic, contract).
+`forbid-calls` entries name callees, also functions outside the project (`os.getenv`), and `allowed-callees` lists the callees the boundary allows. An entry with an argument list (`'os.getenv("HOME")'`) is a configuration error: an entry names a callee, and heki matches no argument values. A [project test](contracts/project-checks.md) that reads the calls with Python's `ast` checks the values instead, and [`heki inspect`](coding-agents.md#what-a-function-does-heki-inspect-experimental) tells which project function a call runs (`EFF201`, heuristic, contract).
 
 A value that an annotation declares as a union of up to eight classes is each of them, so a call on it reaches the method of each class; a union that different assignments join keeps three. A loop over a `TypedDict`'s keys or items that calls `setattr(obj, name, value)` writes the keys the class declares only for a closed `TypedDict` (`closed=True` or `extra_items=Never`, or a base that is closed). For an open one the write stays an attribute named at run time (`unresolved-writes`), because a subclass value may carry more keys.
 
@@ -377,19 +377,6 @@ The boundary follows a function a worker runs like a call of it, since what the 
 A call that heki resolves to many functions, such as one through a table of more than eight entries, is judged by `allowed-callees` when the list names every function it may reach. The call no longer stays unresolved past the candidate limit.
 
 An `allowed-callees`, `allow-writes`, or `allow-reads` entry can say why it is allowed: list it in a [group with a `reason`](contracts/governance.md#reasons-for-allowances), and set `allowance-reasons = "required"` on the boundary or its defaults table so that an entry without one is a configuration error. With [`unused-allowances`](contracts/governance.md#unused-allowances) on the boundary, `heki check` over the whole project reports each of these entries, and each `exempt-decorators` entry, that allowed no effect the boundary would report without them.
-
-`path-boundaries` (experimental) keeps scopes from reading, copying, or listing the files below a directory: tests that must not read the expected outputs they are compared with, except through the helper that stores them. A call that reads, copies, or lists a path heki builds from a constant path at or below a root (`__file__`, module constants, also imported ones, locals, `/`, `joinpath`, `os.path.join`, `.parent`) is reported as [`EFF202`](rules/path-boundary-violation.md) (heuristic, contract, experimental). The result of a `sanitizers` function may be read or copied, not listed, and a path heki cannot place (a parameter, another call's result) is reported only with `unresolved = "report"`.
-
-```toml
-# heki.toml
-[[path-boundaries]]
-name = "expected-outputs"
-roots = ["tests/data/expected"]
-scopes = ["tests.*"]
-exempt-scopes = ["tests.conftest.*"]
-forbid = ["read", "copy", "list"]
-sanitizers = ["tests.conftest.stored_expected"]
-```
 
 ## 📸 Public API effect changes across pull requests
 
@@ -437,7 +424,7 @@ effects
 
 ## 👉 Next steps
 
-- [Configuration: effect-boundaries](contracts/effects.md#effect-boundaries) lists every key and `forbid` token, and [path-boundaries](contracts/effects.md#path-boundaries) the keys of a path boundary.
+- [Configuration: effect-boundaries](contracts/effects.md#effect-boundaries) lists every key and `forbid` token.
 - [Adopting heki in a code base](adoption.md) shows how to start with a baseline, and has the [blocking and database-write contracts of a web service](adoption.md#an-async-web-or-database-service) to copy.
 - `heki inspect app.render.render_page` (experimental) shows what one function reaches, with the call chains. See [Coding agents](coding-agents.md#what-a-function-does-heki-inspect-experimental).
 - [State Ownership and Mutation](ownership.md) covers the contracts about who may change, read, or call a thing, and the rules for borrowed, shared, and single-use values.
