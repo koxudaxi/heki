@@ -18876,9 +18876,9 @@ impl<'a> TypeCtx<'a> {
         {
             return None;
         }
-        let Ty::Inst(obj) = self
+        let Some(Ty::Inst(obj)) = self
             .project
-            .global_type(self.module, object, Asker::Production)?
+            .global_type(self.module, object, Asker::Production)
         else {
             return None;
         };
