@@ -1208,14 +1208,29 @@ fn dotted_parts(path: Cow<'_, str>) -> Vec<Cow<'_, str>> {
 }
 
 /// The first entry of the contracts, of the kinds whose rules run, that the project reads two
-/// ways ([`two_readings`]): a configuration error naming both readings.
+/// ways ([`two_readings`]): a configuration error naming both readings. A list naming modules
+/// only (importers, packages) reads one way, and an `ignored-imports` pair is read by its
+/// imported side (the error names an arrow as written, and the `imported` value of a table).
 pub(crate) fn ambiguous_entry(cx: &CheckContext<'_>) -> Result<(), RuleConfigError> {
     for key in judged_keys(cx.config, Some(cx.selection)) {
-        let entries = key.entries.iter().into_iter();
-        for entry in entries.filter(|(_, table)| table.is_none()).map(|(e, _)| e) {
+        if matches!(key.shape, Shape::Module | Shape::Package) {
+            continue;
+        }
+        for (mut written, table) in key.entries.iter() {
+            let entry = match table {
+                Some(TableOf::Pair(pair)) => {
+                    written = pair.imported.trim();
+                    written
+                }
+                Some(_) => continue,
+                None if matches!(key.shape, Shape::ModulePair) => written
+                    .split_once("->")
+                    .map_or(written, |(_, imported)| imported.trim()),
+                None => written,
+            };
             if let Some((package, name)) = two_readings(cx.decls, entry) {
                 return Err(RuleConfigError::AmbiguousName {
-                    entry: entry.to_owned(),
+                    entry: written.to_owned(),
                     context: key.context,
                     package: package.to_owned(),
                     name: name.to_owned(),
@@ -1916,7 +1931,7 @@ fn judge_module(
 ) -> Result<Option<Missing>, RuleConfigError> {
     let part = NamePart::new(entry, entry, context)?;
     let binds = |module: &str, name: &str| {
-        has_glob_syntax(name) || cx.decls.module(module).is_some_and(|m| m.binds(name))
+        has_glob_syntax(name) || cx.decls.module(module).is_some_and(|m| m.may_bind(name))
     };
     let named = names.modules.iter().any(|m| part.is_match(m))
         || takes_names
@@ -2508,11 +2523,17 @@ pub fn old_forms(config: &HekiConfig) -> Vec<OldForm> {
                         | Definition::Marked(_)
                 )
             ) && lists_code(key.context);
-            let dotted = |e: &str| match key.shape {
-                Shape::ModulePair => pair_form(e),
-                _ => dotted_form(e, code).filter(|_| !names_in_module || !e.contains(':')),
+            let form = match table {
+                Some(TableOf::Pair(pair)) => pair_form((&pair.importer, &pair.imported), true),
+                Some(_) => None,
+                None if matches!(key.shape, Shape::ModulePair) => entry
+                    .split_once("->")
+                    .and_then(|sides| pair_form(sides, false)),
+                None => {
+                    dotted_form(entry, code).filter(|_| !names_in_module || !entry.contains(':'))
+                }
             };
-            let Some(form) = table.is_none().then(|| dotted(entry)).flatten() else {
+            let Some(form) = form else {
                 continue;
             };
             let sources = &config.sources;
@@ -2632,11 +2653,13 @@ fn dotted_form(entry: &str, code: bool) -> Option<(OldFormKind, Vec<String>)> {
     ))
 }
 
-/// [`dotted_form`] of an `ignored-imports` pair, side by side: a side without a removed form is
-/// kept as written, and a pair with no side in one (`pkg.a -> :B`, which names nothing) is left
-/// to its rule's error.
-fn pair_form(entry: &str) -> Option<(OldFormKind, Vec<String>)> {
-    let (importer, imported) = entry.split_once("->")?;
+/// [`dotted_form`] of an `ignored-imports` pair, side by side, as an arrow or (`table`) as a pair
+/// table: a side without a removed form is kept as written, and a pair with no side in one
+/// (`pkg.a -> :B`, which names nothing) is left to its rule's error.
+fn pair_form(
+    (importer, imported): (&str, &str),
+    table: bool,
+) -> Option<(OldFormKind, Vec<String>)> {
     let sides = [importer.trim(), imported.trim()].map(|side| (side, dotted_form(side, false)));
     let kind = sides.iter().find_map(|(_, form)| Some(form.as_ref()?.0))?;
     let [importers, imported] = sides.map(|(side, form)| match form {
@@ -2645,7 +2668,11 @@ fn pair_form(entry: &str) -> Option<(OldFormKind, Vec<String>)> {
     });
     let pairs = importers
         .iter()
-        .flat_map(|i| imported.iter().map(move |m| format!("{i} -> {m}")));
+        .flat_map(|i| imported.iter().map(move |m| (i, m)))
+        .map(|(i, m)| match table {
+            true => format!("{{ importer = \"{i}\", imported = \"{m}\" }}"),
+            false => format!("{i} -> {m}"),
+        });
     Some((kind, pairs.collect()))
 }
 

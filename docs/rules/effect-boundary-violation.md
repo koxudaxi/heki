@@ -109,11 +109,10 @@ count for a read.
   entry that no `allow-reads` entry names is reported, in every form `reads-targets` follows,
   and `allow-reads` also exempts reads from `read-targets`. A read of an object of another class
   is no read of the universe.
-- A read entry can also name a name of a project module (`pkg.tables:REGISTRY`, the dotted
-  `pkg.tables.REGISTRY` when `pkg.tables` is a project module binding it and no class, or
-  `pkg.tables:*`): its reads through the module object or an import, and its loads in a
+- A read entry can also name a name of a project module (`pkg.tables.REGISTRY` when
+  `pkg.tables` is a project module, or `pkg.tables.*`): its reads through the module object or an import, and its loads in a
   function or lambda of the module itself, are judged as attribute reads are. A write entry
-  naming one (`pkg.tables:REGISTRY`, `pkg.tables:*`) judges its writes in every form `MUT201`
+  naming one (`pkg.tables.REGISTRY`, `pkg.tables.*`) judges its writes in every form `MUT201`
   follows as attribute writes are judged: a store or deletion through the module object, one
   under `global` in a function of the module, and a change in place of the container the name
   holds, through the module object, an import of the name, or a function of the module
@@ -190,7 +189,7 @@ stub declares, and a write of an attribute `write-targets` or `write-universe` n
 unknown class or under a name computed at run time (`thing.required = True` of an unannotated
 `thing`, `setattr(thing, name, v)`. The report names the class when the object is an instance of
 a project class), a name computed at run time written in the namespace of a project module
-whose names they name (`vars(api).clear()`, `setattr(api, name, v)` for `pkg.api:LIMIT`), an item stored or deleted with the subscript syntax on an
+whose names they name (`vars(api).clear()`, `setattr(api, name, v)` for `pkg.api.LIMIT`), an item stored or deleted with the subscript syntax on an
 object of unknown class where they name the items of a class (`box["k"] = v` for `Imports[*]`,
 target `unresolved-writes:[*]`), and a read of an attribute `read-targets` (with
 `reads-targets`) or `read-universe` names on an object of unknown class (`other.debug` of an
@@ -206,7 +205,7 @@ an object of unknown class, and `allow-writes = ["Model.updated_at"]` does where
 entries name `updated_at` (`write-universe = ["Model.*"]`), not where `Other.*` does too. An
 attribute name computed at run time needs an allowance naming every attribute (`Model.*`), and
 a name computed at run time in a module's namespace one naming every name of that module
-(`pkg.api:*`). A call that may run more functions than heki follows
+(`pkg.api.*`). A call that may run more functions than heki follows
 (eight: the implementations of a method, the getters of a property, or the values of a table or
 a name, `for step in STEPS: step.run(state)` over a table of many steps) is judged when
 `allowed-callees` names every one of them, since the search would not enter them. One value
@@ -320,7 +319,7 @@ No automatic fix.
     `calls`, `reads-environment`, `writes-environment`.
   - `write-targets`: `Class.attr` entries for `writes-targets` (required with it).
   - `read-targets`: `Class.attr` entries for `reads-targets` (required with it), names of a
-    project module (`pkg.tables:REGISTRY`, `pkg.tables.REGISTRY`), or attributes of modules
+    project module (`pkg.tables.REGISTRY`), or attributes of modules
     outside the project by their full name.
   - `call-targets`: functions, methods, or classes for `calls` (required with it), as for the
     `targets` of `[[tool.heki.call-owners]]` (also with an argument list,
@@ -332,7 +331,7 @@ No automatic fix.
   - `read-universe`: `Class.attr` entries, or names of a project module, whose reached reads are
     reported unless `allow-reads` names them. The diagnostic target is the entry, with a glob
     attribute replaced by the read one (`pass:reads:Config.debug` for `Config.*`,
-    `pass:reads:pkg.tables.REGISTRY` for `pkg.tables:*`).
+    `pass:reads:pkg.tables.REGISTRY` for `pkg.tables.*`).
   - `allow-reads`: `Class.attr` reads, or names of a project module, the boundary allows (needs
     `read-universe`).
   - `fresh-objects`: `"allow"` (default) or `"report"`: whether writes that construct the object

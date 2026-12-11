@@ -416,6 +416,59 @@ forbidden-imports = ["pkg.parse", "pkg.lex"]
         stderr.starts_with("error: pyproject.toml:9:22: import-boundaries.forbidden-imports entry `pkg.parse` names both the module `pkg.parse` and the name `parse` the package `pkg` binds\n"),
         "{stderr}"
     );
+    // An importer names modules only, so it reads one way. A pair is read by its imported side,
+    // as an arrow and as a table: the error names the arrow, or the table's `imported`.
+    let pairs = [
+        (
+            "importers = [\"pkg.parse\"]\nforbidden-imports = [\"pkg.lex\"]",
+            None,
+        ),
+        (
+            "importers = [\"app\"]\nforbidden-imports = [\"pkg.lex\"]\nignored-imports = [\"app -> pkg.parse\"]",
+            Some("pyproject.toml:9:20: import-boundaries.ignored-imports entry `app -> pkg.parse`"),
+        ),
+        (
+            "importers = [\"app\"]\nforbidden-imports = [\"pkg.lex\"]\nignored-imports = [{ importer = \"app\", imported = \"pkg.parse\" }]",
+            Some("import-boundaries.ignored-imports entry `pkg.parse`"),
+        ),
+    ];
+    for (keys, error) in pairs {
+        let contract =
+            format!("[[tool.heki.import-boundaries]]\nname = \"no-parse-module\"\n{keys}\n");
+        p.write(
+            "pyproject.toml",
+            &format!("[project]\nname = \"t\"\nrequires-python = \">=3.11\"\n\n{contract}"),
+        );
+        let (code, _, stderr) = p.check(&[]);
+        let expected = error.map(|entry| format!("error: {entry} names both the module `pkg.parse` and the name `parse` the package `pkg` binds\n"));
+        match expected {
+            Some(expected) => assert!(
+                code == 2 && stderr.starts_with(&expected),
+                "{keys}: {stderr}"
+            ),
+            None => assert_ne!(code, 2, "{keys}: {stderr}"),
+        }
+    }
+}
+
+/// A dotted name of a module that a star import of it may bind (`from .impl import *`) is a
+/// name of the module, as `from pkg.api import run` takes it, and is no unmatched entry.
+#[test]
+fn a_dotted_name_a_star_import_may_bind_is_a_name_of_the_module() {
+    let contract = r#"
+[[tool.heki.import-boundaries]]
+name = "no-run"
+importers = ["app"]
+forbidden-imports = ["pkg.api.run"]
+"#;
+    let p = project("imp_star_name", contract);
+    p.write("pkg/__init__.py", "");
+    p.write("pkg/impl.py", "def run() -> None:\n    pass\n");
+    p.write("pkg/api.py", "from .impl import *\n");
+    p.write("app.py", "from pkg.api import run\n");
+    assert_eq!(reports(&p), ["app.py:1 IMP201 <module> pkg.api.run"]);
+    let (_, _, stderr) = p.check(&[]);
+    assert!(!stderr.contains("`pkg.api.run`"), "{stderr}");
 }
 
 const BY_NAME: &str = r#"import importlib

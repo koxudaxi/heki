@@ -6427,12 +6427,13 @@ fn steps_module_members() -> Vec<Step> {
 /// defining it, which the re-exports of another file lead to: the import reads
 /// `pkg.ns_api.LIMIT` while the module it imports from re-exports it, and stops when that
 /// module binds a global of its own instead. A function clearing the module's namespace may
-/// write any of its names while the module is one of the project's. A write through a value of
-/// `sys.modules` is one of any module's name, no class's, while no module stores `modules` by
-/// name through a module value. A change in place through an import of the name writes it while
-/// the module imported from re-exports it, for an effect boundary too. A change in place through
-/// a class imported from another module writes its class attribute while that module binds the
-/// name to a class.
+/// write any of its names while the module is one of the project's. A contract naming a module that
+/// its package binds to another object is refused while the package binds it. A write through a
+/// value of `sys.modules` is one of any module's name, no class's, while no module stores `modules`
+/// by name through a module value. A change in place through an import of the name writes it while
+/// the module imported from re-exports it, for an effect boundary too. A change in place through a
+/// class imported from another module writes its class attribute while that module binds the name
+/// to a class.
 fn steps_namespace_targets() -> Vec<Step> {
     let config = format!(
         "{CONFIG}\n[[tool.heki.read-owners]]\nname = \"limit\"\ntargets = [\"pkg.ns_api.LIMIT\"]\nforbidden-readers = [\"pkg.ns_use\"]\n"
@@ -6473,6 +6474,16 @@ fn steps_namespace_targets() -> Vec<Step> {
         Step::new(
             "it re-exports the name again",
             vec![save("pkg/ns_reexp.py", reexport)],
+        )
+        .present(&[("pkg/ns_use.py", "MUT203")]),
+        Step::new(
+            "the package binds the name of a module a contract names to another object",
+            vec![save("pkg/__init__.py", "ns_use = None\n")],
+        )
+        .fails("entry `pkg.ns_use` names both the module `pkg.ns_use` and the name `ns_use` the package `pkg` binds"),
+        Step::new(
+            "the package no longer binds it",
+            vec![save("pkg/__init__.py", "")],
         )
         .present(&[("pkg/ns_use.py", "MUT203")]),
         Step::new(
@@ -6633,14 +6644,14 @@ fn steps_class_statement_owners() -> Vec<Step> {
     ]
 }
 
-/// A patch call's dotted target names a project module only while that module exists
-/// (`patches::named`, by the project's modules): `mock.patch("pkg.patched_api.run")` writes the
-/// function `run` of `pkg.patched_api`, which the target `run` names, once `pkg/patched_api.py`
-/// is created, and stops when it is deleted, without an edit of the patching file. (A target
-/// written as the patched text, `pkg.patched_api.run`, names that dotted name in both states.)
+/// A patch call's dotted target is the dotted name it writes: `mock.patch("pkg.patched_api.run")`
+/// writes `pkg.patched_api.run`, a name of the module while `pkg/patched_api.py` exists
+/// (`patches::named`, by the project's modules) and the dotted name otherwise. A contract naming
+/// it dotted reports the write in both states, and the server reads the patch again when the
+/// module is created or deleted, without an edit of the patching file.
 fn steps_patch_targets() -> Vec<Step> {
     let config = format!(
-        "{CONFIG}\n[[tool.heki.write-owners]]\nname = \"no-patching\"\ntargets = [\"run\"]\nforbidden-writers = [\"pkg.patching.*\"]\n"
+        "{CONFIG}\n[[tool.heki.write-owners]]\nname = \"no-patching\"\ntargets = [\"pkg.patched_api.run\"]\nforbidden-writers = [\"pkg.patching.*\"]\n"
     );
     let patching = "from unittest import mock\n\n\ndef test_run():\n    with mock.patch(\"pkg.patched_api.run\"):\n        pass\n";
     vec![
@@ -6651,7 +6662,7 @@ fn steps_patch_targets() -> Vec<Step> {
                 Action::Create("pkg/patching.py", patching.to_owned()),
             ],
         )
-        .absent(&[("pkg/patching.py", "MUT201")]),
+        .reported("pkg/patching.py", &[(5, "MUT201")]),
         Step::new(
             "the module the name starts with is created",
             vec![Action::Create(
@@ -6664,7 +6675,7 @@ fn steps_patch_targets() -> Vec<Step> {
             "the module is deleted again",
             vec![Action::Delete("pkg/patched_api.py")],
         )
-        .absent(&[("pkg/patching.py", "MUT201")]),
+        .reported("pkg/patching.py", &[(5, "MUT201")]),
         Step::new(
             "the files and the contracts are restored",
             vec![

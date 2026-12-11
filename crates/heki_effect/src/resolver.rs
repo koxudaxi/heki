@@ -2862,6 +2862,12 @@ impl ModuleDecls {
             || (self.unknown_globals.contains(name) && !self.type_checking_only.contains(name))
     }
 
+    /// Whether the module may bind its global `name` at run time: a statement of its own binds
+    /// it ([`Self::binds`]), or one of its star imports may.
+    pub fn may_bind(&self, name: &str) -> bool {
+        self.binds(name) || self.star_imports.is_some()
+    }
+
     /// Whether the module's code reads its global `name` as the builtin of that name: no
     /// statement of the module binds the name at run time ([`Self::binds`]), and no star
     /// import may.

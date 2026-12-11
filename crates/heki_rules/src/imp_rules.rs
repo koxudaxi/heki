@@ -213,7 +213,7 @@ fn taken_name<'s>(site: &'s ImportSite, module: &str) -> Option<&'s str> {
 /// names the modules strictly below the packages it names imported from outside them. A dotted
 /// name is read as Python reads `from a.b import c`, which takes a name or a submodule: the
 /// name `Invoice` of the project module `app.billing` for `app.billing.Invoice`, when the module
-/// binds it and that is no module of the project. A glob, and a name of a module outside the project, whose names
+/// may bind it (a star import included) and that is no module of the project. A glob, and a name of a module outside the project, whose names
 /// heki does not know, are both: the module and the name a `from` import takes
 /// (`yaml.safe_load`, `pkg.*._[!_]*`).
 #[derive(Debug, Clone)]
@@ -243,7 +243,7 @@ impl ImportPattern {
             && names
             && !has_glob_syntax(text)
             && let Some(decls) = decls
-            && decls.module(module).is_some_and(|m| m.binds(name))
+            && decls.module(module).is_some_and(|m| m.may_bind(name))
             && decls.module(text).is_none()
         {
             return Ok(Self::Name {
