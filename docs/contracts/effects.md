@@ -209,8 +209,10 @@ allow-calls = ["app.proc.run_child"]
 - The code of a `class` statement the module body runs (its bases, keywords, and body, not its
   decorators) is the class's, not the module body's. It is checked as a scope function is
   where a scope names the class or its module, and reports name the class (`Legacy`, or
-  `Legacy.Inner` for a class nested in it). An `exclude` entry naming the class takes it out
-  with its methods. A class a function makes is the code of that function.
+  `Legacy.Inner` for a class nested in it), also for a body too large for heki to model. An
+  `exclude` entry naming the class takes it out with its methods. A class a function makes is
+  the code of that function. A class and a function of one name (one in each branch of an `if`)
+  are both checked where a scope names that name.
 - A violation inside another scope function is reported there only, once.
 - One report per scope function and forbidden kind (or target) stands for every distinct site of
   it that the function reaches.

@@ -26,7 +26,9 @@ count for a read.
   is imported). `pkg.gen.<module>` names the body alone, and `<module>` every module's body. A
   pattern naming a class covers its body too: the code of a `class` statement the module body
   runs (its bases, keywords, and body, not its decorators) is the class's, not the module
-  body's, and a report names the class. A class a function makes is the code of that function.
+  body's, and a report names the class, also for a body too large to model. A class a function
+  makes is the code of that function. A class and a function of one name (one in each branch of
+  an `if`) are both selected.
   A function table selects code by its keys and leaves out what its `exclude` names
   (`{ modules = ["pkg.*"], exclude = ["pkg.settings"] }`), and `exclude` beside `scopes` takes
   what it names out of every entry (`exclude = ["pkg.settings"]`), a class with its body. The

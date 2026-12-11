@@ -2526,13 +2526,14 @@ fn search_unit<'c>(
         if (cx.index.file_of(&start)).is_some_and(|path| path != unit.input.path) {
             continue;
         }
-        let root = LazyCell::new(|| match (*module).as_ref() {
-            Some(m) if f.is_class_body || f.is_module_body => m
-                .owners
-                .by_key
-                .get(&key)
-                .map(|&owner| RootCode::Owner(owner)),
-            _ => (!f.is_class_body).then_some(RootCode::Whole),
+        let root = LazyCell::new(|| {
+            if !(f.is_class_body || f.is_module_body) {
+                return Some(RootCode::Whole);
+            }
+            match (*module).as_ref() {
+                Some(m) => (m.owners.by_key.get(&key)).map(|&owner| RootCode::Owner(owner)),
+                None => (!f.is_class_body).then_some(RootCode::Whole),
+            }
         });
         for (bi, b) in boundaries.iter().enumerate() {
             if !b.in_scope(&key) {
@@ -2551,7 +2552,8 @@ fn search_unit<'c>(
                     root: root.clone(),
                 });
             } else if done.insert((key.clone(), f.is_class_body, bi)) {
-                let root = (root.clone(), (*module).as_ref());
+                let module = matches!(root, RootCode::Owner(_)).then(|| (*module).as_ref());
+                let root = (root.clone(), module.flatten());
                 let reach = Reach::search(cx, (sites, references), b, (&start, f.span), root);
                 reach.report(cx, b, unit, f, &key, &mut judged.reports);
                 judged.later.push(Later::Refused {
@@ -3173,14 +3175,15 @@ struct Owners {
     by_key: FxHashMap<FuncKey, u32>,
     /// The class statements by start: span, owner, and the innermost statement around it.
     statements: Vec<(Span, u32, Option<usize>)>,
-    /// The statements of the class bodies heki does not model: such a body is one call of an
-    /// unknown callable at the whole statement, decorators included ([`heki_ir::UNMODELED`]).
-    opaque: Vec<(Span, u32)>,
+    /// The statements of the class bodies heki does not model, by span: such a body is one call
+    /// of an unknown callable at the whole statement, decorators included
+    /// ([`heki_ir::UNMODELED`]).
+    opaque: FxHashMap<Span, u32>,
     /// By owner: whether its code runs code heki does not model (`eval`, `vars()`), from the A1
     /// hazards of the module body and of the class bodies, which the summary
     /// (`EffectSummary::unknown_calls`) has only for all of them.
     unmodeled: Vec<bool>,
-    /// One step per fact given its owner, and per fact a search takes ([`Reach::facts`]).
+    /// The steps of [`Self::owner_of`], and one per fact a search takes ([`Reach::facts`]).
     steps: Budget,
 }
 
@@ -3192,7 +3195,7 @@ impl Owners {
             keys: vec![module.clone()],
             by_key: FxHashMap::from_iter([(module, 0)]),
             statements: Vec::with_capacity(classes.len()),
-            opaque: Vec::new(),
+            opaque: FxHashMap::default(),
             unmodeled: Vec::new(),
             steps: Budget::unmetered("eff_rules::ModuleCode"),
         };
@@ -3236,7 +3239,7 @@ impl Owners {
             };
             self.unmodeled[owner as usize] = true;
             if (g.a1_hazards.iter()).any(|h| h.kind == heki_ir::UNMODELED) {
-                self.opaque.push((g.span, owner));
+                self.opaque.insert(g.span, owner);
             }
         }
         for g in ir.iter().filter(|g| g.is_module_body) {
@@ -3254,20 +3257,22 @@ impl Owners {
     }
 
     /// The owner of the code at `span`: the class of the innermost class statement holding it,
-    /// else the module body.
+    /// else the module body. A step per statement it looks at.
     fn owner_of(&self, span: Span) -> u32 {
-        if let Some(&(_, owner)) = self.opaque.iter().find(|(s, _)| *s == span) {
+        if let Some(&owner) = self.opaque.get(&span) {
             return owner;
         }
         // Statements are nested or apart, so the one holding `span` is the last one starting
         // before it or a statement around that one.
         let starting = self.statements.partition_point(|s| s.0.start <= span.start);
         let mut at = starting.checked_sub(1);
+        self.steps.take(1);
         while let Some(k) = at {
             let (statement, owner, around) = self.statements[k];
             if span.end <= statement.end {
                 return owner;
             }
+            self.steps.take(1);
             at = around;
         }
         0
@@ -3286,7 +3291,6 @@ impl<T: Copy> ByOwner<T> {
         let mut owned: Vec<(u32, T)> = (all.into_iter())
             .map(|f| (owners.owner_of(span(f)), f))
             .collect();
-        owners.steps.take(owned.len());
         owned.sort_by_key(|(o, _)| *o);
         let mut starts = vec![0; owners.keys.len() + 1];
         for (o, _) in &owned {
