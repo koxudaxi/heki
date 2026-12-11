@@ -526,7 +526,7 @@ pub(crate) fn mut101_mut111(cx: &CheckContext<'_>, out: &mut Vec<Diagnostic>) {
         );
     }
     if report_reads {
-        reads.report(cx, &stale, out);
+        reads.report(cx, &stale, &sites, out);
     }
 }
 
@@ -6624,12 +6624,13 @@ fn receiver_class(decls: &ProjectDecls, writer: &Method<'_>, reader: &Method<'_>
 
 /// The `self` attributes the cached property `prop` reads on the instances of `receiver` and of
 /// its project subclasses: its own reads, and those of the `self` methods and properties it
-/// calls. Each call runs the definition `receiver`'s MRO finds, or one of a class that is along
-/// the MRO of a subclass and not along the receiver's (the subclass itself, or another base of
-/// it), which the subclass may find first. A class gives the function it defines or installs
-/// under a name (`read = Source.read`, [`Binders`]). A definition of a class outside them (a
-/// sibling of the receiver) never runs there, and the summary of `prop` joins its reads too. One
-/// walk serves every instance.
+/// calls. Each call runs the definition `receiver`'s MRO finds ([`Binders::found_along`]), or one
+/// of a class that is along the MRO of a subclass and not along the receiver's (the subclass
+/// itself, or another base of it), which the subclass may find first. A class gives the function
+/// it defines or installs under a name (`read = Source.read`, [`Binders`]). A definition of a
+/// class outside them (a sibling of the receiver) never runs there, and the summary of `prop`
+/// joins its reads too. One walk serves every instance. None when `prop` is along the receiver's
+/// MRO and the MRO finds another binding of its name first, which the subclasses find first too.
 fn reads_on_instances<'s, 'k>(
     index: &'s ProjectIndex,
     decls: &ProjectDecls,
@@ -6651,61 +6652,84 @@ fn reads_on_instances<'s, 'k>(
         below.insert(class);
     }
     let binders = Binders::new(decls, mro.iter().chain(&below));
+    let along = binders.first_along(prop, &mro).is_some();
+    if along && binders.found_along(decls, &mro, [prop]).is_empty() {
+        return FxHashSet::default();
+    }
     self_reads_through(index, sites, prop, |site, out| {
         let callees = site.project_callees().iter().map(|bc| &bc.callee);
-        out.extend(binders.found_first(site.project_callees(), &mro));
-        out.extend(callees.filter(|k| binders.of(k).any(|c| below.contains(c.as_ref()))));
+        out.extend(binders.found_along(decls, &mro, callees.clone()));
+        out.extend(callees.filter(|k| binders.of(k).any(|(c, _)| below.contains(c.as_ref()))));
     })
 }
 
 /// The classes whose bodies give their instances each function as a method, by the function's
 /// fqn: among the classes asked, those binding a name to it (`read = Source.read`,
-/// [`ProjectDecls::installed_objects`]). The class defining a method binds it too
-/// ([`Self::of`]).
-struct Binders(FxHashMap<String, Vec<String>>);
+/// [`ProjectDecls::installed_objects`]), each with that name. The class defining a method binds
+/// it too ([`Self::of`]).
+struct Binders(FxHashMap<String, Vec<(String, String)>>);
 
 impl Binders {
     fn new<'c>(decls: &ProjectDecls, classes: impl Iterator<Item = &'c String>) -> Self {
-        let mut by_object: FxHashMap<String, Vec<String>> = FxHashMap::default();
+        let mut by_object: FxHashMap<String, Vec<(String, String)>> = FxHashMap::default();
         for class in classes {
-            for object in decls.installed_objects(class) {
-                by_object.entry(object).or_default().push(class.clone());
+            for (name, object) in decls.installed_objects(class) {
+                (by_object.entry(object).or_default()).push((class.clone(), name));
             }
         }
         Self(by_object)
     }
 
-    /// The classes binding `method`: the class defining it, then those installing it.
-    fn of(&self, method: &FuncKey) -> impl Iterator<Item = Cow<'_, str>> {
+    /// The classes binding `method`, each with the name binding it: the class defining it, then
+    /// those installing it.
+    fn of<'m>(&'m self, method: &'m FuncKey) -> impl Iterator<Item = (Cow<'m, str>, Cow<'m, str>)> {
+        let defining = method_class(method)
+            .map(|class| (Cow::Owned(class), mangling::member_name(&method.qualname)));
         let installing = self
             .0
             .get(&format!("{}.{}", method.module, method.qualname));
-        (method_class(method).map(Cow::Owned).into_iter())
-            .chain((installing.into_iter().flatten()).map(|c| Cow::Borrowed(c.as_str())))
+        let installing = (installing.into_iter().flatten())
+            .map(|(class, name)| (Cow::Borrowed(class.as_str()), Cow::Borrowed(name.as_str())));
+        defining.into_iter().chain(installing)
     }
 
-    /// The position along `mro` of the first class binding `method` ([`Self::of`]).
-    fn first_along(&self, method: &FuncKey, mro: &[String]) -> Option<usize> {
-        (self.of(method))
-            .filter_map(|c| mro.iter().position(|m| *m == *c))
-            .min()
-    }
-
-    /// The callees an instance whose MRO is `mro` runs: those of the first class along it that
-    /// binds one, which binds more than one when its body binds the name differently on different
-    /// paths (a `def` on one, `read = Source.read` on another).
-    fn found_first<'k>(
-        &self,
-        callees: &'k [BoundCallee],
+    /// The position along `mro` of the first class binding `method` ([`Self::of`]), with the name
+    /// binding it there.
+    fn first_along<'m>(
+        &'m self,
+        method: &'m FuncKey,
         mro: &[String],
-    ) -> impl Iterator<Item = &'k FuncKey> {
-        let at: Vec<Option<usize>> = (callees.iter())
-            .map(|bc| self.first_along(&bc.callee, mro))
+    ) -> Option<(usize, Cow<'m, str>)> {
+        (self.of(method))
+            .filter_map(|(class, name)| Some((mro.iter().position(|m| *m == *class)?, name)))
+            .min_by_key(|(at, _)| *at)
+    }
+
+    /// The definitions among `callees` that an instance whose MRO is `mro` runs: those of the
+    /// first class along it that binds one, which binds more than one when its body binds the
+    /// name differently on different paths (a `def` on one, `read = Source.read` on another).
+    /// None when a class body before it binds the name otherwise (a mixin's `is_searchable =
+    /// True` replaces a later base's property), which reading the name on the instance finds
+    /// first.
+    fn found_along<'k>(
+        &self,
+        decls: &ProjectDecls,
+        mro: &[String],
+        callees: impl IntoIterator<Item = &'k FuncKey>,
+    ) -> Vec<&'k FuncKey> {
+        let bound: Vec<_> = (callees.into_iter())
+            .filter_map(|k| Some((self.first_along(k, mro)?, k)))
             .collect();
-        let first = at.iter().flatten().min().copied();
-        (callees.iter().zip(at))
-            .filter(move |(_, at)| at.is_some() && *at == first)
-            .map(|(bc, _)| &bc.callee)
+        let Some(first) = bound.iter().map(|((at, _), _)| *at).min() else {
+            return Vec::new();
+        };
+        let replaced = |name: &str| {
+            (mro[..first].iter()).any(|c| decls.class_decl(c).is_some_and(|d| d.body_binds(name)))
+        };
+        (bound.into_iter())
+            .filter(|((at, name), _)| *at == first && !replaced(name))
+            .map(|(_, k)| k)
+            .collect()
     }
 }
 
@@ -6720,8 +6744,9 @@ fn method_class(method: &FuncKey) -> Option<String> {
 
 /// The `self` attributes `method` reads when it runs on an instance of `receiver`: its own
 /// reads, and those of the `self` methods and properties it calls, each call running the
-/// definition `receiver`'s MRO finds ([`Binders`]). The summary of `method` joins the reads of
-/// every definition a `self` call may run, those overriding it in other subclasses too.
+/// definition `receiver`'s MRO finds ([`Binders::found_along`]). The summary of `method` joins
+/// the reads of every definition a `self` call may run, those overriding it in other subclasses
+/// too.
 fn self_reads_on<'s, 'k>(
     index: &'s ProjectIndex,
     decls: &ProjectDecls,
@@ -6734,7 +6759,8 @@ fn self_reads_on<'s, 'k>(
         .collect();
     let binders = Binders::new(decls, mro.iter());
     self_reads_through(index, sites, method, |site, out| {
-        out.extend(binders.found_first(site.project_callees(), &mro));
+        let callees = site.project_callees().iter().map(|bc| &bc.callee);
+        out.extend(binders.found_along(decls, &mro, callees));
     })
 }
 

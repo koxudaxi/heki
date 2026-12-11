@@ -712,6 +712,14 @@ impl ClassDecl {
         self.members.contains("model_config") || self.members.contains("Config")
     }
 
+    /// Whether the class body binds `name` to any value (`ClassDecl::body_attrs`): reading the
+    /// name on an instance finds this binding before any of a class later along the MRO.
+    pub fn body_binds(&self, name: &str) -> bool {
+        self.body_attrs
+            .binary_search_by(|a| (**a).cmp(name))
+            .is_ok()
+    }
+
     /// What the class's methods store in `attr` (`ClassDecl::attr_stores`).
     pub fn stored(&self, attr: &str) -> Option<&AttrStore> {
         let i = self
@@ -7609,11 +7617,7 @@ impl ProjectDecls {
             };
             // Only a binding of the class's own namespace (`ClassDecl::body_attrs`): neither an
             // annotation without a value nor a store on `self` gives the class the attribute.
-            if decl
-                .body_attrs
-                .binary_search_by(|a| (**a).cmp("model_config"))
-                .is_err()
-            {
+            if !decl.body_binds("model_config") {
                 continue;
             }
             return match pick(decl) {
@@ -10724,22 +10728,23 @@ impl ProjectDecls {
 
     /// The objects the body of the project class `class` binds its names to outside
     /// `staticmethod` (`read = Source.read`, [`NamedAttr::body`], [`NamedAttr::body_paths`]), by
-    /// fqn: a function among them is a method of the class's instances, defined outside the class.
-    pub fn installed_objects(&self, class: &str) -> Vec<String> {
+    /// fqn, each with the name binding it: a function among them is a method of the class's
+    /// instances under that name, defined outside the class.
+    pub fn installed_objects(&self, class: &str) -> Vec<(String, String)> {
         let class = self.canonical(class);
         self.read(|k| k.note(KeyKind::ClassFact, &class));
         let decl = self.class(&class);
         let names = decl
             .into_iter()
-            .flat_map(|d| d.named_attrs.values())
-            .flat_map(|named| {
+            .flat_map(|d| &d.named_attrs)
+            .flat_map(|(attr, named)| {
                 let body = named.body.iter().filter(|_| !named.body_static);
                 let paths = (named.body_paths.iter())
                     .filter_map(|(name, is_static)| (!is_static).then_some(name));
-                body.chain(paths)
+                body.chain(paths).map(move |name| (attr, name))
             });
         names
-            .map(|name| self.object_named(name, Asker::Production))
+            .map(|(attr, name)| (attr.clone(), self.object_named(name, Asker::Production)))
             .collect()
     }
 
@@ -10828,11 +10833,7 @@ impl ProjectDecls {
             let Some(decl) = self.class(c).filter(|d| !d.custom_metaclass) else {
                 return ClassBinding::Unknown;
             };
-            if decl
-                .body_attrs
-                .binary_search_by(|a| (**a).cmp(attr))
-                .is_err()
-            {
+            if !decl.body_binds(attr) {
                 continue;
             }
             let Some(named) = decl

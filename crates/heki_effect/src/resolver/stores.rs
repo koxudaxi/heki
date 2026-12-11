@@ -6331,11 +6331,6 @@ impl ProjectDecls {
         self.kept(&self.found_before_stores, key, || {
             let hooks = ["__getattr__", "__getattribute__"];
             let family = self.instance_family(&class);
-            let in_body = |decl: &ClassDecl, name: &str| {
-                decl.body_attrs
-                    .binary_search_by(|a| (**a).cmp(name))
-                    .is_ok()
-            };
             let outside_code = |decl: &ClassDecl| {
                 decl.custom_metaclass
                     || decl.bases.iter().any(|base| {
@@ -6344,7 +6339,9 @@ impl ProjectDecls {
                     })
             };
             let binds = |decl: &ClassDecl| {
-                in_body(decl, attr) || hooks.iter().any(|h| in_body(decl, h)) || outside_code(decl)
+                decl.body_binds(attr)
+                    || hooks.iter().any(|h| decl.body_binds(h))
+                    || outside_code(decl)
             };
             is_special_name(attr)
                 || self.bound_on_classes(attr, Asker::Tests)

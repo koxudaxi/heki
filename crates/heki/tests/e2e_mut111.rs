@@ -524,20 +524,14 @@ fn production_writers_leave_out_what_test_classes_read() {
     };
     // `Model`'s writers are reported for `Totals.total` alone, exact although `PlainTotals` reads no
     // cached value: no production code builds a `PlainTotals`. Neither `Counted.count` nor
-    // `HashedKey.__hash__` turns a production writer into a report. `PlainTotals.grow` and the
-    // test's read of `count` after `Model.add` keep theirs.
+    // `HashedKey.__hash__` turns a production writer into a report. The test's read of `count`
+    // after `Model.add` keeps its report. `PlainTotals.grow` runs only on instances whose `total`
+    // is the class attribute `0`, which replaces the cached property.
     assert_eq!(
         rows,
         vec![
             row("MUT101", 9, "Model.add", "Totals.items->total", true),
             row("MUT101", 12, "Model.reset", "Totals.items->total", true),
-            row(
-                "MUT101",
-                21,
-                "PlainTotals.grow",
-                "Totals.items->total",
-                false
-            ),
             row("MUT111", 6, "test_count", "Counted.count", true),
         ],
         "{diags:#?}"
@@ -1031,4 +1025,213 @@ fn a_loop_that_stores_a_removed_entry_again_keeps_it() {
         ],
         "{diags:#?}"
     );
+}
+
+/// A listing whose cached properties reach `is_searchable`, which a mixin earlier in the MRO
+/// replaces with a class attribute (`is_searchable = True`, also annotated with a value), and
+/// classes without it.
+const REPLACED_LISTING: &str = r#"from functools import cached_property
+
+
+class BaseListing:
+    model = None
+
+    def __init__(self, request):
+        self.request = request
+
+    @cached_property
+    def is_searchable(self):
+        return bool(self.model and self.results_url)
+
+    @cached_property
+    def results_url(self):
+        return self.get_results_url()
+
+    def get_results_url(self):
+        return None
+
+    def get_search_form(self):
+        if not self.is_searchable:
+            return None
+        return dict(self.request)
+
+    @cached_property
+    def search_form(self):
+        return self.get_search_form()
+
+    @cached_property
+    def is_searching(self):
+        return bool(self.search_form)
+
+    def get_valid_orderings(self):
+        if self.is_searching:
+            return []
+        return ["ord"]
+
+
+class PageListingMixin:
+    is_searchable = True
+
+    def get_valid_orderings(self):
+        return [*super().get_valid_orderings(), "title"]
+
+
+class PageIndex(PageListingMixin, BaseListing):
+    pass
+
+
+class ExplorableIndex(PageIndex):
+    def get(self, parent):
+        self.parent_page = parent
+        return self.get_valid_orderings()
+
+    def get_results_url(self):
+        return f"/explore/{self.parent_page}/"
+
+
+class TypeUse(PageIndex):
+    def get(self, model):
+        self.model = model
+        return self.get_valid_orderings()
+
+
+class AnnotatedMixin:
+    is_searchable: bool = True
+
+
+class AnnotatedIndex(AnnotatedMixin, BaseListing):
+    def get(self, model):
+        self.model = model
+        return self.get_valid_orderings()
+
+
+class DeclaredMixin:
+    is_searchable: bool
+
+
+class DeclaredIndex(DeclaredMixin, BaseListing):
+    def get(self, model):
+        self.model = model
+        return self.get_valid_orderings()
+"#;
+
+/// A class attribute earlier in the MRO replaces a cached property of a later base: an instance
+/// of `ExplorableIndex`, `TypeUse` or `AnnotatedIndex` reads the constant, so `is_searchable` is
+/// no cached value there and `search_form` and `is_searching` read neither `parent_page` nor
+/// `model` through it. `results_url` still reads `parent_page` on an `ExplorableIndex`, and its
+/// only reader, the getter of `is_searchable`, never runs there. An annotation without a value
+/// (`DeclaredMixin`) binds nothing, so `DeclaredIndex` keeps its reports, and the readers of the
+/// properties it leaves stale keep theirs.
+#[test]
+fn a_class_attribute_earlier_in_the_mro_replaces_a_cached_property() {
+    let p = Project::new("mut111_replaced_by_class_attribute");
+    p.write("pkg/__init__.py", "")
+        .write("pkg/views.py", REPLACED_LISTING);
+    let (code, stdout, stderr) =
+        p.check(&["--select", "MUT101,MUT111", "--output-format", "concise"]);
+    // `Project::check` runs with `--fail-on warning`.
+    assert_eq!(code, 1, "{stdout}{stderr}");
+    let reports: Vec<&str> = stdout.lines().filter(|l| l.contains(": MUT1")).collect();
+    assert_eq!(
+        reports,
+        [
+            "pkg/views.py:22:16: MUT111 [warning, heuristic] `BaseListing.get_search_form` reads `is_searchable`, which `DeclaredIndex.get` can leave stale",
+            "pkg/views.py:32:21: MUT111 [warning, heuristic] `BaseListing.is_searching` reads `search_form`, which `DeclaredIndex.get` can leave stale",
+            "pkg/views.py:35:12: MUT111 [warning, heuristic] `BaseListing.get_valid_orderings` reads `is_searching`, which `DeclaredIndex.get` can leave stale",
+            "pkg/views.py:53:9: MUT101 [warning, heuristic] `ExplorableIndex.get` rebinds `self.parent_page`, read by `@cached_property` `results_url`, without invalidating it",
+            "pkg/views.py:82:9: MUT101 [warning, heuristic] `DeclaredIndex.get` rebinds `self.model`, read by `@cached_property` `is_searchable`, without invalidating it",
+            "pkg/views.py:82:9: MUT101 [warning, heuristic] `DeclaredIndex.get` rebinds `self.model`, read by `@cached_property` `is_searching`, without invalidating it",
+            "pkg/views.py:82:9: MUT101 [warning, heuristic] `DeclaredIndex.get` rebinds `self.model`, read by `@cached_property` `search_form`, without invalidating it",
+        ],
+        "{stdout}"
+    );
+}
+
+/// A mixin's reader of a cached property whose getter reaches `self.kwargs` only through the
+/// `model` cached property of one subclass of the view (`EditTask`); the view names
+/// `model = None`.
+const FAMILY_VIEWS: &str = r#"from functools import cached_property
+
+
+class Library:
+    def get_object(self):
+        return self.kwargs["pk"]
+
+    def get_available_actions(self):
+        return []
+
+
+class PermissionChecked:
+    @cached_property
+    def permission_policy(self):
+        return getattr(self, "model", None) and str(self.model)
+
+
+class EditView(PermissionChecked, Library):
+    model = None
+
+    def __init__(self, **kwargs):
+        self.kwargs = kwargs
+
+    def get_object(self):
+        self.kwargs["pk"] = str(self.kwargs["pk"])
+        return super().get_object()
+
+
+class OptionalFeatures:
+    def get_available_actions(self):
+        actions = [*super().get_available_actions()]
+        if self.permission_policy:
+            actions.append("publish")
+        return actions
+
+
+class SnippetEdit(OptionalFeatures, EditView):
+    pass
+
+
+class EditTask(EditView):
+    @cached_property
+    def model(self):
+        return type(self.get_object())
+"#;
+
+const FAMILY_TASK_FEATURES: &str = r#"from pkg.views import EditTask, OptionalFeatures
+
+
+class TaskFeatures(OptionalFeatures, EditTask):
+    pass
+"#;
+
+/// A reader runs on the instances of its class and of its subclasses, and the getter it reads
+/// reaches a write's attribute there only through the definitions their MRO finds. The mixin's
+/// reader runs only on a `SnippetEdit`, whose `model` is `None`, so `permission_policy` never
+/// reads `self.kwargs` for it, although it does on an `EditTask`, where the writer is reported.
+/// A class in another module mixing the reader into `EditTask` makes it a report.
+#[test]
+fn a_reader_is_reported_only_for_the_classes_running_it() {
+    let p = Project::new("mut111_reader_classes");
+    p.write("pkg/__init__.py", "")
+        .write("pkg/views.py", FAMILY_VIEWS);
+    let rows = |p: &Project| {
+        let (code, stdout, stderr) =
+            p.check(&["--select", "MUT101,MUT111", "--output-format", "concise"]);
+        assert_eq!(code, 1, "{stdout}{stderr}");
+        (stdout.lines())
+            .filter(|l| l.contains(": MUT1"))
+            .map(str::to_owned)
+            .collect::<Vec<_>>()
+    };
+    let writer_rows = [
+        "pkg/views.py:15:16: MUT111 [warning, heuristic] `PermissionChecked.permission_policy` reads `model`, which `EditView.get_object` can leave stale",
+        "pkg/views.py:25:9: MUT101 [warning, heuristic] `EditView.get_object` mutates `self.kwargs`, read by `@cached_property` `model`, without invalidating it",
+        "pkg/views.py:25:9: MUT101 [warning, heuristic] `EditView.get_object` mutates `self.kwargs`, read by `@cached_property` `permission_policy`, without invalidating it",
+    ];
+    assert_eq!(rows(&p), writer_rows);
+    p.write("pkg/tasks.py", FAMILY_TASK_FEATURES);
+    let mut with_reader = writer_rows.to_vec();
+    with_reader.push(
+        "pkg/views.py:32:12: MUT111 [warning, heuristic] `OptionalFeatures.get_available_actions` reads `permission_policy`, which `EditView.get_object` can leave stale",
+    );
+    assert_eq!(rows(&p), with_reader);
 }
