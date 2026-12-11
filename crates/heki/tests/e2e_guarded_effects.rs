@@ -2359,6 +2359,92 @@ fn lazy_initialization_reset_of_another_module() {
     );
 }
 
+/// A lazy initialization that sets its connection back to `None` in its own failure handler
+/// only undoes what that call set: a caller reaching it through two calls keeps it. A helper
+/// that closes the kept connection still drops it, by a global or by an attribute.
+const FAILED_INIT_RESET: &str = r#"import sqlite3
+
+_conn = None
+
+
+def connect():
+    global _conn
+    if _conn is None:
+        try:
+            _conn = sqlite3.connect("app.db")
+            _conn.execute("PRAGMA journal_mode=WAL")
+        except sqlite3.OperationalError:
+            _conn = None
+            raise
+    return _conn
+
+
+def close():
+    global _conn
+    _conn = None
+
+
+def execute(sql):
+    return connect().execute(sql)
+
+
+def record(item):
+    execute("CREATE TABLE IF NOT EXISTS t (x)")
+    connect().execute("INSERT INTO t VALUES (?)", (item,))
+
+
+def record_after_close(item):
+    close()
+    connect().execute("INSERT INTO t VALUES (?)", (item,))
+
+
+class Store:
+    def __init__(self):
+        self._conn = None
+
+    def connect(self):
+        if self._conn is None:
+            try:
+                self._conn = sqlite3.connect("app.db")
+                self._conn.execute("PRAGMA journal_mode=WAL")
+            except sqlite3.OperationalError:
+                self._conn = None
+                raise
+        return self._conn
+
+    def close(self):
+        self._conn = None
+
+    def execute(self, sql):
+        return self.connect().execute(sql)
+
+    def record(self, item):
+        self.execute("CREATE TABLE IF NOT EXISTS t (x)")
+        self.connect().execute("INSERT INTO t VALUES (?)", (item,))
+
+    def record_after_close(self, item):
+        self.close()
+        self.connect().execute("INSERT INTO t VALUES (?)", (item,))
+
+
+def run(store, items):
+    for item in items:
+        record(item)
+        record_after_close(item)  # EFF102
+        store.record(item)
+        store.record_after_close(item)  # EFF102
+"#;
+
+#[test]
+fn lazy_initialization_reset_in_its_own_failure_handler() {
+    check_marks(
+        "guards_failed_init_reset",
+        &[("pkg/__init__.py", ""), ("pkg/db.py", FAILED_INIT_RESET)],
+        &[],
+        &["EFF102"],
+    );
+}
+
 /// A call every way on from which leaves the loop (`return`, `break`, `raise`, also after
 /// other calls) runs at most once per run of the loop; a `break` out of an inner loop still
 /// runs it once per iteration of the outer one, and a handler that goes on with the loop runs

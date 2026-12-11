@@ -336,3 +336,47 @@ def forced_holder_reset_per_item_tn(names: list[str]) -> None:
     for _ in names:
         # MUST NOT report EFF102: an attribute of an object a global holds is not the kept global
         _outer_holder_connection(True)
+
+
+_shared_conn = None
+
+
+def _shared_connection():
+    import sqlite3
+
+    global _shared_conn
+    if _shared_conn is None:
+        try:
+            _shared_conn = sqlite3.connect(":memory:")
+            _shared_conn.execute("PRAGMA journal_mode=WAL")
+        except sqlite3.OperationalError:
+            _shared_conn = None
+            raise
+    return _shared_conn
+
+
+def _close_shared_connection() -> None:
+    global _shared_conn
+    _shared_conn = None
+
+
+def _record_shared(name: str) -> None:
+    _shared_connection().execute("CREATE TABLE IF NOT EXISTS t (x)")
+    _shared_connection().execute("INSERT INTO t VALUES (?)", (name,))
+
+
+def _record_after_close(name: str) -> None:
+    _close_shared_connection()
+    _shared_connection().execute("INSERT INTO t VALUES (?)", (name,))
+
+
+def record_shared_per_item_tn(names: list[str]) -> None:
+    for name in names:
+        # MUST NOT report EFF102: the reset in the connection's own failure handler drops nothing kept
+        _record_shared(name)
+
+
+def record_after_close_per_item_tp(names: list[str]) -> None:
+    for name in names:
+        # EXPECT: EFF102 (each call closes the kept connection first, so each connects again)
+        _record_after_close(name)

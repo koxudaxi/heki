@@ -2347,10 +2347,27 @@ impl LocalGuards {
 
     /// [`EffectSummary::drops`] of the function's own instructions: the drops its callers see,
     /// an attribute's by the parameters whose objects may hold it. An object the function
-    /// constructs is no caller's.
+    /// constructs is no caller's. A reset inside the function's own lazy initialization of the
+    /// same attribute or global, which no flag forces (`_conn = None` in the handler of the
+    /// `try` under `if _conn is None:`), runs only while the slot holds nothing: it undoes what
+    /// that call set and drops nothing an earlier call kept.
     pub(crate) fn own_drops(&self, cx: &GuardInputs<'_, '_>) -> Vec<CallDrop> {
+        let undoes_own_init = |b: BlockId, d: &SlotDrop| {
+            let inside = |r: &&LazyRegion| r.forced.never() && r.blocks[b.0 as usize];
+            let keeps_dropped = |r: &LazyRegion| {
+                if let Initialized::Attr(obj, a) = &r.initialized {
+                    let root = cx.shape.copy_root(*obj);
+                    let held = d.holder.is_some_and(|h| cx.shape.copy_root(h) == root);
+                    return held && d.slot == DroppedSlot::Attr(a.clone());
+                }
+                let global = |name: &String| DroppedSlot::Global(format!("{}.{name}", cx.module));
+                matches!(&r.initialized, Initialized::Global(name) if d.slot == global(name))
+            };
+            d.resets && (self.regions(cx).iter().filter(inside)).any(keeps_dropped)
+        };
         let mut out = Vec::new();
-        for (_, d) in self.function_drops(cx).iter().filter(|(_, d)| d.to_callers) {
+        let callers_see = |(b, d): &&(BlockId, SlotDrop)| d.to_callers && !undoes_own_init(*b, d);
+        for (_, d) in self.function_drops(cx).iter().filter(callers_see) {
             let params = match d
                 .holder
                 .map(|h| self.derived(cx, h).open_means(Derived::ANY))
