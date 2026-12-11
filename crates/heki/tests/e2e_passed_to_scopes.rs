@@ -299,7 +299,8 @@ fn a_keyword_landing_in_kwargs_is_no_parameter() {
         )
     };
     let p = Project::new("passed_to_kwargs_keyword");
-    p.write("pyproject.toml", &config("typo")).write("m.py", module);
+    p.write("pyproject.toml", &config("typo"))
+        .write("m.py", module);
     let (found, warnings) = reports(&p);
     assert_eq!(found, Vec::<String>::new());
     assert_eq!(warnings.len(), 1, "{warnings:?}");
