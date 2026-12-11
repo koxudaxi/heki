@@ -298,7 +298,7 @@ fn stale_writes<'m, 'a>(
             continue;
         }
         let p_name = p.name();
-        let mut reads_by_class: FxHashMap<String, FxHashSet<&str>> = FxHashMap::default();
+        let mut reads_by_receiver: FxHashMap<String, FxHashSet<&str>> = FxHashMap::default();
         let mut reads: BTreeMap<&str, Vec<&Option<String>>> = BTreeMap::new();
         for r in &ps.reads_self_attrs {
             if r.attr != p_name {
@@ -375,7 +375,10 @@ fn stale_writes<'m, 'a>(
                 // `model = None` on the receiver hides a `model` property of a sibling class).
                 let on_instances = read_on_instances.get_or_init(|| {
                     let sites = sites.get_or_init(|| crate::sites_by_caller(index));
-                    reads_on_instances(index, decls, sites, &p.key, &receiver, &mut reads_by_class)
+                    reads_by_receiver
+                        .entry(receiver.clone())
+                        .or_insert_with_key(|r| reads_on_instances(index, decls, sites, &p.key, r))
+                        .clone()
                 });
                 if !on_instances.contains(attr) {
                     continue;
@@ -7540,35 +7543,58 @@ fn receiver_class(decls: &ProjectDecls, writer: &Method<'_>, reader: &Method<'_>
 }
 
 /// The `self` attributes the cached property `prop` reads on the instances of `receiver` and of
-/// its project subclasses ([`self_reads_on`] for each class, decided once per class in
-/// `by_class`).
+/// its project subclasses: its own reads, and those of the `self` methods and properties it
+/// calls. Each call runs the definition `receiver`'s MRO finds, or one of a class that is along
+/// the MRO of a subclass and not along the receiver's (the subclass itself, or another base of
+/// it), which the subclass may find first. A definition of a class outside them (a sibling of the
+/// receiver) never runs there, and the summary of `prop` joins its reads too. One walk serves
+/// every instance.
 fn reads_on_instances<'s, 'k>(
     index: &'s ProjectIndex,
     decls: &ProjectDecls,
     sites: &SitesByCaller<'k>,
     prop: &'k FuncKey,
     receiver: &str,
-    by_class: &mut FxHashMap<String, FxHashSet<&'s str>>,
 ) -> FxHashSet<&'s str> {
-    let mut out = FxHashSet::default();
-    let classes =
-        std::iter::once(receiver.to_owned()).chain(decls.subclasses_of(receiver, Asker::Tests));
-    for class in classes {
-        let reads = by_class
-            .entry(class)
-            .or_insert_with_key(|class| self_reads_on(index, decls, sites, prop, class));
-        out.extend(reads.iter().copied());
+    let mro: Vec<String> = std::iter::once(receiver.to_owned())
+        .chain(decls.ancestors_of(receiver))
+        .collect();
+    let mut below: FxHashSet<String> = FxHashSet::default();
+    for class in decls.subclasses_of(receiver, Asker::Tests) {
+        below.extend(
+            decls
+                .ancestors_of(&class)
+                .into_iter()
+                .filter(|c| !mro.contains(c)),
+        );
+        below.insert(class);
     }
-    out
+    self_reads_through(index, sites, prop, |site, out| {
+        let callees = site.project_callees().iter().map(|bc| &bc.callee);
+        let first = (callees.clone())
+            .filter_map(|k| {
+                let class = method_class(k)?;
+                Some((mro.iter().position(|c| *c == class)?, k))
+            })
+            .min_by_key(|(at, _)| *at);
+        out.extend(first.map(|(_, k)| k));
+        out.extend(callees.filter(|k| method_class(k).is_some_and(|c| below.contains(&c))));
+    })
+}
+
+/// The class `method` is defined in, as the declarations name it.
+fn method_class(method: &FuncKey) -> Option<String> {
+    Some(format!(
+        "{}.{}",
+        method.module,
+        method.qualname.rsplit_once('.')?.0
+    ))
 }
 
 /// The `self` attributes `method` reads when it runs on an instance of `receiver`: its own
 /// reads, and those of the `self` methods and properties it calls, each call running the
 /// definition `receiver`'s MRO finds. The summary of `method` joins the reads of every
-/// definition a `self` call may run, those overriding it in other subclasses too. Each method
-/// is visited once, and only methods of the classes along `receiver`'s MRO are; the walk is
-/// over the project index, so its budget is unmetered (`heki check` and the language server
-/// visit the same methods).
+/// definition a `self` call may run, those overriding it in other subclasses too.
 fn self_reads_on<'s, 'k>(
     index: &'s ProjectIndex,
     decls: &ProjectDecls,
@@ -7580,23 +7606,32 @@ fn self_reads_on<'s, 'k>(
         .chain(decls.ancestors_of(receiver))
         .collect();
     let mro_position = |k: &FuncKey| {
-        let class = format!("{}.{}", k.module, k.qualname.rsplit_once('.')?.0);
+        let class = method_class(k)?;
         mro.iter().position(|c| *c == class)
     };
+    self_reads_through(index, sites, method, |site, out| {
+        let runs = (site.project_callees().iter())
+            .filter_map(|bc| Some((mro_position(&bc.callee)?, &bc.callee)))
+            .min_by_key(|(at, _)| *at);
+        out.extend(runs.map(|(_, callee)| callee));
+    })
+}
+
+/// The `self` attributes `method` reads itself and through the `self` calls it makes, each call
+/// site running the definitions `runs` gives it. Each method is visited once. The walk is over
+/// the project index, so its budget is unmetered (`heki check` and the language server visit the
+/// same methods).
+fn self_reads_through<'s, 'k>(
+    index: &'s ProjectIndex,
+    sites: &SitesByCaller<'k>,
+    method: &'k FuncKey,
+    runs: impl Fn(&'k CallSite, &mut Vec<&'k FuncKey>),
+) -> FxHashSet<&'s str> {
     let next = |k: &'k FuncKey, out: &mut Vec<&'k FuncKey>| {
         let self_calls = sites.get(k).into_iter().flatten();
-        out.extend(
-            self_calls
-                .filter(|(_, s)| s.recv_is_self)
-                .filter_map(|(_, site)| {
-                    let runs = site
-                        .project_callees()
-                        .iter()
-                        .filter_map(|bc| Some((mro_position(&bc.callee)?, &bc.callee)))
-                        .min_by_key(|(at, _)| *at);
-                    runs.map(|(_, callee)| callee)
-                }),
-        );
+        for (_, site) in self_calls.filter(|(_, s)| s.recv_is_self) {
+            runs(site, out);
+        }
     };
     let mut reads = FxHashSet::default();
     let visit = |k: &'k FuncKey| {
