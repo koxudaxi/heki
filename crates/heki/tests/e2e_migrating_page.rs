@@ -86,6 +86,8 @@ enum Slot {
     Entry,
     /// A key of a table, set to an empty list.
     Key,
+    /// The form as it is, where the configuration gives the rest of its line.
+    Bare,
 }
 
 impl Slot {
@@ -96,6 +98,7 @@ impl Slot {
                 format!("'{form}'")
             }
             Self::Key => format!("{form} = []"),
+            Self::Bare => form.to_owned(),
         }
     }
 }
@@ -103,7 +106,7 @@ impl Slot {
 /// The configuration that writes a form in `place`, a code span of a `Where` cell, with `@`
 /// where the form goes.
 fn configuration(place: &str) -> Option<(Slot, String)> {
-    use Slot::{Entry, Key};
+    use Slot::{Bare, Entry, Key};
     let owners = |kind: &str, target: &str| {
         format!("[[tool.heki.{kind}]]\nname = \"c\"\ntargets = [\"{target}\"]\n")
     };
@@ -151,6 +154,7 @@ fn configuration(place: &str) -> Option<(Slot, String)> {
             let key = &place["lint.".len()..];
             (Entry, format!("[tool.heki.lint]\n{key} = [@]\n"))
         }
+        "lint.severity" => (Bare, "[tool.heki.lint.severity]\n@ = \"error\"\n".into()),
         "lint.per-file-ignores" => (
             Entry,
             "[tool.heki.lint.per-file-ignores]\n\"pkg/*\" = [@]\n".into(),

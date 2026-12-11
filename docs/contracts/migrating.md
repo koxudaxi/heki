@@ -1,7 +1,7 @@
 # Moving to the dotted notation
 
 This page says what to write in place of each contract form and key that heki no longer reads,
-for a configuration written for 0.28.0 or an earlier release.
+for a configuration that heki 0.28.0 reads.
 
 Contract names are written in one dotted notation, read as Python reads a dotted name, and
 `pkg.*` names a package with everything below it. An effect boundary lists what it forbids in
@@ -19,9 +19,12 @@ and a configuration that still writes one fails every command that reads it with
    written now. `heki check --output-format json` lists every entry in the `entries` of the
    error object, with its key, its place, and the new spelling in `instead`.
 3. When `heki check` runs again, run `heki baseline upgrade` once on unchanged code, as after
-   every release ([After upgrading heki](../adoption.md#after-upgrading-heki)). It re-keys the
-   entries whose contract now names its target another way (`re-keyed, target changed`), and
-   removes the entries of `EFF202`.
+   every release ([After upgrading heki](../adoption.md#after-upgrading-heki)). An entry whose
+   contract now names its target another way is re-keyed and keeps its group and reason
+   (`re-keyed, target changed`) when one new report takes its place. When several do, as
+   `Order.status` and `Order.total` for an entry of `Order.*`, the entry is removed and the new
+   reports are recorded in the group `heki-<version>` for review. The entries of `EFF202` are
+   removed.
 
 ## Removed forms and keys
 
@@ -48,7 +51,7 @@ contract table.
 | `pkg.*:[!<]*` | a key that takes function tables, such as `scopes`, `allowed-writers`, `exempt-writers` and `invalidators` | `{ modules = ["pkg.*"], exclude = ["<module>"] }` |
 | `module:F(param)`, `module:F(param)<lambda>`, `module:F(param, KEY="GLOB")` | `scopes` | `{ passed-to = "module.F", parameter = "param" }`, a [passed-to table](effects.md#functions-and-lambdas-a-call-passes) that names the callable where it is defined. It selects the functions and lambdas its calls pass in every module, with no argument filter. |
 | `module:<lambda>`, `module:VALUE:<lambda>` | `scopes` | a passed-to table for the call the lambdas are passed to, `{ passed-to = "module.F", parameter = "param" }` |
-| `F(key="v")`, `*(stacklevel>2)`, `<any>.split("#")` | `call-owners.targets`, `forbid-calls` | the callee without its arguments, and a [project test](project-checks.md#a-test-over-the-records) that checks the arguments with `ast` at the calls `heki inspect --project` lists (`calls`), or over every call for `*(...)` and `<any>` |
+| `F(key="v")`, `*(stacklevel>2)`, `<any>.split("#")` | `call-owners.targets`, `forbid-calls` | a [project test](project-checks.md#a-test-over-the-records) that checks the arguments with `ast` at the calls `heki inspect --project` lists (`calls`), or over every call for `*(...)` and `<any>`. The callee alone stays in the key only when every call of it is forbidden. |
 | `write-targets`, `write-universe` | `effect-boundaries` | `forbid-writes`, with the exceptions in `allow-writes` |
 | `read-targets`, `read-universe` | `effect-boundaries` | `forbid-reads`, with the exceptions in `allow-reads` |
 | `call-targets` | `effect-boundaries` | `forbid-calls` |
@@ -64,9 +67,9 @@ contract table.
 | `unlisted-attributes`, `universe` | `write-owners` | a [project test](project-checks.md#a-test-over-the-records) over the writes `heki inspect --project` lists (`writes.attrs`), which checks the attributes the code writes |
 | `unlisted-dict-keys` | `write-owners` | a [project test](project-checks.md#a-test-over-the-records) over the writes `heki inspect --project` lists (`writes.attrs`), which checks the `__dict__` keys the code writes |
 | `path-boundaries`, `path-boundaries-defaults` | `[tool.heki]` | a [project test](project-checks.md) or a fixture that keeps the tests off the files below a directory |
-| `EFF202`, `path-boundary-violation` | `lint.select`, `lint.extend-select`, `lint.ignore`, `lint.per-file-ignores` | the same project test or fixture, as the rule `EFF202` is gone with its contract |
+| `EFF202`, `path-boundary-violation` | `lint.select`, `lint.extend-select`, `lint.ignore`, `lint.per-file-ignores`, `lint.severity` | the same project test or fixture, as the rule `EFF202` is gone with its contract |
 
-<!-- The rows of exempt-decorators, allowance-reasons, include-overrides, source, entry-sources, [sources], where, { field = ... }, { attr = ... }, the ignored-imports pair "a -> b" and lint.inherited-contract-entries go above this line. -->
+<!-- The rows of the keys removed next go above this line. -->
 
 A lambda that no call receives is a scope nested in the code that holds it. The name of that
 code covers it, and `module.<module>.<locals>.<lambda>` names the lambdas of the body of a module.
@@ -92,6 +95,10 @@ These names still parse, so no error points at them.
   `vendor.pkg.run`, so write the whole name. A name that starts with a class or a function
   (`Model.fields`) still matches the end of a qualified name.
 - In a list of code, the name of a function names the scopes nested in it too, as in `scopes`.
+- In the `scopes` of an effect boundary, a module and `pkg.*` take in the body of each module they
+  name (`<module>`), and so do `module` and `pkg.*` written for `module:*` and `pkg.*:*`. Before,
+  a body was in the scopes only where an entry named `<module>`. A function table keeps the
+  bodies out: `{ modules = ["pkg.*"], exclude = ["<module>"] }`.
 - In `import-boundaries`, `pkg.parser._*` forbids the private submodules of `pkg.parser` too,
   where `pkg.parser:_*` forbade only the names the module binds.
 - A contract with no `fail` key fails the run with its reports. Write `fail = false` to keep it
@@ -99,18 +106,21 @@ These names still parse, so no error points at them.
 - A write or read that `forbid-writes` or `forbid-reads` forbids is reported once per name,
   under the first entry naming it, with a glob part replaced by the name (`Order.*` reports
   `Order.status` and `Order.total`). `write-targets` and `read-targets` gave one report per
-  entry, so `heki baseline upgrade` re-keys the baseline entries of such a boundary.
+  entry, so the baseline entries of such a boundary change their keys in `heki baseline upgrade`
+  ([Steps](#steps)).
 
 ## Checks that move to a project test
 
 The removed keys with no new spelling are checked by a test of the project. The test imports the
 classes, reads the configuration with `tomllib`, or reads the facts of every function that
-`heki inspect --project` writes ([Project checks over heki facts](project-checks.md)). This test
-file checks what `allowed-writers-marked-by` and `forbid-cached-property-on` checked, on the
-[example project](index.md#an-example-project):
+`heki inspect --project` writes ([Project checks over heki facts](project-checks.md)). On the
+[example project](index.md#an-example-project), this test file checks what
+`allowed-writers-marked-by = ["shop.core.store:Store.*"]` and a `forbid-cached-property-on` of
+`Order` and `Product` checked:
 
 ```python
 # tests/test_heki_config.py
+import fnmatch
 import functools
 import importlib
 import pathlib
@@ -122,16 +132,18 @@ from shop.core.models import Order, Product
 
 ROOT = pathlib.Path(__file__).resolve().parents[1]
 HEKI = tomllib.loads((ROOT / "pyproject.toml").read_text())["tool"]["heki"]
+WRITER_MARKS = ["shop.core.store.Store.*"]
 
 # __subclasses__() sees the classes of the modules imported so far.
 for module in pkgutil.walk_packages(shop.__path__, "shop."):
     importlib.import_module(module.name)
 
 
-def test_allowed_writers_are_store_methods():
+def test_allowed_writers_are_marked():
     for contract in HEKI.get("write-owners", []):
         for writer in contract.get("allowed-writers", []):
-            assert str(writer).startswith("shop.core.store.Store."), (contract["name"], writer)
+            marked = any(fnmatch.fnmatchcase(str(writer), mark) for mark in WRITER_MARKS)
+            assert marked, (contract["name"], writer)
 
 
 def subclasses(cls):

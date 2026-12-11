@@ -69,7 +69,7 @@ Contract tables go in `heki.toml`, or under `[tool.heki]` in `pyproject.toml`.
 - [Governance & Baselines](https://heki.koxudaxi.dev/contracts/governance/): Named groups, reasons for allowances, unused allowances, exempt decorators, included files, and baseline exclusions apply across contracts
 - [Advanced Keys](https://heki.koxudaxi.dev/contracts/advanced/): These keys change how a contract matches code and what it reports, beyond the keys of the Contracts overview
 - [Project Checks over Facts](https://heki.koxudaxi.dev/contracts/project-checks/): heki inspect --project writes the facts heki knows of every function of the project, and a project test can read them to check a rule that no contract kind states
-- [Moving to the Dotted Notation](https://heki.koxudaxi.dev/contracts/migrating/): This page says what to write in place of each contract form and key that heki no longer reads, for a configuration written for 0.28.0 or an earlier release
+- [Moving to the Dotted Notation](https://heki.koxudaxi.dev/contracts/migrating/): This page says what to write in place of each contract form and key that heki no longer reads, for a configuration that heki 0.28.0 reads
 - [Proven Fixes (--fix)](https://heki.koxudaxi.dev/fixes/): heki check --fix rewrites an OPT finding only when heki proves that the rewrite keeps what the program does
 - [Configuration Advice](https://heki.koxudaxi.dev/recommend/): heki recommend analyzes a project as heki check does and prints advice on its configuration, with counts from the project and the keys to add to [tool.heki]
 
