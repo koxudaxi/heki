@@ -122,7 +122,7 @@ fn a_lambda_reading_its_modules_variable_is_reported_unless_allowed() {
     // The configuration of docs/configuration.md.
     let documented = project(
         "boundary_module_names_lambda_documented",
-        "scopes = [\"pkg.tables:GATES:<lambda>\"]\nread-universe = [\"pkg.tables:*\"]\nallow-reads = [\"pkg.tables.LIMIT\"]",
+        "scopes = [\"pkg.tables:GATES:<lambda>\"]\nread-universe = [\"pkg.tables.*\"]\nallow-reads = [\"pkg.tables.LIMIT\"]",
         "",
     );
     let (found, warnings) = reports(&documented);
@@ -134,14 +134,14 @@ fn a_lambda_reading_its_modules_variable_is_reported_unless_allowed() {
 
     let allowed = project(
         "boundary_module_names_lambda_allowed",
-        "scopes = [\"pkg.tables:GATES:<lambda>\"]\nread-universe = [\"pkg.tables:*\"]\nallow-reads = [\"pkg.tables:REGISTRY\", \"pkg.tables.LIMIT\"]",
+        "scopes = [\"pkg.tables:GATES:<lambda>\"]\nread-universe = [\"pkg.tables.*\"]\nallow-reads = [\"pkg.tables.REGISTRY\", \"pkg.tables.LIMIT\"]",
         "",
     );
     assert_eq!(reports(&allowed), (Vec::new(), Vec::new()));
 }
 
 /// A function scope reads `REGISTRY` through an import and, in the helper it calls, through the
-/// module object: `pkg.tables:*` reports them under the name read, `LIMIT` is allowed, and
+/// module object: `pkg.tables.*` reports them under the name read, `LIMIT` is allowed, and
 /// `other.REGISTRY` is another module's. A function of the module itself reads `REGISTRY` in
 /// `fill` and in `run_pass`, which it calls (loading the name to store an item reads it; a
 /// name only called is no read), and none in `shadowed`, whose `REGISTRY` is a local.
@@ -149,7 +149,7 @@ fn a_lambda_reading_its_modules_variable_is_reported_unless_allowed() {
 fn a_module_wildcard_judges_function_scopes_through_imports_and_the_module() {
     let p = project(
         "boundary_module_names_functions",
-        "scopes = [\"pkg.run.gate\", \"pkg.tables.fill\", \"pkg.tables.shadowed\"]\nread-universe = [\"pkg.tables:*\"]\nallow-reads = [\"pkg.tables.LIMIT\"]",
+        "scopes = [\"pkg.run.gate\", \"pkg.tables.fill\", \"pkg.tables.shadowed\"]\nread-universe = [\"pkg.tables.*\"]\nallow-reads = [\"pkg.tables.LIMIT\"]",
         "",
     );
     let (found, warnings) = reports(&p);
@@ -170,7 +170,7 @@ fn read_targets_name_module_names_and_read_owners_skip_the_modules_own_reads() {
     let p = project(
         "boundary_module_names_targets",
         "scopes = [\"pkg.tables:GATES:<lambda>\"]\nforbid = [\"reads-targets\"]\nread-targets = [\"pkg.tables.REGISTRY\"]",
-        "[[tool.heki.read-owners]]\nname = \"registry\"\ntargets = [\"pkg.tables:REGISTRY\"]\nforbidden-readers = [\"pkg.*\"]\n",
+        "[[tool.heki.read-owners]]\nname = \"registry\"\ntargets = [\"pkg.tables.REGISTRY\"]\nforbidden-readers = [\"pkg.*\"]\n",
     );
     let (found, warnings) = reports(&p);
     let rules: Vec<(&str, &str, u64)> = (found.iter())
@@ -259,14 +259,14 @@ fn a_module_part_glob_reports_each_modules_name_separately() {
 fn allow_reads_naming_module_names_are_marked_when_used() {
     let used = project(
         "boundary_module_names_marks_used",
-        "scopes = [\"pkg.tables:GATES:<lambda>\"]\nread-universe = [\"pkg.tables:*\"]\nallow-reads = [\"pkg.tables.REGISTRY\", \"pkg.tables.LIMIT\"]\nunused-allowances = \"error\"",
+        "scopes = [\"pkg.tables:GATES:<lambda>\"]\nread-universe = [\"pkg.tables.*\"]\nallow-reads = [\"pkg.tables.REGISTRY\", \"pkg.tables.LIMIT\"]\nunused-allowances = \"error\"",
         "",
     );
     assert_eq!(reports(&used), (Vec::new(), Vec::new()));
 
     let unused = project(
         "boundary_module_names_marks_unused",
-        "scopes = [\"pkg.tables:GATES:<lambda>\"]\nread-universe = [\"pkg.tables:*\"]\nallow-reads = [\"pkg.tables.REGISTRY\", \"pkg.tables.LIMIT\", \"pkg.other.REGISTRY\"]\nunused-allowances = \"warning\"",
+        "scopes = [\"pkg.tables:GATES:<lambda>\"]\nread-universe = [\"pkg.tables.*\"]\nallow-reads = [\"pkg.tables.REGISTRY\", \"pkg.tables.LIMIT\", \"pkg.other.REGISTRY\"]\nunused-allowances = \"warning\"",
         "",
     );
     let (found, warnings) = reports(&unused);

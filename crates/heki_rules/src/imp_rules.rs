@@ -208,22 +208,14 @@ fn taken_name<'s>(site: &'s ImportSite, module: &str) -> Option<&'s str> {
     }
 }
 
-/// The module and the name a literal dotted pattern ([`ImportPattern::Module`]) names in a
-/// module outside the project: heki does not know the modules there, so `yaml.safe_load` is
-/// the module and the name `from yaml import safe_load` takes.
-fn external_name(part: &NamePart) -> Option<(&str, &str)> {
-    (part.glob().is_none())
-        .then(|| part.text().rsplit_once('.'))
-        .flatten()
-}
-
 /// A module pattern: a whole module name or a glob (`*` spans dots), or a group, or a name of
 /// a module, which only `from module import name` imports, or an `entry-packages` entry, which
 /// names the modules strictly below the packages it names imported from outside them. A dotted
-/// name is read as Python reads it: the name `Invoice` of the project module `app.billing` for
-/// `app.billing.Invoice`, when that is no module of the project; of a module outside the
-/// project, whose names heki does not know, both the module and the name the import of the
-/// module before its last dot takes (`yaml.safe_load`).
+/// name is read as Python reads `from a.b import c`, which takes a name or a submodule: the
+/// name `Invoice` of the project module `app.billing` for `app.billing.Invoice`, when that is
+/// no module of the project. A glob, and a name of a module outside the project, whose names
+/// heki does not know, are both: the module and the name a `from` import takes
+/// (`yaml.safe_load`, `pkg.*._[!_]*`).
 #[derive(Debug, Clone)]
 enum ImportPattern {
     Module(NamePart),
@@ -249,7 +241,7 @@ impl ImportPattern {
         }
         if let Some((module, name)) = text.rsplit_once('.')
             && names
-            && !has_glob_syntax(module)
+            && !has_glob_syntax(text)
             && is_module(module)
             && !is_module(text)
         {
@@ -280,19 +272,17 @@ impl ImportPattern {
     }
 
     /// Whether the pattern is a name of a module that the import of `module` takes: a name
-    /// of a module, or a dotted name naming the name of a module outside the project
-    /// ([`external_name`]).
+    /// of a module, or a module pattern naming the dotted name the import takes, a glob or of a
+    /// module outside the project ([`Self::Module`] reads both ways).
     fn names(&self, module: Imported<'_>) -> bool {
         match self {
             Self::Name { module: part, name } => {
                 module.taken.is_some_and(|taken| name.is_match(taken)) && part.is_match(module.name)
             }
-            Self::Module(part) => {
-                !module.project
-                    && external_name(part).is_some_and(|(m, name)| {
-                        m == module.name && module.taken == Some(name)
-                    })
-            }
+            Self::Module(part) => module.taken.is_some_and(|taken| {
+                (part.glob().is_some() || !module.project)
+                    && part.is_match(&format!("{}.{taken}", module.name))
+            }),
             Self::Group(_) | Self::Entry(_) => false,
         }
     }
@@ -367,8 +357,8 @@ enum Side {
 #[derive(Debug, Default)]
 struct Imports {
     patterns: Vec<ImportPattern>,
-    /// Whether some pattern is a name of a module: a name of a project module, or a dotted name
-    /// whose first name is no project module ([`external_name`]).
+    /// Whether some pattern is a name of a module: a name of a project module, a glob, or a
+    /// dotted name whose first name is no project module ([`ImportPattern::names`]).
     names: bool,
 }
 
@@ -753,7 +743,8 @@ impl<'c> ImportContracts<'c> {
                     sides[side as usize].names |= match &pattern {
                         ImportPattern::Name { .. } => true,
                         ImportPattern::Module(part) => {
-                            external_name(part).is_some_and(|(m, _)| !first(m))
+                            part.glob().is_some()
+                                || part.text().contains('.') && !first(part.text())
                         }
                         ImportPattern::Group(_) | ImportPattern::Entry(_) => false,
                     };

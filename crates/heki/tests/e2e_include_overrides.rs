@@ -303,7 +303,7 @@ select = ["MUT204"]
 
 [[tool.heki.call-owners]]
 name = "hook"
-targets = ["pkg.store:Store.op"]
+targets = ["pkg.store.Store.op"]
 allowed-callers = ["pkg.hooks.Base.hook.*"]
 unresolved = "report"
 KEY
@@ -316,9 +316,9 @@ fn an_entry_ending_in_nested_scopes_covers_those_of_the_overrides() {
         ("pkg/hooks.py", HOOKS),
         ("pkg/more_hooks.py", MORE_HOOKS),
     ];
-    let helper = "pkg/hooks.py:9:9: MUT204 `Base.helper` calls `pkg.store:Store.op` outside the call owners of `hook`";
-    let unrelated = "pkg/hooks.py:22:9: MUT204 `Unrelated.hook` calls `pkg.store:Store.op` outside the call owners of `hook`";
-    let plain = "pkg/hooks.py:27:9: MUT204 `Plain.other` calls `pkg.store:Store.op` outside the call owners of `hook`";
+    let helper = "pkg/hooks.py:9:9: MUT204 `Base.helper` calls `pkg.store.Store.op` outside the call owners of `hook`";
+    let unrelated = "pkg/hooks.py:22:9: MUT204 `Unrelated.hook` calls `pkg.store.Store.op` outside the call owners of `hook`";
+    let plain = "pkg/hooks.py:27:9: MUT204 `Plain.other` calls `pkg.store.Store.op` outside the call owners of `hook`";
     let off = reported(&files, &HOOK.replace("KEY", ""));
     assert_eq!(
         off,

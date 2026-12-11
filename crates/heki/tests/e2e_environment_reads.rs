@@ -238,7 +238,7 @@ fn entries_naming_project_functions_by_a_suffix_name_nothing_outside() {
     // `version_info.major` name no external symbol by its full name.
     let found = reports(
         "env_suffix_entries",
-        "forbid = [\"calls\", \"reads-targets\"]\nread-targets = [\"*.platform\", \"version_info.major\"]\ncall-targets = [\"getenv\", \"*.getenv\", \"os.*.getenv\", \"*.find_spec\", \"os:getenv\", \"importlib.util:find_spec\"]\n",
+        "forbid = [\"calls\", \"reads-targets\"]\nread-targets = [\"*.platform\", \"version_info.major\"]\ncall-targets = [\"getenv\", \"*.getenv\", \"os.*.getenv\", \"*.find_spec\", \"os.getenv\", \"importlib.util.find_spec\"]\n",
         &[("pkg/generate.py", GENERATE)],
     );
     assert_eq!(found, Vec::new());

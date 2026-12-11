@@ -3149,9 +3149,7 @@ impl DottedPattern {
                     Some(_) => self.name.is_match(n),
                     None => self.names_name(n, whole),
                 };
-                with_prefixes(&fqn)
-                    .filter(|n| n.len() >= floor)
-                    .any(named)
+                with_prefixes(&fqn).filter(|n| n.len() >= floor).any(named)
             }
             Some(module) => {
                 module_of(&fqn, &qualname).is_some_and(|m| module.is_match(m))

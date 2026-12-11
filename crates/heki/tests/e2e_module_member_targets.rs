@@ -1,4 +1,4 @@
-//! Call targets with a module part (`pkg:Kind`, `pkg:*`) naming the names a module binds to
+//! Call targets with a module part (`pkg.Kind`, `pkg.*`) naming the names a module binds to
 //! definitions of other modules, read or called through the module object (`pkg.Kind.A`),
 //! end to end through the real binary: judged at the access, not at the definition the name
 //! resolves to.
@@ -132,17 +132,17 @@ fn report(path: &str, line: u64, caller: &str, verb: &str, named: &str) -> Repor
 
 #[test]
 fn a_module_part_names_a_read_through_the_module_object() {
-    let p = project("module_member_read", r#""pkg:Kind""#);
+    let p = project("module_member_read", r#""pkg.Kind""#);
     let (reports, warnings) = run(&p);
     // The import of the name, from the root or from the defining module, and its uses are
     // judged at the class it resolves to, which the target does not name.
     assert_eq!(
         reports,
         vec![
-            report("pkg/calls.py", 6, "through_alias", "reads", "pkg:Kind"),
-            report("pkg/calls.py", 14, "constructed", "constructs", "pkg:Kind"),
-            report("pkg/calls.py", 18, "handed", "hands on", "pkg:Kind"),
-            report("pkg/use.py", 5, "through_root", "reads", "pkg:Kind"),
+            report("pkg/calls.py", 6, "through_alias", "reads", "pkg.Kind"),
+            report("pkg/calls.py", 14, "constructed", "constructs", "pkg.Kind"),
+            report("pkg/calls.py", 18, "handed", "hands on", "pkg.Kind"),
+            report("pkg/use.py", 5, "through_root", "reads", "pkg.Kind"),
         ]
     );
     assert_eq!(warnings, Vec::<String>::new());
@@ -150,7 +150,7 @@ fn a_module_part_names_a_read_through_the_module_object() {
 
 #[test]
 fn a_module_glob_names_every_name_read_through_the_module_object() {
-    let p = project("module_member_glob", r#""pkg:*""#);
+    let p = project("module_member_glob", r#""pkg.*""#);
     let (reports, _) = run(&p);
     // A submodule read through its package is a module, not a name the package binds; the
     // package's own function is judged at its definition, as before.
@@ -172,7 +172,7 @@ fn a_dotted_target_stays_judged_at_the_definition() {
     // Without a module part, a target names the definition the access resolves to.
     let p = project(
         "module_member_dotted",
-        r#""pkg.Kind", "pkg.enums.make", "pkg.missing:Kind""#,
+        r#""pkg.Kind", "pkg.enums.make", "pkg.missing.Kind""#,
     );
     let (reports, warnings) = run(&p);
     assert_eq!(
@@ -190,7 +190,7 @@ fn a_dotted_target_stays_judged_at_the_definition() {
         vec![
             "warning: `targets` entry `pkg.Kind` of call-owners `root-name` (from pyproject.toml:9; contract at pyproject.toml:7) names no function, method, or class in the analyzed files"
                 .to_owned(),
-            "warning: `targets` entry `pkg.missing:Kind` of call-owners `root-name` (from pyproject.toml:9; contract at pyproject.toml:7) names no function, method, or class in the analyzed files"
+            "warning: `targets` entry `pkg.missing.Kind` of call-owners `root-name` (from pyproject.toml:9; contract at pyproject.toml:7) names no function, method, or class in the analyzed files"
                 .to_owned(),
         ]
     );
@@ -211,7 +211,7 @@ select = ["EFF201"]
 name = "no-root"
 scopes = ["pkg.calls.called", "pkg.calls.through_alias"]
 forbid = ["calls"]
-call-targets = ["pkg:make"]
+call-targets = ["pkg.make"]
 "#,
     )
     .write("pkg/__init__.py", "from pkg.enums import make as make\n")
@@ -231,5 +231,5 @@ call-targets = ["pkg:make"]
         (path.as_str(), *line, code.as_str()),
         ("pkg/calls.py", 9, "EFF201")
     );
-    assert!(message.contains("`pkg:make`"), "{message}");
+    assert!(message.contains("`pkg.make`"), "{message}");
 }

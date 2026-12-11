@@ -923,7 +923,7 @@ select = ["MUT204", "MUT207"]
 
 [[tool.heki.call-owners]]
 name = "imports"
-targets = ["pkg.imports:Imports.append"]
+targets = ["pkg.imports.Imports.append"]
 allowed-callers = ["pkg.imports"]
 unresolved = "report"
 "#,

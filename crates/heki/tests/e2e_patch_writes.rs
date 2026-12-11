@@ -49,7 +49,7 @@ dependencies = ["pytest", "pytest-mock"]
 
 [[tool.heki.write-owners]]
 name = "api"
-targets = ["pkg.api:run", "pkg.api.Client.send", 'sys.modules["pkg.*"]', "os.environ"]
+targets = ["pkg.api.run", "pkg.api.Client.send", 'sys.modules["pkg.*"]', "os.environ"]
 allowed-writers = ["pkg.*"]
 "#;
 
@@ -205,7 +205,7 @@ def test_multiple(mocker):
 /// `new_callable`) name no attribute: a module binding a name like that keeps it unwritten.
 #[test]
 fn the_options_of_patch_multiple_write_no_attribute() {
-    let contract = CONTRACT.replace("targets = [\"pkg.api:run\",", "targets = [\"pkg.api:*\",");
+    let contract = CONTRACT.replace("targets = [\"pkg.api.run\",", "targets = [\"pkg.api.*\",");
     let p = project("patch_multiple", &contract, MULTIPLE);
     let names = [
         "run",
@@ -339,7 +339,7 @@ def test_calls(target, options, module):
 #[test]
 fn patch_calls_name_what_they_hold_in_every_spelling() {
     let api = format!("{API}\n\nclient = Client()\nREGISTRY = {{}}\n");
-    let contract = CONTRACT.replace("\"pkg.api:run\",", "\"pkg.api:run\", \"pkg.api:REGISTRY\",");
+    let contract = CONTRACT.replace("\"pkg.api.run\",", "\"pkg.api.run\", \"pkg.api.REGISTRY\",");
     let p = project("patch_calls", &contract, CALLS);
     p.write("pkg/api.py", &api);
     assert_eq!(
@@ -406,7 +406,7 @@ def test_replaced():
 /// A decorator with `patch.dict` changes the items of the container, one with `patch` replaces it.
 #[test]
 fn a_decorator_with_patch_dict_changes_the_container_in_place() {
-    let contract = CONTRACT.replace("\"pkg.api:run\",", "\"pkg.api:REGISTRY\",");
+    let contract = CONTRACT.replace("\"pkg.api.run\",", "\"pkg.api.REGISTRY\",");
     let p = project("patch_dict_decorator", &contract, DECORATED_REGISTRY);
     p.write("pkg/api.py", &format!("{API}\n\nREGISTRY = {{}}\n"));
     assert!(message_at(&p, 4).contains("(in place)"));

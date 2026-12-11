@@ -47,7 +47,7 @@ impl LockSpec {
     ) -> Result<Self, RuleConfigError> {
         let Some((class, attr)) = text
             .rsplit_once('.')
-            .filter(|(c, a)| !c.is_empty() && !a.is_empty())
+            .filter(|(c, a)| !c.is_empty() && !a.is_empty() && !text.contains(':'))
         else {
             return Err(RuleConfigError::InvalidLock {
                 section,

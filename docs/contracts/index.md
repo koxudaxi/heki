@@ -57,8 +57,14 @@ table](#defaults-for-the-tables-of-a-kind) sets keys once for every table of its
   reports. `fail = false` in its table keeps it advisory: its reports are then warnings for
   [`fail-on`](../configuration.md#rule-selection-toolhekilint) ([below](#failing-on-a-contract)).
 - Every name in a contract but `import-boundaries`, whose names are
-  [module patterns](imports.md#import-boundaries), is a dotted pattern. It matches the full name or any dotted suffix
-  (`DataModel.fields` matches `pkg.model.DataModel.fields`, not `pkg.BigModel.fields`), and it
+  [module patterns](imports.md#import-boundaries), is a dotted pattern, read as Python reads a
+  dotted name. A name starting with a top-level module is anchored there: the longest prefix that
+  is a project module (or package) is the module, and the rest is the path inside it
+  (`pkg.api.LIMIT` is the global `LIMIT` of the module `pkg.api`, `pkg.run` the name `run` of
+  `pkg`, an imported one too). `pkg.run` never names `vendor.pkg.run`. A name that starts with a
+  class or function matches the end of a qualified name (`DataModel.fields` matches
+  `pkg.model.DataModel.fields`, not `pkg.BigModel.fields`), never a part of a module's name
+  (`config.env.load` does not name `backend.config.env.load`). A pattern
   may be a glob (`*`, `?`, `[...]`, `{a,b}`).
 - `pkg.*` names `pkg` itself, every module below it, every definition, every nested scope, and
   every module body, in every key: scopes, lists of code, module lists,
@@ -80,25 +86,16 @@ table](#defaults-for-the-tables-of-a-kind) sets keys once for every table of its
   `pkg.api_helpers.api_reset`.
 - A name with a module part, `module:qualname`, is a configuration error where a dotted name
   says the same (`pkg.mod:run` is `pkg.mod.run`, `pkg.mod:*` is `pkg.mod` in a list of code and
-  `pkg.mod.*` elsewhere), as `{,.*}` (now `.*`) is. The error counts them by form, and
-  `--output-format json` lists each entry with its dotted spelling. The module part stays where no
-  dotted name says the same yet: a name of a module's namespace as a target (`pkg.api:LIMIT`,
-  `pkg.tables:*`), a call target (`pkg:run`, which may be a name the module imports),
-  `guarded-by = "module:NAME"`, a name of a module in `import-boundaries`
-  (`app.billing:Invoice`), the lambda and argument scopes (`m:f(param)`, `:<lambda>`), and
-  `module:[!<]*` (every function of a module but its body), which draws a warning. It names definitions of the project modules the part names, never of their submodules. The module part matches the whole module name, exactly
-  or as a glob (`pkg.*:run`), not a suffix. The qualified name after the colon matches the whole
-  name inside the module, a `*` spanning dots. `pkg:*` names everything `pkg/__init__.py`
-  defines (its functions, classes, methods, nested functions, and module body `<module>`), as
-  `pkg` does, where `pkg.*` also covers `pkg.sub.user.sub_user`. `pkg.sub:Store.*` names the methods of `Store` in
-  `pkg.sub`. In a `Class.attr` target the module part belongs to the class
-  (`pkg.model:DataModel.fields`), and a call target with one is matched whole (`pkg:*` names
-  every function, method, and class of `pkg`). Such a name never matches an external symbol, and
-  `unresolved = "report"` counts its last name (`decide` of `pkg:decide`). A module part that
-  names no project module is no error: the name matches nothing, which `heki check` warns
-  about ([Entries that match nothing](governance.md#entries-that-match-nothing)). A `write-owners` or
-  `read-owners` target whose qualified name has no dot (`pkg.api:LIMIT`, `pkg.api:*`) names
-  the names of the module's namespace ([below](ownership.md#names-of-a-modules-namespace)).
+  `pkg.mod.*` elsewhere), as `{,.*}` (now `.*`) is: a target naming a name of a module's
+  namespace (`pkg.api:LIMIT` is `pkg.api.LIMIT`), a call target (`pkg:run`), `guarded-by`, and a
+  name of a module in `import-boundaries` (`app.billing:Invoice`) too. The error counts them by
+  form, and `--output-format json` lists each entry with its dotted spelling. The lambda and
+  argument scopes (`m:f(param)`, `:<lambda>`) and `module:[!<]*` (every function of a module but
+  its body, which draws a warning) keep their module part.
+- A name the project reads two ways is a configuration error that shows both readings: the
+  package `pkg` binds `api` to an object (a class it defines, an assignment, an import of
+  another name) and `pkg.api` is also a module, so `pkg.api` names both. Name the definition by
+  the module that defines it, or rename one of them.
 - A report of a glob target names the member it matched (`reads
   `pkg.types.DataType._flag``, and through a protocol the member the protocol declares). One
   report standing for several members lists the others.
@@ -121,7 +118,7 @@ table](#defaults-for-the-tables-of-a-kind) sets keys once for every table of its
   target without a class (`__run`) names the member of any class (`other.__run()` in class
   `Driver` calls `_Driver__run`).
 - A contract heki cannot use is a configuration error: a target that is not `Class.attr` (or
-  `module:name` in `write-owners` and `read-owners`), an
+  a name of a module's namespace in `write-owners` and `read-owners`), an
   invalid glob, a name with more than one colon or an empty module or qualified name, call
   targets whose globs are too many to match together (tens of thousands of complex ones), an
   argument list heki cannot read, an invalid glob in `allowed-protocols`, an unknown group, a

@@ -841,7 +841,7 @@ allowance-reasons = "required"
 
 [[tool.heki.call-owners]]
 name = "c"
-targets = ["pkg.m:helper"]
+targets = ["pkg.m.helper"]
 allowed-callers = ["pkg.m.ok_call"]
 allowance-reasons = "optional"
 "#;
@@ -851,13 +851,13 @@ allowance-reasons = "optional"
     assert!(stdout.contains("MUT201"), "{stdout}{stderr}");
     let cases: &[(&str, &str, &str)] = &[
         (
-            "[[tool.heki.call-owners]]\ntargets = [\"pkg.m:helper\"]\nallowed-callers = [\"pkg.m.ok_call\"]\nallowance-reasons = \"required\"\n",
+            "[[tool.heki.call-owners]]\ntargets = [\"pkg.m.helper\"]\nallowed-callers = [\"pkg.m.ok_call\"]\nallowance-reasons = \"required\"\n",
             "pyproject.toml:6:20: `allowed-callers` entry `pkg.m.ok_call` of the `call-owners` contract at position 1 comes from no group with a reason",
             "configuration/#reasons-for-allowances",
         ),
         // At the group that writes it, which has no reason, nor has a group naming it.
         (
-            "[tool.heki.groups]\ncallers = [\"pkg.m.ok_call\"]\n\n[tool.heki.call-owners-defaults]\nallowance-reasons = \"required\"\n\n[[tool.heki.call-owners]]\nname = \"c\"\ntargets = [\"pkg.m:helper\"]\nallowed-callers = [\"@callers\"]\n",
+            "[tool.heki.groups]\ncallers = [\"pkg.m.ok_call\"]\n\n[tool.heki.call-owners-defaults]\nallowance-reasons = \"required\"\n\n[[tool.heki.call-owners]]\nname = \"c\"\ntargets = [\"pkg.m.helper\"]\nallowed-callers = [\"@callers\"]\n",
             "pyproject.toml:5:12: `allowed-callers` entry `pkg.m.ok_call` of call-owners `c` comes from no group with a reason",
             "configuration/#reasons-for-allowances",
         ),

@@ -111,8 +111,8 @@ allowed-writers = ["Cache.close"]
 
 [[tool.heki.write-owners]]
 name = "registry"
-targets = ["pkg.state:_REGISTRY"]
-guarded-by = "pkg.state:_LOCK"
+targets = ["pkg.state._REGISTRY"]
+guarded-by = "pkg.state._LOCK"
 "#;
 
 fn project(name: &str, pyproject: &str) -> Project {
@@ -183,7 +183,7 @@ fn a_write_holding_no_lock_of_the_contract_is_reported() {
     let clear = &diags[4];
     assert_eq!(
         clear["message"],
-        "`clear` writes `pkg.state:_REGISTRY` (under `global`) holding no `pkg.state:_LOCK`, \
+        "`clear` writes `pkg.state._REGISTRY` (under `global`) holding no `pkg.state._LOCK`, \
          the lock of `registry`",
         "{clear:#?}"
     );
@@ -221,8 +221,8 @@ fn a_lock_naming_nothing_is_an_entry_that_matches_nothing() {
 
 #[test]
 fn a_lock_that_is_no_attribute_or_module_name_is_a_configuration_error() {
-    for lock in ["_LOCK", "pkg.state:", ":_LOCK", "pkg.state:LOCKS.main"] {
-        let pyproject = CONTRACTS.replace("\"pkg.state:_LOCK\"", &format!("\"{lock}\""));
+    for lock in ["_LOCK", "pkg.state:", ":_LOCK", "pkg.state.LOCKS.main"] {
+        let pyproject = CONTRACTS.replace("\"pkg.state._LOCK\"", &format!("\"{lock}\""));
         let p = project("guarded_by_invalid", &pyproject);
         let (code, stdout, stderr) = p.check(&["--select", "MUT201"]);
         assert_eq!(code, 2, "{lock}: {stdout}{stderr}");
@@ -477,7 +477,7 @@ fn eff117_leaves_a_class_attribute_of_a_lock_contract_to_it() {
     p.write(
         "pyproject.toml",
         "[project]\nname = \"pkg\"\n\n[[tool.heki.write-owners]]\nname = \"stats\"\n\
-         targets = [\"pkg.stats.Stats.count\"]\nguarded-by = \"pkg.stats:_LOCK\"\n",
+         targets = [\"pkg.stats.Stats.count\"]\nguarded-by = \"pkg.stats._LOCK\"\n",
     )
     .write("pkg/__init__.py", "")
     .write(
@@ -588,7 +588,7 @@ fn a_write_through_a_typed_parameter_holding_the_module_lock_is_allowed() {
         "guarded_by_typed",
         TYPED,
         "\"pkg.cache.Cache._entries\"",
-        "pkg.cache:_LOCK",
+        "pkg.cache._LOCK",
     );
     let diags = diagnostics(&p, &["--select", "MUT201"]);
     assert_eq!(

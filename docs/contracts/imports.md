@@ -147,7 +147,7 @@ package, or add it there.
   and every package below it an entry package, at every depth, so list the packages by name to
   keep it to some of them. A module below a name makes it a package: an entry with none below it matches nothing
   and is an [entry that matches nothing](governance.md#entries-that-match-nothing) ("names no package with modules
-  below it"). A group or a `module:name` in `entry-packages` is a configuration error.
+  below it"). A group or a name with a colon in `entry-packages` is a configuration error.
 - The key is a list of forbidden imports: `allowed-imports` carves a module out for every
   importer, an `ignored-imports` pair is a friend, and `exempt-importers` takes an importer out.
   `forbidden-imports` beside it forbids its own modules, and an import both forbid is one
@@ -179,7 +179,7 @@ listed ones by name.
 name = "billing-exports"
 exempt-importers = ["app.billing", "app.billing.*", "tests", "tests.*"]
 forbidden-imports = ["app.billing.*"]
-allowed-imports = ["app.billing:Invoice", "app.billing:charge"]
+allowed-imports = ["app.billing.Invoice", "app.billing.charge"]
 ```
 
 `from app.billing import refund` is reported, and `from app.billing import Invoice` is not.
@@ -234,7 +234,7 @@ with one.
 [[tool.heki.import-boundaries]]
 name = "private-names"
 importers = ["pkg.*"]
-forbidden-imports = ["pkg:_[!_]*", "pkg.*:_[!_]*", "pkg:__*[!_]", "pkg.*:__*[!_]"]
+forbidden-imports = ["pkg._[!_]*", "pkg.*._[!_]*", "pkg.__*[!_]", "pkg.*.__*[!_]"]
 ```
 
 ### Relative imports only

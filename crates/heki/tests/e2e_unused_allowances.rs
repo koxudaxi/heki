@@ -778,7 +778,7 @@ fn an_ignored_import_is_used_where_the_contract_breaks_without_it() {
     }
 }
 
-/// An entry naming a name a `from` import takes (`allowed-imports = ["yaml:safe_load"]`, an
+/// An entry naming a name a `from` import takes (`allowed-imports = ["yaml.safe_load"]`, an
 /// `ignored-imports` pair with a name) is used only where the import breaks the contract without
 /// it: not where the contract forbids another module.
 #[test]
@@ -792,7 +792,7 @@ fn a_name_entry_is_used_only_where_the_import_breaks_the_contract_without_it() {
             "unused_allowances_name",
             &format!(
                 "importers = [\"pkg.api\"]\nforbidden-imports = [\"{forbidden}\"]\n\
-                 allowed-imports = [\"yaml:safe_load\"]\nignored-imports = [\"pkg.api -> yaml:dump\"]\n"
+                 allowed-imports = [\"yaml.safe_load\"]\nignored-imports = [\"pkg.api -> yaml.dump\"]\n"
             ),
             &[("pkg/api.py", "from yaml import dump, safe_load\n")],
         );
@@ -822,8 +822,8 @@ fn a_name_entry_is_used_only_where_the_import_breaks_the_contract_without_it() {
             "unused_allowances_name_twice",
             &format!(
                 "importers = [\"pkg.api\"]\nforbidden-imports = [\"{forbidden}\"]\n\
-                 allowed-imports = [\"yaml:safe_load\"]\n\
-                 ignored-imports = [\"pkg.api -> yaml:safe_load\"]\n{reach}"
+                 allowed-imports = [\"yaml.safe_load\"]\n\
+                 ignored-imports = [\"pkg.api -> yaml.safe_load\"]\n{reach}"
             ),
             &[("pkg/api.py", "from yaml import safe_load\n")],
         );
@@ -842,8 +842,8 @@ fn a_name_entry_is_used_only_where_the_import_breaks_the_contract_without_it() {
     let p = contract_project(
         "unused_allowances_name",
         "importers = [\"pkg.api\"]\nforbidden-imports = [\"yaml.*\"]\n\
-         allowed-imports = [\"yaml.*\", \"yaml:safe_load\"]\n\
-         ignored-imports = [\"pkg.api -> yaml:dump\"]\n",
+         allowed-imports = [\"yaml.*\", \"yaml.safe_load\"]\n\
+         ignored-imports = [\"pkg.api -> yaml.dump\"]\n",
         &[("pkg/api.py", "from yaml import dump, safe_load\n")],
     );
     let (code, stdout, stderr) = p.heki(&["check"]);

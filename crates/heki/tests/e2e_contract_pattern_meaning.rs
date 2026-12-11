@@ -296,19 +296,82 @@ fn json_lists_every_removed_entry() {
 }
 
 #[test]
-fn a_colon_form_without_a_dotted_spelling_still_works() {
-    // A call target with a module part names a binding of the module, an imported one too
-    // (`from .impl import f as run`), which its dotted name does not name: it stays.
-    let p = shop("pattern_meaning_parked");
+fn a_dotted_call_target_names_the_name_its_module_binds() {
+    // Read as Python reads it, `shop.run` is the module `shop` (the longest prefix that is a
+    // module), then its name `run`, an import of `shop.core.sub`: a call through it is the
+    // target's, wherever the name comes from.
+    let p = shop("pattern_meaning_module_member");
     p.write("shop/__init__.py", "from shop.core import sub as run\n")
         .write(
             "shop/web/views.py",
             "import shop\n\n\ndef view():\n    return shop.run()\n",
         );
-    let config = "[lint]\nselect = [\"MUT204\"]\n\n[[call-owners]]\nname = \"runs\"\ntargets = [\"shop:run\"]\nallowed-callers = [\"shop.core\"]\n";
+    let config = "[lint]\nselect = [\"MUT204\"]\n\n[[call-owners]]\nname = \"runs\"\ntargets = [\"shop.run\"]\nallowed-callers = [\"shop.core\"]\n";
     let (code, reports) = run(&p, config);
     let lines: Vec<(&str, u64)> = reports.iter().map(|r| (r.1.as_str(), r.2)).collect();
     assert_eq!((code, lines), (1, vec![("shop/web/views.py", 5)]));
+}
+
+#[test]
+fn a_dotted_target_names_a_global_of_the_longest_module_prefix() {
+    // `shop.core.C` is the global `C` of the module `shop.core`, not an attribute `C` of a
+    // class `core` of `shop`.
+    let p = shop("pattern_meaning_namespace_target");
+    p.write(
+        "shop/web/views.py",
+        "import shop.core\n\n\ndef view():\n    shop.core.C = 2\n",
+    );
+    let config = "[lint]\nselect = [\"MUT201\"]\n\n[[write-owners]]\nname = \"c\"\ntargets = [\"shop.core.C\"]\nallowed-writers = [\"shop.core\"]\n";
+    let (code, reports) = run(&p, config);
+    let lines: Vec<(&str, u64)> = reports.iter().map(|r| (r.1.as_str(), r.2)).collect();
+    assert_eq!((code, lines), (1, vec![("shop/web/views.py", 5)]));
+}
+
+#[test]
+fn a_name_read_two_ways_is_a_configuration_error() {
+    // `shop` binds `core` itself, and `shop.core` is a module: `shop.core` reads both ways.
+    let p = shop("pattern_meaning_ambiguous");
+    p.write("shop/__init__.py", "core = None\n");
+    let (code, stderr, _) = check_config(&p, &boundary("\"shop.core\""), "full");
+    assert_eq!(code, 2, "{stderr}");
+    assert_eq!(stderr, "AMBIGUOUS");
+}
+
+#[test]
+fn a_dotted_name_is_anchored_at_its_top_level_module() {
+    // `pkg.run` names the function of the top-level package `pkg`, never that of
+    // `vendor.pkg`, whose dotted name ends the same way.
+    let p = Project::new("pattern_meaning_anchored");
+    p.write("pkg/__init__.py", "def run():\n    return 1\n")
+        .write("vendor/__init__.py", "")
+        .write("vendor/pkg/__init__.py", "def run():\n    return 2\n")
+        .write(
+            "app.py",
+            "import pkg\nimport vendor.pkg\n\n\ndef main():\n    pkg.run()\n    vendor.pkg.run()\n",
+        );
+    let config = "[lint]\nselect = [\"MUT204\"]\n\n[[call-owners]]\nname = \"runs\"\ntargets = [\"pkg.run\"]\nallowed-callers = [\"pkg\"]\n";
+    let (code, reports) = run(&p, config);
+    let lines: Vec<(&str, u64)> = reports.iter().map(|r| (r.1.as_str(), r.2)).collect();
+    assert_eq!((code, lines), (1, vec![("app.py", 6)]));
+}
+
+#[test]
+fn the_forms_dotted_resolution_makes_writable_are_removed() {
+    let p = shop("pattern_meaning_removed_q1");
+    let config = "[[write-owners]]\nname = \"c\"\ntargets = [\"shop.core:C\"]\nallowed-writers = [\"shop.core\"]\nguarded-by = \"shop.core:LOCK\"\n\n[[call-owners]]\nname = \"runs\"\ntargets = [\"shop:top\"]\n\n[[effect-boundaries]]\nname = \"tables\"\nscopes = [\"shop.web\"]\nforbid = [\"reads-targets\"]\nread-targets = [\"shop.core:*\"]\n\n[[import-boundaries]]\nname = \"web\"\nimporters = [\"shop.web\"]\nallowed-imports = [\"shop.core.store:Order\"]\n";
+    let (code, _, stdout) = check_config(&p, config, "json");
+    assert_eq!(code, 2, "{stdout}");
+    let errors: Vec<Value> = serde_json::from_str(&stdout).unwrap();
+    let entries: Vec<(String, String, Value)> = (errors[0]["entries"].as_array().unwrap().iter())
+        .map(|e| {
+            (
+                e["key"].as_str().unwrap().to_owned(),
+                e["entry"].as_str().unwrap().to_owned(),
+                e["instead"].clone(),
+            )
+        })
+        .collect();
+    assert_eq!(entries, vec![]);
 }
 
 #[test]

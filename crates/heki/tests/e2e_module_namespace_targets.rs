@@ -1,5 +1,5 @@
 //! `read-owners` and `write-owners` targets naming the names of a module's namespace
-//! (`pkg.api:LIMIT`, `pkg.api:*`) and names outside the project (`sys.stdin`,
+//! (`pkg.api.LIMIT`, `pkg.api.*`) and names outside the project (`sys.stdin`,
 //! `sys.modules["pkg.*"]`, `pathlib.Path.*`), end to end through the real binary. An access
 //! through the module object is judged at that module, an import of the name at the module
 //! defining it; the module's own body binding a name defines it, and a function storing it
@@ -84,7 +84,7 @@ fn api_project(name: &str, contracts: &str) -> Project {
     p
 }
 
-/// Every read form of a name is a read of `pkg.api:LIMIT`, through the module object, an alias
+/// Every read form of a name is a read of `pkg.api.LIMIT`, through the module object, an alias
 /// of it, its namespace, or an import of the name and its uses; an instance's attribute of the
 /// same name, a call of a name, and the module's own code are none.
 #[test]
@@ -96,7 +96,7 @@ select = ["MUT203"]
 
 [[tool.heki.read-owners]]
 name = "limit"
-targets = ["pkg.api:LIMIT", "pkg.api:run"]
+targets = ["pkg.api.LIMIT", "pkg.api.run"]
 forbidden-readers = ["tests.*"]
 "#,
     );
@@ -125,7 +125,7 @@ def test_not_reads(box: Box):
 "#,
     );
     let (diags, warnings) = found(&p);
-    let read = |line, func, how| at(line, "MUT203", func, "pkg.api:LIMIT", how);
+    let read = |line, func, how| at(line, "MUT203", func, "pkg.api.LIMIT", how);
     assert_eq!(
         diags,
         vec![
@@ -153,7 +153,7 @@ select = ["MUT203"]
 
 [[tool.heki.read-owners]]
 name = "limit"
-targets = ["pkg.api:LIMI[A-Z]"]
+targets = ["pkg.api.LIMI[A-Z]"]
 forbidden-readers = ["tests.*"]
 "#,
     );
@@ -189,7 +189,7 @@ class Falls:
     assert!(!warnings.contains("pkg.api:"), "{warnings}");
 }
 
-/// Every write form of a name writes `pkg.api:run`, also through `import pkg.api as a`; a store
+/// Every write form of a name writes `pkg.api.run`, also through `import pkg.api as a`; a store
 /// under `global` in a function of the module writes it, unless the contract allows the
 /// function; the module body rebinding its own name defines it.
 #[test]
@@ -201,7 +201,7 @@ select = ["MUT201"]
 
 [[tool.heki.write-owners]]
 name = "run"
-targets = ["pkg.api:run", "pkg.api:LIMIT"]
+targets = ["pkg.api.run", "pkg.api.LIMIT"]
 allowed-writers = ["pkg.api.install"]
 "#,
     );
@@ -233,7 +233,7 @@ def test_through_helper(f):
 "#,
     );
     let (diags, _) = found(&p);
-    let write = |line, func, how| at(line, "MUT201", func, "pkg.api:run", how);
+    let write = |line, func, how| at(line, "MUT201", func, "pkg.api.run", how);
     assert_eq!(
         diags,
         vec![
@@ -280,7 +280,7 @@ select = ["MUT201"]
 
 [[tool.heki.write-owners]]
 name = "registry"
-targets = ["pkg.registry:HANDLERS", "pkg.registry:TABLE"]
+targets = ["pkg.registry.HANDLERS", "pkg.registry.TABLE"]
 allowed-writers = ["pkg.registry.install"]
 "#,
     );
@@ -313,8 +313,8 @@ def test_closure(f):
 "#,
     );
     let (diags, _) = found(&p);
-    let handlers = |line, func, how| at(line, "MUT201", func, "pkg.registry:HANDLERS", how);
-    let table = |line, func, how| at(line, "MUT201", func, "pkg.registry:TABLE", how);
+    let handlers = |line, func, how| at(line, "MUT201", func, "pkg.registry.HANDLERS", how);
+    let table = |line, func, how| at(line, "MUT201", func, "pkg.registry.TABLE", how);
     assert_eq!(
         diags,
         vec![
@@ -437,13 +437,13 @@ select = ["MUT201", "MUT203", "MUT205", "MUT206"]
 
 [[tool.heki.write-owners]]
 name = "run"
-targets = ["pkg.api:run"]
+targets = ["pkg.api.run"]
 forbidden-writers = ["tests.*"]
 unresolved = "report"
 
 [[tool.heki.read-owners]]
 name = "limit"
-targets = ["pkg.api:LIMIT", "pkg.api:*"]
+targets = ["pkg.api.LIMIT", "pkg.api.*"]
 forbidden-readers = ["tests.*"]
 unresolved = "report"
 "#,
@@ -483,7 +483,7 @@ select = ["MUT201", "MUT205", "EFF201"]
 
 [[tool.heki.write-owners]]
 name = "limit"
-targets = ["pkg.api:LIMIT"]
+targets = ["pkg.api.LIMIT"]
 forbidden-writers = ["tests.*"]
 unresolved = "report"
 
@@ -491,7 +491,7 @@ unresolved = "report"
 name = "pure"
 scopes = ["tests.test_f"]
 forbid = ["writes-targets"]
-write-targets = ["pkg.api:LIMIT"]
+write-targets = ["pkg.api.LIMIT"]
 unresolved = "report"
 "#,
     );
@@ -529,7 +529,7 @@ def test_any(other, pairs, name):
     );
     let (diags, _) = found(&p);
     let dict_item = "as a `__dict__` item";
-    let named = |line, func| at(line, "MUT201", func, "pkg.api:LIMIT", dict_item);
+    let named = |line, func| at(line, "MUT201", func, "pkg.api.LIMIT", dict_item);
     // The second quoted part of a `MUT205` message is the kind of write.
     let any = |line, func| at(line, "MUT205", func, "__dict__", dict_item);
     assert_eq!(
@@ -556,7 +556,7 @@ def test_any(other, pairs, name):
     for message in [
         "`test_any` writes a name named at run time (as a `__dict__` item) in module `pkg.api` \
          inside the forbidden writers of `limit`: heki cannot tell whether it writes \
-         `pkg.api:LIMIT`",
+         `pkg.api.LIMIT`",
         "`test_wipe` writes a name named at run time in module `pkg.api` (as a `__dict__` item), \
          so effect boundary `pure` cannot tell what it does there",
     ] {
@@ -578,7 +578,7 @@ select = ["EFF201"]
 name = "pure"
 scopes = ["tests.test_f"]
 forbid = ["writes-targets"]
-write-targets = ["pkg.api:LIMIT"]
+write-targets = ["pkg.api.LIMIT"]
 unresolved = "report"
 "#,
     );
@@ -598,9 +598,9 @@ unresolved = "report"
     );
 }
 
-/// An effect boundary allowing a module's every name (`pkg.api:*`) allows a bulk change of that
+/// An effect boundary allowing a module's every name (`pkg.api.*`) allows a bulk change of that
 /// module's namespace and a `setattr` with a computed name, and the allowance counts as used,
-/// as `Box.*` allows a computed name of a `Box`. One naming a single name (`pkg.other:LIMIT`)
+/// as `Box.*` allows a computed name of a `Box`. One naming a single name (`pkg.other.LIMIT`)
 /// leaves a computed name of the module judged, as a `Class.attr` allowance leaves one of the
 /// class, and so does an object of unknown class, which may be a module no allowance covers.
 #[test]
@@ -613,8 +613,8 @@ select = ["EFF201"]
 [[tool.heki.effect-boundaries]]
 name = "pure"
 scopes = ["tests.test_f"]
-write-universe = ["pkg.api:*", "pkg.other:*", "pkg.box.Box.*"]
-allow-writes = ["pkg.api:*", "pkg.other:LIMIT", "pkg.box.Box.*"]
+write-universe = ["pkg.api.*", "pkg.other.*", "pkg.box.Box.*"]
+allow-writes = ["pkg.api.*", "pkg.other.LIMIT", "pkg.box.Box.*"]
 unresolved = "report"
 unused-allowances = "warning"
 "#,
@@ -663,7 +663,7 @@ def test_unknown(obj, name):
         .collect();
     assert_eq!(unused.len(), 1, "{warnings}");
     assert!(
-        unused[0].contains("`allow-writes` entry `pkg.other:LIMIT`"),
+        unused[0].contains("`allow-writes` entry `pkg.other.LIMIT`"),
         "{warnings}"
     );
 }
@@ -685,9 +685,9 @@ select = ["EFF201"]
 name = "pure"
 scopes = ["tests.test_g"]
 forbid = ["writes-targets"]
-write-targets = ["pkg.registry:HANDLERS"]
-write-universe = ["pkg.registry:*", "pkg.api:LIMIT"]
-allow-writes = ["pkg.registry:TABLE", "pkg.api:run"]
+write-targets = ["pkg.registry.HANDLERS"]
+write-universe = ["pkg.registry.*", "pkg.api.LIMIT"]
+allow-writes = ["pkg.registry.TABLE", "pkg.api.run"]
 unused-allowances = "warning"
 "#,
     );
@@ -726,7 +726,7 @@ def test_reads():
 "#,
     );
     let (diags, warnings) = found(&p);
-    let handlers = |line, func, how| at(line, "EFF201", func, "pkg.registry:HANDLERS", how);
+    let handlers = |line, func, how| at(line, "EFF201", func, "pkg.registry.HANDLERS", how);
     let universe = |line, target| at(line, "EFF201", "test_universe", target, "by attribute");
     assert_eq!(
         diags,
@@ -735,7 +735,7 @@ def test_reads():
             handlers(11, "test_append", "in place"),
             handlers(15, "test_import", "in place"),
             handlers(19, "test_call", "in place via `pkg.registry.register`"),
-            universe(23, "pkg.api:LIMIT"),
+            universe(23, "pkg.api.LIMIT"),
             universe(24, "pkg.registry.install"),
         ]
     );
@@ -744,7 +744,7 @@ def test_reads():
         .collect();
     assert_eq!(unused.len(), 1, "{warnings}");
     assert!(
-        unused[0].contains("`allow-writes` entry `pkg.api:run`"),
+        unused[0].contains("`allow-writes` entry `pkg.api.run`"),
         "{warnings}"
     );
 }
@@ -805,16 +805,16 @@ select = ["MUT201", "MUT203"]
 
 [[tool.heki.read-owners]]
 name = "limit"
-targets = ["pkg.api:LIMT", "pkg.nowhere:LIMIT", "pkg:api", "pkg.api:LIMIT"]
+targets = ["pkg.api.LIMT", "pkg.nowhere.LIMIT", "pkg.api", "pkg.api.LIMIT"]
 forbidden-readers = ["tests.*"]
 "#,
     );
     let (_, warnings) = found(&p);
-    assert!(warnings.contains("`pkg.api:LIMT`"), "{warnings}");
-    assert!(warnings.contains("`pkg.api:LIMIT` exists"), "{warnings}");
-    assert!(warnings.contains("`pkg.nowhere:LIMIT`"), "{warnings}");
-    assert!(!warnings.contains("`pkg:api`"), "{warnings}");
-    assert!(!warnings.contains("`pkg.api:LIMIT` names"), "{warnings}");
+    assert!(warnings.contains("`pkg.api.LIMT`"), "{warnings}");
+    assert!(warnings.contains("`pkg.api.LIMIT` exists"), "{warnings}");
+    assert!(warnings.contains("`pkg.nowhere.LIMIT`"), "{warnings}");
+    assert!(!warnings.contains("`pkg.api`"), "{warnings}");
+    assert!(!warnings.contains("`pkg.api.LIMIT` names"), "{warnings}");
 }
 
 /// An access of a module's namespace or of a name outside the project is no read of the
@@ -835,12 +835,12 @@ forbid = ["reads-environment"]
 
 [[tool.heki.write-owners]]
 name = "writers"
-targets = ["sys.stdin", "pkg.api:run"]
+targets = ["sys.stdin", "pkg.api.run"]
 allowed-writers = ["pkg.generate.*"]
 
 [[tool.heki.read-owners]]
 name = "readers"
-targets = ["pkg.api:LIMIT"]
+targets = ["pkg.api.LIMIT"]
 allowed-readers = ["pkg.generate.*"]
 "#,
     );
@@ -899,7 +899,7 @@ allowed-writers = ["pkg.boot.install"]
 
 [[tool.heki.write-owners]]
 name = "run"
-targets = ["pkg.api:run"]
+targets = ["pkg.api.run"]
 allowed-writers = ["pkg.api.install"]
 "#,
     );
@@ -940,7 +940,7 @@ select = ["MUT201"]
 
 [[tool.heki.write-owners]]
 name = "run"
-targets = ["pkg.api:run"]
+targets = ["pkg.api.run"]
 forbidden-writers = ["tests.*"]
 "#,
     );

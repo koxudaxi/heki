@@ -1022,6 +1022,10 @@ pub(crate) fn namespace_form(text: &str, is_module: impl Fn(&str) -> bool) -> Op
     if split_item(text).is_some() || text.ends_with(ITEMS_ATTR) {
         return None;
     }
+    // A glob module part has no dotted spelling yet (`pkg.*:REGISTRY`): it stays as written.
+    if let Some((_, name)) = text.split_once(':') {
+        return (!name.contains('.')).then(|| text.to_owned());
+    }
     let (module, name) = split_last_dot(text)?;
     if has_glob_syntax(module) || !is_module(module) {
         return None;
@@ -5378,7 +5382,9 @@ fn parse_owner_rules(cx: &CheckContext<'_>) -> Result<Vec<OwnerRule>, RuleConfig
             )?)
             .with_guarded_by(
                 (rule.guarded_by.as_deref())
-                    .map(|lock| LockSpec::new(lock, (&all_classes, cx.decls), ("write-owners", &rule.name)))
+                    .map(|lock| {
+                        LockSpec::new(lock, (&all_classes, cx.decls), ("write-owners", &rule.name))
+                    })
                     .transpose()?,
             )
             .with_protocols(named_protocols(
@@ -7891,7 +7897,9 @@ pub(crate) fn mut203<'c>(
             )?)
             .with_guarded_by(
                 (rule.guarded_by.as_deref())
-                    .map(|lock| LockSpec::new(lock, (&all_classes, cx.decls), ("read-owners", &rule.name)))
+                    .map(|lock| {
+                        LockSpec::new(lock, (&all_classes, cx.decls), ("read-owners", &rule.name))
+                    })
                     .transpose()?,
             )
             .with_protocols(named_protocols(

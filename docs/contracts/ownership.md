@@ -21,7 +21,7 @@ unresolved = "report"
 | Key | Default | Meaning |
 | --- | ------- | ------- |
 | `name` | `""` | The contract's name in reports. |
-| `targets` | `[]` | `Class.attr` attributes, `Class.attr["key"]` for one entry of the container an attribute holds, or `Class[*]` / `Class["key"]` for the items of the instances of a class deriving from a builtin `dict`, `list`, or `set` ([below](#items-of-a-container-class)). An entry can also name the names of a module's namespace (`pkg.api:run`, [below](#names-of-a-modules-namespace)) and attributes of modules and classes outside the project (`sys.stdin`, `sys.modules["pkg.*"]`, `pathlib.Path.*`, [below](#symbols-outside-the-project)). [Attribute tables](index.md#attribute-tables) name members of the classes a class pattern or table selects (`{ classes = { modules = ["pkg.*"] }, attributes = "_[!_]*" }`). A table can also take its classes, members and keys from the rows of a table in the code that a `[sources.NAME]` table names (`{ source = "facts", classes = { field = "owner" }, attributes = { field = "name" } }`, [Members named by the rows of a table](index.md#members-named-by-the-rows-of-a-table)). |
+| `targets` | `[]` | `Class.attr` attributes, `Class.attr["key"]` for one entry of the container an attribute holds, or `Class[*]` / `Class["key"]` for the items of the instances of a class deriving from a builtin `dict`, `list`, or `set` ([below](#items-of-a-container-class)). An entry can also name the names of a module's namespace (`pkg.api.run`, [below](#names-of-a-modules-namespace)) and attributes of modules and classes outside the project (`sys.stdin`, `sys.modules["pkg.*"]`, `pathlib.Path.*`, [below](#symbols-outside-the-project)). [Attribute tables](index.md#attribute-tables) name members of the classes a class pattern or table selects (`{ classes = { modules = ["pkg.*"] }, attributes = "_[!_]*" }`). A table can also take its classes, members and keys from the rows of a table in the code that a `[sources.NAME]` table names (`{ source = "facts", classes = { field = "owner" }, attributes = { field = "name" } }`, [Members named by the rows of a table](index.md#members-named-by-the-rows-of-a-table)). |
 | `allowed-writers` | `[]` | Functions allowed to write the targets. A [function table](index.md#function-tables) can take the methods from the rows of a table in the code that a `[sources.NAME]` table names (`{ source = "writers", classes = { field = "owner" }, methods = { field = "name" } }`, [Members named by the rows of a table](index.md#members-named-by-the-rows-of-a-table)). |
 | `allowed-writers-marked-by` | `[]` | Function patterns and tables, as `allowed-writers` takes them, so the methods the rows of a table in the code name can mark the writers (`{ source = "effects", classes = "pkg.store.Store", methods = { field = "key" } }`). With this or `allowed-writers-decorated-by`, `heki check` over the whole project reports an `allowed-writers` entry that names no function one of them marks, with the entries that match nothing: only store operations can be allowed writers. See [Restricting the allowed writers](#restricting-the-allowed-writers). |
 | `allowed-writers-decorated-by` | `[]` | Decorators that mark the functions `allowed-writers` may name, written as `exempt-decorators` entries are (the object the decorator is bound to, `pkg.store.store_operation`). See [Restricting the allowed writers](#restricting-the-allowed-writers). |
@@ -83,7 +83,7 @@ guarded-by = "pkg.state:_LOCK"
   `threading.Condition` made on it (`self._cond = threading.Condition(self._lock)`). Nested locks
   hold each. A `guarded-by` naming such a condition names the lock it is made on: `with
   self._lock:` holds it too.
-- A `module:NAME` lock is held by a write through any object, a typed parameter too
+- A lock that is a global of a project module (`pkg.state._LOCK`) is held by a write through any object, a typed parameter too
   (`def reset(cache: Cache)` writing `cache._entries` inside `with _LOCK:`).
 - A private helper's write holds the lock when the call reaching it holds it, up the helpers the
   write comes through, or when every project call of the helper holds it (two calls up). A
@@ -474,7 +474,7 @@ typed with it included (see [How contracts report](#how-contracts-report)).
 | Key | Default | Meaning |
 | --- | ------- | ------- |
 | `name` | `""` | The contract's name in reports. |
-| `targets` | `[]` | `Class.attr` attributes. A container entry (`Class.attr["key"]`) and the items of a class (`Class[*]`) are write targets only, and a configuration error here. An entry can also name the names of a module's namespace (`pkg.api:LIMIT`, [below](#names-of-a-modules-namespace)) and attributes of modules outside the project ([below](#symbols-outside-the-project)). [Attribute tables](index.md#attribute-tables) are taken as for `write-owners`, without `key`. A table can take its classes and members from the rows of a table in the code, as a `write-owners` target does (`{ source = "facts", classes = { field = "owner" }, attributes = { field = "name" } }`, [Members named by the rows of a table](index.md#members-named-by-the-rows-of-a-table)), without a `key`. |
+| `targets` | `[]` | `Class.attr` attributes. A container entry (`Class.attr["key"]`) and the items of a class (`Class[*]`) are write targets only, and a configuration error here. An entry can also name the names of a module's namespace (`pkg.api.LIMIT`, [below](#names-of-a-modules-namespace)) and attributes of modules outside the project ([below](#symbols-outside-the-project)). [Attribute tables](index.md#attribute-tables) are taken as for `write-owners`, without `key`. A table can take its classes and members from the rows of a table in the code, as a `write-owners` target does (`{ source = "facts", classes = { field = "owner" }, attributes = { field = "name" } }`, [Members named by the rows of a table](index.md#members-named-by-the-rows-of-a-table)), without a `key`. |
 | `allowed-readers` | `[]` | Functions allowed to read the targets. |
 | `guarded-by` | none | The thread lock every read of the targets holds, named as in `write-owners`. A read holding it is allowed, and `allowed-readers` names the functions that may read without it. See [Reads under a lock](#reads-under-a-lock). |
 | `forbidden-readers` | `[]` | When set, only reads by these functions are reported. |
@@ -675,14 +675,15 @@ the methods the table selects.
   initializer is not project code any keyword) matches no call, since the call raises
   `TypeError`: `lint.unmatched-contract-entries` warns about it ("names no function, method, or
   class taking `kind`").
-- A target with a module part also names the names that module binds to definitions of other
-  modules (`from pkg.enums import Kind` in `pkg`), read or called through the module object,
-  judged at the access, not at the definition the name resolves to: `targets = ["pkg:Kind"]`
-  with `references = "reads"` reports `pkg.Kind.A` after `import pkg.fmt` (which binds `pkg`)
-  and `root.Kind(1)` after `import pkg as root`, and `pkg:*` every such name of `pkg`. An import
-  of the name (`from pkg import Kind`, `from pkg.enums import Kind`) and its uses are judged at
-  the definition, which the target does not name, and so is a submodule read through its
-  package (`pkg.fmt.X`). A target without a module part (`pkg.Kind`) names only definitions.
+- A target read as a module and a name (`pkg.Kind`, the module `pkg` and its name `Kind`) also
+  names what that module binds the name to from other modules (`from pkg.enums import Kind` in
+  `pkg`), read or called through the module object, judged at the access, not at the definition
+  the name resolves to: `targets = ["pkg.Kind"]` with `references = "reads"` reports
+  `pkg.Kind.A` after `import pkg.fmt` (which binds `pkg`) and `root.Kind(1)` after `import pkg
+  as root`, and `pkg.*` every such name of `pkg`. An import of the name (`from pkg import Kind`,
+  `from pkg.enums import Kind`) and its uses are judged at the definition, which `pkg.Kind`
+  names only if it is defined in `pkg`, and so is a submodule read through its package
+  (`pkg.fmt.X`). A suffix (`Kind`) names only definitions.
 - With `references = "calls-and-bases"`, a class statement passing a class target as a base is
   reported too ("`Child` subclasses `pkg.core.Base`"), at the base, or at the class statement
   for a name an import or the module body binds: the class it makes holds the base, and
@@ -717,20 +718,21 @@ the methods the table selects.
 
 ## Names of a module's namespace
 
-A `read-owners` or `write-owners` target `module:name`, whose name has no dot, names a name the
-module's namespace binds: a global, a function, a class, an imported name, or a submodule bound
-on its package. `pkg.api:*` names every name of `pkg.api`, and the module part may be a glob
-(`pkg.*:LIMIT`).
+A `read-owners` or `write-owners` target whose part before the last dot is a project module
+(`pkg.api.LIMIT`, read as Python reads it: the longest prefix that is a module, then one name)
+names a name the module's namespace binds: a global, a function, a class, an imported name, or
+a submodule bound on its package. `pkg.api.*` names every name of `pkg.api` and of the modules
+below it.
 
 ```toml
 [[tool.heki.read-owners]]
 name = "limit"
-targets = ["pkg.api:LIMIT"]
+targets = ["pkg.api.LIMIT"]
 forbidden-readers = ["tests.*"]
 
 [[tool.heki.write-owners]]
 name = "no-patching"
-targets = ["pkg.api:run"]
+targets = ["pkg.api.run"]
 forbidden-writers = ["tests.*"]
 ```
 

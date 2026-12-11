@@ -769,7 +769,7 @@ fn invalid_contracts_are_configuration_errors() {
             "invalid name `pkg.a:` in import-boundaries.forbidden-imports",
         ),
         (
-            "relative-imports = [\"pkg.a:B\"]",
+            "relative-imports = [\"pkg.a.B\"]",
             "invalid name `pkg.a:B` in import-boundaries.relative-imports",
         ),
         (
@@ -795,7 +795,7 @@ fn invalid_contracts_are_configuration_errors() {
              or a glob of packages, not a group or `module:name`)",
         ),
         (
-            "entry-packages = [\"app:Invoice\"]",
+            "entry-packages = [\"app.Invoice\"]",
             "invalid package `app:Invoice` in import-boundaries.entry-packages",
         ),
         (
@@ -1342,25 +1342,25 @@ fn a_baseline_entry_of_an_import_keeps_its_group_when_written_per_name() {
 fn a_name_of_a_module_is_allowed_or_ignored_by_itself() {
     for (key, expected) in [
         (
-            "allowed-imports = [\"app.model.names:A\"]",
+            "allowed-imports = [\"app.model.names.A\"]",
             vec![
                 "app/ref/use.py:2 IMP201 f app.model.names.B",
                 "app/ref/more.py:1 IMP201 <module> app.model.names",
             ],
         ),
         (
-            "allowed-imports = [\"app.model.*:A\", \"app.model.names:B\"]",
+            "allowed-imports = [\"app.model.A\", \"app.model.*.A\", \"app.model.names.B\"]",
             vec!["app/ref/more.py:1 IMP201 <module> app.model.names"],
         ),
         (
-            "ignored-imports = [\"app.ref.use -> app.model.names:A\"]",
+            "ignored-imports = [\"app.ref.use -> app.model.names.A\"]",
             vec![
                 "app/ref/use.py:2 IMP201 f app.model.names.B",
                 "app/ref/more.py:1 IMP201 <module> app.model.names",
             ],
         ),
         (
-            "allowed-imports = [\"app.model.names:[AB]\"]\nforbidden-imports = [\"app.model.*\"]",
+            "allowed-imports = [\"app.model.names.[AB]\"]\nforbidden-imports = [\"app.model.*\"]",
             vec!["app/ref/more.py:1 IMP201 <module> app.model.names"],
         ),
     ] {
@@ -1388,7 +1388,7 @@ fn a_name_of_a_module_is_allowed_or_ignored_by_itself() {
 fn a_name_of_an_external_package_is_allowed_by_itself() {
     let p = project(
         "imp_names_external",
-        "[[tool.heki.import-boundaries]]\nname = \"few\"\nimporters = [\"app\"]\nallowed-imports = [\"yaml:safe_load\", \"<stdlib>\"]\nunresolved = \"report\"\n",
+        "[[tool.heki.import-boundaries]]\nname = \"few\"\nimporters = [\"app\"]\nallowed-imports = [\"yaml.safe_load\", \"<stdlib>\"]\nunresolved = \"report\"\n",
     );
     p.write(
         "app.py",
@@ -1402,7 +1402,7 @@ fn a_name_of_an_external_package_is_allowed_by_itself() {
 fn reach_does_not_follow_an_import_allowed_by_a_name() {
     let p = project(
         "imp_names_reach",
-        "[[tool.heki.import-boundaries]]\nname = \"reach\"\nimporters = [\"app.ref.use\"]\nforbidden-imports = [\"app.model.other\"]\nallowed-imports = [\"app.model.names:A\"]\nreach = \"all\"\n",
+        "[[tool.heki.import-boundaries]]\nname = \"reach\"\nimporters = [\"app.ref.use\"]\nforbidden-imports = [\"app.model.other\"]\nallowed-imports = [\"app.model.names.A\"]\nreach = \"all\"\n",
     );
     p.write("app/__init__.py", "");
     p.write("app/ref/__init__.py", "");
@@ -1447,9 +1447,9 @@ fn parser_project(dir: &str, contract: &str) -> Project {
 #[test]
 fn a_forbidden_import_names_a_module_and_a_name_of_it() {
     for forbidden in [
-        "[\"pkg.parser:_*\", \"pkg.parser.*:_*\"]",
-        "[\"pkg.parser.*:_helper\"]",
-        "[\"pkg.*:[_]*\"]",
+        "[\"pkg.parser._*\", \"pkg.parser.*._*\"]",
+        "[\"pkg.parser._helper\", \"pkg.parser.*._helper\"]",
+        "[\"pkg.[_]*\", \"pkg.*.[_]*\"]",
     ] {
         let p = parser_project(
             "imp_forbidden_name",
@@ -1471,16 +1471,16 @@ fn a_forbidden_import_names_a_module_and_a_name_of_it() {
 fn a_forbidden_name_is_carved_out_like_a_forbidden_module() {
     let contract = |extra: &str| {
         format!(
-            "[[tool.heki.import-boundaries]]\nname = \"private\"\nimporters = [\"pkg.use\"]\nforbidden-imports = [\"pkg.parser.*:_*\"]\nunresolved = \"report\"\n{extra}"
+            "[[tool.heki.import-boundaries]]\nname = \"private\"\nimporters = [\"pkg.use\"]\nforbidden-imports = [\"pkg.parser._*\", \"pkg.parser.*._*\"]\nunresolved = \"report\"\n{extra}"
         )
     };
     let kept = vec!["pkg/use.py:2 IMP201 <module> pkg.parser.base._helper"];
     for (extra, expected) in [
         ("", kept),
         ("allowed-imports = [\"pkg.parser.base\"]\n", vec![]),
-        ("allowed-imports = [\"pkg.parser.base:_helper\"]\n", vec![]),
+        ("allowed-imports = [\"pkg.parser.base._helper\"]\n", vec![]),
         (
-            "ignored-imports = [\"pkg.use -> pkg.parser.base:_*\"]\n",
+            "ignored-imports = [\"pkg.use -> pkg.parser.base._*\"]\n",
             vec![],
         ),
     ] {
@@ -1542,7 +1542,7 @@ fn a_forbidden_name_that_may_be_a_submodule_is_not_exact() {
 fn a_by_name_import_is_judged_by_the_other_restrictions_of_a_forbidden_name_contract() {
     let p = project(
         "imp_forbidden_name_by_name_relative",
-        "[[tool.heki.import-boundaries]]\nname = \"private\"\nimporters = [\"pkg.use\"]\nforbidden-imports = [\"pkg.api:_*\"]\nrelative-imports = [\"pkg.runtime\"]\nunresolved = \"report\"\n",
+        "[[tool.heki.import-boundaries]]\nname = \"private\"\nimporters = [\"pkg.use\"]\nforbidden-imports = [\"pkg.api._*\"]\nrelative-imports = [\"pkg.runtime\"]\nunresolved = \"report\"\n",
     );
     p.write("pkg/__init__.py", "");
     p.write("pkg/runtime.py", "");
@@ -1559,7 +1559,7 @@ fn a_by_name_import_is_judged_by_the_other_restrictions_of_a_forbidden_name_cont
 fn reach_judges_a_forbidden_name_where_a_chain_imports_it() {
     let p = project(
         "imp_forbidden_name_reach",
-        "[[tool.heki.import-boundaries]]\nname = \"private\"\nimporters = [\"pkg.use\"]\nforbidden-imports = [\"pkg.parser.base:_*\"]\nreach = \"all\"\n",
+        "[[tool.heki.import-boundaries]]\nname = \"private\"\nimporters = [\"pkg.use\"]\nforbidden-imports = [\"pkg.parser.base._*\"]\nreach = \"all\"\n",
     );
     p.write("pkg/__init__.py", "");
     p.write("pkg/parser/__init__.py", "");

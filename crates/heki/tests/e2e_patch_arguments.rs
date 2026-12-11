@@ -41,7 +41,7 @@ dependencies = ["pytest", "pytest-mock"]
 
 [[tool.heki.write-owners]]
 name = "api"
-targets = ["pkg.api:run", "pkg.api:REGISTRY", "pkg.api.Client.send", 'sys.modules["pkg.*"]', 'os.environ["APP_MODE"]']
+targets = ["pkg.api.run", "pkg.api.REGISTRY", "pkg.api.Client.send", 'sys.modules["pkg.*"]', 'os.environ["APP_MODE"]']
 allowed-writers = ["pkg.*"]
 "#;
 

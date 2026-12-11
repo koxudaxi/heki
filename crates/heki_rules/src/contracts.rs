@@ -13,9 +13,9 @@ use crate::inspect::ContractRole;
 use crate::mut_rules::{
     Allowance, AllowanceKeys, ContractClasses, ContractTarget, EXTERNAL, FunctionMatcher,
     FunctionMatchers, MemberPattern, Overrides, ReadOnlyProducers, References, UnresolvedMode,
-    any_receiver_member, call_owner_targets, named_part, namespace_form, names_every_callee,
-    overrides_in, parse_read_targets, parse_targets, patterns, places,
-    project_classes, split_arguments, split_item, summary_call_target,
+    any_receiver_member, call_owner_targets, named_part, names_every_callee, namespace_form,
+    overrides_in, parse_read_targets, parse_targets, patterns, places, project_classes,
+    split_arguments, split_item, summary_call_target,
 };
 use crate::{
     CheckContext, DottedPattern, RuleConfigError, RuleSelection, last_name, split_last_dot,

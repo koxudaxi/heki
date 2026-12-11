@@ -16,10 +16,9 @@
 //! `import-boundaries`) are judged when an entry's first name is a module of the project.
 
 use crate::mut_rules::{
-    Allowance, AllowanceKeys, ContractClasses, ContractTarget, FunctionMatcher,
-    Overrides, Subclasses, any_receiver_member, class_set, is_position, items_target,
-    named_part, namespace_form, parse_targets, project_classes,
-    split_arguments, split_item,
+    Allowance, AllowanceKeys, ContractClasses, ContractTarget, FunctionMatcher, Overrides,
+    Subclasses, any_receiver_member, class_set, is_position, items_target, named_part,
+    namespace_form, parse_targets, project_classes, split_arguments, split_item,
 };
 use crate::selection::RuleSelection;
 use crate::selector::{
@@ -2471,8 +2470,13 @@ pub fn old_forms(config: &HekiConfig) -> Vec<OldForm> {
     for key in judged_keys(config, None) {
         let (kind, name) = (key.kind(), key.key());
         for (position, (entry, table)) in key.entries.iter().into_iter().enumerate() {
-            // An `entry-packages` entry names packages: one with a colon is its rule's error.
-            let names_in_module = matches!(key.shape, Shape::Package);
+            // An `entry-packages` entry names packages: one with a colon is its rule's error. A
+            // name of the namespaces of the modules a glob names (`pkg.*:REGISTRY`) has no dotted
+            // spelling yet.
+            let names_in_module = matches!(key.shape, Shape::Package)
+                || matches!(key.shape, Shape::Attribute)
+                    && (entry.split_once(':'))
+                        .is_some_and(|(m, name)| has_glob_syntax(m) && !name.contains('.'));
             let code = matches!(
                 key.shape,
                 Shape::Definition(

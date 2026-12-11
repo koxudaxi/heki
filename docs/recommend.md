@@ -269,7 +269,7 @@ Candidates are drawn from what the code does, never from names:
   write when the caller or a helper on the way is an allowed writer, so the writers' module is
   one holding a function on the way of every write, the class's own module first: when every
   caller in other modules writes through `Resolver._register`, the entry allows
-  `app.models:Resolver.*`.
+  `app.models.Resolver.*`.
 - Test code never defines an owner: an attribute a test function writes (or a private one it
   reads) other than through its own receiver or a helper of the program gets no candidate, since
   that access would be a report of the contract.
@@ -393,8 +393,8 @@ scopes are.
 
 Where the census sees no function writing an attribute of a class or its subclasses (for
 `read-owners`: reading a private one, an `_` and a character other than `_` first) that the block
-does not allow, the block may name them all by one pattern, `module:Class.*`
-(`module:Class._[!_]*`), which also names the attributes the code adds later. A dunder name
+does not allow, the block may name them all by one pattern, `module.Class.*`
+(`module.Class._[!_]*`), which also names the attributes the code adds later. A dunder name
 (`__iter__`) is no private name: any object may have it. A name written `__name` in a class body
 is held as `_Class__name`, which the pattern names. On an object of unknown class, the pattern
 names only the names the family has from project code, and with `unresolved = "unique"` only

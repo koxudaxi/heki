@@ -41,7 +41,7 @@ import-probes = "report"
 | `scopes` | `[]` | Modules, classes, or functions whose functions must stay inside the boundary. Nested functions are included, and so is the body of a module a pattern names (`pkg.gen`, `pkg.*`, below). Lambdas are named with `<lambda>` ([Lambda scopes](#lambda-scopes)), and the functions the calls of a module pass to a parameter with `MODULE:CALLABLE(PARAM)` ([Scopes a call passes](#scopes-a-call-passes)). |
 | `forbid` | `[]` | What the scope functions must not reach (tokens below). |
 | `lambda-parameters` | `[]` | The classes of the parameters of the lambdas the lambda scopes select, by position: a class or protocol as their module names it or by its full dotted name, or a pattern of the classes of a module (`pkg.state.*`). `_` or `""` leaves a position as it is. The types belong to the lambdas, not to the boundary: every contract kind reads them ([below](#lambda-scopes)). A defaults table gives it only to the boundaries with a lambda or call-argument scope ([Lambda scopes](#lambda-scopes)). |
-| `write-targets` | `[]` | `Class.attr` targets of `writes-targets`, required with it. `Class.attr["key"]` names one entry, `Class[*]` / `Class["key"]` the items of a container class, and `pkg.api:HANDLERS` a name of a module's namespace, as in `write-owners`. |
+| `write-targets` | `[]` | `Class.attr` targets of `writes-targets`, required with it. `Class.attr["key"]` names one entry, `Class[*]` / `Class["key"]` the items of a container class, and `pkg.api.HANDLERS` a name of a module's namespace, as in `write-owners`. |
 | `read-targets` | `[]` | `Class.attr` targets of `reads-targets`, required with it: reads as `read-owners` sees them, also inside property getters. A container entry or items target is a configuration error. An entry can also name an attribute of a module outside the project by its full name (`sys.platform`, `os.environ`, below), or a name of a project module ([below](#names-of-a-project-module-in-read-entries)). |
 | `call-targets` | `[]` | Functions, methods, or classes of `calls`, required with it, matched as the `targets` of `call-owners` (also with an argument list). An entry can also name a function or class outside the project by its full name (`os.getenv`, `platform.*`, below). |
 | `write-universe` | `[]` | `Class.attr` entries (and `Class[*]` items): a reached write of one that `allow-writes` does not name is reported, once per written `Class.attr`. An attribute pattern (`Class.*`) does not name the items. |
@@ -77,17 +77,16 @@ import-probes = "report"
 
 A `read-targets`, `read-universe`, or `allow-reads` entry can name a name a project module binds,
 such as a registry or a `ContextVar` that holds run state, as a `read-owners` target does
-([Names of a module's namespace](ownership.md#names-of-a-modules-namespace)): `pkg.tables:REGISTRY`, and
-`pkg.tables:*` for every name of `pkg.tables`. A dotted entry without a glob
-(`pkg.tables.REGISTRY`) names the same when `pkg.tables` is a project module that binds the name
-and no project class matches `pkg.tables`. Otherwise it is a `Class.attr` entry, and one naming
-no class is an [entry that matches nothing](governance.md#entries-that-match-nothing) as before.
+([Names of a module's namespace](ownership.md#names-of-a-modules-namespace)): `pkg.tables.REGISTRY`
+when `pkg.tables` is a project module, and `pkg.tables.*` for every name of `pkg.tables` and of
+the modules below it. Otherwise the entry is a `Class.attr` entry, and one naming no class is an
+[entry that matches nothing](governance.md#entries-that-match-nothing) as before.
 
 ```toml
 [[tool.heki.effect-boundaries]]
 name = "gate"
 scopes = ["pkg.tables:GATES:<lambda>"]
-read-universe = ["pkg.tables:*"]
+read-universe = ["pkg.tables.*"]
 allow-reads = ["pkg.tables.LIMIT"]
 ```
 

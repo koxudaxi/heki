@@ -137,8 +137,8 @@ const EXAMPLES: &[(&str, &str)] = &[
     ("baseline", r#""heki-baseline.toml""#),
     ("cache-dir", r#"".heki_cache""#),
     ("include", r#"["contracts/store.toml"]"#),
-    ("groups.*", r#"["pkg.parser.*", "pkg.cli:parse"]"#),
-    ("groups.*.entries", r#"["pkg.parser.*", "pkg.cli:parse"]"#),
+    ("groups.*", r#"["pkg.parser.*", "pkg.cli.parse"]"#),
+    ("groups.*.entries", r#"["pkg.parser.*", "pkg.cli.parse"]"#),
     (
         "groups.*.reason",
         r#""The parser fills the model before anything reads it.""#,

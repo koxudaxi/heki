@@ -183,7 +183,7 @@ fn project(name: &str, references: &str) -> Project {
     p.write(
         "pyproject.toml",
         &format!(
-            "[project]\nname = \"t\"\nrequires-python = \">=3.11\"\n\n[tool.heki.lint]\nselect = [\"MUT204\"]\n\n[[tool.heki.call-owners]]\nname = \"home\"\ntargets = [\"pkg.core.decide\", \"pkg.core.Rule\", \"pkg.core.Error\", \"Rule.check\"]\nallowed-callers = [\"pkg.core.*\"]\n{references}\n[[tool.heki.call-owners]]\nname = \"plain\"\ntargets = [\"core.decide\"]\nallowed-callers = [\"pkg.core.*\"]\n"
+            "[project]\nname = \"t\"\nrequires-python = \">=3.11\"\n\n[tool.heki.lint]\nselect = [\"MUT204\"]\n\n[[tool.heki.call-owners]]\nname = \"home\"\ntargets = [\"pkg.core.decide\", \"pkg.core.Rule\", \"pkg.core.Error\", \"Rule.check\"]\nallowed-callers = [\"pkg.core.*\"]\n{references}\n[[tool.heki.call-owners]]\nname = \"plain\"\ntargets = [\"decide\"]\nallowed-callers = [\"pkg.core.*\"]\n"
         ),
     )
     .write("pkg/__init__.py", "")

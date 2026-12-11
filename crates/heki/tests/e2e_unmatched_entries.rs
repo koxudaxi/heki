@@ -1035,7 +1035,7 @@ allowed-readers = ["pkg.store.run"]
 
 [[tool.heki.call-owners]]
 name = "calls"
-targets = ["pkg.store:Base.op", "pkg.store:{run,gone}(base=1)"]
+targets = ["pkg.store.Base.op", "pkg.store.{run,gone}(base=1)"]
 allowed-callers = [
     "pkg.store.outer.*",
     "pkg{,.zz.mod}.f",
@@ -1091,7 +1091,7 @@ fn a_glob_holder_is_judged_by_its_written_out_prefix() {
     let contracts = r#"
 [[tool.heki.call-owners]]
 name = "calls"
-targets = ["pkg.store:Base.op"]
+targets = ["pkg.store.Base.op"]
 allowed-callers = [
     "pkg.zz.*",
     "pkg.*.run_*",
@@ -1132,7 +1132,7 @@ callers = ["pkg.store.outer.*", "pkg.store.{outr,outter}", "pkg.zz.*", "pkg.gone
 
 [[tool.heki.call-owners]]
 name = "main"
-targets = ["pkg.store:Base.op"]
+targets = ["pkg.store.Base.op"]
 allowed-callers = ["pkg.store.run", "@callers"]
 "#;
 
@@ -1147,7 +1147,7 @@ modules = ["pkg.{store,gone_m}", "pkg.gone_pkg.*"]
 
 [[call-owners]]
 name = "included"
-targets = ["pkg.store:{run,gone}"]
+targets = ["pkg.store.{run,gone}"]
 allowed-callers = ["pkg.store.Base.{op,c}", "pkg.zz.*", "pkg.gone_too.*", "@more-callers"]
 
 [[import-boundaries]]
@@ -1202,7 +1202,7 @@ name = "pure"
 scopes = ["pkg.store"]
 forbid = ["reads-targets", "calls"]
 read-targets = ["pkg.store.Base.a", "sys.platform", "Absent.nothing", "pkg.store.Base.gone"]
-call-targets = ["pkg.store:run", "os.getenv", "pkg.store:gone"]
+call-targets = ["pkg.store.run", "os.getenv", "pkg.store.gone"]
 allowed-callees = ["pkg.store", "json.*", "pkg.gone"]
 
 [[tool.heki.readonly-returns]]
@@ -1223,7 +1223,7 @@ producers = [
 name = "imports"
 importers = ["pkg.store", "pkg.zz", "tests.*", "pkg.gone"]
 exempt-importers = ["pkg.dyn", "pkg.gone_exempt"]
-allowed-imports = ["<stdlib>", "os", "pkg.store:Base", "pkg.zz.mod", "pkg.*", "pkg.gone_module:Name"]
+allowed-imports = ["<stdlib>", "os", "pkg.store.Base", "pkg.zz.mod", "pkg.*", "pkg.gone_module.Name"]
 relative-imports = ["pkg.store", "pkg.gone_relative.*"]
 ignored-imports = [
     "pkg.store -> os",
@@ -1834,7 +1834,7 @@ fn a_namespace_package_target_names_its_submodules() {
         "[project]\nname = \"t\"\n\n[tool.heki.lint]\nselect = [\"MUT201\"]\n\
          unmatched-contract-entries = \"error\"\n\n\
          [[tool.heki.write-owners]]\nname = \"limits\"\n\
-         targets = [\"pkg:api\", \"pkg.sub:leaf\", \"pkg:missing\", \"gone:api\"]\n\
+         targets = [\"pkg.api\", \"pkg.sub.leaf\", \"pkg.missing\", \"gone:api\"]\n\
          allowed-writers = [\"pkg.store\"]\n",
     )
     .write("pkg/api.py", "LIMIT = 1\n")

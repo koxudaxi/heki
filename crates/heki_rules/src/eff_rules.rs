@@ -7,9 +7,9 @@ use crate::mut_rules::{
     CallTargetText, CallTargets, ClassMembers, ContractTarget, FunctionMatcher, FunctionMatchers,
     GlobNames, MemberHolder, Membership, Overrides, References, SiteId, Subclasses, allows_fresh,
     call_verb, contract_places, counts_references, decorated_for, group_texts,
-    helper_changes_field, initializes_itself, parse_call_targets,
-    parse_read_targets, parse_targets, project_classes, reports_import_probes, reports_unresolved,
-    site_callee, split_item, write_hits,
+    helper_changes_field, initializes_itself, parse_call_targets, parse_read_targets,
+    parse_targets, project_classes, reports_import_probes, reports_unresolved, site_callee,
+    split_item, write_hits,
 };
 use crate::opt_rules::{Creators, Sizes};
 use crate::premises::{self, OpenCause};
@@ -2211,8 +2211,9 @@ fn parse_boundaries(cx: &CheckContext<'_>) -> Result<Vec<ParsedBoundary>, RuleCo
         let write_universe = targets(&b.write_universe, "effect-boundaries.write-universe")?;
         let allow_writes = targets(&b.allow_writes, "effect-boundaries.allow-writes")?;
         let read_targets = |texts: &[String], context: &'static str| {
-            let entries: Vec<AttributeEntry> =
-                (texts.iter().cloned()).map(AttributeEntry::Pattern).collect();
+            let entries: Vec<AttributeEntry> = (texts.iter().cloned())
+                .map(AttributeEntry::Pattern)
+                .collect();
             parse_read_targets(cx, &all_classes, &entries, context, context)
         };
         let read_targets_of = read_targets(&b.read_targets, "effect-boundaries.read-targets")?;

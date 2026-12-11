@@ -5664,13 +5664,13 @@ fn many_calls(classes: usize, functions: usize, calls: usize) -> (String, String
 }
 
 /// The targets a call matches are looked up from the callee's names, once per call for all
-/// `call-owners` contracts: thousands of targets, in one contract or in as many contracts,
-/// dotted or sharing one module part (`pkg.m:X0._*`), cost no more per call than one. Trying
+/// `call-owners` contracts: thousands of targets of one module (`pkg.m.X0._*`), in one contract
+/// or in as many contracts, cost no more per call than one. Trying
 /// each target costs the calls times the targets, so both grow with the shape.
 #[test]
 fn call_targets_are_looked_up_not_tried_one_by_one() {
-    // `count` targets under the module part `module`, and `C0`'s methods: in one contract
-    // (`one`), or in as many.
+    // `count` targets in the module `module`, and `C0`'s methods: in one contract (`one`), or in
+    // as many.
     let contracts = |count: usize, module: &str, one: bool| {
         let targets: Vec<String> = (0..count)
             .map(|i| format!("\"{module}X{i}._*\""))
@@ -5690,9 +5690,10 @@ fn call_targets_are_looked_up_not_tried_one_by_one() {
             })
             .collect()
     };
-    for (form, module) in [("dotted", "pkg.m."), ("module", "pkg.m:")] {
+    let module = "pkg.m.";
+    {
         for one in [true, false] {
-            let name = format!("{form}_{}", if one { "one" } else { "many" });
+            let name = format!("dotted_{}", if one { "one" } else { "many" });
             // 2,000 targets and 100 functions of 100 calls at the full size.
             let diags = check_linear(2_000, |targets| {
                 let (model, usage) = many_calls(10, targets / 20, 100);

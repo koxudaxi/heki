@@ -1303,7 +1303,7 @@ fn concise(p: &Project) -> Vec<String> {
 
 const IMPL_OWNERS: &str = r#"[[tool.heki.call-owners]]
 name = "build"
-targets = ["pkg.host:Impl.build"]
+targets = ["pkg.host.Impl.build"]
 allowed-callers = ["pkg.host"]
 
 [[tool.heki.read-owners]]
@@ -1358,7 +1358,7 @@ fn a_target_covers_the_accesses_through_a_protocol_only_its_family_implements() 
 fn a_class_target_and_a_protocol_target_of_one_contract_are_one_report() {
     let owners = |first: &str, second: &str| {
         format!(
-            "[[tool.heki.call-owners]]\nname = \"build\"\ntargets = [\"pkg.host:{first}.build\", \"pkg.host:{second}.build\"]\nallowed-callers = [\"pkg.host\"]\n\n[[tool.heki.read-owners]]\nname = \"table\"\ntargets = [\"pkg.host.{first}.table\", \"pkg.host.{second}.table\"]\nallowed-readers = [\"pkg.host\"]\n"
+            "[[tool.heki.call-owners]]\nname = \"build\"\ntargets = [\"pkg.host.{first}.build\", \"pkg.host.{second}.build\"]\nallowed-callers = [\"pkg.host\"]\n\n[[tool.heki.read-owners]]\nname = \"table\"\ntargets = [\"pkg.host.{first}.table\", \"pkg.host.{second}.table\"]\nallowed-readers = [\"pkg.host\"]\n"
         )
     };
     let p = family_project(
@@ -1436,7 +1436,7 @@ fn a_protocol_heki_cannot_list_leaves_the_accesses_to_the_strict_rules() {
 fn a_boundary_covers_the_accesses_through_a_protocol_only_its_family_implements() {
     let boundary = |allowed: &str| {
         format!(
-            "[[tool.heki.effect-boundaries]]\nname = \"no-impl\"\nscopes = [\"pkg.use.*\"]\nforbid = [\"reads-targets\", \"calls\"]\nread-targets = [\"pkg.host.Impl.table\"]\ncall-targets = [\"pkg.host:Impl.*\"]\n{allowed}"
+            "[[tool.heki.effect-boundaries]]\nname = \"no-impl\"\nscopes = [\"pkg.use.*\"]\nforbid = [\"reads-targets\", \"calls\"]\nread-targets = [\"pkg.host.Impl.table\"]\ncall-targets = [\"pkg.host.Impl.*\"]\n{allowed}"
         )
     };
     let p = family_project("protocol_family_boundary", r#"["EFF201"]"#, &boundary(""));
@@ -1475,7 +1475,7 @@ fn a_call_through_a_protocol_calls_a_target_only_when_each_method_it_runs_is_one
     let p = Project::new("protocol_family_inherited_method");
     p.write(
         "pyproject.toml",
-        "[project]\nname = \"t\"\n\n[tool.heki.lint]\nselect = [\"MUT204\"]\n\n[[tool.heki.call-owners]]\nname = \"build\"\ntargets = [\"pkg.host:Impl.build\"]\nallowed-callers = [\"pkg.host\"]\n",
+        "[project]\nname = \"t\"\n\n[tool.heki.lint]\nselect = [\"MUT204\"]\n\n[[tool.heki.call-owners]]\nname = \"build\"\ntargets = [\"pkg.host.Impl.build\"]\nallowed-callers = [\"pkg.host\"]\n",
     )
     .write("pkg/__init__.py", "")
     .write(
@@ -1605,7 +1605,7 @@ fn members_project(name: &str, rules: &str, contracts: &str) -> Project {
 fn static_and_class_members_through_a_protocol_only_the_family_implements_are_targets() {
     let owners = r#"[[tool.heki.call-owners]]
 name = "members"
-targets = ["pkg.host:Impl.build", "pkg.host:Impl.make", "pkg.host:Impl.run"]
+targets = ["pkg.host.Impl.build", "pkg.host.Impl.make", "pkg.host.Impl.run"]
 allowed-callers = ["pkg.host"]
 
 [[tool.heki.read-owners]]
@@ -1632,7 +1632,7 @@ allowed-readers = ["pkg.host"]
 /// protocol only the targets' family implements, as they cover its instance methods.
 #[test]
 fn a_boundary_covers_static_and_class_members_through_a_protocol_only_its_family_implements() {
-    let boundary = "[[tool.heki.effect-boundaries]]\nname = \"no-impl\"\nscopes = [\"pkg.use.*\"]\nforbid = [\"reads-targets\", \"calls\"]\nread-targets = [\"pkg.host.Impl.build\"]\ncall-targets = [\"pkg.host:Impl.*\"]\n";
+    let boundary = "[[tool.heki.effect-boundaries]]\nname = \"no-impl\"\nscopes = [\"pkg.use.*\"]\nforbid = [\"reads-targets\", \"calls\"]\nread-targets = [\"pkg.host.Impl.build\"]\ncall-targets = [\"pkg.host.Impl.*\"]\n";
     let p = members_project(
         "protocol_static_members_boundary",
         r#"["EFF201"]"#,
@@ -1657,7 +1657,7 @@ fn a_boundary_covers_static_and_class_members_through_a_protocol_only_its_family
 fn allowed_protocols_allow_static_and_class_members_through_a_named_protocol() {
     let owners = |allowed: &str| {
         format!(
-            "[[tool.heki.call-owners]]\nname = \"members\"\ntargets = [\"pkg.host:Impl.*\"]\nallowed-callers = [\"pkg.host\"]\nreferences = \"calls\"\n{allowed}"
+            "[[tool.heki.call-owners]]\nname = \"members\"\ntargets = [\"pkg.host.Impl.*\"]\nallowed-callers = [\"pkg.host\"]\nreferences = \"calls\"\n{allowed}"
         )
     };
     let reported = vec![
