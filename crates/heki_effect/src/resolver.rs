@@ -18451,19 +18451,6 @@ impl<'a> TypeCtx<'a> {
         fqn.is_some_and(|fqn| self.project.file_constant(&fqn, self.asker()))
     }
 
-    /// The text of the module string constant the read `inst` gives
-    /// ([`Self::module_constant`]).
-    pub fn text_constant(
-        &self,
-        inst: &Inst,
-        module_of: &dyn Fn(VarId) -> Option<String>,
-    ) -> Option<String> {
-        match self.module_constant(inst, module_of)? {
-            LiteralValue::Str(text) => Some(text),
-            _ => None,
-        }
-    }
-
     pub(crate) fn module_constant(
         &self,
         inst: &Inst,

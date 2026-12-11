@@ -1783,8 +1783,7 @@ fn lists_code(context: &str) -> bool {
 }
 
 /// Whether the matcher the rule of a `definition` entry compiles from `name` matches a project definition: a
-/// function or method (by the function patterns, exempt methods, call targets, and scopes),
-/// or a class (by every shape but exempt methods).
+/// function or method (by the function patterns, call targets, and scopes), or a class.
 fn names_definition<'a>(
     cx: &CheckContext<'a>,
     names: &ProjectNames<'a>,

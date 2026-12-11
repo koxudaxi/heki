@@ -2168,12 +2168,6 @@ fn parse_boundaries(cx: &CheckContext<'_>) -> Result<Vec<ParsedBoundary>, RuleCo
         if !b.allow_reads.is_empty() && b.forbid_reads.is_empty() {
             return Err(RuleConfigError::AllowReadsWithoutForbid(b.name.clone()));
         }
-        if let Some(entry) = b.forbid_calls.iter().find(|t| t.contains('(')) {
-            return Err(RuleConfigError::CalleeArguments {
-                boundary: b.name.clone(),
-                entry: entry.clone(),
-            });
-        }
         let external_reads = b
             .forbid_reads
             .iter()

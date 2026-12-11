@@ -104,7 +104,7 @@ pub trait Contracts: Debug + Send + Sync {
     fn override_roles(&self, func: &FuncKey, project: &ProjectDecls) -> OverrideRoles;
 
     /// How the `write-owners` contracts treat a write made inside the function: bit `2k` when
-    /// contract `k` allows it (an allowed writer or an exempt method), bit `2k + 1` when the
+    /// contract `k` allows it (an allowed writer), bit `2k + 1` when the
     /// function is one of its forbidden writers. Contracts past the 32nd share the bits of
     /// contract `k % 32`: their chains are then kept apart less finely.
     fn writer_contexts(&self, func: &FuncKey) -> u64;
