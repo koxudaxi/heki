@@ -221,10 +221,10 @@ make()
     );
 }
 
-/// What a class body at module level reads and writes is the class's; what it reaches stays the
-/// module body's for effect boundaries.
+/// What a class body at module level reads, writes, and reaches is the class's, for the effect
+/// boundaries too.
 #[test]
-fn class_body_reads_and_writes_are_the_class_and_effects_the_module_body() {
+fn class_body_reads_writes_and_effects_are_the_class() {
     let p = Project::new("class_bodies_other_contracts");
     p.write("src/pkg/__init__.py", "")
         .write(
@@ -268,7 +268,7 @@ attribution = "lexical"
 
 [[effect-boundaries]]
 name = "no-load"
-scopes = ["pkg.body.<module>"]
+scopes = ["pkg.body.Settings"]
 forbid-calls = ["pkg.store.load"]
 "#,
         );
@@ -277,7 +277,7 @@ forbid-calls = ["pkg.store.load"]
         vec![
             d("src/pkg/body.py", 5, 13, "MUT203", "Settings"),
             d("src/pkg/body.py", 6, 5, "MUT201", "Settings"),
-            d("src/pkg/body.py", 7, 14, "EFF201", "<module>"),
+            d("src/pkg/body.py", 7, 14, "EFF201", "Settings"),
         ]
     );
 }
@@ -352,15 +352,15 @@ fn a_class_body_read_before_its_own_binding_reads_the_module_global() {
             "heki.toml",
             r#"[[effect-boundaries]]
 name = "gate"
-scopes = ["pkg.before.<module>", "pkg.inner.make", "pkg.deleted.<module>"]
+scopes = ["pkg.before.Before", "pkg.inner.make", "pkg.deleted.Deleted"]
 forbid-reads = ["pkg.*:SECRET"]
 "#,
         );
     assert_eq!(
         found(&p),
         vec![
-            d("src/pkg/before.py", 5, 9, "EFF201", "<module>"),
-            d("src/pkg/deleted.py", 6, 9, "EFF201", "<module>"),
+            d("src/pkg/before.py", 5, 9, "EFF201", "Before"),
+            d("src/pkg/deleted.py", 6, 9, "EFF201", "Deleted"),
             d("src/pkg/inner.py", 6, 13, "EFF201", "make"),
         ]
     );
@@ -660,11 +660,11 @@ def process(db: sqlite3.Cursor, items: list[str], flag: bool) -> None:
     );
 }
 
-/// At module level, a class statement behind a branch, a nested one included, still runs its
-/// body's calls in the module body: only the guarantee that they run on every path depends on the
-/// statement, and no chain enters a module body.
+/// At module level, a class statement behind a branch, a nested one included, is still the code
+/// of its class: a scope naming the class checks its body and the nested class's, each under its
+/// own name, and the module body leaves them out.
 #[test]
-fn a_class_body_behind_a_branch_at_module_level_is_the_module_body() {
+fn a_class_body_behind_a_branch_at_module_level_is_the_class() {
     let p = Project::new("class_bodies_module_branch");
     p.write("src/pkg/__init__.py", "")
         .write("src/pkg/store.py", "def load() -> int:\n    return 1\n")
@@ -686,18 +686,22 @@ if os.environ.get("SETTINGS"):
             "heki.toml",
             r#"[[effect-boundaries]]
 name = "no-load"
-scopes = ["pkg.body.<module>"]
+scopes = ["pkg.body.Settings"]
 forbid-calls = ["pkg.store.load"]
 "#,
         );
     assert_eq!(
         found(&p),
-        vec![d("src/pkg/body.py", 7, 18, "EFF201", "<module>")]
+        vec![
+            d("src/pkg/body.py", 7, 18, "EFF201", "Settings"),
+            d("src/pkg/body.py", 10, 21, "EFF201", "Settings.Inner"),
+        ]
     );
-    // One report of the target, for both calls.
-    let (_, stdout, _) = p.check(&["--output-format", "json", "src"]);
-    let diags: Vec<Value> = serde_json::from_str(&stdout).unwrap();
-    assert_eq!(diags[0]["sites"], 2);
+    p.write(
+        "heki.toml",
+        "[[effect-boundaries]]\nname = \"no-load\"\nscopes = [\"pkg.body.<module>\"]\nforbid-calls = [\"pkg.store.load\"]\n",
+    );
+    assert_eq!(found(&p), []);
 }
 
 /// A class only a project stub declares, next to an implementation without it: the declarations

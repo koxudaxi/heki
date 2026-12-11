@@ -2515,7 +2515,8 @@ fn search_unit<'c>(
             continue;
         }
         let root = LazyCell::new(|| match file {
-            Some(file) if f.is_class_body || f.is_module_body => RootCode::of_owner(file, &key),
+            Some(file) if f.is_class_body || f.is_module_body => RootCode::of_owner(file, &key)
+                .map(|code| code.with_hazards(&unit.input.ir.functions, file.class_owners())),
             _ => (!f.is_class_body).then(RootCode::default),
         });
         for (bi, b) in boundaries.iter().enumerate() {
@@ -3145,6 +3146,10 @@ struct RootCode {
     within: Option<Vec<Span>>,
     /// The spans in it holding the code of the classes whose statements the module body runs.
     holes: Vec<Span>,
+    /// For the code of a class statement or of the module body, whose facts the module body's
+    /// summary holds together: whether it runs code heki does not model (`eval`, `vars()`),
+    /// which the summary says only of all of them ([`Self::with_hazards`]).
+    unmodeled: Option<bool>,
 }
 
 impl RootCode {
@@ -3152,7 +3157,7 @@ impl RootCode {
     fn lambdas(spans: Vec<Span>) -> Self {
         Self {
             within: Some(spans),
-            holes: Vec::new(),
+            ..Self::default()
         }
     }
 
@@ -3163,8 +3168,8 @@ impl RootCode {
         let classes = file.class_owners();
         if owner.qualname == "<module>" {
             return Some(Self {
-                within: None,
                 holes: classes.iter().map(|c| c.span).collect(),
+                ..Self::default()
             });
         }
         let spans: Vec<Span> = (classes.iter())
@@ -3176,7 +3181,19 @@ impl RootCode {
         (!spans.is_empty()).then_some(Self {
             within: Some(spans),
             holes,
+            unmodeled: None,
         })
+    }
+
+    /// The code with [`Self::unmodeled`] read from the A1 hazards of the module body of `ir`
+    /// and of the class bodies it runs (`classes`) that the code holds.
+    fn with_hazards(self, ir: &[IrFunction], classes: &[ClassOwner]) -> Self {
+        let summarized = |g: &&IrFunction| {
+            g.is_module_body || g.is_class_body && classes.iter().any(|c| c.span == g.undecorated)
+        };
+        let mut hazards = ir.iter().filter(summarized).flat_map(|g| &g.a1_hazards);
+        let unmodeled = Some(hazards.any(|h| self.holds(h.span)));
+        Self { unmodeled, ..self }
     }
 
     fn is_whole(&self) -> bool {
@@ -4299,6 +4316,7 @@ impl<'a> Reach<'a> {
         let summary = cx.index.summary(func);
         let blind = cx.index.files[path].blind_calls_of(func);
         let mut unresolved = false;
+        let mut unresolved_here = false;
         for call in blind {
             let heki_effect::Blind::Unresolved {
                 name,
@@ -4314,6 +4332,7 @@ impl<'a> Reach<'a> {
             if self.outside_root(i, call.span) {
                 continue;
             }
+            unresolved_here = true;
             let judged = |params: u64, bound: u64| params != 0 && params & !bound == 0;
             if judged(call.params, bound) || judged(call.receiver_params, modules) {
                 continue;
@@ -4354,7 +4373,10 @@ impl<'a> Reach<'a> {
             );
         }
         let stub = heki_effect::is_stub(path);
-        let unmodeled = summary.is_some_and(|s| s.unknown_calls) && !unresolved;
+        let unmodeled = match self.root.unmodeled.filter(|_| i == 0) {
+            Some(own) => own && !unresolved_here,
+            None => summary.is_some_and(|s| s.unknown_calls) && !unresolved,
+        };
         if stub || unmodeled {
             let nodes = &self.nodes;
             // At the call reaching the function, or at the scope function itself.

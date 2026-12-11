@@ -315,7 +315,8 @@ const PORTABLE: &str =
 const PORTABLE_BOOT: &str = "from pkg.portable_ops import choose\n\nMODE = choose()\n";
 // The modules with class bodies calling the helper: a class of a module the boundary names is in
 // it, a class of a module whose body alone it names is not.
-const PORTABLE_CLASSLESS: &str = "from pkg.portable_ops import choose\n\n\ndef build():\n    return \"posix\"\n";
+const PORTABLE_CLASSLESS: &str =
+    "from pkg.portable_ops import choose\n\n\ndef build():\n    return \"posix\"\n";
 const PLATFORM: &str = "\n\nclass Platform:\n    NAME = choose()\n";
 const BOOT_CLASS: &str = "\n\nclass Boot:\n    MODE = choose()\n";
 const PORTABLE_BOOT_CLASS: &str =
