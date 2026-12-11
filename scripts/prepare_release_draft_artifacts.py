@@ -393,7 +393,7 @@ REGISTRIES: tuple[tuple[str, tuple[str, ...], Callable[[str], Names]], ...] = (
             "docs/configuration.md",
             *(
                 f"docs/contracts/{page}.md"
-                for page in ("index", "ownership", "effects", "imports", "governance")
+                for page in ("index", "ownership", "effects", "imports", "governance", "advanced")
             ),
         ),
         configuration_keys,

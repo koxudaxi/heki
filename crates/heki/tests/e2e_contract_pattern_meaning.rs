@@ -223,7 +223,7 @@ fn removed_forms_of_two_kinds_get_a_line_each_with_their_count() {
 #[test]
 fn json_lists_every_removed_entry() {
     let p = shop("pattern_meaning_removed_json");
-    let config = "[[effect-boundaries]]\nname = \"no-env\"\nscopes = [\"shop:*\", \"shop.*:<module>\"]\nforbid = [\"reads-environment\"]\n\n[[write-owners]]\ntargets = [\"Order.status\", \"Order.tags['a:b']\", \"shop.core:Order.tags['k:v']\"]\nuniverse = [\"shop.core.store:*\"]\nallowed-writers = [\"shop.core.store:reset{,.*}\", \"shop.core.store:Store.save\", \"shop.web{,.*}:*\"]\n\n[lint.inline-suppressions]\ndeny = [\"all\"]\n\n[[lint.inline-suppressions.allow]]\ntools = [\"all\"]\nscopes = [\"shop.web:*\"]\n\n[[lint.inline-suppressions.allow]]\ntools = [\"type-checkers\"]\nscopes = [\"shop.web:*\"]\n";
+    let config = "[[effect-boundaries]]\nname = \"no-env\"\nscopes = [\"shop:*\", \"shop.*:<module>\"]\nforbid = [\"reads-environment\"]\n\n[[write-owners]]\ntargets = [\"Order.status\", \"Order.tags['a:b']\", \"shop.core:Order.tags['k:v']\"]\nallowed-protocols = [\"shop.core.store:*\"]\nallowed-writers = [\"shop.core.store:reset{,.*}\", \"shop.core.store:Store.save\", \"shop.web{,.*}:*\"]\n\n[lint.inline-suppressions]\ndeny = [\"all\"]\n\n[[lint.inline-suppressions.allow]]\ntools = [\"all\"]\nscopes = [\"shop.web:*\"]\n\n[[lint.inline-suppressions.allow]]\ntools = [\"type-checkers\"]\nscopes = [\"shop.web:*\"]\n";
     let (code, _, stdout) = check_config(&p, config, "json");
     assert_eq!(code, 2, "{stdout}");
     let error: Value = serde_json::from_str(&stdout).unwrap();
@@ -253,7 +253,7 @@ fn json_lists_every_removed_entry() {
                 7,
             ),
             entry(
-                "write-owners.universe",
+                "write-owners.allowed-protocols",
                 "shop.core.store:*",
                 &["shop.core.store.*"],
                 8
@@ -482,6 +482,67 @@ fn every_function_but_the_module_body_is_a_scope_table() {
     assert_eq!(code, 1, "{stderr}");
 }
 
+/// Where no function table is taken, the forms with a module part that have no dotted spelling
+/// yet stay as written: in an effect boundary's `forbid-calls`, every function but the module
+/// body of a module (`shop.core:[!<]*`) or of the modules a glob names (`shop.*:[!<]*`) is
+/// forbidden, called by an imported name or through the module object, and a nested function a
+/// module does not define (`shop.core:sub.<locals>.gone`) is an entry that names nothing.
+#[test]
+fn a_forbidden_call_with_a_module_part_names_the_functions_of_its_modules() {
+    let p = shop("pattern_meaning_forbidden_calls");
+    p.write(
+        "shop/web/views.py",
+        "import shop.core\nfrom shop import top\nfrom shop.core import sub\n\n\n\
+         def direct():\n    return sub()\n\n\n\
+         def through_the_module():\n    return shop.core.sub()\n\n\n\
+         def of_the_package():\n    return top()\n",
+    );
+    let forbid = |targets: &str| {
+        format!(
+            "[lint]\nselect = [\"EFF201\"]\n\n[[effect-boundaries]]\nname = \"no-core\"\nscopes = [\"shop.web.views\"]\nforbid-calls = [\"{targets}\"]\n"
+        )
+    };
+    let lines = |targets: &str| -> Vec<u64> {
+        let (code, reports) = run(&p, &forbid(targets));
+        assert_eq!(code, 1, "{targets}");
+        reports.into_iter().map(|r| r.2).collect()
+    };
+    assert_eq!(lines("shop.core:[!<]*"), [7, 11]);
+    assert_eq!(lines("shop.*:[!<]*"), [7, 11, 15]);
+    let gone = "shop.core:sub.<locals>.gone";
+    let (code, stderr, _) = check_config(&p, &forbid(gone), "concise");
+    assert_eq!(code, 0, "{stderr}");
+    assert!(
+        stderr.contains(&format!(
+            "warning: `forbid-calls` entry `{gone}` of effect-boundaries `no-core` (from heki.toml:7; contract at heki.toml:4) names no function, method, or class in the analyzed files"
+        )),
+        "{stderr}"
+    );
+}
+
+/// The `exclude` entries of a table are entries of its list: a removed form there, in a table
+/// nested in `exclude` too, and in a class table, joins the same error, at the table's line.
+#[test]
+fn a_removed_form_in_exclude_fails_the_run_like_one_of_the_list() {
+    let p = shop("pattern_meaning_removed_in_exclude");
+    let config = format!(
+        "{}\n[[write-owners]]\nname = \"w\"\ntargets = [\"shop.core.store.Order.status\"]\nallowed-protocols = [{{ modules = [\"shop.*\"], exclude = [\"shop.core.store:Store\"] }}]\n",
+        boundary(
+            "{ modules = [\"shop.*\"], exclude = [\"shop.core:[!<]*\", { modules = [\"shop\"], exclude = [\"shop:top\"] }] }"
+        )
+    );
+    let (code, stderr, _) = check_config(&p, &config, "concise");
+    assert_eq!(code, 2, "{stderr}");
+    let lines: Vec<&str> = stderr.lines().collect();
+    for expected in [
+        "error: heki.toml:6:1: 3 configuration entries are written in a form heki no longer reads",
+        "  = help: `module:name` is written `module.name` (2): heki.toml:6 `shop:top` -> `shop.top`, heki.toml:12 `shop.core.store:Store` -> `shop.core.store.Store`",
+        "  = help: `module:[!<]*` is written `{ modules = [\"module\"], exclude = [\"module.<module>\"] }` (1): heki.toml:6 `shop.core:[!<]*` -> `{ modules = [\"shop.core\"], exclude = [\"shop.core.<module>\"] }`",
+    ] {
+        assert!(lines.contains(&expected), "{expected}\n{stderr}");
+    }
+}
+
 /// An EFF201 report of a read of the environment at `path:line` in `qualname`.
 fn env(path: &str, line: u64, qualname: &str) -> (String, String, u64, String, String) {
     (
@@ -630,41 +691,6 @@ fn a_scope_table_naming_nothing_is_warned() {
             format!(
                 "warning: `scopes` entry `{table}` of effect-boundaries `no-env` (from heki.toml:6; contract at heki.toml:4) {why}"
             )
-        );
-    }
-}
-
-/// A call target with arguments keeps its module part, which names calls: a glob module part
-/// (`pkg.*:*(flag=True)`) the functions of the modules below `pkg`, and a literal one
-/// (`pkg:*(flag=True)`) a name the module binds, called through the module object.
-#[test]
-fn the_module_part_of_a_call_target_with_arguments_names_calls() {
-    for (target, init, app, called) in [
-        (
-            "pkg.*:*(flag=True)",
-            "",
-            "from pkg.impl import run\n\n\ndef go():\n    run(flag=True)\n",
-            "pkg.impl.run(flag=True)",
-        ),
-        (
-            "pkg:*(flag=True)",
-            "from .impl import run\n",
-            "import pkg\n\n\ndef go():\n    pkg.run(flag=True)\n",
-            "pkg.run(flag=True)",
-        ),
-    ] {
-        let p = Project::new("pattern_meaning_kept_calls");
-        p.write("pkg/__init__.py", init)
-            .write("pkg/impl.py", "def run(flag=False):\n    pass\n")
-            .write("app.py", app);
-        let config = format!(
-            "[[call-owners]]\nname = \"c\"\ntargets = [\"{target}\"]\nallowed-callers = [\"pkg.*\"]\n"
-        );
-        let (code, stderr, stdout) = check_config(&p, &config, "concise");
-        assert_eq!(code, 1, "{stderr}");
-        assert!(
-            stdout.starts_with(&format!("app.py:5:5: MUT204 [error, heuristic] `go` calls `{called}` outside the call owners of `c`\n")),
-            "{target}: {stdout}"
         );
     }
 }

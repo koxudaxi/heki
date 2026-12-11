@@ -76,7 +76,7 @@ mod tests {
             r.targets = vec!["Model.fields".into()];
             r.allowed_writers = vec!["a".into()];
             r.message = Some("help".into());
-            r.protocol_subclasses = Some(true);
+            r.fail = Some(true);
             r.attribution = Some("lexical".into());
         });
         let table = rule(|r| {
@@ -84,7 +84,7 @@ mod tests {
             r.targets = vec!["Model.items".into()];
             r.allowed_writers = vec!["b".into()];
             r.attribution = Some("call-graph".into());
-            r.protocol_subclasses = Some(false);
+            r.fail = Some(false);
         });
         // Its own keys stay, a list is not merged, and `name` and `targets` are never taken.
         assert_eq!(
@@ -95,7 +95,7 @@ mod tests {
                 r.allowed_writers = vec!["b".into()];
                 r.message = Some("help".into());
                 r.attribution = Some("call-graph".into());
-                r.protocol_subclasses = Some(false);
+                r.fail = Some(false);
             })
         );
         assert_eq!(
@@ -104,7 +104,7 @@ mod tests {
                 r.allowed_writers = vec!["a".into()];
                 r.message = Some("help".into());
                 r.attribution = Some("lexical".into());
-                r.protocol_subclasses = Some(true);
+                r.fail = Some(true);
             })
         );
         assert_eq!(with_defaults(&table, None), table);

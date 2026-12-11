@@ -1,8 +1,7 @@
-# Effect and path boundaries
+# Effect boundaries
 
 `effect-boundaries` lists the I/O, writes, reads, and calls the code its `scopes` name must not
-reach, and `path-boundaries` the files below a directory that code must not read, copy, or list.
-[Contracts](index.md) lists every kind and the keys they share.
+reach. [Contracts](index.md) lists every kind and the keys they share.
 
 ## `effect-boundaries`
 
@@ -36,15 +35,15 @@ forbid = ["reads-environment", "import-probes"]
 | Key | Default | Meaning |
 | --- | ------- | ------- |
 | `name` | `""` | The boundary's name in reports. |
-| `scopes` | `[]` | Modules, classes, or functions whose functions must stay inside the boundary. Nested functions are included, and so is the body of a module a pattern names (`pkg.gen`, `pkg.*`, below). A [function table](index.md#function-tables) selects code by its keys and leaves out what its `exclude` names (`{ modules = ["shop.*"], exclude = ["shop.settings"] }`, [Leaving part of a scope out](#leaving-part-of-a-scope-out)). A passed-to table names the functions and lambdas the calls of a callable pass to one of its parameters (`{ passed-to = "pkg.passes.PassSpec", parameter = "when" }`, [Functions and lambdas a call passes](#functions-and-lambdas-a-call-passes)). |
+| `scopes` | `[]` | Modules, classes, or functions whose functions must stay inside the boundary. Nested functions are included, and so is the body of a module a pattern names (`pkg.gen`, `pkg.*`, below). A [function table](advanced.md#function-tables) selects code by its keys and leaves out what its `exclude` names (`{ modules = ["shop.*"], exclude = ["shop.settings"] }`, [Leaving part of a scope out](#leaving-part-of-a-scope-out)). A passed-to table names the functions and lambdas the calls of a callable pass to one of its parameters (`{ passed-to = "pkg.passes.PassSpec", parameter = "when" }`, [Functions and lambdas a call passes](#functions-and-lambdas-a-call-passes)). |
 | `forbid` | `[]` | What the scope functions must not reach (tokens below). |
 | `lambda-parameters` | `[]` | The classes of the parameters of the lambdas the passed-to tables of `scopes` select, by position: a class or protocol as their module names it or by its full dotted name, or a pattern of the classes of a module (`pkg.state.*`). `_` or `""` leaves a position as it is. The types belong to the lambdas, not to the boundary: every contract kind reads them ([below](#types-of-the-lambdas-parameters)). A defaults table gives it only to the boundaries with a passed-to table in `scopes`. |
 | `forbid-writes` | `[]` | `Class.attr` entries (and `Class[*]` items) whose writes the scope functions must not reach: a reached write of one that `allow-writes` does not name is reported, once per written `Class.attr`. `Class.attr["key"]` names one entry, `Class[*]` / `Class["key"]` the items of a container class, and `pkg.api.HANDLERS` a name of a module's namespace, as in `write-owners`. An attribute pattern (`Class.*`) does not name the items. |
 | `forbid-reads` | `[]` | `Class.attr` entries whose reads the scope functions must not reach: a reached read of one that `allow-reads` does not name is reported, once per read `Class.attr` or name. Reads as `read-owners` sees them, also inside property getters. A container entry or items target is a configuration error. An entry can also name an attribute of a module outside the project by its full name (`sys.platform`, `os.environ`, below), or a name of a project module ([below](#names-of-a-project-module-in-read-entries)). |
-| `forbid-calls` | `[]` | Functions, methods, or classes the scope functions must not call, matched as the `targets` of `call-owners` without an argument list (an entry with one is a configuration error: heki matches no argument values). An entry can also name a function or class outside the project by its full name (`os.getenv`, `platform.*`, below). |
+| `forbid-calls` | `[]` | Functions, methods, or classes the scope functions must not call, matched as the `targets` of `call-owners`. An entry can also name a function or class outside the project by its full name (`os.getenv`, `platform.*`, below). |
 | `allow-writes` | `[]` | `Class.attr` writes (and `Class[*]` items) the boundary allows of those `forbid-writes` names. Needs `forbid-writes`. |
 | `allow-reads` | `[]` | `Class.attr` reads, names of a project module, or attributes of a module outside the project, the boundary allows of those `forbid-reads` names. Needs `forbid-reads`. |
-| `allowed-callees` | `[]` | Functions, classes, modules, or ecosystem symbols whose effects are allowed: paths through them are not followed, and calls of them are no `forbid-calls` violation. A [function table](index.md#function-tables) names a method and its overrides in the project subclasses of a class (`{ subclasses-of = ["pkg.Base"], methods = "run" }`). |
+| `allowed-callees` | `[]` | Functions, classes, modules, or ecosystem symbols whose effects are allowed: paths through them are not followed, and calls of them are no `forbid-calls` violation. A [function table](advanced.md#function-tables) names a method and its overrides in the project subclasses of a class (`{ subclasses-of = ["pkg.Base"], methods = "run" }`). |
 | `fresh-objects` | `"allow"` | `"allow"` or `"report"`: whether a write that constructs the object it writes (as in `write-owners`) counts as a write of the boundary. |
 | `references` | `"ignore"` | `"ignore"`, `"calls"`, `"calls-and-bases"`, or `"reads"`, as for `call-owners`: whether a reference handing a `forbid-calls` entry on (and a class statement naming one among its bases, and any other use of its value) counts as a call of it. |
 | `unresolved` | `"ignore"` | `"ignore"` or `"report"`: whether the boundary also reports, under `EFF201`, what it cannot judge in its scopes' reach: a call heki resolves to no function (also a function a worker or a builtin is handed to run), a function it does not model (`eval`, a body too large) or whose body only a stub declares, a write of an attribute `forbid-writes` names on an object of unknown class or under a name computed at run time, and a read of one `forbid-reads` names on an object of unknown class, or under a name computed at run time (`getattr(x, name)`, a `__dict__` key heki cannot read, the `__dict__` used whole) on an object that may be of one of their classes. On an object of unknown class an entry ending in a glob (`Live._*`) matches only the names its classes have from project code, as an ownership target does ([Globs on objects of unknown class](ownership.md#globs-on-objects-of-unknown-class)). An access that `allow-writes` or `allow-reads` names for every class it may be of is allowed (`*.updated_at`), and a name computed at run time written in a project module's namespace (`vars(api).clear()`, `setattr(api, name, v)`) when an `allow-writes` entry names every name of that module (`pkg.api.*`). A call that may run more functions than heki follows (eight) is judged when `allowed-callees` names every one of them. Each kind is one report per scope function, at the first one with its chain. The JSON output lists every site of a call or write report ([Output Formats](../output-formats.md#what-an-effect-boundary-cannot-judge)). |
@@ -289,7 +288,7 @@ For the order of a set of strings, which changes from run to run through hash ra
 
 ### Leaving part of a scope out
 
-A [function table](index.md#function-tables) in `scopes` takes code out of the boundary with
+A [function table](advanced.md#function-tables) in `scopes` takes code out of the boundary with
 `exclude`:
 
 ```toml
@@ -331,7 +330,7 @@ function of the scope, which reports its own read, so it is not reported again. 
 (every function of the module but its body) is a configuration error whose help shows
 `{ modules = ["shop.settings"], exclude = ["shop.settings.<module>"] }`. `exclude` is a key of a
 table of `scopes`, not of the boundary: `exclude = [...]` beside `scopes` is an unknown key whose
-help shows the table, and a table of `scopes` reads no `source`.
+help shows the table.
 
 ### Functions and lambdas a call passes
 
@@ -416,7 +415,8 @@ row of a table of calls to its own rule, check its argument values in a test tha
 with `ast`. A passed-to table takes `passed-to` and `parameter` only, each a string. One whose
 `passed-to` names no class or function of the project, or whose `parameter` the callable does not
 have (the warning names the parameters it has), matches nothing ([Entries that match
-nothing](governance.md#entries-that-match-nothing)). A scope string naming lambdas
+nothing](governance.md#entries-that-match-nothing)). So does one whose calls pass no function or
+lambda heki can tie there: the warning says how many values passed there it cannot tie. A scope string naming lambdas
 (`"pkg.gates:<lambda>"`, `"pkg.gates:GATES:<lambda>"`) or what a call passes
 (`"pkg.passes:PassSpec(when)"`, with `<lambda>` or an argument filter) is a configuration error:
 lambdas are named through the call they are passed to.
@@ -476,30 +476,7 @@ of the class, or a metaclass), which may return another class. A subscript of an
 
 ## `path-boundaries`
 
-```toml
-[[tool.heki.path-boundaries]]
-name = "expected-outputs"
-roots = ["tests/data/expected"]
-scopes = ["tests.*"]
-exempt-scopes = ["tests.conftest.*"]
-forbid = ["read", "copy", "list"]
-sanitizers = ["tests.conftest.stored_expected"]
-```
-
-Which files and directories below `roots` the functions of `scopes` must not read, copy, or list,
-checked by [`EFF202`](../rules/path-boundary-violation.md) (experimental: the table's keys and what
-it counts can still change). A call is reported when heki builds its path from a constant path at
-or below a root: `__file__`, module constants (also imported ones), locals, `/`, `joinpath`,
-`os.path.join`, `.parent`, a loop over a tuple or list display.
-
-| Key | Default | Meaning |
-| --- | ------- | ------- |
-| `roots` | `[]` | directories relative to the project root, with `/` between their names |
-| `scopes` | `[]` | the functions checked (dotted patterns, as for `effect-boundaries`) |
-| `exempt-scopes` | `[]` | the functions of `scopes` that are not checked |
-| `forbid` | `[]` | the operations reported: `read`, `copy`, `list` |
-| `sanitizers` | `[]` | project functions whose result may be read or copied, though it names a file below a root. Listing it is reported |
-| `unresolved` | `"ignore"` | `"report"`: also report a call on a path heki cannot place (a parameter, another call's result, a path relative to the working directory) |
-| `message` | none | the help of every report |
-| `fail` | `true` | as for the other contracts ([below](index.md#failing-on-a-contract)) |
-| `baseline` | `"allow"` | as for the other contracts ([below](governance.md#keeping-a-contract-out-of-the-baseline)) |
+The `path-boundaries` contract and its rule `EFF202` were removed. A configuration with a
+`path-boundaries` table is an error (exit code 2). A fixture that is the only code reading the
+files below a directory, and a [project test](project-checks.md) over the code of the tests, keep
+the tests off them.

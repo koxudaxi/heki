@@ -249,7 +249,6 @@ mod tests {
     /// The keys the check reads unset as one of two, with the value it reads and the number of
     /// tables (each contract kind, and its defaults table) and `[lint]` that take them.
     const READ_UNSET: &[(&str, bool, usize)] = &[
-        ("protocol-subclasses", flags::PROTOCOL_SUBCLASSES, 6),
         ("subclasses", flags::SUBCLASSES, 2),
         ("relax-async-in-tests", flags::RELAX_ASYNC_IN_TESTS, 1),
         ("relax-slowdown-in-tests", flags::RELAX_SLOWDOWN_IN_TESTS, 1),

@@ -12,9 +12,8 @@ use crate::inspect::ContractRole;
 use crate::mut_rules::{
     Allowance, AllowanceKeys, ContractClasses, ContractTarget, EXTERNAL, FunctionMatcher,
     FunctionMatchers, MemberPattern, Overrides, ReadOnlyProducers, References, UnresolvedMode,
-    any_receiver_member, call_owner_targets, named_part, names_every_callee, namespace_form,
-    overrides_in, parse_read_targets, parse_targets, patterns, places, project_classes,
-    split_arguments, split_item, summary_call_target,
+    call_owner_targets, named_part, namespace_form, overrides_in, parse_read_targets,
+    parse_targets, patterns, places, project_classes, split_item, summary_call_target,
 };
 use crate::{
     CheckContext, DottedPattern, RuleConfigError, RuleSelection, last_name, split_last_dot,
@@ -151,14 +150,6 @@ pub(crate) struct ConfigContracts {
     unresolved_calls: Vec<MemberPattern>,
     /// [`Contracts::references`] and [`Contracts::reference_bases`].
     references: References,
-    /// [`Contracts::marked_params`].
-    marked_params: FxHashSet<String>,
-    /// [`Contracts::exempt_decorators`].
-    exempt_decorators: FxHashSet<String>,
-    /// [`Contracts::any_callee_arguments`].
-    any_callee_arguments: bool,
-    /// The attributes call targets name on any receiver ([`Contracts::any_receiver_call`]).
-    any_receiver_calls: FxHashSet<String>,
     /// [`Contracts::module_members`].
     module_members: bool,
     /// The `read-owners` and `write-owners` targets naming module namespace names
@@ -180,6 +171,11 @@ pub(crate) struct ConfigContracts {
     judges_handed_objects: bool,
     /// [`Contracts::passed_scopes`].
     passed_scopes: Vec<(PassedTo, Vec<String>)>,
+    /// The summaries keep every access a contract could name, as if one named it: the
+    /// attribute reads, calls, and writes on objects of unknown class, the reads and writes of
+    /// module names, the calls of library functions, and the facts an ownership contract turns
+    /// on (`heki inspect --project`, [`observing_contracts`]).
+    observes_every_access: bool,
 }
 
 /// What the contracts name outside the project ([`Contracts::external_call`],
@@ -217,13 +213,10 @@ impl ExternalNames {
                 .iter()
                 .filter(move |b| b.forbid.iter().any(|t| t == token))
         };
-        // A call target with an argument list names what its name before the list names.
         let matchers = |texts: Vec<&str>, context: &'static str| {
             let named = texts
                 .into_iter()
-                .filter_map(|t| {
-                    FunctionMatcher::named(split_arguments(t, context).ok()?.0, context).ok()
-                })
+                .filter_map(|t| FunctionMatcher::named(t, context).ok())
                 .collect();
             FunctionMatchers::new(named, context).ok()
         };
@@ -393,7 +386,6 @@ impl ConfigContracts {
                     &AllowanceKeys {
                         allowed: (&rule.allowed_writers, "write-owners.allowed-writers"),
                         forbidden: (&rule.forbidden_writers, "write-owners.forbidden-writers"),
-                        exempt: (&rule.exempt_methods, "write-owners.exempt-methods"),
                     },
                     Overrides::ByBases,
                 )
@@ -406,7 +398,7 @@ impl ConfigContracts {
         let function_tables = (config.invalidation.iter())
             .any(|r| tables(&[&r.invalidators, &r.exempt_writers]))
             || (config.write_owners.iter())
-                .any(|r| tables(&[&r.allowed_writers, &r.forbidden_writers, &r.exempt_methods]));
+                .any(|r| tables(&[&r.allowed_writers, &r.forbidden_writers]));
         let strict = |mode: &Option<String>| UnresolvedMode::named(mode.as_deref()).is_strict();
         let reads = config.read_owners.iter().filter(|r| strict(&r.unresolved));
         let calls = config.call_owners.iter().filter(|r| strict(&r.unresolved));
@@ -431,9 +423,8 @@ impl ConfigContracts {
             guarded.flat_map(|r| r.targets.iter().map(AttributeEntry::member_text)),
             "read-owners.targets",
         )?;
-        let unresolved_calls =
-            call_last_names(calls.flat_map(|r| r.targets.iter().map(summary_call_target)));
-        let unresolved_calls = unresolved_calls?;
+        let call_targets = calls.flat_map(|r| r.targets.iter().map(summary_call_target));
+        let unresolved_calls = last_names(call_targets, "call-owners.targets")?;
         Ok(Self {
             ownership: declares_ownership(config),
             producers,
@@ -447,17 +438,8 @@ impl ConfigContracts {
             unresolved_reads: (read_names.into_iter()).chain(boundary_reads).collect(),
             unresolved_calls,
             references: counts_references(config),
-            marked_params: marked_params(config),
-            exempt_decorators: (config.write_owners.iter())
-                .flat_map(|r| &r.allowed_writers_decorated_by)
-                .cloned()
-                .collect(),
-            any_callee_arguments: call_target_texts(config).any(names_every_callee),
-            any_receiver_calls: any_receiver_calls(config),
             // A dotted call target may name a name a project module binds (`pkg.run`).
-            module_members: call_target_texts(config).any(|t| {
-                split_arguments(t, "call-targets").is_ok_and(|(name, _)| name.contains(['.', ':']))
-            }),
+            module_members: call_target_texts(config).any(|t| t.contains(['.', ':'])),
             namespaces: (config.read_owners.iter().flat_map(|r| &r.targets))
                 .chain(config.write_owners.iter().flat_map(|r| &r.targets))
                 .filter_map(AttributeEntry::pattern)
@@ -494,51 +476,13 @@ impl ConfigContracts {
                         .map(move |to| (to.clone(), classes.clone()))
                 })
                 .collect(),
+            observes_every_access: false,
         })
     }
 }
 
-/// [`last_names`] of call targets, whose argument lists name no function. A target naming
-/// every callee (`*(module="pkg.*")`) names calls by their arguments, which a call on an object
-/// of unknown class passes as any call does: no name of it is unresolved.
-fn call_last_names<'t>(
-    targets: impl Iterator<Item = &'t str>,
-) -> Result<Vec<MemberPattern>, RuleConfigError> {
-    let context = "call-owners.targets";
-    let names: Vec<&str> = targets
-        .filter(|t| !names_every_callee(t))
-        .map(|t| Ok(split_arguments(t, context)?.0))
-        .collect::<Result<_, RuleConfigError>>()?;
-    // An attribute on any receiver is named at its call sites, never left unresolved.
-    let named = (names.into_iter()).filter(|n| matches!(any_receiver_member(n, context), Ok(None)));
-    last_names(named, context)
-}
-
-/// [`Contracts::any_receiver_call`] of `config`: the attribute of each call target naming one on
-/// any receiver. A malformed one is left out: it is a configuration error of the rule of its
-/// contract.
-fn any_receiver_calls(config: &HekiConfig) -> FxHashSet<String> {
-    call_target_texts(config)
-        .filter_map(|t| {
-            let (name, _) = split_arguments(t, "call-targets").ok()?;
-            Some(any_receiver_member(name, "call-targets").ok()??.to_owned())
-        })
-        .collect()
-}
-
-/// [`Contracts::marked_params`] of `config`. A bad argument list is left out: it is a
-/// configuration error of the rule of its contract, which parses it before it reports.
-fn marked_params(config: &HekiConfig) -> FxHashSet<String> {
-    call_target_texts(config)
-        .filter_map(|t| split_arguments(t, "call-targets").ok()?.1)
-        .flatten()
-        .map(|(name, _)| name)
-        .collect()
-}
-
 /// The texts of the call targets of `config`: the `call-owners` targets and the `forbid-calls`
-/// entries of the boundaries. A selector table has neither an argument list nor an `<any>`
-/// receiver.
+/// entries of the boundaries.
 fn call_target_texts(config: &HekiConfig) -> impl Iterator<Item = &str> {
     let calls = (config.call_owners.iter())
         .flat_map(|r| r.targets.iter().filter_map(FunctionEntry::pattern));
@@ -654,7 +598,7 @@ impl Contracts for ConfigContracts {
     }
 
     fn unresolved_read(&self, attr: &str) -> bool {
-        self.unresolved_reads.iter().any(|p| p.matches(attr))
+        self.observes_every_access || self.unresolved_reads.iter().any(|p| p.matches(attr))
     }
 
     fn guarded_read(&self, name: &str) -> bool {
@@ -666,10 +610,13 @@ impl Contracts for ConfigContracts {
     }
 
     fn unresolved_call(&self, name: &str) -> bool {
-        self.unresolved_calls.iter().any(|p| p.matches(name))
+        self.observes_every_access || self.unresolved_calls.iter().any(|p| p.matches(name))
     }
 
     fn external_call(&self, symbol: &str) -> bool {
+        if self.observes_every_access {
+            return true;
+        }
         let names = |m: &Option<FunctionMatchers>| {
             m.as_ref()
                 .is_some_and(|m| !m.naming_external(symbol).is_empty())
@@ -711,12 +658,16 @@ impl Contracts for ConfigContracts {
     }
 
     fn names_namespaces(&self) -> bool {
-        !self.namespaces.is_empty()
+        self.observes_every_access
+            || !self.namespaces.is_empty()
             || !self.boundary_reads.is_empty()
             || !self.boundary_writes.is_empty()
     }
 
     fn names_namespace(&self, module: &str, name: &str) -> bool {
+        if self.observes_every_access {
+            return true;
+        }
         let fqn = format!("{module}.{name}");
         (self.namespaces.iter().chain(&self.boundary_reads))
             .chain(&self.boundary_writes)
@@ -724,6 +675,9 @@ impl Contracts for ConfigContracts {
     }
 
     fn names_own_global(&self, module: &str, name: &str) -> bool {
+        if self.observes_every_access {
+            return true;
+        }
         let fqn = format!("{module}.{name}");
         self.boundary_reads
             .iter()
@@ -750,24 +704,8 @@ impl Contracts for ConfigContracts {
         self.references == References::Reads
     }
 
-    fn exempt_decorators(&self) -> &FxHashSet<String> {
-        &self.exempt_decorators
-    }
-
-    fn marked_params(&self) -> &FxHashSet<String> {
-        &self.marked_params
-    }
-
     fn passed_scopes(&self) -> &[(PassedTo, Vec<String>)] {
         &self.passed_scopes
-    }
-
-    fn any_callee_arguments(&self) -> bool {
-        self.any_callee_arguments
-    }
-
-    fn any_receiver_call(&self, name: &str) -> bool {
-        self.any_receiver_calls.contains(name)
     }
 
     fn module_members(&self) -> bool {
@@ -838,16 +776,28 @@ pub fn summary_contracts(
         && contracts.unresolved_reads.is_empty()
         && contracts.unresolved_calls.is_empty()
         && contracts.references == References::Ignored
-        && contracts.marked_params.is_empty()
         && !contracts.module_members
         && contracts.namespaces.is_empty()
         && contracts.external.is_empty()
         && contracts.passed_scopes.is_empty()
-        && contracts.exempt_decorators.is_empty()
     {
         return Ok(None);
     }
     Ok(Some(Arc::new(contracts)))
+}
+
+/// The contracts of `config`, with summaries that keep every access a contract could name
+/// (`ConfigContracts::observes_every_access`): the facts `heki inspect --project` writes. The
+/// contracts' own judgments are those of `config`.
+pub(crate) fn observing_contracts(
+    config: &HekiConfig,
+    kb: &EffectiveEcosystemKb,
+) -> Result<Arc<dyn Contracts>, RuleConfigError> {
+    Ok(Arc::new(ConfigContracts {
+        ownership: true,
+        observes_every_access: true,
+        ..ConfigContracts::new(config, kb)?
+    }))
 }
 
 /// [`Contracts::ownership`] of `config`: an ownership contract is declared.
@@ -1056,7 +1006,7 @@ impl Declared {
         for rule in &config.call_owners {
             let context = "call-owners.targets";
             for target in call_owner_targets(cx, &rule.targets, context)? {
-                call_targets.extend(target.definition_matcher(cx, &all_classes, context)?);
+                call_targets.push(target.matcher(cx, &all_classes, context)?);
             }
         }
         let (mut blocking_scopes, mut environment_scopes) = (Vec::new(), Vec::new());
@@ -1141,7 +1091,6 @@ pub(crate) fn configured_names(config: &HekiConfig) -> Vec<ConfiguredName<'_>> {
             for &text in texts {
                 let base = split_item(text).map_or(text, |(base, _)| base);
                 let base = base.strip_suffix(ITEMS_ATTR).unwrap_or(base);
-                let base = split_arguments(base, key).map_or(base, |(name, _)| name);
                 let holder = split_last_dot(base).map(|(holder, _)| holder);
                 let patterns = std::iter::once(base)
                     .chain(holder)
@@ -1184,13 +1133,7 @@ pub(crate) fn configured_names(config: &HekiConfig) -> Vec<ConfiguredName<'_>> {
             ("targets", targets(&r.targets)),
             ("allowed-writers", functions(&r.allowed_writers)),
             ("forbidden-writers", functions(&r.forbidden_writers)),
-            (
-                "forbid-cached-property-on",
-                patterns(&r.forbid_cached_property_on),
-            ),
-            ("exempt-methods", functions(&r.exempt_methods)),
             ("allowed-protocols", patterns(&r.allowed_protocols)),
-            ("universe", patterns(&r.universe)),
         ];
         add(&mut out, "write-owners", &r.name, &lists);
     }
@@ -1199,7 +1142,6 @@ pub(crate) fn configured_names(config: &HekiConfig) -> Vec<ConfiguredName<'_>> {
             ("targets", targets(&r.targets)),
             ("allowed-readers", functions(&r.allowed_readers)),
             ("forbidden-readers", functions(&r.forbidden_readers)),
-            ("exempt-methods", functions(&r.exempt_methods)),
             ("allowed-protocols", patterns(&r.allowed_protocols)),
         ];
         add(&mut out, "read-owners", &r.name, &lists);
@@ -1209,7 +1151,6 @@ pub(crate) fn configured_names(config: &HekiConfig) -> Vec<ConfiguredName<'_>> {
             ("targets", functions(&r.targets)),
             ("allowed-callers", functions(&r.allowed_callers)),
             ("forbidden-callers", functions(&r.forbidden_callers)),
-            ("exempt-methods", functions(&r.exempt_methods)),
             ("allowed-protocols", patterns(&r.allowed_protocols)),
         ];
         add(&mut out, "call-owners", &r.name, &lists);
@@ -1255,7 +1196,6 @@ pub fn contract_table_of_rule(code: &str) -> Option<&'static str> {
         "EFF201" => "effect-boundaries",
         "MUT208" => "invalidation",
         "IMP201" | "IMP202" => "import-boundaries",
-        "EFF202" => "path-boundaries",
         "MUT202" => "readonly-returns",
         _ => return None,
     })
@@ -1291,7 +1231,6 @@ impl<'c> ContractRoles<'c> {
                     &AllowanceKeys {
                         allowed: (&rule.allowed_writers, "write-owners.allowed-writers"),
                         forbidden: (&rule.forbidden_writers, "write-owners.forbidden-writers"),
-                        exempt: (&rule.exempt_methods, "write-owners.exempt-methods"),
                     },
                     Overrides::Project(cx),
                 )
@@ -1305,7 +1244,6 @@ impl<'c> ContractRoles<'c> {
                     &AllowanceKeys {
                         allowed: (&rule.allowed_readers, "read-owners.allowed-readers"),
                         forbidden: (&rule.forbidden_readers, "read-owners.forbidden-readers"),
-                        exempt: (&rule.exempt_methods, "read-owners.exempt-methods"),
                     },
                     Overrides::Project(cx),
                 )
@@ -1318,17 +1256,13 @@ impl<'c> ContractRoles<'c> {
                 let keys = AllowanceKeys {
                     allowed: (&rule.allowed_callers, "call-owners.allowed-callers"),
                     forbidden: (&rule.forbidden_callers, "call-owners.forbidden-callers"),
-                    exempt: (&rule.exempt_methods, "call-owners.exempt-methods"),
                 };
                 let overrides = Overrides::Project(cx);
                 let callers = Allowance::new(&keys, overrides)?;
                 let targets = call_owner_targets(cx, &rule.targets, "call-owners.targets")?
                     .iter()
-                    .map(|t| t.definition_matcher(cx, &all_classes, "call-owners.targets"))
-                    .collect::<Result<Vec<_>, _>>()?
-                    .into_iter()
-                    .flatten()
-                    .collect();
+                    .map(|t| t.matcher(cx, &all_classes, "call-owners.targets"))
+                    .collect::<Result<_, _>>()?;
                 Ok((targets, callers))
             })
             .collect::<Result<_, RuleConfigError>>()?;
@@ -1337,13 +1271,11 @@ impl<'c> ContractRoles<'c> {
             .iter()
             .map(|rule| {
                 let overrides = Overrides::Project(cx);
+                let scopes = "effect-boundaries.scopes";
                 let callees = "effect-boundaries.allowed-callees";
+                let (_, code) = split_scopes(&rule.scopes);
                 Ok((
-                    scope_entries(
-                        &split_scopes(&rule.scopes).1,
-                        "effect-boundaries.scopes",
-                        overrides,
-                    )?,
+                    scope_entries(&code, scopes, overrides)?,
                     scope_entries(&rule.allowed_callees, callees, overrides)?,
                 ))
             })
@@ -1396,9 +1328,6 @@ impl<'c> ContractRoles<'c> {
             let mut roles = Vec::new();
             if a.names_allowed(key) {
                 roles.push(allowed);
-            }
-            if a.exempts(key) {
-                roles.push("exempt-method");
             }
             if a.has_forbidden() && a.in_scope(key) {
                 roles.push(forbidden);

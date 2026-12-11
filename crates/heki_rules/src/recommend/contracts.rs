@@ -681,9 +681,6 @@ struct Candidate {
     /// An ownership candidate's class and attribute, and the project classes the class derives
     /// from: a candidate of a base class covers its subclasses.
     attribute: Option<(String, String, Vec<String>)>,
-    /// An ownership candidate's `Class.attr` names, as a report of a `__dict__` key no target
-    /// names gives them: its class's and each project subclass's, which its target covers.
-    members: Vec<String>,
     /// A `call-owners` candidate's class (fully qualified) and the name of its method.
     method: Option<(String, String)>,
     /// The name an ownership or `call-owners` target names when a project class its target does
@@ -701,12 +698,6 @@ impl Candidate {
             return None;
         };
         Some(e.targets.first()?.text().rsplit_once('.')?.0)
-    }
-
-    /// Whether an ownership candidate's target covers `member` (`Class.attr`, as a report of a
-    /// `__dict__` key no target names gives it).
-    fn names_member(&self, member: &str) -> bool {
-        self.members.iter().any(|m| m == member)
     }
 }
 
@@ -729,10 +720,7 @@ struct ClassFacts {
     /// The class's module and its qualified name there.
     module: String,
     qualname: String,
-    /// The qualified names of the class and of its project subclasses, which a report of a
-    /// `__dict__` key no target names gives (`Class.attr`).
-    family: Vec<String>,
-    /// The same classes, fully qualified.
+    /// The class and its project subclasses, fully qualified.
     classes: Vec<String>,
     /// The functions writing an attribute of the family after its object is constructed.
     writers: Vec<Access>,
@@ -1019,12 +1007,8 @@ pub(super) fn generate(
             let name = unique_name(taken, &candidate.name, &candidate.full_name);
             candidate.entry.set_name(name);
             candidate.entry.set_stance();
-            if let Some((class, attr, ancestors)) = &mut candidate.attribute {
+            if let Some((class, _, ancestors)) = &mut candidate.attribute {
                 *ancestors = decls.ancestors_of(class);
-                candidate.members = std::iter::once(class.clone())
-                    .chain(decls.subclasses_of(class, Asker::Tests))
-                    .filter_map(|c| Some(format!("{}.{attr}", decls.class_qualname(&c)?)))
-                    .collect();
                 if !out.classes.contains_key(class.as_str()) {
                     let family = &families[class.as_str()];
                     let facts = class_facts(&decls, class, family, &by_class);
@@ -1098,10 +1082,6 @@ fn class_facts(
     ClassFacts {
         module: class[..class.len() - qualname.len() - 1].to_owned(),
         qualname: qualname.to_owned(),
-        family: (family.iter())
-            .filter_map(|c| decls.class_qualname(c))
-            .map(str::to_owned)
-            .collect(),
         classes: family.to_vec(),
         writers: by_function(writers),
         private_readers: by_function(private_readers),
@@ -1324,7 +1304,6 @@ fn write_owner(
             unseen: BTreeSet::new(),
         },
         attribute: Some((attribute.class.to_owned(), attr.to_owned(), Vec::new())),
-        members: Vec::new(),
         method: None,
         shared: None,
         rank: (!in_place, Reverse(audience.len()), Reverse(0)),
@@ -1381,7 +1360,6 @@ fn read_owner(
             unseen: BTreeSet::new(),
         },
         attribute: Some((attribute.class.to_owned(), attr.to_owned(), Vec::new())),
-        members: Vec::new(),
         method: None,
         shared: None,
         rank: (false, Reverse(audience.len()), Reverse(0)),
@@ -1510,7 +1488,6 @@ impl<'a> Calls<'a> {
                         unseen: BTreeSet::new(),
                     },
                     attribute: None,
-                    members: Vec::new(),
                     method: Some((class.to_owned(), name.to_owned())),
                     shared: None,
                     rank,
@@ -1740,7 +1717,6 @@ impl<'a> Walls<'a> {
                             .collect(),
                     },
                     attribute: None,
-                    members: Vec::new(),
                     method: None,
                     shared: None,
                     rank: (
@@ -1821,21 +1797,13 @@ struct Pattern {
     class: String,
     text: String,
     replaces: Vec<String>,
-    /// The qualified names of the class and its project subclasses.
-    family: Vec<String>,
-    /// The same classes, fully qualified.
+    /// The class and its project subclasses, fully qualified.
     classes: Vec<String>,
     kept: bool,
     trial: Trial,
 }
 
 impl Pattern {
-    /// Whether the pattern of a `kind` block names the attribute `member` (`Class.attr`, as a
-    /// report of a `__dict__` key no target names gives it).
-    fn names_member(&self, kind: ContractKind, member: &str) -> bool {
-        names_attribute_of(kind, &self.family, member)
-    }
-
     /// Whether the pattern of a `kind` block names what the ownership target `target`
     /// (`module:Class.attr`) names.
     fn names_target(&self, kind: ContractKind, target: &str) -> bool {
@@ -1937,53 +1905,6 @@ fn scope_patterns(
     }
     let table = FunctionTable::of_modules(&modules, &bodies_out);
     vec![FunctionEntry::Table(Box::new(table))]
-}
-
-/// The rules reporting for the contracts `cfg` declares of the kinds candidates are drawn for,
-/// the rule of the accesses an ownership contract cannot tie to a class included: the rules of
-/// [`configured_reports`].
-pub(super) fn configured_rules(cfg: &HekiConfig) -> Vec<&'static str> {
-    (ContractKind::ALL.into_iter())
-        .filter(|k| k.declared_in(cfg) > 0)
-        .flat_map(|k| std::iter::once(k.rule()).chain(k.strict_rule()))
-        .collect()
-}
-
-/// The reports of `cfg`'s own contracts among `diags`: a candidate must leave each reported.
-pub(super) fn configured_reports(cfg: &HekiConfig, diags: &[Diagnostic]) -> Vec<Diagnostic> {
-    (diags.iter())
-        .filter(|d| of_configured(cfg, d))
-        .cloned()
-        .collect()
-}
-
-/// Whether `d` is a report of one of `cfg`'s own contracts, which a trial declares before the
-/// candidates.
-fn of_configured(cfg: &HekiConfig, d: &Diagnostic) -> bool {
-    ContractKind::of_rule(&d.rule_code).is_some_and(|kind| {
-        let declared = kind.declared_in(cfg);
-        (d.contracts.iter()).any(|&p| usize::try_from(p).is_ok_and(|p| p < declared))
-    })
-}
-
-/// A report as two runs over the same files both make it.
-#[derive(PartialEq, Eq, Hash)]
-struct ReportKey<'d> {
-    rule: &'d str,
-    path: &'d Path,
-    span: (u32, u32),
-    target: &'d str,
-}
-
-impl<'d> ReportKey<'d> {
-    fn of(d: &'d Diagnostic) -> Self {
-        Self {
-            rule: &d.rule_code,
-            path: &d.path,
-            span: (d.span.start, d.span.end),
-            target: &d.target,
-        }
-    }
 }
 
 /// The trial of a candidate of `kind` from the reports a run attributes to it.
@@ -2133,15 +2054,13 @@ fn rejects(entry: &Entry, trial: &Trial) -> bool {
 
 /// Judge every candidate of `generated` by what the contract trial, a run of `cfg` with them
 /// all declared ([`trial_config`]), reported (`kept` after inline suppressions, `suppressed`
-/// dropped by them), and merge the kept ones into blocks. `configured_now`: the reports of
-/// `cfg`'s own contracts on the code as it is ([`configured_reports`]). `unanalyzed`: the Python
+/// dropped by them), and merge the kept ones into blocks. `unanalyzed`: the Python
 /// files below the project root left out, and how many heki could not read or parse. `all`:
 /// show every block, not the first [`MAX_BLOCKS_SHOWN`] of each kind.
 pub(super) fn judge<'d>(
     generated: Generated,
     cfg: &HekiConfig,
     (kept, suppressed): (&'d [Diagnostic], &'d [Diagnostic]),
-    configured_now: &'d [Diagnostic],
     unanalyzed: (&LeftOut, usize),
     shown: &dyn Fn(&Path) -> String,
     all: bool,
@@ -2156,19 +2075,7 @@ pub(super) fn judge<'d>(
         environment_readers,
     } = generated;
     let entries: Vec<&Entry> = candidates.iter().map(|c| &c.entry).collect();
-    let mut reports = attribute_reports(cfg, &entries, kept, suppressed);
-    // A target lists its `__dict__` key for every contract (`unlisted-dict-keys`), on its class
-    // and the subclasses, so a candidate can hide a report the configuration makes now: that
-    // report counts as its own.
-    for d in hidden_reports(cfg, kept, configured_now) {
-        for (candidate, reports) in candidates.iter().zip(&mut reports) {
-            if ContractKind::of_rule(&d.rule_code) == Some(candidate.entry.kind())
-                && candidate.names_member(&d.target)
-            {
-                reports.push((d, false));
-            }
-        }
-    }
+    let reports = attribute_reports(cfg, &entries, kept, suppressed);
     let mut section = Section {
         not_tried,
         ignored,
@@ -2225,22 +2132,6 @@ pub(super) fn judge<'d>(
     }
     name_blocks(&mut section.blocks, cfg);
     section
-}
-
-/// The reports of `cfg`'s own contracts on the code as it is (`configured_now`) that a run with
-/// more contracts declared no longer makes (`kept`): the new ones hide them.
-fn hidden_reports<'d>(
-    cfg: &HekiConfig,
-    kept: &[Diagnostic],
-    configured_now: &'d [Diagnostic],
-) -> Vec<&'d Diagnostic> {
-    let still: FxHashSet<ReportKey<'_>> = (kept.iter())
-        .filter(|d| of_configured(cfg, d))
-        .map(ReportKey::of)
-        .collect();
-    (configured_now.iter())
-        .filter(|d| !still.contains(&ReportKey::of(d)))
-        .collect()
 }
 
 /// Leave out an ownership candidate a kept candidate of a base class covers: a target of a class
@@ -2543,7 +2434,6 @@ impl Block {
                     class: class.clone(),
                     text: facts.pattern(kind),
                     replaces: targets.clone(),
-                    family: facts.family.clone(),
                     classes: facts.classes.clone(),
                     kept: false,
                     trial: Trial::of(kind),
@@ -2683,29 +2573,17 @@ impl Section {
 
     /// Keep each pattern the pattern trial, a run of `cfg` with them declared
     /// ([`Self::pattern_config`]), reported nothing for that the targets it stands for did not:
-    /// no report under the contract's rule, none hiding a report of `cfg`'s own contracts
-    /// (`configured_now`), and none of the accesses on objects of unknown class when the block
-    /// reports them.
+    /// no report under the contract's rule, and none of the accesses on objects of unknown class
+    /// when the block reports them.
     pub(super) fn judge_patterns(
         &mut self,
         cfg: &HekiConfig,
         (kept, suppressed): (&[Diagnostic], &[Diagnostic]),
-        configured_now: &[Diagnostic],
         shown: &dyn Fn(&Path) -> String,
     ) {
         let tried = self.pattern_entries();
         let entries: Vec<&Entry> = tried.iter().map(|(_, e)| e).collect();
-        let mut reports = attribute_reports(cfg, &entries, kept, suppressed);
-        for d in hidden_reports(cfg, kept, configured_now) {
-            for (((b, p), entry), reports) in tried.iter().zip(&mut reports) {
-                let kind = entry.kind();
-                if ContractKind::of_rule(&d.rule_code) == Some(kind)
-                    && self.blocks[*b].patterns[*p].names_member(kind, &d.target)
-                {
-                    reports.push((d, false));
-                }
-            }
-        }
+        let reports = attribute_reports(cfg, &entries, kept, suppressed);
         for (((b, p), _), reports) in tried.iter().zip(reports) {
             let block = &mut self.blocks[*b];
             let trial = tally(block.entry.kind(), &reports, shown);

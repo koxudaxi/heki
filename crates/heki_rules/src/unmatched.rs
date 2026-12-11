@@ -17,8 +17,8 @@
 
 use crate::mut_rules::{
     Allowance, AllowanceKeys, ContractClasses, ContractTarget, FunctionMatcher, Overrides,
-    Subclasses, any_receiver_member, class_set, is_position, items_target, named_part,
-    namespace_form, parse_targets, project_classes, split_arguments, split_item,
+    Subclasses, class_set, items_target, named_part, namespace_form, parse_targets,
+    project_classes, split_item,
 };
 use crate::selection::RuleSelection;
 use crate::selector::{FunctionSelector, TableSelector};
@@ -220,14 +220,8 @@ const JUDGED_BY_FIRST_NAME: [&str; 11] = [
 enum Definition {
     /// A function pattern, as `allowed-*` and `forbidden-*` match it.
     Function,
-    /// The `allowed-writers` pattern of the `write-owners` contract at this position, which
-    /// restricts them to marked functions (`allowed-writers-marked-by`,
-    /// `allowed-writers-decorated-by`): a function pattern that also names one of them.
-    Marked(usize),
     /// A function, method, or class, as call targets match it (an argument list included).
     CallTarget,
-    /// A method name or pattern, as `exempt-methods` matches it.
-    Exempt,
     /// A module, class, or function holding functions, as effect-boundary scopes match it.
     Scope,
     /// A class pattern.
@@ -237,9 +231,8 @@ enum Definition {
 impl Definition {
     fn names_no(self) -> &'static str {
         match self {
-            Self::Function | Self::Marked(_) => "function or method",
+            Self::Function => "function or method",
             Self::CallTarget => "function, method, or class",
-            Self::Exempt => "method",
             Self::Scope => "module, class, or function",
             Self::Class => "class",
         }
@@ -283,9 +276,17 @@ enum TableOf<'c> {
     PassedTo(&'c PassedTo),
 }
 
-/// Whether an `allowed-protocols` pattern takes in subprotocols (`protocol-subclasses`).
-fn protocols(subclasses: Option<bool>) -> Subclasses {
-    Subclasses::of(subclasses, heki_env::flags::PROTOCOL_SUBCLASSES)
+impl<'c> TableOf<'c> {
+    /// The `exclude` entries of the table, entries of the same list: each as written, with the
+    /// selector table it is.
+    fn excluded(self) -> Vec<(&'c str, Option<TableOf<'c>>)> {
+        match self {
+            Self::Class(table, subclasses) => Listed::Classes(&table.exclude, subclasses).iter(),
+            Self::Function(table) => Listed::Functions(&table.exclude).iter(),
+            Self::Attribute(_, table) => Listed::Attributes(&table.exclude).iter(),
+            Self::Pair(_) | Self::PassedTo(_) => Vec::new(),
+        }
+    }
 }
 
 impl<'c> Listed<'c> {
@@ -350,7 +351,7 @@ impl Key<'_> {
 /// the kinds whose rules `selection` runs: a contract whose rules do not run guards nothing
 /// either way, and is not validated.
 fn judged_keys<'c>(config: &'c HekiConfig, selection: Option<&RuleSelection>) -> Vec<Key<'c>> {
-    use Definition::{CallTarget, Class, Exempt, Function, Scope};
+    use Definition::{CallTarget, Class, Function, Scope};
     use Shape::{Attribute, Definition as Def, Imported, Module, ModulePair, Package, Producer};
     fn push<'c>(
         out: &mut Vec<Key<'c>>,
@@ -394,18 +395,9 @@ fn judged_keys<'c>(config: &'c HekiConfig, selection: Option<&RuleSelection>) ->
                 Attribute,
             ),
             (
-                "write-owners.universe",
-                Listed::Classes(&r.universe, Subclasses::Covered),
-                Def(Class),
-            ),
-            (
                 "write-owners.allowed-writers",
                 Listed::Functions(&r.allowed_writers),
-                if r.marks_writers() {
-                    Def(Definition::Marked(i))
-                } else {
-                    Def(Function)
-                },
+                Def(Function),
             ),
             (
                 "write-owners.forbidden-writers",
@@ -418,18 +410,8 @@ fn judged_keys<'c>(config: &'c HekiConfig, selection: Option<&RuleSelection>) ->
                 Attribute,
             ),
             (
-                "write-owners.exempt-methods",
-                Listed::Functions(&r.exempt_methods),
-                Def(Exempt),
-            ),
-            (
                 "write-owners.allowed-protocols",
-                Listed::Classes(&r.allowed_protocols, protocols(r.protocol_subclasses)),
-                Def(Class),
-            ),
-            (
-                "write-owners.forbid-cached-property-on",
-                Listed::Classes(&r.forbid_cached_property_on, Subclasses::Covered),
+                Listed::Classes(&r.allowed_protocols, Subclasses::Covered),
                 Def(Class),
             ),
         ];
@@ -459,13 +441,8 @@ fn judged_keys<'c>(config: &'c HekiConfig, selection: Option<&RuleSelection>) ->
                 Attribute,
             ),
             (
-                "read-owners.exempt-methods",
-                Listed::Functions(&r.exempt_methods),
-                Def(Exempt),
-            ),
-            (
                 "read-owners.allowed-protocols",
-                Listed::Classes(&r.allowed_protocols, protocols(r.protocol_subclasses)),
+                Listed::Classes(&r.allowed_protocols, Subclasses::Covered),
                 Def(Class),
             ),
         ];
@@ -490,13 +467,8 @@ fn judged_keys<'c>(config: &'c HekiConfig, selection: Option<&RuleSelection>) ->
                 Def(Function),
             ),
             (
-                "call-owners.exempt-methods",
-                Listed::Functions(&r.exempt_methods),
-                Def(Exempt),
-            ),
-            (
                 "call-owners.allowed-protocols",
-                Listed::Classes(&r.allowed_protocols, protocols(r.protocol_subclasses)),
+                Listed::Classes(&r.allowed_protocols, Subclasses::Covered),
                 Def(Class),
             ),
         ];
@@ -663,59 +635,8 @@ struct ProjectNames<'a> {
     /// nothing are found among, built when an entry first needs them.
     function_forms: Option<WrittenForms>,
     class_forms: Option<WrittenForms>,
-    method_names: Option<Vec<&'a str>>,
-    /// The functions each `write-owners` contract (by position) accepts as writers of an
-    /// `allowed-writers` entry, for the contracts that restrict them.
-    marked: FxHashMap<usize, MarkedWriters>,
     /// The comparisons finding names like the entries may still take.
     nearest_left: NearestBudget,
-}
-
-/// What a `write-owners` contract with `allowed-writers-marked-by` or
-/// `allowed-writers-decorated-by` accepts as a writer: a function a pattern names, or one a
-/// listed decorator marks.
-struct MarkedWriters {
-    by_name: Allowance,
-    decorated: FxHashSet<FuncKey>,
-}
-
-impl MarkedWriters {
-    fn marks(&self, key: &FuncKey) -> bool {
-        self.by_name.names_allowed(key) || self.decorated.contains(key)
-    }
-}
-
-/// [`MarkedWriters`] of each `write-owners` contract that restricts its writers. A pattern of
-/// `allowed-writers-marked-by` that does not compile is a configuration error: no other rule
-/// reads that key.
-fn marked_writers(
-    cx: &CheckContext<'_>,
-) -> Result<FxHashMap<usize, MarkedWriters>, RuleConfigError> {
-    let mut out = FxHashMap::default();
-    for (i, rule) in cx.config.write_owners.iter().enumerate() {
-        if !rule.marks_writers() {
-            continue;
-        }
-        let context = "write-owners.allowed-writers-marked-by";
-        let keys = AllowanceKeys {
-            allowed: (&rule.allowed_writers_marked_by, context),
-            forbidden: (&[], context),
-            exempt: (&[], context),
-        };
-        let overrides = Overrides::Project(cx);
-        let by_name = Allowance::new(&keys, overrides)?;
-        // The decorators `allowed-writers-decorated-by` lists are among those the summaries
-        // record ([`heki_effect::exempt_marks`]).
-        let listed: FxHashSet<&str> = (rule.allowed_writers_decorated_by.iter())
-            .map(String::as_str)
-            .collect();
-        let marks = cx.index.files.values().flat_map(|file| file.exempt_marks());
-        let carrying =
-            marks.filter(|(_, marks)| marks.iter().any(|m| listed.contains(m.decorator.as_str())));
-        let decorated = carrying.map(|(key, _)| key.clone()).collect();
-        out.insert(i, MarkedWriters { by_name, decorated });
-    }
-    Ok(out)
 }
 
 /// The comparisons that finding the names like the entries that match nothing
@@ -915,8 +836,6 @@ impl<'a> ProjectNames<'a> {
             names: Default::default(),
             function_forms: None,
             class_forms: None,
-            method_names: None,
-            marked: FxHashMap::default(),
             nearest_left: NearestBudget(
                 (NEAREST_COMPARISONS_PER_DEFINITION * definitions).max(MIN_NEAREST_COMPARISONS),
             ),
@@ -950,29 +869,6 @@ impl<'a> ProjectNames<'a> {
         nearest_written(entry, written, &mut self.nearest_left)
     }
 
-    /// The method names like `entry`, an exempt method. One with a holder or a glob is matched
-    /// as a function pattern ([`Self::nearest_functions`]).
-    fn nearest_methods(&mut self, entry: &str) -> Vec<String> {
-        if entry.contains(['.', ':']) || has_glob_syntax(entry) {
-            return self.nearest_functions(entry);
-        }
-        // An exempt method without its class matches the last part as written
-        // (`Allowance::exempts`), never the spelling its class holds.
-        let functions = &self.functions;
-        let methods = self.method_names.get_or_insert_with(|| {
-            let mut methods: Vec<&str> =
-                functions.iter().map(|&k| last_part(&k.qualname)).collect();
-            methods.sort_unstable();
-            methods.dedup();
-            methods
-        });
-        self.nearest_left.offer(methods.len(), || {
-            (heki_env::problem::nearest(entry, methods.iter().copied()).into_iter())
-                .map(str::to_owned)
-                .collect()
-        })
-    }
-
     /// Whether `entry` of the `call-owners` or `read-owners` targets (`context`) names code
     /// outside the project: a symbol outside the project the analyzed files call or read, or any
     /// symbol of a module outside the project, which heki cannot list. An `<external>` entry, or
@@ -996,8 +892,7 @@ impl<'a> ProjectNames<'a> {
             _ => return Ok(false),
         };
         // A write target naming entries names them under the name holding them.
-        let entry = named_part(entry);
-        let (name, _) = split_arguments(entry, context)?;
+        let name = named_part(entry);
         let first = name.split('.').next().unwrap_or(name);
         if name.contains(':') || self.project_modules.contains(first) {
             return Ok(false);
@@ -1224,7 +1119,6 @@ pub(crate) fn unmatched_entries(
         return Ok(Vec::new());
     }
     let mut names = ProjectNames::new(cx);
-    names.marked = marked_writers(cx)?;
     let mut found: Vec<UnmatchedEntry> = Vec::new();
     // A class table's result depends on whether its key takes subclasses, so that is part of the key.
     let mut judged: FxHashMap<(&str, &str, Shape, Option<Subclasses>), Vec<usize>> =
@@ -1350,7 +1244,6 @@ fn unmatched_names<'a>(
     entry: &str,
 ) -> Result<Vec<(Option<String>, Missing)>, RuleConfigError> {
     let pattern = match shape {
-        Shape::Definition(Definition::CallTarget) => split_arguments(entry, context)?.0,
         Shape::Attribute => {
             let base = split_item(entry).map_or(entry, |(base, _)| base);
             base.strip_suffix(heki_effect::ITEMS_ATTR).unwrap_or(base)
@@ -1559,18 +1452,6 @@ fn unmatched_functions(
     if let Some(why) = selector.unmatched(cx.decls, &names.functions) {
         return found(why);
     }
-    // A contract that restricts its writers to marked functions: as for a string entry
-    // ([`names_marked_function`]), a table must select one of them.
-    if let Shape::Definition(Definition::Marked(contract)) = shape {
-        let marked = &names.marked[&contract];
-        let selected = selector.selected(cx.decls, &names.functions);
-        if !selected.iter().any(|k| marked.marks(k)) {
-            return Ok(vec![(
-                None,
-                Missing::new(MARKED_NAMES_NO.to_owned(), Vec::new()),
-            )]);
-        }
-    }
     Ok(Vec::new())
 }
 
@@ -1606,16 +1487,6 @@ fn judge<'a>(
     (section, context): (&'static str, &'static str),
     entry: &str,
 ) -> Result<Option<Missing>, RuleConfigError> {
-    // A call target naming an attribute on any receiver names calls heki may bind to nothing;
-    // a malformed one is a configuration error of the rule of its contract.
-    if shape == Shape::Definition(Definition::CallTarget)
-        && !matches!(
-            any_receiver_member(split_arguments(entry, context)?.0, context),
-            Ok(None)
-        )
-    {
-        return Ok(None);
-    }
     let definition = match shape {
         // Each side is a module pattern, whose first name says whether it is judged.
         Shape::ModulePair => {
@@ -1640,10 +1511,7 @@ fn judge<'a>(
         Shape::Package => return judge_package(names, entry, context),
         Shape::Definition(definition) => definition,
     };
-    let (name, arguments) = match definition {
-        Definition::CallTarget => split_arguments(entry, context)?,
-        _ => (entry, None),
-    };
+    let name = entry;
     // An entry of a key naming classes is judged by the classes it matches, a glob one too: the
     // module before the glob may hold other code and none of them.
     let held = match definition {
@@ -1654,48 +1522,34 @@ fn judge<'a>(
         Some(held) => held,
         None => names_definition(cx, names, definition, name, context)?,
     };
-    if matched
-        && let Definition::Marked(contract) = definition
-        && !names_marked_function(cx, names, contract, name, context)?
-    {
-        return Ok(Some(Missing::new(MARKED_NAMES_NO.to_owned(), Vec::new())));
-    }
     if matched {
-        // A position is bound to whatever parameter the callee has there.
-        let parameters: Vec<String> = (arguments.into_iter().flatten())
-            .map(|(p, _)| p)
-            .filter(|p| !is_position(p))
-            .collect();
-        if parameters.is_empty() || takes_parameters(cx, names, name, &parameters, context)? {
-            return Ok(None);
-        }
-        let quoted: Vec<String> = parameters.iter().map(|p| format!("`{p}`")).collect();
-        let names_no = format!("{} taking {}", definition.names_no(), quoted.join(" and "));
-        return Ok(Some(Missing::new(names_no, Vec::new())));
+        return Ok(None);
     }
     let nearest = match definition {
-        Definition::Exempt => names.nearest_methods(name),
         Definition::Class => (names.nearest_classes(name).into_iter())
             .map(|(_, n)| n)
             .collect(),
         _ => names.nearest_functions(name),
     };
-    let names_no = match definition {
-        Definition::Class if context == "write-owners.universe" && name.ends_with('+') => {
-            "class (subclasses are already covered, so drop the trailing `+`)"
-        }
-        _ => definition.names_no(),
-    };
-    Ok(Some(Missing::new(names_no.to_owned(), nearest)))
+    Ok(Some(Missing::new(
+        definition.names_no().to_owned(),
+        nearest,
+    )))
 }
 
 /// What the passed-to table `to` names none of: the project class or module function its
-/// `passed-to` names, or its parameter `parameter`, with the parameters like it.
+/// `passed-to` names, its parameter `parameter`, with the parameters like it, or a function or
+/// lambda the calls in every module pass there ([`passes_nothing`]).
 fn unmatched_passed_to(cx: &CheckContext<'_>, to: &PassedTo) -> Vec<(Option<String>, Missing)> {
     let callable = cx.decls.canonical(&to.passed_to);
     let missing = match cx.decls.parameter_names(&callable) {
         None => Missing::new("class or function".to_owned(), Vec::new()),
-        Some(names) if names.contains(&to.parameter) => return Vec::new(),
+        Some(names) if names.contains(&to.parameter) => {
+            let Some(names_no) = passes_nothing(cx, to, &callable) else {
+                return Vec::new();
+            };
+            Missing::new(names_no, Vec::new())
+        }
         Some(names) => {
             let near = heki_env::problem::nearest(&to.parameter, names.iter().map(String::as_str));
             let names_no = format!("parameter `{}` of `{callable}`", to.parameter);
@@ -1703,6 +1557,23 @@ fn unmatched_passed_to(cx: &CheckContext<'_>, to: &PassedTo) -> Vec<(Option<Stri
         }
     };
     vec![(None, missing)]
+}
+
+/// What the calls in every module pass to the parameter of `callable` the passed-to table `to`
+/// names none of, when they pass no lambda and no function heki can tie
+/// ([`crate::eff_rules::passed_functions`]), saying how many values passed there it cannot tie.
+fn passes_nothing(cx: &CheckContext<'_>, to: &PassedTo, callable: &str) -> Option<String> {
+    let entry = heki_effect::lambdas::passed_entry(callable, &to.parameter);
+    let passed = crate::eff_rules::passed_functions(cx, to);
+    let ties = passed.iter().any(|p| !p.functions.is_empty())
+        || (cx.index.files.values()).any(|f| f.passes_lambdas_to(&entry));
+    if ties {
+        return None;
+    }
+    Some(match passed.iter().map(|p| p.untied).sum::<u32>() {
+        0 => "function or lambda passed there".to_owned(),
+        untied => format!("function heki can tie to the values passed there ({untied} untied)"),
+    })
 }
 
 /// [`judge`] of a `readonly-returns` producer, which names a function or method as a function
@@ -1782,8 +1653,7 @@ fn lists_code(context: &str) -> bool {
 }
 
 /// Whether the matcher the rule of a `definition` entry compiles from `name` matches a project definition: a
-/// function or method (by the function patterns, exempt methods, call targets, and scopes),
-/// or a class (by every shape but exempt methods).
+/// function or method (by the function patterns, call targets, and scopes), or a class.
 fn names_definition<'a>(
     cx: &CheckContext<'a>,
     names: &ProjectNames<'a>,
@@ -1795,26 +1665,16 @@ fn names_definition<'a>(
     let functions = names.candidates(name);
     let classes = || names.candidate_classes(name);
     Ok(match definition {
-        Definition::Function | Definition::Marked(_) => {
+        Definition::Function => {
             let keys = AllowanceKeys {
                 allowed: (&one, context),
                 forbidden: (&[], context),
-                exempt: (&[], context),
             };
             let a = Allowance::new(&keys, Overrides::Off)?;
             let p = DottedPattern::new(name, context)?;
             functions.iter().any(|k| a.names_allowed(k))
                 || classes().any(|c| p.matches_class(c))
                 || lists_code(context) && names.names_module_code(&p)
-        }
-        Definition::Exempt => {
-            let keys = AllowanceKeys {
-                allowed: (&[], context),
-                forbidden: (&[], context),
-                exempt: (&one, context),
-            };
-            let a = Allowance::new(&keys, Overrides::Off)?;
-            functions.iter().any(|k| a.exempts(k))
         }
         Definition::CallTarget => {
             let m = FunctionMatcher::new(cx, &names.classes, name, context)?;
@@ -1831,89 +1691,6 @@ fn names_definition<'a>(
             !class_set(cx, &p, &names.classes, Subclasses::Excluded).is_empty()
         }
     })
-}
-
-/// What an `allowed-writers` entry of a contract that restricts its writers names none of.
-const MARKED_NAMES_NO: &str =
-    "function or method marked by `allowed-writers-marked-by` or `allowed-writers-decorated-by`";
-
-/// Whether an `allowed-writers` entry `name`, which names some function or class of the project,
-/// names a function the contract at `contract` marks. An entry naming a class, or a function
-/// the project does not define, is not judged.
-fn names_marked_function(
-    cx: &CheckContext<'_>,
-    names: &ProjectNames<'_>,
-    contract: usize,
-    name: &str,
-    context: &'static str,
-) -> Result<bool, RuleConfigError> {
-    // `Definition::Marked` is built only for a contract that restricts its writers, which
-    // `marked_writers` lists.
-    let marked = &names.marked[&contract];
-    let one = [FunctionEntry::from(name)];
-    let keys = AllowanceKeys {
-        allowed: (&one, context),
-        forbidden: (&[], context),
-        exempt: (&[], context),
-    };
-    let entry = Allowance::new(&keys, Overrides::Project(cx))?;
-    let pool: &[&FuncKey] = if has_glob_syntax(last_name(name)) {
-        &names.functions
-    } else {
-        names.candidates(name)
-    };
-    let mut named = pool.iter().filter(|k| entry.names_allowed(k)).peekable();
-    Ok(named.peek().is_none() || named.any(|k| marked.marks(k)))
-}
-
-/// Whether a function or class the call target `name` names may be called with every one of
-/// `parameters`: a call passing a constant for a parameter nothing it names takes raises
-/// `TypeError` (`DataType(is_dict=True)` without an `is_dict` parameter or `**kwargs`), so the
-/// target matches no call. A class whose initializer is not a project function, or that
-/// declares the name (a dataclass field, a pydantic model's field for `model_construct`), may
-/// take it. A target whose last name is a glob, or that names every callee, may name callables
-/// heki does not list.
-fn takes_parameters(
-    cx: &CheckContext<'_>,
-    names: &ProjectNames<'_>,
-    name: &str,
-    parameters: &[String],
-    context: &'static str,
-) -> Result<bool, RuleConfigError> {
-    if has_glob_syntax(last_name(name)) {
-        return Ok(true);
-    }
-    let m = FunctionMatcher::new(cx, &names.classes, name, context)?;
-    let function_takes = |k: &FuncKey| {
-        cx.decls
-            .function_decl(k)
-            .is_none_or(|d| d.has_kwargs || parameters.iter().all(|p| d.param_names.contains(p)))
-    };
-    let class_takes = |class: &str| {
-        let lineage: Vec<String> =
-            (std::iter::once(class.to_owned()).chain(cx.decls.ancestors_of(class))).collect();
-        let declared: FxHashSet<&str> = (lineage.iter())
-            .flat_map(|c| cx.decls.declared_names(c))
-            .collect();
-        parameters.iter().all(|p| declared.contains(p.as_str()))
-            || cx
-                .decls
-                .mro_method(class, "__init__")
-                .is_none_or(|init| function_takes(&init))
-    };
-    let named_class =
-        |c: &&ContractClass| m.names_def(&c.fqn, c.qualname.as_deref().unwrap_or(&c.fqn));
-    let functions: Vec<&FuncKey> = (names.candidates(name).iter())
-        .copied()
-        .filter(|k| m.matches(k))
-        .collect();
-    let classes: Vec<&ContractClass> = names.candidate_classes(name).filter(named_class).collect();
-    // A module-qualified target no project function or class defines names an imported or
-    // aliased object (`binds_imported_name`), whose signature heki does not have.
-    if name.contains(':') && functions.is_empty() && classes.is_empty() {
-        return Ok(true);
-    }
-    Ok(functions.iter().any(|k| function_takes(k)) || classes.iter().any(|c| class_takes(&c.fqn)))
 }
 
 /// Whether `m` names a name a project module binds to an object it imports or aliases, by its
@@ -2238,6 +2015,9 @@ pub enum OldFormKind {
     Lambdas,
     /// `module:[!<]*`.
     AllButBody,
+    /// A call target with an argument list (`F(key="v")`, `*(stacklevel>2)`) or on any
+    /// receiver (`<any>.split("#")`).
+    Arguments,
 }
 
 impl OldFormKind {
@@ -2257,6 +2037,9 @@ impl OldFormKind {
             }
             Self::AllButBody => {
                 "`module:[!<]*` is written `{ modules = [\"module\"], exclude = [\"module.<module>\"] }`"
+            }
+            Self::Arguments => {
+                "a call target with an argument list or `<any>` is removed: check the arguments in a project test, with `ast` at the calls `heki inspect --project` lists (`calls`), or over every call for `*(...)` and `<any>`"
             }
         }
     }
@@ -2285,7 +2068,11 @@ pub fn old_forms(config: &HekiConfig) -> Vec<OldForm> {
     };
     for key in judged_keys(config, None) {
         let (kind, name) = (key.kind(), key.key());
-        for (position, (entry, table)) in key.entries.iter().into_iter().enumerate() {
+        let code = matches!(
+            key.shape,
+            Shape::Definition(Definition::Function | Definition::Scope)
+        ) && lists_code(key.context);
+        let pattern_form = |entry: &str| {
             // An `entry-packages` entry names packages: one with a colon is its rule's error. A
             // name of the namespaces of the modules a glob names (`pkg.*:REGISTRY`) has no dotted
             // spelling yet.
@@ -2293,43 +2080,50 @@ pub fn old_forms(config: &HekiConfig) -> Vec<OldForm> {
                 || matches!(key.shape, Shape::Attribute)
                     && (entry.split_once(':'))
                         .is_some_and(|(m, name)| has_glob_syntax(m) && !name.contains('.'));
-            let code = matches!(
-                key.shape,
-                Shape::Definition(
-                    Definition::Function
-                        | Definition::Scope
-                        | Definition::Exempt
-                        | Definition::Marked(_)
-                )
-            ) && lists_code(key.context);
-            let form = match table {
-                Some(TableOf::Pair(pair)) => pair_form((&pair.importer, &pair.imported)),
-                Some(TableOf::PassedTo(to)) => {
-                    dotted_form(&to.passed_to, false).map(|(kind, instead)| {
-                        let table = |d: &String| passed_to_table(d, &to.parameter);
-                        (kind, instead.iter().map(table).collect())
-                    })
-                }
-                None if key.context == SCOPES => {
+            let argument_list = matches!(key.shape, Shape::Definition(Definition::CallTarget))
+                && (entry.contains('(') || entry.contains("<any>"));
+            match key.shape {
+                _ if argument_list => Some((OldFormKind::Arguments, Vec::new())),
+                _ if key.context == SCOPES => {
                     lambda_form(entry).or_else(|| dotted_form(entry, code))
                 }
-                Some(_) => None,
                 // `module:[!<]*` is written as a function table, which only some keys take.
-                None => dotted_form(entry, code)
+                _ => dotted_form(entry, code)
                     .filter(|_| !names_in_module || !entry.contains(':'))
                     .filter(|(form, _)| {
                         *form != OldFormKind::AllButBody
                             || heki_env::takes_function_tables(kind, name)
                     }),
-            };
-            let Some(form) = form else {
-                continue;
-            };
-            let sources = &config.sources;
-            let place = (sources.place(kind, key.index, name, position))
-                .or_else(|| Some(&sources.entry_at(kind, key.index, name, position)?.1.place))
-                .cloned();
-            push(key.context, entry, form, place);
+            }
+        };
+        for (position, top) in key.entries.iter().into_iter().enumerate() {
+            // The `exclude` entries of a table are entries of the same list, at the table's
+            // place.
+            let mut written = vec![top];
+            let mut next = 0;
+            while let Some(&(entry, table)) = written.get(next) {
+                next += 1;
+                written.extend(table.map(TableOf::excluded).unwrap_or_default());
+                let form = match table {
+                    Some(TableOf::Pair(pair)) => pair_form((&pair.importer, &pair.imported)),
+                    Some(TableOf::PassedTo(to)) => {
+                        dotted_form(&to.passed_to, false).map(|(kind, instead)| {
+                            let table = |d: &String| passed_to_table(d, &to.parameter);
+                            (kind, instead.iter().map(table).collect())
+                        })
+                    }
+                    Some(_) => None,
+                    None => pattern_form(entry),
+                };
+                let Some(form) = form else {
+                    continue;
+                };
+                let sources = &config.sources;
+                let place = (sources.place(kind, key.index, name, position))
+                    .or_else(|| Some(&sources.entry_at(kind, key.index, name, position)?.1.place))
+                    .cloned();
+                push(key.context, entry, form, place);
+            }
         }
     }
     let tables = config.lint.inline_suppression_table();
@@ -2439,8 +2233,9 @@ fn passed_to_table(callable: &str, parameter: &str) -> String {
 
 /// How a removed scope naming lambdas or what a call passes is written now: `module:F(param)`,
 /// with `<lambda>` after it or an argument filter in it (`module:F(param, KEY="GLOB")`), as a
-/// passed-to table naming `F` through `module`, and `module:<lambda>` or
-/// `module:VALUE:<lambda>` with no new form. `None` for another entry.
+/// passed-to table naming `F` through `module` (no table for `module:F()` or `module:(param)`,
+/// which name no `F` or no `param`), and `module:<lambda>` or `module:VALUE:<lambda>` with no
+/// new form. `None` for another entry.
 fn lambda_form(entry: &str) -> Option<(OldFormKind, Vec<String>)> {
     if let Some(rest) = entry.strip_suffix(":<lambda>") {
         return (!rest.is_empty()).then(|| (OldFormKind::Lambdas, Vec::new()));
@@ -2452,11 +2247,9 @@ fn lambda_form(entry: &str) -> Option<(OldFormKind, Vec<String>)> {
         .split_once(',')
         .map_or(arguments, |(p, _)| p)
         .trim();
-    let named = [module, callable, parameter]
-        .iter()
-        .all(|part| !part.is_empty());
-    let table = passed_to_table(&format!("{module}.{callable}"), parameter);
-    named.then(|| (OldFormKind::PassedTo, vec![table]))
+    let table = (!callable.is_empty() && !parameter.is_empty())
+        .then(|| passed_to_table(&format!("{module}.{callable}"), parameter));
+    (!module.is_empty()).then(|| (OldFormKind::PassedTo, table.into_iter().collect()))
 }
 
 /// How `entry`, an [`OldForm`], is written now, or `None` for an entry in the current form.

@@ -10857,7 +10857,8 @@ invalidation = "del obj.<name> runs __delete__, which pops the entry from obj.__
 # --- Annotations read at run time: web frameworks and command-line parsers ---
 # FastAPI reads the annotations of each endpoint and dependency (`get_typed_signature`), Typer
 # those of each command (`get_params_from_function`), and Typeguard those of the functions it
-# checks. Click reads none.
+# checks. Click reads none. A FastAPI decorator reads them as it runs. A Typer decorator only
+# registers the function (`when = "call"`), and the application reads them when it runs.
 [[annotation_readers]]
 decorators = [
     "fastapi.FastAPI.get", "fastapi.FastAPI.post", "fastapi.FastAPI.put", "fastapi.FastAPI.patch",
@@ -10875,6 +10876,7 @@ versions = "fastapi 0.141.1"
 decorators = ["typer.Typer.command", "typer.Typer.callback"]
 functions = ["typer.run"]
 reads = "functions"
+when = "call"
 versions = "typer 0.27.2"
 
 [[annotation_readers]]

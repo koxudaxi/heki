@@ -53,10 +53,9 @@ pub fn passed_entry(callee: &str, param: &str) -> String {
 pub fn passed_lambdas(cx: &TypeCtx<'_>, callees: &FxHashSet<String>) -> Vec<PassedLambda> {
     let ir = cx.ir();
     let mut passed: FxHashMap<FunctionId, Vec<(String, String)>> = FxHashMap::default();
-    for argument in passed_arguments(cx, callees, false) {
-        let Some(lambda) = argument.lambda else {
-            continue;
-        };
+    // Without `every`, each argument is a lambda.
+    let arguments = passed_arguments(cx, callees, false).into_iter();
+    for (lambda, argument) in arguments.filter_map(|a| Some((a.lambda?, a))) {
         let found = passed.entry(lambda).or_default();
         let entry = (argument.callee, argument.param);
         if !found.contains(&entry) {
@@ -91,9 +90,11 @@ pub struct PassedArgument {
 /// callee's fqn and the parameter each binds. With `every` unset, only the lambdas, made in the
 /// function making the call (or a copy of one). A call counts when it names the callee by a
 /// module-level name or an attribute of one (`PassSpec(...)`, `specs.PassSpec(...)`), or by a
-/// subscript of a class naming it ([`subscripted_class`]). An argument counts by keyword, or at a
-/// position the callee's signature binds ([`ProjectDecls::callable_parameter`]). A keyword
-/// binding no parameter heki knows names itself (`**kwargs`).
+/// subscript of a class naming it ([`subscripted_class`]). An argument counts for the parameter
+/// the callee's signature binds it to ([`ProjectDecls::callable_parameter`]): by keyword a
+/// parameter that is not positional-only, by position one that is not keyword-only. A keyword
+/// binding no parameter heki knows names itself (`**kwargs`), unless a parameter that takes
+/// no such keyword has its name (a positional-only one).
 pub fn passed_arguments(
     cx: &TypeCtx<'_>,
     callees: &FxHashSet<String>,
@@ -178,12 +179,17 @@ pub fn passed_arguments(
                 continue;
             }
             let parameter = |slot: ArgSlot<'_>| {
-                let keyword = match slot {
-                    ArgSlot::Keyword(name) => Some(name.to_owned()),
-                    ArgSlot::Position(_) => None,
+                if let Some((name, _)) = project.callable_parameter(&callee, slot) {
+                    return Some(name);
+                }
+                // A keyword the signature binds to no parameter lands in `**kwargs` under its
+                // own name. A parameter of that name takes it by no keyword (a positional-only
+                // one, a field whose keyword is its alias): the argument is not that parameter.
+                let ArgSlot::Keyword(keyword) = slot else {
+                    return None;
                 };
-                let bound = project.callable_parameter(&callee, slot);
-                bound.map(|(name, _)| name).or(keyword)
+                let named = project.parameter_names(&callee).unwrap_or_default();
+                (!named.iter().any(|p| p == keyword)).then(|| keyword.to_owned())
             };
             for (slot, value) in values {
                 let Some(param) = parameter(slot) else {

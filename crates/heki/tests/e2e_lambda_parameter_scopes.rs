@@ -1,7 +1,8 @@
 //! Lambdas passed to one parameter of a callable as effect-boundary scopes end to end through
-//! the real binary (`MODULE:CALLABLE(PARAM)<lambda>`), and every parameter of a lambda passed
-//! where the parameter is annotated `Callable[[A, B], R]` typed by position: a dataclass or
-//! `NamedTuple` field, an `__init__` parameter, a function parameter, in the module or another.
+//! the real binary (`{ passed-to = "pkg.specs.PassSpec", parameter = "when" }`), and every
+//! parameter of a lambda passed where the parameter is annotated `Callable[[A, B], R]` typed by
+//! position: a dataclass or `NamedTuple` field, an `__init__` parameter, a function parameter,
+//! in the module or another.
 
 mod common;
 
@@ -173,7 +174,16 @@ def deep():
     return a17(\"v\", print, lambda self, _: bool(self.results))
 ";
 
-const SCOPES: &str = "[\"pkg.m:PassSpec(when)<lambda>\", \"pkg.m:specs.PassSpec(when)<lambda>\", \"pkg.m:Step(when)<lambda>\", \"pkg.m:register(when)<lambda>\", \"pkg.m:Hook(when)<lambda>\", \"pkg.m:plain(when)<lambda>\", \"pkg.m:loose(when)<lambda>\", \"pkg.m:pkg.specs.Swapped(when)<lambda>\", \"pkg.m:register_both(first)<lambda>\"]";
+/// A passed-to table of `scopes`: what the calls pass to `parameter` of `callable`.
+fn passed(callable: &str, parameter: &str) -> String {
+    format!("{{ passed-to = \"{callable}\", parameter = \"{parameter}\" }}")
+}
+
+/// `scopes` of the passed-to tables `tables`, each a callable and its parameter.
+fn scopes(tables: &[(&str, &str)]) -> String {
+    let tables: Vec<String> = tables.iter().map(|(c, p)| passed(c, p)).collect();
+    format!("[{}]", tables.join(", "))
+}
 
 fn config(scopes: &str, extra: &str) -> String {
     format!(
@@ -222,7 +232,7 @@ fn the_lambdas_passed_to_one_keyword_are_judged_with_every_parameter_typed() {
     let p = project(
         "lambda_parameter_scopes_issue",
         &[("pkg/m.py", ISSUE)],
-        &config("[\"pkg.m:PassSpec(when)<lambda>\"]", ""),
+        &config(&scopes(&[("pkg.m.PassSpec", "when")]), ""),
     );
     assert_eq!(
         reports(&p),
@@ -242,10 +252,20 @@ fn the_lambdas_passed_to_one_keyword_are_judged_with_every_parameter_typed() {
 /// names, names nothing.
 #[test]
 fn callables_of_another_module_by_position_and_keyword() {
+    let tables = scopes(&[
+        ("pkg.specs.PassSpec", "when"),
+        ("pkg.specs.Step", "when"),
+        ("pkg.specs.register", "when"),
+        ("pkg.specs.Hook", "when"),
+        ("pkg.specs.plain", "when"),
+        ("pkg.specs.loose", "when"),
+        ("pkg.specs.Swapped", "when"),
+        ("pkg.specs.register_both", "first"),
+    ]);
     let p = project(
         "lambda_parameter_scopes_shapes",
         &[("pkg/specs.py", SPECS), ("pkg/m.py", USES)],
-        &config(SCOPES, ""),
+        &config(&tables, ""),
     );
     assert_eq!(
         reports(&p),
@@ -260,7 +280,7 @@ fn callables_of_another_module_by_position_and_keyword() {
     );
 }
 
-/// One `lambda-parameters` entry types the first parameter of the lambdas such a scope
+/// One `lambda-parameters` entry types the first parameter of the lambdas a passed-to table
 /// selects, whatever the annotation says (`plain` has none).
 #[test]
 fn one_entry_types_the_first_parameter_of_the_selected_lambdas() {
@@ -268,68 +288,54 @@ fn one_entry_types_the_first_parameter_of_the_selected_lambdas() {
         "lambda_parameter_scopes_one_entry",
         &[("pkg/specs.py", SPECS), ("pkg/m.py", USES)],
         &config(
-            "[\"pkg.m:plain(when)<lambda>\"]",
+            &scopes(&[("pkg.specs.plain", "when")]),
             "lambda-parameters = [\"pkg.specs.Parser\"]\n",
         ),
     );
     assert_eq!(reports(&p), vec![read(9, "Parser.results", 1)]);
 }
 
-/// An entry whose parameter takes no lambda of the module names no lambda, and the display
-/// form keeps its meaning: `PASSES:<lambda>` names the lambdas of a display, not those passed
-/// to a call inside it.
+/// The fields of a dataclass are the parameters a passed-to table names: a table naming one it
+/// lacks, or a class the module does not define, is unmatched, and the table naming `when`
+/// matches.
 #[test]
-fn a_parameter_scope_selecting_none_is_unmatched() {
-    let scopes = "[\"pkg.m:PassSpec(skip)<lambda>\", \"pkg.m:PASSES:<lambda>\", \"pkg.m:Missing(when)<lambda>\", \"pkg.m:PassSpec(when)<lambda>\"]";
+fn a_passed_to_table_naming_no_field_is_unmatched() {
+    let tables = scopes(&[
+        ("pkg.m.PassSpec", "skip"),
+        ("pkg.m.Missing", "when"),
+        ("pkg.m.PassSpec", "when"),
+    ]);
     let p = project(
         "lambda_parameter_scopes_unmatched",
         &[("pkg/m.py", ISSUE)],
-        &config(scopes, ""),
+        &config(&tables, ""),
     );
     let (_, stdout, stderr) = p.heki(&["check"]);
     let warnings: Vec<&str> = (stderr.lines())
-        .filter(|l| l.starts_with("warning: ") && l.contains("<lambda>"))
+        .filter(|l| l.starts_with("warning: "))
         .collect();
-    assert_eq!(warnings.len(), 3, "{stdout}{stderr}");
-    for entry in [
-        "pkg.m:PassSpec(skip)<lambda>",
-        "pkg.m:PASSES:<lambda>",
-        "pkg.m:Missing(when)<lambda>",
+    assert_eq!(warnings.len(), 2, "{stdout}{stderr}");
+    for (table, names_no) in [
+        (
+            passed("pkg.m.PassSpec", "skip"),
+            "parameter `skip` of `pkg.m.PassSpec`",
+        ),
+        (passed("pkg.m.Missing", "when"), "class or function"),
     ] {
         assert!(
             warnings
                 .iter()
-                .any(|w| w.contains(&format!("`scopes` entry `{entry}` of"))
-                    && w.ends_with("names no lambda in the analyzed files")),
+                .any(|w| w.contains(&format!("`scopes` entry `{table}` of"))
+                    && w.ends_with(&format!("names no {names_no} in the analyzed files"))),
             "{stderr}"
         );
     }
 }
 
-#[test]
-fn parameter_scope_configuration_errors() {
-    let p = project(
-        "lambda_parameter_scopes_errors",
-        &[("pkg/m.py", ISSUE)],
-        &config("[\"pkg.m:*\"]", ""),
-    );
-    for entry in [
-        "pkg.m:PassSpec()<lambda>",
-        "pkg.m:PassSpec(when-x)<lambda>",
-        "pkg.m:(when)<lambda>",
-    ] {
-        p.write("pyproject.toml", &config(&format!("[\"{entry}\"]"), ""));
-        let (code, stdout, stderr) = p.check(&[]);
-        assert_eq!(code, 2, "{entry}: {stdout}{stderr}");
-        let error = format!(
-            "effect-boundaries `gate` has the lambda scope `{entry}`, which names no module"
-        );
-        assert!(stderr.contains(&error), "{stderr}");
-    }
-}
-
 /// A module function of another module types the second parameter of the lambda passed to
-/// its `Callable[[str, Store], None]` parameter: the call through it reaches `time.sleep`.
+/// its `Callable[[str, Store], None]` parameter: the lambda's one call is `Store.save`, which the
+/// table selects besides the lambda and which reports the `time.sleep` it reaches. Untyped,
+/// `store.save()` would tie to no function.
 #[test]
 fn the_second_parameter_takes_its_class_from_a_function_of_another_module() {
     let specs = "\
@@ -354,16 +360,16 @@ async def handler():
     each(\"a\", lambda name, store: store.save())
 ";
     let p = Project::new("lambda_parameter_scopes_second_param");
-    p.write("pyproject.toml", "[project]\nname = \"t\"\n\n[tool.heki.lint]\nselect = [\"EFF201\"]\n\n[[tool.heki.effect-boundaries]]\nname = \"gate\"\nscopes = [\"pkg.m:each(hook)<lambda>\"]\nforbid = [\"sleep\"]\n")
+    p.write("pyproject.toml", "[project]\nname = \"t\"\n\n[tool.heki.lint]\nselect = [\"EFF201\"]\n\n[[tool.heki.effect-boundaries]]\nname = \"gate\"\nscopes = [{ passed-to = \"pkg.specs.each\", parameter = \"hook\" }]\nforbid = [\"sleep\"]\n")
         .write("pkg/__init__.py", "")
         .write("pkg/specs.py", specs)
         .write("pkg/m.py", uses);
     let (code, stdout, stderr) = p.check(&["--output-format", "json"]);
     assert_eq!(code, 1, "{stdout}{stderr}");
     let diags: Vec<Value> = serde_json::from_str(&stdout).unwrap();
-    let lines: Vec<u64> = (diags.iter())
+    let found: Vec<(&str, u64)> = (diags.iter())
         .filter(|d| d["rule_code"] == "EFF201")
-        .map(|d| d["line"].as_u64().unwrap())
+        .map(|d| (d["qualname"].as_str().unwrap(), d["line"].as_u64().unwrap()))
         .collect();
-    assert_eq!(lines, vec![5], "{stdout}");
+    assert_eq!(found, vec![("Store.save", 8)], "{stdout}");
 }

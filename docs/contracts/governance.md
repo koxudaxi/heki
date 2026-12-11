@@ -91,9 +91,9 @@ An entry of an allowing key stays after the code it allowed is gone: a function 
 writes the target keeps its place in `allowed-writers`, and a later write there is allowed
 unseen. `unused-allowances` on a `write-owners`, `read-owners`, `call-owners`,
 `import-boundaries`, `invalidation`, or `effect-boundaries` contract, or in its
-[defaults table](index.md#defaults-for-the-tables-of-a-kind), reports each entry of its allowing keys
-(`allowed-writers`, `allowed-readers`, `allowed-callers`, `exempt-methods`, `allowed-protocols`,
-`allowed-imports`, `exempt-importers`, `ignored-imports`, `exempt-writers`,
+[defaults table](advanced.md#defaults-for-the-tables-of-a-kind), reports each entry of its allowing keys
+(`allowed-writers`, `allowed-readers`, `allowed-callers`, `allowed-protocols`, `allowed-imports`,
+`exempt-importers`, `ignored-imports`, `exempt-writers`,
 `allowed-callees`, `allow-writes`, `allow-reads`) that allowed no access the contract would
 report without them, and for an `ignored-imports` pair that also stopped no step of a `reach`
 walk:
@@ -115,7 +115,7 @@ error: `allowed-writers` entry `app.old.migrate` of write-owners `config-writes`
 - An entry allowed an access when the contract stopped at it for an access of a target: the
   entry names the function the access is judged in, a helper the access is handed through,
   or an allowed caller of a function that only runs inside allowed functions. An
-  `exempt-methods` entry, the method. An `allowed-protocols` entry, the protocol the access
+  `allowed-protocols` entry, the protocol the access
   goes through. A caller of a function that is reported anyway allowed nothing.
 - An `import-boundaries` entry allowed an import the contract would report with its allowing
   keys empty: an `allowed-imports` entry, a module it allows that `forbidden-imports` names or
@@ -149,7 +149,7 @@ error: `allowed-writers` entry `app.old.migrate` of write-owners `config-writes`
   to the project's call edges: each function, call site, and callee a search checks takes a
   step of it. Once it is spent, a search does not run, or stops where it is, and the entries it
   would judge count as used.
-- A [function table](index.md#function-tables) is an entry as well, judged as a whole: it is
+- A [function table](advanced.md#function-tables) is an entry as well, judged as a whole: it is
   reported when no function it selects allowed an access.
 - Each contract is judged by itself: a group several contracts use is judged in each that
   opts in, and its entry is reported for each contract it allowed nothing in.
@@ -240,7 +240,7 @@ baseline = "never"
   same way.
 - A report that several contracts find stays out of the baseline when one of them has
   `baseline = "never"`.
-- `baseline = "never"` in a [`<kind>-defaults` table](index.md#defaults-for-the-tables-of-a-kind) applies
+- `baseline = "never"` in a [`<kind>-defaults` table](advanced.md#defaults-for-the-tables-of-a-kind) applies
   to every table of the kind that does not set `baseline` itself. Any other value is a
   configuration error.
 
@@ -257,21 +257,20 @@ $ heki check
 warning: `targets` entry `pkg.model.Field._gone_cache` of write-owners `field-caches` (from pyproject.toml:9; contract at pyproject.toml:7) names no attribute, method, or `__dict__` key of `pkg.model.Field` in the analyzed files; `pkg.model.Field._type_cache` exists
 ```
 
-- Judged, in the contracts whose rules run: the targets, `allowed-*`, `forbidden-*`,
-  `exempt-methods`, `allowed-protocols`, and `forbid-cached-property-on` of `write-owners`,
-  `read-owners`, and `call-owners`. The `scopes`, `forbid-writes`, and `allow-writes` of
+- Judged, in the contracts whose rules run: the targets, `allowed-*`, `forbidden-*`, and
+  `allowed-protocols` of `write-owners`, `read-owners`, and `call-owners`. The `scopes`, `forbid-writes`, and `allow-writes` of
   `effect-boundaries`. The `targets`, `invalidators`, and
   `exempt-writers` of `invalidation`.
-- A [selector table](index.md#selector-tables) is judged as a whole. It warns when the table
+- A [selector table](advanced.md#selector-tables) is judged as a whole. It warns when the table
   selects no class, naming the first key that leaves none (selects no class: `modules` names
   12 classes, `subclasses-of = typing.Protocol` none of them). For `decorated-with` it says
   whether the decorator marks classes outside the keys before it, decorates nothing, or names
   nothing in its project module. It also warns when an `exclude` entry removes nothing of the
   table's selection, and when `exclude` removes all of it (selects nothing after `exclude`).
-- A [function table](index.md#function-tables) is judged as a whole in the same way: it warns
+- A [function table](advanced.md#function-tables) is judged as a whole in the same way: it warns
   when the table selects no function, naming the first key that leaves none, when an `exclude`
   entry removes nothing of the selection, and when `exclude` removes all of it.
-- An [attribute table](index.md#attribute-tables) warns when its `classes` selects no class (a
+- An [attribute table](advanced.md#attribute-tables) warns when its `classes` selects no class (a
   class table there is judged as above), when no class it selects has a member its `attributes`
   glob names (selects no attribute: `classes` names 3 classes, `attributes = _cache*` none of
   their members), when an `exclude` entry removes none of those members, and when `exclude`
@@ -315,14 +314,14 @@ warning: `targets` entry `pkg.model.Field._gone_cache` of write-owners `field-ca
   warning lists those that name nothing (`pkg.store.Base.c` when the class has no `c`), in one
   line for each kind of name they name none of (no class, no attribute of a class). The
   `attributes` glob of a selector table is judged the same way: `attributes = "{default,typo}"`
-  warns about `typo` when no class the table selects has a member it names. A group
+  warns about `typo` when no class the table selects has a member it names. An entry of a list
+  of `attributes` is an entry of its own: `attributes = ["default", "typo"]` warns about the
+  table naming `typo`. A group
   with an empty alternative is one name with its extensions, which names something when
   one of them does: `pkg.run.outer{,_v2}` when `outer` or `outer_v2` does.
 - Each entry is matched as its rule matches it, against the definitions of the analyzed files:
   a function pattern names a function, method, class, or module body. A call target names a function,
-  method, or class (or, with a module part, a name the module imports), and one with an
-  argument list one that takes each parameter the list names. An exempt method is a method's
-  name. A scope is a module, class, or function. A class pattern is a class.
+  method, or class (or, with a module part, a name the module imports). A scope is a module, class, or function. A class pattern is a class.
 - A `Class.attr` entry needs a project class, and an attribute the class family has: a name its
   class body binds (a method, an annotation, an assignment), one its methods or its module set
   on its instances, one of a project base, an attribute or a constant `__dict__` key the code
@@ -358,9 +357,8 @@ warning: `targets` entry `pkg.model.Field._gone_cache` of write-owners `field-ca
   `Field._*`, the function of `run.*`). A holder that is a glob itself is judged by the parts
   written out before it: `pkg.zz.*` needs a module `pkg.zz` or one below it, and
   `pkg.*.run_*` needs `pkg`. A glob with no part written out before it (`*_helper`, `__*__`,
-  `*.run_*`) is not judged. The entries of the keys that name classes (`universe`,
-  `forbid-cached-property-on`, `allowed-protocols`) are judged by the classes they match, a glob
-  one too: `pkg.model.Missing*` names no class when no class of `pkg.model` matches it, whatever
+  `*.run_*`) is not judged. The entries of `allowed-protocols`, which name classes, are judged by
+  the classes they match, a glob one too: `pkg.model.Missing*` names no class when no class of `pkg.model` matches it, whatever
   else the module holds, and `*Host` names no class when no project class matches it.
 - The names offered are found by comparing an entry with the names that share its holder or its
   last part. A run makes at most 64 such comparisons per function and class of the project (at

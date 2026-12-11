@@ -8,7 +8,6 @@
 //! names the same ones as `heki check`. They carry no line: a line of another file moves with
 //! every edit above it, which leaves the facts the help names the same.
 
-use super::call_owners::split_arguments;
 use super::{Allowance, AllowanceKeys, Named, Overrides, items_target, patterns};
 use crate::allowance_uses::par;
 use crate::{CheckContext, DottedPattern, last_name};
@@ -178,11 +177,7 @@ pub(super) fn contract_help(
     let listed: Vec<String> = examples.iter().map(|e| format!("`{}`", e.fqn)).collect();
     let examples_text =
         (!listed.is_empty()).then(|| format!("{who} of {named}: {}", listed.join(", ")));
-    let help = match (note, examples_text) {
-        (Some(note), Some(text)) => Some(format!("{note}; {text}")),
-        (note, text) => note.map(str::to_owned).or(text),
-    };
-    (help, examples)
+    (crate::message_then_help(note, examples_text), examples)
 }
 
 /// Whether a report can name `func` as a function doing what it shows: a public function or a
@@ -269,7 +264,7 @@ impl OwnedNames {
         for (keys, targets) in contracts {
             out.allowances
                 .push(Allowance::new(&keys, Overrides::Off).ok()?);
-            out.overrides |= [keys.allowed, keys.forbidden, keys.exempt]
+            out.overrides |= [keys.allowed, keys.forbidden]
                 .iter()
                 .any(|(entries, _)| has_table(entries));
             for t in targets {
@@ -323,7 +318,6 @@ impl ExampleOwners {
             let keys = AllowanceKeys {
                 allowed: (&r.allowed_writers, "write-owners.allowed-writers"),
                 forbidden: (&r.forbidden_writers, "write-owners.forbidden-writers"),
-                exempt: (&r.exempt_methods, "write-owners.exempt-methods"),
             };
             (keys, members(&r.targets))
         });
@@ -331,7 +325,6 @@ impl ExampleOwners {
             let keys = AllowanceKeys {
                 allowed: (&r.allowed_readers, "read-owners.allowed-readers"),
                 forbidden: (&r.forbidden_readers, "read-owners.forbidden-readers"),
-                exempt: (&r.exempt_methods, "read-owners.exempt-methods"),
             };
             (keys, members(&r.targets))
         });
@@ -339,7 +332,6 @@ impl ExampleOwners {
             let keys = AllowanceKeys {
                 allowed: (&r.allowed_callers, "call-owners.allowed-callers"),
                 forbidden: (&r.forbidden_callers, "call-owners.forbidden-callers"),
-                exempt: (&r.exempt_methods, "call-owners.exempt-methods"),
             };
             // A selector table's methods are known with the project only: it may name any call.
             let targets = r.targets.iter().map(super::summary_call_target).collect();
@@ -361,9 +353,7 @@ impl ExampleOwners {
                 }
             })?,
             readers: OwnedNames::new(readers, "read-owners.targets", last_name)?,
-            callers: OwnedNames::new(callers, calls, |t| {
-                last_name(split_arguments(t, calls).map_or(t, |(name, _)| name))
-            })?,
+            callers: OwnedNames::new(callers, calls, last_name)?,
             exempt_writers: patterns(&exempt, "invalidation.exempt-writers").ok()?,
             exempt_overrides: (config.invalidation.iter()).any(|r| has_table(&r.exempt_writers)),
             invalidation: !config.invalidation.is_empty(),
@@ -508,7 +498,6 @@ fn digest_of<'a>(
                 call,
                 &site.constructs,
                 &callees,
-                &site.arguments,
             )));
         }
     }

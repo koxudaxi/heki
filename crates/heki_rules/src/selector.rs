@@ -477,6 +477,18 @@ fn lineage_of(project: &ProjectDecls, fqn: &str) -> Vec<String> {
         .collect()
 }
 
+/// [`lineage_of`], as class patterns match them.
+fn lineage_classes(project: &ProjectDecls, fqn: &str) -> Vec<ContractClass> {
+    (lineage_of(project, fqn).into_iter())
+        .map(|c| ContractClass::with_qualname(project, c))
+        .collect()
+}
+
+/// Whether `pattern` names a class of `lineage` ([`lineage_classes`]).
+fn named_in(pattern: &DottedPattern, lineage: &[ContractClass]) -> bool {
+    lineage.iter().any(|c| pattern.matches_class(c))
+}
+
 impl ClassTest {
     fn new(entry: &ClassEntry, context: &'static str) -> Result<Self, RuleConfigError> {
         Ok(match entry {
@@ -495,12 +507,12 @@ impl ClassTest {
 
     /// Whether the entry selects the project class `fqn`: it or one of its bases is named.
     fn holds(&self, project: &ProjectDecls, fqn: &str) -> bool {
-        let lineage = lineage_of(project, fqn);
         match self {
-            Self::Pattern(pattern) => (lineage.iter())
-                .any(|c| pattern.matches_class(&ContractClass::with_qualname(project, c.clone()))),
+            Self::Pattern(pattern) => named_in(pattern, &lineage_classes(project, fqn)),
             Self::Table(keys) => {
-                lineage.iter().any(|c| keys.describes(project, c))
+                lineage_of(project, fqn)
+                    .iter()
+                    .any(|c| keys.describes(project, c))
                     && !keys.exclude.iter().any(|e| e.holds(project, fqn))
             }
         }

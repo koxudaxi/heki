@@ -2,8 +2,8 @@
 //! binary: a library class method returning `Self` called on a project class, an attribute a
 //! class's type parameter types read on an instance whose annotation gives the argument, and a
 //! base class another module binds only under `if TYPE_CHECKING:`. A write of a `__dict__` key
-//! no target names is `MUT205` only on an object of unknown class: each shape either names the
-//! class (no report) or leaves it open (reported). A name bound only under `if TYPE_CHECKING:`
+//! a target names on another class is `MUT205` only on an object of unknown class: each shape
+//! either names the class (no report) or leaves it open (reported). A name bound only under `if TYPE_CHECKING:`
 //! types what it names but never decides what a call runs: the tier of `EFF101` tells it. A
 //! name a module serves from its `__getattr__` is what the hook returns for it where heki
 //! follows the hook, which decides what a call runs.
@@ -18,9 +18,8 @@ select = ["MUT201", "MUT205"]
 
 [[write-owners]]
 name = "cache"
-targets = ["pkg.model.Node._cache"]
+targets = ["pkg.model.Node._cache", "pkg.model.Node._mark"]
 allowed-writers = ["pkg.store"]
-unlisted-dict-keys = "report"
 unresolved = "report"
 "#;
 

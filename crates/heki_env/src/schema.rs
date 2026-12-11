@@ -9,8 +9,8 @@ use crate::problem::{settings_root, table_items, table_name};
 use crate::{
     AllowTable, ArgSlotSetting, CallOwnerRule, ConfigError, ConfigLayout, EcosystemOverride,
     EffectBoundaryRule, GroupTable, HekiConfig, ImportBoundaryRule, ImportsConfig,
-    InlineSuppressionTable, InvalidationRule, LintConfig, OrderedOutputSetting, PathBoundaryRule,
-    ReadOnlyReturnRule, ReadOwnerRule, WriteOwnerRule,
+    InlineSuppressionTable, InvalidationRule, LintConfig, OrderedOutputSetting, ReadOnlyReturnRule,
+    ReadOwnerRule, WriteOwnerRule,
 };
 use crate::{Docs, Problem};
 use serde::Serialize;
@@ -69,7 +69,6 @@ pub(crate) fn tables() -> &'static [Table] {
             table("readonly-returns", keys_of::<ReadOnlyReturnRule>()),
             table("invalidation", keys_of::<InvalidationRule>()),
             table("import-boundaries", keys_of::<ImportBoundaryRule>()),
-            table("path-boundaries", keys_of::<PathBoundaryRule>()),
             defaults("write-owners-defaults", keys_of::<WriteOwnerRule>()),
             defaults("read-owners-defaults", keys_of::<ReadOwnerRule>()),
             defaults("call-owners-defaults", keys_of::<CallOwnerRule>()),
@@ -83,7 +82,6 @@ pub(crate) fn tables() -> &'static [Table] {
                 "import-boundaries-defaults",
                 keys_of::<ImportBoundaryRule>(),
             ),
-            defaults("path-boundaries-defaults", keys_of::<PathBoundaryRule>()),
             table("groups", None),
             table(GROUP_TABLE, keys_of::<GroupTable>()),
             table("imports", keys_of::<ImportsConfig>()),
@@ -199,15 +197,12 @@ const EXAMPLES: &[(&str, &str)] = &[
     ("readonly-returns.baseline", r#""never""#),
     ("invalidation.baseline", r#""never""#),
     ("import-boundaries.baseline", r#""never""#),
-    ("path-boundaries.baseline", r#""never""#),
-    ("exempt-methods", r#"["__deepcopy__"]"#),
     ("unused-allowances", r#""error""#),
     ("fresh-objects", r#""allow""#),
     ("unresolved", r#""report""#),
     ("attribution", r#""lexical""#),
     ("own-receiver", r#""allow""#),
     ("allowed-protocols", r#"["pkg.protocols.Writable"]"#),
-    ("protocol-subclasses", "false"),
     ("references", r#""calls""#),
     (
         "write-owners.allowed-writers",
@@ -215,18 +210,6 @@ const EXAMPLES: &[(&str, &str)] = &[
     ),
     ("write-owners.forbidden-writers", r#"["pkg.views.*"]"#),
     ("write-owners.guarded-by", r#""pkg.cache.Cache._lock""#),
-    ("write-owners.forbid-cached-property-on", r#"["DataModel"]"#),
-    ("write-owners.unlisted-dict-keys", r#""report""#),
-    ("write-owners.unlisted-attributes", r#""inventory""#),
-    ("write-owners.universe", r#"["pkg.model.DataModel"]"#),
-    (
-        "write-owners.allowed-writers-marked-by",
-        r#"["pkg.store.*"]"#,
-    ),
-    (
-        "write-owners.allowed-writers-decorated-by",
-        r#"["pkg.store.store_operation"]"#,
-    ),
     ("read-owners.allowed-readers", r#"["*GenerationStore*"]"#),
     ("read-owners.forbidden-readers", r#"["pkg.views.*"]"#),
     ("read-owners.guarded-by", r#""pkg.cache.Cache._lock""#),
@@ -297,14 +280,6 @@ const EXAMPLES: &[(&str, &str)] = &[
     ("import-boundaries.type-checking", r#""report""#),
     ("import-boundaries.reach", r#""import-time""#),
     ("import-boundaries.module-reads", r#""report""#),
-    ("path-boundaries.roots", r#"["tests/data/expected"]"#),
-    ("path-boundaries.scopes", r#"["tests.*"]"#),
-    ("path-boundaries.exempt-scopes", r#"["tests.conftest.*"]"#),
-    ("path-boundaries.forbid", r#"["read", "copy", "list"]"#),
-    (
-        "path-boundaries.sanitizers",
-        r#"["tests.conftest.stored_expected"]"#,
-    ),
     ("imports.cycle-edges", r#"["body", "lazy"]"#),
     ("imports.module-distributions", r#"{ yaml = ["PyYAML"] }"#),
     ("imports.module-distributions.*", r#"["PyYAML"]"#),
@@ -601,6 +576,76 @@ const KEY_HELP: &[(&str, &str, &str)] = &[
         "effect-boundaries",
         "import-probes",
         "`import-probes` is removed: for `\"report\"`, add `\"import-probes\"` to `forbid`, and for `\"allow\"`, the default, drop the key",
+    ),
+    (
+        "write-owners",
+        "exempt-methods",
+        "`exempt-methods` is removed: list the methods in `allowed-writers`, a method name as a function table (`{ methods = \"__deepcopy__\" }`)",
+    ),
+    (
+        "read-owners",
+        "exempt-methods",
+        "`exempt-methods` is removed: list the methods in `allowed-readers`, a method name as a function table (`{ methods = \"__deepcopy__\" }`)",
+    ),
+    (
+        "call-owners",
+        "exempt-methods",
+        "`exempt-methods` is removed: list the methods in `allowed-callers`, a method name as a function table (`{ methods = \"__deepcopy__\" }`)",
+    ),
+    (
+        "write-owners",
+        "protocol-subclasses",
+        "`protocol-subclasses` is removed: an `allowed-protocols` entry takes in the subclasses of the protocols it matches, and a selector table leaves classes out with `exclude` (`{ names = [\"*Host\"], exclude = [\"pkg.Impl\"] }`)",
+    ),
+    (
+        "read-owners",
+        "protocol-subclasses",
+        "`protocol-subclasses` is removed: an `allowed-protocols` entry takes in the subclasses of the protocols it matches, and a selector table leaves classes out with `exclude` (`{ names = [\"*Host\"], exclude = [\"pkg.Impl\"] }`)",
+    ),
+    (
+        "call-owners",
+        "protocol-subclasses",
+        "`protocol-subclasses` is removed: an `allowed-protocols` entry takes in the subclasses of the protocols it matches, and a selector table leaves classes out with `exclude` (`{ names = [\"*Host\"], exclude = [\"pkg.Impl\"] }`)",
+    ),
+    (
+        "write-owners",
+        "allowed-writers-marked-by",
+        "`allowed-writers-marked-by` is removed: check what `allowed-writers` may name in a project test that reads the configuration",
+    ),
+    (
+        "write-owners",
+        "allowed-writers-decorated-by",
+        "`allowed-writers-decorated-by` is removed: check the decorators of the functions `allowed-writers` names in a project test that reads the configuration and the code with `ast`",
+    ),
+    (
+        "write-owners",
+        "forbid-cached-property-on",
+        "`forbid-cached-property-on` is removed: check it in a project test, no `functools.cached_property` in `vars(cls)` of the classes and of their subclasses (`cls.__subclasses__()`)",
+    ),
+    (
+        "write-owners",
+        "unlisted-dict-keys",
+        "`unlisted-dict-keys` is removed: check the `__dict__` keys the code writes in a project test over the writes `heki inspect --project` lists (`writes.attrs`)",
+    ),
+    (
+        "write-owners",
+        "unlisted-attributes",
+        "`unlisted-attributes` is removed: check the attributes the code writes in a project test over the writes `heki inspect --project` lists (`writes.attrs`)",
+    ),
+    (
+        "write-owners",
+        "universe",
+        "`universe` is removed: check the attributes the code writes in a project test over the writes `heki inspect --project` lists (`writes.attrs`)",
+    ),
+    (
+        "",
+        "path-boundaries",
+        "`path-boundaries` and its rule `EFF202` are removed: keep tests off the files below a directory with a project test or a fixture",
+    ),
+    (
+        "",
+        "path-boundaries-defaults",
+        "`path-boundaries` and its rule `EFF202` are removed: keep tests off the files below a directory with a project test or a fixture",
     ),
     (
         "effect-boundaries",

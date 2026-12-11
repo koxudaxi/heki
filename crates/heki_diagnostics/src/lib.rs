@@ -1239,6 +1239,17 @@ pub struct BaselineKey {
 }
 
 impl BaselineKey {
+    /// The target of a report that names no one target: an attribute or a name computed at run
+    /// time, or a module heki cannot name.
+    pub const ANY_TARGET: &'static str = "*";
+
+    /// Whether an entry of this key may be of any contract of its rule's kind: its target is
+    /// [`Self::ANY_TARGET`]. Such an entry names no contracts. Which contracts it is of follows
+    /// from the configuration, and a list would change whenever a contract is added or renamed.
+    pub fn of_any_contract(&self) -> bool {
+        self.target == Self::ANY_TARGET
+    }
+
     /// Whether the key is of a group of modules, which is of no one file.
     pub fn is_group(&self) -> bool {
         self.path.is_empty()
@@ -1608,7 +1619,8 @@ pub struct RatchetBaseline {
     pub groups: BaselineGroups,
     /// The contracts the reports of each entry that names them are of (version 7). They are no
     /// part of a key or a count: renaming or moving a contract changes no key through them, and
-    /// the next write names the contracts again.
+    /// the next write names the contracts again. An entry of any contract
+    /// ([`BaselineKey::of_any_contract`]) has none, also when an older file listed them.
     pub contracts: BTreeMap<BaselineKey, BTreeSet<EntryContract>>,
     /// The codes whose entries match each other's reports ([`Self::with_families`]); no part
     /// of the file.
@@ -1902,7 +1914,8 @@ struct BaselineEntry {
     heuristic: u32,
     /// The contracts the reports of an entry of a contract rule are of, sorted: each by its
     /// `name`, or by its position from 1 when it has none, of the kind of the entry's rule. Left
-    /// out for the other rules and in files written before version 7.
+    /// out for the other rules, for an entry whose target is `*`, which may be of any contract of
+    /// the kind, and in files written before version 7.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     contracts: Vec<EntryContract>,
     /// The name of the group the entry is in, one of `groups`; left out for an entry in none.
@@ -2530,7 +2543,9 @@ impl RatchetBaseline {
                         version: version.number(),
                     });
                 }
-                contracts.insert(key.clone(), e.contracts.into_iter().collect());
+                if !key.of_any_contract() {
+                    contracts.insert(key.clone(), e.contracts.into_iter().collect());
+                }
             }
             let Some(count) = e.count.or(version.is_inline().then_some(1)) else {
                 return Err(BaselineError::MissingCount {
@@ -2943,7 +2958,8 @@ pub fn baseline_key(d: &Diagnostic, path: String, version: BaselineVersion) -> B
 
 /// The contracts the reports of each key of `diags` are of, by the keys this heki writes
 /// ([`BaselineVersion::V3`]); `contracts_of` names those of one report. A key of no contract
-/// report has none, and neither has a report a baseline never holds.
+/// report has none, and neither has a report a baseline never holds nor a key of any contract
+/// ([`BaselineKey::of_any_contract`]).
 pub fn baseline_contracts(
     diags: &[Diagnostic],
     key_path: &dyn Fn(&Path) -> String,
@@ -2952,7 +2968,9 @@ pub fn baseline_contracts(
     let mut out: BTreeMap<BaselineKey, BTreeSet<EntryContract>> = BTreeMap::new();
     for d in (diags.iter()).filter(|d| !d.baseline_never && !d.contracts.is_empty()) {
         let key = baseline_key(d, key_path(&d.path), BaselineVersion::V3);
-        out.entry(key).or_default().extend(contracts_of(d));
+        if !key.of_any_contract() {
+            out.entry(key).or_default().extend(contracts_of(d));
+        }
     }
     out
 }

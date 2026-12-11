@@ -684,6 +684,58 @@ fn a_class_pattern_is_kept_only_after_its_trial() {
     assert_eq!(contract_reports(&p), [("app/later.py".to_owned(), 5)]);
 }
 
+/// The store writes `Cart.tags`, and `Cart` has another name, `note`, which a function writes on
+/// an object of unknown class: no class outside `Cart` has the name, so the block of `tags`
+/// (`unresolved = "unique"`) counts that write against `Cart.*`. The pattern is refused, and the
+/// block lists its target.
+#[test]
+fn a_class_pattern_whose_trial_reports_an_access_of_unknown_class_is_refused() {
+    let p = Project::new("recommend_contract_pattern_refused");
+    p.write("pyproject.toml", "[project]\nname = \"t\"\n")
+        .write("app/__init__.py", "")
+        .write(
+            "app/models.py",
+            "from dataclasses import dataclass, field\n\n\n@dataclass\nclass Cart:\n    \
+             tags: list[str] = field(default_factory=list)\n    note: str = \"\"\n",
+        )
+        .write(
+            "app/store.py",
+            "from app.models import Cart\n\n\nclass Store:\n    \
+             def cart_tag(self, cart: Cart, tag: str) -> None:\n        cart.tags.append(tag)\n",
+        )
+        .write(
+            "app/views.py",
+            "from app.models import Cart\n\n\ndef show(cart: Cart) -> str:\n    \
+             return f\"{cart.tags} {cart.note}\"\n",
+        )
+        .write(
+            "app/api.py",
+            "from app.models import Cart\n\n\ndef summary(cart: Cart) -> list[object]:\n    \
+             return [cart.tags, cart.note]\n\n\ndef renote(o) -> None:\n    o.note = \"x\"\n",
+        );
+    let report = recommend_json(&p, &["--ignore", "EFF201"]);
+    let block = candidate(&report, "write-owners", "app.models.Cart.tags");
+    let pattern = &block["patterns"][0];
+    assert_eq!(
+        (
+            &block["targets"],
+            &pattern["pattern"],
+            &pattern["kept"],
+            &pattern["trial"]["reports"]
+        ),
+        (
+            &json!(["app.models.Cart.tags"]),
+            &json!("app.models.Cart.*"),
+            &json!(false),
+            &json!({"MUT201": 0, "MUT205": 1})
+        )
+    );
+    let (_, out, _) = p.heki(&["recommend", "--ignore", "EFF201"]);
+    let line = "    app.models.Cart.* was tried in place of app.models.Cart.tags (MUT201 0, MUT205 \
+                1): MUT205 at app/api.py:9, so the block lists the targets\n";
+    assert!(section(&out).contains(line), "{line}\nin\n{out}");
+}
+
 #[test]
 fn a_class_pattern_leaves_an_effect_boundary_its_scopes() {
     let p = patterns("recommend_contract_pattern_and_boundary");
@@ -1411,94 +1463,6 @@ fn a_file_heki_cannot_parse_makes_every_candidate_medium() {
 }
 
 #[test]
-fn a_candidate_hiding_a_report_of_a_configured_contract_is_rejected() {
-    // The write of the key is on a `Store`, or on a `Child` the target on `Store` covers.
-    for class in ["Store", "Child"] {
-        let p = Project::new(&format!("recommend_contract_hides_unlisted_key_{class}"));
-        p.write(
-            "pyproject.toml",
-            "[project]\nname = \"t\"\n\n[[tool.heki.write-owners]]\nname = \"a owners\"\n\
-             targets = [\"app.models.Store.a\"]\nallowed-writers = [\"app.models\"]\n\
-             unlisted-dict-keys = \"report\"\n",
-        )
-        .write("app/__init__.py", "")
-        .write(
-            "app/models.py",
-            "class Store:\n    def __init__(self) -> None:\n        self.a = 0\n        self.b = 0\n\n\n\
-             class Child(Store):\n    pass\n",
-        )
-        .write(
-            "app/store.py",
-            &format!(
-                "from app.models import Child, Store\n\n\ndef bump(s: Store) -> None:\n    \
-                 s.b = s.b + 1\n\n\ndef reset(s: {class}) -> None:\n    s.__dict__[\"b\"] = 0\n"
-            ),
-        )
-        .write(
-            "app/views.py",
-            "from app.models import Store\n\n\ndef show(s: Store) -> int:\n    return s.b\n",
-        )
-        .write(
-            "app/api.py",
-            "from app.models import Store\n\n\ndef dump(s: Store) -> int:\n    return s.b + 1\n",
-        );
-        let reported_now = |p: &Project| -> Vec<(String, u64)> {
-            checked(p, &["--select", "MUT201"])
-                .iter()
-                .map(|d| {
-                    (
-                        d["path"].as_str().unwrap().to_owned(),
-                        d["line"].as_u64().unwrap(),
-                    )
-                })
-                .collect()
-        };
-        assert_eq!(
-            reported_now(&p),
-            [("app/store.py".to_owned(), 9)],
-            "{class}"
-        );
-        // Naming `Store.b` would list the key for `a owners` too, and allow its writer module.
-        let report = recommend_json(&p, &[]);
-        let rejected = &report["rejected_contracts"];
-        assert_eq!(rejected.as_array().unwrap().len(), 1, "{report:#}");
-        assert_eq!(
-            (
-                &rejected[0]["target"],
-                &rejected[0]["run"],
-                &rejected[0]["trial"]["reports"]
-            ),
-            (
-                &json!("app.models.Store.b"),
-                &json!("contract-trial"),
-                &json!({"MUT201": 1, "MUT205": 0})
-            ),
-            "{class}"
-        );
-        assert!(
-            kept(&report)
-                .iter()
-                .all(|(kind, _, _, _)| kind != "write-owners"),
-            "{report:#}"
-        );
-        // With the block, the write is still reported.
-        let block = report["config_toml"].as_str().unwrap();
-        let existing = std::fs::read_to_string(p.dir.join("pyproject.toml")).unwrap();
-        p.write("pyproject.toml", &applied(&existing, block));
-        assert_eq!(
-            reported_now(&p),
-            [("app/store.py".to_owned(), 9)],
-            "{class}"
-        );
-    }
-}
-
-/// `existing` with `block` added as a user would: the block's tables after the file's own.
-fn applied(existing: &str, block: &str) -> String {
-    format!("{existing}\n{block}")
-}
-
-#[test]
 fn the_block_gives_the_reports_the_section_promised() {
     // `MUT106` reports a generator read twice: the block enables it.
     let reused = "def total_and_count(rows):\n    items = (r for r in rows)\n    total = sum(items)\n    \
@@ -1968,66 +1932,6 @@ fn a_block_setting_src_names_its_contracts_as_under_it() {
 }
 
 #[test]
-fn a_block_setting_src_keeps_the_reports_of_configured_contracts_as_under_it() {
-    // `from app.models import Store` names `backend/app/models.py` once `backend` is a source
-    // root: only then does the configured contract tie the write of the `__dict__` key to `Store`.
-    let p = Project::new("recommend_contract_src_hides");
-    p.write(
-        "pyproject.toml",
-        "[project]\nname = \"t\"\n\n[[tool.heki.write-owners]]\nname = \"a owners\"\n\
-         targets = [\"Store.a\"]\nallowed-writers = [\"Store.*\"]\n\
-         unlisted-dict-keys = \"report\"\n",
-    )
-    .write("backend/app/__init__.py", "")
-    .write(
-        "backend/app/models.py",
-        "class Store:\n    def __init__(self) -> None:\n        self.a = 0\n        self.b = 0\n",
-    )
-    .write(
-        "backend/app/store.py",
-        "from app.models import Store\n\n\ndef bump(s: Store) -> None:\n    s.b = s.b + 1\n\n\n\
-         def reset(s: Store) -> None:\n    s.__dict__[\"b\"] = 0\n",
-    )
-    .write(
-        "backend/app/views.py",
-        "from app.models import Store\n\n\ndef show(s: Store) -> int:\n    return s.b\n",
-    )
-    .write(
-        "backend/app/api.py",
-        "from app.models import Store\n\n\ndef dump(s: Store) -> int:\n    return s.b + 1\n",
-    );
-    let reported = |p: &Project| checked(p, &["--select", "MUT201"]).len();
-    assert_eq!(reported(&p), 0);
-    // Naming `Store.b` would list the key for `a owners` too, which reports its write under the
-    // source root.
-    let report = recommend_json(&p, &[]);
-    assert_eq!(report["config"]["src"], json!(["backend"]));
-    let rejected = &report["rejected_contracts"];
-    assert_eq!(
-        (
-            &rejected[0]["target"],
-            &rejected[0]["run"],
-            &rejected[0]["trial"]["reports"]
-        ),
-        (
-            &json!("app.models.Store.b"),
-            &json!("contract-trial"),
-            &json!({"MUT201": 1, "MUT205": 0})
-        ),
-        "{report:#}"
-    );
-    let existing = std::fs::read_to_string(p.dir.join("pyproject.toml")).unwrap();
-    p.write(
-        "pyproject.toml",
-        &existing.replace(
-            "[[tool.heki.write-owners]]",
-            "[tool.heki]\nsrc = [\"backend\"]\n\n[[tool.heki.write-owners]]",
-        ),
-    );
-    assert_eq!(reported(&p), 1);
-}
-
-#[test]
 fn test_code_never_defines_an_owner() {
     let p = Project::new("recommend_contract_test_owner");
     let reader = |name: &str| {
@@ -2417,69 +2321,6 @@ fn a_table_whose_targets_a_class_pattern_of_another_names_is_left_out() {
 }
 
 #[test]
-fn a_class_pattern_hiding_a_report_of_a_configured_contract_is_refused() {
-    let p = Project::new("recommend_contract_pattern_hides");
-    p.write(
-        "pyproject.toml",
-        "[project]\nname = \"t\"\n\n[[tool.heki.write-owners]]\nname = \"a owners\"\n\
-         targets = [\"app.models.Store.a\"]\nallowed-writers = [\"app.models\"]\n\
-         unlisted-dict-keys = \"report\"\n",
-    )
-    .write("app/__init__.py", "")
-    .write(
-        "app/models.py",
-        "class Store:\n    def __init__(self) -> None:\n        self.a = 0\n        self.b = 0\n        \
-         self.c = 0\n",
-    )
-    .write(
-        "app/store.py",
-        "from app.models import Store\n\n\ndef bump(s: Store) -> None:\n    s.b = s.b + 1\n\n\n\
-         def reset(s: Store) -> None:\n    s.__dict__[\"c\"] = 0\n",
-    )
-    .write(
-        "app/views.py",
-        "from app.models import Store\n\n\ndef show(s: Store) -> int:\n    return s.b\n",
-    )
-    .write(
-        "app/api.py",
-        "from app.models import Store\n\n\ndef dump(s: Store) -> int:\n    return s.b + 1\n",
-    );
-    let reported_now = |p: &Project| -> Vec<(String, u64)> {
-        (checked(p, &["--select", "MUT201"]).iter())
-            .map(|d| {
-                (
-                    d["path"].as_str().unwrap().to_owned(),
-                    d["line"].as_u64().unwrap(),
-                )
-            })
-            .collect()
-    };
-    assert_eq!(reported_now(&p), [("app/store.py".to_owned(), 9)]);
-    // `Store.b` lists no key `c`, but `Store.*` names it, which would stop `a owners` from
-    // reporting the write of the key.
-    let report = recommend_json(&p, &[]);
-    let b = candidate(&report, "write-owners", "app.models.Store.b");
-    assert_eq!(b["targets"], json!(["app.models.Store.b"]));
-    let pattern = &b["patterns"][0];
-    assert_eq!(
-        (
-            &pattern["pattern"],
-            &pattern["kept"],
-            &pattern["trial"]["reports"]
-        ),
-        (
-            &json!("app.models.Store.*"),
-            &json!(false),
-            &json!({"MUT201": 1, "MUT205": 0})
-        )
-    );
-    let block = report["config_toml"].as_str().unwrap();
-    let existing = std::fs::read_to_string(p.dir.join("pyproject.toml")).unwrap();
-    p.write("pyproject.toml", &applied(&existing, block));
-    assert_eq!(reported_now(&p), [("app/store.py".to_owned(), 9)]);
-}
-
-#[test]
 fn a_group_in_the_defaults_table_gives_the_candidate_trials_the_patterns_written_out() {
     let defaults =
         |writers: &str| format!("[write-owners-defaults]\nforbidden-writers = {writers}\n");
@@ -2748,8 +2589,9 @@ fn a_module_a_boundary_keeps_from_the_environment_gets_no_other_one() {
         candidate(&report, "effect-boundaries", "app.core.pricing")["entry"]["scopes"],
         json!(["app.core.pricing"])
     );
-    // A boundary whose scopes also name lambdas, against blocking calls or the environment,
-    // leaves the same candidates: its lambdas are no module a wall is drawn around.
+    // A boundary whose scopes also take the functions passed to a call, against blocking calls
+    // or the environment, leaves the same candidates: a `passed-to` table draws no wall around
+    // the module of the function it names.
     for forbid in [
         "\"reads-environment\"",
         "\"blocking\", \"reads-environment\"",
@@ -2758,7 +2600,8 @@ fn a_module_a_boundary_keeps_from_the_environment_gets_no_other_one() {
             "pyproject.toml",
             &format!(
                 "[project]\nname = \"t\"\n\n[[tool.heki.effect-boundaries]]\nname = \"rules\"\n\
-                 scopes = [\"app.core.rules\", \"app.cli:<lambda>\"]\nforbid = [{forbid}]\n"
+                 scopes = [\"app.core.rules\", {{ passed-to = \"app.core.pricing.total\", parameter = \"prices\" }}]\n\
+                 forbid = [{forbid}]\n"
             ),
         );
         let report = recommend_json(&p, &[]);
@@ -2932,29 +2775,6 @@ fn call_blocks(report: &Value) -> Vec<&Value> {
     (report["contracts"].as_array().unwrap().iter())
         .filter(|c| c["kind"] == "call-owners")
         .collect()
-}
-
-#[test]
-fn a_call_target_naming_every_callee_by_its_arguments_declares_no_function() {
-    let p = ledger("recommend_call_owners_every_callee");
-    p.write(
-        "pyproject.toml",
-        "[project]\nname = \"t\"\n\n\
-         [[tool.heki.call-owners]]\nname = \"vendor\"\n\
-         targets = ['*(module=\"vendor.*\")']\nallowed-callers = [\"app.views\"]\n",
-    );
-    let report = recommend_json(&p, &[]);
-    let blocks = call_blocks(&report);
-    assert_eq!(blocks.len(), 1, "{report:#}");
-    assert_eq!(
-        blocks[0]["targets"],
-        json!([
-            "app.ledger.Index.put",
-            "app.ledger.Ledger._recount",
-            "app.ledger.Ledger.record"
-        ]),
-        "{report:#}"
-    );
 }
 
 #[test]
@@ -3193,24 +3013,6 @@ fn a_method_a_call_owners_target_names_is_not_proposed() {
         ],
         "{report:#}"
     );
-    // A target naming the method with argument conditions names it too, a colon in a string
-    // of its list included.
-    for condition in ["(entry=\\\"x\\\")", "(entry=\\\"a:b\\\")"] {
-        p.write(
-            "pyproject.toml",
-            &format!(
-                "[project]\nname = \"t\"\n\n[[tool.heki.call-owners]]\nname = \"records\"\n\
-                 targets = [\"app.ledger.Ledger.record{condition}\"]\n\
-                 allowed-callers = [\"app.ledger\"]\n"
-            ),
-        );
-        let report = recommend_json(&p, &[]);
-        let mut conditioned: Vec<&Value> = (call_blocks(&report).into_iter())
-            .flat_map(|b| b["targets"].as_array().unwrap())
-            .collect();
-        conditioned.sort_by_key(|t| t.as_str());
-        assert_eq!(conditioned, proposed, "{condition}: {report:#}");
-    }
     // A configuration ignoring `MUT204` gets no `call-owners` candidate.
     p.write(
         "pyproject.toml",
@@ -3218,4 +3020,9 @@ fn a_method_a_call_owners_target_names_is_not_proposed() {
     );
     let report = recommend_json(&p, &[]);
     assert!(call_blocks(&report).is_empty(), "{report:#}");
+}
+
+/// `existing` with `block` added as a user would: the block's tables after the file's own.
+fn applied(existing: &str, block: &str) -> String {
+    format!("{existing}\n{block}")
 }

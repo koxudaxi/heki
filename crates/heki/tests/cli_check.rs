@@ -80,6 +80,39 @@ const MAYBE_BLOCKING: &str = "import time\n\n\ndef pause(seconds: float) -> None
 /// A quadratic concatenation in a loop: an exact `OPT101` report, a `warning` (slower code).
 const SLOW: &str = "def concat(items):\n    out = []\n    for x in items:\n        out = out + [x]\n    return out\n";
 
+type Marker = (String, std::ops::RangeInclusive<u64>);
+
+/// `(true positives, true negatives)` of a fixture file: `# EXPECT: CODE` and
+/// `# MUST NOT report CODE` comments, each with the lines of the statement under it.
+fn fixture_markers(src: &str) -> (Vec<Marker>, Vec<Marker>) {
+    let lines: Vec<&str> = src.lines().collect();
+    let (mut tp, mut tn) = (Vec::new(), Vec::new());
+    for (i, line) in lines.iter().enumerate() {
+        let t = line.trim();
+        let (set, rest) = if let Some(r) = t.strip_prefix("# EXPECT:") {
+            (&mut tp, r)
+        } else if let Some(r) = t.strip_prefix("# MUST NOT report") {
+            (&mut tn, r)
+        } else {
+            continue;
+        };
+        let code: String = rest
+            .trim()
+            .chars()
+            .take_while(char::is_ascii_alphanumeric)
+            .collect();
+        let last = (i + 1..lines.len())
+            .take_while(|j| {
+                let l = lines[*j].trim();
+                !l.is_empty() && !l.starts_with('#')
+            })
+            .last()
+            .unwrap();
+        set.push((code, (i as u64 + 2)..=(last as u64 + 1)));
+    }
+    (tp, tn)
+}
+
 #[test]
 fn semantic_fixtures_gate_json() {
     let p = Project::new("fixtures");
@@ -101,19 +134,26 @@ fn semantic_fixtures_gate_json() {
         })
         .collect();
     got.sort();
-    let expected: Vec<(u64, String)> = [
-        (27, "MUT101"),
-        (73, "MUT201"),
-        (76, "MUT201"),
-        (78, "MUT201"),
-        (92, "MUT114"),
-        (108, "EFF101"),
-        (143, "EFF102"),
-    ]
-    .iter()
-    .map(|(l, c)| (*l, (*c).to_owned()))
-    .collect();
-    assert_eq!(got, expected);
+    // Markers, not line numbers, so adding a fixture never edits a list.
+    let (tp, tn) = fixture_markers(&fixtures);
+    assert!(!tp.is_empty() && !tn.is_empty());
+    let in_range = |(code, lines): &(String, std::ops::RangeInclusive<u64>), d: &(u64, String)| {
+        *code == d.1 && lines.contains(&d.0)
+    };
+    for e in &tp {
+        assert_eq!(
+            got.iter().filter(|d| in_range(e, d)).count(),
+            1,
+            "TP {e:?} not reported exactly once: {got:?}"
+        );
+    }
+    for e in &tn {
+        assert!(
+            !got.iter().any(|d| in_range(e, d)),
+            "TN {e:?} reported: {got:?}"
+        );
+    }
+    assert_eq!(got.len(), tp.len(), "{got:?}");
     assert_eq!(diags[0]["path"], "tests/semantic/fixtures.py");
 }
 

@@ -509,6 +509,18 @@ struct Settings {
     groups: Vec<Group>,
 }
 
+impl Settings {
+    /// Whether a contract table of the file holds a selector table whose `attributes` is a list,
+    /// which the fold writes out as one table for each entry.
+    fn writes_out(&self) -> bool {
+        (self.tables.iter().flatten().flat_map(|table| table.iter())).any(|(_, field)| {
+            matches!(field, Field::List(entries) if entries.iter().any(|e| {
+                e.table.as_ref().is_some_and(selector::lists_attributes)
+            }))
+        })
+    }
+}
+
 /// The table that holds the settings of a file of `layout`.
 fn settings_mut(layout: ConfigLayout, table: &mut toml::Table) -> Option<&mut toml::Table> {
     let Some(prefix) = layout.table_prefix() else {
@@ -520,10 +532,18 @@ fn settings_mut(layout: ConfigLayout, table: &mut toml::Table) -> Option<&mut to
 }
 
 /// The entries of `item`, of the file at `file`, with their places, when it is an array of
-/// strings and selector tables; `value` is the same array as `toml` reads it.
+/// strings and selector tables; `value` is the same array as `toml` reads it. An array of tables
+/// (`[[effect-boundaries.scopes]]`) is the same list as the inline array of them.
 fn entries(file: usize, item: &toml_edit::Item, value: &toml::Value) -> Option<Vec<Entry>> {
-    (item.as_array()?.iter().zip(value.as_array()?))
-        .map(|(v, read)| {
+    let read = value.as_array()?;
+    let written: Vec<Option<usize>> = match item.as_array_of_tables() {
+        Some(tables) => tables.iter().map(|t| t.span().map(|s| s.start)).collect(),
+        None => (item.as_array()?.iter())
+            .map(|v| v.span().map(|s| s.start))
+            .collect(),
+    };
+    (written.into_iter().zip(read))
+        .map(|(offset, read)| {
             let table = read.as_table().cloned();
             let text = match &table {
                 Some(table) => selector::written(table),
@@ -533,7 +553,7 @@ fn entries(file: usize, item: &toml_edit::Item, value: &toml::Value) -> Option<V
                 text,
                 table,
                 file,
-                offset: v.span().map(|s| s.start),
+                offset,
                 group: None,
                 reason: None,
             })
@@ -734,7 +754,10 @@ impl<'s> Groups<'s> {
             let at = |problem| files[entry.file].error(entry.offset, problem);
             let references = entry.references();
             // A table is one entry, into which the groups it names are written out.
-            if entry.table.is_some() || references.is_empty() {
+            // A list of `attributes` is written out as a table for each of its entries.
+            if let Some(table) = &entry.table {
+                size = size.saturating_add(selector::attribute_tables(table));
+            } else if references.is_empty() {
                 size = size.saturating_add(1);
             }
             let names = |groups: &[usize]| -> Vec<String> {
@@ -808,12 +831,18 @@ impl<'s> Groups<'s> {
         match (&entry.table, entry.meaning()) {
             (Some(table), _) => {
                 let table = self.expand_table(files, entry, table, used)?;
-                out.push(Entry {
-                    text: selector::written(&table),
-                    table: Some(table),
-                    reason: reason.map(str::to_owned),
-                    ..entry.clone()
-                });
+                for table in selector::one_per_attribute(table) {
+                    // Not `..entry.clone()`: that would copy the whole list of `attributes` once
+                    // for each table written out.
+                    out.push(Entry {
+                        text: selector::written(&table),
+                        table: Some(table),
+                        file: entry.file,
+                        offset: entry.offset,
+                        group: entry.group.clone(),
+                        reason: reason.map(str::to_owned),
+                    });
+                }
             }
             (None, Meaning::Text) => out.push(Entry {
                 reason: reason.map(str::to_owned),
@@ -856,7 +885,8 @@ impl<'s> Groups<'s> {
             for item in items {
                 if let toml::Value::Table(inner) = item {
                     let inner = self.expand_table(files, entry, inner, used)?;
-                    written.push(toml::Value::Table(inner));
+                    let parts = selector::one_per_attribute(inner).into_iter();
+                    written.extend(parts.map(toml::Value::Table));
                     continue;
                 }
                 let text = item.as_str().unwrap_or_default();
@@ -955,9 +985,9 @@ pub(crate) fn fold(files: &[File], root: &Path) -> Result<Folded, ConfigError> {
         }
     }
     let folds = files.len() > 1
-        || settings
-            .iter()
-            .any(|s| !s.groups.is_empty() || s.defaults.iter().any(Option::is_some));
+        || settings.iter().any(|s| {
+            !s.groups.is_empty() || s.defaults.iter().any(Option::is_some) || s.writes_out()
+        });
     let text = folds.then(|| written_out(&files[0], &merged, &main_defaults));
     Ok(Folded { text, sources })
 }

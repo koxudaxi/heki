@@ -1990,6 +1990,10 @@ pub enum Facts {
     /// check` that leaves files out, whose by-name imports may load them
     /// ([`Project::import_candidates`]).
     Imports,
+    /// Also every access a contract could name, and the typed writes each function reaches
+    /// through its callees ([`crate::contracts::observing_contracts`]): `heki inspect
+    /// --project`.
+    Project,
 }
 
 /// What an index is built with: the contracts its summaries depend on, whether typed writes
@@ -2013,6 +2017,7 @@ impl IndexFacts {
             Facts::Inspect => crate::inspect_facts(selection),
             Facts::Recommend => crate::recommend_facts(selection),
             Facts::Imports => crate::import_facts(selection),
+            Facts::Project => crate::opt_in_facts(selection),
         };
         // The calls an effect boundary reporting what it cannot judge names (`EFF201`).
         opt_in.blind_spots |= selection.is_enabled("EFF201")
@@ -2031,11 +2036,15 @@ impl IndexFacts {
 
         // The census of `heki recommend` reads the writes private helpers hand their callers.
         let typed_writes = match facts {
-            Facts::Recommend => TypedWrites::Propagated,
+            Facts::Recommend | Facts::Project => TypedWrites::Propagated,
             _ => crate::typed_writes(config, selection),
         };
+        let contracts = match facts {
+            Facts::Project => Some(crate::contracts::observing_contracts(config, kb)?),
+            _ => crate::summary_contracts(config, kb)?,
+        };
         Ok(Self {
-            contracts: crate::summary_contracts(config, kb)?,
+            contracts,
             typed_writes,
             opt_in,
         })

@@ -21,8 +21,7 @@ select = ["MUT201", "MUT203"]
 [[tool.heki.write-owners]]
 name = "store"
 targets = ["Model.fields", "Model.name", "Node.kwargs", "Node.children_types"]
-allowed-writers = ["pkg.store.*"]
-exempt-methods = ["__deepcopy__"]
+allowed-writers = ["pkg.store.*", { methods = "__deepcopy__" }]
 # The shapes type the objects a function creates too; whether such a write constructs its
 # object is `fresh-objects`' concern.
 fresh-objects = "report"
@@ -1783,8 +1782,8 @@ name = "t"
 select = ["MUT203", "MUT204", "EFF201"]
 
 [[tool.heki.call-owners]]
-name = "dict-builder"
-targets = ["pkg.types.DataType(is_dict=True)"]
+name = "data-types"
+targets = ["pkg.types.DataType"]
 forbidden-callers = ["pkg.uses"]
 
 [[tool.heki.call-owners]]
@@ -2069,6 +2068,7 @@ fn class_object_annotations_construct_call_and_read_their_class() {
         .write("pkg/uses.py", CLASS_OBJECT_USES);
     let expected = pairs(&[
         ("Parser.property_call", "MUT204"),
+        ("Parser.property_other_arguments", "MUT204"),
         ("Parser.optional_property", "MUT204"),
         ("Parser.property_alias", "MUT204"),
         ("Parser.property_instance", "MUT204"),
@@ -2077,6 +2077,7 @@ fn class_object_annotations_construct_call_and_read_their_class() {
         ("parameter", "MUT204"),
         ("typing_type", "MUT204"),
         ("typing_module", "MUT204"),
+        ("other_arguments", "MUT204"),
         ("optional", "MUT204"),
         ("pep604", "MUT204"),
         ("string", "MUT204"),

@@ -1,7 +1,7 @@
-//! Lambdas as effect-boundary scopes end to end through the real binary: `MODULE:<lambda>` and
-//! `MODULE:VALUE:<lambda>`, the first parameter typed by `lambda-parameters` or by the annotation of the
-//! value holding the lambda, the lambdas of the same function that no scope selects, entries
-//! that select no lambda, and the configuration errors.
+//! Lambdas of a module body as effect-boundary scopes end to end through the real binary,
+//! selected by a passed-to table (`{ passed-to = "pkg.gates.gate", parameter = "check" }`):
+//! the first parameter typed by `lambda-parameters`, a module scope taking them whole, the
+//! lambdas of the same function that no scope selects, and a call of a lambda through a global.
 
 mod common;
 
@@ -21,13 +21,21 @@ class Parser:
 const GATES: &str = "\
 from pkg.model import Parser
 
+
+def gate(name, check):
+    return name, check
+
+
 GATES = (
-    (\"option\", lambda self, _: self.config.flag),
-    (\"fact\", lambda self, _: bool(self.results)),
+    gate(\"option\", lambda self, _: self.config.flag),
+    gate(\"fact\", lambda self, _: bool(self.results)),
 )
 
 LATER = sorted([3, 1], key=lambda n: Parser.results.count(n))
 ";
+
+/// The lambdas passed to `gate`.
+const SCOPE: &str = "[{ passed-to = \"pkg.gates.gate\", parameter = \"check\" }]";
 
 fn config(scopes: &str, extra: &str) -> String {
     format!(
@@ -66,133 +74,27 @@ fn read(line: u64, attr: &str, sites: u64) -> (u64, String, u64) {
     (line, format!("gate:reads:Parser.{attr}"), sites)
 }
 
-/// `lambda-parameters` types the first parameter of the lambdas a value's displays hold: the read of
-/// `self.results` is judged against `forbid-reads`, and `self.config` is allowed. The lambda
-/// of the same module outside the value is not in the scope; `MODULE:<lambda>` takes it too
-/// (every lambda of the module body is one function to the reports).
+/// `lambda-parameters` types the first parameter of the lambdas passed to `gate`: the read of
+/// `self.results` is judged against `forbid-reads`, and `self.config` is allowed. The `sorted`
+/// key of the same module is not in the scope. Without a type the parameter's reads are of an
+/// unknown class.
 #[test]
-fn lambda_parameters_judge_the_lambdas_of_a_value() {
+fn lambda_parameters_judge_the_passed_lambdas() {
     let typed = "lambda-parameters = [\"Parser\"]\n";
-    let p = project(
-        "lambda_scopes_typed",
-        GATES,
-        &config("[\"pkg.gates:GATES:<lambda>\"]", typed),
-    );
-    assert_eq!(reports(&p), [read(5, "results", 1)]);
-    p.write("pyproject.toml", &config("[\"pkg.gates:<lambda>\"]", typed));
-    assert_eq!(reports(&p), [read(8, "results", 2)]);
-    // Without a type the parameter's reads are of an unknown class.
-    p.write(
-        "pyproject.toml",
-        &config("[\"pkg.gates:GATES:<lambda>\"]", ""),
-    );
+    let p = project("lambda_scopes_typed", GATES, &config(SCOPE, typed));
+    assert_eq!(reports(&p), [read(10, "results", 1)]);
+    p.write("pyproject.toml", &config(SCOPE, ""));
     assert_eq!(reports(&p), []);
 }
 
-/// Without `lambda-parameters`, the annotation of the value gives the lambda's place a `Callable`
-/// whose first parameter types it: a tuple by position or by its item, a list, and a dict's
-/// values, through `Final`.
-#[test]
-fn the_holders_annotation_types_the_first_parameter() {
-    let gates = "\
-from typing import Callable, Final
-from pkg.model import Parser
-
-Gate = Callable[[Parser, object], bool]
-
-GATES: tuple[tuple[str, Callable[[Parser, object], bool]], ...] = (
-    (\"option\", lambda self, _: self.config.flag),
-    (\"fact\", lambda self, _: bool(self.results)),
-)
-CHECKS: Final[list[Callable[[\"Parser\"], int]]] = [lambda p: len(p.results)]
-TABLE: dict[str, Callable[[Parser], bool]] = {\"a\": lambda p: bool(p.results)}
-NAMES: dict[Callable[[Parser], bool], str] = {lambda p: bool(p.results): \"none\"}
-UNTYPED: tuple[str, int] = (\"x\", lambda p: p.results)
-";
-    let scopes = "[\"pkg.gates:GATES:<lambda>\", \"pkg.gates:CHECKS:<lambda>\", \"pkg.gates:TABLE:<lambda>\", \"pkg.gates:NAMES:<lambda>\", \"pkg.gates:UNTYPED:<lambda>\"]";
-    let p = project("lambda_scopes_annotation", gates, &config(scopes, ""));
-    assert_eq!(reports(&p), [read(8, "results", 4)]);
-}
-
-/// An entry selecting no lambda matches nothing: a value holding none, and a module without
-/// lambdas.
-#[test]
-fn a_lambda_scope_selecting_none_is_unmatched() {
-    let scopes = "[\"pkg.gates:GATES:<lambda>\", \"pkg.gates:LATER:<lambda>\", \"pkg.model:<lambda>\", \"pkg.gates:<lambda>\"]";
-    let p = project("lambda_scopes_unmatched", GATES, &config(scopes, ""));
-    let (_, stdout, stderr) = p.heki(&["check"]);
-    let warnings: Vec<&str> = (stderr.lines())
-        .filter(|l| l.starts_with("warning: ") && l.contains("<lambda>"))
-        .collect();
-    assert_eq!(warnings.len(), 2, "{stdout}{stderr}");
-    for entry in ["pkg.gates:LATER:<lambda>", "pkg.model:<lambda>"] {
-        assert!(
-            warnings
-                .iter()
-                .any(|w| w.contains(&format!("`scopes` entry `{entry}` of"))
-                    && w.ends_with("names no lambda in the analyzed files")),
-            "{stderr}"
-        );
-    }
-}
-
-#[test]
-fn lambda_scope_configuration_errors() {
-    let p = project(
-        "lambda_scopes_errors",
-        GATES,
-        &config("[\"pkg.gates\"]", ""),
-    );
-    for (scopes, extra, error) in [
-        (
-            "[\"pkg.gates\"]",
-            "lambda-parameters = [\"Parser\"]\n",
-            "effect-boundaries `gate` sets `lambda-parameters` but has no lambda scope",
-        ),
-        (
-            "[\"pkg.gates:GATES:<lambda>\"]",
-            "lambda-parameters = [\"Parsr\"]\n",
-            "`lambda-parameters` `Parsr` of effect-boundaries `gate` names no class in `pkg.gates`",
-        ),
-        (
-            "[\"pkg.*:<lambda>\"]",
-            "",
-            "effect-boundaries `gate` has the lambda scope `pkg.*:<lambda>`, which names no module",
-        ),
-    ] {
-        p.write("pyproject.toml", &config(scopes, extra));
-        let (code, stdout, stderr) = p.check(&[]);
-        assert_eq!(code, 2, "{stdout}{stderr}");
-        assert!(stderr.contains(error), "{stderr}");
-    }
-}
-
-/// A tuple read through `Sequence`, and annotations giving no `Callable` (a head naming
-/// nothing, a dict for a tuple, a list for the lambda) type no parameter.
-#[test]
-fn annotations_giving_no_callable_type_nothing() {
-    let gates = "\
-from typing import Callable, Sequence
-from pkg.model import Parser
-
-SEQUENCE: Sequence[Callable[[Parser], bool]] = (lambda p: bool(p.results),)
-UNNAMED: Unknown[Callable[[Parser], bool]] = (lambda p: bool(p.results),)
-MAPPED: dict[str, Callable[[Parser], bool]] = (lambda p: bool(p.results),)
-LISTED: tuple[list[Parser], ...] = (lambda p: bool(p.results),)
-";
-    let scopes = "[\"pkg.gates:SEQUENCE:<lambda>\", \"pkg.gates:UNNAMED:<lambda>\", \"pkg.gates:MAPPED:<lambda>\", \"pkg.gates:LISTED:<lambda>\"]";
-    let p = project("lambda_scopes_no_callable", gates, &config(scopes, ""));
-    assert_eq!(reports(&p), [read(4, "results", 1)]);
-}
-
-/// A scope naming the module selects the lambdas' function whole: the lambda scope adds
-/// nothing.
+/// A scope naming the module selects the lambdas' function whole: the passed-to table adds
+/// nothing, and the `sorted` key's read is the first of the two sites.
 #[test]
 fn a_module_scope_takes_the_lambdas_whole() {
     let typed = "lambda-parameters = [\"Parser\"]\n";
-    let scopes = "[\"pkg.gates\", \"pkg.gates:GATES:<lambda>\"]";
-    let p = project("lambda_scopes_module", GATES, &config(scopes, typed));
-    assert_eq!(reports(&p), [read(8, "results", 2)]);
+    let scopes = format!("[\"pkg.gates\", {}", &SCOPE[1..]);
+    let p = project("lambda_scopes_module", GATES, &config(&scopes, typed));
+    assert_eq!(reports(&p), [read(13, "results", 2)]);
 }
 
 const SIBLINGS: &str = "\
@@ -200,51 +102,59 @@ import os
 import time
 from pkg.model import P, helper
 
-GATES = (lambda self, xs: len(xs),)
+
+def gate(check):
+    return check
+
+
+def other(check):
+    return check
+
+
+GATES = (gate(lambda self, xs: len(xs)),)
 OTHER = (
-    lambda self, xs: xs.append(1),
-    lambda self, xs: time.sleep(1),
-    lambda self, xs: helper(),
-    lambda self, xs: xs.append(helper),
-    lambda self, xs: setattr(P, \"results\", []),
-    lambda self, xs: getattr(P, xs),
-    lambda self, xs: xs.results,
-    lambda self, xs: undefined(),
-    lambda self, xs: setattr(xs, \"results\", 1),
-    lambda self, xs: os.environ.get(\"HOME\"),
-    lambda self, xs: xs(module=\"pkg.backend\"),
+    other(lambda self, xs: xs.append(1)),
+    other(lambda self, xs: time.sleep(1)),
+    other(lambda self, xs: helper()),
+    other(lambda self, xs: xs.append(helper)),
+    other(lambda self, xs: setattr(P, \"results\", [])),
+    other(lambda self, xs: getattr(P, xs)),
+    other(lambda self, xs: xs.results),
+    other(lambda self, xs: undefined()),
+    other(lambda self, xs: setattr(xs, \"results\", 1)),
+    other(lambda self, xs: os.environ.get(\"HOME\")),
+    other(lambda self, xs: xs(module=\"pkg.backend\")),
 )
 ";
 
 fn siblings_config(scopes: &str) -> String {
     config(
         scopes,
-        "forbid = [\"sleep\", \"mutates-params\", \"reads-environment\"]\nforbid-calls = [\"pkg.model.helper\", \"<any>.append\"]\nforbid-writes = [\"Parser.results\"]\nreferences = \"calls\"\nunresolved = \"report\"\n",
+        "forbid = [\"sleep\", \"mutates-params\", \"reads-environment\"]\nforbid-calls = [\"pkg.model.helper\"]\nforbid-writes = [\"Parser.results\"]\nreferences = \"calls\"\nunresolved = \"report\"\n",
     )
 }
 
 /// The lambdas of the module body share one function, and so one summary: the facts of the
-/// lambdas no scope selects are none of the selected ones'. Selected, the same lambdas report
-/// each of them.
+/// lambdas no scope selects (those passed to `other`) are none of the selected ones'. Selected,
+/// the same lambdas report each of them.
 #[test]
 fn the_lambdas_outside_the_scope_count_for_nothing() {
     let model = format!("{MODEL}\nP = Parser()\n\n\ndef helper():\n    return 1\n");
     let p = project(
         "lambda_scopes_siblings",
         SIBLINGS,
-        &siblings_config("[\"pkg.gates:GATES:<lambda>\"]"),
+        &siblings_config("[{ passed-to = \"pkg.gates.gate\", parameter = \"check\" }]"),
     );
     p.write("pkg/model.py", &model);
     assert_eq!(reports(&p), []);
     p.write(
         "pyproject.toml",
-        &siblings_config("[\"pkg.gates:OTHER:<lambda>\"]"),
+        &siblings_config("[{ passed-to = \"pkg.gates.other\", parameter = \"check\" }]"),
     );
     let mut targets: Vec<String> = reports(&p).into_iter().map(|(_, t, _)| t).collect();
     targets.sort();
     let each = [
         "gate:Parser.results",
-        "gate:calls:<any>.append",
         "gate:calls:pkg.model.helper",
         "gate:mutates-params",
         "gate:reads-environment",
@@ -264,8 +174,13 @@ fn a_call_of_a_global_lambda_is_unresolved() {
     let gates = "\
 import time
 
+
+def register(check):
+    return check
+
+
 HELPER = lambda: time.sleep(1)
-GATES = (lambda self, _: HELPER(),)
+GATES = (register(lambda self, _: HELPER()),)
 
 
 def gate():
@@ -275,10 +190,13 @@ def gate():
     let p = project(
         "lambda_scopes_helper",
         gates,
-        &config("[\"pkg.gates:GATES:<lambda>\"]", extra),
+        &config(
+            "[{ passed-to = \"pkg.gates.register\", parameter = \"check\" }]",
+            extra,
+        ),
     );
-    let unresolved = [(4, "gate:unresolved-calls".to_owned(), 1)];
+    let unresolved = [(9, "gate:unresolved-calls".to_owned(), 1)];
     assert_eq!(reports(&p), unresolved);
     p.write("pyproject.toml", &config("[\"pkg.gates.gate\"]", extra));
-    assert_eq!(reports(&p), [(8, "gate:unresolved-calls".to_owned(), 1)]);
+    assert_eq!(reports(&p), [(13, "gate:unresolved-calls".to_owned(), 1)]);
 }

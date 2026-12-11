@@ -337,7 +337,9 @@ of PATHS, prints that report byte for byte without analyzing the project. It loo
 
 - A rule is named by its code (`EFF101`), its name (`async-blocking-call`), a code prefix
   (`EFF`, `MUT2`), or `ALL`. An unknown rule is a configuration error. Its help offers the nearest
-  rule, or, for a code heki no longer has, says what became of the rule.
+  rule, or, for a code heki no longer has, says what became of the rule. `heki rule --removed`
+  lists those codes with their old names and the rule that has their reports now, and its
+  `--output-format json` lets a script map old selections and suppression comments.
 - Every rule is exact or heuristic ([Rule Precision](precision.md)), and its activation is
   `default`, `opt-in`, or `contract` (`heki rule --all` lists it). The default rules are exact.
   A heuristic rule is opt-in or a contract rule.
@@ -376,7 +378,7 @@ place.
 
 | Section | Page |
 | ------- | ---- |
-| <a id="defaults-for-the-tables-of-a-kind"></a>[Defaults for the tables of a kind](contracts/index.md#defaults-for-the-tables-of-a-kind) | [Contracts](contracts/index.md) |
+| <a id="defaults-for-the-tables-of-a-kind"></a>[Defaults for the tables of a kind](contracts/advanced.md#defaults-for-the-tables-of-a-kind) | [Advanced keys](contracts/advanced.md) |
 | <a id="named-groups"></a>[Named groups](contracts/governance.md#named-groups) | [Governance and baselines](contracts/governance.md) |
 | <a id="reasons-for-allowances"></a>[Reasons for allowances](contracts/governance.md#reasons-for-allowances) | [Governance and baselines](contracts/governance.md) |
 | <a id="unused-allowances"></a>[Unused allowances](contracts/governance.md#unused-allowances) | [Governance and baselines](contracts/governance.md) |
@@ -385,25 +387,25 @@ place.
 | <a id="items-of-a-container-class"></a>[Items of a container class](contracts/ownership.md#items-of-a-container-class) | [Ownership contracts](contracts/ownership.md) |
 | <a id="read-owners"></a>[`read-owners`](contracts/ownership.md#read-owners) | [Ownership contracts](contracts/ownership.md) |
 | <a id="call-owners"></a>[`call-owners`](contracts/ownership.md#call-owners) | [Ownership contracts](contracts/ownership.md) |
-| <a id="calls-of-an-attribute-on-any-receiver"></a>[Calls of an attribute on any receiver](contracts/ownership.md#calls-of-an-attribute-on-any-receiver) | [Ownership contracts](contracts/ownership.md) |
+| <a id="calls-of-an-attribute-on-any-receiver"></a>Calls of an attribute on any receiver (removed) | [Project checks over heki facts](contracts/project-checks.md) |
 | <a id="names-of-a-modules-namespace"></a>[Names of a module's namespace](contracts/ownership.md#names-of-a-modules-namespace) | [Ownership contracts](contracts/ownership.md) |
 | <a id="patch-calls"></a>[Patch calls](contracts/ownership.md#patch-calls) | [Ownership contracts](contracts/ownership.md) |
 | <a id="symbols-outside-the-project"></a>[Symbols outside the project](contracts/ownership.md#symbols-outside-the-project) | [Ownership contracts](contracts/ownership.md) |
 | <a id="globs-on-objects-of-unknown-class"></a>[Globs on objects of unknown class](contracts/ownership.md#globs-on-objects-of-unknown-class) | [Ownership contracts](contracts/ownership.md) |
 | <a id="allowed-and-forbidden-functions"></a>[Allowed and forbidden functions](contracts/ownership.md#allowed-and-forbidden-functions) | [Ownership contracts](contracts/ownership.md) |
-| <a id="effect-boundaries"></a>[`effect-boundaries`](contracts/effects.md#effect-boundaries) | [Effect and path boundaries](contracts/effects.md) |
-| <a id="names-of-a-project-module-in-read-entries"></a>[Names of a project module in read entries](contracts/effects.md#names-of-a-project-module-in-read-entries) | [Effect and path boundaries](contracts/effects.md) |
-| <a id="lambda-scopes"></a>[Functions and lambdas a call passes](contracts/effects.md#functions-and-lambdas-a-call-passes) | [Effect and path boundaries](contracts/effects.md) |
+| <a id="effect-boundaries"></a>[`effect-boundaries`](contracts/effects.md#effect-boundaries) | [Effect boundaries](contracts/effects.md) |
+| <a id="names-of-a-project-module-in-read-entries"></a>[Names of a project module in read entries](contracts/effects.md#names-of-a-project-module-in-read-entries) | [Effect boundaries](contracts/effects.md) |
+| <a id="lambda-scopes"></a>[Functions and lambdas a call passes](contracts/effects.md#functions-and-lambdas-a-call-passes) | [Effect boundaries](contracts/effects.md) |
 | <a id="readonly-returns"></a>[`readonly-returns`](contracts/ownership.md#readonly-returns) | [Ownership contracts](contracts/ownership.md) |
 | <a id="invalidation"></a>[`invalidation`](contracts/ownership.md#invalidation) | [Ownership contracts](contracts/ownership.md) |
 | <a id="import-boundaries"></a>[`import-boundaries`](contracts/imports.md#import-boundaries) | [Import contracts](contracts/imports.md) |
 | <a id="modules-reached-by-value"></a>[Modules reached by value](contracts/imports.md#modules-reached-by-value) | [Import contracts](contracts/imports.md) |
 | <a id="relative-imports-only"></a>[Relative imports only](contracts/imports.md#relative-imports-only) | [Import contracts](contracts/imports.md) |
-| <a id="path-boundaries"></a>[`path-boundaries`](contracts/effects.md#path-boundaries) | [Effect and path boundaries](contracts/effects.md) |
+| <a id="path-boundaries"></a>[`path-boundaries`](contracts/effects.md#path-boundaries) | [Effect boundaries](contracts/effects.md) |
 | <a id="failing-on-a-contract"></a>[Failing on a contract](contracts/index.md#failing-on-a-contract) | [Contracts](contracts/index.md) |
 | <a id="keeping-a-contract-out-of-the-baseline"></a>[Keeping a contract out of the baseline](contracts/governance.md#keeping-a-contract-out-of-the-baseline) | [Governance and baselines](contracts/governance.md) |
 | <a id="how-contracts-report"></a>[How contracts report](contracts/ownership.md#how-contracts-report) | [Ownership contracts](contracts/ownership.md) |
-| <a id="restricting-the-allowed-writers"></a>[Restricting the allowed writers](contracts/ownership.md#restricting-the-allowed-writers) | [Ownership contracts](contracts/ownership.md) |
+| <a id="restricting-the-allowed-writers"></a>Restricting the allowed writers (removed) | [Project checks over heki facts](contracts/project-checks.md) |
 | <a id="entries-that-match-nothing"></a>[Entries that match nothing](contracts/governance.md#entries-that-match-nothing) | [Governance and baselines](contracts/governance.md) |
 
 ## Imports: `[tool.heki.imports]`

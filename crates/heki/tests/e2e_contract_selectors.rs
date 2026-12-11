@@ -1,6 +1,6 @@
-//! Selector tables in the lists of classes of the owner contracts (`universe`,
-//! `allowed-protocols`, `forbid-cached-property-on`), end to end through the real binary: the
-//! keys of one table must all hold, the entries of a list add up, and `exclude` removes from
+//! Selector tables in the lists of classes of the owner contracts (`allowed-protocols`, and the
+//! `classes` of an attribute table), end to end through the real binary: the keys of one table
+//! must all hold, the entries of a list add up, and `exclude` removes from
 //! its own table. Where a key's patterns take in subclasses, the classes a table selects take
 //! in theirs too, before `exclude` applies. The reader rejects a table it cannot read at its
 //! file and line, and `unmatched-contract-entries` names a table that selects
@@ -61,14 +61,14 @@ class Far(Base):
         self.far = 0
 "#;
 
-/// A project whose `write-owners` contract reports the attributes the classes of `universe`
-/// declare that no target names.
-fn universe_project(name: &str, universe: &str) -> Project {
+/// A project whose `write-owners` contract lists the classes `classes` in `allowed-protocols`, at
+/// line 8 of `pyproject.toml`.
+fn protocols_project(name: &str, classes: &str) -> Project {
     let p = Project::new(name);
     p.write(
         "pyproject.toml",
         &format!(
-            "[project]\nname = \"t\"\n\n[[tool.heki.write-owners]]\nname = \"w\"\ntargets = [\"Base.kept\"]\nunlisted-attributes = \"inventory\"\nuniverse = {universe}\n"
+            "[project]\nname = \"t\"\n\n[[tool.heki.write-owners]]\nname = \"w\"\ntargets = [\"Base.kept\"]\nallowed-writers = [\"pkg.model\"]\nallowed-protocols = {classes}\n"
         ),
     )
     .write("pkg/__init__.py", "")
@@ -77,78 +77,125 @@ fn universe_project(name: &str, universe: &str) -> Project {
     p
 }
 
-/// The attributes the `universe` of [`universe_project`] reports, each as `file:attribute`.
+/// Reads of an attribute each class of [`MODEL`] and [`OTHER`] declares.
+const PEEK: &str = r#"from pkg.model import Base, Child, Host, Plain
+from pkg.other import Far
+
+
+def peek(base: Base, child: Child, host: Host, plain: Plain, far: Far) -> object:
+    return base.extra, child.own, host.slot, plain.loose, far.far
+"#;
+
+/// A project whose `read-owners` contract guards, against `pkg.peek`, the attributes the
+/// attribute tables `targets` select, and `rest` after the contract.
+fn selected_project(name: &str, targets: &str, rest: &str) -> Project {
+    let p = Project::new(name);
+    p.write(
+        "pyproject.toml",
+        &format!(
+            "[project]\nname = \"t\"\n\n[[tool.heki.read-owners]]\nname = \"r\"\ntargets = {targets}\nforbidden-readers = [\"pkg.peek\"]\n{rest}"
+        ),
+    )
+    .write("pkg/__init__.py", "")
+    .write("pkg/model.py", MODEL)
+    .write("pkg/other.py", OTHER)
+    .write("pkg/peek.py", PEEK);
+    p
+}
+
+/// The attributes the reads of [`PEEK`] in a [`selected_project`] reach.
+fn selected(p: &Project) -> Vec<String> {
+    (reports(p, "MUT203").into_iter())
+        .map(|(_, _, named)| named)
+        .collect()
+}
+
+/// The attributes the `MUT201` reports of `p` name, each as `file:attribute`.
 fn declared(p: &Project) -> Vec<String> {
     (reports(p, "MUT201").into_iter())
         .map(|(file, _, named)| format!("{file}:{named}"))
         .collect()
 }
 
+/// An attribute table whose `classes` is a pattern or a class table selects the attributes of
+/// the classes it names, and their subclasses.
 #[test]
-fn a_universe_table_takes_in_subclasses_as_its_patterns_do() {
+fn a_class_table_takes_in_subclasses_as_its_patterns_do() {
+    let table = |classes: &str| format!(r#"{{ classes = {classes}, attributes = "[!_]*" }}"#);
     // A pattern takes in subclasses, also those of other modules.
-    let p = universe_project("selectors_universe_pattern", r#"["pkg.model.Base"]"#);
+    let p = selected_project(
+        "selectors_classes_pattern",
+        &format!("[{}]", table(r#""pkg.model.Base""#)),
+        "",
+    );
     assert_eq!(
-        declared(&p),
+        selected(&p),
         [
-            "pkg/model.py:pkg.model.Base.extra",
-            "pkg/model.py:pkg.model.Child.own",
-            "pkg/other.py:pkg.other.Far.far",
+            "pkg.model.Base.extra",
+            "pkg.model.Child.own",
+            "pkg.other.Far.far",
         ]
     );
     // `modules` alone: every class of the module, and their subclasses in another module.
-    let p = universe_project(
-        "selectors_universe_modules",
-        r#"[{ modules = ["pkg.model"] }]"#,
+    let p = selected_project(
+        "selectors_classes_modules",
+        &format!("[{}]", table(r#"{ modules = ["pkg.model"] }"#)),
+        "",
     );
     assert_eq!(
-        declared(&p),
+        selected(&p),
         [
-            "pkg/model.py:pkg.model.Base.extra",
-            "pkg/model.py:pkg.model.Child.own",
-            "pkg/model.py:pkg.model.Host.slot",
-            "pkg/model.py:pkg.model.Plain.loose",
-            "pkg/other.py:pkg.other.Far.far",
+            "pkg.model.Base.extra",
+            "pkg.model.Child.own",
+            "pkg.model.Host.slot",
+            "pkg.model.Plain.loose",
+            "pkg.other.Far.far",
         ]
     );
     // `exclude` applies after the subclasses join: the subclasses of an excluded class stay
     // out, in its module and in another.
-    let p = universe_project(
-        "selectors_universe_excluded_family",
-        r#"[{ modules = ["pkg.*"], exclude = [{ names = ["Base"] }] }]"#,
+    let p = selected_project(
+        "selectors_classes_excluded_family",
+        &format!(
+            "[{}]",
+            table(r#"{ modules = ["pkg.*"], exclude = [{ names = ["Base"] }] }"#)
+        ),
+        "",
     );
     assert_eq!(
-        declared(&p),
-        [
-            "pkg/model.py:pkg.model.Host.slot",
-            "pkg/model.py:pkg.model.Plain.loose",
-        ]
+        selected(&p),
+        ["pkg.model.Host.slot", "pkg.model.Plain.loose"]
     );
     // AND: `modules` and `subclasses-of` both hold, the base itself included.
-    let p = universe_project(
-        "selectors_universe_and",
-        r#"[{ modules = ["pkg.*"], subclasses-of = ["pkg.model.Base"], names = ["*Child", "Far"] }]"#,
+    let p = selected_project(
+        "selectors_classes_and",
+        &format!(
+            "[{}]",
+            table(
+                r#"{ modules = ["pkg.*"], subclasses-of = ["pkg.model.Base"], names = ["*Child", "Far"] }"#
+            )
+        ),
+        "",
     );
-    assert_eq!(
-        declared(&p),
-        [
-            "pkg/model.py:pkg.model.Child.own",
-            "pkg/other.py:pkg.other.Far.far",
-        ]
-    );
+    assert_eq!(selected(&p), ["pkg.model.Child.own", "pkg.other.Far.far"]);
     // OR of two tables, each with its own `exclude`: one removes a table, the other a pattern,
     // whose subclasses go with it.
-    let p = universe_project(
-        "selectors_universe_or_exclude",
-        r#"[{ modules = ["pkg.model"], exclude = [{ names = ["Plain"] }] }, { modules = ["pkg.other"], exclude = ["pkg.model.Base"] }]"#,
+    let p = selected_project(
+        "selectors_classes_or_exclude",
+        &format!(
+            "[{}, {}]",
+            table(r#"{ modules = ["pkg.model"], exclude = [{ names = ["Plain"] }] }"#),
+            table(r#"{ modules = ["pkg.other"], exclude = ["pkg.model.Base"] }"#)
+        ),
+        "",
     );
     assert_eq!(
-        declared(&p),
+        selected(&p),
         [
-            "pkg/model.py:pkg.model.Base.extra",
-            "pkg/model.py:pkg.model.Child.own",
-            "pkg/model.py:pkg.model.Host.slot",
-            "pkg/other.py:pkg.other.Far.far",
+            "pkg.model.Base.extra",
+            "pkg.model.Child.own",
+            "pkg.model.Host.slot",
+            "pkg.other.Far.far",
         ]
     );
 }
@@ -279,7 +326,7 @@ class Extra(Node):
 "#;
 
 #[test]
-fn an_inventory_charges_a_write_to_the_attribute_it_changes() {
+fn a_wildcard_target_charges_a_write_to_the_attribute_it_changes() {
     // A property is no attribute: a change in place of what it returns (`self.data["options"]`)
     // is not a write of `options`, and one it returns as an attribute (`self.children`) is a
     // write of that attribute, which a target names, also through an untyped helper
@@ -289,11 +336,12 @@ fn an_inventory_charges_a_write_to_the_attribute_it_changes() {
     // also where a caller reaches it through a parameter typed with a union or a constrained
     // type variable and hands it a `Node`; a union with a class outside the project
     // (`of_outside`) leaves the caller to tie the helper's writes, as an untyped helper's write
-    // is the caller's class's. The class's own new attributes stay reported.
-    let p = Project::new("selectors_inventory_attribution");
+    // is the caller's class's. The writes of the subclasses' own attributes outside the methods
+    // of `Node` are reported too.
+    let p = Project::new("selectors_wildcard_attribution");
     p.write(
         "pyproject.toml",
-        "[project]\nname = \"t\"\n\n[[tool.heki.write-owners]]\nname = \"w\"\ntargets = [\"Node.children\", \"Node.data\", \"Node.checked\", \"Node.parent\", \"Node.label\", \"Node._label\"]\nallowed-writers = [\"pkg.model.Node.*\", \"pkg.model.Special.*\", \"pkg.model.Extra.*\"]\nunlisted-attributes = \"inventory\"\nuniverse = [{ subclasses-of = [\"pkg.model.Node\"] }]\nunresolved = \"report\"\n",
+        "[project]\nname = \"t\"\n\n[[tool.heki.write-owners]]\nname = \"w\"\ntargets = [\"Node.*\"]\nallowed-writers = [\"pkg.model.Node.*\"]\nunresolved = \"report\"\n",
     )
     .write("pkg/__init__.py", "")
     .write("pkg/model.py", WRITTEN);
@@ -302,8 +350,8 @@ fn an_inventory_charges_a_write_to_the_attribute_it_changes() {
         [
             "pkg/model.py:pkg.model.Special.seen",
             "pkg/model.py:pkg.model.Node.added_here",
-            "pkg/model.py:Node.children",
-            "pkg/model.py:Node.label",
+            "pkg/model.py:pkg.model.Node.children",
+            "pkg/model.py:pkg.model.Node.label",
             "pkg/model.py:pkg.model.Extra.added",
         ]
     );
@@ -358,22 +406,22 @@ fn a_write_through_a_property_is_named_as_the_attribute_it_is_charged_to() {
 
 #[test]
 fn groups_hold_tables_and_expand_inside_modules_and_exclude() {
-    let p = universe_project(
+    let p = selected_project(
         "selectors_groups",
-        r#"["@family"]
-
+        r#"["@family"]"#,
+        r#"
 [tool.heki.groups]
 concerns = ["pkg.model"]
 outside = [{ names = ["Plain"] }]
-family = [{ modules = ["@concerns"], exclude = ["@outside", "pkg.model.Child"] }]
+family = [{ classes = { modules = ["@concerns"], exclude = ["@outside", "pkg.model.Child"] }, attributes = "[!_]*" }]
 "#,
     );
     assert_eq!(
-        declared(&p),
+        selected(&p),
         [
-            "pkg/model.py:pkg.model.Base.extra",
-            "pkg/model.py:pkg.model.Host.slot",
-            "pkg/other.py:pkg.other.Far.far",
+            "pkg.model.Base.extra",
+            "pkg.model.Host.slot",
+            "pkg.other.Far.far",
         ]
     );
 }
@@ -436,10 +484,11 @@ def through_sub(s: SubHost) -> int:
     let host_table = r#"[{ subclasses-of = ["typing.Protocol"], names = ["Host"] }]"#;
     let p = project("selectors_protocols_table", host_table);
     assert_eq!(lines(&p), [9]);
-    // With `protocol-subclasses = false` the key's patterns name the protocols they match only,
-    // and so does a table.
-    let named_only = format!("{host_table}\nprotocol-subclasses = false");
-    let p = project("selectors_protocols_named_only", &named_only);
+    // A table leaving `SubHost` out with `exclude` names `Host` alone.
+    let p = project(
+        "selectors_protocols_named_only",
+        r#"[{ subclasses-of = ["typing.Protocol"], names = ["Host"], exclude = ["pkg.host.SubHost"] }]"#,
+    );
     assert_eq!(lines(&p), [9, 13]);
     // Excluding `Host` excludes `SubHost` with it.
     let p = project(
@@ -449,75 +498,6 @@ def through_sub(s: SubHost) -> int:
     assert_eq!(lines(&p), [5, 13]);
     let p = project("selectors_protocols_none", "[]");
     assert_eq!(lines(&p), [5, 9, 13]);
-}
-
-#[test]
-fn one_allowed_protocols_table_is_judged_per_subclass_setting() {
-    // Excluding `SubHost` removes something only where `Host` takes in its subprotocols, so of two
-    // contracts that share the table and differ in `protocol-subclasses`, one gets the warning.
-    let table = r#"[{ names = ["Host"], exclude = [{ names = ["SubHost"] }] }]"#;
-    let contract = |name: &str, extra: &str| {
-        format!(
-            "[[tool.heki.read-owners]]\nname = \"{name}\"\ntargets = [\"Concrete._m\"]\nforbidden-readers = [\"pkg.use.*\"]\nallowed-protocols = {table}\n{extra}"
-        )
-    };
-    let p = Project::new("selectors_protocols_two_settings");
-    p.write(
-        "pyproject.toml",
-        &format!(
-            "[project]\nname = \"t\"\n\n{}\n{}\n[tool.heki.lint]\nunmatched-contract-entries = \"warning\"\n",
-            contract("with", ""),
-            contract("without", "protocol-subclasses = false\n"),
-        ),
-    )
-    .write("pkg/__init__.py", "")
-    .write(
-        "pkg/host.py",
-        "from typing import Protocol\n\n\nclass Host(Protocol):\n    _m: int\n\n\nclass SubHost(Host, Protocol):\n    _m: int\n\n\nclass Concrete:\n    def __init__(self) -> None:\n        self._m = 1\n",
-    );
-    let (_, _, stderr) = p.check(&["--select", "MUT203"]);
-    let excludes_nothing = (stderr.lines())
-        .filter(|l| l.contains("excludes nothing"))
-        .count();
-    assert_eq!(excludes_nothing, 1, "{stderr}");
-}
-
-#[test]
-fn forbid_cached_property_on_takes_a_class_decorated_through_an_alias() {
-    let p = Project::new("selectors_cached_decorated");
-    p.write(
-        "pyproject.toml",
-        "[project]\nname = \"t\"\n\n[[tool.heki.write-owners]]\nname = \"store\"\ntargets = [\"Model.fields\"]\nforbid-cached-property-on = [{ decorated-with = [\"pkg.reg.register\"] }]\n",
-    )
-    .write("pkg/__init__.py", "")
-    .write("pkg/reg.py", "def register(cls):\n    return cls\n")
-    .write(
-        "pkg/app.py",
-        r#"from functools import cached_property
-
-from pkg.reg import register as r
-
-
-@r
-class Model:
-    def __init__(self):
-        self.fields = []
-
-    @cached_property
-    def size(self):
-        return len(self.fields)
-
-
-class Loose:
-    @cached_property
-    def size(self):
-        return 0
-"#,
-    );
-    assert_eq!(
-        reports(&p, "MUT201"),
-        [("pkg/app.py".to_owned(), 11, "size".to_owned())]
-    );
 }
 
 #[test]
@@ -560,19 +540,19 @@ fn a_table_the_reader_cannot_read_is_an_error_at_its_line() {
             "expected a class pattern, or a table selecting classes",
         ),
     ];
-    for (i, (universe, said)) in cases.iter().enumerate() {
-        let p = universe_project(&format!("selectors_error_{i}"), universe);
+    for (i, (classes, said)) in cases.iter().enumerate() {
+        let p = protocols_project(&format!("selectors_error_{i}"), classes);
         let (code, stdout, stderr) = p.check(&[]);
-        assert_eq!(code, 2, "{universe}: {stdout}{stderr}");
-        assert!(stderr.contains("pyproject.toml:8:"), "{universe}: {stderr}");
-        assert!(stderr.contains(said), "{universe}: {stderr}");
+        assert_eq!(code, 2, "{classes}: {stdout}{stderr}");
+        assert!(stderr.contains("pyproject.toml:8:"), "{classes}: {stderr}");
+        assert!(stderr.contains(said), "{classes}: {stderr}");
     }
 }
 
 #[test]
 fn a_value_that_is_not_text_stays_an_error_when_groups_fold_the_configuration() {
     // Any group turns folding on, which expands `modules` and `exclude` before the table is read.
-    let p = universe_project(
+    let p = protocols_project(
         "selectors_error_folded",
         "[{ modules = [\"pkg.*\"], exclude = [1] }]\n\n[tool.heki.groups]\nunrelated = [\"pkg.other\"]",
     );
@@ -603,30 +583,30 @@ fn a_group_table_lands_only_where_tables_are_taken() {
             "expected a pattern, or a selector table",
         ),
         (
-            "[\"pkg.model.Base\"]\nallowed-writers-decorated-by = [\"@family\"]\n\n[tool.heki.groups]\nfamily = [{ names = [\"Base\"] }]\n",
-            "pyproject.toml:12:",
-            "`allowed-writers-decorated-by` takes no selector tables, and the group `family` holds one",
+            "[\"pkg.model.Base\"]\n\n[[tool.heki.effect-boundaries]]\nname = \"b\"\nscopes = [\"pkg\"]\nforbid = [\"sleep\"]\nforbid-calls = [\"@family\"]\n\n[tool.heki.groups]\nfamily = [{ names = [\"Base\"] }]\n",
+            "pyproject.toml:17:",
+            "`forbid-calls` takes no selector tables, and the group `family` holds one",
         ),
         // Its own keys make it a function table, so its `exclude` tables are read as function
         // tables too.
         (
-            "[\"pkg.model.Base\"]\nallowed-writers = [\"@family\"]\n\n[tool.heki.groups]\nfamily = [{ methods = \"bump\", exclude = [{ attributes = \"x\" }] }]\n",
-            "pyproject.toml:12:",
+            "[\"pkg.model.Base\"]\n\n[[tool.heki.read-owners]]\nname = \"r\"\ntargets = [\"Base.kept\"]\nallowed-readers = [\"@family\"]\n\n[tool.heki.groups]\nfamily = [{ methods = \"bump\", exclude = [{ attributes = \"x\" }] }]\n",
+            "pyproject.toml:16:",
             "a function table does not take `attributes`, a key of attribute tables",
         ),
     ];
-    for (i, (universe, at, said)) in cases.iter().enumerate() {
-        let p = universe_project(&format!("selectors_group_error_{i}"), universe);
+    for (i, (classes, at, said)) in cases.iter().enumerate() {
+        let p = protocols_project(&format!("selectors_group_error_{i}"), classes);
         let (code, stdout, stderr) = p.check(&[]);
-        assert_eq!(code, 2, "{universe}: {stdout}{stderr}");
-        assert!(stderr.contains(at), "{universe}: {stderr}");
-        assert!(stderr.contains(said), "{universe}: {stderr}");
+        assert_eq!(code, 2, "{classes}: {stdout}{stderr}");
+        assert!(stderr.contains(at), "{classes}: {stderr}");
+        assert!(stderr.contains(said), "{classes}: {stderr}");
     }
 }
 
 #[test]
 fn unmatched_contract_entries_names_a_table_that_selects_nothing() {
-    let p = universe_project(
+    let p = protocols_project(
         "selectors_unmatched",
         r#"[
   { modules = ["pkg.model"], names = ["Base", "Child"], subclasses-of = ["typing.Protocol"] },
@@ -649,7 +629,7 @@ unmatched-contract-entries = "warning""#,
     );
     let (_, _, stderr) = p.check(&["--select", "MUT201"]);
     let warned: Vec<&str> = (stderr.lines())
-        .filter(|l| l.starts_with("warning: `universe` entry"))
+        .filter(|l| l.starts_with("warning: `allowed-protocols` entry"))
         .map(|l| l.split(") ").nth(1).unwrap())
         .collect();
     assert_eq!(
@@ -667,7 +647,9 @@ unmatched-contract-entries = "warning""#,
         "{stderr}"
     );
     assert!(
-        stderr.contains(r#"`universe` entry `{ modules = ["pkg.missing"] }` of write-owners `w`"#),
+        stderr.contains(
+            r#"`allowed-protocols` entry `{ modules = ["pkg.missing"] }` of write-owners `w`"#
+        ),
         "{stderr}"
     );
 }
@@ -775,12 +757,12 @@ fn function_tables_select_by_every_key_and_exclude_within_their_table() {
         ),
         // `exclude` removes from its own table only.
         (
-            r#"[{ modules = ["pkg.*"], exclude = ["pkg.users:poke", { names = ["Sub.*"] }] }]"#,
+            r#"[{ modules = ["pkg.*"], exclude = ["pkg.users.poke", { names = ["Sub.*"] }] }]"#,
             vec!["pkg/store.py:11", "pkg/users.py:5"],
         ),
         // The list adds its entries up.
         (
-            r#"[{ modules = ["pkg.users"], exclude = ["pkg.users:poke"] }, "pkg.store.Store.bump"]"#,
+            r#"[{ modules = ["pkg.users"], exclude = ["pkg.users.poke"] }, "pkg.store.Store.bump"]"#,
             vec!["pkg/store.py:11", "pkg/users.py:5"],
         ),
     ];
@@ -960,7 +942,7 @@ fn a_function_table_the_reader_cannot_read_is_an_error_at_its_line() {
             "an empty function table selects nothing; give it one of `classes`, `modules`, `names`, `subclasses-of`, `methods`",
         ),
         (
-            r#"[{ exclude = ["pkg.users:poke"] }]"#,
+            r#"[{ exclude = ["pkg.users.poke"] }]"#,
             "`exclude` alone selects nothing",
         ),
         (
@@ -1138,7 +1120,6 @@ targets = ["@host-private"]
 forbidden-readers = [{ modules = ["@host-concerns"] }]
 own-receiver = "allow"
 allowed-protocols = ["*Host"]
-protocol-subclasses = false
 unresolved = "report"
 attribution = "lexical"
 "#,
@@ -1171,6 +1152,101 @@ attribution = "lexical"
         reports_lines(&p, "MUT206"),
         [("pkg/parser/_walk.py".to_owned(), 13)]
     );
+}
+
+/// A write-owners contract on `Field` with `targets` written as given. No group or defaults
+/// table: the list alone makes the fold write the configuration out.
+fn listed_project(name: &str, targets: &str) -> Project {
+    let p = Project::new(name);
+    p.write(
+        "pyproject.toml",
+        &format!(
+            r#"[project]
+name = "t"
+
+[[tool.heki.write-owners]]
+name = "field-facts"
+targets = {targets}
+allowed-writers = ["pkg.model.Field.__init__"]
+
+[tool.heki.lint]
+unmatched-contract-entries = "warning"
+"#
+        ),
+    )
+    .write("pkg/__init__.py", "")
+    .write("pkg/model.py", FIELD);
+    p
+}
+
+#[test]
+fn a_list_of_attributes_is_one_table_for_each_entry() {
+    // Each entry of the list names members as the same table naming it alone, in `targets` and
+    // in an `exclude` table, and is judged by itself: a misspelt name is reported, which a brace
+    // glob or one table of several names would hide.
+    let listed = listed_project(
+        "selectors_attribute_list",
+        r#"[{ classes = "pkg.model.Field", attributes = "_[!_]*", exclude = [{ classes = "pkg.model.Field", attributes = ["_other", "_gone"] }] }, { classes = "pkg.model.Field", attributes = ["_cache", "name", "_cahce", "_other"] }]"#,
+    );
+    let written_out = listed_project(
+        "selectors_attribute_tables",
+        r#"[{ classes = "pkg.model.Field", attributes = "_[!_]*", exclude = [{ classes = "pkg.model.Field", attributes = "_other" }, { classes = "pkg.model.Field", attributes = "_gone" }] }, { classes = "pkg.model.Field", attributes = "_cache" }, { classes = "pkg.model.Field", attributes = "name" }, { classes = "pkg.model.Field", attributes = "_cahce" }, { classes = "pkg.model.Field", attributes = "_other" }]"#,
+    );
+    let (_, _, stderr) = listed.check(&["--select", "MUT201"]);
+    let (_, _, written_stderr) = written_out.check(&["--select", "MUT201"]);
+    assert_eq!(stderr, written_stderr);
+    assert_eq!(reports(&listed, "MUT201"), reports(&written_out, "MUT201"));
+    assert_eq!(
+        reports(&listed, "MUT201"),
+        [(
+            "pkg/model.py".to_owned(),
+            8,
+            "pkg.model.Field._cache".to_owned()
+        )]
+    );
+    let warned: Vec<&str> = (stderr.lines())
+        .filter(|l| l.starts_with("warning: `targets` entry"))
+        .collect();
+    assert_eq!(warned.len(), 2, "{stderr}");
+    for (entry, why) in [
+        (
+            r#"`{ classes = "pkg.model.Field", attributes = "_cahce" }`"#,
+            "`attributes = _cahce` none of their members",
+        ),
+        (
+            r#"`{ classes = "pkg.model.Field", attributes = "_[!_]*", exclude = [{ classes = "pkg.model.Field", attributes = "_other" }, { classes = "pkg.model.Field", attributes = "_gone" }] }`"#,
+            "excludes nothing of this table's selection",
+        ),
+    ] {
+        assert!(
+            warned.iter().any(|l| l.contains(entry) && l.contains(why)),
+            "{entry}: {stderr}"
+        );
+    }
+    // A list holds globs only: a table among them is read alone, so a removed form is named.
+    for (attributes, why) in [
+        (
+            r#"["_cache", { field = "name" }]"#,
+            "`attributes = { field = ... }` is removed",
+        ),
+        (
+            "[]",
+            "a list of `attributes` holds at least one glob, and globs only",
+        ),
+        (
+            "[[\"_cache\"]]",
+            "a list of `attributes` holds at least one glob, and globs only",
+        ),
+    ] {
+        let targets = format!(r#"[{{ classes = "pkg.model.Field", attributes = {attributes} }}]"#);
+        let p = listed_project("selectors_attribute_list_error", &targets);
+        let (code, _, stderr) = p.check(&[]);
+        assert_eq!(code, 2, "{stderr}");
+        assert!(
+            stderr.contains("pyproject.toml:6:") && stderr.contains(why),
+            "{stderr}"
+        );
+    }
 }
 
 #[test]
@@ -1485,4 +1561,40 @@ unmatched-contract-entries = "warning"
         ],
         "{stderr}"
     );
+}
+
+#[test]
+fn a_list_of_attributes_in_an_array_of_tables_guards_every_attribute() {
+    // The same targets written inline and as `[[...targets]]` tables report the writes to both
+    // attributes of the list.
+    let module = "class Field:\n    def __init__(self) -> None:\n        self.x = 0\n        self.y = 0\n\n    def reset(self) -> None:\n        self.x = 1\n        self.y = 1\n";
+    let build = |name: &str, targets: &str| {
+        let p = Project::new(name);
+        p.write(
+                "pyproject.toml",
+                &format!(
+                    "[project]\nname = \"t\"\n\n[[tool.heki.write-owners]]\nname = \"field-facts\"\nallowed-writers = [\"pkg.model.Field.__init__\"]\n{targets}\n"
+                ),
+            )
+            .write("pkg/__init__.py", "")
+            .write("pkg/model.py", module);
+        p
+    };
+    let inline = build(
+        "selectors_attribute_list_inline",
+        r#"targets = [{ classes = "pkg.model.Field", attributes = ["x", "y"] }]"#,
+    );
+    let tables = build(
+        "selectors_attribute_list_tables",
+        "\n[[tool.heki.write-owners.targets]]\nclasses = \"pkg.model.Field\"\nattributes = [\"x\", \"y\"]",
+    );
+    let inline_reports = reports(&inline, "MUT201");
+    assert_eq!(
+        inline_reports
+            .iter()
+            .map(|r| r.2.as_str())
+            .collect::<Vec<_>>(),
+        ["pkg.model.Field.x", "pkg.model.Field.y"]
+    );
+    assert_eq!(reports(&tables, "MUT201"), inline_reports);
 }

@@ -1,6 +1,7 @@
 //! Effect-boundary read entries naming names of a project module's namespace end to end
 //! through the real binary: a dotted name (`pkg.tables.REGISTRY`) or `module:name`, and
-//! `module:*`, read by a lambda or a function of the module binding the name, through an import,
+//! `module:*`, read by a lambda passed to a function of the module binding the name (a
+//! `passed-to` scope), by a function of that module, through an import,
 //! or through the module object, judged by `forbid-reads` and `allow-reads`. Also the reads
 //! that are none (a local of the same name, a name only called, the same name of another
 //! module), `read-owners` leaving the module's own reads alone, and an entry naming nothing.
@@ -19,9 +20,13 @@ def run_pass(name):
     REGISTRY[name] = 1
 
 
+def gate(name, check):
+    return check
+
+
 GATES = (
-    (\"registry\", lambda self, _: bool(REGISTRY)),
-    (\"limit\", lambda self, _: LIMIT > 1),
+    gate(\"registry\", lambda self, _: bool(REGISTRY)),
+    gate(\"limit\", lambda self, _: LIMIT > 1),
 )
 
 
@@ -102,38 +107,38 @@ fn eff(file: &str, line: u64, target: &str, sites: u64) -> Report {
     ("EFF201".to_owned(), file.to_owned(), line, target, sites)
 }
 
-/// A lambda gate of the module binding `REGISTRY` reads it: the dotted entry names the module's
-/// name, and `allow-reads` lets the other gate read `LIMIT`.
+/// A lambda the module binding `REGISTRY` passes to its `gate` reads it: the dotted entry names
+/// the module's name, and `allow-reads` lets the other lambda read `LIMIT`.
 #[test]
 fn a_lambda_reading_its_modules_variable_is_reported_unless_allowed() {
     let p = project(
         "boundary_module_names_lambda",
-        "scopes = [\"pkg.tables:GATES:<lambda>\"]\nforbid-reads = [\"pkg.tables.REGISTRY\", \"pkg.tables.LIMIT\"]\nallow-reads = [\"pkg.tables.LIMIT\"]",
+        "scopes = [{ passed-to = \"pkg.tables.gate\", parameter = \"check\" }]\nforbid-reads = [\"pkg.tables.REGISTRY\", \"pkg.tables.LIMIT\"]\nallow-reads = [\"pkg.tables.LIMIT\"]",
         "",
     );
     let (found, warnings) = reports(&p);
     assert_eq!(
         found,
-        [eff("tables.py", 10, "reads:pkg.tables.REGISTRY", 1)]
+        [eff("tables.py", 14, "reads:pkg.tables.REGISTRY", 1)]
     );
     assert!(warnings.is_empty(), "{warnings:?}");
 
-    // The configuration of docs/configuration.md.
+    // The read entries of docs/contracts/effects.md's example.
     let documented = project(
         "boundary_module_names_lambda_documented",
-        "scopes = [\"pkg.tables:GATES:<lambda>\"]\nforbid-reads = [\"pkg.tables.*\"]\nallow-reads = [\"pkg.tables.LIMIT\"]",
+        "scopes = [{ passed-to = \"pkg.tables.gate\", parameter = \"check\" }]\nforbid-reads = [\"pkg.tables.*\"]\nallow-reads = [\"pkg.tables.LIMIT\"]",
         "",
     );
     let (found, warnings) = reports(&documented);
     assert_eq!(
         found,
-        [eff("tables.py", 10, "reads:pkg.tables.REGISTRY", 1)]
+        [eff("tables.py", 14, "reads:pkg.tables.REGISTRY", 1)]
     );
     assert!(warnings.is_empty(), "{warnings:?}");
 
     let allowed = project(
         "boundary_module_names_lambda_allowed",
-        "scopes = [\"pkg.tables:GATES:<lambda>\"]\nforbid-reads = [\"pkg.tables.*\"]\nallow-reads = [\"pkg.tables.REGISTRY\", \"pkg.tables.LIMIT\"]",
+        "scopes = [{ passed-to = \"pkg.tables.gate\", parameter = \"check\" }]\nforbid-reads = [\"pkg.tables.*\"]\nallow-reads = [\"pkg.tables.REGISTRY\", \"pkg.tables.LIMIT\"]",
         "",
     );
     assert_eq!(reports(&allowed), (Vec::new(), Vec::new()));
@@ -156,7 +161,7 @@ fn a_module_wildcard_judges_function_scopes_through_imports_and_the_module() {
         found,
         [
             eff("run.py", 6, "reads:pkg.tables.REGISTRY", 2),
-            eff("tables.py", 17, "reads:pkg.tables.REGISTRY", 2),
+            eff("tables.py", 21, "reads:pkg.tables.REGISTRY", 2),
         ]
     );
     assert!(warnings.is_empty(), "{warnings:?}");
@@ -168,7 +173,7 @@ fn a_module_wildcard_judges_function_scopes_through_imports_and_the_module() {
 fn read_targets_name_module_names_and_read_owners_skip_the_modules_own_reads() {
     let p = project(
         "boundary_module_names_targets",
-        "scopes = [\"pkg.tables:GATES:<lambda>\"]\nforbid-reads = [\"pkg.tables.REGISTRY\"]",
+        "scopes = [{ passed-to = \"pkg.tables.gate\", parameter = \"check\" }]\nforbid-reads = [\"pkg.tables.REGISTRY\"]",
         "[[tool.heki.read-owners]]\nname = \"registry\"\ntargets = [\"pkg.tables.REGISTRY\"]\nforbidden-readers = [\"pkg.*\"]\n",
     );
     let (found, warnings) = reports(&p);
@@ -182,7 +187,7 @@ fn read_targets_name_module_names_and_read_owners_skip_the_modules_own_reads() {
             ("MUT203", "run.py", 6),
             ("MUT203", "run.py", 12),
             ("MUT203", "run.py", 16),
-            ("EFF201", "tables.py", 10),
+            ("EFF201", "tables.py", 14),
         ],
         "{found:?}"
     );
@@ -198,7 +203,7 @@ fn read_targets_name_module_names_and_read_owners_skip_the_modules_own_reads() {
 fn a_dotted_entry_naming_no_module_name_is_warned() {
     let p = project(
         "boundary_module_names_unmatched",
-        "scopes = [\"pkg.tables:GATES:<lambda>\"]\nforbid-reads = [\"pkg.tables.MISSING\", \"pkg.gone.REGISTRY\", \"pkg.zz.*:REGISTRY\"]",
+        "scopes = [{ passed-to = \"pkg.tables.gate\", parameter = \"check\" }]\nforbid-reads = [\"pkg.tables.MISSING\", \"pkg.gone.REGISTRY\", \"pkg.zz.*:REGISTRY\"]",
         "",
     );
     let (found, warnings) = reports(&p);
@@ -261,14 +266,14 @@ fn a_module_part_glob_reports_each_modules_name_separately() {
 fn allow_reads_naming_module_names_are_marked_when_used() {
     let used = project(
         "boundary_module_names_marks_used",
-        "scopes = [\"pkg.tables:GATES:<lambda>\"]\nforbid-reads = [\"pkg.tables.*\"]\nallow-reads = [\"pkg.tables.REGISTRY\", \"pkg.tables.LIMIT\"]\nunused-allowances = \"error\"",
+        "scopes = [{ passed-to = \"pkg.tables.gate\", parameter = \"check\" }]\nforbid-reads = [\"pkg.tables.*\"]\nallow-reads = [\"pkg.tables.REGISTRY\", \"pkg.tables.LIMIT\"]\nunused-allowances = \"error\"",
         "",
     );
     assert_eq!(reports(&used), (Vec::new(), Vec::new()));
 
     let unused = project(
         "boundary_module_names_marks_unused",
-        "scopes = [\"pkg.tables:GATES:<lambda>\"]\nforbid-reads = [\"pkg.tables.*\"]\nallow-reads = [\"pkg.tables.REGISTRY\", \"pkg.tables.LIMIT\", \"pkg.other.REGISTRY\"]\nunused-allowances = \"warning\"",
+        "scopes = [{ passed-to = \"pkg.tables.gate\", parameter = \"check\" }]\nforbid-reads = [\"pkg.tables.*\"]\nallow-reads = [\"pkg.tables.REGISTRY\", \"pkg.tables.LIMIT\", \"pkg.other.REGISTRY\"]\nunused-allowances = \"warning\"",
         "",
     );
     let (found, warnings) = reports(&unused);

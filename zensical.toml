@@ -25,6 +25,8 @@ nav = [
     { "Effects & Paths" = "contracts/effects.md" },
     { "Imports" = "contracts/imports.md" },
     { "Governance & Baselines" = "contracts/governance.md" },
+    { "Advanced Keys" = "contracts/advanced.md" },
+    { "Project Checks over Facts" = "contracts/project-checks.md" },
     { "Proven Fixes (--fix)" = "fixes.md" },
     { "Configuration Advice" = "recommend.md" },
   ]},
@@ -38,6 +40,7 @@ nav = [
   { "Background" = [
     { "Design Philosophy" = "philosophy.md" },
     { "Rule Precision" = "precision.md" },
+    { "Agent Evaluation" = "agent-evaluation.md" },
     { "Scope & Limitations" = "scope.md" },
     { "Development" = "development.md" },
   ]},

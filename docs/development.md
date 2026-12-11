@@ -451,7 +451,7 @@ follows these rules:
 - A contract's targets are looked up from what an access names (the dotted suffixes of a
   function's names, its module and qualname, its class), never tried one by one: the cost grows
   with the sites, not with sites times targets, and the targets of every contract of a rule are
-  indexed together. The parameters argument lists name are looked up from those a call binds.
+  indexed together.
 - A function's call sites, and those at one of its instructions, are looked up in an index of the
   module's call sites by function and position, built once per module: never found by a scan of
   the module's sites per function or of the function's sites per call.
@@ -529,10 +529,9 @@ $ python3 scripts/check_walk_shapes.py --heki target/release/heki
 the memory gate, in two jobs that each run half of the shapes (`--shard 1/2` and `--shard 2/2`).
 A shape that lives in one function is placed in a function, a method, and a module body, and grown
 to the largest size whose function the IR budget still models, so a builder change moves the size
-with it. A shape spread over a project (a wide class hierarchy, a chain of private helpers,
-thousands of argument lists) has a fixed size, and so has a shape in one function whose cost
-already shows at a smaller size, where the walks it does not gate stay cheap. A fixed size must be
-modeled too, since past the budget a shape measures the cutoff, not the walks it gates, and a
+with it. A shape spread over a project (a wide class hierarchy, a chain of private helpers) has
+a fixed size, and so has a shape in one function whose cost already shows at a smaller size,
+where the walks it does not gate stay cheap. A fixed size must be modeled too, since past the budget a shape measures the cutoff, not the walks it gates, and a
 shape of thousands of functions in one module grows like a shape in one function (the budget of
 the module body bounds the functions it defines). Each runs with every rule and one contract of
 each kind (a family may add its own), through `heki check` and the `--watch` engine (a family of
@@ -605,7 +604,9 @@ types nothing making thousands of strict accesses of one name that one caller ca
 helper that types nothing reading, calling, or writing one strict target name thousands of times,
 which a caller calls as many times, a class whose initializer calls a thousand methods, each running
 a helper that accesses its own `self` a thousand times, many `is` tests each followed by a conditional expression on the
-tested parameter, many branches on a long chain of copies of one `is` test,
+tested parameter, many branches on a long chain of copies of one `is` test, changes of a read-only
+parameter through each copy of a long chain bound under an `isinstance` test of it, a function
+table whose source names thousands of classes, a row for each,
 thousands of tests of an object's state before thousands of acquisitions of its lock, thousands of
 locks held at once over thousands of blocks, thousands of fan-outs of one session in one function,
 hundreds of comprehension fan-outs, thousands of tasks a task group starts in one loop, a long chain
@@ -637,8 +638,7 @@ at each depth, of a thousand loops
 one after another, and of a chain of hundreds of `and` tests of module constants, and the item
 origins of a chain of thousands of wrappers, of a list filled by appends in a thousand loops, and of
 a phi of sixty branches each choosing a different parameter, and thousands of `call-owners` targets,
-in one contract or in as many contracts, tens of thousands of argument lists each naming its own
-parameter at as many calls, and thousands of references to a `call-owners` target that
+in one contract or in as many contracts, and thousands of references to a `call-owners` target that
 a long chain of phis carries to one `return`, an argument handed down through thousands of functions
 of one module to the one that changes it, thousands of reports whose call chains enter one module,
 the callers of the bottom of a lattice of calls thirty levels deep, the chains `heki inspect` walks

@@ -700,6 +700,80 @@ MADE = make()
     );
 }
 
+/// A decorator called on a module global that holds an instance of a library class is the
+/// class's method: a route of a `FastAPI` object reads the annotations of the function as the
+/// decorator runs, while `@app.command()` after `app = typer.Typer()` only registers the
+/// function, as the catalog row of `typer.Typer.command` says (`when = "call"`). A method of a
+/// class the project defines is no library decorator, and neither is a method of an object the
+/// module does not hold in a global, or one a function around the decorator binds itself
+/// (`def register(web)` beside a global `web`).
+#[test]
+fn decorators_called_on_a_global_instance_are_methods_of_its_class() {
+    let p = Project::new("imports_lazy_global_instance_decorators");
+    p.write(
+        "cli.py",
+        "\
+import typer
+from fastapi import FastAPI
+lazy import mod_a
+lazy import mod_b
+lazy import mod_c
+lazy import mod_d
+lazy import mod_e
+
+app = typer.Typer()
+web = FastAPI()
+
+
+class Own:
+    def command(self):
+        return lambda fn: fn
+
+
+own = Own()
+
+
+@app.command()
+def sync(value: mod_a): ...
+
+
+@web.get(\"/\")
+def route(value: mod_b): ...
+
+
+@own.command()
+def mine(value: mod_c): ...
+
+
+def local():
+    inner = typer.Typer()
+
+    @inner.command()
+    def run(value: mod_d): ...
+
+
+def register(web):
+    @web.get(\"/\")
+    def route(value: mod_e): ...
+
+
+register(own)
+",
+    );
+    let (code, report, err) = imports(&p, "cli", &["--target-version", "py315"]);
+    assert_eq!(code, 0, "{err}");
+    assert_eq!(
+        sites(&report, "cli")[2..],
+        strings(&[
+            "3 import lazy always -> mod_a",
+            "4 import open always -> mod_b",
+            "5 import lazy always -> mod_c",
+            "6 import lazy always -> mod_d",
+            "7 import lazy always -> mod_e",
+        ])
+    );
+}
+
 /// `NamedTuple` reads the fields only of a class naming it among its bases: the class it makes
 /// is a plain `tuple` subclass, so a class deriving from that one has no fields read (CPython
 /// 3.15 leaves `mod_a` unloaded). A typed dict's metaclass reads those of every class deriving

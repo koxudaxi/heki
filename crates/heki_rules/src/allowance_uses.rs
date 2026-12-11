@@ -174,8 +174,8 @@ pub struct MarkedBy {
 }
 
 /// A contract kind whose allowances a run judges: its section, the rule that judges its
-/// accesses, and its allowing keys (an owner contract's: the functions allowed, the exempt
-/// methods, and the protocols accesses through which are allowed).
+/// accesses, and its allowing keys (an owner contract's: the functions allowed, and the
+/// protocols accesses through which are allowed).
 struct Kind {
     kind: &'static str,
     rule: &'static str,
@@ -186,17 +186,17 @@ const KINDS: [Kind; 6] = [
     Kind {
         kind: "write-owners",
         rule: "MUT201",
-        keys: &["allowed-writers", "exempt-methods", "allowed-protocols"],
+        keys: &["allowed-writers", "allowed-protocols"],
     },
     Kind {
         kind: "read-owners",
         rule: "MUT203",
-        keys: &["allowed-readers", "exempt-methods", "allowed-protocols"],
+        keys: &["allowed-readers", "allowed-protocols"],
     },
     Kind {
         kind: "call-owners",
         rule: "MUT204",
-        keys: &["allowed-callers", "exempt-methods", "allowed-protocols"],
+        keys: &["allowed-callers", "allowed-protocols"],
     },
     Kind {
         kind: "import-boundaries",
@@ -250,27 +250,15 @@ fn contracts(config: &HekiConfig) -> Vec<Contract<'_>> {
         });
     };
     for (i, r) in config.write_owners.iter().enumerate() {
-        let lists = vec![
-            functions(&r.allowed_writers),
-            functions(&r.exempt_methods),
-            classes(&r.allowed_protocols),
-        ];
+        let lists = vec![functions(&r.allowed_writers), classes(&r.allowed_protocols)];
         add(write, i, &r.name, r.unused_allowances, lists);
     }
     for (i, r) in config.read_owners.iter().enumerate() {
-        let lists = vec![
-            functions(&r.allowed_readers),
-            functions(&r.exempt_methods),
-            classes(&r.allowed_protocols),
-        ];
+        let lists = vec![functions(&r.allowed_readers), classes(&r.allowed_protocols)];
         add(read, i, &r.name, r.unused_allowances, lists);
     }
     for (i, r) in config.call_owners.iter().enumerate() {
-        let lists = vec![
-            functions(&r.allowed_callers),
-            functions(&r.exempt_methods),
-            classes(&r.allowed_protocols),
-        ];
+        let lists = vec![functions(&r.allowed_callers), classes(&r.allowed_protocols)];
         add(call, i, &r.name, r.unused_allowances, lists);
     }
     for (i, r) in config.import_boundaries.iter().enumerate() {
@@ -357,13 +345,12 @@ impl EntryMarks {
 #[derive(Debug, Clone, Default, PartialEq)]
 pub(crate) struct OwnerMarks {
     pub allowed: EntryMarks,
-    pub exempt: EntryMarks,
     pub protocols: EntryMarks,
 }
 
 impl OwnerMarks {
     pub(crate) fn is_on(&self) -> bool {
-        self.allowed.is_on() || self.exempt.is_on() || self.protocols.is_on()
+        self.allowed.is_on() || self.protocols.is_on()
     }
 }
 
@@ -497,8 +484,7 @@ impl AllowanceUses {
         };
         OwnerMarks {
             allowed: marks(0),
-            exempt: marks(1),
-            protocols: marks(2),
+            protocols: marks(1),
         }
     }
 

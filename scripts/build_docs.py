@@ -15,7 +15,7 @@
   versions 1 and 2).
 - `docs/schemas/<name>.json`: the JSON Schema of every other JSON format heki writes
   (`heki check --output-format-json-schema <name>`), listed in `docs/output-formats.md`
-  (`rule-1.json` stays published, unchanged, for the rule metadata of heki 0.24.0 and before).
+  (`rule-1.json`, `rule-2.json` and `baseline-summary-1.json` stay published, unchanged, for the objects of the older versions).
 - `docs/index.md`: the README, with its link line and badges turned into the site's buttons and
   its links to the site and to its images turned into links between the pages.
 - `docs/assets/example-check.svg`: `heki check --color always` on the README's example, drawn
@@ -75,7 +75,7 @@ README_LINK_LINES = re.compile(r"^📚 \[Documentation\].*\n\n\[!\[.*\n", re.MUL
 HOME_BUTTONS = (
     '<p><a class="md-button md-button--primary" href="getting-started/">Quickstart</a> '
     '<a class="md-button" href="rules/">Rules</a> '
-    '<a class="md-button" href="configuration/#contracts">Contracts</a> '
+    '<a class="md-button" href="contracts/">Contracts</a> '
     '<a class="md-button" href="coding-agents/">Coding Agents</a></p>\n'
 )
 README_ASSETS_URL = "https://raw.githubusercontent.com/koxudaxi/heki/main/docs/assets/"
@@ -85,7 +85,7 @@ SITE_PAGE_LINK = re.compile(
 EXAMPLE_IMAGE = ROOT / generated_files.EXAMPLE_IMAGE
 # The example of the README, as `crates/heki/tests/e2e_readme_examples.rs` reads it: from its
 # heading to the sentence after its files, which comes before the image of `heki check` on them.
-EXAMPLE_START = "\n## Example\n"
+EXAMPLE_START = "\n### Example\n"
 EXAMPLE_END = "\nBoth files pass Ruff"
 EXAMPLE_COMMAND = "heki check"
 # The blocks of the example that are files of its project.

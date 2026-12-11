@@ -814,10 +814,9 @@ struct ContractReach {
     import_walks: bool,
 }
 
-/// Per function of one file: its project call sites without positions, the cached properties
-/// it invalidates, and the listed decorators it carries, by name and whether each states a
-/// reason (`exempt-decorators`; see `Workspace::callee_files`).
-type CallerView = BTreeMap<FuncKey, (Vec<CallSite>, BTreeSet<String>, Vec<(String, bool)>)>;
+/// Per function of one file: its project call sites without positions, and the cached
+/// properties it invalidates (see `Workspace::callee_files`).
+type CallerView = BTreeMap<FuncKey, (Vec<CallSite>, BTreeSet<String>)>;
 
 /// Per function of one file: what it calls and accesses outside the project code, without
 /// positions (see `Workspace::affected_by`).
@@ -830,9 +829,6 @@ struct EcosystemFacts {
     layer2: Vec<CallSite>,
     /// Its accesses outside the project that a contract names.
     accesses: Vec<heki_effect::ExternalAccess>,
-    /// Its calls heki binds to no project code that pass constants for a call target naming
-    /// every callee.
-    unbound: Vec<heki_effect::UnboundCall>,
 }
 
 impl Workspace {
@@ -1687,8 +1683,7 @@ impl Workspace {
 
     /// What the callees of `path`'s functions see of them: per function, its project call
     /// sites and constructions of project classes, and its references handing one on (without
-    /// positions), the cached properties it invalidates, and the listed decorators it carries
-    /// (an owner contract allows what runs inside a function its `exempt-decorators` exempts).
+    /// positions), and the cached properties it invalidates.
     fn caller_view(&self, path: &Path) -> CallerView {
         let mut out = CallerView::new();
         let Some(file) = self.index.files.get(path) else {
@@ -1705,11 +1700,7 @@ impl Workspace {
                 .0
                 .push(site.unplaced());
         }
-        for (key, marks) in file.exempt_marks() {
-            let marks = marks.iter().map(|m| (m.decorator.clone(), m.states_reason));
-            out.entry(key.clone()).or_default().2.extend(marks);
-        }
-        for (key, (_, invalidated, _)) in &mut out {
+        for (key, (_, invalidated)) in &mut out {
             *invalidated = self
                 .index
                 .summary(key)
@@ -1744,13 +1735,6 @@ impl Workspace {
                 .or_default()
                 .accesses
                 .extend(accesses);
-        }
-        for (func, calls) in file.into_iter().flat_map(|f| &f.unbound_calls) {
-            let calls = calls.iter().map(|u| heki_effect::UnboundCall {
-                span: unplaced,
-                ..u.clone()
-            });
-            out.entry(func.clone()).or_default().unbound.extend(calls);
         }
         out
     }

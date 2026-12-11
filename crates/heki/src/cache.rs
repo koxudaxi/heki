@@ -9,8 +9,7 @@ use anyhow::Result;
 use heki_diagnostics::Diagnostic;
 use heki_effect::resolver::{DeclKeys, DerivedPasses, KeyKind, ModuleDecls};
 use heki_effect::{
-    CacheFlow, CallSite, EffectSummary, ExternalAccess, FileSummary, FuncFlow, FuncKey,
-    OptInTables, UnboundCall,
+    CacheFlow, CallSite, EffectSummary, ExternalAccess, FileSummary, FuncFlow, FuncKey, OptInTables,
 };
 use heki_env::{CACHE_DIR_NAME, HekiConfig};
 use heki_kb::{EnvironmentReads, EnvironmentRows};
@@ -634,7 +633,6 @@ pub(crate) struct StoredSummary<'a> {
     flows: Cow<'a, FxHashMap<FuncKey, FuncFlow>>,
     cache_flows: Cow<'a, FxHashMap<FuncKey, Vec<CacheFlow>>>,
     external_accesses: Cow<'a, FxHashMap<FuncKey, Vec<ExternalAccess>>>,
-    unbound_calls: Cow<'a, FxHashMap<FuncKey, Vec<UnboundCall>>>,
     opt_in_tables: Option<Cow<'a, OptInTables>>,
 }
 
@@ -654,7 +652,6 @@ impl<'a> StoredSummary<'a> {
             flows,
             cache_flows,
             external_accesses,
-            unbound_calls,
             opt_in_tables,
         } = summary;
         let mut local: Vec<_> = (local_functions.iter())
@@ -682,7 +679,6 @@ impl<'a> StoredSummary<'a> {
             flows: Cow::Borrowed(flows),
             cache_flows: Cow::Borrowed(cache_flows),
             external_accesses: Cow::Borrowed(external_accesses),
-            unbound_calls: Cow::Borrowed(unbound_calls),
             opt_in_tables: opt_in_tables.as_deref().map(Cow::Borrowed),
         }
     }
@@ -712,7 +708,6 @@ impl<'a> StoredSummary<'a> {
             flows: self.flows.into_owned(),
             cache_flows: self.cache_flows.into_owned(),
             external_accesses: self.external_accesses.into_owned(),
-            unbound_calls: self.unbound_calls.into_owned(),
             opt_in_tables: self.opt_in_tables.map(|t| Box::new(t.into_owned())),
         }
     }

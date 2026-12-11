@@ -102,7 +102,7 @@ fn configuration_errors_name_the_fix_and_the_section() {
             "[tool.heki]\nnope = 1\n",
             &[
                 "error: pyproject.toml:5:1: unknown key `nope` in [tool.heki]",
-                "  = help: expected one of `baseline`, `cache-dir`, `call-owners`, `call-owners-defaults`, `ecosystem`, `effect-boundaries`, `effect-boundaries-defaults`, `exclude`, `extend-exclude`, `groups`, `import-boundaries`, `import-boundaries-defaults`, `imports`, `include`, `invalidation`, `invalidation-defaults`, `library-types`, `lint`, `path-boundaries`, `path-boundaries-defaults`, `read-owners`, `read-owners-defaults`, `readonly-returns`, `readonly-returns-defaults`, `required-version`, `src`, `target-version`, `write-owners`, `write-owners-defaults`",
+                "  = help: expected one of `baseline`, `cache-dir`, `call-owners`, `call-owners-defaults`, `ecosystem`, `effect-boundaries`, `effect-boundaries-defaults`, `exclude`, `extend-exclude`, `groups`, `import-boundaries`, `import-boundaries-defaults`, `imports`, `include`, `invalidation`, `invalidation-defaults`, `library-types`, `lint`, `read-owners`, `read-owners-defaults`, `readonly-returns`, `readonly-returns-defaults`, `required-version`, `src`, `target-version`, `write-owners`, `write-owners-defaults`",
                 &docs("configuration/#top-level-settings"),
             ],
         ),
@@ -421,14 +421,6 @@ fn contract_errors_point_at_the_value() {
             "configuration/#effect-boundaries",
         ),
         (
-            format!("{boundary}forbid-calls = [\"m.g\", \"m.f(x=1)\"]\n"),
-            vec![
-                "error: pyproject.toml:7:24: the `forbid-calls` entry `m.f(x=1)` of effect-boundaries `b` has an argument list: an entry names a callee, and heki matches no argument values",
-                "  = help: write the callee alone (`m.f`), and check the argument values in a test that reads the calls with `ast`",
-            ],
-            "coding-agents/#what-a-function-does-heki-inspect-experimental",
-        ),
-        (
             "[[tool.heki.write-owners]]\nname = \"s\"\ntargets = [\"fields\"]\n".to_owned(),
             vec![
                 "error: pyproject.toml:6:12: invalid write-owners target `fields` (expected `Class.attr`)",
@@ -467,14 +459,6 @@ fn contract_errors_point_at_the_value() {
                 "  = help: a read target is `Class.attr`: drop the `[\"key\"]`, or make the entry a `write-owners` target",
             ],
             "configuration/#read-owners",
-        ),
-        (
-            "[tool.heki.lint]\nselect = [\"MUT204\"]\n\n[[tool.heki.call-owners]]\nname = \"c\"\ntargets = [\"pkg.DataType(is_dict=)\"]\n".to_owned(),
-            vec![
-                "error: pyproject.toml:9:12: invalid argument list in call-owners.targets target `pkg.DataType(is_dict=)`: a value is no constant (expected `name(parameter=value, ...)` with `True`, `False`, `None`, an integer, or a quoted string)",
-                "  = help: write the arguments as `name(parameter=value)`: `\"DataType(is_dict=True)\"`",
-            ],
-            "configuration/#call-owners",
         ),
         (
             "[[tool.heki.ecosystem]]\nsymbol = \"m.f\"\neffects = [\"blocking_nett\"]\n".to_owned(),
@@ -1212,4 +1196,126 @@ fn version_prints_the_changelog_of_the_release() {
         p.heki(&["version", "--changelog", "--color", "never"]).1,
         out
     );
+}
+
+/// `heki rule --removed` lists every code heki no longer has, with its old name, what became of
+/// it and the rule that has its reports now, as a table and as JSON, and the JSON of the rule
+/// that has them lists them in `replaces`: a project maps old suppression comments and
+/// selections from it.
+#[test]
+fn the_removed_codes_are_listed_with_the_rule_that_has_their_reports() {
+    let p = project("removed_rules_listed", "");
+    let (code, text, _) = p.heki(&["rule", "--removed", "--color", "never"]);
+    assert_eq!(code, 0);
+    let lines: Vec<&str> = text.lines().map(str::trim_end).collect();
+    assert_eq!(lines.len(), 6, "{text}");
+    for (line, words) in lines.iter().zip([
+        &["Code", "Name", "Now", "What became of it"][..],
+        &["MUT109", "MUT208", "`MUT109` is now `MUT208`"],
+        &[
+            "EFF111",
+            "async-possibly-blocking-call",
+            "EFF101",
+            "heuristic tier of `EFF101`",
+        ],
+        &[
+            "EFF113",
+            "loop-possible-db-query",
+            "EFF103",
+            "heuristic tier of `EFF103`",
+        ],
+        &[
+            "IMP301",
+            "development-dependency-at-import-time",
+            "was removed: ty's",
+        ],
+        &[
+            "EFF202",
+            "path-boundary-violation",
+            "`EFF202` (path-boundary-violation) was removed: a project test or a fixture",
+        ],
+    ]) {
+        for word in words {
+            assert!(line.contains(word), "{word}: {line}");
+        }
+    }
+
+    let (code, out, _) = p.heki(&["rule", "--removed", "--output-format", "json"]);
+    assert_eq!(code, 0);
+    let removed: Value = serde_json::from_str(&out).unwrap();
+    let row = |r: &Value| {
+        let s = |k: &str| r[k].as_str().map(str::to_owned);
+        (s("code"), s("name"), s("how"), s("now"))
+    };
+    let some = |s: &str| Some(s.to_owned());
+    let rows: Vec<_> = removed.as_array().unwrap().iter().map(row).collect();
+    let mut109 = (some("MUT109"), None, some("renamed"), some("MUT208"));
+    let eff111 = (
+        some("EFF111"),
+        some("async-possibly-blocking-call"),
+        some("folded"),
+        some("EFF101"),
+    );
+    let eff113 = (
+        some("EFF113"),
+        some("loop-possible-db-query"),
+        some("folded"),
+        some("EFF103"),
+    );
+    let imp301 = (
+        some("IMP301"),
+        some("development-dependency-at-import-time"),
+        some("removed"),
+        None,
+    );
+    let eff202 = (
+        some("EFF202"),
+        some("path-boundary-violation"),
+        some("removed"),
+        None,
+    );
+    assert_eq!(
+        rows,
+        [
+            mut109.clone(),
+            eff111.clone(),
+            eff113.clone(),
+            imp301,
+            eff202
+        ]
+    );
+    let note = removed[0]["note"].as_str().unwrap();
+    assert_eq!(
+        note,
+        "`MUT109` is now `MUT208` (write-without-invalidation): write `MUT208`"
+    );
+
+    // The rule that has the reports of a removed code names it, and the others name none.
+    let (_, out, _) = p.heki(&["rule", "--all", "--output-format", "json"]);
+    let rules: Vec<Value> = serde_json::from_str(&out).unwrap();
+    let replaces = |code: &str| -> Vec<_> {
+        let rule = rules.iter().find(|r| r["code"] == code).unwrap();
+        rule["replaces"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(row)
+            .collect()
+    };
+    assert_eq!(replaces("MUT208"), [mut109]);
+    assert_eq!(replaces("EFF101"), [eff111]);
+    assert_eq!(replaces("EFF103"), [eff113]);
+    let others = (rules.iter())
+        .filter(|r| !["MUT208", "EFF101", "EFF103"].contains(&r["code"].as_str().unwrap()));
+    assert!(others.clone().count() > 50);
+    assert!(
+        others
+            .into_iter()
+            .all(|r| r["replaces"] == Value::Array(Vec::new()))
+    );
+
+    // `--removed` lists, it names no rule.
+    let (code, _, stderr) = p.heki(&["rule", "--removed", "--all"]);
+    assert_eq!(code, 2);
+    assert!(stderr.contains("cannot be used with"), "{stderr}");
 }

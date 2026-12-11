@@ -331,8 +331,8 @@ No automatic fix.
   - `allow-reads`: `Class.attr` reads, names of a project module, or attributes of modules
     outside the project, the boundary allows (needs `forbid-reads`).
   - `forbid-calls`: functions, methods, or classes, as for the `targets` of
-    `[[tool.heki.call-owners]]` without an argument list, or functions and classes outside the
-    project by their full name.
+    `[[tool.heki.call-owners]]`, or functions and classes outside the project by their full
+    name.
   - `fresh-objects`: `"allow"` (default) or `"report"`: whether writes that construct the object
     they write count, as for `[[tool.heki.write-owners]]`.
   - `unresolved`: `"ignore"` (default) or `"report"`: whether what the boundary cannot judge in

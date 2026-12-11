@@ -16,9 +16,21 @@
       "description": "A selector table of a list of attributes: the members named by `attributes` of the classes\n`classes` selects (their subclasses included, as a `Class.attr` target takes them), apart\nfrom those its `exclude` entries select.",
       "properties": {
         "attributes": {
-          "description": "A glob of the attribute names (`_cache`, `_[!_]*`): the members so named.",
-          "minLength": 1,
-          "type": "string"
+          "anyOf": [
+            {
+              "minLength": 1,
+              "type": "string"
+            },
+            {
+              "items": {
+                "minLength": 1,
+                "type": "string"
+              },
+              "minItems": 1,
+              "type": "array"
+            }
+          ],
+          "description": "A glob of the attribute names (`_cache`, `_[!_]*`): the members so named. Or a list of\nglobs: each names members as the same table naming it alone would, and is judged by\nitself."
         },
         "classes": {
           "anyOf": [
@@ -52,7 +64,7 @@
               "description": "A selector table of a list of classes: the project classes every key of it selects, apart\nfrom those its `exclude` entries select. In a key whose patterns take in subclasses, so do\nthe classes a table selects, before `exclude` applies.",
               "properties": {
                 "decorated-with": {
-                  "description": "Decorators by the object they are bound to (`pkg.store.register`), as\n`exempt-decorators` names them: the classes carrying one.",
+                  "description": "Decorators by the object they are bound to (`pkg.store.register`): the classes carrying\none.",
                   "items": {
                     "type": "string"
                   },
@@ -154,7 +166,7 @@
       "description": "A selector table of a list of classes: the project classes every key of it selects, apart\nfrom those its `exclude` entries select. In a key whose patterns take in subclasses, so do\nthe classes a table selects, before `exclude` applies.",
       "properties": {
         "decorated-with": {
-          "description": "Decorators by the object they are bound to (`pkg.store.register`), as\n`exempt-decorators` names them: the classes carrying one.",
+          "description": "Decorators by the object they are bound to (`pkg.store.register`): the classes carrying\none.",
           "items": {
             "type": "string"
           },
@@ -270,7 +282,7 @@
               "description": "A selector table of a list of classes: the project classes every key of it selects, apart\nfrom those its `exclude` entries select. In a key whose patterns take in subclasses, so do\nthe classes a table selects, before `exclude` applies.",
               "properties": {
                 "decorated-with": {
-                  "description": "Decorators by the object they are bound to (`pkg.store.register`), as\n`exempt-decorators` names them: the classes carrying one.",
+                  "description": "Decorators by the object they are bound to (`pkg.store.register`): the classes carrying\none.",
                   "items": {
                     "type": "string"
                   },
@@ -445,7 +457,7 @@
                           "description": "A selector table of a list of classes: the project classes every key of it selects, apart\nfrom those its `exclude` entries select. In a key whose patterns take in subclasses, so do\nthe classes a table selects, before `exclude` applies.",
                           "properties": {
                             "decorated-with": {
-                              "description": "Decorators by the object they are bound to (`pkg.store.register`), as\n`exempt-decorators` names them: the classes carrying one.",
+                              "description": "Decorators by the object they are bound to (`pkg.store.register`): the classes carrying\none.",
                               "items": {
                                 "type": "string"
                               },
@@ -570,7 +582,7 @@
                   "description": "A selector table of a list of classes: the project classes every key of it selects, apart\nfrom those its `exclude` entries select. In a key whose patterns take in subclasses, so do\nthe classes a table selects, before `exclude` applies.",
                   "properties": {
                     "decorated-with": {
-                      "description": "Decorators by the object they are bound to (`pkg.store.register`), as\n`exempt-decorators` names them: the classes carrying one.",
+                      "description": "Decorators by the object they are bound to (`pkg.store.register`): the classes carrying\none.",
                       "items": {
                         "type": "string"
                       },
@@ -641,167 +653,6 @@
                 "type": "string"
               }
             ]
-          },
-          "exempt-methods": {
-            "default": [],
-            "description": "Methods allowed to call the targets: a method name or a dotted pattern.",
-            "items": {
-              "anyOf": [
-                {
-                  "type": "string"
-                },
-                {
-                  "additionalProperties": false,
-                  "anyOf": [
-                    {
-                      "required": [
-                        "modules"
-                      ]
-                    },
-                    {
-                      "required": [
-                        "names"
-                      ]
-                    },
-                    {
-                      "required": [
-                        "subclasses-of"
-                      ]
-                    },
-                    {
-                      "required": [
-                        "classes"
-                      ]
-                    },
-                    {
-                      "required": [
-                        "methods"
-                      ]
-                    }
-                  ],
-                  "description": "A selector table of a list of functions: the project functions and methods every key of it\nselects, apart from those its `exclude` entries select.",
-                  "properties": {
-                    "classes": {
-                      "anyOf": [
-                        {
-                          "type": "string"
-                        },
-                        {
-                          "additionalProperties": false,
-                          "anyOf": [
-                            {
-                              "required": [
-                                "modules"
-                              ]
-                            },
-                            {
-                              "required": [
-                                "names"
-                              ]
-                            },
-                            {
-                              "required": [
-                                "subclasses-of"
-                              ]
-                            },
-                            {
-                              "required": [
-                                "decorated-with"
-                              ]
-                            }
-                          ],
-                          "description": "A selector table of a list of classes: the project classes every key of it selects, apart\nfrom those its `exclude` entries select. In a key whose patterns take in subclasses, so do\nthe classes a table selects, before `exclude` applies.",
-                          "properties": {
-                            "decorated-with": {
-                              "description": "Decorators by the object they are bound to (`pkg.store.register`), as\n`exempt-decorators` names them: the classes carrying one.",
-                              "items": {
-                                "type": "string"
-                              },
-                              "minItems": 1,
-                              "type": "array"
-                            },
-                            "exclude": {
-                              "description": "Entries of the list (patterns or tables) whose classes the table leaves out. An\n`@name` entry stands for the entries of a group.",
-                              "items": {
-                                "$ref": "#/$defs/ClassEntry"
-                              },
-                              "minItems": 1,
-                              "type": "array"
-                            },
-                            "modules": {
-                              "description": "Module globs (`*` spans dots): the classes defined in one of these modules. An `@name`\nentry stands for the entries of a group.",
-                              "items": {
-                                "type": "string"
-                              },
-                              "minItems": 1,
-                              "type": "array"
-                            },
-                            "names": {
-                              "description": "Qualname globs (`Outer.Inner`, `*Host`, `*.<locals>.*`): the classes whose qualname\ninside their module matches one.",
-                              "items": {
-                                "type": "string"
-                              },
-                              "minItems": 1,
-                              "type": "array"
-                            },
-                            "subclasses-of": {
-                              "description": "Classes by their full dotted name (`typing.Protocol`, `pkg.model.Base`): the project\nclasses with one of them in their MRO, directly or not, as `issubclass` tells.",
-                              "items": {
-                                "type": "string"
-                              },
-                              "minItems": 1,
-                              "type": "array"
-                            }
-                          },
-                          "type": "object"
-                        }
-                      ],
-                      "description": "An entry of a list of classes: a class pattern, as the list takes it, or a selector table."
-                    },
-                    "exclude": {
-                      "description": "Entries of the list (patterns or tables) whose functions the table leaves out. An\n`@name` entry stands for the entries of a group.",
-                      "items": {
-                        "$ref": "#/$defs/FunctionEntry"
-                      },
-                      "minItems": 1,
-                      "type": "array"
-                    },
-                    "methods": {
-                      "description": "A glob of the method names (`run`, `_[!_]*`): the methods so named.",
-                      "minLength": 1,
-                      "type": "string"
-                    },
-                    "modules": {
-                      "description": "Module globs (`*` spans dots): the functions defined in one of these modules. An `@name`\nentry stands for the entries of a group.",
-                      "items": {
-                        "type": "string"
-                      },
-                      "minItems": 1,
-                      "type": "array"
-                    },
-                    "names": {
-                      "description": "Qualname globs (`run_*`, `Store.*`, `*.<locals>.*`): the functions whose qualname inside\ntheir module matches one.",
-                      "items": {
-                        "type": "string"
-                      },
-                      "minItems": 1,
-                      "type": "array"
-                    },
-                    "subclasses-of": {
-                      "description": "Classes by their full dotted name (`pkg.model.Base`): the methods of the project classes\nwith one of them in their MRO, directly or not, as `issubclass` tells.",
-                      "items": {
-                        "type": "string"
-                      },
-                      "minItems": 1,
-                      "type": "array"
-                    }
-                  },
-                  "type": "object"
-                }
-              ],
-              "description": "An entry of a list of functions: a function pattern, as the list takes it, or a selector\ntable."
-            },
-            "type": "array"
           },
           "fail": {
             "default": true,
@@ -879,7 +730,7 @@
                           "description": "A selector table of a list of classes: the project classes every key of it selects, apart\nfrom those its `exclude` entries select. In a key whose patterns take in subclasses, so do\nthe classes a table selects, before `exclude` applies.",
                           "properties": {
                             "decorated-with": {
-                              "description": "Decorators by the object they are bound to (`pkg.store.register`), as\n`exempt-decorators` names them: the classes carrying one.",
+                              "description": "Decorators by the object they are bound to (`pkg.store.register`): the classes carrying\none.",
                               "items": {
                                 "type": "string"
                               },
@@ -986,11 +837,6 @@
             ],
             "type": "string"
           },
-          "protocol-subclasses": {
-            "default": true,
-            "description": "Whether `allowed-protocols` covers subprotocols, as for `WriteOwnerRule`.",
-            "type": "boolean"
-          },
           "references": {
             "default": "ignore",
             "description": "`\"calls\"`: a reference to a target that hands it on to be called later (`[decide]`,\n`return decide`, `partial(decide)`, `field(default_factory=Rule)`) counts as a call of\nit; `\"calls-and-bases\"` also a class statement naming a class target among its bases;\n`\"reads\"` also every other use of a target's value (`Keys.of(...)`, `isinstance(x,\nKeys)`); `\"ignore\"` (default) none of them.",
@@ -1009,7 +855,7 @@
           },
           "targets": {
             "default": [],
-            "description": "Project functions, methods (`Class.method`, overrides in subclasses included), or classes\n(constructing them), as dotted names or globs, each optionally with an argument list of\nvalues by parameter, by position, or bare (`DataType(is_dict=True)`,\n`builtins.str.split(\"#\")`, `*(0=\"#\")`, `*(stacklevel>2)`, `*(stacklevel!=1,2)`,\n`*(stacklevel=<dynamic>)`). A selector table, as `allowed-callers` takes it, makes each\nfunction it selects a target (a table reading a `source`: the methods its rows name).",
+            "description": "Project functions, methods (`Class.method`, overrides in subclasses included), or classes\n(constructing them), as dotted names or globs. A selector table, as `allowed-callers`\ntakes it, makes each function it selects a target (a table reading a `source`: the methods its rows name).",
             "items": {
               "anyOf": [
                 {
@@ -1078,7 +924,7 @@
                           "description": "A selector table of a list of classes: the project classes every key of it selects, apart\nfrom those its `exclude` entries select. In a key whose patterns take in subclasses, so do\nthe classes a table selects, before `exclude` applies.",
                           "properties": {
                             "decorated-with": {
-                              "description": "Decorators by the object they are bound to (`pkg.store.register`), as\n`exempt-decorators` names them: the classes carrying one.",
+                              "description": "Decorators by the object they are bound to (`pkg.store.register`): the classes carrying\none.",
                               "items": {
                                 "type": "string"
                               },
@@ -1287,7 +1133,7 @@
                         "description": "A selector table of a list of classes: the project classes every key of it selects, apart\nfrom those its `exclude` entries select. In a key whose patterns take in subclasses, so do\nthe classes a table selects, before `exclude` applies.",
                         "properties": {
                           "decorated-with": {
-                            "description": "Decorators by the object they are bound to (`pkg.store.register`), as\n`exempt-decorators` names them: the classes carrying one.",
+                            "description": "Decorators by the object they are bound to (`pkg.store.register`): the classes carrying\none.",
                             "items": {
                               "type": "string"
                             },
@@ -1412,7 +1258,7 @@
                 "description": "A selector table of a list of classes: the project classes every key of it selects, apart\nfrom those its `exclude` entries select. In a key whose patterns take in subclasses, so do\nthe classes a table selects, before `exclude` applies.",
                 "properties": {
                   "decorated-with": {
-                    "description": "Decorators by the object they are bound to (`pkg.store.register`), as\n`exempt-decorators` names them: the classes carrying one.",
+                    "description": "Decorators by the object they are bound to (`pkg.store.register`): the classes carrying\none.",
                     "items": {
                       "type": "string"
                     },
@@ -1483,167 +1329,6 @@
               "type": "string"
             }
           ]
-        },
-        "exempt-methods": {
-          "default": [],
-          "description": "Methods allowed to call the targets: a method name or a dotted pattern.",
-          "items": {
-            "anyOf": [
-              {
-                "type": "string"
-              },
-              {
-                "additionalProperties": false,
-                "anyOf": [
-                  {
-                    "required": [
-                      "modules"
-                    ]
-                  },
-                  {
-                    "required": [
-                      "names"
-                    ]
-                  },
-                  {
-                    "required": [
-                      "subclasses-of"
-                    ]
-                  },
-                  {
-                    "required": [
-                      "classes"
-                    ]
-                  },
-                  {
-                    "required": [
-                      "methods"
-                    ]
-                  }
-                ],
-                "description": "A selector table of a list of functions: the project functions and methods every key of it\nselects, apart from those its `exclude` entries select.",
-                "properties": {
-                  "classes": {
-                    "anyOf": [
-                      {
-                        "type": "string"
-                      },
-                      {
-                        "additionalProperties": false,
-                        "anyOf": [
-                          {
-                            "required": [
-                              "modules"
-                            ]
-                          },
-                          {
-                            "required": [
-                              "names"
-                            ]
-                          },
-                          {
-                            "required": [
-                              "subclasses-of"
-                            ]
-                          },
-                          {
-                            "required": [
-                              "decorated-with"
-                            ]
-                          }
-                        ],
-                        "description": "A selector table of a list of classes: the project classes every key of it selects, apart\nfrom those its `exclude` entries select. In a key whose patterns take in subclasses, so do\nthe classes a table selects, before `exclude` applies.",
-                        "properties": {
-                          "decorated-with": {
-                            "description": "Decorators by the object they are bound to (`pkg.store.register`), as\n`exempt-decorators` names them: the classes carrying one.",
-                            "items": {
-                              "type": "string"
-                            },
-                            "minItems": 1,
-                            "type": "array"
-                          },
-                          "exclude": {
-                            "description": "Entries of the list (patterns or tables) whose classes the table leaves out. An\n`@name` entry stands for the entries of a group.",
-                            "items": {
-                              "$ref": "#/$defs/ClassEntry"
-                            },
-                            "minItems": 1,
-                            "type": "array"
-                          },
-                          "modules": {
-                            "description": "Module globs (`*` spans dots): the classes defined in one of these modules. An `@name`\nentry stands for the entries of a group.",
-                            "items": {
-                              "type": "string"
-                            },
-                            "minItems": 1,
-                            "type": "array"
-                          },
-                          "names": {
-                            "description": "Qualname globs (`Outer.Inner`, `*Host`, `*.<locals>.*`): the classes whose qualname\ninside their module matches one.",
-                            "items": {
-                              "type": "string"
-                            },
-                            "minItems": 1,
-                            "type": "array"
-                          },
-                          "subclasses-of": {
-                            "description": "Classes by their full dotted name (`typing.Protocol`, `pkg.model.Base`): the project\nclasses with one of them in their MRO, directly or not, as `issubclass` tells.",
-                            "items": {
-                              "type": "string"
-                            },
-                            "minItems": 1,
-                            "type": "array"
-                          }
-                        },
-                        "type": "object"
-                      }
-                    ],
-                    "description": "An entry of a list of classes: a class pattern, as the list takes it, or a selector table."
-                  },
-                  "exclude": {
-                    "description": "Entries of the list (patterns or tables) whose functions the table leaves out. An\n`@name` entry stands for the entries of a group.",
-                    "items": {
-                      "$ref": "#/$defs/FunctionEntry"
-                    },
-                    "minItems": 1,
-                    "type": "array"
-                  },
-                  "methods": {
-                    "description": "A glob of the method names (`run`, `_[!_]*`): the methods so named.",
-                    "minLength": 1,
-                    "type": "string"
-                  },
-                  "modules": {
-                    "description": "Module globs (`*` spans dots): the functions defined in one of these modules. An `@name`\nentry stands for the entries of a group.",
-                    "items": {
-                      "type": "string"
-                    },
-                    "minItems": 1,
-                    "type": "array"
-                  },
-                  "names": {
-                    "description": "Qualname globs (`run_*`, `Store.*`, `*.<locals>.*`): the functions whose qualname inside\ntheir module matches one.",
-                    "items": {
-                      "type": "string"
-                    },
-                    "minItems": 1,
-                    "type": "array"
-                  },
-                  "subclasses-of": {
-                    "description": "Classes by their full dotted name (`pkg.model.Base`): the methods of the project classes\nwith one of them in their MRO, directly or not, as `issubclass` tells.",
-                    "items": {
-                      "type": "string"
-                    },
-                    "minItems": 1,
-                    "type": "array"
-                  }
-                },
-                "type": "object"
-              }
-            ],
-            "description": "An entry of a list of functions: a function pattern, as the list takes it, or a selector\ntable."
-          },
-          "type": "array"
         },
         "fail": {
           "default": true,
@@ -1721,7 +1406,7 @@
                         "description": "A selector table of a list of classes: the project classes every key of it selects, apart\nfrom those its `exclude` entries select. In a key whose patterns take in subclasses, so do\nthe classes a table selects, before `exclude` applies.",
                         "properties": {
                           "decorated-with": {
-                            "description": "Decorators by the object they are bound to (`pkg.store.register`), as\n`exempt-decorators` names them: the classes carrying one.",
+                            "description": "Decorators by the object they are bound to (`pkg.store.register`): the classes carrying\none.",
                             "items": {
                               "type": "string"
                             },
@@ -1823,11 +1508,6 @@
             "allow"
           ],
           "type": "string"
-        },
-        "protocol-subclasses": {
-          "default": true,
-          "description": "Whether `allowed-protocols` covers subprotocols, as for `WriteOwnerRule`.",
-          "type": "boolean"
         },
         "references": {
           "default": "ignore",
@@ -2135,7 +1815,7 @@
                           "description": "A selector table of a list of classes: the project classes every key of it selects, apart\nfrom those its `exclude` entries select. In a key whose patterns take in subclasses, so do\nthe classes a table selects, before `exclude` applies.",
                           "properties": {
                             "decorated-with": {
-                              "description": "Decorators by the object they are bound to (`pkg.store.register`), as\n`exempt-decorators` names them: the classes carrying one.",
+                              "description": "Decorators by the object they are bound to (`pkg.store.register`): the classes carrying\none.",
                               "items": {
                                 "type": "string"
                               },
@@ -2387,7 +2067,7 @@
                               "description": "A selector table of a list of classes: the project classes every key of it selects, apart\nfrom those its `exclude` entries select. In a key whose patterns take in subclasses, so do\nthe classes a table selects, before `exclude` applies.",
                               "properties": {
                                 "decorated-with": {
-                                  "description": "Decorators by the object they are bound to (`pkg.store.register`), as\n`exempt-decorators` names them: the classes carrying one.",
+                                  "description": "Decorators by the object they are bound to (`pkg.store.register`): the classes carrying\none.",
                                   "items": {
                                     "type": "string"
                                   },
@@ -2625,7 +2305,7 @@
                         "description": "A selector table of a list of classes: the project classes every key of it selects, apart\nfrom those its `exclude` entries select. In a key whose patterns take in subclasses, so do\nthe classes a table selects, before `exclude` applies.",
                         "properties": {
                           "decorated-with": {
-                            "description": "Decorators by the object they are bound to (`pkg.store.register`), as\n`exempt-decorators` names them: the classes carrying one.",
+                            "description": "Decorators by the object they are bound to (`pkg.store.register`): the classes carrying\none.",
                             "items": {
                               "type": "string"
                             },
@@ -2873,7 +2553,7 @@
                             "description": "A selector table of a list of classes: the project classes every key of it selects, apart\nfrom those its `exclude` entries select. In a key whose patterns take in subclasses, so do\nthe classes a table selects, before `exclude` applies.",
                             "properties": {
                               "decorated-with": {
-                                "description": "Decorators by the object they are bound to (`pkg.store.register`), as\n`exempt-decorators` names them: the classes carrying one.",
+                                "description": "Decorators by the object they are bound to (`pkg.store.register`): the classes carrying\none.",
                                 "items": {
                                   "type": "string"
                                 },
@@ -3067,7 +2747,7 @@
                   "description": "A selector table of a list of classes: the project classes every key of it selects, apart\nfrom those its `exclude` entries select. In a key whose patterns take in subclasses, so do\nthe classes a table selects, before `exclude` applies.",
                   "properties": {
                     "decorated-with": {
-                      "description": "Decorators by the object they are bound to (`pkg.store.register`), as\n`exempt-decorators` names them: the classes carrying one.",
+                      "description": "Decorators by the object they are bound to (`pkg.store.register`): the classes carrying\none.",
                       "items": {
                         "type": "string"
                       },
@@ -3180,7 +2860,7 @@
                           "description": "A selector table of a list of classes: the project classes every key of it selects, apart\nfrom those its `exclude` entries select. In a key whose patterns take in subclasses, so do\nthe classes a table selects, before `exclude` applies.",
                           "properties": {
                             "decorated-with": {
-                              "description": "Decorators by the object they are bound to (`pkg.store.register`), as\n`exempt-decorators` names them: the classes carrying one.",
+                              "description": "Decorators by the object they are bound to (`pkg.store.register`): the classes carrying\none.",
                               "items": {
                                 "type": "string"
                               },
@@ -3278,9 +2958,21 @@
                   "description": "A selector table of a list of attributes: the members named by `attributes` of the classes\n`classes` selects (their subclasses included, as a `Class.attr` target takes them), apart\nfrom those its `exclude` entries select.",
                   "properties": {
                     "attributes": {
-                      "description": "A glob of the attribute names (`_cache`, `_[!_]*`): the members so named.",
-                      "minLength": 1,
-                      "type": "string"
+                      "anyOf": [
+                        {
+                          "minLength": 1,
+                          "type": "string"
+                        },
+                        {
+                          "items": {
+                            "minLength": 1,
+                            "type": "string"
+                          },
+                          "minItems": 1,
+                          "type": "array"
+                        }
+                      ],
+                      "description": "A glob of the attribute names (`_cache`, `_[!_]*`): the members so named. Or a list of\nglobs: each names members as the same table naming it alone would, and is judged by\nitself."
                     },
                     "classes": {
                       "anyOf": [
@@ -3314,7 +3006,7 @@
                           "description": "A selector table of a list of classes: the project classes every key of it selects, apart\nfrom those its `exclude` entries select. In a key whose patterns take in subclasses, so do\nthe classes a table selects, before `exclude` applies.",
                           "properties": {
                             "decorated-with": {
-                              "description": "Decorators by the object they are bound to (`pkg.store.register`), as\n`exempt-decorators` names them: the classes carrying one.",
+                              "description": "Decorators by the object they are bound to (`pkg.store.register`): the classes carrying\none.",
                               "items": {
                                 "type": "string"
                               },
@@ -3448,7 +3140,7 @@
                       "description": "A selector table of a list of classes: the project classes every key of it selects, apart\nfrom those its `exclude` entries select. In a key whose patterns take in subclasses, so do\nthe classes a table selects, before `exclude` applies.",
                       "properties": {
                         "decorated-with": {
-                          "description": "Decorators by the object they are bound to (`pkg.store.register`), as\n`exempt-decorators` names them: the classes carrying one.",
+                          "description": "Decorators by the object they are bound to (`pkg.store.register`): the classes carrying\none.",
                           "items": {
                             "type": "string"
                           },
@@ -3561,7 +3253,7 @@
                               "description": "A selector table of a list of classes: the project classes every key of it selects, apart\nfrom those its `exclude` entries select. In a key whose patterns take in subclasses, so do\nthe classes a table selects, before `exclude` applies.",
                               "properties": {
                                 "decorated-with": {
-                                  "description": "Decorators by the object they are bound to (`pkg.store.register`), as\n`exempt-decorators` names them: the classes carrying one.",
+                                  "description": "Decorators by the object they are bound to (`pkg.store.register`): the classes carrying\none.",
                                   "items": {
                                     "type": "string"
                                   },
@@ -3659,9 +3351,21 @@
                       "description": "A selector table of a list of attributes: the members named by `attributes` of the classes\n`classes` selects (their subclasses included, as a `Class.attr` target takes them), apart\nfrom those its `exclude` entries select.",
                       "properties": {
                         "attributes": {
-                          "description": "A glob of the attribute names (`_cache`, `_[!_]*`): the members so named.",
-                          "minLength": 1,
-                          "type": "string"
+                          "anyOf": [
+                            {
+                              "minLength": 1,
+                              "type": "string"
+                            },
+                            {
+                              "items": {
+                                "minLength": 1,
+                                "type": "string"
+                              },
+                              "minItems": 1,
+                              "type": "array"
+                            }
+                          ],
+                          "description": "A glob of the attribute names (`_cache`, `_[!_]*`): the members so named. Or a list of\nglobs: each names members as the same table naming it alone would, and is judged by\nitself."
                         },
                         "classes": {
                           "anyOf": [
@@ -3695,7 +3399,7 @@
                               "description": "A selector table of a list of classes: the project classes every key of it selects, apart\nfrom those its `exclude` entries select. In a key whose patterns take in subclasses, so do\nthe classes a table selects, before `exclude` applies.",
                               "properties": {
                                 "decorated-with": {
-                                  "description": "Decorators by the object they are bound to (`pkg.store.register`), as\n`exempt-decorators` names them: the classes carrying one.",
+                                  "description": "Decorators by the object they are bound to (`pkg.store.register`): the classes carrying\none.",
                                   "items": {
                                     "type": "string"
                                   },
@@ -4286,7 +3990,7 @@
                           "description": "A selector table of a list of classes: the project classes every key of it selects, apart\nfrom those its `exclude` entries select. In a key whose patterns take in subclasses, so do\nthe classes a table selects, before `exclude` applies.",
                           "properties": {
                             "decorated-with": {
-                              "description": "Decorators by the object they are bound to (`pkg.store.register`), as\n`exempt-decorators` names them: the classes carrying one.",
+                              "description": "Decorators by the object they are bound to (`pkg.store.register`): the classes carrying\none.",
                               "items": {
                                 "type": "string"
                               },
@@ -4452,7 +4156,7 @@
                           "description": "A selector table of a list of classes: the project classes every key of it selects, apart\nfrom those its `exclude` entries select. In a key whose patterns take in subclasses, so do\nthe classes a table selects, before `exclude` applies.",
                           "properties": {
                             "decorated-with": {
-                              "description": "Decorators by the object they are bound to (`pkg.store.register`), as\n`exempt-decorators` names them: the classes carrying one.",
+                              "description": "Decorators by the object they are bound to (`pkg.store.register`): the classes carrying\none.",
                               "items": {
                                 "type": "string"
                               },
@@ -4675,7 +4379,7 @@
                         "description": "A selector table of a list of classes: the project classes every key of it selects, apart\nfrom those its `exclude` entries select. In a key whose patterns take in subclasses, so do\nthe classes a table selects, before `exclude` applies.",
                         "properties": {
                           "decorated-with": {
-                            "description": "Decorators by the object they are bound to (`pkg.store.register`), as\n`exempt-decorators` names them: the classes carrying one.",
+                            "description": "Decorators by the object they are bound to (`pkg.store.register`): the classes carrying\none.",
                             "items": {
                               "type": "string"
                             },
@@ -4841,7 +4545,7 @@
                         "description": "A selector table of a list of classes: the project classes every key of it selects, apart\nfrom those its `exclude` entries select. In a key whose patterns take in subclasses, so do\nthe classes a table selects, before `exclude` applies.",
                         "properties": {
                           "decorated-with": {
-                            "description": "Decorators by the object they are bound to (`pkg.store.register`), as\n`exempt-decorators` names them: the classes carrying one.",
+                            "description": "Decorators by the object they are bound to (`pkg.store.register`): the classes carrying\none.",
                             "items": {
                               "type": "string"
                             },
@@ -5266,176 +4970,6 @@
       },
       "type": "object"
     },
-    "path-boundaries": {
-      "default": [],
-      "items": {
-        "additionalProperties": false,
-        "description": "`[[tool.heki.path-boundaries]]` contract for `EFF202` (experimental): the functions of `scopes`\nmust not read, copy, or list (`forbid`) files whose path is built from a constant path below\none of `roots`.",
-        "properties": {
-          "baseline": {
-            "default": "allow",
-            "description": "Whether a Ratchet baseline may hold the findings of a contract (`baseline`).",
-            "oneOf": [
-              {
-                "const": "allow",
-                "description": "A baseline records the findings like any other report.",
-                "type": "string"
-              },
-              {
-                "const": "never",
-                "description": "The findings stay out of a baseline: the contract lists every allowed site itself.",
-                "type": "string"
-              }
-            ]
-          },
-          "exempt-scopes": {
-            "default": [],
-            "description": "The functions of `scopes` that are not checked.",
-            "items": {
-              "type": "string"
-            },
-            "type": "array"
-          },
-          "fail": {
-            "default": true,
-            "description": "`true` (default): the reports of this contract make `heki check` fail (exit code 1)\nwhatever their tier and severity, apart from the ones a baseline or a suppression hides;\n`false`: they fail the run only as `lint.fail-on` says.",
-            "type": "boolean"
-          },
-          "forbid": {
-            "default": [],
-            "description": "The forbidden operations: `read`, `copy`, `list`.",
-            "items": {
-              "type": "string"
-            },
-            "type": "array"
-          },
-          "message": {
-            "description": "The help of every `EFF202` report of this contract.",
-            "type": "string"
-          },
-          "name": {
-            "default": "",
-            "type": "string"
-          },
-          "roots": {
-            "default": [],
-            "description": "Directories relative to the project root (`tests/data/expected`), `/`-separated.",
-            "items": {
-              "type": "string"
-            },
-            "type": "array"
-          },
-          "sanitizers": {
-            "default": [],
-            "description": "Project functions (dotted patterns) whose result may be read or copied, though it names a\nfile below a root; listing it is still forbidden.",
-            "items": {
-              "type": "string"
-            },
-            "type": "array"
-          },
-          "scopes": {
-            "default": [],
-            "description": "Modules, classes, or functions (dotted patterns) whose functions are checked.",
-            "items": {
-              "type": "string"
-            },
-            "type": "array"
-          },
-          "unresolved": {
-            "default": "ignore",
-            "description": "`\"report\"`: also report the operations on a path heki cannot place (a parameter, a call\nresult, a path relative to the working directory); `\"ignore\"` (default) does not.",
-            "enum": [
-              "ignore",
-              "report"
-            ],
-            "type": "string"
-          }
-        },
-        "type": "object"
-      },
-      "type": "array"
-    },
-    "path-boundaries-defaults": {
-      "additionalProperties": false,
-      "description": "The value of a key that a table of `path-boundaries` leaves out. `name`, `targets` identify or locate one contract, so a defaults table does not take them.",
-      "properties": {
-        "baseline": {
-          "default": "allow",
-          "description": "Whether a Ratchet baseline may hold the findings of a contract (`baseline`).",
-          "oneOf": [
-            {
-              "const": "allow",
-              "description": "A baseline records the findings like any other report.",
-              "type": "string"
-            },
-            {
-              "const": "never",
-              "description": "The findings stay out of a baseline: the contract lists every allowed site itself.",
-              "type": "string"
-            }
-          ]
-        },
-        "exempt-scopes": {
-          "default": [],
-          "description": "The functions of `scopes` that are not checked.",
-          "items": {
-            "type": "string"
-          },
-          "type": "array"
-        },
-        "fail": {
-          "default": true,
-          "description": "`true` (default): the reports of this contract make `heki check` fail (exit code 1)\nwhatever their tier and severity, apart from the ones a baseline or a suppression hides;\n`false`: they fail the run only as `lint.fail-on` says.",
-          "type": "boolean"
-        },
-        "forbid": {
-          "default": [],
-          "description": "The forbidden operations: `read`, `copy`, `list`.",
-          "items": {
-            "type": "string"
-          },
-          "type": "array"
-        },
-        "message": {
-          "description": "The help of every `EFF202` report of this contract.",
-          "type": "string"
-        },
-        "roots": {
-          "default": [],
-          "description": "Directories relative to the project root (`tests/data/expected`), `/`-separated.",
-          "items": {
-            "type": "string"
-          },
-          "type": "array"
-        },
-        "sanitizers": {
-          "default": [],
-          "description": "Project functions (dotted patterns) whose result may be read or copied, though it names a\nfile below a root; listing it is still forbidden.",
-          "items": {
-            "type": "string"
-          },
-          "type": "array"
-        },
-        "scopes": {
-          "default": [],
-          "description": "Modules, classes, or functions (dotted patterns) whose functions are checked.",
-          "items": {
-            "type": "string"
-          },
-          "type": "array"
-        },
-        "unresolved": {
-          "default": "ignore",
-          "description": "`\"report\"`: also report the operations on a path heki cannot place (a parameter, a call\nresult, a path relative to the working directory); `\"ignore\"` (default) does not.",
-          "enum": [
-            "ignore",
-            "report"
-          ],
-          "type": "string"
-        }
-      },
-      "type": "object"
-    },
     "read-owners": {
       "default": [],
       "items": {
@@ -5477,7 +5011,7 @@
                   "description": "A selector table of a list of classes: the project classes every key of it selects, apart\nfrom those its `exclude` entries select. In a key whose patterns take in subclasses, so do\nthe classes a table selects, before `exclude` applies.",
                   "properties": {
                     "decorated-with": {
-                      "description": "Decorators by the object they are bound to (`pkg.store.register`), as\n`exempt-decorators` names them: the classes carrying one.",
+                      "description": "Decorators by the object they are bound to (`pkg.store.register`): the classes carrying\none.",
                       "items": {
                         "type": "string"
                       },
@@ -5594,7 +5128,7 @@
                           "description": "A selector table of a list of classes: the project classes every key of it selects, apart\nfrom those its `exclude` entries select. In a key whose patterns take in subclasses, so do\nthe classes a table selects, before `exclude` applies.",
                           "properties": {
                             "decorated-with": {
-                              "description": "Decorators by the object they are bound to (`pkg.store.register`), as\n`exempt-decorators` names them: the classes carrying one.",
+                              "description": "Decorators by the object they are bound to (`pkg.store.register`): the classes carrying\none.",
                               "items": {
                                 "type": "string"
                               },
@@ -5709,167 +5243,6 @@
               }
             ]
           },
-          "exempt-methods": {
-            "default": [],
-            "description": "Methods allowed to read the targets: a method name or a dotted pattern.",
-            "items": {
-              "anyOf": [
-                {
-                  "type": "string"
-                },
-                {
-                  "additionalProperties": false,
-                  "anyOf": [
-                    {
-                      "required": [
-                        "modules"
-                      ]
-                    },
-                    {
-                      "required": [
-                        "names"
-                      ]
-                    },
-                    {
-                      "required": [
-                        "subclasses-of"
-                      ]
-                    },
-                    {
-                      "required": [
-                        "classes"
-                      ]
-                    },
-                    {
-                      "required": [
-                        "methods"
-                      ]
-                    }
-                  ],
-                  "description": "A selector table of a list of functions: the project functions and methods every key of it\nselects, apart from those its `exclude` entries select.",
-                  "properties": {
-                    "classes": {
-                      "anyOf": [
-                        {
-                          "type": "string"
-                        },
-                        {
-                          "additionalProperties": false,
-                          "anyOf": [
-                            {
-                              "required": [
-                                "modules"
-                              ]
-                            },
-                            {
-                              "required": [
-                                "names"
-                              ]
-                            },
-                            {
-                              "required": [
-                                "subclasses-of"
-                              ]
-                            },
-                            {
-                              "required": [
-                                "decorated-with"
-                              ]
-                            }
-                          ],
-                          "description": "A selector table of a list of classes: the project classes every key of it selects, apart\nfrom those its `exclude` entries select. In a key whose patterns take in subclasses, so do\nthe classes a table selects, before `exclude` applies.",
-                          "properties": {
-                            "decorated-with": {
-                              "description": "Decorators by the object they are bound to (`pkg.store.register`), as\n`exempt-decorators` names them: the classes carrying one.",
-                              "items": {
-                                "type": "string"
-                              },
-                              "minItems": 1,
-                              "type": "array"
-                            },
-                            "exclude": {
-                              "description": "Entries of the list (patterns or tables) whose classes the table leaves out. An\n`@name` entry stands for the entries of a group.",
-                              "items": {
-                                "$ref": "#/$defs/ClassEntry"
-                              },
-                              "minItems": 1,
-                              "type": "array"
-                            },
-                            "modules": {
-                              "description": "Module globs (`*` spans dots): the classes defined in one of these modules. An `@name`\nentry stands for the entries of a group.",
-                              "items": {
-                                "type": "string"
-                              },
-                              "minItems": 1,
-                              "type": "array"
-                            },
-                            "names": {
-                              "description": "Qualname globs (`Outer.Inner`, `*Host`, `*.<locals>.*`): the classes whose qualname\ninside their module matches one.",
-                              "items": {
-                                "type": "string"
-                              },
-                              "minItems": 1,
-                              "type": "array"
-                            },
-                            "subclasses-of": {
-                              "description": "Classes by their full dotted name (`typing.Protocol`, `pkg.model.Base`): the project\nclasses with one of them in their MRO, directly or not, as `issubclass` tells.",
-                              "items": {
-                                "type": "string"
-                              },
-                              "minItems": 1,
-                              "type": "array"
-                            }
-                          },
-                          "type": "object"
-                        }
-                      ],
-                      "description": "An entry of a list of classes: a class pattern, as the list takes it, or a selector table."
-                    },
-                    "exclude": {
-                      "description": "Entries of the list (patterns or tables) whose functions the table leaves out. An\n`@name` entry stands for the entries of a group.",
-                      "items": {
-                        "$ref": "#/$defs/FunctionEntry"
-                      },
-                      "minItems": 1,
-                      "type": "array"
-                    },
-                    "methods": {
-                      "description": "A glob of the method names (`run`, `_[!_]*`): the methods so named.",
-                      "minLength": 1,
-                      "type": "string"
-                    },
-                    "modules": {
-                      "description": "Module globs (`*` spans dots): the functions defined in one of these modules. An `@name`\nentry stands for the entries of a group.",
-                      "items": {
-                        "type": "string"
-                      },
-                      "minItems": 1,
-                      "type": "array"
-                    },
-                    "names": {
-                      "description": "Qualname globs (`run_*`, `Store.*`, `*.<locals>.*`): the functions whose qualname inside\ntheir module matches one.",
-                      "items": {
-                        "type": "string"
-                      },
-                      "minItems": 1,
-                      "type": "array"
-                    },
-                    "subclasses-of": {
-                      "description": "Classes by their full dotted name (`pkg.model.Base`): the methods of the project classes\nwith one of them in their MRO, directly or not, as `issubclass` tells.",
-                      "items": {
-                        "type": "string"
-                      },
-                      "minItems": 1,
-                      "type": "array"
-                    }
-                  },
-                  "type": "object"
-                }
-              ],
-              "description": "An entry of a list of functions: a function pattern, as the list takes it, or a selector\ntable."
-            },
-            "type": "array"
-          },
           "fail": {
             "default": true,
             "description": "`true` (default): the reports of this contract make `heki check` fail (exit code 1)\nwhatever their tier and severity, apart from the ones a baseline or a suppression hides;\n`false`: they fail the run only as `lint.fail-on` says.",
@@ -5946,7 +5319,7 @@
                           "description": "A selector table of a list of classes: the project classes every key of it selects, apart\nfrom those its `exclude` entries select. In a key whose patterns take in subclasses, so do\nthe classes a table selects, before `exclude` applies.",
                           "properties": {
                             "decorated-with": {
-                              "description": "Decorators by the object they are bound to (`pkg.store.register`), as\n`exempt-decorators` names them: the classes carrying one.",
+                              "description": "Decorators by the object they are bound to (`pkg.store.register`): the classes carrying\none.",
                               "items": {
                                 "type": "string"
                               },
@@ -6057,11 +5430,6 @@
             ],
             "type": "string"
           },
-          "protocol-subclasses": {
-            "default": true,
-            "description": "Whether `allowed-protocols` covers subprotocols, as for `WriteOwnerRule`.",
-            "type": "boolean"
-          },
           "targets": {
             "default": [],
             "description": "`Class.attr` targets (subclasses included), or selector tables naming members of\nclasses, as for `WriteOwnerRule`.",
@@ -6075,9 +5443,21 @@
                   "description": "A selector table of a list of attributes: the members named by `attributes` of the classes\n`classes` selects (their subclasses included, as a `Class.attr` target takes them), apart\nfrom those its `exclude` entries select.",
                   "properties": {
                     "attributes": {
-                      "description": "A glob of the attribute names (`_cache`, `_[!_]*`): the members so named.",
-                      "minLength": 1,
-                      "type": "string"
+                      "anyOf": [
+                        {
+                          "minLength": 1,
+                          "type": "string"
+                        },
+                        {
+                          "items": {
+                            "minLength": 1,
+                            "type": "string"
+                          },
+                          "minItems": 1,
+                          "type": "array"
+                        }
+                      ],
+                      "description": "A glob of the attribute names (`_cache`, `_[!_]*`): the members so named. Or a list of\nglobs: each names members as the same table naming it alone would, and is judged by\nitself."
                     },
                     "classes": {
                       "anyOf": [
@@ -6111,7 +5491,7 @@
                           "description": "A selector table of a list of classes: the project classes every key of it selects, apart\nfrom those its `exclude` entries select. In a key whose patterns take in subclasses, so do\nthe classes a table selects, before `exclude` applies.",
                           "properties": {
                             "decorated-with": {
-                              "description": "Decorators by the object they are bound to (`pkg.store.register`), as\n`exempt-decorators` names them: the classes carrying one.",
+                              "description": "Decorators by the object they are bound to (`pkg.store.register`): the classes carrying\none.",
                               "items": {
                                 "type": "string"
                               },
@@ -6255,7 +5635,7 @@
                 "description": "A selector table of a list of classes: the project classes every key of it selects, apart\nfrom those its `exclude` entries select. In a key whose patterns take in subclasses, so do\nthe classes a table selects, before `exclude` applies.",
                 "properties": {
                   "decorated-with": {
-                    "description": "Decorators by the object they are bound to (`pkg.store.register`), as\n`exempt-decorators` names them: the classes carrying one.",
+                    "description": "Decorators by the object they are bound to (`pkg.store.register`): the classes carrying\none.",
                     "items": {
                       "type": "string"
                     },
@@ -6372,7 +5752,7 @@
                         "description": "A selector table of a list of classes: the project classes every key of it selects, apart\nfrom those its `exclude` entries select. In a key whose patterns take in subclasses, so do\nthe classes a table selects, before `exclude` applies.",
                         "properties": {
                           "decorated-with": {
-                            "description": "Decorators by the object they are bound to (`pkg.store.register`), as\n`exempt-decorators` names them: the classes carrying one.",
+                            "description": "Decorators by the object they are bound to (`pkg.store.register`): the classes carrying\none.",
                             "items": {
                               "type": "string"
                             },
@@ -6487,167 +5867,6 @@
             }
           ]
         },
-        "exempt-methods": {
-          "default": [],
-          "description": "Methods allowed to read the targets: a method name or a dotted pattern.",
-          "items": {
-            "anyOf": [
-              {
-                "type": "string"
-              },
-              {
-                "additionalProperties": false,
-                "anyOf": [
-                  {
-                    "required": [
-                      "modules"
-                    ]
-                  },
-                  {
-                    "required": [
-                      "names"
-                    ]
-                  },
-                  {
-                    "required": [
-                      "subclasses-of"
-                    ]
-                  },
-                  {
-                    "required": [
-                      "classes"
-                    ]
-                  },
-                  {
-                    "required": [
-                      "methods"
-                    ]
-                  }
-                ],
-                "description": "A selector table of a list of functions: the project functions and methods every key of it\nselects, apart from those its `exclude` entries select.",
-                "properties": {
-                  "classes": {
-                    "anyOf": [
-                      {
-                        "type": "string"
-                      },
-                      {
-                        "additionalProperties": false,
-                        "anyOf": [
-                          {
-                            "required": [
-                              "modules"
-                            ]
-                          },
-                          {
-                            "required": [
-                              "names"
-                            ]
-                          },
-                          {
-                            "required": [
-                              "subclasses-of"
-                            ]
-                          },
-                          {
-                            "required": [
-                              "decorated-with"
-                            ]
-                          }
-                        ],
-                        "description": "A selector table of a list of classes: the project classes every key of it selects, apart\nfrom those its `exclude` entries select. In a key whose patterns take in subclasses, so do\nthe classes a table selects, before `exclude` applies.",
-                        "properties": {
-                          "decorated-with": {
-                            "description": "Decorators by the object they are bound to (`pkg.store.register`), as\n`exempt-decorators` names them: the classes carrying one.",
-                            "items": {
-                              "type": "string"
-                            },
-                            "minItems": 1,
-                            "type": "array"
-                          },
-                          "exclude": {
-                            "description": "Entries of the list (patterns or tables) whose classes the table leaves out. An\n`@name` entry stands for the entries of a group.",
-                            "items": {
-                              "$ref": "#/$defs/ClassEntry"
-                            },
-                            "minItems": 1,
-                            "type": "array"
-                          },
-                          "modules": {
-                            "description": "Module globs (`*` spans dots): the classes defined in one of these modules. An `@name`\nentry stands for the entries of a group.",
-                            "items": {
-                              "type": "string"
-                            },
-                            "minItems": 1,
-                            "type": "array"
-                          },
-                          "names": {
-                            "description": "Qualname globs (`Outer.Inner`, `*Host`, `*.<locals>.*`): the classes whose qualname\ninside their module matches one.",
-                            "items": {
-                              "type": "string"
-                            },
-                            "minItems": 1,
-                            "type": "array"
-                          },
-                          "subclasses-of": {
-                            "description": "Classes by their full dotted name (`typing.Protocol`, `pkg.model.Base`): the project\nclasses with one of them in their MRO, directly or not, as `issubclass` tells.",
-                            "items": {
-                              "type": "string"
-                            },
-                            "minItems": 1,
-                            "type": "array"
-                          }
-                        },
-                        "type": "object"
-                      }
-                    ],
-                    "description": "An entry of a list of classes: a class pattern, as the list takes it, or a selector table."
-                  },
-                  "exclude": {
-                    "description": "Entries of the list (patterns or tables) whose functions the table leaves out. An\n`@name` entry stands for the entries of a group.",
-                    "items": {
-                      "$ref": "#/$defs/FunctionEntry"
-                    },
-                    "minItems": 1,
-                    "type": "array"
-                  },
-                  "methods": {
-                    "description": "A glob of the method names (`run`, `_[!_]*`): the methods so named.",
-                    "minLength": 1,
-                    "type": "string"
-                  },
-                  "modules": {
-                    "description": "Module globs (`*` spans dots): the functions defined in one of these modules. An `@name`\nentry stands for the entries of a group.",
-                    "items": {
-                      "type": "string"
-                    },
-                    "minItems": 1,
-                    "type": "array"
-                  },
-                  "names": {
-                    "description": "Qualname globs (`run_*`, `Store.*`, `*.<locals>.*`): the functions whose qualname inside\ntheir module matches one.",
-                    "items": {
-                      "type": "string"
-                    },
-                    "minItems": 1,
-                    "type": "array"
-                  },
-                  "subclasses-of": {
-                    "description": "Classes by their full dotted name (`pkg.model.Base`): the methods of the project classes\nwith one of them in their MRO, directly or not, as `issubclass` tells.",
-                    "items": {
-                      "type": "string"
-                    },
-                    "minItems": 1,
-                    "type": "array"
-                  }
-                },
-                "type": "object"
-              }
-            ],
-            "description": "An entry of a list of functions: a function pattern, as the list takes it, or a selector\ntable."
-          },
-          "type": "array"
-        },
         "fail": {
           "default": true,
           "description": "`true` (default): the reports of this contract make `heki check` fail (exit code 1)\nwhatever their tier and severity, apart from the ones a baseline or a suppression hides;\n`false`: they fail the run only as `lint.fail-on` says.",
@@ -6724,7 +5943,7 @@
                         "description": "A selector table of a list of classes: the project classes every key of it selects, apart\nfrom those its `exclude` entries select. In a key whose patterns take in subclasses, so do\nthe classes a table selects, before `exclude` applies.",
                         "properties": {
                           "decorated-with": {
-                            "description": "Decorators by the object they are bound to (`pkg.store.register`), as\n`exempt-decorators` names them: the classes carrying one.",
+                            "description": "Decorators by the object they are bound to (`pkg.store.register`): the classes carrying\none.",
                             "items": {
                               "type": "string"
                             },
@@ -6830,11 +6049,6 @@
             "allow"
           ],
           "type": "string"
-        },
-        "protocol-subclasses": {
-          "default": true,
-          "description": "Whether `allowed-protocols` covers subprotocols, as for `WriteOwnerRule`.",
-          "type": "boolean"
         },
         "unresolved": {
           "default": "ignore",
@@ -7013,7 +6227,7 @@
                   "description": "A selector table of a list of classes: the project classes every key of it selects, apart\nfrom those its `exclude` entries select. In a key whose patterns take in subclasses, so do\nthe classes a table selects, before `exclude` applies.",
                   "properties": {
                     "decorated-with": {
-                      "description": "Decorators by the object they are bound to (`pkg.store.register`), as\n`exempt-decorators` names them: the classes carrying one.",
+                      "description": "Decorators by the object they are bound to (`pkg.store.register`): the classes carrying\none.",
                       "items": {
                         "type": "string"
                       },
@@ -7130,176 +6344,7 @@
                           "description": "A selector table of a list of classes: the project classes every key of it selects, apart\nfrom those its `exclude` entries select. In a key whose patterns take in subclasses, so do\nthe classes a table selects, before `exclude` applies.",
                           "properties": {
                             "decorated-with": {
-                              "description": "Decorators by the object they are bound to (`pkg.store.register`), as\n`exempt-decorators` names them: the classes carrying one.",
-                              "items": {
-                                "type": "string"
-                              },
-                              "minItems": 1,
-                              "type": "array"
-                            },
-                            "exclude": {
-                              "description": "Entries of the list (patterns or tables) whose classes the table leaves out. An\n`@name` entry stands for the entries of a group.",
-                              "items": {
-                                "$ref": "#/$defs/ClassEntry"
-                              },
-                              "minItems": 1,
-                              "type": "array"
-                            },
-                            "modules": {
-                              "description": "Module globs (`*` spans dots): the classes defined in one of these modules. An `@name`\nentry stands for the entries of a group.",
-                              "items": {
-                                "type": "string"
-                              },
-                              "minItems": 1,
-                              "type": "array"
-                            },
-                            "names": {
-                              "description": "Qualname globs (`Outer.Inner`, `*Host`, `*.<locals>.*`): the classes whose qualname\ninside their module matches one.",
-                              "items": {
-                                "type": "string"
-                              },
-                              "minItems": 1,
-                              "type": "array"
-                            },
-                            "subclasses-of": {
-                              "description": "Classes by their full dotted name (`typing.Protocol`, `pkg.model.Base`): the project\nclasses with one of them in their MRO, directly or not, as `issubclass` tells.",
-                              "items": {
-                                "type": "string"
-                              },
-                              "minItems": 1,
-                              "type": "array"
-                            }
-                          },
-                          "type": "object"
-                        }
-                      ],
-                      "description": "An entry of a list of classes: a class pattern, as the list takes it, or a selector table."
-                    },
-                    "exclude": {
-                      "description": "Entries of the list (patterns or tables) whose functions the table leaves out. An\n`@name` entry stands for the entries of a group.",
-                      "items": {
-                        "$ref": "#/$defs/FunctionEntry"
-                      },
-                      "minItems": 1,
-                      "type": "array"
-                    },
-                    "methods": {
-                      "description": "A glob of the method names (`run`, `_[!_]*`): the methods so named.",
-                      "minLength": 1,
-                      "type": "string"
-                    },
-                    "modules": {
-                      "description": "Module globs (`*` spans dots): the functions defined in one of these modules. An `@name`\nentry stands for the entries of a group.",
-                      "items": {
-                        "type": "string"
-                      },
-                      "minItems": 1,
-                      "type": "array"
-                    },
-                    "names": {
-                      "description": "Qualname globs (`run_*`, `Store.*`, `*.<locals>.*`): the functions whose qualname inside\ntheir module matches one.",
-                      "items": {
-                        "type": "string"
-                      },
-                      "minItems": 1,
-                      "type": "array"
-                    },
-                    "subclasses-of": {
-                      "description": "Classes by their full dotted name (`pkg.model.Base`): the methods of the project classes\nwith one of them in their MRO, directly or not, as `issubclass` tells.",
-                      "items": {
-                        "type": "string"
-                      },
-                      "minItems": 1,
-                      "type": "array"
-                    }
-                  },
-                  "type": "object"
-                }
-              ],
-              "description": "An entry of a list of functions: a function pattern, as the list takes it, or a selector\ntable."
-            },
-            "type": "array"
-          },
-          "allowed-writers-decorated-by": {
-            "default": [],
-            "description": "Decorators that mark the functions `allowed-writers` may name, written as\n`exempt-decorators` entries are: the object the decorator is bound to\n(`pkg.store.store_operation`); see `allowed-writers-marked-by`.",
-            "items": {
-              "type": "string"
-            },
-            "type": "array"
-          },
-          "allowed-writers-marked-by": {
-            "default": [],
-            "description": "With this or `allowed-writers-decorated-by`: every function an `allowed-writers` entry\nnames must be one of these (function patterns, as `allowed-writers` takes them) or carry\none of those decorators; `heki check` over the whole project reports an entry that names\nanother function with the entries that match nothing.",
-            "items": {
-              "anyOf": [
-                {
-                  "type": "string"
-                },
-                {
-                  "additionalProperties": false,
-                  "anyOf": [
-                    {
-                      "required": [
-                        "modules"
-                      ]
-                    },
-                    {
-                      "required": [
-                        "names"
-                      ]
-                    },
-                    {
-                      "required": [
-                        "subclasses-of"
-                      ]
-                    },
-                    {
-                      "required": [
-                        "classes"
-                      ]
-                    },
-                    {
-                      "required": [
-                        "methods"
-                      ]
-                    }
-                  ],
-                  "description": "A selector table of a list of functions: the project functions and methods every key of it\nselects, apart from those its `exclude` entries select.",
-                  "properties": {
-                    "classes": {
-                      "anyOf": [
-                        {
-                          "type": "string"
-                        },
-                        {
-                          "additionalProperties": false,
-                          "anyOf": [
-                            {
-                              "required": [
-                                "modules"
-                              ]
-                            },
-                            {
-                              "required": [
-                                "names"
-                              ]
-                            },
-                            {
-                              "required": [
-                                "subclasses-of"
-                              ]
-                            },
-                            {
-                              "required": [
-                                "decorated-with"
-                              ]
-                            }
-                          ],
-                          "description": "A selector table of a list of classes: the project classes every key of it selects, apart\nfrom those its `exclude` entries select. In a key whose patterns take in subclasses, so do\nthe classes a table selects, before `exclude` applies.",
-                          "properties": {
-                            "decorated-with": {
-                              "description": "Decorators by the object they are bound to (`pkg.store.register`), as\n`exempt-decorators` names them: the classes carrying one.",
+                              "description": "Decorators by the object they are bound to (`pkg.store.register`): the classes carrying\none.",
                               "items": {
                                 "type": "string"
                               },
@@ -7414,257 +6459,14 @@
               }
             ]
           },
-          "exempt-methods": {
-            "default": [],
-            "description": "Construction / copy methods allowed to write the targets (`__deepcopy__`,\n`Model.copy_deep`): a method name or a dotted pattern.",
-            "items": {
-              "anyOf": [
-                {
-                  "type": "string"
-                },
-                {
-                  "additionalProperties": false,
-                  "anyOf": [
-                    {
-                      "required": [
-                        "modules"
-                      ]
-                    },
-                    {
-                      "required": [
-                        "names"
-                      ]
-                    },
-                    {
-                      "required": [
-                        "subclasses-of"
-                      ]
-                    },
-                    {
-                      "required": [
-                        "classes"
-                      ]
-                    },
-                    {
-                      "required": [
-                        "methods"
-                      ]
-                    }
-                  ],
-                  "description": "A selector table of a list of functions: the project functions and methods every key of it\nselects, apart from those its `exclude` entries select.",
-                  "properties": {
-                    "classes": {
-                      "anyOf": [
-                        {
-                          "type": "string"
-                        },
-                        {
-                          "additionalProperties": false,
-                          "anyOf": [
-                            {
-                              "required": [
-                                "modules"
-                              ]
-                            },
-                            {
-                              "required": [
-                                "names"
-                              ]
-                            },
-                            {
-                              "required": [
-                                "subclasses-of"
-                              ]
-                            },
-                            {
-                              "required": [
-                                "decorated-with"
-                              ]
-                            }
-                          ],
-                          "description": "A selector table of a list of classes: the project classes every key of it selects, apart\nfrom those its `exclude` entries select. In a key whose patterns take in subclasses, so do\nthe classes a table selects, before `exclude` applies.",
-                          "properties": {
-                            "decorated-with": {
-                              "description": "Decorators by the object they are bound to (`pkg.store.register`), as\n`exempt-decorators` names them: the classes carrying one.",
-                              "items": {
-                                "type": "string"
-                              },
-                              "minItems": 1,
-                              "type": "array"
-                            },
-                            "exclude": {
-                              "description": "Entries of the list (patterns or tables) whose classes the table leaves out. An\n`@name` entry stands for the entries of a group.",
-                              "items": {
-                                "$ref": "#/$defs/ClassEntry"
-                              },
-                              "minItems": 1,
-                              "type": "array"
-                            },
-                            "modules": {
-                              "description": "Module globs (`*` spans dots): the classes defined in one of these modules. An `@name`\nentry stands for the entries of a group.",
-                              "items": {
-                                "type": "string"
-                              },
-                              "minItems": 1,
-                              "type": "array"
-                            },
-                            "names": {
-                              "description": "Qualname globs (`Outer.Inner`, `*Host`, `*.<locals>.*`): the classes whose qualname\ninside their module matches one.",
-                              "items": {
-                                "type": "string"
-                              },
-                              "minItems": 1,
-                              "type": "array"
-                            },
-                            "subclasses-of": {
-                              "description": "Classes by their full dotted name (`typing.Protocol`, `pkg.model.Base`): the project\nclasses with one of them in their MRO, directly or not, as `issubclass` tells.",
-                              "items": {
-                                "type": "string"
-                              },
-                              "minItems": 1,
-                              "type": "array"
-                            }
-                          },
-                          "type": "object"
-                        }
-                      ],
-                      "description": "An entry of a list of classes: a class pattern, as the list takes it, or a selector table."
-                    },
-                    "exclude": {
-                      "description": "Entries of the list (patterns or tables) whose functions the table leaves out. An\n`@name` entry stands for the entries of a group.",
-                      "items": {
-                        "$ref": "#/$defs/FunctionEntry"
-                      },
-                      "minItems": 1,
-                      "type": "array"
-                    },
-                    "methods": {
-                      "description": "A glob of the method names (`run`, `_[!_]*`): the methods so named.",
-                      "minLength": 1,
-                      "type": "string"
-                    },
-                    "modules": {
-                      "description": "Module globs (`*` spans dots): the functions defined in one of these modules. An `@name`\nentry stands for the entries of a group.",
-                      "items": {
-                        "type": "string"
-                      },
-                      "minItems": 1,
-                      "type": "array"
-                    },
-                    "names": {
-                      "description": "Qualname globs (`run_*`, `Store.*`, `*.<locals>.*`): the functions whose qualname inside\ntheir module matches one.",
-                      "items": {
-                        "type": "string"
-                      },
-                      "minItems": 1,
-                      "type": "array"
-                    },
-                    "subclasses-of": {
-                      "description": "Classes by their full dotted name (`pkg.model.Base`): the methods of the project classes\nwith one of them in their MRO, directly or not, as `issubclass` tells.",
-                      "items": {
-                        "type": "string"
-                      },
-                      "minItems": 1,
-                      "type": "array"
-                    }
-                  },
-                  "type": "object"
-                }
-              ],
-              "description": "An entry of a list of functions: a function pattern, as the list takes it, or a selector\ntable."
-            },
-            "type": "array"
-          },
           "fail": {
             "default": true,
             "description": "`true` (default): the reports of this contract make `heki check` fail (exit code 1)\nwhatever their tier and severity, apart from the ones a baseline or a suppression hides;\n`false`: they fail the run only as `lint.fail-on` says.",
             "type": "boolean"
           },
-          "forbid-cached-property-on": {
-            "default": [],
-            "description": "Selector tables or class patterns (subclasses included): the classes on which defining a\n`@cached_property` is itself reported.",
-            "items": {
-              "anyOf": [
-                {
-                  "type": "string"
-                },
-                {
-                  "additionalProperties": false,
-                  "anyOf": [
-                    {
-                      "required": [
-                        "modules"
-                      ]
-                    },
-                    {
-                      "required": [
-                        "names"
-                      ]
-                    },
-                    {
-                      "required": [
-                        "subclasses-of"
-                      ]
-                    },
-                    {
-                      "required": [
-                        "decorated-with"
-                      ]
-                    }
-                  ],
-                  "description": "A selector table of a list of classes: the project classes every key of it selects, apart\nfrom those its `exclude` entries select. In a key whose patterns take in subclasses, so do\nthe classes a table selects, before `exclude` applies.",
-                  "properties": {
-                    "decorated-with": {
-                      "description": "Decorators by the object they are bound to (`pkg.store.register`), as\n`exempt-decorators` names them: the classes carrying one.",
-                      "items": {
-                        "type": "string"
-                      },
-                      "minItems": 1,
-                      "type": "array"
-                    },
-                    "exclude": {
-                      "description": "Entries of the list (patterns or tables) whose classes the table leaves out. An\n`@name` entry stands for the entries of a group.",
-                      "items": {
-                        "$ref": "#/$defs/ClassEntry"
-                      },
-                      "minItems": 1,
-                      "type": "array"
-                    },
-                    "modules": {
-                      "description": "Module globs (`*` spans dots): the classes defined in one of these modules. An `@name`\nentry stands for the entries of a group.",
-                      "items": {
-                        "type": "string"
-                      },
-                      "minItems": 1,
-                      "type": "array"
-                    },
-                    "names": {
-                      "description": "Qualname globs (`Outer.Inner`, `*Host`, `*.<locals>.*`): the classes whose qualname\ninside their module matches one.",
-                      "items": {
-                        "type": "string"
-                      },
-                      "minItems": 1,
-                      "type": "array"
-                    },
-                    "subclasses-of": {
-                      "description": "Classes by their full dotted name (`typing.Protocol`, `pkg.model.Base`): the project\nclasses with one of them in their MRO, directly or not, as `issubclass` tells.",
-                      "items": {
-                        "type": "string"
-                      },
-                      "minItems": 1,
-                      "type": "array"
-                    }
-                  },
-                  "type": "object"
-                }
-              ],
-              "description": "An entry of a list of classes: a class pattern, as the list takes it, or a selector table."
-            },
-            "type": "array"
-          },
           "forbidden-writers": {
             "default": [],
-            "description": "When set, only writes by these functions (dotted patterns) are reported; `allowed-writers`\nand `exempt-methods` stay exceptions inside them.",
+            "description": "When set, only writes by these functions (dotted patterns) are reported; `allowed-writers`\nstays an exception inside them.",
             "items": {
               "anyOf": [
                 {
@@ -7733,7 +6535,7 @@
                           "description": "A selector table of a list of classes: the project classes every key of it selects, apart\nfrom those its `exclude` entries select. In a key whose patterns take in subclasses, so do\nthe classes a table selects, before `exclude` applies.",
                           "properties": {
                             "decorated-with": {
-                              "description": "Decorators by the object they are bound to (`pkg.store.register`), as\n`exempt-decorators` names them: the classes carrying one.",
+                              "description": "Decorators by the object they are bound to (`pkg.store.register`): the classes carrying\none.",
                               "items": {
                                 "type": "string"
                               },
@@ -7833,7 +6635,7 @@
             "type": "string"
           },
           "guarded-by": {
-            "description": "The thread lock the writes of the targets hold: `Class.attr`, the lock held in that\nattribute of the object a write goes through (`self._lock` for `self._entries`), or the\nlock a module global or a class attribute holds (`pkg.state:_LOCK`). A write holding it is\nallowed, and `allowed-writers` then names the functions that may write without it.",
+            "description": "The thread lock the writes of the targets hold: `Class.attr`, the lock held in that\nattribute of the object a write goes through (`self._lock` for `self._entries`), or the\nlock a module global or a class attribute holds (`pkg.state._LOCK`). A write holding it is\nallowed, and `allowed-writers` then names the functions that may write without it.",
             "type": "string"
           },
           "message": {
@@ -7853,11 +6655,6 @@
             ],
             "type": "string"
           },
-          "protocol-subclasses": {
-            "default": true,
-            "description": "`false`: an `allowed-protocols` pattern names the protocols it matches only, not their\nsubprotocols; `true` (default) covers them.",
-            "type": "boolean"
-          },
           "targets": {
             "default": [],
             "description": "`Class.attr` targets (subclasses included), or selector tables naming members of classes\n(`{ classes = { modules = [\"pkg.*\"] }, attributes = \"_[!_]*\" }`).",
@@ -7871,9 +6668,21 @@
                   "description": "A selector table of a list of attributes: the members named by `attributes` of the classes\n`classes` selects (their subclasses included, as a `Class.attr` target takes them), apart\nfrom those its `exclude` entries select.",
                   "properties": {
                     "attributes": {
-                      "description": "A glob of the attribute names (`_cache`, `_[!_]*`): the members so named.",
-                      "minLength": 1,
-                      "type": "string"
+                      "anyOf": [
+                        {
+                          "minLength": 1,
+                          "type": "string"
+                        },
+                        {
+                          "items": {
+                            "minLength": 1,
+                            "type": "string"
+                          },
+                          "minItems": 1,
+                          "type": "array"
+                        }
+                      ],
+                      "description": "A glob of the attribute names (`_cache`, `_[!_]*`): the members so named. Or a list of\nglobs: each names members as the same table naming it alone would, and is judged by\nitself."
                     },
                     "classes": {
                       "anyOf": [
@@ -7907,7 +6716,7 @@
                           "description": "A selector table of a list of classes: the project classes every key of it selects, apart\nfrom those its `exclude` entries select. In a key whose patterns take in subclasses, so do\nthe classes a table selects, before `exclude` applies.",
                           "properties": {
                             "decorated-with": {
-                              "description": "Decorators by the object they are bound to (`pkg.store.register`), as\n`exempt-decorators` names them: the classes carrying one.",
+                              "description": "Decorators by the object they are bound to (`pkg.store.register`): the classes carrying\none.",
                               "items": {
                                 "type": "string"
                               },
@@ -7975,107 +6784,6 @@
               "description": "An entry of a list of attributes (`targets`): a target pattern, as the list takes it\n(`Class.attr`, `Class.attr[\"key\"]`), or a selector table naming members of classes."
             },
             "type": "array"
-          },
-          "universe": {
-            "default": [],
-            "description": "Selector tables or class patterns, as `forbid-cached-property-on` takes them:\nwith `unlisted-attributes` set to `\"report\"` or `\"inventory\"`, each attribute one of\nthese classes declares itself (in its class body, or on `self` in its own initializer)\nthat no target of any `write-owners` contract names is reported (`MUT201`). Empty by\ndefault.",
-            "items": {
-              "anyOf": [
-                {
-                  "type": "string"
-                },
-                {
-                  "additionalProperties": false,
-                  "anyOf": [
-                    {
-                      "required": [
-                        "modules"
-                      ]
-                    },
-                    {
-                      "required": [
-                        "names"
-                      ]
-                    },
-                    {
-                      "required": [
-                        "subclasses-of"
-                      ]
-                    },
-                    {
-                      "required": [
-                        "decorated-with"
-                      ]
-                    }
-                  ],
-                  "description": "A selector table of a list of classes: the project classes every key of it selects, apart\nfrom those its `exclude` entries select. In a key whose patterns take in subclasses, so do\nthe classes a table selects, before `exclude` applies.",
-                  "properties": {
-                    "decorated-with": {
-                      "description": "Decorators by the object they are bound to (`pkg.store.register`), as\n`exempt-decorators` names them: the classes carrying one.",
-                      "items": {
-                        "type": "string"
-                      },
-                      "minItems": 1,
-                      "type": "array"
-                    },
-                    "exclude": {
-                      "description": "Entries of the list (patterns or tables) whose classes the table leaves out. An\n`@name` entry stands for the entries of a group.",
-                      "items": {
-                        "$ref": "#/$defs/ClassEntry"
-                      },
-                      "minItems": 1,
-                      "type": "array"
-                    },
-                    "modules": {
-                      "description": "Module globs (`*` spans dots): the classes defined in one of these modules. An `@name`\nentry stands for the entries of a group.",
-                      "items": {
-                        "type": "string"
-                      },
-                      "minItems": 1,
-                      "type": "array"
-                    },
-                    "names": {
-                      "description": "Qualname globs (`Outer.Inner`, `*Host`, `*.<locals>.*`): the classes whose qualname\ninside their module matches one.",
-                      "items": {
-                        "type": "string"
-                      },
-                      "minItems": 1,
-                      "type": "array"
-                    },
-                    "subclasses-of": {
-                      "description": "Classes by their full dotted name (`typing.Protocol`, `pkg.model.Base`): the project\nclasses with one of them in their MRO, directly or not, as `issubclass` tells.",
-                      "items": {
-                        "type": "string"
-                      },
-                      "minItems": 1,
-                      "type": "array"
-                    }
-                  },
-                  "type": "object"
-                }
-              ],
-              "description": "An entry of a list of classes: a class pattern, as the list takes it, or a selector table."
-            },
-            "type": "array"
-          },
-          "unlisted-attributes": {
-            "default": "ignore",
-            "description": "`\"report\"`: also report (`MUT201`) a write of an attribute of an object of a target's\nclass that no target of any `write-owners` contract covering the class names (the\nattribute-level twin of `unlisted-dict-keys`); `\"inventory\"`: also the attributes the\nclass body declares and the class's own initializers set, which `\"report\"` leaves out;\n`\"ignore\"` (default) reports none.",
-            "enum": [
-              "ignore",
-              "report",
-              "inventory"
-            ],
-            "type": "string"
-          },
-          "unlisted-dict-keys": {
-            "default": "ignore",
-            "description": "`\"report\"`: also report (`MUT201`) a constant key written through the namespace of an\nobject of a target's class (`obj.__dict__[KEY] = v`, `vars(obj)`) that no target of any\n`write-owners` contract covering the class names; `\"ignore\"` (default) does not.",
-            "enum": [
-              "ignore",
-              "report"
-            ],
-            "type": "string"
           },
           "unresolved": {
             "default": "ignore",
@@ -8152,7 +6860,7 @@
                 "description": "A selector table of a list of classes: the project classes every key of it selects, apart\nfrom those its `exclude` entries select. In a key whose patterns take in subclasses, so do\nthe classes a table selects, before `exclude` applies.",
                 "properties": {
                   "decorated-with": {
-                    "description": "Decorators by the object they are bound to (`pkg.store.register`), as\n`exempt-decorators` names them: the classes carrying one.",
+                    "description": "Decorators by the object they are bound to (`pkg.store.register`): the classes carrying\none.",
                     "items": {
                       "type": "string"
                     },
@@ -8269,176 +6977,7 @@
                         "description": "A selector table of a list of classes: the project classes every key of it selects, apart\nfrom those its `exclude` entries select. In a key whose patterns take in subclasses, so do\nthe classes a table selects, before `exclude` applies.",
                         "properties": {
                           "decorated-with": {
-                            "description": "Decorators by the object they are bound to (`pkg.store.register`), as\n`exempt-decorators` names them: the classes carrying one.",
-                            "items": {
-                              "type": "string"
-                            },
-                            "minItems": 1,
-                            "type": "array"
-                          },
-                          "exclude": {
-                            "description": "Entries of the list (patterns or tables) whose classes the table leaves out. An\n`@name` entry stands for the entries of a group.",
-                            "items": {
-                              "$ref": "#/$defs/ClassEntry"
-                            },
-                            "minItems": 1,
-                            "type": "array"
-                          },
-                          "modules": {
-                            "description": "Module globs (`*` spans dots): the classes defined in one of these modules. An `@name`\nentry stands for the entries of a group.",
-                            "items": {
-                              "type": "string"
-                            },
-                            "minItems": 1,
-                            "type": "array"
-                          },
-                          "names": {
-                            "description": "Qualname globs (`Outer.Inner`, `*Host`, `*.<locals>.*`): the classes whose qualname\ninside their module matches one.",
-                            "items": {
-                              "type": "string"
-                            },
-                            "minItems": 1,
-                            "type": "array"
-                          },
-                          "subclasses-of": {
-                            "description": "Classes by their full dotted name (`typing.Protocol`, `pkg.model.Base`): the project\nclasses with one of them in their MRO, directly or not, as `issubclass` tells.",
-                            "items": {
-                              "type": "string"
-                            },
-                            "minItems": 1,
-                            "type": "array"
-                          }
-                        },
-                        "type": "object"
-                      }
-                    ],
-                    "description": "An entry of a list of classes: a class pattern, as the list takes it, or a selector table."
-                  },
-                  "exclude": {
-                    "description": "Entries of the list (patterns or tables) whose functions the table leaves out. An\n`@name` entry stands for the entries of a group.",
-                    "items": {
-                      "$ref": "#/$defs/FunctionEntry"
-                    },
-                    "minItems": 1,
-                    "type": "array"
-                  },
-                  "methods": {
-                    "description": "A glob of the method names (`run`, `_[!_]*`): the methods so named.",
-                    "minLength": 1,
-                    "type": "string"
-                  },
-                  "modules": {
-                    "description": "Module globs (`*` spans dots): the functions defined in one of these modules. An `@name`\nentry stands for the entries of a group.",
-                    "items": {
-                      "type": "string"
-                    },
-                    "minItems": 1,
-                    "type": "array"
-                  },
-                  "names": {
-                    "description": "Qualname globs (`run_*`, `Store.*`, `*.<locals>.*`): the functions whose qualname inside\ntheir module matches one.",
-                    "items": {
-                      "type": "string"
-                    },
-                    "minItems": 1,
-                    "type": "array"
-                  },
-                  "subclasses-of": {
-                    "description": "Classes by their full dotted name (`pkg.model.Base`): the methods of the project classes\nwith one of them in their MRO, directly or not, as `issubclass` tells.",
-                    "items": {
-                      "type": "string"
-                    },
-                    "minItems": 1,
-                    "type": "array"
-                  }
-                },
-                "type": "object"
-              }
-            ],
-            "description": "An entry of a list of functions: a function pattern, as the list takes it, or a selector\ntable."
-          },
-          "type": "array"
-        },
-        "allowed-writers-decorated-by": {
-          "default": [],
-          "description": "Decorators that mark the functions `allowed-writers` may name, written as\n`exempt-decorators` entries are: the object the decorator is bound to\n(`pkg.store.store_operation`); see `allowed-writers-marked-by`.",
-          "items": {
-            "type": "string"
-          },
-          "type": "array"
-        },
-        "allowed-writers-marked-by": {
-          "default": [],
-          "description": "With this or `allowed-writers-decorated-by`: every function an `allowed-writers` entry\nnames must be one of these (function patterns, as `allowed-writers` takes them) or carry\none of those decorators; `heki check` over the whole project reports an entry that names\nanother function with the entries that match nothing.",
-          "items": {
-            "anyOf": [
-              {
-                "type": "string"
-              },
-              {
-                "additionalProperties": false,
-                "anyOf": [
-                  {
-                    "required": [
-                      "modules"
-                    ]
-                  },
-                  {
-                    "required": [
-                      "names"
-                    ]
-                  },
-                  {
-                    "required": [
-                      "subclasses-of"
-                    ]
-                  },
-                  {
-                    "required": [
-                      "classes"
-                    ]
-                  },
-                  {
-                    "required": [
-                      "methods"
-                    ]
-                  }
-                ],
-                "description": "A selector table of a list of functions: the project functions and methods every key of it\nselects, apart from those its `exclude` entries select.",
-                "properties": {
-                  "classes": {
-                    "anyOf": [
-                      {
-                        "type": "string"
-                      },
-                      {
-                        "additionalProperties": false,
-                        "anyOf": [
-                          {
-                            "required": [
-                              "modules"
-                            ]
-                          },
-                          {
-                            "required": [
-                              "names"
-                            ]
-                          },
-                          {
-                            "required": [
-                              "subclasses-of"
-                            ]
-                          },
-                          {
-                            "required": [
-                              "decorated-with"
-                            ]
-                          }
-                        ],
-                        "description": "A selector table of a list of classes: the project classes every key of it selects, apart\nfrom those its `exclude` entries select. In a key whose patterns take in subclasses, so do\nthe classes a table selects, before `exclude` applies.",
-                        "properties": {
-                          "decorated-with": {
-                            "description": "Decorators by the object they are bound to (`pkg.store.register`), as\n`exempt-decorators` names them: the classes carrying one.",
+                            "description": "Decorators by the object they are bound to (`pkg.store.register`): the classes carrying\none.",
                             "items": {
                               "type": "string"
                             },
@@ -8553,257 +7092,14 @@
             }
           ]
         },
-        "exempt-methods": {
-          "default": [],
-          "description": "Construction / copy methods allowed to write the targets (`__deepcopy__`,\n`Model.copy_deep`): a method name or a dotted pattern.",
-          "items": {
-            "anyOf": [
-              {
-                "type": "string"
-              },
-              {
-                "additionalProperties": false,
-                "anyOf": [
-                  {
-                    "required": [
-                      "modules"
-                    ]
-                  },
-                  {
-                    "required": [
-                      "names"
-                    ]
-                  },
-                  {
-                    "required": [
-                      "subclasses-of"
-                    ]
-                  },
-                  {
-                    "required": [
-                      "classes"
-                    ]
-                  },
-                  {
-                    "required": [
-                      "methods"
-                    ]
-                  }
-                ],
-                "description": "A selector table of a list of functions: the project functions and methods every key of it\nselects, apart from those its `exclude` entries select.",
-                "properties": {
-                  "classes": {
-                    "anyOf": [
-                      {
-                        "type": "string"
-                      },
-                      {
-                        "additionalProperties": false,
-                        "anyOf": [
-                          {
-                            "required": [
-                              "modules"
-                            ]
-                          },
-                          {
-                            "required": [
-                              "names"
-                            ]
-                          },
-                          {
-                            "required": [
-                              "subclasses-of"
-                            ]
-                          },
-                          {
-                            "required": [
-                              "decorated-with"
-                            ]
-                          }
-                        ],
-                        "description": "A selector table of a list of classes: the project classes every key of it selects, apart\nfrom those its `exclude` entries select. In a key whose patterns take in subclasses, so do\nthe classes a table selects, before `exclude` applies.",
-                        "properties": {
-                          "decorated-with": {
-                            "description": "Decorators by the object they are bound to (`pkg.store.register`), as\n`exempt-decorators` names them: the classes carrying one.",
-                            "items": {
-                              "type": "string"
-                            },
-                            "minItems": 1,
-                            "type": "array"
-                          },
-                          "exclude": {
-                            "description": "Entries of the list (patterns or tables) whose classes the table leaves out. An\n`@name` entry stands for the entries of a group.",
-                            "items": {
-                              "$ref": "#/$defs/ClassEntry"
-                            },
-                            "minItems": 1,
-                            "type": "array"
-                          },
-                          "modules": {
-                            "description": "Module globs (`*` spans dots): the classes defined in one of these modules. An `@name`\nentry stands for the entries of a group.",
-                            "items": {
-                              "type": "string"
-                            },
-                            "minItems": 1,
-                            "type": "array"
-                          },
-                          "names": {
-                            "description": "Qualname globs (`Outer.Inner`, `*Host`, `*.<locals>.*`): the classes whose qualname\ninside their module matches one.",
-                            "items": {
-                              "type": "string"
-                            },
-                            "minItems": 1,
-                            "type": "array"
-                          },
-                          "subclasses-of": {
-                            "description": "Classes by their full dotted name (`typing.Protocol`, `pkg.model.Base`): the project\nclasses with one of them in their MRO, directly or not, as `issubclass` tells.",
-                            "items": {
-                              "type": "string"
-                            },
-                            "minItems": 1,
-                            "type": "array"
-                          }
-                        },
-                        "type": "object"
-                      }
-                    ],
-                    "description": "An entry of a list of classes: a class pattern, as the list takes it, or a selector table."
-                  },
-                  "exclude": {
-                    "description": "Entries of the list (patterns or tables) whose functions the table leaves out. An\n`@name` entry stands for the entries of a group.",
-                    "items": {
-                      "$ref": "#/$defs/FunctionEntry"
-                    },
-                    "minItems": 1,
-                    "type": "array"
-                  },
-                  "methods": {
-                    "description": "A glob of the method names (`run`, `_[!_]*`): the methods so named.",
-                    "minLength": 1,
-                    "type": "string"
-                  },
-                  "modules": {
-                    "description": "Module globs (`*` spans dots): the functions defined in one of these modules. An `@name`\nentry stands for the entries of a group.",
-                    "items": {
-                      "type": "string"
-                    },
-                    "minItems": 1,
-                    "type": "array"
-                  },
-                  "names": {
-                    "description": "Qualname globs (`run_*`, `Store.*`, `*.<locals>.*`): the functions whose qualname inside\ntheir module matches one.",
-                    "items": {
-                      "type": "string"
-                    },
-                    "minItems": 1,
-                    "type": "array"
-                  },
-                  "subclasses-of": {
-                    "description": "Classes by their full dotted name (`pkg.model.Base`): the methods of the project classes\nwith one of them in their MRO, directly or not, as `issubclass` tells.",
-                    "items": {
-                      "type": "string"
-                    },
-                    "minItems": 1,
-                    "type": "array"
-                  }
-                },
-                "type": "object"
-              }
-            ],
-            "description": "An entry of a list of functions: a function pattern, as the list takes it, or a selector\ntable."
-          },
-          "type": "array"
-        },
         "fail": {
           "default": true,
           "description": "`true` (default): the reports of this contract make `heki check` fail (exit code 1)\nwhatever their tier and severity, apart from the ones a baseline or a suppression hides;\n`false`: they fail the run only as `lint.fail-on` says.",
           "type": "boolean"
         },
-        "forbid-cached-property-on": {
-          "default": [],
-          "description": "Selector tables or class patterns (subclasses included): the classes on which defining a\n`@cached_property` is itself reported.",
-          "items": {
-            "anyOf": [
-              {
-                "type": "string"
-              },
-              {
-                "additionalProperties": false,
-                "anyOf": [
-                  {
-                    "required": [
-                      "modules"
-                    ]
-                  },
-                  {
-                    "required": [
-                      "names"
-                    ]
-                  },
-                  {
-                    "required": [
-                      "subclasses-of"
-                    ]
-                  },
-                  {
-                    "required": [
-                      "decorated-with"
-                    ]
-                  }
-                ],
-                "description": "A selector table of a list of classes: the project classes every key of it selects, apart\nfrom those its `exclude` entries select. In a key whose patterns take in subclasses, so do\nthe classes a table selects, before `exclude` applies.",
-                "properties": {
-                  "decorated-with": {
-                    "description": "Decorators by the object they are bound to (`pkg.store.register`), as\n`exempt-decorators` names them: the classes carrying one.",
-                    "items": {
-                      "type": "string"
-                    },
-                    "minItems": 1,
-                    "type": "array"
-                  },
-                  "exclude": {
-                    "description": "Entries of the list (patterns or tables) whose classes the table leaves out. An\n`@name` entry stands for the entries of a group.",
-                    "items": {
-                      "$ref": "#/$defs/ClassEntry"
-                    },
-                    "minItems": 1,
-                    "type": "array"
-                  },
-                  "modules": {
-                    "description": "Module globs (`*` spans dots): the classes defined in one of these modules. An `@name`\nentry stands for the entries of a group.",
-                    "items": {
-                      "type": "string"
-                    },
-                    "minItems": 1,
-                    "type": "array"
-                  },
-                  "names": {
-                    "description": "Qualname globs (`Outer.Inner`, `*Host`, `*.<locals>.*`): the classes whose qualname\ninside their module matches one.",
-                    "items": {
-                      "type": "string"
-                    },
-                    "minItems": 1,
-                    "type": "array"
-                  },
-                  "subclasses-of": {
-                    "description": "Classes by their full dotted name (`typing.Protocol`, `pkg.model.Base`): the project\nclasses with one of them in their MRO, directly or not, as `issubclass` tells.",
-                    "items": {
-                      "type": "string"
-                    },
-                    "minItems": 1,
-                    "type": "array"
-                  }
-                },
-                "type": "object"
-              }
-            ],
-            "description": "An entry of a list of classes: a class pattern, as the list takes it, or a selector table."
-          },
-          "type": "array"
-        },
         "forbidden-writers": {
           "default": [],
-          "description": "When set, only writes by these functions (dotted patterns) are reported; `allowed-writers`\nand `exempt-methods` stay exceptions inside them.",
+          "description": "When set, only writes by these functions (dotted patterns) are reported; `allowed-writers`\nstays an exception inside them.",
           "items": {
             "anyOf": [
               {
@@ -8872,7 +7168,7 @@
                         "description": "A selector table of a list of classes: the project classes every key of it selects, apart\nfrom those its `exclude` entries select. In a key whose patterns take in subclasses, so do\nthe classes a table selects, before `exclude` applies.",
                         "properties": {
                           "decorated-with": {
-                            "description": "Decorators by the object they are bound to (`pkg.store.register`), as\n`exempt-decorators` names them: the classes carrying one.",
+                            "description": "Decorators by the object they are bound to (`pkg.store.register`): the classes carrying\none.",
                             "items": {
                               "type": "string"
                             },
@@ -8972,7 +7268,7 @@
           "type": "string"
         },
         "guarded-by": {
-          "description": "The thread lock the writes of the targets hold: `Class.attr`, the lock held in that\nattribute of the object a write goes through (`self._lock` for `self._entries`), or the\nlock a module global or a class attribute holds (`pkg.state:_LOCK`). A write holding it is\nallowed, and `allowed-writers` then names the functions that may write without it.",
+          "description": "The thread lock the writes of the targets hold: `Class.attr`, the lock held in that\nattribute of the object a write goes through (`self._lock` for `self._entries`), or the\nlock a module global or a class attribute holds (`pkg.state._LOCK`). A write holding it is\nallowed, and `allowed-writers` then names the functions that may write without it.",
           "type": "string"
         },
         "message": {
@@ -8985,112 +7281,6 @@
           "enum": [
             "report",
             "allow"
-          ],
-          "type": "string"
-        },
-        "protocol-subclasses": {
-          "default": true,
-          "description": "`false`: an `allowed-protocols` pattern names the protocols it matches only, not their\nsubprotocols; `true` (default) covers them.",
-          "type": "boolean"
-        },
-        "universe": {
-          "default": [],
-          "description": "Selector tables or class patterns, as `forbid-cached-property-on` takes them:\nwith `unlisted-attributes` set to `\"report\"` or `\"inventory\"`, each attribute one of\nthese classes declares itself (in its class body, or on `self` in its own initializer)\nthat no target of any `write-owners` contract names is reported (`MUT201`). Empty by\ndefault.",
-          "items": {
-            "anyOf": [
-              {
-                "type": "string"
-              },
-              {
-                "additionalProperties": false,
-                "anyOf": [
-                  {
-                    "required": [
-                      "modules"
-                    ]
-                  },
-                  {
-                    "required": [
-                      "names"
-                    ]
-                  },
-                  {
-                    "required": [
-                      "subclasses-of"
-                    ]
-                  },
-                  {
-                    "required": [
-                      "decorated-with"
-                    ]
-                  }
-                ],
-                "description": "A selector table of a list of classes: the project classes every key of it selects, apart\nfrom those its `exclude` entries select. In a key whose patterns take in subclasses, so do\nthe classes a table selects, before `exclude` applies.",
-                "properties": {
-                  "decorated-with": {
-                    "description": "Decorators by the object they are bound to (`pkg.store.register`), as\n`exempt-decorators` names them: the classes carrying one.",
-                    "items": {
-                      "type": "string"
-                    },
-                    "minItems": 1,
-                    "type": "array"
-                  },
-                  "exclude": {
-                    "description": "Entries of the list (patterns or tables) whose classes the table leaves out. An\n`@name` entry stands for the entries of a group.",
-                    "items": {
-                      "$ref": "#/$defs/ClassEntry"
-                    },
-                    "minItems": 1,
-                    "type": "array"
-                  },
-                  "modules": {
-                    "description": "Module globs (`*` spans dots): the classes defined in one of these modules. An `@name`\nentry stands for the entries of a group.",
-                    "items": {
-                      "type": "string"
-                    },
-                    "minItems": 1,
-                    "type": "array"
-                  },
-                  "names": {
-                    "description": "Qualname globs (`Outer.Inner`, `*Host`, `*.<locals>.*`): the classes whose qualname\ninside their module matches one.",
-                    "items": {
-                      "type": "string"
-                    },
-                    "minItems": 1,
-                    "type": "array"
-                  },
-                  "subclasses-of": {
-                    "description": "Classes by their full dotted name (`typing.Protocol`, `pkg.model.Base`): the project\nclasses with one of them in their MRO, directly or not, as `issubclass` tells.",
-                    "items": {
-                      "type": "string"
-                    },
-                    "minItems": 1,
-                    "type": "array"
-                  }
-                },
-                "type": "object"
-              }
-            ],
-            "description": "An entry of a list of classes: a class pattern, as the list takes it, or a selector table."
-          },
-          "type": "array"
-        },
-        "unlisted-attributes": {
-          "default": "ignore",
-          "description": "`\"report\"`: also report (`MUT201`) a write of an attribute of an object of a target's\nclass that no target of any `write-owners` contract covering the class names (the\nattribute-level twin of `unlisted-dict-keys`); `\"inventory\"`: also the attributes the\nclass body declares and the class's own initializers set, which `\"report\"` leaves out;\n`\"ignore\"` (default) reports none.",
-          "enum": [
-            "ignore",
-            "report",
-            "inventory"
-          ],
-          "type": "string"
-        },
-        "unlisted-dict-keys": {
-          "default": "ignore",
-          "description": "`\"report\"`: also report (`MUT201`) a constant key written through the namespace of an\nobject of a target's class (`obj.__dict__[KEY] = v`, `vars(obj)`) that no target of any\n`write-owners` contract covering the class names; `\"ignore\"` (default) does not.",
-          "enum": [
-            "ignore",
-            "report"
           ],
           "type": "string"
         },

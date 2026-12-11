@@ -206,14 +206,14 @@ pub const EXPERIMENTAL_FEATURES: &[ExperimentalFeature] = &[
         tracking: None,
     },
     ExperimentalFeature {
-        id: "rule.EFF202",
-        kind: ExperimentalKind::Rule,
-        target: "EFF202",
-        since: "0.13.0",
-        reason: "It is new, and so is its contract: the keys of `path-boundaries`, the paths heki \
-            places, and the calls it counts as reading, copying, or listing can still change as \
-            projects try it.",
-        tracking: Some("https://github.com/koxudaxi/heki/issues/738"),
+        id: "cli-option.inspect-project",
+        kind: ExperimentalKind::CliOption,
+        target: "heki inspect --project",
+        since: "0.29.0",
+        reason: "A preview of the facts project tests read: the fields of its records can still \
+            change until the format is frozen as `facts-1`. Every record names its format in \
+            `schema`, now `facts-preview-1`.",
+        tracking: None,
     },
     ExperimentalFeature {
         id: "cli-option.init-contracts",

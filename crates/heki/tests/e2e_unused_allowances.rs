@@ -67,8 +67,8 @@ fn project(name: &str, key: &str, lint: &str) -> Project {
             "[project]\nname = \"t\"\n\n[tool.heki.lint]\nselect = [\"MUT201\", \"MUT203\", \"MUT204\"]\n{lint}\n\
              [tool.heki.groups]\nold = {{ reason = \"Kept for the 1.x data.\", entries = [\"pkg.setup.migrate\"] }}\n\n\
              [[tool.heki.write-owners]]\nname = \"config-writes\"\ntargets = [\"pkg.config.Config.debug\"]\n\
-             allowed-writers = [\"pkg.setup.load\", \"pkg.setup.main\", \"@old\", \"pkg.setup.audit\"]\n\
-             exempt-methods = [\"reset\", \"Config.reset\", \"__deepcopy__\"]\nfail = false\n{key}\n"
+             allowed-writers = [\"pkg.setup.load\", \"pkg.setup.main\", \"@old\", \"pkg.setup.audit\", \
+             {{ methods = \"reset\" }}, \"Config.reset\", {{ methods = \"__deepcopy__\" }}]\nfail = false\n{key}\n"
         ),
     )
     .write("pkg/__init__.py", "")
@@ -102,7 +102,7 @@ fn an_entry_that_allowed_no_access_is_reported() {
         [
             "error: `allowed-writers` entry `pkg.setup.migrate` of write-owners `config-writes` allowed no access",
             "error: `allowed-writers` entry `pkg.setup.audit` of write-owners `config-writes` allowed no access",
-            "error: `exempt-methods` entry `__deepcopy__` of write-owners `config-writes` allowed no access",
+            "error: `allowed-writers` entry `{ methods = \"__deepcopy__\" }` of write-owners `config-writes` allowed no access",
         ],
         "{stderr}"
     );
@@ -316,8 +316,8 @@ fn read_and_call_contracts_judge_their_allowing_keys() {
         "pyproject.toml",
         "[project]\nname = \"t\"\n\n[tool.heki.lint]\nselect = [\"MUT203\", \"MUT204\"]\n\n\
          [[tool.heki.read-owners]]\nname = \"config-reads\"\ntargets = [\"pkg.config.Config.debug\"]\n\
-         allowed-readers = [\"pkg.views.render\", \"pkg.views.stale\"]\n\
-         exempt-methods = [\"show\"]\nallowed-protocols = [\"pkg.views.Debugs\"]\n\
+         allowed-readers = [\"pkg.views.render\", \"pkg.views.stale\", { methods = \"show\" }]\n\
+         allowed-protocols = [\"pkg.views.Debugs\"]\n\
          unused-allowances = \"error\"\n\n\
          [[tool.heki.call-owners]]\nname = \"config-calls\"\ntargets = [\"pkg.config.Config.show\"]\n\
          allowed-callers = [\"pkg.views.describe\", \"pkg.views.stale\"]\n\
@@ -1329,13 +1329,13 @@ fn searches_past_allowed_helpers_share_a_budget_past_which_their_entries_are_use
 
 #[test]
 fn a_reference_in_a_lambda_no_scope_selects_allowed_nothing() {
-    // The lambdas of the module body share one key. `GATES`'s hands `hook` on, a call of it with
-    // `references = "calls"`; `OTHER`'s hands `sink` on, but no scope selects it.
+    // The lambdas of the module body share one key. The one passed to `gate` hands `hook` on, a
+    // call of it with `references = "calls"`. `OTHER`'s hands `sink` on, but no scope selects it.
     let p = Project::new("unused_allowances_lambda_references");
     p.write(
         "pyproject.toml",
         "[project]\nname = \"t\"\n\n[tool.heki.lint]\nselect = [\"EFF201\"]\n\n\
-         [[tool.heki.effect-boundaries]]\nname = \"gates\"\nscopes = [\"pkg.gates:GATES:<lambda>\"]\n\
+         [[tool.heki.effect-boundaries]]\nname = \"gates\"\nscopes = [{ passed-to = \"pkg.gates.gate\", parameter = \"check\" }]\n\
          forbid-calls = [\"pkg.helpers.hook\", \"pkg.helpers.sink\"]\nreferences = \"calls\"\n\
          allowed-callees = [\"pkg.helpers.hook\", \"pkg.helpers.sink\"]\nunused-allowances = \"warning\"\n",
     )
@@ -1346,7 +1346,8 @@ fn a_reference_in_a_lambda_no_scope_selects_allowed_nothing() {
     )
     .write(
         "pkg/gates.py",
-        "from pkg.helpers import hook, keep, sink\n\nGATES = (lambda: keep(hook),)\nOTHER = (lambda: keep(sink),)\n",
+        "from pkg.helpers import hook, keep, sink\n\n\ndef gate(check):\n    return check\n\n\n\
+         GATES = (gate(lambda: keep(hook)),)\nOTHER = (lambda: keep(sink),)\n",
     );
     let (code, stdout, stderr) = p.heki(&["check"]);
     assert_eq!(

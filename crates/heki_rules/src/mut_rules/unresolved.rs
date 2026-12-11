@@ -13,23 +13,18 @@
 use super::call_owners::CallOwnerRule;
 use super::{
     Allowance, AllowedExamples, ClassMembers, ContractTarget, FamilyMembers, MemberNames,
-    Membership, MergedReports, Named, NamedMembers, OwnerRule, ReadOwnerRule, UnresolvedMode,
-    placed_functions, project_classes, runs_inside_allowed, write_hits,
+    Membership, MergedReports, Named, OwnerRule, ReadOwnerRule, UnresolvedMode, placed_functions,
+    project_classes, runs_inside_allowed, write_hits,
 };
 use crate::{CheckContext, SitesByCaller};
 use heki_ast::Span;
 use heki_diagnostics::Diagnostic;
-use heki_effect::{Access, Construction, FuncKey, Unresolved, WriteKind};
+use heki_effect::{Access, Construction, FuncKey, Unresolved};
 use rustc_hash::{FxHashMap, FxHashSet};
 use std::collections::VecDeque;
 use std::path::Path;
 
-pub(super) fn mut205(
-    cx: &CheckContext<'_>,
-    rules: &[OwnerRule],
-    named: &NamedMembers<'_>,
-    out: &mut Vec<Diagnostic>,
-) {
+pub(super) fn mut205(cx: &CheckContext<'_>, rules: &[OwnerRule], out: &mut Vec<Diagnostic>) {
     let strict = strict_rules(rules, |r| r.unresolved.is_strict());
     if strict.is_empty() {
         return;
@@ -41,9 +36,7 @@ pub(super) fn mut205(
     // The classes of every target of each rule, the family of a computed name on an object of
     // unknown class, built once per rule.
     let mut every_family: Vec<Option<FxHashSet<String>>> = vec![None; strict.len()];
-    // Found once per rule, whether a key, and name rather than once per write.
-    let mut unlisted_by_key: UnlistedByKey<'_> = FxHashMap::default();
-    // By the place of a target's contract in `rules` and its place there, as `named` keeps them.
+    // By the place of a target's contract in `rules` and its place there.
     let globs = std::cell::RefCell::new(GlobFamilies::default());
     let membership = |at: (usize, usize), t: &ContractTarget, member: &str| {
         let family = t.classes.iter().map(String::as_str);
@@ -79,27 +72,7 @@ pub(super) fn mut205(
                 {
                     continue;
                 }
-                let unlisted = match &w.what {
-                    Unresolved::Receiver(attr) if hits.is_empty() => unlisted_by_key
-                        .entry((r, w.kind == WriteKind::DictDirect, attr.as_str()))
-                        .or_insert_with(|| {
-                            let mut family = |at, t: &ContractTarget| membership(at, t, attr);
-                            let classes =
-                                unlisted_key_classes(rule, named, w.kind, attr, &mut family)?;
-                            let mut globs = globs.borrow_mut();
-                            let ours = |c: &str| classes.contains(c);
-                            let unique =
-                                unique_to(rule.unresolved, &mut globs, cx, (attr, false), ours);
-                            Some((classes, unique))
-                        })
-                        .as_ref(),
-                    _ => None,
-                };
-                // Likewise of a member no target names that another project class has, or that
-                // none of the classes it would be new to has.
-                if hits.is_empty() && unlisted.is_none_or(|&(_, unique)| !unique)
-                    || rule.allow_fresh && w.construction == Construction::Yes
-                {
+                if hits.is_empty() || rule.allow_fresh && w.construction == Construction::Yes {
                     continue;
                 }
                 // Asked for a write the rule judges only: it marks the protocol's entries.
@@ -116,36 +89,21 @@ pub(super) fn mut205(
                 // classes its callers bind, which `MUT201` reports at those callers. A computed
                 // name on an object of unknown class is tied to the other classes its callers
                 // bind; `MUT201` sees no name at a caller binding a target class, so such a caller
-                // leaves the write to this rule. A member no target names is new to the
-                // classes `unlisted` holds: a caller handing one of them to a helper that never
-                // sees its class is reported by `MUT201` when the helper writes the member
-                // (`caller_reports`), so only another caller leaves the write to this rule,
-                // and a class's own initialization through the helper stays allowed.
-                let may_get_key = |class: &str| unlisted.is_some_and(|(u, _)| u.contains(class));
-                // `MUT201` reports an attribute or a key a helper that never sees the class
-                // writes at the caller handing it an instance: that write is not reported again.
-                let caller_reports = match &w.what {
-                    Unresolved::Receiver(attr) if rule.report_unlisted_attrs => Some(attr.as_str()),
-                    _ => None,
-                };
+                // leaves the write to this rule.
                 let name_family;
-                let (family, callers): (&FxHashSet<String>, _) = match (&w.what, unlisted) {
-                    (_, Some((classes, _))) => (
-                        classes,
-                        Callers::LeaveUncovered(&may_get_key, caller_reports),
-                    ),
-                    (Unresolved::Name(_) | Unresolved::Existing(_), None) => {
+                let (family, callers): (&FxHashSet<String>, _) = match &w.what {
+                    Unresolved::Name(_) | Unresolved::Existing(_) => {
                         name_family = families(&hits);
                         (&name_family, Callers::Ignored)
                     }
-                    (Unresolved::Receiver(_) | Unresolved::Items(_), None) => {
+                    Unresolved::Receiver(_) | Unresolved::Items(_) => {
                         (&no_class, Callers::TieEveryClass)
                     }
                     // The module is named, no caller binds it.
-                    (Unresolved::Module(_), None) => (&no_class, Callers::Ignored),
+                    Unresolved::Module(_) => (&no_class, Callers::Ignored),
                     // No caller decides a name of a module: the write names it, or none.
-                    (Unresolved::AnyModule(_), None) => (&no_class, Callers::Ignored),
-                    (Unresolved::Anything, None) => (
+                    Unresolved::AnyModule(_) => (&no_class, Callers::Ignored),
+                    Unresolved::Anything => (
                         every_family[r].get_or_insert_with(|| families(&hits)),
                         Callers::LeaveTargetClasses(&writes_target),
                     ),
@@ -171,20 +129,8 @@ pub(super) fn mut205(
                     Unresolved::Module(module) => format!("{module}:*"),
                     Unresolved::AnyModule(name) => name.clone().unwrap_or_else(|| "*".to_owned()),
                 };
-                let guarded = match unlisted {
-                    Some((classes, _)) => listed(
-                        new_key_targets(cx, classes, &target)
-                            .iter()
-                            .map(String::as_str),
-                    ),
-                    None => listed(hits.iter().map(|t| t.text.as_str())),
-                };
+                let guarded = listed(hits.iter().map(|t| t.text.as_str()));
                 let what = match &w.what {
-                    Unresolved::Receiver(attr) if unlisted.is_some() => format!(
-                        "writes `{attr}` ({}){} on an object of unknown class",
-                        w.kind.describe(),
-                        super::unlisted_member(w.kind)
-                    ),
                     Unresolved::Receiver(attr) => format!(
                         "writes `{attr}` ({}) on an object of unknown class",
                         w.kind.describe()
@@ -261,39 +207,6 @@ pub(super) fn mut205(
     });
 }
 
-/// The classes of `rule`'s targets that the attribute or constant `__dict__` key `key`, written
-/// on an object of unknown class by a write of `kind`, would be a new member of
-/// (`unlisted-attributes`, `unlisted-dict-keys`): those the rule reports such a write on that do
-/// not list it ([`NamedMembers::lists_on_unknown`], `family` telling what a target's class
-/// family has of the key), as `MUT201` judges a typed object. `None` when there is no such
-/// class.
-fn unlisted_key_classes(
-    rule: &OwnerRule,
-    named: &NamedMembers<'_>,
-    kind: WriteKind,
-    key: &str,
-    family: &mut impl FnMut((usize, usize), &ContractTarget) -> Membership,
-) -> Option<FxHashSet<String>> {
-    let classes: FxHashSet<String> = (rule.targets.iter())
-        .flat_map(|t| &t.classes)
-        .filter(|c| rule.reports_unlisted(kind, c) && !named.lists_on_unknown(kind, c, key, family))
-        .cloned()
-        .collect();
-    (!classes.is_empty()).then_some(classes)
-}
-
-/// `Class.key` for each of `classes` that inherits from none of the others (a subclass's key is
-/// one of its base's too), sorted: what a write of the new key `key` may be, as `MUT201` names
-/// it on a typed object.
-fn new_key_targets(cx: &CheckContext<'_>, classes: &FxHashSet<String>, key: &str) -> Vec<String> {
-    let mut out: Vec<String> = (classes.iter())
-        .filter(|c| (cx.decls.ancestors_of(c).iter()).all(|base| !classes.contains(base.as_str())))
-        .map(|c| format!("{c}.{key}"))
-        .collect();
-    out.sort();
-    out
-}
-
 /// The classes `targets` cover: their class families together.
 fn families(targets: &[&ContractTarget]) -> FxHashSet<String> {
     targets
@@ -301,11 +214,6 @@ fn families(targets: &[&ContractTarget]) -> FxHashSet<String> {
         .flat_map(|t| t.classes.iter().cloned())
         .collect()
 }
-
-/// The classes an attribute or a `__dict__` key no target of a rule names may be new members of
-/// on an object of unknown class ([`unlisted_key_classes`]), and whether the name is theirs only
-/// ([`unique_to`]), by the rule, whether a key, and the name.
-type UnlistedByKey<'k> = FxHashMap<(usize, bool, &'k str), Option<(FxHashSet<String>, bool)>>;
 
 /// The targets of a rule an access of an attribute name on an object of unknown class may be
 /// one of ([`ContractTarget::matches_on_unknown`]), the classes they cover, and whether an object
@@ -467,9 +375,7 @@ pub(super) fn mut207(
             for (r, &(contract, rule)) in strict.iter().enumerate() {
                 let (hits, named) = matched.entry((r, a.name.as_str())).or_insert_with(|| {
                     let mut matching = (Vec::new(), Vec::new());
-                    let patterns = (rule.targets.patterns.iter().enumerate())
-                        .filter(|(_, p)| !p.names_every_callee() && !p.names_any_receiver());
-                    for (i, p) in patterns {
+                    for (i, p) in rule.targets.patterns.iter().enumerate() {
                         let membership = p.name.matches_on_unknown(&a.name, || {
                             // A text naming no class names members of any.
                             let family: Box<dyn Iterator<Item = &str>> = if p.name.names_any_class()
@@ -736,10 +642,6 @@ enum Callers<'f> {
     /// type: an object of a class this accepts (one whose access may be of a target) leaves
     /// the access to the strict rule, one of another known class ties it.
     LeaveTargetClasses(&'f dyn Fn(&str) -> bool),
-    /// A write of the attribute or key `.1` that no target names, when `unlisted-attributes` judges it: an object of a class this
-    /// accepts leaves it to this rule only when the helper's callee chain does not write that
-    /// member (`MUT201` reports such a caller), an object of another known class ties it.
-    LeaveUncovered(&'f dyn Fn(&str) -> bool, Option<&'f str>),
     /// A read or a call of a name the targets' classes do not have but an instance of them may
     /// hold ([`Membership::May`]): only an object of a class this accepts, which a caller binds,
     /// makes it one of a target. An object of unknown class does not.
@@ -768,7 +670,7 @@ struct Unseen<'k> {
 
 impl Unseen<'_> {
     /// Whether the access is a finding of the strict rule, under `MUT201`'s rules for what is
-    /// allowed: allowed functions and exempt methods, `forbidden-*`, a class's own
+    /// allowed: allowed functions, `forbidden-*`, a class's own
     /// initialization (of `family`, through the helpers it passes `self` to too), an access
     /// through the method's own receiver with `own-receiver = "allow"`, a function
     /// that only runs inside allowed functions (not with `attribution = "lexical"`, which judges
@@ -789,21 +691,16 @@ impl Unseen<'_> {
         {
             return false;
         }
-        let (leave, reported_at_caller, unknown) = match callers {
+        let (leave, unknown) = match callers {
             Callers::Ignored => return true,
-            Callers::TieEveryClass => (None, None, true),
-            Callers::LeaveTargetClasses(accepts) => (Some(accepts), None, true),
-            Callers::LeaveUncovered(accepts, member) => (Some(accepts), member, true),
-            Callers::BindTargetClasses(accepts) => (Some(accepts), None, false),
+            Callers::TieEveryClass => (None, true),
+            Callers::LeaveTargetClasses(accepts) => (Some(accepts), true),
+            Callers::BindTargetClasses(accepts) => (Some(accepts), false),
         };
         if self.obj == 0 {
             return unknown;
         }
-        let ends = Ends {
-            leave,
-            reported_at_caller,
-            unknown,
-        };
+        let ends = Ends { leave, unknown };
         unknown_above(cx, sites, allowance, self.func, self.obj, ends)
     }
 }
@@ -812,9 +709,6 @@ impl Unseen<'_> {
 struct Ends<'f> {
     /// An instance of a class this accepts.
     leave: Option<&'f dyn Fn(&str) -> bool>,
-    /// The member whose write through the callee `MUT201` reports at a caller binding an
-    /// instance, which ends no path in a finding.
-    reported_at_caller: Option<&'f str>,
     /// An object of unknown class.
     unknown: bool,
 }
@@ -875,17 +769,9 @@ fn unknown_above(
                         // heki cannot list: an object of unknown class.
                         let origin = bc.params.get(k).filter(|o| !o.of_unlisted_protocol());
                         if let Some(o) = origin.filter(|o| o.typed_instance.is_some()) {
-                            let reported = ends.reported_at_caller.is_some_and(|member| {
-                                cx.index.summary(&callee).is_some_and(|s| {
-                                    s.mutated_param_paths
-                                        .get(&(k as u8))
-                                        .is_some_and(|paths| paths.contains(member))
-                                })
-                            });
-                            if !reported
-                                && ends
-                                    .leave
-                                    .is_some_and(|l| o.instance_classes().any(|c| l(c)))
+                            if ends
+                                .leave
+                                .is_some_and(|l| o.instance_classes().any(|c| l(c)))
                             {
                                 return true;
                             }

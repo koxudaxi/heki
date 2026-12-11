@@ -378,27 +378,12 @@ pub struct WriteOwnerRule {
     pub allowed_writers: Vec<FunctionEntry>,
     /// The thread lock the writes of the targets hold: `Class.attr`, the lock held in that
     /// attribute of the object a write goes through (`self._lock` for `self._entries`), or the
-    /// lock a module global or a class attribute holds (`pkg.state:_LOCK`). A write holding it is
+    /// lock a module global or a class attribute holds (`pkg.state._LOCK`). A write holding it is
     /// allowed, and `allowed-writers` then names the functions that may write without it.
     pub guarded_by: Option<String>,
-    /// With this or `allowed-writers-decorated-by`: every function an `allowed-writers` entry
-    /// names must be one of these (function patterns, as `allowed-writers` takes them) or carry
-    /// one of those decorators; `heki check` over the whole project reports an entry that names
-    /// another function with the entries that match nothing.
-    pub allowed_writers_marked_by: Vec<FunctionEntry>,
-    /// Decorators that mark the functions `allowed-writers` may name, written as
-    /// `exempt-decorators` entries are: the object the decorator is bound to
-    /// (`pkg.store.store_operation`); see `allowed-writers-marked-by`.
-    pub allowed_writers_decorated_by: Vec<String>,
     /// When set, only writes by these functions (dotted patterns) are reported; `allowed-writers`
-    /// and `exempt-methods` stay exceptions inside them.
+    /// stays an exception inside them.
     pub forbidden_writers: Vec<FunctionEntry>,
-    /// Selector tables or class patterns (subclasses included): the classes on which defining a
-    /// `@cached_property` is itself reported.
-    pub forbid_cached_property_on: Vec<ClassEntry>,
-    /// Construction / copy methods allowed to write the targets (`__deepcopy__`,
-    /// `Model.copy_deep`): a method name or a dotted pattern.
-    pub exempt_methods: Vec<FunctionEntry>,
     /// The help of every `MUT201` report of this contract (`use Store.set_fields() instead`).
     pub message: Option<String>,
     /// `"allow"` (default) or `"report"`: whether writes that construct the object they write
@@ -425,28 +410,6 @@ pub struct WriteOwnerRule {
     /// class patterns (their subclasses included): a write through a value typed with one that
     /// declares the attribute is allowed.
     pub allowed_protocols: Vec<ClassEntry>,
-    /// `false`: an `allowed-protocols` pattern names the protocols it matches only, not their
-    /// subprotocols; `true` (default) covers them.
-    #[schemars(extend("default" = flags::PROTOCOL_SUBCLASSES))]
-    pub protocol_subclasses: Option<bool>,
-    /// `"report"`: also report (`MUT201`) a constant key written through the namespace of an
-    /// object of a target's class (`obj.__dict__[KEY] = v`, `vars(obj)`) that no target of any
-    /// `write-owners` contract covering the class names; `"ignore"` (default) does not.
-    #[schemars(extend("enum" = modes::UNLISTED_DICT_KEYS))]
-    pub unlisted_dict_keys: Option<String>,
-    /// `"report"`: also report (`MUT201`) a write of an attribute of an object of a target's
-    /// class that no target of any `write-owners` contract covering the class names (the
-    /// attribute-level twin of `unlisted-dict-keys`); `"inventory"`: also the attributes the
-    /// class body declares and the class's own initializers set, which `"report"` leaves out;
-    /// `"ignore"` (default) reports none.
-    #[schemars(extend("enum" = modes::UNLISTED_ATTRIBUTES))]
-    pub unlisted_attributes: Option<String>,
-    /// Selector tables or class patterns, as `forbid-cached-property-on` takes them:
-    /// with `unlisted-attributes` set to `"report"` or `"inventory"`, each attribute one of
-    /// these classes declares itself (in its class body, or on `self` in its own initializer)
-    /// that no target of any `write-owners` contract names is reported (`MUT201`). Empty by
-    /// default.
-    pub universe: Vec<ClassEntry>,
     /// `true` (default): the reports of this contract make `heki check` fail (exit code 1)
     /// whatever their tier and severity, apart from the ones a baseline or a suppression hides;
     /// `false`: they fail the run only as `lint.fail-on` says.
@@ -461,13 +424,6 @@ pub struct WriteOwnerRule {
     /// allowing keys that allowed no access of the targets; `"ignore"` (default) does not.
     #[schemars(extend("default" = UnusedAllowances::default()))]
     pub unused_allowances: Option<UnusedAllowances>,
-}
-
-impl WriteOwnerRule {
-    /// Whether the contract restricts the functions `allowed-writers` names to marked ones.
-    pub fn marks_writers(&self) -> bool {
-        !(self.allowed_writers_marked_by.is_empty() && self.allowed_writers_decorated_by.is_empty())
-    }
 }
 
 /// `[[tool.heki.read-owners]]` contract for `MUT203` (the read side of `write-owners`).
@@ -485,8 +441,6 @@ pub struct ReadOwnerRule {
     pub guarded_by: Option<String>,
     /// When set, only reads by these functions are reported (see `WriteOwnerRule`).
     pub forbidden_readers: Vec<FunctionEntry>,
-    /// Methods allowed to read the targets: a method name or a dotted pattern.
-    pub exempt_methods: Vec<FunctionEntry>,
     /// The help of every `MUT203` report of this contract.
     pub message: Option<String>,
     /// `"report"`: also report (`MUT206`) reads of an attribute named like a target on an
@@ -504,9 +458,6 @@ pub struct ReadOwnerRule {
     /// Project protocols, as for `WriteOwnerRule`: a read through a value typed with one that
     /// declares the attribute is allowed.
     pub allowed_protocols: Vec<ClassEntry>,
-    /// Whether `allowed-protocols` covers subprotocols, as for `WriteOwnerRule`.
-    #[schemars(extend("default" = flags::PROTOCOL_SUBCLASSES))]
-    pub protocol_subclasses: Option<bool>,
     /// `true` (default): the reports of this contract make `heki check` fail (exit code 1)
     /// whatever their tier and severity, apart from the ones a baseline or a suppression hides;
     /// `false`: they fail the run only as `lint.fail-on` says.
@@ -530,17 +481,12 @@ pub struct ReadOwnerRule {
 pub struct CallOwnerRule {
     pub name: String,
     /// Project functions, methods (`Class.method`, overrides in subclasses included), or classes
-    /// (constructing them), as dotted names or globs, each optionally with an argument list of
-    /// values by parameter, by position, or bare (`DataType(is_dict=True)`,
-    /// `builtins.str.split("#")`, `*(0="#")`, `*(stacklevel>2)`, `*(stacklevel!=1,2)`,
-    /// `*(stacklevel=<dynamic>)`). A selector table, as `allowed-callers` takes it, makes each
-    /// function it selects a target (a table reading a `source`: the methods its rows name).
+    /// (constructing them), as dotted names or globs. A selector table, as `allowed-callers`
+    /// takes it, makes each function it selects a target (a table reading a `source`: the methods its rows name).
     pub targets: Vec<FunctionEntry>,
     pub allowed_callers: Vec<FunctionEntry>,
     /// When set, only calls by these functions are reported (see `WriteOwnerRule`).
     pub forbidden_callers: Vec<FunctionEntry>,
-    /// Methods allowed to call the targets: a method name or a dotted pattern.
-    pub exempt_methods: Vec<FunctionEntry>,
     /// The help of every `MUT204` report of this contract.
     pub message: Option<String>,
     /// `"report"`: also report (`MUT207`) calls of a method named like a target on an object
@@ -576,9 +522,6 @@ pub struct CallOwnerRule {
     /// Project protocols, as for `WriteOwnerRule`: a call through a value typed with one that
     /// declares the method is allowed.
     pub allowed_protocols: Vec<ClassEntry>,
-    /// Whether `allowed-protocols` covers subprotocols, as for `WriteOwnerRule`.
-    #[schemars(extend("default" = flags::PROTOCOL_SUBCLASSES))]
-    pub protocol_subclasses: Option<bool>,
     /// `true` (default): the reports of this contract make `heki check` fail (exit code 1)
     /// whatever their tier and severity, apart from the ones a baseline or a suppression hides;
     /// `false`: they fail the run only as `lint.fail-on` says.
@@ -741,42 +684,6 @@ pub struct EffectBoundaryRule {
     /// allowing keys that allowed no effect the boundary forbids; `"ignore"` (default) does not.
     #[schemars(extend("default" = UnusedAllowances::default()))]
     pub unused_allowances: Option<UnusedAllowances>,
-}
-
-/// `[[tool.heki.path-boundaries]]` contract for `EFF202` (experimental): the functions of `scopes`
-/// must not read, copy, or list (`forbid`) files whose path is built from a constant path below
-/// one of `roots`.
-#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize, schemars::JsonSchema)]
-#[serde(default, deny_unknown_fields, rename_all = "kebab-case")]
-pub struct PathBoundaryRule {
-    pub name: String,
-    /// Directories relative to the project root (`tests/data/expected`), `/`-separated.
-    pub roots: Vec<String>,
-    /// Modules, classes, or functions (dotted patterns) whose functions are checked.
-    pub scopes: Vec<String>,
-    /// The functions of `scopes` that are not checked.
-    pub exempt_scopes: Vec<String>,
-    /// The forbidden operations: `read`, `copy`, `list`.
-    pub forbid: Vec<String>,
-    /// Project functions (dotted patterns) whose result may be read or copied, though it names a
-    /// file below a root; listing it is still forbidden.
-    pub sanitizers: Vec<String>,
-    /// `"report"`: also report the operations on a path heki cannot place (a parameter, a call
-    /// result, a path relative to the working directory); `"ignore"` (default) does not.
-    #[schemars(extend("enum" = modes::UNRESOLVED))]
-    pub unresolved: Option<String>,
-    /// The help of every `EFF202` report of this contract.
-    pub message: Option<String>,
-    /// `true` (default): the reports of this contract make `heki check` fail (exit code 1)
-    /// whatever their tier and severity, apart from the ones a baseline or a suppression hides;
-    /// `false`: they fail the run only as `lint.fail-on` says.
-    #[schemars(extend("default" = true))]
-    pub fail: Option<bool>,
-    /// `"never"`: the findings of this contract stay out of a Ratchet baseline, as `--update-baseline`
-    /// writes it and as a check reads it, and a baseline entry that holds only them is an error;
-    /// `"allow"` (default): a baseline records them like any other report.
-    #[schemars(extend("default" = BaselineMode::default()))]
-    pub baseline: Option<BaselineMode>,
 }
 
 /// `[[tool.heki.readonly-returns]]` contract for `MUT202`.
@@ -1054,7 +961,6 @@ pub struct HekiConfig {
     pub invalidation: Vec<InvalidationRule>,
     pub effect_boundaries: Vec<EffectBoundaryRule>,
     pub import_boundaries: Vec<ImportBoundaryRule>,
-    pub path_boundaries: Vec<PathBoundaryRule>,
     /// The `<contract>-defaults` tables of the main file, their groups expanded. The loaders
     /// have folded each into the tables of its contract, so the contracts above hold the
     /// effective values. A table a tool adds to the configuration afterwards takes them through
@@ -1066,7 +972,6 @@ pub struct HekiConfig {
     pub invalidation_defaults: Option<InvalidationRule>,
     pub effect_boundaries_defaults: Option<EffectBoundaryRule>,
     pub import_boundaries_defaults: Option<ImportBoundaryRule>,
-    pub path_boundaries_defaults: Option<PathBoundaryRule>,
     pub imports: ImportsConfig,
     /// `[tool.heki.library-types]`: the environment library declarations are read from.
     pub library_types: environment::LibraryTypesConfig,
@@ -1780,7 +1685,6 @@ impl HekiConfig {
         "invalidation",
         "effect-boundaries",
         "import-boundaries",
-        "path-boundaries",
         "write-owners-defaults",
         "read-owners-defaults",
         "call-owners-defaults",
@@ -1788,7 +1692,6 @@ impl HekiConfig {
         "invalidation-defaults",
         "effect-boundaries-defaults",
         "import-boundaries-defaults",
-        "path-boundaries-defaults",
         "imports",
         "library-types",
         "ecosystem",
@@ -1805,7 +1708,6 @@ impl HekiConfig {
         "readonly-returns",
         "invalidation",
         "import-boundaries",
-        "path-boundaries",
     ];
 
     /// Whether a contract is declared: a table of one of [`Self::CONTRACT_KEYS`].
@@ -1816,8 +1718,7 @@ impl HekiConfig {
             && self.effect_boundaries.is_empty()
             && self.readonly_returns.is_empty()
             && self.invalidation.is_empty()
-            && self.import_boundaries.is_empty()
-            && self.path_boundaries.is_empty())
+            && self.import_boundaries.is_empty())
     }
 
     /// Load a configuration file ([`ConfigLayout`]) of the project rooted at `root`: the
@@ -1899,34 +1800,28 @@ name = "generation-store"
 targets = ["pkg.model.DataModel.fields"]
 allowed-writers = ["pkg.parser.generation.*"]
 forbidden-writers = ["pkg.render.*"]
-exempt-methods = ["__deepcopy__"]
 message = "use Store.set_fields() instead"
 fail = true
 fresh-objects = "report"
 unresolved = "report"
 attribution = "lexical"
-unlisted-dict-keys = "report"
-unlisted-attributes = "report"
 
 [[tool.heki.read-owners]]
 name = "reference-children"
 targets = ["Reference.children"]
 allowed-readers = ["*GenerationIndex*"]
 forbidden-readers = ["pkg.parser.*"]
-exempt-methods = ["__deepcopy__"]
 message = "read children through GenerationIndex instead"
 unresolved = "report"
 attribution = "call-graph"
 own-receiver = "allow"
 allowed-protocols = ["*Host"]
-protocol-subclasses = false
 
 [[tool.heki.call-owners]]
 name = "reference-mutators"
 targets = ["DataType.replace_reference", "FinalFacts"]
 allowed-callers = ["pkg.parser.generation.*"]
 forbidden-callers = ["pkg.parser.*"]
-exempt-methods = ["__deepcopy__"]
 message = "use a GenerationStore operation instead"
 unresolved = "ignore"
 subclasses = false
@@ -1966,19 +1861,10 @@ references = "calls"
         assert!(cfg.runtime_profile().pep810_lazy_imports);
         assert_eq!(cfg.lint.severity.get("MUT101"), Some(&Severity::Warning));
         assert_eq!(cfg.write_owners.len(), 1);
-        assert_eq!(cfg.write_owners[0].exempt_methods, ["__deepcopy__"]);
         assert_eq!(cfg.write_owners[0].forbidden_writers, ["pkg.render.*"]);
         assert_eq!(cfg.write_owners[0].fresh_objects.as_deref(), Some("report"));
         assert_eq!(cfg.write_owners[0].unresolved.as_deref(), Some("report"));
         assert_eq!(cfg.write_owners[0].attribution.as_deref(), Some("lexical"));
-        assert_eq!(
-            cfg.write_owners[0].unlisted_dict_keys.as_deref(),
-            Some("report")
-        );
-        assert_eq!(
-            cfg.write_owners[0].unlisted_attributes.as_deref(),
-            Some("report")
-        );
         assert_eq!(
             cfg.write_owners[0].message.as_deref(),
             Some("use Store.set_fields() instead")
@@ -1992,13 +1878,11 @@ references = "calls"
                 allowed_readers: vec!["*GenerationIndex*".into()],
                 guarded_by: None,
                 forbidden_readers: vec!["pkg.parser.*".into()],
-                exempt_methods: vec!["__deepcopy__".into()],
                 message: Some("read children through GenerationIndex instead".into()),
                 unresolved: Some("report".into()),
                 attribution: Some("call-graph".into()),
                 own_receiver: Some("allow".into()),
                 allowed_protocols: vec!["*Host".into()],
-                protocol_subclasses: Some(false),
                 fail: None,
                 baseline: None,
                 unused_allowances: None,
@@ -2011,7 +1895,6 @@ references = "calls"
                 targets: vec!["DataType.replace_reference".into(), "FinalFacts".into()],
                 allowed_callers: vec!["pkg.parser.generation.*".into()],
                 forbidden_callers: vec!["pkg.parser.*".into()],
-                exempt_methods: vec!["__deepcopy__".into()],
                 message: Some("use a GenerationStore operation instead".into()),
                 unresolved: Some("ignore".into()),
                 subclasses: Some(false),
@@ -2020,7 +1903,6 @@ references = "calls"
                 own_receiver: Some("report".into()),
                 targets_call_each_other: Some("report".into()),
                 allowed_protocols: Vec::new(),
-                protocol_subclasses: None,
                 fail: None,
                 baseline: None,
                 unused_allowances: None,
@@ -2371,7 +2253,6 @@ data-key = true
             invalidation: Vec::new(),
             effect_boundaries: Vec::new(),
             import_boundaries: Vec::new(),
-            path_boundaries: Vec::new(),
             write_owners_defaults: Some(WriteOwnerRule::default()),
             read_owners_defaults: Some(ReadOwnerRule::default()),
             call_owners_defaults: Some(CallOwnerRule::default()),
@@ -2379,7 +2260,6 @@ data-key = true
             invalidation_defaults: Some(InvalidationRule::default()),
             effect_boundaries_defaults: Some(EffectBoundaryRule::default()),
             import_boundaries_defaults: Some(ImportBoundaryRule::default()),
-            path_boundaries_defaults: Some(PathBoundaryRule::default()),
             imports: ImportsConfig::default(),
             library_types: environment::LibraryTypesConfig {
                 python: Some(PathBuf::from(".venv")),

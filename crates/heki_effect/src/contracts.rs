@@ -11,7 +11,6 @@
 //! the configuration-free half of `MUT202` (`@lru_cache` results) is summarized.
 
 use crate::{ContractSharing, FuncKey, ProjectDecls};
-use rustc_hash::FxHashSet;
 use serde::{Deserialize, Serialize};
 use std::fmt::Debug;
 
@@ -102,7 +101,7 @@ pub trait Contracts: Debug + Send + Sync {
     fn override_roles(&self, func: &FuncKey, project: &ProjectDecls) -> OverrideRoles;
 
     /// How the `write-owners` contracts treat a write made inside the function: bit `2k` when
-    /// contract `k` allows it (an allowed writer or an exempt method), bit `2k + 1` when the
+    /// contract `k` allows it (an allowed writer), bit `2k + 1` when the
     /// function is one of its forbidden writers. Contracts past the 32nd share the bits of
     /// contract `k % 32`: their chains are then kept apart less finely.
     fn writer_contexts(&self, func: &FuncKey) -> u64;
@@ -149,31 +148,11 @@ pub trait Contracts: Debug + Send + Sync {
     /// (`CallSite::is_read`).
     fn reference_reads(&self) -> bool;
 
-    /// The parameters and positions the argument lists of call targets name
-    /// (`DataType(is_dict=True)`, `builtins.str.split("#")`): the summaries then keep the
-    /// constants each call passes for them (`CallSite::arguments`), looking up the parameters
-    /// the call binds.
-    fn marked_params(&self) -> &FxHashSet<String>;
-
-    /// The decorators some contract's `allowed-writers-decorated-by` lists: the summaries keep
-    /// the functions marked with one ([`crate::OptInTables::exempt_marks`]).
-    fn exempt_decorators(&self) -> &FxHashSet<String>;
-
     /// The effect boundaries' passed-to tables, each with its boundary's classes of the lambdas'
     /// parameters (`lambda-parameters`), in configuration order: the summaries record what the
     /// calls pass there and type the parameters of the lambdas they select
     /// ([`crate::lambdas::lambda_param_types`]).
     fn passed_scopes(&self) -> &[(heki_env::PassedTo, Vec<String>)];
-
-    /// Whether a call target with an argument list names every callee (`*(module="pkg.*")`):
-    /// the calls heki binds to no project function or class then keep the constants they pass
-    /// for the marked parameters and positions (`FileSummary::unbound_calls`).
-    fn any_callee_arguments(&self) -> bool;
-
-    /// Whether a call target names the attribute `name` on any receiver (`<any>.split("#")`):
-    /// an attribute call of that name then keeps its constants, whatever heki binds it to
-    /// (`FileSummary::unbound_calls`, [`crate::UnboundCall::member`]).
-    fn any_receiver_call(&self, name: &str) -> bool;
 
     /// Whether a call target has a module part (`pkg:Kind`): the call and reference sites then
     /// keep the name they load a definition of another module by from a project module object

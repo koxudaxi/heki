@@ -290,6 +290,10 @@ older than version 7: an `EFF201` target starts with the name of its effect boun
 an effect boundary gives its `EFF201` reports new keys. They are new findings, which
 `--update-baseline` does not record: record them on purpose as below the table. Files before
 version 7 name no contracts, and `--update-baseline` rewrites a version 5 or 6 file as version 7.
+An entry whose target is `*` (a name computed at run time, or a module heki cannot name) may be
+of any contract of its kind and names none, so adding or renaming a contract never rewrites it.
+Such an entry that an older release wrote with `contracts` still matches, and the next write
+leaves the list out.
 
 The recorded set can only shrink:
 
@@ -401,11 +405,11 @@ call-owners  `commits`              1      1      1          0
 ```
 
 A ratchet per rule or per contract, such as a CI step that fails when a count grows, reads
-`--output-format json` (schema [baseline-summary-1](schemas/baseline-summary-1.json)):
+`--output-format json` (schema [baseline-summary-2](schemas/baseline-summary-2.json)):
 
 ```json
 {
-  "version": 1,
+  "version": 2,
   "baseline": "heki-baseline.toml",
   "baseline_version": 7,
   "total": {"entries": 3, "sites": 4, "exact": 3, "heuristic": 1},
@@ -427,8 +431,10 @@ A ratchet per rule or per contract, such as a CI step that fails when a count gr
   others).
 - `contracts` has a row per contract the entries name, by `kind` and `name`, or `position` for a
   contract without a name, with its rows per rule. An entry of two contracts counts in each.
-  A row with neither `name` nor `position` counts the entries of the kind that name no contract,
-  those of a file before version 7, and the command notes it on stderr.
+  A row with `"any_contract": true` counts the entries of the kind whose target is `*`, which
+  may be of any of its contracts (`any contract` in the text). A row with neither `name` nor
+  `position` nor `any_contract` counts the entries of the kind that name no contract, those of a
+  file before version 7, and the command notes it on stderr.
 - A file before version 3 is refused (exit code 2): it does not record which sites are
   heuristic.
 
@@ -445,7 +451,7 @@ baseline-exact = true
 
 ```console
 $ heki check
-error: baseline entry app/x.py::f MUT204 `app.db:Session.commit` can shrink 2 -> 1 (`--update-baseline`)
+error: baseline entry app/x.py::f MUT204 `app.db.Session.commit` can shrink 2 -> 1 (`--update-baseline`)
 ```
 
 - Every entry that can shrink is an error (exit code 1): a smaller count, a recorded exact

@@ -519,7 +519,11 @@ Missed findings close as heki learns more:
   app.state.client = ...`, where `App`'s module types `state`), and a receiver kept in an
   attribute or a global of the storing module has the type that module's stores give it: when
   yet another module stores an instance of another class there (`owner.base = Other()`), a store
-  through it is not joined into that class.
+  through it is not joined into that class. A store copying the attribute from another instance
+  of the class (`second.client = first.client`, in any module) adds nothing to the join when the
+  class has no project subclass. Through a class with subclasses, or read through `super()`, the
+  copy binds what the read gives, which for an attribute of another module's class is of unknown
+  type.
 - The items of a container an attribute or a global holds are those of the values its stores
   bind (`self.clients = [httpx.Client()]`): what another function adds to the container
   (`self.clients.append(client)`, `self.clients += [client]`) is not joined, so a loop over it

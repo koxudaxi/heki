@@ -27,7 +27,6 @@
         "https://heki.koxudaxi.dev/configuration/#readonly-returns",
         "https://heki.koxudaxi.dev/configuration/#invalidation",
         "https://heki.koxudaxi.dev/configuration/#import-boundaries",
-        "https://heki.koxudaxi.dev/configuration/#path-boundaries",
         "https://heki.koxudaxi.dev/configuration/#named-groups",
         "https://heki.koxudaxi.dev/configuration/#reasons-for-allowances",
         "https://heki.koxudaxi.dev/configuration/#several-configuration-files",
@@ -50,6 +49,7 @@
         "https://heki.koxudaxi.dev/cli-reference/#heki-skill-install",
         "https://heki.koxudaxi.dev/cli-reference/#heki-version",
         "https://heki.koxudaxi.dev/coding-agents/#what-a-function-does-heki-inspect-experimental",
+        "https://heki.koxudaxi.dev/coding-agents/#facts-of-every-function-for-project-tests-experimental",
         "https://heki.koxudaxi.dev/getting-started/#set-up-a-repository-heki-init"
       ],
       "type": "string"

@@ -302,3 +302,142 @@ fn not_selected_reports_nothing() {
         "{stdout}"
     );
 }
+
+const MIXINS: &str = r#"from abc import ABC
+from typing import ClassVar
+
+from pydantic import BaseModel, ConfigDict, Field
+from mixins import Tagged
+
+
+def make():
+    return {}
+
+
+class StrictMixin:
+    model_config = ConfigDict(strict=True)
+
+
+class PythonMixin:
+    model_config = ConfigDict(regex_engine="python-re")
+
+
+class Combined(StrictMixin, PythonMixin):
+    pass
+
+
+class Reversed(PythonMixin, StrictMixin):
+    pass
+
+
+class Empty(ABC):
+    pass
+
+
+class Opaque:
+    model_config = make()
+
+
+class FromLibrary(Tagged):
+    pass
+
+
+class ShadowedByLibrary(Tagged, PythonMixin):
+    pass
+
+
+class StrictModel(BaseModel):
+    model_config = ConfigDict(strict=True)
+
+
+class PythonModel(BaseModel):
+    model_config = ConfigDict(regex_engine="python-re")
+
+
+class MergedModels(StrictModel, PythonModel):
+    pass
+
+
+class Issue(Combined, BaseModel):
+    tag: str = Field(pattern=r"^(?!a)")
+
+
+class ReversedMixin(Reversed, BaseModel):
+    tag: str = Field(pattern=r"^(?!b)")
+
+
+class OnlyPython(PythonMixin, BaseModel):
+    tag: str = Field(pattern=r"^(?!c)")
+
+
+class NoConfig(Empty, BaseModel):
+    tag: str = Field(pattern=r"^(?!d)")
+
+
+class OpaqueMixin(Opaque, BaseModel):
+    tag: str = Field(pattern=r"^(?!e)")
+
+
+class LibraryMixin(FromLibrary, BaseModel):
+    tag: str = Field(pattern=r"^(?!f)")
+
+
+class LibraryFirst(ShadowedByLibrary, BaseModel):
+    tag: str = Field(pattern=r"^(?!g)")
+
+
+class ModelBases(MergedModels):
+    tag: str = Field(pattern=r"^(?!h)")
+
+
+class MixedBases(Combined, PythonModel):
+    tag: str = Field(pattern=r"^(?!i)")
+
+
+class AnnotatedOnly(PythonMixin):
+    model_config: dict
+
+
+class SetOnInstance(PythonMixin):
+    def __init__(self):
+        self.model_config = {}
+
+
+class AnnotatedMixin(AnnotatedOnly, BaseModel):
+    tag: str = Field(pattern=r"^(?!j)")
+
+
+class InstanceMixin(SetOnInstance, BaseModel):
+    tag: str = Field(pattern=r"^(?!k)")
+
+
+class AnnotatedPython:
+    model_config: ClassVar[ConfigDict] = ConfigDict(regex_engine="python-re")
+
+
+class AnnotatedValue(AnnotatedPython, BaseModel):
+    tag: str = Field(pattern=r"^(?!l)")
+"#;
+
+/// Pydantic reads a plain base's `model_config` as an attribute: the first class along the
+/// base's own MRO whose body binds it (an annotation alone or a store on `self` binds none), its
+/// bases not merged. A model base merges its bases' settings.
+#[test]
+fn a_plain_base_gives_the_configuration_its_attribute_lookup_finds() {
+    let p = Project::new("data104_mixins");
+    p.write("m.py", MIXINS);
+    let line_of = |needle: &str| MIXINS.lines().position(|l| l.contains(needle)).unwrap() + 1;
+    let found = open_premises(&p);
+    let reported = |n: &str, cause: &str| format!("m.py:{} [{cause}]", line_of(n));
+    let mut expected = vec![
+        reported("(?!a)", ""),
+        reported("(?!d)", ""),
+        reported("(?!e)", "Default engine: config-unread"),
+        reported("(?!f)", "Default engine: config-unread"),
+        reported("(?!g)", "Default engine: config-unread"),
+    ];
+    expected.sort();
+    let mut found = found;
+    found.sort();
+    assert_eq!(found, expected);
+}

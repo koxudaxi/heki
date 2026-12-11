@@ -28,8 +28,8 @@ pub mod sqlite;
 pub mod stubs;
 pub use environment_rows::{EnvironmentReads, EnvironmentRows, Seen};
 pub use stubs::{
-    OwnedStubTable, StubCall, StubKind, StubLayers, StubMember, StubRows, StubSignature,
-    StubSource, StubTable, TypeOrigin,
+    OwnedStubTable, StubCall, StubKind, StubLayers, StubMember, StubRows, StubSource, StubTable,
+    TypeOrigin,
 };
 
 /// Embedded Layer 1 files (`kb/soundness/*.toml`): `(path relative to the repository, contents)`.
@@ -244,6 +244,39 @@ pub const FUTURE_CLASSES: &[&str] = &[
 /// thread sees its own, so they are no state threads share (`EFF117`). The class is the fact: a
 /// `return_type` may name it with no member catalogued.
 pub const THREAD_LOCAL_CLASSES: &[&str] = &["threading.local", "_threading_local.local"];
+
+/// The collection ABCs of `collections.abc` and their `typing` aliases, which a class statement
+/// puts in the MRO in their place. They define no `__new__`, so a subclass's instance is made by
+/// `object.__new__`, and the catalog's `<class>.__setattr__` rows say that storing an attribute
+/// on an instance stores it on the instance (`Lib/_collections_abc.py`, CPython 3.9 to 3.15).
+pub const CONTAINER_ABCS: &[&str] = &[
+    "collections.abc.Collection",
+    "collections.abc.Container",
+    "collections.abc.Hashable",
+    "collections.abc.Iterable",
+    "collections.abc.Iterator",
+    "collections.abc.Mapping",
+    "collections.abc.MutableMapping",
+    "collections.abc.MutableSequence",
+    "collections.abc.MutableSet",
+    "collections.abc.Reversible",
+    "collections.abc.Sequence",
+    "collections.abc.Set",
+    "collections.abc.Sized",
+    "typing.AbstractSet",
+    "typing.Collection",
+    "typing.Container",
+    "typing.Hashable",
+    "typing.Iterable",
+    "typing.Iterator",
+    "typing.Mapping",
+    "typing.MutableMapping",
+    "typing.MutableSequence",
+    "typing.MutableSet",
+    "typing.Reversible",
+    "typing.Sequence",
+    "typing.Sized",
+];
 
 /// The method of `threading.Thread` telling whether the thread an object made still runs: false
 /// before `start()` and after the thread ends (`EFF117`).
@@ -804,8 +837,8 @@ pub struct EcosystemEntry {
     /// follows the `mode` and `buffering` it passes ([`FileArgs::class`]). Boxed: three
     /// entries have one, and every entry holds the field.
     pub file_object: Option<Box<FileArgs>>,
-    /// What the call does to the file or directory a path names, for `path-boundaries`, and
-    /// where it takes the path. Boxed: few entries have one.
+    /// What the call does to the file or directory a path names, and where it takes the path.
+    /// Boxed: few entries have one.
     pub path_access: Option<Box<PathAccess>>,
 }
 
@@ -1867,6 +1900,12 @@ pub struct AnnotationReaders {
     #[serde(default)]
     pub functions: Vec<String>,
     pub reads: AnnotationsRead,
+    /// When the `decorators` read them: as the decorator runs (the default), or later, when the
+    /// function it registered is used (`call`: Typer reads a command's annotations as the
+    /// application runs). Either way the annotations are evaluated at run time, but only the
+    /// first reads them while the module loads.
+    #[serde(default, skip_serializing_if = "AnnotationsWhen::is_decoration")]
+    pub when: AnnotationsWhen,
     /// The `bases` read the annotations only of a class naming one of them among its own bases,
     /// none of a class deriving from that class: the class they make keeps no metaclass that
     /// reads them again (`NamedTuple` makes a plain `tuple` subclass). Without the key, every
@@ -1897,6 +1936,24 @@ pub enum StringAnnotations {
     LeadingName,
     /// As an expression, the strings nested in it included (`typing.get_type_hints`).
     Evaluated,
+}
+
+/// When the decorators of a row of [`AnnotationReaders`] read the annotations
+/// ([`AnnotationReaders::when`]).
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum AnnotationsWhen {
+    /// As the decorator runs.
+    #[default]
+    Decoration,
+    /// When the registered function is used, after the decorator has run.
+    Call,
+}
+
+impl AnnotationsWhen {
+    fn is_decoration(&self) -> bool {
+        *self == Self::Decoration
+    }
 }
 
 /// Which annotations a row of [`AnnotationReaders`] reads.
@@ -2555,6 +2612,14 @@ impl EffectiveEcosystemKb {
     /// it decorates at run time, when the catalog lists it ([`AnnotationReaders`]).
     pub fn decorator_reads_annotations(&self, decorator: &str) -> Option<AnnotationsRead> {
         self.annotations_read(|row| row.decorators.iter().any(|d| d == decorator))
+    }
+
+    /// Whether the catalog says the library decorator `decorator` reads the annotations only
+    /// when the function it registered is used ([`AnnotationsWhen::Call`]), not as it runs.
+    pub fn decorator_reads_at_call(&self, decorator: &str) -> bool {
+        (self.annotation_readers.iter()).any(|row| {
+            row.when == AnnotationsWhen::Call && row.decorators.iter().any(|d| d == decorator)
+        })
     }
 
     /// How the library decorator or base `symbol` reads a string annotation, when the catalog
@@ -4025,6 +4090,7 @@ mod tests {
             output_writes(),
             unawaited_calls(),
             pydantic_models(),
+            container_abcs(),
             llm_requests(),
             file_process_and_network_rows(),
             cancellation_rows(),
@@ -5174,6 +5240,17 @@ mod tests {
                 async_safe(entry(&[])),
             ),
         ]
+    }
+
+    /// How an instance of a class deriving from a collection ABC stores its attributes.
+    fn container_abcs() -> Vec<(Vec<String>, EcosystemEntry)> {
+        vec![(
+            with_prefix_all(CONTAINER_ABCS, &["__setattr__"]),
+            EcosystemEntry {
+                stores_on_instance: true,
+                ..entry(&[])
+            },
+        )]
     }
 
     /// How a pydantic model stores and deletes its attributes, and what a field left out at
@@ -8686,11 +8763,7 @@ mod tests {
         let kb = EffectiveEcosystemKb::load_builtin(&[]).unwrap();
         for (symbol, e) in &kb.entries {
             if let Some(class) = e.return_type_in(None) {
-                assert!(
-                    types_a_result(&kb, class)
-                        || (e.returns_receiver_items_in(None) && class.starts_with("typing.")),
-                    "{symbol} -> {class}"
-                );
+                assert!(types_a_result(&kb, class), "{symbol} -> {class}");
                 let name = symbol.rsplit('.').next().unwrap_or(symbol);
                 assert!(!name.starts_with(char::is_uppercase), "{symbol}");
             }
@@ -9602,7 +9675,6 @@ mod tests {
                     || kb.attributes.keys().any(|k| k.starts_with(&members))
                     || kb.patches.keys().any(|k| k.starts_with(&members))
                     || class.starts_with("builtins.")
-                    || class.starts_with("typing.")
             };
             assert!(known(class), "{symbol} -> {class}");
             assert!(items.named().is_none_or(known), "{symbol} -> {t}");
