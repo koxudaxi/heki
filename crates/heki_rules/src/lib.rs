@@ -2679,6 +2679,17 @@ impl<'a> CheckContext<'a> {
         })
     }
 
+    /// The keys a list of code judges the project's code under: every summarized function and
+    /// module body, and every class whose `class` statement a module body runs, which owns the
+    /// code of its body ([`heki_effect::ProjectIndex::owner_at`]). A selector table of functions
+    /// is judged against them, so it selects a class body where a pattern naming the class's
+    /// module does.
+    pub(crate) fn code_keys(&self) -> Vec<&'a FuncKey> {
+        (self.index.files.values())
+            .flat_map(|f| f.local_functions.keys().chain(f.class_owners()))
+            .collect()
+    }
+
     /// Every summarized function once, from its defining file, sorted by key.
     pub fn defined_functions(&self) -> Vec<(&'a FuncKey, &'a EffectSummary)> {
         let mut funcs: Vec<(&FuncKey, &EffectSummary)> = self

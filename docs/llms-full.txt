@@ -6934,7 +6934,8 @@ allowed-writers = [
 ]
 ```
 
-- `modules`: module globs, the functions defined in one of these modules (`*` spans dots).
+- `modules`: module globs, the code of these modules: their functions, class bodies, and module
+  bodies (`*` spans dots).
 - `names`: globs of the qualified name inside the module (`reset_*`, `Store.*`).
 - `subclasses-of`: classes by their full name, the methods of the project classes with one of
   them in their MRO, the named class included.

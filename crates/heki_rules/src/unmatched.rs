@@ -1713,11 +1713,12 @@ fn unmatched_functions(
             return found(why);
         }
     }
-    if let Some(why) = selector.unmatched(cx.decls, &names.functions) {
+    let code = cx.code_keys();
+    if let Some(why) = selector.unmatched(cx.decls, &code) {
         return found(why);
     }
     // Each row must name a function, as each method of a braces entry must.
-    let unnamed = selector.unnamed_rows(cx.decls, &names.functions);
+    let unnamed = selector.unnamed_rows(cx.decls, &code);
     if !unnamed.is_empty() {
         return found(format!(
             "selects no function for the rows naming {}",
@@ -1728,7 +1729,7 @@ fn unmatched_functions(
     // ([`names_marked_function`]), a table must select one of them.
     if let Shape::Definition(Definition::Marked(contract)) = shape {
         let marked = &names.marked[&contract];
-        let selected = selector.selected(cx.decls, &names.functions);
+        let selected = selector.selected(cx.decls, &code);
         if !selected.iter().any(|k| marked.marks(k)) {
             return Ok(vec![(
                 None,

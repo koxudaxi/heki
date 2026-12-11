@@ -632,8 +632,8 @@ pub struct FunctionTable {
     /// (an enum member by its name, as a row names it, or by its last part).
     #[serde(rename = "where", skip_serializing_if = "BTreeMap::is_empty")]
     pub where_: BTreeMap<String, Vec<String>>,
-    /// Module globs (`*` spans dots): the functions defined in one of these modules. An `@name`
-    /// entry stands for the entries of a group.
+    /// Module globs (`*` spans dots): the code of these modules, their functions, class bodies,
+    /// and module bodies. An `@name` entry stands for the entries of a group.
     #[serde(skip_serializing_if = "Vec::is_empty")]
     #[schemars(length(min = 1))]
     pub modules: Vec<String>,

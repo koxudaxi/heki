@@ -497,7 +497,7 @@
           "minLength": 1
         },
         "modules": {
-          "description": "Module globs (`*` spans dots): the functions defined in one of these modules. An `@name`\nentry stands for the entries of a group.",
+          "description": "Module globs (`*` spans dots): the code of these modules, their functions, class bodies,\nand module bodies. An `@name` entry stands for the entries of a group.",
           "items": {
             "type": "string"
           },
@@ -733,7 +733,7 @@
                       "minLength": 1
                     },
                     "modules": {
-                      "description": "Module globs (`*` spans dots): the functions defined in one of these modules. An `@name`\nentry stands for the entries of a group.",
+                      "description": "Module globs (`*` spans dots): the code of these modules, their functions, class bodies,\nand module bodies. An `@name` entry stands for the entries of a group.",
                       "items": {
                         "type": "string"
                       },
@@ -1088,7 +1088,7 @@
                       "minLength": 1
                     },
                     "modules": {
-                      "description": "Module globs (`*` spans dots): the functions defined in one of these modules. An `@name`\nentry stands for the entries of a group.",
+                      "description": "Module globs (`*` spans dots): the code of these modules, their functions, class bodies,\nand module bodies. An `@name` entry stands for the entries of a group.",
                       "items": {
                         "type": "string"
                       },
@@ -1306,7 +1306,7 @@
                       "minLength": 1
                     },
                     "modules": {
-                      "description": "Module globs (`*` spans dots): the functions defined in one of these modules. An `@name`\nentry stands for the entries of a group.",
+                      "description": "Module globs (`*` spans dots): the code of these modules, their functions, class bodies,\nand module bodies. An `@name` entry stands for the entries of a group.",
                       "items": {
                         "type": "string"
                       },
@@ -1566,7 +1566,7 @@
                       "minLength": 1
                     },
                     "modules": {
-                      "description": "Module globs (`*` spans dots): the functions defined in one of these modules. An `@name`\nentry stands for the entries of a group.",
+                      "description": "Module globs (`*` spans dots): the code of these modules, their functions, class bodies,\nand module bodies. An `@name` entry stands for the entries of a group.",
                       "items": {
                         "type": "string"
                       },
@@ -1836,7 +1836,7 @@
                     "minLength": 1
                   },
                   "modules": {
-                    "description": "Module globs (`*` spans dots): the functions defined in one of these modules. An `@name`\nentry stands for the entries of a group.",
+                    "description": "Module globs (`*` spans dots): the code of these modules, their functions, class bodies,\nand module bodies. An `@name` entry stands for the entries of a group.",
                     "items": {
                       "type": "string"
                     },
@@ -2183,7 +2183,7 @@
                     "minLength": 1
                   },
                   "modules": {
-                    "description": "Module globs (`*` spans dots): the functions defined in one of these modules. An `@name`\nentry stands for the entries of a group.",
+                    "description": "Module globs (`*` spans dots): the code of these modules, their functions, class bodies,\nand module bodies. An `@name` entry stands for the entries of a group.",
                     "items": {
                       "type": "string"
                     },
@@ -2401,7 +2401,7 @@
                     "minLength": 1
                   },
                   "modules": {
-                    "description": "Module globs (`*` spans dots): the functions defined in one of these modules. An `@name`\nentry stands for the entries of a group.",
+                    "description": "Module globs (`*` spans dots): the code of these modules, their functions, class bodies,\nand module bodies. An `@name` entry stands for the entries of a group.",
                     "items": {
                       "type": "string"
                     },
@@ -3020,7 +3020,7 @@
                           "minLength": 1
                         },
                         "modules": {
-                          "description": "Module globs (`*` spans dots): the functions defined in one of these modules. An `@name`\nentry stands for the entries of a group.",
+                          "description": "Module globs (`*` spans dots): the code of these modules, their functions, class bodies,\nand module bodies. An `@name` entry stands for the entries of a group.",
                           "items": {
                             "type": "string"
                           },
@@ -3450,7 +3450,7 @@
                         "minLength": 1
                       },
                       "modules": {
-                        "description": "Module globs (`*` spans dots): the functions defined in one of these modules. An `@name`\nentry stands for the entries of a group.",
+                        "description": "Module globs (`*` spans dots): the code of these modules, their functions, class bodies,\nand module bodies. An `@name` entry stands for the entries of a group.",
                         "items": {
                           "type": "string"
                         },
@@ -3817,7 +3817,7 @@
                       "minLength": 1
                     },
                     "modules": {
-                      "description": "Module globs (`*` spans dots): the functions defined in one of these modules. An `@name`\nentry stands for the entries of a group.",
+                      "description": "Module globs (`*` spans dots): the code of these modules, their functions, class bodies,\nand module bodies. An `@name` entry stands for the entries of a group.",
                       "items": {
                         "type": "string"
                       },
@@ -4381,7 +4381,7 @@
                           "minLength": 1
                         },
                         "modules": {
-                          "description": "Module globs (`*` spans dots): the functions defined in one of these modules. An `@name`\nentry stands for the entries of a group.",
+                          "description": "Module globs (`*` spans dots): the code of these modules, their functions, class bodies,\nand module bodies. An `@name` entry stands for the entries of a group.",
                           "items": {
                             "type": "string"
                           },
@@ -5409,7 +5409,7 @@
                       "minLength": 1
                     },
                     "modules": {
-                      "description": "Module globs (`*` spans dots): the functions defined in one of these modules. An `@name`\nentry stands for the entries of a group.",
+                      "description": "Module globs (`*` spans dots): the code of these modules, their functions, class bodies,\nand module bodies. An `@name` entry stands for the entries of a group.",
                       "items": {
                         "type": "string"
                       },
@@ -5632,7 +5632,7 @@
                       "minLength": 1
                     },
                     "modules": {
-                      "description": "Module globs (`*` spans dots): the functions defined in one of these modules. An `@name`\nentry stands for the entries of a group.",
+                      "description": "Module globs (`*` spans dots): the code of these modules, their functions, class bodies,\nand module bodies. An `@name` entry stands for the entries of a group.",
                       "items": {
                         "type": "string"
                       },
@@ -5947,7 +5947,7 @@
                     "minLength": 1
                   },
                   "modules": {
-                    "description": "Module globs (`*` spans dots): the functions defined in one of these modules. An `@name`\nentry stands for the entries of a group.",
+                    "description": "Module globs (`*` spans dots): the code of these modules, their functions, class bodies,\nand module bodies. An `@name` entry stands for the entries of a group.",
                     "items": {
                       "type": "string"
                     },
@@ -6170,7 +6170,7 @@
                     "minLength": 1
                   },
                   "modules": {
-                    "description": "Module globs (`*` spans dots): the functions defined in one of these modules. An `@name`\nentry stands for the entries of a group.",
+                    "description": "Module globs (`*` spans dots): the code of these modules, their functions, class bodies,\nand module bodies. An `@name` entry stands for the entries of a group.",
                     "items": {
                       "type": "string"
                     },
@@ -7001,7 +7001,7 @@
                       "minLength": 1
                     },
                     "modules": {
-                      "description": "Module globs (`*` spans dots): the functions defined in one of these modules. An `@name`\nentry stands for the entries of a group.",
+                      "description": "Module globs (`*` spans dots): the code of these modules, their functions, class bodies,\nand module bodies. An `@name` entry stands for the entries of a group.",
                       "items": {
                         "type": "string"
                       },
@@ -7274,7 +7274,7 @@
                       "minLength": 1
                     },
                     "modules": {
-                      "description": "Module globs (`*` spans dots): the functions defined in one of these modules. An `@name`\nentry stands for the entries of a group.",
+                      "description": "Module globs (`*` spans dots): the code of these modules, their functions, class bodies,\nand module bodies. An `@name` entry stands for the entries of a group.",
                       "items": {
                         "type": "string"
                       },
@@ -7492,7 +7492,7 @@
                       "minLength": 1
                     },
                     "modules": {
-                      "description": "Module globs (`*` spans dots): the functions defined in one of these modules. An `@name`\nentry stands for the entries of a group.",
+                      "description": "Module globs (`*` spans dots): the code of these modules, their functions, class bodies,\nand module bodies. An `@name` entry stands for the entries of a group.",
                       "items": {
                         "type": "string"
                       },
@@ -8119,7 +8119,7 @@
                     "minLength": 1
                   },
                   "modules": {
-                    "description": "Module globs (`*` spans dots): the functions defined in one of these modules. An `@name`\nentry stands for the entries of a group.",
+                    "description": "Module globs (`*` spans dots): the code of these modules, their functions, class bodies,\nand module bodies. An `@name` entry stands for the entries of a group.",
                     "items": {
                       "type": "string"
                     },
@@ -8384,7 +8384,7 @@
                     "minLength": 1
                   },
                   "modules": {
-                    "description": "Module globs (`*` spans dots): the functions defined in one of these modules. An `@name`\nentry stands for the entries of a group.",
+                    "description": "Module globs (`*` spans dots): the code of these modules, their functions, class bodies,\nand module bodies. An `@name` entry stands for the entries of a group.",
                     "items": {
                       "type": "string"
                     },
@@ -8602,7 +8602,7 @@
                     "minLength": 1
                   },
                   "modules": {
-                    "description": "Module globs (`*` spans dots): the functions defined in one of these modules. An `@name`\nentry stands for the entries of a group.",
+                    "description": "Module globs (`*` spans dots): the code of these modules, their functions, class bodies,\nand module bodies. An `@name` entry stands for the entries of a group.",
                     "items": {
                       "type": "string"
                     },
@@ -9122,7 +9122,7 @@
                       "minLength": 1
                     },
                     "modules": {
-                      "description": "Module globs (`*` spans dots): the functions defined in one of these modules. An `@name`\nentry stands for the entries of a group.",
+                      "description": "Module globs (`*` spans dots): the code of these modules, their functions, class bodies,\nand module bodies. An `@name` entry stands for the entries of a group.",
                       "items": {
                         "type": "string"
                       },
@@ -9343,7 +9343,7 @@
                       "minLength": 1
                     },
                     "modules": {
-                      "description": "Module globs (`*` spans dots): the functions defined in one of these modules. An `@name`\nentry stands for the entries of a group.",
+                      "description": "Module globs (`*` spans dots): the code of these modules, their functions, class bodies,\nand module bodies. An `@name` entry stands for the entries of a group.",
                       "items": {
                         "type": "string"
                       },
@@ -9616,7 +9616,7 @@
                       "minLength": 1
                     },
                     "modules": {
-                      "description": "Module globs (`*` spans dots): the functions defined in one of these modules. An `@name`\nentry stands for the entries of a group.",
+                      "description": "Module globs (`*` spans dots): the code of these modules, their functions, class bodies,\nand module bodies. An `@name` entry stands for the entries of a group.",
                       "items": {
                         "type": "string"
                       },
@@ -9916,7 +9916,7 @@
                       "minLength": 1
                     },
                     "modules": {
-                      "description": "Module globs (`*` spans dots): the functions defined in one of these modules. An `@name`\nentry stands for the entries of a group.",
+                      "description": "Module globs (`*` spans dots): the code of these modules, their functions, class bodies,\nand module bodies. An `@name` entry stands for the entries of a group.",
                       "items": {
                         "type": "string"
                       },
@@ -10653,7 +10653,7 @@
                     "minLength": 1
                   },
                   "modules": {
-                    "description": "Module globs (`*` spans dots): the functions defined in one of these modules. An `@name`\nentry stands for the entries of a group.",
+                    "description": "Module globs (`*` spans dots): the code of these modules, their functions, class bodies,\nand module bodies. An `@name` entry stands for the entries of a group.",
                     "items": {
                       "type": "string"
                     },
@@ -10874,7 +10874,7 @@
                     "minLength": 1
                   },
                   "modules": {
-                    "description": "Module globs (`*` spans dots): the functions defined in one of these modules. An `@name`\nentry stands for the entries of a group.",
+                    "description": "Module globs (`*` spans dots): the code of these modules, their functions, class bodies,\nand module bodies. An `@name` entry stands for the entries of a group.",
                     "items": {
                       "type": "string"
                     },
@@ -11139,7 +11139,7 @@
                     "minLength": 1
                   },
                   "modules": {
-                    "description": "Module globs (`*` spans dots): the functions defined in one of these modules. An `@name`\nentry stands for the entries of a group.",
+                    "description": "Module globs (`*` spans dots): the code of these modules, their functions, class bodies,\nand module bodies. An `@name` entry stands for the entries of a group.",
                     "items": {
                       "type": "string"
                     },
@@ -11439,7 +11439,7 @@
                     "minLength": 1
                   },
                   "modules": {
-                    "description": "Module globs (`*` spans dots): the functions defined in one of these modules. An `@name`\nentry stands for the entries of a group.",
+                    "description": "Module globs (`*` spans dots): the code of these modules, their functions, class bodies,\nand module bodies. An `@name` entry stands for the entries of a group.",
                     "items": {
                       "type": "string"
                     },

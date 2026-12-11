@@ -790,6 +790,46 @@ fn function_tables_select_by_every_key_and_exclude_within_their_table() {
     }
 }
 
+/// A function table selects the body of a class as the string naming its module does: the class
+/// owns the lines its `class` statement runs, and a table whose keys hold for the class names
+/// them, also where nothing else of the module is left (`unmatched-contract-entries`).
+#[test]
+fn a_function_table_selects_a_class_body_as_the_module_string_does() {
+    let cases = [
+        (r#""pkg.config""#, vec![3, 7, 10, 14]),
+        (r#"{ modules = ["pkg.config"] }"#, vec![3, 7, 10, 14]),
+        (
+            r#"{ modules = ["pkg.config"], exclude = ["pkg.config.<module>"] }"#,
+            vec![7, 10, 14],
+        ),
+        (r#"{ modules = ["pkg.config"], names = ["Cfg"] }"#, vec![7]),
+    ];
+    for (i, (callers, expected)) in cases.iter().enumerate() {
+        let p = Project::new(&format!("selectors_class_body_{i}"));
+        p.write(
+            "pyproject.toml",
+            &format!(
+                "[project]\nname = \"t\"\n\n[tool.heki.lint]\nunmatched-contract-entries = \"warning\"\n\n[[tool.heki.call-owners]]\nname = \"base\"\ntargets = [\"pkg.model.Base\"]\nforbidden-callers = [{callers}]\nreferences = \"reads\"\n"
+            ),
+        )
+        .write("pkg/__init__.py", "")
+        .write("pkg/model.py", "class Base:\n    pass\n")
+        .write(
+            "pkg/config.py",
+            "from pkg import model\n\nTOP = model.Base\n\n\nclass Cfg:\n    kind = model.Base\n\n    def method(self):\n        return model.Base\n\n\ndef make():\n    return model.Base\n",
+        );
+        let (_, _, stderr) = p.check(&["--select", "MUT204"]);
+        assert!(!stderr.contains("selects no"), "{callers}: {stderr}");
+        let lines: Vec<u64> = (reports_lines(&p, "MUT204").into_iter())
+            .map(|(file, line)| {
+                assert_eq!(file, "pkg/config.py");
+                line
+            })
+            .collect();
+        assert_eq!(lines, *expected, "{callers}");
+    }
+}
+
 /// A class table in `classes` takes `decorated-with` as any class table does: a class carries a
 /// decorator by the object it is bound to, here through an alias.
 #[test]
