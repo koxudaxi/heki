@@ -190,6 +190,17 @@ def test_a_complete_breaking_analysis_is_written(artifacts: Artifacts) -> None:
     assert analysis == output()
 
 
+def test_naming_a_summarised_file_that_was_not_read_is_no_read_failure(artifacts: Artifacts) -> None:
+    reasoning = (
+        "Only a test changed. I could not read the diff of crates/heki_rules/src/lib.rs, which was summarised, "
+        "so that file is not judged."
+    )
+    artifacts.complete_run()
+    result, analysis = artifacts.validate(output(breaking=False, content="", reasoning=reasoning))
+    assert result.returncode == 0, result.stderr
+    assert analysis == output(breaking=False, content="", reasoning=reasoning)
+
+
 def test_an_empty_result_is_written(artifacts: Artifacts) -> None:
     artifacts.complete_run()
     result, analysis = artifacts.validate(

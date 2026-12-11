@@ -41,6 +41,7 @@ UNREADABLE_DIFF_RE = re.compile(
     r"\b(?:prepared diff|analysis artifact|diff file|diff)\b",
     re.IGNORECASE | re.DOTALL,
 )
+SUMMARISED_RE = re.compile(r"\bsummari[sz]ed\b", re.IGNORECASE)
 TOKEN_BOUNDARY_CHARS = r"A-Za-z0-9_.:/-"
 ELLIPSES = ("...", "…")
 MIN_ELIDED_QUOTE_LENGTH = 8
@@ -566,9 +567,14 @@ def _validate_removed_names(removed: tuple[str, ...], deleted_lines_path: Path) 
 
 
 def _validate_diff_was_read(reasoning: str) -> None:
-    """Fail if Claude says it could not read the prepared diff."""
-    if reasoning and UNREADABLE_DIFF_RE.search(reasoning):
-        fail("The analysis could not read the prepared diff; refusing to update the draft.")
+    """Fail if Claude says it could not read the prepared diff.
+
+    A sentence that names a summarised file is the disclosure the prompt asks for (the file's diff
+    was left out of the copy), not a failure to read the prepared diff.
+    """
+    for sentence in re.split(r"(?<=[.!?])\s+", reasoning):
+        if UNREADABLE_DIFF_RE.search(sentence) and not SUMMARISED_RE.search(sentence):
+            fail("The analysis could not read the prepared diff; refusing to update the draft.")
 
 
 def main(argv: list[str] | None = None) -> None:
