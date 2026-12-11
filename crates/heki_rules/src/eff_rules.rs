@@ -1673,9 +1673,9 @@ impl Boundary {
 
     /// Whether an `allow-calls` entry names `name`, read as `qualname` (a Layer 2 symbol, or a
     /// constructed class), or what holds it: a string naming it, or a function table selecting
-    /// the project class `name` is ([`FunctionMatcher::names_within`]).
+    /// the project class `name` is ([`FunctionMatcher::encloses_def`]).
     fn allows_named(&self, cx: &CheckContext<'_>, name: &str, qualname: &str) -> bool {
-        (self.allowances.allow_calls.iter()).any(|p| p.names_within(cx.decls, name, qualname))
+        (self.allowances.allow_calls.iter()).any(|p| p.encloses_def(cx.decls, name, qualname))
     }
 
     /// Whether `allow-calls` names everything `site` calls: the class it constructs (or one
@@ -1730,7 +1730,7 @@ impl Boundary {
     /// Layer 2 symbol ([`Self::allows_symbol`]), or a constructed class ([`Self::allows_call`]).
     fn mark_named(&self, cx: &CheckContext<'_>, name: &str, qualname: &str) {
         let named = (self.allowances.allow_calls.iter().enumerate())
-            .filter(|(_, p)| p.names_within(cx.decls, name, qualname));
+            .filter(|(_, p)| p.encloses_def(cx.decls, name, qualname));
         named.for_each(|(position, _)| self.marks.callees.set(position));
     }
 

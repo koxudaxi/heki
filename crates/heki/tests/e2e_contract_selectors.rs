@@ -1023,7 +1023,7 @@ fn allow_calls_tables_allow_constructing_the_classes_they_select() {
         p.write(
             "pyproject.toml",
             &format!(
-                "[project]\nname = \"t\"\n\n[tool.heki.lint]\nunused-allowances = \"warning\"\n\n[[tool.heki.effect-boundaries]]\nname = \"run\"\nscopes = [\"pkg.item.run\"]\nforbid = [\"sleep\"]\nforbid-calls = [\"pkg.item.Item\"]\nallow-calls = {callees}\n"
+                "[project]\nname = \"t\"\n\n[[tool.heki.effect-boundaries]]\nname = \"run\"\nscopes = [\"pkg.item.run\"]\nforbid = [\"sleep\"]\nforbid-calls = [\"pkg.item.Item\"]\nunused-allowances = \"warning\"\nallow-calls = {callees}\n"
             ),
         )
         .write("pkg/__init__.py", "")

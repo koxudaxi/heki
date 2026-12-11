@@ -2676,7 +2676,7 @@ impl FunctionMatcher {
     /// ([`DottedPattern::names_within`]); or, when `fqn` is a project class, whether its selector
     /// table lists the class's code, as it does for a class it selects, however the call of the
     /// class is recorded.
-    pub(crate) fn names_within(&self, decls: &ProjectDecls, fqn: &str, qualname: &str) -> bool {
+    pub(crate) fn encloses_def(&self, decls: &ProjectDecls, fqn: &str, qualname: &str) -> bool {
         // The key is built only for a table: the rules ask this at every construction.
         self.whole.names_within(fqn, qualname)
             || self.table.is_some()
