@@ -1245,7 +1245,7 @@ fn effect_boundary_entries_are_used_where_they_stop_a_report() {
     p.write(
         "pyproject.toml",
         "[project]\nname = \"t\"\n\n[tool.heki.lint]\nselect = [\"EFF201\"]\n\n\
-         [[tool.heki.effect-boundaries]]\nname = \"b\"\nscopes = [\"pkg.render.build\", \"pkg.render.env\", \"pkg.render.clock\", \"pkg.render.put\", \"pkg.render.show\", \"pkg.render.flag\", \"pkg.render.warm\", \"pkg.render.idle\", \"pkg.render.spawn\", \"pkg.render:<lambda>\"]\n\
+         [[tool.heki.effect-boundaries]]\nname = \"b\"\nscopes = [\"pkg.render.build\", \"pkg.render.env\", \"pkg.render.clock\", \"pkg.render.put\", \"pkg.render.show\", \"pkg.render.flag\", \"pkg.render.warm\", \"pkg.render.idle\", \"pkg.render.spawn\", \"pkg.render.held\"]\n\
          forbid = [\"sleep\", \"reads-environment\"]\nforbid-calls = [\"pkg.log.Client\"]\n\
          forbid-writes = [\"Model.items[\\\"a\\\"]\"]\nallow-writes = [\"Model.items\"]\n\
          forbid-reads = [\"Model.*\"]\nallow-reads = [\"Model.name\", \"Other.flag\"]\n\
@@ -1339,13 +1339,13 @@ fn searches_past_allowed_helpers_share_a_budget_past_which_their_entries_are_use
 
 #[test]
 fn a_reference_in_a_lambda_no_scope_selects_allowed_nothing() {
-    // The lambdas of the module body share one key. `GATES`'s hands `hook` on, a call of it with
-    // `references = "calls"`; `OTHER`'s hands `sink` on, but no scope selects it.
+    // The lambdas of the module body share one key. The one passed to `gate` hands `hook` on, a
+    // call of it with `references = "calls"`. `OTHER`'s hands `sink` on, but no scope selects it.
     let p = Project::new("unused_allowances_lambda_references");
     p.write(
         "pyproject.toml",
         "[project]\nname = \"t\"\n\n[tool.heki.lint]\nselect = [\"EFF201\"]\n\n\
-         [[tool.heki.effect-boundaries]]\nname = \"gates\"\nscopes = [\"pkg.gates:GATES:<lambda>\"]\n\
+         [[tool.heki.effect-boundaries]]\nname = \"gates\"\nscopes = [{ passed-to = \"pkg.gates.gate\", parameter = \"check\" }]\n\
          forbid-calls = [\"pkg.helpers.hook\", \"pkg.helpers.sink\"]\nreferences = \"calls\"\n\
          allowed-callees = [\"pkg.helpers.hook\", \"pkg.helpers.sink\"]\nunused-allowances = \"warning\"\n",
     )
@@ -1356,7 +1356,8 @@ fn a_reference_in_a_lambda_no_scope_selects_allowed_nothing() {
     )
     .write(
         "pkg/gates.py",
-        "from pkg.helpers import hook, keep, sink\n\nGATES = (lambda: keep(hook),)\nOTHER = (lambda: keep(sink),)\n",
+        "from pkg.helpers import hook, keep, sink\n\n\ndef gate(check):\n    return check\n\n\n\
+         GATES = (gate(lambda: keep(hook)),)\nOTHER = (lambda: keep(sink),)\n",
     );
     let (code, stdout, stderr) = p.heki(&["check"]);
     assert_eq!(

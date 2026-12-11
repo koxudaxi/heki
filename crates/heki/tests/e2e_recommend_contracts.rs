@@ -2748,8 +2748,9 @@ fn a_module_a_boundary_keeps_from_the_environment_gets_no_other_one() {
         candidate(&report, "effect-boundaries", "app.core.pricing")["entry"]["scopes"],
         json!(["app.core.pricing"])
     );
-    // A boundary whose scopes also name lambdas, against blocking calls or the environment,
-    // leaves the same candidates: its lambdas are no module a wall is drawn around.
+    // A boundary whose scopes also take the functions passed to a call, against blocking calls
+    // or the environment, leaves the same candidates: a `passed-to` table draws no wall around
+    // the module of the function it names.
     for forbid in [
         "\"reads-environment\"",
         "\"blocking\", \"reads-environment\"",
@@ -2758,7 +2759,8 @@ fn a_module_a_boundary_keeps_from_the_environment_gets_no_other_one() {
             "pyproject.toml",
             &format!(
                 "[project]\nname = \"t\"\n\n[[tool.heki.effect-boundaries]]\nname = \"rules\"\n\
-                 scopes = [\"app.core.rules\", \"app.cli:<lambda>\"]\nforbid = [{forbid}]\n"
+                 scopes = [\"app.core.rules\", {{ passed-to = \"app.core.pricing.total\", parameter = \"prices\" }}]\n\
+                 forbid = [{forbid}]\n"
             ),
         );
         let report = recommend_json(&p, &[]);

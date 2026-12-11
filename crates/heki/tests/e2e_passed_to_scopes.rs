@@ -225,7 +225,7 @@ fn a_passed_to_table_written_wrong_is_a_configuration_error() {
         ),
         (
             "1",
-            "expected a pattern, or a table with `passed-to` and `parameter`".to_owned(),
+            "expected a function pattern, a table selecting functions, or a table with `passed-to` and `parameter`".to_owned(),
         ),
     ] {
         let p = project("passed_to_bad", &format!("[{scope}]"), "");
