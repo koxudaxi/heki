@@ -58,9 +58,11 @@ how it differs after the form.
 | `module:F(param)`, `module:F(param)<lambda>`, `module:F(param, KEY="GLOB")` | `scopes` | `{ passed-to = "module.F", parameter = "param" }`, a [passed-to table](effects.md#functions-and-lambdas-a-call-passes) that names the callable where it is defined. It selects the functions and lambdas its calls pass in every module, with no argument filter. |
 | `module:<lambda>`, `module:VALUE:<lambda>` | `scopes` | a passed-to table for the call the lambdas are passed to, `{ passed-to = "module.F", parameter = "param" }` |
 | `F(key="v")`, `*(stacklevel>2)`, `<any>.split("#")` | `call-owners.targets`, `forbid-calls` | a [project test](project-checks.md#a-test-over-the-records) that checks the arguments with `ast` at the calls `heki inspect --project` lists (`calls`), or over every call for `*(...)` and `<any>`. The callee alone stays in the key only when every call of it is forbidden. |
-| `write-targets`, `write-universe` | `effect-boundaries` | `forbid-writes`, with the exceptions in `allow-writes` |
-| `read-targets`, `read-universe` | `effect-boundaries` | `forbid-reads`, with the exceptions in `allow-reads` |
-| `call-targets` | `effect-boundaries` | `forbid-calls` |
+| `write-targets` | `effect-boundaries` | `forbid-writes` where `forbid` held `"writes-targets"`, and nothing without that token, where the list forbade nothing |
+| `write-universe` | `effect-boundaries` | `forbid-writes`, with the exceptions in `allow-writes` |
+| `read-targets` | `effect-boundaries` | `forbid-reads` where `forbid` held `"reads-targets"`, and nothing without that token, where the list forbade nothing |
+| `read-universe` | `effect-boundaries` | `forbid-reads`, with the exceptions in `allow-reads` |
+| `call-targets` | `effect-boundaries` | `forbid-calls` where `forbid` held `"calls"`, and nothing without that token, where the list forbade nothing |
 | `writes-targets` | `forbid` | nothing, as `forbid-writes` forbids what it lists by itself |
 | `reads-targets` | `forbid` | nothing, as `forbid-reads` forbids what it lists by itself |
 | `calls` | `forbid` | nothing, as `forbid-calls` forbids what it lists by itself |
