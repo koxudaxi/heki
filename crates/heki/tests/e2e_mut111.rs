@@ -1323,3 +1323,84 @@ fn a_getter_reads_what_each_class_running_the_reader_finds() {
         "{stdout}"
     );
 }
+
+const INSTALLING_HELPERS: &str = r#"class Source:
+    def read(self):
+        return self.source
+
+
+class Blank:
+    def read(self):
+        return []
+"#;
+
+/// A base installs a method of another class under another name (`fetch = Source.read`), and a
+/// cached property of its subclass calls it on `self`.
+const INSTALLING_HOLDERS: &str = r#"from functools import cached_property
+
+from pkg.helpers import Blank, Source
+
+
+class Fetching:
+    fetch = Source.read
+
+
+class Holder(Fetching):
+    def __init__(self, source):
+        self.source = source
+
+    @cached_property
+    def size(self):
+        return len(self.fetch())
+
+    def set_source(self, source):
+        self.source = source
+
+
+class BlankFetching:
+    fetch = Blank.read
+
+
+class BlankHolder(BlankFetching):
+    def __init__(self, source):
+        self.source = source
+
+    @cached_property
+    def size(self):
+        return len(self.fetch())
+
+    def set_source(self, source):
+        self.source = source
+
+
+def show(holder: Holder) -> int:
+    return holder.size
+
+
+def show_blank(holder: BlankHolder) -> int:
+    return holder.size
+"#;
+
+/// A reader's getter reads what a method a base installs under another name reads
+/// (`fetch = Source.read`): the base binds no name the `self` calls name, and still decides what
+/// the getter runs on the reader's class, so `show` is reported after `Holder.set_source`. The
+/// method `BlankFetching` installs reads nothing, so `show_blank` is not.
+#[test]
+fn a_getter_reads_through_a_method_a_base_installs_under_another_name() {
+    let p = Project::new("mut111_installed_under_another_name");
+    p.write("pkg/__init__.py", "")
+        .write("pkg/helpers.py", INSTALLING_HELPERS)
+        .write("pkg/holders.py", INSTALLING_HOLDERS);
+    let (code, stdout, stderr) =
+        p.check(&["--select", "MUT101,MUT111", "--output-format", "concise"]);
+    assert_eq!(code, 1, "{stdout}{stderr}");
+    let reports: Vec<&str> = stdout.lines().filter(|l| l.contains(": MUT1")).collect();
+    assert_eq!(
+        reports,
+        [
+            "pkg/holders.py:19:9: MUT101 [error] `Holder.set_source` rebinds `self.source`, read by `@cached_property` `size`, without invalidating it",
+            "pkg/holders.py:39:12: MUT111 [error] `show` reads `size`, which `Holder.set_source` can leave stale",
+        ],
+        "{stdout}"
+    );
+}
