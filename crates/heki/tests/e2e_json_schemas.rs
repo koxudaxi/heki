@@ -393,7 +393,6 @@ MUT201 = "warning"
 
 [write-owners-defaults]
 unresolved = "report"
-protocol-subclasses = false
 unused-allowances = "warning"
 
 [[write-owners]]
@@ -422,7 +421,6 @@ fn the_configuration_schema_names_the_default_of_every_key() {
     // The path a project that reads the defaults of a kind takes.
     let defaults = &schema["properties"]["write-owners-defaults"]["properties"];
     assert_eq!(defaults["unresolved"]["default"], json!("ignore"));
-    assert_eq!(defaults["protocol-subclasses"]["default"], json!(true));
     assert_eq!(defaults["fresh-objects"]["default"], json!("allow"));
     assert_eq!(
         defaults["unresolved"]["enum"],
@@ -819,9 +817,8 @@ name = "t"
 [[tool.heki.write-owners]]
 name = "store"
 targets = ["Model.name"]
-allowed-writers = ["m.Store.*"]
+allowed-writers = ["m.Store.*", { methods = "copy_deep" }, "m.Model.reset"]
 forbidden-writers = ["m.render*"]
-exempt-methods = ["copy_deep", "m.Model.reset"]
 
 [[tool.heki.read-owners]]
 name = "secrets"

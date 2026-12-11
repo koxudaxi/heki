@@ -219,7 +219,7 @@ OTHER = (
 fn siblings_config(scopes: &str) -> String {
     config(
         scopes,
-        "forbid = [\"sleep\", \"mutates-params\", \"reads-environment\"]\nforbid-calls = [\"pkg.model.helper\", \"<any>.append\"]\nforbid-writes = [\"Parser.results\"]\nreferences = \"calls\"\nunresolved = \"report\"\n",
+        "forbid = [\"sleep\", \"mutates-params\", \"reads-environment\"]\nforbid-calls = [\"pkg.model.helper\"]\nforbid-writes = [\"Parser.results\"]\nreferences = \"calls\"\nunresolved = \"report\"\n",
     )
 }
 
@@ -244,7 +244,6 @@ fn the_lambdas_outside_the_scope_count_for_nothing() {
     targets.sort();
     let each = [
         "gate:Parser.results",
-        "gate:calls:<any>.append",
         "gate:calls:pkg.model.helper",
         "gate:mutates-params",
         "gate:reads-environment",

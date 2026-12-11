@@ -294,7 +294,6 @@ fn the_json_object_holds_the_same_content_and_follows_its_schema() {
                 "effect-boundaries": [],
                 "import-boundaries": [],
                 "invalidation": [],
-                "path-boundaries": [],
                 "read-owners": [],
                 "readonly-returns": [
                     {"name": "shared", "producers": ["app.store.shared"], "deep": false},
@@ -319,18 +318,6 @@ fn the_json_object_holds_the_same_content_and_follows_its_schema() {
     let root = below["configuration"]["root"].as_str().unwrap();
     let name = p.dir.file_name().unwrap().to_str().unwrap();
     assert!(root.ends_with(name) && root != name, "{root}");
-    // Every contract kind is a property of the schema: a path boundary follows it too.
-    let paths = Project::new("prompt_json_path_boundaries");
-    paths
-        .write(
-            "pyproject.toml",
-            "[project]\nname = \"t\"\n\n[[tool.heki.path-boundaries]]\nname = \"expected\"\nroots = [\"data\"]\nscopes = [\"m.*\"]\nforbid = [\"read\"]\n",
-        )
-        .write("m.py", "X = 1\n");
-    assert_eq!(
-        prompt_json(&paths, &["--generate-prompt"])["configuration"]["contracts"]["path-boundaries"],
-        json!([{"name": "expected", "roots": ["data"], "scopes": ["m.*"], "forbid": ["read"]}])
-    );
     // A source table's targets keep their `{ field = "NAME" }` values, `classes` included.
     let sources = Project::new("prompt_json_source_tables");
     sources

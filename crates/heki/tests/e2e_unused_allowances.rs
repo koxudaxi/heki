@@ -67,8 +67,8 @@ fn project(name: &str, key: &str, lint: &str) -> Project {
             "[project]\nname = \"t\"\n\n[tool.heki.lint]\nselect = [\"MUT201\", \"MUT203\", \"MUT204\"]\n{lint}\n\
              [tool.heki.groups]\nold = {{ reason = \"Kept for the 1.x data.\", entries = [\"pkg.setup.migrate\"] }}\n\n\
              [[tool.heki.write-owners]]\nname = \"config-writes\"\ntargets = [\"pkg.config.Config.debug\"]\n\
-             allowed-writers = [\"pkg.setup.load\", \"pkg.setup.main\", \"@old\", \"pkg.setup.audit\"]\n\
-             exempt-methods = [\"reset\", \"Config.reset\", \"__deepcopy__\"]\nfail = false\n{key}\n"
+             allowed-writers = [\"pkg.setup.load\", \"pkg.setup.main\", \"@old\", \"pkg.setup.audit\", \
+             {{ methods = \"reset\" }}, \"Config.reset\", {{ methods = \"__deepcopy__\" }}]\nfail = false\n{key}\n"
         ),
     )
     .write("pkg/__init__.py", "")
@@ -102,7 +102,7 @@ fn an_entry_that_allowed_no_access_is_reported() {
         [
             "error: `allowed-writers` entry `pkg.setup.migrate` of write-owners `config-writes` allowed no access",
             "error: `allowed-writers` entry `pkg.setup.audit` of write-owners `config-writes` allowed no access",
-            "error: `exempt-methods` entry `__deepcopy__` of write-owners `config-writes` allowed no access",
+            "error: `allowed-writers` entry `{ methods = \"__deepcopy__\" }` of write-owners `config-writes` allowed no access",
         ],
         "{stderr}"
     );
@@ -316,8 +316,8 @@ fn read_and_call_contracts_judge_their_allowing_keys() {
         "pyproject.toml",
         "[project]\nname = \"t\"\n\n[tool.heki.lint]\nselect = [\"MUT203\", \"MUT204\"]\n\n\
          [[tool.heki.read-owners]]\nname = \"config-reads\"\ntargets = [\"pkg.config.Config.debug\"]\n\
-         allowed-readers = [\"pkg.views.render\", \"pkg.views.stale\"]\n\
-         exempt-methods = [\"show\"]\nallowed-protocols = [\"pkg.views.Debugs\"]\n\
+         allowed-readers = [\"pkg.views.render\", \"pkg.views.stale\", { methods = \"show\" }]\n\
+         allowed-protocols = [\"pkg.views.Debugs\"]\n\
          unused-allowances = \"error\"\n\n\
          [[tool.heki.call-owners]]\nname = \"config-calls\"\ntargets = [\"pkg.config.Config.show\"]\n\
          allowed-callers = [\"pkg.views.describe\", \"pkg.views.stale\"]\n\

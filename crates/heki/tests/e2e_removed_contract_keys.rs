@@ -144,16 +144,16 @@ fn removed_ownership_keys_say_what_checks_them_now() {
 #[test]
 fn path_boundaries_and_its_rule_are_removed() {
     let help = "  = help: `path-boundaries` and its rule `EFF202` are removed: keep tests off the files below a directory with a project test or a fixture";
-    let docs = format!("  = docs: {SITE}configuration/");
-    for (i, (table, header)) in [
-        ("[[tool.heki.path-boundaries]]\nname = \"golden\"\nroots = [\"tests/data\"]\nscopes = [\"tests.*\"]\nforbid = [\"read\"]\n", "path-boundaries"),
-        ("[tool.heki.path-boundaries-defaults]\nfail = true\n", "path-boundaries-defaults"),
+    let docs = format!("  = docs: {SITE}configuration/#top-level-settings");
+    for (i, (table, at)) in [
+        ("[[tool.heki.path-boundaries]]\nname = \"golden\"\nroots = [\"tests/data\"]\nscopes = [\"tests.*\"]\nforbid = [\"read\"]\n", "4:13: unknown key `path-boundaries`"),
+        ("[tool.heki.path-boundaries-defaults]\nfail = true\n", "4:12: unknown key `path-boundaries-defaults`"),
     ]
     .into_iter()
     .enumerate()
     {
         let p = project(&format!("removed_path_boundaries_{i}"), table);
-        let error = format!("error: pyproject.toml:4:1: unknown key `{header}` in [tool.heki]");
+        let error = format!("error: pyproject.toml:{at} in [tool.heki]");
         fails_with(&p, &[&error, help, &docs]);
     }
     let p = project(
@@ -163,8 +163,8 @@ fn path_boundaries_and_its_rule_are_removed() {
     fails_with(
         &p,
         &[
-            "EFF202",
-            "a project test or a fixture keeps tests off the files below a directory, as the `path-boundaries` contract did",
+            "error: pyproject.toml:5:18: unknown rule selector `EFF202` in `lint.extend-select`",
+            "  = help: `EFF202` (path-boundary-violation) was removed: a project test or a fixture keeps tests off the files below a directory, as the `path-boundaries` contract did",
         ],
     );
 }
@@ -188,8 +188,8 @@ forbid-calls = [\"pkg.store.Store(items=1)\"]
     fails_with(
         &p,
         &[
-            "error: pyproject.toml:7:1: 7 configuration entries are written in a form heki no longer reads",
-            "  = help: a call target with an argument list or `<any>` is removed: check the arguments in a project test, with `ast` at the calls `heki inspect --project` lists (`calls`), or over every call for `*(...)` and `<any>` (7): pyproject.toml:7 `pkg.store.Store(items=True)`, pyproject.toml:7 `*(module=\"pkg.*\")`, pyproject.toml:7 `*(stacklevel>2)`, and 4 more",
+            "error: pyproject.toml:6:1: 7 configuration entries are written in a form heki no longer reads",
+            "  = help: a call target with an argument list or `<any>` is removed: check the arguments in a project test, with `ast` at the calls `heki inspect --project` lists (`calls`), or over every call for `*(...)` and `<any>` (7): pyproject.toml:6 `pkg.store.Store(items=True)`, pyproject.toml:6 `*(module=\"pkg.*\")`, pyproject.toml:6 `*(stacklevel>2)`, and 4 more",
             "  = help: `--output-format json` lists every entry with how it is written now",
         ],
     );
