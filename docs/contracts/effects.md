@@ -11,7 +11,7 @@ name = "pure-render"
 scopes = ["*.render", "*.render_module_code", "pkg.domain.*"]
 forbid = ["blocking"]
 forbid-writes = ["DataModel.*", "DataType.*"]
-allowed-callees = ["pkg.logging.*"]
+allow-calls = ["pkg.logging.*"]
 message = "render entry points must not mutate model state"
 
 [[tool.heki.effect-boundaries]]
@@ -36,6 +36,7 @@ forbid = ["reads-environment", "import-probes"]
 | --- | ------- | ------- |
 | `name` | `""` | The boundary's name in reports. |
 | `scopes` | `[]` | Modules, classes, or functions whose functions must stay inside the boundary. Nested functions are included, and so is the body of a module a pattern names (`pkg.gen`, `pkg.*`, below). A [function table](advanced.md#function-tables) selects code by its keys and leaves out what its `exclude` names (`{ modules = ["shop.*"], exclude = ["shop.settings"] }`, [Leaving part of a scope out](#leaving-part-of-a-scope-out)). A passed-to table names the functions and lambdas the calls of a callable pass to one of its parameters (`{ passed-to = "pkg.passes.PassSpec", parameter = "when" }`, [Functions and lambdas a call passes](#functions-and-lambdas-a-call-passes)). |
+| `exclude` | `[]` | Patterns or [function tables](advanced.md#function-tables) whose code every entry of `scopes` leaves out, with the code nested in it, as the `exclude` of a table does (`exclude = ["shop.settings"]`, [Leaving part of a scope out](#leaving-part-of-a-scope-out)). |
 | `forbid` | `[]` | What the scope functions must not reach (tokens below). |
 | `lambda-parameters` | `[]` | The classes of the parameters of the lambdas the passed-to tables of `scopes` select, by position: a class or protocol as their module names it or by its full dotted name, or a pattern of the classes of a module (`pkg.state.*`). `_` or `""` leaves a position as it is. The types belong to the lambdas, not to the boundary: every contract kind reads them ([below](#types-of-the-lambdas-parameters)). A defaults table gives it only to the boundaries with a passed-to table in `scopes`. |
 | `forbid-writes` | `[]` | `Class.attr` entries (and `Class[*]` items) whose writes the scope functions must not reach: a reached write of one that `allow-writes` does not name is reported, once per written `Class.attr`. `Class.attr["key"]` names one entry, `Class[*]` / `Class["key"]` the items of a container class, and `pkg.api.HANDLERS` a name of a module's namespace, as in `write-owners`. An attribute pattern (`Class.*`) does not name the items. |
@@ -43,17 +44,17 @@ forbid = ["reads-environment", "import-probes"]
 | `forbid-calls` | `[]` | Functions, methods, or classes the scope functions must not call, matched as the `targets` of `call-owners`. An entry can also name a function or class outside the project by its full name (`os.getenv`, `platform.*`, below). |
 | `allow-writes` | `[]` | `Class.attr` writes (and `Class[*]` items) the boundary allows of those `forbid-writes` names. Needs `forbid-writes`. |
 | `allow-reads` | `[]` | `Class.attr` reads, names of a project module, or attributes of a module outside the project, the boundary allows of those `forbid-reads` names. Needs `forbid-reads`. |
-| `allowed-callees` | `[]` | Functions, classes, modules, or ecosystem symbols whose effects are allowed: paths through them are not followed, and calls of them are no `forbid-calls` violation. |
+| `allow-calls` | `[]` | Functions, classes, modules, or ecosystem symbols whose effects are allowed: paths through them are not followed, and calls of them are no `forbid-calls` violation. |
 | `exempt-decorators` | `[]` | Decorators (`{ name = "pytest.mark.allow_fail", reasons = "required" }`) that exempt the functions they mark when they state a reason: they are allowed callees, and a scope function carrying one is not searched. See [Exempting decorators](governance.md#exempting-decorators). |
 | `fresh-objects` | `"allow"` | `"allow"` or `"report"`: whether a write that constructs the object it writes (as in `write-owners`) counts as a write of the boundary. |
 | `references` | `"ignore"` | `"ignore"`, `"calls"`, `"calls-and-bases"`, or `"reads"`, as for `call-owners`: whether a reference handing a `forbid-calls` entry on (and a class statement naming one among its bases, and any other use of its value) counts as a call of it. |
-| `include-overrides` | `false` | `true`: a `scopes` or `allowed-callees` entry naming a method (`Class.method`, `module.Class.method`) also names the methods of that name in the project subclasses of `Class`, with the scopes nested in them. See [Allowed and forbidden functions](ownership.md#allowed-and-forbidden-functions). |
-| `unresolved` | `"ignore"` | `"ignore"` or `"report"`: whether the boundary also reports, under `EFF201`, what it cannot judge in its scopes' reach: a call heki resolves to no function (also a function a worker or a builtin is handed to run), a function it does not model (`eval`, a body too large) or whose body only a stub declares, a write of an attribute `forbid-writes` names on an object of unknown class or under a name computed at run time, and a read of one `forbid-reads` names on an object of unknown class, or under a name computed at run time (`getattr(x, name)`, a `__dict__` key heki cannot read, the `__dict__` used whole) on an object that may be of one of their classes. On an object of unknown class an entry ending in a glob (`Live._*`) matches only the names its classes have from project code, as an ownership target does ([Globs on objects of unknown class](ownership.md#globs-on-objects-of-unknown-class)). An access that `allow-writes` or `allow-reads` names for every class it may be of is allowed (`*.updated_at`), and a name computed at run time written in a project module's namespace (`vars(api).clear()`, `setattr(api, name, v)`) when an `allow-writes` entry names every name of that module (`pkg.api.*`). A call that may run more functions than heki follows (eight) is judged when `allowed-callees` names every one of them. Each kind is one report per scope function, at the first one with its chain. The JSON output lists every site of a call or write report ([Output Formats](../output-formats.md#what-an-effect-boundary-cannot-judge)). |
+| `include-overrides` | `false` | `true`: a `scopes`, `exclude`, or `allow-calls` entry naming a method (`Class.method`, `module.Class.method`) also names the methods of that name in the project subclasses of `Class`, with the scopes nested in them. See [Allowed and forbidden functions](ownership.md#allowed-and-forbidden-functions). |
+| `unresolved` | `"ignore"` | `"ignore"` or `"report"`: whether the boundary also reports, under `EFF201`, what it cannot judge in its scopes' reach: a call heki resolves to no function (also a function a worker or a builtin is handed to run), a function it does not model (`eval`, a body too large) or whose body only a stub declares, a write of an attribute `forbid-writes` names on an object of unknown class or under a name computed at run time, and a read of one `forbid-reads` names on an object of unknown class, or under a name computed at run time (`getattr(x, name)`, a `__dict__` key heki cannot read, the `__dict__` used whole) on an object that may be of one of their classes. On an object of unknown class an entry ending in a glob (`Live._*`) matches only the names its classes have from project code, as an ownership target does ([Globs on objects of unknown class](ownership.md#globs-on-objects-of-unknown-class)). An access that `allow-writes` or `allow-reads` names for every class it may be of is allowed (`*.updated_at`), and a name computed at run time written in a project module's namespace (`vars(api).clear()`, `setattr(api, name, v)`) when an `allow-writes` entry names every name of that module (`pkg.api.*`). A call that may run more functions than heki follows (eight) is judged when `allow-calls` names every one of them. Each kind is one report per scope function, at the first one with its chain. The JSON output lists every site of a call or write report ([Output Formats](../output-formats.md#what-an-effect-boundary-cannot-judge)). |
 | `message` | none | The help of every report of the boundary. |
 | `fail` | `true` | `true`: the reports of this contract make `heki check` (and `--watch`) exit with code 1, whatever their tier and severity. `false` keeps the contract advisory. See [Failing on a contract](index.md#failing-on-a-contract). |
 | `baseline` | `"allow"` | `"never"`: a [baseline](../adoption.md#ratchet-baselines) holds none of the reports of this contract. See [Keeping a contract out of the baseline](governance.md#keeping-a-contract-out-of-the-baseline). |
-| `unused-allowances` | `"ignore"` | `"warning"` or `"error"`: `heki check` over the whole project reports each entry of `allowed-callees`, `allow-writes`, `allow-reads`, and `exempt-decorators` that allowed no effect the boundary forbids. See [Unused allowances](governance.md#unused-allowances). |
-| `allowance-reasons` | `"optional"` | `"required"`: every entry of `allow-writes` and `allowed-callees` comes from a group with a reason. See [Reasons for allowances](governance.md#reasons-for-allowances). |
+| `unused-allowances` | `"ignore"` | `"warning"` or `"error"`: `heki check` over the whole project reports each entry of `allow-calls`, `allow-writes`, `allow-reads`, and `exempt-decorators` that allowed no effect the boundary forbids. See [Unused allowances](governance.md#unused-allowances). |
+| `allowance-reasons` | `"optional"` | `"required"`: every entry of `allow-writes` and `allow-calls` comes from a group with a reason. See [Reasons for allowances](governance.md#reasons-for-allowances). |
 
 | `forbid` token | Forbids |
 | -------------- | ------- |
@@ -186,9 +187,9 @@ and `os.environb`, whose entries a function changes by an item store or `del`, b
 method (`update`, `pop`, `setdefault`, `clear`, `popitem`, `|=`), or by a patch call of a test
 (`monkeypatch.setenv`, `monkeypatch.delenv`, `monkeypatch.setitem(os.environ, ...)`,
 `mock.patch.dict(os.environ, ...)`). A copy (`os.environ.copy()`, `{**os.environ, "K": v}`)
-passed to a child process as `env=` writes nothing. `allowed-callees` names the callees that
+passed to a child process as `env=` writes nothing. `allow-calls` names the callees that
 may set the environment (a project function outside the scopes, or `os.putenv` itself). A
-function the scopes select is checked itself, whatever `allowed-callees` says. One report per
+function the scopes select is checked itself, whatever `allow-calls` says. One report per
 scope function names the first write it reaches and counts every one.
 
 ```toml
@@ -196,7 +197,7 @@ scope function names the first write it reaches and counts every one.
 name = "library-sets-no-env"
 scopes = ["app.core.*"]
 forbid = ["writes-environment"]
-allowed-callees = ["app.proc.run_child"]
+allow-calls = ["app.proc.run_child"]
 ```
 
 - Each scope function is checked through any number of calls.
@@ -253,8 +254,8 @@ pkg/core.py:16:15: EFF201 (effect-boundary-violation) [error, heuristic] `label`
 ```
 
 The baseline target of the report is the token, `pure-core:nondeterminism`, so an entry does not
-move when the first call changes. `allowed-callees` names a source a boundary accepts
-(`allowed-callees = ["uuid.uuid4"]`), or the project function that wraps it. `reads-environment`
+move when the first call changes. `allow-calls` names a source a boundary accepts
+(`allow-calls = ["uuid.uuid4"]`), or the project function that wraps it. `reads-environment`
 is the other half of reproducible output: it forbids what the program finds where it runs, the
 same on every call of one run on one machine, and no call carries both tags. A boundary for
 output that is the same on every machine and every run forbids both, and a scope function
@@ -265,7 +266,7 @@ reaching both gets one report for each:
 name = "pure-core"
 scopes = ["app.core.*"]
 forbid = ["reads-environment", "nondeterminism"]
-allowed-callees = ["app.ids.new_id"]
+allow-calls = ["app.ids.new_id"]
 ```
 
 A library outside the standard library adds its calls with the `nondeterminism` key of
@@ -291,13 +292,13 @@ For the order of a set of strings, which changes from run to run through hash ra
 
 ### Leaving part of a scope out
 
-A [function table](advanced.md#function-tables) in `scopes` takes code out of the boundary with
-`exclude`:
+`exclude` beside `scopes` takes code out of the boundary:
 
 ```toml
 [[tool.heki.effect-boundaries]]
 name = "environment-only-in-settings"
-scopes = [{ modules = ["shop.*"], exclude = ["shop.settings"] }]
+scopes = ["shop.*"]
+exclude = ["shop.settings"]
 forbid = ["reads-environment"]
 ```
 
@@ -318,22 +319,25 @@ def tax(amount: float) -> float:
 ```
 
 No code in `shop` or in a module below it reads the environment, except the code of
-`shop.settings`: its module body, `load_rate`, and any function added to it later. `exclude` takes
-code out of the table it is in. Another entry of `scopes` that names `shop.settings` puts it back.
+`shop.settings`: its module body, `load_rate`, and any function added to it later. The `exclude`
+of the boundary takes its entries out of every entry of `scopes`, patterns and tables, with the
+code nested in what they name. A [function table](advanced.md#function-tables) in `scopes` has an
+`exclude` of its own, which takes code out of that table only:
+`scopes = [{ modules = ["shop.*"], exclude = ["shop.settings"] }, "shop.settings.load_rate"]`
+leaves the module body of `shop.settings` out and keeps `load_rate` in.
 
 Taking code out of the scope does not allow what it does. `tax` is in the scope and calls
 `load_rate()`, which reads `os.environ["RATE"]`. Reported: the call `load_rate()` in `tax`, with
 the chain to the read. Not reported: the `DEBUG = ...` line and the body of `load_rate`. To allow
-the call as well, add `allowed-callees = ["shop.settings.load_rate"]`.
+the call as well, add `allow-calls = ["shop.settings.load_rate"]`.
 
 `exclude = ["shop.settings.<module>"]` takes out only the module body of `shop.settings`
 (`<module>` is the name heki gives a module's body, as `heki inspect` prints it), so `load_rate`
 stays in the scope and its read is reported. The call in `tax` is then a call of another
 function of the scope, which reports its own read, so it is not reported again. The old `"shop.settings:[!<]*"`
 (every function of the module but its body) is a configuration error whose help shows
-`{ modules = ["shop.settings"], exclude = ["shop.settings.<module>"] }`. `exclude` is a key of a
-table of `scopes`, not of the boundary: `exclude = [...]` beside `scopes` is an unknown key whose
-help shows the table, and a table of `scopes` reads no `source`.
+`{ modules = ["shop.settings"], exclude = ["shop.settings.<module>"] }`. A table of `scopes` reads
+no `source`.
 
 ### Functions and lambdas a call passes
 

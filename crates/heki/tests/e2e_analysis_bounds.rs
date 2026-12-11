@@ -11770,7 +11770,7 @@ fn allowed_values(n: usize) -> String {
 }
 
 /// A call through a table of `n` functions, and through a name a chain of `n` branches binds to
-/// one of them, under a boundary reporting what it cannot judge with `allowed-callees` naming
+/// one of them, under a boundary reporting what it cannot judge with `allow-calls` naming
 /// every one: a value keeps each function it may be, as many as a table keeps (256), the call
 /// lists them past the cap (`resolver::CHA_CANDIDATE_LIMIT`), and the walk judges it without
 /// entering them. One function more is no table, and the chain's value has no type: both calls
@@ -11781,7 +11781,7 @@ fn calls_through_hundreds_of_allowed_values_are_judged() {
         let p = Project::new(&format!("bounds_allowed_values_{n}"));
         p.write(
             "pyproject.toml",
-            "[project]\nname = \"t\"\n\n[tool.heki.lint]\nselect = [\"EFF201\"]\n\n[[tool.heki.effect-boundaries]]\nname = \"glue\"\nscopes = [\"m.run\", \"m.pick\"]\nforbid-reads = [\"Knob.*\"]\nallowed-callees = [\"m.f*\"]\nunresolved = \"report\"\n",
+            "[project]\nname = \"t\"\n\n[tool.heki.lint]\nselect = [\"EFF201\"]\n\n[[tool.heki.effect-boundaries]]\nname = \"glue\"\nscopes = [\"m.run\", \"m.pick\"]\nforbid-reads = [\"Knob.*\"]\nallow-calls = [\"m.f*\"]\nunresolved = \"report\"\n",
         )
         .write("m.py", &allowed_values(n));
         p
@@ -14624,7 +14624,7 @@ fn tuples_handed_around_a_ring_are_unknown_past_the_budget() {
 }
 
 /// A scope calling `helpers` allowed helpers, each calling the next, the last one sleeping. A
-/// boundary judging its `allowed-callees` entries searches on past each of them to see whether
+/// boundary judging its `allow-calls` entries searches on past each of them to see whether
 /// the entry held a report back: the searches share one budget, not one search per helper over
 /// everything below it.
 fn allowed_helpers_calling_each_other(helpers: usize) -> Project {
@@ -14642,7 +14642,7 @@ fn allowed_helpers_calling_each_other(helpers: usize) -> Project {
     let calls: String = imports.iter().map(|h| format!("    {h}()\n")).collect();
     p.write(
         "pyproject.toml",
-        "[project]\nname = \"t\"\n\n[tool.heki.lint]\nselect = [\"EFF201\"]\n\n[[tool.heki.effect-boundaries]]\nname = \"quiet\"\nscopes = [\"pkg.scope\"]\nforbid = [\"sleep\"]\nallowed-callees = [\"pkg.helpers\"]\nunused-allowances = \"warning\"\n",
+        "[project]\nname = \"t\"\n\n[tool.heki.lint]\nselect = [\"EFF201\"]\n\n[[tool.heki.effect-boundaries]]\nname = \"quiet\"\nscopes = [\"pkg.scope\"]\nforbid = [\"sleep\"]\nallow-calls = [\"pkg.helpers\"]\nunused-allowances = \"warning\"\n",
     )
     .write("pkg/__init__.py", "")
     .write("pkg/helpers.py", &chain.join(""))
@@ -14687,7 +14687,7 @@ fn allowed_helpers_calling_every_scope_back(helpers: usize) -> Project {
         .collect();
     p.write(
         "pyproject.toml",
-        "[project]\nname = \"t\"\n\n[tool.heki.lint]\nselect = [\"EFF201\"]\n\n[[tool.heki.effect-boundaries]]\nname = \"quiet\"\nscopes = [\"pkg.scope\"]\nforbid = [\"sleep\"]\nallowed-callees = [\"pkg.helpers.h*\"]\nunused-allowances = \"warning\"\n",
+        "[project]\nname = \"t\"\n\n[tool.heki.lint]\nselect = [\"EFF201\"]\n\n[[tool.heki.effect-boundaries]]\nname = \"quiet\"\nscopes = [\"pkg.scope\"]\nforbid = [\"sleep\"]\nallow-calls = [\"pkg.helpers.h*\"]\nunused-allowances = \"warning\"\n",
     )
     .write("pkg/__init__.py", "")
     .write(

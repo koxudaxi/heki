@@ -84,7 +84,7 @@ allowed-writers = ["@legacy-writers", "pkg.store.*"]   # an error: `pkg.store.*`
 - `allowance-reasons = "required"` on a contract, or in its
   [defaults table](advanced.md#defaults-for-the-tables-of-a-kind), makes every entry of its allowing keys
   come from a group with a reason: `allowed-writers`, `allowed-readers`, `allowed-callers`,
-  `allowed-imports`, `allowed-protocols`, `allowed-callees`, `exempt-importers`, `ignored-imports`, `allow-writes`, `allow-reads`, and `exempt-writers`.
+  `allowed-imports`, `allowed-protocols`, `allow-calls`, `exempt-importers`, `ignored-imports`, `allow-writes`, `allow-reads`, and `exempt-writers`.
   The other keys (`targets`, `forbidden-*`, `scopes`, ...) allow nothing and are written as
   before. The
   default, `"optional"`, asks for no reason. A table `heki recommend` suggests lists its
@@ -104,7 +104,7 @@ unseen. `unused-allowances` on a `write-owners`, `read-owners`, `call-owners`,
 `import-boundaries`, `invalidation`, or `effect-boundaries` contract, or in its
 [defaults table](advanced.md#defaults-for-the-tables-of-a-kind), reports each entry of its allowing keys
 (`allowed-writers`, `allowed-readers`, `allowed-callers`, `allowed-protocols`, `exempt-decorators`, `allowed-imports`, `exempt-importers`, `ignored-imports`, `exempt-writers`,
-`allowed-callees`, `allow-writes`, `allow-reads`) that allowed no access the contract would
+`allow-calls`, `allow-writes`, `allow-reads`) that allowed no access the contract would
 report without them, and for an `ignored-imports` pair that also stopped no step of a `reach`
 walk:
 
@@ -148,7 +148,7 @@ error: `allowed-writers` entry `app.old.migrate` of write-owners `config-writes`
 - An `effect-boundaries` entry allowed an effect the boundary would report with its allowing
   keys empty: an `allow-writes` or `allow-reads` entry, a reached write or read `forbid-writes`
   or `forbid-reads` names (also on an object of unknown class, with `unresolved = "report"`).
-  An `allowed-callees` entry, a call of a `forbid-calls` entry, an ecosystem symbol with a forbidden
+  An `allow-calls` entry, a call of a `forbid-calls` entry, an ecosystem symbol with a forbidden
   effect, or a project function the search stops at that reaches anything the boundary forbids
   when searched with its allowing keys empty. An `exempt-decorators` entry, the same for the
   functions it exempts, also a scope function it exempts. A function searched that way is
@@ -229,7 +229,7 @@ def test_bad():
 - The function counts as an allowed function of the contract, with the same path rules as
   `allowed-*`: a nested scope that only runs inside it is judged with it, and a helper that only
   runs inside exempt functions is allowed, in another module too.
-- For an `effect-boundaries` contract the function is an allowed callee (`allowed-callees`):
+- For an `effect-boundaries` contract the function is an allowed callee (`allow-calls`):
   a scope function carrying the decorator, and the scopes nested in it, are not searched, and
   a search does not go into a callee carrying it. For `import-boundaries`, the imports in the
   function's body and in the scopes nested in it are accepted. For `invalidation`, the function
@@ -373,13 +373,13 @@ warning: `targets` entry `pkg.model.Field._gone_cache` of write-owners `field-ca
   heki cannot read warns with the reason and the constants with names like it (selects
   nothing: `pkg.keys.CACHE_KEYS` is no string constant (its module binds no such name);
   `pkg.keys.CACHE_KEY` exists).
-- The `forbid-reads`, `allow-reads`, `forbid-calls`, and `allowed-callees` of an effect boundary, the
+- The `forbid-reads`, `allow-reads`, `forbid-calls`, and `allow-calls` of an effect boundary, the
   `producers` of `readonly-returns`, and the keys of `import-boundaries` (`importers`,
   `exempt-importers`, `allowed-imports`, `forbidden-imports`, `relative-imports`, and both sides
   of an `ignored-imports` pair) may name code outside the project by its full name
   (`os.getenv`, `sys.platform`, `<stdlib>`). Their entries are judged when the first name is a
   module of the project (`pkg` of `pkg.store.run` or `pkg.db.Session`). The keys naming
-  functions, methods, or attributes (`forbid-reads`, `allow-reads`, `forbid-calls`, `allowed-callees`, and
+  functions, methods, or attributes (`forbid-reads`, `allow-reads`, `forbid-calls`, `allow-calls`, and
   `producers`) judge a short entry too when its first name is a class or a module below the
   top level of the project (`Store.save`, `Outer.Inner.save`, `store.Store.save`), which then
   has to name a method or attribute of a project class. A dotted name is read from its top-level

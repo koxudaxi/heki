@@ -175,7 +175,7 @@ def render_holder_own(m: Model) -> None:
 fn a_helper_handed_a_field_writes_it_only_where_no_allowed_callee_does() {
     let p = project(
         "boundary_allowed_helper",
-        "[[tool.heki.effect-boundaries]]\nname = \"pure\"\nscopes = [\"app.render*\"]\nforbid-writes = [\"Model.items\"]\nallowed-callees = [\"app.clear_allowed\"]\n",
+        "[[tool.heki.effect-boundaries]]\nname = \"pure\"\nscopes = [\"app.render*\"]\nforbid-writes = [\"Model.items\"]\nallow-calls = [\"app.clear_allowed\"]\n",
     );
     p.write("app.py", HANDED_FIELD);
     let target = || "pure:Model.items".to_owned();
@@ -495,7 +495,7 @@ fn a_report_at_a_call_counts_each_access_the_helper_hands_over_once() {
 fn a_mutates_params_report_counts_every_change_it_reaches() {
     let p = project(
         "boundary_param_changes",
-        "[[tool.heki.effect-boundaries]]\nname = \"pure\"\nscopes = [\"app.scope\"]\nforbid = [\"mutates-params\"]\nallowed-callees = [\"app.allowed\"]\n",
+        "[[tool.heki.effect-boundaries]]\nname = \"pure\"\nscopes = [\"app.scope\"]\nforbid = [\"mutates-params\"]\nallow-calls = [\"app.allowed\"]\n",
     );
     let src = "def helper(ys):\n    ys.pop()\n\n\ndef allowed(ys):\n    ys.sort()\n\n\ndef scope(xs):\n    xs.append(1)\n    helper(xs)\n    allowed(xs)\n";
     p.write("app.py", src);

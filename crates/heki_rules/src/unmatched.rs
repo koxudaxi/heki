@@ -216,7 +216,7 @@ const JUDGED_BY_FIRST_NAME: [&str; 11] = [
     "effect-boundaries.forbid-reads",
     "effect-boundaries.allow-reads",
     "effect-boundaries.forbid-calls",
-    "effect-boundaries.allowed-callees",
+    "effect-boundaries.allow-calls",
     "readonly-returns.producers",
     "import-boundaries.importers",
     "import-boundaries.exempt-importers",
@@ -497,6 +497,11 @@ fn judged_keys<'c>(config: &'c HekiConfig, selection: Option<&RuleSelection>) ->
                 Def(Scope),
             ),
             (
+                "effect-boundaries.exclude",
+                Listed::Functions(&r.exclude),
+                Def(Scope),
+            ),
+            (
                 "effect-boundaries.forbid-writes",
                 Listed::Texts(&r.forbid_writes),
                 Attribute,
@@ -522,8 +527,8 @@ fn judged_keys<'c>(config: &'c HekiConfig, selection: Option<&RuleSelection>) ->
                 Def(CallTarget),
             ),
             (
-                "effect-boundaries.allowed-callees",
-                Listed::Texts(&r.allowed_callees),
+                "effect-boundaries.allow-calls",
+                Listed::Texts(&r.allow_calls),
                 Def(Scope),
             ),
         ];

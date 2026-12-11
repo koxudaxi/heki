@@ -17,7 +17,7 @@ gives every key with its default and the cases it covers.
 | `references` | `call-owners`, `effect-boundaries` | `"ignore"` | `"calls"` counts a reference that hands a target on to be called later (`[decide]`, `return decide`, `partial(decide)`) as a call of it. `"calls-and-bases"` also counts a class statement naming a class target as a base, and `"reads"` every other use of a target's value ([`call-owners`](ownership.md#call-owners)). |
 | `subclasses` | `call-owners` | `true` | `false` makes a class target mean the class itself, not its subclasses ([`call-owners`](ownership.md#call-owners)). |
 | `targets-call-each-other` | `call-owners` | `"allow"` | `"report"` judges each target as the only target of its own contract, so the targets may not call each other ([`call-owners`](ownership.md#call-owners)). |
-| `allowed-callees` | `effect-boundaries` | `[]` | Functions whose effects the boundary allows. heki does not follow the calls into them ([`effect-boundaries`](effects.md#effect-boundaries)). |
+| `allow-calls` | `effect-boundaries` | `[]` | Functions whose effects the boundary allows. heki does not follow the calls into them ([`effect-boundaries`](effects.md#effect-boundaries)). |
 | `lambda-parameters` | `effect-boundaries` | `[]` | The classes of the parameters of the lambdas that a `scopes` entry `{ passed-to = "pkg.Spec", parameter = "when" }` selects, by position (`["pkg.state.Order"]`) ([Types of the lambdas' parameters](effects.md#types-of-the-lambdas-parameters)). |
 | `deep` | `readonly-returns` | `false` | `true` also protects the values below the result: its attributes, items, and elements ([`readonly-returns`](ownership.md#readonly-returns)). |
 | `exempt-importers` | `import-boundaries` | `[]` | Modules of `importers` that are not judged ([`import-boundaries`](imports.md#import-boundaries)). |
@@ -193,7 +193,7 @@ excluding a class excludes its subclasses there.
 ## Function tables
 
 The lists of functions, `allowed-writers`, `allowed-readers`, `allowed-callers`, the
-`forbidden-*` lists, the `invalidators` and `exempt-writers` of `invalidation`, and the `scopes` of `effect-boundaries`, take an inline table
+`forbidden-*` lists, the `invalidators` and `exempt-writers` of `invalidation`, and the `scopes` and `exclude` of `effect-boundaries`, take an inline table
 beside a function pattern:
 
 ```toml

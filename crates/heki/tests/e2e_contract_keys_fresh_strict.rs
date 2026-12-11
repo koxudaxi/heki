@@ -4587,7 +4587,7 @@ name = "render-preparation-writes-its-keys"
 scopes = ["pkg.passes.*"]
 forbid-writes = ['Field.extras["init"]', 'Field.extras["validate_default"]']
 allow-writes = ['Field.extras["validate_default"]']
-allowed-callees = ["pkg.model.quiet_store"]
+allow-calls = ["pkg.model.quiet_store"]
 
 [[tool.heki.effect-boundaries]]
 name = "lenient"
@@ -4726,7 +4726,7 @@ select = ["EFF201"]
 name = "routes"
 scopes = ["pkg.routes.*"]
 forbid-writes = ['Field.extras["init"]']
-allowed-callees = ["pkg.model.trusted"]
+allow-calls = ["pkg.model.trusted"]
 "#,
     )
     .write("pkg/__init__.py", "")

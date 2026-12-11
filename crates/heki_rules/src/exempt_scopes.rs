@@ -32,7 +32,7 @@ impl ExemptScopes {
     }
 
     /// The positions of the entries that exempt `key` or a function whose body defines it: a
-    /// scope nested in an exempt function runs inside it, as an `allowed-callees` entry naming
+    /// scope nested in an exempt function runs inside it, as an `allow-calls` entry naming
     /// a function covers the scopes nested in it.
     pub(crate) fn exempting(&self, key: &FuncKey) -> Vec<usize> {
         if self.decorated.is_none() {

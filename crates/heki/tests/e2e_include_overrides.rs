@@ -422,12 +422,12 @@ select = ["EFF201"]
 name = "render"
 scopes = ["View.render", "pkg.view.View.draw", "pkg.page.show"]
 forbid = ["sleep"]
-allowed-callees = ["Pause.wait"]
+allow-calls = ["Pause.wait"]
 KEY
 "#;
 
 #[test]
-fn boundary_scopes_and_allowed_callees_name_the_overrides() {
+fn boundary_scopes_and_allow_calls_name_the_overrides() {
     let files = [("pkg/view.py", VIEW), ("pkg/page.py", PAGE)];
     let render = "pkg/view.py:6:9: EFF201 `View.render` reaches sleep (`time.sleep`), which effect boundary `render` forbids";
     let draw = "pkg/view.py:10:13: EFF201 `View.draw.<locals>.inner` reaches sleep (`time.sleep`), which effect boundary `render` forbids";
@@ -460,6 +460,20 @@ fn boundary_scopes_and_allowed_callees_name_the_overrides() {
         "[tool.heki.effect-boundaries-defaults]\ninclude-overrides = true\n\n[[tool.heki.effect-boundaries]]",
     );
     assert_eq!(reported(&files, &defaults), keyed);
+    // An `exclude` entry naming a method leaves its overrides out too.
+    let excluded = BOUNDARY.replace("KEY", "KEY\nexclude = [\"View.draw\"]");
+    let by_hand = excluded
+        .replace("KEY", "")
+        .replace(
+            "\"pkg.page.show\"]",
+            "\"pkg.page.show\", \"Page.render\", \"Shown.render\", \"pkg.page.Page.draw\"]",
+        )
+        .replace("[\"View.draw\"]", "[\"View.draw\", \"pkg.page.Page.draw\"]")
+        .replace("[\"Pause.wait\"]", "[\"Pause.wait\", \"Nap.wait\"]");
+    assert_eq!(
+        same_as_by_hand(&files, &excluded, &by_hand),
+        [keyed[0], render]
+    );
 }
 
 const NODES: &str = r#"class Node:
