@@ -2478,6 +2478,11 @@ fn search_unit<'c>(
             continue;
         }
         let key = CheckContext::key(unit, f);
+        // A function two files define (a `.pyi` stub beside its `.py`) is searched in the file
+        // the index links it to, whose code its reach is: the other file has none of it.
+        if (cx.index.file_of(&key)).is_some_and(|path| path != unit.input.path) {
+            continue;
+        }
         for (bi, b) in boundaries.iter().enumerate() {
             if !b.in_scope(&key) {
                 continue;

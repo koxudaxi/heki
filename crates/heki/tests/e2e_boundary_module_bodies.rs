@@ -238,3 +238,25 @@ REGISTRY.items = ["a"]
     let want: Vec<(u64, &str)> = want.iter().map(|(l, m)| (*l, m.as_str())).collect();
     assert_eq!(got, want);
 }
+
+#[test]
+fn a_function_its_stub_declares_too_is_reported_in_its_implementation_only() {
+    // The stub's `handler` is the same function: its reach is the `.py` code, and the stub
+    // holds none of it, so no report is placed in the stub.
+    let found = reports(
+        "boundary_stub_beside_implementation",
+        "[\"pkg.handler\"]",
+        "forbid = [\"sleep\"]\n",
+        &[
+            (
+                "pkg/handler.py",
+                "import time\n\n\nasync def handler() -> None:\n    time.sleep(1)\n",
+            ),
+            ("pkg/handler.pyi", "def handler() -> None: ...\n"),
+        ],
+    );
+    let places: Vec<_> = (found.iter())
+        .map(|(path, line, qualname, ..)| (path.as_str(), *line, qualname.as_str()))
+        .collect();
+    assert_eq!(places, [("pkg/handler.py", 5, "handler")]);
+}
