@@ -547,7 +547,15 @@ pub(crate) fn key_at(path: &str, t: &dyn TableLike, offset: usize) -> Option<(St
         {
             return Some(found);
         }
-        if item.span().is_some_and(|s| s.contains(&offset)) {
+        // The span of an array of tables runs from its first table to its last and covers the
+        // tables of other kinds written between them: only a table of its own holds the offset.
+        let holds = match item.as_array_of_tables() {
+            Some(array) => array
+                .iter()
+                .any(|t| t.span().is_some_and(|s| s.contains(&offset))),
+            None => item.span().is_some_and(|s| s.contains(&offset)),
+        };
+        if holds {
             return Some((path.to_owned(), k.to_owned()));
         }
     }

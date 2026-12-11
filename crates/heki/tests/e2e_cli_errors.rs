@@ -926,6 +926,77 @@ fn contract_error_of_the_first_rule() {
     }
 }
 
+/// A mistake inside a contract table names that table, also when tables of other kinds sit
+/// between the tables of its own kind (the span of an array of tables covers them).
+#[test]
+fn contract_errors_name_their_table_between_tables_of_other_kinds() {
+    let write = |name: &str, targets: &str| {
+        format!(
+            "[[tool.heki.write-owners]]\nname = \"{name}\"\ntargets = {targets}\nallowed-writers = [\"pkg\"]\n\n"
+        )
+    };
+    let read = |body: &str| format!("[[tool.heki.read-owners]]\nname = \"r\"\n{body}\n\n");
+    let call = |body: &str| format!("[[tool.heki.call-owners]]\nname = \"c\"\n{body}\n\n");
+    let cases: [(String, &[&str]); 4] = [
+        // A function table key the target does not take.
+        (
+            write("a", "[\"pkg.A.x\"]")
+                + &call(
+                    "targets = [{ classes = { modules = [\"pkg\"] }, attributes = \"_*\" }]\nforbidden-callers = [\"pkg\"]",
+                )
+                + &write("b", "[\"pkg.A.y\"]"),
+            &[
+                "invalid `targets` in [[tool.heki.call-owners]]",
+                "  = help: `targets` takes",
+                &docs("configuration/#call-owners"),
+            ],
+        ),
+        // A string where a list is expected.
+        (
+            write("a", "[\"pkg.A.x\"]")
+                + &read("targets = \"pkg.A.x\"")
+                + &write("b", "[\"pkg.A.y\"]"),
+            &[
+                "invalid `targets` in [[tool.heki.read-owners]]: invalid type: string",
+                "  = help: `targets` takes an array",
+                &docs("configuration/#read-owners"),
+            ],
+        ),
+        // An unknown key.
+        (
+            write("a", "[\"pkg.A.x\"]")
+                + &call("targets = [\"pkg.A.x\"]\nnope = 1")
+                + &write("b", "[\"pkg.A.y\"]"),
+            &[
+                "unknown key `nope` in [[tool.heki.call-owners]]",
+                &docs("configuration/#call-owners"),
+            ],
+        ),
+        // Two kinds around a third.
+        (
+            write("a", "[\"pkg.A.x\"]")
+                + &read("targets = [\"pkg.A.x\"]")
+                + &call("targets = \"pkg.A.x\"")
+                + &read("targets = [\"pkg.A.y\"]")
+                + &write("b", "[\"pkg.A.y\"]"),
+            &[
+                "invalid `targets` in [[tool.heki.call-owners]]: invalid type: string",
+                "  = help: `targets` takes an array",
+                &docs("configuration/#call-owners"),
+            ],
+        ),
+    ];
+    for (n, (tables, lines)) in cases.iter().enumerate() {
+        let p = project(&format!("contract_error_between_kinds_{n}"), tables);
+        let (code, stdout, stderr) = p.heki(&["check"]);
+        assert_eq!(code, 2, "{n}: {stdout}{stderr}");
+        assert!(!stderr.contains("invalid `write-owners`"), "{n}: {stderr}");
+        for line in *lines {
+            assert!(stderr.contains(line), "{n}: no `{line}` in:\n{stderr}");
+        }
+    }
+}
+
 /// Paths, files, baselines, snapshots, and profiles: the file, and what to do with it.
 #[test]
 fn file_errors_say_what_to_do_with_the_file() {
