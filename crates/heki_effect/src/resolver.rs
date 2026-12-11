@@ -2057,6 +2057,15 @@ impl FunctionDecl {
             .filter(|_| self.has_varargs)
     }
 
+    /// The names of the parameters an argument can bind, from parameter `first` on: not
+    /// `*args` or `**kwargs`.
+    fn named_parameters(&self, first: u8) -> Vec<String> {
+        let names = self
+            .param_names
+            .get(usize::from(first)..usize::from(self.named_params));
+        names.unwrap_or_default().to_vec()
+    }
+
     /// The name of the parameter a call binds its argument at `slot` to (the first position
     /// binding parameter `first`).
     fn parameter(&self, first: u8, slot: ArgSlot<'_>) -> Option<&str> {
@@ -3036,34 +3045,9 @@ impl ModuleDecls {
         self.resolve_annotation_ty_in(text, &LocalNames::default())
     }
 
-    /// The parameters of the `Callable[[P, Q], R]` that `annotation` gives the place `path` of
-    /// a display ([`crate::lambdas::Step`]): `tuple[A, B]` by position, `tuple[A, ...]`, a list,
-    /// set, or sequence by its item, a dict or mapping by its key or value, after `Final`,
+    /// The parameters of the `Callable[[P, Q], R]` that `annotation` names, after `Final`,
     /// `Annotated`, `ClassVar`, `Optional`, `| None`, and quotes. `None` for `Callable[..., R]`.
-    pub(crate) fn callable_params<'t>(
-        &self,
-        annotation: &'t str,
-        path: &[crate::lambdas::Step],
-    ) -> Option<Vec<&'t str>> {
-        use crate::lambdas::Step;
-        const ITEMS: &[&str] = &[
-            "builtins.list",
-            "builtins.set",
-            "builtins.frozenset",
-            "Sequence",
-            "MutableSequence",
-            "Iterable",
-            "Collection",
-            "AbstractSet",
-            "Set",
-            "MutableSet",
-        ];
-        const MAPPINGS: &[&str] = &[
-            "builtins.dict",
-            "builtins.frozendict",
-            "Mapping",
-            "MutableMapping",
-        ];
+    pub(crate) fn callable_params<'t>(&self, annotation: &'t str) -> Option<Vec<&'t str>> {
         let locals = LocalNames::default();
         // The class an annotation head names, `typing` and `collections.abc` names by their name.
         let head_class = |head: &str| match self.resolve_type_head(head, &locals) {
@@ -3096,25 +3080,7 @@ impl ModuleDecls {
                 _ => return t,
             }
         };
-        let mut t = unwrapped(annotation);
-        for step in path {
-            let (head, inner) = subscript(t)?;
-            let args = split_top_level(inner, ',');
-            let class = head_class(head)?;
-            let arg = match step {
-                Step::Position(at) if class == "builtins.tuple" => match args.as_slice() {
-                    [item, "..."] => Some(*item),
-                    _ => args.get((*at)?).copied(),
-                },
-                Step::Position(_) | Step::Item if ITEMS.contains(&class.as_str()) => {
-                    args.first().copied()
-                }
-                Step::Key if MAPPINGS.contains(&class.as_str()) => args.first().copied(),
-                Step::Value if MAPPINGS.contains(&class.as_str()) => args.get(1).copied(),
-                _ => None,
-            };
-            t = unwrapped(arg?);
-        }
+        let t = unwrapped(annotation);
         let (head, inner) = subscript(t)?;
         if head_class(head)? != "Callable" {
             return None;
@@ -3132,7 +3098,7 @@ impl ModuleDecls {
     /// lambda passed there, by position ([`Self::callable_params`]): `None` where a position
     /// names no type, and `None` for an annotation giving none.
     pub(crate) fn callable_classes(&self, annotation: &str) -> Option<CallableClasses> {
-        let classes: CallableClasses = (self.callable_params(annotation, &[])?.into_iter())
+        let classes: CallableClasses = (self.callable_params(annotation)?.into_iter())
             .map(|p| self.resolve_annotation_ty(p))
             .collect();
         classes.iter().any(Option::is_some).then_some(classes)
@@ -11317,6 +11283,25 @@ impl ProjectDecls {
         let name = (!decl.is_method).then(|| decl.parameter(0, slot))??;
         let classes = module.lambda_classes(CallableSite::Parameter, qualname, name);
         Some((name.to_owned(), classes))
+    }
+
+    /// The names of the parameters of the project class or module function `callee` a call can
+    /// bind ([`Self::callable_parameter`]): a class's constructor fields, or the parameters of
+    /// its `__init__` past the receiver (none without one in the project), or the function's.
+    /// `None` when `callee` names no project class or module function.
+    pub fn parameter_names(&self, callee: &str) -> Option<Vec<String>> {
+        let callee = self.canonical(callee);
+        if self.class(&callee).is_some() {
+            if let Some(fields) = self.constructor_fields(&callee) {
+                return Some(fields.iter().map(|f| f.name.to_string()).collect());
+            }
+            let init = self.mro_method(&callee, "__init__");
+            let decl = init.and_then(|i| self.module(&i.module)?.functions.get(&i.qualname));
+            return Some(decl.map_or_else(Vec::new, |d| d.named_parameters(1)));
+        }
+        let (module, qualname) = self.split_module(&callee)?;
+        let decl = module.functions.get(qualname).filter(|d| !d.is_method)?;
+        Some(decl.named_parameters(0))
     }
 
     /// The keyword of the parameter an argument in `slot` of a call of `callee` binds: the

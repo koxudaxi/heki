@@ -32,7 +32,7 @@ use heki_effect::{
     HopGap, MustGap, PerItem, ReadKind, Runner, SiteEffect, SiteMust, TypeCtx, TypedFieldWriteSite,
     Unresolved, UnresolvedWriteSite, anchors_call_site, boundary_reports_in, initializes_own_self,
 };
-use heki_env::{AttributeEntry, EffectBoundaryRule, HekiConfig, LambdaScope};
+use heki_env::{AttributeEntry, EffectBoundaryRule, HekiConfig, PassedTo, ScopeEntry};
 pub(crate) use heki_ir::ItemOrigins;
 use heki_ir::walk::ReadLog as _;
 use heki_ir::walk::{self, Answer, Budget, FnShape, JoinMap, Or, Sparse, fixpoint};
@@ -1329,10 +1329,10 @@ pub(crate) struct BoundaryContract {
     /// How a report names the contract ([`heki_env::contract_label`]).
     label: String,
     scopes: Vec<FunctionMatcher>,
-    /// The lambdas of the scopes ([`LambdaScope`]).
-    lambda_scopes: Vec<LambdaScope>,
-    /// The functions other than lambdas the scopes select: what the calls of a module pass to
-    /// a parameter ([`passed_functions`]).
+    /// The passed-to tables of the scopes, which select lambdas and functions ([`PassedTo`]).
+    passed_to: Vec<PassedTo>,
+    /// The functions other than lambdas the passed-to tables select: what the calls pass to a
+    /// parameter ([`passed_functions`]).
     passed_functions: PassedScopes,
     /// The classes of the parameters of the lambdas of the scopes, by position
     /// (`lambda-parameters`).
@@ -1491,11 +1491,12 @@ impl PassedScopes {
     }
 }
 
-/// The entries of an `effect-boundaries` `scopes` list, split into the ones naming lambdas or
-/// what a call passes ([`LambdaScope`]) and the ones naming places ([`scope_entries`]), each
-/// in the order of the list.
-pub(crate) fn split_lambda_scopes(scopes: &[String]) -> (Vec<String>, Vec<String>) {
-    (scopes.iter().cloned()).partition(|t| LambdaScope::parse(t).is_some())
+/// The entries of an `effect-boundaries` `scopes` list, split into the passed-to tables and the
+/// patterns naming places ([`scope_entries`]), each in the order of the list.
+pub(crate) fn split_scopes(scopes: &[ScopeEntry]) -> (Vec<&PassedTo>, Vec<String>) {
+    let passed = scopes.iter().filter_map(ScopeEntry::passed_to).collect();
+    let patterns = scopes.iter().filter_map(ScopeEntry::pattern);
+    (passed, patterns.map(str::to_owned).collect())
 }
 
 /// The matchers of the entries `texts` of a key covering the scopes nested in what it names
@@ -2117,23 +2118,16 @@ fn project_call_edges(cx: &CheckContext<'_>) -> usize {
     sites.map(|site| site.project_callees().len()).sum()
 }
 
-/// What the calls of the module of `scope` that its row filter keeps pass to its parameter
-/// besides lambdas, from each file of the module ([`heki_effect::FileSummary::passed_functions`]);
-/// nothing for a scope taking lambdas only.
+/// What the calls in every module pass besides lambdas to the parameter the passed-to table
+/// `to` names, from each file ([`heki_effect::FileSummary::passed_functions`]).
 pub(crate) fn passed_functions<'i>(
     cx: &CheckContext<'i>,
-    scope: &LambdaScope,
+    to: &PassedTo,
 ) -> Vec<&'i heki_effect::PassedFunctions> {
-    let Some(to) = (scope.passed_to.as_ref()).filter(|to| !to.lambdas_only) else {
-        return Vec::new();
-    };
-    let decls = cx.index.module_decls(&scope.module);
-    let callee = heki_effect::lambdas::scope_callable(cx.decls, decls.as_deref(), to);
-    let entry = heki_effect::lambdas::passed_entry(&callee, &to.param);
+    let callee = cx.decls.canonical(&to.passed_to);
+    let entry = heki_effect::lambdas::passed_entry(&callee, &to.parameter);
     (cx.index.files.values())
-        .filter(|f| f.module_name == scope.module)
-        .flat_map(|f| f.passed_functions(&entry))
-        .filter(|passed| to.keeps(&passed.constants))
+        .filter_map(|f| f.passed_functions(&entry))
         .collect()
 }
 
@@ -2187,22 +2181,12 @@ fn parse_boundaries(cx: &CheckContext<'_>) -> Result<Vec<ParsedBoundary>, RuleCo
             parse_targets(cx, &all_classes, &entries, context, context)
         };
         let overrides = Overrides::of(b.include_overrides, cx, &all_classes);
-        let (lambda_texts, scope_texts) = split_lambda_scopes(&b.scopes);
-        let lambda_scopes = (lambda_texts.iter())
-            .filter_map(|t| LambdaScope::parse(t))
-            .zip(&lambda_texts)
-            .map(|(scope, entry)| {
-                scope.ok_or_else(|| RuleConfigError::BadLambdaScope {
-                    boundary: b.name.clone(),
-                    entry: entry.clone(),
-                })
-            })
-            .collect::<Result<Vec<_>, _>>()?;
-        let passed_functions = (lambda_scopes.iter())
-            .flat_map(|scope| passed_functions(cx, scope))
+        let (passed_to, scope_texts) = split_scopes(&b.scopes);
+        let passed_functions = (passed_to.iter())
+            .flat_map(|to| passed_functions(cx, to))
             .flat_map(|passed| passed.functions.iter())
             .collect();
-        if !b.lambda_parameters.is_empty() && lambda_scopes.is_empty() {
+        if !b.lambda_parameters.is_empty() && passed_to.is_empty() {
             return Err(RuleConfigError::LambdaTypesWithoutLambdas(b.name.clone()));
         }
         // Parsed in the order of the keys, so the first bad entry is the one reported.
@@ -2240,7 +2224,7 @@ fn parse_boundaries(cx: &CheckContext<'_>) -> Result<Vec<ParsedBoundary>, RuleCo
             name: b.name.clone(),
             label: boundary_label(index, &b.name),
             scopes,
-            lambda_scopes,
+            passed_to: passed_to.into_iter().cloned().collect(),
             passed_functions,
             lambda_parameters: b.lambda_parameters.clone(),
             effects,
@@ -2301,21 +2285,28 @@ fn judges_effect_boundaries(config: &HekiConfig, selection: &RuleSelection) -> b
 }
 
 /// The modules whose check can fail on a rule option where the check over no file passes: the
-/// modules of the lambdas a boundary types the parameters of (`lambda-parameters`), whose
+/// modules passing the lambdas a boundary types the parameters of (`lambda-parameters`), whose
 /// patterns must name a class there ([`search_unit`]). A run that checks only some files (the
 /// language server) checks these too, to fail on the options as `heki check` does.
 pub fn modules_checked_against_options(
     config: &HekiConfig,
     selection: &RuleSelection,
+    index: &heki_effect::ProjectIndex,
+    decls: &ProjectDecls,
 ) -> BTreeSet<String> {
     if !judges_effect_boundaries(config, selection) {
         return BTreeSet::new();
     }
-    (config.effect_boundaries.iter())
+    let entries: Vec<String> = (config.effect_boundaries.iter())
         .filter(|b| !b.lambda_parameters.is_empty())
-        .flat_map(|b| split_lambda_scopes(&b.scopes).0)
-        .filter_map(|t| LambdaScope::parse(&t).flatten())
-        .map(|scope| scope.module)
+        .flat_map(|b| b.scopes.iter().filter_map(ScopeEntry::passed_to))
+        .map(|to| {
+            heki_effect::lambdas::passed_entry(&decls.canonical(&to.passed_to), &to.parameter)
+        })
+        .collect();
+    (index.files.values())
+        .filter(|f| entries.iter().any(|e| f.passes_lambdas_to(e)))
+        .map(|f| f.module_name.clone())
         .collect()
 }
 
@@ -2383,7 +2374,7 @@ pub(crate) fn eff201(
     } else {
         SitesByCaller::default()
     };
-    let selects_lambdas = boundaries.iter().any(|b| !b.lambda_scopes.is_empty());
+    let selects_lambdas = boundaries.iter().any(|b| !b.passed_to.is_empty());
     // Each unit is searched on its own, with its own copy of the boundaries' tables, and the
     // searches of the bare contracts (`unused-allowances`), which share a budget per boundary,
     // run after, in the order of the units and their functions.
@@ -2487,15 +2478,16 @@ fn search_unit<'c>(
     let module = &unit.input.module_name;
     let decls = cx.index.module_decls(module);
     let module_decls = decls.as_deref();
-    let held = heki_effect::lambdas::held_lambdas(&TypeCtx::new(&unit.input, cx.decls, cx.kb));
+    let tables = boundaries.iter().flat_map(|b| &b.passed_to);
+    let callees = heki_effect::lambdas::passed_callees(cx.decls, tables);
+    let typed = TypeCtx::new(&unit.input, cx.decls, cx.kb);
+    let lambdas = heki_effect::lambdas::passed_lambdas(&typed, &callees);
     for (bi, b) in boundaries.iter().enumerate() {
         // The selected lambdas by key, with the first one's definition: a key a scope
         // naming a function selects whole is searched whole.
         let mut selected: BTreeMap<FuncKey, (&IrFunction, Vec<Span>)> = BTreeMap::new();
-        for lambda in &held {
-            if !(b.lambda_scopes.iter())
-                .any(|s| lambda.selected_by(s, cx.decls, (module, module_decls)))
-            {
+        for lambda in &lambdas {
+            if !(b.passed_to.iter()).any(|to| lambda.selected_by(to, cx.decls)) {
                 continue;
             }
             let f = unit.input.ir.function(lambda.func);

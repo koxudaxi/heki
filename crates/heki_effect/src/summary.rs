@@ -230,26 +230,6 @@ pub(crate) fn summarize_module_seeded(
 }
 
 #[allow(clippy::too_many_arguments)]
-/// The arguments of the module's calls when a scope of an effect boundary selects the functions
-/// calls of the module pass ([`heki_env::PassedTo`] without `lambdas_only`): what a value holds
-/// is resolved where the function making the call is summarized
-/// ([`Extractor::passed_function`]), and what a lambda forwards to where the lambda is
-/// ([`Extractor::forwarded_callees`]).
-fn passed_function_arguments(
-    input: &ModuleInput<'_>,
-    cx: &TypeCtx<'_>,
-    scopes: &[(heki_env::LambdaScope, Vec<String>)],
-) -> Vec<crate::lambdas::PassedArgument> {
-    let selects = scopes.iter().any(|(scope, _)| {
-        scope.module == input.module_name
-            && (scope.passed_to.as_ref()).is_some_and(|to| !to.lambdas_only)
-    });
-    if !selects {
-        return Vec::new();
-    }
-    crate::lambdas::passed_arguments(cx, true)
-}
-
 fn extract_module(
     input: &ModuleInput<'_>,
     decls: &ProjectDecls,
@@ -279,46 +259,21 @@ fn extract_module(
             file.opt_in_tables_mut().main_guards = guards;
         }
     }
-    let lambda_scopes = contracts.map_or(&[][..], |c| c.lambda_scopes());
-    // The constants of a call that the row filters read: a configuration without filters keeps
-    // none.
-    let filter_keys: BTreeSet<&str> = (lambda_scopes.iter())
-        .filter_map(|(scope, _)| scope.passed_to.as_ref()?.filter.as_ref())
-        .map(|filter| filter.key.as_str())
-        .collect();
-    let filtered = |constants: &heki_env::CallConstants| -> heki_env::CallConstants {
-        (constants.iter())
-            .filter(|(key, _)| filter_keys.contains(key.as_str()))
-            .map(|(key, text)| (key.clone(), text.clone()))
-            .collect()
-    };
-    if !lambda_scopes.is_empty() {
-        let held = crate::lambdas::held_lambdas(&cx);
-        cx.lambda_params = crate::lambdas::lambda_param_types(&cx, &held, lambda_scopes);
-        let mut parameters: BTreeMap<String, BTreeSet<heki_env::CallConstants>> = BTreeMap::new();
-        for (callee, param, constants) in held.iter().flat_map(|l| &l.passed) {
-            let entry = crate::lambdas::passed_entry(callee, param);
-            parameters
-                .entry(entry)
-                .or_default()
-                .insert(filtered(constants));
-        }
-        let holders: BTreeSet<String> = (held.into_iter())
-            .filter_map(|l| l.holder.map(|(name, _)| name))
-            .collect();
-        if !holders.is_empty() {
-            file.opt_in_tables_mut().lambda_holders = holders;
-        }
-        if !parameters.is_empty() {
-            file.opt_in_tables_mut().lambda_parameters = parameters;
-        }
+    let passed_scopes = contracts.map_or(&[][..], |c| c.passed_scopes());
+    let callees = crate::lambdas::passed_callees(decls, passed_scopes.iter().map(|(to, _)| to));
+    let lambdas = crate::lambdas::passed_lambdas(&cx, &callees);
+    if !lambdas.is_empty() {
+        cx.lambda_params = crate::lambdas::lambda_param_types(&cx, &lambdas, passed_scopes);
+        let entries = (lambdas.iter().flat_map(|l| &l.passed))
+            .map(|(callee, param)| crate::lambdas::passed_entry(callee, param));
+        file.opt_in_tables_mut().lambda_parameters = entries.collect();
     }
     let mut arguments: FxHashMap<FunctionId, Vec<crate::lambdas::PassedArgument>> =
         FxHashMap::default();
     // A lambda value would resolve to the key every lambda of its function shares: the
     // functions it forwards to are found where the lambda is summarized.
     let mut lambda_arguments = Vec::new();
-    for argument in passed_function_arguments(input, &cx, lambda_scopes) {
+    for argument in crate::lambdas::passed_arguments(&cx, &callees, true) {
         match argument.lambda {
             Some(_) => lambda_arguments.push(argument),
             None => arguments.entry(argument.caller).or_default().push(argument),
@@ -332,14 +287,12 @@ fn extract_module(
             .map(|a| a.value)
             .collect()
     };
-    // By parameter and the constants of the calls.
-    let mut passed_functions: BTreeMap<(String, heki_env::CallConstants), PassedFunctions> =
-        BTreeMap::new();
+    // By parameter.
+    let mut passed_functions: BTreeMap<String, PassedFunctions> = BTreeMap::new();
     let mut record_passed = |id: FunctionId, found: Vec<_>| {
         for (argument, functions) in arguments.get(&id).into_iter().flatten().zip(found) {
             let entry = crate::lambdas::passed_entry(&argument.callee, &argument.param);
-            let passed =
-                (passed_functions.entry((entry, filtered(&argument.constants)))).or_default();
+            let passed = passed_functions.entry(entry).or_default();
             match functions {
                 Some(functions) => passed.functions.extend(functions),
                 None => passed.untied = passed.untied.saturating_add(1),
@@ -595,17 +548,11 @@ fn extract_module(
             continue;
         };
         let entry = crate::lambdas::passed_entry(&argument.callee, &argument.param);
-        let passed = (passed_functions.entry((entry, filtered(&argument.constants)))).or_default();
+        let passed = passed_functions.entry(entry).or_default();
         passed.functions.extend(callees.iter().cloned());
     }
-    for ((entry, constants), passed) in passed_functions {
-        let calls = (file.opt_in_tables_mut().passed_functions)
-            .entry(entry)
-            .or_default();
-        calls.push(PassedFunctions {
-            constants,
-            ..passed
-        });
+    if !passed_functions.is_empty() {
+        file.opt_in_tables_mut().passed_functions = passed_functions;
     }
     if opt_in.slot_classes {
         let stores = crate::resolver::stores::slot_stores(input, decls, kb);

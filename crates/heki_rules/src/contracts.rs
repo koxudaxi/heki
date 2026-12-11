@@ -7,7 +7,7 @@
 //! `heki check` and the LSP engine hand them to the analysis, so a wrapper of a producer and an
 //! invalidator reached through calls are known across files without IR.
 
-use crate::eff_rules::{forbidden_effects, names_function, scope_entries, split_lambda_scopes};
+use crate::eff_rules::{forbidden_effects, names_function, scope_entries, split_scopes};
 use crate::exempt_scopes::ExemptScopes;
 use crate::inspect::ContractRole;
 use crate::mut_rules::{
@@ -25,7 +25,9 @@ use heki_effect::{
     BLOCKING_EFFECTS, ContractClass, ContractSharing, Contracts, FuncKey, ITEMS_ATTR, OptInFacts,
     OverrideRoles, ProjectDecls, TypedWrites,
 };
-use heki_env::{AttributeEntry, ClassEntry, FunctionEntry, HekiConfig, LambdaScope, flags};
+use heki_env::{
+    AttributeEntry, ClassEntry, FunctionEntry, HekiConfig, PassedTo, ScopeEntry, flags,
+};
 use heki_kb::{EffectiveEcosystemKb, EnvironmentAccess, EnvironmentWrite};
 use heki_semantic::mangling;
 use rustc_hash::{FxHashMap, FxHashSet};
@@ -186,8 +188,8 @@ pub(crate) struct ConfigContracts {
     write_protocols: bool,
     /// [`Contracts::judges_handed_objects`].
     judges_handed_objects: bool,
-    /// [`Contracts::lambda_scopes`].
-    lambda_scopes: Vec<(LambdaScope, Vec<String>)>,
+    /// [`Contracts::passed_scopes`].
+    passed_scopes: Vec<(PassedTo, Vec<String>)>,
 }
 
 /// What the contracts name outside the project ([`Contracts::external_call`],
@@ -515,14 +517,12 @@ impl ConfigContracts {
                     !b.write_universe.is_empty() || b.forbid.iter().any(|f| f == "writes-targets");
                 judges_writes && b.fresh_objects.as_deref() != Some("report")
             }),
-            // A bad lambda scope is a configuration error of `EFF201`, which parses it before it
-            // reports.
-            lambda_scopes: (config.effect_boundaries.iter())
+            passed_scopes: (config.effect_boundaries.iter())
                 .flat_map(|b| {
                     let classes = b.lambda_parameters.clone();
                     (b.scopes.iter())
-                        .filter_map(|t| LambdaScope::parse(t)?)
-                        .map(move |scope| (scope, classes.clone()))
+                        .filter_map(ScopeEntry::passed_to)
+                        .map(move |to| (to.clone(), classes.clone()))
                 })
                 .collect(),
         })
@@ -820,8 +820,8 @@ impl Contracts for ConfigContracts {
         &self.marked_params
     }
 
-    fn lambda_scopes(&self) -> &[(LambdaScope, Vec<String>)] {
-        &self.lambda_scopes
+    fn passed_scopes(&self) -> &[(PassedTo, Vec<String>)] {
+        &self.passed_scopes
     }
 
     fn any_callee_arguments(&self) -> bool {
@@ -904,7 +904,7 @@ pub fn summary_contracts(
         && !contracts.module_members
         && contracts.namespaces.is_empty()
         && contracts.external.is_empty()
-        && contracts.lambda_scopes.is_empty()
+        && contracts.passed_scopes.is_empty()
         && contracts.exempt_decorators.is_empty()
     {
         return Ok(None);
@@ -1130,8 +1130,8 @@ impl Declared {
                 let overrides = Overrides::of(boundary.include_overrides, cx, &all_classes);
                 let context = "effect-boundaries.scopes";
                 // A candidate's wall is drawn around modules, and is compared with the entries
-                // naming places only: the ones naming lambdas or what a call passes are left out.
-                let (_, places) = split_lambda_scopes(&boundary.scopes);
+                // naming places only: the passed-to tables are left out.
+                let (_, places) = split_scopes(&boundary.scopes);
                 let scopes = scope_entries(&places, context, overrides)?;
                 if blocking {
                     blocking_scopes.extend(scopes.iter().cloned());
@@ -1222,6 +1222,9 @@ pub(crate) fn configured_names(config: &HekiConfig) -> Vec<ConfiguredName<'_>> {
     fn texts(entries: &[String]) -> Vec<&str> {
         entries.iter().map(String::as_str).collect()
     }
+    fn scopes(entries: &[ScopeEntry]) -> Vec<&str> {
+        entries.iter().filter_map(ScopeEntry::pattern).collect()
+    }
     fn targets(entries: &[AttributeEntry]) -> Vec<&str> {
         entries.iter().filter_map(AttributeEntry::pattern).collect()
     }
@@ -1273,7 +1276,7 @@ pub(crate) fn configured_names(config: &HekiConfig) -> Vec<ConfiguredName<'_>> {
     }
     for r in &config.effect_boundaries {
         let lists = [
-            ("scopes", texts(&r.scopes)),
+            ("scopes", scopes(&r.scopes)),
             ("write-targets", texts(&r.write_targets)),
             ("read-targets", texts(&r.read_targets)),
             ("call-targets", texts(&r.call_targets)),
@@ -1423,7 +1426,11 @@ impl<'c> ContractRoles<'c> {
                 let overrides = Overrides::of(rule.include_overrides, cx, &all_classes);
                 let callees = "effect-boundaries.allowed-callees";
                 Ok((
-                    scope_entries(&rule.scopes, "effect-boundaries.scopes", overrides)?,
+                    scope_entries(
+                        &split_scopes(&rule.scopes).1,
+                        "effect-boundaries.scopes",
+                        overrides,
+                    )?,
                     scope_entries(&rule.allowed_callees, callees, overrides)?,
                 ))
             })

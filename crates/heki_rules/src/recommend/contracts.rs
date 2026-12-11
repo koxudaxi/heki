@@ -35,7 +35,7 @@ use heki_effect::Asker;
 use heki_effect::{FuncKey, ProjectDecls, ProjectIndex, delegates_to_callers};
 use heki_env::{
     AttributeEntry, CallOwnerRule, EffectBoundaryRule, FunctionEntry, HekiConfig, ReadOwnerRule,
-    WriteOwnerRule, with_defaults,
+    ScopeEntry, WriteOwnerRule, with_defaults,
 };
 use heki_kb::EffectiveEcosystemKb;
 use rustc_hash::{FxHashMap, FxHashSet};
@@ -534,7 +534,7 @@ impl Entry {
             Self::Write(e) => texts(&e.targets),
             Self::Read(e) => texts(&e.targets),
             Self::Call(e) => e.targets.iter().map(|t| t.text().to_owned()).collect(),
-            Self::Boundary(e) => e.scopes.clone(),
+            Self::Boundary(e) => e.scopes.iter().map(|s| s.text().to_owned()).collect(),
         }
     }
 
@@ -545,7 +545,7 @@ impl Entry {
             Self::Write(e) => e.targets = targets(subjects),
             Self::Read(e) => e.targets = targets(subjects),
             Self::Call(e) => e.targets = subjects.into_iter().map(FunctionEntry::from).collect(),
-            Self::Boundary(e) => e.scopes = subjects,
+            Self::Boundary(e) => e.scopes = subjects.into_iter().map(ScopeEntry::Pattern).collect(),
         }
     }
 
@@ -1710,7 +1710,7 @@ impl<'a> Walls<'a> {
                 let functions = defined_functions(&members);
                 Candidate {
                     entry: Entry::Boundary(EffectBoundaryRule {
-                        scopes: patterns,
+                        scopes: patterns.into_iter().map(ScopeEntry::Pattern).collect(),
                         forbid: vec![wall.forbid().to_owned()],
                         ..EffectBoundaryRule::default()
                     }),

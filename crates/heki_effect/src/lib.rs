@@ -3875,23 +3875,16 @@ pub struct OptInTables {
     /// a helper that only runs inside exempt functions is allowed.
     #[serde(default, skip_serializing_if = "FxHashMap::is_empty")]
     pub exempt_marks: FxHashMap<FuncKey, Vec<exempt_marks::ExemptMark>>,
-    /// The module-level values whose displays hold lambdas ([`lambdas::held_lambdas`]; empty
-    /// unless an effect boundary has a lambda scope, [`Contracts::lambda_scopes`]). Read through
-    /// [`FileSummary::lambda_holders`].
+    /// The parameters of callables the module's lambdas are passed to that a passed-to table of
+    /// an effect boundary names ([`Contracts::passed_scopes`]), as `CALLEE_FQN(PARAM)`
+    /// ([`lambdas::passed_entry`]). Read through [`FileSummary::passes_lambdas_to`].
     #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
-    pub lambda_holders: BTreeSet<String>,
-    /// The parameters of callables the module's lambdas are passed to, as
-    /// `CALLEE_FQN(PARAM)` ([`lambdas::passed_entry`]; empty unless an effect boundary has a
-    /// lambda scope), each with the string constants of the calls passing them that row filters
-    /// read ([`heki_env::RowFilter`]). Read through [`FileSummary::lambda_calls`].
+    pub lambda_parameters: BTreeSet<String>,
+    /// What the module's calls other than lambdas pass to the parameters of callables that a
+    /// passed-to table of an effect boundary names, by `CALLEE_FQN(PARAM)`
+    /// ([`lambdas::passed_entry`]). Read through [`FileSummary::passed_functions`].
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
-    pub lambda_parameters: BTreeMap<String, BTreeSet<heki_env::CallConstants>>,
-    /// What the module's calls other than lambdas pass to the parameters of callables, by
-    /// `CALLEE_FQN(PARAM)` ([`lambdas::passed_entry`]; empty unless a scope of an effect boundary
-    /// selects the functions the module's calls pass), and by the string constants of the calls
-    /// that row filters read. Read through [`FileSummary::passed_functions`].
-    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
-    pub passed_functions: BTreeMap<String, Vec<PassedFunctions>>,
+    pub passed_functions: BTreeMap<String, PassedFunctions>,
     /// The classes whose `class` statement the module body runs, nested classes included, in
     /// source order: the owners the contracts name for the code of their statements
     /// ([`OptInFacts::class_owners`]). Read through [`FileSummary::class_owner_at`].
@@ -3948,9 +3941,6 @@ pub struct UnboundCall {
 /// ([`OptInTables::passed_functions`]).
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct PassedFunctions {
-    /// The string constants the calls pass to the parameters row filters read.
-    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
-    pub constants: heki_env::CallConstants,
     /// The functions calling a passed value runs.
     pub functions: BTreeSet<FuncKey>,
     /// How many arguments hold values heki cannot tie to a function.
@@ -4045,27 +4035,15 @@ impl FileSummary {
             .map(String::as_str)
     }
 
-    /// [`OptInTables::lambda_holders`] (none while the facts are not computed).
-    pub fn lambda_holders(&self) -> impl Iterator<Item = &str> {
-        self.opt_in_tables
-            .iter()
-            .flat_map(|t| &t.lambda_holders)
-            .map(String::as_str)
-    }
-
-    /// The constants of the calls passing the module's lambdas to the parameter `entry`
-    /// ([`OptInTables::lambda_parameters`]; none while the facts are not computed).
-    pub fn lambda_calls(&self, entry: &str) -> impl Iterator<Item = &heki_env::CallConstants> {
-        (self.opt_in_tables.iter())
-            .filter_map(|t| t.lambda_parameters.get(entry))
-            .flatten()
+    /// Whether the module passes a lambda to the parameter `entry` ([`lambdas::passed_entry`],
+    /// [`OptInTables::lambda_parameters`]; no while the facts are not computed).
+    pub fn passes_lambdas_to(&self, entry: &str) -> bool {
+        (self.opt_in_tables.as_ref()).is_some_and(|t| t.lambda_parameters.contains(entry))
     }
 
     /// [`OptInTables::passed_functions`] of the parameter `entry` ([`lambdas::passed_entry`]).
-    pub fn passed_functions(&self, entry: &str) -> &[PassedFunctions] {
-        (self.opt_in_tables.as_ref())
-            .and_then(|t| t.passed_functions.get(entry))
-            .map_or(&[], Vec::as_slice)
+    pub fn passed_functions(&self, entry: &str) -> Option<&PassedFunctions> {
+        self.opt_in_tables.as_ref()?.passed_functions.get(entry)
     }
 
     /// The file's import sites ([`OptInTables::imports`]; none while the facts are not computed).

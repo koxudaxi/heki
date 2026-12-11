@@ -3,8 +3,8 @@
 //!
 //! A table's own key wins, and a list is the table's whole or the default's whole, never both.
 //! `name` and `targets` identify one contract, and `source` and `entry-sources` say where it is
-//! defined: they cannot be defaulted. `lambda-parameters` types what lambda and call-argument
-//! scopes select, so only an effect boundary whose `scopes` hold one takes its default
+//! defined: they cannot be defaulted. `lambda-parameters` types the lambdas passed-to tables
+//! select, so only an effect boundary whose `scopes` hold one takes its default
 //! ([`takes_default`]). The defaults are folded
 //! into the text before the tables are read ([`crate::fold`]), so each reader (a check, `heki
 //! inspect`) sees the effective values; a tool that adds a table to the configuration (`heki
@@ -22,11 +22,10 @@ pub(crate) const SUFFIX: &str = "-defaults";
 /// The key of an effect boundary typing what its lambda and call-argument scopes select.
 pub(crate) const LAMBDA_PARAMETERS: &str = "lambda-parameters";
 
-/// Whether a table whose effective `scopes` are `scopes` takes the default of `key`: every key
-/// but `lambda-parameters`, which only a table with a lambda or call-argument scope
-/// ([`crate::LambdaScope`]) takes.
-pub(crate) fn takes_default<'s>(key: &str, mut scopes: impl Iterator<Item = &'s str>) -> bool {
-    key != LAMBDA_PARAMETERS || scopes.any(|s| crate::LambdaScope::parse(s).is_some())
+/// Whether a table takes the default of `key`: every key but `lambda-parameters`, which only a
+/// table whose effective `scopes` hold a passed-to table ([`crate::PassedTo`]) takes.
+pub(crate) fn takes_default(key: &str, passes: bool) -> bool {
+    key != LAMBDA_PARAMETERS || passes
 }
 
 /// `entry`, a contract table written after the configuration was read, with the keys it leaves
@@ -37,11 +36,12 @@ pub fn with_defaults<T: Serialize + DeserializeOwned>(entry: &T, defaults: Optio
     let defaults = serde_json::to_value(defaults).expect("a contract serializes");
     let own_scopes = Some(&table["scopes"]).filter(|scopes| !is_unset(scopes));
     let scopes = own_scopes.unwrap_or(&defaults["scopes"]).clone();
-    let scopes: Vec<String> = serde_json::from_value(scopes).unwrap_or_default();
+    let scopes: Vec<crate::ScopeEntry> = serde_json::from_value(scopes).unwrap_or_default();
+    let passes = scopes.iter().any(|s| s.passed_to().is_some());
     for (key, default) in defaults.as_object().into_iter().flatten() {
         if !NOT_DEFAULTED.contains(&key.as_str())
             && is_unset(&table[key])
-            && takes_default(key, scopes.iter().map(String::as_str))
+            && takes_default(key, passes)
         {
             table[key] = default.clone();
         }
