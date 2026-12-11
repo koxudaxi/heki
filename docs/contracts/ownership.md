@@ -53,15 +53,17 @@ to write instead.
 
 - In place of `exempt-methods` (also of `read-owners` and `call-owners`), list the methods in
   `allowed-writers` (`allowed-readers`, `allowed-callers`). A function table
-  `{ methods = "__deepcopy__" }` names every method of that name.
+  `{ methods = "__deepcopy__" }` names every method of that name, and a module-level function is
+  listed by its qualified name.
 - `protocol-subclasses` is gone because an `allowed-protocols` entry always takes in the
   subclasses of the protocols it matches. A [selector table](advanced.md#selector-tables) leaves
   classes out with `exclude`.
 - `allowed-writers-marked-by`, `allowed-writers-decorated-by`, `forbid-cached-property-on`,
   `unlisted-dict-keys`, `unlisted-attributes`, and `universe` become checks in a
   [project test](project-checks.md). The attributes and `__dict__` keys a function writes are in
-  the `writes.attrs` of its record from `heki inspect --project`, and a test that imports the
-  classes finds a `functools.cached_property` in `vars(cls)` of each class and its subclasses.
+  the `writes.attrs` of its record from `heki inspect --project`. A test that imports the classes
+  reads what each class and its subclasses declare (`__annotations__`, `vars(cls)`), a
+  `functools.cached_property` or the cached property decorator the project uses among them.
 
 ## Locks
 
