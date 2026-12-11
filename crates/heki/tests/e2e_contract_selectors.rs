@@ -2568,6 +2568,32 @@ fields = ["owner", "name"]"#,
     );
 }
 
+/// A row's class written as a literal dotted name names a class as a contract name does: by its
+/// whole name or a dotted suffix of its qualified name, never by a suffix starting inside its
+/// module's name, so `store.Store` names no class of `pkg.store` while `pkg.store.Store` and
+/// `Store` name `Store`.
+#[test]
+fn a_row_class_names_a_class_by_its_whole_name_or_its_qualified_name() {
+    let p = store_sources_project(
+        "selectors_source_rows_anchored",
+        r#"allowed-writers = [{ source = "pairs", classes = { field = "owner" }, methods = { field = "name" } }]
+
+[tool.heki.sources.pairs]
+table = "pkg.archive.PAIRS"
+fields = ["owner", "name"]"#,
+    );
+    p.write(
+        "pkg/archive.py",
+        "PAIRS = (\n    (\"pkg.store.Store\", \"rename\"),\n    (\"Store\", \"rename\"),\n    (\"store.Store\", \"rename\"),\n)\n",
+    );
+    let (_, stdout, stderr) = p.check(&["--select", "MUT201"]);
+    assert_eq!(
+        unmatched_said(&stderr),
+        ["selects no function for the rows naming `store.Store.rename`"],
+        "{stdout}{stderr}"
+    );
+}
+
 /// A function table reading a source names its methods by a field, and its `exclude` entries
 /// read none.
 /// `pkg.peek`: `Sub`, a subclass of `Store` whose `append` and `rename` call `touch` and read
