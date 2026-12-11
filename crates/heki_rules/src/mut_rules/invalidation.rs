@@ -8,10 +8,9 @@
 //! announced either), and a function every caller path of which announces the change after
 //! calling it (invalidation in bulk by a caller) is not reported.
 
-use super::{MergedReports, decorated_for, is_private, place_functions};
+use super::{MergedReports, is_private, place_functions};
 use crate::allowance_uses::{AllowanceUses, EntryMarks};
 use crate::contracts::{ConfigContracts, InvalidationNames};
-use crate::exempt_scopes::ExemptScopes;
 use crate::{CheckContext, RuleConfigError, SitesByCaller};
 use heki_diagnostics::{ContractEntry, Diagnostic};
 use heki_effect::{
@@ -28,17 +27,10 @@ pub(crate) fn run(cx: &CheckContext<'_>, out: &mut Vec<Diagnostic>) -> Result<()
     let names = ConfigContracts::new(cx.config, cx.kb)?;
     let sites = cx.sites_by_caller();
     let covers = CoveredAfter::new(cx.index);
-    let decorated = std::sync::OnceLock::new();
-    let exempt: Vec<Exemption<'_>> = (cx.config.invalidation.iter().enumerate())
-        .map(|(c, rule)| {
-            let marks = |key| AllowanceUses::marks(cx.allowance_uses, "invalidation", c, key);
-            let functions = decorated_for(cx, &rule.exempt_decorators, &decorated);
-            Exemption {
-                names: &names.invalidations[c],
-                writers: marks("exempt-writers"),
-                decorators: marks("exempt-decorators"),
-                decorated: ExemptScopes::new(&rule.exempt_decorators, functions),
-            }
+    let exempt: Vec<Exemption<'_>> = (names.invalidations.iter().enumerate())
+        .map(|(c, names)| Exemption {
+            names,
+            writers: AllowanceUses::marks(cx.allowance_uses, "invalidation", c, "exempt-writers"),
         })
         .collect();
     {
@@ -196,39 +188,31 @@ pub(crate) fn run(cx: &CheckContext<'_>, out: &mut Vec<Diagnostic>) -> Result<()
     Ok(())
 }
 
-/// What makes a function an exempt writer of one contract: its `exempt-writers` entries and the
-/// `exempt-decorators` entries whose decorators it carries (the summaries give it those bits of
-/// [`heki_effect::Contracts::exempt_writer`], `Contracts::decorated_roles`), with the marks of
-/// both keys (`unused-allowances`).
+/// What makes a function an exempt writer of one contract: its `exempt-writers` entries (the
+/// summaries give it those bits of [`heki_effect::Contracts::exempt_writer`]), with the marks of
+/// the key (`unused-allowances`).
 struct Exemption<'n> {
     names: &'n InvalidationNames,
     writers: EntryMarks,
-    decorators: EntryMarks,
-    decorated: ExemptScopes,
 }
 
 impl Exemption<'_> {
     fn exempts_writer(&self, cx: &CheckContext<'_>, key: &FuncKey) -> bool {
-        self.names.exempts(cx.decls, key) || !self.decorated.exempting_exactly(key).is_empty()
+        self.names.exempts(cx.decls, key)
     }
 
-    /// Mark the entries of both keys that make `key` an exempt writer.
+    /// Mark the entries that make `key` an exempt writer.
     fn mark(&self, cx: &CheckContext<'_>, key: &FuncKey) {
         if self.writers.is_on() {
             (self.names.exempt_entries(cx.decls, key)).for_each(|p| self.writers.set(p));
         }
-        if self.decorators.is_on() {
-            (self.decorated.exempting_exactly(key).into_iter())
-                .for_each(|p| self.decorators.set(p));
-        }
     }
 }
 
-/// Mark the `exempt-writers` and `exempt-decorators` entries exempting a function whose writes
-/// its exemption leaves unannounced (`EffectSummary::exempt_unannounced`): they allowed a write
-/// `MUT208` would judge.
+/// Mark the `exempt-writers` entries exempting a function whose writes its exemption leaves
+/// unannounced (`EffectSummary::exempt_unannounced`): they allowed a write `MUT208` would judge.
 fn mark_exempt_writers(cx: &CheckContext<'_>, exempt: &[Exemption<'_>]) {
-    if !(exempt.iter()).any(|e| e.writers.is_on() || e.decorators.is_on()) {
+    if !exempt.iter().any(|e| e.writers.is_on()) {
         return;
     }
     // A private writer counts whether or not its callers announce what it leaves unannounced.

@@ -151,7 +151,6 @@ running.
 | A save | the saved file, and the files whose results depend on the edit (below) |
 | A file created, changed, or deleted outside the editor (`git checkout`, code generators) | as for a save. Needs a client that supports watching files |
 | A change to the configuration or to an ignore file | the whole workspace, indexed again |
-| A save that changes which methods the rows of a [source](contracts/index.md) name, when `invalidators` or `exempt-writers` of an `invalidation` contract, or a list of a `write-owners` contract, reads that source | the whole workspace, indexed again: the facts kept for each function were made with the rows as they were |
 | A change to the baseline file or an `include`d file | every file |
 | Closing a document with unsaved changes | the file as it is on the disk (or it leaves the project when it was never saved), and everything that affects |
 

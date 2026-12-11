@@ -26,7 +26,7 @@ use crate::census::{Accesses, AttributeUse, Census, Chain, ModuleUse};
 use crate::contracts::{Declared, Wall};
 use crate::eff_rules::names_function;
 use crate::mut_rules::{
-    ClassMembers, FunctionMatcher, MemberNames, Overrides, UnresolvedMode, binds_receiver,
+    ClassMembers, FunctionMatcher, MemberNames, UnresolvedMode, binds_receiver,
 };
 use crate::names_module_literally;
 use crate::selection::RuleSelection;
@@ -597,9 +597,7 @@ impl Entry {
         let (allowed, own_receiver) = self.attribute_owners()?;
         Some(Allowance {
             functions: (allowed.iter())
-                .filter_map(|p| {
-                    FunctionMatcher::place(p.pattern()?, "allowed", Overrides::Off, true).ok()
-                })
+                .filter_map(|p| FunctionMatcher::place(p.pattern()?, "allowed").ok())
                 .collect(),
             own_receiver,
         })

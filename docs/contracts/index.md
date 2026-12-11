@@ -19,7 +19,9 @@ A rule runs as soon as the configuration has a table of its kind, an experimenta
 page of each kind ([Ownership contracts](ownership.md), [Effect boundaries](effects.md),
 [Import contracts](imports.md)) gives all of its keys. [Advanced keys](advanced.md) lists the keys
 that change how a contract matches, and [Project checks over heki facts](project-checks.md) shows
-how to write a check that no contract kind covers as a test.
+how to write a check that no contract kind covers as a test. For a configuration that heki
+0.28.0 reads, [Moving to the dotted notation](migrating.md) says what to write in place of each
+form and key heki no longer reads.
 
 ## An example project
 

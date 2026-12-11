@@ -36,7 +36,7 @@ pub use published::{SCHEMA_SITE, published_schema};
 pub use pytest_settings::{PYTEST_SETTINGS_FILES, TestFiles, pytest_discovery_open};
 pub use selector::{
     AttributeEntry, AttributeTable, ClassEntry, ClassTable, FunctionEntry, FunctionTable,
-    GroupEntry, IgnoredImport, PairTable, PassedTo, ScopeEntry, SourceTable, takes_function_tables,
+    GroupEntry, IgnoredImport, PairTable, PassedTo, ScopeEntry, takes_function_tables,
 };
 pub use stdlib::is_stdlib_module;
 
@@ -192,8 +192,7 @@ pub struct LintConfig {
     /// still offers their fixes.
     pub unfixable: Vec<String>,
     /// Report the codes of suppression comments that suppressed no report of a rule that ran,
-    /// the baseline entries that matched no report, and the decorators `exempt-decorators` lists
-    /// that hid none. Defaults to `false`.
+    /// and the baseline entries that matched no report. Defaults to `false`.
     #[schemars(extend("default" = false))]
     pub report_unused_suppressions: Option<bool>,
     /// Report `# heki: ignore` comments that name no rule. Defaults to `false`.
@@ -213,12 +212,6 @@ pub struct LintConfig {
     /// What `heki check` does with a contract entry that matches nothing in the analyzed files.
     /// Unset, a run over the whole project warns about them.
     pub unmatched_contract_entries: Option<UnmatchedEntries>,
-    /// `true`: a `Class.attr` contract entry that `Class` itself declares nothing of, where only
-    /// a project base class declares `attr`, is reported with the entries that match nothing
-    /// (as many as `unmatched-contract-entries` reports). Defaults to `false`: the entry names
-    /// the inherited attribute.
-    #[schemars(extend("default" = false))]
-    pub inherited_contract_entries: Option<bool>,
     /// `true`: `EFF112` (`set-order-output`) also counts the text of `warnings.warn` as an
     /// output, as it counts the message of a raised exception. Defaults to `false`.
     #[schemars(extend("default" = false))]
@@ -286,7 +279,7 @@ pub enum UnmatchedEntries {
     Ignore,
 }
 
-/// Whether a contract's allowances must state a reason (`allowance-reasons`).
+/// Whether the entries of a baseline must state a reason (`lint.baseline-reasons`).
 #[derive(
     Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize, schemars::JsonSchema,
 )]
@@ -325,100 +318,6 @@ pub enum UnusedAllowances {
     /// An error: the run fails.
     Error,
 }
-
-/// An `exempt-decorators` entry: a decorator (`pytest.mark.allow_fail`) that exempts the scope it
-/// marks from the contract. With `reasons = "required"` (default), only a call with one
-/// non-empty string literal and no keywords exempts (`@pytest.mark.allow_fail("why")`); a bare
-/// one is reported (`exemption-without-reason`) and exempts nothing.
-#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize, schemars::JsonSchema)]
-#[serde(deny_unknown_fields, rename_all = "kebab-case")]
-pub struct ExemptDecorator {
-    pub name: String,
-    #[schemars(extend("default" = Reasons::Required))]
-    pub reasons: Option<Reasons>,
-}
-
-impl ExemptDecorator {
-    /// Whether the decorator exempts only with a reason.
-    pub fn requires_reason(&self) -> bool {
-        self.reasons.unwrap_or(Reasons::Required) == Reasons::Required
-    }
-}
-
-/// The `exempt-decorators` entries of every contract of `config`, each with the kind and index
-/// of its contract, in configuration order.
-pub fn exempt_decorators(
-    config: &HekiConfig,
-) -> impl Iterator<Item = (&'static str, usize, &ExemptDecorator)> {
-    fn of<'c, R>(
-        kind: &'static str,
-        rules: &'c [R],
-        entries: impl Fn(&'c R) -> &'c [ExemptDecorator] + 'c,
-    ) -> impl Iterator<Item = (&'static str, usize, &'c ExemptDecorator)> + 'c {
-        (rules.iter().enumerate())
-            .flat_map(move |(i, r)| entries(r).iter().map(move |e| (kind, i, e)))
-    }
-    of("write-owners", &config.write_owners, |r| {
-        &r.exempt_decorators[..]
-    })
-    .chain(of("read-owners", &config.read_owners, |r| {
-        &r.exempt_decorators[..]
-    }))
-    .chain(of("call-owners", &config.call_owners, |r| {
-        &r.exempt_decorators[..]
-    }))
-    .chain(of("effect-boundaries", &config.effect_boundaries, |r| {
-        &r.exempt_decorators[..]
-    }))
-    .chain(of("import-boundaries", &config.import_boundaries, |r| {
-        &r.exempt_decorators[..]
-    }))
-    .chain(of("invalidation", &config.invalidation, |r| {
-        &r.exempt_decorators[..]
-    }))
-}
-
-/// `config` with every contract's `exempt-decorators` emptied: what the contracts report with no
-/// decorator exempting anything.
-pub fn without_exempt_decorators(config: &HekiConfig) -> HekiConfig {
-    let mut bare = config.clone();
-    bare.write_owners
-        .iter_mut()
-        .for_each(|r| r.exempt_decorators.clear());
-    bare.read_owners
-        .iter_mut()
-        .for_each(|r| r.exempt_decorators.clear());
-    bare.call_owners
-        .iter_mut()
-        .for_each(|r| r.exempt_decorators.clear());
-    (bare.effect_boundaries.iter_mut()).for_each(|r| r.exempt_decorators.clear());
-    (bare.import_boundaries.iter_mut()).for_each(|r| r.exempt_decorators.clear());
-    bare.invalidation
-        .iter_mut()
-        .for_each(|r| r.exempt_decorators.clear());
-    bare
-}
-
-/// The decorator names `exempt-decorators` lists anywhere in `config`.
-pub fn exempt_decorator_names(config: &HekiConfig) -> impl Iterator<Item = &String> {
-    exempt_decorators(config).map(|(_, _, e)| &e.name)
-}
-
-/// The keys of a contract whose entries allow what the contract would report otherwise. With
-/// `allowance-reasons = "required"`, each of their entries comes from a group with a reason.
-pub const ALLOWING_KEYS: [&str; 11] = [
-    "allowed-writers",
-    "allowed-readers",
-    "allowed-callers",
-    "allowed-imports",
-    "allowed-protocols",
-    "allowed-callees",
-    "exempt-importers",
-    "ignored-imports",
-    "allow-writes",
-    "allow-reads",
-    "exempt-writers",
-];
 
 /// A group of `[groups]`: a list of entries, or a table of them with the reason they are
 /// listed.
@@ -511,11 +410,6 @@ pub struct WriteOwnerRule {
     /// class patterns (their subclasses included): a write through a value typed with one that
     /// declares the attribute is allowed.
     pub allowed_protocols: Vec<ClassEntry>,
-    /// `true`: an entry naming a method (`Class.method`, `module.Class.method`) in the keys that
-    /// name places or callees also names the methods of that name in the project subclasses of
-    /// `Class`; `false` (default): it names the method of `Class` only.
-    #[schemars(extend("default" = flags::INCLUDE_OVERRIDES))]
-    pub include_overrides: Option<bool>,
     /// `true` (default): the reports of this contract make `heki check` fail (exit code 1)
     /// whatever their tier and severity, apart from the ones a baseline or a suppression hides;
     /// `false`: they fail the run only as `lint.fail-on` says.
@@ -530,21 +424,6 @@ pub struct WriteOwnerRule {
     /// allowing keys that allowed no access of the targets; `"ignore"` (default) does not.
     #[schemars(extend("default" = UnusedAllowances::default()))]
     pub unused_allowances: Option<UnusedAllowances>,
-    /// `"required"`: each entry of the allowing keys comes from a group
-    /// with a reason; `"optional"` (default) asks for none. Metadata only.
-    #[schemars(extend("default" = Reasons::default()))]
-    pub allowance_reasons: Option<Reasons>,
-    /// Decorators that exempt the scope they mark from the contract, each with whether it must
-    /// state a reason.
-    pub exempt_decorators: Vec<ExemptDecorator>,
-    /// Where the contract is defined, as `"path:line"` with the path relative to the project
-    /// root, when the table is generated from another file: reports point there instead of at
-    /// the table. Metadata only.
-    pub source: Option<String>,
-    /// Where entries of the table's lists are defined, by entry (`"path:line"` as for
-    /// `source`), when the table holds entries of several origins: reports point there instead
-    /// of at the entry. Metadata only.
-    pub entry_sources: BTreeMap<String, String>,
 }
 
 /// `[[tool.heki.read-owners]]` contract for `MUT203` (the read side of `write-owners`).
@@ -579,11 +458,6 @@ pub struct ReadOwnerRule {
     /// Project protocols, as for `WriteOwnerRule`: a read through a value typed with one that
     /// declares the attribute is allowed.
     pub allowed_protocols: Vec<ClassEntry>,
-    /// `true`: an entry naming a method (`Class.method`, `module.Class.method`) in the keys that
-    /// name places or callees also names the methods of that name in the project subclasses of
-    /// `Class`; `false` (default): it names the method of `Class` only.
-    #[schemars(extend("default" = flags::INCLUDE_OVERRIDES))]
-    pub include_overrides: Option<bool>,
     /// `true` (default): the reports of this contract make `heki check` fail (exit code 1)
     /// whatever their tier and severity, apart from the ones a baseline or a suppression hides;
     /// `false`: they fail the run only as `lint.fail-on` says.
@@ -598,21 +472,6 @@ pub struct ReadOwnerRule {
     /// allowing keys that allowed no access of the targets; `"ignore"` (default) does not.
     #[schemars(extend("default" = UnusedAllowances::default()))]
     pub unused_allowances: Option<UnusedAllowances>,
-    /// `"required"`: each entry of the allowing keys comes from a group
-    /// with a reason; `"optional"` (default) asks for none. Metadata only.
-    #[schemars(extend("default" = Reasons::default()))]
-    pub allowance_reasons: Option<Reasons>,
-    /// Decorators that exempt the scope they mark from the contract, each with whether it must
-    /// state a reason.
-    pub exempt_decorators: Vec<ExemptDecorator>,
-    /// Where the contract is defined, as `"path:line"` with the path relative to the project
-    /// root, when the table is generated from another file: reports point there instead of at
-    /// the table. Metadata only.
-    pub source: Option<String>,
-    /// Where entries of the table's lists are defined, by entry (`"path:line"` as for
-    /// `source`), when the table holds entries of several origins: reports point there instead
-    /// of at the entry. Metadata only.
-    pub entry_sources: BTreeMap<String, String>,
 }
 
 /// `[[tool.heki.call-owners]]` contract for `MUT204`: who may call a function or method, or
@@ -663,11 +522,6 @@ pub struct CallOwnerRule {
     /// Project protocols, as for `WriteOwnerRule`: a call through a value typed with one that
     /// declares the method is allowed.
     pub allowed_protocols: Vec<ClassEntry>,
-    /// `true`: an entry naming a method (`Class.method`, `module.Class.method`) in the keys that
-    /// name places or callees also names the methods of that name in the project subclasses of
-    /// `Class`; `false` (default): it names the method of `Class` only.
-    #[schemars(extend("default" = flags::INCLUDE_OVERRIDES))]
-    pub include_overrides: Option<bool>,
     /// `true` (default): the reports of this contract make `heki check` fail (exit code 1)
     /// whatever their tier and severity, apart from the ones a baseline or a suppression hides;
     /// `false`: they fail the run only as `lint.fail-on` says.
@@ -682,21 +536,6 @@ pub struct CallOwnerRule {
     /// allowing keys that allowed no access of the targets; `"ignore"` (default) does not.
     #[schemars(extend("default" = UnusedAllowances::default()))]
     pub unused_allowances: Option<UnusedAllowances>,
-    /// `"required"`: each entry of the allowing keys comes from a group
-    /// with a reason; `"optional"` (default) asks for none. Metadata only.
-    #[schemars(extend("default" = Reasons::default()))]
-    pub allowance_reasons: Option<Reasons>,
-    /// Decorators that exempt the scope they mark from the contract, each with whether it must
-    /// state a reason.
-    pub exempt_decorators: Vec<ExemptDecorator>,
-    /// Where the contract is defined, as `"path:line"` with the path relative to the project
-    /// root, when the table is generated from another file: reports point there instead of at
-    /// the table. Metadata only.
-    pub source: Option<String>,
-    /// Where entries of the table's lists are defined, by entry (`"path:line"` as for
-    /// `source`), when the table holds entries of several origins: reports point there instead
-    /// of at the entry. Metadata only.
-    pub entry_sources: BTreeMap<String, String>,
 }
 
 /// `[[tool.heki.import-boundaries]]` contract for `IMP201`: which modules the modules of
@@ -723,8 +562,8 @@ pub struct ImportBoundaryRule {
     /// b`): one they import by its full name is reported, whatever the other lists say.
     pub relative_imports: Vec<String>,
     /// Pairs of module patterns whose imports the contract accepts, each
-    /// `{ importer = "...", imported = "..." }`. The arrow shorthand `"importer -> imported"`
-    /// is still accepted.
+    /// `{ importer = "...", imported = "..." }`, or `@name`, the pairs of a group.
+    #[schemars(schema_with = "selector::ignored_imports_schema")]
     pub ignored_imports: Vec<IgnoredImport>,
     /// `"report"`: imports under `if TYPE_CHECKING:` count too; `"ignore"` (default) does not.
     #[schemars(extend("enum" = modes::TYPE_CHECKING))]
@@ -759,21 +598,6 @@ pub struct ImportBoundaryRule {
     /// allowing keys that allowed no import; `"ignore"` (default) does not.
     #[schemars(extend("default" = UnusedAllowances::default()))]
     pub unused_allowances: Option<UnusedAllowances>,
-    /// `"required"`: each entry of the allowing keys comes from a group
-    /// with a reason; `"optional"` (default) asks for none. Metadata only.
-    #[schemars(extend("default" = Reasons::default()))]
-    pub allowance_reasons: Option<Reasons>,
-    /// Decorators that exempt the scope they mark from the contract, each with whether it must
-    /// state a reason.
-    pub exempt_decorators: Vec<ExemptDecorator>,
-    /// Where the contract is defined, as `"path:line"` with the path relative to the project
-    /// root, when the table is generated from another file: reports point there instead of at
-    /// the table. Metadata only.
-    pub source: Option<String>,
-    /// Where entries of the table's lists are defined, by entry (`"path:line"` as for
-    /// `source`), when the table holds entries of several origins: reports point there instead
-    /// of at the entry. Metadata only.
-    pub entry_sources: BTreeMap<String, String>,
 }
 
 /// `[[tool.heki.lambda-parameters]]`: the classes of the parameters of the lambdas that the
@@ -826,6 +650,10 @@ pub struct EffectBoundaryRule {
     /// (`{ modules = ["pkg.*"], exclude = ["pkg.settings"] }`), each selecting the code nested
     /// in what it selects, and passed-to tables naming the functions and lambdas calls pass.
     pub scopes: Vec<ScopeEntry>,
+    /// Entries (patterns or function tables) whose code every entry of `scopes` leaves out, with
+    /// the code nested in it, as the `exclude` of a table of `scopes` does. An `@name` entry
+    /// stands for the entries of a group.
+    pub exclude: Vec<FunctionEntry>,
     /// Forbidden effects: `blocking-net`, `blocking-db`, `blocking-fs`, `blocking-subprocess`,
     /// `blocking-sync`, `sleep`, `blocking` (all six), `mutates-params`, `reads-environment`,
     /// `import-probes`, `writes-environment`, `nondeterminism`.
@@ -843,9 +671,9 @@ pub struct EffectBoundaryRule {
     pub allow_writes: Vec<String>,
     /// `Class.attr` reads the boundary allows of those `forbid-reads` names.
     pub allow_reads: Vec<String>,
-    /// Callees (dotted patterns) whose effects are allowed: paths through them are not
-    /// followed.
-    pub allowed_callees: Vec<String>,
+    /// Callees (dotted patterns, or function tables) whose effects are allowed: calls of them are
+    /// no `forbid-calls` violation, and paths through them are not followed.
+    pub allow_calls: Vec<FunctionEntry>,
     /// `"allow"` (default) or `"report"`, as for `write-owners`: whether writes that construct
     /// the object they write count as writes of the boundary.
     #[schemars(extend("enum" = modes::FRESH_OBJECTS))]
@@ -862,11 +690,6 @@ pub struct EffectBoundaryRule {
     /// (default) does not.
     #[schemars(extend("enum" = modes::UNRESOLVED))]
     pub unresolved: Option<String>,
-    /// `true`: an entry naming a method (`Class.method`, `module.Class.method`) in the keys that
-    /// name places or callees also names the methods of that name in the project subclasses of
-    /// `Class`; `false` (default): it names the method of `Class` only.
-    #[schemars(extend("default" = flags::INCLUDE_OVERRIDES))]
-    pub include_overrides: Option<bool>,
     /// The help of every `EFF201` report of this contract.
     pub message: Option<String>,
     /// `true` (default): the reports of this contract make `heki check` fail (exit code 1)
@@ -883,21 +706,6 @@ pub struct EffectBoundaryRule {
     /// allowing keys that allowed no effect the boundary forbids; `"ignore"` (default) does not.
     #[schemars(extend("default" = UnusedAllowances::default()))]
     pub unused_allowances: Option<UnusedAllowances>,
-    /// `"required"`: each entry of the allowing keys comes from a group
-    /// with a reason; `"optional"` (default) asks for none. Metadata only.
-    #[schemars(extend("default" = Reasons::default()))]
-    pub allowance_reasons: Option<Reasons>,
-    /// Decorators that exempt the scope they mark from the contract, each with whether it must
-    /// state a reason.
-    pub exempt_decorators: Vec<ExemptDecorator>,
-    /// Where the contract is defined, as `"path:line"` with the path relative to the project
-    /// root, when the table is generated from another file: reports point there instead of at
-    /// the table. Metadata only.
-    pub source: Option<String>,
-    /// Where entries of the table's lists are defined, by entry (`"path:line"` as for
-    /// `source`), when the table holds entries of several origins: reports point there instead
-    /// of at the entry. Metadata only.
-    pub entry_sources: BTreeMap<String, String>,
 }
 
 /// `[[tool.heki.readonly-returns]]` contract for `MUT202`.
@@ -917,14 +725,6 @@ pub struct ReadOnlyReturnRule {
     /// `"allow"` (default): a baseline records them like any other report.
     #[schemars(extend("default" = BaselineMode::default()))]
     pub baseline: Option<BaselineMode>,
-    /// Where the contract is defined, as `"path:line"` with the path relative to the project
-    /// root, when the table is generated from another file: reports point there instead of at
-    /// the table. Metadata only.
-    pub source: Option<String>,
-    /// Where entries of the table's lists are defined, by entry (`"path:line"` as for
-    /// `source`), when the table holds entries of several origins: reports point there instead
-    /// of at the entry. Metadata only.
-    pub entry_sources: BTreeMap<String, String>,
 }
 
 /// `[[tool.heki.invalidation]]` contract for `MUT208`: a write to one of `targets` must be
@@ -940,11 +740,6 @@ pub struct InvalidationRule {
     /// Functions (dotted patterns) whose writes need no announcement of their own: the
     /// owner's operations, which announce or batch the change themselves.
     pub exempt_writers: Vec<FunctionEntry>,
-    /// `true`: an entry naming a method (`Class.method`, `module.Class.method`) in the keys that
-    /// name places or callees also names the methods of that name in the project subclasses of
-    /// `Class`; `false` (default): it names the method of `Class` only.
-    #[schemars(extend("default" = flags::INCLUDE_OVERRIDES))]
-    pub include_overrides: Option<bool>,
     /// The help of every `MUT208` report of this contract.
     pub message: Option<String>,
     /// `true` (default): the reports of this contract make `heki check` fail (exit code 1)
@@ -961,21 +756,6 @@ pub struct InvalidationRule {
     /// `exempt-writers` that let no write go unannounced; `"ignore"` (default) does not.
     #[schemars(extend("default" = UnusedAllowances::default()))]
     pub unused_allowances: Option<UnusedAllowances>,
-    /// `"required"`: each entry of the allowing keys comes from a group
-    /// with a reason; `"optional"` (default) asks for none. Metadata only.
-    #[schemars(extend("default" = Reasons::default()))]
-    pub allowance_reasons: Option<Reasons>,
-    /// Decorators that exempt the scope they mark from the contract, each with whether it must
-    /// state a reason.
-    pub exempt_decorators: Vec<ExemptDecorator>,
-    /// Where the contract is defined, as `"path:line"` with the path relative to the project
-    /// root, when the table is generated from another file: reports point there instead of at
-    /// the table. Metadata only.
-    pub source: Option<String>,
-    /// Where entries of the table's lists are defined, by entry (`"path:line"` as for
-    /// `source`), when the table holds entries of several origins: reports point there instead
-    /// of at the entry. Metadata only.
-    pub entry_sources: BTreeMap<String, String>,
 }
 
 /// `[[tool.heki.ecosystem]]` user addition / override of a Layer 2 ecosystem KB entry.
@@ -1227,10 +1007,6 @@ pub struct HekiConfig {
     /// Named lists of entries: an entry `@name` of a list of a contract, a defaults table, or
     /// another group stands for the group's entries. The loaders write them out.
     pub groups: BTreeMap<String, GroupSetting>,
-    /// `[sources.NAME]`: tables of the code whose rows the entries of contracts read
-    /// (`{ source = "NAME", ... }`).
-    #[serde(rename = "sources")]
-    pub table_sources: BTreeMap<String, selector::SourceTable>,
     /// What the loaders read besides this file, and where the contract entries come from (not
     /// a `[tool.heki]` key).
     #[serde(skip)]
@@ -1925,7 +1701,6 @@ impl HekiConfig {
     pub const KEYS: &'static [&'static str] = &[
         "target-version",
         "required-version",
-        "sources",
         "exclude",
         "extend-exclude",
         "src",
@@ -2095,19 +1870,19 @@ name = "graph-index"
 targets = ["DataType.data_types"]
 invalidators = ["GenerationStore.note_changed_models"]
 exempt-writers = ["pkg.parser.generation.*"]
-include-overrides = true
 message = "announce the change to the store"
 
 [[tool.heki.effect-boundaries]]
 name = "pure-render"
 scopes = ["*.render"]
+exclude = ["pkg.legacy"]
 forbid = ["blocking", "import-probes"]
 forbid-writes = ["DataModel.*"]
 forbid-reads = ["DataType.*"]
 forbid-calls = ["FinalFacts"]
 allow-writes = ["DataModel.base_classes"]
 allow-reads = ["DataType.is_optional"]
-allowed-callees = ["pkg.logging.*"]
+allow-calls = ["pkg.logging.*"]
 message = "render must not mutate model state"
 fresh-objects = "allow"
 references = "calls"
@@ -2139,14 +1914,9 @@ references = "calls"
                 attribution: Some("call-graph".into()),
                 own_receiver: Some("allow".into()),
                 allowed_protocols: vec!["*Host".into()],
-                include_overrides: None,
                 fail: None,
                 baseline: None,
                 unused_allowances: None,
-                allowance_reasons: None,
-                exempt_decorators: Vec::new(),
-                source: None,
-                entry_sources: BTreeMap::new(),
             }
         );
         assert_eq!(
@@ -2164,14 +1934,9 @@ references = "calls"
                 own_receiver: Some("report".into()),
                 targets_call_each_other: Some("report".into()),
                 allowed_protocols: Vec::new(),
-                include_overrides: None,
                 fail: None,
                 baseline: None,
                 unused_allowances: None,
-                allowance_reasons: None,
-                exempt_decorators: Vec::new(),
-                source: None,
-                entry_sources: BTreeMap::new(),
             }
         );
         assert_eq!(
@@ -2179,25 +1944,21 @@ references = "calls"
             EffectBoundaryRule {
                 name: "pure-render".into(),
                 scopes: vec!["*.render".into()],
+                exclude: vec!["pkg.legacy".into()],
                 forbid: vec!["blocking".into(), "import-probes".into()],
                 forbid_writes: vec!["DataModel.*".into()],
                 forbid_reads: vec!["DataType.*".into()],
                 forbid_calls: vec!["FinalFacts".into()],
                 allow_writes: vec!["DataModel.base_classes".into()],
                 allow_reads: vec!["DataType.is_optional".into()],
-                allowed_callees: vec!["pkg.logging.*".into()],
+                allow_calls: vec!["pkg.logging.*".into()],
                 message: Some("render must not mutate model state".into()),
                 fresh_objects: Some("allow".into()),
                 references: Some("calls".into()),
                 unresolved: None,
-                include_overrides: None,
                 fail: None,
                 baseline: None,
                 unused_allowances: None,
-                allowance_reasons: None,
-                exempt_decorators: Vec::new(),
-                source: None,
-                entry_sources: BTreeMap::new(),
             }
         );
         assert!(cfg.readonly_returns[0].deep);
@@ -2208,15 +1969,10 @@ references = "calls"
                 targets: vec!["DataType.data_types".into()],
                 invalidators: vec!["GenerationStore.note_changed_models".into()],
                 exempt_writers: vec!["pkg.parser.generation.*".into()],
-                include_overrides: Some(true),
                 message: Some("announce the change to the store".into()),
                 fail: None,
                 baseline: None,
                 unused_allowances: None,
-                allowance_reasons: None,
-                exempt_decorators: Vec::new(),
-                source: None,
-                entry_sources: BTreeMap::new(),
             }
         );
         assert!(cfg.ecosystem.is_empty());
@@ -2544,7 +2300,6 @@ data-key = true
             lambda_parameters: Vec::new(),
             include: Vec::new(),
             groups: BTreeMap::new(),
-            table_sources: BTreeMap::new(),
             sources: ConfigSources::default(),
             requires_python: None,
             project_name: None,

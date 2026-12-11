@@ -11,7 +11,6 @@
 //! the configuration-free half of `MUT202` (`@lru_cache` results) is summarized.
 
 use crate::{ContractSharing, FuncKey, ProjectDecls};
-use rustc_hash::FxHashSet;
 use serde::{Deserialize, Serialize};
 use std::fmt::Debug;
 
@@ -57,9 +56,8 @@ impl ContractClass {
     }
 }
 
-/// The bits a project function has as a method of the class family that a `Class.method`
-/// entry of a contract with `include-overrides` names, told by the bases of its class in the
-/// project declarations ([`Contracts::override_roles`]). Summarizing the function's file reads
+/// The bits a project function has as a method that a function table of a contract selects,
+/// told by the bases of its class in the project declarations ([`Contracts::override_roles`]). Summarizing the function's file reads
 /// them, so a change of the family takes part in Early Cutoff, and propagation reads them from
 /// the summary without the declarations.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -95,9 +93,8 @@ pub trait Contracts: Debug + Send + Sync {
     /// The contracts that name the function an exempt writer: its writes need no announcement.
     fn exempt_writer(&self, fqn: &str, qualname: &str) -> u64;
 
-    /// The bits of [`Self::invalidator_of`] that the project function `func` has as a method of
-    /// the class family a `Class.method` entry of a contract with `include-overrides` names, by
-    /// the bases of its class in `project`.
+    /// The bits of [`Self::invalidator_of`] that the project function `func` has as a method a
+    /// function table of a contract selects, by the bases of its class in `project`.
     fn overriding_invalidator(&self, func: &FuncKey, project: &ProjectDecls) -> u64;
 
     /// [`OverrideRoles`] of the project function `func`, by the bases of its class in `project`.
@@ -150,15 +147,6 @@ pub trait Contracts: Debug + Send + Sync {
     /// "reads"`): the reference sites then include the reads that hand nothing on
     /// (`CallSite::is_read`).
     fn reference_reads(&self) -> bool;
-
-    /// The decorators some contract's `exempt-decorators` lists (`pytest.mark.allow_fail`): the
-    /// summaries keep the functions marked with one ([`crate::OptInTables::exempt_marks`]).
-    fn exempt_decorators(&self) -> &FxHashSet<String>;
-
-    /// The roles a function carrying `marks` has by them: the bits of [`Self::writer_contexts`]
-    /// of the `write-owners` contracts and those of [`Self::exempt_writer`] of the
-    /// `invalidation` contracts whose `exempt-decorators` exempts it.
-    fn decorated_roles(&self, marks: &[crate::exempt_marks::ExemptMark]) -> OverrideRoles;
 
     /// The passed-to tables of the `lambda-parameters` tables, each with its classes of the
     /// lambdas' parameters, then the effect boundaries' passed-to tables, with none, in
@@ -233,14 +221,4 @@ pub trait Contracts: Debug + Send + Sync {
     /// the writes and call arguments that are its parameters' objects nothing kept yet
     /// (`Construction::Param`, `NewArg::Param`), not only the private helpers.
     fn judges_handed_objects(&self) -> bool;
-
-    /// Whether a function table reading a source was judged with rows that name other methods
-    /// in `project` now: the facts the summaries hold of it are out of date, and only making
-    /// every summary again with contracts parsed again brings them up to date.
-    fn rows_moved(&self, project: &ProjectDecls) -> bool;
-
-    /// Read the rows of every source a function table reads against `project` now, as a
-    /// summary reading the table would: an index restored from summaries made earlier holds
-    /// facts of those rows, and [`Self::rows_moved`] compares later rows with them.
-    fn read_rows(&self, project: &ProjectDecls);
 }

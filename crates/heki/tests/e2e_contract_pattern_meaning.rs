@@ -239,13 +239,16 @@ fn json_lists_every_removed_entry() {
     assert_eq!(
         error["error"]["entries"],
         serde_json::json!([
-            entry(scopes, "shop:*", &["shop"], 3),
             entry(
                 scopes,
-                "shop.*:<module>",
-                &["shop.<module>", "shop.*.<module>"],
+                "shop:*",
+                &[
+                    "{ modules = [\"shop\"], exclude = [\"shop.<module>\"] }",
+                    "shop.<module>.<locals>.*"
+                ],
                 3
             ),
+            entry(scopes, "shop.*:<module>", &["shop.*.<module>"], 3),
             entry(
                 "write-owners.targets",
                 "shop.core:Order.tags['k:v']",
@@ -255,7 +258,7 @@ fn json_lists_every_removed_entry() {
             entry(
                 "write-owners.allowed-protocols",
                 "shop.core.store:*",
-                &["shop.core.store.*"],
+                &["{ modules = [\"shop.core.store\"] }"],
                 8
             ),
             entry(
@@ -288,11 +291,33 @@ fn json_lists_every_removed_entry() {
         [
             "`module:name` is written `module.name`",
             "`module:*` in a list of code is written `module`",
-            "`module:*` is written `module.*`",
-            "`pkg.*:name` is written `pkg.name` and `pkg.*.name`",
+            "`module:*` in `scopes` and `allow-calls`, which left the module body out but not the code nested in it, is written `{ modules = [\"module\"], exclude = [\"module.<module>\"] }` and `module.<module>.<locals>.*`",
+            "`module:*` in the other keys is written as what it named there: `module.?*`, the names `module` binds, or a table of its functions or classes",
             "`name{,.*}` is written `name.*`",
             "`--output-format json` lists every entry with how it is written now",
         ]
+    );
+}
+
+/// `module:*` with a glob in its module part, in the scopes of an inline-suppression allow table
+/// (a list of code that takes no function tables), is written as the dotted modules with
+/// everything below them, and the entry says what that adds.
+#[test]
+fn a_glob_module_in_inline_scopes_says_what_its_dotted_form_adds() {
+    let p = shop("pattern_meaning_inline_glob_module");
+    let config = "[lint.inline-suppressions]\ndeny = [\"all\"]\n\n[[lint.inline-suppressions.allow]]\ntools = [\"all\"]\nscopes = [\"shop.co?:*\"]\n";
+    let (code, _, stdout) = check_config(&p, config, "json");
+    assert_eq!(code, 2, "{stdout}");
+    let error: Value = serde_json::from_str(&stdout).unwrap();
+    assert_eq!(
+        error["error"]["entries"],
+        serde_json::json!([{
+            "key": "lint.inline-suppressions.allow.scopes",
+            "entry": "shop.co?:*",
+            "instead": ["shop.co?.*"],
+            "differs": "also names the code of the modules below the modules `shop.co?` names",
+            "place": {"file": "heki.toml", "line": 6},
+        }])
     );
 }
 
@@ -351,6 +376,21 @@ error: heki.toml:6:11: effect-boundaries.scopes entry `shop.core` names both the
 }
 
 #[test]
+fn an_exclude_entry_read_two_ways_is_a_configuration_error() {
+    // The names inside a table are read as entries are: `shop.core` in `exclude` reads both
+    // ways as it does in the list.
+    let p = shop("pattern_meaning_ambiguous_exclude");
+    p.write("shop/__init__.py", "core = None\n");
+    let scopes = "{ modules = [\"shop.*\"], exclude = [\"shop.core\"] }";
+    let (code, stderr, _) = check_config(&p, &boundary(scopes), "concise");
+    assert_eq!(code, 2, "{stderr}");
+    assert!(
+        stderr.contains("effect-boundaries.scopes entry `shop.core` names both the module `shop.core` and the name `core` the package `shop` binds"),
+        "{stderr}"
+    );
+}
+
+#[test]
 fn a_dotted_name_is_anchored_at_its_top_level_module() {
     // `pkg.run` names the function of the top-level package `pkg`, never that of
     // `vendor.pkg`, whose dotted name ends the same way.
@@ -370,11 +410,11 @@ fn a_dotted_name_is_anchored_at_its_top_level_module() {
 
 /// A namespace target, a lock, a call target with a module part, a module's names in a read
 /// list, and a name of an import entry are removed forms, each listed with its dotted spelling;
-/// an `ignored-imports` pair is spelled side by side, as an arrow or as a table.
+/// an `ignored-imports` pair is spelled side by side, as a table.
 #[test]
 fn the_forms_dotted_resolution_makes_writable_are_removed() {
     let p = shop("pattern_meaning_removed_q1");
-    let config = "[[write-owners]]\nname = \"c\"\ntargets = [\"shop.core:C\"]\nallowed-writers = [\"shop.core\"]\nguarded-by = \"shop.core:LOCK\"\n\n[[call-owners]]\nname = \"runs\"\ntargets = [\"shop:top\"]\n\n[[effect-boundaries]]\nname = \"tables\"\nscopes = [\"shop.web\"]\nforbid-reads = [\"shop.core:*\"]\n\n[[import-boundaries]]\nname = \"web\"\nimporters = [\"shop.web\"]\nallowed-imports = [\"shop.core.store:Order\"]\nignored-imports = [\"shop.web -> shop.core:C\", \"shop.web:views -> shop.core.store:Order\", { importer = \"shop.web\", imported = \"shop.core:top\" }]\n";
+    let config = "[[write-owners]]\nname = \"c\"\ntargets = [\"shop.core:C\"]\nallowed-writers = [\"shop.core\"]\nguarded-by = \"shop.core:LOCK\"\n\n[[call-owners]]\nname = \"runs\"\ntargets = [\"shop:top\"]\n\n[[effect-boundaries]]\nname = \"tables\"\nscopes = [\"shop.web\"]\nforbid-reads = [\"shop.core:*\"]\n\n[[import-boundaries]]\nname = \"web\"\nimporters = [\"shop.web\"]\nallowed-imports = [\"shop.core.store:Order\"]\nignored-imports = [{ importer = \"shop.web\", imported = \"shop.core:top\" }]\n";
     let (code, _, stdout) = check_config(&p, config, "json");
     assert_eq!(code, 2, "{stdout}");
     let error: Value = serde_json::from_str(&stdout).unwrap();
@@ -405,7 +445,7 @@ fn the_forms_dotted_resolution_makes_writable_are_removed() {
             (
                 "effect-boundaries.forbid-reads",
                 "shop.core:*",
-                "shop.core.*",
+                "shop.core.?*",
                 14
             ),
             (
@@ -413,18 +453,6 @@ fn the_forms_dotted_resolution_makes_writable_are_removed() {
                 "shop.core.store:Order",
                 "shop.core.store.Order",
                 19
-            ),
-            (
-                "import-boundaries.ignored-imports",
-                "shop.web -> shop.core:C",
-                "shop.web -> shop.core.C",
-                20
-            ),
-            (
-                "import-boundaries.ignored-imports",
-                "shop.web:views -> shop.core.store:Order",
-                "shop.web.views -> shop.core.store.Order",
-                20
             ),
             (
                 "import-boundaries.ignored-imports",
@@ -439,7 +467,8 @@ fn the_forms_dotted_resolution_makes_writable_are_removed() {
 #[test]
 fn every_function_but_the_module_body_is_a_scope_table() {
     let p = shop("pattern_meaning_all_but_body");
-    // A glob module part names several modules: `<module>` leaves out the body of each.
+    // A glob module part names several modules: `<module>` leaves out the body of each. The
+    // module part `shop.*` named the modules below `shop`, without it, as `shop.?*` does.
     for (old, table, expected) in [
         (
             "shop.core:[!<]*",
@@ -448,11 +477,8 @@ fn every_function_but_the_module_body_is_a_scope_table() {
         ),
         (
             "shop.*:[!<]*",
-            "{ modules = [\"shop.*\"], exclude = [\"<module>\"] }",
-            vec![
-                env("shop/__init__.py", 6, "top"),
-                env("shop/core/__init__.py", 7, "sub.<locals>.inner"),
-            ],
+            "{ modules = [\"shop.?*\"], exclude = [\"<module>\"] }",
+            vec![env("shop/core/__init__.py", 7, "sub.<locals>.inner")],
         ),
     ] {
         let (code, stderr, _) = check_config(&p, &boundary(&format!("\"{old}\"")), "concise");
@@ -471,10 +497,23 @@ fn every_function_but_the_module_body_is_a_scope_table() {
         // The table selects the functions of the modules, not their bodies.
         assert_eq!(run(&p, &boundary(table)).1, expected, "{table}");
     }
-    // Where no function table is taken (`allowed-callees`, the scopes of an inline-suppression
-    // allow table), the form stays as written.
+    // `allow-calls` takes function tables too, so the form is written as one there.
+    let callees = format!(
+        "{}allow-calls = [\"shop.core:[!<]*\"]\n",
+        boundary("\"shop.*\"")
+    );
+    let (code, stderr, _) = check_config(&p, &callees, "concise");
+    assert_eq!(code, 2, "{stderr}");
+    assert!(
+        stderr.contains(
+            "heki.toml:8 `shop.core:[!<]*` -> `{ modules = [\"shop.core\"], exclude = [\"shop.core.<module>\"] }`"
+        ),
+        "{stderr}"
+    );
+    // Where no function table is taken (the scopes of an inline-suppression allow table), the
+    // form stays as written.
     let kept = format!(
-        "{}allowed-callees = [\"shop.core:[!<]*\"]\n\n[[lint.inline-suppressions.allow]]\nscopes = [\"shop.core:[!<]*\"]\ntools = [\"ruff\"]\n",
+        "{}\n[[lint.inline-suppressions.allow]]\nscopes = [\"shop.core:[!<]*\"]\ntools = [\"ruff\"]\n",
         boundary("\"shop.*\"")
     );
     let (code, stderr, _) = check_config(&p, &kept, "concise");
@@ -525,10 +564,12 @@ fn a_forbidden_call_with_a_module_part_names_the_functions_of_its_modules() {
 /// The `exclude` entries of a table are entries of its list: a removed form there, in a table
 /// nested in `exclude` too, and in a class table, joins the same error, at the table's line.
 #[test]
-fn a_removed_form_in_exclude_fails_the_run_like_one_of_the_list() {
+fn a_removed_form_inside_a_table_fails_the_run_like_one_of_the_list() {
+    // In `exclude`, in `classes` (a class pattern or a class table), and in the `exclude` of
+    // that class table.
     let p = shop("pattern_meaning_removed_in_exclude");
     let config = format!(
-        "{}\n[[write-owners]]\nname = \"w\"\ntargets = [\"shop.core.store.Order.status\"]\nallowed-protocols = [{{ modules = [\"shop.*\"], exclude = [\"shop.core.store:Store\"] }}]\n",
+        "{}\n[[write-owners]]\nname = \"w\"\ntargets = [\"shop.core.store.Order.status\"]\nallowed-protocols = [{{ modules = [\"shop.*\"], exclude = [\"shop.core.store:Store\"] }}]\nallowed-writers = [{{ classes = \"shop.core.store:Store\", methods = \"save\" }}, {{ classes = {{ modules = [\"shop.*\"], exclude = [\"shop.core.store:Order\"] }}, methods = \"*\" }}]\n",
         boundary(
             "{ modules = [\"shop.*\"], exclude = [\"shop.core:[!<]*\", { modules = [\"shop\"], exclude = [\"shop:top\"] }] }"
         )
@@ -537,11 +578,588 @@ fn a_removed_form_in_exclude_fails_the_run_like_one_of_the_list() {
     assert_eq!(code, 2, "{stderr}");
     let lines: Vec<&str> = stderr.lines().collect();
     for expected in [
-        "error: heki.toml:6:1: 3 configuration entries are written in a form heki no longer reads",
-        "  = help: `module:name` is written `module.name` (2): heki.toml:6 `shop:top` -> `shop.top`, heki.toml:12 `shop.core.store:Store` -> `shop.core.store.Store`",
+        "error: heki.toml:6:1: 5 configuration entries are written in a form heki no longer reads",
+        "  = help: `module:name` is written `module.name` (4): heki.toml:6 `shop:top` -> `shop.top`, heki.toml:12 `shop.core.store:Store` -> `shop.core.store.Store`, heki.toml:13 `shop.core.store:Store` -> `shop.core.store.Store`, and 1 more",
         "  = help: `module:[!<]*` is written `{ modules = [\"module\"], exclude = [\"module.<module>\"] }` (1): heki.toml:6 `shop.core:[!<]*` -> `{ modules = [\"shop.core\"], exclude = [\"shop.core.<module>\"] }`",
     ] {
         assert!(lines.contains(&expected), "{expected}\n{stderr}");
+    }
+}
+
+/// The project the removed forms are rewritten on: `app` reads the working directory through
+/// `act` (functions, a class body, a method, a nested function, a private one), `pkg` sleeps
+/// in functions, methods, and module bodies at every depth, registers callbacks in two modules,
+/// and is imported by name and as modules. `app.consumer` changes the dict `app.settings` shares.
+fn migration_project(name: &str) -> Project {
+    let p = Project::new(name);
+    p.write(
+        "app/__init__.py",
+        "import os\n\nfrom app.model.impl import act as reexported\n\n\ndef top():\n    return os.getcwd()\n\n\nclass Root:\n    def meth(self):\n        return os.getcwd()\n\n\nLIMIT = 3\n",
+    )
+    .write("app/model/__init__.py", "")
+    .write(
+        "app/model/impl.py",
+        "import os\n\n\ndef act():\n    return os.getcwd()\n\n\nclass Thing:\n    size = 0\n",
+    )
+    .write("app/sub/__init__.py", "")
+    .write(
+        "app/sub/mod.py",
+        "from app.model.impl import Thing, act\n\nLOAD = act()\n\n\nclass Cfg:\n    kind = act()\n\n    def method(self):\n        return act()\n\n\ndef below():\n    def nested():\n        return act()\n\n    return nested()\n\n\ndef _private():\n    return act()\n\n\ndef grow(t: Thing):\n    t.size = 1\n",
+    )
+    .write(
+        "app/user.py",
+        "import app\nfrom app import Root, top\nfrom app.model import impl\nfrom app.sub import mod\n\n\ndef calls_top():\n    return top()\n\n\ndef constructs_root():\n    return Root()\n\n\ndef calls_meth(r: Root):\n    return r.meth()\n\n\ndef calls_reexport_root():\n    return app.reexported()\n\n\ndef calls_below():\n    return mod.below()\n\n\ndef calls_private():\n    return mod._private()\n\n\ndef calls_definition():\n    return impl.act()\n",
+    )
+    .write(
+        "app/reader.py",
+        "import app\nfrom app.model import impl\nfrom app.sub import mod\n\n\ndef reads_limit():\n    return app.LIMIT\n\n\ndef reads_load():\n    return mod.LOAD\n\n\ndef reads_size(t: impl.Thing):\n    return t.size\n",
+    )
+    .write(
+        "pkg/__init__.py",
+        "import time\n\n\ndef run():\n    time.sleep(1)\n\n\nclass Box:\n    def run(self):\n        time.sleep(1)\n",
+    )
+    .write(
+        "pkg/jobs.py",
+        "import time\n\n\ndef run():\n    time.sleep(1)\n\n\nclass Job:\n    def run(self):\n        time.sleep(1)\n\n\ndef _helper():\n    time.sleep(1)\n\n\nclass _Priv:\n    def go(self):\n        time.sleep(1)\n\n\nPAUSE = time.sleep(1)\n",
+    )
+    .write("pkg/deep/__init__.py", "")
+    .write("pkg/deep/more.py", "import time\n\n\ndef run():\n    time.sleep(1)\n")
+    .write("pkg/api/__init__.py", "from pkg.api.impl import thing\n\nVALUE = 1\n")
+    .write("pkg/api/impl.py", "def thing():\n    return 1\n")
+    .write(
+        "pkg/hooks.py",
+        "import time\n\n\ndef register(cb, name):\n    return cb\n\n\ndef strict_cb():\n    time.sleep(1)\n\n\nregister(strict_cb, \"strict\")\nregister(lambda: time.sleep(1), \"loose\")\n",
+    )
+    .write(
+        "pkg/other.py",
+        "import time\n\nfrom pkg.hooks import register\n\n\ndef other_cb():\n    time.sleep(1)\n\n\nregister(other_cb, \"other\")\n",
+    )
+    .write("client_mod.py", "import pkg.api\n")
+    .write("client_name.py", "from pkg.api import VALUE\n")
+    .write("client_sub.py", "from pkg.api.impl import thing\n")
+    .write(
+        "app/settings.py",
+        "_SETTINGS = {\"debug\": False}\n\n\ndef load_settings():\n    return _SETTINGS\n",
+    )
+    .write(
+        "app/consumer.py",
+        "from app import settings\n\n\ndef mutates_settings():\n    s = settings.load_settings()\n    s[\"debug\"] = True\n",
+    );
+    p
+}
+
+/// Each report of `heki check` under `config` as `path:line qualname`, sorted.
+fn rows_of(p: &Project, config: &str) -> Vec<String> {
+    p.write("heki.toml", config);
+    let (code, stdout, stderr) = p.heki(&["check", "--no-cache", "--output-format", "json"]);
+    assert!(code == 0 || code == 1, "{config}\n{stdout}{stderr}");
+    let diags: Vec<Value> = serde_json::from_str(&stdout).unwrap();
+    let mut rows: Vec<(&str, u64, &str)> = (diags.iter())
+        .map(|d| {
+            let text = |key: &str| d[key].as_str().unwrap();
+            (text("path"), d["line"].as_u64().unwrap(), text("qualname"))
+        })
+        .collect();
+    rows.sort();
+    (rows.iter())
+        .map(|(path, line, qualname)| format!("{path}:{line} {qualname}"))
+        .collect()
+}
+
+/// A removed entry written as the error's `instead` says selects the code v0.28.0 selected with
+/// it. `old` is what v0.28.0 reported for the entry on [`migration_project`] (under the keys of
+/// its day: `call-targets` with `forbid = ["calls"]`, `read-targets` with
+/// `forbid = ["reads-targets"]`). Where nothing the key takes selects the same, the error says
+/// how the new form differs (`differs`), and `new` is what it reports.
+#[test]
+fn a_removed_form_is_written_as_what_selects_the_same_code() {
+    let p = migration_project("pattern_meaning_migration");
+    let sleeps = |scopes: &str| {
+        format!(
+            "[lint]\nselect = [\"EFF201\"]\n\n[[effect-boundaries]]\nname = \"b\"\nscopes = [{scopes}]\nforbid = [\"sleep\"]\n"
+        )
+    };
+    let owners = |targets: &str, callers: &str| {
+        format!(
+            "[lint]\nselect = [\"MUT204\"]\n\n[[call-owners]]\nname = \"c\"\ntargets = [{targets}]\nforbidden-callers = [{callers}]\n"
+        )
+    };
+    let reads = |forbidden: &str| {
+        format!(
+            "[lint]\nselect = [\"EFF201\"]\n\n[[effect-boundaries]]\nname = \"b\"\nscopes = [\"app.reader.reads_load\", \"app.reader.reads_limit\"]\nforbid-reads = [{forbidden}]\n"
+        )
+    };
+    let calls = |forbidden: &str| {
+        format!(
+            "[lint]\nselect = [\"EFF201\"]\n\n[[effect-boundaries]]\nname = \"b\"\nscopes = [\"app.user\"]\nforbid-calls = [{forbidden}]\n"
+        )
+    };
+    let imports = |forbidden: &str| {
+        format!(
+            "[lint]\nselect = [\"IMP201\"]\n\n[[import-boundaries]]\nname = \"i\"\nimporters = [\"client_*\"]\nforbidden-imports = [{forbidden}]\n"
+        )
+    };
+    let callees = |allowed: &str| {
+        format!(
+            "[lint]\nselect = [\"EFF201\"]\n\n[[effect-boundaries]]\nname = \"b\"\nscopes = [\"app.user\"]\nforbid-calls = [\"app.model.impl.act\"]\nallow-calls = [{allowed}]\n"
+        )
+    };
+    let producers = |producers: &str| {
+        format!(
+            "[lint]\nselect = [\"MUT202\"]\n\n[[readonly-returns]]\nname = \"r\"\nproducers = [{producers}]\n"
+        )
+    };
+    // (configuration, the removed entry, its `instead`, v0.28.0's reports, the reports of
+    // `instead` where they are not v0.28.0's, whether the error says it differs)
+    type Arm = (
+        String,
+        &'static str,
+        &'static [&'static str],
+        &'static [&'static str],
+        Option<&'static [&'static str]>,
+        bool,
+    );
+    let arms: Vec<Arm> = vec![
+        // scopes module:name
+        (
+            sleeps("\"pkg.jobs:run\""),
+            "pkg.jobs:run",
+            &["pkg.jobs.run"],
+            &["pkg/jobs.py:5 run"],
+            None,
+            false,
+        ),
+        // scopes module:glob
+        (
+            sleeps("\"pkg.jobs:_*\""),
+            "pkg.jobs:_*",
+            &["{ modules = [\"pkg.jobs\"], names = [\"_*\"] }"],
+            &["pkg/jobs.py:14 _helper", "pkg/jobs.py:19 _Priv.go"],
+            None,
+            false,
+        ),
+        // scopes module:*
+        (
+            sleeps("\"pkg.jobs:*\""),
+            "pkg.jobs:*",
+            &[
+                "{ modules = [\"pkg.jobs\"], exclude = [\"pkg.jobs.<module>\"] }",
+                "pkg.jobs.<module>.<locals>.*",
+            ],
+            &[
+                "pkg/jobs.py:5 run",
+                "pkg/jobs.py:10 Job.run",
+                "pkg/jobs.py:14 _helper",
+                "pkg/jobs.py:19 _Priv.go",
+            ],
+            None,
+            false,
+        ),
+        // scopes pkg.*:name
+        (
+            sleeps("\"pkg.*:run\""),
+            "pkg.*:run",
+            &["{ modules = [\"pkg.?*\"], names = [\"run\"] }"],
+            &["pkg/deep/more.py:5 run", "pkg/jobs.py:5 run"],
+            None,
+            false,
+        ),
+        // scopes pkg.*:*
+        (
+            sleeps("\"pkg.*:*\""),
+            "pkg.*:*",
+            &[
+                "{ modules = [\"pkg.?*\"], exclude = [\"<module>\"] }",
+                "pkg.*.<module>.<locals>.*",
+            ],
+            &[
+                "pkg/deep/more.py:5 run",
+                "pkg/hooks.py:9 strict_cb",
+                "pkg/hooks.py:13 <module>.<locals>.<lambda>",
+                "pkg/jobs.py:5 run",
+                "pkg/jobs.py:10 Job.run",
+                "pkg/jobs.py:14 _helper",
+                "pkg/jobs.py:19 _Priv.go",
+                "pkg/other.py:7 other_cb",
+            ],
+            None,
+            false,
+        ),
+        // scopes pkg.*:[!<]*
+        (
+            sleeps("\"pkg.*:[!<]*\""),
+            "pkg.*:[!<]*",
+            &["{ modules = [\"pkg.?*\"], exclude = [\"<module>\"] }"],
+            &[
+                "pkg/deep/more.py:5 run",
+                "pkg/hooks.py:9 strict_cb",
+                "pkg/jobs.py:5 run",
+                "pkg/jobs.py:10 Job.run",
+                "pkg/jobs.py:14 _helper",
+                "pkg/jobs.py:19 _Priv.go",
+                "pkg/other.py:7 other_cb",
+            ],
+            None,
+            false,
+        ),
+        // scopes passed-to
+        (
+            sleeps("\"pkg.hooks:register(cb)\""),
+            "pkg.hooks:register(cb)",
+            &["{ passed-to = \"pkg.hooks.register\", parameter = \"cb\" }"],
+            &[
+                "pkg/hooks.py:9 strict_cb",
+                "pkg/hooks.py:13 <module>.<locals>.<lambda>",
+            ],
+            Some(&[
+                "pkg/hooks.py:9 strict_cb",
+                "pkg/hooks.py:13 <module>.<locals>.<lambda>",
+                "pkg/other.py:7 other_cb",
+            ]),
+            true,
+        ),
+        // scopes module:* with a lambda in its body
+        (
+            sleeps("\"pkg.hooks:*\""),
+            "pkg.hooks:*",
+            &[
+                "{ modules = [\"pkg.hooks\"], exclude = [\"pkg.hooks.<module>\"] }",
+                "pkg.hooks.<module>.<locals>.*",
+            ],
+            &[
+                "pkg/hooks.py:9 strict_cb",
+                "pkg/hooks.py:13 <module>.<locals>.<lambda>",
+            ],
+            None,
+            false,
+        ),
+        // forbid-calls module:*
+        (
+            calls("\"app:*\""),
+            "app:*",
+            &["app.?*"],
+            &[
+                "app/user.py:8 calls_top",
+                "app/user.py:12 constructs_root",
+                "app/user.py:16 calls_meth",
+                "app/user.py:20 calls_reexport_root",
+            ],
+            Some(&[
+                "app/user.py:8 calls_top",
+                "app/user.py:12 constructs_root",
+                "app/user.py:20 calls_reexport_root",
+            ]),
+            true,
+        ),
+        // callers module:*
+        (
+            owners("\"app.model.impl.act\"", "\"app.sub.mod:*\""),
+            "app.sub.mod:*",
+            &["app.sub.mod"],
+            &[
+                "app/sub/mod.py:3 <module>",
+                "app/sub/mod.py:7 Cfg",
+                "app/sub/mod.py:10 Cfg.method",
+                "app/sub/mod.py:15 below.<locals>.nested",
+                "app/user.py:28 calls_private",
+            ],
+            None,
+            false,
+        ),
+        // callers module:name: the nested function is new, by design (a function in a list of
+        // code names the scopes nested in it), not a difference of the spelling
+        (
+            owners("\"app.model.impl.act\"", "\"app.sub.mod:below\""),
+            "app.sub.mod:below",
+            &["app.sub.mod.below"],
+            &[],
+            Some(&["app/sub/mod.py:15 below.<locals>.nested"]),
+            false,
+        ),
+        // callers module:name{,.*}
+        (
+            owners("\"app.model.impl.act\"", "\"app.sub.mod:below{,.*}\""),
+            "app.sub.mod:below{,.*}",
+            &["app.sub.mod.below.*"],
+            &["app/sub/mod.py:15 below.<locals>.nested"],
+            None,
+            false,
+        ),
+        // callers module:Class.*
+        (
+            owners("\"app.model.impl.act\"", "\"app.sub.mod:Cfg.*\""),
+            "app.sub.mod:Cfg.*",
+            &["{ modules = [\"app.sub.mod\"], names = [\"Cfg.?*\"] }"],
+            &["app/sub/mod.py:10 Cfg.method"],
+            None,
+            false,
+        ),
+        // callers module:[!<]*
+        (
+            owners("\"app.model.impl.act\"", "\"app.sub.mod:[!<]*\""),
+            "app.sub.mod:[!<]*",
+            &["{ modules = [\"app.sub.mod\"], exclude = [\"app.sub.mod.<module>\"] }"],
+            &[
+                "app/sub/mod.py:7 Cfg",
+                "app/sub/mod.py:10 Cfg.method",
+                "app/sub/mod.py:15 below.<locals>.nested",
+                "app/user.py:28 calls_private",
+            ],
+            None,
+            false,
+        ),
+        // targets module:*
+        (
+            owners("\"app:*\"", "\"app.user\""),
+            "app:*",
+            &["app.?*", "{ modules = [\"app\"] }"],
+            &[
+                "app/user.py:8 calls_top",
+                "app/user.py:12 constructs_root",
+                "app/user.py:16 calls_meth",
+                "app/user.py:20 calls_reexport_root",
+            ],
+            None,
+            false,
+        ),
+        // targets pkg.*:glob
+        (
+            owners("\"app.*:_*\"", "\"app.user\""),
+            "app.*:_*",
+            &["{ modules = [\"app.?*\"], names = [\"_*\"] }"],
+            &["app/user.py:28 calls_private"],
+            None,
+            true,
+        ),
+        // callers glob module:*
+        (
+            owners("\"app.model.impl.act\"", "\"app.sub.m*:*\""),
+            "app.sub.m*:*",
+            &["{ modules = [\"app.sub.m*\"] }"],
+            &[
+                "app/sub/mod.py:3 <module>",
+                "app/sub/mod.py:7 Cfg",
+                "app/sub/mod.py:10 Cfg.method",
+                "app/sub/mod.py:15 below.<locals>.nested",
+                "app/user.py:28 calls_private",
+            ],
+            None,
+            false,
+        ),
+        // callers module:glob{,.*}
+        (
+            owners("\"app.model.impl.act\"", "\"app.sub.mod:_*{,.*}\""),
+            "app.sub.mod:_*{,.*}",
+            &["{ modules = [\"app.sub.mod\"], names = [\"_*\", \"_*.*\"] }"],
+            &["app/user.py:28 calls_private"],
+            None,
+            false,
+        ),
+        // callers class pattern glob
+        (
+            owners(
+                "\"app.model.impl.act\"",
+                "{ classes = \"app.sub.mod:Cf*\", methods = \"*\" }",
+            ),
+            "app.sub.mod:Cf*",
+            &["{ modules = [\"app.sub.mod\"], names = [\"Cf*\"] }"],
+            &["app/sub/mod.py:10 Cfg.method"],
+            None,
+            false,
+        ),
+        // callers class pattern module:*
+        (
+            owners(
+                "\"app.model.impl.act\"",
+                "{ classes = \"app.sub.mod:*\", methods = \"*\" }",
+            ),
+            "app.sub.mod:*",
+            &["{ modules = [\"app.sub.mod\"] }"],
+            &["app/sub/mod.py:10 Cfg.method"],
+            None,
+            false,
+        ),
+        // callees pkg.*:*
+        (
+            callees("\"app.sub.*:*\""),
+            "app.sub.*:*",
+            &[
+                "{ modules = [\"app.sub.?*\"], exclude = [\"<module>\"] }",
+                "app.sub.*.<module>.<locals>.*",
+            ],
+            &[
+                "app/user.py:20 calls_reexport_root",
+                "app/user.py:32 calls_definition",
+            ],
+            None,
+            false,
+        ),
+        // callees glob module:*
+        (
+            callees("\"app.su?:*\""),
+            "app.su?:*",
+            &[
+                "{ modules = [\"app.su?\"], exclude = [\"<module>\"] }",
+                "app.su?.<module>.<locals>.*",
+            ],
+            &[
+                "app/user.py:20 calls_reexport_root",
+                "app/user.py:24 calls_below",
+                "app/user.py:28 calls_private",
+                "app/user.py:32 calls_definition",
+            ],
+            None,
+            false,
+        ),
+        // forbid-calls module:glob
+        (
+            calls("\"app.sub.mod:_*\""),
+            "app.sub.mod:_*",
+            &["app.sub.mod._*"],
+            &["app/user.py:28 calls_private"],
+            None,
+            true,
+        ),
+        // forbid-calls pkg.*:*
+        (
+            calls("\"app.sub.*:*\""),
+            "app.sub.*:*",
+            &["app.sub.*"],
+            &["app/user.py:24 calls_below", "app/user.py:28 calls_private"],
+            None,
+            true,
+        ),
+        // targets module:glob
+        (
+            owners("\"app.sub.mod:_*\"", "\"app.user\""),
+            "app.sub.mod:_*",
+            &[
+                "app.sub.mod._*",
+                "{ modules = [\"app.sub.mod\"], names = [\"_*\"] }",
+            ],
+            &["app/user.py:28 calls_private"],
+            None,
+            false,
+        ),
+        // targets pkg{,.*}:*
+        (
+            owners("\"app{,.*}:*\"", "\"app.user\""),
+            "app{,.*}:*",
+            &["app.*"],
+            &[],
+            None,
+            false,
+        ),
+        // targets pkg.*:*
+        (
+            owners("\"app.sub.*:*\"", "\"app.user\""),
+            "app.sub.*:*",
+            &["{ modules = [\"app.sub.?*\"] }"],
+            &["app/user.py:24 calls_below", "app/user.py:28 calls_private"],
+            None,
+            true,
+        ),
+        // imports pkg{,.*}:name
+        (
+            imports("\"pkg{,.*}:thing\""),
+            "pkg{,.*}:thing",
+            &["pkg.thing", "pkg.*.thing"],
+            &["client_sub.py:1 <module>"],
+            None,
+            true,
+        ),
+        // producers module:*
+        (
+            producers("\"app.settings:*\""),
+            "app.settings:*",
+            &["app.settings.?*"],
+            &["app/consumer.py:6 mutates_settings"],
+            None,
+            true,
+        ),
+        // producers pkg.*:*
+        (
+            producers("\"app.*:*\""),
+            "app.*:*",
+            &["app.?*.?*"],
+            &["app/consumer.py:6 mutates_settings"],
+            None,
+            false,
+        ),
+        // imports pkg.*:*
+        (
+            imports("\"pkg.*:*\""),
+            "pkg.*:*",
+            &["pkg.?*.?*"],
+            &["client_name.py:1 <module>", "client_sub.py:1 <module>"],
+            None,
+            true,
+        ),
+        // imports pkg{,.*}:*
+        (
+            imports("\"pkg{,.*}:*\""),
+            "pkg{,.*}:*",
+            &["pkg.?*"],
+            &["client_name.py:1 <module>", "client_sub.py:1 <module>"],
+            Some(&[
+                "client_mod.py:1 <module>",
+                "client_name.py:1 <module>",
+                "client_sub.py:1 <module>",
+            ]),
+            true,
+        ),
+        // forbid-reads module:*
+        (
+            reads("\"app.sub.mod:*\""),
+            "app.sub.mod:*",
+            &["app.sub.mod.?*"],
+            &["app/reader.py:11 reads_load"],
+            None,
+            false,
+        ),
+        // imports module:*
+        (
+            imports("\"pkg.api:*\""),
+            "pkg.api:*",
+            &["pkg.api.?*"],
+            &["client_name.py:1 <module>"],
+            Some(&["client_name.py:1 <module>", "client_sub.py:1 <module>"]),
+            true,
+        ),
+        // imports pkg.*:name
+        (
+            imports("\"pkg.*:thing\""),
+            "pkg.*:thing",
+            &["pkg.*.thing"],
+            &["client_sub.py:1 <module>"],
+            None,
+            true,
+        ),
+    ];
+    for (config, entry, instead, old, new, differs) in arms {
+        let (code, _, stdout) = check_config(&p, &config, "json");
+        assert_eq!(code, 2, "{entry}: {stdout}");
+        let error: Value = serde_json::from_str(&stdout).unwrap();
+        let entries = error["error"]["entries"].as_array().unwrap();
+        let removed = entries.iter().find(|e| e["entry"] == entry).unwrap();
+        assert_eq!(removed["instead"], serde_json::json!(instead), "{entry}");
+        assert_eq!(
+            removed.get("differs").is_some(),
+            differs,
+            "{entry}: {removed}"
+        );
+        let written: Vec<String> = (instead.iter())
+            .map(|i| match i.starts_with('{') {
+                true => (*i).to_owned(),
+                false => format!("\"{i}\""),
+            })
+            .collect();
+        let rewritten = config.replacen(&format!("\"{entry}\""), &written.join(", "), 1);
+        assert_eq!(
+            rows_of(&p, &rewritten),
+            new.unwrap_or(old),
+            "{entry} -> {instead:?}"
+        );
     }
 }
 
@@ -695,4 +1313,83 @@ fn a_scope_table_naming_nothing_is_warned() {
             )
         );
     }
+}
+
+/// `boundary(scopes)` with `extra` after the boundary's keys.
+fn boundary_with(scopes: &str, extra: &str) -> String {
+    format!("{}{extra}", boundary(scopes))
+}
+
+/// `exclude` beside `scopes` takes what it names out of every entry of `scopes`, patterns and
+/// tables, with the code nested in it, as the `exclude` of a table does: no entry puts it back.
+/// A table's own `exclude` takes code out of that table only.
+#[test]
+fn a_boundary_exclude_leaves_its_entries_out_of_every_scope() {
+    let p = settings_shop("pattern_meaning_boundary_exclude");
+    let mut outside_settings = store_reads().to_vec();
+    outside_settings.push(env("shop/core/tax.py", 5, "tax"));
+    let settings = "exclude = [\"shop.settings\"]\n";
+    assert_eq!(
+        run(&p, &boundary_with("\"shop.*\"", settings)).1,
+        outside_settings
+    );
+    let table = "{ modules = [\"shop.*\"], exclude = [\"shop.settings\"] }";
+    assert_eq!(run(&p, &boundary(table)).1, outside_settings);
+    // An entry of `scopes` naming excluded code, a pattern or a table, does not put it back,
+    // and a table in `exclude` selects by its keys.
+    let [base_close, ..] = store_reads();
+    let scopes = "{ modules = [\"shop.core.*\"] }, \"shop.settings\", \"shop.core.store.Store\"";
+    let exclude = "exclude = [\"shop.settings\", { classes = \"shop.core.store.Store\" }]\n";
+    assert_eq!(
+        run(&p, &boundary_with(scopes, exclude)).1,
+        vec![base_close, env("shop/core/tax.py", 5, "tax")]
+    );
+    // The `exclude` of a table leaves `load_rate` to another entry, the boundary's does not.
+    let load_rate = format!("{table}, \"shop.settings.load_rate\"");
+    let mut with_load_rate = store_reads().to_vec();
+    with_load_rate.push(env("shop/settings.py", 7, "load_rate"));
+    assert_eq!(run(&p, &boundary(&load_rate)).1, with_load_rate);
+    assert_eq!(
+        run(&p, &boundary_with(&load_rate, settings)).1,
+        outside_settings
+    );
+    // `shop.settings.<module>` takes out the body alone.
+    let body = "exclude = [\"shop.settings.<module>\"]\n";
+    assert_eq!(
+        run(&p, &boundary_with("\"shop.*\"", body)).1,
+        with_load_rate
+    );
+}
+
+/// The defaults table gives `exclude` to a boundary that leaves it out, and an `@name` entry
+/// stands for the entries of a group.
+#[test]
+fn a_boundary_exclude_takes_defaults_and_groups() {
+    let p = settings_shop("pattern_meaning_boundary_exclude_defaults");
+    let mut outside_settings = store_reads().to_vec();
+    outside_settings.push(env("shop/core/tax.py", 5, "tax"));
+    let defaults = "\n[effect-boundaries-defaults]\nexclude = [\"shop.settings\"]\n";
+    assert_eq!(
+        run(&p, &boundary_with("\"shop.*\"", defaults)).1,
+        outside_settings
+    );
+    let group = "exclude = [\"@config\"]\n\n[groups]\nconfig = [\"shop.settings\"]\n";
+    assert_eq!(
+        run(&p, &boundary_with("\"shop.*\"", group)).1,
+        outside_settings
+    );
+}
+
+/// An `exclude` entry beside `scopes` that names no code is named by
+/// `unmatched-contract-entries`.
+#[test]
+fn a_boundary_exclude_naming_nothing_is_warned() {
+    let p = settings_shop("pattern_meaning_boundary_exclude_unmatched");
+    let config = boundary_with("\"shop.*\"", "exclude = [\"shop.nothing\"]\n");
+    let (code, stderr, _) = check_config(&p, &config, "concise");
+    assert_eq!(code, 1);
+    assert_eq!(
+        stderr.lines().next().unwrap_or_default(),
+        "warning: `exclude` entry `shop.nothing` of effect-boundaries `no-env` (from heki.toml:8; contract at heki.toml:4) names no module, class, or function in the analyzed files"
+    );
 }

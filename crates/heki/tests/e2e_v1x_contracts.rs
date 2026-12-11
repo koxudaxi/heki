@@ -1,7 +1,7 @@
 //! Declarative contracts end to end through the real binary: `MUT201` exempt methods, messages,
 //! and the class-family initializer rule; `MUT203` read owners (aliases, `getattr`, `__dict__`,
 //! subclass targets, private delegation through the reverse call graph); `EFF201` effect
-//! boundaries (forbidden effects 1-4 calls deep, `allowed-callees`, other scope functions,
+//! boundaries (forbidden effects 1-4 calls deep, `allow-calls`, other scope functions,
 //! un-awaited coroutines, `forbid-writes`, `mutates-params`), configuration errors, Ratchet
 //! baselines, and `heki rule`.
 
@@ -437,14 +437,14 @@ name = "t"
 name = "pure-render"
 scopes = ["*.render"]
 forbid = ["blocking"]
-allowed-callees = ["pkg.cache"]
+allow-calls = ["pkg.cache"]
 message = "render entry points must stay pure"
 
 [[tool.heki.effect-boundaries]]
 name = "domain"
 scopes = ["pkg.domain.*"]
 forbid = ["blocking-net", "sleep"]
-allowed-callees = ["requests.post"]
+allow-calls = ["requests.post"]
 
 [[tool.heki.effect-boundaries]]
 name = "jobs"
@@ -642,7 +642,7 @@ name = "pure-render"
 scopes = ["pkg.render_mod.Renderer", "*.draw"]
 forbid = ["mutates-params"]
 forbid-writes = ["DataModel.fields"]
-allowed-callees = ["pkg.store.*"]
+allow-calls = ["pkg.store.*"]
 "#;
 
 const EFF201_MODEL: &str = r#"class DataModel:
@@ -827,8 +827,8 @@ fn contract_configuration_errors_exit_2() {
         "invalid glob `a.[b` in effect-boundaries.scopes",
     );
     fails(
-        &boundary("forbid = [\"sleep\"]\nallowed-callees = [\"c.[d\"]\n"),
-        "invalid glob `c.[d` in effect-boundaries.allowed-callees",
+        &boundary("forbid = [\"sleep\"]\nallow-calls = [\"c.[d\"]\n"),
+        "invalid glob `c.[d` in effect-boundaries.allow-calls",
     );
     let readers = |rest: &str| format!("[[tool.heki.read-owners]]\nname = \"r\"\n{rest}");
     fails(
@@ -1240,7 +1240,7 @@ fn contract_rule_docs() {
     let p = Project::new("v1x_rule_docs");
     for (code, slug, option) in [
         ("MUT203", "read-owner-violation", "allowed-readers"),
-        ("EFF201", "effect-boundary-violation", "allowed-callees"),
+        ("EFF201", "effect-boundary-violation", "allow-calls"),
         ("MUT201", "write-owner-violation", "allowed-writers"),
     ] {
         let (status, doc, _) = p.heki(&["rule", code]);

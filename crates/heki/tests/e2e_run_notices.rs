@@ -159,7 +159,7 @@ fn an_unused_allowance_is_a_notice_at_its_entry() {
     let p = Project::new("notices_unused_allowance");
     p.write(
         "pyproject.toml",
-        "[project]\nname = \"t\"\n\n[tool.heki.lint]\nselect = [\"EFF201\"]\n\n[[tool.heki.effect-boundaries]]\nname = \"quiet\"\nscopes = [\"pkg.scope\"]\nforbid = [\"sleep\"]\nallowed-callees = [\"pkg.helpers\"]\nunused-allowances = \"error\"\n",
+        "[project]\nname = \"t\"\n\n[tool.heki.lint]\nselect = [\"EFF201\"]\n\n[[tool.heki.effect-boundaries]]\nname = \"quiet\"\nscopes = [\"pkg.scope\"]\nforbid = [\"sleep\"]\nallow-calls = [\"pkg.helpers\"]\nunused-allowances = \"error\"\n",
     )
     .write("pkg/__init__.py", "")
     .write("pkg/helpers.py", "def nap() -> None:\n    pass\n")

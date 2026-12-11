@@ -19,22 +19,19 @@ unresolved = "report"
 | Key | Default | Meaning |
 | --- | ------- | ------- |
 | `name` | `""` | The contract's name in reports. |
-| `targets` | `[]` | `Class.attr` attributes, `Class.attr["key"]` for one entry of the container an attribute holds, or `Class[*]` / `Class["key"]` for the items of the instances of a class deriving from a builtin `dict`, `list`, or `set` ([below](#items-of-a-container-class)). An entry can also name the names of a module's namespace (`pkg.api.run`, [below](#names-of-a-modules-namespace)) and attributes of modules and classes outside the project (`sys.stdin`, `sys.modules["pkg.*"]`, `pathlib.Path.*`, [below](#symbols-outside-the-project)). [Attribute tables](advanced.md#attribute-tables) name members of the classes a class pattern or table selects (`{ classes = { modules = ["pkg.*"] }, attributes = "_[!_]*" }`). A table can also take its classes, members and keys from the rows of a table in the code that a `[sources.NAME]` table names (`{ source = "facts", classes = { field = "owner" }, attributes = { field = "name" } }`, [Members named by the rows of a table](advanced.md#members-named-by-the-rows-of-a-table)). |
-| `allowed-writers` | `[]` | Functions allowed to write the targets. A [function table](advanced.md#function-tables) can take the methods from the rows of a table in the code that a `[sources.NAME]` table names (`{ source = "writers", classes = { field = "owner" }, methods = { field = "name" } }`, [Members named by the rows of a table](advanced.md#members-named-by-the-rows-of-a-table)). |
+| `targets` | `[]` | `Class.attr` attributes, `Class.attr["key"]` for one entry of the container an attribute holds, or `Class[*]` / `Class["key"]` for the items of the instances of a class deriving from a builtin `dict`, `list`, or `set` ([below](#items-of-a-container-class)). An entry can also name the names of a module's namespace (`pkg.api.run`, [below](#names-of-a-modules-namespace)) and attributes of modules and classes outside the project (`sys.stdin`, `sys.modules["pkg.*"]`, `pathlib.Path.*`, [below](#symbols-outside-the-project)). [Attribute tables](advanced.md#attribute-tables) name members of the classes a class pattern or table selects (`{ classes = { modules = ["pkg.*"] }, attributes = "_[!_]*" }`). |
+| `allowed-writers` | `[]` | Functions allowed to write the targets, as patterns or [function tables](advanced.md#function-tables). |
 | `guarded-by` | none | The thread lock every write of the targets holds: `Class.attr` for the lock an attribute holds on the object the write goes through, or `module.NAME` for a module's lock. A write holding it is allowed, and `allowed-writers` names the functions that may write without it. See [Locks](#locks). |
 | `forbidden-writers` | `[]` | When set, only writes by these functions are reported: see [Allowed and forbidden functions](#allowed-and-forbidden-functions). |
 | `message` | none | The help of every report of the contract: where to write instead. |
 | `fail` | `true` | `true`: the reports of this contract make `heki check` (and `--watch`) exit with code 1, whatever their tier and severity. `false` keeps the contract advisory. See [Failing on a contract](index.md#failing-on-a-contract). |
 | `baseline` | `"allow"` | `"never"`: a [baseline](../adoption.md#ratchet-baselines) holds none of the reports of this contract. See [Keeping a contract out of the baseline](governance.md#keeping-a-contract-out-of-the-baseline). |
-| `allowance-reasons` | `"optional"` | `"required"`: every entry of `allowed-writers` and `allowed-protocols` comes from a group with a reason. See [Reasons for allowances](governance.md#reasons-for-allowances). |
-| `unused-allowances` | `"ignore"` | `"warning"` or `"error"`: `heki check` over the whole project reports each entry of `allowed-writers`, `allowed-protocols`, and `exempt-decorators` that allowed no write. See [Unused allowances](governance.md#unused-allowances). |
-| `exempt-decorators` | `[]` | Decorators (`{ name = "pytest.mark.allow_fail", reasons = "required" }`) that exempt the functions they mark when they state a reason. See [Exempting decorators](governance.md#exempting-decorators). |
+| `unused-allowances` | `"ignore"` | `"warning"` or `"error"`: `heki check` over the whole project reports each entry of `allowed-writers`, and `allowed-protocols` that allowed no write. See [Unused allowances](governance.md#unused-allowances). |
 | `fresh-objects` | `"allow"` | `"allow"` or `"report"`: whether a write that constructs the object it writes is reported. |
 | `unresolved` | `"ignore"` | `"ignore"`, `"report"`, or `"unique"`: whether the writes the contract cannot tie to a class are reported under [`MUT205`](../rules/unresolved-guarded-write.md). `"unique"` reports a write of an attribute name on an object of unknown class only when no project class outside the targets' classes has the name, and a name no target names only when a class it would be new to has it ([below](#names-other-classes-have)). A target ending in a glob (`Context._*`) matches on an object of unknown class only the names a class it names, or a project subclass, has from project code ([below](#globs-on-objects-of-unknown-class)). |
 | `attribution` | `"call-graph"` | `"call-graph"` or `"lexical"`: which function a write is judged in. See [How contracts report](#how-contracts-report). |
 | `own-receiver` | `"report"` | `"report"` or `"allow"`: whether a write through the receiver of the method it is judged in (`self`, `cls`, `super()`) is allowed. See [How contracts report](#how-contracts-report). |
 | `allowed-protocols` | `[]` | Project protocols, as [selector tables](advanced.md#selector-tables) (`{ subclasses-of = ["typing.Protocol"], names = ["*Host"] }`) or class patterns (their subclasses included): a write through a value typed with one that declares the attribute, itself or through its protocol bases, is allowed. See [How contracts report](#how-contracts-report). |
-| `include-overrides` | `false` | `true`: an entry naming a method (`Class.method`, `module.Class.method`) in `allowed-writers` and `forbidden-writers` also names the methods of that name in the project subclasses of `Class`. See [Allowed and forbidden functions](#allowed-and-forbidden-functions). |
 
 A container entry (`Class.attr["key"]`):
 
@@ -49,7 +46,8 @@ A container entry (`Class.attr["key"]`):
 ### Removed keys
 
 A configuration that sets one of these keys is an error (exit code 2), and the error says what
-to write instead.
+to write instead. [Moving to the dotted notation](migrating.md) lists them with every other
+removed form and key.
 
 - In place of `exempt-methods` (also of `read-owners` and `call-owners`), list the methods in
   `allowed-writers` (`allowed-readers`, `allowed-callers`). A function table
@@ -353,7 +351,7 @@ through a class object, which reads the class attribute (`Reference.children`, `
 `type[Reference]`).
 
 A read, or a call (`call-owners`, and an effect boundary's `forbid-reads`, `forbid-calls`, and
-`allowed-callees`), through a value typed with a project protocol that declares the member is
+`allow-calls`), through a value typed with a project protocol that declares the member is
 judged by the protocol, the type the code uses it through: `def f(h: Host): h._m` reads
 `Host._m`, and a private method of an implementation called through the protocol keeps what it
 reads and calls. It is also an access of a target `C.m` when heki lists the project classes
@@ -365,7 +363,7 @@ value typed with a base class of the family gives none, and neither does a proto
 class implements. A protocol whose implementations heki cannot list (more than eight) leaves the
 access to `unresolved = "report"` (`MUT206`, `MUT207`). An access matching `Impl._m` and a
 `Host._m` target of the same contract is one report, named by the target configured first, and
-`allowed-callees` naming every method a call through the protocol may run allows it, as naming
+`allow-calls` naming every method a call through the protocol may run allows it, as naming
 the declaration does. A static or class method the protocol declares, called through such a
 value (`h.build()`), is judged the same way as an instance method: the receiver tells the
 protocol. A write through such a value still writes the implementations'
@@ -376,21 +374,18 @@ typed with it included (see [How contracts report](#how-contracts-report)).
 | Key | Default | Meaning |
 | --- | ------- | ------- |
 | `name` | `""` | The contract's name in reports. |
-| `targets` | `[]` | `Class.attr` attributes. A container entry (`Class.attr["key"]`) and the items of a class (`Class[*]`) are write targets only, and a configuration error here. An entry can also name the names of a module's namespace (`pkg.api.LIMIT`, [below](#names-of-a-modules-namespace)) and attributes of modules outside the project ([below](#symbols-outside-the-project)). [Attribute tables](advanced.md#attribute-tables) are taken as for `write-owners`, without `key`. A table can take its classes and members from the rows of a table in the code, as a `write-owners` target does (`{ source = "facts", classes = { field = "owner" }, attributes = { field = "name" } }`, [Members named by the rows of a table](advanced.md#members-named-by-the-rows-of-a-table)), without a `key`. |
+| `targets` | `[]` | `Class.attr` attributes. A container entry (`Class.attr["key"]`) and the items of a class (`Class[*]`) are write targets only, and a configuration error here. An entry can also name the names of a module's namespace (`pkg.api.LIMIT`, [below](#names-of-a-modules-namespace)) and attributes of modules outside the project ([below](#symbols-outside-the-project)). [Attribute tables](advanced.md#attribute-tables) are taken as for `write-owners`, without `key`. |
 | `allowed-readers` | `[]` | Functions allowed to read the targets. |
 | `guarded-by` | none | The thread lock every read of the targets holds, named as in `write-owners`. A read holding it is allowed, and `allowed-readers` names the functions that may read without it. See [Reads under a lock](#reads-under-a-lock). |
 | `forbidden-readers` | `[]` | When set, only reads by these functions are reported. |
 | `message` | none | The help of every report of the contract. |
 | `fail` | `true` | `true`: the reports of this contract make `heki check` (and `--watch`) exit with code 1, whatever their tier and severity. `false` keeps the contract advisory. See [Failing on a contract](index.md#failing-on-a-contract). |
 | `baseline` | `"allow"` | `"never"`: a [baseline](../adoption.md#ratchet-baselines) holds none of the reports of this contract. See [Keeping a contract out of the baseline](governance.md#keeping-a-contract-out-of-the-baseline). |
-| `allowance-reasons` | `"optional"` | `"required"`: every entry of `allowed-readers` and `allowed-protocols` comes from a group with a reason. See [Reasons for allowances](governance.md#reasons-for-allowances). |
-| `unused-allowances` | `"ignore"` | `"warning"` or `"error"`: `heki check` over the whole project reports each entry of `allowed-readers`, `allowed-protocols`, and `exempt-decorators` that allowed no read. See [Unused allowances](governance.md#unused-allowances). |
-| `exempt-decorators` | `[]` | Decorators (`{ name = "pytest.mark.allow_fail", reasons = "required" }`) that exempt the functions they mark when they state a reason. See [Exempting decorators](governance.md#exempting-decorators). |
+| `unused-allowances` | `"ignore"` | `"warning"` or `"error"`: `heki check` over the whole project reports each entry of `allowed-readers`, and `allowed-protocols` that allowed no read. See [Unused allowances](governance.md#unused-allowances). |
 | `unresolved` | `"ignore"` | `"ignore"`, `"report"`, or `"unique"`: whether the reads of a target's attribute name on an object of unknown class are reported under [`MUT206`](../rules/unresolved-guarded-read.md). `"unique"` reports a read of a name another project class has too only where a caller binds the object to an instance of a target's class ([below](#names-other-classes-have)). A target ending in a glob (`Context._*`) matches only the names a class it names, or a project subclass, has from project code ([below](#globs-on-objects-of-unknown-class)). |
 | `attribution` | `"call-graph"` | `"call-graph"` or `"lexical"`, as in `write-owners`. |
 | `own-receiver` | `"report"` | `"report"` or `"allow"`, as in `write-owners`. |
 | `allowed-protocols` | `[]` | As in `write-owners`, for a read or a call through the protocol. |
-| `include-overrides` | `false` | As in `write-owners`, for `allowed-readers` and `forbidden-readers`. |
 
 `MUT203` does not see a read through a parameter without a project-class annotation. With
 `unresolved = "report"`, `MUT206` reports it unless every caller binds the parameter to an
@@ -412,38 +407,26 @@ The call side of `write-owners`.
 | Key | Default | Meaning |
 | --- | ------- | ------- |
 | `name` | `""` | The contract's name in reports. |
-| `targets` | `[]` | Functions, methods, or classes. A `Class.method` target covers the method's overrides in subclasses. A class target means constructing the class or a subclass, also by raising it (`raise Error`, and the cause of `raise ... from Error`, which Python calls with no arguments), through a `functools.partial` object holding it, and through a library method building an instance of its receiver's class (a pydantic model's `model_construct`, `model_validate` of a dict, `model_copy`). A target read as a module and a name (`pkg.Kind`, `pkg.*`) also names the names the module imports, read or called through the module object (`pkg.Kind.A`, below). An entry can also name functions and classes outside the project ([below](#symbols-outside-the-project)). A selector table, as `allowed-callers` takes it, makes each function it selects a target (below). |
+| `targets` | `[]` | Functions, methods, or classes. A `Class.method` target covers the method's overrides in subclasses. A class target means constructing the class or a subclass, also by raising it (`raise Error`, and the cause of `raise ... from Error`, which Python calls with no arguments), through a `functools.partial` object holding it, and through a library method building an instance of its receiver's class (a pydantic model's `model_construct`, `model_validate` of a dict, `model_copy`). A target read as a module and a name (`pkg.Kind`, `pkg.*`) also names the names the module imports, read or called through the module object (`pkg.Kind.A`, below). An entry can also name functions and classes outside the project ([below](#symbols-outside-the-project)). A selector table, as `allowed-callers` takes it, makes each function and class it selects a target (below). |
 | `subclasses` | `true` | `false`: a class target means constructing exactly the class, not a subclass (an exception class whose subclasses anyone may raise). `Class.method` targets keep covering overrides. |
 | `allowed-callers` | `[]` | Functions allowed to call the targets. |
 | `forbidden-callers` | `[]` | When set, only calls by these functions are reported. |
 | `message` | none | The help of every report of the contract. |
 | `fail` | `true` | `true`: the reports of this contract make `heki check` (and `--watch`) exit with code 1, whatever their tier and severity. `false` keeps the contract advisory. See [Failing on a contract](index.md#failing-on-a-contract). |
 | `baseline` | `"allow"` | `"never"`: a [baseline](../adoption.md#ratchet-baselines) holds none of the reports of this contract. See [Keeping a contract out of the baseline](governance.md#keeping-a-contract-out-of-the-baseline). |
-| `allowance-reasons` | `"optional"` | `"required"`: every entry of `allowed-callers` and `allowed-protocols` comes from a group with a reason. See [Reasons for allowances](governance.md#reasons-for-allowances). |
-| `unused-allowances` | `"ignore"` | `"warning"` or `"error"`: `heki check` over the whole project reports each entry of `allowed-callers`, `allowed-protocols`, and `exempt-decorators` that allowed no call. See [Unused allowances](governance.md#unused-allowances). |
-| `exempt-decorators` | `[]` | Decorators (`{ name = "pytest.mark.allow_fail", reasons = "required" }`) that exempt the functions they mark when they state a reason. See [Exempting decorators](governance.md#exempting-decorators). |
+| `unused-allowances` | `"ignore"` | `"warning"` or `"error"`: `heki check` over the whole project reports each entry of `allowed-callers`, and `allowed-protocols` that allowed no call. See [Unused allowances](governance.md#unused-allowances). |
 | `unresolved` | `"ignore"` | `"ignore"`, `"report"`, or `"unique"`: whether the calls of a method named like a target (its last name) on an object of unknown class are reported under [`MUT207`](../rules/unresolved-guarded-call.md). `"unique"` reports a call of a name another project class has too only where a caller binds the receiver to an instance of a target's class ([below](#names-other-classes-have)). A target ending in a glob matches only the names a class it names, or a project subclass, has from project code ([below](#globs-on-objects-of-unknown-class)). |
 | `references` | `"ignore"` | `"ignore"`, `"calls"`, `"calls-and-bases"`, or `"reads"`: whether a reference handing a target on to be called later counts as a call of it (`[decide]`, `return decide`, `partial(decide)`, `field(default_factory=Rule)`, `obj.callback = self.decide`), with `"calls-and-bases"` a class statement naming a class target among its bases too (`class Derived(Base)`), and with `"reads"` every other use of a target's value as well (`Keys.of(...)`, `Code.OK`, `isinstance(x, Keys)`, `case Keys():`, `tuple[Keys, int]`). |
 | `attribution` | `"call-graph"` | `"call-graph"` or `"lexical"`, as in `write-owners`. |
 | `own-receiver` | `"report"` | `"report"` or `"allow"`, as in `write-owners`. |
 | `targets-call-each-other` | `"allow"` | `"allow"` or `"report"`: whether a target may call the other targets of the contract. `"report"` judges each target like the one target of a contract with the same keys, so one contract listing independent targets reports what one contract per target reports for every call whose candidates all belong to one target. A call that may reach several targets (`obj.reset()` on `obj: Base` with `A.reset` and `B.reset` listed) is judged once for each target it may reach, with only that target guarded, and is reported when any of those judgements reports it. No contract of one target judges that call whole. |
 | `allowed-protocols` | `[]` | As in `write-owners`, for a read or a call through the protocol. |
-| `include-overrides` | `false` | As in `write-owners`, for `allowed-callers` and `forbidden-callers` (the `targets` cover the overrides of a `Class.method` target always). |
 
-A `targets` entry may also be a selector table, as `allowed-callers` takes it. Each function the
-table selects is a target by itself, named by its dotted name in reports and baselines. A method
-does not bring the overrides the table leaves out (by `exclude` or `modules`), and a call through
-a base class is a call of the targets only when each method it may run is selected. A table
-reading a `[sources]` table names the methods its rows name:
-
-```toml
-[[tool.heki.call-owners]]
-name = "store-effects"
-targets = [{ source = "effects", classes = "pkg.store.Store", methods = { field = "key" } }]
-allowed-callers = ["pkg.store"]
-```
-
-A row naming no method of the class leaves the entry unmatched (`unmatched-contract-entries`). With
+A `targets` entry may also be a selector table, as `allowed-callers` takes it. Each function and
+class the table selects is a target by itself (a class means constructing it, as a class target
+does), named by its dotted name in reports and baselines. A method does not bring the overrides
+the table leaves out (by `exclude` or `modules`), and a call through a base class is a call of the
+targets only when each method it may run is selected. With
 `unresolved = "report"`, a call on an object of unknown class is reported when its name is one of
 the methods the table selects.
 
@@ -788,7 +771,7 @@ allowed-readers = ["pkg.parser.index.*"]
 | set | set | accesses by the forbidden functions, except the allowed ones |
 
 - Which keys need a function's nested scopes named:
-  - `scopes` and `allowed-callees` of an effect boundary name a function, class, or module and
+  - `scopes` and `allow-calls` of an effect boundary name a function, class, or module and
     everything nested in it: `pkg.run.outer` covers `outer.<locals>.inner`, and `pkg.run.outer.*`
     adds nothing.
   - `allowed-writers`, `allowed-readers`, `allowed-callers`, `forbidden-*`, and the
@@ -804,27 +787,18 @@ allowed-readers = ["pkg.parser.index.*"]
 
   So `outer.*` is needed in `allowed-*` and `forbidden-*` only for nested `def`s that
   `attribution` does not attribute to `outer`, and in `targets` for nested definitions.
-- With `include-overrides = true` on a contract (or in its [defaults table](advanced.md#defaults-for-the-tables-of-a-kind)),
-  an entry naming a method, `Class.method` or `module.Class.method`, in the keys that name places
-  or callees (`allowed-*`, `forbidden-*`, an effect boundary's
-  `scopes` and `allowed-callees`, and the `invalidators` and `exempt-writers` of `invalidation`)
-  also names the methods of that name in the project subclasses of `Class`, in any module: the
-  family a `call-owners` target `Class.method` covers. Where the key covers nested scopes
-  (`scopes`, `allowed-callees`, or an entry ending in `.*`), the overrides' nested scopes count too. A private
-  name (`Base.__run`) names the method of `Base` only: a subclass's `__run` is its own. The
-  reports are those of the same contract listing every override by hand, so the key is off by
-  default: it widens what a contract allows, and a new subclass's override is allowed without a
-  change of the configuration, which a project using the configuration as a review wall should
-  know. An entry still has to name a method of `Class` itself, and is judged as before ([Entries that
-  match nothing](governance.md#entries-that-match-nothing)): an `allowed-callees` entry only when its first name
-  is a module of the project, as that section says.
+- An entry naming a method, `Class.method` or `module.Class.method`, names that method only. A
+  [function table](advanced.md#function-tables) names a method and its overrides in the project
+  subclasses of a class, in any module: `{ subclasses-of = ["pkg.hooks.Base"], methods = "hook" }`
+  names `hook` of `Base` and of every project subclass, also one written later, which a project
+  using the configuration as a review wall should know. In `scopes`, `exclude`, and `allow-calls`
+  the table also selects the code nested in them.
 
   ```toml
   [[tool.heki.call-owners]]
   name = "hook"
   targets = ["pkg.store.Store.op"]
-  allowed-callers = ["pkg.hooks.Base.hook"]  # and every override of `hook`, nested scopes included
-  include-overrides = true
+  allowed-callers = [{ subclasses-of = ["pkg.hooks.Base"], methods = "hook" }]
   ```
 - An access counts as one by a forbidden function when the function that is reported, a private
   helper it hands the access through, or the function making the access is forbidden (with
@@ -874,15 +848,12 @@ message = "tell the store which models changed"
 | --- | ------- | ------- |
 | `name` | `""` | The contract's name in reports. |
 | `targets` | `[]` | `Class.attr` attributes whose writes must be announced. |
-| `invalidators` | `[]` | Functions or methods whose call announces the change. |
+| `invalidators` | `[]` | Functions or methods whose call announces the change, also outside the project by full name (`importlib.invalidate_caches`). |
 | `exempt-writers` | `[]` | Functions whose writes need no announcement of their own: the owner's operations, which announce or batch the change themselves, and construction methods. |
-| `include-overrides` | `false` | `true`: an `invalidators` or `exempt-writers` entry naming a method (`Class.method`, `module.Class.method`) also names the methods of that name in the project subclasses of `Class`. See [Allowed and forbidden functions](#allowed-and-forbidden-functions). |
 | `message` | none | The help of every report of the contract. |
 | `fail` | `true` | `true`: the reports of this contract make `heki check` (and `--watch`) exit with code 1, whatever their tier and severity. `false` keeps the contract advisory. See [Failing on a contract](index.md#failing-on-a-contract). |
 | `baseline` | `"allow"` | `"never"`: a [baseline](../adoption.md#ratchet-baselines) holds none of the reports of this contract. See [Keeping a contract out of the baseline](governance.md#keeping-a-contract-out-of-the-baseline). |
-| `unused-allowances` | `"ignore"` | `"warning"` or `"error"`: `heki check` over the whole project reports each entry of `exempt-writers` and `exempt-decorators` that let no write go unannounced. See [Unused allowances](governance.md#unused-allowances). |
-| `exempt-decorators` | `[]` | Decorators (`{ name = "pytest.mark.allow_fail", reasons = "required" }`) that exempt the functions they mark when they state a reason: they are exempt writers. See [Exempting decorators](governance.md#exempting-decorators). |
-| `allowance-reasons` | `"optional"` | `"required"`: every entry of `exempt-writers` comes from a group with a reason. See [Reasons for allowances](governance.md#reasons-for-allowances). |
+| `unused-allowances` | `"ignore"` | `"warning"` or `"error"`: `heki check` over the whole project reports each entry of `exempt-writers` that let no write go unannounced. See [Unused allowances](governance.md#unused-allowances). |
 
 An invalidator call counts when it runs on every path from the write to the function's normal
 return:

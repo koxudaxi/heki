@@ -278,13 +278,16 @@ fn the_lambda_and_call_argument_scope_strings_are_removed_forms() {
     let (code, stdout, stderr) = p.check(&["--no-cache"]);
     assert_eq!(code, 2, "{stdout}{stderr}");
     let table = "`{ passed-to = \"shop.passes.PassSpec\", parameter = \"when\" }`";
+    // The table selects more than each string did: every module's calls, functions and lambdas
+    // alike, every argument. The error says so for each.
+    let broader = "selects what the calls of `shop.passes.PassSpec` in every module pass as `when`, functions and lambdas alike, with no argument filter";
     for expected in [
         "6 configuration entries are written in a form heki no longer reads".to_owned(),
         "help: `module:name` is written `module.name` (1): pyproject.toml:9 `{ passed-to = \"shop.passes:PassSpec\", parameter = \"when\" }` -> ".to_owned() + table,
-        "help: `module:F(param)` is written `{ passed-to = \"module.F\", parameter = \"param\" }`, which names `F` where it is defined and selects the functions and lambdas its calls in every module pass, with no argument filter (3)".to_owned(),
-        format!("pyproject.toml:9 `shop.passes:PassSpec(when)` -> {table}"),
-        format!("pyproject.toml:9 `shop.passes:PassSpec(when)<lambda>` -> {table}"),
-        format!("pyproject.toml:9 `shop.passes:PassSpec(when, name=\"t*\")` -> {table}"),
+        "help: `module:F(param)` is written `{ passed-to = \"module.F\", parameter = \"param\" }`, which names `F` where it is defined (3)".to_owned(),
+        format!("pyproject.toml:9 `shop.passes:PassSpec(when)` -> {table} (not the same: {broader})"),
+        format!("pyproject.toml:9 `shop.passes:PassSpec(when)<lambda>` -> {table} (not the same: {broader})"),
+        format!("pyproject.toml:9 `shop.passes:PassSpec(when, name=\"t*\")` -> {table} (not the same: {broader})"),
         "help: `module:<lambda>` and `module:VALUE:<lambda>` are removed: name the lambdas by the call they are passed to, `{ passed-to = \"module.F\", parameter = \"param\" }` (2): pyproject.toml:9 `shop.passes:<lambda>`, pyproject.toml:9 `shop.passes:PASSES:<lambda>`".to_owned(),
     ] {
         assert!(stderr.contains(&expected), "{expected}\n{stderr}");
@@ -299,6 +302,11 @@ fn the_lambda_and_call_argument_scope_strings_are_removed_forms() {
         .collect();
     assert_eq!(lambdas.len(), 1, "{stdout}");
     assert_eq!(lambdas[0]["instead"], serde_json::json!([]));
+    assert_eq!(lambdas[0].get("differs"), None, "{stdout}");
+    let filtered = (entries.iter())
+        .find(|e| e["entry"] == "shop.passes:PassSpec(when, name=\"t*\")")
+        .unwrap();
+    assert_eq!(filtered["differs"], broader, "{stdout}");
 }
 
 /// A call-argument scope string naming no callable or no parameter, with or without `<lambda>`,
@@ -312,7 +320,7 @@ fn a_call_argument_scope_string_naming_no_callable_or_parameter_is_a_removed_for
     assert_eq!(code, 2, "{stdout}{stderr}");
     for expected in [
         "4 configuration entries are written in a form heki no longer reads",
-        "help: `module:F(param)` is written `{ passed-to = \"module.F\", parameter = \"param\" }`, which names `F` where it is defined and selects the functions and lambdas its calls in every module pass, with no argument filter (4): pyproject.toml:9 `shop.passes:PassSpec()<lambda>`, pyproject.toml:9 `shop.passes:(when)<lambda>`, pyproject.toml:9 `shop.passes:PassSpec()`, and 1 more\n",
+        "help: `module:F(param)` is written `{ passed-to = \"module.F\", parameter = \"param\" }`, which names `F` where it is defined (4): pyproject.toml:9 `shop.passes:PassSpec()<lambda>`, pyproject.toml:9 `shop.passes:(when)<lambda>`, pyproject.toml:9 `shop.passes:PassSpec()`, and 1 more\n",
     ] {
         assert!(stderr.contains(expected), "{expected}\n{stderr}");
     }
@@ -322,9 +330,32 @@ fn a_call_argument_scope_string_naming_no_callable_or_parameter_is_a_removed_for
     let entries = error["error"]["entries"].as_array().unwrap();
     assert_eq!(entries.len(), 4, "{stdout}");
     assert!(
-        (entries.iter()).all(|e| e["instead"] == serde_json::json!([])),
+        (entries.iter())
+            .all(|e| e["instead"] == serde_json::json!([]) && e.get("differs").is_none()),
         "{stdout}"
     );
+}
+
+/// A call through a receiver (`registry.register`) names a method of the receiver's class or a
+/// function of the module the receiver names, which only the project's facts tell: the help names
+/// both forms, with no table.
+#[test]
+fn a_call_argument_scope_through_a_receiver_is_written_with_the_callable_where_it_is_defined() {
+    let p = project(
+        "passed_to_removed_receiver",
+        "[\"shop.rules:registry.register(on)\"]",
+        "",
+    );
+    let (code, stdout, stderr) = p.check(&["--no-cache"]);
+    assert_eq!(code, 2, "{stdout}{stderr}");
+    let expected = "help: `module:receiver.method(param)` is written with the callable where it is defined: `{ passed-to = \"pkg.Class.method\", parameter = \"param\" }` for a method called on an instance, `{ passed-to = \"pkg.mod.function\", parameter = \"param\" }` for a function called through its module, each selecting what the calls in every module pass, functions and lambdas alike, with no argument filter (1): pyproject.toml:9 `shop.rules:registry.register(on)`\n";
+    assert!(stderr.contains(expected), "{expected}\n{stderr}");
+    let (_, stdout, _) = p.check(&["--no-cache", "--output-format", "json"]);
+    let error: Value = serde_json::from_str(&stdout).unwrap();
+    let entries = error["error"]["entries"].as_array().unwrap();
+    assert_eq!(entries.len(), 1, "{stdout}");
+    assert_eq!(entries[0]["instead"], serde_json::json!([]), "{stdout}");
+    assert!(entries[0].get("differs").is_none(), "{stdout}");
 }
 
 /// A table selects what a call passes to the parameter as the signature binds it. `callback` is
@@ -374,22 +405,22 @@ fn a_passed_to_table_in_an_array_of_tables_selects_the_typed_lambdas() {
     }
 }
 
-/// A lambda a passed-to table selects in a function an `exempt-decorators` entry exempts is
-/// exempt with that function, and uses the entry: only the lambda of `plain` is reported, and
-/// `unused-allowances` names no entry.
+/// `exclude` beside `scopes` takes its code out of a passed-to table too: the functions and
+/// lambdas the calls pass that it names, with the code nested in it, are not judged.
 #[test]
-fn a_selected_lambda_of_an_exempt_function_is_exempt() {
-    let p = Project::new("passed_to_exempt_function");
-    p.write(
-        "pyproject.toml",
-        "[project]\nname = \"m\"\n\n[tool.heki.lint]\nselect = [\"EFF201\"]\n\n[[tool.heki.effect-boundaries]]\nname = \"callbacks-read-no-environment\"\nscopes = [{ passed-to = \"m.register\", parameter = \"callback\" }]\nforbid = [\"reads-environment\"]\nexempt-decorators = [{ name = \"marks.allow_env\" }]\nunused-allowances = \"warning\"\n",
-    )
-    .write("marks.py", "def allow_env(reason):\n    return lambda f: f\n")
-    .write(
-        "m.py",
-        "import os\n\nfrom marks import allow_env\n\n\ndef register(callback):\n    return callback\n\n\n@allow_env(\"reads the token\")\ndef exempt():\n    register(lambda: os.getenv(\"A\"))\n\n\ndef plain():\n    register(lambda: os.getenv(\"B\"))\n",
+fn a_boundary_exclude_leaves_out_what_a_passed_to_table_selects() {
+    let module = "exclude = [\"shop.rules\"]\n";
+    let (found, warnings) = reports(&project("passed_to_exclude_module", SCOPE, module));
+    assert_eq!(found, ["shop/passes.py:14 <module>.<locals>.<lambda>"]);
+    assert!(warnings.is_empty(), "{warnings:?}");
+    let function = "exclude = [\"shop.rules.is_big\"]\n";
+    let (found, warnings) = reports(&project("passed_to_exclude_function", SCOPE, function));
+    assert_eq!(
+        found,
+        [
+            "shop/passes.py:14 <module>.<locals>.<lambda>",
+            "shop/rules.py:12 <module>.<locals>.<lambda>",
+        ]
     );
-    let (found, warnings) = reports(&p);
-    assert_eq!(found, ["m.py:16 plain.<locals>.<lambda>"]);
     assert!(warnings.is_empty(), "{warnings:?}");
 }

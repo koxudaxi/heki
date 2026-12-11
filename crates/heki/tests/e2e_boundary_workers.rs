@@ -258,7 +258,7 @@ def allowed(m: Model) -> None:
 /// The search follows a function a worker runs like a call of it: what a thread pool's function
 /// writes and mutates counts, but its blocking calls make the worker wait, not the scope; a
 /// process pool's function changes copies of the arguments and module state of its own
-/// process, so what it changes does not count either; a worker function heki cannot resolve is a call the boundary cannot judge; `allowed-callees`
+/// process, so what it changes does not count either; a worker function heki cannot resolve is a call the boundary cannot judge; `allow-calls`
 /// naming the worker function stops the search there.
 #[test]
 fn the_boundary_follows_functions_run_on_workers() {
@@ -267,7 +267,7 @@ name = "workers"
 scopes = ["app.run.*"]
 forbid = ["mutates-params", "blocking-net"]
 forbid-writes = ["Model.*"]
-allowed-callees = ["app.work.grow"]
+allow-calls = ["app.work.grow"]
 unresolved = "report"
 "#;
     let found = reports(

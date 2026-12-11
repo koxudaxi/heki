@@ -3990,106 +3990,6 @@ fn aliased_schema(bytes: usize, aliases: usize) -> String {
     lines.join("\n") + "\n"
 }
 
-/// A source table of thousands of rows naming members of hundreds of classes, read by 20
-/// contracts, each keeping the rows of one kind, with a write of each row's member: each
-/// contract reads the rows once, and the class family a row names is found once per name, so
-/// ten times the rows cost about ten times the check.
-#[test]
-fn a_source_of_thousands_of_rows_read_by_many_contracts_is_read_linearly() {
-    const CONTRACTS: usize = 20;
-    let project = |name: &str, rows: usize| {
-        let classes = rows / 10;
-        let model: String = (0..classes)
-            .map(|c| format!("class C{c}:\n    pass\n\n\n"))
-            .collect();
-        let mut facts = "FACTS = (\n".to_owned();
-        let mut pokes = "import m\n\n\n".to_owned();
-        for r in 0..rows {
-            let (c, kind) = (r % classes, r % CONTRACTS);
-            facts.push_str(&format!("    (\"m.C{c}\", \"_a{r}\", \"k{kind}\"),\n"));
-            pokes.push_str(&format!(
-                "def p{r}(o: m.C{c}) -> None:\n    o._a{r} = 1\n\n\n"
-            ));
-        }
-        facts.push_str(")\n");
-        let mut config = "[project]\nname = \"t\"\n".to_owned();
-        for k in 0..CONTRACTS {
-            config.push_str(&format!(
-                "\n[[tool.heki.write-owners]]\nname = \"c{k}\"\ntargets = [{{ source = \"facts\", where = {{ kind = [\"k{k}\"] }}, classes = {{ field = \"owner\" }}, attributes = {{ field = \"name\" }} }}]\nallowed-writers = [\"m\"]\n"
-            ));
-        }
-        config.push_str("\n[tool.heki.sources.facts]\ntable = \"facts.FACTS\"\nfields = [\"owner\", \"name\", \"kind\"]\n");
-        let p = Project::new(name);
-        p.write("pyproject.toml", &config)
-            .write("m.py", &model)
-            .write("facts.py", &facts)
-            .write("pokes.py", &pokes);
-        p
-    };
-    let timed = |name: &str, rows: usize| {
-        let p = project(name, rows);
-        let started = std::time::Instant::now();
-        let (_, stdout, _) = p.check(&["--select", "MUT201", "--output-format", "json"]);
-        let diags: Vec<Value> = serde_json::from_str(&stdout).unwrap();
-        (diags.len(), started.elapsed())
-    };
-    let (small_reports, small) = timed("bounds_source_rows_small", 400);
-    let (big_reports, big) = timed("bounds_source_rows_big", 4_000);
-    // Every row's write is one of exactly one contract's targets.
-    assert_eq!((small_reports, big_reports), (400, 4_000));
-    assert!(
-        big < small * 30 + std::time::Duration::from_secs(5),
-        "{small:?} {big:?}"
-    );
-}
-
-/// A function table whose source has a row per class of thousands, each naming the class and the
-/// method of it the table selects, then a row naming every class by a glob: a class is looked up
-/// among the names the rows give, and a row's name among the names of the classes holding the
-/// method, not every row tested against every class. The glob alone names one more class, and a
-/// row naming a class without the method is still left unmatched.
-#[test]
-fn rows_naming_thousands_of_classes_are_matched_by_name() {
-    let project = |classes: usize| {
-        let mut model = "class Unused:\n    pass\n\n\nclass Extra:\n    def rename(self) -> None:\n        self.k = 1\n".to_owned();
-        let mut table = "from pkg.model import Unused\n".to_owned();
-        let mut rows = "    (Unused, \"rename\"),\n".to_owned();
-        for c in 0..classes {
-            model.push_str(&format!(
-                "\n\nclass C{c}:\n    def __init__(self) -> None:\n        self.k = 0\n\n    def rename(self) -> None:\n        self.k = {c}\n"
-            ));
-            table.push_str(&format!("from pkg.model import C{c}\n"));
-            rows.push_str(&format!("    (C{c}, \"rename\"),\n"));
-        }
-        table.push_str(&format!(
-            "\n\nPAIRS = (\n{rows}    (\"pkg.model.*\", \"rename\"),\n)\n"
-        ));
-        let config = "[project]\nname = \"t\"\n\n[tool.heki.lint]\nselect = [\"MUT201\"]\nunmatched-contract-entries = \"warning\"\n\n[[tool.heki.write-owners]]\nname = \"k\"\ntargets = [\"pkg.model.*.k\"]\nallowed-writers = [{ source = \"pairs\", classes = { field = \"owner\" }, methods = { field = \"name\" } }]\n\n[tool.heki.sources.pairs]\ntable = \"pkg.archive.PAIRS\"\nfields = [\"owner\", \"name\"]\n";
-        let p = Project::new(&format!("bounds_rows_by_class_name_{classes}"));
-        p.write("pyproject.toml", config)
-            .write("pkg/__init__.py", "")
-            .write("pkg/model.py", &model)
-            .write("pkg/archive.py", &table)
-            .write(
-                "pkg/poke.py",
-                "from pkg.model import C0\n\n\ndef poke(c: C0) -> None:\n    c.k = 1\n",
-            );
-        p
-    };
-    // The one write outside the owners.
-    let found = check_linear(3_000, project);
-    let codes: Vec<&str> = (found.iter())
-        .map(|d| d["rule_code"].as_str().unwrap())
-        .collect();
-    assert_eq!(codes, ["MUT201"], "{found:#?}");
-    // The one row whose class has no such method.
-    let (_, _, said) = project(20).check(&["--output-format", "json"]);
-    assert!(
-        said.contains("rows naming `pkg.model.Unused.rename`"),
-        "{said}"
-    );
-}
-
 /// The module's string constants keep one copy of each text, however many names alias it: a
 /// 1 MiB schema with 1,000 aliases is no gigabyte of copies.
 #[test]
@@ -6129,59 +6029,6 @@ fn names_like_entries_that_match_nothing_are_found_under_a_budget() {
     let few = named(1_500);
     assert!((1..500).contains(&few), "{few}");
     assert_eq!(named(12_000), few);
-}
-
-/// The names offered for an entry naming a string constant heki cannot read come under the same
-/// budget: each entry naming a constant a module of a thousand constants lacks is compared with
-/// every one of them, and two hundred such entries get names for as many entries as twenty do,
-/// the first ones. Every entry is still reported with the reason the constant cannot be read.
-#[test]
-fn names_like_constants_entries_name_are_found_under_the_same_budget() {
-    let keys: String = (0..1_000)
-        .map(|i| format!("KEY_{i} = \"k{i}\"\n"))
-        .collect();
-    let named = |entries: usize| {
-        let targets: Vec<String> = (0..entries)
-            .map(|i| {
-                format!(
-                    "  {{ classes = \"pkg.model.Field\", attributes = {{ attr = \"pkg.keys.KEY_{i}X\" }} }},"
-                )
-            })
-            .collect();
-        let p = Project::new(&format!("bounds_nearest_constants_{entries}"));
-        p.write(
-            "pyproject.toml",
-            &format!(
-                "[project]\nname = \"t\"\n\n[[tool.heki.write-owners]]\nname = \"field\"\ntargets = [\n{}\n]\nallowed-writers = [\"pkg.model.Field.__init__\"]\n\n[tool.heki.lint]\nunmatched-contract-entries = \"warning\"\n",
-                targets.join("\n")
-            ),
-        )
-        .write("pkg/__init__.py", "")
-        .write("pkg/keys.py", &keys)
-        .write(
-            "pkg/model.py",
-            "class Field:\n    def __init__(self) -> None:\n        self.k0 = 0\n",
-        );
-        let (code, stdout, stderr) = p.heki(&["check", "."]);
-        assert!(matches!(code, 0 | 1), "{stdout}{stderr}");
-        let offers: Vec<bool> = (stderr.lines())
-            .filter(|l| l.starts_with("warning: `targets` entry"))
-            .map(|l| {
-                assert!(
-                    l.contains("is no string constant (its module binds no such name)"),
-                    "{l}"
-                );
-                l.ends_with(" exist") || l.ends_with(" exists")
-            })
-            .collect();
-        assert_eq!(offers.len(), entries, "{stderr}");
-        let named = offers.iter().take_while(|&&offered| offered).count();
-        assert!(offers[named..].iter().all(|&offered| !offered), "{stderr}");
-        named
-    };
-    let few = named(20);
-    assert!((1..20).contains(&few), "{few}");
-    assert_eq!(named(200), few);
 }
 
 /// Thousands of references to a `call-owners` target, each a rebinding of one name that a long
@@ -8336,7 +8183,7 @@ fn one_large_key_reused_by_thousands_of_sorts_is_decided_once() {
         lines.join("\n") + "\n"
     };
     // The walk budgets do not count this loop: the time of ten times the size grows about
-    // linearly, as in the source-rows shape.
+    // linearly.
     let timed = |n: usize| {
         let p = module_project(&format!("{name}_{n}"), EFF112_CONFIG, &source(n));
         let started = std::time::Instant::now();
@@ -8419,7 +8266,7 @@ fn thousands_of_prints_of_one_entry_find_the_work_calls_once() {
         lines.join("\n") + "\n"
     };
     // The walk budgets do not count this loop: the time of ten times the size grows about
-    // linearly, as in the source-rows shape.
+    // linearly.
     let timed = |n: usize| {
         let p = module_project(&format!("{name}_{n}"), EFF112_CONFIG, &source(n));
         let started = std::time::Instant::now();
@@ -8489,7 +8336,7 @@ fn reads_of_thousands_of_attributes_of_one_name_look_up_their_classes() {
         lines.join("\n") + "\n"
     };
     // The walk budgets do not count this loop: the time of ten times the size grows about
-    // linearly, as in the source-rows shape.
+    // linearly.
     let timed = |n: usize| {
         let p = Project::new(&format!("{name}_{n}"));
         p.write("pyproject.toml", EFF112_CONFIG);
@@ -11770,7 +11617,7 @@ fn allowed_values(n: usize) -> String {
 }
 
 /// A call through a table of `n` functions, and through a name a chain of `n` branches binds to
-/// one of them, under a boundary reporting what it cannot judge with `allowed-callees` naming
+/// one of them, under a boundary reporting what it cannot judge with `allow-calls` naming
 /// every one: a value keeps each function it may be, as many as a table keeps (256), the call
 /// lists them past the cap (`resolver::CHA_CANDIDATE_LIMIT`), and the walk judges it without
 /// entering them. One function more is no table, and the chain's value has no type: both calls
@@ -11781,7 +11628,7 @@ fn calls_through_hundreds_of_allowed_values_are_judged() {
         let p = Project::new(&format!("bounds_allowed_values_{n}"));
         p.write(
             "pyproject.toml",
-            "[project]\nname = \"t\"\n\n[tool.heki.lint]\nselect = [\"EFF201\"]\n\n[[tool.heki.effect-boundaries]]\nname = \"glue\"\nscopes = [\"m.run\", \"m.pick\"]\nforbid-reads = [\"Knob.*\"]\nallowed-callees = [\"m.f*\"]\nunresolved = \"report\"\n",
+            "[project]\nname = \"t\"\n\n[tool.heki.lint]\nselect = [\"EFF201\"]\n\n[[tool.heki.effect-boundaries]]\nname = \"glue\"\nscopes = [\"m.run\", \"m.pick\"]\nforbid-reads = [\"Knob.*\"]\nallow-calls = [\"m.f*\"]\nunresolved = \"report\"\n",
         )
         .write("m.py", &allowed_values(n));
         p
@@ -14304,52 +14151,6 @@ fn names_to_take_through_many_copies_take_linear_steps() {
     assert_eq!(exact_blocking(check_linear(1600, shape)), 1);
 }
 
-/// `chains` decorated classes, each holding classes nested `depth` deep with a test in each, the
-/// methods of a contract's `exempt-decorators`, and one test without the mark.
-fn exempt_marks_down_nested_classes(chains: usize, depth: usize) -> String {
-    let mut out = vec!["import pytest".to_owned()];
-    for c in 0..chains {
-        out.push(String::new());
-        out.push(format!("@pytest.mark.allow_fail(\"chain {c}\")"));
-        for d in 0..depth {
-            let indent = "    ".repeat(d);
-            out.push(format!("{indent}class TestC{c}D{d}:"));
-            out.push(format!("{indent}    def test_{d}(self):"));
-            out.push(format!("{indent}        pytest.fail(\"x\")"));
-        }
-    }
-    out.extend(["", "def test_plain():", "    pytest.fail(\"x\")"].map(str::to_owned));
-    out.join("\n") + "\n"
-}
-
-/// The marks a class body passes on to the functions in it are decided once per body, not walked
-/// up again from each method: every test below a decorated class is exempt, and only the one
-/// without the mark is reported.
-#[test]
-fn the_marks_of_nested_classes_are_decided_once_per_body() {
-    let config = "[project]\nname = \"t\"\n\n[[tool.heki.call-owners]]\nname = \"no-fail\"\n\
-                  targets = [\"pytest.fail\"]\nforbidden-callers = [\"tests.*\"]\n\
-                  exempt-decorators = [{ name = \"pytest.mark.allow_fail\" }]\n";
-    let depth = 8;
-    let chains = 600;
-    let found = check_linear(chains, |chains| {
-        let p = Project::new(&format!("bounds_exempt_marks_{chains}"));
-        p.write("pyproject.toml", config)
-            .write("tests/__init__.py", "")
-            .write(
-                "tests/test_x.py",
-                &exempt_marks_down_nested_classes(chains, depth),
-            );
-        p
-    });
-    let reported: Vec<(&str, u64)> = (found.iter())
-        .filter(|d| d["rule_code"] == "MUT204")
-        .map(|d| (d["qualname"].as_str().unwrap(), d["line"].as_u64().unwrap()))
-        .collect();
-    let plain_call = (chains * (2 + 3 * depth) + 4) as u64;
-    assert_eq!(reported, [("test_plain", plain_call)], "{found:#?}");
-}
-
 /// The positions of the tuples functions return, with a change of the cached value at each
 /// position the caller reads (`MUT114`): a tuple of 8 items, nested 3 deep, and 28 positions are
 /// followed; one of 9 items, nested 4 deep, or past 32 positions holds no known position, so a
@@ -14453,39 +14254,6 @@ fn positions_of_returned_tuples_stay_within_their_bounds() {
         .map(|(_, n)| n)
         .collect();
     assert_eq!(reported, expected);
-}
-
-/// What every exempting decorator hid, and which hid nothing, is found by walks from all
-/// decorated functions and all hidden reports at once, not by a walk per report: a chain of
-/// helpers below one decorated test, each calling the target, hides a report in each helper.
-#[test]
-fn what_the_decorators_hid_is_found_by_one_walk_per_direction() {
-    let config = "[project]\nname = \"t\"\n\n[tool.heki.lint]\nreport-unused-suppressions = true\n\n\
-                  [[tool.heki.call-owners]]\nname = \"no-fail\"\ntargets = [\"pytest.fail\"]\n\
-                  forbidden-callers = [\"tests.*\"]\n\
-                  exempt-decorators = [{ name = \"pytest.mark.allow_fail\" }]\n";
-    let helpers = 2000;
-    let found = check_linear(helpers, |helpers| {
-        let mut source = String::from("import pytest\n\n\n");
-        for i in 0..helpers {
-            source.push_str(&format!(
-                "def h{i}():\n    pytest.fail(\"x\")\n    h{}()\n\n\n",
-                i + 1
-            ));
-        }
-        source.push_str(&format!("def h{helpers}():\n    pass\n\n\n"));
-        source
-            .push_str("@pytest.mark.allow_fail(\"runs the chain\")\ndef test_chain():\n    h0()\n");
-        let p = Project::new(&format!("bounds_exempt_hidden_{helpers}"));
-        p.write("pyproject.toml", config)
-            .write("tests/__init__.py", "")
-            .write("tests/test_x.py", &source);
-        p
-    });
-    let reported: Vec<&Value> = (found.iter())
-        .filter(|d| d["rule_code"] == "MUT204")
-        .collect();
-    assert!(reported.is_empty(), "{reported:#?}");
 }
 
 /// A returned tuple handed along `n` variables by a loop whose copies run against the order of
@@ -14624,7 +14392,7 @@ fn tuples_handed_around_a_ring_are_unknown_past_the_budget() {
 }
 
 /// A scope calling `helpers` allowed helpers, each calling the next, the last one sleeping. A
-/// boundary judging its `allowed-callees` entries searches on past each of them to see whether
+/// boundary judging its `allow-calls` entries searches on past each of them to see whether
 /// the entry held a report back: the searches share one budget, not one search per helper over
 /// everything below it.
 fn allowed_helpers_calling_each_other(helpers: usize) -> Project {
@@ -14642,7 +14410,7 @@ fn allowed_helpers_calling_each_other(helpers: usize) -> Project {
     let calls: String = imports.iter().map(|h| format!("    {h}()\n")).collect();
     p.write(
         "pyproject.toml",
-        "[project]\nname = \"t\"\n\n[tool.heki.lint]\nselect = [\"EFF201\"]\n\n[[tool.heki.effect-boundaries]]\nname = \"quiet\"\nscopes = [\"pkg.scope\"]\nforbid = [\"sleep\"]\nallowed-callees = [\"pkg.helpers\"]\nunused-allowances = \"warning\"\n",
+        "[project]\nname = \"t\"\n\n[tool.heki.lint]\nselect = [\"EFF201\"]\n\n[[tool.heki.effect-boundaries]]\nname = \"quiet\"\nscopes = [\"pkg.scope\"]\nforbid = [\"sleep\"]\nallow-calls = [\"pkg.helpers\"]\nunused-allowances = \"warning\"\n",
     )
     .write("pkg/__init__.py", "")
     .write("pkg/helpers.py", &chain.join(""))
@@ -14687,7 +14455,7 @@ fn allowed_helpers_calling_every_scope_back(helpers: usize) -> Project {
         .collect();
     p.write(
         "pyproject.toml",
-        "[project]\nname = \"t\"\n\n[tool.heki.lint]\nselect = [\"EFF201\"]\n\n[[tool.heki.effect-boundaries]]\nname = \"quiet\"\nscopes = [\"pkg.scope\"]\nforbid = [\"sleep\"]\nallowed-callees = [\"pkg.helpers.h*\"]\nunused-allowances = \"warning\"\n",
+        "[project]\nname = \"t\"\n\n[tool.heki.lint]\nselect = [\"EFF201\"]\n\n[[tool.heki.effect-boundaries]]\nname = \"quiet\"\nscopes = [\"pkg.scope\"]\nforbid = [\"sleep\"]\nallow-calls = [\"pkg.helpers.h*\"]\nunused-allowances = \"warning\"\n",
     )
     .write("pkg/__init__.py", "")
     .write(

@@ -705,45 +705,6 @@ fn watch_reloads_when_src_becomes_a_package() {
     );
 }
 
-/// An edit of the module holding a source that a contract judged in the summaries reads
-/// reloads the workspace, as a change of the configuration does.
-#[test]
-fn watch_reloads_when_the_rows_of_a_source_move() {
-    let p = Project::new("watch_source_rows");
-    p.write(
-        "pyproject.toml",
-        r#"[project]
-name = "t"
-
-[[tool.heki.write-owners]]
-name = "store"
-targets = ["pkg.store.Store.name"]
-allowed-writers = [{ source = "effects", classes = "pkg.store.Store", methods = { field = "key" } }]
-
-[tool.heki.sources.effects]
-table = "pkg.store.EFFECTS"
-fields = ["key", "effect"]
-"#,
-    )
-    .write("pkg/__init__.py", "");
-    let store = |effects: &str| {
-        format!(
-            "from types import MappingProxyType\n\n\nclass Store:\n    name: str\n\n    def rename(self, name: str) -> None:\n        self.name = name\n\n    def append(self, value: str) -> None:\n        self.name += value\n\n\nEFFECTS = MappingProxyType({{{effects}}})\n"
-        )
-    };
-    p.write("pkg/store.py", &store(r#""append": "copied""#));
-    let args = ["--select", "MUT201", "--output-format", "concise"];
-    let (child, rx) = spawn_watch(&p, &args, "1");
-    wait_for(&rx, "[heki watch] 1 diagnostic(s)");
-    p.write(
-        "pkg/store.py",
-        &store(r#""append": "copied", "rename": "copied""#),
-    );
-    wait_for(&rx, "[heki watch] 0 diagnostic(s)");
-    let out = child.wait_with_output().unwrap();
-    assert_eq!(out.status.code(), Some(0));
-}
-
 #[test]
 fn watch_compares_with_the_ratchet_baseline_like_check() {
     let p = Project::new("watch_baseline");
