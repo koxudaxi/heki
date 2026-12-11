@@ -5833,7 +5833,7 @@ fn gate_states(extra: &str) -> String {
     format!("class State:\n    with_import = True\n    models: list[int] = []\n{extra}")
 }
 
-/// A boundary whose `lambda-parameters` types the second parameter of its lambdas by a pattern
+/// A boundary over lambdas whose second parameter a `lambda-parameters` table types by a pattern
 /// of the classes of another file: a class that file starts declaring joins the parameter's
 /// classes, so its read is reported in the lambda's file, and removing it takes the report away.
 /// A class without the read name takes no part in the read until its `__init__` stores it. A
@@ -5841,7 +5841,7 @@ fn gate_states(extra: &str) -> String {
 /// server as in `heki check`, until a class comes back.
 fn steps_lambda_parameter_classes() -> Vec<Step> {
     let config = format!(
-        "{CONFIG}\n[[tool.heki.effect-boundaries]]\nname = \"gate\"\nscopes = [{{ passed-to = \"pkg.pass_spec.PassSpec\", parameter = \"when\" }}]\nlambda-parameters = [\"_\", \"pkg.gate_states.*\"]\nforbid-reads = [\"pkg.gate_states.State.*\", \"pkg.gate_states.Draft.*\"]\nallow-reads = [\"pkg.gate_states.State.models\"]\n"
+        "{CONFIG}\n[[tool.heki.effect-boundaries]]\nname = \"gate\"\nscopes = [{{ passed-to = \"pkg.pass_spec.PassSpec\", parameter = \"when\" }}]\nforbid-reads = [\"pkg.gate_states.State.*\", \"pkg.gate_states.Draft.*\"]\nallow-reads = [\"pkg.gate_states.State.models\"]\n\n[[tool.heki.lambda-parameters]]\npassed-to = \"pkg.pass_spec.PassSpec\"\nparameter = \"when\"\nclasses = [\"_\", \"pkg.gate_states.*\"]\n"
     );
     let spec = "from collections.abc import Callable\nfrom dataclasses import dataclass\nfrom typing import Generic, TypeVar\n\nP = TypeVar(\"P\")\nS = TypeVar(\"S\")\n\n\n@dataclass(frozen=True)\nclass PassSpec(Generic[P, S]):\n    name: str\n    when: Callable[[P, S], bool] | None = None\n";
     let passes = "from pkg.pass_spec import PassSpec\n\nPASSES = (PassSpec(\"fact\", when=lambda _, state: bool(state.models)),)\n";
@@ -5903,19 +5903,18 @@ fn steps_lambda_parameter_classes() -> Vec<Step> {
 
 const RO_TABLES: &str = "class LocalParser:\n    config = 1\n    results: list[int] = []\n\n\ndef gate(name, check):\n    return check\n\n\nGATES = (gate(\"a\", lambda self: bool(self.results)),)\n";
 
-const RO_FAILURE: &str =
-    "`pkg.ro_tables.Local*` of effect-boundaries `rule-option` names no class in `pkg.ro_tables`";
+const RO_FAILURE: &str = "`lambda-parameters` class `pkg.ro_tables.Local*` for parameter `check` of `pkg.ro_tables.gate` names no class in `pkg.ro_tables`";
 
-/// A boundary typing the parameter of the lambdas `pkg.ro_tables` passes to its `gate` by the
-/// classes there named `Local*`.
+/// A boundary over the lambdas `pkg.ro_tables` passes to its `gate`, and a `lambda-parameters`
+/// table typing their parameter by the classes there named `Local*`.
 fn ro_boundary() -> String {
     format!(
-        "{CONFIG}\n[[tool.heki.effect-boundaries]]\nname = \"rule-option\"\nscopes = [{{ passed-to = \"pkg.ro_tables.gate\", parameter = \"check\" }}]\nlambda-parameters = [\"pkg.ro_tables.Local*\"]\nforbid-reads = [\"pkg.ro_tables.LocalParser.*\"]\nallow-reads = [\"pkg.ro_tables.LocalParser.config\"]\n"
+        "{CONFIG}\n[[tool.heki.effect-boundaries]]\nname = \"rule-option\"\nscopes = [{{ passed-to = \"pkg.ro_tables.gate\", parameter = \"check\" }}]\nforbid-reads = [\"pkg.ro_tables.LocalParser.*\"]\nallow-reads = [\"pkg.ro_tables.LocalParser.config\"]\n\n[[tool.heki.lambda-parameters]]\npassed-to = \"pkg.ro_tables.gate\"\nparameter = \"check\"\nclasses = [\"pkg.ro_tables.Local*\"]\n"
     )
 }
 
-/// A boundary types its lambdas' parameter by a pattern of the classes of their module, and an
-/// edit renames the only class the pattern names: `heki check` fails with the error and reports
+/// A `lambda-parameters` table types a boundary's lambdas' parameter by a pattern of the classes
+/// of their module, and an edit renames the only class the pattern names: `heki check` fails with the error and reports
 /// nothing, and the server shows nothing and logs the error, until the class gets its name back.
 fn steps_rule_option_failures() -> Vec<Step> {
     let boundary = ro_boundary();
@@ -5998,12 +5997,12 @@ fn steps_boundary_module_names() -> Vec<Step> {
 }
 
 /// A boundary over the lambdas a module's calls pass to its `gate`, their first parameter typed by
-/// `lambda-parameters`: editing a lambda's body to read an attribute the boundary does not allow is
+/// a `lambda-parameters` table: editing a lambda's body to read an attribute the boundary does not allow is
 /// reported in the lambda's file, and editing it back, or renaming the parameter the passed-to
 /// table names, takes the report away.
 fn steps_lambda_scopes() -> Vec<Step> {
     let lambdas = format!(
-        "{CONFIG}\n[[tool.heki.effect-boundaries]]\nname = \"gate\"\nscopes = [{{ passed-to = \"pkg.gates.gate\", parameter = \"check\" }}]\nlambda-parameters = [\"pkg.gate_model.Parser\"]\nforbid-reads = [\"pkg.gate_model.Parser.*\"]\nallow-reads = [\"pkg.gate_model.Parser.config\"]\n"
+        "{CONFIG}\n[[tool.heki.effect-boundaries]]\nname = \"gate\"\nscopes = [{{ passed-to = \"pkg.gates.gate\", parameter = \"check\" }}]\nforbid-reads = [\"pkg.gate_model.Parser.*\"]\nallow-reads = [\"pkg.gate_model.Parser.config\"]\n\n[[tool.heki.lambda-parameters]]\npassed-to = \"pkg.gates.gate\"\nparameter = \"check\"\nclasses = [\"pkg.gate_model.Parser\"]\n"
     );
     vec![
         Step::new(
@@ -15935,7 +15934,7 @@ fn lsp_diagnostics_equal_a_full_check_when_a_closed_module_fails_on_a_rule_optio
                 ro_boundary().replace("Local*", "Missing*"),
             )],
         )
-        .fails("`pkg.ro_tables.Missing*` of effect-boundaries `rule-option` names no class"),
+        .fails("`lambda-parameters` class `pkg.ro_tables.Missing*` for parameter `check` of `pkg.ro_tables.gate` names no class"),
         Step::new(
             "the configuration names the class again",
             vec![Action::Configure(ro_boundary())],

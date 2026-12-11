@@ -1198,7 +1198,6 @@ impl Workspace {
     pub fn check_option_modules(&mut self, texts: &RunTexts<'_>) {
         let modules = heki_rules::modules_checked_against_options(
             &self.env.cfg,
-            &self.selection,
             &self.index,
             self.decls.completed(),
         );

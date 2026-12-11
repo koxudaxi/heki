@@ -3855,7 +3855,8 @@ pub struct OptInTables {
     #[serde(default, skip_serializing_if = "FxHashMap::is_empty")]
     pub exempt_marks: FxHashMap<FuncKey, Vec<exempt_marks::ExemptMark>>,
     /// The parameters of callables the module's lambdas are passed to that a passed-to table of
-    /// an effect boundary names ([`Contracts::passed_scopes`]), as `CALLEE_FQN(PARAM)`
+    /// an effect boundary or a `lambda-parameters` table names ([`Contracts::passed_scopes`]), as
+    /// `CALLEE_FQN(PARAM)`
     /// ([`lambdas::passed_entry`]). Read through [`FileSummary::passes_lambdas_to`].
     #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
     pub lambda_parameters: BTreeSet<String>,

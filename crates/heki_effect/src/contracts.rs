@@ -160,10 +160,10 @@ pub trait Contracts: Debug + Send + Sync {
     /// `invalidation` contracts whose `exempt-decorators` exempts it.
     fn decorated_roles(&self, marks: &[crate::exempt_marks::ExemptMark]) -> OverrideRoles;
 
-    /// The effect boundaries' passed-to tables, each with its boundary's classes of the lambdas'
-    /// parameters (`lambda-parameters`), in configuration order: the summaries record what the
-    /// calls pass there and type the parameters of the lambdas they select
-    /// ([`crate::lambdas::lambda_param_types`]).
+    /// The passed-to tables of the `lambda-parameters` tables, each with its classes of the
+    /// lambdas' parameters, then the effect boundaries' passed-to tables, with none, in
+    /// configuration order: the summaries record what the calls pass there and type the
+    /// parameters of the lambdas they select ([`crate::lambdas::lambda_param_types`]).
     fn passed_scopes(&self) -> &[(heki_env::PassedTo, Vec<String>)];
 
     /// Whether a call target has a module part (`pkg:Kind`): the call and reference sites then

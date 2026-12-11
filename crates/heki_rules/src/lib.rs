@@ -1343,15 +1343,14 @@ pub enum RuleConfigError {
     AllowReadsWithoutForbid(String),
     #[error("effect-boundaries `{boundary}` has a `scopes` table reading a source, `{entry}`")]
     ScopeReadsSource { boundary: String, entry: String },
+    /// A class of a `lambda-parameters` table naming no class in a module passing the lambdas
+    /// it types.
     #[error(
-        "effect-boundaries `{0}` sets `lambda-parameters` but has no passed-to table in `scopes`"
-    )]
-    LambdaTypesWithoutLambdas(String),
-    #[error(
-        "`lambda-parameters` `{class}` of effect-boundaries `{boundary}` names no class in `{module}`"
+        "`lambda-parameters` class `{class}` for parameter `{parameter}` of `{passed_to}` names no class in `{module}`"
     )]
     LambdaTypeNamesNoClass {
-        boundary: String,
+        passed_to: String,
+        parameter: String,
         class: String,
         module: String,
     },
@@ -1536,13 +1535,9 @@ impl Explain for RuleConfigError {
                 problem.help("a table of `scopes` names code directly: select it with `modules`, `names`, `classes`, `methods`, or `subclasses-of`, and leave out what it should not hold with `exclude`"),
                 boundary(name, "scopes", Some(entry)),
             ),
-            Self::LambdaTypesWithoutLambdas(name) => (
-                problem.help("`lambda-parameters` types parameters of the lambdas the boundary's passed-to tables select: add one (`{ passed-to = \"pkg.passes.PassSpec\", parameter = \"when\" }`), or remove `lambda-parameters`"),
-                boundary(name, "lambda-parameters", None),
-            ),
-            Self::LambdaTypeNamesNoClass { boundary: name, class, .. } => (
+            Self::LambdaTypeNamesNoClass { class, .. } => (
                 problem.help("name a project class as the lambdas' module names it, or by its full dotted name, or the classes of a module by a pattern (`pkg.state.*`)"),
-                boundary(name, "lambda-parameters", Some(class)),
+                in_table("lambda-parameters", "", Some("classes"), Some(class)),
             ),
             Self::UnknownMode { section, contract, key, value, values, .. } => (
                 problem.did_you_mean(near(value, values)),
@@ -2221,6 +2216,7 @@ pub fn check_project(
     };
     let cx = check_context(units, config, kb, index, selection, extras, (decls, shared));
     unmatched::ambiguous_entry(&cx)?;
+    eff_rules::lambda_parameter_classes(&cx)?;
     // A file checked again marks anew: the marks of its check before are forgotten.
     if let Some(uses) = extras.allowance_uses {
         for u in units {

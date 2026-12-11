@@ -59,7 +59,7 @@ fn project(name: &str, scopes: &str, typed: &str) -> Project {
     p.write(
         "pyproject.toml",
         &format!(
-            "[project]\nname = \"shop\"\n\n[tool.heki.lint]\nselect = [\"EFF201\"]\n\n[[tool.heki.effect-boundaries]]\nname = \"conditions-read-no-total\"\nscopes = {scopes}\n{typed}forbid-reads = [\"Order.total\"]\n"
+            "[project]\nname = \"shop\"\n\n[tool.heki.lint]\nselect = [\"EFF201\"]\n\n[[tool.heki.effect-boundaries]]\nname = \"conditions-read-no-total\"\nscopes = {scopes}\nforbid-reads = [\"Order.total\"]\n{typed}"
         ),
     )
     .write("shop/__init__.py", "from shop.passes import PassSpec, PlainSpec\n")
@@ -126,14 +126,14 @@ fn a_re_exported_name_names_the_definition() {
     assert!(warnings.is_empty(), "{warnings:?}");
 }
 
-/// `lambda-parameters` types the lambdas a passed-to table selects where no annotation does:
+/// A `lambda-parameters` table types the lambdas a passed-to table selects where no annotation does:
 /// the `PlainSpec` lambda's `order` is an `Order` only with it.
 #[test]
 fn lambda_parameters_types_the_selected_lambdas() {
     let scope = "[{ passed-to = \"shop.passes.PlainSpec\", parameter = \"when\" }]";
     let (untyped, _) = reports(&project("passed_to_untyped", scope, ""));
     assert_eq!(untyped, Vec::<String>::new());
-    let typed = "lambda-parameters = [\"shop.core.models.Order\"]\n";
+    let typed = "\n[[tool.heki.lambda-parameters]]\npassed-to = \"shop.passes.PlainSpec\"\nparameter = \"when\"\nclasses = [\"shop.core.models.Order\"]\n";
     let (found, warnings) = reports(&project("passed_to_typed", scope, typed));
     assert_eq!(found, ["shop/rules.py:13 <module>.<locals>.<lambda>"]);
     assert!(warnings.is_empty(), "{warnings:?}");
@@ -347,11 +347,10 @@ fn a_positional_only_parameter_is_passed_by_position_only() {
 }
 
 /// A passed-to table written as an array of tables (`[[effect-boundaries.scopes]]`) is the
-/// scope its inline table is: it takes the `lambda-parameters` of the defaults, in
-/// pyproject.toml and in heki.toml. `register` has no annotation, so only the default types
-/// the lambda's `state`.
+/// scope its inline table is, in pyproject.toml and in heki.toml. `register` has no annotation,
+/// so only the `lambda-parameters` table types the lambda's `state`.
 #[test]
-fn a_passed_to_table_in_an_array_of_tables_takes_the_lambda_parameters_default() {
+fn a_passed_to_table_in_an_array_of_tables_selects_the_typed_lambdas() {
     let module = "class State:\n    def __init__(self):\n        self.flag = False\n\n\ndef register(callback):\n    return callback\n\n\nregister(lambda state: state.flag)\n";
     for (file, head, prefix) in [
         (
@@ -365,7 +364,7 @@ fn a_passed_to_table_in_an_array_of_tables_takes_the_lambda_parameters_default()
         p.write(
             file,
             &format!(
-                "{head}[{prefix}lint]\nselect = [\"EFF201\"]\n\n[{prefix}effect-boundaries-defaults]\nlambda-parameters = [\"m.State\"]\n\n[[{prefix}effect-boundaries]]\nname = \"callbacks-read-no-flag\"\nforbid-reads = [\"m.State.flag\"]\n\n[[{prefix}effect-boundaries.scopes]]\npassed-to = \"m.register\"\nparameter = \"callback\"\n"
+                "{head}[{prefix}lint]\nselect = [\"EFF201\"]\n\n[[{prefix}lambda-parameters]]\npassed-to = \"m.register\"\nparameter = \"callback\"\nclasses = [\"m.State\"]\n\n[[{prefix}effect-boundaries]]\nname = \"callbacks-read-no-flag\"\nforbid-reads = [\"m.State.flag\"]\n\n[[{prefix}effect-boundaries.scopes]]\npassed-to = \"m.register\"\nparameter = \"callback\"\n"
             ),
         )
         .write("m.py", module);

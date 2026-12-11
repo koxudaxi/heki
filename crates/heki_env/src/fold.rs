@@ -5,7 +5,7 @@
 //! `heki inspect`, `heki recommend`, the language server) sees the contracts, in their order, that
 //! the one file would give, and a baseline keys its reports as that file would.
 
-use crate::defaults::{SUFFIX, takes_default};
+use crate::defaults::SUFFIX;
 use crate::problem::{LineStarts, line_column, settings_root, tables_at};
 use crate::selector;
 use crate::{
@@ -24,6 +24,10 @@ pub(crate) const INCLUDE: &str = "include";
 
 /// The table of the named groups.
 pub(crate) const GROUPS: &str = "groups";
+
+/// The tables typing the parameters of lambdas ([`crate::LambdaParameters`]), which an included
+/// file may hold too.
+const LAMBDA_PARAMETERS: &str = "lambda-parameters";
 
 /// The keys of a group written as a table ([`crate::GroupTable`]).
 const GROUP_ENTRIES: &str = "entries";
@@ -248,7 +252,7 @@ impl FoldProblem {
             ),
             Self::MainSetting(key) => (
                 format!(
-                    "an included file holds contract tables, their `<kind>-defaults` tables, and `[groups]`: move `{key}` into the main configuration file"
+                    "an included file holds contract tables, their `<kind>-defaults` tables, `lambda-parameters` tables, and `[groups]`: move `{key}` into the main configuration file"
                 ),
                 Docs::Include,
             ),
@@ -411,15 +415,16 @@ pub(crate) fn read_files(
     Ok(std::iter::once(main).chain(included).collect())
 }
 
-/// Whether `key` is one an included file may hold: a contract kind, its defaults table, or
-/// `groups`.
+/// Whether `key` is one an included file may hold: a contract kind, its defaults table,
+/// `lambda-parameters`, or `groups`.
 fn included_file_key(key: &str) -> bool {
     let kind = key.strip_suffix(SUFFIX).unwrap_or(key);
-    key == GROUPS || HekiConfig::CONTRACT_KEYS.contains(&kind)
+    key == GROUPS || key == LAMBDA_PARAMETERS || HekiConfig::CONTRACT_KEYS.contains(&kind)
 }
 
-/// An included file holds contract tables, their defaults tables, and groups, each of which
-/// reads as in the main file; every other setting belongs to the main file.
+/// An included file holds contract tables, their defaults tables, `lambda-parameters` tables,
+/// and groups, each of which reads as in the main file; every other setting belongs to the main
+/// file.
 fn check_included(file: &File, root: &Path) -> Result<(), ConfigError> {
     if let Ok(doc) = toml_edit::Document::parse(file.text.as_str()) {
         let setting = (doc.as_table().iter())
@@ -525,9 +530,6 @@ const SOURCE: &str = "source";
 
 /// The key of a contract table naming where its entries are defined.
 const ENTRY_SOURCES: &str = "entry-sources";
-
-/// The key of an effect boundary naming what it judges.
-const SCOPES: &str = "scopes";
 
 impl Origin {
     fn of(file: usize, (table, offset): (&dyn TableLike, Option<usize>)) -> Self {
@@ -1050,7 +1052,7 @@ pub(crate) fn fold(files: &[File], root: &Path) -> Result<Folded, ConfigError> {
         || settings.iter().any(|s| {
             !s.groups.is_empty() || s.defaults.iter().any(Option::is_some) || s.writes_out()
         });
-    let text = folds.then(|| written_out(&files[0], &merged, &main_defaults));
+    let text = folds.then(|| written_out(files, &merged, &main_defaults));
     Ok(Folded { text, sources })
 }
 
@@ -1140,19 +1142,9 @@ fn merge(files: &[File], settings: &[Settings], groups: &Groups) -> Result<Merge
                 }
                 // A table's own key, else its file's default, else the main file's.
                 let defaults_of_table = [&defaults[f][k], &defaults[0][k]];
-                let scopes = (expanded.get(SCOPES).cloned()).or_else(|| {
-                    (defaults_of_table.into_iter().flatten())
-                        .find_map(|keys| Some(keys.get(SCOPES)?.0.clone()))
-                });
-                let passes = match scopes {
-                    Some(Field::List(entries)) => (entries.iter())
-                        .any(|e| e.table.as_ref().is_some_and(selector::is_passed_to)),
-                    _ => false,
-                };
                 for keys in defaults_of_table.into_iter().flatten() {
                     for (key, (field, groups_of_key)) in keys {
-                        let takes = takes_default(key, passes);
-                        if takes && !expanded.contains_key(key) {
+                        if !expanded.contains_key(key) {
                             expanded.insert(key.clone(), field.clone());
                             used.extend(groups_of_key.iter().copied());
                         }
@@ -1324,10 +1316,32 @@ pub(crate) fn group_origin(main: &Path, setting: &Setting) -> Option<(PathBuf, (
 /// defaults tables (`main_defaults`, by kind) written with their groups expanded, so a tool that
 /// adds a table later takes the same values the tables did. Its settings table is there: a group, a defaults table, or an `include`
 /// is in it, or in a file its `include` lists.
-fn written_out(main: &File, merged: &[Vec<Table>], main_defaults: &[Option<Defaults>]) -> String {
+fn written_out(
+    files: &[File],
+    merged: &[Vec<Table>],
+    main_defaults: &[Option<Defaults>],
+) -> String {
+    let main = &files[0];
     let mut doc: toml::Table = toml::from_str(&main.text).expect("a configuration that was read");
     let settings = settings_mut(main.layout, &mut doc).expect("a configuration with settings");
     settings.remove(GROUPS);
+    // The `lambda-parameters` tables of every file, in the order of the files.
+    let mut lambda_parameters = Vec::new();
+    if let Some(toml::Value::Array(own)) = settings.remove(LAMBDA_PARAMETERS) {
+        lambda_parameters.extend(own);
+    }
+    for file in &files[1..] {
+        let included: toml::Table = toml::from_str(&file.text).expect("a file that was read");
+        if let Some(toml::Value::Array(tables)) = included.get(LAMBDA_PARAMETERS) {
+            lambda_parameters.extend(tables.iter().cloned());
+        }
+    }
+    if !lambda_parameters.is_empty() {
+        settings.insert(
+            LAMBDA_PARAMETERS.to_owned(),
+            toml::Value::Array(lambda_parameters),
+        );
+    }
     for ((kind, tables), defaults) in HekiConfig::CONTRACT_KEYS
         .iter()
         .zip(merged)

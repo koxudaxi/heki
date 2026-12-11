@@ -419,6 +419,21 @@ fn passed_to_table(table: &toml::Table) -> Result<PassedTo, String> {
     })
 }
 
+impl PassedTo {
+    /// The passed-to table naming the parameter `parameter` of the callable `passed_to`.
+    pub fn new(passed_to: &str, parameter: &str) -> Self {
+        let table = toml::Table::from_iter([
+            (PASSED_TO.to_owned(), toml::Value::from(passed_to)),
+            (PARAMETER.to_owned(), toml::Value::from(parameter)),
+        ]);
+        Self {
+            passed_to: passed_to.to_owned(),
+            parameter: parameter.to_owned(),
+            text: written(&table),
+        }
+    }
+}
+
 /// A selector table of a list of classes: the project classes every key of it selects, apart
 /// from those its `exclude` entries select. In a key whose patterns take in subclasses, so do
 /// the classes a table selects, before `exclude` applies.

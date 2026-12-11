@@ -1,6 +1,6 @@
 //! Lambdas of a module body as effect-boundary scopes end to end through the real binary,
 //! selected by a passed-to table (`{ passed-to = "pkg.gates.gate", parameter = "check" }`):
-//! the first parameter typed by `lambda-parameters`, a module scope taking them whole, the
+//! the first parameter typed by a `lambda-parameters` table, a module scope taking them whole, the
 //! lambdas of the same function that no scope selects, and a call of a lambda through a global.
 
 mod common;
@@ -74,13 +74,16 @@ fn read(line: u64, attr: &str, sites: u64) -> (u64, String, u64) {
     (line, format!("gate:reads:Parser.{attr}"), sites)
 }
 
+/// A `lambda-parameters` table typing the lambdas passed to `check` of `gate` with `Parser`.
+const TYPED: &str = "\n[[tool.heki.lambda-parameters]]\npassed-to = \"pkg.gates.gate\"\nparameter = \"check\"\nclasses = [\"Parser\"]\n";
+
 /// `lambda-parameters` types the first parameter of the lambdas passed to `gate`: the read of
 /// `self.results` is judged against `forbid-reads`, and `self.config` is allowed. The `sorted`
 /// key of the same module is not in the scope. Without a type the parameter's reads are of an
 /// unknown class.
 #[test]
 fn lambda_parameters_judge_the_passed_lambdas() {
-    let typed = "lambda-parameters = [\"Parser\"]\n";
+    let typed = TYPED;
     let p = project("lambda_scopes_typed", GATES, &config(SCOPE, typed));
     assert_eq!(reports(&p), [read(10, "results", 1)]);
     p.write("pyproject.toml", &config(SCOPE, ""));
@@ -91,7 +94,7 @@ fn lambda_parameters_judge_the_passed_lambdas() {
 /// nothing, and the `sorted` key's read is the first of the two sites.
 #[test]
 fn a_module_scope_takes_the_lambdas_whole() {
-    let typed = "lambda-parameters = [\"Parser\"]\n";
+    let typed = TYPED;
     let scopes = format!("[\"pkg.gates\", {}", &SCOPE[1..]);
     let p = project("lambda_scopes_module", GATES, &config(&scopes, typed));
     assert_eq!(reports(&p), [read(13, "results", 2)]);

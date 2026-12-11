@@ -1333,9 +1333,6 @@ pub(crate) struct BoundaryContract {
     /// The functions other than lambdas the passed-to tables select: what the calls pass to a
     /// parameter ([`passed_functions`]).
     passed_functions: PassedScopes,
-    /// The classes of the parameters of the lambdas of the scopes, by position
-    /// (`lambda-parameters`).
-    lambda_parameters: Vec<String>,
     /// The forbidden execution effects, with the place in `forbid` of the token forbidding each
     /// ([`forbidden_effects`]).
     effects: BTreeMap<ExecEffectKind, usize>,
@@ -2193,9 +2190,6 @@ fn parse_boundaries(cx: &CheckContext<'_>) -> Result<Vec<ParsedBoundary>, RuleCo
             .flat_map(|to| passed_functions(cx, to))
             .flat_map(|passed| passed.functions.iter())
             .collect();
-        if !b.lambda_parameters.is_empty() && passed_to.is_empty() {
-            return Err(RuleConfigError::LambdaTypesWithoutLambdas(b.name.clone()));
-        }
         // A scope names code: a table reading the rows of a source names methods by data.
         if let Some(table) =
             (places.iter()).find(|e| matches!(e, FunctionEntry::Table(t) if t.source.is_some()))
@@ -2243,7 +2237,6 @@ fn parse_boundaries(cx: &CheckContext<'_>) -> Result<Vec<ParsedBoundary>, RuleCo
             scopes,
             passed_to: passed_to.into_iter().cloned().collect(),
             passed_functions,
-            lambda_parameters: b.lambda_parameters.clone(),
             effects,
             mutates_params: position("mutates-params"),
             forbid_writes,
@@ -2299,30 +2292,65 @@ fn judges_effect_boundaries(config: &HekiConfig, selection: &RuleSelection) -> b
     selection.is_enabled("EFF201") && !config.effect_boundaries.is_empty()
 }
 
-/// The modules whose check can fail on a rule option where the check over no file passes: the
-/// modules passing the lambdas a boundary types the parameters of (`lambda-parameters`), whose
-/// patterns must name a class there ([`search_unit`]). A run that checks only some files (the
-/// language server) checks these too, to fail on the options as `heki check` does.
+/// The modules whose check can fail on a configuration setting where the check over no file
+/// passes: the modules passing the lambdas a `lambda-parameters` table types, whose classes must
+/// name a class there ([`lambda_parameter_classes`]). A run that checks only some files (the
+/// language server) checks these too, to fail on the settings as `heki check` does.
 pub fn modules_checked_against_options(
     config: &HekiConfig,
-    selection: &RuleSelection,
     index: &heki_effect::ProjectIndex,
     decls: &ProjectDecls,
 ) -> BTreeSet<String> {
-    if !judges_effect_boundaries(config, selection) {
-        return BTreeSet::new();
-    }
-    let entries: Vec<String> = (config.effect_boundaries.iter())
-        .filter(|b| !b.lambda_parameters.is_empty())
-        .flat_map(|b| b.scopes.iter().filter_map(ScopeEntry::passed_to))
-        .map(|to| {
-            heki_effect::lambdas::passed_entry(&decls.canonical(&to.passed_to), &to.parameter)
-        })
-        .collect();
+    let entries = typed_entries(config, decls);
     (index.files.values())
-        .filter(|f| entries.iter().any(|e| f.passes_lambdas_to(e)))
+        .filter(|f| entries.iter().any(|(e, _)| f.passes_lambdas_to(e)))
         .map(|f| f.module_name.clone())
         .collect()
+}
+
+/// The parameters the `lambda-parameters` tables type the lambdas passed to, as
+/// [`heki_effect::lambdas::passed_entry`] writes them, each with its table.
+fn typed_entries<'c>(
+    config: &'c HekiConfig,
+    decls: &ProjectDecls,
+) -> Vec<(String, &'c heki_env::LambdaParameters)> {
+    (config.lambda_parameters.iter())
+        .map(|t| {
+            let callee = decls.canonical(&t.passed_to);
+            (heki_effect::lambdas::passed_entry(&callee, &t.parameter), t)
+        })
+        .collect()
+}
+
+/// Each class of a `lambda-parameters` table names a class in the module of the lambdas the
+/// table types, of each checked module passing one: else the first that names none is the
+/// error. A check of one file fails here alone: [`modules_checked_against_options`] names the
+/// modules it can fail in.
+pub(crate) fn lambda_parameter_classes(cx: &CheckContext<'_>) -> Result<(), RuleConfigError> {
+    let entries = typed_entries(cx.config, cx.decls);
+    if entries.is_empty() {
+        return Ok(());
+    }
+    for file in (cx.units.iter()).filter_map(|u| cx.index.files.get(&u.input.path)) {
+        let decls = cx.index.module_decls(&file.module_name);
+        for (_, table) in entries.iter().filter(|(e, _)| file.passes_lambdas_to(e)) {
+            let names_no_class = |class: &&String| {
+                !heki_effect::lambdas::leaves_parameter(class)
+                    && decls.as_deref().is_none_or(|m| {
+                        heki_effect::lambdas::parameter_classes(cx.decls, m, class).is_empty()
+                    })
+            };
+            if let Some(class) = table.classes.iter().find(names_no_class) {
+                return Err(RuleConfigError::LambdaTypeNamesNoClass {
+                    passed_to: table.passed_to.clone(),
+                    parameter: table.parameter.clone(),
+                    class: class.clone(),
+                    module: file.module_name.clone(),
+                });
+            }
+        }
+    }
+    Ok(())
 }
 
 /// Parse the `effect-boundaries` contracts before the rules run when `EFF201` will take them
@@ -2495,9 +2523,6 @@ fn search_unit<'c>(
     if !selects_lambdas {
         return Ok(judged);
     }
-    let module = &unit.input.module_name;
-    let decls = cx.index.module_decls(module);
-    let module_decls = decls.as_deref();
     let tables = boundaries.iter().flat_map(|b| &b.passed_to);
     let callees = heki_effect::lambdas::passed_callees(cx.decls, tables);
     let typed = TypeCtx::new(&unit.input, cx.decls, cx.kb);
@@ -2525,24 +2550,6 @@ fn search_unit<'c>(
                 });
             } else {
                 (selected.entry(key).or_insert_with(|| (f, Vec::new())).1).push(lambda.span);
-            }
-        }
-        if selected.is_empty() {
-            continue;
-        }
-        for class in &b.lambda_parameters {
-            let names_class = heki_effect::lambdas::leaves_parameter(class)
-                || module_decls.is_some_and(|m| {
-                    !heki_effect::lambdas::parameter_classes(cx.decls, m, class).is_empty()
-                });
-            // A check of one file fails here alone: `modules_checked_against_options` names the
-            // modules it can fail in.
-            if !names_class {
-                return Err(RuleConfigError::LambdaTypeNamesNoClass {
-                    boundary: b.name.to_owned(),
-                    class: class.clone(),
-                    module: module.clone(),
-                });
             }
         }
         for (key, (f, spans)) in selected {

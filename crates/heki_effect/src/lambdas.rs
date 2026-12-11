@@ -273,16 +273,18 @@ pub(crate) fn dotted_name(shape: &FnShape<'_>, module_body: bool, v: VarId) -> O
 }
 
 /// The types of the parameters of each lambda of `lambdas` that a passed-to table of `scopes`
-/// selects, by position: the first selecting table's classes ([`parameter_type`]). Each type
-/// says that heki guessed its classes (an entry's), where an annotation would state them.
+/// with classes selects, by position: the first such table's classes ([`parameter_type`]). Each
+/// type says that heki guessed its classes (an entry's), where an annotation would state them.
 pub(crate) fn lambda_param_types(
     cx: &TypeCtx<'_>,
     lambdas: &[PassedLambda],
     scopes: &[(PassedTo, Vec<String>)],
 ) -> FxHashMap<(FunctionId, usize), (Ty, bool)> {
     let mut out = FxHashMap::default();
+    let typing = scopes.iter().filter(|(_, classes)| !classes.is_empty());
     for lambda in lambdas {
-        let Some((_, classes)) = (scopes.iter()).find(|(to, _)| lambda.selected_by(to, cx.project))
+        let Some((_, classes)) =
+            (typing.clone()).find(|(to, _)| lambda.selected_by(to, cx.project))
         else {
             continue;
         };
@@ -295,7 +297,8 @@ pub(crate) fn lambda_param_types(
     out
 }
 
-/// Whether an entry of `lambda-parameters` leaves its position as it is.
+/// Whether an entry of the `classes` of a `lambda-parameters` table leaves its position as it
+/// is.
 pub fn leaves_parameter(entry: &str) -> bool {
     matches!(entry, "" | "_")
 }

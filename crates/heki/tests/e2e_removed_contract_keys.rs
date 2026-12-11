@@ -147,6 +147,68 @@ fn removed_ownership_keys_say_what_checks_them_now() {
     }
 }
 
+const LAMBDA_PARAMETERS: &str = "  = help: `lambda-parameters` is removed from `effect-boundaries`: the classes belong to the lambdas, so a top-level `lambda-parameters` table names the callable and the parameter they are passed to";
+
+/// `lambda-parameters` of an effect boundary, and of its defaults table, is an unknown key whose
+/// help shows the `lambda-parameters` tables typing what the boundaries' classes typed: one for
+/// each passed-to table of a boundary's scopes, its own key or the default's, the first for
+/// each callable and parameter, and none for a boundary without one.
+#[test]
+fn lambda_parameters_of_a_boundary_move_to_a_table_of_their_own() {
+    let docs = format!("  = docs: {SITE}contracts/effects/#types-of-the-lambdas-parameters");
+    let table = |passed_to: &str, parameter: &str, classes: &str| {
+        format!(
+            "  = help: `[[tool.heki.lambda-parameters]]` with `passed-to = \"{passed_to}\"`, `parameter = \"{parameter}\"`, and `classes = {classes}`"
+        )
+    };
+    let p = project(
+        "removed_lambda_parameters",
+        "[[tool.heki.effect-boundaries]]\nname = \"gate\"\nscopes = [{ passed-to = \"pkg.passes.PassSpec\", parameter = \"when\" }, { passed-to = \"pkg.passes.PassSpec\", parameter = \"run\" }]\nlambda-parameters = [\"Parser\", \"_\"]\nforbid = [\"sleep\"]\n",
+    );
+    fails_with(
+        &p,
+        &[
+            "error: pyproject.toml:8:1: unknown key `lambda-parameters` in [[tool.heki.effect-boundaries]]",
+            LAMBDA_PARAMETERS,
+            &table("pkg.passes.PassSpec", "when", "[\"Parser\", \"_\"]"),
+            &table("pkg.passes.PassSpec", "run", "[\"Parser\", \"_\"]"),
+            &docs,
+        ],
+    );
+    let p = project(
+        "removed_lambda_parameters_defaults",
+        "[tool.heki.effect-boundaries-defaults]\nlambda-parameters = [\"pkg.state.*\"]\nforbid = [\"sleep\"]\n\n[[tool.heki.effect-boundaries]]\nname = \"own\"\nscopes = [{ passed-to = \"pkg.passes.PassSpec\", parameter = \"when\" }]\nlambda-parameters = [\"Parser\"]\n\n[[tool.heki.effect-boundaries]]\nname = \"named\"\nscopes = [\"pkg.store\"]\n\n[[tool.heki.effect-boundaries]]\nname = \"defaulted\"\nscopes = [{ passed-to = \"pkg.passes.PassSpec\", parameter = \"when\" }, { passed-to = \"pkg.passes.register\", parameter = \"callback\" }]\n",
+    );
+    fails_with(
+        &p,
+        &[
+            "error: pyproject.toml:5:1: unknown key `lambda-parameters` in [tool.heki.effect-boundaries-defaults]",
+            LAMBDA_PARAMETERS,
+            &table("pkg.passes.PassSpec", "when", "[\"Parser\"]"),
+            &table("pkg.passes.register", "callback", "[\"pkg.state.*\"]"),
+            &docs,
+        ],
+    );
+    let (_, _, stderr) = p.heki(&["check"]);
+    assert_eq!(stderr.matches("= help: `[[").count(), 2, "{stderr}");
+    // In a heki.toml the table has no `tool.heki.` prefix, and a boundary with no passed-to
+    // table gets the table with an example callable.
+    let p = project("removed_lambda_parameters_heki_toml", "");
+    p.write(
+        "heki.toml",
+        "[[effect-boundaries]]\nname = \"named\"\nscopes = [\"pkg.store\"]\nlambda-parameters = [\"Parser\"]\nforbid = [\"sleep\"]\n",
+    );
+    fails_with(
+        &p,
+        &[
+            "error: heki.toml:4:1: unknown key `lambda-parameters` in [[effect-boundaries]]",
+            LAMBDA_PARAMETERS,
+            "  = help: `[[lambda-parameters]]` with `passed-to = \"pkg.passes.PassSpec\"`, `parameter = \"when\"`, and `classes = [\"Parser\"]`",
+            &docs,
+        ],
+    );
+}
+
 /// A `path-boundaries` table, and its defaults table, are unknown tables whose help names the
 /// test that keeps tests off the files instead, and `EFF202` is a removed rule code.
 #[test]

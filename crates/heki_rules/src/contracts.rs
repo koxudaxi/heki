@@ -487,13 +487,15 @@ impl ConfigContracts {
             judges_handed_objects: config.effect_boundaries.iter().any(|b| {
                 !b.forbid_writes.is_empty() && b.fresh_objects.as_deref() != Some("report")
             }),
-            passed_scopes: (config.effect_boundaries.iter())
-                .flat_map(|b| {
-                    let classes = b.lambda_parameters.clone();
-                    (b.scopes.iter())
-                        .filter_map(ScopeEntry::passed_to)
-                        .map(move |to| (to.clone(), classes.clone()))
-                })
+            // The tables typing lambdas first, then the boundaries' passed-to tables, which type
+            // nothing.
+            passed_scopes: (config.lambda_parameters.iter())
+                .map(|t| (t.passed(), t.classes.clone()))
+                .chain(
+                    (config.effect_boundaries.iter())
+                        .flat_map(|b| b.scopes.iter().filter_map(ScopeEntry::passed_to))
+                        .map(|to| (to.clone(), Vec::new())),
+                )
                 .collect(),
             observes_every_access: false,
         })

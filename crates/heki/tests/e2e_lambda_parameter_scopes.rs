@@ -280,8 +280,8 @@ fn callables_of_another_module_by_position_and_keyword() {
     );
 }
 
-/// One `lambda-parameters` entry types the first parameter of the lambdas a passed-to table
-/// selects, whatever the annotation says (`plain` has none).
+/// One class of a `lambda-parameters` table types the first parameter of the lambdas a
+/// passed-to table selects, whatever the annotation says (`plain` has none).
 #[test]
 fn one_entry_types_the_first_parameter_of_the_selected_lambdas() {
     let p = project(
@@ -289,7 +289,7 @@ fn one_entry_types_the_first_parameter_of_the_selected_lambdas() {
         &[("pkg/specs.py", SPECS), ("pkg/m.py", USES)],
         &config(
             &scopes(&[("pkg.specs.plain", "when")]),
-            "lambda-parameters = [\"pkg.specs.Parser\"]\n",
+            "\n[[tool.heki.lambda-parameters]]\npassed-to = \"pkg.specs.plain\"\nparameter = \"when\"\nclasses = [\"pkg.specs.Parser\"]\n",
         ),
     );
     assert_eq!(reports(&p), vec![read(9, "Parser.results", 1)]);

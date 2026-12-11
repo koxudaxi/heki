@@ -5,12 +5,12 @@
 
 use crate::defaults::{NOT_DEFAULTED, SUFFIX};
 use crate::inline_suppressions::ALLOW_TABLE;
-use crate::problem::{settings_root, table_items, table_name};
+use crate::problem::{settings_root, table_items, table_name, tables_at};
 use crate::{
     AllowTable, ArgSlotSetting, CallOwnerRule, ConfigError, ConfigLayout, EcosystemOverride,
     EffectBoundaryRule, GroupTable, HekiConfig, ImportBoundaryRule, ImportsConfig,
-    InlineSuppressionTable, InvalidationRule, LintConfig, OrderedOutputSetting, ReadOnlyReturnRule,
-    ReadOwnerRule, WriteOwnerRule,
+    InlineSuppressionTable, InvalidationRule, LambdaParameters, LintConfig, OrderedOutputSetting,
+    ReadOnlyReturnRule, ReadOwnerRule, WriteOwnerRule,
 };
 use crate::{Docs, Problem};
 use serde::Serialize;
@@ -98,12 +98,17 @@ pub(crate) fn tables() -> &'static [Table] {
                 keys_of::<OrderedOutputSetting>(),
             ),
             table("ecosystem.wraps-generator", keys_of::<ArgSlotSetting>()),
+            table(LAMBDA_PARAMETERS, keys_of::<LambdaParameters>()),
         ]
     })
 }
 
 /// The schema of a group written as a table, whatever its name.
 const GROUP_TABLE: &str = "groups.*";
+
+/// The tables typing the parameters of lambdas ([`LambdaParameters`]), and the key of an
+/// effect boundary they replace.
+const LAMBDA_PARAMETERS: &str = "lambda-parameters";
 
 /// The table at `path`: `groups.<name>` is a group's table ([`GROUP_TABLE`]). The selector
 /// tables of a list are read with the list.
@@ -249,8 +254,10 @@ const EXAMPLES: &[(&str, &str)] = &[
     ),
     ("effect-boundaries.allow-reads", r#"["Config.debug"]"#),
     ("effect-boundaries.allowed-callees", r#"["pkg.logging.*"]"#),
+    ("lambda-parameters.passed-to", r#""pkg.passes.PassSpec""#),
+    ("lambda-parameters.parameter", r#""when""#),
     (
-        "effect-boundaries.lambda-parameters",
+        "lambda-parameters.classes",
         r#"["pkg.parser.Parser", "pkg.state.*"]"#,
     ),
     (
@@ -365,7 +372,10 @@ fn example(layout: ConfigLayout, table: &str, key: &str) -> Option<(String, &'st
     let table = self::table(table).map_or(table, |t| t.path);
     let path = child(table, key);
     if table.is_empty() && self::table(&path).is_some() {
-        let kind = if HekiConfig::CONTRACT_KEYS.contains(&key) || key == "ecosystem" {
+        let kind = if HekiConfig::CONTRACT_KEYS.contains(&key)
+            || key == "ecosystem"
+            || key == LAMBDA_PARAMETERS
+        {
             "an array of tables"
         } else {
             "a table"
@@ -434,12 +444,86 @@ pub(crate) fn check_keys(
             path: path.to_path_buf(),
             layout,
             position: at(unknown.span),
+            instead: instead_of(layout, root, &unknown.table, &unknown.key),
             table: unknown.table,
             key: unknown.key,
             keys_inside: unknown.keys_inside,
         }),
         None => Ok(()),
     }
+}
+
+/// What to write instead of the removed key `key` of `table`, when that depends on the values
+/// of the configuration (`root`): for `lambda-parameters` (and `self-type`, its one class) of
+/// the effect boundaries, the `lambda-parameters` tables typing what each boundary's classes
+/// typed (its own, else the defaults table's), one for each passed-to table of its scopes (its
+/// own, else the defaults table's), the first for each callable and parameter, as the first
+/// boundary typing a lambda won. Without a passed-to table, one table with the first classes,
+/// naming an example callable.
+fn instead_of<'r>(
+    layout: ConfigLayout,
+    root: &'r dyn TableLike,
+    table: &str,
+    key: &str,
+) -> Vec<String> {
+    let kind = table.strip_suffix(SUFFIX).unwrap_or(table);
+    if kind != "effect-boundaries" || (key != LAMBDA_PARAMETERS && key != "self-type") {
+        return Vec::new();
+    }
+    let defaults = root.get(&format!("{kind}{SUFFIX}"));
+    // A table's own list, else the defaults table's: an empty list takes the default.
+    let effective = |boundary: Option<&'r dyn TableLike>, key: &str| {
+        let set = |item: &&toml_edit::Item| item.as_array().is_none_or(|a| !a.is_empty());
+        let own = boundary.and_then(|b| b.get(key)).filter(set);
+        own.or_else(|| defaults.and_then(|d| d.get(key)).filter(set))
+    };
+    // The classes of the key: a list, or the one class of `self-type`.
+    let strings = |item: Option<&toml_edit::Item>| -> Vec<String> {
+        match item.and_then(toml_edit::Item::as_value) {
+            Some(toml_edit::Value::Array(values)) => (values.iter())
+                .filter_map(|v| v.as_str().map(str::to_owned))
+                .collect(),
+            value => value
+                .and_then(|v| v.as_str())
+                .map(str::to_owned)
+                .into_iter()
+                .collect(),
+        }
+    };
+    let header = table_name(layout, LAMBDA_PARAMETERS);
+    let written = |passed_to: &str, parameter: &str, classes: &[String]| {
+        let classes: Vec<String> = classes.iter().map(|c| format!("{c:?}")).collect();
+        format!(
+            "`{header}` with `passed-to = {passed_to:?}`, `parameter = {parameter:?}`, and `classes = [{}]`",
+            classes.join(", ")
+        )
+    };
+    let mut first = strings(effective(None, key));
+    let mut written_for: Vec<(&str, &str)> = Vec::new();
+    let mut lines = Vec::new();
+    for (boundary, _) in root.get(kind).map(tables_at).unwrap_or_default() {
+        let classes = strings(effective(Some(boundary), key));
+        if first.is_empty() {
+            first.clone_from(&classes);
+        }
+        for (scope, _) in effective(Some(boundary), "scopes")
+            .map(tables_at)
+            .unwrap_or_default()
+        {
+            let value = |key: &str| scope.get(key).and_then(toml_edit::Item::as_str);
+            if let (Some(passed_to), Some(parameter)) = (value("passed-to"), value("parameter"))
+                && !classes.is_empty()
+                && !written_for.contains(&(passed_to, parameter))
+            {
+                lines.push(written(passed_to, parameter, &classes));
+                written_for.push((passed_to, parameter));
+            }
+        }
+    }
+    if lines.is_empty() {
+        lines.push(written("pkg.passes.PassSpec", "when", &first));
+    }
+    lines
 }
 
 /// The release `required-version` asks for, checked before any other key: an older heki cannot
@@ -559,7 +643,12 @@ const KEY_HELP: &[(&str, &str, &str)] = &[
     (
         "effect-boundaries",
         "self-type",
-        "`self-type` is removed: write `lambda-parameters = [\"Parser\"]`, whose first entry types the first parameter",
+        "`self-type` is removed: list the class in `classes` of a `lambda-parameters` table, whose first entry types the first parameter",
+    ),
+    (
+        "effect-boundaries",
+        LAMBDA_PARAMETERS,
+        "`lambda-parameters` is removed from `effect-boundaries`: the classes belong to the lambdas, so a top-level `lambda-parameters` table names the callable and the parameter they are passed to",
     ),
     (
         "effect-boundaries",
@@ -694,16 +783,23 @@ const KEY_HELP: &[(&str, &str, &str)] = &[
 pub(crate) fn explain_unknown_key(
     problem: Problem,
     layout: ConfigLayout,
-    table: &str,
-    key: &str,
+    (table, key): (&str, &str),
     keys_inside: &[String],
+    instead: &[String],
 ) -> Problem {
     let path = child(table, key);
     let kind = table.strip_suffix(SUFFIX).unwrap_or(table);
     if let Some((_, _, help)) =
         (KEY_HELP.iter()).find(|(t, removed, _)| *t == kind && *removed == key)
     {
-        return problem.help(*help).docs(Docs::of_table(kind));
+        let problem = (instead.iter()).fold(problem.help(*help), |p, line| p.help(line.as_str()));
+        // The lines written instead name a `lambda-parameters` table.
+        let docs = if instead.is_empty() {
+            kind
+        } else {
+            LAMBDA_PARAMETERS
+        };
+        return problem.docs(Docs::of_table(docs));
     }
     if let Some((old, new)) = RENAMED_TABLES.iter().find(|(old, _)| *old == path) {
         let header = table_name(layout, new);
@@ -788,12 +884,22 @@ mod tests {
     /// Every key of every table has an example, and each example is a value the key takes.
     #[test]
     fn every_key_has_an_example_its_table_reads() {
+        // A `lambda-parameters` table takes all its keys.
+        let lambda_parameters = ["passed-to", "parameter", "classes"]
+            .map(|key| {
+                example(ConfigLayout::TopLevel, LAMBDA_PARAMETERS, key)
+                    .unwrap()
+                    .0
+            })
+            .join("\n");
         for t in tables() {
             for key in t.keys.iter().flatten() {
                 let (line, _) = example(ConfigLayout::TopLevel, t.path, key)
                     .unwrap_or_else(|| panic!("no example of `{key}` in `{}`", t.path));
                 let text = match t.path {
+                    "" if key == LAMBDA_PARAMETERS => format!("{line}\n{lambda_parameters}\n"),
                     "" => format!("{line}\n"),
+                    LAMBDA_PARAMETERS => format!("[[{LAMBDA_PARAMETERS}]]\n{lambda_parameters}\n"),
                     "ecosystem.writes-in-order" | "ecosystem.wraps-generator" => {
                         let (table, key) = t.path.split_once('.').unwrap();
                         format!("[[{table}]]\n[{table}.{key}]\n{line}\n")

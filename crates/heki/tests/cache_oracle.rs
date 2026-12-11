@@ -670,9 +670,13 @@ select = [\"EFF201\"]
 [[tool.heki.effect-boundaries]]
 name = \"gate\"
 scopes = [{ passed-to = \"pkg.tables.gate\", parameter = \"check\" }]
-lambda-parameters = [\"pkg.tables.Local*\"]
 forbid-reads = [\"pkg.tables.LocalParser.*\"]
 allow-reads = [\"pkg.tables.LocalParser.config\"]
+
+[[tool.heki.lambda-parameters]]
+passed-to = \"pkg.tables.gate\"
+parameter = \"check\"
+classes = [\"pkg.tables.Local*\"]
 ",
     )
     .write("pkg/__init__.py", "")

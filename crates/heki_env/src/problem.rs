@@ -75,6 +75,7 @@ docs_pages! {
     Imports => "configuration/#imports-toolhekiimports",
     LibraryTypes => "configuration/#library-types-toolhekilibrary-types",
     Ecosystem => "configuration/#ecosystem-knowledge-toolhekiecosystem",
+    LambdaParameters => "contracts/effects/#types-of-the-lambdas-parameters",
     Rules => "rules/",
     Baselines => "adoption/#ratchet-baselines",
     BaselineReasons => "adoption/#reasons-for-entries",
@@ -120,6 +121,7 @@ impl Docs {
             "imports" => Self::Imports,
             "library-types" => Self::LibraryTypes,
             "ecosystem" => Self::Ecosystem,
+            "lambda-parameters" => Self::LambdaParameters,
             "groups" => Self::Groups,
             "include" => Self::Include,
             _ => Self::TopLevel,
@@ -586,6 +588,7 @@ fn value_span(item: &toml_edit::Item, value: &str) -> Option<Range<usize>> {
 pub fn table_name(layout: ConfigLayout, table: &str) -> String {
     let array = HekiConfig::CONTRACT_KEYS.contains(&table)
         || table == "ecosystem"
+        || table == "lambda-parameters"
         || table == crate::inline_suppressions::ALLOW_TABLE;
     let (open, close) = if array { ("[[", "]]") } else { ("[", "]") };
     match (layout.table_prefix(), table) {

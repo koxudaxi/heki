@@ -197,13 +197,27 @@ const TABLE_MODULES: [(&str, &str); 4] = [
     ("pkg/misshaped.py", MISSHAPED),
 ];
 
+/// The `lambda-parameters` tables typing with `classes` the lambdas each passed-to table of
+/// `scopes` selects.
+fn typed(scopes: &str, classes: &str) -> String {
+    let scopes: toml::Table = toml::from_str(&format!("scopes = {scopes}")).unwrap();
+    (scopes["scopes"].as_array().unwrap().iter())
+        .filter_map(toml::Value::as_table)
+        .map(|t| {
+            let (passed_to, parameter) = (&t["passed-to"], &t["parameter"]);
+            format!("\n[[tool.heki.lambda-parameters]]\npassed-to = {passed_to}\nparameter = {parameter}\nclasses = {classes}\n")
+        })
+        .collect()
+}
+
 /// A project of the model, the steps and `modules`, judged by a boundary of `scopes`.
 fn project(name: &str, scopes: &str, modules: &[(&str, &str)]) -> Project {
     let p = Project::new(name);
+    let typed = typed(scopes, PARSER);
     p.write(
         "pyproject.toml",
         &format!(
-            "[project]\nname = \"t\"\n\n[tool.heki.lint]\nselect = [\"EFF201\"]\n\n[[tool.heki.effect-boundaries]]\nname = \"run\"\nscopes = {scopes}\nlambda-parameters = [\"pkg.model.Parser\"]\nforbid-reads = [\"pkg.model.Parser.*\"]\nallow-reads = [\"pkg.model.Parser.config\"]\n"
+            "[project]\nname = \"t\"\n\n[tool.heki.lint]\nselect = [\"EFF201\"]\n\n[[tool.heki.effect-boundaries]]\nname = \"run\"\nscopes = {scopes}\nforbid-reads = [\"pkg.model.Parser.*\"]\nallow-reads = [\"pkg.model.Parser.config\"]\n{typed}"
         ),
     )
     .write("pkg/__init__.py", "")
@@ -284,8 +298,8 @@ RUNNERS = {}
 ";
 
 /// The `EFF201` reports and warnings of a project whose `pkg/forwards.py` ends with `rows`,
-/// selected by `scopes`, with the lambdas' parameters typed by `lambda_parameters` (none when
-/// it is empty).
+/// selected by `scopes`, with the lambdas' parameters typed by the classes `lambda_parameters`
+/// (none when it is empty).
 fn forwarding(
     name: &str,
     rows: &str,
@@ -296,12 +310,12 @@ fn forwarding(
     let typed = if lambda_parameters.is_empty() {
         String::new()
     } else {
-        format!("lambda-parameters = {lambda_parameters}\n")
+        typed(scopes, lambda_parameters)
     };
     p.write(
         "pyproject.toml",
         &format!(
-            "[project]\nname = \"t\"\n\n[tool.heki.lint]\nselect = [\"EFF201\"]\n\n[[tool.heki.effect-boundaries]]\nname = \"run\"\nscopes = {scopes}\n{typed}forbid-reads = [\"pkg.model.Parser.*\"]\nallow-reads = [\"pkg.model.Parser.config\"]\n"
+            "[project]\nname = \"t\"\n\n[tool.heki.lint]\nselect = [\"EFF201\"]\n\n[[tool.heki.effect-boundaries]]\nname = \"run\"\nscopes = {scopes}\nforbid-reads = [\"pkg.model.Parser.*\"]\nallow-reads = [\"pkg.model.Parser.config\"]\n{typed}"
         ),
     )
     .write("pkg/forwards.py", &format!("{FORWARDS}\n{rows}"));
@@ -617,22 +631,22 @@ from pkg.model import PassSpec
 PASSES = (PassSpec(\"lam\", run=lambda parser: print(parser.results)),)
 ";
 
-/// `lambda-parameters` in the defaults table types the lambdas of the tables with a passed-to
-/// table, and a table without one leaves it out. The same key written in such a table stays an
-/// error.
+/// A `lambda-parameters` table types the lambdas of a boundary that takes its read entries from
+/// the defaults table, and a boundary over a named function beside it is judged as before.
 #[test]
-fn a_defaulted_lambda_parameters_skips_the_tables_without_lambdas() {
+fn lambda_parameters_type_the_lambdas_beside_defaulted_boundaries() {
     let p = Project::new("call_argument_scopes_defaults");
-    let config = |own: &str| {
-        format!(
-            "[project]\nname = \"t\"\n\n[tool.heki.lint]\nselect = [\"EFF201\"]\n\n[tool.heki.effect-boundaries-defaults]\nlambda-parameters = [\"pkg.model.Parser\"]\nforbid-reads = [\"pkg.model.Parser.*\"]\nallow-reads = [\"pkg.model.Parser.config\"]\n\n[[tool.heki.effect-boundaries]]\nname = \"rows\"\nscopes = {RUN_SCOPE}\n\n[[tool.heki.effect-boundaries]]\nname = \"plain\"\nscopes = [\"pkg.steps.by_keyword\"]\n{own}"
-        )
-    };
-    p.write("pyproject.toml", &config(""))
-        .write("pkg/__init__.py", "")
-        .write("pkg/model.py", MODEL)
-        .write("pkg/steps.py", STEPS)
-        .write("pkg/rows.py", LAMBDA_ROW);
+    let typed = typed(RUN_SCOPE, PARSER);
+    p.write(
+        "pyproject.toml",
+        &format!(
+            "[project]\nname = \"t\"\n\n[tool.heki.lint]\nselect = [\"EFF201\"]\n\n[tool.heki.effect-boundaries-defaults]\nforbid-reads = [\"pkg.model.Parser.*\"]\nallow-reads = [\"pkg.model.Parser.config\"]\n\n[[tool.heki.effect-boundaries]]\nname = \"rows\"\nscopes = {RUN_SCOPE}\n\n[[tool.heki.effect-boundaries]]\nname = \"plain\"\nscopes = [\"pkg.steps.by_keyword\"]\n{typed}"
+        ),
+    )
+    .write("pkg/__init__.py", "")
+    .write("pkg/model.py", MODEL)
+    .write("pkg/steps.py", STEPS)
+    .write("pkg/rows.py", LAMBDA_ROW);
     let (found, warnings) = reports(&p);
     assert_eq!(
         found,
@@ -642,43 +656,34 @@ fn a_defaulted_lambda_parameters_skips_the_tables_without_lambdas() {
         ],
         "{warnings:?}"
     );
-    p.write(
-        "pyproject.toml",
-        &config("lambda-parameters = [\"pkg.model.Parser\"]\n"),
-    );
-    let (code, stdout, stderr) = p.check(&[]);
-    assert_eq!(code, 2, "{stdout}{stderr}");
-    assert!(
-        stderr
-            .contains("effect-boundaries `plain` sets `lambda-parameters` but has no passed-to table in `scopes`"),
-        "{stderr}"
-    );
 }
 
 /// `self-type` is removed: in a contract table and in the defaults table it is a configuration
-/// error that says what to write instead.
+/// error that shows the `lambda-parameters` table to write instead, for the boundary's passed-to
+/// table, else for an example callable.
 #[test]
 fn self_type_is_a_configuration_error_naming_lambda_parameters() {
     let p = project("call_argument_scopes_self_type", RUN_SCOPE, &TABLE_MODULES);
-    for (header, line) in [
+    for (header, callable) in [
         (
             "[[tool.heki.effect-boundaries]]\nname = \"typed\"\nscopes = [{ passed-to = \"pkg.model.PassSpec\", parameter = \"run\" }]",
-            "self-type = \"Parser\"",
+            "`passed-to = \"pkg.model.PassSpec\"`, `parameter = \"run\"`",
         ),
         (
             "[tool.heki.effect-boundaries-defaults]",
-            "self-type = \"Parser\"",
+            "`passed-to = \"pkg.passes.PassSpec\"`, `parameter = \"when\"`",
         ),
     ] {
         p.write(
             "pyproject.toml",
-            &format!("[project]\nname = \"t\"\n\n[tool.heki.lint]\nselect = [\"EFF201\"]\n\n{header}\n{line}\n"),
+            &format!("[project]\nname = \"t\"\n\n[tool.heki.lint]\nselect = [\"EFF201\"]\n\n{header}\nself-type = \"Parser\"\n"),
         );
         let (code, stdout, stderr) = p.check(&[]);
         assert_eq!(code, 2, "{header}: {stdout}{stderr}");
-        assert!(
-            stderr.contains("`self-type` is removed: write `lambda-parameters = [\"Parser\"]`"),
-            "{stderr}"
-        );
+        let expected = [
+            "  = help: `self-type` is removed: list the class in `classes` of a `lambda-parameters` table, whose first entry types the first parameter".to_owned(),
+            format!("  = help: `[[tool.heki.lambda-parameters]]` with {callable}, and `classes = [\"Parser\"]`"),
+        ];
+        assert!(stderr.contains(&expected.join("\n")), "{stderr}");
     }
 }

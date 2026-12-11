@@ -776,6 +776,30 @@ pub struct ImportBoundaryRule {
     pub entry_sources: BTreeMap<String, String>,
 }
 
+/// `[[tool.heki.lambda-parameters]]`: the classes of the parameters of the lambdas that the
+/// calls of `passed-to`, in any module, pass to its parameter `parameter`, by position. The
+/// types belong to the lambdas, so every contract reads them.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize, schemars::JsonSchema)]
+#[serde(deny_unknown_fields, rename_all = "kebab-case")]
+pub struct LambdaParameters {
+    /// The called class or function by its qualified name, as a passed-to table of `scopes`
+    /// names it (`pkg.passes.PassSpec`).
+    pub passed_to: String,
+    /// The name of the parameter the lambdas are passed to.
+    pub parameter: String,
+    /// The classes of the lambdas' parameters, by position: a class or protocol as the lambdas'
+    /// module names it or by its full dotted name, or `MODULE.GLOB`, any class of `MODULE` whose
+    /// name the glob matches; `_` or an empty entry leaves a position as it is.
+    pub classes: Vec<String>,
+}
+
+impl LambdaParameters {
+    /// The passed-to table selecting the lambdas the table types.
+    pub fn passed(&self) -> PassedTo {
+        PassedTo::new(&self.passed_to, &self.parameter)
+    }
+}
+
 /// `[tool.heki.imports]`: which imports the import rules count, and which distributions
 /// provide the modules they import.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize, schemars::JsonSchema)]
@@ -802,12 +826,6 @@ pub struct EffectBoundaryRule {
     /// (`{ modules = ["pkg.*"], exclude = ["pkg.settings"] }`), each selecting the code nested
     /// in what it selects, and passed-to tables naming the functions and lambdas calls pass.
     pub scopes: Vec<ScopeEntry>,
-    /// The classes of the parameters of the lambdas the passed-to tables of `scopes` select, by
-    /// position: a class or protocol as their module names it or by its full dotted name, or
-    /// `MODULE.GLOB`, any class of `MODULE` whose name the glob matches; `_` or an empty entry
-    /// leaves a position as it is. A defaults table gives it only to a table whose effective
-    /// `scopes` hold a passed-to table.
-    pub lambda_parameters: Vec<String>,
     /// Forbidden effects: `blocking-net`, `blocking-db`, `blocking-fs`, `blocking-subprocess`,
     /// `blocking-sync`, `sleep`, `blocking` (all six), `mutates-params`, `reads-environment`,
     /// `import-probes`, `writes-environment`, `nondeterminism`.
@@ -1200,8 +1218,11 @@ pub struct HekiConfig {
     /// `[tool.heki.library-types]`: the environment library declarations are read from.
     pub library_types: environment::LibraryTypesConfig,
     pub ecosystem: Vec<EcosystemOverride>,
-    /// Further files of contract tables, their defaults tables, and groups, relative to this
-    /// file.
+    /// The classes of the parameters of the lambdas passed to a parameter of a callable, by the
+    /// callable and the parameter, in the order of the files and their tables.
+    pub lambda_parameters: Vec<LambdaParameters>,
+    /// Further files of contract tables, their defaults tables, `lambda-parameters` tables, and
+    /// groups, relative to this file.
     pub include: Vec<String>,
     /// Named lists of entries: an entry `@name` of a list of a contract, a defaults table, or
     /// another group stands for the group's entries. The loaders write them out.
@@ -1280,6 +1301,8 @@ pub enum ConfigError {
         key: String,
         /// The keys below the key, when it opens a table.
         keys_inside: Vec<String>,
+        /// What to write instead of a removed key, when that depends on the values around it.
+        instead: Vec<String>,
     },
     /// A value of the wrong type, or not one the key takes.
     #[error("{}{message}", key.as_ref().map(|(table, key)| format!("invalid `{key}` in {}: ", problem::table_name(*layout, table))).unwrap_or_default())]
@@ -1347,12 +1370,13 @@ impl Explain for ConfigError {
                 table,
                 key,
                 keys_inside,
+                instead,
             } => schema::explain_unknown_key(
                 at(problem, path, position),
                 *layout,
-                table,
-                key,
+                (table, key),
                 keys_inside,
+                instead,
             ),
             Self::Value {
                 path,
@@ -1924,6 +1948,7 @@ impl HekiConfig {
         "imports",
         "library-types",
         "ecosystem",
+        "lambda-parameters",
         "include",
         "groups",
     ];
@@ -2153,7 +2178,6 @@ references = "calls"
             EffectBoundaryRule {
                 name: "pure-render".into(),
                 scopes: vec!["*.render".into()],
-                lambda_parameters: Vec::new(),
                 forbid: vec!["blocking".into(), "import-probes".into()],
                 forbid_writes: vec!["DataModel.*".into()],
                 forbid_reads: vec!["DataType.*".into()],
@@ -2516,6 +2540,7 @@ data-key = true
                 discover_python: true,
             },
             ecosystem: Vec::new(),
+            lambda_parameters: Vec::new(),
             include: Vec::new(),
             groups: BTreeMap::new(),
             table_sources: BTreeMap::new(),
