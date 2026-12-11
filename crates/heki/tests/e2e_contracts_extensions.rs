@@ -345,7 +345,7 @@ name = "decisions"
 scopes = ["pkg.decisions"]
 forbid-reads = ["DataType.is_optional", "Model.class_name"]
 forbid-calls = ["FinalFacts", "DataType.replace_reference"]
-allowed-callees = ["pkg.views.render_name"]
+allow-calls = ["pkg.views.render_name"]
 message = "decisions read final facts only"
 
 [[tool.heki.effect-boundaries]]
@@ -721,7 +721,7 @@ fn eff201_read_universe_and_allowed_reads() {
 }
 
 #[test]
-fn eff201_calls_deep_and_allowed_callees() {
+fn eff201_calls_deep_and_allow_calls() {
     // The `calls` form of a call-owners contract: a call of a target several calls below a scope
     // function, an allowed callee that calls one, and a target the search enters.
     let p = Project::new("ext_eff201_calls");
@@ -734,7 +734,7 @@ name = "t"
 name = "no-store-ops"
 scopes = ["pkg.render"]
 forbid-calls = ["Store.*"]
-allowed-callees = ["pkg.cache"]
+allow-calls = ["pkg.cache"]
 "#,
     )
     .write("pkg/__init__.py", "")

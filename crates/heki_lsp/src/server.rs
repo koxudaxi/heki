@@ -524,19 +524,8 @@ impl State {
     /// Re-analyze every queued file and, in turn, what those re-analyses affect, in each
     /// folder; a queued file that is neither open nor readable has no diagnostics
     /// (`State::source_of`). A file shows what the folder it belongs to found ([`owner`]).
-    ///
-    /// A folder where an edit changed the rows of a source the summaries read
-    /// ([`Workspace::rows_moved`]) is loaded again first, as a change of its configuration
-    /// loads it (the load publishes its files): with the errors of those loads.
-    fn flush_pending(&mut self) -> (Vec<Publish>, Vec<String>) {
-        let (mut pubs, mut errors) = (Vec::new(), Vec::new());
-        for i in 0..self.folders.len() {
-            if (self.folders[i].workspace.as_ref()).is_some_and(Workspace::rows_moved) {
-                let (p, e, _) = self.load(i);
-                pubs.extend(p);
-                errors.extend(e);
-            }
-        }
+    fn flush_pending(&mut self) -> Vec<Publish> {
+        let mut pubs = Vec::new();
         let (docs, deleted) = (&self.docs, &self.deleted);
         let read = run_reader(docs, deleted);
         let texts = RunTexts::new(&read);
@@ -566,7 +555,7 @@ impl State {
                 }
             }
         }
-        (pubs, errors)
+        pubs
     }
 
     /// A document was saved: the folders whose module layout the save switched are loaded
@@ -585,9 +574,7 @@ impl State {
             return (pubs, errors);
         };
         pubs.extend(self.reanalyze_except(path, &text, &loaded));
-        let (p, e) = self.flush_pending();
-        pubs.extend(p);
-        errors.extend(e);
+        pubs.extend(self.flush_pending());
         (pubs, errors)
     }
 
@@ -666,9 +653,7 @@ impl State {
                 }
             }
         }
-        let (p, e) = self.flush_pending();
-        pubs.extend(p);
-        errors.extend(e);
+        pubs.extend(self.flush_pending());
         (pubs, errors)
     }
 
@@ -747,7 +732,7 @@ impl State {
     /// and so is everything that affects. The document's diagnostics leave with it, except the
     /// report of a disk text that is not text in its encoding, which `heki check` shows too.
     fn closed(&mut self, path: &Path, uri: Url, was_open: bool) -> (Vec<Publish>, Vec<String>) {
-        let (mut pubs, mut errors) = (Vec::new(), Vec::new());
+        let mut pubs = Vec::new();
         let disk = self.source_of(path);
         let report = (owner(&self.folders, path))
             .and_then(|o| self.folders[o].workspace.as_ref())
@@ -786,9 +771,7 @@ impl State {
             }
         }
         if queued {
-            let (p, e) = self.flush_pending();
-            pubs.extend(p);
-            errors.extend(e);
+            pubs.extend(self.flush_pending());
         }
         self.diags.remove(path);
         if report.is_empty() {
@@ -808,7 +791,7 @@ impl State {
                 report,
             ));
         }
-        (pubs, errors)
+        (pubs, Vec::new())
     }
 }
 

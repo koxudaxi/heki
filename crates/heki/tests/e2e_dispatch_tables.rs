@@ -1703,7 +1703,7 @@ select = ["EFF201"]
 name = "runner-glue"
 scopes = ["pkg.runner"]
 forbid-writes = ["Field.required"]
-allowed-callees = ["pkg.steps"]
+allow-calls = ["pkg.steps"]
 unresolved = "report"
 "#;
 
@@ -1791,9 +1791,9 @@ def run_handed(field: Field, more: Callable[[Field], None]) -> None:
 }
 
 /// An effect boundary reporting what it cannot judge judges a call that may run more functions
-/// than heki follows (`resolver::CHA_CANDIDATE_LIMIT`) when `allowed-callees` names every one of
+/// than heki follows (`resolver::CHA_CANDIDATE_LIMIT`) when `allow-calls` names every one of
 /// them, whatever their number: through the field of a table of dataclass instances, a dict of
-/// functions, and the overrides of a method, also on a union. A value outside `allowed-callees`,
+/// functions, and the overrides of a method, also on a union. A value outside `allow-calls`,
 /// or a value set heki cannot list (a value the runner is handed, a library function among the
 /// values), keeps the call unresolved.
 #[test]

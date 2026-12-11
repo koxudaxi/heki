@@ -71,7 +71,6 @@ docs_pages! {
     Groups => "configuration/#named-groups",
     AllowanceReasons => "configuration/#reasons-for-allowances",
     Include => "configuration/#several-configuration-files",
-    DefinedAt => "configuration/#where-a-contract-is-defined",
     Imports => "configuration/#imports-toolhekiimports",
     LibraryTypes => "configuration/#library-types-toolhekilibrary-types",
     Ecosystem => "configuration/#ecosystem-knowledge-toolhekiecosystem",
@@ -169,13 +168,12 @@ impl JsonSchema for Docs {
 /// syntax error to Python too.
 pub const INVALID_SYNTAX: &str = "invalid-syntax";
 
-/// The settings that ask for the reports on suppression comments and exempting decorators. Such
-/// a report is of no rule and takes its setting as its name.
+/// The settings that ask for the reports on suppression comments. Such a report is of no rule
+/// and takes its setting as its name.
 pub mod suppression_settings {
     pub const REPORT_UNUSED: &str = "report-unused-suppressions";
     pub const REQUIRE_CODES: &str = "require-suppression-codes";
     pub const INLINE: &str = "inline-suppressions";
-    pub const EXEMPT_DECORATORS: &str = "exempt-decorators";
 }
 
 /// The page of the rule named `slug`. A report of no rule has the section that describes it
@@ -183,11 +181,10 @@ pub mod suppression_settings {
 /// a file out, and for the name of a setting of [`suppression_settings`], the section that lists
 /// the setting.
 pub fn rule_page(slug: &str) -> String {
-    use suppression_settings::{EXEMPT_DECORATORS, INLINE, REPORT_UNUSED, REQUIRE_CODES};
+    use suppression_settings::{INLINE, REPORT_UNUSED, REQUIRE_CODES};
     match slug {
         INVALID_SYNTAX => Docs::CheckedFiles.url(),
         REPORT_UNUSED | REQUIRE_CODES | INLINE => Docs::Lint.url(),
-        EXEMPT_DECORATORS => Docs::Contracts.url(),
         _ => format!("{SITE}rules/{slug}/"),
     }
 }
@@ -409,6 +406,10 @@ pub struct RemovedEntry {
     pub entry: String,
     /// The entries to write in its place.
     pub instead: Vec<String>,
+    /// How what `instead` selects differs from what the entry selected, when no entry of the
+    /// key selects the same: `instead` is then the closest spelling.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub differs: Option<String>,
     /// Where it is written, when the configuration says.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub place: Option<crate::EntryPlace>,

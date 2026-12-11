@@ -328,7 +328,7 @@ fn a_glob_target_names_the_protocol_method_called() {
 }
 
 /// An effect boundary forbidding calls of `Host._helper` judges `h._helper()` by the protocol's
-/// declaration, and so does its `allowed-callees`: naming the declaration exempts the call.
+/// declaration, and so does its `allow-calls`: naming the declaration exempts the call.
 #[test]
 fn a_boundary_exempts_a_protocol_call_by_its_declaration() {
     let boundary = |allowed: &str| {
@@ -352,7 +352,7 @@ fn a_boundary_exempts_a_protocol_call_by_its_declaration() {
     assert_eq!(calls(&p), vec!["pkg/use.py:9:12".to_owned()]);
     p.write(
         "pyproject.toml",
-        &boundary("allowed-callees = [\"Host._helper\"]\n"),
+        &boundary("allow-calls = [\"Host._helper\"]\n"),
     );
     assert!(calls(&p).is_empty());
 }
@@ -1424,7 +1424,7 @@ fn a_protocol_heki_cannot_list_leaves_the_accesses_to_the_strict_rules() {
 }
 
 /// An effect boundary's `forbid-reads` and `forbid-calls` of a class cover the accesses through a
-/// protocol only its family implements, and `allowed-callees` naming the implementation's method
+/// protocol only its family implements, and `allow-calls` naming the implementation's method
 /// allows the call through the protocol as it allows the call through the class.
 #[test]
 fn a_boundary_covers_the_accesses_through_a_protocol_only_its_family_implements() {
@@ -1452,7 +1452,7 @@ fn a_boundary_covers_the_accesses_through_a_protocol_only_its_family_implements(
         "pyproject.toml",
         &format!(
             "[project]\nname = \"t\"\n\n[tool.heki.lint]\nselect = [\"EFF201\"]\n\n{}",
-            boundary("allowed-callees = [\"pkg.host.Impl.build\"]\n")
+            boundary("allow-calls = [\"pkg.host.Impl.build\"]\n")
         ),
     );
     assert_eq!(

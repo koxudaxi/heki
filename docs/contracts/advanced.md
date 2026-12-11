@@ -17,7 +17,7 @@ gives every key with its default and the cases it covers.
 | `references` | `call-owners`, `effect-boundaries` | `"ignore"` | `"calls"` counts a reference that hands a target on to be called later (`[decide]`, `return decide`, `partial(decide)`) as a call of it. `"calls-and-bases"` also counts a class statement naming a class target as a base, and `"reads"` every other use of a target's value ([`call-owners`](ownership.md#call-owners)). |
 | `subclasses` | `call-owners` | `true` | `false` makes a class target mean the class itself, not its subclasses ([`call-owners`](ownership.md#call-owners)). |
 | `targets-call-each-other` | `call-owners` | `"allow"` | `"report"` judges each target as the only target of its own contract, so the targets may not call each other ([`call-owners`](ownership.md#call-owners)). |
-| `allowed-callees` | `effect-boundaries` | `[]` | Functions whose effects the boundary allows. heki does not follow the calls into them ([`effect-boundaries`](effects.md#effect-boundaries)). |
+| `allow-calls` | `effect-boundaries` | `[]` | Functions whose effects the boundary allows. heki does not follow the calls into them ([`effect-boundaries`](effects.md#effect-boundaries)). |
 | `lambda-parameters` | `effect-boundaries` | `[]` | The classes of the parameters of the lambdas that a `scopes` entry `{ passed-to = "pkg.Spec", parameter = "when" }` selects, by position (`["pkg.state.Order"]`) ([Types of the lambdas' parameters](effects.md#types-of-the-lambdas-parameters)). |
 | `deep` | `readonly-returns` | `false` | `true` also protects the values below the result: its attributes, items, and elements ([`readonly-returns`](ownership.md#readonly-returns)). |
 | `exempt-importers` | `import-boundaries` | `[]` | Modules of `importers` that are not judged ([`import-boundaries`](imports.md#import-boundaries)). |
@@ -85,22 +85,36 @@ These three settings change what a contract reports more than their names sugges
   method, or class: `pkg.*._*` names the private members of everything in `pkg`, and no function
   of a private module whose own name is public. `pkg.api_*` names `pkg.api_commit`, not
   `pkg.api_helpers.api_reset`.
-- A name with a module part, `module:qualname`, is a configuration error where a dotted name
-  says the same (`pkg.mod:run` is `pkg.mod.run`, `pkg.mod:*` is `pkg.mod` in a list of code and
-  `pkg.mod.*` elsewhere), as `{,.*}` (now `.*`) is: a target naming a name of a module's
-  namespace (`pkg.api:LIMIT` is `pkg.api.LIMIT`), a call target (`pkg:run`), `guarded-by`, and a
-  name of a module in `import-boundaries` (`app.billing:Invoice`) too. The error counts them by
-  form, and `--output-format json` lists each entry with its dotted spelling. `module:[!<]*` (every
-  function of a module but its body) is the function table
-  `{ modules = ["module"], exclude = ["module.<module>"] }`.
-- A scope naming lambdas (`m:<lambda>`, `m:VALUE:<lambda>`) or what a call passes
-  (`m:register(cb)`, `m:register(cb, name="strict*")`) is a configuration error with no dotted
-  spelling: a passed-to table names the parameter instead
-  ([Functions and lambdas a call passes](effects.md#functions-and-lambdas-a-call-passes)). The
-  table selects what every call of the callable passes there, in every module, functions and
-  lambdas alike, so a scope that held only some of them (the lambdas, the calls of its own
-  module, or the calls whose other arguments match a filter) has no equivalent table: a project
-  test that reads the calls with `ast` can check their arguments.
+- A name with a module part, `module:qualname`, is a configuration error, as `{,.*}` (now `.*`) is,
+  in every key and inside the tables, except a name of the namespaces of the modules a glob names
+  (`pkg.*:REGISTRY` in a target or a read or write list), which has no dotted spelling yet. The
+  error names each entry with what selects the same code now, reading the module part and the name
+  apart as the colon form did, `pkg.*` as the modules below `pkg` without it. A plain module and
+  name are the dotted name (`pkg.mod:run` is `pkg.mod.run`, `pkg.api:LIMIT` is `pkg.api.LIMIT`,
+  `app.billing:Invoice` is `app.billing.Invoice`). `pkg.mod:*` is `pkg.mod` in a list of code. In
+  `scopes` it named the code nested in the module body (a lambda the body passes), not the body
+  itself: it is `{ modules = ["pkg.mod"], exclude = ["pkg.mod.<module>"] }` and
+  `pkg.mod.<module>.<locals>.*`. In the other keys it is what it named there: `pkg.mod.?*` (the
+  names `pkg.mod` binds) in targets and import lists, with `{ modules = ["pkg.mod"] }` (its
+  functions and classes) beside it in call targets, and a table in the lists of classes.
+  `pkg.mod:[!<]*` (every function of a module but its body) is
+  `{ modules = ["pkg.mod"], exclude = ["pkg.mod.<module>"] }`. A glob in the module part or the
+  name (`pkg.*:run`, `pkg.mod:_*`) is a table where the key takes one
+  (`{ modules = ["pkg.?*"], names = ["run"] }`), and the dotted name elsewhere. A name ending in
+  `.*` named what is below the name, not the name itself, which is `.?*` now (`pkg.mod:Cfg.*` is
+  `{ modules = ["pkg.mod"], names = ["Cfg.?*"] }`). Where nothing the key takes selects the same
+  (an import list reads a glob as modules and names alike), the error says how the new entry
+  differs, and `--output-format json` lists each entry with `instead`, and `differs` where it
+  differs. The scopes naming lambdas or what a call passes (`m:f(param)`, `m:f(param)<lambda>`,
+  `m:<lambda>`) are removed too: a
+  [passed-to table](effects.md#functions-and-lambdas-a-call-passes) selects what the calls of every
+  module pass, functions and lambdas alike, with no argument filter, and `m:<lambda>` has no new
+  form. A call through a receiver (`m:registry.register(on)`) is written with the callable where it
+  is defined: the method in its class (`pkg.Registry.register`) for an instance, the function in
+  its module for a module, each with no argument filter. A scope that held only some of the calls
+  (the lambdas, the calls of its own module, or the calls whose other arguments match a filter)
+  has no equivalent table: a project test that reads the calls with `ast` can check their
+  arguments.
 - A name the project reads two ways is a configuration error that shows both readings: the
   package `pkg` binds `api` to an object (a class it defines, an assignment, an import of
   another name) and `pkg.api` is also a module, so `pkg.api` names both. Name the definition by
@@ -172,8 +186,8 @@ allowed-protocols = [
   `*.<locals>.*`).
 - `subclasses-of`: classes by their full name (`typing.Protocol`, `pkg.model.Base`), the project
   classes with one of them in their MRO, the named class included, as `issubclass` tells.
-- `decorated-with`: decorators by the object they are bound to, as `exempt-decorators` names
-  them (`@r` after `from pkg.store import register as r` is `pkg.store.register`).
+- `decorated-with`: decorators by the object they are bound to (`@r` after
+  `from pkg.store import register as r` is `pkg.store.register`).
 - `exclude`: patterns or tables whose classes the table leaves out.
 
 The keys of one table must all hold, the entries of a list add up, and `exclude` removes from
@@ -200,8 +214,9 @@ excluding a class excludes its subclasses there.
 ## Function tables
 
 The lists of functions, `allowed-writers`, `allowed-readers`, `allowed-callers`, the
-`forbidden-*` lists, the `invalidators` and `exempt-writers` of `invalidation`, and the `scopes` of `effect-boundaries`, take an inline table
-beside a function pattern:
+`forbidden-*` lists, the `invalidators` and `exempt-writers` of `invalidation`, and the `scopes`,
+`exclude`, and `allow-calls` of `effect-boundaries`, take an inline table beside a function
+pattern:
 
 ```toml
 allowed-writers = [
@@ -210,7 +225,8 @@ allowed-writers = [
 ]
 ```
 
-- `modules`: module globs, the functions defined in one of these modules (`*` spans dots).
+- `modules`: module globs, the code of these modules: their functions, class bodies, and module
+  bodies (`*` spans dots).
 - `names`: globs of the qualified name inside the module (`reset_*`, `Store.*`).
 - `subclasses-of`: classes by their full name, the methods of the project classes with one of
   them in their MRO, the named class included.
@@ -219,12 +235,12 @@ allowed-writers = [
 - `exclude`: function patterns or tables whose functions the table leaves out.
 
 The keys of one table must all hold (AND), the entries of a list add up (OR), and `exclude`
-removes from its own table only. In `scopes` a table also selects the code nested in what it
-selects, and its `exclude` entries name code as a scope does: `exclude = ["pkg.settings"]` takes
+removes from its own table only. In `scopes`, `exclude`, and `allow-calls` a table also selects the code
+nested in what it selects, and its `exclude` entries name code as a scope does: `exclude = ["pkg.settings"]` takes
 out the body and the functions of `pkg.settings`, also those added later
 ([Leaving part of a scope out](effects.md#leaving-part-of-a-scope-out)). A group may hold function tables, and `@name` stands for a
 group's entries inside `modules` and `exclude`. `decorated-with` is a configuration error in a
-function table for now: use `exempt-decorators` for the plain case. An unknown key, a key a
+function table for now. An unknown key, a key a
 function table does not take, an empty table, `exclude` alone, and a bad `classes` or `methods`
 value are configuration errors at the line of the table.
 [`unmatched-contract-entries`](governance.md#entries-that-match-nothing) names a table that
@@ -254,14 +270,13 @@ forbidden-readers = [{ modules = ["@concerns"] }]
 - `classes`: a class pattern or a [class table](#selector-tables), the classes holding the
   members. Their subclasses are included, as for a `Class.attr` target, and the class table's
   `exclude` applies after.
-- `attributes`: a glob of the member names (`_cache`, `_[!_]*`), or a
-  [string constant of the code](#keys-named-through-a-constant), or a list of both
-  (`attributes = ["data_type", "default", { attr = "pkg.keys.CACHE" }]`). A list stands for the
-  same table written once for each entry: each entry names members by itself and is
+- `attributes`: a glob of the member names (`_cache`, `_[!_]*`), or a list of them
+  (`attributes = ["data_type", "default"]`). A list stands for the same table written once for
+  each entry: each entry names members by itself and is
   [judged by itself](governance.md#entries-that-match-nothing), so a misspelt name is reported
-  alone. `{ field = "NAME" }` names the member of each row and is not taken in a list.
+  alone.
 - `key`: the key of the entry the attribute holds, as `Class.attr["key"]` names it
-  (`write-owners` only), or a [string constant of the code](#keys-named-through-a-constant).
+  (`write-owners` only).
 - `exclude`: targets or attribute tables whose members the table leaves out. An entry with a key
   (`Class.attr["key"]`) leaves out the writes of that entry only: the attribute's other entries
   and a store of the attribute itself stay targets. The same holds at every level: an attribute
@@ -283,118 +298,6 @@ An unknown key, a key an attribute table does not take, a table without `classes
 [`unmatched-contract-entries`](governance.md#entries-that-match-nothing) names a table that
 selects no attribute. The targets of `invalidation` take no table yet, and those of `call-owners` take
 [a function table](ownership.md#call-owners).
-
-### Keys named through a constant
-
-When the code names a member or a key through a string constant, `attributes` and `key` can
-name that constant instead of repeating its text, as setuptools' `attr` reads a literal from a
-module without running it:
-
-```toml
-[[tool.heki.write-owners]]
-name = "field-cache"
-targets = [
-  { classes = "pkg.model.Field", attributes = { attr = "pkg.keys.CACHE_KEY" } },          # obj.__dict__[CACHE_KEY]
-  { classes = "pkg.model.Field", attributes = "extras", key = { attr = "pkg.keys.INIT" } }, # field.extras[INIT]
-]
-allowed-writers = ["pkg.model.Field.*"]
-```
-
-`{ attr = "MODULE.NAME" }` stands for the text of the constant, matched literally, not as a
-glob: `obj.__dict__[CACHE_KEY]`, `setattr(obj, CACHE_KEY, v)` and `obj._cache` all match when
-`CACHE_KEY = "_cache"`. heki reads the constant as it reads the code's own uses of it: a
-module-level name bound once to a string literal (or declared `Final`), a class-level name
-declared `ClassVar` or `Final` (`pkg.keys.Keys.SLOT`), or a re-export of one, which no other
-module binds again. A name heki cannot read that way (bound more than once, bound to an
-f-string or a call, or missing) makes the entry select nothing, and
-[`unmatched-contract-entries`](governance.md#entries-that-match-nothing) names it with the
-reason and the constants of its module with names like it. It is not a configuration error.
-With `unresolved = "report"`, an access on an object of unknown class is matched by the
-constant's text. An edit that changes the constant's value changes what the entry names, in
-`heki check` and in the language server alike.
-
-### Members named by the rows of a table
-
-When the code already lists its members in a table, a `[sources.NAME]` table names it and a
-`targets` table reads its rows with `source`, as setuptools' `dynamic = { attr }` reads a value
-from a module without running it:
-
-```toml
-[tool.heki.sources.facts]
-table = "pkg.facts.FACTS"   # a module-level name bound once to a tuple, list, set, or dict display
-rows = "pkg.facts.Fact"     # the rows are calls of this class (omit for tuples or dict items)
-fields = ["owner", "name", "kind"]  # the parameters, by keyword or position, entries may read
-
-[[tool.heki.write-owners]]
-name = "facts"
-targets = [
-  { source = "facts", where = { kind = ["FACT", "PRESENTATION"] },
-    classes = { field = "owner" }, attributes = { field = "name" } },
-]
-allowed-writers = ["pkg.model"]
-```
-
-`{ field = "NAME" }` stands for the value of that field in each row: `classes` takes a class
-(the class itself or its dotted name as a string) and `attributes` and `key` take a string or a
-string constant. `where` keeps the rows whose field equals one of the listed values, an enum
-member by its name. With `rows`, a field is the parameter a call binds, named as a keyword names
-it (by its alias when the class's field has one), whether the row passes it by keyword or by
-position. Without `rows`, the fields name the items of a tuple display in order, the key then
-the value of a dict item, or the member of a set display: a dict's keys and a set's members are
-both the first field (`fields = ["key"]` reads the keys of a dict). heki reads the table as it
-reads a constant: bound once at module level to a display, or to `frozenset({...})` of a set
-display or `types.MappingProxyType({...})` of a dict display (the builtin and the import as
-Python resolves them, the proxy also read from the module `types`), and a list, set or dict
-display, or the dict a mapping proxy shows, that no code changes through any name bound to it,
-in its own
-module or in another (no item added, removed or replaced, the order kept), and that no other
-module binds again or deletes. Code of a test module counts only for tests, so a test that
-changes the table leaves it read. Code in any module that hands the table on counts as a
-change, whatever the code it reaches does: a call that passes it by position, keyword or star
-argument (`register(ROWS)`, also a function heki cannot resolve or one that only reads it), a
-store into another name, container or attribute, a return, a bound method (`ROWS.append`). A
-builtin that only reads its argument (`len(ROWS)`) and a loop over the table leave it read. In
-another module this holds for the imported name (`from pkg.facts import ROWS`, also once the
-module binds the name again, as `ROWS += [...]` does) and for the module's attribute
-(`facts.ROWS`), also when a function, a method or a class body imports it
-(`def install(row): from pkg.facts import ROWS`, a relative import, `import pkg.facts` or one in
-a `try` statement): an import in a class body binds an attribute of the class, which code may
-change, so the table counts as handed on there. An import under `if TYPE_CHECKING:` binds
-nothing at run time and leaves the table read. A row heki cannot read (a
-value that is no literal or name, an unpacked argument `*args` or `**kwargs`, a splat `*MORE` in
-the table, a dict item a later item of the same key replaces or one before a `**more` in the
-dict, a row of another shape) is never guessed: the entry selects the members of the other
-rows, and [`unmatched-contract-entries`](governance.md#entries-that-match-nothing) names the rows
-it left out. An edit of the table's module, or of a module that starts or stops changing the
-table, reloads the contracts.
-
-A [function table](#function-tables) of a list of functions (`allowed-writers`,
-`allowed-readers`, `allowed-callers`, the `forbidden-*` lists, and the `invalidators` and
-`exempt-writers` of `invalidation`)
-reads a source the same way. `methods = { field = "NAME" }` names a method in each row, of the classes `classes`
-names: a row's field (`classes = { field = "owner" }`, read as a class pattern is, its
-subclasses included) or a class entry (`classes = "pkg.store.Store"`):
-
-```toml
-[tool.heki.sources.effects]
-table = "pkg.store.EFFECTS"   # EFFECTS = MappingProxyType({"append": "copied", ...})
-fields = ["key", "effect"]
-
-[[tool.heki.write-owners]]
-name = "store"
-targets = ["pkg.store.Store.nodes"]
-allowed-writers = [
-  { source = "effects", classes = "pkg.store.Store", methods = { field = "key" } },
-]
-```
-
-A table reading a source names its methods with `methods = { field = "NAME" }`, and its
-`exclude` entries take no `source`. A row naming a method that no class of its row has is named
-by [`unmatched-contract-entries`](governance.md#entries-that-match-nothing), as a table
-selecting no function is. In the language server, a save that changes which methods the rows
-name moves the reports at once; when the table is in `invalidators`, `exempt-writers`, or a
-list of `write-owners`, the folder is [indexed again](../lsp.md), as for a change of the
-configuration.
 
 ## Defaults for the tables of a kind
 
@@ -427,8 +330,7 @@ references = "ignore"
   `references`. `heki check`, `heki inspect`, and `heki recommend` read the effective values.
 - A table's own key overrides the default, an empty list too (`allowed-callers = []` is a list
   of no callers). A list is replaced whole, never merged with the default's.
-- `name` and `targets` name one contract, and `source` and `entry-sources` say where one is
-  [defined](#where-a-contract-is-defined), so they are errors in a defaults table. Any other key
+- `name` and `targets` name one contract, so they are errors in a defaults table. Any other key
   of the kind may be defaulted, `fail` among them: `fail = false` in `[tool.heki.call-owners-defaults]`
   keeps the reports of every `call-owners` table advisory, and a table with `fail = true`
   makes its reports fail the run.
@@ -443,31 +345,3 @@ references = "ignore"
 - A table you add to the file from `heki recommend` takes the defaults like any other, and the
   recommender tries it with them.
 - An error about a value of a defaults table is reported at the defaults table.
-
-## Where a contract is defined
-
-Every contract report points at the contract it is of and at the entry its access matched (JSON
-`contract_locations`, SARIF related locations, and the language server's related information:
-[Output formats](../output-formats.md#where-a-contract-report-points)), and every
-[entry that matches nothing](governance.md#entries-that-match-nothing) is warned about with its place and its
-contract's. The place is where the file writes it: the table's header, the entry in its list,
-in an included file, a defaults table, or a group. A table generated from another file can name
-the place of the rule there instead:
-
-```toml
-[[tool.heki.write-owners]]
-name = "fields"
-targets = ["pkg.model.Model.fields", "pkg.model.Model.extra"]
-allowed-writers = ["pkg.store.*"]
-source = "scripts/tables.py:120"
-entry-sources = { "pkg.model.Model.extra" = "scripts/tables.py:131" }
-```
-
-- `source = "path:line"` is shown for the table, and `entry-sources` maps an entry, as the lists
-  write it out, to the place shown for it, for a table whose entries come from several places.
-  The path is relative to the project root, and the line counts from 1. The file need not
-  exist.
-- They are metadata: they change no match, no baseline key, and no judgment of an entry that
-  matches nothing. Without them, the places in the configuration files are given.
-- Errors (exit code 2), each at its file and line: a value that is not `path:line` (no line, a
-  line of 0, a rooted path), and an `entry-sources` entry that no list of the table holds.

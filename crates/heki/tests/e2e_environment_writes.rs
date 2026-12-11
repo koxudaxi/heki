@@ -227,8 +227,8 @@ fn writes_environment_follows_callees_in_other_modules_and_allows_named_callees(
             ),
         ]
     );
-    // `allowed-callees` names the library function, or the helper writing.
-    let allowed = format!("{boundary}allowed-callees = [\"os.putenv\", \"pkg.low.set_mode\"]\n");
+    // `allow-calls` names the library function, or the helper writing.
+    let allowed = format!("{boundary}allow-calls = [\"os.putenv\", \"pkg.low.set_mode\"]\n");
     assert!(reports("env_writes_allowed", "\"EFF201\"", &allowed, &tree).is_empty());
 }
 

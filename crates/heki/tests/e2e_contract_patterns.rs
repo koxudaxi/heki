@@ -302,12 +302,12 @@ fn dotted_names_in_effect_boundaries() {
             d(USER_PY, 35, "<module>", t),
         ]
     );
-    // `allowed-callees` names a constructed class by its module.
+    // `allow-calls` names a constructed class by its module.
     let builds = |rest: &str| boundary("pkg.sub.user.build", "pkg.sub.user.Other", rest);
     let constructs = vec![d(USER_PY, 32, "build", "pure:calls:pkg.sub.user.Other")];
     assert_eq!(builds(""), constructs);
-    assert_eq!(builds("allowed-callees = [\"pkg.sub.user.Other\"]"), vec![]);
-    assert_eq!(builds("allowed-callees = [\"pkg.Other\"]"), constructs);
+    assert_eq!(builds("allow-calls = [\"pkg.sub.user.Other\"]"), vec![]);
+    assert_eq!(builds("allow-calls = [\"pkg.Other\"]"), constructs);
 }
 
 #[test]

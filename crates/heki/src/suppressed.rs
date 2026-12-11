@@ -1,5 +1,4 @@
-//! `heki check --report-suppressed`: the reports that inline suppressions and the contracts'
-//! `exempt-decorators` hid, as a JSON file.
+//! `heki check --report-suppressed`: the reports that inline suppressions hid, as a JSON file.
 
 use crate::check::Touched;
 use crate::failure;
@@ -22,8 +21,8 @@ struct Document {
     /// The version of the file: 1.
     #[schemars(extend("const" = 1))]
     schema_version: u32,
-    /// The reports the inline suppressions and the exempting decorators hid, sorted by file,
-    /// function, code, target, and position.
+    /// The reports the inline suppressions hid, sorted by file, function, code, target, and
+    /// position.
     suppressed: Vec<Entry>,
 }
 
@@ -32,7 +31,7 @@ pub(crate) fn schema() -> serde_json::Value {
     heki_env::published_schema::<Document>("report-suppressed-1", "heki check --report-suppressed")
 }
 
-/// One report an inline suppression or an exempting decorator hid.
+/// One report an inline suppression hid.
 #[derive(Serialize, JsonSchema)]
 #[schemars(deny_unknown_fields)]
 struct Entry {
@@ -48,25 +47,23 @@ struct Entry {
     line: u32,
     /// The byte column of the hidden report.
     column: u32,
-    /// The suppression or the decorator that hid it.
+    /// The suppression that hid it.
     directive: Directive,
 }
 
-/// The suppression or the decorator that hid a report.
+/// The suppression that hid a report.
 #[derive(Serialize, JsonSchema)]
 #[schemars(deny_unknown_fields)]
 struct Directive {
-    /// `heki-ignore` (names rules), `heki-ignore-bare`, `noqa-code` (names rules), `noqa-bare`,
-    /// or `decorator` (an `exempt-decorators` entry's decorator, on the report's function or on
-    /// one whose exemption reaches it).
-    #[schemars(extend("enum" = ["heki-ignore", "heki-ignore-bare", "noqa-code", "noqa-bare", "decorator"]))]
+    /// `heki-ignore` (names rules), `heki-ignore-bare`, `noqa-code` (names rules), or
+    /// `noqa-bare`.
+    #[schemars(extend("enum" = ["heki-ignore", "heki-ignore-bare", "noqa-code", "noqa-bare"]))]
     kind: &'static str,
-    /// The file of the comment or the decorator, relative to the project root, with forward
-    /// slashes.
+    /// The file of the comment, relative to the project root, with forward slashes.
     file: String,
-    /// The line of the comment or the decorator.
+    /// The line of the comment.
     line: u32,
-    /// The byte column of the comment or the decorator.
+    /// The byte column of the comment.
     column: u32,
 }
 
@@ -99,14 +96,8 @@ fn document(
             let d = &h.report;
             let (file, lines) = files.get(d.path.as_path())?;
             let key = baseline_key(d, file.rel.clone(), BaselineVersion::V3);
-            let (kind, (by_file, by_lines), at) = match &h.by {
-                HiddenBy::Comment(s) => (kind(s.form, !s.codes.is_empty()), (file, lines), s.span),
-                HiddenBy::Decorator(at) => {
-                    let (by_file, by_lines) = files.get(at.path.as_path())?;
-                    ("decorator", (by_file, by_lines), at.span)
-                }
-            };
-            let (line, column) = by_lines.line_col(at.start);
+            let HiddenBy::Comment(s) = &h.by;
+            let (line, column) = lines.line_col(s.span.start);
             Some(Entry {
                 code: d.rule_code.clone(),
                 file: file.rel.clone(),
@@ -115,8 +106,8 @@ fn document(
                 line: d.line,
                 column: d.column,
                 directive: Directive {
-                    kind,
-                    file: by_file.rel.clone(),
+                    kind: kind(s.form, !s.codes.is_empty()),
+                    file: file.rel.clone(),
                     line,
                     column,
                 },

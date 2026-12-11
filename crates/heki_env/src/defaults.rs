@@ -2,8 +2,7 @@
 //! the defaults table, so a configuration of many tables that repeat one value writes it once.
 //!
 //! A table's own key wins, and a list is the table's whole or the default's whole, never both.
-//! `name` and `targets` identify one contract, and `source` and `entry-sources` say where it is
-//! defined: they cannot be defaulted. `lambda-parameters` types the lambdas passed-to tables
+//! `name` and `targets` identify one contract: they cannot be defaulted. `lambda-parameters` types the lambdas passed-to tables
 //! select, so only an effect boundary whose `scopes` hold one takes its default
 //! ([`takes_default`]). The defaults are folded
 //! into the text before the tables are read ([`crate::fold`]), so each reader (a check, `heki
@@ -13,8 +12,8 @@
 use serde::Serialize;
 use serde::de::DeserializeOwned;
 
-/// The keys that name one contract of a kind, and where it is defined.
-pub(crate) const NOT_DEFAULTED: [&str; 4] = ["name", "targets", "source", "entry-sources"];
+/// The keys that name one contract of a kind.
+pub(crate) const NOT_DEFAULTED: [&str; 2] = ["name", "targets"];
 
 /// The suffix of a contract key's defaults table: `call-owners-defaults`.
 pub(crate) const SUFFIX: &str = "-defaults";

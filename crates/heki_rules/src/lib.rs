@@ -18,8 +18,6 @@ pub mod census;
 mod contracts;
 mod data_rules;
 mod eff_rules;
-mod exempt_scopes;
-pub mod exempted;
 pub mod experimental;
 mod gates;
 mod imp_rules;
@@ -1341,8 +1339,6 @@ pub enum RuleConfigError {
     AllowWritesWithoutForbid(String),
     #[error("effect-boundaries `{0}` sets `allow-reads` but no `forbid-reads`")]
     AllowReadsWithoutForbid(String),
-    #[error("effect-boundaries `{boundary}` has a `scopes` table reading a source, `{entry}`")]
-    ScopeReadsSource { boundary: String, entry: String },
     #[error(
         "effect-boundaries `{0}` sets `lambda-parameters` but has no passed-to table in `scopes`"
     )]
@@ -1445,14 +1441,6 @@ pub enum RuleConfigError {
         target: String,
         context: &'static str,
     },
-    /// An entry reading the rows of a source the configuration does not define, or a field the
-    /// source does not list.
-    #[error("invalid {context} entry `{target}`: {why}")]
-    Source {
-        target: String,
-        context: &'static str,
-        why: String,
-    },
     /// A dotted entry the project reads two ways, as Python reads a dotted name: through the
     /// module `{package}.{name}`, which is a module of the project, and through the object the
     /// package `{package}` binds to `{name}` (a class it defines, or a name it binds again).
@@ -1532,10 +1520,6 @@ impl Explain for RuleConfigError {
                 problem.help("add `forbid-reads`, the attributes whose reads the boundary forbids, of which `allow-reads` lists the ones it allows"),
                 boundary(name, "allow-reads", None),
             ),
-            Self::ScopeReadsSource { boundary: name, entry } => (
-                problem.help("a table of `scopes` names code directly: select it with `modules`, `names`, `classes`, `methods`, or `subclasses-of`, and leave out what it should not hold with `exclude`"),
-                boundary(name, "scopes", Some(entry)),
-            ),
             Self::LambdaTypesWithoutLambdas(name) => (
                 problem.help("`lambda-parameters` types parameters of the lambdas the boundary's passed-to tables select: add one (`{ passed-to = \"pkg.passes.PassSpec\", parameter = \"when\" }`), or remove `lambda-parameters`"),
                 boundary(name, "lambda-parameters", None),
@@ -1586,10 +1570,6 @@ impl Explain for RuleConfigError {
             ),
             Self::ExternalMembers { target, context } => (
                 problem.help("write `<external>.` and the last name of the symbols, a glob or a name: `\"<external>._*\"`"),
-                Setting::of_context(context, Some(target)),
-            ),
-            Self::Source { target, context, .. } => (
-                problem.help("define the source under `[sources]`, and read only the fields its `fields` lists"),
                 Setting::of_context(context, Some(target)),
             ),
             Self::ModulePattern { pattern, context } => (
@@ -2302,7 +2282,6 @@ pub fn check_project(
         if let Some(entries) = &entries {
             eff_rules::eff121(&cx, entries, u, &mut d);
         }
-        project::exemption_without_reason(&cx, u, &mut d);
         mut_rules::mut106(&cx, u, &mut d);
         mut_rules::mut202(&cx, u, readonly, &mut d);
         mut_rules::mut119(&cx, u, &mut d);
@@ -2603,6 +2582,17 @@ impl<'a> CheckContext<'a> {
         })
     }
 
+    /// The keys a list of code judges the project's code under: every summarized function and
+    /// module body, and every class whose `class` statement a module body runs, which owns the
+    /// code of its body ([`heki_effect::ProjectIndex::owner_at`]). A selector table of functions
+    /// is judged against them, so it selects a class body where a pattern naming the class's
+    /// module does.
+    pub(crate) fn code_keys(&self) -> Vec<&'a FuncKey> {
+        (self.index.files.values())
+            .flat_map(|f| f.local_functions.keys().chain(f.class_owners()))
+            .collect()
+    }
+
     /// Every summarized function once, from its defining file, sorted by key.
     pub fn defined_functions(&self) -> Vec<(&'a FuncKey, &'a EffectSummary)> {
         let mut funcs: Vec<(&FuncKey, &EffectSummary)> = self
@@ -2636,18 +2626,6 @@ impl<'a> CheckContext<'a> {
             .filter(|site| !site.is_read)
             .flat_map(|site| site.project_callees())
             .map(|bc| bc.callee.clone())
-            .collect()
-    }
-
-    /// The listed decorators each project function carries (`FileSummary::exempt_marks`), for
-    /// the contracts' `exempt-decorators`; empty while no contract lists one.
-    pub fn decorated_functions(
-        &self,
-    ) -> FxHashMap<FuncKey, Vec<heki_effect::exempt_marks::ExemptMark>> {
-        let files = self.index.files.values();
-        let marks = files.flat_map(|file| file.exempt_marks());
-        marks
-            .map(|(key, marks)| (key.clone(), marks.to_vec()))
             .collect()
     }
 
@@ -2966,13 +2944,6 @@ impl DottedPattern {
         &self.name
     }
 
-    /// The text of a pattern that is one literal name without a module part (`pkg.model.Model`,
-    /// `Model`): it names a definition when it is one of the names the definition answers to
-    /// ([`suffix_names`]).
-    pub fn literal_name(&self) -> Option<&str> {
-        (self.module.is_none() && self.name.glob.is_none()).then_some(self.name.text.as_str())
-    }
-
     /// Whether the pattern names `name`, which heki knows only as a whole (an attribute, an
     /// external symbol), or one of its dotted suffixes. A pattern with a module part names
     /// project definitions only.
@@ -3092,25 +3063,6 @@ impl DottedPattern {
             }
         })
     }
-}
-
-/// The names a pattern of one literal name ([`DottedPattern::literal_name`]) names the project
-/// definition `qualname` of `fqn` by ([`DottedPattern::matches_def`]), for each of its
-/// spellings: the whole fqn and each dotted suffix of the qualname, never a suffix starting
-/// inside the module's name ([`NamePart::matches_suffix_of`]). An external symbol's qualname is
-/// its fqn, so each of its dotted suffixes is one.
-pub(crate) fn suffix_names(fqn: &str, qualname: &str) -> Vec<String> {
-    let mut out = Vec::new();
-    for (fqn, qualname) in def_spellings(fqn, qualname) {
-        out.extend(
-            qualname
-                .match_indices('.')
-                .map(|(i, _)| qualname[i + 1..].to_owned()),
-        );
-        out.push(qualname.into_owned());
-        out.push(fqn.into_owned());
-    }
-    out
 }
 
 /// `(fqn, qualname)` of a project definition or attribute, then the same path with its class
