@@ -1,8 +1,10 @@
 //! Passed-to tables in the `scopes` of an effect boundary end to end through the real binary
 //! (`{ passed-to = "shop.passes.PassSpec", parameter = "when" }`): the functions and lambdas
 //! the calls of a callable pass to one of its parameters, by keyword or by position, in every
-//! module, with the callable named where it is defined or where a module re-exports it. The
-//! entries that name nothing, the tables written wrong, and the removed scope strings.
+//! module, with the callable named where it is defined or where a module re-exports it, and a
+//! method named through its class (`fleet.events.Registry.register`), called through the class,
+//! a subclass, or an instance of one. The entries that name nothing, the tables written wrong,
+//! and the removed scope strings.
 
 mod common;
 
@@ -139,14 +141,14 @@ fn lambda_parameters_types_the_selected_lambdas() {
     assert!(warnings.is_empty(), "{warnings:?}");
 }
 
-/// A table naming no project class or function, or a parameter the callable does not have, is
-/// an `unmatched-contract-entries` warning, the latter with the parameters like it.
+/// A table naming no project class, method or function, or a parameter the callable does not
+/// have, is an `unmatched-contract-entries` warning, the latter with the parameters like it.
 #[test]
 fn a_passed_to_table_naming_nothing_is_unmatched() {
     for (scope, expected) in [
         (
             "[{ passed-to = \"shop.passes.PassSpek\", parameter = \"when\" }]",
-            "names no class or function in the analyzed files",
+            "names no class, function, or method in the analyzed files",
         ),
         (
             "[{ passed-to = \"shop.passes.PassSpec\", parameter = \"whn\" }]",
@@ -420,4 +422,273 @@ fn a_selected_lambda_of_an_exempt_function_is_exempt() {
     let (found, warnings) = reports(&p);
     assert_eq!(found, ["m.py:16 plain.<locals>.<lambda>"]);
     assert!(warnings.is_empty(), "{warnings:?}");
+}
+
+/// A callback registry of the project, called through instances.
+const EVENTS: &str = "\
+from collections.abc import Callable
+
+
+class Registry:
+    def register(self, name: str, on: Callable[[dict], None], cleanup: Callable[[], None] | None = None) -> None:
+        pass
+
+    def unregister(self, name: str, on: Callable[[dict], None]) -> None:
+        pass
+
+
+class Other:
+    def register(self, name: str, on: Callable[[dict], None]) -> None:
+        pass
+
+
+registry = Registry()
+";
+
+/// A project whose one boundary forbids sleeping in what the calls pass to `parameter` of
+/// `passed_to`, with `fleet/events.py` and the modules `files` gives.
+fn registry_project(
+    name: &str,
+    (passed_to, parameter): (&str, &str),
+    files: &[(&str, &str)],
+) -> Project {
+    let p = Project::new(name);
+    p.write(
+        "pyproject.toml",
+        &format!(
+            "[project]\nname = \"fleet\"\n\n[tool.heki.lint]\nselect = [\"EFF201\"]\n\n[[tool.heki.effect-boundaries]]\nname = \"callbacks-do-not-sleep\"\nscopes = [{{ passed-to = \"{passed_to}\", parameter = \"{parameter}\" }}]\nforbid = [\"sleep\"]\n"
+        ),
+    )
+    .write("fleet/__init__.py", "")
+    .write("fleet/events.py", EVENTS);
+    for (path, text) in files {
+        p.write(path, text);
+    }
+    p
+}
+
+/// The module-level instance other modules import, a local instance, a parameter, an attribute
+/// and a member of a union typed `Registry`, and the method called through the class: each call
+/// of `register` passes its `on` (by keyword or at its position past the receiver). `notify`
+/// does not sleep, `purge` is passed to `cleanup`, and `Other.register` is another method.
+const HOOKS: &str = "\
+import time
+
+from fleet.events import Other, Registry, registry
+
+
+def save_snapshot(event):
+    time.sleep(1)
+
+
+def notify(event):
+    print(event)
+
+
+def purge():
+    time.sleep(2)
+
+
+def by_position(event):
+    time.sleep(3)
+
+
+def through_class(event):
+    time.sleep(4)
+
+
+def dump(event):
+    time.sleep(5)
+
+
+def annotated(event):
+    time.sleep(6)
+
+
+def through_attribute(event):
+    time.sleep(7)
+
+
+def either(event):
+    time.sleep(8)
+
+
+def other(event):
+    time.sleep(9)
+
+
+class App:
+    def __init__(self) -> None:
+        self.registry = Registry()
+
+
+registry.register(\"trip_end\", on=save_snapshot, cleanup=purge)
+registry.register(\"trip_start\", on=notify)
+registry.register(\"alert\", on=lambda event: time.sleep(10))
+registry.register(\"position\", by_position)
+Registry.register(registry, \"class\", on=through_class)
+
+
+def setup(reg: Registry, app: App, maybe: Registry | Other) -> None:
+    local = Registry()
+    local.register(\"local\", on=dump)
+    reg.register(\"annotated\", on=annotated)
+    app.registry.register(\"attribute\", on=through_attribute)
+    maybe.register(\"either\", on=either)
+    Other().register(\"other\", on=other)
+";
+
+/// `passed-to` naming a method through its class selects what every call of the method passes
+/// to the parameter, on any instance heki types as the class: the registry shape, where the
+/// callbacks are registered on instances.
+#[test]
+fn a_method_selects_what_its_calls_on_instances_pass() {
+    let p = registry_project(
+        "passed_to_method",
+        ("fleet.events.Registry.register", "on"),
+        &[("fleet/hooks.py", HOOKS)],
+    );
+    let (found, warnings) = reports(&p);
+    assert_eq!(
+        found,
+        [
+            "fleet/hooks.py:19 by_position",
+            "fleet/hooks.py:23 through_class",
+            "fleet/hooks.py:27 dump",
+            "fleet/hooks.py:31 annotated",
+            "fleet/hooks.py:35 through_attribute",
+            "fleet/hooks.py:39 either",
+            "fleet/hooks.py:53 <module>.<locals>.<lambda>",
+            "fleet/hooks.py:7 save_snapshot",
+        ],
+        "{warnings:?}"
+    );
+    assert!(warnings.is_empty(), "{warnings:?}");
+}
+
+/// Subclasses of the registry, in another module: an override calling `super()`, a subclass
+/// keeping the method, and a method of the subclass registering through `self`.
+const MORE: &str = "\
+import time
+
+from fleet.events import Registry
+
+
+def through_self(event):
+    time.sleep(1)
+
+
+class AuditRegistry(Registry):
+    def register(self, name, on, cleanup=None):
+        super().register(name, on, cleanup)
+
+
+class QuietRegistry(Registry):
+    def wire(self) -> None:
+        self.register(\"self\", on=through_self)
+";
+
+const SUBCLASS_HOOKS: &str = "\
+import time
+
+from fleet.events import Registry
+from fleet.more import AuditRegistry, QuietRegistry
+
+
+def audited(event):
+    time.sleep(1)
+
+
+def quiet(event):
+    time.sleep(2)
+
+
+def plain(event):
+    time.sleep(3)
+
+
+AuditRegistry().register(\"audit\", on=audited)
+QuietRegistry().register(\"quiet\", on=quiet)
+Registry().register(\"plain\", on=plain)
+";
+
+/// The calls on an instance of a project subclass are calls of the method, whether the subclass
+/// overrides it (`AuditRegistry`, bound by the override's signature) or keeps it
+/// (`QuietRegistry`). A subclass's method named through the subclass (`QuietRegistry.register`,
+/// defined on `Registry`) selects the calls on the subclass only: a `Registry` may be no
+/// `QuietRegistry`.
+#[test]
+fn a_method_selects_the_calls_on_a_subclass_instance() {
+    let files = [("fleet/more.py", MORE), ("fleet/hooks.py", SUBCLASS_HOOKS)];
+    let p = registry_project(
+        "passed_to_method_subclass",
+        ("fleet.events.Registry.register", "on"),
+        &files,
+    );
+    let (found, warnings) = reports(&p);
+    assert_eq!(
+        found,
+        [
+            "fleet/hooks.py:12 quiet",
+            "fleet/hooks.py:16 plain",
+            "fleet/hooks.py:8 audited",
+            "fleet/more.py:7 through_self",
+        ],
+        "{warnings:?}"
+    );
+    assert!(warnings.is_empty(), "{warnings:?}");
+    let p = registry_project(
+        "passed_to_method_subclass_only",
+        ("fleet.more.QuietRegistry.register", "on"),
+        &files,
+    );
+    let (found, warnings) = reports(&p);
+    assert_eq!(
+        found,
+        ["fleet/hooks.py:12 quiet", "fleet/more.py:7 through_self"],
+        "{warnings:?}"
+    );
+    assert!(warnings.is_empty(), "{warnings:?}");
+}
+
+/// A method no call uses selects nothing, and the `unmatched-contract-entries` warning says
+/// that no call of the method passes a function there. So are a method the class does not
+/// have, a parameter the method does not have, and a method named through a module-level
+/// instance, the last naming the method through its class.
+#[test]
+fn a_method_no_call_uses_selects_nothing() {
+    for (passed_to, parameter, expected) in [
+        (
+            "fleet.events.Registry.unregister",
+            "on",
+            "names no function or lambda passed there by a call of the method in the analyzed files",
+        ),
+        (
+            "fleet.events.Registry.regster",
+            "on",
+            "names no method `regster` of `fleet.events.Registry` in the analyzed files",
+        ),
+        (
+            "fleet.events.Registry.register",
+            "onn",
+            "names no parameter `onn` of `fleet.events.Registry.register` in the analyzed files; `on` exists",
+        ),
+        (
+            "fleet.events.registry.register",
+            "on",
+            "names a method through an instance: a passed-to table names it through its class, `fleet.events.Registry.register`",
+        ),
+    ] {
+        let p = registry_project(
+            "passed_to_method_unused",
+            (passed_to, parameter),
+            &[("fleet/hooks.py", HOOKS)],
+        );
+        let (found, warnings) = reports(&p);
+        assert_eq!(found, Vec::<String>::new(), "{passed_to}");
+        assert!(
+            warnings.len() == 1 && warnings[0].contains(expected),
+            "{passed_to}: {warnings:?}"
+        );
+    }
 }

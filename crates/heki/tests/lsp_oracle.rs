@@ -5829,6 +5829,60 @@ fn steps_call_argument_scopes() -> Vec<Step> {
     ]
 }
 
+/// The registry file of [`steps_method_passed_to`], its `register` taking the callback as
+/// `parameter`.
+fn reg_events(parameter: &str) -> String {
+    format!(
+        "class Registry:\n    def register(self, name: str, {parameter}) -> None:\n        pass\n\n\nclass Other:\n    def register(self, name: str, on) -> None:\n        pass\n"
+    )
+}
+
+/// A boundary over what the calls of a method pass, `passed-to` naming it through its class:
+/// the call is on an instance of a subclass another file declares, so changing that class's base
+/// to another class with a method of the name takes the report in the callback's file away, and
+/// changing it back brings it back. So does renaming the parameter in the registry's file.
+fn steps_method_passed_to() -> Vec<Step> {
+    let config = format!(
+        "{CONFIG}\n[[tool.heki.effect-boundaries]]\nname = \"callbacks\"\nscopes = [{{ passed-to = \"pkg.reg_events.Registry.register\", parameter = \"on\" }}]\nforbid = [\"sleep\"]\n"
+    );
+    let sub = |base: &str| {
+        format!("from pkg.reg_events import Other, Registry\n\n\nclass Quiet({base}):\n    pass\n")
+    };
+    let hooks = "import time\n\nfrom pkg.reg_sub import Quiet\n\n\ndef slow(event) -> None:\n    time.sleep(1)\n\n\ndef wire() -> None:\n    Quiet().register(\"a\", on=slow)\n";
+    vec![
+        Step::new(
+            "a boundary over the callbacks a method's calls pass, on a subclass of another file",
+            vec![
+                Action::Create("pkg/reg_events.py", reg_events("on")),
+                Action::Create("pkg/reg_sub.py", sub("Registry")),
+                Action::Create("pkg/reg_hooks.py", hooks.to_owned()),
+                Action::Configure(config),
+            ],
+        )
+        .present(&[("pkg/reg_hooks.py", "EFF201")]),
+        Step::new(
+            "the subclass's file derives it from another class with the method",
+            vec![save("pkg/reg_sub.py", &sub("Other"))],
+        )
+        .absent(&[("pkg/reg_hooks.py", "EFF201")]),
+        Step::new(
+            "the subclass derives from the registry again",
+            vec![save("pkg/reg_sub.py", &sub("Registry"))],
+        )
+        .present(&[("pkg/reg_hooks.py", "EFF201")]),
+        Step::new(
+            "the registry's file renames the parameter the table names",
+            vec![save("pkg/reg_events.py", &reg_events("handler"))],
+        )
+        .absent(&[("pkg/reg_hooks.py", "EFF201")]),
+        Step::new(
+            "the parameter gets its name back",
+            vec![save("pkg/reg_events.py", &reg_events("on"))],
+        )
+        .present(&[("pkg/reg_hooks.py", "EFF201")]),
+    ]
+}
+
 fn gate_states(extra: &str) -> String {
     format!("class State:\n    with_import = True\n    models: list[int] = []\n{extra}")
 }
@@ -15257,6 +15311,7 @@ sessions!(editing, Session::start, {
     boundary_module_names: steps_boundary_module_names,
     lambda_parameter_scopes: steps_lambda_parameter_scopes,
     call_argument_scopes: steps_call_argument_scopes,
+    method_passed_to: steps_method_passed_to,
     lambda_parameter_classes: steps_lambda_parameter_classes,
     rule_option_failures: steps_rule_option_failures,
     bases_and_attribution: steps_bases_and_attribution,

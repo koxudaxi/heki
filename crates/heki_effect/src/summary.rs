@@ -264,6 +264,9 @@ fn extract_module(
     let lambdas = crate::lambdas::passed_lambdas(&cx, &callees);
     if !lambdas.is_empty() {
         cx.lambda_params = crate::lambdas::lambda_param_types(&cx, &lambdas, passed_scopes);
+        // Finding the lambdas typed the receivers of the calls of a method a passed-to table
+        // names, before the lambdas had their parameters' types.
+        cx.forget_inferred();
         let entries = (lambdas.iter().flat_map(|l| &l.passed))
             .map(|(callee, param)| crate::lambdas::passed_entry(callee, param));
         file.opt_in_tables_mut().lambda_parameters = entries.collect();

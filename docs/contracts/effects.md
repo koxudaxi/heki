@@ -338,12 +338,17 @@ help shows the table, and a table of `scopes` reads no `source`.
 ### Functions and lambdas a call passes
 
 A passed-to table in `scopes`, `{ passed-to = "pkg.passes.PassSpec", parameter = "when" }`, names
-every function and lambda the calls of the class or function `passed-to` pass to its parameter
-`parameter`, by keyword or at the position the callable's signature gives it, in every module of
-the project and wherever in the module the call is (in a display, a module constant, a loop, a
-function). `passed-to` names the callable where it is defined, by its full dotted name, and a name
-a module re-exports (`pkg.PassSpec` when `pkg/__init__.py` imports it) names the same callable.
-The calls may name it as their module imports it (`PassSpec`, `specs.PassSpec`). A lambda bound to
+every function and lambda the calls of the class, function, or method `passed-to` pass to its
+parameter `parameter`, by keyword or at the position the callable's signature gives it, in every
+module of the project and wherever in the module the call is (in a display, a module constant, a
+loop, a function). `passed-to` names the callable where it is defined, by its full dotted name, and
+a name a module re-exports (`pkg.PassSpec` when `pkg/__init__.py` imports it) names the same
+callable. The calls may name it as their module imports it (`PassSpec`, `specs.PassSpec`). A method
+is named through its class (`pkg.events.Registry.register`): its calls are the calls of a method of
+that name on the class, a project subclass, or an instance of one, as heki types the receiver
+(`registry.register("done", on=save)`, `self.register(...)` in a subclass), and the argument binds
+the parameter of the method the call runs, past the receiver. A receiver typed as a base of the
+class may be another class's instance, so its calls are not selected. A lambda bound to
 a local first counts when the call passes that local. The boundary judges the selected functions
 and lambdas as it judges a scope function, and the other arguments of the call (`run` below) are
 not in the scope:
@@ -416,10 +421,12 @@ PASSES = (
 The table selects every call of the callable: it has no filter on the other arguments. To hold one
 row of a table of calls to its own rule, check its argument values in a test that reads the calls
 with `ast`. A passed-to table takes `passed-to` and `parameter` only, each a string. One whose
-`passed-to` names no class or function of the project, or whose `parameter` the callable does not
-have (the warning names the parameters it has), matches nothing ([Entries that match
+`passed-to` names no class, function, or method of the project, or whose `parameter` the callable
+does not have (the warning names the parameters it has), matches nothing ([Entries that match
 nothing](governance.md#entries-that-match-nothing)). So does one whose calls pass no function or
-lambda heki can tie there: the warning says how many values passed there it cannot tie. A scope string naming lambdas
+lambda heki can tie there: the warning says how many values passed there it cannot tie. A method
+named through a module-level instance (`pkg.events.registry.register`) matches nothing either: the
+warning names it through its class. A scope string naming lambdas
 (`"pkg.gates:<lambda>"`, `"pkg.gates:GATES:<lambda>"`) or what a call passes
 (`"pkg.passes:PassSpec(when)"`, with `<lambda>` or an argument filter) is a configuration error:
 lambdas are named through the call they are passed to.
