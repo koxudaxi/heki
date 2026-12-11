@@ -1141,7 +1141,13 @@ fn the_removed_codes_are_listed_with_the_rule_that_has_their_reports() {
     );
     assert_eq!(
         rows,
-        [mut109.clone(), eff111.clone(), eff113.clone(), imp301, eff202]
+        [
+            mut109.clone(),
+            eff111.clone(),
+            eff113.clone(),
+            imp301,
+            eff202
+        ]
     );
     let note = removed[0]["note"].as_str().unwrap();
     assert_eq!(
