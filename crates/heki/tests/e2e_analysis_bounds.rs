@@ -15092,6 +15092,56 @@ fn the_functions_many_rows_pass_are_found_in_one_pass() {
     );
 }
 
+/// `classes` registries, each with its own `register` method and a passed-to table naming it,
+/// and one function calling each registry's method with a function that sleeps: the
+/// configuration and the module.
+fn many_registries(classes: usize) -> (String, String) {
+    let scopes: Vec<String> = (0..classes)
+        .map(|i| format!("{{ passed-to = \"m.R{i}.register\", parameter = \"on\" }}"))
+        .collect();
+    let config = format!(
+        "[project]\nname = \"t\"\n\n[tool.heki.lint]\nselect = [\"EFF201\"]\n\n[[tool.heki.effect-boundaries]]\nname = \"registries\"\nscopes = [{}]\nforbid = [\"sleep\"]\n",
+        scopes.join(", ")
+    );
+    let mut text =
+        String::from("import time\n\n\ndef step(event) -> None:\n    time.sleep(1)\n\n\n");
+    for i in 0..classes {
+        text.push_str(&format!(
+            "class R{i}:\n    def register(self, on) -> None:\n        pass\n\n\n"
+        ));
+    }
+    text.push_str("def wire() -> None:\n");
+    for i in 0..classes {
+        text.push_str(&format!("    R{i}().register(step)\n"));
+    }
+    (config, text)
+}
+
+/// The tables naming a method through its class are looked up by the method's name and the
+/// class of each call's receiver, once per receiver class: trying every table at every call
+/// grows with the calls times the tables. The walk budgets do not count the lookup, so the time
+/// of ten times the size grows about linearly, as in the source-rows shape.
+#[test]
+fn many_method_tables_are_looked_up_by_the_receivers_class() {
+    const N: usize = 2000;
+    let timed = |n: usize| {
+        let (config, source) = many_registries(n);
+        let p = module_project(&format!("bounds_method_tables_{n}"), &config, &source);
+        let started = std::time::Instant::now();
+        let (_, stdout, _) = p.check(&["--output-format", "json"]);
+        let elapsed = started.elapsed();
+        let diags: Vec<Value> = serde_json::from_str(&stdout).unwrap();
+        let found = (diags.iter()).any(|d| d["rule_code"] == "EFF201" && d["qualname"] == "step");
+        (found, elapsed)
+    };
+    let ((small_found, small), (found, big)) = (timed(N / 10), timed(N));
+    assert!(
+        big < small * 30 + std::time::Duration::from_secs(5),
+        "{small:?} {big:?}"
+    );
+    assert!(small_found && found);
+}
+
 /// One call passing a function and `fields` string keyword arguments.
 fn one_call_with_many_string_arguments(fields: usize) -> String {
     let mut text = String::from(

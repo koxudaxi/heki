@@ -5511,7 +5511,7 @@ callable. The calls may name it as their module imports it (`PassSpec`, `specs.P
 is named through its class (`pkg.events.Registry.register`): its calls are the calls of a method of
 that name on the class, a project subclass, or an instance of one, as heki types the receiver
 (`registry.register("done", on=save)`, `self.register(...)` in a subclass). An argument counts
-for the parameter every method of the class's family the call may run binds it to, past the
+for the parameter every method the call may run on such a receiver binds it to, past the
 receiver, when the method `passed-to` names has that parameter. A receiver typed as a base of the
 class may be another class's instance, so its calls are not selected. The parameters of a lambda
 passed to a method take their classes from `lambda-parameters`, not from the method's

@@ -596,13 +596,22 @@ class QuietRegistry(Registry):
 class RenamedRegistry(Registry):
     def register(self, name, callback, cleanup=None):
         super().register(name, callback, cleanup)
+
+
+class Hooks:
+    def register(self, name, on, cleanup=None):
+        pass
+
+
+class MixedRegistry(Hooks, Registry):
+    pass
 ";
 
 const SUBCLASS_HOOKS: &str = "\
 import time
 
 from fleet.events import Registry
-from fleet.more import AuditRegistry, QuietRegistry, RenamedRegistry
+from fleet.more import AuditRegistry, MixedRegistry, QuietRegistry, RenamedRegistry
 
 
 def audited(event):
@@ -639,11 +648,18 @@ Registry.subscribe(on=subscribed)
 def pick(flag: bool) -> None:
     cls = AuditRegistry if flag else QuietRegistry
     cls.subscribe(on=chosen)
+
+
+def mixed(event):
+    time.sleep(7)
+
+
+MixedRegistry().register(\"mixed\", on=mixed)
 ";
 
 /// The calls on an instance of a project subclass are calls of the method, whether the subclass
-/// overrides it (`AuditRegistry`, bound by the override's signature) or keeps it
-/// (`QuietRegistry`). `RenamedRegistry`'s override takes the callback as `callback`, which the
+/// overrides it (`AuditRegistry`, bound by the override's signature), keeps it
+/// (`QuietRegistry`), or runs a mixin's method of the name (`MixedRegistry`). `RenamedRegistry`'s override takes the callback as `callback`, which the
 /// table's method does not have: the table names no `callback`, and its `on` is not what that
 /// override's calls pass. A subclass's method named through the subclass
 /// (`QuietRegistry.register`, defined on `Registry`) selects the calls on the subclass only: a
@@ -659,6 +675,7 @@ fn a_method_selects_the_calls_on_a_subclass_instance() {
             &[
                 "fleet/hooks.py:12 quiet",
                 "fleet/hooks.py:16 plain",
+                "fleet/hooks.py:44 mixed",
                 "fleet/hooks.py:8 audited",
                 "fleet/more.py:7 through_self",
             ][..],
