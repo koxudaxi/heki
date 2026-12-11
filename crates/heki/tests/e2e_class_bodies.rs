@@ -783,6 +783,40 @@ fn a_class_body_heki_does_not_model_is_the_class() {
     );
 }
 
+/// A frame read the module body runs outside every class statement is the module body's own: a
+/// boundary over the module reports a body heki does not model, one over a class the module runs
+/// does not. A class a function makes is the function's code, so a frame read in its body is
+/// neither the module's nor a class's the module runs.
+#[test]
+fn what_heki_does_not_model_in_a_module_is_the_part_holding_it() {
+    let source = r#"import os
+
+
+class Build:
+    pass
+
+
+def make():
+    class Local:
+        snapshot = locals()
+
+    return Local
+"#;
+    let p = Project::new("class_bodies_unmodeled_part");
+    p.write("src/pkg/__init__.py", "")
+        .write("src/pkg/build.py", &format!("{source}\n\nSNAPSHOT = vars()\n"))
+        .write("heki.toml", &environment_boundary("pkg.build.<module>"));
+    assert_eq!(
+        found(&p),
+        vec![d("src/pkg/build.py", 1, 1, "EFF201", "<module>")]
+    );
+    p.write("heki.toml", &environment_boundary("pkg.build.Build"));
+    assert_eq!(found(&p), []);
+    p.write("src/pkg/build.py", source)
+        .write("heki.toml", &environment_boundary("pkg.build.<module>"));
+    assert_eq!(found(&p), []);
+}
+
 /// What a class body reaches, and what a boundary cannot judge there, is named with the class:
 /// the call of each related location, and the function holding each site the report lists.
 #[test]
