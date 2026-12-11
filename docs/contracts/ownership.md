@@ -807,10 +807,10 @@ allowed-readers = ["pkg.parser.index.*"]
 - With `include-overrides = true` on a contract (or in its [defaults table](advanced.md#defaults-for-the-tables-of-a-kind)),
   an entry naming a method, `Class.method` or `module.Class.method`, in the keys that name places
   or callees (`allowed-*`, `forbidden-*`, an effect boundary's
-  `scopes` and `allow-calls`, and the `invalidators` and `exempt-writers` of `invalidation`)
+  `scopes`, `exclude`, and `allow-calls`, and the `invalidators` and `exempt-writers` of `invalidation`)
   also names the methods of that name in the project subclasses of `Class`, in any module: the
   family a `call-owners` target `Class.method` covers. Where the key covers nested scopes
-  (`scopes`, `allow-calls`, or an entry ending in `.*`), the overrides' nested scopes count too. A private
+  (`scopes`, `exclude`, `allow-calls`, or an entry ending in `.*`), the overrides' nested scopes count too. A private
   name (`Base.__run`) names the method of `Base` only: a subclass's `__run` is its own. The
   reports are those of the same contract listing every override by hand, so the key is off by
   default: it widens what a contract allows, and a new subclass's override is allowed without a

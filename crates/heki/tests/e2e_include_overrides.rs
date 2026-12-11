@@ -460,6 +460,20 @@ fn boundary_scopes_and_allow_calls_name_the_overrides() {
         "[tool.heki.effect-boundaries-defaults]\ninclude-overrides = true\n\n[[tool.heki.effect-boundaries]]",
     );
     assert_eq!(reported(&files, &defaults), keyed);
+    // An `exclude` entry naming a method leaves its overrides out too.
+    let excluded = BOUNDARY.replace("KEY", "KEY\nexclude = [\"View.draw\"]");
+    let by_hand = excluded
+        .replace("KEY", "")
+        .replace(
+            "\"pkg.page.show\"]",
+            "\"pkg.page.show\", \"Page.render\", \"Shown.render\", \"pkg.page.Page.draw\"]",
+        )
+        .replace("[\"View.draw\"]", "[\"View.draw\", \"pkg.page.Page.draw\"]")
+        .replace("[\"Pause.wait\"]", "[\"Pause.wait\", \"Nap.wait\"]");
+    assert_eq!(
+        same_as_by_hand(&files, &excluded, &by_hand),
+        [keyed[0], render]
+    );
 }
 
 const NODES: &str = r#"class Node:
