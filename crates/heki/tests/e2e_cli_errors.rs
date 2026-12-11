@@ -639,23 +639,24 @@ fn contract_errors_point_at_the_value() {
 }
 
 /// The effect-boundary keys the `forbid-*` lists replaced, and the keys written by analogy with
-/// `allow-writes`, are unknown keys whose help says what to write. A near miss of a new key gets
-/// the nearest keys.
+/// `allow-writes`, are unknown keys whose help says what to write. A `*-targets` list forbade
+/// what it listed only with its `forbid` token, so its help moves it on that condition. A near
+/// miss of a new key gets the nearest keys.
 #[test]
 fn removed_and_near_miss_boundary_keys_say_what_to_write() {
     let writes = "list the attributes whose writes the boundary forbids in `forbid-writes`, and keep the exceptions in `allow-writes`";
     let reads = "list the attributes whose reads the boundary forbids in `forbid-reads`, and keep the exceptions in `allow-reads`";
+    let targets = |key: &str, token: &str, list: &str| {
+        format!("  = help: `{key}` is removed: with `\"{token}\"` in `forbid`, move its entries to `{list}`, and without that token, where the list forbade nothing, drop the key")
+    };
     let callees = "  = help: `allowed-callees` lists the callees the boundary allows, and heki does not follow the calls into them";
     let probes = "  = help: `import-probes` is removed: for `\"report\"`, add `\"import-probes\"` to `forbid`, and for `\"allow\"`, the default, drop the key";
     let cases: Vec<(&str, String)> = vec![
-        ("write-targets = [\"M.a\"]", format!("  = help: `write-targets` is removed: {writes}")),
+        ("write-targets = [\"M.a\"]", targets("write-targets", "writes-targets", "forbid-writes")),
         ("write-universe = [\"M.a\"]", format!("  = help: `write-universe` is removed: {writes}")),
-        ("read-targets = [\"M.a\"]", format!("  = help: `read-targets` is removed: {reads}")),
+        ("read-targets = [\"M.a\"]", targets("read-targets", "reads-targets", "forbid-reads")),
         ("read-universe = [\"M.a\"]", format!("  = help: `read-universe` is removed: {reads}")),
-        (
-            "call-targets = [\"m.f\"]",
-            "  = help: `call-targets` is removed: list the callees the boundary forbids in `forbid-calls`".to_owned(),
-        ),
+        ("call-targets = [\"m.f\"]", targets("call-targets", "calls", "forbid-calls")),
         ("import-probes = \"report\"", probes.to_owned()),
         ("import-probes = \"allow\"", probes.to_owned()),
         ("allow-calls = [\"m.f\"]", callees.to_owned()),
