@@ -6623,14 +6623,7 @@ fn receiver_class(decls: &ProjectDecls, writer: &Method<'_>, reader: &Method<'_>
 }
 
 /// The `self` attributes the cached property `prop` reads on the instances of `receiver` and of
-/// its project subclasses: its own reads, and those of the `self` methods and properties it
-/// calls. Each call runs the definition `receiver`'s MRO finds ([`Binders::found_along`]), or one
-/// of a class that is along the MRO of a subclass and not along the receiver's (the subclass
-/// itself, or another base of it), which the subclass may find first. A class gives the function
-/// it defines or installs under a name (`read = Source.read`, [`Binders`]). A definition of a
-/// class outside them (a sibling of the receiver) never runs there, and the summary of `prop`
-/// joins its reads too. One walk serves every instance. None when `prop` is along the receiver's
-/// MRO and the MRO finds another binding of its name first, which the subclasses find first too.
+/// its project subclasses ([`reads_in`]).
 fn reads_on_instances<'s, 'k>(
     index: &'s ProjectIndex,
     decls: &ProjectDecls,
@@ -6638,27 +6631,93 @@ fn reads_on_instances<'s, 'k>(
     prop: &'k FuncKey,
     receiver: &str,
 ) -> FxHashSet<&'s str> {
-    let mro: Vec<String> = std::iter::once(receiver.to_owned())
-        .chain(decls.ancestors_of(receiver))
-        .collect();
-    let mut below: FxHashSet<String> = FxHashSet::default();
-    for class in decls.subclasses_of(receiver, Asker::Tests) {
-        below.extend(
-            decls
-                .ancestors_of(&class)
-                .into_iter()
-                .filter(|c| !mro.contains(c)),
-        );
-        below.insert(class);
+    reads_in(
+        index,
+        decls,
+        sites,
+        prop,
+        &InstanceClasses::of(decls, receiver),
+    )
+}
+
+/// The classes whose definitions a `self` call may run on the instances of a receiver and of its
+/// project subclasses: those along the receiver's MRO, in order, and those along the MRO of a
+/// subclass and not along the receiver's (the subclass itself, or another base of it), which the
+/// subclass may find first.
+#[derive(Clone, PartialEq, Eq, Hash)]
+struct InstanceClasses {
+    mro: Vec<String>,
+    below: BTreeSet<String>,
+}
+
+impl InstanceClasses {
+    fn of(decls: &ProjectDecls, receiver: &str) -> Self {
+        let mro: Vec<String> = std::iter::once(receiver.to_owned())
+            .chain(decls.ancestors_of(receiver))
+            .collect();
+        let mut below = BTreeSet::new();
+        for class in decls.subclasses_of(receiver, Asker::Tests) {
+            below.extend(
+                decls
+                    .ancestors_of(&class)
+                    .into_iter()
+                    .filter(|c| !mro.contains(c)),
+            );
+            below.insert(class);
+        }
+        Self { mro, below }
     }
-    let binders = Binders::new(decls, mro.iter().chain(&below));
-    let along = binders.first_along(prop, &mro).is_some();
-    if along && binders.found_along(decls, &mro, [prop]).is_empty() {
+
+    /// The classes whose body binds a name `wanted` admits, in the same order: a walk whose calls
+    /// and property name only such names finds the same definitions among them
+    /// ([`Binders::found_along`]), so receivers whose other classes differ share one walk. A class
+    /// among them installing a function whose name `wanted` admits binds the name it installs it
+    /// under too (`key = Source.read`).
+    fn binding(&self, decls: &ProjectDecls, wanted: impl Fn(&str) -> bool) -> Self {
+        let installed: FxHashSet<String> = (self.mro.iter().chain(&self.below))
+            .flat_map(|class| decls.installed_objects(class))
+            .filter(|(_, object)| wanted(&mangling::member_name(object)))
+            .map(|(name, _)| name)
+            .collect();
+        let binds = |class: &&String| {
+            decls.class_decl(class).is_some_and(|d| {
+                let simple = class.rsplit_once('.').map_or(class.as_str(), |(_, s)| s);
+                (d.body_attrs.iter()).any(|name| {
+                    wanted(&mangling::mangle(simple, name)) || installed.contains(&**name)
+                })
+            })
+        };
+        Self {
+            mro: self.mro.iter().filter(binds).cloned().collect(),
+            below: self.below.iter().filter(binds).cloned().collect(),
+        }
+    }
+}
+
+/// The `self` attributes the cached property `prop` reads on the instances of `classes`: its own
+/// reads, and those of the `self` methods and properties it calls. Each call runs the definition
+/// the receiver's MRO finds ([`Binders::found_along`]), or one of a class below it. A class gives
+/// the function it defines or installs under a name (`read = Source.read`, [`Binders`]). A
+/// definition of a class outside them (a sibling of the receiver) never runs there, and the
+/// summary of `prop` joins its reads too. One walk serves every instance. None when `prop` is
+/// along the receiver's MRO and the MRO finds another binding of its name first, which the
+/// subclasses find first too.
+fn reads_in<'s, 'k>(
+    index: &'s ProjectIndex,
+    decls: &ProjectDecls,
+    sites: &SitesByCaller<'k>,
+    prop: &'k FuncKey,
+    classes: &InstanceClasses,
+) -> FxHashSet<&'s str> {
+    let InstanceClasses { mro, below } = classes;
+    let binders = Binders::new(decls, mro.iter().chain(below));
+    let along = binders.first_along(prop, mro).is_some();
+    if along && binders.found_along(decls, mro, [prop]).is_empty() {
         return FxHashSet::default();
     }
     self_reads_through(index, sites, prop, |site, out| {
         let callees = site.project_callees().iter().map(|bc| &bc.callee);
-        out.extend(binders.found_along(decls, &mro, callees.clone()));
+        out.extend(binders.found_along(decls, mro, callees.clone()));
         out.extend(callees.filter(|k| binders.of(k).any(|(c, _)| below.contains(c.as_ref()))));
     })
 }

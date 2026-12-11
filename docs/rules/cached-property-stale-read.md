@@ -37,7 +37,11 @@ through `super()` without invalidating the property themselves. `super()` follow
 instance: in a mixin it reaches the class that the subclass's MRO puts after the mixin, and
 `super(Cls, obj)` naming the method's own class reaches the same definition. A method of a
 sibling class, or one that a subclass replaces without calling it, does not count for that
-subclass's instances.
+subclass's instances. A class body earlier in the MRO that binds the name otherwise (a mixin's
+`is_searchable = True`) replaces the definitions after it, so an instance of a class with it runs
+none of them. The cached property reads the written attribute on the instances the reader may
+hold, through the definitions their MRO finds: a mixin's reader of a property that reaches the
+attribute only through a sibling subclass is not reported.
 
 A `@property` getter or a helper that reads the cached property is the function reported. The
 functions calling it are not. One new reader of a stale value is one new diagnostic under a

@@ -206,24 +206,62 @@ pub(super) fn classes_running(
 }
 
 /// The `self` attributes each cached property getter reads on the instances of a reader's class
-/// and its project subclasses ([`super::reads_on_instances`]), walked once per getter and class.
+/// and its project subclasses ([`super::reads_in`]). Only the classes binding a name some `self`
+/// call or property read names decide what a walk finds, so one walk serves every reader class
+/// whose such classes agree (the leaf subclasses of one base, each defining other methods).
 struct ReadsOn<'r, 's> {
     sites: &'r std::cell::OnceCell<SitesByCaller<'s>>,
-    walked: FxHashMap<(&'r FuncKey, &'r str), FxHashSet<&'s str>>,
+    /// The names of the project definitions `self` calls and property reads may run.
+    called: Option<FxHashSet<String>>,
+    by_class: FxHashMap<(&'r FuncKey, &'r str), usize>,
+    by_classes: FxHashMap<(&'r FuncKey, super::InstanceClasses), usize>,
+    walked: Vec<FxHashSet<&'s str>>,
 }
 
 impl<'r, 's> ReadsOn<'r, 's> {
+    fn new(sites: &'r std::cell::OnceCell<SitesByCaller<'s>>) -> Self {
+        Self {
+            sites,
+            called: None,
+            by_class: FxHashMap::default(),
+            by_classes: FxHashMap::default(),
+            walked: Vec::new(),
+        }
+    }
+
     fn of(
         &mut self,
         cx: &CheckContext<'s>,
         getter: &'r FuncKey,
         class: &'r str,
     ) -> &FxHashSet<&'s str> {
-        let sites = self.sites;
-        self.walked.entry((getter, class)).or_insert_with(|| {
-            let sites = sites.get_or_init(|| crate::sites_by_caller(cx.index));
-            super::reads_on_instances(cx.index, cx.decls, sites, getter, class)
-        })
+        let at = match self.by_class.get(&(getter, class)) {
+            Some(&at) => at,
+            None => {
+                let sites = self.sites.get_or_init(|| crate::sites_by_caller(cx.index));
+                let called = self.called.get_or_insert_with(|| {
+                    let self_sites = sites.values().flatten().filter(|(_, s)| s.recv_is_self);
+                    (self_sites.flat_map(|(_, s)| s.project_callees()))
+                        .map(|bc| mangling::member_name(&bc.callee.qualname).into_owned())
+                        .collect()
+                });
+                let getter_name = mangling::member_name(&getter.qualname);
+                let classes = super::InstanceClasses::of(cx.decls, class)
+                    .binding(cx.decls, |name| {
+                        called.contains(name) || name == getter_name
+                    });
+                let walked = &mut self.walked;
+                let at = *(self.by_classes.entry((getter, classes))).or_insert_with_key(
+                    |(getter, classes)| {
+                        walked.push(super::reads_in(cx.index, cx.decls, sites, getter, classes));
+                        walked.len() - 1
+                    },
+                );
+                self.by_class.insert((getter, class), at);
+                at
+            }
+        };
+        &self.walked[at]
     }
 }
 
@@ -405,10 +443,7 @@ impl<'a> CachedReads<'a> {
         // Per reading function and property name, the reads whose every class runs an exact
         // stale write.
         let mut exact_reads: FxHashSet<(&FuncKey, &str, Span)> = FxHashSet::default();
-        let mut reads_on = ReadsOn {
-            sites,
-            walked: FxHashMap::default(),
-        };
+        let mut reads_on = ReadsOn::new(sites);
         for read in &self.reads {
             let reaching = self.reaching(cx, read, stale, &mut reads_on);
             if reaching.is_empty() {
