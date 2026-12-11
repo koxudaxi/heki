@@ -3537,7 +3537,7 @@ fail = true
 
 A function table in `scopes` leaves part of a package out, the functions added to it later included: `scopes = [{ modules = ["app.*"], exclude = ["app.settings"] }]` keeps the code of `app.settings` out of the boundary, and a call of it from the scope is still reported ([Leaving part of a scope out](https://heki.koxudaxi.dev/contracts/effects/#leaving-part-of-a-scope-out)).
 
-A scope can name the functions and lambdas passed to one parameter of a callable, `scopes = [{ passed-to = "app.passes.PassSpec", parameter = "run" }]`: the functions, methods, bound methods, `functools.partial` objects, and lambdas the calls of `PassSpec` pass as `run`, in any module and wherever they are defined, so the `run` steps are judged and the `when` gates beside them are not (heuristic, contract). `passed-to` names the callable where it is defined. Every parameter of such a lambda takes its class from the `Callable[[A, B], R]` annotation of the parameter it is passed to, in any module; each parameter keeps its class only where every use of the lambda gives it the same one, so a use that gives a position another class, or a use with no annotation (the lambda also called or returned), leaves that position without one. Where the annotation gives a position no class (the type variables of a generic class, `Callable[[P, S], bool]`), the boundary's `lambda-parameters` gives the classes by position, `lambda-parameters = ["app.host.Parser", "app.state.*"]` (a class, a protocol, or the classes of a module by a pattern), and the read, call, and write rules see through them as through an annotation. The types belong to the lambdas, so every contract kind reads them, not only the boundary that sets the key ([Functions and lambdas a call passes](https://heki.koxudaxi.dev/contracts/effects/#functions-and-lambdas-a-call-passes)). A read through a parameter of several classes is a read of those that may have the name: one of them, a base, or a subclass declares it or the code stores it, or a class gets names heki cannot list (`__getattr__`, a store under a computed name; a `__setstate__` restoring the namespace from its state is none). A name none of them can have is read as on an object of unknown class. A call through a subscripted class, `PassSpec[Parser, State](https://heki.koxudaxi.dev/...)`, is selected like `PassSpec(...)`, unless the project defines the subscript (a `__class_getitem__` of the class, or a metaclass). See [Configuration: effect-boundaries](https://heki.koxudaxi.dev/contracts/effects/#effect-boundaries).
+A scope can name the functions and lambdas passed to one parameter of a callable, `scopes = [{ passed-to = "app.passes.PassSpec", parameter = "run" }]`: the functions, methods, bound methods, `functools.partial` objects, and lambdas the calls of `PassSpec` pass as `run`, in any module and wherever they are defined, so the `run` steps are judged and the `when` gates beside them are not (heuristic, contract). `passed-to` names the callable where it is defined: a class, a module-level function, or a method through its class (`app.events.Registry.register`), which selects the calls of the method on the class, a project subclass, or an instance of one, as heki types the receiver (`registry.register("done", on=save)`). Every parameter of such a lambda passed to a class or function takes its class from the `Callable[[A, B], R]` annotation of the parameter it is passed to, in any module; each parameter keeps its class only where every use of the lambda gives it the same one, so a use that gives a position another class, or a use with no annotation (the lambda also called or returned), leaves that position without one. Where the annotation gives a position no class (the type variables of a generic class, `Callable[[P, S], bool]`), or the lambda is passed to a method, the boundary's `lambda-parameters` gives the classes by position, `lambda-parameters = ["app.host.Parser", "app.state.*"]` (a class, a protocol, or the classes of a module by a pattern), and the read, call, and write rules see through them as through an annotation. The types belong to the lambdas, so every contract kind reads them, not only the boundary that sets the key ([Functions and lambdas a call passes](https://heki.koxudaxi.dev/contracts/effects/#functions-and-lambdas-a-call-passes)). A read through a parameter of several classes is a read of those that may have the name: one of them, a base, or a subclass declares it or the code stores it, or a class gets names heki cannot list (`__getattr__`, a store under a computed name; a `__setstate__` restoring the namespace from its state is none). A name none of them can have is read as on an object of unknown class. A call through a subscripted class, `PassSpec[Parser, State](https://heki.koxudaxi.dev/...)`, is selected like `PassSpec(...)`, unless the project defines the subscript (a `__class_getitem__` of the class, or a metaclass). See [Configuration: effect-boundaries](https://heki.koxudaxi.dev/contracts/effects/#effect-boundaries).
 
 A `effect-boundaries` contract that lists every allowed site itself can keep its reports out of a Ratchet baseline with [`baseline = "never"`](https://heki.koxudaxi.dev/contracts/governance/#keeping-a-contract-out-of-the-baseline).
 
@@ -4574,7 +4574,7 @@ The call side of `write-owners`.
 | Key | Default | Meaning |
 | --- | ------- | ------- |
 | `name` | `""` | The contract's name in reports. |
-| `targets` | `[]` | Functions, methods, or classes. A `Class.method` target covers the method's overrides in subclasses. A class target means constructing the class or a subclass, also by raising it (`raise Error`, and the cause of `raise ... from Error`, which Python calls with no arguments), through a `functools.partial` object holding it, and through a library method building an instance of its receiver's class (a pydantic model's `model_construct`, `model_validate` of a dict, `model_copy`). A target read as a module and a name (`pkg.Kind`, `pkg.*`) also names the names the module imports, read or called through the module object (`pkg.Kind.A`, below). An entry can also name functions and classes outside the project ([below](https://heki.koxudaxi.dev/contracts/ownership/#symbols-outside-the-project)). A selector table, as `allowed-callers` takes it, makes each function it selects a target (below). |
+| `targets` | `[]` | Functions, methods, or classes. A `Class.method` target covers the method's overrides in subclasses. A `Class.*` target names the class too, so it covers constructing the class, where the selector table `{ classes = "pkg.Class" }` names its methods only. A class target means constructing the class or a subclass, also by raising it (`raise Error`, and the cause of `raise ... from Error`, which Python calls with no arguments), through a `functools.partial` object holding it, and through a library method building an instance of its receiver's class (a pydantic model's `model_construct`, `model_validate` of a dict, `model_copy`). A target read as a module and a name (`pkg.Kind`, `pkg.*`) also names the names the module imports, read or called through the module object (`pkg.Kind.A`, below). An entry can also name functions and classes outside the project ([below](https://heki.koxudaxi.dev/contracts/ownership/#symbols-outside-the-project)). A selector table, as `allowed-callers` takes it, makes each function it selects a target (below). |
 | `subclasses` | `true` | `false`: a class target means constructing exactly the class, not a subclass (an exception class whose subclasses anyone may raise). `Class.method` targets keep covering overrides. |
 | `allowed-callers` | `[]` | Functions allowed to call the targets. |
 | `forbidden-callers` | `[]` | When set, only calls by these functions are reported. |
@@ -5502,15 +5502,22 @@ help shows the table, and a table of `scopes` reads no `source`.
 ### Functions and lambdas a call passes
 
 A passed-to table in `scopes`, `{ passed-to = "pkg.passes.PassSpec", parameter = "when" }`, names
-every function and lambda the calls of the class or function `passed-to` pass to its parameter
-`parameter`, by keyword or at the position the callable's signature gives it, in every module of
-the project and wherever in the module the call is (in a display, a module constant, a loop, a
-function). `passed-to` names the callable where it is defined, by its full dotted name, and a name
-a module re-exports (`pkg.PassSpec` when `pkg/__init__.py` imports it) names the same callable.
-The calls may name it as their module imports it (`PassSpec`, `specs.PassSpec`). A lambda bound to
-a local first counts when the call passes that local. The boundary judges the selected functions
-and lambdas as it judges a scope function, and the other arguments of the call (`run` below) are
-not in the scope:
+every function and lambda the calls of the class, function, or method `passed-to` pass to its
+parameter `parameter`, by keyword or at the position the callable's signature gives it, in every
+module of the project and wherever in the module the call is (in a display, a module constant, a
+loop, a function). `passed-to` names the callable where it is defined, by its full dotted name, and
+a name a module re-exports (`pkg.PassSpec` when `pkg/__init__.py` imports it) names the same
+callable. The calls may name it as their module imports it (`PassSpec`, `specs.PassSpec`). A method
+is named through its class (`pkg.events.Registry.register`): its calls are the calls of a method of
+that name on the class, a project subclass, or an instance of one, as heki types the receiver
+(`registry.register("done", on=save)`, `self.register(...)` in a subclass). An argument counts
+for the parameter every method of the class's family the call may run binds it to, past the
+receiver, when the method `passed-to` names has that parameter. A receiver typed as a base of the
+class may be another class's instance, so its calls are not selected. The parameters of a lambda
+passed to a method take their classes from `lambda-parameters`, not from the method's
+annotation. A lambda bound to a local first counts when the call passes that local. The boundary
+judges the selected functions and lambdas as it judges a scope function, and the other arguments
+of the call (`run` below) are not in the scope:
 
 ```toml
 [[tool.heki.effect-boundaries]]
@@ -5580,10 +5587,12 @@ PASSES = (
 The table selects every call of the callable: it has no filter on the other arguments. To hold one
 row of a table of calls to its own rule, check its argument values in a test that reads the calls
 with `ast`. A passed-to table takes `passed-to` and `parameter` only, each a string. One whose
-`passed-to` names no class or function of the project, or whose `parameter` the callable does not
-have (the warning names the parameters it has), matches nothing ([Entries that match
+`passed-to` names no class, function, or method of the project, or whose `parameter` the callable
+does not have (the warning names the parameters it has), matches nothing ([Entries that match
 nothing](https://heki.koxudaxi.dev/contracts/governance/#entries-that-match-nothing)). So does one whose calls pass no function or
-lambda heki can tie there: the warning says how many values passed there it cannot tie. A scope string naming lambdas
+lambda heki can tie there: the warning says how many values passed there it cannot tie. A method
+named through a module-level instance (`pkg.events.registry.register`) matches nothing either: the
+warning names it through its class. A scope string naming lambdas
 (`"pkg.gates:<lambda>"`, `"pkg.gates:GATES:<lambda>"`) or what a call passes
 (`"pkg.passes:PassSpec(when)"`, with `<lambda>` or an argument filter) is a configuration error:
 lambdas are named through the call they are passed to.
@@ -6451,7 +6460,7 @@ gives every key with its default and the cases it covers.
 | `own-receiver` | owners | `"report"` | `"allow"` allows an access through the method's own `self`, `cls`, or `super()` ([How contracts report](https://heki.koxudaxi.dev/contracts/ownership/#how-contracts-report)). |
 | `allowed-protocols` | owners | `[]` | Project protocols. An access through a value annotated with one of them is allowed ([How contracts report](https://heki.koxudaxi.dev/contracts/ownership/#how-contracts-report)). |
 | `guarded-by` | `write-owners`, `read-owners` | none | The thread lock every access of the targets holds, named as the attribute or module global that holds it (`"pkg.cache.Cache._lock"`). An access that holds it is allowed ([Locks](https://heki.koxudaxi.dev/contracts/ownership/#locks)). |
-| `fresh-objects` | `write-owners`, `effect-boundaries` | `"allow"` | `"report"` also counts a write to an object under construction, such as `self` in `__init__` or an object the same call chain created and nothing holds yet ([`write-owners`](https://heki.koxudaxi.dev/contracts/ownership/#write-owners)). |
+| `fresh-objects` | `write-owners`, `effect-boundaries` | `"allow"` | `"report"` also counts a write that constructs the object it writes, one the same call chain created and nothing holds yet. A class's own initialization (`__init__` through `self`) stays allowed ([`write-owners`](https://heki.koxudaxi.dev/contracts/ownership/#write-owners)). |
 | `references` | `call-owners`, `effect-boundaries` | `"ignore"` | `"calls"` counts a reference that hands a target on to be called later (`[decide]`, `return decide`, `partial(decide)`) as a call of it. `"calls-and-bases"` also counts a class statement naming a class target as a base, and `"reads"` every other use of a target's value ([`call-owners`](https://heki.koxudaxi.dev/contracts/ownership/#call-owners)). |
 | `subclasses` | `call-owners` | `true` | `false` makes a class target mean the class itself, not its subclasses ([`call-owners`](https://heki.koxudaxi.dev/contracts/ownership/#call-owners)). |
 | `targets-call-each-other` | `call-owners` | `"allow"` | `"report"` judges each target as the only target of its own contract, so the targets may not call each other ([`call-owners`](https://heki.koxudaxi.dev/contracts/ownership/#call-owners)). |

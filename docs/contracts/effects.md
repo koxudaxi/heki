@@ -346,12 +346,14 @@ a name a module re-exports (`pkg.PassSpec` when `pkg/__init__.py` imports it) na
 callable. The calls may name it as their module imports it (`PassSpec`, `specs.PassSpec`). A method
 is named through its class (`pkg.events.Registry.register`): its calls are the calls of a method of
 that name on the class, a project subclass, or an instance of one, as heki types the receiver
-(`registry.register("done", on=save)`, `self.register(...)` in a subclass), and the argument binds
-the parameter of the method the call runs, past the receiver. A receiver typed as a base of the
-class may be another class's instance, so its calls are not selected. A lambda bound to
-a local first counts when the call passes that local. The boundary judges the selected functions
-and lambdas as it judges a scope function, and the other arguments of the call (`run` below) are
-not in the scope:
+(`registry.register("done", on=save)`, `self.register(...)` in a subclass). An argument counts
+for the parameter every method of the class's family the call may run binds it to, past the
+receiver, when the method `passed-to` names has that parameter. A receiver typed as a base of the
+class may be another class's instance, so its calls are not selected. The parameters of a lambda
+passed to a method take their classes from `lambda-parameters`, not from the method's
+annotation. A lambda bound to a local first counts when the call passes that local. The boundary
+judges the selected functions and lambdas as it judges a scope function, and the other arguments
+of the call (`run` below) are not in the scope:
 
 ```toml
 [[tool.heki.effect-boundaries]]

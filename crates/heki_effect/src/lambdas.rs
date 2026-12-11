@@ -4,6 +4,7 @@
 //! lambda of one function shares one key (`<module>.<locals>.<lambda>`), so a lambda is told
 //! apart by its definition's span.
 
+use crate::FuncKey;
 use crate::resolver::{ArgSlot, Callee, ModuleDecls, ProjectDecls, TypeCtx};
 use crate::types::Elem;
 use crate::types::Ty;
@@ -112,10 +113,15 @@ pub fn passed_arguments(
     if callees.is_empty() {
         return out;
     }
-    let mut methods: FxHashMap<&str, Vec<(&str, String)>> = FxHashMap::default();
+    // The callees naming a method through its class, by the method's name and the class, with
+    // the parameters the method takes ([`ProjectDecls::parameter_names`]).
+    let mut methods: FxHashMap<&str, FxHashMap<String, Vec<(&str, Vec<String>)>>> =
+        FxHashMap::default();
     for callee in callees {
         if let Some((class, method)) = project.class_and_method(callee) {
-            methods.entry(method).or_default().push((callee, class));
+            let params = project.parameter_names(callee).unwrap_or_default();
+            let tables = methods.entry(method).or_default().entry(class).or_default();
+            tables.push((callee, params));
         }
     }
     for f in &ir.functions {
@@ -205,33 +211,52 @@ pub fn passed_arguments(
                     }
                 }
             }
-            let Some((method, tables)) = method.and_then(|m| Some((m, methods.get(m.as_str())?)))
+            let Some((method, by_class)) = method.and_then(|m| Some((m, methods.get(m.as_str())?)))
             else {
                 continue;
             };
             let types = types.get_or_insert_with(|| cx.infer_types(f));
             let ty = types.ty(callee);
-            let receivers = ty.map_or_else(Vec::new, receiver_classes);
-            let tied: Vec<&str> = (tables.iter())
-                .filter(|(_, class)| receivers.iter().any(|r| project.derives_from(r, class)))
-                .map(|(table, _)| *table)
-                .collect();
+            // The tables naming the method through a class of the receiver or a base of one,
+            // each once, with that class.
+            let mut tied: Vec<(&String, &(&str, Vec<String>))> = Vec::new();
+            for receiver in ty.map_or_else(Vec::new, receiver_classes) {
+                for class in project.mro_of(&project.canonical(receiver)) {
+                    let Some((class, tables)) = by_class.get_key_value(class.as_str()) else {
+                        continue;
+                    };
+                    for table in tables {
+                        if !tied.iter().any(|(_, t)| t.0 == table.0) {
+                            tied.push((class, table));
+                        }
+                    }
+                }
+            }
             if tied.is_empty() {
                 continue;
             }
+            // A call heki resolves to no project method (past the candidates it lists) binds
+            // nothing it can read.
             if let Callee::Project(keys, binds_recv) =
-                cx.resolve_method_of(ty.and_then(|t| t.val()).as_ref(), ty, method)
+                cx.resolve_method_of(types.seen_val(callee).as_ref(), ty, method)
             {
-                // The parameter every method the call may run binds the argument to.
-                let bound = |slot: ArgSlot<'_>| {
-                    let mut params =
-                        (keys.iter()).map(|k| project.bound_parameter(k, binds_recv, slot));
-                    let first = params.next()??;
-                    params.all(|p| p == Some(first)).then_some(first)
-                };
-                for (slot, value) in values {
-                    if let Some(param) = bound(slot) {
-                        tied.iter().for_each(|table| push(table, param, value));
+                for (class, (table, params)) in tied {
+                    // The parameter every method of the class's family the call may run binds
+                    // the argument to, when the table's method has it.
+                    let family: Vec<&FuncKey> = (keys.iter())
+                        .filter(|k| in_family(project, k, class))
+                        .collect();
+                    let bound = |slot: ArgSlot<'_>| {
+                        let mut found =
+                            (family.iter()).map(|k| project.bound_parameter(k, binds_recv, slot));
+                        let first = found.next()??;
+                        let agreed = found.all(|p| p == Some(first));
+                        (agreed && params.iter().any(|p| p == first)).then_some(first)
+                    };
+                    for (slot, value) in values.clone() {
+                        if let Some(param) = bound(slot) {
+                            push(table, param, value);
+                        }
                     }
                 }
             }
@@ -241,15 +266,26 @@ pub fn passed_arguments(
 }
 
 /// The classes the type `ty` of a method call's receiver gives the call: the class of an
-/// instance (each member of a union), or a class object's. Any other receiver (`super()`, a
-/// module, one of several named objects) is no instance of a class a passed-to table names.
+/// instance (each member of a union), or a class object's (each of several). Any other receiver
+/// (`super()`, a `functools.partial` object) is no instance of a class a passed-to table names.
 fn receiver_classes(ty: &Ty) -> Vec<&str> {
     match ty.through_open() {
         Ty::Inst(o) => vec![o.class.as_str()],
         Ty::Union(members) => members.iter().map(|o| o.class.as_str()).collect(),
         Ty::Ref(class) | Ty::Class(class) => vec![class.as_str()],
+        Ty::OneOf(named) => named.iter().map(String::as_str).collect(),
         _ => Vec::new(),
     }
+}
+
+/// Whether the project method `key` is one of the family of `class`: a method of the class, of
+/// a base it inherits the method from, or of a subclass overriding it. A method of another
+/// class a call may run (a member of a union of instances) binds its arguments its own way.
+fn in_family(project: &ProjectDecls, key: &FuncKey, class: &str) -> bool {
+    key.qualname.rsplit_once('.').is_some_and(|(owner, _)| {
+        let owner = format!("{}.{owner}", key.module);
+        project.derives_from(&owner, class) || project.derives_from(class, &owner)
+    })
 }
 
 /// The project class a call through a subscript of it constructs (`PassSpec[Parser, State](...)`

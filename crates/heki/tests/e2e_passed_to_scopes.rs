@@ -436,9 +436,13 @@ class Registry:
     def unregister(self, name: str, on: Callable[[dict], None]) -> None:
         pass
 
+    @classmethod
+    def subscribe(cls, on: Callable[[dict], None]) -> None:
+        pass
+
 
 class Other:
-    def register(self, name: str, on: Callable[[dict], None]) -> None:
+    def register(self, name: str, callback: Callable[[dict], None]) -> None:
         pass
 
 
@@ -469,8 +473,9 @@ fn registry_project(
 
 /// The module-level instance other modules import, a local instance, a parameter, an attribute
 /// and a member of a union typed `Registry`, and the method called through the class: each call
-/// of `register` passes its `on` (by keyword or at its position past the receiver). `notify`
-/// does not sleep, `purge` is passed to `cleanup`, and `Other.register` is another method.
+/// of `register` passes its `on` (by keyword or at its position past the receiver, also where
+/// the union's other member names that position otherwise). `notify` does not sleep, `purge` is
+/// passed to `cleanup`, and `Other.register` is another method.
 const HOOKS: &str = "\
 import time
 
@@ -534,8 +539,8 @@ def setup(reg: Registry, app: App, maybe: Registry | Other) -> None:
     local.register(\"local\", on=dump)
     reg.register(\"annotated\", on=annotated)
     app.registry.register(\"attribute\", on=through_attribute)
-    maybe.register(\"either\", on=either)
-    Other().register(\"other\", on=other)
+    maybe.register(\"either\", either)
+    Other().register(\"other\", other)
 ";
 
 /// `passed-to` naming a method through its class selects what every call of the method passes
@@ -586,13 +591,18 @@ class AuditRegistry(Registry):
 class QuietRegistry(Registry):
     def wire(self) -> None:
         self.register(\"self\", on=through_self)
+
+
+class RenamedRegistry(Registry):
+    def register(self, name, callback, cleanup=None):
+        super().register(name, callback, cleanup)
 ";
 
 const SUBCLASS_HOOKS: &str = "\
 import time
 
 from fleet.events import Registry
-from fleet.more import AuditRegistry, QuietRegistry
+from fleet.more import AuditRegistry, QuietRegistry, RenamedRegistry
 
 
 def audited(event):
@@ -607,48 +617,83 @@ def plain(event):
     time.sleep(3)
 
 
+def renamed(event):
+    time.sleep(4)
+
+
+def subscribed(event):
+    time.sleep(5)
+
+
+def chosen(event):
+    time.sleep(6)
+
+
 AuditRegistry().register(\"audit\", on=audited)
 QuietRegistry().register(\"quiet\", on=quiet)
 Registry().register(\"plain\", on=plain)
+RenamedRegistry().register(\"renamed\", renamed)
+Registry.subscribe(on=subscribed)
+
+
+def pick(flag: bool) -> None:
+    cls = AuditRegistry if flag else QuietRegistry
+    cls.subscribe(on=chosen)
 ";
 
 /// The calls on an instance of a project subclass are calls of the method, whether the subclass
 /// overrides it (`AuditRegistry`, bound by the override's signature) or keeps it
-/// (`QuietRegistry`). A subclass's method named through the subclass (`QuietRegistry.register`,
-/// defined on `Registry`) selects the calls on the subclass only: a `Registry` may be no
-/// `QuietRegistry`.
+/// (`QuietRegistry`). `RenamedRegistry`'s override takes the callback as `callback`, which the
+/// table's method does not have: the table names no `callback`, and its `on` is not what that
+/// override's calls pass. A subclass's method named through the subclass
+/// (`QuietRegistry.register`, defined on `Registry`) selects the calls on the subclass only: a
+/// `Registry` may be no `QuietRegistry`. A class method is called through the class and through
+/// one of several subclasses.
 #[test]
 fn a_method_selects_the_calls_on_a_subclass_instance() {
     let files = [("fleet/more.py", MORE), ("fleet/hooks.py", SUBCLASS_HOOKS)];
-    let p = registry_project(
-        "passed_to_method_subclass",
-        ("fleet.events.Registry.register", "on"),
-        &files,
-    );
-    let (found, warnings) = reports(&p);
-    assert_eq!(
-        found,
-        [
-            "fleet/hooks.py:12 quiet",
-            "fleet/hooks.py:16 plain",
-            "fleet/hooks.py:8 audited",
-            "fleet/more.py:7 through_self",
-        ],
-        "{warnings:?}"
-    );
-    assert!(warnings.is_empty(), "{warnings:?}");
-    let p = registry_project(
-        "passed_to_method_subclass_only",
-        ("fleet.more.QuietRegistry.register", "on"),
-        &files,
-    );
-    let (found, warnings) = reports(&p);
-    assert_eq!(
-        found,
-        ["fleet/hooks.py:12 quiet", "fleet/more.py:7 through_self"],
-        "{warnings:?}"
-    );
-    assert!(warnings.is_empty(), "{warnings:?}");
+    for (passed_to, parameter, expected, warning) in [
+        (
+            "fleet.events.Registry.register",
+            "on",
+            &[
+                "fleet/hooks.py:12 quiet",
+                "fleet/hooks.py:16 plain",
+                "fleet/hooks.py:8 audited",
+                "fleet/more.py:7 through_self",
+            ][..],
+            None,
+        ),
+        (
+            "fleet.more.QuietRegistry.register",
+            "on",
+            &["fleet/hooks.py:12 quiet", "fleet/more.py:7 through_self"][..],
+            None,
+        ),
+        (
+            "fleet.events.Registry.register",
+            "callback",
+            &[][..],
+            Some("names no parameter `callback` of `fleet.events.Registry.register`"),
+        ),
+        (
+            "fleet.events.Registry.subscribe",
+            "on",
+            &["fleet/hooks.py:24 subscribed", "fleet/hooks.py:28 chosen"][..],
+            None,
+        ),
+    ] {
+        let p = registry_project("passed_to_method_subclass", (passed_to, parameter), &files);
+        let (found, warnings) = reports(&p);
+        assert_eq!(found, expected, "{passed_to} {parameter}: {warnings:?}");
+        match warning {
+            None => assert!(warnings.is_empty(), "{passed_to}: {warnings:?}"),
+            Some(warning) => assert!(
+                warnings.len() == 1 && warnings[0].contains(warning),
+                "{passed_to}: {warnings:?}"
+            ),
+        }
+    }
 }
 
 /// A method no call uses selects nothing, and the `unmatched-contract-entries` warning says
