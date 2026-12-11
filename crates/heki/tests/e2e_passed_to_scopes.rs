@@ -776,10 +776,21 @@ fn a_method_no_call_uses_selects_nothing() {
 /// A call on a receiver typed as the class whose subclasses override the method more times than
 /// heki follows a call's candidates, alone or with another class's method in a union: heki does
 /// not resolve what the call runs, as for any other rule, so it binds nothing and the table
-/// warns that no call passes a function there.
+/// warns that no call passes a function there. With one override fewer the union's call runs
+/// as many methods as heki follows, and the callback is selected.
 #[test]
 fn a_call_running_more_overrides_than_heki_follows_selects_nothing() {
-    for (overrides, receiver) in [(9, "Registry"), (7, "Registry | Other")] {
+    let nothing = "names no function or lambda passed there by a call of the method";
+    for (overrides, receiver, expected, warning) in [
+        (9, "Registry", &[][..], Some(nothing)),
+        (7, "Registry | Other", &[][..], Some(nothing)),
+        (
+            6,
+            "Registry | Other",
+            &["fleet/plugins.py:7 crowded"][..],
+            None,
+        ),
+    ] {
         let mut plugins = format!(
             "import time\n\nfrom fleet.events import Other, Registry\n\n\ndef crowded(event):\n    time.sleep(1)\n\n\ndef wire(registry: {receiver}) -> None:\n    registry.register(\"crowded\", on=crowded)\n"
         );
@@ -794,12 +805,13 @@ fn a_call_running_more_overrides_than_heki_follows_selects_nothing() {
             &[("fleet/plugins.py", &plugins)],
         );
         let (found, warnings) = reports(&p);
-        assert_eq!(found, Vec::<String>::new(), "{receiver}");
-        assert!(
-            warnings.len() == 1
-                && warnings[0]
-                    .contains("names no function or lambda passed there by a call of the method"),
-            "{receiver}: {warnings:?}"
-        );
+        assert_eq!(found, expected, "{overrides} {receiver}");
+        match warning {
+            None => assert!(warnings.is_empty(), "{overrides} {receiver}: {warnings:?}"),
+            Some(warning) => assert!(
+                warnings.len() == 1 && warnings[0].contains(warning),
+                "{overrides} {receiver}: {warnings:?}"
+            ),
+        }
     }
 }

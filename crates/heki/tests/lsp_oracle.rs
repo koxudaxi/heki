@@ -5925,6 +5925,51 @@ fn steps_method_passed_to() -> Vec<Step> {
     ]
 }
 
+fn cap_plugins(overrides: usize) -> String {
+    let mut text = String::from("from pkg.cap_events import Registry\n");
+    for i in 0..overrides {
+        text.push_str(&format!(
+            "\n\nclass Plugin{i}(Registry):\n    def register(self, on) -> None:\n        pass\n"
+        ));
+    }
+    text
+}
+
+/// A boundary over what the calls of a method pass, the call on a union of the class and
+/// another class with a method of the name, while another file declares overrides: with eight
+/// methods the call may run the report is in the call's file, a ninth override in the other
+/// file leaves the call past what heki follows and takes it away, and removing the override
+/// brings it back.
+fn steps_method_passed_to_cap() -> Vec<Step> {
+    let config = format!(
+        "{CONFIG}\n[[tool.heki.effect-boundaries]]\nname = \"callbacks\"\nscopes = [{{ passed-to = \"pkg.cap_events.Registry.register\", parameter = \"on\" }}]\nforbid = [\"sleep\"]\n"
+    );
+    let events = "class Registry:\n    def register(self, on) -> None:\n        pass\n\n\nclass Other:\n    def register(self, callback) -> None:\n        pass\n";
+    let hooks = "import time\n\nfrom pkg.cap_events import Other, Registry\n\n\ndef slow(event) -> None:\n    time.sleep(1)\n\n\ndef wire(registry: Registry | Other) -> None:\n    registry.register(slow)\n";
+    vec![
+        Step::new(
+            "a call on a union may run the method, six overrides of another file, and another",
+            vec![
+                Action::Create("pkg/cap_events.py", events.to_owned()),
+                Action::Create("pkg/cap_plugins.py", cap_plugins(6)),
+                Action::Create("pkg/cap_hooks.py", hooks.to_owned()),
+                Action::Configure(config),
+            ],
+        )
+        .present(&[("pkg/cap_hooks.py", "EFF201")]),
+        Step::new(
+            "the other file declares a seventh override",
+            vec![save("pkg/cap_plugins.py", &cap_plugins(7))],
+        )
+        .absent(&[("pkg/cap_hooks.py", "EFF201")]),
+        Step::new(
+            "the seventh override goes",
+            vec![save("pkg/cap_plugins.py", &cap_plugins(6))],
+        )
+        .present(&[("pkg/cap_hooks.py", "EFF201")]),
+    ]
+}
+
 fn gate_states(extra: &str) -> String {
     format!("class State:\n    with_import = True\n    models: list[int] = []\n{extra}")
 }
@@ -15354,6 +15399,7 @@ sessions!(editing, Session::start, {
     lambda_parameter_scopes: steps_lambda_parameter_scopes,
     call_argument_scopes: steps_call_argument_scopes,
     method_passed_to: steps_method_passed_to,
+    method_passed_to_cap: steps_method_passed_to_cap,
     lambda_parameter_classes: steps_lambda_parameter_classes,
     rule_option_failures: steps_rule_option_failures,
     bases_and_attribution: steps_bases_and_attribution,
