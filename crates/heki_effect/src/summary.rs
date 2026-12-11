@@ -12252,8 +12252,14 @@ impl<'a> Extractor<'a> {
                 };
                 (start, at_span.get(&h.span).copied())
             });
-        let objects =
-            guarded::object_starts(self.cx, self.shape, &self.types, &self.thread_objects);
+        let call_at: Vec<Position> = calls.iter().filter_map(|(_, at)| *at).collect();
+        let objects = guarded::object_starts(
+            self.cx,
+            self.shape,
+            &self.types,
+            &self.thread_objects,
+            &call_at,
+        );
         let starts: Vec<(guarded::ThreadStart, Option<Position>)> = handoffs
             .chain(objects.into_iter().map(|(start, at)| (start, Some(at))))
             .collect();
@@ -12262,8 +12268,14 @@ impl<'a> Extractor<'a> {
                 .map(|(s, at)| (*at, s.state.as_ref()))
                 .collect();
             let after = guarded::calls_after(self.shape, &calls, &placed);
-            for (&(i, _), after) in calls.iter().zip(after) {
-                self.sites[i as usize].after = after.map(Box::new);
+            for (&(i, at), after) in calls.iter().zip(after) {
+                // A call handed a thread object may start it: its callee runs on after that.
+                let starts_here = at.is_some() && placed.iter().any(|&(start, _)| start == at);
+                self.sites[i as usize].after = if starts_here {
+                    Some(Box::new(guarded::After::Start))
+                } else {
+                    after.map(Box::new)
+                };
             }
         }
         starts.into_iter().map(|(start, _)| start).collect()

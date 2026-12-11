@@ -1428,9 +1428,11 @@ fn a_write_while_an_object_is_built_after_it_starts_a_thread_is_shared() {
 /// state holding the lock. Making a `threading.Thread` starts nothing: `Worker` only makes its
 /// thread and `start` starts it later, `Local` and `Kept` write before and after the start of
 /// the thread they made, `Ordered` calls a helper on `self` before and one after its start,
-/// `Deferred` starts its thread in a helper on `self`, `Service` builds a
-/// `Worker` in its base class's constructor, `Pumped` starts a `threading.Thread` subclass, and
-/// `launch` keeps its thread in a global.
+/// `Deferred` starts its thread in a helper on `self`, `Handed` and `HandedOut` hand the thread
+/// object they made to a helper starting it (a method writing after the start, a function
+/// called with a copy by keyword), `Registered` hands its object to a helper and starts it
+/// itself, `Service` builds a `Worker` in its base class's constructor, `Pumped` starts a
+/// `threading.Thread` subclass, and `launch` keeps its thread in a global.
 const MADE: &str = r#"import threading
 
 _lock = threading.Lock()
@@ -1533,6 +1535,60 @@ class Deferred:
             self.items.clear()
 
 
+def _begin_thread(thread: threading.Thread) -> None:
+    thread.start()
+
+
+class Handed:
+    def __init__(self) -> None:
+        self.lock = threading.Lock()
+        self.items: dict[str, int] = {}
+        t = threading.Thread(target=self._loop, daemon=True)
+        self.items["handing"] = 1
+        self._begin(t)
+        self.items["handed"] = 1
+
+    def _begin(self, t: threading.Thread) -> None:
+        t.start()
+        self.items["helper"] = 1
+
+    def _loop(self) -> None:
+        with self.lock:
+            self.items.clear()
+
+
+class HandedOut:
+    def __init__(self) -> None:
+        self.lock = threading.Lock()
+        self.items: dict[str, int] = {}
+        t = threading.Thread(target=self._loop, daemon=True)
+        u = t
+        _begin_thread(thread=u)
+        self.items["handed out"] = 1
+
+    def _loop(self) -> None:
+        with self.lock:
+            self.items.clear()
+
+
+class Registered:
+    def __init__(self) -> None:
+        self.lock = threading.Lock()
+        self.items: dict[str, int] = {}
+        t = threading.Thread(target=self._loop, daemon=True)
+        self._track(t)
+        self.items["tracked"] = 1
+        t.start()
+        self.items["registered"] = 1
+
+    def _track(self, t: threading.Thread) -> None:
+        self.threads = [t]
+
+    def _loop(self) -> None:
+        with self.lock:
+            self.items.clear()
+
+
 class Base:
     def __init__(self) -> None:
         self.worker = Worker()
@@ -1595,6 +1651,10 @@ fn making_a_thread_object_starts_no_thread() {
             (at("started"), "Kept.__init__".to_owned()),
             (at("refreshed"), "Ordered._refresh".to_owned()),
             (at("begun"), "Deferred.__init__".to_owned()),
+            (at("handed"), "Handed.__init__".to_owned()),
+            (at("helper"), "Handed._begin".to_owned()),
+            (at("handed out"), "HandedOut.__init__".to_owned()),
+            (at("registered"), "Registered.__init__".to_owned()),
         ],
         "{diags:#?}"
     );
